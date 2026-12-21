@@ -1394,6 +1394,11 @@ export function registerIpcHandlers({
     if (!active()) throw new Error('Profiles unavailable')
     return active
   }
+  handle('plugin-profiles:acknowledge', 2, (caller, id, opened) => {
+    if (typeof id !== 'string' || typeof opened !== 'boolean') throw new Error('Invalid response')
+    profileOwner(caller)
+    pluginProfiles.acknowledge(id, opened)
+  })
   handle('plugin-profiles:read', 1, (caller, id) => {
     if (typeof id !== 'string') throw new Error('Invalid plugin')
     return pluginProfiles.read(id, profileOwner(caller))

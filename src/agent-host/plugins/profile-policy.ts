@@ -1,21 +1,49 @@
 import { randomUUID } from 'node:crypto'
-import type { PluginPlatform } from '@shared/plugin-platform'
+import { isDeepStrictEqual } from 'node:util'
+import type { PlatformProfile, PlatformSecret, PluginPlatform } from '@shared/plugin-platform'
+import type { ProfileBindings } from '@shared/plugin-profiles'
 import type { PluginSetting } from '@shared/plugins'
 
 type Policy = Pick<PluginPlatform, 'settings' | 'profiles'>
 
-function policy(platform?: Policy) {
-  return JSON.stringify([platform?.settings ?? [], platform?.profiles ?? []])
+function fieldPolicy({ key, type, access, sync, required }: PlatformSecret) {
+  return { key, type, access, sync, required }
 }
 
-// A rollback must not resurrect a retired binding by reusing a package directory.
-export function profileEpoch(
-  current: string | undefined,
+function templatePolicy(template: PlatformProfile, settings: Record<string, string>) {
+  return {
+    ...template,
+    secret: template.secret ? fieldPolicy(template.secret) : settings[template.secretKey!],
+    operations: Object.fromEntries(template.operations.map((op) => [op.id, op])),
+    downloadDomains: new Set(template.downloadDomains),
+  }
+}
+
+// Reuse only a continuous authorization. A rollback must not recover an old
+// binding, even if no one opened the profile store between package changes.
+export function profileBindings(
+  next: Policy,
+  current?: ProfileBindings,
   before?: Policy,
-  next?: Policy,
-): string | undefined {
-  if (!next?.settings.length && !next?.profiles.length) return undefined
-  return current && policy(before) === policy(next) ? current : randomUUID()
+): ProfileBindings {
+  const settings = Object.fromEntries(
+    next.settings.map((item) => {
+      const old = before?.settings.find((field) => field.key === item.key)
+      const keep = current && old && isDeepStrictEqual(fieldPolicy(old), fieldPolicy(item))
+      return [item.key, keep ? current.settings[item.key] : randomUUID()]
+    }),
+  )
+  const templates = Object.fromEntries(
+    next.profiles.map((item) => {
+      const old = before?.profiles.find((template) => template.id === item.id)
+      const keep =
+        current &&
+        old &&
+        isDeepStrictEqual(templatePolicy(old, current.settings), templatePolicy(item, settings))
+      return [item.id, keep ? current.templates[item.id] : randomUUID()]
+    }),
+  )
+  return { settings, templates }
 }
 
 export function toolSettings(settings: PluginSetting[], platform?: Policy): PluginSetting[] {

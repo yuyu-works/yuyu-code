@@ -119,6 +119,35 @@ function valueProblem(value: string, header: boolean): ValueProblem | null {
   return null
 }
 
+// Persist each accepted version in the encrypted vault as soon as it arrives.
+// A script may not read the field before the next snapshot or restart.
+function mergeProfileSecrets(
+  previous: Map<string, string> | undefined,
+  incoming: Record<string, string>,
+): Record<string, string> {
+  const fields = new Map<string, { name: string; version: number; value: string }>()
+  const ordinary: [string, string][] = []
+  const accept = (name: string, value: string) => {
+    const match = /^(:v2:[0-9a-f]{64}:)([0-9]{16})-[0-9a-f-]{36}$/.exec(name)
+    if (!match || typeof value !== 'string' || !value.trim() || valueProblem(value, true)) return
+    const version = Number(match[2])
+    if (!Number.isSafeInteger(version) || version <= 0 || version >= Number.MAX_SAFE_INTEGER) return
+    const prefix = match[1]!
+    const current = fields.get(prefix)
+    if (!current || version > current.version) fields.set(prefix, { name, version, value })
+  }
+  for (const [name, value] of previous ?? []) if (name.startsWith(':v2:')) accept(name, value)
+  for (const [name, value] of Object.entries(incoming)) {
+    if (name.startsWith(':v2:')) accept(name, value)
+    else ordinary.push([name, value])
+  }
+  if (fields.size + ordinary.length > MAX_INPUTS && fields.size)
+    return Object.fromEntries(previous ?? [])
+  const merged = Object.fromEntries(ordinary)
+  for (const { name, value } of fields.values()) merged[name] = value
+  return merged
+}
+
 /** A value's problem as the error says it, for the input it was meant for. */
 function valueProblemText(problem: ValueProblem, name: string): string {
   switch (problem) {
@@ -621,7 +650,12 @@ export class MarketKeys {
    * secret of the plugin, as when it is removed. Settles once the file holds the change. Which keys
    * a plugin declares is the agent host's to check, since the store knows no plugins.
    */
-  async setPluginSecret(pluginId: unknown, key: unknown, value: unknown): Promise<void> {
+  async setPluginSecret(
+    pluginId: unknown,
+    key: unknown,
+    value: unknown,
+    current?: () => boolean,
+  ): Promise<void> {
     if (typeof pluginId !== 'string' || !PLUGIN_ID.test(pluginId)) throw invalid('Not a plugin')
     if (
       key !== null &&
@@ -632,6 +666,7 @@ export class MarketKeys {
     if (value !== null && typeof value !== 'string') throw invalid('A secret is a text')
     await this.run(async () => {
       if (this.readOnly) throw new MarketKeysError('unavailable', readOnlyText(this.readOnly))
+      if (current && !current()) throw invalid('Outdated plugin credential')
       const secrets = new Map(this.contents.pluginSecrets.get(pluginId))
       if (key === null) secrets.clear()
       else if (value === null) secrets.delete(key)
@@ -1048,10 +1083,16 @@ export class MarketKeys {
         false,
       )
       applyNested('agentEnv', agentEnv, patch.agentEnv, isServerId, MAX_MARKET_SERVERS, MAX_INPUTS)
+      const incomingPlugins = Object.fromEntries(
+        Object.entries(patch.pluginSecrets ?? {}).map(([id, values]) => [
+          id,
+          values === null ? null : mergeProfileSecrets(pluginSecrets.get(id), values),
+        ]),
+      )
       applyNested(
         'pluginSecrets',
         pluginSecrets,
-        patch.pluginSecrets,
+        incomingPlugins,
         (id) => PLUGIN_ID.test(id),
         MAX_SECRET_PLUGINS,
         MAX_INPUTS,

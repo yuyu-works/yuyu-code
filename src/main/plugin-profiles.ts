@@ -30,7 +30,7 @@ function view(owner: ProfileOwner, storage?: ProfileStorage): ProfileView {
     title: owner.title,
     source: owner.source,
     templates: owner.templates,
-    version: storage ? digest(owner.revision, storage.data.version) : '',
+    version: storage?.formSnapshot().version ?? '',
     locked: !storage,
     rows:
       storage?.data.rows.map((row) => ({
@@ -77,13 +77,13 @@ function changeOf(raw: unknown): ProfileChange {
   unavailable()
 }
 
-async function edit(storage: ProfileStorage, change: ProfileChange) {
+async function edit(storage: ProfileStorage, change: ProfileChange, current: () => boolean) {
   const {
     owner,
     data: { rows },
   } = storage
   if (change.action === 'secret')
-    return storage.writeField(change.key, change.value, change.consent === true)
+    return storage.writeField(change.key, change.value, change.consent === true, current)
   const existing = rows.find((r) => r.id === change.id)
   if (change.action !== 'add' && !existing) unavailable()
   switch (change.action) {
@@ -121,7 +121,10 @@ async function edit(storage: ProfileStorage, change: ProfileChange) {
           (t.secretKey && rows.some((r) => r.template === t.id)))
       )
         unavailable()
+      const policy = owner.bindings.templates[t.id]
+      if (!policy) unavailable()
       const row: Endpoint = {
+        policy,
         id: previous?.id ?? randomUUID(),
         template: t.id,
         kind: t.kind,
@@ -214,13 +217,42 @@ export class PluginProfiles {
     return this.run(
       pluginId,
       async (s) => {
-        if (version !== digest(s.owner.revision, s.data.version)) unavailable()
-        await edit(s, changeOf(raw))
+        const snapshot = s.formSnapshot()
+        if (version !== snapshot.version) unavailable()
+        await edit(s, changeOf(raw), snapshot.current)
         await s.commit()
         return view(s.owner, s)
       },
       guard,
     )
+  }
+
+  // Requests run in order. Do not report a pending editor until the focused
+  // renderer has actually accepted the request.
+  private waiting?: { id: string; finish(opened: boolean | undefined): void }
+
+  acknowledge(id: string, opened: boolean) {
+    if (this.waiting?.id === id) this.waiting.finish(opened)
+  }
+
+  private async openEditor(event: ProfilePrompt) {
+    const { requestId: id } = event
+    const opened = await new Promise<boolean | undefined>((resolve) => {
+      const timer = setTimeout(() => finish(undefined), 3000)
+      const finish = (result: boolean | undefined) => {
+        clearTimeout(timer)
+        this.waiting = undefined
+        resolve(result)
+      }
+      this.waiting = { id, finish }
+      try {
+        if (!this.options.prompt(event)) finish(undefined)
+      } catch {
+        finish(undefined)
+      }
+    })
+    if (opened === undefined) unavailable()
+    return opened ? { pending: id } : { busy: true }
   }
 
   request(pluginId: string, q: ProfileRequest): Promise<unknown> {
@@ -237,9 +269,11 @@ export class PluginProfiles {
       )
         unavailable()
       const { action, template, id } = q
-      if (!this.options.prompt({ pluginId, request: { type: 'manage', action, template, id } }))
-        unavailable()
-      return { pending: randomUUID() }
+      return this.openEditor({
+        requestId: randomUUID(),
+        pluginId,
+        request: { type: 'manage', action, template, id },
+      })
     })
   }
 

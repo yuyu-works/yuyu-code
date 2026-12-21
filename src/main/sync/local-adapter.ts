@@ -1017,6 +1017,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
     let hasMarketSecretsChange = false
     const marketSecretUpsertIds: string[] = []
+    const pluginSecretUpserts = new Map<string, string>()
     const providerKeyUpserts: Array<{ itemId: string; id: string; key: string }> = []
     const sshSecretsUpserts: Array<{
       itemId: string
@@ -1355,6 +1356,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           marketSecretsPatch.agentEnv[sec.agentId] = { ...sec.env }
           hasMarketSecretsChange = true
         } else if (sec.kind === 'plugin_secret') {
+          pluginSecretUpserts.set(sec.pluginId, upsert.itemId)
           marketSecretsPatch.pluginSecrets[sec.pluginId] = { ...sec.values }
           hasMarketSecretsChange = true
         } else if (sec.kind === 'bot_webhook_secret') {
@@ -2041,10 +2043,21 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       }
     }
     if (hasMarketSecretsChange && this.deps.marketKeys) {
-      await this.deps.marketKeys.applySyncSecrets(marketSecretsPatch).catch((error: unknown) => {
+      try {
+        const keys = this.deps.marketKeys
+        await keys.applySyncSecrets(marketSecretsPatch)
+        if (pluginSecretUpserts.size && keys.pluginSecretsForSync) {
+          const stored = keys.pluginSecretsForSync()
+          for (const [id, itemId] of pluginSecretUpserts) {
+            const values = marketSecretsPatch.pluginSecrets[id]
+            if (keys.isReadOnly() || !isDeepStrictEqual(stored[id] ?? {}, values))
+              failSecrets([itemId])
+          }
+        }
+      } catch (error) {
         this.deps.log?.warn(`Failed to apply synced market secrets: ${syncErrorKind(error)}`)
         failSecrets(marketSecretUpsertIds)
-      })
+      }
     }
     // Apply SSH secrets before credential metadata and bookmarks so private keys and passwords are
     // ready before SshVault emits updated snapshots and server credential bindings resolve cleanly.

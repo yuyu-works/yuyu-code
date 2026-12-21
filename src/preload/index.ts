@@ -700,7 +700,11 @@ const api: YuyuApi = {
   pluginProfiles: {
     read: (id) => invoke('plugin-profiles:read', id),
     save: (id, version, change) => invoke('plugin-profiles:save', id, version, change),
-    onManage: subscribe('plugin-profiles:manage'),
+    onManage: (listener) =>
+      subscribe('plugin-profiles:manage')((event) => {
+        const opened = listener(event)
+        void invoke('plugin-profiles:acknowledge', event.requestId, opened).catch(() => {})
+      }),
   },
   nativePlugins: {
     list: () => invoke('native-plugins:list'),

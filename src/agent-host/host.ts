@@ -327,6 +327,7 @@ import { OwnPluginsService } from './marketplace/own-plugins'
 import { MarketSkillsService, skillFor, skillsCatalogFile } from './marketplace/skills'
 import { CommandsService } from './commands/service'
 import { RolesService } from './roles/service'
+import type { PluginAppVersion } from './plugins/manifest'
 import { PluginsService } from './plugins/service'
 import { PluginThemeIndex } from './plugins/theme-index'
 import { pluginsFile as kettuPluginsFile } from './plugins/store'
@@ -1084,6 +1085,7 @@ export class AgentHost {
   /** The Kettu Marketplace's listings and the downloads of their files. */
   private readonly marketCommunity: MarketCommunityService
   private readonly marketBundles: MarketBundlesService
+  private readonly pluginVersion: PluginAppVersion
   private readonly plugins: PluginsService
   /** Kettu's own slash commands: the plugins' and the user's own. */
   private readonly commands: CommandsService
@@ -2495,16 +2497,16 @@ export class AgentHost {
       changed: () => options.send({ type: 'host:plugin-themes' }),
       log: (level, message) => writeLog(level, 'plugins', message),
     })
+    this.pluginVersion = {
+      kettu: KETTU_VERSION,
+      app: options.appVersion,
+      profiles: options.isDesktopApp === true,
+    }
     this.plugins = new PluginsService({
       userDataPath: options.userDataPath,
       file: kettuPluginsFile(options.userDataPath, log),
       log,
-      // yuyu: plugins name Kettu's versions, and may name ours beside them
-      appVersion: {
-        kettu: KETTU_VERSION,
-        app: options.appVersion,
-        profiles: options.isDesktopApp === true,
-      },
+      appVersion: this.pluginVersion,
       platform,
       settings: async () => {
         const { marketplace } = (await this.settingsCall({ kind: 'read' })).file
@@ -10135,10 +10137,11 @@ export class AgentHost {
         return this.marketTools.checkFolder(folder, draftId ?? null)
       },
       'market.inspectGithub': async ({ url }) => {
-        const { result } = await inspectGithubRepo(url, KETTU_VERSION)
+        const { result } = await inspectGithubRepo(url, this.pluginVersion)
         return result
       },
-      'market.inspectLocal': ({ path: targetPath }) => inspectLocalPath(targetPath, KETTU_VERSION), // yuyu: plugins name Kettu's versions
+      'market.inspectLocal': ({ path: targetPath }) =>
+        inspectLocalPath(targetPath, this.pluginVersion),
       'market.installGithubTheme': async ({ url, use }) => {
         const { files, github } = await extractGithubThemeFiles(url)
         const res = await this.themeCall({

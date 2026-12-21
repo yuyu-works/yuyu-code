@@ -805,6 +805,12 @@ describe('platform profile access from QuickJS', () => {
     return { ask, request, add }
   }
 
+  it('reports busy when the protected editor is already open', async () => {
+    const { ask, request } = await script()
+    request.mockResolvedValue({ busy: true })
+    expect(await ask(manage, { template, action: 'add' })).toEqual({ error: 'busy' })
+  })
+
   it('refuses both profile calls before reaching the host without a grant', async () => {
     const { ask, request } = await script([])
     expect(await ask(list, {})).toEqual({ error: 'permission_denied' })

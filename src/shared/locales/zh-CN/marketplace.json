@@ -514,6 +514,14 @@
         "name": "请求添加项目",
         "description": "通过确认卡片请求将本地文件夹添加为 Kettu 项目；未经你确认不会添加任何文件夹。"
       },
+      "profilesUse": {
+        "name": "使用服务配置",
+        "description": "查看这个插件的配置列表，并请你在受保护的窗口中管理配置。此权限不允许读取密钥。"
+      },
+      "filesPick": {
+        "name": "使用选中的图片",
+        "description": "只能使用你为这个插件选中的图片，无法访问其他文件和文件夹。"
+      },
       "network": {
         "name": "网络",
         "description": "通过 https 连接 {{domain}}。"
@@ -787,9 +795,11 @@
       "set": "密钥已设置",
       "missing": "未填写密钥",
       "locked": "密钥已锁定",
+      "windowsStorage": "Windows 安全存储不可用。请检查 Windows 登录状态后重试。",
+      "linuxStorage": "安全存储不可用。请先设置或解锁桌面密钥环，再重试。",
       "unlock": "安全存储不可用，请解锁系统钥匙串后重试。",
       "incomplete": "请填好必填项再保存。",
-      "readError": "无法读取设置。请检查插件是否启用、系统钥匙串是否已解锁。",
+      "readError": "无法读取设置。请检查插件是否启用、安全存储是否可用。",
       "saveError": "无法确认这次更改。请核对当前设置后重试。"
     },
     "diagnostics": {

@@ -100,6 +100,8 @@ function reply(type: ProfileRequest['type'], value: unknown): unknown {
     return value
   }
   if (type === 'manage') {
+    if (isRecord(value) && value.busy === true)
+      throw new PluginCallError('busy', 'The profile editor is already open')
     if (!isRecord(value) || typeof value.pending !== 'string') unavailable()
     return { pending: value.pending }
   }

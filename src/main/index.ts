@@ -1488,7 +1488,7 @@ async function start(): Promise<void> {
         if (marketKeys.isReadOnly()) throw new Error('Profiles unavailable')
         return marketKeys.pluginSecretsForSync()[id] ?? {}
       },
-      write: (id, key, value) => marketKeys.setPluginSecret(id, key, value),
+      write: (...args) => marketKeys.setPluginSecret(...args),
     },
     prompt: (event) => {
       const win = currentWindow()

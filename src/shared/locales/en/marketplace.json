@@ -515,6 +515,14 @@
         "name": "Ask to add projects",
         "description": "Ask you in a confirmation card to add a local folder as a Kettu project. Nothing is added without your confirmation."
       },
+      "profilesUse": {
+        "name": "Use service profiles",
+        "description": "See this plugin's profiles and ask you to manage them in a protected window. This permission does not reveal keys."
+      },
+      "filesPick": {
+        "name": "Use selected images",
+        "description": "Use only the images you select for this plugin. Other files and folders stay private."
+      },
       "network": {
         "name": "Network",
         "description": "Connect to {{domain}} over https."
@@ -812,9 +820,11 @@
       "set": "Key set",
       "missing": "Key missing",
       "locked": "Key locked",
+      "windowsStorage": "Windows secure storage is unavailable. Check your Windows sign-in and try again.",
+      "linuxStorage": "Secure storage is unavailable. Set up or unlock your desktop keyring and try again.",
       "unlock": "Secure storage is unavailable. Unlock your system keychain and try again.",
       "incomplete": "Complete the required fields before saving.",
-      "readError": "Couldn’t read these settings. Check that the plugin is enabled and your keychain is unlocked.",
+      "readError": "Couldn’t read these settings. Check that the plugin is enabled and secure storage is available.",
       "saveError": "Couldn’t confirm this change. Check the current settings and try again."
     },
     "diagnostics": {

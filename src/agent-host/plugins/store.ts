@@ -4,6 +4,7 @@
 import path from 'node:path'
 import { isArtifactTypeName } from '@shared/artifact-types'
 import { LISTING_ID, MARKET_ICON_LIMITS } from '@shared/market-publish'
+import type { ProfileBindings } from '@shared/plugin-profiles'
 import { isPluginNoticeKind, type PluginNoticeKind } from '@shared/plugin-channels'
 import {
   hasPermission,
@@ -71,6 +72,7 @@ export interface PluginRecord {
   development: boolean
   enabled: boolean
   profileEpoch?: string
+  profileBindings?: ProfileBindings
   installedAt: number
   updatedAt: number
   /** The commit or listing version in place; null for a folder. */
@@ -570,6 +572,32 @@ function skippedOf(value: unknown, contents: PluginContents): PluginSkippedSkill
   return skipped
 }
 
+function bindingsOf(
+  value: unknown,
+  platform: PluginContents['platform'],
+): ProfileBindings | undefined {
+  if (!platform || !isRecord(value)) return undefined
+  const bindings = (raw: unknown, keys: string[]) => {
+    if (!isRecord(raw)) return
+    const entries: [string, string][] = []
+    for (const key of keys) {
+      const id = raw[key]
+      if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/.test(id)) return
+      entries.push([key, id])
+    }
+    return Object.fromEntries(entries)
+  }
+  const settings = bindings(
+    value.settings,
+    platform.settings.map((item) => item.key),
+  )
+  const templates = bindings(
+    value.templates,
+    platform.profiles.map((item) => item.id),
+  )
+  return settings && templates ? { settings, templates } : undefined
+}
+
 /** Parses the file; a record that does not read is dropped alone. */
 export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | string {
   if (!isRecord(data.plugins)) return 'plugins is not an object'
@@ -598,7 +626,10 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
       development: source.kind === 'local',
       enabled: raw.enabled !== false,
       ...(typeof raw.profileEpoch === 'string' && /^[0-9a-f-]{36}$/.test(raw.profileEpoch)
-        ? { profileEpoch: raw.profileEpoch }
+        ? {
+            profileEpoch: raw.profileEpoch,
+            profileBindings: bindingsOf(raw.profileBindings, contents.platform),
+          }
         : {}),
       installedAt: raw.installedAt,
       updatedAt: raw.updatedAt,

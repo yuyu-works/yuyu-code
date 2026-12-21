@@ -409,6 +409,7 @@ export interface PowerState {
 
 /** Request/response contract of every `ipcRenderer.invoke` channel, keyed by channel name. */
 export interface IpcInvokeContract {
+  'plugin-profiles:acknowledge': { args: [requestId: string, opened: boolean]; result: void }
   'plugin-profiles:read': { args: [pluginId: string]; result: ProfileView }
   'plugin-profiles:save': {
     args: [pluginId: string, version: string, change: ProfileChange]
@@ -1300,7 +1301,7 @@ export interface YuyuApi {
   pluginProfiles: {
     read(pluginId: string): Promise<ProfileView>
     save(pluginId: string, version: string, change: ProfileChange): Promise<ProfileView>
-    onManage(listener: (event: ProfilePrompt) => void): () => void
+    onManage(listener: (event: ProfilePrompt) => boolean): () => void
   }
   /** The system of the device the page runs on, which picks the shortcuts' modifier. */
   platform: Platform

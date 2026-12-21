@@ -343,6 +343,7 @@
     "windowsLockedFilesCancel": "取消"
   },
   "marketKeys": {
+    "pluginConflict": "无法应用远端插件密钥，冲突仍未解决。请检查安全存储并保留较新的密钥。",
     "valueEmpty": "“{{name}}”的值是空的；要删除请清除这一项",
     "valueTooLarge": "“{{name}}”的值超过了 {{bytes}} 字节",
     "valueNul": "“{{name}}”的值里有空字符（NUL）",

@@ -18,6 +18,7 @@ import { PluginCallError } from '@shared/plugin-host'
 import { serverName, type MarketServer, type MarketSkill } from '@shared/marketplace'
 import {
   checkSetting,
+  describePermission,
   effectiveSetting,
   hasPermission,
   permissionRisk,
@@ -68,7 +69,7 @@ import {
   type PluginViewDecl,
 } from '@shared/plugin-views'
 import type { ProfileOwner } from '@shared/plugin-profiles'
-import { profileEpoch } from './profile-policy'
+import { profileBindings } from './profile-policy'
 import { PLATFORM_PERMISSION_RISK } from '@shared/plugin-platform'
 import { getPlatformIssues, hostTooNew } from './platform'
 import type { Platform } from '@shared/platform'
@@ -732,13 +733,20 @@ export class PluginsService {
   profileOwners(): ProfileOwner[] {
     return Object.values(this.data?.plugins ?? {}).flatMap((record) => {
       const platform = record.contents.platform
-      if (!record.enabled || !record.profileEpoch || platform?.platform !== 2) return []
+      if (
+        !record.enabled ||
+        !record.profileEpoch ||
+        !record.profileBindings ||
+        platform?.platform !== 2
+      )
+        return []
       return [
         {
           pluginId: record.id,
           title: record.contents.title,
           source: record.source,
           epoch: record.profileEpoch,
+          bindings: record.profileBindings,
           revision: record.dir,
           templates: platform.profiles,
           settings: platform.settings,
@@ -1195,12 +1203,21 @@ export class PluginsService {
       token,
       source: { ...source },
       contents: structuredClone(fetched.pkg.contents),
+      ...this.promptPermissions(fetched.pkg.contents),
       replaces: before ? id : null,
       blocked: issues.join(' ') || null,
       ...(issues.length ? { platformIssues: issues } : {}),
       ...(issues.length && this.hostTooNew(fetched.pkg.contents) ? { hostTooNew: true } : {}),
       skipped: taken(id, fetched.pkg.contents.skills, skills),
     }
+  }
+
+  private promptPermissions(contents?: PluginContents) {
+    const optional = contents?.platform?.optionalPermissions
+    if (!optional?.length) return {}
+    const version = this.deps.appVersion
+    const desktop = typeof version !== 'string' && version.profiles === true
+    return { promptPermissions: desktop ? optional.filter((name) => describePermission(name)) : [] }
   }
 
   private hostTooNew(contents: PluginContents): boolean {
@@ -2131,11 +2148,17 @@ export class PluginsService {
       contents.workflows.map((item) => item.name),
     )
     record.kept.workflows = workflows
-    record.profileEpoch = profileEpoch(
-      record.profileEpoch,
-      record.contents.platform,
-      contents.platform,
-    )
+    const platform = contents.platform
+    if (platform && (platform.settings.length || platform.profiles.length)) {
+      record.profileEpoch ??= randomUUID()
+      record.profileBindings = profileBindings(
+        platform,
+        record.profileBindings,
+        record.contents.platform,
+      )
+    } else {
+      delete record.profileBindings
+    }
     record.dir = dir
     record.contents = contents
     record.accessDigests = computePackageAccessDigests(pkg)
@@ -2294,7 +2317,9 @@ export class PluginsService {
       previous: record.previous
         ? { version: record.previous.version, revision: record.previous.revision }
         : null,
-      held: record.held,
+      held: record.held
+        ? { ...record.held, ...this.promptPermissions(record.held.contents) }
+        : null,
       availableUpdate: record.availableUpdate ?? null,
       updateError: record.updateError,
       skipped: record.skipped.map((item) => ({ ...item })),
@@ -2347,9 +2372,15 @@ export class PluginsService {
       async (file) => {
         let changed = false
         for (const record of Object.values(file.plugins)) {
-          if (!record.profileEpoch) {
-            record.profileEpoch = profileEpoch(undefined, undefined, record.contents.platform)
-            if (record.profileEpoch) changed = true
+          const platform = record.contents.platform
+          if (
+            platform &&
+            (platform.settings.length || platform.profiles.length) &&
+            !record.profileBindings
+          ) {
+            record.profileEpoch ??= randomUUID()
+            record.profileBindings = profileBindings(platform)
+            changed = true
           }
           const issues = this.platformIssues(record.contents)
           if (!issues.length) continue

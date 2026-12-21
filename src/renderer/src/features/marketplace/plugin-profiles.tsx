@@ -35,6 +35,7 @@ import {
 } from '@renderer/features/settings/settings-dialog'
 import { SETTINGS_CORE_STYLES } from '@renderer/features/settings/settings-styles'
 import { currentLocale } from '@renderer/lib/i18n'
+import { isMac, isWindows } from '@renderer/lib/platform'
 import { usePersistentStyles } from '@renderer/lib/persistent-styles'
 import { guardMainNavigation, useUnsavedGuard } from '@renderer/stores/unsaved-guard'
 import { pluginSourceLabel } from './plugin-consent-model'
@@ -503,7 +504,18 @@ export default function PluginProfilesDialog({
         <SettingsDialogBody className="overflow-y-auto">
           {error && <ControlError error={t(`plugin.profiles.${error}`)} wrap />}
           {!view && error !== 'readError' && <PendingCard label={t('common:loading')} />}
-          {view?.locked && <ControlError error={t('plugin.profiles.unlock')} wrap />}
+          {view?.locked && (
+            <ControlError
+              error={t(
+                isMac
+                  ? 'plugin.profiles.unlock'
+                  : isWindows
+                    ? 'plugin.profiles.windowsStorage'
+                    : 'plugin.profiles.linuxStorage',
+              )}
+              wrap
+            />
+          )}
           {view && (
             <ProfileList
               view={view}

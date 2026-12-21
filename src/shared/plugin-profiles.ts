@@ -25,6 +25,7 @@ export type ProfileRequest =
   ProfileManage | { type: 'list'; template?: string } | { type: 'secret'; key: string }
 
 export interface ProfilePrompt {
+  requestId: string
   pluginId: string
   request: ProfileManage
 }
@@ -53,11 +54,17 @@ export interface ProfileView {
   settings: (PlatformSecret & { secretState: SecretState })[]
 }
 
+export interface ProfileBindings {
+  settings: Record<string, string>
+  templates: Record<string, string>
+}
+
 export interface ProfileOwner {
   pluginId: string
   title: string
   source: PluginSource
   epoch: string
+  bindings: ProfileBindings
   revision: string
   templates: PlatformProfile[]
   settings: PlatformSecret[]

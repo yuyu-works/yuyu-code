@@ -46,6 +46,7 @@ import {
   type ModelsHere,
 } from '@shared/yuyu/provider-choices'
 import { readJsonFile } from '../json-file'
+import { t } from '../i18n'
 import {
   folderScope,
   isUntouchedItem,
@@ -1981,6 +1982,18 @@ export class ConfigSyncManager {
               ),
             })
           : undefined
+      if (
+        domain === 'secrets' &&
+        itemId.startsWith('plugin-secret:') &&
+        applyResult?.upserts?.some(
+          (item) =>
+            item.domain === domain &&
+            item.itemId === itemId &&
+            (item.status === 'failed' || item.status === 'deferred'),
+        )
+      ) {
+        throw new Error(t('marketKeys.pluginConflict'))
+      }
       this.state.lamport = lamport
       this.state.items = items
       this.recordApplyOutcomes(batch.upserts, applyResult)

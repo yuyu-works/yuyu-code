@@ -2,8 +2,13 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { profileTargets, type ProfileOwner } from '@shared/plugin-profiles'
+import { profileTargets, type ProfilePrompt, type ProfileOwner } from '@shared/plugin-profiles'
 import type { PlatformProfile, PlatformSecret } from '@shared/plugin-platform'
+import { profileBindings } from '../agent-host/plugins/profile-policy'
+import { MarketKeys, marketKeysFile } from './market-keys'
+import { FakeSyncGateway } from './sync/fake-gateway'
+import { DesktopLocalSyncAdapter } from './sync/local-adapter'
+import { manager, pair, removeDevices, type TestDevice } from './sync/test-devices'
 import { PluginProfiles } from './plugin-profiles'
 import type { IdentityCipher } from './remote-identity'
 
@@ -37,10 +42,17 @@ const owner: ProfileOwner = {
   pluginId,
   source: { kind: 'kettu', id: 'sample' },
   epoch: 'first',
+  bindings: { templates: { images: 'images-1' }, settings: { token: 'token-1', local: 'local-1' } },
   revision: 'a',
   title: 'Sample',
   templates: [template],
   settings: [secret, { ...secret, key: 'local', access: 'read' }],
+}
+function updatePolicy(current: ProfileOwner, change: Partial<ProfileOwner>) {
+  const next = { ...current, ...change }
+  const policy = (o: ProfileOwner) => ({ profiles: o.templates, settings: o.settings })
+  next.bindings = profileBindings(policy(next), current.bindings, policy(current))
+  return next
 }
 const value = 'fixture-private-marker'
 const add = {
@@ -54,6 +66,7 @@ const add = {
 } as const
 const destination = 'https://images.example.com/root/v1/m1:draw'
 const roots: string[] = []
+afterEach(removeDevices)
 afterEach(async () => {
   for (const dir of roots.splice(0)) await rm(dir, { recursive: true, force: true })
 })
@@ -85,7 +98,7 @@ async function setup() {
       synced[key] = text
     }),
   }
-  const prompt = vi.fn(() => true)
+  const prompt = vi.fn<(event: ProfilePrompt) => boolean>(() => true)
   const create = (host = 'host') =>
     new PluginProfiles({ dir, host: async () => host, cipher, sync, prompt })
   const store = create()
@@ -97,7 +110,163 @@ async function setup() {
   return { dir, file, create, read, save, use, store, opened, secret, sync, synced, cipher, prompt }
 }
 
+const readableOwner: ProfileOwner = {
+  ...owner,
+  templates: [],
+  settings: [{ ...secret, key: 'local', access: 'read', sync: true }],
+}
+const change = (value: string) => ({ action: 'secret', key: 'local', consent: true, value })
+
+async function syncedStore(dir: string, cipher: IdentityCipher) {
+  const keys = await MarketKeys.load({
+    file: marketKeysFile(dir),
+    cipher,
+    plainTextAllowed: false,
+    servers: () => [],
+    changed: () => {},
+    log: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
+  })
+  const store = new PluginProfiles({
+    dir: join(dir, 'profiles'),
+    cipher,
+    host: async () => dir,
+    prompt: () => false,
+    sync: {
+      values: (id) => keys.pluginSecretsForSync()[id] ?? {},
+      write: (...args) => keys.setPluginSecret(...args),
+    },
+  })
+  store.activate([readableOwner])
+  const read = () => store.read(pluginId)
+  const save = async (text: string) => store.save(pluginId, (await read()).version, change(text))
+  const use = () => store.request(pluginId, { type: 'secret', key: 'local' })
+  const snapshot = () => keys.pluginSecretsForSync()
+  const apply = (pluginSecrets: ReturnType<typeof snapshot>) =>
+    keys.applySyncSecrets({ pluginSecrets })
+  return { keys, store, read, save, use, snapshot, apply, restart: () => syncedStore(dir, cipher) }
+}
+
+describe('synced profile fields', () => {
+  it.each(['open', 'publishing'] as const)(
+    'rejects a stale form when another device updates while %s',
+    async (phase) => {
+      const { dir, cipher } = await setup()
+      const local = await syncedStore(dir, cipher)
+      await local.save('first')
+      const remote = await syncedStore(join(dir, 'peer'), cipher)
+      await remote.apply(local.snapshot())
+      await remote.save('peer')
+      const form = await local.read()
+      const incoming = () => local.apply(remote.snapshot())
+      if (phase === 'open') await incoming()
+      else {
+        const encrypt = cipher.encrypt
+        cipher.encrypt = async (text) => {
+          cipher.encrypt = encrypt
+          await incoming()
+          return encrypt(text)
+        }
+      }
+      await expect(local.store.save(pluginId, form.version, change('stale'))).rejects.toThrow(
+        'Profiles unavailable',
+      )
+      expect(await (await local.restart()).use()).toBe('peer')
+    },
+  )
+
+  it('keeps the newest unread field through an older snapshot and restart', async () => {
+    const { dir, cipher } = await setup()
+    const local = await syncedStore(dir, cipher)
+    await local.save('first')
+    const peer = await syncedStore(join(dir, 'peer'), cipher)
+    await peer.apply(local.snapshot())
+    await peer.save('older')
+    const older = peer.snapshot()
+    await peer.save('newer')
+    await local.apply(peer.snapshot())
+    const reopened = await local.restart()
+    await reopened.apply(older)
+    expect(await (await reopened.restart()).use()).toBe('newer')
+  })
+
+  it.each(['older', 'newer'])(
+    'only resolves a remote profile conflict with a newer value, remote is %s',
+    async (age) => {
+      const gateway = new FakeSyncGateway()
+      const { a, b } = await pair(gateway)
+      const open = async (device: TestDevice, id: string) => {
+        const { cipher } = await setup()
+        const local = await syncedStore(device.dir, cipher)
+        const adapter = new DesktopLocalSyncAdapter({
+          userDataPath: device.dir,
+          settings: device.settings,
+          marketKeys: local.keys,
+        })
+        const sync = manager(device, gateway, id, { adapter, enabledDomains: ['secrets'] })
+        return { ...local, sync }
+      }
+      const left = await open(a, 'dev-a')
+      const right = await open(b, 'dev-b')
+      await left.save('initial')
+      await left.sync.sync()
+      await right.sync.sync()
+      expect(await right.use()).toBeNull()
+      // Advance the winning device twice, even when both writes share a clock tick.
+      const [first, last] = age === 'newer' ? ([right, left] as const) : ([left, right] as const)
+      await first.save('previous')
+      await last.save('replacement')
+      await last.save('latest')
+      await left.sync.sync()
+      const { conflicts } = await right.sync.sync()
+      expect(conflicts).toHaveLength(1)
+      if (age === 'newer') {
+        await right.sync.resolveConflict(conflicts[0]!.id, 'remote')
+        expect(await (await right.restart()).use()).toBe('latest')
+        expect(await right.sync.listConflicts()).toHaveLength(0)
+        return
+      }
+      await expect(right.sync.resolveConflict(conflicts[0]!.id, 'remote')).rejects.toThrow(
+        /plugin/i,
+      )
+      expect(await right.sync.listConflicts()).toHaveLength(1)
+      expect(await (await right.restart()).use()).toBe('latest')
+      await right.sync.resolveConflict(conflicts[0]!.id, 'local')
+      expect(await right.sync.listConflicts()).toHaveLength(0)
+    },
+  )
+})
+
 describe('profile boundaries', () => {
+  it('retains unrelated bindings across translation edits, policy changes and rollback', async () => {
+    const { save, store, read, use } = await setup()
+    const row = (await save()).rows[0]!
+    await save({ action: 'secret', key: 'local', value: 'private' })
+    const translated = updatePolicy(owner, {
+      source: { id: 'sample', kind: 'kettu' },
+      settings: owner.settings.map((s) => ({ ...s, title: { 'zh-CN': 'Key', en: 'Label' } })),
+    })
+    store.activate([translated])
+    expect((await read()).rows).toEqual([row])
+    expect(await use('local')).toBe('private')
+    const send = vi.fn()
+    const dispatch = await store.approve(pluginId, row.id, 1, 'draw', destination)
+    await dispatch(send)
+    expect(send).toHaveBeenCalledWith(destination, 'bearer', value)
+    const changed = updatePolicy(translated, { settings: [secret, ...readableOwner.settings] })
+    store.activate([changed])
+    expect(await use('local')).toBeNull()
+    expect((await read()).rows).toEqual([row])
+    const rollback = updatePolicy(changed, owner)
+    store.activate([rollback])
+    expect(await use('local')).toBeNull()
+    await save({ action: 'secret', key: 'local', value: 'second' })
+    store.activate([
+      updatePolicy(rollback, { templates: [{ ...template, auth: 'x-goog-api-key' }] }),
+    ])
+    expect((await read()).rows).toEqual([])
+    expect(await use('local')).toBe('second')
+  })
+
   it('does not accept a form opened before reactivation, including the first save', async () => {
     const { store, read } = await setup()
     const stale = await read()
@@ -202,7 +371,7 @@ describe('profile boundaries', () => {
       { templates: [{ ...template, auth: 'x-goog-api-key' as const }] },
       { templates: [{ ...template, secret: { ...secret, key: 'changed' } }] },
     ]) {
-      store.activate([{ ...owner, ...change }])
+      store.activate([updatePolicy(owner, change)])
       expect((await read()).rows).toEqual([])
     }
     const other = create('other')
@@ -308,14 +477,14 @@ describe('profile boundaries', () => {
       store.approve(pluginId, first.id, view.rows[0]!.revision, 'draw', destination),
     ).rejects.toThrow()
     store.activate([
-      { ...owner, templates: [{ ...template, secret: undefined, secretKey: 'token' }] },
+      updatePolicy(owner, { templates: [{ ...template, secret: undefined, secretKey: 'token' }] }),
     ])
     await save()
     await expect(save()).rejects.toThrow()
   })
 
-  it('requires consent and fresh input before resuming sync and rejects an earlier synced copy', async () => {
-    const { save, read, use, sync, synced, store } = await setup()
+  it('requires consent and fresh input before resuming sync', async () => {
+    const { save, read, use, sync, store } = await setup()
     const change = { action: 'secret', key: 'local', value }
     await save(change)
     expect(await use('local')).toBe(value)
@@ -328,23 +497,31 @@ describe('profile boundaries', () => {
     await expect(save({ ...change, value: '', consent: true })).rejects.toThrow()
     expect(sync.write).not.toHaveBeenCalled()
     await save({ ...change, value: 'fresh', consent: true })
-    expect(JSON.stringify(synced)).not.toContain(value)
+    expect(JSON.stringify(sync.values())).not.toContain(value)
     expect(await use('local')).toBe('fresh')
-    const earlier = { ...synced }
+
     store.activate([owner])
     store.activate([{ ...update, epoch: 'third' }])
     expect((await read()).settings[0]?.secretState).toBe('missing')
     await save({ ...change, value: 'new', consent: true })
     expect(await use('local')).toBe('new')
-    for (const key of Object.keys(synced)) delete synced[key]
-    Object.assign(synced, earlier)
-    expect(await use('local')).toBeNull()
+  })
+
+  it('keeps a fresh credential usable when an earlier copy arrives after a read', async () => {
+    const { dir, cipher } = await setup()
+    const local = await syncedStore(dir, cipher)
+    await local.save('earlier')
+    const earlier = local.snapshot()
+    await local.save('new')
+    expect(await local.use()).toBe('new')
+    await local.apply(earlier)
+    expect(await local.use()).toBe('new')
   })
 
   it('keeps a formerly referenced field missing after a readable redeclaration', async () => {
     const { store, save, use, read } = await setup()
     store.activate([
-      { ...owner, templates: [{ ...template, secret: undefined, secretKey: 'token' }] },
+      updatePolicy(owner, { templates: [{ ...template, secret: undefined, secretKey: 'token' }] }),
     ])
     await save()
     store.activate([{ ...owner, templates: [], settings: [{ ...secret, access: 'read' }] }])
@@ -353,6 +530,20 @@ describe('profile boundaries', () => {
     await expect(
       save({ action: 'secret', key: 'token', value: 'é'.repeat(4097) }),
     ).rejects.toThrow()
+  })
+
+  it('returns busy unless the renderer accepts the management prompt', async () => {
+    const { store, prompt } = await setup()
+    const manage = () =>
+      store.request(pluginId, { type: 'manage', action: 'add', template: 'images' })
+    let editing = false
+    prompt.mockImplementation(({ requestId }) => {
+      store.acknowledge(requestId, !editing)
+      editing = true
+      return true
+    })
+    await expect(manage()).resolves.toMatchObject({ pending: expect.any(String) })
+    await expect(manage()).resolves.toEqual({ busy: true })
   })
 
   it('rejects untrusted or stale management actions without invoking a prompt or writing', async () => {
