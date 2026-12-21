@@ -3,6 +3,8 @@
 // 通过同步注入通行门与心跳看门狗，严格保证同一时刻只有智能体或用户一方可操作网页。
 
 import type { SurfaceControl } from '@shared/control'
+import type { Locale } from '@shared/locale'
+import { locale as currentLocale, tForLocale } from '../i18n'
 
 export const EXTERNAL_CONTROL_BINDING = '__kettuExternalControl'
 export const EXTERNAL_ISOLATED_WORLD = 'kettu-external-control'
@@ -24,12 +26,62 @@ export interface ExternalOverlayState {
   theme?: 'light' | 'dark' | null
 }
 
+interface ExternalOverlayCopy {
+  defaultAgent: string
+  usingSuffix: string
+  takeOver: string
+  youPrefix: string
+  waitingSuffix: string
+  handBack: string
+  asksFallback: string
+  done: string
+  bubbleTitle: string
+  bubbleHint: string
+}
+
+function resolveOverlayLocale(locale?: string | null): Locale {
+  if (!locale) return currentLocale()
+  return locale.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en'
+}
+
+function buildOverlayCopy(
+  agentName: string,
+  locale?: string | null,
+): {
+  agentName: string
+  copy: ExternalOverlayCopy
+} {
+  const tr = tForLocale(resolveOverlayLocale(locale))
+  const defaultAgent = tr('browser.externalOverlay.defaultAgent')
+  const name = agentName || defaultAgent
+  return {
+    agentName: name,
+    copy: {
+      defaultAgent,
+      usingSuffix: tr('browser.externalOverlay.usingSuffix'),
+      takeOver: tr('browser.externalOverlay.takeOver'),
+      youPrefix: tr('browser.externalOverlay.youPrefix'),
+      waitingSuffix: tr('browser.externalOverlay.waitingSuffix', { name }),
+      handBack: tr('browser.externalOverlay.handBack'),
+      asksFallback: tr('browser.externalOverlay.asksFallback', { name }),
+      done: tr('browser.externalOverlay.done'),
+      bubbleTitle: tr('browser.externalOverlay.bubbleTitle', { name }),
+      bubbleHint: tr('browser.externalOverlay.bubbleHint'),
+    },
+  }
+}
+
 /**
- * 生成在 CDP 隔离世界中执行的自包含脚本，用于挂载/更新边缘光、全屏输入护盾、
- * 原地拦截气泡与底部控制胶囊。
+ * Builds the self-contained script executed inside the CDP isolated world to mount and update the
+ * edge glow, full-screen input shield, click-intercept bubble, and bottom control pill.
  */
 export function buildExternalOverlayScript(state: ExternalOverlayState): string {
-  const payload = JSON.stringify(state)
+  const resolved = buildOverlayCopy(state.agentName, state.locale)
+  const payload = JSON.stringify({
+    ...state,
+    agentName: resolved.agentName,
+    copy: resolved.copy,
+  })
   return `(() => {
     const nextState = ${payload};
     const HOST_ID = ${JSON.stringify(EXTERNAL_OVERLAY_HOST_ID)};
@@ -42,7 +94,14 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
 
     if (!globalThis.__kettuExternalOverlayInit) {
       globalThis.__kettuExternalOverlayInit = true;
-      let current = { kind: 'idle', agentName: 'Yuyu Code Agent', reason: '', locale: '', theme: null };
+      let current = {
+        kind: 'idle',
+        agentName: nextState.agentName,
+        reason: '',
+        locale: '',
+        theme: null,
+        copy: nextState.copy,
+      };
       let injectingDepth = 0;
       let lastHeartbeat = Date.now();
       let watchdogTimer = null;
@@ -92,38 +151,7 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
         send('overlay-conflict', { conflictingHostId: PEER_HOST_ID });
       };
 
-      const isZhLocale = () => {
-        const lang = String(current.locale || navigator.language || '').toLowerCase();
-        return lang.startsWith('zh');
-      };
-
-      const copy = () => {
-        const name = current.agentName || 'Yuyu Code Agent';
-        if (isZhLocale()) {
-          return {
-            usingSuffix: ' 正在操作此标签',
-            takeOver: '接管',
-            youPrefix: '你已接管',
-            waitingSuffix: ' · ' + name + ' 正在等待',
-            handBack: '交还',
-            asksFallback: name + ' 需要你完成这一步',
-            done: '完成',
-            bubbleTitle: name + ' 正在操作此标签',
-            bubbleHint: '页面已锁定，点「接管」后再操作',
-          };
-        }
-        return {
-          usingSuffix: ' is using this tab',
-          takeOver: 'Take over',
-          youPrefix: 'You took over',
-          waitingSuffix: ' · ' + name + ' is waiting',
-          handBack: 'Hand back',
-          asksFallback: name + ' asked you to finish this step',
-          done: 'Done',
-          bubbleTitle: name + ' is using this tab',
-          bubbleHint: 'Input is locked · Take over to interact',
-        };
-      };
+      const copy = () => current.copy;
 
       const isLocked = () => current.kind === 'agent' && injectingDepth === 0;
 
@@ -724,7 +752,7 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
         if (current.kind === 'agent') {
           refs.text.textContent = '';
           const b = document.createElement('b');
-          b.textContent = current.agentName || 'Yuyu Code Agent';
+          b.textContent = current.agentName || c.defaultAgent;
           refs.text.appendChild(b);
           refs.text.appendChild(document.createTextNode(c.usingSuffix));
           refs.btn.className = 'k-btn';

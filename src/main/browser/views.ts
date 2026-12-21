@@ -47,6 +47,7 @@ import type { ThemesState } from '@shared/themes'
 import { forwardedKey } from '../artifacts/guards'
 import { limitBroadcasts } from '../events'
 import { sendEvent } from '../events'
+import { t } from '../i18n'
 import { createLogger } from '../log'
 import { notifyWindowChildBlur, notifyWindowChildFocus } from '../window-focus'
 import type { AllowedSites } from '@shared/ipc'
@@ -3904,8 +3905,8 @@ export class BrowserViews {
   }
 
   private devtoolsTitleOf(tab: Tab): string {
-    const label = tab.lastTitle || this.urlOf(tab) || 'Browser'
-    return `DevTools - ${label}`
+    const label = tab.lastTitle || this.urlOf(tab) || t('browser.fallbackTitle')
+    return t('browser.devtoolsTitle', { label })
   }
 
   private syncDevToolsWindowTitle(tab: Tab): void {
@@ -4334,9 +4335,12 @@ export class BrowserViews {
     })
   }
 
-  /** The app's settings or themes changed: the overlay's page follows. */
+  /** The app's settings or themes changed: the overlay's page and DevTools window titles follow. */
   lookChanged(): void {
     this.overlay.lookChanged()
+    for (const tab of this.tabs.values()) {
+      this.syncDevToolsWindowTitle(tab)
+    }
   }
 
   /** Whether the user's clicks and keys on a tab are held back now: only the agent's, in turn, or read-only Bot work sessions. */
