@@ -1,0 +1,417 @@
+package com.anzhiyu.yuyucode.android.ui.bots
+
+import com.anzhiyu.yuyucode.kit.model.BotAvatarOutfit
+import com.anzhiyu.yuyucode.kit.model.BotAvatarPreset
+import com.anzhiyu.yuyucode.kit.model.BotAvatarSet
+import java.io.File
+import kotlin.math.abs
+import kotlin.random.Random
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class BotAvatarMotionTest {
+
+    /** Deterministic fake clock mirroring desktop `press.test.ts`. */
+    private class FakeClock : BotPressTimers {
+        private data class Task(var at: Long, val every: Long, val run: () -> Unit)
+
+        private var now = 0L
+        private var nextId = 1
+        private val tasks = LinkedHashMap<Int, Task>()
+
+        override fun setTimeout(delayMs: Long, action: () -> Unit): Int {
+            val id = nextId++
+            tasks[id] = Task(at = now + delayMs, every = 0L, run = action)
+            return id
+        }
+
+        override fun clearTimeout(id: Int) {
+            tasks.remove(id)
+        }
+
+        override fun setInterval(intervalMs: Long, action: () -> Unit): Int {
+            val id = nextId++
+            tasks[id] = Task(at = now + intervalMs, every = intervalMs, run = action)
+            return id
+        }
+
+        override fun clearInterval(id: Int) {
+            tasks.remove(id)
+        }
+
+        fun advance(ms: Long) {
+            val until = now + ms
+            while (true) {
+                val due = tasks.entries
+                    .filter { it.value.at <= until }
+                    .minByOrNull { it.value.at }
+                    ?: break
+                val (id, task) = due
+                now = task.at
+                if (task.every > 0L) {
+                    task.at += task.every
+                } else {
+                    tasks.remove(id)
+                }
+                task.run()
+            }
+            now = until
+        }
+
+        fun pendingCount(): Int = tasks.size
+    }
+
+    private fun repoRoot(): File {
+        var dir = File(System.getProperty("user.dir") ?: ".").canonicalFile
+        repeat(6) {
+            if (File(dir, "apps/android/app/src/main/assets/bot-figures.json").isFile) return dir
+            dir = dir.parentFile ?: return@repeat
+        }
+        error("Could not locate repository root from ${System.getProperty("user.dir")}")
+    }
+
+    @Test
+    fun `single tap pokes and three quick taps within 900ms trigger dizzy then reset`() {
+        val tracker = TapReactionTracker()
+
+        val first = tracker.recordTap(1000L)
+        assertEquals(FigureMove.POKE, first.move)
+        assertEquals(FigureMood.SURPRISED, first.mood)
+        assertEquals(POKE_MOOD_MS, first.moodDurationMs)
+
+        val second = tracker.recordTap(1350L)
+        assertEquals(FigureMove.POKE, second.move)
+        assertEquals(FigureMood.SURPRISED, second.mood)
+
+        val third = tracker.recordTap(1850L)
+        assertEquals(FigureMove.DIZZY, third.move)
+        assertEquals(FigureMood.DIZZY, third.mood)
+        assertEquals(DIZZY_MOOD_MS, third.moodDurationMs)
+
+        // Window cleared after dizzy so the 4th tap starts a fresh single poke.
+        val fourth = tracker.recordTap(1950L)
+        assertEquals(FigureMove.POKE, fourth.move)
+        assertEquals(FigureMood.SURPRISED, fourth.mood)
+
+        // Slow taps outside the 900ms window stay single pokes.
+        tracker.reset()
+        assertEquals(FigureMove.POKE, tracker.recordTap(0L).move)
+        assertEquals(FigureMove.POKE, tracker.recordTap(500L).move)
+        assertEquals(FigureMove.POKE, tracker.recordTap(1000L).move)
+        assertEquals(FigureMove.DIZZY, tracker.recordTap(1300L).move)
+    }
+
+    @Test
+    fun `hold pet controller ignores second finger, stops on release, and swallows trailing tap`() {
+        val clock = FakeClock()
+        var pets = 0
+        var beats = 0
+        var ends = 0
+        val press = HoldPetController(
+            onPet = { pets++ },
+            onBeat = { beats++ },
+            onEnd = { ends++ },
+            timers = clock,
+        )
+
+        // Early release before 480ms is not a pet and does not swallow a tap.
+        press.down(hearts = true)
+        clock.advance(HOLD_PET_MS - 100L)
+        assertFalse(press.isPetting)
+        assertFalse(press.up())
+        assertEquals(0, pets)
+        assertEquals(0, beats)
+        assertEquals(0, clock.pendingCount())
+
+        // Hold past 480ms enters pet mode and fires first heart beat.
+        press.down(hearts = true)
+        clock.advance(HOLD_PET_MS + 20L)
+        assertTrue(press.isPetting)
+        assertEquals(1, pets)
+        assertEquals(1, beats)
+        assertEquals(0, ends)
+
+        // Second finger down while petting must not start a duplicate beat timer.
+        press.down(hearts = true)
+        clock.advance(HOLD_PET_MS + 20L)
+        assertTrue(press.up())
+        assertFalse(press.up())
+        assertFalse(press.isPetting)
+        assertEquals(1, ends)
+
+        val beatsAtRelease = beats
+        clock.advance(HEART_BEAT_MS * 5L)
+        assertEquals(beatsAtRelease, beats)
+        assertEquals(1, pets)
+        assertEquals(0, clock.pendingCount())
+    }
+
+    @Test
+    fun `hold pet stops emitting hearts immediately when app or surface goes quiet`() {
+        val clock = FakeClock()
+        var quiet = false
+        var pets = 0
+        var beats = 0
+        var ends = 0
+        val press = HoldPetController(
+            onPet = { pets++ },
+            onBeat = { beats++ },
+            onEnd = { ends++ },
+            timers = clock,
+            isQuiet = { quiet },
+        )
+
+        press.down(hearts = true)
+        clock.advance(HOLD_PET_MS + HEART_BEAT_MS + 20L)
+        assertEquals(1, pets)
+        assertEquals(2, beats)
+
+        quiet = true
+        clock.advance(HEART_BEAT_MS * 4L)
+        assertEquals(1, pets)
+        assertEquals(2, beats)
+        assertEquals(1, ends)
+        assertFalse(press.isPetting)
+        assertEquals(0, clock.pendingCount())
+        // Releasing after going quiet still remembers it was a long press so no poke fires.
+        assertTrue(press.up())
+
+        // Holding while already quiet does not start a pet; once active again, hearts=false pets without beats.
+        press.down(hearts = true)
+        clock.advance(HOLD_PET_MS * 2L)
+        assertEquals(1, pets)
+        assertEquals(2, beats)
+
+        quiet = false
+        press.down(hearts = false)
+        clock.advance(HOLD_PET_MS + 20L)
+        assertEquals(2, pets)
+        assertEquals(2, beats)
+        assertTrue(press.up())
+    }
+
+    @Test
+    fun `move interruption replaces prior move without queuing and clears mood on state change or stop`() {
+        val tracker = MoveInterruptTracker()
+
+        val first = tracker.triggerMove(FigureMove.POKE)
+        assertEquals(FigureMove.POKE, first.activeMove)
+        assertEquals(1L, first.moveGeneration)
+
+        val second = tracker.triggerMove(FigureMove.DIZZY)
+        assertEquals(FigureMove.DIZZY, second.activeMove)
+        assertEquals(2L, second.moveGeneration)
+
+        // Late completion from the interrupted move must not clear the newer move.
+        val afterStaleFinish = tracker.clearMoveIfCurrent(first.moveGeneration)
+        assertEquals(FigureMove.DIZZY, afterStaleFinish.activeMove)
+
+        val withMood = tracker.setMood(FigureMood.DIZZY)
+        assertEquals(FigureMood.DIZZY, withMood.mood)
+
+        // State change ends active reaction mood immediately.
+        val afterStateChange = tracker.onStateChanged()
+        assertNull(afterStateChange.mood)
+
+        // PET stays active until explicitly cleared or stopped.
+        val pet = tracker.triggerMove(FigureMove.PET)
+        assertEquals(FigureMove.PET, tracker.clearMoveIfCurrent(pet.moveGeneration).activeMove)
+
+        val stopped = tracker.onMotionStopped()
+        assertNull(stopped.activeMove)
+        assertNull(stopped.mood)
+        assertTrue(stopped.moveGeneration > pet.moveGeneration)
+    }
+
+    @Test
+    fun `size thresholds, list restraint, visibility, and reduced motion gate every motion layer`() {
+        // Reduced motion / Remove animations turns everything off.
+        assertFalse(isMotionAllowed(motionDurationScale = 0f, animatorDurationScale = 1f))
+        assertFalse(isMotionAllowed(motionDurationScale = null, animatorDurationScale = 0f))
+        assertFalse(isMotionAllowed(motionDurationScale = 1f, animatorDurationScale = 1f, transitionAnimationScale = 0f, windowAnimationScale = 0f))
+        assertFalse(isMotionAllowed(motionDurationScale = 1f, animatorDurationScale = 1f, removeAnimationsEnabled = true))
+        assertTrue(isMotionAllowed(motionDurationScale = 1f, animatorDurationScale = 1f))
+
+        // List restraint: ONLY WORKING and NEEDS animate in lists; idle/paused/unread/done stay static.
+        for (set in BotAvatarSet.entries) {
+            assertTrue(allowsContinuousLoop(set, FigureState.WORKING, BotAvatarMotionMode.LIST, 44f, true, true))
+            assertTrue(allowsContinuousLoop(set, FigureState.NEEDS, BotAvatarMotionMode.LIST, 44f, true, true))
+            assertFalse(allowsContinuousLoop(set, FigureState.IDLE, BotAvatarMotionMode.LIST, 44f, true, true))
+            assertFalse(allowsContinuousLoop(set, FigureState.PAUSED, BotAvatarMotionMode.LIST, 44f, true, true))
+            assertFalse(allowsContinuousLoop(set, FigureState.UNREAD, BotAvatarMotionMode.LIST, 44f, true, true))
+            assertFalse(allowsContinuousLoop(set, FigureState.DONE, BotAvatarMotionMode.LIST, 44f, true, true))
+        }
+        assertTrue(allowsStateTransition(FigureState.WORKING, BotAvatarMotionMode.LIST, 44f, true, true))
+        assertTrue(allowsStateTransition(FigureState.NEEDS, BotAvatarMotionMode.LIST, 44f, true, true))
+        assertFalse(allowsStateTransition(FigureState.IDLE, BotAvatarMotionMode.LIST, 44f, true, true))
+        assertFalse(allowsStateTransition(FigureState.DONE, BotAvatarMotionMode.LIST, 44f, true, true))
+        assertFalse(allowsParticles(BotAvatarMotionMode.LIST, 54f, true, true))
+        assertFalse(allowsIdleBehavior(FigureState.IDLE, BotAvatarMotionMode.LIST, 54f, true, true))
+
+        // Size thresholds on HERO surface:
+        // < 20dp: no loop, no transitions, no interaction.
+        assertFalse(allowsContinuousLoop(BotAvatarSet.GEO, FigureState.IDLE, BotAvatarMotionMode.HERO, 18f, true, true))
+        assertFalse(allowsStateTransition(FigureState.DONE, BotAvatarMotionMode.HERO, 18f, true, true))
+        assertFalse(allowsInteraction(interactive = true, BotAvatarMotionMode.HERO, 18f, true))
+
+        // <= 30dp: no confetti/hearts, no idle fidgets.
+        assertFalse(allowsParticles(BotAvatarMotionMode.HERO, 30f, true, true))
+        assertTrue(allowsParticles(BotAvatarMotionMode.HERO, 32f, true, true))
+
+        // < 38dp: no idle fidgets; >= 38dp: idle fidgets allowed in IDLE/WORKING/DONE/UNREAD, NEVER NEEDS/PAUSED.
+        assertFalse(allowsIdleBehavior(FigureState.IDLE, BotAvatarMotionMode.HERO, 36f, true, true))
+        assertTrue(allowsIdleBehavior(FigureState.IDLE, BotAvatarMotionMode.HERO, 38f, true, true))
+        assertTrue(allowsIdleBehavior(FigureState.WORKING, BotAvatarMotionMode.HERO, 54f, true, true))
+        assertTrue(allowsIdleBehavior(FigureState.DONE, BotAvatarMotionMode.HERO, 54f, true, true))
+        assertFalse(allowsIdleBehavior(FigureState.NEEDS, BotAvatarMotionMode.HERO, 64f, true, true))
+        assertFalse(allowsIdleBehavior(FigureState.PAUSED, BotAvatarMotionMode.HERO, 64f, true, true))
+
+        // Off-screen / backgrounded (`isVisible = false`) pauses all motion.
+        assertFalse(allowsContinuousLoop(BotAvatarSet.GEO, FigureState.WORKING, BotAvatarMotionMode.HERO, 64f, true, false))
+        assertFalse(allowsStateTransition(FigureState.WORKING, BotAvatarMotionMode.HERO, 64f, true, false))
+        assertFalse(allowsParticles(BotAvatarMotionMode.HERO, 64f, true, false))
+        assertFalse(allowsIdleBehavior(FigureState.IDLE, BotAvatarMotionMode.HERO, 64f, true, false))
+
+        // Reduced motion disables all motion and interactions.
+        assertFalse(allowsContinuousLoop(BotAvatarSet.BLOB, FigureState.WORKING, BotAvatarMotionMode.HERO, 64f, false, true))
+        assertFalse(allowsInteraction(interactive = true, BotAvatarMotionMode.HERO, 64f, false))
+    }
+
+    @Test
+    fun `personalities produce distinct springy vs plush curves and flip plush on done`() {
+        val geo = personalityFor(BotAvatarSet.GEO)
+        val blob = personalityFor(BotAvatarSet.BLOB)
+
+        assertTrue(blob.squash > geo.squash)
+        assertTrue(blob.up < geo.up)
+        assertTrue(blob.durationScale > geo.durationScale)
+        assertFalse(geo.flipOnDone)
+        assertTrue(blob.flipOnDone)
+        assertTrue(moveDurationMs(FigureMove.ENTER_DONE, blob) > moveDurationMs(FigureMove.ENTER_DONE, geo))
+
+        // All five state-entry transitions exist and return to neutral scale/translation at t=0 and t=1.
+        for (state in listOf(FigureState.IDLE, FigureState.WORKING, FigureState.NEEDS, FigureState.PAUSED, FigureState.DONE)) {
+            val move = enterMoveFor(state)
+            assertNotNull(move)
+            for (personality in listOf(geo, blob)) {
+                val start = evaluateMoveTransform(move!!, personality, 0f)
+                val end = evaluateMoveTransform(move, personality, 1f)
+                assertEquals(0f, start.translationYFraction, 1e-4f)
+                assertEquals(1f, start.scaleX, 1e-4f)
+                assertEquals(1f, start.scaleY, 1e-4f)
+                assertEquals(0f, end.translationYFraction, 1e-4f)
+                assertEquals(1f, end.scaleX, 1e-4f)
+                assertEquals(1f, end.scaleY, 1e-4f)
+            }
+        }
+        assertNull(enterMoveFor(FigureState.UNREAD))
+
+        // Plush flips over on ENTER_DONE (-180 -> -360), while geometric tilts (-8 -> +4 -> 0).
+        val geoDonePeak = evaluateMoveTransform(FigureMove.ENTER_DONE, geo, 0.42f)
+        val blobDonePeak = evaluateMoveTransform(FigureMove.ENTER_DONE, blob, 0.42f)
+        assertEquals(-8f, geoDonePeak.rotationDeg, 1e-3f)
+        assertEquals(-180f, blobDonePeak.rotationDeg, 1e-3f)
+        assertNotEquals(geoDonePeak.scaleX, blobDonePeak.scaleX)
+
+        // Double blink dips twice to 0.08 and recovers cleanly to 1.0.
+        assertEquals(1f, evaluateBlinkScaleY(0f, doubleBlink = true), 1e-4f)
+        assertEquals(0.08f, evaluateBlinkScaleY(0.2f, doubleBlink = true), 1e-4f)
+        assertEquals(1f, evaluateBlinkScaleY(0.4f, doubleBlink = true), 1e-4f)
+        assertEquals(0.08f, evaluateBlinkScaleY(0.6f, doubleBlink = true), 1e-4f)
+        assertEquals(1f, evaluateBlinkScaleY(1f, doubleBlink = true), 1e-4f)
+    }
+
+    @Test
+    fun `particle bursts emit 16 confetti or 3 hearts and expire cleanly`() {
+        var id = 1L
+        val rng = Random(42)
+        val confetti = createConfettiBurst(nowMs = 1000L, nextId = { id++ }, random = rng)
+        val hearts = createHeartBurst(nowMs = 2000L, nextId = { id++ }, random = rng)
+
+        assertEquals(16, confetti.size)
+        assertEquals(3, hearts.size)
+
+        val midHeart = evaluateParticle(hearts[0], nowMs = 2000L + hearts[0].durationMs / 2)
+        assertNotNull(midHeart)
+        assertTrue(midHeart!!.yFraction < hearts[0].startYFraction)
+        assertTrue(midHeart.alpha in 0.01f..0.99f)
+        assertNull(evaluateParticle(hearts[0], nowMs = 2000L + hearts[0].durationMs))
+
+        val midConfetti = evaluateParticle(confetti[0], nowMs = 1000L + confetti[0].durationMs / 2)
+        assertNotNull(midConfetti)
+        assertTrue(abs(midConfetti!!.xFraction - confetti[0].startXFraction) > 0f || abs(midConfetti.yFraction - confetti[0].startYFraction) > 0f)
+        assertNull(evaluateParticle(confetti[0], nowMs = 1000L + confetti[0].durationMs))
+    }
+
+    @Test
+    fun `bot figures asset eye layers match every geometric preset, state, outfit, and size`() {
+        val asset = File(repoRoot(), "apps/android/app/src/main/assets/bot-figures.json")
+        val root = Json.parseToJsonElement(asset.readText()) as JsonObject
+        val layers = root["layers"] as JsonArray
+        val figures = root["figures"] as JsonObject
+
+        // Verify JSON eye-layer signature matches our runtime classifier across all 648 figures
+        // without relying on Android Path creation on JVM.
+        fun isEyeLayerJson(ops: JsonArray): Boolean {
+            if (ops.isEmpty()) return false
+            val first = ops[0] as JsonObject
+            val f0 = (first["f"] as? JsonPrimitive)?.content
+            val s0 = (first["s"] as? JsonPrimitive)?.content
+            val c0 = first["c"] != null
+            if ((ops.size == 3 || ops.size == 5) && f0 == "#fffcf4" && c0) {
+                val o1 = ops[1] as JsonObject
+                val o2 = ops[2] as JsonObject
+                return (o1["f"] as? JsonPrimitive)?.content == "#18161d" && o1["c"] != null &&
+                    (o2["f"] as? JsonPrimitive)?.content == "#fffcf4" && o2["c"] != null
+            }
+            if (ops.size == 2 && f0 == "#fffcf4" && c0) {
+                val o1 = ops[1] as JsonObject
+                return (o1["f"] as? JsonPrimitive)?.content == "#18161d" && o1["c"] != null
+            }
+            if (ops.size == 1 && f0 == null && s0 == "#18161d" &&
+                (first["cap"] as? JsonPrimitive)?.content == "round" &&
+                ((first["w"] as? JsonPrimitive)?.doubleOrNull ?: 0.0) >= 9.0
+            ) {
+                return true
+            }
+            return false
+        }
+
+        for (preset in BotAvatarPreset.ALL_PRESETS) {
+            val expectedEyes = geoEyeRigsFor(preset).size
+            assertTrue(expectedEyes in 1..3)
+            val plushRig = plushFaceRigFor(preset)
+            assertTrue(plushRig.gap > 0f)
+
+            for (state in FigureState.entries) {
+                for (size in listOf("l", "s")) {
+                    val outfits = if (size == "l") BotAvatarOutfit.entries else listOf(BotAvatarOutfit.NONE)
+                    for (outfit in outfits) {
+                        val key = "geo/${preset.animalName}/${state.id}/${outfit.rawValue}/$size"
+                        val entry = figures[key] as JsonObject
+                        val figLayers = entry["fig"] as JsonArray
+                        val eyeCount = figLayers.count { idxEl ->
+                            val idx = (idxEl as JsonPrimitive).intOrNull!!
+                            isEyeLayerJson(layers[idx] as JsonArray)
+                        }
+                        assertEquals(expectedEyes, eyeCount, "Eye layer mismatch for $key")
+                    }
+                    val blobKey = "blob/${preset.animalName}/${state.id}/none/$size"
+                    val blobEntry = figures[blobKey] as JsonObject
+                    assertEquals(3, (blobEntry["fig"] as JsonArray).size, "Plush layer count mismatch for $blobKey")
+                }
+            }
+        }
+    }
+}

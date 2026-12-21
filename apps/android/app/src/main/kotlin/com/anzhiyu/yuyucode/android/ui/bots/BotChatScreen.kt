@@ -3127,6 +3127,8 @@ private fun BotEmptyChatView(
             showStatusDot = true,
             isPrivate = bot.isPrivate,
             offline = !isOnline,
+            motionMode = BotAvatarMotionMode.HERO,
+            interactive = true,
         )
         Text(
             text = if (isSoleEmptyChat) bot.name else YuyuStrings.tf("New chat with %@", bot.name),

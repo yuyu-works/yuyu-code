@@ -305,6 +305,8 @@ fun BotAvatarPickerSheet(
                         size = 88.dp,
                         botId = botId,
                         host = host,
+                        motionMode = BotAvatarMotionMode.HERO,
+                        interactive = true,
                     )
                 }
             }
@@ -379,6 +381,7 @@ fun BotAvatarPickerSheet(
                                                 avatar = look.copy(preset = item),
                                                 name = item.displayLabel(look.drawnSet),
                                                 size = 44.dp,
+                                                motionMode = BotAvatarMotionMode.STATIC,
                                             )
                                             Text(
                                                 text = item.displayLabel(look.drawnSet),

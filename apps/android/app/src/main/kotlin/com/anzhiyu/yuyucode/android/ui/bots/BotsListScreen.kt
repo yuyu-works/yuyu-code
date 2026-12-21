@@ -781,6 +781,8 @@ private fun BotsEmptyState(
                 avatar = BotAvatar.Preset(BotAvatarPreset.Owl, BotAvatarPalette.INDIGO),
                 name = BotAvatarPreset.Owl.displayLabel(),
                 size = 46.dp,
+                motionMode = BotAvatarMotionMode.HERO,
+                interactive = true,
                 modifier = Modifier
                     .offset(x = (-42).dp)
                     .alpha(0.92f),
@@ -789,6 +791,8 @@ private fun BotsEmptyState(
                 avatar = BotAvatar.Preset(BotAvatarPreset.Sentinel, BotAvatarPalette.AMBER),
                 name = BotAvatarPreset.Penguin.displayLabel(),
                 size = 46.dp,
+                motionMode = BotAvatarMotionMode.HERO,
+                interactive = true,
                 modifier = Modifier
                     .offset(x = 42.dp)
                     .alpha(0.92f),
@@ -796,14 +800,15 @@ private fun BotsEmptyState(
             Box(
                 modifier = Modifier
                     .zIndex(2f)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(colors.app)
+                    .background(colors.app, RoundedCornerShape(20.dp))
                     .padding(3.dp),
             ) {
                 BotAvatarView(
                     avatar = BotAvatar.Preset(BotAvatarPreset.Architect, BotAvatarPalette.FOX),
                     name = BotAvatarPreset.Fox.displayLabel(),
                     size = 64.dp,
+                    motionMode = BotAvatarMotionMode.HERO,
+                    interactive = true,
                 )
             }
         }
