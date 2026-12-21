@@ -131,3 +131,34 @@ test('report native failure once and release a late JPEG after surface loss', as
   assert.equal(video.decoderQueueDepth(), 0);
   video.close();
 });
+
+test('display changes wait for a rendered frame and discard old native and JPEG work', async () => {
+  const { video, events, status, tick } = harness();
+  video.onSurfaceCreated('1');
+  video.submit(packet('config'));
+  video.submit(packet('key'));
+  tick();
+  let visible = 0;
+  video.resetDisplay(() => visible++);
+  assert.ok(events.includes('close 1'));
+  status.rendered = 0;
+  video.submit(packet('config'));
+  video.submit(packet('key'));
+  tick();
+  assert.equal(visible, 0);
+  status.rendered = 1;
+  tick();
+  tick();
+  assert.equal(visible, 1);
+  video.submit(packet('jpeg', 2));
+  video.resetDisplay(() => visible++);
+  await setImmediate();
+  assert.equal(visible, 1);
+  video.submit(packet('jpeg', 9));
+  await setImmediate();
+  assert.equal(visible, 1);
+  video.submit(packet('jpeg', 3));
+  await setImmediate();
+  assert.equal(visible, 2);
+  video.close();
+});

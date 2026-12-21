@@ -102,7 +102,8 @@ struct DesktopStage {
     const output: DesktopOutput = {
       update: (state: DesktopViewState): void => {
         if (!this.visible) return;
-        if (this.info.screen !== state.screen || (this.info.control && !state.control)) {
+        if (this.info.screen !== state.screen || (this.info.control && !state.control) ||
+          (this.info.phase === 'live' && state.phase === 'opening')) {
           this.ime = false;
           this.clearModifiers();
           this.resetId++;
@@ -118,6 +119,7 @@ struct DesktopStage {
         this.cursorVisible = visible;
       },
       video: (packet: RemoteDesktopVideoPacket): void => this.video.submit(packet),
+      resetDisplay: (presented: () => void): void => this.video.resetDisplay(presented),
       depth: (): number => this.video.decoderQueueDepth(),
       nowMs: (): number => systemDateTime.getUptime(systemDateTime.TimeType.STARTUP),
     };
