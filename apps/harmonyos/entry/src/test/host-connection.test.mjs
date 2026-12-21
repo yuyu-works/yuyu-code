@@ -263,6 +263,7 @@ function storeFixture() {
     signedList: () => ({ key: 'fixture', payload: 'fixture', signature: 'fixture' }),
     preferredRegions: () => ['main'],
     accountChanged() { notices.push(['accountChanged']); },
+    networkChanged() { notices.push(['networkChanged']); },
     dialed(origin, attempt) { notices.push(['dialed', origin, attempt]); },
     async registerOwnRelays(relays) { notices.push(['own', relays]); },
     async adoptHostOwn(id, raw) { notices.push(['hostOwn', id, raw]); },
@@ -804,6 +805,8 @@ test('computer UI uses connection states, reasons and account recovery controls'
 
 test('accountChanged wakes relayRegions, empty relay.prefer is suppressed, and relay.own notifies after adoption', async () => {
   const f = storeFixture();
+  f.store.networkChanged(true);
+  assert.equal(f.notices.some(notice => notice[0] === 'networkChanged'), true);
   f.store.accountChanged();
   assert.equal(f.notices.some(notice => notice[0] === 'accountChanged'), true);
   const link = f.store.newLink('host');

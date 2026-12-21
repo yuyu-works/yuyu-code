@@ -6696,6 +6696,9 @@ export class AppStore {
 
   networkChanged(cellularOnly: boolean): void {
     this.cellularOnly = cellularOnly;
+    if (typeof relayRegions.networkChanged === 'function') {
+      relayRegions.networkChanged();
+    }
     for (const link of this.connections.values()) link.networkChanged(cellularOnly);
     if (this.foreground) void this.refreshDevices();
   }

@@ -440,6 +440,9 @@ export struct SettingsPage {
   }
 
   onSubPageChanged(): void {
+    if (this.effectiveSubPage() !== 'connection' && this.refreshingConnection) {
+      this.refreshingConnection = false;
+    }
     if (this.effectiveSubPage() === 'about') {
       void appUpdateStore.checkForUpdates(false, true);
     }

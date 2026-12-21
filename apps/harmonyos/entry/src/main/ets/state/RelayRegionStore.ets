@@ -9,12 +9,13 @@ import { http } from '@kit.NetworkKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import {
-  AccountHostRelay, COLD_START_REGIONS, decodeBase64Url, effectiveRtt, EffectiveRelayPolicy, failurePenalty,
+  AccountHostRelay, CancelSignal, COLD_START_REGIONS, decodeBase64Url, effectiveRtt, EffectiveRelayPolicy, failurePenalty,
   effectiveHostRelayPreference, effectiveRelayPreference,
   fastestRegions, HostLegRegion, HostRelay, HostRelayRoutePreference, hostOwnRelays, isIpHost, isOwnRelay,
-  ListedRegion, localizedRegionName, MAX_FORWARDED_SIGNED_LISTS, measureRoundTrips, normalizeHostRelayRoute,
+  ListedRegion, localizedRegionName, MAX_FORWARDED_SIGNED_LISTS, normalizeHostRelayRoute,
   officialRelayUrls, parseRelayPreference, ownRelayEndpoint, OwnRelayEndpoint, parseHttpOrigin, parseRelayInfo,
-  parseRelayOwnMessage, PathTimes, PREFERRED_REGIONS, RelayAttempt, RelayEndpoint, RelayGroup, RelayOwnEndpoint,
+  parseRelayOwnMessage, PathTimes, PREFERRED_REGIONS, RelayAttempt, RelayEndpoint, RelayGroup, RelayMeasureRecord,
+  RelayMeasureScheduler, RelayMeasureTarget, RelayOwnEndpoint,
   RelayPolicy, parseRegionCache, parseRelayRegionsMessage, parseSignedRegionList, rankedEndpoints, REGIONS_FEATURE,
   RELAY_TOKENS_FEATURE, regionGroupOf, relayRegionLabel, relaySlotTierIndex, resolveEffectiveRelayPolicy,
   ResolveRelayOptions, trustedRelay, RegionList, RegionListCache, REGION_TIMING, regionListRegionById,
@@ -88,17 +89,6 @@ interface RegisteredHostRelay {
   usesOfficial: boolean;
 }
 
-interface MeasuredTime {
-  rtt: number | null;
-  at: number;
-}
-
-interface MeasureTarget {
-  origin: string;
-  pin: string | null;
-  own: boolean;
-}
-
 interface DiscoveryCandidate {
   url: string;
   pin?: string;
@@ -163,7 +153,7 @@ class RelayRegionStore {
   private list: RegionList | null = null;
   private serial: number = -1;
   private etag: string | null = null;
-  private times: Map<string, MeasuredTime> = new Map();
+  private times: Map<string, RelayMeasureRecord> = new Map();
   private drainedUntil: Map<string, number> = new Map();
   private readonly failureTracker: PathTimes = new PathTimes((): number => this.now());
   private legsByHost: Map<string, HostLegRegion[]> = new Map();
@@ -179,7 +169,7 @@ class RelayRegionStore {
   private hostOwns: Map<string, RelayOwnEndpoint[]> = new Map();
   private hostGroups: Map<string, RelayGroup[]> = new Map();
   private hostPolicies: Map<string, RelayPolicy> = new Map();
-  private ownTimes: Map<string, MeasuredTime> = new Map();
+  private ownTimes: Map<string, RelayMeasureRecord> = new Map();
   private relayTokensFeature: boolean | null = null;
   private regionsFeature: boolean | null = null;
   private featuresAt: number | null = null;
@@ -190,10 +180,21 @@ class RelayRegionStore {
   private refreshing: Promise<void> | null = null;
   private loading: Promise<void> = Promise.resolve();
   private initialized: boolean = false;
-  private measuring: Promise<void> | null = null;
   private manualMeasurement: Promise<void> | null = null;
-  private pendingMeasurements: Map<string, MeasureTarget> = new Map();
-  private measuringOrigins: Set<string> = new Set();
+  private manualMeasurementToken: number = 0;
+  private manualCancelResolve: (() => void) | null = null;
+  private lastOfficialSession: number = -1;
+  private readonly measureScheduler: RelayMeasureScheduler = new RelayMeasureScheduler({
+    now: (): number => this.now(),
+    canMeasure: (target: RelayMeasureTarget): boolean => this.canMeasure(target),
+    lastMeasured: (target: RelayMeasureTarget): RelayMeasureRecord | undefined =>
+      (target.own ? this.ownTimes : this.times).get(target.origin),
+    probe: (target: RelayMeasureTarget, signal: CancelSignal): Promise<number | null> =>
+      this.ping(target.origin, target.pin, signal),
+    record: (target: RelayMeasureTarget, rtt: number | null, at: number): void =>
+      this.recordMeasurement(target, rtt, at),
+    onMeasuringChange: (): void => this.publish(),
+  });
   relayOn: boolean = true;
   officialOnly: boolean = false;
   private readonly rdListeners: Set<() => void> = new Set();
@@ -375,11 +376,43 @@ class RelayRegionStore {
     this.rd.sync();
     if (foreground) {
       void this.tick();
+    } else {
+      this.cancelMeasurements();
     }
+  }
+
+  /** Cancels in-flight relay probes on network switches so stale sockets never block retries. */
+  networkChanged(): void {
+    this.cancelMeasurements();
+  }
+
+  /** Cancels any pending or active speed test and clears in-flight state immediately. */
+  cancelMeasurements(): void {
+    const hadManual = this.manualMeasurement !== null;
+    const cancelResolve = this.manualCancelResolve;
+    this.manualMeasurementToken++;
+    this.manualMeasurement = null;
+    this.manualCancelResolve = null;
+    const cancelledScheduler = this.measureScheduler.cancel();
+    if (cancelResolve !== null) {
+      cancelResolve();
+    }
+    if (hadManual && !cancelledScheduler) {
+      this.publish();
+    }
+  }
+
+  private cancelOfficialMeasurements(): void {
+    this.measureScheduler.cancelWhere((target: RelayMeasureTarget): boolean => !target.own);
   }
 
   /** Syncs official relay activity when the user signs in, switches account, or signs out. */
   accountChanged(): void {
+    const generation = accountSession.sessionGeneration;
+    if (!this.officialActive() || (this.lastOfficialSession !== -1 && this.lastOfficialSession !== generation)) {
+      this.cancelOfficialMeasurements();
+    }
+    this.lastOfficialSession = generation;
     this.rd.sync();
     this.publish();
     if (this.officialActive() && this.foreground) {
@@ -392,6 +425,9 @@ class RelayRegionStore {
       return;
     }
     this.relayOn = on;
+    if (!on) {
+      this.cancelOfficialMeasurements();
+    }
     this.rd.sync();
     this.writePref(KEY_RELAY_ON, on);
     this.publish();
@@ -1583,17 +1619,33 @@ class RelayRegionStore {
       return;
     }
     await this.loading;
+    const epoch = this.measureScheduler.currentEpoch;
+    if (!this.foreground) {
+      return;
+    }
     if (this.officialActive()) {
       await this.refreshRelayFeatures();
+      if (!this.foreground || this.measureScheduler.currentEpoch !== epoch) {
+        return;
+      }
       // Hold a scoped relay token while foregrounded so regional/pinned nodes and relay.prefer work immediately.
       await this.ensureRelayToken();
+      if (!this.foreground || this.measureScheduler.currentEpoch !== epoch) {
+        return;
+      }
       const now = this.now();
       const due = (this.lastListSuccess === null || now - this.lastListSuccess >= REGION_TIMING.check) &&
         (this.lastListAttempt === null || now - this.lastListAttempt >= REGION_TIMING.retryGap);
       if (due) {
         await this.refreshList();
       }
+      if (!this.foreground || this.measureScheduler.currentEpoch !== epoch) {
+        return;
+      }
       await this.measureStale();
+    }
+    if (!this.foreground || this.measureScheduler.currentEpoch !== epoch) {
+      return;
     }
     await this.measureOwn();
   }
@@ -1766,7 +1818,11 @@ class RelayRegionStore {
     this.publish();
     if (changed && this.manualMeasurement === null) {
       const measurement = this.measureOrigins(this.measurableOrigins(), true);
-      if (!read?.viewer) await measurement;
+      if (!read?.viewer) {
+        await measurement;
+      } else {
+        void measurement.catch((): void => {});
+      }
     }
     return !read?.viewer || authorized;
   }
@@ -1884,19 +1940,45 @@ class RelayRegionStore {
     if (this.manualMeasurement !== null) {
       return this.manualMeasurement;
     }
-    this.manualMeasurement = this.refreshAndMeasure();
+    const manualToken = ++this.manualMeasurementToken;
+    const epoch = this.measureScheduler.currentEpoch;
+    let cancelResolve: (() => void) | null = null;
+    const cancelled = new Promise<void>((resolve): void => {
+      cancelResolve = resolve;
+    });
+    const run = this.refreshAndMeasure(manualToken, epoch);
+    // Avoid unhandled rejection if a cancelled run later throws after measureAll() settled.
+    void run.catch((): void => {});
+    const tracked = Promise.race([run, cancelled]);
+    this.manualMeasurement = tracked;
+    this.manualCancelResolve = cancelResolve;
     this.publish();
     try {
-      await this.manualMeasurement;
+      await tracked;
     } finally {
-      this.manualMeasurement = null;
-      this.publish();
+      if (this.manualMeasurementToken === manualToken) {
+        this.manualMeasurement = null;
+        this.manualCancelResolve = null;
+        this.publish();
+      }
     }
   }
 
-  private async refreshAndMeasure(): Promise<void> {
+  private isManualCurrent(manualToken: number, epoch: number): boolean {
+    return this.foreground &&
+      this.manualMeasurementToken === manualToken &&
+      this.measureScheduler.currentEpoch === epoch;
+  }
+
+  private async refreshAndMeasure(manualToken: number, epoch: number): Promise<void> {
     await this.refreshList();
+    if (!this.isManualCurrent(manualToken, epoch)) {
+      return;
+    }
     await this.measureOrigins(this.measurableOrigins(), true);
+    if (!this.isManualCurrent(manualToken, epoch)) {
+      return;
+    }
     await this.measureOwn(true);
   }
 
@@ -1939,71 +2021,45 @@ class RelayRegionStore {
   }
 
   private async measureOrigins(origins: string[], all: boolean = false): Promise<void> {
-    await this.measureTargets(origins.map((origin: string): MeasureTarget => ({
+    await this.measureTargets(origins.map((origin: string): RelayMeasureTarget => ({
       origin, pin: this.officialPinOf(origin), own: false,
     })), all);
   }
 
   private async measureOwn(all: boolean = false): Promise<void> {
-    await this.measureTargets(Array.from(this.ownRelays.values()).map((own: OwnRelayEndpoint): MeasureTarget => ({
+    await this.measureTargets(Array.from(this.ownRelays.values()).map((own: OwnRelayEndpoint): RelayMeasureTarget => ({
       origin: own.url, pin: own.pin ?? null, own: true,
     })), all);
   }
 
-  private canMeasure(target: MeasureTarget): boolean {
+  private canMeasure(target: RelayMeasureTarget): boolean {
     return this.foreground && (target.own || (this.officialActive() && this.officialPinOf(target.origin) === target.pin));
   }
 
-  private async measureTargets(targets: MeasureTarget[], all: boolean): Promise<void> {
-    const now = this.now();
-    for (const target of targets) {
-      const key = `${target.own ? 'own' : 'official'}:${target.origin}:${target.pin ?? ''}`;
-      const measured = (target.own ? this.ownTimes : this.times).get(target.origin);
-      const gap = measured?.rtt === null ? REGION_TIMING.retryMeasure : REGION_TIMING.measureEvery;
-      if (this.canMeasure(target) && !this.measuringOrigins.has(key) &&
-        (all || measured === undefined || now - measured.at >= gap)) {
-        this.pendingMeasurements.set(key, target);
-        this.measuringOrigins.add(key);
-      }
+  private recordMeasurement(target: RelayMeasureTarget, rtt: number | null, at: number): void {
+    if (!this.canMeasure(target)) {
+      return;
     }
-    if (this.measuring === null && this.pendingMeasurements.size > 0) {
-      this.measuring = this.drainMeasurements().finally((): void => {
-        this.measuring = null;
-        this.publish();
-      });
-      this.publish();
+    const currentPin = target.own ? this.ownRelays.get(target.origin)?.pin ?? null :
+      this.officialPinOf(target.origin);
+    if (target.pin === currentPin && (!target.own || this.ownRelays.has(target.origin))) {
+      (target.own ? this.ownTimes : this.times).set(target.origin, { rtt, at });
     }
-    await this.measuring;
   }
 
-  private async drainMeasurements(): Promise<void> {
-    while (this.pendingMeasurements.size > 0) {
-      const batch = new Map(this.pendingMeasurements);
-      this.pendingMeasurements.clear();
-      await measureRoundTrips(Array.from(batch.keys()), async (key: string): Promise<number | null> => {
-        const target = batch.get(key);
-        if (target === undefined || !this.canMeasure(target)) {
-          this.measuringOrigins.delete(key);
-          return null;
-        }
-        const rtt = await this.ping(target.origin, target.pin);
-        const currentPin = target.own ? this.ownRelays.get(target.origin)?.pin ?? null :
-          this.officialPinOf(target.origin);
-        if (target.pin === currentPin && (!target.own || this.ownRelays.has(target.origin))) {
-          (target.own ? this.ownTimes : this.times).set(target.origin, { rtt, at: this.now() });
-        }
-        this.measuringOrigins.delete(key);
-        return rtt;
-      });
-    }
+  private async measureTargets(targets: RelayMeasureTarget[], all: boolean): Promise<void> {
+    await this.measureScheduler.schedule(targets, all);
   }
 
   /** Two consecutive GETs of /v1/ping (separate HttpRequest instances per HarmonyOS HTTP contract). */
-  private async ping(origin: string, pin: string | null): Promise<number | null> {
+  private async ping(origin: string, pin: string | null, signal?: CancelSignal): Promise<number | null> {
+    if (signal?.aborted) {
+      return null;
+    }
     if (pin !== null) {
       // A certificate-pinned node answers no trusted CA: its ping runs over the pinned socket.
       try {
-        return await pinnedPing(origin, pin, REGION_TIMING.pingTimeout);
+        return await pinnedPing(origin, pin, REGION_TIMING.pingTimeout, signal);
       } catch {
         return null;
       }
@@ -2016,28 +2072,61 @@ class RelayRegionStore {
       readTimeout: REGION_TIMING.pingTimeout,
     };
     const warmRequest = http.createHttp();
+    let warmDestroyed = false;
+    const destroyWarm = (): void => {
+      if (!warmDestroyed) {
+        warmDestroyed = true;
+        try {
+          warmRequest.destroy();
+        } catch {
+          // Ignore teardown errors if the native request is already gone.
+        }
+      }
+    };
+    const unsubWarm: (() => void) | null = signal !== undefined ? signal.onCancel(destroyWarm) : null;
     try {
       const warm = await warmRequest.request(origin + PING_PATH, options);
-      if (warm.responseCode < 200 || warm.responseCode >= 300) {
+      if (signal?.aborted || warm.responseCode < 200 || warm.responseCode >= 300) {
         return null;
       }
     } catch {
       return null;
     } finally {
-      warmRequest.destroy();
+      if (unsubWarm !== null) {
+        unsubWarm();
+      }
+      destroyWarm();
+    }
+    if (signal?.aborted) {
+      return null;
     }
     const timedRequest = http.createHttp();
+    let timedDestroyed = false;
+    const destroyTimed = (): void => {
+      if (!timedDestroyed) {
+        timedDestroyed = true;
+        try {
+          timedRequest.destroy();
+        } catch {
+          // Ignore teardown errors if the native request is already gone.
+        }
+      }
+    };
+    const unsubTimed: (() => void) | null = signal !== undefined ? signal.onCancel(destroyTimed) : null;
     try {
       const started = this.now();
       const timed = await timedRequest.request(origin + PING_PATH, options);
-      if (timed.responseCode < 200 || timed.responseCode >= 300) {
+      if (signal?.aborted || timed.responseCode < 200 || timed.responseCode >= 300) {
         return null;
       }
       return Math.max(0, this.now() - started);
     } catch {
       return null;
     } finally {
-      timedRequest.destroy();
+      if (unsubTimed !== null) {
+        unsubTimed();
+      }
+      destroyTimed();
     }
   }
 
@@ -2096,7 +2185,7 @@ class RelayRegionStore {
     });
     AppStorage.setOrCreate<RelayRegionSnapshot>(RELAY_REGION_STATE_KEY, {
       loaded: this.list !== null || this.forwardedLists.length > 0,
-      measuring: this.measuring !== null || this.manualMeasurement !== null,
+      measuring: this.measureScheduler.isMeasuring || this.manualMeasurement !== null,
       relayOn: this.relayOn,
       officialOnly: this.officialOnly,
       rdNodes: this.rd.visible(),

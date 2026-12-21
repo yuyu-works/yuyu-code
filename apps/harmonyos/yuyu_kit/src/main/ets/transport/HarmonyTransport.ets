@@ -410,7 +410,12 @@ export async function pinnedHttpGet(
  * the round trip of the second in milliseconds, or null when anything failed. Mirrors the
  * iOS RelayPin.ping cadence.
  */
-export async function pinnedPing(origin: string, pin: string, timeoutMs: number): Promise<number | null> {
+export async function pinnedPing(
+  origin: string,
+  pin: string,
+  timeoutMs: number,
+  signal?: CancelSignal
+): Promise<number | null> {
   const target = pinnedTarget(origin);
   if (target === null) {
     return null;
@@ -429,7 +434,7 @@ export async function pinnedPing(origin: string, pin: string, timeoutMs: number)
         return null;
       }
       return systemDateTime.getUptime(systemDateTime.TimeType.STARTUP) - started;
-    });
+    }, signal);
   } catch {
     return null;
   } finally {

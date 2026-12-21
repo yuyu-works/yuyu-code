@@ -93,12 +93,15 @@ function setup() {
   const result = factory(...values, http, fileIo, prefs, f.account,
     { setOrCreate: (_key, snapshot) => f.snapshots.push(snapshot) }, { now: () => f.wall },
     callback => { f.timers.push(callback); return f.timers.length; },
-    async (origin, pin) => { f.pings.push(origin); return f.pinPing ? f.pinPing(origin, pin) : 7; },
+    async (origin, pin, timeoutMs, signal) => {
+      f.pings.push(origin);
+      return f.pinPing ? f.pinPing(origin, pin, timeoutMs, signal) : 7;
+    },
     async (origin, path, pin, headers) => {
       f.pinnedGets.push({ origin, path, pin, headers });
       return f.pinGet ? f.pinGet(origin, path, pin, headers) : null;
     },
-    { TimeType: { STARTUP: 0 }, getUptime: type => { assert.equal(type, 0); return f.now; } });
+    { TimeType: { STARTUP: 0 }, getUptime: type => { assert.equal(type, 0); return f.getUptime ? f.getUptime() : f.now; } });
   f.store = result.store;
   f.rows = result.relayRowsForDisplay;
   f.snapshot = () => f.snapshots.at(-1);
@@ -476,7 +479,7 @@ test('own-only legacy relays do not gain an official fallback', async () => {
   assert.equal(kit.ownRelayEndpoint({ id: 'mixed', urls: ['https://legacy.example', main] }, main), null);
 });
 
-test('new lists retime fresh nodes and backgrounding stops queued probes without marking failures', async () => {
+test('new lists retime fresh nodes and backgrounding cancels active and queued probes without marking failures', async () => {
   const f = setup();
   const nodes = Array.from({ length: 6 }, (_, i) => region(`node-${i}`, { pin: 'fixture-pin' }));
   f.answer = f.signed(1, nodes);
@@ -487,15 +490,24 @@ test('new lists retime fresh nodes and backgrounding stops queued probes without
   await f.store.refreshList();
   assert.equal(f.pings.length, before + nodes.length);
   const gate = deferred();
+  const pingsBeforeManual = f.pings.length;
   f.pinPing = async () => { await gate.promise; return 9; };
   const pending = f.store.measureAll();
   await turn();
   f.store.setForeground(false);
-  gate.resolve();
   await pending;
+  gate.resolve();
+  await turn();
+  assert.equal(f.snapshot().measuring, false);
+  assert.equal(f.pings.length, pingsBeforeManual + 4);
   const rows = f.snapshot().rows.filter(row => row.state === 'active');
-  assert.equal(rows.filter(row => row.rtt === 9).length, 4);
-  assert.equal(rows.filter(row => row.rtt === 7).length, 2);
+  assert.equal(rows.filter(row => row.rtt === 7).length, 6);
+  // Returning to foreground immediately allows re-measuring all 6 nodes without skipping.
+  f.pinPing = async () => 12;
+  f.store.setForeground(true);
+  await f.store.measureAll();
+  const after = f.snapshot().rows.filter(row => row.state === 'active');
+  assert.equal(after.filter(row => row.rtt === 12).length, 6);
 });
 
 test('a removed own endpoint discards in-flight timing', async () => {
@@ -1907,3 +1919,399 @@ for (const via of ['mirror', 'forwarded list']) {
     assert.equal(f.listRequests().at(-1).options.header['If-None-Match'], undefined);
   });
 }
+
+test('errors during ping or recording still release measuring state for official and own relays', async () => {
+  const f = setup();
+  const hk = region('hk');
+  f.answer = f.signed(1, [hk]);
+  await f.start();
+  const own = { url: 'https://own-err.example:7443', pin: 'fixture-own-pin' };
+  await f.store.registerOwnRelays([{ id: 'host-own', urls: [main], own }]);
+
+  // 1. Throwing inside ping() must release measuring state in finally.
+  const originalPing = f.store.ping.bind(f.store);
+  let failOfficial = true;
+  let failOwn = true;
+  let officialAttempts = 0;
+  let ownAttempts = 0;
+  f.store.ping = async (origin, pin, signal) => {
+    if (origin === hk.origin) {
+      officialAttempts++;
+      if (failOfficial) throw new Error('simulated ping error');
+      return 31;
+    }
+    if (origin === own.url) {
+      ownAttempts++;
+      if (failOwn) throw new Error('simulated own ping error');
+      return 19;
+    }
+    return originalPing(origin, pin, signal);
+  };
+
+  await f.store.measureAll();
+  assert.equal(f.snapshot().measuring, false);
+  assert.equal(officialAttempts, 1);
+  assert.equal(ownAttempts, 1);
+
+  failOfficial = false;
+  failOwn = false;
+  await f.store.measureAll();
+  assert.equal(officialAttempts, 2, 'subsequent measureAll must not skip official node after ping error');
+  assert.equal(ownAttempts, 2, 'subsequent measureAll must not skip own relay after ping error');
+  assert.equal(f.snapshot().rows.find(r => r.id === 'hk').rtt, 31);
+  assert.equal(f.snapshot().ownRows.find(r => r.origin === own.url).rtt, 19);
+
+  // 2. Throwing while recording results (getUptime throws right after ping returns) must release state.
+  let throwNextNow = false;
+  f.store.ping = async origin => {
+    if (origin === hk.origin) {
+      officialAttempts++;
+      if (officialAttempts === 3) {
+        throwNextNow = true;
+        return 44;
+      }
+      return 52;
+    }
+    return 19;
+  };
+  f.getUptime = () => {
+    if (throwNextNow) {
+      throwNextNow = false;
+      throw new Error('simulated clock error while recording');
+    }
+    return f.now;
+  };
+
+  await f.store.measureAll();
+  assert.equal(f.snapshot().measuring, false);
+  await f.store.measureAll();
+  assert.equal(officialAttempts, 4, 'subsequent measureAll must not skip official node after recording error');
+  assert.equal(f.snapshot().rows.find(r => r.id === 'hk').rtt, 52);
+});
+
+test('cancelling or leaving page destroys in-flight HTTP pings and releases measuring for retry', async () => {
+  const f = setup();
+  const hk = region('hk');
+  f.answer = f.signed(1, [hk]);
+  await f.start();
+
+  const gate = deferred();
+  const respond = f.respond;
+  let pingCalls = 0;
+  let blockPing = true;
+  f.respond = async (url, options) => {
+    if (url.endsWith('/v1/ping')) {
+      pingCalls++;
+      if (blockPing) await gate.promise;
+    }
+    return respond(url, options);
+  };
+
+  const reqStart = f.httpRequests.length;
+  const first = f.store.measureAll();
+  await turn();
+  await turn();
+  assert.equal(f.snapshot().measuring, true);
+  assert.ok(pingCalls >= 1);
+
+  f.store.cancelMeasurements();
+  await first;
+  assert.equal(f.snapshot().measuring, false);
+  assert.equal(f.httpRequests.slice(reqStart).some(req => req.destroyed), true);
+
+  // Next measurement runs immediately even before the old gate resolves.
+  blockPing = false;
+  const beforeRetry = pingCalls;
+  await f.store.measureAll();
+  assert.ok(pingCalls > beforeRetry, 'subsequent measureAll must re-ping after cancelMeasurements');
+  assert.equal(f.snapshot().measuring, false);
+
+  gate.resolve();
+  await turn();
+  assert.match(page, /aboutToDisappear\(\)\s*:\s*void\s*\{[\s\S]*?relayRegions\.cancelMeasurements\(\)/);
+});
+
+test('network switch cancels in-flight measurements and old round finally cannot clobber new round', async () => {
+  const f = setup();
+  const hk = region('hk', { pin: 'fixture-pin' });
+  f.answer = f.signed(1, [hk]);
+  await f.start();
+
+  const round1Gate = deferred();
+  const round2Gate = deferred();
+  let round1Signal = null;
+  let round = 0;
+  f.pinPing = async (_origin, _pin, _timeoutMs, signal) => {
+    round++;
+    if (round === 1) {
+      round1Signal = signal ?? null;
+      await round1Gate.promise;
+      return 999;
+    }
+    await round2Gate.promise;
+    return 24;
+  };
+
+  const first = f.store.measureAll();
+  await turn();
+  await turn();
+  assert.equal(f.snapshot().measuring, true);
+
+  // Network switch interrupts round 1.
+  f.store.networkChanged();
+  await first;
+  assert.equal(f.snapshot().measuring, false);
+  assert.equal(round1Signal?.aborted, true);
+
+  // Immediately start round 2 while round 1's underlying promise is still unsettled.
+  const second = f.store.measureAll();
+  await turn();
+  await turn();
+  assert.equal(round, 2, 'round 2 must start probing immediately after network switch');
+  assert.equal(f.snapshot().measuring, true);
+
+  // Round 1 settles late: must NOT clear round 2 measuring state or write stale 999ms RTT.
+  round1Gate.resolve();
+  await turn();
+  await turn();
+  assert.equal(f.snapshot().measuring, true, 'stale round 1 completion must not clear round 2 measuring flag');
+  assert.notEqual(f.snapshot().rows.find(r => r.id === 'hk').rtt, 999);
+
+  // Duplicate call while round 2 is active must still see hk as in-flight (not cleared by round 1).
+  const dup = f.store.measureAll();
+  await turn();
+  assert.equal(round, 2, 'round 1 cleanup must not remove round 2 in-flight token');
+
+  round2Gate.resolve();
+  await Promise.all([second, dup]);
+  assert.equal(f.snapshot().measuring, false);
+  assert.equal(f.snapshot().rows.find(r => r.id === 'hk').rtt, 24);
+});
+
+test('backgrounding mid-tick cancels active probes so returning to foreground re-measures cleanly', async () => {
+  const f = setup();
+  const hk = region('hk', { pin: 'fixture-pin' });
+  f.answer = f.signed(1, [hk]);
+  await f.start();
+
+  f.now += kit.REGION_TIMING.measureEvery + 1000;
+  const gate = deferred();
+  let calls = 0;
+  let block = true;
+  f.pinPing = async () => {
+    calls++;
+    if (block) {
+      await gate.promise;
+      return 888;
+    }
+    return 33;
+  };
+
+  const tickRun = f.store.tick();
+  await turn();
+  await turn();
+  assert.equal(calls, 1);
+  assert.equal(f.snapshot().measuring, true);
+
+  f.store.setForeground(false);
+  await tickRun;
+  assert.equal(f.snapshot().measuring, false);
+
+  block = false;
+  f.store.setForeground(true);
+  await f.store.measureAll();
+  assert.ok(calls >= 2, 'foreground retry must re-measure node after background cancellation');
+  assert.equal(f.snapshot().rows.find(r => r.id === 'hk').rtt, 33);
+
+  gate.resolve();
+  await turn();
+  assert.equal(f.snapshot().rows.find(r => r.id === 'hk').rtt, 33);
+});
+
+test('cancelling measureAll during refreshList stops stale probes and does not clear a newer run', async () => {
+  const f = setup();
+  const hk = region('hk', { pin: 'fixture-pin' });
+  f.answer = f.signed(1, [hk]);
+  await f.start();
+
+  const listGate = deferred();
+  const pingGate = deferred();
+  const respond = f.respond;
+  let blockList = true;
+  f.respond = async (url, options) => {
+    if (url.endsWith('/v1/regions') && blockList) {
+      await listGate.promise;
+    }
+    return respond(url, options);
+  };
+  let pingCalls = 0;
+  f.pinPing = async () => {
+    pingCalls++;
+    await pingGate.promise;
+    return 17;
+  };
+
+  const first = f.store.measureAll();
+  await turn();
+  assert.equal(f.snapshot().measuring, true);
+
+  // Cancel while refreshList() is still waiting.
+  f.store.cancelMeasurements();
+  await first;
+  assert.equal(f.snapshot().measuring, false);
+
+  // Start a new manual measurement while the old refreshList promise is still pending.
+  blockList = false;
+  const second = f.store.measureAll();
+  await turn();
+  assert.equal(f.snapshot().measuring, true);
+
+  // Resolve the old list request; round 1 must NOT start extra probes or clear round 2's manualMeasurement.
+  listGate.resolve();
+  await turn();
+  await turn();
+  assert.equal(f.snapshot().measuring, true);
+
+  pingGate.resolve();
+  await second;
+  assert.equal(f.snapshot().measuring, false);
+  assert.equal(pingCalls, 1);
+  assert.equal(f.snapshot().rows.find(r => r.id === 'hk').rtt, 17);
+});
+
+test('disabling official relay cancels official probes without losing own relay probes or leaving stuck state', async () => {
+  const f = setup();
+  const hk = region('hk', { pin: 'fixture-pin' });
+  const own = { url: 'https://own-keep.example:7443', pin: 'fixture-own-pin' };
+  f.answer = f.signed(1, [hk]);
+  await f.start();
+  await f.store.registerOwnRelays([{ id: 'host-keep', urls: [main], own }]);
+
+  const officialGate = deferred();
+  const ownGate = deferred();
+  let officialCalls = 0;
+  let ownCalls = 0;
+  let blockOfficial = true;
+  f.pinPing = async origin => {
+    if (origin === hk.origin) {
+      officialCalls++;
+      if (blockOfficial) {
+        await officialGate.promise;
+        return 777;
+      }
+      return 29;
+    }
+    ownCalls++;
+    await ownGate.promise;
+    return 11;
+  };
+
+  const p1 = f.store.measureAll();
+  await turn();
+  await turn();
+  assert.equal(officialCalls, 1);
+
+  // Turning official relay off cancels official probing cleanly; own relay still measures.
+  f.store.setRelayOn(false);
+  await turn();
+  await turn();
+  assert.equal(ownCalls, 1);
+  ownGate.resolve();
+  await p1;
+  assert.equal(f.snapshot().ownRows.find(r => r.origin === own.url).rtt, 11);
+  assert.notEqual(f.snapshot().rows.find(r => r.id === 'hk').rtt, 777);
+
+  // Turning official relay back on must measure hk without skipping it.
+  blockOfficial = false;
+  f.store.setRelayOn(true);
+  await f.store.measureAll();
+  assert.ok(officialCalls >= 2, 're-enabling official relay must re-measure hk');
+  assert.equal(f.snapshot().rows.find(r => r.id === 'hk').rtt, 29);
+  officialGate.resolve();
+  await turn();
+});
+
+test('signing out mid-probe and errors in adoptHostRegions or adoptHostOwn still release measuring state', async () => {
+  const f = setup();
+  const hk = region('hk', { pin: 'fixture-pin' });
+  const peer = region('peer', { pin: 'fixture-peer-pin' });
+  f.answer = f.signed(1, [hk]);
+  await f.start();
+
+  // 1. Sign-out via accountChanged() cancels official probe without sticking.
+  const signOutGate = deferred();
+  let hkCalls = 0;
+  let blockHk = true;
+  f.pinPing = async origin => {
+    if (origin === hk.origin) {
+      hkCalls++;
+      if (blockHk) {
+        await signOutGate.promise;
+        return 666;
+      }
+      return 21;
+    }
+    return 14;
+  };
+
+  const pending = f.store.measureAll();
+  await turn();
+  await turn();
+  assert.equal(hkCalls, 1);
+
+  f.account.state.status = 'signedOut';
+  f.account.sessionGeneration++;
+  f.store.accountChanged();
+  await pending;
+  assert.equal(f.snapshot().measuring, false);
+
+  blockHk = false;
+  f.account.state.status = 'signedIn';
+  f.account.sessionGeneration++;
+  f.store.accountChanged();
+  await f.store.measureAll();
+  assert.ok(hkCalls >= 2, 'signing back in must re-measure hk cleanly');
+  assert.equal(f.snapshot().rows.find(r => r.id === 'hk').rtt, 21);
+  signOutGate.resolve();
+  await turn();
+
+  // 2. Error during adoptHostRegions() and adoptHostOwn() still releases measuring state for retries.
+  let failPeer = true;
+  let failPushedOwn = true;
+  let peerCalls = 0;
+  let pushedOwnCalls = 0;
+  const pushedOwn = {
+    url: 'https://pushed-err.example:7443',
+    pin: kit.encodeBase64Url(new Uint8Array(32).fill(7)),
+    rtt: 5,
+  };
+  f.store.ping = async origin => {
+    if (origin === peer.origin) {
+      peerCalls++;
+      if (failPeer) throw new Error('peer ping error');
+      return 16;
+    }
+    if (origin === pushedOwn.url) {
+      pushedOwnCalls++;
+      if (failPushedOwn) throw new Error('pushed own ping error');
+      return 9;
+    }
+    return 21;
+  };
+
+  const forwarded = f.signed(2, [peer]);
+  await f.store.adoptHostRegions('host-peer', f.message(forwarded, [{ id: 'peer', rtt: 4 }]));
+  await f.store.adoptHostOwn('host-peer', { type: 'relay.own', own: pushedOwn });
+  assert.equal(peerCalls, 1);
+  assert.equal(pushedOwnCalls, 1);
+  assert.equal(f.snapshot().measuring, false);
+
+  failPeer = false;
+  failPushedOwn = false;
+  await f.store.adoptHostRegions('host-peer', f.message(forwarded, [{ id: 'peer', rtt: 4 }]));
+  await f.store.adoptHostOwn('host-peer', { type: 'relay.own', own: pushedOwn });
+  assert.equal(peerCalls, 2, 'subsequent adoptHostRegions must not skip peer after ping error');
+  assert.equal(pushedOwnCalls, 2, 'subsequent adoptHostOwn must not skip own relay after ping error');
+  assert.equal(f.store.rttForOrigin(peer.origin), 16);
+  assert.equal(f.store.rttForOrigin(pushedOwn.url), 9);
+});
