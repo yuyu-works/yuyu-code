@@ -103,6 +103,7 @@ const KNOWN_HARNESSES: ReadonlySet<string> = new Set<HarnessId>([
   'codex',
   'opencode',
   'gemini',
+  'deveco',
   'kilo',
   'pi',
   'qwen',

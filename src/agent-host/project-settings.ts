@@ -601,6 +601,7 @@ export async function folderSettings(
       return codexSettings(cwd, platform)
     case 'opencode':
     case 'kilo':
+    case 'deveco':
       return openCodeSettings(harness, cwd, platform, home)
     case 'qwen':
       return qwenSettings(cwd, platform)
@@ -698,8 +699,9 @@ async function codexSettings(cwd: string, platform: Platform): Promise<FolderSet
   return { harness: 'codex', items, files: [...new Set(files)], digest: sha(parts) }
 }
 
-/** Where OpenCode, and Kilo Code, which reads OpenCode's files too, keep a project's config. */
+/** Project config for the OpenCode family. Kilo Code also reads OpenCode files. */
 const OPENCODE_FAMILY = {
+  deveco: { configs: ['deveco.json', 'deveco.jsonc'], folders: ['.deveco'] },
   opencode: { configs: ['opencode.json', 'opencode.jsonc'], folders: ['.opencode'] },
   kilo: {
     configs: ['kilo.json', 'kilo.jsonc', 'opencode.json', 'opencode.jsonc'],
@@ -829,8 +831,12 @@ async function openCodeSettings(
       const relative = p.relative(base, config)
       const parsed: unknown = parseJsonc(text, [], { allowTrailingComma: true })
       const data = isRecord(parsed) ? parsed : {}
+      // DevEco starts its own servers with the rest of the folder config. Include their
+      // definitions in the consent digest without making them available to other harnesses.
       const rest = Object.fromEntries(
-        Object.entries(data).filter(([key]) => key !== 'mcp' && key !== '$schema'),
+        Object.entries(data).filter(
+          ([key]) => key !== '$schema' && (harness === 'deveco' || key !== 'mcp'),
+        ),
       )
       if (Object.keys(rest).length === 0 && isRecord(parsed)) continue
       files.push(relative)
@@ -887,6 +893,11 @@ function openCodeItems(config: Record<string, unknown>): DeclaredItem[] {
   }
   for (const [key, value] of Object.entries(config)) {
     switch (key) {
+      case 'mcp':
+        for (const name of Object.keys(isRecord(value) ? value : {})) {
+          items.push({ kind: 'setting', target: clip(`mcp.${name}`) })
+        }
+        break
       case 'plugin':
         for (const plugin of strings(value)) items.push({ kind: 'plugin', target: clip(plugin) })
         break

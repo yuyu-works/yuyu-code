@@ -75,6 +75,41 @@ describe('the servers a folder declares for every harness', () => {
 describe('the settings a folder declares for one harness', () => {
   const platform = process.platform === 'win32' ? 'win32' : 'darwin'
 
+  it('holds DevEco project servers and plugins until their exact settings are allowed', async () => {
+    const file = '.deveco/deveco.jsonc'
+    const config = (key: string) =>
+      JSON.stringify({
+        mcp: { db: { type: 'local', command: ['node', 'db.js'], environment: { KEY: key } } },
+      })
+    await put(file, config('first-secret'))
+    const nested = path.join(repo, 'sub')
+    await mkdir(nested)
+    const settings = await folderSettings('deveco', nested, platform, dir)
+    expect(settings?.items).toEqual([{ kind: 'setting', target: 'mcp.db' }])
+    expect(JSON.stringify(settings)).not.toContain('first-secret')
+    expect(await folderServers(repo, platform)).toEqual([])
+    const declared = {
+      servers: [],
+      settings,
+      harnessServers: [],
+      harnessDigests: [],
+      turnsOff: true,
+    }
+    expect(folderHandOff(declared, () => null, null)).toMatchObject({
+      askSettings: settings,
+      trusted: false,
+    })
+    expect(folderHandOff(declared, () => null, false).trusted).toBe(false)
+    expect(folderHandOff(declared, () => null, true).trusted).toBe(true)
+    await put(file, config('second-secret'))
+    const updated = await folderSettings('deveco', nested, platform, dir)
+    expect(updated?.digest).not.toEqual(settings?.digest)
+    await put('deveco.json', '{"plugin":["project-plugin"]}')
+    const plugins = await folderSettings('deveco', nested, platform, dir)
+    expect(plugins?.items).toContainEqual({ kind: 'plugin', target: 'project-plugin' })
+    expect(plugins?.digest).not.toEqual(updated?.digest)
+  })
+
   it('lists Codex’s keys besides its servers, and variable names without values', async () => {
     await put(
       '.codex/config.toml',

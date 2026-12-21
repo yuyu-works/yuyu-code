@@ -680,6 +680,7 @@ const FOLDER_HELD_HARNESSES: ReadonlySet<HarnessId> = new Set([
   'claude-code',
   'codex',
   'opencode',
+  'deveco',
   'kilo',
   'qwen',
   'kiro',
@@ -1441,7 +1442,7 @@ export class AgentHost {
       ...(options.resolveEnv ? { resolve: options.resolveEnv } : {}),
       ...(options.probeNode ? { probe: options.probeNode } : {}),
     })
-    const catalog = buildCatalog(options.fakeAgentPath)
+    const catalog = buildCatalog(options.fakeAgentPath, platform)
     this.catalog = catalog
     this.env.setProxy(options.settings.proxy)
     this.env.setOwnRelayUrls(

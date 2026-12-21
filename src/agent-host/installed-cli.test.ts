@@ -7,6 +7,7 @@ import { ANTIGRAVITY } from './agents/antigravity'
 import { CLAUDE_CODE } from './agents/claude-code'
 import { CODEX } from './agents/codex'
 import { DEEPSEEK } from './agents/deepseek'
+import { DEVECO } from './agents/deveco'
 import { ZCODE } from './agents/zcode'
 import { detectAgent, type DetectContext } from './catalog'
 import { BUNDLED, acceptsVersion } from './harness-versions'
@@ -848,6 +849,65 @@ describe('Claude Code custom launcher version detection (#6311)', () => {
       strategy: 'claude-code',
     })
     expect(probed).toEqual({ version: '2.1.348', customLauncher: true })
+  })
+})
+
+describe('DevEco Code ACP launch', () => {
+  const args = ['acp', '--hostname', '127.0.0.1', '--port', '0', '--mdns', 'false']
+
+  it('resolves the Windows npm shim to its extensionless entry for both probing and starting', async () => {
+    const appData = 'C:\\Users\\alice\\AppData\\Roaming'
+    const cmd = path.win32.join(appData, 'npm', 'deveco.cmd')
+    const script = 'node_modules\\@deveco\\deveco-code\\bin\\deveco'
+    const entry = path.win32.join(appData, 'npm', script)
+    const ctx = winDetectContext(
+      {
+        [cmd]: `"node.exe" "%dp0%\\${script}" %*`,
+        [entry]: '#!/usr/bin/env node',
+      },
+      {
+        env: { APPDATA: appData, PATH: '', PATHEXT: '.EXE;.CMD' },
+        sessionRouterPath: 'router.js',
+        probeCli: async (program, _env, words) => {
+          expect(program).toBe(ctx.node.nodePath)
+          expect(words).toEqual([entry])
+          return { version: '0.2.6' }
+        },
+      },
+    )
+    expect(await detectAgent(DEVECO, ctx)).toMatchObject({
+      state: 'available',
+      cli: { path: entry, version: '0.2.6' },
+      spec: {
+        args: ['router.js', '--folder-per-session', ctx.node.nodePath, entry, ...args],
+        shell: false,
+        display: { command: ctx.node.nodePath, args: [entry, ...args], env: {} },
+      },
+    })
+  })
+
+  it('uses the detected Mac CLI off PATH for both sign-in and sessions and skips Linux', async () => {
+    const program = '/custom prefix/bin/deveco'
+    const ctx = winDetectContext(
+      { [program]: '' },
+      {
+        platform: 'darwin',
+        env: { PATH: '/usr/bin', npm_config_prefix: '/custom prefix' },
+        sessionRouterPath: 'router.js',
+        probeCli: async () => ({ version: '0.2.6' }),
+      },
+    )
+    expect(await detectAgent(DEVECO, ctx)).toMatchObject({
+      state: 'available',
+      cli: { path: program, version: '0.2.6' },
+      spec: {
+        args: ['router.js', '--folder-per-session', program, ...args],
+        display: { command: program, args },
+      },
+    })
+    expect(await detectAgent(DEVECO, { ...ctx, platform: 'linux' })).toMatchObject({
+      state: 'not-installed',
+    })
   })
 })
 
