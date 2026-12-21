@@ -10,6 +10,13 @@ import {
   applyAgentInboxEvent,
   applyAgentInboxList,
   applyAgentInboxMarkAllRead,
+  applyOptimisticQueueMove,
+  createOptimisticQueueOrder,
+  OptimisticQueueOrder,
+  queueOrderIds,
+  reconcileOptimisticQueueOrder,
+  resolveDisplayedQueue,
+  settleOptimisticQueueOrder,
   cloneAgentInboxItemAnswered,
   cloneAgentInboxItemLater,
   cloneAgentInboxItemReopened,
@@ -1155,6 +1162,8 @@ export class AppStore {
   private flushing: Set<string> = new Set();
   private inFlightHeld: Set<string> = new Set();
   private queueSends: Map<string, string> = new Map();
+  private optimisticQueueBySession: Map<string, OptimisticQueueOrder> = new Map();
+  private queueMoveSeq: number = 0;
   private configOverrides: Map<string, Map<string, DeferredConfig>> = new Map();
   private loadingPage: Set<string> = new Set();
   private sessionIssues: Map<string, string> = new Map();
@@ -3312,6 +3321,7 @@ export class AppStore {
         terminalAllowed: row.terminalAllowed,
         pushSupported: row.pushSupported,
         loadSupported: row.loadSupported,
+        queueReorderSupported: row.queueReorderSupported,
         cloudEnabled: row.cloudEnabled,
         pairedAt: row.pairedAt,
       };
@@ -3550,7 +3560,7 @@ export class AppStore {
         activeSessions: row.activeSessions, needsYouCount: row.needsYouCount,
         cpuPercent: row.cpuPercent, memoryPercent: row.memoryPercent,
         terminalAllowed: row.terminalAllowed, pushSupported: row.pushSupported,
-        loadSupported: row.loadSupported, cloudEnabled: enabled,
+        loadSupported: row.loadSupported, queueReorderSupported: row.queueReorderSupported, cloudEnabled: enabled,
         pairedAt: row.pairedAt, restoredAt: row.restoredAt,
       };
     });
@@ -5339,9 +5349,13 @@ export class AppStore {
         if (slash > 0) this.ensureSshLeasesLoaded(id.substring(0, slash));
       }
     }
+    const optimistic = this.optimisticQueueBySession.get(id) ?? null;
+    const queuedMessages = resolveDisplayedQueue(thread.queuedMessages, optimistic);
     const overrides = this.configOverrides.get(id);
     if (overrides === undefined) {
-      this.activeThread = thread;
+      this.activeThread = queuedMessages === thread.queuedMessages
+        ? thread
+        : withSessionChanges(thread, { queuedMessages });
       return;
     }
     const config = (thread.config ?? []).map((item: SessionConfig): SessionConfig => {
@@ -5353,7 +5367,9 @@ export class AppStore {
       }
       return withSessionChanges(item, { value: override.value });
     });
-    this.activeThread = withSessionChanges(thread, { config });
+    this.activeThread = queuedMessages === thread.queuedMessages
+      ? withSessionChanges(thread, { config })
+      : withSessionChanges(thread, { config, queuedMessages });
   }
 
   private syncSelection(): void {
@@ -6737,6 +6753,57 @@ export class AppStore {
     }
   }
 
+  async moveQueued(id: string, itemId: string, beforeItemId: string | null): Promise<boolean> {
+    if (!this.isLive(id)) return false;
+    const target = this.target(id);
+    if (target === undefined) return false;
+    const slash = id.indexOf('/');
+    const hostId = this.findSession(id)?.hostId ?? (slash > 0 ? id.substring(0, slash) : '');
+    if (!this.isHostQueueReorderSupported(hostId)) return false;
+    if (this.queueSends.get(id) === itemId) return false;
+    const currentThread = this.threads[id];
+    if (currentThread === undefined) return false;
+    const serverQueue = currentThread.queuedMessages;
+    const visibleQueue = resolveDisplayedQueue(serverQueue, this.optimisticQueueBySession.get(id) ?? null);
+    const nextQueue = applyOptimisticQueueMove(visibleQueue, itemId, beforeItemId);
+    if (nextQueue === null) return false;
+    const optimistic = createOptimisticQueueOrder(
+      id,
+      ++this.queueMoveSeq,
+      queueOrderIds(serverQueue),
+      queueOrderIds(nextQueue),
+    );
+    this.optimisticQueueBySession.set(id, optimistic);
+    if (id === this.activeSessionId) this.syncActiveThread(id);
+    try {
+      const update = await target.client.call(target.client.wire.moveQueued(target.id, itemId, beforeItemId));
+      const moved = update.moveQueuedResult?.moved === true;
+      const latestServer = this.threads[id]?.queuedMessages ?? [];
+      const nextState = settleOptimisticQueueOrder(
+        this.optimisticQueueBySession.get(id) ?? null,
+        optimistic.token,
+        moved,
+        queueOrderIds(latestServer),
+      );
+      if (nextState === null) this.optimisticQueueBySession.delete(id);
+      else this.optimisticQueueBySession.set(id, nextState);
+      if (id === this.activeSessionId) this.syncActiveThread(id);
+      return moved;
+    } catch {
+      const latestServer = this.threads[id]?.queuedMessages ?? [];
+      const nextState = settleOptimisticQueueOrder(
+        this.optimisticQueueBySession.get(id) ?? null,
+        optimistic.token,
+        false,
+        queueOrderIds(latestServer),
+      );
+      if (nextState === null) this.optimisticQueueBySession.delete(id);
+      else this.optimisticQueueBySession.set(id, nextState);
+      if (id === this.activeSessionId) this.syncActiveThread(id);
+      return false;
+    }
+  }
+
   async loadOlder(id: string): Promise<void> {
     const target = this.target(id);
     const before = this.getThread(id).older;
@@ -6823,6 +6890,7 @@ export class AppStore {
     this.deviceCache?.flush();
     for (const client of this.clients.values()) { client.close(); }
     this.clients.clear();
+    this.optimisticQueueBySession.clear();
     this.artifactRequests.clear();
     this.artifactLoading = [];
     this.artifactFailures = [];
@@ -7138,6 +7206,7 @@ export class AppStore {
               terminalAllowed: allowedVal,
               pushSupported: h.pushSupported,
               loadSupported: h.loadSupported,
+              queueReorderSupported: h.queueReorderSupported,
               cloudEnabled: h.cloudEnabled,
               relayPreference: h.relayPreference,
               relayOrigin: h.relayOrigin,
@@ -7222,6 +7291,13 @@ export class AppStore {
     if (thread) {
       const id = hostId + '/' + thread.sessionId;
       const resumeHeld = id === this.activeSessionId && this.activeDraft.held.length > 0 && !this.canSend(id);
+      const nextOptimistic = reconcileOptimisticQueueOrder(
+        this.optimisticQueueBySession.get(id) ?? null,
+        id,
+        queueOrderIds(thread.queuedMessages),
+      );
+      if (nextOptimistic === null) this.optimisticQueueBySession.delete(id);
+      else this.optimisticQueueBySession.set(id, nextOptimistic);
       this.installThread(id, thread);
       if (resumeHeld && this.canSend(id)) this.scheduleHeld(id);
       this.saveThreadToCache(hostId, thread.sessionId);
@@ -7328,6 +7404,7 @@ export class AppStore {
     this.pageLoading = false;
     clearTimeout(this.heldTimer);
     if (id === null) { return; }
+    this.optimisticQueueBySession.delete(id);
     if (this.draftTimers.has(id)) void this.persistDraft(id);
     const hostId = id.split('/')[0];
     const client = this.clients.get(hostId);
@@ -8594,6 +8671,7 @@ export class AppStore {
       terminalAllowed: link?.terminalAllowed === true,
       pushSupported: link?.pushSupported === true,
       loadSupported: link?.loadSupported === true,
+      queueReorderSupported: this.demoHosts.has(host.id) || link?.queueReorderSupported === true,
       cloudEnabled: this.cloudEnabledByHost[host.id] ?? previous?.cloudEnabled ?? true,
       relayPreference: host.relayPreference ?? 'follow',
     };
@@ -9427,6 +9505,11 @@ export class AppStore {
 
   isHostLoadSupported(hostId: string): boolean {
     return this.demoHosts.has(hostId) || this.connections.get(hostId)?.loadSupported === true;
+  }
+
+  isHostQueueReorderSupported(hostId: string): boolean {
+    if (hostId.length === 0) return false;
+    return this.demoHosts.has(hostId) || this.connections.get(hostId)?.queueReorderSupported === true;
   }
 
   /**

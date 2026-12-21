@@ -318,6 +318,8 @@ export class DemoHostResponder {
       case 'sessions.config':
       case 'sessions.read':
         return { ok: true };
+      case 'sessions.moveQueued':
+        return { moved: true };
       case 'permissions.respond':
         return this.respondPermission(params);
       case 'sessions.outline':

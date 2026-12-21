@@ -74,6 +74,7 @@ export interface HostSummary {
   terminalAllowed?: boolean;
   pushSupported?: boolean;
   loadSupported?: boolean;
+  queueReorderSupported?: boolean;
   cloudEnabled?: boolean;
   pairedAt: number;
 }

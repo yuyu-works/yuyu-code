@@ -171,6 +171,10 @@ export class HostLink {
     return this.welcomed && this.connection?.sessionListDeltaSupported === true;
   }
 
+  get queueReorderSupported(): boolean {
+    return this.welcomed && this.connection?.queueReorderSupported === true;
+  }
+
   get welcomeFeatures(): string[] {
     return this.welcomed && this.connection !== null ? this.connection.welcomeFeatures : [];
   }

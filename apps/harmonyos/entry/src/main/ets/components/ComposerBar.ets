@@ -122,6 +122,7 @@ export struct ComposerBar {
   @Prop returnToSend: boolean = false;
   @Prop runningSendMode: RunningSendMode = 'queue';
   @Prop supportsSteering: boolean = false;
+  @Prop queueReorderSupported: boolean = false;
   @Prop promptSuggestionsEnabled: boolean = true;
   @Prop switchingToAgentId: string = '';
   @Prop switchingToAgentName: string = '';
@@ -157,6 +158,7 @@ export struct ComposerBar {
   onPutBack: () => Promise<void> = async () => {};
   onStop: () => Promise<void> = async () => {};
   onQueue: (item: QueuedMessage, action: 'sendNow' | 'edit' | 'remove') => Promise<void> = async () => {};
+  onMoveQueued: (itemId: string, beforeItemId: string | null) => Promise<boolean> = async () => false;
   onRemoveHeld: (id: string) => void = () => {};
   onRemoveAttachment: (key: string) => void = () => {};
   onAttachProjectFile: (path: string) => Promise<void> = async () => {};
@@ -881,10 +883,13 @@ export struct ComposerBar {
         queuedSend: this.queuedSend,
         online: this.online,
         supportsSteering: this.supportsSteering,
+        queueReorderSupported: this.queueReorderSupported,
+        reduceMotion: this.reduceMotion,
         palette: this.palette,
         language: this.strings.language,
         textSizeIndex: this.textSizeIndex,
         onQueue: this.onQueue,
+        onMoveQueued: this.onMoveQueued,
         onRemoveHeld: this.onRemoveHeld,
         onResume: this.onResume,
       });
