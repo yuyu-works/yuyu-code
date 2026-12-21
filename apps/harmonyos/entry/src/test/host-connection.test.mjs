@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { HostCallError } from '../main/ets/state/HostSessions.ts';
+import * as languageSync from '../main/ets/state/LanguagePreferenceSync.ts';
 
 const read = path => readFileSync(new URL(`../main/ets/${path}`, import.meta.url), 'utf8');
 const source = path => stripTypeScriptTypes(read(path).replace(/^@Observed\r?\n/gm, ''))
@@ -249,6 +250,7 @@ function storeFixture() {
   const notices = [];
   const account = {
     state: { status: 'signedIn', reading: { account: { id: 'account-one' } } },
+    setLanguage() {},
     async relayToken() { return { token: 'fixture-relay-token' }; },
   };
   const regions = {
@@ -302,10 +304,12 @@ function storeFixture() {
     disconnect() {}
     async sendControl(raw) { this.controls.push(JSON.parse(raw)); }
   }
-  const deps = { ...kit, HostCallError, AccountPairing: Pairing, LiveHost, accountSession: account, relayRegions: regions,
+  const deps = { ...kit, ...languageSync, HostCallError, AccountPairing: Pairing, LiveHost, accountSession: account, relayRegions: regions,
     daemonRequests: { run: (...args) => f.daemonRun(...args) },
     HarmonyTransportDialer: class {},
-    i18n: { System: { getSystemLanguage: () => 'en' } },
+    i18n: { System: { getSystemLanguage: () => 'en', setAppPreferredLanguage: () => {} } },
+    themeStore: { refreshLanguage: () => {} },
+    refreshAccount: async () => {},
     dialAccountHost: async (_target, _dialer, options) => { f.dialOptions = options; return null; },
     dialOwnRelayHost: async (target, dialer) => { f.ownDialCalls = (f.ownDialCalls ?? []).concat([{ target, dialer }]); return null; },
     ownRelayDiscoveryStore: {
