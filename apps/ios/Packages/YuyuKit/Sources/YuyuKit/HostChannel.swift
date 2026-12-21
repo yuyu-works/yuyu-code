@@ -58,9 +58,8 @@ public enum ChannelMessage: Sendable {
   /// sends what the device missed: comes just before the connected state, and nothing needs to be
   /// read again.
   case resumed
-  /// The host dropped session patches for this device, which fell behind: the sessions it shows
-  /// read their snapshots again. Summaries and the other lists were kept.
-  case resync
+  /// A missing patch through the given sequence, or a global refresh on queue overflow.
+  case resync(sessionId: String?, seq: Int?)
 }
 
 public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {

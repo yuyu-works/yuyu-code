@@ -134,6 +134,7 @@ sealed class ChannelMessage {
     data class Closing(val reason: ClosingReason) : ChannelMessage()
     data object Resumed : ChannelMessage()
     data object Resync : ChannelMessage()
+    data class PatchResync(val sessionId: String, val seq: Int) : ChannelMessage()
 }
 
 /**
@@ -1404,9 +1405,8 @@ class RemoteChannel private constructor(
                         if (welcome.version >= KEEPALIVE_VERSION) {
                             startKeepAliveLocked(connectionId)
                         }
-                        if (resumed && move == null && !wasQuiet) {
-                            emitMessage(ChannelMessage.Resumed)
-                        }
+                        // A quiet reconnect or a move can resume without an Online transition.
+                        if (resumed) emitMessage(ChannelMessage.Resumed)
                         sayReachLocked(active.reach, always = true)
                         // A relay picked during the move need not wait for the anti-flap failback.
                         lastRouteTransitionMs = nowMonotonicMs() - if (asked) timing.failbackCooldownMs else 0L
@@ -3674,7 +3674,15 @@ class RemoteChannel private constructor(
                                     emitMessage(ChannelMessage.Host(_host))
                                 }
                             }
-                            "resync" -> emitMessage(ChannelMessage.Resync)
+                            "resync" -> {
+                                val sessionId = value.str("sessionId")
+                                val seq = value.int("seq")
+                                if (sessionId != null && seq != null) {
+                                    emitMessage(ChannelMessage.PatchResync(sessionId, seq))
+                                } else {
+                                    emitMessage(ChannelMessage.Resync)
+                                }
+                            }
                             "relay.regions" -> {
                                 val svc = relay?.regions
                                 if (svc != null && RelayRegions.CHANNEL_FEATURE in active.features) {

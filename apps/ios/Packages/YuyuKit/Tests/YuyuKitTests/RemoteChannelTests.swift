@@ -848,6 +848,12 @@ final class Recorder: Sendable {
   var resumes: Int { all.filter { if case .resumed = $0 { true } else { false } }.count }
   var resyncs: Int { all.filter { if case .resync = $0 { true } else { false } }.count }
 
+  var resyncTargets: [String: Int] {
+    var targets: [String: Int] = [:]
+    for case .resync(let id?, let seq?) in all { targets[id] = seq }
+    return targets
+  }
+
   /// The states, resumes and resyncs in the order they came.
   var order: [String] {
     all.compactMap {
@@ -925,6 +931,18 @@ struct Setup {
 }
 
 @Suite struct RemoteChannels {
+  @Test func keepsTheTargetSequenceAndLegacyResync() async throws {
+    let setup = await Setup()
+    let channel = setup.channel()
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    try await setup.host.send(["type": "resync", "sessionId": "s-1", "seq": 2])
+    try await setup.host.send(["type": "resync"])
+    try await recorder.until { $0.resyncs == 2 }
+    #expect(recorder.resyncTargets == ["s-1": 2])
+    await channel.stop()
+  }
+
   @Test func saysHelloThenCarriesRequestsErrorsAndEvents() async throws {
     let setup = await Setup()
     let channel = setup.channel()

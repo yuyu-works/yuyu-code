@@ -227,6 +227,58 @@ private final class ScreenTestChannel: HostChannel, Sendable {
 
 @MainActor
 @Suite struct SessionScreensTests {
+  @Test func resumeReportsTheEntireVisibleSetWithoutRewatching() async throws {
+    let channel = ScreenTestChannel()
+    let screens = SessionScreens(client: HostClient(channel: channel))
+    let a = UUID()
+    let b = UUID()
+    screens.appear(b, sessionId: "s-2")
+    screens.appear(a, sessionId: "s-1")
+    _ = try await screens.watchAndOpen("s-1")
+    try await screens.confirmShowing("s-1")
+    let before = channel.requests.count
+
+    screens.resumed()
+    screens.disappear(a)
+    screens.disappear(b)
+    screens.resumed()
+    try await waitFor { channel.requests.count >= before + 4 }
+    let reports = channel.requests.dropFirst(before)
+    #expect(reports.allSatisfy { $0.method == "sessions.show" })
+    let ids = reports.map { $0.params["sessionIds"] }
+    #expect(ids == [.array(["s-1", "s-2"]), .array(["s-2"]), .array([]), .array([])])
+    #expect(screens.isWatched("s-1"))
+  }
+
+  @Test func retriesFailedShowWhileTheScreenStaysVisible() async throws {
+    let channel = ScreenTestChannel()
+    let screens = SessionScreens(client: HostClient(channel: channel))
+    channel.setError(HostRequestError(code: "busy", message: "busy"), for: "sessions.show")
+    screens.appear(UUID(), sessionId: "s-1")
+    await #expect(throws: HostRequestError.self) { try await screens.confirmShowing("s-1") }
+    let before = channel.requests.count
+    channel.setError(nil, for: "sessions.show")
+    try await waitFor { channel.requests.count > before }
+    #expect(channel.requests.last?.params["sessionIds"] == .array(["s-1"]))
+    #expect(screens.isOnScreen("s-1"))
+  }
+
+  @Test func failedShowDoesNotSuppressAnIdenticalReport() async throws {
+    let channel = ScreenTestChannel()
+    let screens = SessionScreens(client: HostClient(channel: channel))
+    channel.setError(HostRequestError(code: "offline", message: "offline"), for: "sessions.show")
+    screens.appear(UUID(), sessionId: "s-1")
+    await #expect(throws: HostRequestError.self) { try await screens.confirmShowing("s-1") }
+    let before = channel.requests.count
+
+    channel.setError(nil, for: "sessions.show")
+    screens.appear(UUID(), sessionId: "s-1")
+    try await waitFor { channel.requests.count > before }
+    let reports = channel.requests.dropFirst(before).filter { $0.method == "sessions.show" }
+    #expect(reports.map { $0.params["sessionIds"] } == [.array(["s-1"])])
+    #expect(reports.last?.params["patchResync"] == .bool(true))
+  }
+
   @Test func evictionBeyondKeptCountClearsWatchedAndReopensOnReturn() async throws {
     let channel = ScreenTestChannel()
     var unwatched: [String] = []

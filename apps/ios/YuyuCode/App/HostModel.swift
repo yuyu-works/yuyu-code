@@ -1842,6 +1842,8 @@ final class HostModel: Identifiable {
           clearUnreadForVisibleBots()
           startReload()
         } else {
+          screens.resumed()
+          sessionModels.values.forEach { $0.retryPendingResync() }
           botScreens.resumed()
           deviceListWatcher.resumed()
           clearUnreadForVisibleBots()
@@ -1868,13 +1870,16 @@ final class HostModel: Identifiable {
       terminalFeed?.yield(.resumed)
       deviceFeed?.yield(.resumed)
       remoteDesktopFeeds.values.forEach { $0.yield(.resumed) }
-    case .resync:
-      // The host dropped patches for this device, which fell behind; the lists were kept.
-      screens.releaseKept()
-      Task {
-        for id in screens.sessionIds { await sessionModels[id]?.resync() }
+    case .resync(let sessionId, let seq):
+      if let sessionId, !sessionId.isEmpty, let seq, seq >= 0 {
+        sessionModels[sessionId]?.resync(through: seq)
+      } else {
+        screens.releaseKept()
+        for id in screens.sessionIds { sessionModels[id]?.resync() }
       }
     case .features(let features):
+      // Quiet resumes and route changes deliver a welcome without a connection state change.
+      if state.isConnected { screens.resumed() }
       welcomeGeneration += 1
       self.features = features
     case .terminal(let allowed):

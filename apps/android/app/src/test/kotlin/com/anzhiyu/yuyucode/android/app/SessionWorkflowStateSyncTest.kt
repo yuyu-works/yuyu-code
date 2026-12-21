@@ -5,7 +5,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -35,6 +37,8 @@ import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.model.TaskView
 import com.anzhiyu.yuyucode.kit.model.Workflow
 import com.anzhiyu.yuyucode.kit.model.WorkflowStep
+import com.anzhiyu.yuyucode.kit.remote.ChannelMessage
+import com.anzhiyu.yuyucode.kit.remote.ConnectionState
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 
 class SessionWorkflowStateSyncTest {
@@ -392,6 +396,112 @@ class SessionWorkflowStateSyncTest {
 
         assertTrue(session.state.value.suggestions.isEmpty())
         assertTrue(session.state.value.pendingRequests.isEmpty())
+    }
+
+    @Test
+    fun `an in-flight resync catches up to the highest requested sequence without refreshing the list`() = runBlocking {
+        val inFlight = CompletableDeferred<JsonObject>()
+        var reads = 0
+        val channel = baseChannel().handle("sessions.snapshot") {
+            if (++reads == 1) inFlight.await() else sessionSnapshotJson(seq = 3)
+        }
+        val host = testHost(channel)
+        val session = host.sessionModel("sess-1")
+        try {
+            session.open()
+            channel.clearRecorded()
+            host.handleChannelMessage(ChannelMessage.PatchResync("sess-1", 2))
+            host.handleChannelMessage(ChannelMessage.PatchResync("sess-1", 3))
+            host.handleChannelMessage(ChannelMessage.PatchResync("sess-1", 2))
+            assertEquals(1, reads)
+            inFlight.complete(sessionSnapshotJson(seq = 2))
+            assertEquals(3, session.state.value.thread?.seq)
+            host.handleChannelMessage(ChannelMessage.PatchResync("sess-1", 3))
+            assertEquals(2, reads)
+            assertTrue(channel.recorded.none { it.method == "sessions.list" })
+        } finally {
+            session.close()
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `a failed show retries even without another screen change`() = runBlocking {
+        val reported = CompletableDeferred<JsonElement?>()
+        var attempts = 0
+        val channel = baseChannel().handle("sessions.show") {
+            if (++attempts == 1) error("Busy")
+            reported.complete(it["sessionIds"])
+            JsonNull
+        }
+        val host = testHost(channel)
+        try {
+            host.onSessionShown("sess-1")
+            assertEquals(JsonArray(listOf(JsonPrimitive("sess-1"))), withTimeout(5_000) { reported.await() })
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `a failed final resync warns and retries without another patch`() = runBlocking {
+        var reads = 0
+        val channel = baseChannel().handle("sessions.snapshot") {
+            if (++reads == 1) error("Transient snapshot failure")
+            sessionSnapshotJson(seq = 2)
+        }
+        val host = testHost(channel)
+        val session = host.sessionModel("sess-1")
+        try {
+            session.open()
+            session.resync()
+            assertEquals(1, reads)
+            assertEquals(1, session.state.value.thread?.seq)
+            assertNotNull(session.state.value.error)
+            val fresh = withTimeout(10_000) { session.state.first { it.thread?.seq == 2 } }
+            assertNull(fresh.error)
+            assertEquals(2, reads)
+        } finally {
+            session.close()
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `a resumed connection receives the complete visible set again`() = runBlocking {
+        val channel = baseChannel()
+        val host = testHost(channel)
+        val session = host.sessionModel("sess-1")
+        try {
+            session.open()
+            channel.clearRecorded()
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Reconnecting))
+            host.handleChannelMessage(ChannelMessage.Resumed)
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
+            val reports = channel.recorded.filter { it.method == "sessions.show" }
+            assertEquals(1, reports.size)
+            assertEquals(JsonArray(listOf(JsonPrimitive("sess-1"))), reports.single().params["sessionIds"])
+            assertEquals(JsonPrimitive(true), reports.single().params["patchResync"])
+        } finally {
+            session.close()
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `a quiet resume reasserts even an empty visible set`() = runBlocking {
+        val channel = baseChannel()
+        val host = testHost(channel)
+        try {
+            host.onSessionShown("sess-1")
+            host.onSessionHidden("sess-1")
+            channel.clearRecorded()
+            host.handleChannelMessage(ChannelMessage.Resumed)
+            val report = channel.recorded.single { it.method == "sessions.show" }
+            assertEquals(JsonArray(emptyList()), report.params["sessionIds"])
+        } finally {
+            host.stop()
+        }
     }
 
     @Test

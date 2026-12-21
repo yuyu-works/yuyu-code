@@ -1165,7 +1165,8 @@ fun SessionScreen(
         }
 
         val hasMultipleHosts = app.state.collectSliceAsState { it.hosts.size > 1 }.value
-        if (!isOnline || elsewhereNames.isNotEmpty()) {
+        val staleThread = sessionState.error?.takeIf { isOnline && sessionState.thread != null }
+        if (!isOnline || staleThread != null || elsewhereNames.isNotEmpty()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1210,6 +1211,15 @@ fun SessionScreen(
                             onClick = { showDelegateSheet = true },
                         )
                     }
+                }
+                if (staleThread != null) {
+                    SessionGlassHeaderPill(
+                        icon = YuyuIcon.Refresh,
+                        text = staleThread,
+                        iconTint = colors.warning,
+                        actionLabel = YuyuStrings.t("Retry"),
+                        onAction = { sessionModel.reloadSnapshot() },
+                    )
                 }
                 if (elsewhereNames.isNotEmpty()) {
                     SessionGlassHeaderPill(

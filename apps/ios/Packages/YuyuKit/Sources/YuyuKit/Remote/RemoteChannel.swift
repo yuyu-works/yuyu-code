@@ -2556,7 +2556,7 @@ public actor RemoteChannel: HostChannel {
           continuation.yield(.host(host))
         }
       case "resync":
-        continuation.yield(.resync)
+        continuation.yield(.resync(sessionId: value["sessionId"]?.stringValue, seq: value["seq"]?.intValue))
       case "relay.regions":
         if let regions = relay?.regions, session?.features.contains(RelayRegions.channelFeature) == true {
           let hostId = host.id

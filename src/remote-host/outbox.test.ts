@@ -298,11 +298,35 @@ describe('Outbox 按字节流控与高优插队调度', () => {
     const huge = patch('front', 0)
     huge.value.event.batch.patches[0]!.text = '\u20ac'.repeat(90 * 1024)
     await outbox.push(huge)
-    expect(conn.sent[0]?.message).toEqual({ kind: 'json', value: { type: 'resync' } })
+    expect(conn.sent[0]?.message).toEqual({
+      kind: 'json',
+      value: { type: 'resync', sessionId: 'front', seq: 1 },
+    })
     const next = patch('front', 42)
     next.value.event.batch.seq = 2
     await outbox.push(next)
     expect(conn.sent[1]?.message).toEqual(next)
+  })
+
+  it('coalesces queued resyncs by session without losing a higher sequence', async () => {
+    const conn = fakeConnection()
+    const outbox = new Outbox({ acks: true, dropped: () => {}, overflowed: () => {} })
+    outbox.showSessions(new Set(['a', 'b']))
+    for (const [id, seq] of [
+      ['a', 1],
+      ['b', 1],
+      ['a', 3],
+      ['a', 2],
+    ] as const) {
+      const next = patch(id, 300 * 1024)
+      next.value.event.batch.seq = seq
+      await outbox.push(next)
+    }
+    outbox.attach(conn.connection)
+    expect(conn.sent.map((item) => item.message)).toEqual([
+      { kind: 'json', value: { type: 'resync', sessionId: 'a', seq: 3 } },
+      { kind: 'json', value: { type: 'resync', sessionId: 'b', seq: 1 } },
+    ])
   })
 
   it('keeps patches intact without visibility reports or resync support', async () => {
@@ -342,7 +366,10 @@ describe('Outbox 按字节流控与高优插队调度', () => {
     outbox.ack(1)
     expect(resumed.sent).toHaveLength(1)
     outbox.showSessions(new Set(['a']))
-    expect(resumed.sent[1]?.message).toEqual({ kind: 'json', value: { type: 'resync' } })
+    expect(resumed.sent[1]?.message).toEqual({
+      kind: 'json',
+      value: { type: 'resync', sessionId: 'a', seq: 2 },
+    })
   })
 
   it('keeps small hidden deltas in order without merging them into a bulk message', async () => {
@@ -365,7 +392,10 @@ describe('Outbox 按字节流控与高优插队调度', () => {
     outbox.attach(conn.connection)
     expect(conn.sent.map((item) => item.message)).toEqual([first, second])
     outbox.showSessions(new Set(['b']))
-    expect(conn.sent[2]?.message).toEqual({ kind: 'json', value: { type: 'resync' } })
+    expect(conn.sent[2]?.message).toEqual({
+      kind: 'json',
+      value: { type: 'resync', sessionId: 'b', seq: 2 },
+    })
   })
 
   it('sends desktop signals immediately with both byte windows full', async () => {

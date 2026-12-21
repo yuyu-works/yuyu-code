@@ -1125,6 +1125,12 @@ export class AppStore {
   private preferSent: Map<string, string> = new Map();
   private hostGeneration: number = 0;
   private openGeneration: number = 0;
+  private loadingSession: boolean = false;
+  // Only the active session is watched. A null target means there is no outstanding gap.
+  private resyncSeq: number | null = null;
+  private resyncAgain: boolean = false;
+  private resyncTimer: number = -1;
+  private resyncDelay: number = 1000;
   threadError: string | null = null;
   readySession: string | null = null;
   hostStorageError: boolean = false;
@@ -6690,6 +6696,8 @@ export class AppStore {
     const active = this.activeSessionId;
     this.scheduleNotificationSync();
     if (active === null) return;
+    if (returning && this.resyncSeq !== null && this.resyncTimer === -1 &&
+        this.signal(this.activeHost) === 'connected') void this.loadSession(active);
     if (foreground) this.scheduleHeld(active);
     else if (this.draftTimers.has(active)) void this.persistDraft(active);
   }
@@ -7133,10 +7141,8 @@ export class AppStore {
     if (update.removedSessionId && this.activeSessionId === hostId + '/' + update.removedSessionId) {
       this.closeSession();
     }
-    if (update.resyncSessionId && !update.error?.requestId &&
-        this.activeSessionId === hostId + '/' + update.resyncSessionId && this.readySession === this.activeSessionId) {
-      this.readySession = null;
-      void this.loadSession(this.activeSessionId, true);
+    if (update.resyncSessionId && !update.error?.requestId) {
+      this.requestResync(hostId + '/' + update.resyncSessionId);
     }
   }
 
@@ -7210,6 +7216,8 @@ export class AppStore {
 
   closeSession(): void {
     this.openGeneration++;
+    this.loadingSession = false;
+    this.clearResync();
     const id = this.activeSessionId;
     this.activeSessionId = null;
     this.readySession = null;
@@ -7265,34 +7273,88 @@ export class AppStore {
     this.threads = withThread(this.threads, id, cached.thread);
   }
 
-  private async loadSession(id: string, snapshotOnly: boolean = false): Promise<void> {
+  get sessionSyncPending(): boolean {
+    return this.resyncSeq !== null;
+  }
+
+  private requestResync(id: string, seq?: number): void {
     if (this.activeSessionId !== id) return;
-    this.threadError = null;
-    const generation = this.openGeneration;
+    if (seq !== undefined) {
+      const target = this.target(id);
+      if (target !== undefined && (target.client.wire.threadSequence(target.id) ?? -1) >= seq) return;
+    } else {
+      // A legacy invalidation has no sequence to compare with an in-flight snapshot.
+      this.resyncAgain = true;
+    }
+    this.resyncSeq = Math.max(this.resyncSeq ?? 0, seq ?? 0);
+    if (this.resyncTimer === -1) void this.loadSession(id, this.readySession === id);
+  }
+
+  private clearResync(): void {
+    clearTimeout(this.resyncTimer);
+    this.resyncTimer = -1;
+    this.resyncDelay = 1000;
+    this.resyncSeq = null;
+    this.resyncAgain = false;
+  }
+
+  private async loadSession(id: string, snapshotOnly: boolean = false): Promise<void> {
+    if (this.activeSessionId !== id || this.loadingSession) return;
+    clearTimeout(this.resyncTimer);
+    this.resyncTimer = -1;
+    if (this.resyncSeq === null) this.threadError = null;
+    this.readySession = null;
     const target = this.target(id);
     if (target === undefined) {
       this.threadError = id;
       return;
     }
+    const generation = this.openGeneration;
     const client = target.client;
+    this.loadingSession = true;
     try {
-      const requests = snapshotOnly ? [client.wire.snapshotSession(target.id)] : client.wire.openSession(target.id);
-      await Promise.all(requests.map((request) => client.call(request)));
-      if (generation === this.openGeneration && this.activeSessionId === id) {
-        this.readySession = id;
+      while (true) {
+        const requestedSeq = this.resyncSeq;
+        this.resyncAgain = false;
+        const requests = snapshotOnly ? [client.wire.snapshotSession(target.id)] : client.wire.openSession(target.id);
+        await Promise.all(requests.map((request) => client.call(request)));
+        if (generation !== this.openGeneration || this.activeSessionId !== id) return;
         if (!snapshotOnly) {
+          snapshotOnly = true;
           void client.call(client.wire.show([target.id])).catch((): void => {});
           void this.refreshWorkflowSuggestions(id);
           void this.refreshBrowserTabs(id);
         }
-        if (threadHasGrantedSshLease(this.activeThread.entries)) {
-          const slash = id.indexOf('/');
-          if (slash > 0) this.ensureSshLeasesLoaded(id.substring(0, slash));
+        if (this.resyncSeq === null) break;
+        const applied = client.wire.threadSequence(target.id) ?? -1;
+        if (!this.resyncAgain && applied >= this.resyncSeq) break;
+        // A newer notification can overtake the answer. Back off if even the original gap remains.
+        if (requestedSeq !== null && applied < requestedSeq) {
+          throw new Error('Snapshot does not cover the missing patches');
         }
-        this.scheduleHeld(id);
       }
+      this.clearResync();
+      this.threadError = null;
+      this.readySession = id;
+      if (threadHasGrantedSshLease(this.activeThread.entries)) {
+        const slash = id.indexOf('/');
+        if (slash > 0) this.ensureSshLeasesLoaded(id.substring(0, slash));
+      }
+      this.scheduleHeld(id);
     } catch {
-      if (generation === this.openGeneration && this.signal(this.activeHost) === 'connected') this.threadError = id;
+      if (generation !== this.openGeneration || this.activeSessionId !== id) return;
+      if (this.signal(this.activeHost) !== 'connected') return;
+      this.threadError = id;
+      if (this.resyncSeq === null) return;
+      this.resyncTimer = setTimeout((): void => {
+        this.resyncTimer = -1;
+        if (generation === this.openGeneration && this.foreground && this.signal(this.activeHost) === 'connected') {
+          void this.loadSession(id, snapshotOnly);
+        }
+      }, this.resyncDelay);
+      this.resyncDelay = Math.min(this.resyncDelay * 2, 30000);
+    } finally {
+      if (generation === this.openGeneration) this.loadingSession = false;
     }
   }
 
@@ -8628,9 +8690,13 @@ export class AppStore {
           return;
         }
         const active = this.activeSessionId;
-        if (value['type'] === 'resync' && active?.startsWith(id + '/') && this.readySession === active) {
-          this.readySession = null;
-          void this.loadSession(active, true);
+        if (value['type'] === 'resync' && active?.startsWith(id + '/')) {
+          const sessionId = value['sessionId'];
+          const seq = value['seq'];
+          if (sessionId === undefined) this.requestResync(active);
+          else if (typeof sessionId === 'string' && typeof seq === 'number' && Number.isSafeInteger(seq) && seq >= 0) {
+            this.requestResync(id + '/' + sessionId, seq);
+          }
         } else {
           this.clients.get(id)?.receive(value);
         }
@@ -8753,10 +8819,16 @@ export class AppStore {
       if (box.hostId === host.id) void box.confirm().catch((): void => { this.issue(draftId, 'draft'); });
     });
     const active = this.activeSessionId;
+    if (resumed) {
+      const shown = active?.startsWith(host.id + '/') ? [active.substring(host.id.length + 1)] : [];
+      void client.call(client.wire.show(shown)).catch((): void => {});
+    }
     if (active?.startsWith(host.id + '/')) {
-      if (!resumed || this.readySession !== active) {
+      if (!resumed || (!this.loadingSession && this.readySession !== active)) {
         this.openGeneration++;
-        this.readySession = null;
+        this.loadingSession = false;
+        // A restarted host can begin a new sequence for this session.
+        if (!resumed && this.resyncSeq !== null) this.resyncSeq = 0;
         void this.loadSession(active);
       } else {
         this.scheduleHeld(active);

@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -178,7 +179,7 @@ data class SessionUiState(
     val suggestions: List<WorkflowSuggestion> = emptyList(),
     val loading: Boolean = false,
     val loadingOlder: Boolean = false,
-    /** Why the session could not be opened, as its page says it. */
+    /** Why the session could not be opened or its displayed thread might be stale. */
     val error: String? = null,
     val draft: String = "",
     val pasted: List<PastedText> = emptyList(),
@@ -510,6 +511,10 @@ class SessionModel(
     /** Monotonic generation counter to discard superseded snapshot, cache, or older-page completions. */
     private var snapshotGeneration = 0L
     private var snapshotJob: Job? = null
+    /** Highest missing sequence, or zero for a global resync with no sequence. */
+    private var resyncThrough: Int? = null
+    private var retryJob: Job? = null
+    private var retryDelayMs = 1_000L
     private var cacheJob: Job? = null
     /** Raw host workflow suggestions before active-state filtering against entries and tasks. */
     private var rawSuggestions: List<WorkflowSuggestion> = emptyList()
@@ -711,6 +716,10 @@ class SessionModel(
         watching = false
         hasLiveThread = false
         awaitingSnapshot = false
+        retryJob?.cancel()
+        retryJob = null
+        retryDelayMs = 1_000L
+        resyncThrough = null
         snapshotGeneration += 1L
         snapshotJob?.cancel()
         snapshotJob = null
@@ -734,6 +743,8 @@ class SessionModel(
      */
     fun onHostReconnected() {
         val wasActive = openOnScreen || watching
+        // A restarted host may count patches from zero again.
+        if (resyncThrough != null) resyncThrough = 0
         watching = false
         hasLiveThread = false
         if (wasActive) {
@@ -763,22 +774,30 @@ class SessionModel(
         }
     }
 
-    /**
-     * Called when the host emits `resync` (for example after the remote outbox dropped queued
-     * patches on a busy session): invalidates the live sequence and reloads the latest snapshot.
-     */
-    fun resync() {
+    /** A snapshot already in flight may cover this gap. Check after replaying its buffered patches. */
+    fun resync(seq: Int? = null) {
         if (!openOnScreen && !watching) return
+        if (seq != null && hasLiveThread && !awaitingSnapshot && (_state.value.thread?.seq ?: -1) >= seq) return
+        resyncThrough = maxOf(resyncThrough ?: 0, seq ?: 0)
         hasLiveThread = false
-        startSnapshotLoad(
-            watchAndOpen = !watching && openOnScreen,
-            loadCacheIfMissing = false,
-            clearError = false,
-            runPostOpenTasks = false,
-            refreshSuggestions = openOnScreen,
-            invalidateLiveOnFailure = true,
-            traceOpen = false,
-        )
+        if (seq != null && awaitingSnapshot) return
+        if (retryJob?.isActive == true || !host.canResync(this)) return
+        reloadSnapshot(invalidateLiveOnFailure = true)
+    }
+
+    private fun retrySnapshot() {
+        val message = if (YuyuStrings.isChinese()) "会话内容可能已过期，正在重试…" else "This session may be out of date. Retrying…"
+        _state.update { it.copy(loading = false, error = message) }
+        if (!openOnScreen || !host.canResync(this)) return
+        val wait = retryDelayMs
+        retryDelayMs = (wait * 2).coerceAtMost(30_000L)
+        retryJob = scope.launch {
+            delay(wait)
+            retryJob = null
+            if (openOnScreen && host.canResync(this@SessionModel)) {
+                reloadSnapshot(invalidateLiveOnFailure = true)
+            }
+        }
     }
 
     /** Reads the page before the first entry: the job ends once it landed or failed; null when none is asked for. */
@@ -875,7 +894,7 @@ class SessionModel(
         if (!hasLiveThread || _state.value.thread == null) {
             // Never apply live patches onto a stale cached or closed thread; reload a live snapshot instead.
             if (openOnScreen || watching) {
-                if (snapshotJob?.isActive != true) {
+                if (snapshotJob?.isActive != true && retryJob?.isActive != true && host.canResync(this)) {
                     reloadSnapshot(invalidateLiveOnFailure = true)
                 }
                 if (awaitingSnapshot) {
@@ -987,6 +1006,10 @@ class SessionModel(
     ) {
         snapshotGeneration += 1L
         val generation = snapshotGeneration
+        if (invalidateLiveOnFailure && resyncThrough == null) resyncThrough = 0
+        val requestedSeq = resyncThrough
+        retryJob?.cancel()
+        retryJob = null
         snapshotJob?.cancel()
         cacheJob?.cancel()
         cacheJob = null
@@ -1013,7 +1036,7 @@ class SessionModel(
         }
 
         snapshotJob = scope.launch {
-            if (clearError) {
+            if (clearError && resyncThrough == null) {
                 _state.update { it.copy(loading = it.thread == null, error = null) }
             }
             if (loadCacheIfMissing && !unconfined && _state.value.thread == null) {
@@ -1083,7 +1106,12 @@ class SessionModel(
                 }
                 clearEarlyPatches()
                 awaitingSnapshot = false
-                hasLiveThread = true
+                val behind = thread.seq < (resyncThrough ?: 0)
+                hasLiveThread = !behind && !needsResync
+                if (hasLiveThread) {
+                    resyncThrough = null
+                    retryDelayMs = 1_000L
+                }
                 threadFromHost = true
 
                 val settled = optimistic.onSnapshotLoaded(thread, host.ownDeviceId)
@@ -1094,7 +1122,7 @@ class SessionModel(
                             cur.withThread(thread).copy(
                                 summary = host.sessionSummary(ref.sessionId) ?: cur.summary,
                                 loading = false,
-                                error = null,
+                                error = if (hasLiveThread) null else cur.error,
                             ),
                         ),
                     )
@@ -1108,19 +1136,21 @@ class SessionModel(
                 } else if (refreshSuggestions) {
                     refreshWorkflowSuggestions()
                 }
-                if (needsResync && (openOnScreen || watching)) {
+                if (behind && requestedSeq == resyncThrough) {
+                    // Even a read started after the notice fell short. Avoid a tight loop.
+                    retrySnapshot()
+                } else if ((behind || needsResync) && openOnScreen && host.canResync(this@SessionModel)) {
                     reloadSnapshot(invalidateLiveOnFailure = true)
                 }
-            } catch (e: CancellationException) {
-                throw e
             } catch (err: Throwable) {
+                if (err is CancellationException && !isActive) throw err
                 if (generation != snapshotGeneration) return@launch
                 awaitingSnapshot = false
                 clearEarlyPatches()
-                if (invalidateLiveOnFailure) {
+                if (resyncThrough != null) {
                     hasLiveThread = false
-                }
-                if (clearError) {
+                    retrySnapshot()
+                } else if (clearError) {
                     _state.update { it.copy(loading = false, error = failureWords(err, host.state.value.name)) }
                 }
             }
@@ -2230,7 +2260,7 @@ class SessionModel(
                         }
 
                     val curThread = _state.value.thread
-                    val canAdoptSnapshot = !awaitingSnapshot &&
+                    val canAdoptSnapshot = !awaitingSnapshot && resyncThrough == null &&
                         (!hasLiveThread || curThread == null || next.seq >= curThread.seq)
                     if (!canAdoptSnapshot) {
                         _state.update { cur -> cur.copy(pendingConfigPicks = prunePending(cur.pendingConfigPicks)) }

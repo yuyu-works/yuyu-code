@@ -1604,7 +1604,10 @@ export struct SessionDetailPage {
         }
         if (this.store.threadError === this.sessionId) {
           Row({ space: 8 }) {
-            Text(this.strings.chatFailed).fontColor(this.palette.danger).layoutWeight(1);
+            Text(!this.store.sessionSyncPending ? this.strings.chatFailed :
+              (this.strings.language === 'zh-CN' ? '同步失败。当前会话内容可能不是最新的。' :
+                'Sync failed. This conversation may be out of date.'))
+              .fontColor(this.palette.danger).layoutWeight(1);
             Button(this.strings.retry).height(32).fontColor(this.palette.control).backgroundColor(Color.Transparent)
               .onClick((): void => { void this.store.retrySession(this.sessionId); });
           }.padding(12).width('100%');

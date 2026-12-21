@@ -3489,7 +3489,9 @@ export class LiveSessions {
     return this.request('sessions.page', { sessionId, before: sequence(before) });
   }
 
-  show(sessionIds: string[]): LiveSessionRequest { return this.request('sessions.show', { sessionIds }); }
+  show(sessionIds: string[]): LiveSessionRequest {
+    return this.request('sessions.show', { sessionIds, patchResync: true });
+  }
 
   sessionAction(method: 'cancel' | 'resumeQueue' | 'retry', sessionId: string): LiveSessionRequest {
     return this.request(`sessions.${method}`, { sessionId });
@@ -4072,6 +4074,10 @@ export class LiveSessions {
   thread(sessionId: string): SessionThread | undefined {
     const thread = this.threads.get(sessionId);
     return thread === undefined ? undefined : this.mapThread(thread);
+  }
+
+  threadSequence(sessionId: string): number | undefined {
+    return this.threads.get(sessionId)?.seq;
   }
 
   private textRequest(

@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { HostCallError } from '../main/ets/state/HostSessions.ts';
+import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
+import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
 
 const read = path => readFileSync(new URL(`../main/ets/${path}`, import.meta.url), 'utf8');
 const source = path => stripTypeScriptTypes(read(path).replace(/^@Observed\r?\n/gm, ''))
@@ -302,7 +303,8 @@ function storeFixture() {
     disconnect() {}
     async sendControl(raw) { this.controls.push(JSON.parse(raw)); }
   }
-  const deps = { ...kit, HostCallError, AccountPairing: Pairing, LiveHost, accountSession: account, relayRegions: regions,
+  const deps = { ...kit, HostCallError, withSessionChanges, withThread,
+    AccountPairing: Pairing, LiveHost, accountSession: account, relayRegions: regions,
     daemonRequests: { run: (...args) => f.daemonRun(...args) },
     HarmonyTransportDialer: class {},
     i18n: { System: { getSystemLanguage: () => 'en' } },
@@ -326,6 +328,119 @@ function storeFixture() {
   f.store = new Store();
   return f;
 }
+
+function sessionFixture() {
+  const { store } = storeFixture();
+  const host = { id: 'host', name: 'Desk', platform: 'linux', addresses: [], signal: 'connected' };
+  const link = store.newLink(host.id);
+  store.connections.set(host.id, link);
+  store.hosts = [host];
+  store.activeSessionId = store.readySession = 'host/s1';
+  store.activeHost = host;
+  store.scheduleHeld = store.scheduleNotificationSync = store.refreshPendingAsks = () => {};
+  const calls = [];
+  const client = new HostSessions(host.id, host.name, async raw => { calls.push(JSON.parse(raw)); },
+    update => store.receiveUpdate(host.id, update));
+  store.clients.set(host.id, client);
+  const send = message => link.callbacks.onReceive(JSON.stringify(message));
+  const snapshots = () => calls.filter(req => req.method === 'sessions.snapshot');
+  const resync = seq => send({ type: 'resync', sessionId: 's1', seq });
+  async function reply(seq, markdown) {
+    const id = snapshots().at(-1).id;
+    if (seq === null) send({ type: 'error', id, error: { code: 'unavailable', message: 'try again' } });
+    else send({ type: 'response', id, result: {
+      session: { id: 's1', agentId: 'claude', status: 'ready', projectPath: '/repo' }, seq,
+      entries: [{ kind: 'agent', id: 'entry', at: 1000, markdown }],
+    } });
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  return { store, host, calls, send, snapshots, resync, reply };
+}
+
+test('session resync retains the highest sequence while a snapshot is in flight', async () => {
+  const f = sessionFixture();
+  f.resync(1);
+  f.resync(2);
+  f.resync(1);
+  assert.equal(f.snapshots().length, 1);
+  await f.reply(1, 'old');
+  assert.equal(f.store.activeThread.entries[0].text, 'old');
+  assert.equal(f.store.readySession, null);
+  assert.equal(f.snapshots().length, 2);
+  await f.reply(2, 'old' + 'x'.repeat(300 * 1024));
+  assert.equal(f.store.activeThread.entries[0].text.length, 307203);
+  assert.equal(f.store.readySession, 'host/s1');
+  assert.equal(f.store.threadError, null);
+  f.send({ type: 'resync', sessionId: 'other', seq: 3 });
+  f.resync(2);
+  assert.equal(f.snapshots().length, 2);
+});
+
+test('session resync retries a failed final snapshot without another event', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = sessionFixture();
+  f.resync(1);
+  await f.reply(null);
+  assert.equal(f.store.readySession, null);
+  assert.equal(f.store.threadError, 'host/s1');
+  assert.equal(f.snapshots().length, 1);
+  t.mock.timers.tick(1000);
+  assert.equal(f.snapshots().length, 2);
+  await f.reply(1, 'recovered');
+  assert.equal(f.store.activeThread.entries[0].text, 'recovered');
+  assert.equal(f.store.readySession, 'host/s1');
+  assert.equal(f.store.threadError, null);
+  t.mock.timers.tick(60000);
+  assert.equal(f.snapshots().length, 2);
+});
+
+test('session resync follows up a legacy invalidation without reloading an already covered sequence', async () => {
+  const f = sessionFixture();
+  f.resync(1);
+  f.resync(2);
+  await f.reply(2, 'current');
+  assert.equal(f.snapshots().length, 1);
+  f.send({ type: 'resync' });
+  f.send({ type: 'resync' });
+  await f.reply(3, 'old');
+  assert.equal(f.snapshots().length, 3);
+  await f.reply(4, 'current again');
+  assert.equal(f.store.activeThread.entries[0].text, 'current again');
+  assert.equal(f.store.readySession, 'host/s1');
+});
+
+test('session resync stops backing off when the watch closes', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = sessionFixture();
+  f.send({ type: 'resync' });
+  await f.reply(null);
+  t.mock.timers.tick(1000);
+  assert.equal(f.snapshots().length, 2);
+  await f.reply(null);
+  t.mock.timers.tick(1000);
+  assert.equal(f.snapshots().length, 2);
+  f.store.closeSession();
+  t.mock.timers.tick(60000);
+  assert.equal(f.snapshots().length, 2);
+});
+
+test('session resync opts in again when resuming a ready session', () => {
+  const f = sessionFixture();
+  for (const method of ['refreshHostAgents', 'refreshHostProjects', 'refreshHostModelProviders', 'syncRelayPrefer',
+    'refreshArtifacts', 'refreshDevices', 'loadHostList', 'refreshTasks', 'refreshRoutines', 'refreshWorkflows',
+    'refreshBots', 'refreshSshServers', 'refreshAgentInbox', 'refreshPendingDiscovery', 'refreshHostSettings',
+    'refreshStarState', 'reconcileHostUpdateOnConnect']) {
+    f.store[method] = async () => {};
+  }
+  f.store.showHost = () => {};
+  f.store.connected(f.host, true, 'phone');
+  assert.deepEqual(f.calls.find(r => r.method === 'sessions.show')?.params, { sessionIds: ['s1'], patchResync: true });
+  assert.equal(f.snapshots().length, 0);
+  f.store.closeSession();
+  f.calls.length = 0;
+  f.store.connected(f.host, true, 'phone');
+  assert.deepEqual(f.calls.find(r => r.method === 'sessions.show')?.params, { sessionIds: [], patchResync: true });
+});
 
 function daemonFixture() {
   const f = storeFixture();
@@ -380,7 +495,7 @@ test('phone sign-in and reconnect never attempt to sign in a paired computer', a
   const f = daemonFixture();
   const id = f.host.id;
   f.store.connections.set(id, f.link);
-  f.store.clients.set(id, { wire: { identify() {} } });
+  f.store.clients.set(id, { wire: { identify() {}, show() {} }, async call() {} });
   f.store.savedHosts.set(id, f.host);
   f.store.hosts = [f.host];
   f.store.hostOnline = () => true;
@@ -640,7 +755,7 @@ test('store forwards host relay information and resends preferences on every con
   const host = { id: 'host', hostKey: 'host', name: 'Desktop', platform: 'linux', version: '1', route: 'direct',
     addresses: [], relay: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [kit.RELAY_URL] } };
   f.store.savedHosts.set('host', host);
-  f.store.clients.set('host', { wire: { identify() {}, listSessions: () => ({ id: 1 }) }, async call() {} });
+  f.store.clients.set('host', { wire: { identify() {}, show() {}, listSessions: () => ({ id: 1 }) }, async call() {} });
   link.callbacks.onReceive(JSON.stringify({ type: 'relay.own', own: null }));
   assert.equal(f.notices[0][0], 'hostOwn');
   for (let round = 0; round < 2; round++) {
@@ -657,7 +772,7 @@ function listHost(f, id, answer) {
   const link = f.store.newLink(id);
   f.store.connections.set(id, link);
   let requests = 0;
-  const client = { wire: { identify() {}, listSessions: () => ({ id: ++requests }) }, call: answer };
+  const client = { wire: { identify() {}, show: () => ({ id: 0 }), listSessions: () => ({ id: ++requests }) }, call: answer };
   f.store.clients.set(id, client);
   return { link, client, host, requests: () => requests };
 }
@@ -822,7 +937,7 @@ test('accountChanged wakes relayRegions, empty relay.prefer is suppressed, and r
   const host = { id: 'host', hostKey: 'host', name: 'Desktop', platform: 'linux', version: '1', route: 'relay',
     addresses: [], relay: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [kit.RELAY_URL] }, lastRelay: 'https://hk.yuyu-code-relay.anzhiyu.com' };
   f.store.savedHosts.set('host', host);
-  f.store.clients.set('host', { wire: { identify() {}, listSessions: () => ({ id: 1 }) }, async call() {} });
+  f.store.clients.set('host', { wire: { identify() {}, show() {}, listSessions: () => ({ id: 1 }) }, async call() {} });
   f.store.connected(host, true, 'phone');
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(link.controls.length, 0);
