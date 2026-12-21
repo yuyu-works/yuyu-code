@@ -2,6 +2,8 @@ import { link, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
+import { pluginCapabilities } from '@shared/plugin-platform'
+import { PluginTestHost } from '../../plugin-host/testing/host'
 import { localInstall } from './install'
 import { prepare, writeBundle } from './package'
 import { checkAppearance } from './replay'
@@ -128,4 +130,23 @@ it('includes the TypeScript diagnostic message on type errors', async () => {
   await expect(prepare(dir, api)).rejects.toThrow(
     "main.ts:1:7 TS2322: Type 'string' is not assignable to type 'number'.",
   )
+})
+
+it('reports the same offline capability list in cli.ts as the offline test host yuyu.api.info', async () => {
+  const cliSource = await readFile(resolve('src/agent-host/plugin-kit/cli.ts'), 'utf8')
+  expect(cliSource).toContain('capabilities: pluginCapabilities(false)')
+  expect(cliSource).not.toContain('PLUGIN_CAPABILITIES')
+
+  const dir = await project()
+  await writeFile(join(dir, 'main.js'), "exports.info = () => kettu.call('yuyu.api.info')")
+  const prepared = await prepare(dir, api)
+  const testHost = new PluginTestHost({ host: true })
+  try {
+    await testHost.reload(prepared.manifest, prepared.source)
+    const info = (await testHost.call('info')) as { capabilities: string[] }
+    expect(info.capabilities).toEqual(pluginCapabilities(false))
+    expect(info.capabilities).not.toContain('yuyu.profiles@1')
+  } finally {
+    await testHost.close()
+  }
 })

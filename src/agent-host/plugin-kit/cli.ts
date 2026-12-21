@@ -4,7 +4,7 @@ import { watch } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
-import { PLUGIN_CAPABILITIES } from '@shared/plugin-platform'
+import { pluginCapabilities } from '@shared/plugin-platform'
 import { PLUGIN_NAME } from '@shared/plugins'
 import { PluginTestHost, type TestFixtures } from '../../plugin-host/testing/host'
 import type { PluginManifest } from '../plugins/manifest'
@@ -148,7 +148,7 @@ async function main() {
       await writeBundle(out, pkg.files)
       await writeFile(join(out, 'inventory.json'), json(inventory), { flag: 'wx' })
     }
-    console.log(json({ ...inventory, ...report, capabilities: PLUGIN_CAPABILITIES }))
+    console.log(json({ ...inventory, ...report, capabilities: pluginCapabilities(false) }))
     if (project && values.watch) {
       await watchChanges(dir, async () => {
         const next = await prepare(dir, api, values.app)

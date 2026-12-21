@@ -1,4 +1,5 @@
 import { describe, expect, it, onTestFinished } from 'vitest'
+import { pluginCapabilities } from '@shared/plugin-platform'
 import { PLUGIN_STORAGE_LIMITS, YUYU_PLUGIN_NAMESPACE } from '@shared/plugins'
 import { parseManifest } from '../../agent-host/plugins/manifest'
 import { PluginTestHost } from './host'
@@ -249,5 +250,13 @@ describe('isolated script testing', () => {
     await expect(sandbox.call('leak')).rejects.toThrow('Script call failed')
     await expect(sandbox.hook('view.data', { view: 'items' })).rejects.toThrow('Invalid view')
     expect(JSON.stringify(sandbox.stats())).not.toContain(value)
+  })
+
+  it('advertises only offline-supported capabilities via yuyu.api.info', async () => {
+    const sandbox = makeSandbox()
+    await sandbox.reload(manifest(), source)
+    const info = (await sandbox.call('run', ['yuyu.api.info'])) as { capabilities: string[] }
+    expect(info.capabilities).toEqual(pluginCapabilities(false))
+    expect(info.capabilities).not.toContain('yuyu.profiles@1')
   })
 })

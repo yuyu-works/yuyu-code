@@ -67,5 +67,6 @@ apps/ios/AGENTS.md merge=ours
 apps/android/AGENTS.md merge=ours
 apps/harmonyos/AGENTS.md merge=ours
 
-# The public keys Yuyu Code's updates are signed for. Kettu's would let its releases in.
+# The public keys Yuyu Code's updates and Marketplace plugin reviews are signed for.
 src/main/update-keys.json merge=ours
+src/agent-host/plugins/market-key.json merge=ours

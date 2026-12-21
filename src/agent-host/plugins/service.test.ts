@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { gzipSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CommunityListing } from '@shared/market-community'
 import { MARKET_ICON_LIMITS, type MarketListing } from '@shared/market-publish'
@@ -14,6 +15,7 @@ import { MarketSkillsService, skillFolder, skillsCatalogFile } from '../marketpl
 import { checkFolder } from '../marketplace/publish-check'
 import { emptyWorkflowsFile, WorkflowLibrary } from '../workflow/library'
 import { claudePluginFiles } from './claude-plugin-fixture'
+import { tarball } from '../testing/tarball'
 import { reviewFixture } from './market-review-fixture'
 import { convertFolder } from './convert'
 import {
@@ -100,6 +102,7 @@ async function host(
     restoredSettings?: PluginSettings
     published?: Record<string, Files>
     autoUpdateSafeExtensions?: boolean
+    fetch?: typeof globalThis.fetch
     removeDir?: (dir: string) => Promise<void>
     onRemoved?: (id: string) => void | Promise<void>
     onChanged?: () => void
@@ -241,6 +244,7 @@ async function host(
     changed: () => {
       options.onChanged?.()
     },
+    ...(options.fetch ? { fetch: options.fetch } : {}),
     ...(options.removeDir ? { removeDir: options.removeDir } : {}),
   })
   await plugins.load()
@@ -1214,6 +1218,7 @@ describe('updating a plugin', () => {
     await h.plugins.applyUpdate(id, pending!.held!.updateToken)
     expect(h.plugins.profileOwners()).toEqual([])
     const restored = await host(parsePluginsFile({ ...h.saved() }) as PluginsFile)
+    restored.market.indexVersion = h.market.indexVersion
     next(restored, '1.2.0', files)
     const [upgrade] = await restored.plugins.checkUpdates(id)
     await restored.plugins.applyUpdate(id, upgrade!.held!.updateToken)
@@ -1222,7 +1227,7 @@ describe('updating a plugin', () => {
     expect(current.bindings.settings.token).not.toBe(first.bindings.settings.token)
   })
 
-  it('retires injected keys before a readable script upgrade, rollback or reinstall', async () => {
+  it('retires injected keys before a readable script upgrade or reinstall and refuses marketplace rollback', async () => {
     const h = await host()
     const typed = { key: 'token', title: 'Key', type: 'secret' }
     h.market.files = platformPackage({ settings: [{ ...typed, access: 'inject', sync: false }] })
@@ -1246,10 +1251,10 @@ describe('updating a plugin', () => {
     expect(second).toBeTruthy()
     expect(second).not.toBe(first)
     expect(h.plugins.profilePlatform(id)?.settings[0]).toMatchObject({ access: 'read', sync: true })
-    await h.plugins.rollBack(id)
+    expect((await h.plugins.view(id)).previous).toBeNull()
+    await expect(h.plugins.rollBack(id)).rejects.toMatchObject({ code: 'conflict' })
     expect(owner().epoch).toBe(epoch)
-    expect(binding()).not.toBe(first)
-    expect(binding()).not.toBe(second)
+    expect(binding()).toBe(second)
     await h.plugins.setEnabled(id, false)
     expect(h.plugins.profileOwners()).toEqual([])
     await h.plugins.setEnabled(id, true)
@@ -1258,6 +1263,53 @@ describe('updating a plugin', () => {
     await h.plugins.install((await h.plugins.inspect(fromMarket, true)).token)
     expect(owner().epoch).not.toBe(epoch)
     expect(binding()).not.toBe(second)
+  })
+
+  it('retires injected keys when rolling back a GitHub plugin', async () => {
+    const typed = { key: 'token', title: 'Key', type: 'secret' }
+    let commit = '1'.repeat(40)
+    let currentFiles = platformPackage({ settings: [{ ...typed, access: 'inject', sync: false }] })
+    const h = await host(emptyPluginsFile(), {
+      fetch: async (input) => {
+        if (String(input).includes('api.github.com')) return new Response(commit, { status: 200 })
+        const gz = gzipSync(
+          tarball(
+            Object.entries(currentFiles).map(([name, data]) => ({
+              name: `review-kit-${commit}/${name}`,
+              data,
+            })),
+            commit,
+          ),
+        )
+        return new Response(gz, { status: 200 })
+      },
+    })
+    const fromGithub = { kind: 'github' as const, url: 'https://github.com/example/review-kit' }
+    const { id } = await h.plugins.install((await h.plugins.inspect(fromGithub, true)).token)
+    const owner = () => h.plugins.profileOwners()[0]!
+    const binding = () => owner().bindings.settings.token
+    const epoch = owner().epoch
+    const first = binding()
+    expect(first).toBeTruthy()
+
+    commit = '2'.repeat(40)
+    currentFiles = platformPackage({ settings: [typed] })
+    const [pending] = await h.plugins.checkUpdates(id)
+    expect(pending?.held?.updateToken).toBeTruthy()
+    await h.plugins.applyUpdate(id, pending!.held!.updateToken)
+    const second = binding()
+    expect(second).toBeTruthy()
+    expect(second).not.toBe(first)
+    expect(h.plugins.profilePlatform(id)?.settings[0]).toMatchObject({ access: 'read', sync: true })
+
+    await h.plugins.rollBack(id)
+    expect(owner().epoch).toBe(epoch)
+    expect(binding()).not.toBe(first)
+    expect(binding()).not.toBe(second)
+    expect(h.plugins.profilePlatform(id)?.settings[0]).toMatchObject({
+      access: 'inject',
+      sync: false,
+    })
   })
 
   it('compares nested platform declarations even when permissions stay identical', async () => {
