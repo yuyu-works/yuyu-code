@@ -194,7 +194,10 @@ describe('the plugin API contract', () => {
       platform: 2,
       type: 'YuyuPluginExtensionV2',
     })
-    const info = yuyuCalls([])['yuyu.api.info']!.run({ pluginId: 'test', permissions: [] }, [])
+    const info = yuyuCalls([], undefined, () => true)['yuyu.api.info']!.run(
+      { pluginId: 'test', permissions: [] },
+      [],
+    )
     expect(info).toMatchObject({
       api: contract.api,
       apiVersions: PLUGIN_API_VERSIONS,
