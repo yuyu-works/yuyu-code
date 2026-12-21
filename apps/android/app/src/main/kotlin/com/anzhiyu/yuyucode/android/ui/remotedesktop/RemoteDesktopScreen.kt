@@ -997,22 +997,34 @@ private fun OfficialRelayRestrictedCard(
                 .background(AmberBannerAccent.copy(alpha = 0.14f))
                 .padding(horizontal = 10.dp, vertical = 8.dp),
         )
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 2.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
+        val guidance = relayRestrictionGuidance(phase)
+        if (guidance != null) {
             Text(
-                text = YuyuStrings.t("How to connect:"),
-                style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
-                color = HudInk,
+                text = guidance,
+                style = YuyuType.facts,
+                color = HudInkMuted,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp),
             )
-            GuidanceBullet(YuyuStrings.t("Connect on the same LAN or over a VPN for direct access."))
-            if (YuyuBrand.PRO_RELAY) {
-                GuidanceBullet(YuyuStrings.t("Enable Official Relay (Pro) on this computer for cross-network Remote Desktop fallback."))
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text(
+                    text = YuyuStrings.t("How to connect:"),
+                    style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
+                    color = HudInk,
+                )
+                GuidanceBullet(YuyuStrings.t("Connect on the same LAN or over a VPN for direct access."))
+                if (YuyuBrand.PRO_RELAY) {
+                    GuidanceBullet(YuyuStrings.t("Enable Official Relay (Pro) on this computer for cross-network Remote Desktop fallback."))
+                }
+                GuidanceBullet(YuyuStrings.t("Deploy a self-hosted kettu-relay for cross-network Remote Desktop streaming."))
             }
-            GuidanceBullet(YuyuStrings.t("Deploy a self-hosted kettu-relay for cross-network Remote Desktop streaming."))
         }
         Spacer(Modifier.height(4.dp))
         // The card has a dark background even when the app is in light mode.
@@ -1384,6 +1396,7 @@ internal enum class LocalRelayBlock { SIGNED_OUT, OFFICIAL_ONLY, DISABLED }
 internal fun relayRestrictionHeadline(phase: RemoteDesktopSessionUiState.Phase.Restricted): String {
     val attempts = phase.attempts
     return when (attempts?.relay) {
+        DataLaneAttempts.Relay.APPROVAL_TIMEOUT -> YuyuStrings.t("Relay node approval timed out")
         DataLaneAttempts.Relay.BUSY -> YuyuStrings.tf(
             "Video bandwidth on %@ is full. Try again later.",
             attempts.nodeName ?: YuyuNodes.sponsoredNode(),
@@ -1400,6 +1413,13 @@ internal fun relayRestrictionHeadline(phase: RemoteDesktopSessionUiState.Phase.R
         }
     }
 }
+
+internal fun relayRestrictionGuidance(phase: RemoteDesktopSessionUiState.Phase.Restricted): String? =
+    when (phase.attempts?.relay) {
+        DataLaneAttempts.Relay.APPROVAL_TIMEOUT ->
+            YuyuStrings.t("Tap Retry to reconnect. If a relay node is needed, you’ll be asked again.")
+        else -> null
+    }
 
 internal fun routeDiagnosisText(
     phase: RemoteDesktopSessionUiState.Phase.Restricted,
@@ -1443,6 +1463,8 @@ internal fun routeDiagnosisText(
         }
         DataLaneAttempts.Relay.FAILED -> YuyuStrings.t("Could not connect through a supported relay.")
         DataLaneAttempts.Relay.DECLINED -> YuyuStrings.t("Relay skipped. You chose not to use a sponsored node.")
+        DataLaneAttempts.Relay.APPROVAL_TIMEOUT ->
+            YuyuStrings.t("Relay node approval timed out (not approved within 2 minutes).")
         DataLaneAttempts.Relay.BUSY, DataLaneAttempts.Relay.ACCOUNT_LIMIT ->
             YuyuStrings.tf("Tried to relay video via %@.", node)
         DataLaneAttempts.Relay.HOST_SIGNED_OUT ->

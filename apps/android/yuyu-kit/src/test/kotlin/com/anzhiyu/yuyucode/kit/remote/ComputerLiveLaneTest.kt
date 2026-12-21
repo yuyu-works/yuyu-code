@@ -7,12 +7,14 @@ import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.core.strList
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryConstants
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -107,7 +109,8 @@ class ComputerLiveLaneTest {
     @Test
     fun `a window uses a fresh direct self hosted or dedicated lane and honors route denials`() = runBlocking {
         val situations = listOf(
-            "direct", "own", "dedicated", "decline", "old-control", "old-data", "cloud",
+            "direct", "own", "dedicated", "decline", "approval-timeout", "host-approval-timeout",
+            "old-host-failed", "old-control", "old-data", "cloud",
             "policy", "signed-out", "no_rd_node", "background",
         )
         for (mode in situations) {
@@ -177,7 +180,12 @@ class ComputerLiveLaneTest {
                     if (msg.str("type") == "rd.prepare") {
                         assertEquals(expected.message("rd.prepare"), msg)
                         prepared.incrementAndGet()
-                        fixture.sendJson(control, wire, expected.message("rd.prepared"))
+                        val preparedReply = when (mode) {
+                            "host-approval-timeout" -> JsonObject(expected.message("rd.prepared") + ("reason" to JsonPrimitive("approval-timeout")))
+                            "old-host-failed" -> JsonObject(expected.message("rd.prepared") + ("reason" to JsonPrimitive("failed")))
+                            else -> expected.message("rd.prepared")
+                        }
+                        fixture.sendJson(control, wire, preparedReply)
                     }
                 }
             }
@@ -198,15 +206,24 @@ class ComputerLiveLaneTest {
             }
             val lost = CompletableDeferred<HostRpcException>()
             val prompts = AtomicInteger()
+            val consentCancelled = AtomicBoolean(false)
             val result = runCatching {
                 ClientDataLane.openComputerLive(
                     channel, viewerId,
                     approveNode = {
                         prompts.incrementAndGet()
+                        if (mode == "approval-timeout") {
+                            try {
+                                awaitCancellation()
+                            } finally {
+                                consentCancelled.set(true)
+                            }
+                        }
                         if (mode == "background") channel.setForeground(false)
                         mode != "decline"
                     },
                     onClose = { lost.complete(it) },
+                    consentTimeoutMs = if (mode == "approval-timeout") 50L else RD_APPROVAL_TIMEOUT_MS,
                 )
             }
             when (mode) {
@@ -239,18 +256,31 @@ class ComputerLiveLaneTest {
                     val reason = when (mode) {
                         "old-control", "old-data" -> "update_host"
                         "policy", "signed-out", "no_rd_node" -> mode
-                        "background" -> "host_offline"
+                        "background", "old-host-failed" -> "host_offline"
                         "decline" -> "relay_declined"
+                        "approval-timeout", "host-approval-timeout" -> "relay_approval_timeout"
                         else -> "relay_restricted"
                     }
                     assertEquals(reason, failure.computerLiveReason, mode)
-                    if (!mode.startsWith("old")) assertNotNull(failure.dataLaneAttempts)
+                    if (mode == "approval-timeout" || mode == "host-approval-timeout") {
+                        assertEquals(DataLaneAttempts.Relay.APPROVAL_TIMEOUT, failure.dataLaneAttempts?.relay, mode)
+                    }
+                    if (mode == "old-host-failed") {
+                        assertEquals(DataLaneAttempts.Relay.NODE_FAILED, failure.dataLaneAttempts?.relay, mode)
+                    }
+                    if (mode == "approval-timeout") {
+                        assertTrue(consentCancelled.get())
+                    }
+                    if (!mode.startsWith("old") || mode == "old-host-failed") assertNotNull(failure.dataLaneAttempts)
                 }
             }
-            if (mode == "decline") assertEquals(1, prompts.get())
+            if (mode == "decline" || mode == "approval-timeout") assertEquals(1, prompts.get())
             assertEquals(if (mode == "own") 1 else 0, ordinary.get())
-            assertEquals(if (mode == "dedicated") 1 else 0, prepared.get())
-            assertEquals(prepared.get(), dedicated.get())
+            assertEquals(
+                if (mode == "dedicated" || mode == "host-approval-timeout" || mode == "old-host-failed") 1 else 0,
+                prepared.get(),
+            )
+            assertEquals(if (mode == "dedicated") 1 else 0, dedicated.get())
             replies.cancel()
             dataHost.cancel()
             replies.join()
