@@ -93,10 +93,11 @@ jobs:
           key: ios-spm-${{ runner.os }}-${{ hashFiles('apps/ios/Packages/YuyuKit/Package.resolved', 'apps/ios/YuyuCode.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
           restore-keys: |
             ios-spm-${{ runner.os }}-
-      # Run serially so timing-sensitive relay and channel tests are not starved on 3-vCPU runners.
+      # Run serially with Swift Build so .xcstrings catalogs compile into .lproj bundles on Xcode 26
+      # and timing-sensitive relay and channel tests are not starved on 3-vCPU runners.
       - name: Test YuyuKit
         timeout-minutes: 15
-        run: swift test --no-parallel --package-path apps/ios/Packages/YuyuKit
+        run: swift test --build-system swiftbuild --no-parallel --package-path apps/ios/Packages/YuyuKit
       # Run even if YuyuKit tests fail so a single run reports both package and app build issues.
       - name: Build for iOS Simulator
         if: ${{ !cancelled() && steps.xcode.outcome == 'success' }}
