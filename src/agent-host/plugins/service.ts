@@ -31,6 +31,7 @@ import {
   type PluginContents,
   type PluginHeldServer,
   type PluginPlan,
+  type PluginRefusalCode,
   type PluginResource,
   type PluginSettingValue,
   type PluginSkippedSkill,
@@ -67,7 +68,7 @@ import {
   type PluginViewDecl,
 } from '@shared/plugin-views'
 import { PLATFORM_PERMISSION_RISK } from '@shared/plugin-platform'
-import { getPlatformIssues } from './platform'
+import { getPlatformIssues, hostTooNew } from './platform'
 import type { Platform } from '@shared/platform'
 import type { ListEdit } from '@shared/settings'
 import { HostError, notFound } from '../errors'
@@ -333,6 +334,24 @@ function packageDigest(source: PluginSource, fetched: Fetched): string {
   )
   files.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
   return sha256Hex(stableJson([source, fetched.revision, fetched.origin, files]))
+}
+
+// Refusals that say this host cannot run a package, not that the package is broken.
+const INCOMPATIBLE: ReadonlySet<PluginRefusalCode> = new Set([
+  'app_too_old',
+  'app_too_new',
+  'api_unsupported',
+  'format_unsupported',
+  'schema_unsupported',
+  'permission_unsupported',
+  'value_unsupported',
+])
+
+/** Whether an older published version might still fit where this one was refused. */
+function incompatible(error: unknown): boolean {
+  if (!(error instanceof HostError)) return false
+  const refused = (error.data as { refused?: unknown } | undefined)?.refused
+  return INCOMPATIBLE.has(refused as PluginRefusalCode)
 }
 
 function highRisk(contents: PluginContents): boolean {
@@ -1142,8 +1161,18 @@ export class PluginsService {
       replaces: before ? id : null,
       blocked: issues.join(' ') || null,
       ...(issues.length ? { platformIssues: issues } : {}),
+      ...(issues.length && this.hostTooNew(fetched.pkg.contents) ? { hostTooNew: true } : {}),
       skipped: taken(id, fetched.pkg.contents.skills, skills),
     }
+  }
+
+  private hostTooNew(contents: PluginContents): boolean {
+    const version = this.deps.appVersion
+    return (
+      !!contents.platform &&
+      typeof version !== 'string' &&
+      hostTooNew(contents.platform, version.app)
+    )
   }
 
   private platformIssues(contents: PluginContents): string[] {
@@ -2117,10 +2146,17 @@ export class PluginsService {
         }
       }
       const { listing, files } = await this.deps.kettu(source.id)
-      const latest = read(listing, files)
+      let latest: Fetched | undefined
+      let refused: unknown
+      try {
+        latest = read(listing, files)
+      } catch (error) {
+        if (!chooseCompatible || !incompatible(error)) throw error
+        refused = error
+      }
       // Only a fresh install may select an older published package. Never silently roll back
       // an installed version or treat a malformed declaration as a compatibility problem.
-      if (chooseCompatible && this.platformIssues(latest.pkg.contents).length) {
+      if (chooseCompatible && (!latest || this.platformIssues(latest.pkg.contents).length)) {
         const versions = listing.versions
           .filter((v) => VERSION.test(v) && compareVersions(v, listing.version) < 0)
           .sort((a, b) => compareVersions(b, a))
@@ -2128,10 +2164,18 @@ export class PluginsService {
           const candidate = await this.deps.kettu(source.id, version)
           if (candidate.listing.version !== version || candidate.listing.id !== listing.id)
             throw refusal('Marketplace version changed')
-          const older = read(candidate.listing, candidate.files)
+          let older: Fetched
+          try {
+            older = read(candidate.listing, candidate.files)
+          } catch (error) {
+            // A version this host cannot run is skipped; a broken one stops the search.
+            if (incompatible(error)) continue
+            throw error
+          }
           if (!this.platformIssues(older.pkg.contents).length) return older
         }
       }
+      if (!latest) throw refused
       return latest
     }
     const github = githubSource(source.url)

@@ -349,6 +349,8 @@ export function PluginConsent({
   const [error, setError] = useState<string | null>(null)
   const done = useRef(false)
   const needsUpgrade = !!plan.platformIssues?.length
+  // Past the plugin's newest supported version, updating Kettu cannot help: the plugin must update.
+  const tooNew = needsUpgrade && plan.hostTooNew === true
   const remoteHost = scope.hostId !== null ? resolveHostLabel(scope.hostId) : null
   const byline = useByline(plan, meta, remoteHost)
 
@@ -404,7 +406,8 @@ export function PluginConsent({
                 <Icon icon={Alert02Icon} size={16} />
               </span>
               <div className="mx-errbox__body">
-                <b>{t('pluginConsent.needsUpgrade')}</b>
+                <b>{t(tooNew ? 'pluginConsent.hostTooNew' : 'pluginConsent.needsUpgrade')}</b>
+                {tooNew && <p>{t('pluginConsent.hostTooNewHint')}</p>}
                 {plan.platformIssues?.map((issue) => (
                   <p key={issue} data-selectable="">
                     {issue}
@@ -472,7 +475,7 @@ export function PluginConsent({
             <SetButton size="md" variant="ghost" disabled={busy} onClick={close}>
               {t('common:actions.cancel')}
             </SetButton>
-            {needsUpgrade ? (
+            {needsUpgrade && !tooNew ? (
               <SetButton
                 size="md"
                 variant="primary"

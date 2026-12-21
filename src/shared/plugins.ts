@@ -630,6 +630,8 @@ export type PluginRefusalCode =
 /** An inspected package waiting for the user's answer; nothing of it is installed or has run. */
 export interface PluginPlan {
   platformIssues?: string[]
+  /** This host is newer than any app version the package accepts: the plugin must update. */
+  hostTooNew?: true
   /** Names the held package for plugins.install or plugins.discard. */
   token: string
   source: PluginSource

@@ -705,6 +705,61 @@ describe('updating a plugin', () => {
     expect((await h.plugins.inspect(fromMarket, true)).blocked).toContain('yuyu.pages@1')
   })
 
+  it('looks past a published version this host cannot run to an older one that fits', async () => {
+    const h = await host(undefined, {
+      published: {
+        '1.0.0': platformPackage(),
+        // A script API this host does not have refuses the package while it is read.
+        '2.0.0': packageFiles(main, { script: './sh.kettu/main.js', api: 99 }),
+      },
+    })
+    next(h, '3.0.0', platformPackage({ requires: ['yuyu.pages@1'] }))
+    const plan = await h.plugins.inspect(fromMarket, true)
+    expect(plan.blocked).toBeNull()
+    expect(plan.contents.version).toBe('1.0.0')
+    await expect(h.plugins.install(plan.token)).resolves.toMatchObject({ revision: '1.0.0' })
+  })
+
+  it('also looks past a latest version that is refused outright', async () => {
+    const h = await host(undefined, { published: { '1.0.0': platformPackage() } })
+    next(h, '2.0.0', packageFiles(main, { script: './sh.kettu/main.js', api: 99 }))
+    const plan = await h.plugins.inspect(fromMarket, true)
+    expect(plan.contents.version).toBe('1.0.0')
+    // With nothing older that fits, the latest version's own reason is the answer.
+    const lone = await host()
+    next(lone, '2.0.0', packageFiles(main, { script: './sh.kettu/main.js', api: 99 }))
+    await expect(lone.plugins.inspect(fromMarket, true)).rejects.toMatchObject({
+      data: { refused: 'api_unsupported' },
+    })
+  })
+
+  it('says whether the host is too old or too new for the package', async () => {
+    const appVersion = { kettu: '0.3.0', app: '0.2.0' }
+    const h = await host(undefined, { appVersion })
+    h.market.files = platformPackage({ app: '>=0.3.0 <0.4.0' })
+    const old = await h.plugins.inspect(fromMarket, true)
+    expect(old.platformIssues?.length).toBeTruthy()
+    expect(old.hostTooNew).toBeUndefined()
+    appVersion.app = '0.4.0'
+    const newer = await h.plugins.inspect(fromMarket, true)
+    expect(newer.platformIssues?.length).toBeTruthy()
+    expect(newer.hostTooNew).toBe(true)
+    appVersion.app = '0.3.5'
+    expect((await h.plugins.inspect(fromMarket, true)).hostTooNew).toBeUndefined()
+  })
+
+  it('stops looking at a published version that is broken rather than incompatible', async () => {
+    const broken = packageFiles(main, script)
+    broken['plugin.json'] = JSON.stringify({ ...JSON.parse(broken['plugin.json']!), name: '!' })
+    const h = await host(undefined, {
+      published: { '1.0.0': platformPackage(), '2.0.0': broken },
+    })
+    next(h, '3.0.0', platformPackage({ requires: ['yuyu.pages@1'] }))
+    await expect(h.plugins.inspect(fromMarket, true)).rejects.toMatchObject({
+      data: { refused: 'invalid_manifest' },
+    })
+  })
+
   it('refuses a stale preview after another installation replaced the same source', async () => {
     const h = await host()
     h.market.files = platformPackage()

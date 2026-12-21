@@ -1,6 +1,7 @@
 // Platform declarations never register script calls, pages or credentials on their own.
 import { isDeepStrictEqual } from 'node:util'
 import satisfies from 'semver/functions/satisfies'
+import gtr from 'semver/ranges/gtr'
 import validVersion from 'semver/functions/valid'
 import validRange from 'semver/ranges/valid'
 import { classifyHost } from '@shared/network-host'
@@ -458,6 +459,16 @@ export function parseStoredPlatform(value: unknown): PluginPlatform {
   const platform = parsePlatform(value)
   if (!isDeepStrictEqual(value, platform)) throw badField(WHERE)
   return platform
+}
+
+/** Whether this host is past every app version the package accepts, so updating cannot help. */
+export function hostTooNew(platform: PluginPlatform, appVersion: string): boolean {
+  const version = appRelease(appVersion)
+  return (
+    version !== null &&
+    validVersion(version) !== null &&
+    gtr(version, platform.app, { includePrerelease: true })
+  )
 }
 
 export function getPlatformIssues(platform: PluginPlatform, appVersion: string): string[] {
