@@ -1287,6 +1287,8 @@ export interface BotWorkPermissionSnapshot {
   /** Owning BotRequest id recorded on the work session, for startup-safe lookup before `sessionId` binding. */
   botRequestId?: string
   requestId: string
+  /** Only the remote work session sees its original ID. The chat uses a host-scoped ID. */
+  remoteRequestId?: string
   toolEntryId: string
   toolTitle: string
   toolKind: ToolEntry['toolKind']
