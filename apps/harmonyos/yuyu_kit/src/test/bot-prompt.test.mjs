@@ -351,3 +351,218 @@ test('LiveSessions parses from.bot, singleTextPart, thread.bot, old routine titl
   assert.equal(paginatedWebhook[0].title, 'Ops · Release');
   assert.equal(paginatedWebhook[0].text, 'Summarize this release.');
 });
+
+test('opening Bot prompts with image attachments (blob and thumb) unwrap cleanly while inline image refs stay rejected', () => {
+  const live = new LiveSessions('h1', 'Mac');
+  const thumbDataUrl = 'data:image/png;base64,iVBORw0KGgo=';
+
+  const openReqs = live.openSession('s-img-att');
+  live.receive({ type: 'response', id: openReqs[0].id, result: null });
+  const openUpdate = live.receive({
+    type: 'response',
+    id: openReqs[1].id,
+    result: {
+      seq: 1,
+      session: {
+        id: 's-img-att',
+        agentId: 'claude-code',
+        projectPath: '/proj',
+        status: 'ready',
+        origin: 'bot_work',
+        bot: { botId: 'ops', role: 'work', botName: 'Ops', sourceKind: 'channel' },
+        updatedAt: 300,
+      },
+      entries: [
+        {
+          id: 'e-img',
+          kind: 'user',
+          at: 100,
+          from: { sessionId: 'main-chat', title: 'Ops', bot: { id: 'ops', name: 'Ops' } },
+          content: [
+            { type: 'text', text: CHANNEL_PROMPT },
+            {
+              type: 'ref',
+              ref: {
+                kind: 'attachment',
+                attachment: {
+                  id: 'a-img',
+                  type: 'image',
+                  name: 'shot.png',
+                  mimeType: 'image/png',
+                  blob: 'deadbeef',
+                  thumb: thumbDataUrl,
+                },
+              },
+            },
+          ],
+        },
+      ],
+    },
+  });
+
+  const entry = openUpdate.thread.entries[0];
+  assert.equal(entry.singleTextPart, true);
+  assert.equal(entry.imageBlobs?.length, 1);
+  assert.equal(entry.images?.length, 1);
+
+  const unwrapped = botOpeningPrompt(entry, 'e-img', openUpdate.thread.origin, openUpdate.thread.bot);
+  assert.deepEqual(unwrapped, { title: 'Ops · Alerts', text: 'Did the deploy finish?' });
+
+  const built = new ConversationRows().build(openUpdate.thread.entries, 'idle', {
+    origin: openUpdate.thread.origin,
+    bot: openUpdate.thread.bot,
+    hasOlder: false,
+  });
+  assert.equal(built[0].botPromptTitle, 'Ops · Alerts');
+  assert.equal(built[0].botPromptText, 'Did the deploy finish?');
+
+  const localOutline = buildLocalOutlineEntries(openUpdate.thread.entries, {
+    origin: openUpdate.thread.origin,
+    bot: openUpdate.thread.bot,
+    hasOlder: false,
+  });
+  assert.equal(localOutline.length, 1);
+  assert.equal(localOutline[0].title, 'Ops · Alerts');
+  assert.equal(localOutline[0].text, 'Did the deploy finish?');
+
+  // Webhook opening prompt with an image attachment also unwraps cleanly.
+  const hookReqs = live.openSession('s-hook-img');
+  live.receive({ type: 'response', id: hookReqs[0].id, result: null });
+  const hookUpdate = live.receive({
+    type: 'response',
+    id: hookReqs[1].id,
+    result: {
+      seq: 1,
+      session: {
+        id: 's-hook-img',
+        agentId: 'claude-code',
+        projectPath: '/proj',
+        status: 'ready',
+        origin: 'bot_work',
+        bot: { botId: 'ops', role: 'work', botName: 'Ops', sourceKind: 'webhook' },
+        updatedAt: 301,
+      },
+      entries: [
+        {
+          id: 'e-hook',
+          kind: 'user',
+          at: 101,
+          from: { sessionId: 'main-chat', title: 'Ops', bot: { id: 'ops', name: 'Ops' } },
+          content: [
+            { type: 'text', text: WEBHOOK_PROMPT },
+            {
+              type: 'ref',
+              ref: {
+                kind: 'attachment',
+                attachment: { id: 'a2', type: 'image', name: 'diff.png', mimeType: 'image/png', blob: 'cafebabe' },
+              },
+            },
+          ],
+        },
+      ],
+    },
+  });
+  assert.deepEqual(
+    botOpeningPrompt(hookUpdate.thread.entries[0], 'e-hook', hookUpdate.thread.origin, hookUpdate.thread.bot),
+    { title: 'Ops · Release', text: 'Summarize this release.' },
+  );
+
+  // Non-attachment inline image ref still sets singleTextPart=false and is rejected.
+  const inlineReqs = live.openSession('s-inline-img');
+  live.receive({ type: 'response', id: inlineReqs[0].id, result: null });
+  const inlineUpdate = live.receive({
+    type: 'response',
+    id: inlineReqs[1].id,
+    result: {
+      seq: 1,
+      session: {
+        id: 's-inline-img',
+        agentId: 'claude-code',
+        projectPath: '/proj',
+        status: 'ready',
+        origin: 'bot_work',
+        bot: { botId: 'ops', role: 'work', botName: 'Ops', sourceKind: 'channel' },
+        updatedAt: 302,
+      },
+      entries: [
+        {
+          id: 'e-inline',
+          kind: 'user',
+          at: 102,
+          from: { sessionId: 'main-chat', title: 'Ops', bot: { id: 'ops', name: 'Ops' } },
+          content: [
+            { type: 'text', text: CHANNEL_PROMPT },
+            { type: 'ref', ref: { kind: 'image', mimeType: 'image/png', blob: 'feedface' } },
+          ],
+        },
+      ],
+    },
+  });
+  assert.equal(inlineUpdate.thread.entries[0].singleTextPart, false);
+  assert.equal(
+    botOpeningPrompt(inlineUpdate.thread.entries[0], 'e-inline', inlineUpdate.thread.origin, inlineUpdate.thread.bot),
+    null,
+  );
+});
+
+test('outline sanitizers preserve loaded first entries rejected by botOpeningPrompt', () => {
+  const channelBot = { ...OWNER, sourceKind: 'channel' };
+  const ctx = { origin: 'bot_work', bot: channelBot, hasOlder: false };
+
+  // 1) Multipart loaded first entry quoting channel markup must not be stripped.
+  const multipartFirst = userEntry(CHANNEL_PROMPT, { id: 'q1', singleTextPart: false });
+  const scrubbedMultipart = sanitizeOutlineEntries(
+    [{ id: 'q1', pos: 0, text: CHANNEL_PROMPT, at: 1 }],
+    multipartFirst,
+    ctx,
+  );
+  assert.equal(scrubbedMultipart[0].title, undefined);
+  assert.equal(scrubbedMultipart[0].text, CHANNEL_PROMPT);
+
+  const detailedMultipart = sanitizeDetailedOutlineEntries(
+    [{ pos: 0, entryId: 'q1', text: CHANNEL_PROMPT, body: CHANNEL_PROMPT, at: 1 }],
+    multipartFirst,
+    ctx,
+  );
+  assert.equal(detailedMultipart[0].title, undefined);
+  assert.equal(detailedMultipart[0].text, CHANNEL_PROMPT);
+  assert.equal(detailedMultipart[0].body, CHANNEL_PROMPT);
+
+  // 2) Non-Bot sender on loaded first entry must not be stripped.
+  const nonBotSender = userEntry(CHANNEL_PROMPT, { id: 'q2', fromSessionId: 'other' });
+  const scrubbedNonBot = sanitizeOutlineEntries(
+    [{ id: 'q2', pos: 0, text: CHANNEL_PROMPT, at: 2 }],
+    nonBotSender,
+    ctx,
+  );
+  assert.equal(scrubbedNonBot[0].title, undefined);
+  assert.equal(scrubbedNonBot[0].text, CHANNEL_PROMPT);
+
+  const detailedNonBot = sanitizeDetailedOutlineEntries(
+    [{ pos: 0, entryId: 'q2', text: CHANNEL_PROMPT, body: CHANNEL_PROMPT, at: 2 }],
+    nonBotSender,
+    ctx,
+  );
+  assert.equal(detailedNonBot[0].title, undefined);
+  assert.equal(detailedNonBot[0].text, CHANNEL_PROMPT);
+  assert.equal(detailedNonBot[0].body, CHANNEL_PROMPT);
+
+  // 3) Loaded first entry is a kettu/system entry while pos 0 in outline is a later user message quoting tags.
+  const kettuFirst = userEntry('System note', { id: 'sys0', kettu: true });
+  const scrubbedMismatch = sanitizeOutlineEntries(
+    [{ id: 'u-later', pos: 0, text: ROUTINE_PROMPT, at: 3 }],
+    kettuFirst,
+    { origin: 'routine', bot: OWNER, hasOlder: false },
+  );
+  assert.equal(scrubbedMismatch[0].title, undefined);
+  assert.equal(scrubbedMismatch[0].text, ROUTINE_PROMPT);
+
+  const detailedMismatch = sanitizeDetailedOutlineEntries(
+    [{ pos: 0, entryId: 'u-later', text: ROUTINE_PROMPT, body: ROUTINE_PROMPT, at: 3 }],
+    kettuFirst,
+    { origin: 'routine', bot: OWNER, hasOlder: false },
+  );
+  assert.equal(detailedMismatch[0].title, undefined);
+  assert.equal(detailedMismatch[0].text, ROUTINE_PROMPT);
+  assert.equal(detailedMismatch[0].body, ROUTINE_PROMPT);
+});

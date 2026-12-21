@@ -238,10 +238,12 @@ export function botOpeningPrompt(
     return null;
   }
   if (entry.singleTextPart === false) return null;
-  if ((entry.images !== undefined && entry.images.length > 0) ||
+  if (entry.singleTextPart === undefined && (
+    (entry.images !== undefined && entry.images.length > 0) ||
     (entry.imageBlobs !== undefined && entry.imageBlobs.length > 0) ||
     (entry.refs !== undefined && entry.refs.length > 0) ||
-    (entry.carriedRefs !== undefined && entry.carriedRefs.length > 0)) {
+    (entry.carriedRefs !== undefined && entry.carriedRefs.length > 0)
+  )) {
     return null;
   }
   const raw = entry.text;
@@ -421,7 +423,7 @@ export function sanitizeOutlineEntries(
       });
       continue;
     }
-    if (item.pos === 0) {
+    if (firstEntryId === undefined && item.pos === 0) {
       const cleaned = sanitizeOpeningOutlineRaw(item.text, item.title, origin, context.bot);
       if (cleaned !== null) {
         out.push({
@@ -469,7 +471,7 @@ export function sanitizeDetailedOutlineEntries(
       });
       continue;
     }
-    if (item.pos === 0) {
+    if (firstEntryId === undefined && item.pos === 0) {
       const sourceText = item.body !== undefined && item.body.length > 0 ? item.body : item.text;
       const cleaned = sanitizeOpeningOutlineRaw(sourceText, item.title, origin, context.bot);
       if (cleaned !== null) {
