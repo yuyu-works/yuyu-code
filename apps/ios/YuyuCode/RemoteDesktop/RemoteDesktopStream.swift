@@ -1473,7 +1473,7 @@ final class RemoteDesktopStream {
       let info = RestrictionInfo(stages: stages, failure: hostErr.dataLaneFailure, p2pReason: hostErr.p2pReason)
       if let relay = info.failure?.relay {
         switch relay {
-        case .bandwidth, .streams:
+        case .bandwidth, .streams, .approvalTimeout:
           requiresManualRetry = true
           phase = .restricted(info)
           return
