@@ -66,6 +66,7 @@ import com.anzhiyu.yuyucode.android.theme.TextSizeStep
 import com.anzhiyu.yuyucode.android.theme.ThemeSoundManager
 import com.anzhiyu.yuyucode.android.theme.ThemeStore
 import com.anzhiyu.yuyucode.android.ui.common.AccountAvatarRegistry
+import com.anzhiyu.yuyucode.android.ui.common.BotAvatarRegistry
 import com.anzhiyu.yuyucode.android.ui.common.YuyuToast
 import com.anzhiyu.yuyucode.android.ui.common.SiteIconRegistry
 import com.anzhiyu.yuyucode.android.ui.common.isDecodableAvatarImage
@@ -526,6 +527,7 @@ class AppModel(val context: Context) {
         YuyuStrings.currentLocale = _state.value.language
         SiteIconRegistry.attach(siteIcons)
         AccountAvatarRegistry.attach(accountAvatars)
+        BotAvatarRegistry.attach(context.cacheDir)
         // 启动阶段异步预热会话草稿到内存，避免点击会话转场首帧在主线程同步读盘
         drafts.warmUpAsync()
         crashReports.install()
@@ -797,10 +799,13 @@ class AppModel(val context: Context) {
         }
         scope.launch {
             account.status
-                .map { (it as? AccountStatus.SignedIn)?.account?.profile?.avatarUrl }
+                .map { status ->
+                    val profile = (status as? AccountStatus.SignedIn)?.account?.profile
+                    profile?.id to profile?.avatarUrl
+                }
                 .distinctUntilChanged()
-                .collectLatest { avatarUrl ->
-                    AccountAvatarRegistry.syncForUrl(avatarUrl)
+                .collectLatest { (accountId, avatarUrl) ->
+                    AccountAvatarRegistry.syncForAccount(accountId = accountId, rawUrl = avatarUrl)
                 }
         }
         scope.launch {
@@ -3148,6 +3153,8 @@ class AppModel(val context: Context) {
             "favicons" -> {
                 File(context.cacheDir, "image_cache").deleteRecursively()
                 File(context.cacheDir, "favicons").deleteRecursively()
+                File(context.cacheDir, BotAvatarRegistry.CACHE_DIR).deleteRecursively()
+                BotAvatarRegistry.clear()
                 scope.launch { SiteIconRegistry.clear() }
             }
         }
@@ -3157,7 +3164,8 @@ class AppModel(val context: Context) {
     fun cacheSizeBytes(kind: String): Long {
         if (kind == "favicons") {
             return directoryBytes(File(context.cacheDir, "image_cache")) +
-                directoryBytes(File(context.cacheDir, "favicons"))
+                directoryBytes(File(context.cacheDir, "favicons")) +
+                directoryBytes(File(context.cacheDir, BotAvatarRegistry.CACHE_DIR))
         }
         val target = when (kind) {
             "sessions" -> File(context.cacheDir, "kettu_device_cache")

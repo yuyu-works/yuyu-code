@@ -8,8 +8,10 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
@@ -173,6 +175,182 @@ class AccountAvatarCacheTest {
             online = true
             controller.refresh(url, force = false, resetRetry = true, cancelInFlight = true)
             assertSame(bitmapV1, controller.bitmaps[url])
+        } finally {
+            ctrlScope.cancel()
+            storeScope.cancel()
+        }
+    }
+
+    @Test
+    fun `resolve distinguishes cold loading neutral placeholder, cached ready, and failed fallback`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val url = "https://lh3.googleusercontent.com/a/ACg8ocStates=s96-c"
+        val bitmapV1 = FakeImageBitmap("v1")
+        var online = false
+
+        val storeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val ctrlScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val store = AccountAvatarStore(
+                folder = tempDir,
+                scope = storeScope,
+                fetch = { _, _, _ ->
+                    if (online) {
+                        AccountAvatarFetchResult.Updated(bytes = pngV1)
+                    } else {
+                        AccountAvatarFetchResult.Failed(statusCode = null)
+                    }
+                },
+            )
+            val controller = AccountAvatarController(
+                decode = { bytes -> if (bytes.contentEquals(pngV1)) bitmapV1 else null },
+                mainDispatcher = Dispatchers.Unconfined,
+                decodeDispatcher = Dispatchers.Unconfined,
+                scope = ctrlScope,
+            )
+            controller.attach(store)
+
+            // No URL falls back immediately; an uncached URL starts in neutral Loading (no initial flash).
+            assertEquals(AccountAvatarDisplayState.Fallback, controller.resolve(null, accountId = "acc-1"))
+            assertEquals(AccountAvatarDisplayState.Loading, controller.resolve(url, accountId = "acc-1"))
+
+            // Failed cold fetch transitions Loading -> Fallback.
+            controller.syncForAccount(accountId = "acc-1", rawUrl = url)
+            assertEquals(AccountAvatarDisplayState.Fallback, controller.resolve(url, accountId = "acc-1"))
+
+            // Recovery transitions directly Fallback -> Ready without blinking back to Loading.
+            online = true
+            controller.refresh(url, force = false, resetRetry = true, cancelInFlight = true)
+            assertEquals(AccountAvatarDisplayState.Ready(bitmapV1), controller.resolve(url, accountId = "acc-1"))
+        } finally {
+            ctrlScope.cancel()
+            storeScope.cancel()
+        }
+    }
+
+    @Test
+    fun `same account URL change keeps previous picture visible until new photo decodes`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val url1 = "https://lh3.googleusercontent.com/a/ACg8ocSameV1=s96-c"
+        val url2 = "https://lh3.googleusercontent.com/a/ACg8ocSameV2=s96-c"
+        val bitmapV1 = FakeImageBitmap("v1")
+        val bitmapV2 = FakeImageBitmap("v2")
+        val url2Started = CompletableDeferred<Unit>()
+        val url2Gate = CompletableDeferred<AccountAvatarFetchResult>()
+
+        val storeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val ctrlScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val store = AccountAvatarStore(
+                folder = tempDir,
+                scope = storeScope,
+                fetch = { url, _, _ ->
+                    if (url == url1) {
+                        AccountAvatarFetchResult.Updated(bytes = pngV1)
+                    } else {
+                        url2Started.complete(Unit)
+                        url2Gate.await()
+                    }
+                },
+            )
+            val controller = AccountAvatarController(
+                decode = { bytes ->
+                    when {
+                        bytes.contentEquals(pngV1) -> bitmapV1
+                        bytes.contentEquals(pngV2) -> bitmapV2
+                        else -> null
+                    }
+                },
+                mainDispatcher = Dispatchers.Unconfined,
+                decodeDispatcher = Dispatchers.Unconfined,
+                scope = ctrlScope,
+            )
+            controller.attach(store)
+
+            controller.syncForAccount(accountId = "acc-1", rawUrl = url1)
+            assertEquals(AccountAvatarDisplayState.Ready(bitmapV1), controller.resolve(url1, accountId = "acc-1"))
+
+            val switchJob = launch {
+                controller.syncForAccount(accountId = "acc-1", rawUrl = url2)
+            }
+            url2Started.await()
+
+            // While url2 is in flight for the same account, v1 stays visible with zero placeholder flash.
+            assertEquals(AccountAvatarDisplayState.Ready(bitmapV1), controller.resolve(url2, accountId = "acc-1"))
+
+            url2Gate.complete(AccountAvatarFetchResult.Updated(bytes = pngV2))
+            switchJob.join()
+            assertEquals(AccountAvatarDisplayState.Ready(bitmapV2), controller.resolve(url2, accountId = "acc-1"))
+
+            // Clearing the avatar URL immediately falls back rather than keeping the removed picture.
+            controller.syncForAccount(accountId = "acc-1", rawUrl = null)
+            assertEquals(AccountAvatarDisplayState.Fallback, controller.resolve(null, accountId = "acc-1"))
+        } finally {
+            ctrlScope.cancel()
+            storeScope.cancel()
+        }
+    }
+
+    @Test
+    fun `switching accounts isolates pictures even for an identical URL and drops late replies`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val sharedUrl = "https://lh3.googleusercontent.com/a/ACg8ocShared=s96-c"
+        val bitmapA = FakeImageBitmap("alice")
+        val bitmapB = FakeImageBitmap("bob")
+        val bobStarted = CompletableDeferred<Unit>()
+        val bobGate = CompletableDeferred<AccountAvatarFetchResult>()
+        var fetchCount = 0
+
+        val storeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val ctrlScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val store = AccountAvatarStore(
+                folder = tempDir,
+                scope = storeScope,
+                fetch = { _, _, _ ->
+                    fetchCount += 1
+                    if (fetchCount == 1) {
+                        AccountAvatarFetchResult.Updated(bytes = pngV1)
+                    } else {
+                        bobStarted.complete(Unit)
+                        bobGate.await()
+                    }
+                },
+            )
+            val controller = AccountAvatarController(
+                decode = { bytes ->
+                    when {
+                        bytes.contentEquals(pngV1) -> bitmapA
+                        bytes.contentEquals(pngV2) -> bitmapB
+                        else -> null
+                    }
+                },
+                mainDispatcher = Dispatchers.Unconfined,
+                decodeDispatcher = Dispatchers.Unconfined,
+                scope = ctrlScope,
+            )
+            controller.attach(store)
+
+            controller.syncForAccount(accountId = "alice", rawUrl = sharedUrl)
+            assertEquals(AccountAvatarDisplayState.Ready(bitmapA), controller.resolve(sharedUrl, accountId = "alice"))
+
+            // Before syncForAccount even starts for Bob, resolve never exposes Alice's picture to Bob.
+            assertEquals(AccountAvatarDisplayState.Loading, controller.resolve(sharedUrl, accountId = "bob"))
+
+            // Switch to Bob with the identical URL: Alice's bitmap and disk file must be purged immediately.
+            val bobJob = async {
+                controller.syncForAccount(accountId = "bob", rawUrl = sharedUrl)
+            }
+            bobStarted.await()
+            assertEquals(AccountAvatarDisplayState.Loading, controller.resolve(sharedUrl, accountId = "bob"))
+            assertNull(controller.bitmaps[sharedUrl])
+
+            bobGate.complete(AccountAvatarFetchResult.Updated(bytes = pngV2))
+            bobJob.await()
+            assertEquals(AccountAvatarDisplayState.Ready(bitmapB), controller.resolve(sharedUrl, accountId = "bob"))
         } finally {
             ctrlScope.cancel()
             storeScope.cancel()

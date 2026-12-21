@@ -235,7 +235,7 @@ internal fun BotFigure(
     }
     val text = Palette.colors.ink3
     Box(modifier = modifier.size(size)) {
-        if (library != null && figure != null) {
+        if (library != null && figure != null && (!figure.felt || felt != null)) {
             val painter = remember(library, palette, preset, text, felt) {
                 BotFigurePainter(library, palette, text, felt)
             }
