@@ -10,6 +10,15 @@ import {
   applyAgentInboxEvent,
   applyAgentInboxList,
   applyAgentInboxMarkAllRead,
+  applyOptimisticQueueMove,
+  chainOptimisticQueueOrder,
+  OptimisticQueueOrder,
+  queueIdsEqual,
+  QueueMoveOutcome,
+  queueOrderIds,
+  reconcileOptimisticQueueOrder,
+  resolveDisplayedQueue,
+  settleOptimisticQueueOrder,
   cloneAgentInboxItemAnswered,
   cloneAgentInboxItemLater,
   cloneAgentInboxItemReopened,
@@ -1222,6 +1231,11 @@ export class AppStore {
   private heldTimer: number = -1;
   private readonly sendCoordinator: SessionSendCoordinator = this.createSendCoordinator();
   private queueSends: Map<string, string> = new Map();
+  private optimisticQueueBySession: Map<string, OptimisticQueueOrder> = new Map();
+  private queueMoveChains: Map<string, Promise<boolean>> = new Map();
+  private queueMoveEpochs: Map<string, number> = new Map();
+  private queueMoveGlobalEpoch: number = 0;
+  private queueMoveSeq: number = 0;
   private configOverrides: Map<string, Map<string, DeferredConfig>> = new Map();
   private loadingPage: Set<string> = new Set();
   private sessionIssues: Map<string, string> = new Map();
@@ -3498,6 +3512,7 @@ export class AppStore {
         terminalAllowed: row.terminalAllowed,
         pushSupported: row.pushSupported,
         loadSupported: row.loadSupported,
+        queueReorderSupported: row.queueReorderSupported,
         cloudEnabled: row.cloudEnabled,
         pairedAt: row.pairedAt,
       };
@@ -3736,7 +3751,7 @@ export class AppStore {
         activeSessions: row.activeSessions, needsYouCount: row.needsYouCount,
         cpuPercent: row.cpuPercent, memoryPercent: row.memoryPercent,
         terminalAllowed: row.terminalAllowed, pushSupported: row.pushSupported,
-        loadSupported: row.loadSupported, cloudEnabled: enabled,
+        loadSupported: row.loadSupported, queueReorderSupported: row.queueReorderSupported, cloudEnabled: enabled,
         pairedAt: row.pairedAt, restoredAt: row.restoredAt,
       };
     });
@@ -5572,9 +5587,13 @@ export class AppStore {
         if (slash > 0) this.ensureSshLeasesLoaded(id.substring(0, slash));
       }
     }
+    const optimistic = this.optimisticQueueBySession.get(id) ?? null;
+    const queuedMessages = resolveDisplayedQueue(thread.queuedMessages, optimistic);
     const overrides = this.configOverrides.get(id);
     if (overrides === undefined) {
-      this.activeThread = thread;
+      this.activeThread = queuedMessages === thread.queuedMessages
+        ? thread
+        : withSessionChanges(thread, { queuedMessages });
       return;
     }
     const config = (thread.config ?? []).map((item: SessionConfig): SessionConfig => {
@@ -5586,7 +5605,9 @@ export class AppStore {
       }
       return withSessionChanges(item, { value: override.value });
     });
-    this.activeThread = withSessionChanges(thread, { config });
+    this.activeThread = queuedMessages === thread.queuedMessages
+      ? withSessionChanges(thread, { config })
+      : withSessionChanges(thread, { config, queuedMessages });
   }
 
   private syncSelection(): void {
@@ -7079,6 +7100,109 @@ export class AppStore {
     }
   }
 
+  private bumpQueueMoveEpoch(id: string): void {
+    this.queueMoveEpochs.set(id, (this.queueMoveEpochs.get(id) ?? 0) + 1);
+  }
+
+  async moveQueued(id: string, itemId: string, beforeItemId: string | null): Promise<QueueMoveOutcome> {
+    if (!this.isLive(id)) return 'unchanged';
+    const target = this.target(id);
+    if (target === undefined) return 'unchanged';
+    const slash = id.indexOf('/');
+    const hostId = this.findSession(id)?.hostId ?? (slash > 0 ? id.substring(0, slash) : '');
+    if (!this.isHostQueueReorderSupported(hostId)) return 'unchanged';
+    if (this.queueSends.get(id) === itemId) return 'unchanged';
+    const currentThread = this.threads[id];
+    if (currentThread === undefined) return 'unchanged';
+    const serverQueue = currentThread.queuedMessages;
+    const existingOptimistic = this.optimisticQueueBySession.get(id) ?? null;
+    const visibleQueue = resolveDisplayedQueue(serverQueue, existingOptimistic);
+    const nextQueue = applyOptimisticQueueMove(visibleQueue, itemId, beforeItemId);
+    if (nextQueue === null) return 'unchanged';
+
+    const token = ++this.queueMoveSeq;
+    const globalEpoch = this.queueMoveGlobalEpoch;
+    const sessionEpoch = this.queueMoveEpochs.get(id) ?? 0;
+    const priorChain = this.queueMoveChains.get(id) ?? null;
+    const optimistic = chainOptimisticQueueOrder(
+      existingOptimistic,
+      id,
+      token,
+      queueOrderIds(serverQueue),
+      queueOrderIds(nextQueue),
+    );
+    this.optimisticQueueBySession.set(id, optimistic);
+    if (id === this.activeSessionId) this.syncActiveThread(id);
+
+    let resolveStep: (ok: boolean) => void = (): void => {};
+    const stepDone: Promise<boolean> = new Promise<boolean>((resolve: (ok: boolean) => void): void => {
+      resolveStep = resolve;
+    });
+    this.queueMoveChains.set(id, stepDone);
+
+    let outcome: QueueMoveOutcome = 'unchanged';
+    try {
+      if (priorChain !== null) {
+        const priorOk = await priorChain;
+        if (!priorOk) {
+          return 'unchanged';
+        }
+        if (this.queueMoveGlobalEpoch !== globalEpoch || (this.queueMoveEpochs.get(id) ?? 0) !== sessionEpoch) {
+          return 'unchanged';
+        }
+        if (!this.isLive(id) || !this.isHostQueueReorderSupported(hostId) || this.queueSends.get(id) === itemId) {
+          this.optimisticQueueBySession.delete(id);
+          this.bumpQueueMoveEpoch(id);
+          if (id === this.activeSessionId) this.syncActiveThread(id);
+          return 'unchanged';
+        }
+      }
+      const liveTarget = this.target(id);
+      if (liveTarget === undefined) {
+        this.optimisticQueueBySession.delete(id);
+        this.bumpQueueMoveEpoch(id);
+        if (id === this.activeSessionId) this.syncActiveThread(id);
+        return 'unchanged';
+      }
+      const update = await liveTarget.client.call(liveTarget.client.wire.moveQueued(liveTarget.id, itemId, beforeItemId));
+      const moved = update.moveQueuedResult?.moved === true;
+      const latestServer = this.threads[id]?.queuedMessages ?? [];
+      const nextState = settleOptimisticQueueOrder(
+        this.optimisticQueueBySession.get(id) ?? null,
+        token,
+        moved,
+        queueOrderIds(latestServer),
+      );
+      if (nextState === null) this.optimisticQueueBySession.delete(id);
+      else this.optimisticQueueBySession.set(id, nextState);
+      if (!moved) {
+        this.bumpQueueMoveEpoch(id);
+      }
+      if (id === this.activeSessionId) this.syncActiveThread(id);
+      outcome = moved ? 'moved' : 'unchanged';
+      return outcome;
+    } catch {
+      const latestServer = this.threads[id]?.queuedMessages ?? [];
+      const nextState = settleOptimisticQueueOrder(
+        this.optimisticQueueBySession.get(id) ?? null,
+        token,
+        false,
+        queueOrderIds(latestServer),
+      );
+      if (nextState === null) this.optimisticQueueBySession.delete(id);
+      else this.optimisticQueueBySession.set(id, nextState);
+      this.bumpQueueMoveEpoch(id);
+      if (id === this.activeSessionId) this.syncActiveThread(id);
+      outcome = 'failed';
+      return outcome;
+    } finally {
+      if (this.queueMoveChains.get(id) === stepDone) {
+        this.queueMoveChains.delete(id);
+      }
+      resolveStep(outcome === 'moved');
+    }
+  }
+
   async loadOlder(id: string): Promise<void> {
     const target = this.target(id);
     const before = this.getThread(id).older;
@@ -7176,6 +7300,10 @@ export class AppStore {
     this.sendCoordinator.disposeAll();
     this.deviceCache?.flush();
     for (const id of this.clients.keys()) this.closeClient(id);
+    this.optimisticQueueBySession.clear();
+    this.queueMoveChains.clear();
+    this.queueMoveEpochs.clear();
+    this.queueMoveGlobalEpoch++;
     this.artifactRequests.clear();
     this.artifactLoading = [];
     this.artifactFailures = [];
@@ -7515,6 +7643,7 @@ export class AppStore {
               terminalAllowed: allowedVal,
               pushSupported: h.pushSupported,
               loadSupported: h.loadSupported,
+              queueReorderSupported: h.queueReorderSupported,
               cloudEnabled: h.cloudEnabled,
               relayPreference: h.relayPreference,
               relayOrigin: h.relayOrigin,
@@ -7599,6 +7728,17 @@ export class AppStore {
     if (thread) {
       const id = hostId + '/' + thread.sessionId;
       const resumeHeld = id === this.activeSessionId && this.activeDraft.held.length > 0 && !this.canSend(id);
+      const prevOptimistic = this.optimisticQueueBySession.get(id) ?? null;
+      const incomingIds = queueOrderIds(thread.queuedMessages);
+      const nextOptimistic = reconcileOptimisticQueueOrder(prevOptimistic, id, incomingIds);
+      if (nextOptimistic === null) {
+        this.optimisticQueueBySession.delete(id);
+        if (prevOptimistic !== null && !prevOptimistic.settled && !queueIdsEqual(prevOptimistic.orderedIds, incomingIds)) {
+          this.bumpQueueMoveEpoch(id);
+        }
+      } else {
+        this.optimisticQueueBySession.set(id, nextOptimistic);
+      }
       this.installThread(id, thread);
       const settled = this.clients.get(hostId)?.wire.takeSettledOptimistic(thread.sessionId) ?? [];
       this.sendCoordinator.onThreadUpdated(id, settled, false);
@@ -7781,6 +7921,8 @@ export class AppStore {
     this.pageLoading = false;
     clearTimeout(this.heldTimer);
     if (id === null) { return; }
+    this.optimisticQueueBySession.delete(id);
+    this.bumpQueueMoveEpoch(id);
     if (this.draftTimers.has(id)) void this.persistDraft(id);
     const hostId = id.split('/')[0];
     const client = this.clients.get(hostId);
@@ -9187,6 +9329,7 @@ export class AppStore {
       terminalAllowed: link?.terminalAllowed === true,
       pushSupported: link?.pushSupported === true,
       loadSupported: link?.loadSupported === true,
+      queueReorderSupported: this.demoHosts.has(host.id) || link?.queueReorderSupported === true,
       cloudEnabled: this.cloudEnabledByHost[host.id] ?? previous?.cloudEnabled ?? true,
       relayPreference: host.relayPreference ?? 'follow',
     };
@@ -10063,6 +10206,11 @@ export class AppStore {
     return this.demoHosts.has(hostId) || this.connections.get(hostId)?.loadSupported === true;
   }
 
+  isHostQueueReorderSupported(hostId: string): boolean {
+    if (hostId.length === 0) return false;
+    return this.demoHosts.has(hostId) || this.connections.get(hostId)?.queueReorderSupported === true;
+  }
+
   /**
    * Debug-only helper that mounts in-memory fixture hosts through the real HostSessions wire pipeline.
    * Never invoked unless BuildProfile.DEBUG && want.parameters['kettu_demo'] === true.
@@ -10095,17 +10243,29 @@ export class AppStore {
         host.name,
         async (raw: string, _upload?: Uint8Array): Promise<void> => {
           const reply = responder.handle(raw);
-          if (reply !== null) {
+          const pushes = responder.drainPushEvents();
+          if (reply !== null || pushes.length > 0) {
             setTimeout((): void => {
               const activeClient = this.clients.get(host.id);
               if (activeClient !== client) return;
-              try {
-                const parsed = JSON.parse(reply) as Record<string, Object>;
-                if (this.usageFeed?.receive(host.id, parsed)) return;
-                this.usageLimitsFeed?.receive(host.id, parsed);
-                activeClient.receive(parsed);
-              } catch {
-                // Ignore malformed demo payload.
+              if (reply !== null) {
+                try {
+                  const parsed = JSON.parse(reply) as Record<string, Object>;
+                  if (!this.usageFeed?.receive(host.id, parsed)) {
+                    this.usageLimitsFeed?.receive(host.id, parsed);
+                    activeClient.receive(parsed);
+                  }
+                } catch {
+                  // Ignore malformed demo payload.
+                }
+              }
+              for (let j = 0; j < pushes.length; j++) {
+                try {
+                  const eventParsed = JSON.parse(pushes[j]) as Record<string, Object>;
+                  activeClient.receive(eventParsed);
+                } catch {
+                  // Ignore malformed demo push payload.
+                }
               }
             }, 0);
           }

@@ -17,7 +17,7 @@ import type {
   HostSettings, HostSettingsPatch, HostUpdateStatus, IdleReleaseState, ImageBlobRef, ImportableSession,
   ImportableSessions, InstalledYuyuPlugin, LastRequest, LastTurnInfo, LastTurnLimit, LightAgentChoice,
   MarketPublishDecision, MarketPublishVisibility, McpChangeDecision, MemoryBackendStatusResponse, MemoryDraft, MemoryEntry,
-  MemoryImportResult, MemoryImportScan, MemoryImportSource, MemoryListResult, MemoryOverview, MemoryProvidersConfig, MemoryScope, NewWorktree, NoProject,
+  MemoryImportResult, MemoryImportScan, MemoryImportSource, MemoryListResult, MemoryOverview, MemoryProvidersConfig, MemoryScope, MoveQueuedResult, NewWorktree, NoProject,
   OutlineEntry, OutputSpeed, OutputSpeedReading, OutputSpeedSample, OutputSpeedTotals, OwnRelayCheck,
   PendingPairingRequest, PendingSessionProvider, PermissionOption,
   PlanProgress, PlanStep, ProblemReportOutcome, Project, ProjectHooksChoice, ProjectIcon, ProjectMcpChoice,
@@ -39,8 +39,9 @@ import type {
 import {
   buildAgentInboxAnswerParams, buildAgentInboxArchiveReportsParams, buildAgentInboxIdParams,
   buildAgentInboxLaterParams, buildAgentInboxListParams, buildAgentInboxMarkReadParams,
-  botRoutineTitle, DEFAULT_WORKTREE_BRANCH_TEMPLATE, encodeProjectIcon, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
-  parseAgentInboxItemResult, parseAgentInboxListResult, parsePermissionRisk, parseProjectIcon,
+  botRoutineTitle, buildMoveQueuedParams,
+  DEFAULT_WORKTREE_BRANCH_TEMPLATE, encodeProjectIcon, MOVE_QUEUED_METHOD, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
+  parseAgentInboxItemResult, parseAgentInboxListResult, parseMoveQueuedResult, parsePermissionRisk, parseProjectIcon,
   parseSessionBrowserTabs, parseSessionComputerUseState, parseSshBuiltInTool, registerDecisionEntry, registerKettuEvent, registerSessionContinuesAt,
   registerSessionSwarm, registerStepCheckData, registerSwarmReceiptEntry, registerUnknownEntryKind,
   sanitizeOutlineEntries, sessionSwarmOf, stepCheckKindOfTitle, unknownEntryMarker,
@@ -615,6 +616,7 @@ export interface LiveSessionUpdate {
   hostLoad?: HostLoad;
   sharingStatus?: SharingStatus;
   cloudflareConnection?: CloudflareConnectionResult;
+  moveQueuedResult?: MoveQueuedResult;
   sharedOpenUrl?: string;
   shareVisitors?: number | null;
   installedPlugins?: InstalledYuyuPlugin[];
@@ -3548,6 +3550,19 @@ export class LiveSessions {
     return this.request(`sessions.${method}`, { sessionId, itemId });
   }
 
+  moveQueued(sessionId: string, itemId: string, beforeItemId: string | null): LiveSessionRequest {
+    const params = buildMoveQueuedParams(
+      identifier(sessionId),
+      identifier(itemId),
+      beforeItemId === null ? null : identifier(beforeItemId),
+    );
+    return this.request(MOVE_QUEUED_METHOD, {
+      sessionId: params.sessionId,
+      itemId: params.itemId,
+      beforeItemId: params.beforeItemId,
+    });
+  }
+
   setConfig(sessionId: string, optionId: string, value: string | boolean): LiveSessionRequest {
     return this.request('sessions.setConfigOption', { sessionId, optionId, value });
   }
@@ -4546,6 +4561,9 @@ export class LiveSessions {
 
   private response(pending: PendingRequest, result: unknown): LiveSessionUpdate {
     const request = pending.request;
+    if (request.method === MOVE_QUEUED_METHOD) {
+      return { moveQueuedResult: parseMoveQueuedResult(result as Object | null | undefined) };
+    }
     if (request.method === 'sessions.search') {
       const raw = object(result);
       if (raw.indexing !== undefined && raw.indexing !== null) {

@@ -15,6 +15,7 @@ import type {
   OutlineEntry,
   QuestionAnswer,
   QueuedMessage,
+  QueueMoveOutcome,
   SessionCommand,
   SessionConfig,
   SessionProviderView,
@@ -493,6 +494,14 @@ export struct SessionDetailPage {
   private supportsSteeringNow(): boolean {
     const caps = this.store.agentCapabilitiesFor(this.resolvedHostId(), this.resolvedAgentId());
     return caps?.steering === true;
+  }
+
+  private supportsQueueReorderNow(): boolean {
+    const hostId = this.resolvedHostId();
+    if (this.store.activeHost !== undefined && this.store.activeHost.id === hostId) {
+      return this.store.activeHost.queueReorderSupported === true;
+    }
+    return this.store.isHostQueueReorderSupported(hostId);
   }
 
   private editableEntryIdSet(): Set<string> {
@@ -2141,6 +2150,7 @@ export struct SessionDetailPage {
             returnToSend: this.store.returnToSend,
             runningSendMode: this.store.runningSendMode,
             supportsSteering: this.supportsSteeringNow(),
+            queueReorderSupported: this.supportsQueueReorderNow(),
             promptSuggestionsEnabled: this.store.hostPromptSuggestionsEnabled(this.resolvedHostId()),
             agentNameFor: (agentId: string): string => this.store.agentNameForHost(this.resolvedHostId(), agentId),
             mentionFiles: this.mentionFiles,
@@ -2171,6 +2181,8 @@ export struct SessionDetailPage {
             onStop: (): Promise<void> => this.store.sessionAction(this.sessionId, 'cancel'),
             onQueue: (item: QueuedMessage, action: 'sendNow' | 'edit' | 'remove'): Promise<void> =>
               this.store.queueAction(this.sessionId, item, action),
+            onMoveQueued: (itemId: string, beforeItemId: string | null): Promise<QueueMoveOutcome> =>
+              this.store.moveQueued(this.sessionId, itemId, beforeItemId),
             onRemoveHeld: (id: string): void => { void this.store.removeHeld(this.sessionId, id); },
             onResume: (): Promise<void> => this.store.sessionAction(this.sessionId, 'resumeQueue'),
             onCardToggle: (kind: ComposerCardKind): void => this.toggleCard(kind),
