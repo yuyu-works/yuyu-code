@@ -359,7 +359,7 @@ describe('RoutinesManager', () => {
       ['direct project with lower grant', 'commands', true, 'commands', 'commands', true],
     ] as const)(
       'caps project work with %s',
-      async (_, level, optIn, grant, expected, direct) => {
+      async (_, level, optIn, grant, expected, directProject) => {
         const dir = await mkdtemp(path.join(os.tmpdir(), 'routine-access-'))
         const createWorkSession = vi.fn(async () => ({ sessionId: 'local', branch: null }))
         const remote: BotRemoteCall[] = []
@@ -438,7 +438,7 @@ describe('RoutinesManager', () => {
           const routine = await h.manager.create({
             ...ROUTINE,
             botId: bot.id,
-            projectPath: direct ? '/p' : null,
+            projectPath: directProject ? '/p' : null,
             allowSubsessions: true,
             trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 5, from: NOW } },
             scope: { level, web: false },
@@ -450,7 +450,7 @@ describe('RoutinesManager', () => {
           })
           if (trigger === 'manual') await h.manager.runNow(routine.id)
           else h.advance(NOW + 5 * 60_000)
-          if (direct) {
+          if (directProject) {
             await vi.waitFor(() => expect(h.createdRuns).toHaveLength(1), { timeout: 5000 })
             expect(h.createdRuns[0]?.permissionMode).toBe(
               expected === 'full' ? 'full-access' : undefined,
