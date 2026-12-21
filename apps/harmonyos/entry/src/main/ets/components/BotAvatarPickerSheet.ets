@@ -447,6 +447,7 @@ export struct BotAvatarPickerSheet {
                     }
                     .width('100%')
                     .height(68)
+                    .padding({ left: 4, right: 4 })
                     .justifyContent(FlexAlign.Center)
                     .alignItems(HorizontalAlign.Center)
                     .borderRadius(14)
