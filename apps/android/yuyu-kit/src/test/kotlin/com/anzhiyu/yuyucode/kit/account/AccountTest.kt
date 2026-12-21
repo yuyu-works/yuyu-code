@@ -906,4 +906,80 @@ class AccountTest {
             updated.account.relayGroups,
         )
     }
+
+    @Test
+    fun `token refresh and partial profile check preserve avatarUrl while explicit null clears it`() = runBlocking {
+        val googleAvatar = "https://lh3.googleusercontent.com/a/ACg8ocPreserved=s96-c"
+        val updatedAvatar = "https://www.kettu.test/api/v1/avatars/new.webp"
+        var mePayload = """{"account":{"id":"account-g","email":"g@example.com","name":"Grace","avatarUrl":" $googleAvatar "},"subscription":{"status":"none"}}"""
+
+        val secrets = MemorySecretStore()
+        var refreshSeq = 0
+        val service = AccountService(
+            baseUrl = "https://www.kettu.test",
+            fetcher = { req ->
+                val path = URI(req.url).path
+                when (path) {
+                    "/api/oauth/token" -> {
+                        refreshSeq += 1
+                        AccountHttpResponse(
+                            statusCode = 200,
+                            body = """{"access_token":"at-$refreshSeq","token_type":"Bearer","expires_in":3600,"refresh_token":"rt-$refreshSeq"}"""
+                                .toByteArray(Charsets.UTF_8),
+                        )
+                    }
+                    "/api/v1/me" -> AccountHttpResponse(
+                        statusCode = 200,
+                        body = mePayload.toByteArray(Charsets.UTF_8),
+                    )
+                    else -> AccountHttpResponse(statusCode = 404, body = ByteArray(0))
+                }
+            },
+        )
+        val account = YuyuAccount(
+            service = service,
+            store = AccountStore(secrets),
+            client = AccountClientInfo("Pixel", "Android 15", "arm64", "0.0.38"),
+        )
+
+        val signedIn = account.signIn { url ->
+            val state = YuyuAccount.parseQueryParams(url)["state"]
+            "${AccountService.DEFAULT_REDIRECT_URI}?code=ok&state=$state"
+        } as AccountStatus.SignedIn
+        assertEquals(googleAvatar, signedIn.account.profile.avatarUrl)
+
+        // 1. Token refresh on a restarted instance preserves profile.avatarUrl.
+        val restarted = YuyuAccount(
+            service = service,
+            store = AccountStore(secrets),
+            client = AccountClientInfo("Pixel", "Android 15", "arm64", "0.0.38"),
+            nowMs = { Long.MAX_VALUE / 2 },
+        )
+        assertNotNull(restarted.accessToken())
+        assertEquals(googleAvatar, restarted.status.value.accountOrNull?.profile?.avatarUrl)
+        assertEquals(googleAvatar, AccountStore(secrets).read()?.account?.profile?.avatarUrl)
+
+        // 2. Partial `/api/v1/me` omitting `avatarUrl` (and `name`) must NOT clobber stored values.
+        mePayload = """{"account":{"id":"account-g","email":"g@example.com"},"subscription":{"status":"active"}}"""
+        val afterOmitted = restarted.check() as AccountStatus.SignedIn
+        assertEquals(googleAvatar, afterOmitted.account.profile.avatarUrl)
+        assertEquals("Grace", afterOmitted.account.profile.name)
+        assertEquals("active", afterOmitted.account.subscription)
+
+        // 3. Unparseable or non-HTTP `avatarUrl` must NOT clobber stored valid `avatarUrl`.
+        mePayload = """{"account":{"id":"account-g","email":"g@example.com","name":"Grace","avatarUrl":"javascript:alert(1)"},"subscription":{"status":"active"}}"""
+        val afterInvalidScheme = restarted.check() as AccountStatus.SignedIn
+        assertEquals(googleAvatar, afterInvalidScheme.account.profile.avatarUrl)
+
+        // 4. Valid updated relative `avatarUrl` updates cleanly.
+        mePayload = """{"account":{"id":"account-g","email":"g@example.com","name":"Grace","avatarUrl":"/api/v1/avatars/new.webp"},"subscription":{"status":"active"}}"""
+        val afterUpdate = restarted.check() as AccountStatus.SignedIn
+        assertEquals(updatedAvatar, afterUpdate.account.profile.avatarUrl)
+
+        // 5. Explicit `avatarUrl: null` clears the avatar as intended.
+        mePayload = """{"account":{"id":"account-g","email":"g@example.com","name":null,"avatarUrl":null},"subscription":{"status":"active"}}"""
+        val afterExplicitClear = restarted.check() as AccountStatus.SignedIn
+        assertNull(afterExplicitClear.account.profile.avatarUrl)
+        assertNull(afterExplicitClear.account.profile.name)
+    }
 }

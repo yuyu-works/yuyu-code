@@ -1,12 +1,15 @@
 package com.anzhiyu.yuyucode.kit.client
 
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.put
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
+import com.anzhiyu.yuyucode.kit.model.ModelJson
 import com.anzhiyu.yuyucode.kit.model.PluginFormValue
 import com.anzhiyu.yuyucode.kit.model.PluginPanelId
 import com.anzhiyu.yuyucode.kit.model.PluginViewActionResult
@@ -17,9 +20,17 @@ import com.anzhiyu.yuyucode.kit.model.PluginViewResult
  * `plugins.actionRun`) complementing [HostClientMarket].
  */
 
-/** Lists installed plugins on the host, returning an empty list on older hosts without `plugins.list`. */
+/**
+ * Lists installed plugins on the host (`plugins.list`, wrapped as `{ "plugins": [...] }`),
+ * returning an empty list on older hosts without `plugins.list` or when the payload/field is
+ * empty or malformed.
+ */
 suspend fun HostClient.installedPanelPlugins(): List<InstalledYuyuPlugin> = try {
-    call("plugins.list")
+    val result = channel.request("plugins.list") as? JsonObject
+    val items = result?.get("plugins") as? JsonArray ?: return emptyList()
+    items.mapNotNull { item ->
+        runCatching { ModelJson.decodeFromJsonElement<InstalledYuyuPlugin>(item) }.getOrNull()
+    }
 } catch (e: HostRpcException) {
     if (e.isMethodUnavailable) emptyList() else throw e
 }

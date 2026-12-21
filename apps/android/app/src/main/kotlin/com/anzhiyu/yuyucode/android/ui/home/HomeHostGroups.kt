@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -972,41 +973,97 @@ internal fun HomeHostNoProjectsHint(
 // 双模式真手势垂直拖拽排序控制器与编辑态行组件
 // ============================================================================
 
+/** Minimal immutable layout slot for a visible item in a vertical reorderable list. */
+internal data class VerticalDragItemSlot(
+    val key: String,
+    val index: Int,
+    val offset: Int,
+    val size: Int,
+) {
+    val bottom: Int get() = offset + size
+    val center: Float get() = offset + size / 2f
+}
+
+/** Immutable snapshot of the list viewport and visible items used for drag-reorder math. */
+internal data class VerticalDragLayoutSnapshot(
+    val visibleItems: List<VerticalDragItemSlot>,
+    val viewportStartOffset: Int,
+    val viewportEndOffset: Int,
+)
+
+private fun LazyListLayoutInfo.toVerticalDragLayoutSnapshot(): VerticalDragLayoutSnapshot =
+    VerticalDragLayoutSnapshot(
+        visibleItems = visibleItemsInfo.mapNotNull { info ->
+            val key = info.key as? String ?: return@mapNotNull null
+            VerticalDragItemSlot(
+                key = key,
+                index = info.index,
+                offset = info.offset,
+                size = info.size,
+            )
+        },
+        viewportStartOffset = viewportStartOffset,
+        viewportEndOffset = viewportEndOffset,
+    )
+
 /**
- * 面向 [LazyColumn] 的分组隔离垂直拖拽排序状态机：
- * - 支持在同一 `LazyColumn` 中对不同分组（单台电脑内项目 / 电脑顺序 / 跨机平铺项目）进行真手势拖拽重排；
- * - 拖拽期间维护本地 [workingOrder] 驱动实时平滑换位，松手时一次性提交真实数据源变更，避免中途高频 RPC；
- * - 支持靠近视口上下边缘时自动滚动并同步补齐位移偏移。
+ * Group-isolated vertical drag-to-reorder state machine for [LazyColumn]:
+ * - Supports live in-place reordering within isolated groups (per-host pinned/unpinned buckets or
+ *   flat cross-host project lists) inside a single [LazyColumn].
+ * - Maintains a local [workingOrder] during the gesture and commits once on release to avoid
+ *   mid-drag RPC churn.
+ * - Waits for Compose layout to reflect a swap before evaluating further swaps so downward and
+ *   upward drags never reverse themselves against stale pre-recomposition [LazyListLayoutInfo].
+ * - Supports edge auto-scroll with visual offset compensation near the top and bottom viewport edges.
  */
 @Stable
-internal class VerticalDragReorderState(
-    private val listState: LazyListState,
-    private val haptics: YuyuHaptics,
+internal class VerticalDragReorderState internal constructor(
+    private val layoutSnapshot: () -> VerticalDragLayoutSnapshot,
+    private val pinViewport: () -> Unit,
+    private val onStartHaptic: () -> Unit,
+    private val onSwapHaptic: () -> Unit,
 ) {
-    /** 当前正在被拖拽的分组标识（确保拖拽严格限定在所属分组内）。 */
+    constructor(
+        listState: LazyListState,
+        haptics: YuyuHaptics,
+    ) : this(
+        layoutSnapshot = { listState.layoutInfo.toVerticalDragLayoutSnapshot() },
+        pinViewport = {
+            listState.requestScrollToItem(
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset,
+            )
+        },
+        onStartHaptic = { haptics.threshold() },
+        onSwapHaptic = { haptics.segmentTick() },
+    )
+
+    /** Currently dragged group identifier (restricts swaps strictly within the group). */
     var activeGroupKey by mutableStateOf<String?>(null)
         private set
 
-    /** 当前正在被拖拽的 LazyColumn 条目 key。 */
+    /** Currently dragged LazyColumn item key. */
     var draggingItemKey by mutableStateOf<String?>(null)
         private set
 
-    /** 拖拽期间本分组的实时视觉顺序（key 列表），用于立即呈现换位效果。 */
+    /** Live visual key order for the active group during an ongoing drag. */
     var workingOrder by mutableStateOf<List<String>?>(null)
         private set
 
-    /** 被拖拽条目当前的垂直偏移像素。 */
+    /** Current vertical translation offset (px) of the dragged row. */
     var dragOffsetY by mutableFloatStateOf(0f)
         private set
 
-    /** 视口边缘自动滚动速度（px/帧，负值向上滚，正值向下滚）。 */
+    /** Viewport edge auto-scroll velocity (px/frame; negative scrolls up, positive scrolls down). */
     var overscrollVelocity by mutableFloatStateOf(0f)
         private set
 
     private var initialOrder: List<String> = emptyList()
     private var commitCallback: ((fromIndex: Int, toIndex: Int, initial: List<String>, final: List<String>) -> Unit)? = null
+    private var awaitingLayoutSync: Boolean = false
+    private var pendingLayoutOffsetShift: Float = 0f
 
-    /** 按拖拽中的实时顺序重排目标分组的元素列表，非活跃分组直接返回原列表。 */
+    /** Reorders [items] according to [workingOrder] when [groupKey] is active; returns [items] otherwise. */
     fun <T> orderedForGroup(
         groupKey: String,
         items: List<T>,
@@ -1019,7 +1076,7 @@ internal class VerticalDragReorderState(
         for (key in live) {
             map[key]?.let { reordered.add(it) }
         }
-        // 兜底补回任何在拖动途中新到达的条目
+        // Fallback: append any items that arrived mid-drag so nothing disappears.
         if (reordered.size < items.size) {
             val present = live.toHashSet()
             for (item in items) {
@@ -1029,7 +1086,7 @@ internal class VerticalDragReorderState(
         return reordered
     }
 
-    /** 启动一次垂直拖拽排序会话。 */
+    /** Starts a vertical drag-to-reorder gesture for [itemKey] within [groupKey]. */
     fun startDrag(
         groupKey: String,
         itemKey: String,
@@ -1043,25 +1100,33 @@ internal class VerticalDragReorderState(
         workingOrder = groupItemKeys
         dragOffsetY = 0f
         overscrollVelocity = 0f
+        awaitingLayoutSync = false
+        pendingLayoutOffsetShift = 0f
         commitCallback = onCommit
-        haptics.threshold()
+        onStartHaptic()
     }
 
-    /** 处理手指垂直拖动增量，检测相邻项中线穿越并即时换位。 */
+    /** Applies a pointer vertical drag delta and checks for neighbor midpoint crossing. */
     fun onDragDelta(deltaY: Float, edgeThresholdPx: Float) {
         if (draggingItemKey == null) return
         dragOffsetY += deltaY
         checkSwapAndOverscroll(edgeThresholdPx)
     }
 
-    /** 边缘自动滚动消费 [consumedY] 像素后补齐视觉偏移并重新检测换位。 */
+    /** Compensates visual offset after edge auto-scroll consumes [consumedY] px and re-checks swaps. */
     fun onAutoScrolled(consumedY: Float, edgeThresholdPx: Float) {
         if (draggingItemKey == null || consumedY == 0f) return
         dragOffsetY += consumedY
         checkSwapAndOverscroll(edgeThresholdPx)
     }
 
-    /** 结束拖拽会话；非取消且位置发生变化时提交重排结果。 */
+    /** Re-evaluates pending swaps after Compose finishes laying out a prior swap. */
+    fun onFrame(edgeThresholdPx: Float) {
+        if (draggingItemKey == null || !awaitingLayoutSync) return
+        checkSwapAndOverscroll(edgeThresholdPx)
+    }
+
+    /** Ends the active drag session and invokes the commit callback when the item moved. */
     fun endDrag(cancelled: Boolean = false) {
         val draggedKey = draggingItemKey
         val finalList = workingOrder
@@ -1073,6 +1138,8 @@ internal class VerticalDragReorderState(
         workingOrder = null
         dragOffsetY = 0f
         overscrollVelocity = 0f
+        awaitingLayoutSync = false
+        pendingLayoutOffsetShift = 0f
         initialOrder = emptyList()
         commitCallback = null
 
@@ -1088,43 +1155,118 @@ internal class VerticalDragReorderState(
     private fun checkSwapAndOverscroll(edgeThresholdPx: Float) {
         val draggedKey = draggingItemKey ?: return
         val order = workingOrder ?: return
-        val layoutInfo = listState.layoutInfo
-        val visible = layoutInfo.visibleItemsInfo
-        val currentInfo = visible.firstOrNull { it.key == draggedKey } ?: return
+        val snapshot = layoutSnapshot()
+        val visible = snapshot.visibleItems
+        val currentInfo = visible.firstOrNull { it.key == draggedKey }
+        if (currentInfo == null) {
+            overscrollVelocity = 0f
+            return
+        }
         val currentIdx = order.indexOf(draggedKey)
         if (currentIdx < 0) return
+
+        val layoutSynced = isLayoutSyncedWithOrder(visible, order)
+        if (awaitingLayoutSync) {
+            if (!layoutSynced) {
+                // Layout still reflects pre-swap slot offsets; keep edge overscroll accurate with
+                // the projected post-swap top and wait for Compose to finish laying out the swap.
+                val projectedTop = currentInfo.offset + pendingLayoutOffsetShift + dragOffsetY
+                updateOverscrollVelocity(
+                    draggedTop = projectedTop,
+                    draggedBottom = projectedTop + currentInfo.size,
+                    viewportStart = snapshot.viewportStartOffset.toFloat(),
+                    viewportEnd = snapshot.viewportEndOffset.toFloat(),
+                    edgeThresholdPx = edgeThresholdPx,
+                )
+                return
+            }
+            awaitingLayoutSync = false
+            pendingLayoutOffsetShift = 0f
+        } else if (!layoutSynced) {
+            return
+        }
 
         val draggedTop = currentInfo.offset + dragOffsetY
         val draggedBottom = draggedTop + currentInfo.size
         val draggedCenter = draggedTop + currentInfo.size / 2f
 
-        // 向下穿越下一项中线时立即交换并抵消位置差
-        if (currentIdx < order.lastIndex) {
+        // Evaluate at most one swap direction against the current layout pass; checking the
+        // opposite direction immediately against stale pre-recomposition offsets would undo a
+        // downward swap on the spot.
+        val swappedDown = if (currentIdx < order.lastIndex) {
             val nextKey = order[currentIdx + 1]
             val nextInfo = visible.firstOrNull { it.key == nextKey }
-            if (nextInfo != null && draggedCenter > nextInfo.offset + nextInfo.size / 2f) {
-                swapInWorkingOrder(currentIdx, currentIdx + 1, offsetCompensation = -(nextInfo.offset - currentInfo.offset).toFloat())
+            if (nextInfo != null && nextInfo.index > currentInfo.index && draggedCenter > nextInfo.center) {
+                val layoutShift = (nextInfo.bottom - currentInfo.bottom).toFloat()
+                swapInWorkingOrder(
+                    from = currentIdx,
+                    to = currentIdx + 1,
+                    layoutShift = layoutShift,
+                )
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+
+        if (!swappedDown && currentIdx > 0) {
+            val prevKey = order[currentIdx - 1]
+            val prevInfo = visible.firstOrNull { it.key == prevKey }
+            if (prevInfo != null && prevInfo.index < currentInfo.index && draggedCenter < prevInfo.center) {
+                val layoutShift = -(currentInfo.offset - prevInfo.offset).toFloat()
+                swapInWorkingOrder(
+                    from = currentIdx,
+                    to = currentIdx - 1,
+                    layoutShift = layoutShift,
+                )
             }
         }
 
-        // 向上穿越上一项中线时立即交换并抵消位置差
-        val refreshedOrder = workingOrder ?: return
-        val refreshedIdx = refreshedOrder.indexOf(draggedKey)
-        if (refreshedIdx > 0) {
-            val prevKey = refreshedOrder[refreshedIdx - 1]
-            val prevInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == prevKey }
-            val refreshedCurrent = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == draggedKey }
-            if (prevInfo != null && refreshedCurrent != null) {
-                val centerNow = refreshedCurrent.offset + refreshedCurrent.size / 2f + dragOffsetY
-                if (centerNow < prevInfo.offset + prevInfo.size / 2f) {
-                    swapInWorkingOrder(refreshedIdx, refreshedIdx - 1, offsetCompensation = (refreshedCurrent.offset - prevInfo.offset).toFloat())
-                }
-            }
-        }
+        updateOverscrollVelocity(
+            draggedTop = draggedTop,
+            draggedBottom = draggedBottom,
+            viewportStart = snapshot.viewportStartOffset.toFloat(),
+            viewportEnd = snapshot.viewportEndOffset.toFloat(),
+            edgeThresholdPx = edgeThresholdPx,
+        )
+    }
 
-        // 计算视口上下边缘自动滚动速度
-        val viewportStart = layoutInfo.viewportStartOffset.toFloat()
-        val viewportEnd = layoutInfo.viewportEndOffset.toFloat()
+    private fun isLayoutSyncedWithOrder(
+        visible: List<VerticalDragItemSlot>,
+        order: List<String>,
+    ): Boolean {
+        val rankByKey = HashMap<String, Int>(order.size * 2)
+        order.forEachIndexed { idx, key -> rankByKey[key] = idx }
+        val orderedVisible = if (isSortedByIndex(visible)) visible else visible.sortedBy { it.index }
+        var previousRank = -1
+        for (slot in orderedVisible) {
+            val rank = rankByKey[slot.key] ?: continue
+            if (rank <= previousRank) return false
+            previousRank = rank
+        }
+        return true
+    }
+
+    private fun isSortedByIndex(slots: List<VerticalDragItemSlot>): Boolean {
+        for (i in 1 until slots.size) {
+            if (slots[i].index < slots[i - 1].index) return false
+        }
+        return true
+    }
+
+    private fun updateOverscrollVelocity(
+        draggedTop: Float,
+        draggedBottom: Float,
+        viewportStart: Float,
+        viewportEnd: Float,
+        edgeThresholdPx: Float,
+    ) {
+        if (edgeThresholdPx <= 0f) {
+            overscrollVelocity = 0f
+            return
+        }
         overscrollVelocity = when {
             draggedTop < viewportStart + edgeThresholdPx -> {
                 val ratio = ((viewportStart + edgeThresholdPx - draggedTop) / edgeThresholdPx).coerceIn(0f, 1f)
@@ -1138,23 +1280,23 @@ internal class VerticalDragReorderState(
         }
     }
 
-    private fun swapInWorkingOrder(from: Int, to: Int, offsetCompensation: Float) {
+    private fun swapInWorkingOrder(from: Int, to: Int, layoutShift: Float) {
         val current = workingOrder ?: return
         if (from !in current.indices || to !in current.indices || from == to) return
-        val pinIndex = listState.firstVisibleItemIndex
-        val pinOffset = listState.firstVisibleItemScrollOffset
         val next = current.toMutableList()
         val moved = next.removeAt(from)
         next.add(to, moved)
         workingOrder = next
-        dragOffsetY += offsetCompensation
-        // 钉住首可见项位置，防止涉及视口第一行交换时 LazyColumn 锚点跳动
-        listState.requestScrollToItem(pinIndex, pinOffset)
-        haptics.segmentTick()
+        dragOffsetY -= layoutShift
+        awaitingLayoutSync = true
+        pendingLayoutOffsetShift = layoutShift
+        // Pin first visible item anchor so swapping row 0 does not jump LazyColumn's scroll position.
+        pinViewport()
+        onSwapHaptic()
     }
 }
 
-/** 创建并驱动 [VerticalDragReorderState] 的边缘自动滚动协程。 */
+/** Creates and drives [VerticalDragReorderState]'s per-frame layout sync and edge auto-scroll loop. */
 @Composable
 internal fun rememberVerticalDragReorderState(
     listState: LazyListState,
@@ -1168,6 +1310,7 @@ internal fun rememberVerticalDragReorderState(
         if (state.draggingItemKey == null) return@LaunchedEffect
         while (state.draggingItemKey != null) {
             withFrameNanos { }
+            state.onFrame(edgeThresholdPx)
             val speed = state.overscrollVelocity
             if (speed != 0f) {
                 val consumed = listState.scrollBy(speed)
@@ -1230,33 +1373,6 @@ internal fun Modifier.inPlaceHoldDragProject(
 
     this
         .zIndex(if (isDragging) 10f else 0f)
-        .graphicsLayer {
-            if (isDragging) {
-                translationY = reorderState.dragOffsetY
-                scaleX = 1.015f
-                scaleY = 1.015f
-            }
-        }
-        .then(
-            if (isDragging) {
-                Modifier
-                    .padding(horizontal = 8.dp)
-                    .yuyuShadow(
-                        elevation = 8.dp,
-                        shape = shape,
-                        ambientAlphaLight = 0.08f,
-                        spotAlphaLight = 0.16f,
-                        ambientAlphaDark = 0.30f,
-                        spotAlphaDark = 0.50f,
-                    )
-                    .clip(shape)
-                    .background(colors.card)
-                    .border(0.5.dp, colors.control.copy(alpha = 0.35f), shape)
-            } else {
-                Modifier
-            },
-        )
-        .then(a11yModifier)
         .pointerInput(itemKey) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
@@ -1341,4 +1457,31 @@ internal fun Modifier.inPlaceHoldDragProject(
                 }
             }
         }
+        .graphicsLayer {
+            if (isDragging) {
+                translationY = reorderState.dragOffsetY
+                scaleX = 1.015f
+                scaleY = 1.015f
+            }
+        }
+        .then(
+            if (isDragging) {
+                Modifier
+                    .padding(horizontal = 8.dp)
+                    .yuyuShadow(
+                        elevation = 8.dp,
+                        shape = shape,
+                        ambientAlphaLight = 0.08f,
+                        spotAlphaLight = 0.16f,
+                        ambientAlphaDark = 0.30f,
+                        spotAlphaDark = 0.50f,
+                    )
+                    .clip(shape)
+                    .background(colors.card)
+                    .border(0.5.dp, colors.control.copy(alpha = 0.35f), shape)
+            } else {
+                Modifier
+            },
+        )
+        .then(a11yModifier)
 }

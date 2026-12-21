@@ -147,6 +147,11 @@ suspend fun HostClient.markSent(id: String, threadIds: List<String>, sessionId: 
 // 导出 PDF / docx / md / pptx
 // ----------------------------------------------------------------------------
 
+/**
+ * Requests a typed artifact (`document`, `slides`, or `sheet`) printed as PDF bytes by a desktop
+ * host. Plain `WEB` and `CANVAS` artifacts are not supported by `artifacts.printPdf` and must be
+ * printed locally by the client's WebView.
+ */
 suspend fun HostClient.printArtifactPdf(id: String, version: Int): ByteArray {
     val raw = channel.request(
         "artifacts.printPdf",

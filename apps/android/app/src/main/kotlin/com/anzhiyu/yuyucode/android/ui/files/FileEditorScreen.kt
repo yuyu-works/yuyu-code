@@ -107,6 +107,70 @@ internal fun resolveFileEditorSaveOutcome(
 )
 
 /**
+ * Indents or outdents every line covered by [value]'s selection and shifts the selection
+ * to match the edited text without crossing line boundaries.
+ *
+ * When the selection starts at offset `0`, `lineStart` must short-circuit to `0` rather than
+ * clamping `selStart - 1` to `0` and inspecting `text[0]` with `lastIndexOf('\n', 0)` (which
+ * produces `lineStart = 1` on texts beginning with `'\n'`). A non-empty selection ending right
+ * after a `'\n'` only affects the lines before that newline.
+ */
+internal fun adjustFileEditorIndent(
+    value: TextFieldValue,
+    outdent: Boolean,
+): TextFieldValue {
+    val text = value.text
+    val selStart = value.selection.min.coerceIn(0, text.length)
+    val selEnd = value.selection.max.coerceIn(selStart, text.length)
+    val lineStart = if (selStart == 0) {
+        0
+    } else {
+        text.lastIndexOf('\n', selStart - 1).let { if (it < 0) 0 else it + 1 }
+    }
+    val effectiveEnd = if (selEnd > selStart && text[selEnd - 1] == '\n') {
+        selEnd - 1
+    } else {
+        selEnd
+    }
+    val lineEnd = text.indexOf('\n', effectiveEnd).let { if (it < 0) text.length else it }
+    val block = text.substring(lineStart, lineEnd)
+    val lines = block.split('\n')
+    var deltaStart = 0
+    var deltaTotal = 0
+    var lastLineLength = 0
+    val transformed = lines.mapIndexed { idx, line ->
+        val nextLine = if (!outdent) {
+            if (idx == 0) deltaStart = 2
+            deltaTotal += 2
+            "  $line"
+        } else {
+            val removed = when {
+                line.startsWith("\t") -> 1
+                line.startsWith("  ") -> 2
+                line.startsWith(" ") -> 1
+                else -> 0
+            }
+            if (idx == 0) deltaStart = -removed
+            deltaTotal -= removed
+            line.drop(removed)
+        }
+        lastLineLength = nextLine.length
+        nextLine
+    }.joinToString("\n")
+    val updated = text.substring(0, lineStart) + transformed + text.substring(lineEnd)
+    val lastLineUpdatedStart = lineStart + transformed.length - lastLineLength
+    val nextStart = (selStart + deltaStart).coerceIn(lineStart, updated.length)
+    val minNextEnd = if (effectiveEnd < selEnd) nextStart else maxOf(nextStart, lastLineUpdatedStart)
+    val nextEnd = (selEnd + deltaTotal).coerceIn(minNextEnd, updated.length)
+    val nextSelection = if (value.selection.reversed) {
+        TextRange(nextEnd, nextStart)
+    } else {
+        TextRange(nextStart, nextEnd)
+    }
+    return TextFieldValue(updated, nextSelection)
+}
+
+/**
  * Full-screen monospace text editor for project files (D3 / `g6-workbench`).
  *
  * Features synchronized line numbers, active-line tint, Git diff gutter indicators,
@@ -201,36 +265,7 @@ fun FileEditorScreen(
     }
 
     fun adjustIndent(outdent: Boolean) {
-        val text = editorValue.text
-        val selStart = editorValue.selection.min.coerceIn(0, text.length)
-        val selEnd = editorValue.selection.max.coerceIn(selStart, text.length)
-        val lineStart = text.lastIndexOf('\n', (selStart - 1).coerceAtLeast(0)).let { if (it < 0) 0 else it + 1 }
-        val lineEnd = text.indexOf('\n', selEnd).let { if (it < 0) text.length else it }
-        val block = text.substring(lineStart, lineEnd)
-        val lines = block.split('\n')
-        var deltaStart = 0
-        var deltaTotal = 0
-        val transformed = lines.mapIndexed { idx, line ->
-            if (!outdent) {
-                if (idx == 0) deltaStart = 2
-                deltaTotal += 2
-                "  $line"
-            } else {
-                val removed = when {
-                    line.startsWith("\t") -> 1
-                    line.startsWith("  ") -> 2
-                    line.startsWith(" ") -> 1
-                    else -> 0
-                }
-                if (idx == 0) deltaStart = -removed
-                deltaTotal -= removed
-                line.drop(removed)
-            }
-        }.joinToString("\n")
-        val updated = text.substring(0, lineStart) + transformed + text.substring(lineEnd)
-        val nextStart = (selStart + deltaStart).coerceIn(lineStart, updated.length)
-        val nextEnd = (selEnd + deltaTotal).coerceIn(nextStart, updated.length)
-        updateText(TextFieldValue(updated, TextRange(nextStart, nextEnd)))
+        updateText(adjustFileEditorIndent(editorValue, outdent = outdent))
     }
 
     fun jumpToMatch(index: Int) {

@@ -572,6 +572,17 @@ internal fun NewSessionAgentSheet(
     val busyAgents = remember(host.id) { mutableStateMapOf<String, Boolean>() }
 
     val usableAgents = remember(hostState.agents) { hostState.agents.menuAgents() }
+    val configuredDefaultAgentId = remember(
+        usableAgents,
+        hostState.defaultAgentId,
+        hostState.disabledAgentIds,
+    ) {
+        resolveConfiguredDefaultAgentId(
+            usableAgents = usableAgents,
+            configuredDefaultAgentId = hostState.defaultAgentId,
+            disabledAgentIds = hostState.disabledAgentIds,
+        )
+    }
     val outdatedAgents = remember(hostState.agents) {
         hostState.agents.filter { NewSessionAgentFormat.isOutdatedForNewSession(it) }
     }
@@ -710,7 +721,7 @@ internal fun NewSessionAgentSheet(
                             }
                         }
 
-                        if (isUsable && status.isDefault == true && !needsSignIn) {
+                        if (isUsable && status.id == configuredDefaultAgentId && !needsSignIn) {
                             YuyuTag(
                                 text = YuyuStrings.t("Default"),
                                 color = colors.ink3,

@@ -33,7 +33,7 @@ import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
 import com.anzhiyu.yuyucode.kit.model.YuyuCommand
 import com.anzhiyu.yuyucode.kit.model.YuyuRole
 import com.anzhiyu.yuyucode.kit.model.ListingChange
-import com.anzhiyu.yuyucode.kit.model.ListingVisibility
+import com.anzhiyu.yuyucode.kit.model.PublishVisibility
 import com.anzhiyu.yuyucode.kit.model.LocalSkillPreview
 import com.anzhiyu.yuyucode.kit.model.MarketAccount
 import com.anzhiyu.yuyucode.kit.model.MarketAgents
@@ -374,7 +374,7 @@ suspend fun HostClient.checkFolder(path: String, draftId: String? = null): Publi
 suspend fun HostClient.publishFolder(
     path: String,
     draftId: String? = null,
-    visibility: ListingVisibility? = null,
+    visibility: PublishVisibility? = null,
     notes: String? = null,
     handle: String? = null,
 ): PublishResult = call("market.publishFolder", buildJsonObject {
