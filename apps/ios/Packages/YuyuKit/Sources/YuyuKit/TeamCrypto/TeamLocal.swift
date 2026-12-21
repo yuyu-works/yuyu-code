@@ -21,7 +21,8 @@ public struct TeamEffectiveResult: Equatable, Sendable {
   public let review: Set<Data>
   public let versions: [TeamObjectKey: [UInt64]]
   public let latest: [TeamObjectKey: UInt64]
-  public var pauseWrites: Bool { !blocked.isEmpty }
+  public let recovering: Bool
+  public var pauseWrites: Bool { !blocked.isEmpty || recovering }
 }
 
 /// Monotonicity anchor for an observed object version and its referenced chain heads.
@@ -70,12 +71,19 @@ public enum TeamLocal {
     }
 
     var revoked: [RevocationKey: [RevocationRule]] = [:]
-    for entry in team {
+    for (index, entry) in team.enumerated() {
       let r = entry.commit
+      guard r.seq == UInt64(index),
+        r.project == nil,
+        TeamSuite.constantTimeEqual(r.team, project[0].commit.team),
+        TeamSuite.constantTimeEqual(r.instance, project[0].commit.instance)
+      else {
+        throw TeamProtocolError(.chainConflict)
+      }
       let anchor = r.anchors.first { TeamSuite.constantTimeEqual($0.project, projectID) }
       if let anchor {
         guard anchor.head.seq < UInt64(project.count) else {
-          throw TeamProtocolError(.chainConflict)
+          throw TeamProtocolError(.syncRequired)
         }
         let row = project[Int(anchor.head.seq)]
         try TeamCBOR.check(
@@ -113,6 +121,12 @@ public enum TeamLocal {
         throw TeamProtocolError(.chainConflict)
       }
       let ref = teamHead.seq
+      guard ref < UInt64(team.count) else {
+        throw TeamProtocolError(.syncRequired)
+      }
+      let refRow = team[Int(ref)]
+      try TeamCBOR.check(
+        TeamSuite.constantTimeEqual(refRow.hash, teamHead.hash), .chainConflict)
       func affected(_ code: UInt64, _ target: Data) -> Bool {
         guard let rules = revoked[RevocationKey(code: code, target: target)] else { return false }
         return rules.contains { rule in
@@ -170,13 +184,16 @@ public enum TeamLocal {
       }
     }
 
+    // In a verified history only an intermediate recovery batch ends in op 23.
+    let recovering = project.last?.commit.ops.last?.code == 23
     return TeamEffectiveResult(
       marked: marked,
       unconfirmed: unconfirmed,
       blocked: blocked,
       review: review,
       versions: versions,
-      latest: latest
+      latest: latest,
+      recovering: recovering
     )
   }
 

@@ -80,6 +80,7 @@ public struct TeamChainState: Equatable, Sendable {
   public var teamHead: TeamHead?
   public var members: [Data: TeamMember]
   public var devices: [Data: TeamDevice]
+  public var recovering: Bool
   public var epoch: UInt64
   public var check: Data?
   public var recipients: [Data]
@@ -94,6 +95,7 @@ public struct TeamChainState: Equatable, Sendable {
     teamHead: TeamHead? = nil,
     members: [Data: TeamMember] = [:],
     devices: [Data: TeamDevice] = [:],
+    recovering: Bool = false,
     epoch: UInt64 = 0,
     check: Data? = nil,
     recipients: [Data] = [],
@@ -107,6 +109,7 @@ public struct TeamChainState: Equatable, Sendable {
     self.teamHead = teamHead
     self.members = members
     self.devices = devices
+    self.recovering = recovering
     self.epoch = epoch
     self.check = check
     self.recipients = recipients
@@ -378,29 +381,54 @@ public enum TeamChain {
     }
 
     try TeamCBOR.check(signer.kind != 3, .commitForbidden)
-    if signer.kind == 4 {
-      if empty && team.recovery == 1 {
-        let count = commit.ops.count
-        try TeamCBOR.check(
-          count >= 3
-            && commit.ops.dropLast(3).allSatisfy { $0.code == 23 }
-            && commit.ops[count - 3].code == 22
-            && commit.ops[count - 2].code == 25
-            && commit.ops[count - 1].code == 27,
-          .invalidCommit
-        )
-      } else {
-        let isCustodianLead = signer.account.map { lead(before, team: team, account: $0) } ?? false
-        try TeamCBOR.check(
-          isCustodianLead && (matchesPattern(commit, [27]) || matchesPattern(commit, [25, 24, 27])),
-          .commitForbidden
-        )
+    if signer.kind == 4 && !empty {
+      let isCustodianLead = signer.account.map { lead(before, team: team, account: $0) } ?? false
+      try TeamCBOR.check(
+        isCustodianLead && (matchesPattern(commit, [27]) || matchesPattern(commit, [25, 24, 27])),
+        .commitForbidden
+      )
+    }
+  }
+
+  /// Validates an empty-project recovery commit. Only an all-op-23 cleanup batch may defer
+  /// departed-member checks and rotation; the terminal batch proceeds through normal validation.
+  private static func emptyRecovery(
+    before: TeamChainState,
+    next: inout TeamChainState,
+    team: TeamChainState,
+    commit: TeamCommit,
+    signer: TeamDevice,
+    empty: Bool
+  ) throws -> Bool {
+    let expectedKind: UInt64 = team.recovery == 1 ? 4 : 5
+    try TeamCBOR.check(
+      empty && signer.kind == expectedKind && commit.events.isEmpty, .commitForbidden)
+    let hasBackup = activeRecovery(before, kind: 4) != nil
+    let tail = hasBackup ? 3 : 2
+    if commit.ops.last?.code == 23 {
+      try TeamCBOR.check(before.members.count + tail > TeamCommit.maxOperations, .invalidCommit)
+      for op in commit.ops {
+        guard case .projectRevoke(let target, _) = op,
+          next.members.removeValue(forKey: target) != nil
+        else {
+          throw TeamProtocolError(.invalidCommit)
+        }
       }
+      next.recovering = true
+      return true
     }
-    if signer.kind == 5 && empty {
-      let grantCount = commit.ops.filter { $0.code == 22 }.count
-      try TeamCBOR.check(grantCount == 1, .invalidCommit)
-    }
+    try TeamCBOR.check(!commit.ops.contains { $0.code == 24 }, .commitForbidden)
+    let count = commit.ops.count
+    try TeamCBOR.check(
+      count == before.members.count + tail
+        && commit.ops.dropLast(tail).allSatisfy { $0.code == 23 }
+        && commit.ops[count - tail].code == 22
+        && (!hasBackup || commit.ops[count - 2].code == 25)
+        && commit.ops[count - 1].code == 27,
+      .invalidCommit
+    )
+    next.recovering = false
+    return false
   }
 
   /// Applies a signed commit to a verified state snapshot, returning the next snapshot.
@@ -500,6 +528,13 @@ public enum TeamChain {
       guard c.ops.count == 1, case .publishProjectControl(let type, _, _, _) = c.ops[0], type == 1
       else {
         throw TeamProtocolError(.invalidCommit)
+      }
+    }
+
+    if isProject && c.seq > 1 && (before.recovering || (empty && (d.kind == 4 || d.kind == 5))) {
+      if try emptyRecovery(before: before, next: &next, team: t, commit: c, signer: d, empty: empty) {
+        next.head = TeamHead(seq: c.seq, hash: TeamSuite.commitHash(record.body))
+        return next
       }
     }
 
@@ -708,7 +743,7 @@ public enum TeamChain {
         .publishProjectControl(let type, let id, let version, let digest):
         try TeamCBOR.check(c.seq > 0 && (isProject ? isLead : isAdmin), .commitForbidden)
         try TeamCBOR.check(
-          (!isProject || c.ops.last?.code != 27) && validObjectID(next, type: type, id: id),
+          c.ops.last?.code != (isProject ? 27 : 8) && validObjectID(next, type: type, id: id),
           .invalidCommit
         )
         let key = TeamObjectKey(type: type, id: id)

@@ -81,30 +81,39 @@ public enum TeamObject {
     type == 3 ? maxResourceBytes : maxControlBytes
   }
 
-  /// Applies ISO/IEC 7816-4 padding up to the minimum bucket boundary.
-  public static func pad7816(_ plain: Data, type: UInt64) throws -> Data {
+  private static func pad7816Bytes(_ plain: Data, type: UInt64) throws -> [UInt8] {
     let length = try bucket(plain.count + 1)
     try TeamCBOR.check(length <= maxPlaintextBytes(for: type), .invalidObject)
     var out = [UInt8](repeating: 0, count: length)
-    let raw = Array(plain)
-    for i in 0..<raw.count { out[i] = raw[i] }
-    out[raw.count] = 0x80
+    plain.withUnsafeBytes { buf in
+      for i in 0..<buf.count { out[i] = buf[i] }
+    }
+    out[plain.count] = 0x80
+    return out
+  }
+
+  /// Applies ISO/IEC 7816-4 padding up to the minimum bucket boundary.
+  public static func pad7816(_ plain: Data, type: UInt64) throws -> Data {
+    var out = try pad7816Bytes(plain, type: type)
+    defer { TeamSuite.zeroize(&out) }
     return Data(out)
   }
 
   /// Strips ISO/IEC 7816-4 padding and verifies the minimum bucket boundary.
   public static func unpad7816(_ padded: Data, type: UInt64) throws -> Data {
-    let raw = Array(padded)
     let maxBytes = maxPlaintextBytes(for: type)
     try TeamCBOR.check(
-      !raw.isEmpty && raw.count <= maxBytes && raw.count % 256 == 0, .invalidObject)
-    var index = raw.count - 1
-    while index >= 0 && raw[index] == 0 {
-      index -= 1
+      !padded.isEmpty && padded.count <= maxBytes && padded.count % 256 == 0, .invalidObject)
+    return try padded.withUnsafeBytes { buf in
+      var index = buf.count - 1
+      while index >= 0 && buf[index] == 0 {
+        index -= 1
+      }
+      try TeamCBOR.check(index >= 0 && buf[index] == 0x80, .invalidObject)
+      try TeamCBOR.check(try bucket(index + 1) == buf.count, .invalidObject)
+      guard index > 0, let ptr = buf.baseAddress else { return Data() }
+      return Data(bytes: ptr, count: index)
     }
-    try TeamCBOR.check(index >= 0 && raw[index] == 0x80, .invalidObject)
-    try TeamCBOR.check(try bucket(index + 1) == raw.count, .invalidObject)
-    return Data(raw[0..<index])
   }
 
   /// Wraps a 32-byte DEK with AES-256-GCM returning 48 bytes (`ct(32B) || tag(16B)`).
@@ -135,9 +144,10 @@ public enum TeamObject {
         ciphertext: Data(wrappedBytes[0..<32]),
         tag: Data(wrappedBytes[32..<48])
       )
-      let plain = try AES.GCM.open(box, using: SymmetricKey(data: key), authenticating: aad)
+      var plain = try AES.GCM.open(box, using: SymmetricKey(data: key), authenticating: aad)
+      defer { TeamSuite.zeroize(&plain) }
       try TeamCBOR.check(plain.count == 32, .invalidObject)
-      return plain
+      return TeamSuite.copyData(plain)
     } catch {
       throw TeamProtocolError(.invalidObject)
     }
@@ -148,7 +158,8 @@ public enum TeamObject {
     dek: Data, nonce: Data, header: Data, plain: Data, type: UInt64
   ) throws -> Data {
     try TeamCBOR.check(dek.count == 32 && nonce.count == 12)
-    let padded = try pad7816(plain, type: type)
+    var padded = try pad7816Bytes(plain, type: type)
+    defer { TeamSuite.zeroize(&padded) }
     do {
       let box = try AES.GCM.seal(
         padded,
@@ -177,8 +188,9 @@ public enum TeamObject {
         ciphertext: Data(ctBytes[0..<split]),
         tag: Data(ctBytes[split..<ctBytes.count])
       )
-      let padded = try AES.GCM.open(
+      var padded = try AES.GCM.open(
         box, using: SymmetricKey(data: dek), authenticating: objectAAD(header))
+      defer { TeamSuite.zeroize(&padded) }
       return try unpad7816(padded, type: type)
     } catch {
       throw TeamProtocolError(.invalidObject)
@@ -240,6 +252,7 @@ public enum TeamObject {
   private static func parseAuthor(
     state: TeamChainState, team: TeamChainState?, record: TeamSigned, rewrap: Bool
   ) throws -> TeamVerifiedObject {
+    try TeamCBOR.check(!state.recovering, .commitForbidden)
     var required: [UInt8] = [0, 1, 2, 4, 5, 6, 7, 8, 9, 11, 12]
     if !rewrap { required.append(13) }
     let m = try TeamCBOR.map(
@@ -385,8 +398,11 @@ public enum TeamObject {
     Data(AES.GCM.Nonce())
   }
 
-  private static func randomKeyBytes() -> [UInt8] {
-    SymmetricKey(size: .bits256).withUnsafeBytes { Array($0) }
+  private static func randomKeyData() -> Data {
+    SymmetricKey(size: .bits256).withUnsafeBytes { raw in
+      guard let ptr = raw.baseAddress else { return Data() }
+      return Data(bytes: ptr, count: raw.count)
+    }
   }
 
   /// Validates plaintext, wraps a fresh DEK, encrypts, signs, and self-checks a new object version.
@@ -402,9 +418,8 @@ public enum TeamObject {
     _ = try validatePayload(type: context.type, raw: plain)
     let nonce = randomNonce()
     let wrapNonce = randomNonce()
-    var dekBytes = randomKeyBytes()
-    defer { TeamSuite.zeroize(&dekBytes) }
-    let dek = Data(dekBytes)
+    var dek = randomKeyData()
+    defer { TeamSuite.zeroize(&dek) }
     guard let teamHead = (team ?? state).head else {
       throw TeamProtocolError(.chainConflict)
     }

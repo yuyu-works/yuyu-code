@@ -332,10 +332,18 @@ public enum TeamIdentity {
   public static func deriveRecovery(seed: Data, kind: UInt64) throws -> TeamRecoveryKeys {
     try TeamCBOR.check(seed.count == 32 && kind >= 3 && kind <= 5)
     let payload = Data([UInt8(kind)])
-    let signSeed = TeamSuite.derive(secret: seed, domain: "recovery/sign", payload)
-    let kemSecret = TeamSuite.derive(secret: seed, domain: "recovery/kem", payload)
+    var signSeed = TeamSuite.derive(secret: seed, domain: "recovery/sign", payload)
+    var kemSecret = TeamSuite.derive(secret: seed, domain: "recovery/kem", payload)
+    var delivered = false
+    defer {
+      if !delivered {
+        TeamSuite.zeroize(&signSeed)
+        TeamSuite.zeroize(&kemSecret)
+      }
+    }
     let sign = try TeamSuite.signingPublicKey(seed: signSeed)
     let kem = try TeamSuite.kemPublicKey(secret: kemSecret)
+    delivered = true
     return TeamRecoveryKeys(
       signSeed: signSeed, kemSecret: kemSecret, signPublicKey: sign, kemPublicKey: kem)
   }
@@ -351,9 +359,12 @@ public enum TeamIdentity {
       TeamSuite.zeroize(&full)
     }
     raw[0] = UInt8(16 + kind)
-    let seedBytes = Array(seed)
-    for i in 0..<32 { raw[i + 1] = seedBytes[i] }
-    let checksum = Array(TeamSuite.digest("recovery-code", Data(raw)).prefix(2))
+    seed.withUnsafeBytes { buf in
+      for i in 0..<32 { raw[i + 1] = buf[i] }
+    }
+    var rawData = Data(raw)
+    defer { TeamSuite.zeroize(&rawData) }
+    let checksum = Array(TeamSuite.digest("recovery-code", rawData).prefix(2))
     for i in 0..<33 { full[i] = raw[i] }
     full[33] = checksum[0]
     full[34] = checksum[1]
@@ -383,6 +394,7 @@ public enum TeamIdentity {
     try TeamCBOR.check(kind == 3 || kind == 4)
     var normalized: [UInt8] = []
     normalized.reserveCapacity(input.utf8.count)
+    defer { TeamSuite.zeroize(&normalized) }
     for scalar in input.unicodeScalars {
       if scalar == "-" || CharacterSet.whitespacesAndNewlines.contains(scalar) {
         continue
@@ -420,7 +432,9 @@ public enum TeamIdentity {
       }
     }
     try TeamCBOR.check(pos == 35 && bits == 0 && data[0] == UInt8(16 + kind))
-    let expectedChecksum = Data(TeamSuite.digest("recovery-code", Data(data[0..<33])).prefix(2))
+    var prefixData = Data(data[0..<33])
+    defer { TeamSuite.zeroize(&prefixData) }
+    let expectedChecksum = Data(TeamSuite.digest("recovery-code", prefixData).prefix(2))
     try TeamCBOR.check(TeamSuite.constantTimeEqual(Data(data[33..<35]), expectedChecksum))
     return Data(data[1..<33])
   }

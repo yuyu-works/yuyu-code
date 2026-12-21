@@ -6,6 +6,7 @@ public enum TeamErrorReason: String, Hashable, Sendable {
   case invalidSignature = "invalid_signature"
   case invalidCommit = "invalid_commit"
   case chainConflict = "chain_conflict"
+  case syncRequired = "sync_required"
   case commitForbidden = "commit_forbidden"
   case invalidRecipients = "invalid_recipients"
   case staleEpoch = "stale_epoch"

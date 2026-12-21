@@ -15,7 +15,7 @@ private struct TeamVector: Decodable, Sendable, CustomTestStringConvertible {
 }
 
 private enum TeamVectorCorpus {
-  static let expectedSHA256 = "b3efa5e0487d65bba0a1a5fdb826d64ba5e8a3945de79629a8fc82e5d9649ddc"
+  static let expectedSHA256 = "01502d9849aa9984aacb35871b01003ed2b81581d30639ee4ca1d292ec491131"
 
   static let rawFile: Data = {
     (try? resource("team-suite1")) ?? Data()
@@ -215,7 +215,7 @@ private enum TestShamir {
   }
 }
 
-// MARK: - Snapshot cache for chain-dependent vectors
+// MARK: - Snapshot cache and independent dual-chain replay
 
 private final class SnapshotResolver {
   private var cache: [String: TeamChainState] = [:]
@@ -253,23 +253,84 @@ private final class SnapshotResolver {
     cache[name] = next
     return next
   }
+}
 
-  func verifiedCommit(_ name: String) throws -> TeamVerifiedCommit {
-    guard let vector = TeamVectorCorpus.byName[name] else {
+/// Replays both chains from genesis independently of the snapshot cache.
+/// When `projectFirst` is true, syncs the referenced team prefix before each project commit.
+private func replayHistories(
+  _ input: [String: String], projectFirst: Bool = false
+) throws -> (project: [TeamVerifiedCommit], team: [TeamVerifiedCommit]) {
+  var project: [TeamVerifiedCommit] = []
+  var team: [TeamVerifiedCommit] = []
+  let teamNames = (input["teamHistory"] ?? "").split(separator: ",").map(String.init)
+  var teams: [TeamChainState] = []
+  var state: TeamChainState?
+
+  func readStep(_ name: String, prev: TeamChainState?, ref: TeamChainState?) throws -> (
+    TeamChainState, TeamVerifiedCommit
+  ) {
+    guard let i = TeamVectorCorpus.byName[name]?.input else {
       throw TeamProtocolError(.invalidFormat)
     }
-    let input = vector.input
-    let signed = try TeamSuite.parseSigned(fromHex(input["signed"]!))
+    let signed = try TeamSuite.parseSigned(fromHex(i["signed"]!))
     let commit = try TeamCommit.parse(signed.body)
-    let account: Data?
-    if let teamName = input["team"], !teamName.isEmpty {
-      account = try snapshot(teamName).devices[commit.signer]?.account
+    let before: TeamChainState
+    if let prev {
+      before = prev
     } else {
-      account = nil
+      let scope = TeamScope(
+        instance: fromHex(i["instance"]!),
+        team: fromHex(i["group"]!),
+        project: i["project"].flatMap { $0.isEmpty ? nil : fromHex($0) }
+      )
+      before = try TeamChain.initial(scope: scope, mode: i["mode"] == "1" ? 1 : 2)
     }
-    let state = try snapshot(name)
-    return TeamVerifiedCommit(commit: commit, hash: state.head!.hash, account: account)
+    let after = try TeamChain.receive(
+      before,
+      record: signed,
+      receipt: fromHex(i["receipt"]!),
+      publicKeys: [fromHex(i["server"]!)],
+      team: ref
+    )
+    let account = ref?.devices[commit.signer]?.account
+    let row = TeamVerifiedCommit(commit: commit, hash: after.head!.hash, account: account)
+    return (after, row)
   }
+
+  func syncTeam(to count: Int) throws {
+    while teams.count < count {
+      let (after, row) = try readStep(teamNames[teams.count], prev: teams.last, ref: nil)
+      teams.append(after)
+      team.append(row)
+    }
+  }
+
+  if !projectFirst {
+    try syncTeam(to: teamNames.count)
+  }
+  for name in (input["history"] ?? "").split(separator: ",").map(String.init) {
+    guard let i = TeamVectorCorpus.byName[name]?.input else {
+      throw TeamProtocolError(.invalidFormat)
+    }
+    guard let teamName = i["team"], let ref = teamNames.firstIndex(of: teamName) else {
+      throw TeamProtocolError(.syncRequired)
+    }
+    try syncTeam(to: ref + 1)
+    let (after, row) = try readStep(name, prev: state, ref: teams[ref])
+    state = after
+    project.append(row)
+    let allAnchorsReached = team.allSatisfy { teamEntry in
+      teamEntry.commit.anchors.allSatisfy { anchor in
+        !TeamSuite.constantTimeEqual(anchor.project, row.commit.project!)
+          || anchor.head.seq < UInt64(project.count)
+      }
+    }
+    if projectFirst || allAnchorsReached {
+      _ = try TeamLocal.effective(project: project, team: team)
+    }
+  }
+  try syncTeam(to: teamNames.count)
+  return (project, team)
 }
 
 // MARK: - Vector execution
@@ -277,6 +338,7 @@ private final class SnapshotResolver {
 private func executeVector(_ vector: TeamVector, resolver: SnapshotResolver) throws {
   let i = vector.input
   let o = vector.output ?? [:]
+  let expectOK = vector.expect == "ok"
   func read(_ key: String) -> Data { fromHex(i[key] ?? "") }
   func signed() throws -> TeamSigned { try TeamSuite.parseSigned(read("signed")) }
 
@@ -297,6 +359,7 @@ private func executeVector(_ vector: TeamVector, resolver: SnapshotResolver) thr
     let items = try TeamCBOR.list(try TeamCBOR.decode(read("ids")))
     let ids = try items.map { try TeamCBOR.bytes($0, size: 16) }
     let hash = try TeamSuite.recipientsHash(ids)
+    guard expectOK else { return }
     #expect(toHex(hash) == o["hash"])
 
   case "cbor":
@@ -307,7 +370,11 @@ private func executeVector(_ vector: TeamVector, resolver: SnapshotResolver) thr
     let pkR = try TeamSuite.kemPublicKey(secret: sk)
     let info = read("info")
     let aad = read("aad")
-    let plain = fromHex(o["plain"]!)
+    let opened = try TestHPKE.open(
+      recipientSecret: sk, sealed: read("sealed"), info: info, aad: aad)
+    guard expectOK else { return }
+    let plain = fromHex(try #require(o["plain"]))
+    #expect(opened == plain)
     let sealed = try TestHPKE.deterministicSeal(
       ephemeralSecret: read("ek"),
       recipientPublicKey: pkR,
@@ -316,9 +383,6 @@ private func executeVector(_ vector: TeamVector, resolver: SnapshotResolver) thr
       plaintext: plain
     )
     #expect(toHex(sealed) == i["sealed"])
-    let opened = try TestHPKE.open(
-      recipientSecret: sk, sealed: read("sealed"), info: info, aad: aad)
-    #expect(opened == plain)
 
   case "envelope":
     let scope = TeamScope(
@@ -337,6 +401,7 @@ private func executeVector(_ vector: TeamVector, resolver: SnapshotResolver) thr
     )
     let sk = read("sk")
     let key = try TeamEnvelope.open(ctx, privateKey: sk, sealed: read("sealed"))
+    guard expectOK else { return }
     #expect(toHex(key) == o["plain"])
     let info = try TeamEnvelope.info(ctx)
     #expect(toHex(info) == o["info"])
@@ -355,47 +420,53 @@ private func executeVector(_ vector: TeamVector, resolver: SnapshotResolver) thr
     #expect(try TeamEnvelope.open(ctx, privateKey: sk, sealed: fresh) == key)
 
   case "derive":
-    let kind = UInt64(i["kind"]!)!
+    let kind = UInt64(try #require(i["kind"])) ?? 0
     let k = try TeamIdentity.deriveRecovery(seed: read("seed"), kind: kind)
+    guard expectOK else { return }
     #expect(toHex(k.signPublicKey) == o["sign"])
     #expect(toHex(k.kemPublicKey) == o["kem"])
     #expect(toHex(TeamSuite.deviceID(k.keys)) == o["id"])
     #expect(TeamIdentity.fingerprint(k.keys) == o["fingerprint"])
 
   case "code":
-    let kind = UInt64(i["kind"]!)!
-    let seed = try TeamIdentity.decodeRecoveryCode(i["code"]!, kind: kind)
+    let kind = UInt64(try #require(i["kind"])) ?? 0
+    let seed = try TeamIdentity.decodeRecoveryCode(try #require(i["code"]), kind: kind)
+    guard expectOK else { return }
     #expect(toHex(seed) == o["seed"])
     let canonical = try TeamIdentity.encodeRecoveryCode(seed: seed, kind: kind)
       .replacingOccurrences(of: "-", with: "")
     #expect(canonical == o["canonical"])
 
   case "shares":
-    let shareA = try TestShamir.decodeOfflineShare(i["a"]!, expectedDeviceIDHex: i["id"]!)
-    let shareB = try TestShamir.decodeOfflineShare(i["b"]!, expectedDeviceIDHex: i["id"]!)
+    let expectedID = try #require(i["id"])
+    let shareA = try TestShamir.decodeOfflineShare(try #require(i["a"]), expectedDeviceIDHex: expectedID)
+    let shareB = try TestShamir.decodeOfflineShare(try #require(i["b"]), expectedDeviceIDHex: expectedID)
     let seed = try TestShamir.combine([shareA, shareB])
+    guard expectOK else { return }
     #expect(toHex(seed) == o["seed"])
     let derived = try TeamIdentity.deriveRecovery(seed: seed, kind: 5)
-    #expect(toHex(TeamSuite.deviceID(derived.keys)) == i["id"])
+    #expect(toHex(TeamSuite.deviceID(derived.keys)) == expectedID)
 
   case "enroll":
     let enrollment = try TeamIdentity.verifyEnrollment(try signed())
     try TeamIdentity.verifyInvite(
       enrollment: enrollment,
-      invite: enrollment.invite!,
+      invite: try #require(enrollment.invite),
       target: enrollment.applicant.account,
       secret: read("secret")
     )
-    #expect(toHex(enrollment.mac!) == o["mac"])
+    guard expectOK else { return }
+    #expect(toHex(try #require(enrollment.mac)) == o["mac"])
     #expect(toHex(enrollment.commitment) == o["commitment"])
 
   case "sas":
+    let enrollName = try #require(i["enroll"])
     let enrollRecord = try TeamSuite.parseSigned(
-      fromHex(TeamVectorCorpus.byName[i["enroll"]!]!.input["signed"]!))
+      fromHex(try #require(TeamVectorCorpus.byName[enrollName]?.input["signed"])))
     let enrollment = try TeamIdentity.verifyEnrollment(enrollRecord)
     try TeamIdentity.verifyInvite(
       enrollment: enrollment,
-      invite: enrollment.invite!,
+      invite: try #require(enrollment.invite),
       target: enrollment.applicant.account,
       secret: read("secret")
     )
@@ -409,10 +480,13 @@ private func executeVector(_ vector: TeamVector, resolver: SnapshotResolver) thr
     let groups = (i["groups"] ?? "").split(separator: " ", omittingEmptySubsequences: false)
       .map(String.init)
     try TeamIdentity.confirmCode(code, groups: groups)
+    guard expectOK else { return }
     #expect(code == o["code"])
 
   case "invite":
-    let link = try TeamIdentity.parseInvite(i["uri"]!, instance: i["instance"]!, directed: true)
+    let link = try TeamIdentity.parseInvite(
+      try #require(i["uri"]), instance: try #require(i["instance"]), directed: true)
+    guard expectOK else { return }
     #expect(toHex(link.token) == o["token"])
     #expect(link.method == (o["parts"] == "1" ? 4 : 3))
 
@@ -430,14 +504,28 @@ private func executeVector(_ vector: TeamVector, resolver: SnapshotResolver) thr
 
   case "chain":
     let state = try resolver.snapshot(vector.name)
-    #expect(state.head == TeamHead(seq: UInt64(o["seq"]!)!, hash: fromHex(o["hash"]!)))
-    #expect(state.epoch == UInt64(o["epoch"]!)!)
+    guard expectOK else { return }
+    let seq = try #require(o["seq"].flatMap(UInt64.init))
+    let hash = fromHex(try #require(o["hash"]))
+    let epoch = try #require(o["epoch"].flatMap(UInt64.init))
+    let members = try #require(o["members"].flatMap(Int.init))
+    #expect(state.head == TeamHead(seq: seq, hash: hash))
+    #expect(state.epoch == epoch)
+    #expect(String(state.recovering) == o["recovering"])
+    #expect(state.members.count == members)
     let encodedRecipients = try TeamCBOR.encode(.array(state.recipients.map { .bytes($0) }))
     #expect(toHex(encodedRecipients) == o["recipients"])
 
   case "anchors":
-    let rawRecord = fromHex(TeamVectorCorpus.byName[i["record"]!]!.input["signed"]!)
+    let recordName = try #require(i["record"])
+    let rawRecord = fromHex(try #require(TeamVectorCorpus.byName[recordName]?.input["signed"]))
     let commit = try TeamCommit.parse(try TeamSuite.parseSigned(rawRecord).body)
+    if let projectHeadName = i["projectHead"], !projectHeadName.isEmpty {
+      let state = try resolver.snapshot(projectHeadName)
+      let projectID = try #require(state.scope.project)
+      let head = try #require(state.head)
+      try TeamChain.checkAnchors(commit.anchors, expected: [projectID: head])
+    }
     let rows = try TeamCBOR.list(try TeamCBOR.decode(read("expected")))
     var expected: [Data: TeamHead] = [:]
     for row in rows {
@@ -450,108 +538,151 @@ private func executeVector(_ vector: TeamVector, resolver: SnapshotResolver) thr
 
   case "preview":
     try TeamLocal.confirmPreview(
-      preview: TeamPreviewSummary(recovery: UInt64(i["preview"]!)!),
-      actual: TeamPreviewSummary(recovery: UInt64(i["actual"]!)!),
+      preview: TeamPreviewSummary(recovery: try #require(i["preview"].flatMap(UInt64.init))),
+      actual: TeamPreviewSummary(recovery: try #require(i["actual"].flatMap(UInt64.init))),
       confirmed: i["confirmed"] == "true"
     )
 
   case "version":
     try TeamLocal.checkVersion(
       before: TeamVersionPoint(
-        version: UInt64(i["before"]!)!,
-        team: TeamHead(seq: UInt64(i["from"]!)!, hash: Data(count: 32))
+        version: try #require(i["before"].flatMap(UInt64.init)),
+        team: TeamHead(seq: try #require(i["from"].flatMap(UInt64.init)), hash: Data(count: 32))
       ),
       after: TeamVersionPoint(
-        version: UInt64(i["after"]!)!,
-        team: TeamHead(seq: UInt64(i["to"]!)!, hash: Data(count: 32))
+        version: try #require(i["after"].flatMap(UInt64.init)),
+        team: TeamHead(seq: try #require(i["to"].flatMap(UInt64.init)), hash: Data(count: 32))
       )
     )
 
   case "union":
+    let sourceName = try #require(i["source"])
+    let sourceInput = try #require(TeamVectorCorpus.byName[sourceName]?.input)
+    let (project, team) = try replayHistories(sourceInput)
+    let eff = try TeamLocal.effective(project: project, team: team)
+    let projectID = try #require(project.first?.commit.project)
+    let selected = eff.versions[TeamObjectKey(type: 5, id: projectID)] ?? []
     let decodedRows = try TeamCBOR.list(try TeamCBOR.decode(read("rows")))
     var rowsByVersion: [UInt64: [TeamCBORValue]] = [:]
     for (idx, row) in decodedRows.enumerated() {
       rowsByVersion[UInt64(idx + 1)] = try TeamCBOR.list(row)
     }
-    let start = UInt64(i["start"]!)!
-    let end = UInt64(i["end"]!)!
-    let selected = Array(start...end)
+    if let missingStr = i["missing"], !missingStr.isEmpty, let missing = UInt64(missingStr) {
+      rowsByVersion.removeValue(forKey: missing)
+    }
     let merged = try TeamLocal.mergeWithdrawals(selected: selected, rows: rowsByVersion)
-    #expect(merged.count == 1)
-    #expect(try TeamCBOR.uint(merged[0][4]) == UInt64(o["action"]!)!)
+    guard expectOK else { return }
+    let expectedCount = try #require(o["count"].flatMap(Int.init))
+    let expectedAction = try #require(o["action"].flatMap(UInt64.init))
+    let resourceHex = try #require(i["resource"])
+    #expect(merged.count == expectedCount)
+    let matchedRow = merged.first { row in
+      (try? toHex(TeamCBOR.bytes(row[0]))) == resourceHex
+    }
+    let row = try #require(matchedRow)
+    #expect(try TeamCBOR.uint(row[4]) == expectedAction)
 
   case "effective":
-    let historyNames = i["history"]!.split(separator: ",").map(String.init)
-    let projectHistory = try historyNames.map { try resolver.verifiedCommit($0) }
-    let revokeCommit = try resolver.verifiedCommit(i["revocation"]!)
-    let key = TeamObjectKey(type: 1, id: projectHistory[0].commit.project!)
-    for early in [true, false] {
-      if early {
-        _ = try TeamLocal.effective(project: projectHistory, team: [])
-      } else if let firstAnchor = revokeCommit.commit.anchors.first {
-        let prefixCount = min(Int(firstAnchor.head.seq) + 1, projectHistory.count)
-        _ = try TeamLocal.effective(
-          project: Array(projectHistory.prefix(prefixCount)), team: [revokeCommit])
+    for projectFirst in [true, false] {
+      let (project, team) = try replayHistories(i, projectFirst: projectFirst)
+      let result = try TeamLocal.effective(project: project, team: team)
+      guard expectOK else { continue }
+      let lastProject = try #require(project.last)
+      let lastTeam = try #require(team.last)
+      var output: [String: String] = [
+        "teamHash": toHex(lastTeam.hash),
+        "projectHash": toHex(lastProject.hash),
+        "marked": result.marked.sorted().map(String.init).joined(separator: ","),
+        "paused": String(result.pauseWrites),
+      ]
+      for (key, latest) in result.latest {
+        let type = String(key.type)
+        let selected = result.versions[key] ?? []
+        output["selected\(type)"] = selected.map(String.init).joined(separator: ",")
+        output["required\(type)"] = TeamLocal.requiredVersions(selected: selected, latest: latest)
+          .map(String.init).joined(separator: ",")
       }
-      let result = try TeamLocal.effective(project: projectHistory, team: [revokeCommit])
-      let markedStr = result.marked.sorted().map(String.init).joined(separator: ",")
-      let versionsStr = (result.versions[key] ?? []).map(String.init).joined(separator: ",")
-      #expect(markedStr == o["marked"])
-      #expect(String(result.pauseWrites) == o["paused"])
-      #expect(versionsStr == o["versions"])
+      #expect(output == o)
     }
 
   case "receipt":
-    let v = TeamVectorCorpus.byName[i["record"]!]!.input
+    let recordName = try #require(i["record"])
+    let v = try #require(TeamVectorCorpus.byName[recordName]?.input)
     _ = try TeamChain.receive(
-      try resolver.snapshot(v["prev"]!),
-      record: try TeamSuite.parseSigned(fromHex(v["signed"]!)),
+      try resolver.snapshot(try #require(v["prev"])),
+      record: try TeamSuite.parseSigned(fromHex(try #require(v["signed"]))),
       receipt: read("proof"),
       publicKeys: [read("key")]
     )
 
   case "collection":
-    let state = try resolver.snapshot(i["prev"]!)
+    let state = try resolver.snapshot(try #require(i["prev"]))
     var envelopes: [Data: Data] = [:]
     for (k, v) in i where k != "prev" {
-      envelopes[fromHex(k)] = Data(count: Int(v)!)
+      envelopes[fromHex(k)] = Data(count: Int(v) ?? 0)
     }
     try TeamChain.checkEnvelopes(state, envelopes: envelopes)
 
+  case "resume":
+    let prevName = try #require(i["prev"])
+    let firstName = try #require(i["first"])
+    let nextName = try #require(i["next"])
+    let doneName = try #require(i["done"])
+    var state = try resolver.snapshot(prevName)
+    for stepName in [firstName, nextName, doneName] {
+      let row = try #require(TeamVectorCorpus.byName[stepName]?.input)
+      state = try TeamChain.receive(
+        state,
+        record: try TeamSuite.parseSigned(fromHex(try #require(row["signed"]))),
+        receipt: fromHex(try #require(row["receipt"])),
+        publicKeys: [fromHex(try #require(row["server"]))],
+        team: try resolver.snapshot(try #require(row["team"]))
+      )
+      guard expectOK else { continue }
+      #expect(state == (try resolver.snapshot(stepName)))
+      #expect(state.recovering == (stepName != doneName))
+    }
+    guard expectOK else { return }
+    #expect(toHex(try #require(state.head?.hash)) == o["hash"])
+
   case "replay":
-    let source = TeamVectorCorpus.byName[i["record"]!]!.input
-    let s = try TeamSuite.parseSigned(fromHex(source["signed"]!))
-    let prev = (i["prev"] ?? "").isEmpty ? nil : try resolver.snapshot(i["prev"]!)
+    let recordName = try #require(i["record"])
+    let source = try #require(TeamVectorCorpus.byName[recordName]?.input)
+    let s = try TeamSuite.parseSigned(fromHex(try #require(source["signed"])))
+    let prev = (i["prev"] ?? "").isEmpty ? nil : try resolver.snapshot(try #require(i["prev"]))
     let stored = (i["stored"] ?? "").isEmpty ? nil : read("stored")
     let result = try TeamChain.replay(
       maintenance: i["maintenance"] == "true",
       state: prev,
       record: s,
       receipt: read("receipt"),
-      publicKeys: [fromHex(source["server"]!)],
+      publicKeys: [fromHex(try #require(source["server"]))],
       storedHash: stored
     )
+    guard expectOK else { return }
     if stored == nil {
-      #expect(result.head == (try resolver.snapshot(i["record"]!)).head)
+      #expect(result.head == (try resolver.snapshot(recordName)).head)
     }
 
   case "padding":
-    let size = Int(i["size"]!)!
+    let size = try #require(i["size"].flatMap(Int.init))
     let padded = try TeamObject.pad7816(Data(count: size), type: 3)
-    #expect(padded.count == Int(o["size"]!)!)
+    guard expectOK else { return }
+    #expect(padded.count == (try #require(o["size"].flatMap(Int.init))))
     #expect(try TeamObject.unpad7816(padded, type: 3).count == size)
 
   case "unpad":
     _ = try TeamObject.unpad7816(read("data"), type: 3)
 
   case "payload":
-    let type = UInt64(i["type"]!)!
+    let type = try #require(i["type"].flatMap(UInt64.init))
     let validated = try TeamObject.validatePayload(type: type, raw: read("raw"))
+    guard expectOK else { return }
     #expect(toHex(try TeamCBOR.encode(validated, allowText: true)) == i["raw"])
 
   case "object":
-    let pubState = try resolver.snapshot(i["publication"]!)
-    var pub = pubState.publications.values.first!
+    let pubState = try resolver.snapshot(try #require(i["publication"]))
+    var pub = try #require(pubState.publications.values.first)
     if i["case"] == "digest" {
       var bytes = Array(pub.digest)
       bytes[0] &+= 1
@@ -561,14 +692,15 @@ private func executeVector(_ vector: TeamVector, resolver: SnapshotResolver) thr
       pub.version += 1
     }
     let s = try signed()
-    let teamState = (i["team"] ?? "").isEmpty ? nil : try resolver.snapshot(i["team"]!)
+    let teamState = (i["team"] ?? "").isEmpty ? nil : try resolver.snapshot(try #require(i["team"]))
     let verified = try TeamObject.verifyObject(
-      state: try resolver.snapshot(i["prev"]!),
+      state: try resolver.snapshot(try #require(i["prev"])),
       team: teamState,
       record: s,
       ciphertext: read("ct"),
       publication: i["case"] == "absent" ? nil : pub
     )
+    guard expectOK else { return }
     let dek = try TeamObject.unwrapDEK(
       key: read("key"),
       nonce: verified.wrapNonce,
@@ -620,11 +752,12 @@ private func executeVector(_ vector: TeamVector, resolver: SnapshotResolver) thr
       epoch: try TeamCBOR.uint(m[7])
     )
     let verified = try TeamObject.verifyRewrap(
-      state: try resolver.snapshot(i["prev"]!),
-      team: try resolver.snapshot(i["team"]!),
+      state: try resolver.snapshot(try #require(i["prev"])),
+      team: try resolver.snapshot(try #require(i["team"])),
       record: try signed(),
       original: original
     )
+    guard expectOK else { return }
     let dek = try TeamObject.unwrapDEK(
       key: read("key"),
       nonce: verified.wrapNonce,
@@ -645,15 +778,15 @@ private func executeVector(_ vector: TeamVector, resolver: SnapshotResolver) thr
     let raw = TeamVectorCorpus.rawFile
     #expect(!raw.isEmpty)
     #expect(toHex(Data(SHA256.hash(data: raw))) == TeamVectorCorpus.expectedSHA256)
-    #expect(TeamVectorCorpus.vectors.count == 336)
-    #expect(TeamVectorCorpus.byName.count == 336)
+    #expect(TeamVectorCorpus.vectors.count == 455)
+    #expect(TeamVectorCorpus.byName.count == 455)
     let positive = TeamVectorCorpus.vectors.filter { $0.expect == "ok" }.count
     let negative = TeamVectorCorpus.vectors.filter { $0.expect != "ok" }.count
-    #expect(positive == 138)
-    #expect(negative == 198)
+    #expect(positive == 210)
+    #expect(negative == 245)
   }
 
-  @Test func passesAll336InteroperabilityVectors() {
+  @Test func passesAll455InteroperabilityVectors() {
     let resolver = SnapshotResolver()
     var passed = 0
     for vector in TeamVectorCorpus.vectors {
@@ -674,7 +807,7 @@ private func executeVector(_ vector: TeamVector, resolver: SnapshotResolver) thr
         passed += 1
       }
     }
-    #expect(passed == 336)
+    #expect(passed == 455)
   }
 }
 
@@ -813,5 +946,76 @@ private func executeVector(_ vector: TeamVector, resolver: SnapshotResolver) thr
     #expect(verified == enrollment)
     try TeamIdentity.verifyInvite(
       enrollment: verified, invite: inviteID, target: account, secret: secret)
+  }
+
+  @Test func sensitiveBufferCleanupPreservesReturnedValuesAndHandlesErrors() throws {
+    // 1. Envelope seal/open success and failure paths.
+    let dev = TeamSuite.generateDevice()
+    let scope = TeamScope(
+      instance: fromHex("01000000000040008000000000000000"),
+      team: fromHex("02000000000040008000000000000000")
+    )
+    let key = Data((0..<32).map { UInt8($0 + 1) })
+    let check = try TeamSuite.keyCheck(scope: scope, epoch: 1, key: key)
+    let ctx = TeamEnvelopeContext(
+      scope: scope, epoch: 1, recipient: TeamSuite.deviceID(dev.keys), check: check)
+    let sealed = try TeamEnvelope.seal(ctx, recipientPublicKey: dev.kemPublicKey, key: key)
+    let opened = try TeamEnvelope.open(ctx, privateKey: dev.kemSecret, sealed: sealed)
+    #expect(opened == key)
+    var wrongCheck = Array(check)
+    wrongCheck[0] ^= 0xff
+    let badCtx = TeamEnvelopeContext(
+      scope: scope, epoch: 1, recipient: ctx.recipient, check: Data(wrongCheck))
+    #expect(throws: TeamProtocolError(.invalidEnvelope)) {
+      _ = try TeamEnvelope.open(badCtx, privateKey: dev.kemSecret, sealed: sealed)
+    }
+
+    // 2. Recovery code encode/decode and derivation paths.
+    let seed = Data((0..<32).map { UInt8(0xa0 &+ $0) })
+    let code = try TeamIdentity.encodeRecoveryCode(seed: seed, kind: 3)
+    #expect(try TeamIdentity.decodeRecoveryCode(code, kind: 3) == seed)
+    #expect(throws: TeamProtocolError(.invalidFormat)) {
+      _ = try TeamIdentity.decodeRecoveryCode(code, kind: 4)
+    }
+    let derived = try TeamIdentity.deriveRecovery(seed: seed, kind: 3)
+    #expect(derived.signPublicKey == (try TeamSuite.signingPublicKey(seed: derived.signSeed)))
+    #expect(derived.kemPublicKey == (try TeamSuite.kemPublicKey(secret: derived.kemSecret)))
+
+    // 3. Object pad/unpad and encrypt/decrypt success, encrypt-error, and unpad-error paths.
+    let dek = Data((0..<32).map { UInt8(0x50 &+ $0) })
+    let nonce = Data((0..<12).map { UInt8($0 + 1) })
+    let header = Data("header".utf8)
+    let plain = Data("plaintext-survives-local-zeroize".utf8)
+    let ct = try TeamObject.encryptObject(
+      dek: dek, nonce: nonce, header: header, plain: plain, type: 1)
+    let roundTrip = try TeamObject.decryptObject(
+      dek: dek, nonce: nonce, header: header, ciphertext: ct, type: 1)
+    #expect(roundTrip == plain)
+
+    // Oversized plaintext triggers encryptObject failure path.
+    #expect(throws: TeamProtocolError(.invalidObject)) {
+      _ = try TeamObject.encryptObject(
+        dek: dek, nonce: nonce, header: header, plain: Data(count: 32 << 10), type: 1)
+    }
+
+    // Valid AES-GCM ciphertext containing malformed ISO 7816-4 padding triggers unpad failure path.
+    let badPadded = Data(repeating: 0x00, count: 256)
+    let badBox = try AES.GCM.seal(
+      badPadded,
+      using: SymmetricKey(data: dek),
+      nonce: try AES.GCM.Nonce(data: nonce),
+      authenticating: TeamObject.objectAAD(header)
+    )
+    let badCT = Data(badBox.ciphertext) + badBox.tag
+    #expect(throws: TeamProtocolError(.invalidObject)) {
+      _ = try TeamObject.decryptObject(
+        dek: dek, nonce: nonce, header: header, ciphertext: badCT, type: 1)
+    }
+
+    // DEK wrap/unwrap preserves returned key after local buffer zeroization.
+    let scopeKey = Data((0..<32).map { UInt8(0x20 &+ $0) })
+    let aad = Data("wrap-aad".utf8)
+    let wrapped = try TeamObject.wrapDEK(key: scopeKey, nonce: nonce, dek: dek, aad: aad)
+    #expect(try TeamObject.unwrapDEK(key: scopeKey, nonce: nonce, wrapped: wrapped, aad: aad) == dek)
   }
 }

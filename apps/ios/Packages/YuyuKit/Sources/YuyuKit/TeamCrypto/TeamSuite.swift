@@ -106,6 +106,25 @@ public enum TeamSuite {
     }
   }
 
+  static func zeroize(_ data: inout Data) {
+    let count = data.count
+    guard count > 0 else { return }
+    data.withUnsafeMutableBytes { raw in
+      if let ptr = raw.baseAddress {
+        _ = memset_s(ptr, count, 0, count)
+      }
+    }
+  }
+
+  /// Copies `data` into a fresh, unshared `Data` buffer so the source can be zeroized safely.
+  static func copyData(_ data: Data) -> Data {
+    guard !data.isEmpty else { return Data() }
+    return data.withUnsafeBytes { raw in
+      guard let ptr = raw.baseAddress else { return Data() }
+      return Data(bytes: ptr, count: raw.count)
+    }
+  }
+
   /// Constant-time byte comparison.
   public static func constantTimeEqual(_ lhs: Data, _ rhs: Data) -> Bool {
     guard lhs.count == rhs.count else { return false }

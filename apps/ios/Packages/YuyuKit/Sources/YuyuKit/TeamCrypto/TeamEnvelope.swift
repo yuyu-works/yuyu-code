@@ -43,19 +43,19 @@ public enum TeamEnvelope {
   public static func seal(
     _ ctx: TeamEnvelopeContext, recipientPublicKey: Data, key: Data
   ) throws -> Data {
-    var keyBytes = Array(key)
-    defer { TeamSuite.zeroize(&keyBytes) }
+    var keyData = TeamSuite.copyData(key)
+    defer { TeamSuite.zeroize(&keyData) }
     do {
       try TeamCBOR.check(
-        keyBytes.count == 32 && TeamSuite.validKEMKey(recipientPublicKey), .invalidEnvelope)
+        keyData.count == 32 && TeamSuite.validKEMKey(recipientPublicKey), .invalidEnvelope)
       let expectedCheck = try TeamSuite.keyCheck(
-        scope: ctx.scope, epoch: ctx.epoch, key: Data(keyBytes))
+        scope: ctx.scope, epoch: ctx.epoch, key: keyData)
       try TeamCBOR.check(TeamSuite.constantTimeEqual(expectedCheck, ctx.check), .invalidEnvelope)
       let infoBytes = try info(ctx)
       let publicKey = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: recipientPublicKey)
       var sender = try HPKE.Sender(
         recipientKey: publicKey, ciphersuite: ciphersuite, info: infoBytes)
-      let ct = try sender.seal(keyBytes, authenticating: Data())
+      let ct = try sender.seal(keyData, authenticating: Data())
       var out = Data(capacity: 80)
       out.append(sender.encapsulatedKey)
       out.append(ct)
@@ -87,17 +87,16 @@ public enum TeamEnvelope {
         info: infoBytes,
         encapsulatedKey: enc
       )
-      var plain = Array(try recipient.open(ct, authenticating: Data()))
+      var plain = try recipient.open(ct, authenticating: Data())
+      defer { TeamSuite.zeroize(&plain) }
       guard plain.count == 32 else {
-        TeamSuite.zeroize(&plain)
         throw TeamProtocolError(.invalidEnvelope)
       }
-      let derived = try TeamSuite.keyCheck(scope: ctx.scope, epoch: ctx.epoch, key: Data(plain))
+      let derived = try TeamSuite.keyCheck(scope: ctx.scope, epoch: ctx.epoch, key: plain)
       guard TeamSuite.constantTimeEqual(derived, ctx.check) else {
-        TeamSuite.zeroize(&plain)
         throw TeamProtocolError(.invalidEnvelope)
       }
-      return Data(plain)
+      return TeamSuite.copyData(plain)
     } catch {
       throw TeamProtocolError(.invalidEnvelope)
     }
