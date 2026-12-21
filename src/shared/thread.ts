@@ -8,7 +8,9 @@ import type { PublishThemeCheckSummary } from './market-inspect'
 import { AGENT_INBOX_LIMITS, isAgentInboxKind, type AgentInboxKind } from './agent-inbox'
 import {
   normalizeBotAvatar,
+  normalizeBotDeliverables,
   isBotCardFields,
+  isBotDeliverable,
   isBotGrantLevel,
   isBotChangeFailReason,
   isBotProposerInfo,
@@ -18,6 +20,7 @@ import {
   type BotCardFields,
   type BotChangeAction,
   type BotChangeOutcome,
+  type BotDeliverable,
   type BotGrantLevel,
   type BotProposerInfo,
   type BotRequestSourceKind,
@@ -866,6 +869,7 @@ export interface FromHandoff {
   result: string | null
   tookMs: number
   files?: FromHandoffFile[]
+  deliverables?: BotDeliverable[]
 }
 
 /** The most files one hand-off brings back. */
@@ -909,6 +913,7 @@ function parseFromHandoff(value: unknown): FromHandoff | undefined {
         .filter((file): file is FromHandoffFile => file !== undefined)
         .slice(0, FROM_HANDOFF_MAX_FILES)
     : []
+  const deliverables = normalizeBotDeliverables(raw.deliverables)
   return {
     id: raw.id,
     botId: raw.botId,
@@ -919,6 +924,7 @@ function parseFromHandoff(value: unknown): FromHandoff | undefined {
     result: typeof raw.result === 'string' ? raw.result : null,
     tookMs: typeof raw.tookMs === 'number' && Number.isFinite(raw.tookMs) ? raw.tookMs : 0,
     ...(files.length > 0 ? { files } : {}),
+    ...(deliverables.length > 0 ? { deliverables } : {}),
   }
 }
 
@@ -2494,6 +2500,8 @@ export interface BotReceiptJob {
   status: BotRequestStatus
   /** Set while it waits queued for earlier work of the Bot to be done. */
   waitsFor?: string
+  /** Deliverables produced by this job. */
+  deliverables?: BotDeliverable[]
 }
 
 /**
@@ -2617,6 +2625,8 @@ export interface BotHandoffEntry {
   summary: string | null
   /** Optional linked work requests dispatched by the Bot while fulfilling this handoff. */
   dispatches?: BotHandoffDispatchRef[]
+  /** Structured deliverables produced while fulfilling this handoff. */
+  deliverables?: BotDeliverable[]
   /** True when handed off from another Bot's main chat (renders compact inline event row). */
   fromBot?: true
   /** The job's short title; absent on rows written before titles. */
@@ -4592,6 +4602,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.status === 'sent' || value.status === 'completed' || value.status === 'failed') &&
         (value.summary === null || typeof value.summary === 'string') &&
         (value.dispatches === undefined || isListOf(value.dispatches, isBotHandoffDispatchRef)) &&
+        (value.deliverables === undefined || isListOf(value.deliverables, isBotDeliverable)) &&
         (value.fromBot === undefined || value.fromBot === true) &&
         (value.title === undefined || typeof value.title === 'string') &&
         (value.endedAt === undefined || typeof value.endedAt === 'number') &&
@@ -5249,7 +5260,8 @@ function isBotReceiptJob(value: unknown): value is BotReceiptJob {
     (value.branch === null || typeof value.branch === 'string') &&
     (value.level === undefined || isBotGrantLevel(value.level)) &&
     (value.sessionId === null || typeof value.sessionId === 'string') &&
-    typeof value.status === 'string'
+    typeof value.status === 'string' &&
+    (value.deliverables === undefined || isListOf(value.deliverables, isBotDeliverable))
   )
 }
 

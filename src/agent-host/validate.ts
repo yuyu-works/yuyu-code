@@ -2150,6 +2150,37 @@ function artifactId(o: Fields): string {
   return value
 }
 
+function optionalArtifactProxyScope(o: Fields): { hostId?: string | null; sessionId?: string } {
+  const out: { hostId?: string | null; sessionId?: string } = {}
+  if (o.hostId !== undefined) {
+    if (o.hostId === null) {
+      out.hostId = null
+    } else if (
+      typeof o.hostId === 'string' &&
+      o.hostId.trim().length > 0 &&
+      o.hostId.length <= 128 &&
+      !o.hostId.includes('\0')
+    ) {
+      out.hostId = o.hostId.trim()
+    } else {
+      throw invalidParams('hostId must be null or a non-empty host ID')
+    }
+  }
+  if (o.sessionId !== undefined) {
+    if (
+      typeof o.sessionId === 'string' &&
+      o.sessionId.trim().length > 0 &&
+      o.sessionId.length <= ID_CHARS &&
+      !o.sessionId.includes('\0')
+    ) {
+      out.sessionId = o.sessionId.trim()
+    } else {
+      throw invalidParams('sessionId must be a non-empty session ID')
+    }
+  }
+  return out
+}
+
 function version(o: Fields, key: string): number {
   const value = o[key]
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
@@ -6548,6 +6579,7 @@ export function createValidators(platform: Platform): Validators {
       return {
         id: artifactId(o),
         ...(o.version === undefined ? {} : { version: version(o, 'version') }),
+        ...optionalArtifactProxyScope(o),
       }
     },
     'artifacts.file': (params) => {
@@ -6556,7 +6588,12 @@ export function createValidators(platform: Platform): Validators {
       if (typeof path !== 'string' || artifactPathProblem(path) !== null) {
         throw invalidParams("path must be a path of one of the artifact's files")
       }
-      return { id: artifactId(o), version: version(o, 'version'), path }
+      return {
+        id: artifactId(o),
+        version: version(o, 'version'),
+        path,
+        ...optionalArtifactProxyScope(o),
+      }
     },
     'artifacts.content': (params) => {
       const o = fields(params)
@@ -6565,7 +6602,13 @@ export function createValidators(platform: Platform): Validators {
         ...(o.version === undefined ? {} : { version: version(o, 'version') }),
       }
     },
-    'artifacts.versions': artifact,
+    'artifacts.versions': (params) => {
+      const o = fields(params)
+      return {
+        id: artifactId(o),
+        ...optionalArtifactProxyScope(o),
+      }
+    },
     'artifacts.changes': (params) => {
       const o = fields(params)
       const from = version(o, 'from')
@@ -6813,6 +6856,7 @@ export function createValidators(platform: Platform): Validators {
         ...(sheet !== undefined && { sheet: sheet as number }),
         // Each result is checked against the version's own formula cells when it is written.
         ...(results !== undefined && { results: results as SheetResults }),
+        ...optionalArtifactProxyScope(o),
       }
     },
     // The host checks the answer's shape as it checks main's.
