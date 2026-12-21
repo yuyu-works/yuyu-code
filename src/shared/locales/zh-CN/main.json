@@ -425,7 +425,7 @@
     }
   },
   "nativePlugins": {
-    "invalidIdArg": "无效的客户端原生插件 ID",
+    "invalidIdArg": "无效的原生插件 ID",
     "invalidEnabledArg": "启用状态必须是布尔值",
     "invalidPublicKey": "无效的 Ed25519 公钥",
     "invalidId": "非法的原生插件 ID：{{id}}",
@@ -433,7 +433,7 @@
     "invalidBinaryName": "非法的二进制文件名：{{binaryName}}",
     "invalidEntryIdOrVersion": "原生插件条目 ID 或版本号非法",
     "invalidEntryBinaryName": "原生插件条目 binaryName 非法",
-    "notFound": "未找到客户端原生插件：{{id}}",
+    "notFound": "未找到原生插件：{{id}}",
     "desktopOnly": "原生插件 {{id}} 仅支持桌面界面，无法在无头守护进程模式下运行",
     "unsupportedPlatform": "原生插件 {{id}} 不支持当前系统平台 {{platform}}",
     "notInstalledEnable": "原生插件 {{id}} 尚未安装，无法启用",

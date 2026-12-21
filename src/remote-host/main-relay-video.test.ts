@@ -1129,4 +1129,35 @@ describe('HostClient Data Lane main-relay exclusion (#5736)', () => {
     await videoStream.end()
     expect(Array.from(await read)).toEqual([10, 20, 30])
   })
+
+  it('attaches errorReason too_many_requests when DeviceRemoteDesktop exceeds the in-flight queue limit', () => {
+    const sent: unknown[] = []
+    const rd = new DeviceRemoteDesktop({
+      device: { id: 'dev-flood', name: 'Laptop' },
+      via: () => 'direct',
+      open: () => new Promise(() => {}),
+      send: (v) => sent.push(v),
+      log: () => {},
+    })
+
+    for (let id = 1; id <= 1024; id++) {
+      rd.request({ type: 'request', id, method: 'remoteDesktop.status', params: {} })
+    }
+    expect(sent).toEqual([])
+
+    rd.request({ type: 'request', id: 1025, method: 'remoteDesktop.status', params: {} })
+    expect(sent).toEqual([
+      {
+        type: 'error',
+        id: 1025,
+        error: {
+          code: 'busy',
+          message: 'Too many remote desktop requests in flight',
+          data: { errorReason: 'too_many_requests' },
+        },
+      },
+    ])
+
+    rd.close(null)
+  })
 })

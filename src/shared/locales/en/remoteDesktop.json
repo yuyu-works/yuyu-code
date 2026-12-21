@@ -129,6 +129,7 @@
       "permissions_missing": "Screen Recording and Accessibility permissions are not granted on this computer.",
       "control_permission_missing": "The Remote Desktop plugin does not have desktop control permission.",
       "window_viewer_busy": "Another window viewer currently holds control.",
+      "too_many_requests": "Too many Remote Desktop requests are in flight. Try again shortly.",
       "bot_forbidden": "External bot sessions cannot access Remote Desktop.",
       "viewer_not_active": "This Remote Desktop session is no longer active.",
       "viewer_not_owned": "You can only control your own Remote Desktop session.",

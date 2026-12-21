@@ -609,6 +609,7 @@ export const REMOTE_DESKTOP_ERROR_REASONS = [
   'permissions_missing',
   'control_permission_missing',
   'window_viewer_busy',
+  'too_many_requests',
   'bot_forbidden',
   'viewer_not_active',
   'viewer_not_owned',
