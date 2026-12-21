@@ -1045,7 +1045,7 @@ describe('model provider API keys', () => {
       await expect(keys.setProviderKey('deepseek', 'fake-replacement')).rejects.toMatchObject({
         code: 'unavailable',
       })
-      await keys.applySyncSecrets({ providerKeys: { deepseek: null } })
+      await expect(keys.applySyncSecrets({ providerKeys: { deepseek: null } })).rejects.toMatchObject({ code: 'unavailable' })
       await keys.flush()
       expect(await fileText()).toBe(before)
       expect((await readdir(dir)).some((name) => name.includes('.corrupt-'))).toBe(false)

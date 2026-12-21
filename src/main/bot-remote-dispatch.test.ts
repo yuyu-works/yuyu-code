@@ -602,7 +602,7 @@ describe('dispatchRemoteBotSession', () => {
     expect(badBaseRes.ok).toBe(false)
     if (!badBaseRes.ok) {
       expect(badBaseRes.message).toContain('nope')
-      expect(badBaseRes.message).not.toContain('Upgrade Kettu')
+      expect(badBaseRes.message).not.toContain('Upgrade Yuyu Code')
     }
   })
 })
@@ -1182,7 +1182,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     requests: [],
   }
 
-  it('覆盖全部 17 种 BotRemoteCall 分支并正确路由到对应远端 RPC 与结果形态', async () => {
+  it('routes all 18 remote Bot calls and their results', async () => {
     const onlineHost = makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE])
     const accountContext: BotAccountContextData = {
       hostId: 'home-host',
@@ -1301,7 +1301,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     }
 
     const kinds = Object.keys(allCalls) as BotRemoteCall['kind'][]
-    expect(kinds).toHaveLength(17)
+    expect(kinds).toHaveLength(18)
 
     const results = {} as Record<BotRemoteCall['kind'], Awaited<ReturnType<typeof run>>>
     for (const kind of kinds) {
@@ -1845,7 +1845,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     expect(olderHost.ok).toBe(false)
     if (!olderHost.ok) {
       expect(olderHost.code).toBe('failed')
-      expect(olderHost.message).toMatch(/upgrade kettu/i)
+      expect(olderHost.message).toMatch(/upgrade yuyu code/i)
       expect(olderHost.message).toContain('Linux Build Box')
     }
     expect(callHost).not.toHaveBeenCalled()
@@ -1903,7 +1903,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     expect(rejectedParam.ok).toBe(false)
     if (!rejectedParam.ok) {
       expect(rejectedParam.code).toBe('failed')
-      expect(rejectedParam.message).toMatch(/upgrade kettu/i)
+      expect(rejectedParam.message).toMatch(/upgrade yuyu code/i)
     }
 
     const retryFrom = vi

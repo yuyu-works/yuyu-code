@@ -16245,6 +16245,13 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const updatePartsMod = await import('@renderer/features/updates/update-parts')
       const alertDialogMod = await import('@renderer/components/ui/alert-dialog')
       const updatesSectionMod = await import('@renderer/features/settings/updates-section')
+      const renderOverview = () => {
+        const overview = updatesSectionMod.UpdatesOverview()
+        // The shallow harness does not render the nested settings group.
+        const [group] = collectElements(overview, (el) => typeof el.props.onConfirmNow === 'function')
+        const rows = group && typeof group.type === 'function' ? group.type(group.props) : null
+        return [overview, rows]
+      }
       const fleetCardMod = await import('@renderer/features/updates/fleet-update-card')
 
       const remoteHostId = 'a'.repeat(32)
@@ -16482,14 +16489,14 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
       await verifySurface(
         'UpdatesOverview',
-        () => updatesSectionMod.UpdatesOverview(),
-        'updates:harness.now',
+        renderOverview,
+        'harness.now',
         'local',
       )
       await verifySurface(
         'UpdatesOverview',
-        () => updatesSectionMod.UpdatesOverview(),
-        'updates:harness.now',
+        renderOverview,
+        'harness.now',
         'remote',
       )
       await verifySurface(
@@ -16507,13 +16514,13 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
       // 4. Stale open dialog auto-closes cleanly if sessions finish on their own while reading.
       resetFixtures(['remote'])
-      const overview = mountComponent(() => updatesSectionMod.UpdatesOverview())
+      const overview = mountComponent(renderOverview)
       try {
         const row = collectElements(overview.current, (el) => el.key === `harness:${remoteKey}`)[0]!
         const nowBtn = collectElements(
           row,
           (el) =>
-            el.props.children === 'updates:harness.now' && typeof el.props.onClick === 'function',
+            el.props.children === 'harness.now' && typeof el.props.onClick === 'function',
         )[0]!
         ;(nowBtn.props.onClick as () => void)()
         expect(

@@ -139,10 +139,10 @@ describe('createDeepLinkDispatcher', () => {
     })
 
     const secretPath = '/Users/alice/private-customer-project'
-    expect(dispatcher.handle('kettu://session/sess-42?host=0123456789abcdef0123456789abcdef')).toBe(
+    expect(dispatcher.handle('yuyu://session/sess-42?host=0123456789abcdef0123456789abcdef')).toBe(
       true,
     )
-    expect(dispatcher.handle(`kettu://project?path=${encodeURIComponent(secretPath)}`)).toBe(true)
+    expect(dispatcher.handle(`yuyu://project?path=${encodeURIComponent(secretPath)}`)).toBe(true)
     expect(commands).toEqual([])
 
     dispatcher.markReady()
@@ -176,9 +176,9 @@ describe('createDeepLinkDispatcher', () => {
     })
     dispatcher.markReady()
 
-    expect(dispatcher.handle('kettu://session/sess-1?prompt=rm+-rf')).toBe(false)
-    expect(dispatcher.handle('kettu://project?path=../../etc/passwd')).toBe(false)
-    expect(dispatcher.handle('kettu://project?path=/repo&run=true')).toBe(false)
+    expect(dispatcher.handle('yuyu://session/sess-1?prompt=rm+-rf')).toBe(false)
+    expect(dispatcher.handle('yuyu://project?path=../../etc/passwd')).toBe(false)
+    expect(dispatcher.handle('yuyu://project?path=/repo&run=true')).toBe(false)
     expect(commands).toEqual([])
     expect(warnings).toHaveLength(3)
   })

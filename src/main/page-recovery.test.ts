@@ -20,6 +20,7 @@ vi.mock('electron', () => ({
 }))
 
 vi.mock('./i18n', () => ({
+  appName: () => 'Yuyu Code',
   t: (key: string) => key,
 }))
 

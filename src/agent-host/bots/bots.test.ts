@@ -14117,7 +14117,7 @@ describe('Concurrent handoff_to_bot scope and lifecycle race (#6783)', () => {
 })
 
 describe('Authorized project subdirectory inheritance & owner handoff_to_bot level preservation (#7777)', () => {
-  it('inherits project full-access grant to subdirectories without extra card or downgrade and auto-approves commands', async () => {
+  it('inherits project full-access grant to subdirectories without a downgrade and escalates handoff permission requests', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-7777-subdir-'))
     const base = await realpath(dir)
     const userDataDir = path.join(base, 'user-data')
@@ -14264,7 +14264,7 @@ describe('Authorized project subdirectory inheritance & owner handoff_to_bot lev
         bot: expect.objectContaining({ sourceKind: 'handoff' }),
       })
 
-      // Work permission for a shell command on this full-access handoff child auto-approves without escalating.
+      // A permission request that still reaches the handoff must go to the user.
       await mgr.onWorkPermissionRequested({
         botId: oss.id,
         botRequestId: pearlRes.request.id,
@@ -14290,12 +14290,8 @@ describe('Authorized project subdirectory inheritance & owner handoff_to_bot lev
           ],
         },
       })
-      expect(answeredPerms).toContainEqual({
-        sessionId: pearlRes.request.sessionId!,
-        requestId: 'perm-uv-run-1',
-        optionId: 'allow-once',
-      })
-      expect(escalatedPerms).toEqual([])
+      expect(answeredPerms).toEqual([])
+      expect(escalatedPerms).toEqual([`${pearlRes.request.sessionId}:perm-uv-run-1`])
 
       // inspectTargetAccess recognizes contribute/EasyR1 as already authorized at 'full' for all three grant shapes.
       for (const b of [oss, scoped, compOnly]) {

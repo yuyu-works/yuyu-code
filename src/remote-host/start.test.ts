@@ -58,18 +58,34 @@ vi.mock('./file-transfer', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./file-transfer')>()
   return {
     ...actual,
-    pullRemoteFileToPath: (...args: Parameters<typeof actual.pullRemoteFileToPath>) =>
-      mockState.pullRemoteFileToPath
-        ? mockState.pullRemoteFileToPath(...args)
-        : actual.pullRemoteFileToPath(...args),
+    FileDownload: class extends actual.FileDownload {
+      private readonly callArgs: ConstructorParameters<typeof actual.FileDownload>
+      constructor(...args: ConstructorParameters<typeof actual.FileDownload>) {
+        super(...args)
+        this.callArgs = args
+      }
+      override run(options?: Parameters<InstanceType<typeof actual.FileDownload>['run']>[0]) {
+        return mockState.pullRemoteFileToPath
+          ? mockState.pullRemoteFileToPath(...this.callArgs, options)
+          : super.run(options)
+      }
+    },
     pullRemoteArchiveToPath: (...args: Parameters<typeof actual.pullRemoteArchiveToPath>) =>
       mockState.pullRemoteArchiveToPath
         ? mockState.pullRemoteArchiveToPath(...args)
         : actual.pullRemoteArchiveToPath(...args),
-    pushLocalFileToRemote: (...args: Parameters<typeof actual.pushLocalFileToRemote>) =>
-      mockState.pushLocalFileToRemote
-        ? mockState.pushLocalFileToRemote(...args)
-        : actual.pushLocalFileToRemote(...args),
+    FileUpload: class extends actual.FileUpload {
+      private readonly callArgs: ConstructorParameters<typeof actual.FileUpload>
+      constructor(...args: ConstructorParameters<typeof actual.FileUpload>) {
+        super(...args)
+        this.callArgs = args
+      }
+      override run(options?: Parameters<InstanceType<typeof actual.FileUpload>['run']>[0]) {
+        return mockState.pushLocalFileToRemote
+          ? mockState.pushLocalFileToRemote(...this.callArgs, options)
+          : super.run(options)
+      }
+    },
   }
 })
 
@@ -1265,7 +1281,7 @@ describe('startRemoteHost file-transfer display names', () => {
 
     mockState.pullRemoteFileToPath = async (_open, _hostId, params, options) => {
       if (params.path === '/remote/fail.log') {
-        throw new Error('disk full')
+        throw Object.assign(new Error('disk full'), {code: 'ENOSPC'})
       }
       return await new Promise((_resolve, reject) => {
         options?.signal?.addEventListener('abort', () => reject(new Error('Transfer cancelled')), {
@@ -1275,7 +1291,7 @@ describe('startRemoteHost file-transfer display names', () => {
     }
     mockState.pullRemoteArchiveToPath = async (_open, _hostId, params, options) => {
       if (params.paths[0] === '/remote/fail-dir') {
-        throw new Error('permission denied')
+        throw Object.assign(new Error('permission denied'), {code:'EACCES'})
       }
       return await new Promise((_resolve, reject) => {
         options?.signal?.addEventListener('abort', () => reject(new Error('Archive cancelled')), {
@@ -1341,11 +1357,11 @@ describe('startRemoteHost file-transfer display names', () => {
     harness.send({ type: 'remote-host:file-transfer-cancel', transferId: 'dl-file-cancel' })
     harness.send({ type: 'remote-host:file-transfer-cancel', transferId: 'dl-archive-cancel' })
 
-    for (const [id, expectedState, expectedName, expectedError] of [
-      ['dl-file-err', 'error', 'renamed-err.log', 'disk full'],
-      ['dl-file-cancel', 'cancelled', 'renamed-cancel.log', 'Transfer cancelled'],
-      ['dl-archive-err', 'error', 'renamed-err.zip', 'permission denied'],
-      ['dl-archive-cancel', 'cancelled', 'renamed-cancel.zip', 'Archive cancelled'],
+    for (const [id, expectedState, expectedName, expectedFailure] of [
+      ['dl-file-err', 'error', 'renamed-err.log', 'disk_full'],
+      ['dl-file-cancel', 'cancelled', 'renamed-cancel.log', undefined],
+      ['dl-archive-err', 'error', 'renamed-err.zip', 'no_access'],
+      ['dl-archive-cancel', 'cancelled', 'renamed-cancel.zip', undefined],
     ] as const) {
       await expect
         .poll(() => transferEventsFor(harness, id).some((item) => item.state === expectedState), {
@@ -1356,8 +1372,9 @@ describe('startRemoteHost file-transfer display names', () => {
       expect(events[events.length - 1]).toMatchObject({
         state: expectedState,
         name: expectedName,
-        error: expectedError,
       })
+      expect(events.at(-1)?.failure).toBe(expectedFailure)
+      expect(events.at(-1)?.error).toBeUndefined()
     }
   })
 
@@ -1438,7 +1455,7 @@ describe('startRemoteHost file-transfer display names', () => {
     expect(events[1]).toMatchObject({
       state: 'error',
       name: 'report-backup.log',
-      error: 'Remote host is not running',
+      failure: 'unreachable',
     })
   })
 })

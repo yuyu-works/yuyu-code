@@ -116,7 +116,7 @@ describe('login-item helpers', () => {
   })
 
   it('formats Linux autostart paths, AppImage exec path, and escaped desktop entries', () => {
-    expect(autostartPath('/home/alice')).toBe('/home/alice/.config/autostart/kettu.desktop')
+    expect(autostartPath('/home/alice')).toBe('/home/alice/.config/autostart/yuyu-code.desktop')
     expect(linuxExecPath('/usr/bin/kettu', undefined)).toBe('/usr/bin/kettu')
     expect(linuxExecPath('/usr/bin/kettu', '/home/alice/Kettu.AppImage')).toBe(
       '/home/alice/Kettu.AppImage',
@@ -186,7 +186,7 @@ describe('Linux autostart toggle and real OS state', () => {
     expect(await manager.status()).toEqual(disabledStatus)
   })
 
-  it('surfaces enable failure when writing kettu.desktop fails and keeps state off', async () => {
+  it('surfaces enable failure when writing yuyu-code.desktop fails and keeps state off', async () => {
     const home = await makeTempHome()
     const ctx = linuxContext(home)
     const settings = fakeSettingsStore(false)
@@ -228,7 +228,7 @@ describe('Linux autostart toggle and real OS state', () => {
     }
   })
 
-  it('treats a directory at kettu.desktop as disabled and fails enable cleanly with EISDIR', async () => {
+  it('treats a directory at yuyu-code.desktop as disabled and fails enable cleanly with EISDIR', async () => {
     const home = await makeTempHome()
     const ctx = linuxContext(home)
     const desktopPath = autostartPath(home)
@@ -280,7 +280,7 @@ describe('Linux autostart toggle and real OS state', () => {
     })
   })
 
-  it('keeps enabled state visible and warns when disabling cannot remove existing kettu.desktop', async () => {
+  it('keeps enabled state visible and warns when disabling cannot remove existing yuyu-code.desktop', async () => {
     const home = await makeTempHome()
     const ctx = linuxContext(home)
     const desktopPath = autostartPath(home)
@@ -299,7 +299,7 @@ describe('Linux autostart toggle and real OS state', () => {
     const settings = fakeSettingsStore(true)
 
     await expect(manager.applySettingsChange(false, settings)).rejects.toThrow(
-      'Could not turn off Open at login; Kettu is still set to start at login (permission denied).',
+      'Could not turn off Open at login; Yuyu Code is still set to start at login (permission denied).',
     )
     expect(settings.get().general.openAtLogin).toBe(true)
     expect((await stat(desktopPath)).isFile()).toBe(true)
@@ -308,7 +308,7 @@ describe('Linux autostart toggle and real OS state', () => {
       enabled: true,
       requiresApproval: false,
       error:
-        'Could not turn off Open at login; Kettu is still set to start at login (permission denied).',
+        'Could not turn off Open at login; Yuyu Code is still set to start at login (permission denied).',
     })
 
     setLocale('zh-CN')
@@ -316,7 +316,7 @@ describe('Linux autostart toggle and real OS state', () => {
       available: true,
       enabled: true,
       requiresApproval: false,
-      error: '无法关闭开机自启动，Kettu 仍会在下次登录时启动（权限不足）。',
+      error: '无法关闭开机自启动，鱼鱼 Code 仍会在下次登录时启动（权限不足）。',
     })
 
     // Once permissions are fixed, retrying disable removes the entry and clears the error.
@@ -361,7 +361,7 @@ describe('Linux autostart toggle and real OS state', () => {
     })
   })
 
-  it('does not fail disabling when no kettu.desktop exists even on a read-only filesystem', async () => {
+  it('does not fail disabling when no yuyu-code.desktop exists even on a read-only filesystem', async () => {
     const home = await makeTempHome()
     const ctx = linuxContext(home)
     const rmSpy = vi.fn(async () => {
@@ -421,7 +421,7 @@ describe('Linux autostart toggle and real OS state', () => {
     expect(disableResult.status.enabled).toBe(true)
     expect(disableSettings.get().general.openAtLogin).toBe(true)
     expect(disableResult.error).toBe(
-      'Could not turn off Open at login; Kettu is still set to start at login (read-only file system).',
+      'Could not turn off Open at login; Yuyu Code is still set to start at login (read-only file system).',
     )
   })
 
@@ -431,7 +431,7 @@ describe('Linux autostart toggle and real OS state', () => {
     await mkdir(dirname(existingPath), { recursive: true })
     await writeFile(existingPath, autostartEntry('/opt/Kettu/kettu'), 'utf8')
 
-    // Saved preference drifted to false while kettu.desktop still exists on disk.
+    // Saved preference drifted to false while yuyu-code.desktop still exists on disk.
     const settings = fakeSettingsStore(false)
     const manager = new LoginItemManager(() => linuxContext(home), {
       fs: {
@@ -542,7 +542,7 @@ describe('macOS, Windows, and unpackaged desktop login items', () => {
     // Silent OS rejection on disable keeps state enabled and surfaces an error.
     ignoreMutation = true
     await expect(manager.applySettingsChange(false, settings)).rejects.toThrow(
-      'Could not turn off Open at login; Kettu is still set to start at login.',
+      'Could not turn off Open at login; Yuyu Code is still set to start at login.',
     )
     expect(settings.get().general.openAtLogin).toBe(true)
 
@@ -601,7 +601,7 @@ describe('macOS, Windows, and unpackaged desktop login items', () => {
 
     failWrites = true
     await expect(manager.applySettingsChange(false, settings)).rejects.toThrow(
-      'Could not turn off Open at login; Kettu is still set to start at login.',
+      'Could not turn off Open at login; Yuyu Code is still set to start at login.',
     )
     expect(settings.get().general.openAtLogin).toBe(true)
   })

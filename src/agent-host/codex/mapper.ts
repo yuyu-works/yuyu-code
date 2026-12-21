@@ -305,7 +305,7 @@ function dynamicContent(item: Item<'dynamicToolCall'>): ToolContent[] {
 export const IMAGE_GENERATION_MAX_BYTES = CARRIED_MEDIA_BYTES
 
 const DATA_IMAGE_HEADER = /^data:image\/[a-z0-9][a-z0-9.+-]*(?:;[^;,]*)*;base64$/i
-const BASE64_BODY = /^[A-Za-z0-9+/]+={0,2}$/
+const INVALID_BASE64_CHAR = /[^A-Za-z0-9+/]/
 
 export type ParsedGeneratedImage =
   | { ok: true; mimeType: Exclude<MediaImageType, 'image/svg+xml'>; data: string }
@@ -345,7 +345,10 @@ export function parseImageGenerationResult(
   }
 
   const compact = /\s/.test(payload) ? payload.replace(/\s+/g, '') : payload
-  if (compact.length === 0 || !BASE64_BODY.test(compact)) return { ok: false, reason: 'invalid' }
+  const bodyLength = compact.length - (compact.endsWith('==') ? 2 : compact.endsWith('=') ? 1 : 0)
+  if (!bodyLength || INVALID_BASE64_CHAR.test(compact.slice(0, bodyLength))) {
+    return { ok: false, reason: 'invalid' }
+  }
 
   const hasPadding = compact.endsWith('=')
   const remainder = compact.length % 4

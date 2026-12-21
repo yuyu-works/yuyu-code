@@ -368,7 +368,7 @@ export function createHttpsTransport(options: HttpsTransportOptions = {}): HttpT
               reject(
                 new PluginCallError(
                   'too_large',
-                  `The response is larger than ${FETCH_RESPONSE_BYTES / 1024} KB`,
+                  `The response is larger than ${maxResponseBytes / 1024} KB`,
                 ),
               ),
             )
@@ -472,7 +472,7 @@ export function createCustomHttpTransport(options: HttpsTransportOptions = {}): 
             reject(
               new PluginCallError(
                 'too_large',
-                `The response is larger than ${FETCH_RESPONSE_BYTES / 1024} KB`,
+                `The response is larger than ${maxResponseBytes / 1024} KB`,
               ),
             ),
           )

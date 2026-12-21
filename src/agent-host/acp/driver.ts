@@ -248,7 +248,7 @@ export const ACP_FOLDERS_DRIVER: HostedDriver = {
             )
             return own
           },
-          { log: context.hooks.log },
+          { cwd, log: context.hooks.log },
         ),
     })
     return folders
@@ -265,6 +265,7 @@ function needsPrivateRun(launch: ProviderProcessLaunch): boolean {
 }
 
 export interface StartOnRunOptions {
+  cwd?: string
   log?: ConnectionHooks['log']
   stopDaemon?: (daemon: ProviderDaemon, run: PrivateRun) => Promise<void>
   /** Injectable private-run factory, for deterministic cleanup tests. */
@@ -308,6 +309,7 @@ export async function startOnRun<C extends { closed: Promise<void> }>(
     }
     run = await createRun(runs, {
       files: launch.files ?? {},
+      ...(options.cwd ? { cwd: options.cwd } : {}),
       ...(launch.mirrors ? { mirrors: launch.mirrors } : {}),
       ...(launch.checks ? { checks: launch.checks } : {}),
       env: launch.env,
@@ -537,6 +539,7 @@ export const ACP_PROVIDERS_DRIVER: HostedDriver = {
             return own
           },
           {
+            cwd,
             log: context.hooks.log,
             stopDaemon: (daemon, run) =>
               stopHermesGateway({

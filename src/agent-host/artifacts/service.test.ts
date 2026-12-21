@@ -3240,7 +3240,7 @@ describe('on-demand browser verification guidance (#7489)', () => {
       extensions: false,
       suggest: false,
       passwords: false,
-    }).find((skill) => skill.name === 'kettu-browser')
+    }).find((skill) => skill.name === 'yuyu-browser')
     expect(browserSkill?.description).toContain('visible UI rendering or user interaction')
     expect(browserSkill?.description).toContain('AGENTS.md')
     expect(browserSkill?.description).not.toContain('before you finish')

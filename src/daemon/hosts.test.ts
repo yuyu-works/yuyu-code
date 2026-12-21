@@ -155,7 +155,7 @@ const sampleMoveBundle: BotMoveBundle = {
 }
 
 describe('Daemon Hosts.runBotRemoteCall', () => {
-  it('经由 DaemonHostPool 完整路由全部 17 种 BotRemoteCall，包含 7 种跨机权限与控制分支及 from 透传', async () => {
+  it('routes all 18 remote Bot calls and preserves the requester', async () => {
     const hosts = makeDaemonHosts(async () => 'daemon-access-token')
     const internal = hosts as unknown as HostsTestView
     const socketPath = await internal.hostPool.start()
@@ -402,7 +402,7 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
     }
 
     const kinds = Object.keys(allCalls) as BotRemoteCall['kind'][]
-    expect(kinds).toHaveLength(17)
+    expect(kinds).toHaveLength(18)
 
     for (const kind of kinds) {
       const answer = await hosts.runBotRemoteCall(allCalls[kind])

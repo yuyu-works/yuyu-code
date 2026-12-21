@@ -73,7 +73,7 @@ function relay(silent: ReadonlySet<string> = new Set(['codex-auto-review'])) {
         return json({ models: IDS.map((id) => ({ name: `models/${id}` })) })
       }
       const { model } = JSON.parse(String(init?.body)) as { model: string }
-      asked.push(model)
+      if (url.pathname === '/v1/responses') asked.push(model)
       if (silent.has(model)) {
         throw new DOMException('The operation was aborted due to timeout', 'TimeoutError')
       }

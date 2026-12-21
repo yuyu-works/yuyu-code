@@ -7634,13 +7634,16 @@ export class HostClient {
       ? [{ host: SSH_LOOPBACK, port: route.port }]
       : wslRoute
         ? [{ host: SSH_LOOPBACK, port: wslRoute.port }]
-        : host.addresses
+        : dialOptions?.relayOnly
+          ? []
+          : host.addresses
     const link = this.links.get(hostId) ?? null
     const linkInfo = link?.routeInfo() ?? null
     const isRemoteDesktopOrdered = relayPolicy === 'no-community' || relayPolicy === 'no-official'
     const canTryP2p =
       !route &&
       !wslRoute &&
+      !dialOptions?.relayOnly &&
       isRemoteDesktopOrdered &&
       link !== null &&
       linkInfo !== null &&

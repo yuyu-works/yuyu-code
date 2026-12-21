@@ -152,7 +152,7 @@ describe('evaluateZCodePreToolUse', () => {
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
         permissionDecision: 'allow',
-        permissionDecisionReason: 'Allowed by Kettu session policy',
+        permissionDecisionReason: 'Allowed by Yuyu Code session policy',
       },
     })
     expect(

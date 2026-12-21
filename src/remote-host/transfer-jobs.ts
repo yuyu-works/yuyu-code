@@ -51,20 +51,31 @@ export class TransferJobs {
     return over
   }
 
-  private async run({ transferId, hostId, op }: StartMessage, abort: AbortController) {
+  private initialItem({transferId, hostId, op}: StartMessage): RemoteTransferItem {
     const startedAt = Date.now()
-    const item: RemoteTransferItem = {
+    return {
       id: transferId,
       hostId,
       direction: op.kind === 'push-file' ? 'upload' : 'download',
       kind: op.kind === 'pull-archive' ? 'archive' : 'file',
-      name: op.name,
+      name: typeof op.name === 'string' && op.name.trim() ? op.name : '',
       bytesDone: 0,
       bytesTotal: null,
       state: 'running',
       startedAt,
       updatedAt: startedAt,
     }
+  }
+
+  unavailable(message: StartMessage): void {
+    const item = this.initialItem(message)
+    this.deps.changed(item)
+    this.deps.changed({ ...item, state: 'error', failure: 'unreachable' })
+  }
+
+  private async run(message: StartMessage, abort: AbortController) {
+    const { transferId, hostId, op } = message
+    const item = this.initialItem(message)
     let phase: RemoteTransferPhase | null = null
     let reportedAt = 0
     const report = (patch: Partial<RemoteTransferItem>, now = Date.now()): void => {
@@ -105,7 +116,7 @@ export class TransferJobs {
           { ...options, onProgress: (p) => progress(p.bytesReceived, null) },
         )
         report({
-          name: done.archiveName,
+          name: item.name || done.archiveName,
           bytesDone: done.bytesWritten,
           bytesTotal: done.bytesWritten,
           state: 'done',
@@ -120,7 +131,7 @@ export class TransferJobs {
           onProgress: (p) => progress(p.bytesReceived, p.totalBytes),
         })
         report({
-          name: done.filename,
+          name: item.name || done.filename,
           bytesDone: done.bytesWritten,
           bytesTotal: done.bytesWritten,
           state: 'done',
@@ -135,7 +146,7 @@ export class TransferJobs {
           onProgress: (p) => progress(p.bytesSent, p.totalBytes),
         })
         report({
-          name: done.savedName,
+          name: done.savedName || item.name,
           bytesDone: done.bytesWritten,
           bytesTotal: done.bytesWritten,
           state: 'done',

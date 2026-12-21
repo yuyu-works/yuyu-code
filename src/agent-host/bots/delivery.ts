@@ -22,7 +22,7 @@ import {
   type BotDeliveryCheck,
   type BotDeliveryStep,
 } from '@shared/bot-delivery'
-import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { brandText, PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
 export const REPORT_DELIVERY = 'report_delivery'
 
@@ -584,7 +584,7 @@ export function extractWorkDeliveryRules(roleMarkdown: string): string {
 const LEGACY_BOT_WORK_ROLE_HEADING_RE = /(?:^|\n)## Role instructions \(ROLE\.md\)(?:\r?\n|$)/
 const DELIVERY_RULES_HEADING = '## Delivery & check rules (apply only when changing code)'
 const LEGACY_BOT_WORK_HEADER_RE =
-  /^<kettu-bot-work>\r?\nYou are doing work for Yuyu Code Bot "([^"\r\n]+)" \(@([^)\r\n]+)\)\. This session changes code in its own git worktree(?: on branch ([^\r\n;]+))?;/
+  /^<kettu-bot-work>\r?\nYou are doing work for ([^"\r\n]+) Bot "([^"\r\n]+)" \(@([^)\r\n]+)\)\. This session changes code in its own git worktree(?: on branch ([^\r\n;]+))?;/
 
 /**
  * Whether `text` is a legacy pre-#6628 `<kettu-bot-work>` block that embedded the main Bot's raw
@@ -615,10 +615,11 @@ export function sanitizeLegacyBotWorkContext(
   const roleStart = match.index + match[0].length
   const role = body.slice(roleStart).trim()
 
-  const headerMatch = LEGACY_BOT_WORK_HEADER_RE.exec(normalized)
-  const botName = headerMatch?.[1] ?? fallback?.botName
-  const botHandle = headerMatch?.[2] ?? fallback?.botHandle
-  const branch = headerMatch?.[3] ?? fallback?.branch ?? null
+  const header = LEGACY_BOT_WORK_HEADER_RE.exec(normalized)
+  const headerMatch = header && brandText(header[1]!) === PRODUCT_NAME ? header : null
+  const botName = headerMatch?.[2] ?? fallback?.botName
+  const botHandle = headerMatch?.[3] ?? fallback?.botHandle
+  const branch = headerMatch?.[4] ?? fallback?.branch ?? null
   if (botName && botHandle) {
     return deliveryContext({ botName, botHandle, branch, role })
   }

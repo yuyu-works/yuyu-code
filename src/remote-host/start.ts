@@ -2478,7 +2478,7 @@ export function startRemoteHost(
         transferJobs.cancel(message.transferId)
         break
       case 'remote-host:file-transfer-start':
-        void withRunning(() => transferJobs.start(message))
+        if (!withRunning(() => transferJobs.start(message))) transferJobs.unavailable(message)
         break
       case 'remote-host:list-ports': {
         const { requestId } = message

@@ -14403,10 +14403,10 @@ export class BotManager {
     request: BotRequest,
     options?: { fromDispatch?: boolean },
   ): Promise<BotRequest> {
+    const previousSession = request.sessionId
     if (!options?.fromDispatch) {
       this.resetRequestForRestart(request)
     }
-    const previousSession = request.sessionId
     const fromOutside = this.isRequestFromOutside(request)
     const botRef: BotSessionRef = {
       botId: bot.id,

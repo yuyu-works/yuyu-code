@@ -565,8 +565,9 @@ describe('localPreview batch locale parity', () => {
 
     for (const key of requiredBaseKeys) {
       expect(Boolean(enLocal[key] || (enLocal[`${key}_one`] && enLocal[`${key}_other`]))).toBe(true)
-      expect(typeof zhLocal[key]).toBe('string')
-      expect(zhLocal[key]!.length).toBeGreaterThan(0)
+      const zh = zhLocal[key] ?? zhLocal[`${key}_other`]
+      expect(zh, key).toBeTypeOf('string')
+      expect(zh, key).not.toBe('')
     }
   })
 })

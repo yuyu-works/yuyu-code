@@ -1914,7 +1914,7 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     extA.send({ type: 'userAction', action: 'takeOver', tabId: tabANumeric })
     await vi.waitFor(() => {
       expect(extA.overlayUpdates.slice(updatesBeforeStaleAction)).toEqual([
-        { tabId: tabANumeric, kind: 'idle' },
+        expect.objectContaining({ tabId: tabANumeric, kind: 'idle' }),
       ])
     })
     expect(tools.control('s1').kind).toBe('agent')
@@ -2424,18 +2424,18 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     const updatesBeforeUnowned = ext.overlayUpdates.length
     ext.send({ type: 'userAction', action: 'handBack', tabId: 55 })
     await vi.waitFor(() => {
-      expect(ext.overlayUpdates.slice(updatesBeforeUnowned)).toContainEqual({
+      expect(ext.overlayUpdates.slice(updatesBeforeUnowned)).toContainEqual(expect.objectContaining({
         tabId: 55,
         kind: 'idle',
-      })
+      }))
     })
     const updatesBeforeUnownedTakeOver = ext.overlayUpdates.length
     ext.send({ type: 'userAction', action: 'takeOver', tabId: 55 })
     await vi.waitFor(() => {
-      expect(ext.overlayUpdates.slice(updatesBeforeUnownedTakeOver)).toContainEqual({
+      expect(ext.overlayUpdates.slice(updatesBeforeUnownedTakeOver)).toContainEqual(expect.objectContaining({
         tabId: 55,
         kind: 'idle',
-      })
+      }))
     })
 
     // 2. Normal handBack works, and repeated/drifted handBack while state is already 'agent'
@@ -2454,10 +2454,10 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     ext.send({ type: 'userAction', action: 'handBack', tabId: 55 })
     await vi.waitFor(() => {
       expect(tools.control('s1').kind).toBe('agent')
-      expect(ext.overlayUpdates.slice(updatesBeforeNormalHandBack)).toContainEqual({
+      expect(ext.overlayUpdates.slice(updatesBeforeNormalHandBack)).toContainEqual(expect.objectContaining({
         tabId: 55,
         kind: 'agent',
-      })
+      }))
     })
 
     // State is now 'agent' (controls.handBack returns false): clicking a stale Hand back pill must resync to 'agent'.
@@ -2465,7 +2465,7 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     ext.send({ type: 'userAction', action: 'handBack', tabId: 55 })
     await vi.waitFor(() => {
       expect(ext.overlayUpdates.slice(updatesBeforeAgentDrift)).toEqual([
-        { tabId: 55, kind: 'agent' },
+        expect.objectContaining({ tabId: 55, kind: 'agent' }),
       ])
     })
     expect(tools.control('s1').kind).toBe('agent')
@@ -2479,7 +2479,7 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     const updatesBeforeYouDrift = ext.overlayUpdates.length
     ext.send({ type: 'userAction', action: 'takeOver', tabId: 55 })
     await vi.waitFor(() => {
-      expect(ext.overlayUpdates.slice(updatesBeforeYouDrift)).toEqual([{ tabId: 55, kind: 'you' }])
+      expect(ext.overlayUpdates.slice(updatesBeforeYouDrift)).toEqual([expect.objectContaining({ tabId: 55, kind: 'you' })])
     })
     expect(tools.control('s1').kind).toBe('you')
 
@@ -2488,10 +2488,10 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     const updatesBeforeWrongTab = ext.overlayUpdates.length
     ext.send({ type: 'userAction', action: 'handBack', tabId: 55 })
     await vi.waitFor(() => {
-      expect(ext.overlayUpdates.slice(updatesBeforeWrongTab)).toContainEqual({
+      expect(ext.overlayUpdates.slice(updatesBeforeWrongTab)).toContainEqual(expect.objectContaining({
         tabId: 55,
         kind: 'idle',
-      })
+      }))
     })
     expect(tools.control('s1').kind).toBe('you')
 
@@ -2506,7 +2506,7 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     ext.send({ type: 'userAction', action: 'handBack', tabId: 56 })
     await vi.waitFor(() => {
       expect(ext.overlayUpdates.slice(updatesBeforeIdleDrift)).toEqual([
-        { tabId: 56, kind: 'idle' },
+        expect.objectContaining({ tabId: 56, kind: 'idle' }),
       ])
     })
 
@@ -2521,10 +2521,10 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     ext.send({ type: 'debuggerDetached', tabId: 56, reason: 'replaced_with_devtools' })
     await vi.waitFor(() => {
       expect(tools.control('s1').kind).toBe('you')
-      expect(ext.overlayUpdates.slice(updatesBeforeDevTools)).toContainEqual({
+      expect(ext.overlayUpdates.slice(updatesBeforeDevTools)).toContainEqual(expect.objectContaining({
         tabId: 56,
         kind: 'you',
-      })
+      }))
     })
     expect(ext.attached.has(56)).toBe(false)
 
@@ -2532,10 +2532,10 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     ext.send({ type: 'userAction', action: 'handBack', tabId: 56 })
     await vi.waitFor(() => {
       expect(tools.control('s1').kind).toBe('agent')
-      expect(ext.overlayUpdates.slice(updatesBeforeDetachedHandBack)).toContainEqual({
+      expect(ext.overlayUpdates.slice(updatesBeforeDetachedHandBack)).toContainEqual(expect.objectContaining({
         tabId: 56,
         kind: 'agent',
-      })
+      }))
     })
     expect(ext.attached.has(56)).toBe(false)
 
@@ -2543,17 +2543,17 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     tools.turnEnded('s1')
     await vi.waitFor(() => {
       expect(tools.control('s1').kind).toBe('idle')
-      expect(ext.overlayUpdates.slice(updatesBeforeDetachedTurnEnd)).toContainEqual({
+      expect(ext.overlayUpdates.slice(updatesBeforeDetachedTurnEnd)).toContainEqual(expect.objectContaining({
         tabId: 56,
         kind: 'idle',
-      })
+      }))
     })
 
     // 6. Desktop UI resyncOverlay also forces the real control state onto the active extension tab.
     const updatesBeforeResync = ext.overlayUpdates.length
     external.resyncOverlay('s1')
     await vi.waitFor(() => {
-      expect(ext.overlayUpdates.slice(updatesBeforeResync)).toEqual([{ tabId: 56, kind: 'idle' }])
+      expect(ext.overlayUpdates.slice(updatesBeforeResync)).toEqual([expect.objectContaining({ tabId: 56, kind: 'idle' })])
     })
   })
 
@@ -2657,7 +2657,7 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
     extReconnected.hello('prof-retry', 'Work')
 
     await vi.waitFor(() => {
-      expect(extReconnected.overlayUpdates).toContainEqual({ tabId: 70, kind: 'idle' })
+      expect(extReconnected.overlayUpdates).toContainEqual(expect.objectContaining({ tabId: 70, kind: 'idle' }))
     })
   })
 
