@@ -19,6 +19,7 @@ import {
 import type { DeviceEvent } from '@shared/device-host'
 import {
   encodeRemoteDesktopControlMessage,
+  isRemoteDesktopErrorReason,
   isRemoteDesktopLocalMethod,
   REMOTE_DESKTOP_CONTROL_CHANNEL,
   REMOTE_DESKTOP_VIDEO_CHANNEL,
@@ -1467,6 +1468,7 @@ function webViewerErrorOf(error: unknown): RemoteDesktopViewerError {
     return {
       code: error.code,
       message: error.message,
+      ...(isRemoteDesktopErrorReason(data?.errorReason) ? { errorReason: data.errorReason } : {}),
       ...(data?.officialRelayRestricted === true ? { officialRelayRestricted: true } : {}),
       ...(typeof data?.p2pReason === 'string' ? { p2pReason: data.p2pReason } : {}),
       ...(typeof data?.retryAfterMs === 'number' && data.retryAfterMs > 0
@@ -1474,9 +1476,11 @@ function webViewerErrorOf(error: unknown): RemoteDesktopViewerError {
         : {}),
     }
   }
+  const message = error instanceof Error && error.message ? error.message : ''
   return {
     code: 'unavailable',
-    message: error instanceof Error && error.message ? error.message : 'Remote Desktop failed',
+    message,
+    ...(message === '' ? { errorReason: 'failed' } : {}),
   }
 }
 
