@@ -1,6 +1,7 @@
 import { appName } from '@renderer/lib/yuyu-name'
 import {
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -69,12 +70,14 @@ import {
   computeQueueMenuMove,
   queueIdsKey,
   reconcileActiveDrag,
+  reconcileMovedHighlight,
   reconcileOptimisticQueue,
   reconcileOptimisticState,
   resolveQueueDropAtPoint,
   resolveQueueReorderShortcut,
   runQueueMove,
   useHostSupportsQueueReorder,
+  type MovedQueueHighlight,
   type OptimisticQueueState,
   type QueueDropSlot,
   type QueueReorderAction,
@@ -95,6 +98,9 @@ const ROOMY_MAX = 5
 const COMPACT_ROW = 32
 /** The most one-line rows in view at once. */
 const COMPACT_SHOWN = 8
+/** How long the moved row keeps its arrival highlight after a reorder. */
+const MOVED_HIGHLIGHT_MS = 680
+const MOVED_HIGHLIGHT_REDUCED_MS = 560
 
 const pointerDefaults = PointerSensor.defaults.activationConstraints
 const queueDragSensors = [
@@ -170,13 +176,16 @@ export function QueueStack({
   const sessionId = session.id
   const serverIds = queueIdsKey(queue)
   const [optimistic, setOptimistic] = useState<OptimisticQueueState | null>(null)
+  const [movedHighlight, setMovedHighlight] = useState<MovedQueueHighlight | null>(null)
   const moveToken = useRef(0)
+  const movedHighlightTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [announcement, setAnnouncement] = useState<{ text: string; seq: number } | null>(null)
   const activeOptimistic = reconcileOptimisticState(optimistic, sessionId, serverIds)
   if (optimistic !== activeOptimistic) setOptimistic(activeOptimistic)
   const displayQueue = activeOptimistic
     ? reconcileOptimisticQueue(queue, activeOptimistic.order)
     : queue
+  const displayIds = useMemo(() => displayQueue.map((entry) => entry.id), [displayQueue])
   const running = status === 'running' || status === 'awaiting_permission'
   const canInterruptOrSteer = session.origin !== 'subagent' || session.turnStartedAt !== null
   const runState = composerRunState({
@@ -193,9 +202,26 @@ export function QueueStack({
     !runState.awaiting
   const n = displayQueue.length
   const canReorder = supportsReorder && n > 1
+  const activeMovedHighlight = reconcileMovedHighlight(
+    movedHighlight,
+    sessionId,
+    displayIds,
+    open && canReorder,
+  )
+  if (movedHighlight !== activeMovedHighlight) setMovedHighlight(activeMovedHighlight)
   const root = useRef<HTMLDivElement>(null)
   const [confirming, setConfirming] = useState(false)
   if (confirming && (!open || n < 2)) setConfirming(false)
+
+  useEffect(
+    () => () => {
+      if (movedHighlightTimer.current !== null) {
+        clearTimeout(movedHighlightTimer.current)
+        movedHighlightTimer.current = null
+      }
+    },
+    [],
+  )
 
   // Leaving with focus inside, as when the last message goes, hands it to the composer.
   useLayoutEffect(
@@ -266,6 +292,22 @@ export function QueueStack({
       order: applied.queue.map((entry) => entry.id),
       token,
     })
+    if (movedHighlightTimer.current !== null) {
+      clearTimeout(movedHighlightTimer.current)
+    }
+    setMovedHighlight((prev) => ({
+      sessionId,
+      itemId,
+      seq: (prev?.seq ?? 0) + 1,
+      token,
+    }))
+    movedHighlightTimer.current = setTimeout(
+      () => {
+        movedHighlightTimer.current = null
+        setMovedHighlight((prev) => (prev && prev.token === token ? null : prev))
+      },
+      prefersReducedMotion() ? MOVED_HIGHLIGHT_REDUCED_MS : MOVED_HIGHLIGHT_MS,
+    )
     setAnnouncement((prev) => ({
       text: tYuyu('queueReorder.movedTo', { position: applied.toIndex + 1 }),
       seq: (prev?.seq ?? 0) + 1,
@@ -276,6 +318,7 @@ export function QueueStack({
       beforeItemId,
       onRevert: () => {
         setOptimistic((prev) => (prev && prev.token === token ? null : prev))
+        setMovedHighlight((prev) => (prev && prev.token === token ? null : prev))
       },
       onError,
     })
@@ -457,6 +500,7 @@ export function QueueStack({
         queue={displayQueue}
         maxHeight={maxListHeight}
         canReorder={canReorder}
+        movedHighlight={activeMovedHighlight}
         actions={actions}
         onMove={moveItem}
       />
@@ -475,12 +519,14 @@ function QueueList({
   queue,
   maxHeight,
   canReorder,
+  movedHighlight,
   actions,
   onMove,
 }: {
   queue: QueuedPrompt[]
   maxHeight: number | null
   canReorder: boolean
+  movedHighlight: MovedQueueHighlight | null
   actions: (item: QueuedPrompt, rowMenu?: ReactNode) => ReactNode
   onMove: (itemId: string, beforeItemId: string | null) => number | null
 }) {
@@ -733,6 +779,7 @@ function QueueList({
             compact={compact}
             canReorder={canReorder}
             isDragging={activeDraggingId === item.id}
+            movedSeq={movedHighlight?.itemId === item.id ? movedHighlight.seq : null}
             dropPosition={
               activeDropTarget?.targetItemId === item.id ? activeDropTarget.position : null
             }
@@ -785,7 +832,7 @@ function QueueList({
           <div data-overlay-layer="" className="ks-qi-overlay">
             <span className="ks-qi__lead" aria-hidden>
               <span className="ks-qi__drag ks-qi__drag--overlay">
-                <Glyph icon={DragDropVerticalIcon} size={14} />
+                <Glyph icon={DragDropVerticalIcon} size={15} />
               </span>
               <span className="ks-qi__n" data-next={draggedIndex === 0 ? '' : undefined}>
                 {draggedIndex + 1}
@@ -808,6 +855,7 @@ interface QueueItemProps {
   compact: boolean
   canReorder: boolean
   isDragging: boolean
+  movedSeq: number | null
   dropPosition: 'before' | 'after' | null
   tabbable: boolean
   onFocus: () => void
@@ -832,6 +880,7 @@ function QueueItemView({
   compact,
   canReorder,
   isDragging,
+  movedSeq,
   dropPosition,
   tabbable,
   onFocus,
@@ -869,7 +918,9 @@ function QueueItemView({
       data-queue-item-id={item.id}
       data-dragging={isDragging ? '' : undefined}
       data-menu-open={menuOpen ? '' : undefined}
+      data-just-moved={movedSeq !== null ? '' : undefined}
     >
+      {movedSeq !== null && <span key={movedSeq} className="ks-qi__flash" aria-hidden />}
       {dropPosition && <span className="ks-qi__drop" data-at={dropPosition} aria-hidden />}
       <span className="ks-qi__lead">
         {canReorder && <QueueDragHandle handleRef={handleRef} />}
@@ -926,7 +977,7 @@ function QueueDragHandle({ handleRef }: { handleRef?: (element: Element | null) 
       aria-label={label}
       title={label}
     >
-      <Glyph icon={DragDropVerticalIcon} size={14} />
+      <Glyph icon={DragDropVerticalIcon} size={15} />
     </button>
   )
 }
@@ -959,14 +1010,14 @@ function QueueRowMenu({
           />
         }
       >
-        <Glyph icon={MoreHorizontalIcon} size={14} />
+        <Glyph icon={MoreHorizontalIcon} size={15} />
       </DropdownMenuTrigger>
       <DropdownMenuContent
         data-tray-popover=""
         side="top"
         align="end"
         sideOffset={4}
-        className="min-w-44"
+        className="min-w-40"
       >
         <DropdownMenuItem disabled={index === 0} onClick={() => onAction('up')}>
           <Glyph icon={ArrowUp01Icon} size={14} />

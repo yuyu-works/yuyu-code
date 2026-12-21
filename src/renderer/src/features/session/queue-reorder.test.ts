@@ -21,12 +21,14 @@ import {
   hostSupportsQueueReorder,
   queueIdsKey,
   reconcileActiveDrag,
+  reconcileMovedHighlight,
   reconcileOptimisticQueue,
   reconcileOptimisticState,
   resolveQueueDropAtPoint,
   resolveQueueDropPlan,
   resolveQueueReorderShortcut,
   runQueueMove,
+  type MovedQueueHighlight,
   type MoveQueuedRpc,
   type OptimisticQueueState,
 } from './queue-reorder'
@@ -342,10 +344,19 @@ describe('queue reorder menu items and keyboard shortcuts', () => {
     ).toBeNull()
   })
 
-  it('produces localized screen-reader announcements in English and Simplified Chinese', () => {
+  it('produces concise localized labels and screen-reader announcements in English and Simplified Chinese', () => {
+    expect(i18n.t('yuyu:queueReorder.moreActions', { lng: 'en' })).toBe('Reorder')
+    expect(i18n.t('yuyu:queueReorder.moveUp', { lng: 'en' })).toBe('Move up')
+    expect(i18n.t('yuyu:queueReorder.moveDown', { lng: 'en' })).toBe('Move down')
+    expect(i18n.t('yuyu:queueReorder.moveToFront', { lng: 'en' })).toBe('Move to front')
     expect(i18n.t('yuyu:queueReorder.movedTo', { lng: 'en', position: 2 })).toBe(
       'Moved to position 2',
     )
+
+    expect(i18n.t('yuyu:queueReorder.moreActions', { lng: 'zh-CN' })).toBe('调整顺序')
+    expect(i18n.t('yuyu:queueReorder.moveUp', { lng: 'zh-CN' })).toBe('上移')
+    expect(i18n.t('yuyu:queueReorder.moveDown', { lng: 'zh-CN' })).toBe('下移')
+    expect(i18n.t('yuyu:queueReorder.moveToFront', { lng: 'zh-CN' })).toBe('移到最前')
     expect(i18n.t('yuyu:queueReorder.movedTo', { lng: 'zh-CN', position: 2 })).toBe('已移到第 2 条')
   })
 })
@@ -476,6 +487,23 @@ describe('queue reorder optimistic updates and fake host RPC', () => {
       reconciled.dropTarget!.beforeItemId,
     )
     expect(applied?.queue.map((item) => item.id)).toEqual(['q2', 'q1', 'q4', 'q3'])
+  })
+
+  it('keeps moved-row highlight across host confirmation pushes and clears it on session switch, collapse, or removal', () => {
+    const highlight: MovedQueueHighlight = {
+      sessionId: 's1',
+      itemId: 'q3',
+      seq: 1,
+      token: 1,
+    }
+    // Survives server queue order changing after host confirms the move.
+    expect(reconcileMovedHighlight(highlight, 's1', ['q3', 'q1', 'q2'], true)).toBe(highlight)
+    // Clears when the tray closes or reordering is no longer available.
+    expect(reconcileMovedHighlight(highlight, 's1', ['q3', 'q1', 'q2'], false)).toBeNull()
+    expect(reconcileMovedHighlight(highlight, 's1', ['q3'], true)).toBeNull()
+    // Clears when switching sessions or when the moved item leaves the queue.
+    expect(reconcileMovedHighlight(highlight, 's2', ['q3', 'q1', 'q2'], true)).toBeNull()
+    expect(reconcileMovedHighlight(highlight, 's1', ['q1', 'q2'], true)).toBeNull()
   })
 
   it('keeps optimistic order on moved:true, silently reverts without error on moved:false, and surfaces real errors', async () => {

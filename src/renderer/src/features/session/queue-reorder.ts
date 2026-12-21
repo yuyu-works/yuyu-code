@@ -53,9 +53,34 @@ export interface ActiveQueueDragState {
   dropTarget: QueueDropSlot | null
 }
 
+export interface MovedQueueHighlight {
+  sessionId: string
+  itemId: string
+  seq: number
+  token: number
+}
+
 /** Stable sequence key for comparing a queue's item order across server pushes. */
 export function queueIdsKey(queue: readonly { id: string }[]): string {
   return queue.map((item) => item.id).join('\0')
+}
+
+/**
+ * Reconciles the post-move row highlight against the current session, list visibility, and queue.
+ * Keeps the highlight alive across the host's confirmation push, clearing it only when switching
+ * sessions, closing/disabling reorder, or removing the moved item.
+ */
+export function reconcileMovedHighlight(
+  highlight: MovedQueueHighlight | null,
+  sessionId: string,
+  ids: readonly string[],
+  visible: boolean,
+): MovedQueueHighlight | null {
+  if (!highlight || !visible) return null
+  if (highlight.sessionId !== sessionId || ids.length < 2 || !ids.includes(highlight.itemId)) {
+    return null
+  }
+  return highlight
 }
 
 /**

@@ -433,7 +433,7 @@
     "frameTimeout": "未能及时收到画面，请重试。"
   },
   "queueReorder": {
-    "drag": "拖动调整顺序",
+    "drag": "拖动排序",
     "moreActions": "调整顺序",
     "moveUp": "上移",
     "moveDown": "下移",

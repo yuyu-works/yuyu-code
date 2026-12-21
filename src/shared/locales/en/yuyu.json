@@ -436,7 +436,7 @@
   },
   "queueReorder": {
     "drag": "Drag to reorder",
-    "moreActions": "Reorder message",
+    "moreActions": "Reorder",
     "moveUp": "Move up",
     "moveDown": "Move down",
     "moveToFront": "Move to front",
