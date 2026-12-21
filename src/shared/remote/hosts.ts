@@ -619,7 +619,7 @@ export type SshStep =
 export interface AddConfirmation {
   approvalId: string
   expiresAt: number
-  kind: 'link' | 'short_code' | 'ssh' | 'ssh_batch' | 'relay_update' | 'discovery'
+  kind: 'link' | 'short_code' | 'ssh' | 'ssh_batch' | 'wsl' | 'relay_update' | 'discovery'
   targetLabel: string
   accountLabel: string | null
   hostFingerprint?: string

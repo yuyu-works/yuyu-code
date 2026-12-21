@@ -39,6 +39,7 @@ export type QuestionAbout =
   /** A new link for a computer known here by this name. */
   | { kind: 'relay'; target: LinkTarget; name: string }
   | { kind: 'ssh'; machines: { name: string; address: string }[] }
+  | { kind: 'wsl'; distro: string }
   | { kind: 'computers'; hosts: DiscoveredHost[] }
 
 /** A press this soon after a step appeared was meant for what stood there before it. */
@@ -353,7 +354,14 @@ function QuestionFooter({
   )
 }
 
-const SAYS = { code: 'code', link: 'link', relay: 'relay', ssh: 'ssh', computers: 'link' } as const
+const SAYS = {
+  code: 'code',
+  link: 'link',
+  relay: 'relay',
+  ssh: 'ssh',
+  wsl: 'wsl',
+  computers: 'link',
+} as const
 
 /** Main's question before it does anything: whether to go ahead with what `about` says. */
 export function PairQuestionStep({
@@ -429,6 +437,16 @@ export function PairQuestionStep({
             {count === 1 && <ComputerFacts host={about.hosts[0]!} />}
             {accountFact}
           </dl>
+        </>
+      ) : about.kind === 'wsl' ? (
+        <>
+          <dl className="kettu-sd__facts">
+            <Fact label={t('yuyu:pair.ask.wsl.distro')} tag="unverified" mono>
+              <Given text={about.distro} />
+            </Fact>
+            {accountFact}
+          </dl>
+          {account && <p className="kettu-sd__hint">{t('yuyu:pair.ask.signsIn')}</p>}
         </>
       ) : about.kind === 'ssh' ? (
         <>

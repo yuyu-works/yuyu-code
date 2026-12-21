@@ -23299,7 +23299,10 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
 
     // Only a direct owner session can use the Full access shortcut.
     for (const toolKind of ['read', 'search', 'execute', 'other'] as const) {
-      await expectBlockedTool(fullStep.id, fullTarget, `full-nonedit-${toolKind}`, { toolKind, locations: [] })
+      await expectBlockedTool(fullStep.id, fullTarget, `full-nonedit-${toolKind}`, {
+        toolKind,
+        locations: [],
+      })
     }
     expect(
       await autoTarget.requestPermission(

@@ -348,6 +348,21 @@ it('does not reuse a list confirmation to override a revoked request', async () 
   expect(main.again.map((a) => a.approve)).toEqual([false])
 })
 
+it('keeps a WSL distribution separate from an SSH target with the same name', async () => {
+  const stop = approvals.listen()
+  const ssh = byCalls('ssh', ['Ubuntu'], (target) => main.addSsh(target))
+  const wsl = main.confirm('wsl', 'Ubuntu')
+  await until(() => strays.length > 0 && ssh.heard.includes('asking'))
+  expect(strays[0]!.approval).toMatchObject({ state: 'asking', asked: { kind: 'wsl' } })
+  strays[0]!.adding.decline()
+  expect(await wsl).toBe(false)
+  ssh.agree()
+  await until(() => main.begun.length === 1)
+  expect(main.begun).toEqual(['ssh Ubuntu'])
+  ssh.close()
+  stop()
+})
+
 it('shows a question nothing asked for on its own', async () => {
   const stop = approvals.listen()
   void main.addSsh('elsewhere')

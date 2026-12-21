@@ -2238,7 +2238,7 @@ export function registerIpcHandlers({
     if (!distro) return { kind: 'invalid' }
     const startup = isWslStartupMode(startupValue) ? startupValue : 'on_launch'
     const add = beginAdd(caller, 'hosts:add-wsl')
-    if (!(await add.confirm('ssh', distro)) || !add.active()) return { kind: 'unavailable' }
+    if (!(await add.confirm('wsl', distro)) || !add.active()) return { kind: 'unavailable' }
     const model = await computerModel()
     return pairFor(add, (listener) => remoteHost.addWslHost(distro, startup, model, listener))
   })

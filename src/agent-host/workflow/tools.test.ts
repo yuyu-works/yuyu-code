@@ -98,7 +98,9 @@ describe('WorkflowTools report_step and pick_step_agents response text (#7382)',
       next: { kind: 'start', steps: [] },
       facts: null,
     })
-    expect(textOf(startEmpty)).toBe('Report accepted. Yuyu Code started the next step. You are done.')
+    expect(textOf(startEmpty)).toBe(
+      'Report accepted. Yuyu Code started the next step. You are done.',
+    )
 
     const waitJoin = await callWith({
       accepted: true,

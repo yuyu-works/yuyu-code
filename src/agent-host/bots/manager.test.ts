@@ -3722,7 +3722,9 @@ describe('BotManager remote work permission answer race (#8140)', () => {
     })
     await vi.waitFor(() => expect(readWorkRequestsCount).toBe(1))
     await vi.waitFor(async () => {
-      expect((await manager.workOf(bot.id)).find((r) => r.id === req.id)?.escalatedEntryId).toBe('card-entry-8140')
+      expect((await manager.workOf(bot.id)).find((r) => r.id === req.id)?.escalatedEntryId).toBe(
+        'card-entry-8140',
+      )
     })
     expect(h.workReports).toHaveLength(0)
 
@@ -4414,7 +4416,11 @@ describe('BotManager remote work permission answer race (#8140)', () => {
     })
     // The above-grant command already had a user card. Rejecting settles it exactly once.
     expect(settledCards.filter((c) => c.requestId === 'perm-bot-answer-1')).toEqual([
-      { mainSessionId: mainId, requestId: 'perm-bot-answer-1', result: { optionId: 'reject-once', kind: 'reject_once' } },
+      {
+        mainSessionId: mainId,
+        requestId: 'perm-bot-answer-1',
+        result: { optionId: 'reject-once', kind: 'reject_once' },
+      },
     ])
   })
 })
