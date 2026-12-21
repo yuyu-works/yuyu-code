@@ -41,7 +41,7 @@ async function build(version, notesFile) {
   await withWorkspace(join(out, 'source-'), async (cwd, run) => {
     const archive = join(cwd, 'source.tar')
     await run('git', ['archive', '--output', archive, 'HEAD:apps/harmonyos'], { cwd: root, stdio: 'inherit' })
-    await run('tar', ['-xf', archive], { cwd, stdio: 'inherit' })
+    await run('tar', ['-xf', 'source.tar'], { cwd, stdio: 'inherit' })
     await unlink(archive)
     const profile = JSON.parse(readFileSync(join(cwd, 'build-profile.json5'), 'utf8'))
     if (profile.app.signingConfigs.length) throw new Error('Expected an unsigned project')
@@ -63,7 +63,7 @@ async function build(version, notesFile) {
     writeFileSync(join(dir, 'SHA256SUMS'), sums)
     writeFileSync(join(dir, 'harmonyos/latest.json'), JSON.stringify(manifest, null, 2) + '\n')
     console.log(dir)
-  })
+  }, { processGroup: true })
 }
 
 function verifiedBytes(hap, checksum) {
@@ -98,29 +98,63 @@ const usage = 'Use sideload <target> <unsigned.hap> <SHA256-or-file> --tool <hap
 const capture = promisify(execFile)
 const signals = ['SIGINT', 'SIGTERM', 'SIGHUP']
 
+class InterruptedError extends Error {}
+
+function signalProcess(pid, group, signal) {
+  try {
+    process.kill(group ? -pid : pid, signal)
+    return true
+  } catch (error) {
+    if (error?.code === 'ESRCH') return false
+    throw error
+  }
+}
+
+async function waitForGroup(pid) {
+  while (signalProcess(pid, true, 0)) {
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+}
+
 // Own the signals for the lifetime of the directory, including gaps between tools.
-// Wait for the child to exit before cleanup. A second interrupt forces it to stop.
-async function withWorkspace(prefix, task) {
-  let child
+// Wait for the child (and any isolated process group) to exit before cleanup.
+// A second interrupt forces it to stop.
+async function withWorkspace(prefix, task, { processGroup = false } = {}) {
+  let active
   let interrupted
+  let forced = false
+
+  function signalActive(signal) {
+    if (!active) return
+    if (active.group && active.pid) {
+      signalProcess(active.pid, true, signal)
+    } else {
+      active.child.kill(signal)
+    }
+  }
+
   function interrupt(signal) {
     if (interrupted) {
-      child?.kill('SIGKILL')
+      forced = true
+      signalActive('SIGKILL')
       return
     }
     interrupted = signal
     process.exitCode = 128 + constants.signals[signal]
-    child?.kill(signal)
+    signalActive(signal)
   }
 
   function checkInterrupted() {
-    if (interrupted) throw new Error('Interrupted')
+    if (interrupted) throw new InterruptedError('Interrupted')
   }
 
   async function run(command, args, options) {
     checkInterrupted()
-    const result = options.stdio === 'inherit' ? null : capture(command, args, options)
-    child = result ? result.child : spawn(command, args, options)
+    const group = processGroup && process.platform !== 'win32'
+    const spawnOptions = group ? { ...options, detached: true } : options
+    const result = spawnOptions.stdio === 'inherit' ? null : capture(command, args, spawnOptions)
+    const child = result ? result.child : spawn(command, args, spawnOptions)
+    active = { child, pid: child.pid, group }
     try {
       if (result) {
         const { stdout, stderr } = await result
@@ -130,8 +164,15 @@ async function withWorkspace(prefix, task) {
       const [code, signal] = await once(child, 'close')
       checkInterrupted()
       if (code !== 0) throw new Error(command + ' stopped: ' + (signal ?? code))
+    } catch (error) {
+      checkInterrupted()
+      throw error
     } finally {
-      child = undefined
+      if (interrupted && active.group && active.pid) {
+        signalProcess(active.pid, true, forced ? 'SIGKILL' : interrupted)
+        await waitForGroup(active.pid)
+      }
+      active = undefined
     }
   }
 
@@ -156,7 +197,12 @@ async function installSigned(run, target, signed) {
       encoding: 'utf8', timeout, killSignal: 'SIGKILL',
     })
   } catch (error) {
-    const message = error.killed && error.signal === 'SIGKILL'
+    if (error instanceof InterruptedError) throw error
+    const timedOut =
+      error.killed &&
+      error.signal === 'SIGKILL' &&
+      error.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
+    const message = timedOut
       ? 'hdc timed out after ' + timeout / 1000 + ' seconds'
       : 'hdc installation failed'
     const reason = [error.stdout, error.stderr].filter(Boolean).join('\n').trim()
