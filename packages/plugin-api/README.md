@@ -8,6 +8,12 @@ A plugin script runs in its own sandbox on the host with one global, `kettu`: `k
 else of Kettu is reachable. `index.d.ts` lists every call and event, and
 [`docs/plugins.md`](../../docs/plugins.md) is the full plugin developer guide.
 
+## Offline development
+
+Run `pnpm plugin:kit` from a client tag with its locked dependencies installed. Copy the entire
+`out/plugin-kit` folder to work offline. See [the kit guide](kit.md) for creation, validation,
+watching, replay tests, migration and packaging.
+
 ## Permissions
 
 A manifest asks for permissions under `extensions["sh.kettu"].permissions`, and a script may use

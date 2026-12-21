@@ -24,6 +24,23 @@
   },
   "components": {},
   "policies": {
+    "marketplace.review": {
+      "since": "unreleased",
+      "stability": "trial",
+      "domain": "yuyu.market.plugin.v1",
+      "status": "approved",
+      "scope": "version",
+      "officialExempt": false,
+      "algorithm": "Ed25519",
+      "digests": ["packageSha256", "manifestSha256"],
+      "rollback": "reject"
+    },
+    "development.reload": {
+      "since": "unreleased",
+      "stability": "trial",
+      "addedAccess": "reinstall",
+      "optionalGrants": "reset"
+    },
     "optionalPermissions": {
       "since": "unreleased",
       "stability": "trial",

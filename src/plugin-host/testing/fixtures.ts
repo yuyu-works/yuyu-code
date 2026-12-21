@@ -1,0 +1,182 @@
+// JSON-only fixtures for the Marketplace harness's settings, clock, media and fake services.
+// No address, agent or credential ever resolves against the developer's machine.
+import { customUrlOrigin } from '@shared/plugin-bot-channels'
+import { PluginCallError, type PluginCallErrorCode } from '@shared/plugin-host'
+import { effectiveSetting, PLUGIN_API_VERSIONS } from '@shared/plugins'
+import type { TestFixtures } from '../../../packages/plugin-api/testing'
+import {
+  missingPermission,
+  optionalPermission,
+  type PluginApiCall,
+} from '../../agent-host/plugin-runtime/call'
+import { PluginFiles } from '../../agent-host/plugin-runtime/files'
+import {
+  FETCH_RESPONSE_BYTES,
+  networkDownload,
+  networkFetch,
+  type BinaryHttpTransport,
+  type HttpTransport,
+} from '../../agent-host/plugin-runtime/network'
+import { ownCalls } from '../../agent-host/plugin-runtime/own-api'
+import type { PluginStorage } from '../../agent-host/plugin-runtime/storage'
+import { yuyuCalls } from '../../agent-host/plugin-runtime/yuyu-api'
+import type { PluginManifest } from '../../agent-host/plugins/manifest'
+import { HOST_FUNCTIONS } from '../host-functions'
+
+export type { TestFixtures }
+
+export interface TestStats {
+  calls: number
+  denied: number
+  requests: number
+  posts: number
+  bytes: number
+  elapsedMs: number
+  lastError?: PluginCallErrorCode
+}
+
+function offline(): never {
+  throw new PluginCallError('network_error', 'No matching offline fixture')
+}
+
+export function fixtureCalls(
+  manifest: PluginManifest,
+  fixtures: TestFixtures,
+  storage: PluginStorage,
+  stats: TestStats,
+) {
+  const files = new PluginFiles({ now: () => fixtures.now ?? Date.now() })
+  const permissions = [
+    ...(manifest.kettu?.permissions ?? []),
+    ...(manifest.platform?.permissions ?? []),
+  ]
+  const optional = manifest.platform?.optionalPermissions ?? []
+  const answers = new Map<string, boolean>()
+  const settings = manifest.kettu?.settings ?? []
+  const customOrigins = () =>
+    settings.flatMap((field) => {
+      const value = fixtures.settings?.[field.key]
+      const origin = field.type === 'url' && typeof value === 'string' && customUrlOrigin(value)
+      return origin ? [origin] : []
+    })
+
+  const fetch: HttpTransport = async ({ url, method, body }) => {
+    if (fixtures.offline) offline()
+    const match = fixtures.network?.find((item) => item.url === url.href && item.method === method)
+    if (!match) offline()
+    stats.requests++
+    if (method === 'POST') stats.posts++
+    const size = Buffer.byteLength(match.body)
+    stats.bytes += size + Buffer.byteLength(body ?? '')
+    if (size > FETCH_RESPONSE_BYTES)
+      throw new PluginCallError('too_large', 'Response exceeds limit')
+    return { status: match.status, headers: {}, body: match.body }
+  }
+  const download: BinaryHttpTransport = async ({ url, maxBytes }) => {
+    if (fixtures.offline) offline()
+    const match = fixtures.media?.find((item) => item.url === url.href)
+    if (!match) offline()
+    if (typeof match.base64 !== 'string' || !match.base64)
+      throw new PluginCallError('invalid_params', 'Expected Base64 text')
+    if (match.base64.length > Math.ceil(maxBytes / 3) * 4)
+      throw new PluginCallError('too_large', 'Download exceeds limit')
+    stats.requests++
+    const body = Buffer.from(match.base64, 'base64')
+    if (body.toString('base64') !== match.base64)
+      throw new PluginCallError('invalid_params', 'Expected Base64 text')
+    stats.bytes += body.length
+    if (body.length > maxBytes) throw new PluginCallError('too_large', 'Download exceeds limit')
+    return { status: 200, headers: {}, body }
+  }
+
+  let sessions = 0
+  const api: Record<string, PluginApiCall> = {
+    'api.version': { permission: null, run: () => PLUGIN_API_VERSIONS.at(-1) },
+    'app.locale': { permission: null, run: () => fixtures.locale ?? 'en' },
+    'app.colorMode': { permission: null, run: () => fixtures.colorMode ?? 'light' },
+    'network.fetch': networkFetch(fetch, { customTransport: fetch, customOrigins }),
+    'network.download': networkDownload(download, {
+      files,
+      customTransport: download,
+      customOrigins,
+    }),
+    'sessions.start': {
+      permission: 'sessions.start',
+      run: (_, [input]) => {
+        if (fixtures.agent !== true) throw new PluginCallError('unavailable', 'No fake agent')
+        if (
+          !input ||
+          typeof input !== 'object' ||
+          !('prompt' in input) ||
+          typeof input.prompt !== 'string' ||
+          !input.prompt.trim()
+        ) {
+          throw new PluginCallError('invalid_params', 'Expected a prompt')
+        }
+        const now = fixtures.now ?? Date.now()
+        return {
+          id: 'fixture-' + ++sessions,
+          agent: 'fake-agent',
+          title: null,
+          project: '',
+          parentId: null,
+          createdAt: now,
+          updatedAt: now,
+          archived: false,
+          state: 'idle',
+          doing: null,
+        }
+      },
+    },
+    ...ownCalls({
+      storage,
+      setting: (_, key) => {
+        const field = settings.find((item) => item.key === key)
+        if (!field || field.type === 'secret')
+          throw new PluginCallError('not_found', 'No such setting')
+        return effectiveSetting(field, fixtures.settings?.[key])!
+      },
+      secret: (_, key) => {
+        if (!settings.some((item) => item.key === key && item.type === 'secret')) {
+          throw new PluginCallError('not_found', 'No such secret')
+        }
+        return fixtures.secrets && Object.hasOwn(fixtures.secrets, key)
+          ? fixtures.secrets[key]
+          : null
+      },
+      setStatus: () => {},
+    }),
+  }
+  if (!fixtures.legacy)
+    Object.assign(api, yuyuCalls([...Object.keys(HOST_FUNCTIONS), ...Object.keys(api)]))
+  return {
+    files,
+    answers,
+    async invoke(pluginId: string, name: string, args: unknown[]) {
+      const start = performance.now()
+      stats.calls++
+      try {
+        if (!Object.hasOwn(api, name))
+          throw new PluginCallError('unknown_function', 'Not available offline')
+        const call = api[name]!
+        const request = optionalPermission(call.permission, permissions, optional, name, args)
+        if (request) {
+          const allowed = answers.get(request)
+          answers.delete(request)
+          if (allowed !== true)
+            throw new PluginCallError('permission_denied', 'Optional permission denied')
+          permissions.push(request)
+        }
+        if (missingPermission(call.permission, permissions))
+          throw new PluginCallError('permission_denied', 'Missing permission')
+        return await call.run({ pluginId, permissions }, args)
+      } catch (error) {
+        stats.denied++
+        stats.lastError = error instanceof PluginCallError ? error.code : 'failed'
+        throw new PluginCallError(stats.lastError, 'Offline call rejected')
+      } finally {
+        stats.elapsedMs += performance.now() - start
+      }
+    },
+  }
+}
