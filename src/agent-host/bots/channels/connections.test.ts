@@ -116,7 +116,7 @@ describe('Per-Bot channel connections', () => {
   let stops: ChannelCommandPlace[]
   let store: Map<string, Readonly<Record<string, string>>>
   let legacy: Record<string, Record<string, string>>
-  let cleared: string[]
+  let cleared: { pluginId: string; source: string }[]
   let keysLoaded: boolean
   let logs: { level: string; message: string }[]
   let onAuthorizedImpl: (
@@ -195,8 +195,8 @@ describe('Per-Bot channel connections', () => {
       },
       legacy: {
         read: (pluginId) => (keysLoaded ? { ...(legacy[pluginId] ?? {}) } : null),
-        clear: async (pluginId) => {
-          cleared.push(pluginId)
+        clear: async (pluginId, _fields, source) => {
+          cleared.push({ pluginId, source })
           delete legacy[pluginId]
         },
       },
@@ -675,7 +675,7 @@ describe('Per-Bot channel connections', () => {
       const moved = connectionOf(TG_KEY, 'bot-life')!
       expect(moved).toBeDefined()
       expect(store.get(moved.id)).toEqual({ botToken: '999:legacy' })
-      expect(cleared).toEqual([TG])
+      expect(cleared).toEqual([{ pluginId: TG, source: 'cleanup' }])
       expect(connectionOf(TG_KEY, 'bot-dev')).toBeUndefined()
       expect(moved.active).toBe(true)
       expect(

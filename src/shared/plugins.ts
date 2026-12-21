@@ -2,7 +2,7 @@
 // items every agent can use. Kettu's own content sits under the format's client namespace
 // `sh.kettu`: that entry of the manifest's `extensions`, and the top-level `sh.kettu/` folder.
 
-import type { PluginPlatform } from './plugin-platform'
+import { PLATFORM_PERMISSION_RISK, type PluginPlatform } from './plugin-platform'
 import type { AgentId } from './agents'
 import type { ArtifactTypeName } from './artifact-types'
 import type { McpSpec } from './marketplace'
@@ -270,7 +270,18 @@ const PERMISSION_TEXT = {
   'projects.add': 'projectsAdd',
 } as const satisfies Record<FixedPermission, string>
 
-type PermissionText = (typeof PERMISSION_TEXT)[FixedPermission] | 'network' | 'networkSubdomains'
+// Only desktop platform permissions with a first-use prompt belong here. These are not v1 grants.
+const DESKTOP_PERMISSION_TEXT = {
+  'yuyu.profiles.use': 'profilesUse',
+  'yuyu.files.pick': 'filesPick',
+} as const satisfies Partial<Record<keyof typeof PLATFORM_PERMISSION_RISK, string>>
+
+type DesktopPermission = keyof typeof DESKTOP_PERMISSION_TEXT
+type PermissionText =
+  | (typeof PERMISSION_TEXT)[FixedPermission]
+  | (typeof DESKTOP_PERMISSION_TEXT)[DesktopPermission]
+  | 'network'
+  | 'networkSubdomains'
 
 /** A permission as the consent card lists it: its risk and the keys of its texts. */
 export interface PluginPermissionInfo {
@@ -283,29 +294,27 @@ export interface PluginPermissionInfo {
   params: { domain?: string }
 }
 
-/** Describes a permission for the consent card; null for one a plugin may not declare. */
+/** Describes permissions available for desktop consent. Unknown requests cannot be approved. */
 export function describePermission(permission: string): PluginPermissionInfo | null {
-  if (!isPluginPermission(permission)) return null
-  const risk = permissionRisk(permission)
   const domain = networkDomain(permission)
-  if (domain === null) {
-    const text = PERMISSION_TEXT[permission as FixedPermission]
-    return {
-      permission,
-      risk,
-      nameKey: `plugin.permission.${text}.name`,
-      descriptionKey: `plugin.permission.${text}.description`,
-      params: {},
-    }
+  let text: PermissionText
+  let risk = permissionRisk(permission)
+  if (domain !== null) {
+    text = domain.startsWith('*.') ? 'networkSubdomains' : 'network'
+  } else if (Object.hasOwn(DESKTOP_PERMISSION_TEXT, permission)) {
+    text = DESKTOP_PERMISSION_TEXT[permission as DesktopPermission]
+    risk = PLATFORM_PERMISSION_RISK[permission as DesktopPermission]
+  } else if (isPluginPermission(permission)) {
+    text = PERMISSION_TEXT[permission as FixedPermission]
+  } else {
+    return null
   }
-  const wildcard = domain.startsWith('*.')
-  const text = wildcard ? 'networkSubdomains' : 'network'
   return {
     permission,
     risk,
     nameKey: `plugin.permission.${text}.name`,
     descriptionKey: `plugin.permission.${text}.description`,
-    params: { domain },
+    params: domain ? { domain } : {},
   }
 }
 
@@ -635,6 +644,8 @@ export type PluginRefusalCode =
 
 /** An inspected package waiting for the user's answer; nothing of it is installed or has run. */
 export interface PluginPlan {
+  /** Optional permissions the installation host can ask for. Absent on older hosts. */
+  promptPermissions?: string[]
   platformIssues?: string[]
   /** This host is newer than any app version the package accepts: the plugin must update. */
   hostTooNew?: true
@@ -695,6 +706,8 @@ export interface PluginHeldServer extends PluginServer {
 
 /** A newer version that waits for the user, since it adds a script, permissions, MCP servers, or native access. */
 export interface PluginHeldUpdate {
+  /** Optional permissions the installation host can ask for. Absent on older hosts. */
+  promptPermissions?: string[]
   /** Bind explicit approval to the exact package behind this preview. */
   updateToken?: string
   contents?: PluginContents

@@ -33,6 +33,23 @@ describe('describing a permission', () => {
     }
   })
 
+  it('describes desktop platform permissions without accepting them in v1', () => {
+    for (const [permission, risk] of [
+      ['yuyu.profiles.use', 'high'],
+      ['yuyu.files.pick', 'caution'],
+    ] as const) {
+      expect(isPluginPermission(permission)).toBe(false)
+      const info = describePermission(permission)
+      expect(info).toMatchObject({ permission, risk })
+      for (const catalog of [en, zh]) {
+        expect(text(catalog, info!.nameKey)).toBeTruthy()
+        expect(text(catalog, info!.descriptionKey)).toBeTruthy()
+      }
+    }
+    expect(describePermission('yuyu.jobs.submit')).toBeNull()
+    expect(describePermission('yuyu.unknown')).toBeNull()
+  })
+
   it('rates the permissions that read a conversation, answer a request or start a session high', () => {
     for (const permission of ['sessions.content', 'requests.answer', 'sessions.start']) {
       expect(describePermission(permission)!.risk).toBe('high')

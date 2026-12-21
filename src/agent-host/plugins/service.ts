@@ -18,6 +18,7 @@ import { PluginCallError } from '@shared/plugin-host'
 import { serverName, type MarketServer, type MarketSkill } from '@shared/marketplace'
 import {
   checkSetting,
+  describePermission,
   effectiveSetting,
   hasPermission,
   permissionRisk,
@@ -73,6 +74,8 @@ import {
   type PluginActionDecl,
   type PluginViewDecl,
 } from '@shared/plugin-views'
+import type { ProfileOwner } from '@shared/plugin-profiles'
+import { profileBindings } from './profile-policy'
 import { PLATFORM_PERMISSION_RISK } from '@shared/plugin-platform'
 import { getPlatformIssues, hostTooNew } from './platform'
 import type { Platform } from '@shared/platform'
@@ -733,6 +736,36 @@ export class PluginsService {
       }))
   }
 
+  profileOwners(): ProfileOwner[] {
+    return Object.values(this.data?.plugins ?? {}).flatMap((record) => {
+      const platform = record.contents.platform
+      if (
+        !record.enabled ||
+        !record.profileEpoch ||
+        !record.profileBindings ||
+        platform?.platform !== 2
+      )
+        return []
+      return [
+        {
+          pluginId: record.id,
+          title: record.contents.title,
+          source: record.source,
+          epoch: record.profileEpoch,
+          bindings: record.profileBindings,
+          revision: record.dir,
+          templates: platform.profiles,
+          settings: platform.settings,
+        },
+      ]
+    })
+  }
+
+  profilePlatform(id: string) {
+    const record = this.data?.plugins[id]
+    return record && runs(record) ? record.contents.platform : undefined
+  }
+
   /**
    * The scripts of the plugins that are on, each with its file on the host and the permissions
    * of the version in place. An update that waits for the user is not in place, so a script
@@ -740,6 +773,8 @@ export class PluginsService {
    * names, by the views and actions it declares, and by nothing else.
    */
   scripts(): InstalledScript[] {
+    const profiles =
+      typeof this.deps.appVersion !== 'string' && this.deps.appVersion.profiles === true
     return Object.values(this.data?.plugins ?? {}).flatMap((record) =>
       runs(record)
         ? [
@@ -783,11 +818,16 @@ export class PluginsService {
               permissions: [
                 ...record.contents.permissions,
                 ...(record.contents.platform?.permissions.filter(
-                  (name) => name === 'yuyu.files.pick',
+                  (name) =>
+                    name === 'yuyu.files.pick' || (profiles && name === 'yuyu.profiles.use'),
                 ) ?? []),
               ],
               ...(record.contents.platform
-                ? { optionalPermissions: record.contents.platform.optionalPermissions }
+                ? {
+                    optionalPermissions: record.contents.platform.optionalPermissions.filter(
+                      (name) => profiles || name !== 'yuyu.profiles.use',
+                    ),
+                  }
                 : {}),
             },
           ]
@@ -1216,12 +1256,21 @@ export class PluginsService {
       token,
       source: { ...source },
       contents: structuredClone(fetched.pkg.contents),
+      ...this.promptPermissions(fetched.pkg.contents),
       replaces: before ? id : null,
       blocked: issues.join(' ') || null,
       ...(issues.length ? { platformIssues: issues } : {}),
       ...(issues.length && this.hostTooNew(fetched.pkg.contents) ? { hostTooNew: true } : {}),
       skipped: taken(id, fetched.pkg.contents.skills, skills),
     }
+  }
+
+  private promptPermissions(contents?: PluginContents) {
+    const optional = contents?.platform?.optionalPermissions
+    if (!optional?.length) return {}
+    const version = this.deps.appVersion
+    const desktop = typeof version !== 'string' && version.profiles === true
+    return { promptPermissions: desktop ? optional.filter((name) => describePermission(name)) : [] }
   }
 
   private hostTooNew(contents: PluginContents): boolean {
@@ -1236,7 +1285,11 @@ export class PluginsService {
   private platformIssues(contents: PluginContents): string[] {
     const version = this.deps.appVersion
     return contents.platform
-      ? getPlatformIssues(contents.platform, typeof version === 'string' ? '' : version.app)
+      ? getPlatformIssues(
+          contents.platform,
+          typeof version === 'string' ? '' : version.app,
+          typeof version !== 'string' && version.profiles === true,
+        )
       : []
   }
 
@@ -2156,6 +2209,17 @@ export class PluginsService {
       contents.workflows.map((item) => item.name),
     )
     record.kept.workflows = workflows
+    const platform = contents.platform
+    if (platform && (platform.settings.length || platform.profiles.length)) {
+      record.profileEpoch ??= randomUUID()
+      record.profileBindings = profileBindings(
+        platform,
+        record.profileBindings,
+        record.contents.platform,
+      )
+    } else {
+      delete record.profileBindings
+    }
     record.dir = dir
     record.contents = contents
     record.accessDigests = computePackageAccessDigests(pkg)
@@ -2318,7 +2382,9 @@ export class PluginsService {
             ...(record.previous.automatic ? { automatic: true } : {}),
           }
         : null,
-      held: record.held,
+      held: record.held
+        ? { ...record.held, ...this.promptPermissions(record.held.contents) }
+        : null,
       availableUpdate: record.availableUpdate ?? null,
       updateError: record.updateError,
       skipped: record.skipped.map((item) => ({ ...item })),
@@ -2371,6 +2437,16 @@ export class PluginsService {
       async (file) => {
         let changed = false
         for (const record of Object.values(file.plugins)) {
+          const platform = record.contents.platform
+          if (
+            platform &&
+            (platform.settings.length || platform.profiles.length) &&
+            !record.profileBindings
+          ) {
+            record.profileEpoch ??= randomUUID()
+            record.profileBindings = profileBindings(platform)
+            changed = true
+          }
           const issues = this.platformIssues(record.contents)
           if (!issues.length) continue
           // Disable the skill and MCP entries too, keeping the package and its data for a newer host.

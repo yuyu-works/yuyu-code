@@ -1,3 +1,4 @@
+import type { PluginProfiles } from './plugin-profiles'
 import { cancelPluginImage, parsePluginImage } from './plugin-media'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { McpInstallEntry } from '@shared/mcp-discovery'
@@ -231,7 +232,12 @@ export interface AgentHostDeps {
   installMcp?(entries: McpInstallEntry[]): Promise<string | null>
   /** Makes the key store's backup key if it has none: null once it is there, else why not. */
   mcpBackupKey?(): Promise<string | null>
-  pluginSecret?: (pluginId: unknown, key: unknown, value: unknown) => Promise<string | null>
+  pluginSecret?: (
+    pluginId: unknown,
+    key: unknown,
+    value: unknown,
+    source: 'user' | 'cleanup',
+  ) => Promise<string | null>
   /** Keeps a Bot webhook entry's secret in the key store, or clears it; null once it holds it. */
   botWebhookSecret?: (entryId: unknown, value: unknown) => Promise<string | null>
   botChannelSecret?: (connectionId: unknown, values: unknown) => Promise<string | null>
@@ -241,6 +247,7 @@ export interface AgentHostDeps {
   onFirstStart?(harnesses: unknown): void
   /** The themes plugins bring changed, so main reads them again. */
   onPluginThemes?(): void
+  profiles?: PluginProfiles
   /** 已启用插件的同步后端列表或动态权限快照变化时通知主进程。 */
   onPluginStateChanged?(): void
   /** 插件被禁用或卸载时通知主进程关闭其归属的全部活跃端口隧道。 */
@@ -1552,6 +1559,16 @@ export class AgentHost {
         )
         break
       }
+      case 'host:profile-owners':
+        this.deps.profiles?.activate(message.owners)
+        break
+      case 'host:profile-request': {
+        const { id, pluginId, query } = message
+        const reply = (value?: unknown) => this.host.post({ type: 'profile-result', id, value })
+        if (!this.deps.profiles) reply()
+        else void this.deps.profiles.request(pluginId, query).then(reply, () => reply())
+        break
+      }
       case 'host:plugin-media-parse': {
         const { id, bytes } = message
         if (typeof id !== 'string' || id.length !== 36) break
@@ -1708,7 +1725,12 @@ export class AgentHost {
         const run = this.deps.pluginSecret
         void (
           run
-            ? run(message.pluginId, message.key, message.value)
+            ? run(
+                message.pluginId,
+                message.key,
+                message.value,
+                message.source === 'user' ? 'user' : 'cleanup',
+              )
             : Promise.resolve('This build keeps no secrets for plugins.')
         ).then((error) => this.host.post({ type: 'plugin-secret-result', callId, error }))
         break
@@ -2176,6 +2198,7 @@ export class AgentHost {
     this.pluginSyncBackends = []
     this.pluginPermissions = {}
     this.pluginTitles = {}
+    this.deps.profiles?.activate([])
     if (hadPluginState) this.deps.onPluginStateChanged?.()
     this.grants.failAll()
     for (const resolve of this.contentRequests.values()) resolve({ kind: 'failed' })

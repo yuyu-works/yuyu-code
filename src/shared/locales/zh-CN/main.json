@@ -358,6 +358,9 @@
     "windowsElevationExited": "Windows 安装程序提权进程已退出（退出码 {{code}}）"
   },
   "marketKeys": {
+    "pluginChoiceChanged": "插件密钥已变化，请核对两边的内容后重新选择。",
+    "pluginUnavailable": "暂时无法确认本机保存的插件密钥。保留本机版本前，请检查安全存储。",
+    "pluginConflict": "无法应用远端插件密钥，冲突仍未解决。请检查安全存储并保留较新的密钥。",
     "valueEmpty": "“{{name}}”的值是空的；要删除请清除这一项",
     "valueTooLarge": "“{{name}}”的值超过了 {{bytes}} 字节",
     "valueNul": "“{{name}}”的值里有空字符（NUL）",

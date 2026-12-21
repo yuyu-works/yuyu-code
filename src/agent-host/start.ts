@@ -298,6 +298,9 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           withCreatedHost((h) => h.openBrowserResult(message.callId, message.ok))
         }
         break
+      case 'profile-result':
+        withCreatedHost((h) => h.profileRequests.finish(message.id, message.value))
+        break
       case 'plugin-media-result':
         if (typeof message.id === 'string') {
           withCreatedHost((h) => h.mediaParser.finish(message.id, message.image))

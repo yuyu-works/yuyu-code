@@ -1055,6 +1055,11 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       },
     },
     // A browser has no notch island: its switch shows only in the macOS app.
+    pluginProfiles: {
+      read: () => unsupported('read desktop plugin profiles'),
+      save: () => unsupported('edit desktop plugin profiles'),
+      onManage: never,
+    },
     island: {
       status: () => Promise.resolve({ state: 'off' }),
       retry: () => Promise.resolve(),

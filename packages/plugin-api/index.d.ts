@@ -996,6 +996,39 @@ export interface KettuCalls {
     args: []
     result: YuyuApiInfo
   }
+  /** Desktop trial. Requires yuyu.profiles.use. No addresses or credentials are returned. */
+  'yuyu.profiles.list': { args: [options: ProfileListInput]; result: ProfileRow[] }
+  /** Desktop trial. Requests the local protected dialog. The user makes any changes. */
+  'yuyu.profiles.manage': { args: [options: ProfileManageInput]; result: ProfilePending }
+  /** Only a static, readable platform 2 secret. Null if missing, unavailable if locked. */
+  'yuyu.settings.secret': { args: [options: ProfileSecretInput]; result: string | null }
+}
+
+export interface ProfileListInput {
+  template?: string
+}
+
+export interface ProfileRow {
+  id: string
+  label: string
+  kind: 'endpoint'
+  model: string
+  enabled: boolean
+  isDefault: boolean
+  revision: number
+  secretState: 'missing' | 'set' | 'reenter' | 'locked'
+}
+
+export type ProfileManageInput =
+  | { template: string; action: 'add'; id?: never }
+  | { template: string; action: 'edit' | 'copy' | 'disable' | 'delete' | 'setDefault'; id: string }
+
+export interface ProfilePending {
+  pending: string
+}
+
+export interface ProfileSecretInput {
+  key: string
 }
 
 export interface YuyuApiInfo {
@@ -1017,6 +1050,7 @@ export interface YuyuApiInfo {
     pages: number
     sidebar: number
     profiles: number
+    profileInstances: number
     operations: number
     idChars: number
     mediaItems: number

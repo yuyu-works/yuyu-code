@@ -45,7 +45,14 @@ import {
   providerChoiceOf,
   type ModelsHere,
 } from '@shared/yuyu/provider-choices'
+import {
+  resolveProfileFields,
+  type MarketKeys,
+  type MarketKeyValues,
+  type PluginVersionCheck,
+} from '../market-keys'
 import { readJsonFile } from '../json-file'
+import { t } from '../i18n'
 import {
   folderScope,
   isUntouchedItem,
@@ -143,6 +150,7 @@ const PERMANENT_DEFERRALS: ReadonlySet<string> = new Set([
   'backup_only',
   'unmapped_bot',
   'not_visible',
+  'plugin_field_conflict',
 ])
 
 /** Deferrals where the copy here differs from the cloud's on purpose. */
@@ -179,6 +187,8 @@ const HOST_SCOPES: Partial<
 export interface SyncApplyBatch {
   settings: Record<string, unknown>
   upserts: Array<{ domain: Exclude<ConfigSyncDomain, 'settings'>; itemId: string; value: unknown }>
+  expectedPluginSecrets?: MarketKeyValues
+  pluginChoiceCurrent?: PluginVersionCheck
   providerKeyHolds?: Array<{ id: string; waiting: boolean }>
   deletes: Array<{ domain: Exclude<ConfigSyncDomain, 'settings'>; itemId: string }>
 }
@@ -210,6 +220,9 @@ export interface SyncRestoreContext {
  * 本地工作区数据读写适配器：将主进程/host 的配置存储与配置同步引擎解耦。
  */
 export interface LocalSyncAdapter {
+  capturePluginVersions?(): PluginVersionCheck | null
+  pluginClearState?: MarketKeys['pluginClearState']
+  pluginConflictPreview?(id: string): ReturnType<MarketKeys['pluginConflictPreview']> | undefined
   /** An unchanged key is absent from sync state after a restart. */
   providerKeyForMasking?(id: string): string | undefined
   /** 读取当前本机待导出的数据源（由同步 provider 负责白名单提取与脱敏）。 */
@@ -556,6 +569,21 @@ function exportedItem(
 
 function isFields(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+type PluginChoiceCheck = (pluginId: string, remoteChecksum: string) => boolean
+
+function pluginValues(item: unknown, pluginId: string) {
+  if (
+    !isFields(item) ||
+    item.kind !== 'plugin_secret' ||
+    item.pluginId !== pluginId ||
+    !isFields(item.values) ||
+    !Object.values(item.values).every((value) => typeof value === 'string')
+  ) {
+    throw new Error(t('marketKeys.pluginConflict'))
+  }
+  return item.values as Record<string, string>
 }
 
 /** The setting a name stands for, and which of its fields if it is a section. */
@@ -1731,8 +1759,11 @@ export class ConfigSyncManager {
     conflictId: string,
     strategy: ConfigSyncConflictStrategy | 'custom',
     customValue?: unknown,
+    pluginChoiceCurrent?: PluginChoiceCheck | null,
   ): Promise<SyncConflictCopy> {
-    return this.runSerialized(this.conflictResolution(conflictId, strategy, customValue))
+    return this.runSerialized(
+      this.conflictResolution(conflictId, strategy, customValue, pluginChoiceCurrent),
+    )
   }
 
   /** Run in the same serialized operation as the user choice or the subsequent approval. */
@@ -1740,6 +1771,8 @@ export class ConfigSyncManager {
     conflictId: string,
     strategy: ConfigSyncConflictStrategy | 'custom',
     customValue?: unknown,
+    pluginChoiceCurrent:
+      PluginChoiceCheck | null | undefined = this.options.adapter.capturePluginVersions?.(),
   ): () => Promise<SyncConflictCopy> {
     return async () => {
       if (this.disposed) throw new Error('Config sync manager has been disposed')
@@ -1767,7 +1800,9 @@ export class ConfigSyncManager {
         if (
           local &&
           domain !== 'settings' &&
-          (asked !== 'local' || pair) &&
+          (asked !== 'local' ||
+            pair ||
+            (domain === 'secrets' && itemId.startsWith('plugin-secret:'))) &&
           local.gaps.has(domain, itemId)
         ) {
           throw new Error('This item cannot be read on this computer right now')
@@ -1844,12 +1879,47 @@ export class ConfigSyncManager {
           settled.set(itemKey(conflict.domain, conflict.itemId), undefined)
           continue
         }
-        const chosenValue =
+        let chosenValue =
           choice === 'local'
             ? (current ?? conflict.localValue)
             : choice === 'remote'
               ? conflict.remoteValue
               : customValue
+        let pluginBase: string | undefined
+        if (conflict.domain === 'secrets' && conflict.itemId.startsWith('plugin-secret:')) {
+          const pluginId = conflict.itemId.slice('plugin-secret:'.length)
+          const matches = (id: string) =>
+            pluginChoiceCurrent?.(id, conflict.remoteChecksum) === true
+          if (!matches(pluginId)) throw new Error(t('marketKeys.pluginChoiceChanged'))
+          batch.pluginChoiceCurrent = matches
+          const values = current === undefined ? {} : pluginValues(current, pluginId)
+          batch.expectedPluginSecrets = { [pluginId]: values }
+          if (choice === 'local' && current === undefined) {
+            // Revocation is immediate, even when the vault could not save the clear.
+            if (
+              !this.isItemEnabled(conflict.domain, conflict.itemId) ||
+              !this.canUploadDeletion(conflict.domain, conflict.itemId)
+            ) {
+              throw new Error(t('marketKeys.pluginConflict'))
+            }
+            chosenValue = null
+          }
+          if (chosenValue != null && (choice === 'local' || choice === 'remote')) {
+            if (conflict.remoteValue !== null) {
+              const remote = pluginValues(conflict.remoteValue, pluginId)
+              pluginBase = conflict.remoteChecksum
+              chosenValue = {
+                kind: 'plugin_secret',
+                pluginId,
+                values: resolveProfileFields(values, remote, choice),
+              }
+            } else if (conflict.remoteChecksum !== 'deleted') {
+              throw new Error(t('marketKeys.pluginConflict'))
+            }
+          } else if (chosenValue != null) {
+            pluginValues(chosenValue, pluginId)
+          }
+        }
         if (
           local &&
           choice !== 'local' &&
@@ -1932,6 +2002,10 @@ export class ConfigSyncManager {
           } else {
             const prev = this.state.items[key]
             const chosenChecksum = computeSyncChecksum(chosenValue)
+            // A remote choice may still include fields that only exist here.
+            const baseChecksum =
+              pluginBase ??
+              (choice === 'remote' ? chosenChecksum : (prev?.record.baseChecksum ?? null))
             if (checksumOf(current) !== chosenChecksum) {
               batch.upserts.push({
                 domain: conflict.domain,
@@ -1950,7 +2024,9 @@ export class ConfigSyncManager {
               revision: prev?.revision ?? 0,
               ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
               ...(stillConflicted ? { conflictHold: true } : {}),
-              ...(choice !== 'remote' ? { pendingUpload: true } : {}),
+              ...(choice !== 'remote' || chosenChecksum !== baseChecksum
+                ? { pendingUpload: true }
+                : {}),
               record: createActiveRecord({
                 domain: conflict.domain,
                 itemId: conflict.itemId,
@@ -1958,8 +2034,7 @@ export class ConfigSyncManager {
                 lamport,
                 updatedAt: now,
                 deviceId: this.options.deviceId,
-                baseChecksum:
-                  choice === 'remote' ? chosenChecksum : (prev?.record.baseChecksum ?? null),
+                baseChecksum,
               }),
             }
           }
@@ -1981,6 +2056,16 @@ export class ConfigSyncManager {
               ),
             })
           : undefined
+      if (batch.expectedPluginSecrets && (batch.upserts.length || batch.deletes.length)) {
+        const outcomes = batch.deletes.length ? applyResult?.deletes : applyResult?.upserts
+        if (
+          !outcomes?.some(
+            (item) => item.domain === domain && item.itemId === itemId && item.status === 'applied',
+          )
+        ) {
+          throw new Error(t('marketKeys.pluginConflict'))
+        }
+      }
       this.state.lamport = lamport
       this.state.items = items
       this.recordApplyOutcomes(batch.upserts, applyResult)
@@ -3768,7 +3853,30 @@ export class ConfigSyncManager {
     const current = exportedItem(before.exported, domain, itemId)
     const was = checksumOf(exportedItem(first.exported, domain, itemId))
     const now = checksumOf(current)
-    if (now === was) return true
+    if (now === was) {
+      // A local save can still enter the vault queue ahead of a pull or retry.
+      if (domain === 'secrets' && itemId.startsWith('plugin-secret:')) {
+        const pluginId = itemId.slice('plugin-secret:'.length)
+        const clear = this.options.adapter.pluginClearState?.(pluginId)
+        if (clear === 'writing') {
+          this.postpone(round, incoming, key, entry)
+          return false
+        }
+        // A clear can finish between the initial snapshot and this second read.
+        if (
+          clear &&
+          current === undefined &&
+          !entry.record.deleted &&
+          incoming.touched.get(key)?.record.deleted === false
+        ) {
+          this.keepConcurrentChange(round, entry, undefined)
+          return false
+        }
+        const expected = (incoming.batch.expectedPluginSecrets ??= {})
+        expected[pluginId] = current === undefined ? {} : pluginValues(current, pluginId)
+      }
+      return true
+    }
     const known = exportedItem(first.exported, domain, itemId)
     if (this.isFilledInOnly(before, itemId, current, known)) return true
 
@@ -3779,6 +3887,17 @@ export class ConfigSyncManager {
       entry.record.baseChecksum = remote.checksum
       return false
     }
+    this.keepConcurrentChange(round, entry, current)
+    return false
+  }
+
+  private keepConcurrentChange(
+    round: SyncRound,
+    entry: PersistedItemState,
+    current: unknown,
+  ): void {
+    const { state } = round
+    const { domain, itemId, checksum } = entry.record
     state.lamport += 1
     const mine =
       current === undefined
@@ -3796,14 +3915,17 @@ export class ConfigSyncManager {
             lamport: state.lamport,
             updatedAt: round.now,
             deviceId: this.options.deviceId,
-            baseChecksum: SINGLETON_ITEM_IDS.has(itemId) ? remote.checksum : null,
+            baseChecksum: SINGLETON_ITEM_IDS.has(itemId) ? checksum : null,
           })
     if (SINGLETON_ITEM_IDS.has(itemId) && !mine.deleted) {
-      state.items[key] = { ...withoutPending(entry), pendingUpload: true, record: mine }
-      return false
+      state.items[itemKey(domain, itemId)] = {
+        ...withoutPending(entry),
+        pendingUpload: true,
+        record: mine,
+      }
+      return
     }
     this.holdConflict(round, entry, mine)
-    return false
   }
 
   /** Leaves an incoming change for a later round, as if this one had not seen it. */
@@ -4177,9 +4299,18 @@ export class ConfigSyncManager {
         this.postpone(round, incoming, key, entry)
         continue
       }
-      const left = checksumOf(exportedItem(after.exported, domain, itemId))
+      const remaining = exportedItem(after.exported, domain, itemId)
+      const left = checksumOf(remaining)
       if (left === null || after.gaps.has(domain, itemId)) continue
-      if (left !== checksumOf(exportedItem(before.exported, domain, itemId))) continue
+      if (left !== checksumOf(exportedItem(before.exported, domain, itemId))) {
+        // An edit that won the vault queue still competes with the deletion.
+        // Do not silently upload it as a new plugin snapshot.
+        if (domain === 'secrets' && itemId.startsWith('plugin-secret:')) {
+          const mine = this.localSideOf(round, domain, itemId, undefined, remaining)
+          if (mine) this.holdConflict(round, entry, mine)
+        }
+        continue
+      }
       this.holdCursor(round, entry.revision)
       const previous = incoming.touched.get(key)
       if (previous) state.items[key] = previous
@@ -4248,13 +4379,28 @@ export class ConfigSyncManager {
         if (local.gaps.has(domain, itemId) || SINGLETON_ITEM_IDS.has(itemId)) continue
         if (
           entry.gated ||
-          entry.pendingApply ||
           entry.conflictHold ||
           state.stagedExecutables[`${domain}:${itemId}`] ||
           this.hasUnresolvedConflict(domain, itemId, state)
         ) {
           continue
         }
+        if (entry.pendingApply) {
+          // Hold the conflict even while the clear is being written. Only the
+          // local choice needs proof of deletion. A first import still retries.
+          if (
+            domain === 'secrets' &&
+            itemId.startsWith('plugin-secret:') &&
+            (entry.pendingApply === 'failed' ||
+              entry.pendingApplyReason === 'plugin_field_conflict') &&
+            entry.pendingLocalChecksum != null &&
+            entry.record.value !== null
+          ) {
+            this.keepConcurrentChange(round, entry, undefined)
+          }
+          continue
+        }
+        if (!this.canUploadDeletion(domain, itemId)) continue
         if (domain === 'optional' && isRemoteOwnedSingleHostBot(entry.record.value, local.owner)) {
           // A non-Home Host must never emit a DELETE tombstone for another host's single-host Bot.
           entry.pendingApply = 'deferred'
@@ -4287,6 +4433,13 @@ export class ConfigSyncManager {
     }
     if (this.enabledDomains.has('memory')) this.deleteOtherKeys(round, local)
     local.ranges.remember((state.places ??= {}))
+  }
+
+  private canUploadDeletion(domain: ConfigSyncDomain, itemId: string): boolean {
+    if (domain !== 'secrets' || !itemId.startsWith('plugin-secret:')) return true
+    return (
+      this.options.adapter.pluginClearState?.(itemId.slice('plugin-secret:'.length)) === 'cleared'
+    )
   }
 
   private markDeleted(round: SyncRound, entry: PersistedItemState): void {
@@ -4620,12 +4773,12 @@ export class ConfigSyncManager {
         existing.keyOrigins = keyOrigins
         existing.pendingUpload = true
       } else if (
-        isChangedHere &&
+        (isChangedHere || existing.pendingApplyReason === 'plugin_field_conflict') &&
         existing.record.value !== null &&
         !isUntouchedItem(domain, itemId, value) &&
         !BOT_OWNERSHIP_DEFERRALS.has(existing.pendingApplyReason ?? '')
       ) {
-        // Edited here while the cloud's version was still waiting to be written.
+        // The local copy changed or its field versions rule out the incoming snapshot.
         this.holdConflict(round, existing, activeRecord(null))
       }
       return
@@ -4865,6 +5018,7 @@ export class ConfigSyncManager {
     uploads.sort(keysLast)
 
     for (const entry of deletions) {
+      if (!this.canUploadDeletion(entry.record.domain, entry.record.itemId)) continue
       if (this.isKeyAhead(round, local, entry)) continue
       this.checkLive()
       const stopped = await this.pushDeletion(round, entry, entry.record)

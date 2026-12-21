@@ -18,6 +18,8 @@ export interface PluginCallContext {
 
 export interface PluginApiCall {
   permission: CallPermission
+  /** Sensitive calls must start and finish on the same active script. */
+  requiresActiveScript?: boolean
   /** `args` come from the plugin's script: validate each one. */
   run(context: PluginCallContext, args: unknown[]): unknown
 }

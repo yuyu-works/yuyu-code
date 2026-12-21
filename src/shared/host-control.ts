@@ -24,6 +24,7 @@ import type { ControlOutcome } from './control'
 import type { SshAuditRecord, SshSecretsPush, SshTestResult, SshVaultSnapshot } from './ssh-vault'
 import type { Locale } from './locale'
 import type { MarketAccount, MarketCall, MarketCallAnswer } from './market-publish'
+import type { ProfileOwner, ProfileRequest } from './plugin-profiles'
 import type { ProcessedImage } from './plugin-media'
 import type { MediaGrantRecord } from './media'
 import type { NotificationSoundScenario } from './notification-sounds'
@@ -367,6 +368,7 @@ export type MainToHost =
   | { type: 'host:window-pace'; windowId: number; paceMs: number }
   // Tells the agent host whether live activity snapshots (`host:live-activity`) are consumed.
   | { type: 'host:live-activity-enabled'; enabled: boolean }
+  | { type: 'profile-result'; id: string; value: unknown }
   | { type: 'plugin-media-result'; id: string; image: ProcessedImage | null }
   // Offscreen PNG render result for a `request_decision` HTML or artifact frame preview.
   | {
@@ -801,6 +803,7 @@ export type HostToMain =
   // clears every secret of the plugin. Answered by plugin-secret-result, after host:market-keys.
   | {
       type: 'host:plugin-secret'
+      source: 'user' | 'cleanup'
       callId: number
       pluginId: string
       key: string | null
@@ -846,6 +849,8 @@ export type HostToMain =
   | { type: 'host:ssh-audit'; record: SshAuditRecord }
   // Persist Managed SSH probe results (status, remote OS, known_hosts metadata) into ssh-servers.json.
   | { type: 'host:ssh-probe-results'; results: SshTestResult[] }
+  | { type: 'host:profile-owners'; owners: ProfileOwner[] }
+  | { type: 'host:profile-request'; id: string; pluginId: string; query: ProfileRequest }
   | { type: 'host:plugin-media-parse'; id: string; bytes: Uint8Array }
   | { type: 'host:plugin-media-cancel'; id: string }
   // Ask main to render an HTML preview or artifact canvas frame to PNG for a decision card.

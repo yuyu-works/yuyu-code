@@ -31,6 +31,11 @@ import type { PortChannel } from '@shared/port-channel'
 import { isHostError } from '../errors'
 import { missingPermission, optionalPermission, type PluginApiCall } from './call'
 
+const STALE_CALL = {
+  code: 'unavailable',
+  message: 'The calling script is no longer active',
+} as const
+
 export interface PluginHostClientTimings {
   startMs: number
   idleStopMs: number
@@ -584,6 +589,16 @@ export class PluginHostClient {
       return
     }
     const call = functions[name]!
+    const generation = this.generationOf(pluginId)
+    const stale = () =>
+      call.requiresActiveScript &&
+      (this.port !== port ||
+        this.activeGeneration.get(pluginId) !== generation ||
+        this.generationOf(pluginId) !== generation)
+    if (stale()) {
+      fail(STALE_CALL)
+      return
+    }
     const permissions = this.grants.get(pluginId) ?? []
     const requested = optionalPermission(
       call.permission,
@@ -593,7 +608,6 @@ export class PluginHostClient {
       args,
     )
     if (requested && this.options.askPermission) {
-      const generation = this.generationOf(pluginId)
       void this.options
         .askPermission(pluginId, requested)
         .catch(() => false)
@@ -626,9 +640,13 @@ export class PluginHostClient {
     let timer: ReturnType<typeof setTimeout> | undefined
     const waitMs = pluginCallWaitMs(name, args)
     Promise.race([
-      Promise.resolve().then(() =>
-        call.run({ pluginId, permissions, ...(syncBackend ? { syncBackend: true } : {}) }, args),
-      ),
+      Promise.resolve().then(() => {
+        if (stale()) throw new PluginCallError(STALE_CALL.code, STALE_CALL.message)
+        return call.run(
+          { pluginId, permissions, ...(syncBackend ? { syncBackend: true } : {}) },
+          args,
+        )
+      }),
       new Promise<never>((_, reject) => {
         timer = setTimeout(
           () => reject(new PluginCallError('timeout', `timed out after ${waitMs}ms`)),
@@ -637,7 +655,10 @@ export class PluginHostClient {
       }),
     ])
       .then(
-        (result) => port.send({ type: 'function-result', callId, result: result ?? null }),
+        (result) => {
+          if (stale()) fail(STALE_CALL)
+          else port.send({ type: 'function-result', callId, result: result ?? null })
+        },
         (error: unknown) => {
           const message = error instanceof Error ? error.message : String(error)
           this.recordLog(pluginId, 'error', `Host call "${name}" failed: ${message}`, {

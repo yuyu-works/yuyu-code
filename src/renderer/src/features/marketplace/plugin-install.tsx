@@ -498,7 +498,7 @@ export function PluginConsent({
               </div>
             </div>
           )}
-          <PluginAccess contents={contents} />
+          <PluginAccess contents={contents} promptPermissions={plan.promptPermissions} />
           <AddsLines contents={contents} />
           {plan.skipped?.map((skill) => (
             <p key={skill.name} className="k-plug-quiet" data-selectable="">
@@ -726,7 +726,9 @@ function UpdateReview({ plugin, onOpenChange }: UpdateReviewProps) {
               )}
             </Group>
           )}
-          {preview && <PluginAccess contents={preview} />}
+          {preview && (
+            <PluginAccess contents={preview} promptPermissions={held.promptPermissions} />
+          )}
           {!preview && unchangedRows.length > 0 && (
             <section className="k-plug-group">
               <button

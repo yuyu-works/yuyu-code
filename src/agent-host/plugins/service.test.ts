@@ -819,6 +819,90 @@ describe('updating a plugin', () => {
     await expect(old.plugins.setEnabled(plugin.id, true)).rejects.toThrow()
   })
 
+  it('keeps the profile index across reordered translations and renamed fields', async () => {
+    const h = await host()
+    const files = (title: Record<string, string>) =>
+      platformPackage({ settings: [{ key: 'token', title, type: 'secret', sync: false }] })
+    h.market.files = files({ en: 'Key', 'zh-CN': 'Token' })
+    const { id } = await h.plugins.install((await h.plugins.inspect(fromMarket, true)).token)
+    const original = h.plugins.profileOwners()[0]!
+    next(h, '1.1.0', files({ 'zh-CN': 'Token', en: 'Key' }))
+    const [updated] = await h.plugins.checkUpdates(id)
+    expect(updated).toMatchObject({ revision: '1.1.0', held: null })
+    const expectSame = (profiles: PluginsService) => {
+      const current = profiles.profileOwners()[0]!
+      expect(current.epoch).toBe(original.epoch)
+      expect(current.bindings.settings.token).toBeTruthy()
+      expect(current.bindings).toEqual(original.bindings)
+    }
+    expectSame(h.plugins)
+    next(h, '1.2.0', files({ en: 'New label' }))
+    const [pending] = await h.plugins.checkUpdates(id)
+    await h.plugins.applyUpdate(id, pending!.held!.updateToken)
+    expectSame(h.plugins)
+    const restored = await host(parsePluginsFile({ ...h.saved() }) as PluginsFile)
+    expectSame(restored.plugins)
+  })
+
+  it('keeps the installation but retires its bindings after a switch to v1', async () => {
+    const h = await host()
+    const files = platformPackage({
+      settings: [{ key: 'token', title: 'Key', type: 'secret', sync: false }],
+    })
+    h.market.files = files
+    const { id } = await h.plugins.install((await h.plugins.inspect(fromMarket, true)).token)
+    const first = h.plugins.profileOwners()[0]!
+    next(h, '1.1.0', packageFiles(main, script))
+    const [pending] = await h.plugins.checkUpdates(id)
+    await h.plugins.applyUpdate(id, pending!.held!.updateToken)
+    expect(h.plugins.profileOwners()).toEqual([])
+    const restored = await host(parsePluginsFile({ ...h.saved() }) as PluginsFile)
+    next(restored, '1.2.0', files)
+    const [upgrade] = await restored.plugins.checkUpdates(id)
+    await restored.plugins.applyUpdate(id, upgrade!.held!.updateToken)
+    const current = restored.plugins.profileOwners()[0]!
+    expect(current.epoch).toBe(first.epoch)
+    expect(current.bindings.settings.token).not.toBe(first.bindings.settings.token)
+  })
+
+  it('retires injected keys before a readable script upgrade, rollback or reinstall', async () => {
+    const h = await host()
+    const typed = { key: 'token', title: 'Key', type: 'secret' }
+    h.market.files = platformPackage({ settings: [{ ...typed, access: 'inject', sync: false }] })
+    const { id } = await h.plugins.install((await h.plugins.inspect(fromMarket, true)).token)
+    const owner = () => h.plugins.profileOwners()[0]!
+    const binding = () => owner().bindings.settings.token
+    const epoch = owner().epoch
+    const first = binding()
+    expect(first).toBeTruthy()
+    const saved = parsePluginsFile({ ...h.saved() }) as PluginsFile
+    expect(saved.plugins[id]?.profileEpoch).toBe(epoch)
+    expect(saved.plugins[id]?.profileBindings).toEqual(owner().bindings)
+    const snapshot = JSON.stringify(await h.plugins.listForSync())
+    expect(snapshot).not.toContain(epoch)
+    expect(snapshot).not.toContain(first)
+    next(h, '1.1.0', platformPackage({ settings: [typed] }))
+    const [pending] = await h.plugins.checkUpdates(id)
+    expect(binding()).toBe(first)
+    await h.plugins.applyUpdate(id, pending!.held!.updateToken)
+    const second = binding()
+    expect(second).toBeTruthy()
+    expect(second).not.toBe(first)
+    expect(h.plugins.profilePlatform(id)?.settings[0]).toMatchObject({ access: 'read', sync: true })
+    await h.plugins.rollBack(id)
+    expect(owner().epoch).toBe(epoch)
+    expect(binding()).not.toBe(first)
+    expect(binding()).not.toBe(second)
+    await h.plugins.setEnabled(id, false)
+    expect(h.plugins.profileOwners()).toEqual([])
+    await h.plugins.setEnabled(id, true)
+    await h.plugins.uninstall(id)
+    expect(h.plugins.profileOwners()).toEqual([])
+    await h.plugins.install((await h.plugins.inspect(fromMarket, true)).token)
+    expect(owner().epoch).not.toBe(epoch)
+    expect(binding()).not.toBe(second)
+  })
+
   it('compares nested platform declarations even when permissions stay identical', async () => {
     const h = await host()
     h.market.files = platformPackage({
