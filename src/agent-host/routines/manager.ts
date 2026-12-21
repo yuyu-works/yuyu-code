@@ -448,7 +448,7 @@ export class RoutinesManager {
         checkedThrough: triggerChanged ? now : existing.checkedThrough,
         updatedAt: now,
       }
-      if (!allowsBotFullAccess(next)) delete next.botFullAccess
+      if (existing.prompt !== item.prompt || !allowsBotFullAccess(next)) delete next.botFullAccess
       if (item.permissionMode !== undefined) {
         if (item.permissionMode === null || !isWorkflowPermissionMode(item.permissionMode)) {
           delete next.permissionMode

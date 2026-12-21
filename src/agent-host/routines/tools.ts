@@ -12,6 +12,7 @@ import {
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
 import {
+  allowsBotFullAccess,
   DEFAULT_KEPT_RUN_SESSIONS,
   DEFAULT_SCOPE,
   DEFAULT_TIME_LIMIT,
@@ -779,7 +780,7 @@ export class RoutineTools {
       (view.readRoots && view.readRoots.length > 0
         ? `, read roots ${view.readRoots.join(', ')}`
         : '') +
-      (view.permissionMode ? `, mode ${view.permissionMode}` : '') +
+      (card.permissionMode ? `, mode ${card.permissionMode}` : '') +
       (view.allowSubsessions ? ', sub-sessions allowed' : '')
     const botPrefix = view.botId
       ? bot
@@ -819,7 +820,7 @@ export class RoutineTools {
         readRoots: view.readRoots ?? [],
         scope: view.scope.level,
         web: view.scope.web,
-        permissionMode: view.permissionMode ?? null,
+        permissionMode: card.permissionMode ?? null,
         allowSubsessions: view.allowSubsessions === true,
         timeLimitMinutes: view.timeLimitMinutes,
         activeRun: view.activeRun ? runData(view.activeRun) : null,
@@ -966,6 +967,11 @@ export class RoutineTools {
     bots?: ReadonlyMap<string, RoutineBotInfo>,
   ): RoutineCardFields {
     const bot = routine.botId ? (bots?.get(routine.botId) ?? null) : null
+    const permissionMode = routine.botId
+      ? allowsBotFullAccess(routine)
+        ? 'full-access'
+        : undefined
+      : routine.permissionMode
     const inherits =
       bot !== null &&
       (routine.inheritBotAgent === true ||
@@ -1006,7 +1012,7 @@ export class RoutineTools {
       model,
       effort,
       scope: routine.scope,
-      ...(routine.permissionMode !== undefined ? { permissionMode: routine.permissionMode } : {}),
+      ...(permissionMode !== undefined ? { permissionMode } : {}),
       ...(routine.allowSubsessions !== undefined
         ? { allowSubsessions: routine.allowSubsessions }
         : {}),
@@ -1319,6 +1325,9 @@ export class RoutineTools {
       {
         ...view,
         ...changes,
+        ...(changes.botId !== undefined && changes.botId !== view.botId
+          ? { botFullAccess: false }
+          : {}),
         name:
           changes.name !== undefined
             ? routineName(changes.name, changes.prompt ?? view.prompt)

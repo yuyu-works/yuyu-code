@@ -13,7 +13,14 @@ import {
 import { useTranslation } from 'react-i18next'
 import { harnessOf, type HarnessId } from '@shared/agents'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
-import { ROUTINE_READ_ROOTS_LIMIT, type PermissionScope } from '@shared/routines'
+import {
+  BOT_ROUTINE_LEVELS,
+  ROUTINE_READ_ROOTS_LIMIT,
+  ROUTINE_SCOPE_LEVELS,
+  routineLevelChange,
+  selectedRoutineLevel,
+  type PermissionScope,
+} from '@shared/routines'
 import type { AgentId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -28,9 +35,6 @@ import { basename } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { Row, Toggle } from './kit'
-
-const LEVELS: readonly PermissionScope['level'][] = ['read', 'edit', 'commands']
-const BOT_LEVELS = [...LEVELS, 'full'] as const
 
 const CAPTIONS = {
   'claude-code': true,
@@ -147,13 +151,13 @@ export function PermissionField({
 
   const activeModeOption = modeOptions.find((opt) => opt.value === permissionMode) ?? null
   const modeButtonLabel = activeModeOption?.label ?? t('permission.mode.followScope')
-  const selected = botBound && botFullAccess && scope.level === 'commands' ? 'full' : scope.level
+  const selected = selectedRoutineLevel(scope, botBound && botFullAccess)
   const isFullAccess = !botBound && permissionMode === 'full-access'
 
   return (
     <>
       <div className="ui-sg-card" role="radiogroup" aria-label={t('permission.levels')}>
-        {(botBound ? BOT_LEVELS : LEVELS).map((level) => (
+        {(botBound ? BOT_ROUTINE_LEVELS : ROUTINE_SCOPE_LEVELS).map((level) => (
           <label
             key={level}
             className="ui-sg-row k-radio"
@@ -167,12 +171,10 @@ export function PermissionField({
               type="radio"
               name={name}
               checked={selected === level}
-              onChange={() =>
-                onChange(
-                  { ...scope, level: level === 'full' ? 'commands' : level },
-                  level === 'full',
-                )
-              }
+              onChange={() => {
+                const choice = routineLevelChange(scope, level)
+                onChange(choice.scope, choice.botFullAccess)
+              }}
             />
             <span className="k-radio__mark" aria-hidden="true" />
           </label>

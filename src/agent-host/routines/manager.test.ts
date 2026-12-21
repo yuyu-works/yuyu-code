@@ -660,6 +660,32 @@ describe('RoutinesManager', () => {
     expect(h.events.at(-1)).toBe(`removed ${ID}`)
   })
 
+  it('clears local Bot Full access on a synced prompt change but keeps it on rename', async () => {
+    const scope = { level: 'commands' as const, web: false }
+    const routine = { ...ROUTINE, botId: 'bot-a', botFullAccess: true, scope }
+    const { manager } = setup({ initialRoutines: [routine] })
+    const template = {
+      kind: 'routine' as const,
+      id: ID,
+      name: 'Updated name',
+      prompt: routine.prompt,
+      agentId: 'claude-code' as const,
+      projectName: null,
+      options: [],
+      trigger: routine.trigger,
+      scope,
+      timeLimitMinutes: routine.timeLimitMinutes,
+      keptRunSessions: routine.keptRunSessions,
+      enabled: true,
+    }
+    await manager.syncUpsertTemplate(template)
+    expect((await manager.list()).routines[0]?.botFullAccess).toBe(true)
+    await manager.syncUpsertTemplate({ ...template, prompt: 'A different task' })
+    const updated = (await manager.list()).routines[0]!
+    expect(updated.prompt).toBe('A different task')
+    expect(updated.botFullAccess).toBeUndefined()
+  })
+
   it('keeps Full access across reloads but clears it on downgrade or Bot change', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'routine-choice-'))
     try {

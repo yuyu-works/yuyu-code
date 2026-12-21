@@ -240,6 +240,51 @@ describe('RoutineTools Bot binding, filtering, and Bot-chat defaults (#6588)', (
     return { tools, store, asks }
   }
 
+  it.each([
+    ['Bot opt-in', opsBot.id, true, undefined, 'full-access'],
+    ['legacy Bot preset', opsBot.id, false, 'full-access', undefined],
+    ['standalone preset', undefined, false, 'full-access', 'full-access'],
+  ] as const)(
+    'shows the effective mode in Run now and list_routines for %s',
+    async (_, botId, botFullAccess, permissionMode, expected) => {
+      const routine = makeRoutine({
+        botId,
+        botFullAccess,
+        permissionMode,
+        scope: { level: 'commands', web: false },
+      })
+      const { tools, asks } = buildTools({ initial: [routine], directApply: false })
+      const caller = { sessionId: 'sess-1', project: '/repo/app' }
+      const result = await tools.call(caller, RUN_ROUTINE, { routine: routine.id })
+      expect(result.isError).toBeUndefined()
+      expect(asks[0]?.action).toBe('run')
+      expect.soft(asks[0]?.routine.permissionMode).toBe(expected)
+      const list = await tools.call(caller, LIST_ROUTINES, {})
+      const line = (list.content[0] as { text: string }).text
+      expect.soft(line.includes('mode full-access')).toBe(expected === 'full-access')
+      expect(list.structuredContent).toMatchObject({
+        routines: [{ permissionMode: expected ?? null }],
+      })
+    },
+  )
+
+  it('previews the cleared choice when changing Bots', async () => {
+    const routine = makeRoutine({
+      botId: opsBot.id,
+      botFullAccess: true,
+      scope: { level: 'commands', web: false },
+    })
+    const { tools, asks } = buildTools({ initial: [routine], directApply: false })
+    const caller = { sessionId: 'sess-1', project: '/repo/app' }
+    const result = await tools.call(caller, UPDATE_ROUTINE, {
+      routine: routine.id,
+      bot: secretBot.id,
+    })
+    expect(result.isError).toBeUndefined()
+    expect(asks[0]?.before?.permissionMode).toBe('full-access')
+    expect(asks[0]?.routine.permissionMode).toBeUndefined()
+  })
+
   it('lists Bot ownership in text and structured output and filters by bot id, @handle, or null', async () => {
     const botRoutine = makeRoutine({
       id: 'r-111111111111',
