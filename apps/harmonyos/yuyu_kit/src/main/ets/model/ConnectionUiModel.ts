@@ -28,7 +28,7 @@ import { isHostRelayRoute } from '../protocol/ProtocolTypes';
 import type { HostSummary } from './DomainModels';
 import { DEFAULT_RELAY_ORDER, normalizeRelayOrder } from './HostAdminModels';
 import type { OwnRelayConfig } from './HostAdminModels';
-import { isForbiddenOwnRelayHost } from '../yuyu/YuyuBrand';
+import { isForbiddenOwnRelayHost, PRO_RELAY } from '../yuyu/YuyuBrand';
 
 /** Typed remote settings patch payload sent via settings.update. */
 export interface RemoteSettingsPatch {
@@ -305,9 +305,14 @@ export function sanitizeOfficialRegionLabel(
  * Any legacy `own:<origin>` preference is treated as `'auto'` so own relays never
  * appear in or control the global official region picker.
  */
-export function resolveGlobalOfficialPreference(rawPreference: string | null | undefined): string {
+export function resolveGlobalOfficialPreference(
+  rawPreference: string | null | undefined,
+  rows: ReadonlyArray<OfficialRegionRowLike> = [],
+): string {
   const parsed = parseRelayPreference(rawPreference);
   if (parsed.kind === 'official') {
+    if (!PRO_RELAY && rows.some((row: OfficialRegionRowLike): boolean =>
+      row.id === parsed.id && regionGroupOf({ id: row.id, group: row.group }) === 'official')) return 'auto';
     return `official:${parsed.id}`;
   }
   return 'auto';
@@ -327,11 +332,11 @@ export function officialRegionsForPicker(
   fallbackOfficialLabel: string,
 ): OfficialRegionRowLike[] {
   const officialOnly: OfficialRegionRowLike[] = [];
-  const ownOrigins: Set<string> = new Set();
+  const excludedOrigins: Set<string> = new Set();
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
-    if (row.state === 'own') {
-      ownOrigins.add(row.origin);
+    if (row.state === 'own' || (!PRO_RELAY && regionGroupOf({ id: row.id, group: row.group }) === 'official')) {
+      excludedOrigins.add(row.origin);
       continue;
     }
     officialOnly.push(row);
@@ -344,7 +349,7 @@ export function officialRegionsForPicker(
   const sortedUsed = inUseOfficialOrigins.slice().sort();
   for (let i = 0; i < sortedUsed.length; i++) {
     const origin = sortedUsed[i];
-    if (ownOrigins.has(origin) || shown.some((row: OfficialRegionRowLike): boolean => row.origin === origin)) {
+    if (excludedOrigins.has(origin) || shown.some((row: OfficialRegionRowLike): boolean => row.origin === origin)) {
       continue;
     }
     const known = officialOnly.find((row: OfficialRegionRowLike): boolean => row.origin === origin);
@@ -394,7 +399,7 @@ export function officialPreferenceSummary(
   fallbackMain: string,
   fallbackOfficial: string,
 ): string {
-  const normalized = resolveGlobalOfficialPreference(rawPreference);
+  const normalized = resolveGlobalOfficialPreference(rawPreference, rows);
   if (normalized === 'auto') {
     return automaticLabel;
   }
@@ -501,17 +506,18 @@ export function deriveHostRelayCapabilities(
 export function isDualRelayHost(caps: HostRelayCapabilities): boolean {
   let slotCount = 0;
   if (caps.groups !== undefined && caps.groups.length > 0) {
-    if (caps.groups.includes('official')) slotCount++;
+    if (PRO_RELAY && caps.groups.includes('official')) slotCount++;
     if (caps.groups.includes('community')) slotCount++;
   } else if (caps.hasOfficial) {
     slotCount++;
   }
   const ownCount = caps.ownRelays !== undefined ? caps.ownRelays.length : (caps.hasOwn ? 1 : 0);
   slotCount += ownCount;
-  return slotCount >= 2 || (caps.hasOfficial && caps.hasOwn);
+  return slotCount >= 2;
 }
 
 export function effectiveHostRelayPreference(pref: HostRelayRoutePreference | undefined): HostRelayRoutePreference {
+  if (!PRO_RELAY && pref === 'prefer:official') return 'follow';
   if (pref !== undefined && isHostRelayRoute(pref)) {
     return pref;
   }
@@ -1299,7 +1305,7 @@ function isConnectedState(state: string): boolean {
 }
 
 /** Builds ordered view-model entries for the unified multi-relay settings card. */
-export function buildRelayChainEntries(input: BuildRelayChainInput): RelayChainEntry[] {
+export function buildRelayChainEntries(input: BuildRelayChainInput, proRelay: boolean = PRO_RELAY): RelayChainEntry[] {
   const order = normalizeRelayOrder(input.relayOrder, input.ownRelays);
   const ownById = new Map<string, OwnRelayConfig>();
   for (let i = 0; i < input.ownRelays.length; i++) {
@@ -1353,6 +1359,7 @@ export function buildRelayChainEntries(input: BuildRelayChainInput): RelayChainE
   for (let i = 0; i < order.length; i++) {
     const slot = order[i];
     if (slot === 'official') {
+      if (!proRelay) continue;
       const enabled = officialLock === null && input.officialRelay;
       const connectedNodes = officialActive.filter((r: RemoteOfficialRegionItem): boolean => isConnectedState(r.state));
       const connected = enabled && connectedNodes.length > 0;
@@ -1539,10 +1546,16 @@ export function moveRelaySlotByDelta(
   order: ReadonlyArray<string>,
   slot: string,
   delta: number,
+  proRelay: boolean = PRO_RELAY,
 ): string[] | null {
-  const index = order.indexOf(slot);
+  // Move between visible rows without changing the hidden slot's position on the host.
+  const hidden = proRelay ? -1 : order.indexOf('official');
+  const visible = hidden < 0 ? order : order.filter((s: string): boolean => s !== 'official');
+  const index = visible.indexOf(slot);
   if (index < 0) return null;
-  return moveRelaySlotByIndex(order, index, index + delta);
+  const next = moveRelaySlotByIndex(visible, index, index + delta);
+  if (next !== null && hidden >= 0) next.splice(hidden, 0, 'official');
+  return next;
 }
 
 /** Moves `slot` to index 0 of `order`, or returns null if already first or missing. */
@@ -1712,6 +1725,7 @@ export function buildHostRelayChain(
   const policyMode: RelayRoutingMode = policy !== undefined ? policy.mode : 'priority';
   const rawOrder: string[] = [];
   const pushSlot = (slot: string): void => {
+    if (!PRO_RELAY && slot === 'official') return;
     if (!rawOrder.includes(slot)) rawOrder.push(slot);
   };
   if (policy !== undefined) {
@@ -1890,7 +1904,7 @@ export function classifyHostActiveRoute(
     : 'community';
   const activeSlot = tier;
   const matchedChain = chain.find((item: HostRelayChainItem): boolean => item.slot === activeSlot);
-  const isFailover = followsPriority && primarySlot !== null && primarySlot.slot !== activeSlot;
+  const isFailover = followsPriority && matchedChain !== undefined && primarySlot !== null && primarySlot.slot !== activeSlot;
   return {
     kind: tier,
     cloudRow: matchedCloud,
@@ -1958,7 +1972,7 @@ export function parseHostRelayRouteUi(
   route: HostRelayRoute | undefined,
   chain: ReadonlyArray<HostRelayChainItem>,
 ): HostRelayPreferenceUi {
-  if (route === undefined || route === 'follow') {
+  if (route === undefined || effectiveHostRelayPreference(route) === 'follow') {
     return { mode: 'follow', preferredSlot: null };
   }
   if (route === 'auto') {
@@ -1980,7 +1994,7 @@ export function parseHostRelayRouteUi(
   }
   const firstCloud = chain.find((item: HostRelayChainItem): boolean => item.kind === 'official')
     ?? chain.find((item: HostRelayChainItem): boolean => item.kind === 'community');
-  return { mode: 'prefer', preferredSlot: firstCloud !== undefined ? firstCloud.slot : 'official' };
+  return { mode: 'prefer', preferredSlot: firstCloud !== undefined ? firstCloud.slot : null };
 }
 
 /** Converts a host chain slot (`'official' | 'community' | 'own:<origin>'`) into a `HostRelayRoute`. */

@@ -549,13 +549,10 @@ const methods = [
   assert.ok(method, `ConnectionSettings.${name} exists`);
   return method[0];
 });
-const relayComboStrings = (lang) => (lang === 'zh-CN' ? {
-  routeBadgeOfficialRegion: '官方 · %s',
-  routeBadgeCommunityRegion: '公益 · %s',
-} : {
-  routeBadgeOfficialRegion: 'Official · %s',
-  routeBadgeCommunityRegion: 'Community · %s',
-});
+const comboSource = readFileSync(new URL('../main/ets/theme/RelayComboStrings.ets', import.meta.url), 'utf8');
+const relayComboStrings = new Function(
+  stripTypeScriptTypes(comboSource.replace(/^export /gm, '')) + '\nreturn relayComboStrings;',
+)();
 const pageFactory = new Function(
   'RELAY_URL',
   'safeOfficialRegionName',
@@ -617,6 +614,31 @@ function pageLogic(regionStore = setup().store) {
   view.regions = { rows: [], ownRows: [], preference: 'auto', relayOn: true };
   return view;
 }
+
+test('the relay picker and route badges use one official relay in both languages', () => {
+  for (const [language, label, badge] of [['en', 'Official relay', 'Official · %s'], ['zh-CN', '官方中继', '官方 · %s']]) {
+    const copy = relayComboStrings(language);
+    assert.equal(copy.communityTitle, label);
+    assert.equal(copy.pickerCommunitySection, label);
+    assert.equal(copy.routeBadgeCommunityRegion, badge);
+    assert.doesNotMatch(Object.values(copy).join('\n'), /\bpro\b|community|公益|社区/i);
+  }
+});
+
+test('the free picker excludes paid regions even when selected or in use', () => {
+  const view = pageLogic();
+  const paid = region('hk', { name: 'Hong Kong', group: 'official' });
+  const free = region('sg', { name: 'Singapore', group: 'community' });
+  view.store.hosts = [{ id: 'host', connection: 'relay', relayOrigin: paid.origin }];
+  view.regions.rows = [paid, free];
+  view.regions.preference = 'official:hk';
+  assert.deepEqual(view.officialRegionRows().map(row => row.id), ['sg']);
+  assert.equal(view.effectiveOfficialPreference(), 'auto');
+  assert.equal(view.selectedOfficialSummary(), 'Automatic');
+  assert.equal(view.reachLabel({ id: 'host', connection: 'relay', relayOrigin: free.origin }), 'Official · Singapore');
+  view.regions.rows = [paid, region('main', { origin: main, state: 'fallback' })];
+  assert.deepEqual(view.officialRegionRows().map(row => row.id), ['main']);
+});
 
 test('node row identity changes for timing, failure, selection, usage and language', () => {
   const view = pageLogic();

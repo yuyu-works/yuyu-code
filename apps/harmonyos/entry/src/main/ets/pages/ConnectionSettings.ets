@@ -15,7 +15,7 @@ import {
   officialPreferenceSummary,
   officialRegionsForPicker,
   OwnRelayEndpoint,
-  regionGroupOf,
+  PRO_RELAY,
   RELAY_URL,
   resolveGlobalOfficialPreference,
   safeOfficialRegionName,
@@ -61,7 +61,7 @@ export struct ConnectionSettings {
   }
 
   private effectiveOfficialPreference(): string {
-    return resolveGlobalOfficialPreference(this.regions.preference);
+    return resolveGlobalOfficialPreference(this.regions.preference, this.regions.rows);
   }
 
   private officialRegionRows(): RelayRegionRow[] {
@@ -115,7 +115,6 @@ export struct ConnectionSettings {
   }
 
   private reachLabel(host: HostSummary): string {
-    const combo = relayComboStrings(this.strings.language);
     if (host.connection === 'direct') {
       return this.strings.connLan;
     }
@@ -148,10 +147,7 @@ export struct ConnectionSettings {
         }
         for (const row of this.regions.rows) {
           if (row.state !== 'own' && row.origin === origin) {
-            const tmpl = row.group === 'community'
-              ? combo.routeBadgeCommunityRegion
-              : this.strings.hostsRouteOfficialRegionBadge;
-            return tmpl.replace('%s', this.regionName(row));
+            return this.strings.hostsRouteOfficialRegionBadge.replace('%s', this.regionName(row));
           }
         }
       }
@@ -310,57 +306,60 @@ export struct ConnectionSettings {
 
             if (this.regions.relayOn) {
               this.DesktopNodes();
-              Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
             }
-            // Compact summary row for official relay region preference (taps into pure-official modal).
-            Row({ space: 12 }) {
-              Stack() {
-                YuyuIcon({
-                  icon: 'globe',
-                  iconSize: 19,
-                  tint: this.regions.relayOn ? this.palette.iconInk : this.palette.disabled,
-                });
+            if (PRO_RELAY || this.officialRegionRows().length > 1 || this.regions.rdNodes.length > 0) {
+              if (this.regions.relayOn) {
+                Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
               }
-              .width(24);
-              Text(this.strings.connOfficialRegionRow)
-                .fontSize(scaledFont(15.5, this.store.textSizeIndex))
-                .fontColor(this.regions.relayOn ? this.palette.ink : this.palette.disabled)
-                .maxLines(1)
-                .layoutWeight(1);
-              Row({ space: 5 }) {
-                if (this.regions.measuring && this.regions.relayOn) {
-                  TurnDots({
-                    color: this.palette.control,
-                    dotGridSize: 12,
-                    reduceMotion: this.store.reduceMotion,
+              Row({ space: 12 }) {
+                Stack() {
+                  YuyuIcon({
+                    icon: 'globe',
+                    iconSize: 19,
+                    tint: this.regions.relayOn ? this.palette.iconInk : this.palette.disabled,
                   });
                 }
-                Text(this.selectedOfficialSummary())
-                  .fontSize(scaledFont(14, this.store.textSizeIndex))
-                  .fontColor(this.regions.relayOn ? this.palette.ink2 : this.palette.disabled)
+                .width(24);
+                Text(this.strings.connOfficialRegionRow)
+                  .fontSize(scaledFont(15.5, this.store.textSizeIndex))
+                  .fontColor(this.regions.relayOn ? this.palette.ink : this.palette.disabled)
                   .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis });
-                YuyuIcon({
-                  icon: 'chevron-right',
-                  iconSize: 15,
-                  tint: this.regions.relayOn ? this.palette.faint : this.palette.disabled,
-                });
+                  .layoutWeight(1);
+                Row({ space: 5 }) {
+                  if (this.regions.measuring && this.regions.relayOn) {
+                    TurnDots({
+                      color: this.palette.control,
+                      dotGridSize: 12,
+                      reduceMotion: this.store.reduceMotion,
+                    });
+                  }
+                  Text(this.selectedOfficialSummary())
+                    .fontSize(scaledFont(14, this.store.textSizeIndex))
+                    .fontColor(this.regions.relayOn ? this.palette.ink2 : this.palette.disabled)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis });
+                  YuyuIcon({
+                    icon: 'chevron-right',
+                    iconSize: 15,
+                    tint: this.regions.relayOn ? this.palette.faint : this.palette.disabled,
+                  });
+                }
+                .alignItems(VerticalAlign.Center);
               }
-              .alignItems(VerticalAlign.Center);
+              .width('100%')
+              .padding({ left: 14, right: 14, top: 13, bottom: 13 })
+              .opacity(this.regions.relayOn ? 1 : 0.6)
+              .enabled(this.regions.relayOn)
+              .stateStyles({
+                pressed: { .backgroundColor(this.palette.hover) },
+                normal: { .backgroundColor(Color.Transparent) },
+              })
+              .onClick(() => {
+                if (this.isOfficialEnabled()) {
+                  this.pickerOpen = true;
+                }
+              });
             }
-            .width('100%')
-            .padding({ left: 14, right: 14, top: 13, bottom: 13 })
-            .opacity(this.regions.relayOn ? 1 : 0.6)
-            .enabled(this.regions.relayOn)
-            .stateStyles({
-              pressed: { .backgroundColor(this.palette.hover) },
-              normal: { .backgroundColor(Color.Transparent) },
-            })
-            .onClick(() => {
-              if (this.isOfficialEnabled()) {
-                this.pickerOpen = true;
-              }
-            });
           }
         }
         .groupCard();
@@ -572,8 +571,7 @@ export struct ConnectionSettings {
           }
           .groupCard();
 
-          // Official Relay (Pro) group
-          if (this.groupedPickerRows().official.length > 0) {
+          if (PRO_RELAY && this.groupedPickerRows().official.length > 0) {
             Column({ space: 6 }) {
               Row({ space: 6 }) {
                 Text(relayComboStrings(this.strings.language).pickerOfficialSection)
@@ -608,7 +606,7 @@ export struct ConnectionSettings {
             .width('100%');
           }
 
-          // Community Sponsored Pool group (+ main fallback)
+          // The free official relay includes the main fallback.
           if (this.groupedPickerRows().community.length > 0) {
             Column({ space: 6 }) {
               Row({ space: 6 }) {
