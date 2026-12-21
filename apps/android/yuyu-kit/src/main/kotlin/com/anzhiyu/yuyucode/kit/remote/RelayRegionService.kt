@@ -3122,20 +3122,23 @@ class RelayRegionService(
             }
 
             differs = mutex.withLock {
-                var changed = false
-                val now = nowMs()
-                for ((region, rtt) in results) {
-                    measuring.remove(region.origin)
-                    if (times[region.origin]?.rtt != rtt) changed = true
-                    times[region.origin] = TimedSample(rtt = rtt, atMs = now)
-                    val id = regionIdForStatsLocked(region.origin)
-                    if (id != null && rtt != null) {
-                        saved.stats.sample(id, rtt, now, zone)
+                try {
+                    var changed = false
+                    val now = nowMs()
+                    for ((region, rtt) in results) {
+                        if (times[region.origin]?.rtt != rtt) changed = true
+                        times[region.origin] = TimedSample(rtt = rtt, atMs = now)
+                        val id = regionIdForStatsLocked(region.origin)
+                        if (id != null && rtt != null) {
+                            saved.stats.sample(id, rtt, now, zone)
+                        }
                     }
+                    saveLocked()
+                    changed
+                } finally {
+                    for (r in due) measuring.remove(r.origin)
+                    cleared = true
                 }
-                cleared = true
-                saveLocked()
-                changed
             }
         } finally {
             if (!cleared) {
@@ -3190,15 +3193,20 @@ class RelayRegionService(
             }
 
             differs = mutex.withLock {
-                var changed = false
-                val now = nowMs()
-                for ((origin, rtt) in results) {
-                    measuringOwn.remove(origin)
-                    if (ownTimes[origin]?.rtt != rtt) changed = true
-                    ownTimes[origin] = TimedSample(rtt = rtt, atMs = now)
+                try {
+                    var changed = false
+                    val now = nowMs()
+                    for ((origin, rtt) in results) {
+                        if (ownTimes[origin]?.rtt != rtt) changed = true
+                        ownTimes[origin] = TimedSample(rtt = rtt, atMs = now)
+                    }
+                    changed
+                } finally {
+                    for (ep in due) {
+                        measuringOwn.remove(Relay.origin(ep.url) ?: ep.url)
+                    }
+                    cleared = true
                 }
-                cleared = true
-                changed
             }
         } finally {
             if (!cleared) {
