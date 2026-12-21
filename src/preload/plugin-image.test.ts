@@ -88,6 +88,9 @@ function findChromium(): string | null {
         ? [
             'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
             'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+            process.env.LOCALAPPDATA
+              ? join(process.env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe')
+              : undefined,
             'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
             'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
           ]
@@ -144,7 +147,6 @@ class HeadlessDecoder {
   private socket: WebSocket | null = null
   private nextId = 1
   private readonly pending = new Map<number, CdpPending>()
-  private readonly crashedTargets = new Set<string>()
   private readonly crashWaiters = new Map<string, () => void>()
 
   constructor(
@@ -165,7 +167,12 @@ class HeadlessDecoder {
   }
 
   private async ensureStarted(): Promise<void> {
-    if (this.child && this.child.exitCode === null && this.socket?.readyState === WebSocket.OPEN) {
+    if (
+      this.child &&
+      this.child.exitCode === null &&
+      this.child.signalCode === null &&
+      this.socket?.readyState === WebSocket.OPEN
+    ) {
       return
     }
     await this.stop()
@@ -253,7 +260,6 @@ class HeadlessDecoder {
         error?: { message?: string }
       }
       if (payload.method === 'Target.targetCrashed' && payload.params?.targetId) {
-        this.crashedTargets.add(payload.params.targetId)
         this.crashWaiters.get(payload.params.targetId)?.()
         return
       }
@@ -371,7 +377,6 @@ class HeadlessDecoder {
       return null
     } finally {
       this.crashWaiters.delete(targetId)
-      this.crashedTargets.delete(targetId)
       if (this.socket?.readyState === WebSocket.OPEN) {
         await this.cdp('Target.closeTarget', { targetId }).catch(() => {})
       }
@@ -390,17 +395,23 @@ class HeadlessDecoder {
     }
     const child = this.child
     this.child = null
-    if (child && child.exitCode === null) {
-      const exited = new Promise<void>((resolveExit) => child.once('exit', () => resolveExit()))
-      try {
-        child.kill('SIGKILL')
-      } catch {
-        // Process already exited.
-      }
-      await Promise.race([
-        exited,
-        new Promise<void>((resolveWait) => setTimeout(resolveWait, 3000)),
-      ])
+    if (child && child.exitCode === null && child.signalCode === null) {
+      await new Promise<void>((resolveWait) => {
+        const finish = () => {
+          clearTimeout(timer)
+          resolveWait()
+        }
+        const timer = setTimeout(() => {
+          child.off('exit', finish)
+          resolveWait()
+        }, 3000)
+        child.once('exit', finish)
+        try {
+          child.kill('SIGKILL')
+        } catch {
+          // Process already exited.
+        }
+      })
     }
     const dir = this.userDataDir
     this.userDataDir = null
