@@ -4,6 +4,7 @@
 
 import { LengthMetricsUnit } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
+import { util } from '@kit.ArkTS';
 import { image } from '@kit.ImageKit';
 import { HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
 import {
@@ -18,7 +19,6 @@ import {
   botStatusToFigureState,
   botTurnDotChaseOpacity,
   resolveBotAvatarPreset,
-  utf8Decode,
 } from '@yuyu/kit';
 import type {
   BotAvatar,
@@ -53,7 +53,8 @@ function botFigureLibrary(context: common.Context | undefined): BotFigureLibrary
   if (figureLibraryRead || context === undefined) return figureLibrary;
   figureLibraryRead = true;
   try {
-    figureLibrary = BotFigureLibrary.parse(utf8Decode(context.resourceManager.getRawFileContentSync('bot-figures.json')));
+    const bytes = context.resourceManager.getRawFileContentSync('bot-figures.json');
+    figureLibrary = BotFigureLibrary.parse(util.TextDecoder.create('utf-8').decodeToString(bytes));
   } catch (error) {
     figureLibrary = null;
   }
