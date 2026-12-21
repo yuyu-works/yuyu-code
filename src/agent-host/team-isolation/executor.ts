@@ -47,6 +47,7 @@ import { PiRpc } from '../pi/rpc'
 import {
   createIsolatedTeamWorktree,
   inspectIsolatedWorktree,
+  removeIsolatedDirectory,
   stageApprovedTeamSkills,
   validateApprovedTeamPrompts,
   validateApprovedTeamSkills,
@@ -976,7 +977,7 @@ export class TeamIsolationExecutor {
     ) {
       throw new HostError('conflict', 'Stop the isolated run before cleaning up its worktree.')
     }
-    await rm(live.runDir, { recursive: true, force: true })
+    await removeIsolatedDirectory(live.runDir)
     live.worktreePreserved = false
     live.updatedAt = this.now()
     this.emitRunChanged(live)

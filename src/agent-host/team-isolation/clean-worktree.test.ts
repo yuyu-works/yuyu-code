@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { mkdir, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { tempFolder } from '../testing/temp'
@@ -7,6 +7,7 @@ import {
   createIsolatedTeamWorktree,
   inspectIsolatedWorktree,
   normalizeGitRemoteUrl,
+  removeIsolatedDirectory,
   sha256Hex,
   validateApprovedTeamPrompts,
   validateApprovedTeamSkills,
@@ -232,6 +233,9 @@ describe('clean-worktree resource validation', () => {
         attempt: 1,
       }),
     ).rejects.toThrow(/symlink/i)
+
+    // Creation-failure rollback must cleanly remove the partial workspace even for non-root users.
+    await expect(stat(dst)).rejects.toThrow()
   })
 
   it('fails closed in inspectIsolatedWorktree if .git/config or .git/hooks was tampered', async () => {
@@ -253,12 +257,11 @@ describe('clean-worktree resource validation', () => {
       attempt: 1,
     })
 
-    // Tamper with .git/config to inject core.fsmonitor -> inspect MUST fail closed!
-    await writeFile(
-      path.join(dst, '.git', 'config'),
-      '[core]\n\tfsmonitor = /tmp/evil.sh\n',
-      'utf8',
-    )
+    // Simulate tampering on the host fixture (restoring write bits first so non-root runs reach
+    // the integrity check instead of failing on fixture setup).
+    const configPath = path.join(dst, '.git', 'config')
+    await chmod(configPath, 0o644)
+    await writeFile(configPath, '[core]\n\tfsmonitor = /tmp/evil.sh\n', 'utf8')
     await expect(
       inspectIsolatedWorktree({
         runId: 'run-integrity',
@@ -267,5 +270,104 @@ describe('clean-worktree resource validation', () => {
         baseCommit,
       }),
     ).rejects.toThrow(/integrity|tamper|config/i)
+
+    // Also verify unexpected files in .git/hooks fail closed.
+    const dst2 = path.join(root, 'dst2')
+    const prepared2 = await createIsolatedTeamWorktree({
+      sourceRepoRoot: src,
+      baseCommit,
+      workspacePath: dst2,
+      taskId: 'task-integrity-hooks',
+      attempt: 1,
+    })
+    const hooksDir = path.join(dst2, '.git', 'hooks')
+    await chmod(hooksDir, 0o755)
+    await writeFile(path.join(hooksDir, 'post-checkout'), '#!/bin/sh\n', 'utf8')
+    await expect(
+      inspectIsolatedWorktree({
+        runId: 'run-integrity-hooks',
+        workspacePath: dst2,
+        branch: prepared2.branch,
+        baseCommit,
+      }),
+    ).rejects.toThrow(/hooks/i)
+
+    // Unexpected files in .git/info must also fail closed.
+    const dst3 = path.join(root, 'dst3')
+    const prepared3 = await createIsolatedTeamWorktree({
+      sourceRepoRoot: src,
+      baseCommit,
+      workspacePath: dst3,
+      taskId: 'task-integrity-info',
+      attempt: 1,
+    })
+    const infoDir = path.join(dst3, '.git', 'info')
+    await chmod(infoDir, 0o755)
+    await writeFile(path.join(infoDir, 'attributes'), '* filter=evil\n', 'utf8')
+    await expect(
+      inspectIsolatedWorktree({
+        runId: 'run-integrity-info',
+        workspacePath: dst3,
+        branch: prepared3.branch,
+        baseCommit,
+      }),
+    ).rejects.toThrow(/info/i)
+  })
+
+  it('allows non-root host cleanup of completed worktrees without leftover template files', async () => {
+    const root = await tempFolder('team-wt-cleanup-')
+    const src = path.join(root, 'src')
+    const dst = path.join(root, 'dst')
+    await mkdir(src, { recursive: true })
+    await gitRun(['init', '-b', 'main'], src)
+    await writeFile(path.join(src, 'app.txt'), 'ok\n', 'utf8')
+    await gitRun(['add', 'app.txt'], src)
+    await gitRun(['commit', '-m', 'base'], src)
+    const baseCommit = await gitRun(['rev-parse', 'HEAD'], src)
+
+    const prepared = await createIsolatedTeamWorktree({
+      sourceRepoRoot: src,
+      baseCommit,
+      workspacePath: dst,
+      taskId: 'task-cleanup',
+      attempt: 1,
+    })
+
+    // .git/info should be clean (no default template files blocking unprivileged rm).
+    expect(await readdir(path.join(dst, '.git', 'info'))).toEqual([])
+    const inspection = await inspectIsolatedWorktree({
+      runId: 'run-cleanup',
+      workspacePath: dst,
+      branch: prepared.branch,
+      baseCommit,
+    })
+    expect(inspection.exists).toBe(true)
+
+    await rm(dst, { recursive: true, force: true })
+    await expect(stat(dst)).rejects.toThrow()
+
+    // removeIsolatedDirectory must also delete worktrees containing non-empty read-only subdirs
+    // without following symlinks to external files.
+    const dstRo = path.join(root, 'dst-ro')
+    const externalFile = path.join(root, 'external.txt')
+    await writeFile(externalFile, 'keep-me\n', { encoding: 'utf8', mode: 0o444 })
+    await chmod(externalFile, 0o444)
+    await createIsolatedTeamWorktree({
+      sourceRepoRoot: src,
+      baseCommit,
+      workspacePath: dstRo,
+      taskId: 'task-cleanup-ro',
+      attempt: 1,
+    })
+    const roDir = path.join(dstRo, 'locked-dir')
+    await mkdir(roDir, { recursive: true, mode: 0o755 })
+    await writeFile(path.join(roDir, 'nested.txt'), 'locked\n', { encoding: 'utf8', mode: 0o444 })
+    await symlink(externalFile, path.join(roDir, 'ext-link'))
+    await chmod(roDir, 0o555)
+
+    await removeIsolatedDirectory(dstRo)
+    await expect(stat(dstRo)).rejects.toThrow()
+    const extStat = await stat(externalFile)
+    expect(extStat.mode & 0o777).toBe(0o444)
   })
 })

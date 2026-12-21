@@ -1502,8 +1502,20 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
   it('prevents startRun/revoke race leaks and serializes concurrent emergencyStop + revoke', async () => {
     const h = await setupHarness({ userChoice: 'commands' })
 
-    // 1. Fire revoke concurrently while startRun is still preparing (git export / bridge setup).
+    // 1. Wait until startRun has registered the run in 'preparing' (after previewManifest), then
+    //    fire revoke while git export / bridge / sandbox setup is still in flight.
     const startP = h.executor.startRun(h.startParams)
+    let preparingRunId: string | null = null
+    for (let i = 0; i < 400; i++) {
+      const registered = h.executor.listRuns().find((r) => r.status === 'preparing')
+      if (registered) {
+        preparingRunId = registered.runId
+        break
+      }
+      await new Promise((r) => setTimeout(r, 5))
+    }
+    expect(preparingRunId).toBeTruthy()
+
     const revokeP = h.executor.revoke(
       {
         teamId: h.startParams.scope.teamId,
@@ -1515,10 +1527,20 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
     const [startOutcome, revokeRes] = await Promise.allSettled([startP, revokeP])
     expect(startOutcome.status).toBe('rejected')
     expect(revokeRes.status).toBe('fulfilled')
-    // No active running sandboxes may survive.
-    for (const r of h.executor.listRuns()) {
-      expect(['revoked', 'failed', 'stopped']).toContain(r.status)
+    if (revokeRes.status === 'fulfilled') {
+      expect(revokeRes.value.revokedRunIds).toEqual([preparingRunId])
+      expect(revokeRes.value.verifiedDead).toBe(true)
     }
+    expect(h.executor.getRun(preparingRunId!)?.status).toBe('revoked')
+    const egressSockPath = path.join(
+      h.root,
+      'isolation-root',
+      'runs',
+      preparingRunId!,
+      'egress',
+      'api.sock',
+    )
+    await expect(stat(egressSockPath)).rejects.toThrow()
 
     // 2. Concurrent emergencyStop + revoke on a fresh run serializes cleanly to 'revoked'.
     const h2 = await setupHarness({ userChoice: 'commands' })

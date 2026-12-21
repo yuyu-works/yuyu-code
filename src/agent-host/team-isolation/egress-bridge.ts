@@ -4,9 +4,10 @@
 // 1. Per-run cryptographic bridge token authentication (timing-safe), blocking child shell tools.
 // 2. Single-origin pinning: never acts as an open/CONNECT proxy, ignores Host overrides.
 // 3. Normalized path-prefix and dot-segment / traversal validation.
-// 4. DNS-rebinding & SSRF defense: validates EVERY returned DNS address against default deny
-//    ranges (metadata 169.254.0.0/16, link-local fe80::/10, multicast, unspecified, IPv4-mapped
-//    IPv6 equivalents, and non-explicit loopback 127.0.0.0/8 / ::1) plus optional CIDR allowlist.
+// 4. DNS-rebinding & SSRF defense: validates EVERY returned DNS address; denies private IPv4 and
+//    IPv6 ULA/site-local by default unless matched by allowedCidrs, and unconditionally blocks
+//    always-prohibited ranges (metadata 169.254.0.0/16, link-local fe80::/10, multicast,
+//    unspecified, legacy embedded/IPv4-mapped IPv6 equivalents, and non-explicit loopback).
 // 5. Redirect blocking (3xx responses never redirect to disallowed hosts).
 // 6. Header hygiene (strips cookie, x-forwarded-*, forwarded, via) and bounded response size.
 // 7. Host-side injection of the member's own local intranet API credential (never inside sandbox).
@@ -73,7 +74,10 @@ export interface TeamEgressBridgeOptions {
   localApiKey?: string | null
   /** Optional static custom headers configured for the member's intranet endpoint. */
   customHeaders?: Readonly<Record<string, string>>
-  /** Optional policy CIDR allowlist applied to every resolved IP address. */
+  /**
+   * Optional policy CIDR allowlist applied to every resolved IP address. Private IPv4 and IPv6
+   * ULA addresses are denied by default unless matched here; always-prohibited ranges still win.
+   */
   allowedCidrs?: readonly string[]
   /** Optional resolved-IP validator applied to every DNS-resolved address. */
   allowResolvedIp?: (ip: string) => boolean
@@ -203,12 +207,40 @@ function isLoopbackIp(ip: ParsedIp): boolean {
   return ip.v6 === 1n
 }
 
+function isPrivateInternalIp(ip: ParsedIp): boolean {
+  if (ip.family === 4) {
+    const first = (ip.v4! >>> 24) & 0xff
+    const second = (ip.v4! >>> 16) & 0xff
+    // 10.0.0.0/8 (RFC 1918)
+    if (first === 10) return true
+    // 100.64.0.0/10 (RFC 6598 shared address space / CGNAT)
+    if (first === 100 && second >= 64 && second <= 127) return true
+    // 172.16.0.0/12 (RFC 1918)
+    if (first === 172 && second >= 16 && second <= 31) return true
+    // 192.168.0.0/16 (RFC 1918)
+    if (first === 192 && second === 168) return true
+    // 198.18.0.0/15 (RFC 2544 benchmarking / internal lab)
+    if (first === 198 && (second === 18 || second === 19)) return true
+    return false
+  }
+  const v6 = ip.v6!
+  // fc00::/7 (RFC 4193 IPv6 Unique Local Addresses)
+  if (v6 >> 121n === 0x7en) return true
+  // fec0::/10 (deprecated IPv6 site-local)
+  if (v6 >> 118n === 0x3fbn) return true
+  return false
+}
+
 /**
  * Default fail-closed IP check for resolved egress addresses:
  * - Unconditionally blocks unspecified, cloud metadata / IPv4 link-local (169.254.0.0/16),
- *   IPv6 link-local (fe80::/10), multicast, and reserved ranges (including IPv4-mapped IPv6).
+ *   IPv6 link-local (fe80::/10), multicast, reserved, and legacy embedded-IPv4 ranges (including
+ *   IPv4-mapped IPv6), regardless of `allowedCidrs`.
  * - Blocks loopback (127.0.0.0/8, ::1) unless the policy-approved endpoint hostname itself is
  *   that exact explicit loopback IP literal.
+ * - Blocks private IPv4 (RFC 1918, CGNAT, benchmarking) and IPv6 ULA/site-local by default when
+ *   `allowedCidrs` is omitted or empty; teams with intranet endpoints must explicitly authorize
+ *   the target CIDR(s) via `allowedCidrs`.
  */
 export function isAllowedResolvedEgressIp(
   rawIp: string,
@@ -234,6 +266,10 @@ export function isAllowedResolvedEgressIp(
     const v6 = ip.v6!
     // ::/128 unspecified
     if (v6 === 0n) return false
+    // Deprecated IPv4-compatible IPv6 (::/96 excluding :: and ::1)
+    if (v6 > 1n && v6 <= 0xffffffffn) return false
+    // IPv4-translated IPv6 (::ffff:0:0:0/96)
+    if (v6 >> 32n === 0xffff_0000n) return false
     // fe80::/10 link-local
     if (v6 >> 118n === 0x3fan) return false
     // ff00::/8 multicast
@@ -255,6 +291,8 @@ export function isAllowedResolvedEgressIp(
   if (options.allowedCidrs && options.allowedCidrs.length > 0) {
     const inCidr = options.allowedCidrs.some((cidr) => ipMatchesCidr(ip.canonical, cidr))
     if (!inCidr) return false
+  } else if (isPrivateInternalIp(ip)) {
+    return false
   }
 
   if (options.customCheck && !options.customCheck(ip.canonical)) {

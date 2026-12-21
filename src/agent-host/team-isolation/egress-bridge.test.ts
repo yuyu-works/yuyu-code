@@ -3,7 +3,13 @@ import net from 'node:net'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { tempFolder } from '../testing/temp'
-import { BRIDGE_TOKEN_HEADER, startTeamEgressBridge, type TeamEgressBridge } from './egress-bridge'
+import {
+  BRIDGE_TOKEN_HEADER,
+  isAllowedResolvedEgressIp,
+  parseCanonicalIp,
+  startTeamEgressBridge,
+  type TeamEgressBridge,
+} from './egress-bridge'
 
 interface TestHttpResult {
   status: number
@@ -219,11 +225,11 @@ describe('team egress bridge', () => {
       { label: 'loopback-v6', ips: ['::1'] },
       { label: 'ipv4-mapped-loopback', ips: ['::ffff:127.0.0.1'] },
       { label: 'ipv4-mapped-metadata', ips: ['::ffff:169.254.169.254'] },
-      { label: 'multi-record-second-poisoned', ips: ['10.0.1.50', '169.254.169.254'] },
+      { label: 'multi-record-second-poisoned', ips: ['93.184.216.34', '169.254.169.254'] },
     ]
 
-    for (const tc of poisonedCases) {
-      const sock = path.join(dir, `${tc.label}.sock`)
+    for (const [idx, tc] of poisonedCases.entries()) {
+      const sock = path.join(dir, `r${idx}.sock`)
       const bridge = await startTeamEgressBridge({
         socketPath: sock,
         targetBaseUrl: `http://llm.corp.internal:${port}/v1`,
@@ -231,7 +237,7 @@ describe('team egress bridge', () => {
         authKind: 'bearer',
         localApiKey: 'secret-never-sent-to-rebound-ip',
         resolveHostAll: async () => tc.ips,
-      } as never)
+      })
       cleanups.push(() => bridge.close())
 
       const resp = await udsRequest(sock, {
@@ -278,5 +284,144 @@ describe('team egress bridge', () => {
         headers: { [BRIDGE_TOKEN_HEADER]: token },
       }),
     ).rejects.toThrow()
+  })
+
+  it('blocks private IPv4 and IPv6 ULA addresses by default and enforces allowedApiCidrs with prohibited-range priority', async () => {
+    const privateAndUla = [
+      '10.0.1.50',
+      '172.16.0.5',
+      '192.168.1.10',
+      '100.64.0.1',
+      '198.18.0.1',
+      'fd00::1',
+      'fc00::1',
+      'fec0::1',
+      '::ffff:10.0.1.50',
+      '::ffff:172.16.0.5',
+      '::ffff:192.168.1.10',
+      '::10.0.1.50',
+    ]
+
+    // Default (omitted allowedCidrs) and empty allowedCidrs MUST deny all private/ULA/mapped ranges,
+    // even when given as an explicit literal private IP, while still allowing global unicast IPs.
+    for (const ip of privateAndUla) {
+      expect(
+        isAllowedResolvedEgressIp(ip, { explicitLiteralIp: null }),
+        `omitted allowedCidrs must deny ${ip}`,
+      ).toBe(false)
+      expect(
+        isAllowedResolvedEgressIp(ip, { explicitLiteralIp: null, allowedCidrs: [] }),
+        `empty allowedCidrs must deny ${ip}`,
+      ).toBe(false)
+    }
+    expect(
+      isAllowedResolvedEgressIp('10.0.1.50', {
+        explicitLiteralIp: parseCanonicalIp('10.0.1.50'),
+      }),
+    ).toBe(false)
+    expect(isAllowedResolvedEgressIp('93.184.216.34', { explicitLiteralIp: null })).toBe(true)
+    expect(
+      isAllowedResolvedEgressIp('2606:4700:4700::1111', {
+        explicitLiteralIp: null,
+        allowedCidrs: [],
+      }),
+    ).toBe(true)
+
+    // Explicit CIDR authorization allows only matching ranges (including mapped IPv4) and rejects others.
+    const allowedCidrs = ['10.0.1.0/24', 'fd12:3456::/32']
+    expect(isAllowedResolvedEgressIp('10.0.1.50', { explicitLiteralIp: null, allowedCidrs })).toBe(
+      true,
+    )
+    expect(
+      isAllowedResolvedEgressIp('::ffff:10.0.1.50', { explicitLiteralIp: null, allowedCidrs }),
+    ).toBe(true)
+    expect(
+      isAllowedResolvedEgressIp('fd12:3456::1', { explicitLiteralIp: null, allowedCidrs }),
+    ).toBe(true)
+    expect(isAllowedResolvedEgressIp('10.0.2.50', { explicitLiteralIp: null, allowedCidrs })).toBe(
+      false,
+    )
+    expect(
+      isAllowedResolvedEgressIp('192.168.1.10', { explicitLiteralIp: null, allowedCidrs }),
+    ).toBe(false)
+    expect(
+      isAllowedResolvedEgressIp('::ffff:192.168.1.10', { explicitLiteralIp: null, allowedCidrs }),
+    ).toBe(false)
+    expect(isAllowedResolvedEgressIp('fd99::1', { explicitLiteralIp: null, allowedCidrs })).toBe(
+      false,
+    )
+
+    // Always-prohibited ranges retain priority even under overly broad CIDR entries.
+    const overlyBroad = [
+      '0.0.0.0/0',
+      '::/0',
+      '169.254.0.0/16',
+      'fe80::/10',
+      '127.0.0.0/8',
+      '::1/128',
+    ]
+    for (const denied of [
+      '169.254.169.254',
+      '::ffff:169.254.169.254',
+      'fe80::1',
+      '127.0.0.1',
+      '::1',
+      '::ffff:127.0.0.1',
+      '0.0.0.0',
+      '224.0.0.1',
+    ]) {
+      expect(
+        isAllowedResolvedEgressIp(denied, { explicitLiteralIp: null, allowedCidrs: overlyBroad }),
+        `prohibited ${denied} must stay denied even with broad CIDRs`,
+      ).toBe(false)
+    }
+
+    // End-to-end bridge check: private-only DNS results fail closed when allowedCidrs is omitted,
+    // empty, or does not cover every returned record.
+    const dir = await tempFolder('te-priv-')
+    const token = 'bridge-token-private-0123456789abcdef'
+    const cases: { label: string; ips: string[]; allowedCidrs?: string[] }[] = [
+      { label: 'private-omitted', ips: ['10.0.1.50'] },
+      { label: 'private-empty', ips: ['10.0.1.50'], allowedCidrs: [] },
+      { label: 'ula-omitted', ips: ['fd12:3456::1'] },
+      { label: 'mapped-private-omitted', ips: ['::ffff:192.168.1.10'] },
+      { label: 'private-multi-omitted', ips: ['10.0.1.50', '192.168.1.10'] },
+      { label: 'public-and-private-omitted', ips: ['93.184.216.34', '10.0.1.50'] },
+      {
+        label: 'mixed-cidr-second-unauthorized',
+        ips: ['10.0.1.50', '192.168.1.10'],
+        allowedCidrs: ['10.0.1.0/24'],
+      },
+      {
+        label: 'mixed-cidr-mapped-unauthorized',
+        ips: ['10.0.1.50', '::ffff:192.168.1.10'],
+        allowedCidrs: ['10.0.1.0/24'],
+      },
+      {
+        label: 'mixed-cidr-public-unauthorized',
+        ips: ['10.0.1.50', '93.184.216.34'],
+        allowedCidrs: ['10.0.1.0/24'],
+      },
+    ]
+
+    for (const [idx, tc] of cases.entries()) {
+      const sock = path.join(dir, `p${idx}.sock`)
+      const bridge = await startTeamEgressBridge({
+        socketPath: sock,
+        targetBaseUrl: 'http://llm.corp.internal:11434/v1',
+        bridgeToken: token,
+        authKind: 'bearer',
+        localApiKey: 'secret-never-sent-to-unauthorized-private-ip',
+        allowedCidrs: tc.allowedCidrs,
+        resolveHostAll: async () => tc.ips,
+      })
+      cleanups.push(() => bridge.close())
+
+      const resp = await udsRequest(sock, {
+        path: '/v1/chat/completions',
+        headers: { [BRIDGE_TOKEN_HEADER]: token },
+      })
+      expect(resp.status, `expected 403 for ${tc.label}`).toBe(403)
+    }
   })
 })

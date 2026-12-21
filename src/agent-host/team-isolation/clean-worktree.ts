@@ -531,6 +531,43 @@ async function assertNoEscapingSymlinks(workspacePath: string): Promise<void> {
 }
 
 /**
+ * Removes an isolated run or worktree directory on the host even if subdirectories or files inside
+ * have read-only permissions (e.g., locked `.git` metadata or read-only build artifacts).
+ * Never follows symlinks when restoring owner write bits.
+ */
+export async function removeIsolatedDirectory(targetPath: string): Promise<void> {
+  const rootInfo = await lstat(targetPath).catch(() => null)
+  if (!rootInfo) return
+  if (rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) {
+    await rm(targetPath, { force: true })
+    return
+  }
+
+  const queue: string[] = [targetPath]
+  while (queue.length > 0) {
+    const current = queue.shift()!
+    const currentInfo = await lstat(current).catch(() => null)
+    if (!currentInfo || currentInfo.isSymbolicLink() || !currentInfo.isDirectory()) continue
+    if ((currentInfo.mode & 0o700) !== 0o700) {
+      await chmod(current, 0o700)
+    }
+    const entries = await readdir(current)
+    for (const name of entries) {
+      const full = path.join(current, name)
+      const entryInfo = await lstat(full).catch(() => null)
+      if (!entryInfo || entryInfo.isSymbolicLink()) continue
+      if (entryInfo.isDirectory()) {
+        queue.push(full)
+      } else if (entryInfo.isFile() && (entryInfo.mode & 0o200) === 0) {
+        await chmod(full, 0o600)
+      }
+    }
+  }
+
+  await rm(targetPath, { recursive: true, force: true })
+}
+
+/**
  * Creates a standalone isolated Git repository at `workspacePath` checked out to `baseCommit` on
  * a unique attempt branch (`team/<task>/attempt-<attempt>`).
  *
@@ -581,8 +618,8 @@ export async function createIsolatedTeamWorktree(input: {
     await mkdir(hooksDir, { recursive: true, mode: 0o555 })
     await chmod(hooksDir, 0o555)
 
-    await mkdir(infoDir, { recursive: true, mode: 0o755 })
-    await rm(path.join(infoDir, 'attributes'), { force: true })
+    await rm(infoDir, { recursive: true, force: true })
+    await mkdir(infoDir, { recursive: true, mode: 0o555 })
     await chmod(infoDir, 0o555)
 
     await writeFile(configPath, ISOLATED_GIT_CONFIG_CONTENT, { encoding: 'utf8', mode: 0o444 })
@@ -647,7 +684,7 @@ export async function createIsolatedTeamWorktree(input: {
       gitConfigSha256: ISOLATED_GIT_CONFIG_SHA256,
     }
   } catch (error) {
-    await rm(input.workspacePath, { recursive: true, force: true }).catch(() => {})
+    await removeIsolatedDirectory(input.workspacePath).catch(() => {})
     throw error
   }
 }
@@ -695,10 +732,17 @@ export async function verifyIsolatedWorktreeGitIntegrity(
     )
   }
 
-  const infoAttr = await lstat(path.join(dotGit, 'info', 'attributes')).catch(() => null)
-  if (infoAttr !== null) {
+  const infoDir = path.join(dotGit, 'info')
+  const infoDirStat = await lstat(infoDir).catch(() => null)
+  if (!infoDirStat || infoDirStat.isSymbolicLink() || !infoDirStat.isDirectory()) {
     throw new Error(
-      'Isolated worktree .git integrity check failed: unexpected .git/info/attributes file present.',
+      'Isolated worktree .git integrity check failed: .git/info is missing or replaced.',
+    )
+  }
+  const infoEntries = await readdir(infoDir)
+  if (infoEntries.length > 0) {
+    throw new Error(
+      `Isolated worktree .git integrity check failed: unexpected files found in .git/info (${infoEntries.join(', ')}).`,
     )
   }
 }
