@@ -137,6 +137,7 @@ import {
 } from '../components/SessionSheets';
 import { SideChatSheet } from '../components/SideChatSheet';
 import { SubagentBar } from '../components/SubagentViews';
+import { artifactLinkNoticeText, artifactLinkSwitchedHostText } from '../yuyu/YuyuArtifactLinkText';
 import { SwarmThreadApprovalRows } from '../components/SwarmMarks';
 import { StoreThreadEntryView, ThreadEntryView } from '../components/ThreadEntryView';
 import { ThreadCarriedRefsView } from '../components/ThreadRichCards';
@@ -224,6 +225,9 @@ export struct SessionDetailPage {
   @State localPreviewPath: string = '';
   @State localPreviewLine: number = 0;
   @State viewingArtifact: ArtifactSummary | null = null;
+  @State viewingArtifactPlace: string = '';
+  @State viewingArtifactInTrash: boolean = false;
+  @State viewingArtifactOpenLatest: boolean = false;
   @State toastMessage: string = '';
   @State seenChangesKey: string = '';
   @State seenArtifactsCount: number = -1;
@@ -1831,9 +1835,29 @@ export struct SessionDetailPage {
     this.showToast(this.strings.language === 'zh-CN' ? '无法在项目中预览此路径' : 'Cannot preview this file path');
   }
 
-  private openArtifactViewer(art: ArtifactSummary): void {
+  private openArtifactViewer(
+    art: ArtifactSummary,
+    initialPlace: string = '',
+    inTrash: boolean = false,
+    openLatest: boolean = false,
+  ): void {
     this.viewingArtifact = art;
+    this.viewingArtifactPlace = initialPlace;
+    this.viewingArtifactInTrash = inTrash;
+    this.viewingArtifactOpenLatest = openLatest;
     this.openSheet('artifact');
+  }
+
+  private async openArtifactLink(rawUrl: string): Promise<void> {
+    const res = await this.store.resolveArtifactLink(rawUrl, this.resolvedHostId());
+    if (res.kind === 'open' && res.artifact !== undefined) {
+      if (res.switchedHost === true && res.hostName !== undefined && res.hostName.length > 0) {
+        this.showToast(artifactLinkSwitchedHostText(res.hostName, this.strings.language));
+      }
+      this.openArtifactViewer(res.artifact, res.placePath ?? '', res.inTrash === true, true);
+      return;
+    }
+    this.showToast(artifactLinkNoticeText(res.noticeCode, res.hostName ?? '', this.strings.language));
   }
 
   private handoffPromptToComposer(prompt: string): void {
@@ -2036,6 +2060,7 @@ export struct SessionDetailPage {
                       void this.store.hydrateToolEntry(this.sessionId, entryId);
                     },
                     onOpenMedia: (item: MediaItem): void => this.openMediaItem(item),
+                    onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
                   });
                 } else if (this.isStoreBackedRow(row)) {
                   StoreThreadEntryView({
@@ -2065,6 +2090,7 @@ export struct SessionDetailPage {
                     onOpenTask: this.onOpenTask,
                     onOpenTaskDocument: this.onOpenTaskDocument,
                     onOpenArtifact: (art: ArtifactSummary): void => this.openArtifactViewer(art),
+                    onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
                     onOpenMedia: (item: MediaItem): void => this.openMediaItem(item),
                     onOpenMcpServer: this.onOpenMcpServer,
                     onOpenDecisionCompare: (decEntry: DecisionEntry, selectedOptionId: string): void => {
@@ -2105,6 +2131,7 @@ export struct SessionDetailPage {
                     onForkFromEntry: (entryId: string): void => this.openForkFlow(entryId),
                     onOpenSession: (fullSessionId: string): void => this.onOpenSession(fullSessionId),
                     onOpenLocalLink: (rawPath: string): void => this.openLocalFileLink(rawPath),
+                    onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
                     onOpenMedia: (item: MediaItem): void => this.openMediaItem(item),
                     onOpenPullRequestUrl: (url: string): void => {
                       this.activePrUrl = url;
@@ -2437,6 +2464,7 @@ export struct SessionDetailPage {
               isDark: this.isDark,
               hideReplyInstead: this.isBotWorkSession(),
               onReplyInstead: (): void => { this.suppressedDockSignature = this.dockSignature(); },
+              onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
               onOpenDecisionCompare: (decEntry: DecisionEntry, selectedOptionId: string): void => {
                 this.compareDecision = decEntry;
                 this.compareInitialOptionId = selectedOptionId;
@@ -2878,6 +2906,7 @@ export struct SessionDetailPage {
         isDark: this.isDark,
         onClose: (): void => { this.sheetOpen = false; },
         onQuoteToComposer: (answer: string): void => this.quoteIntoComposer(answer),
+        onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
       });
     } else if (this.activeSheetKind === 'removeWorktree') {
       RemoveWorktreeSheet({
@@ -3090,10 +3119,14 @@ export struct SessionDetailPage {
       ArtifactViewerPage({
         store: this.store,
         art: this.viewingArtifact,
+        inTrash: this.viewingArtifactInTrash,
         palette: this.palette,
         language: this.strings.language,
         isDark: this.isDark,
+        initialPlace: this.viewingArtifactPlace,
+        openLatest: this.viewingArtifactOpenLatest,
         onClose: (): void => { this.sheetOpen = false; },
+        onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
       });
     }
   }

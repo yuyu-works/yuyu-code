@@ -5892,4 +5892,118 @@ describe('static model provider requests', () => {
     rejects(() => win({ sessionId: 'sess-1', before: 100, from: -1 }))
     rejects(() => win({ sessionId: 'sess-1', before: 100, from: 0, alignTurn: 'yes' }))
   })
+
+  it('validates bots.setPersonal, bots.reassign, and Bot.routing patches', () => {
+    const setPersonal = posix['bots.setPersonal']
+    expect(setPersonal({ botId: 'bot-aabbcc112233' })).toEqual({ botId: 'bot-aabbcc112233' })
+    expect(setPersonal({ botId: 'bot-aabbcc112233', routingMode: 'confirm' })).toEqual({
+      botId: 'bot-aabbcc112233',
+      routingMode: 'confirm',
+    })
+    expect(setPersonal({ botId: null, routingMode: 'auto' })).toEqual({
+      botId: null,
+      routingMode: 'auto',
+    })
+    rejects(() => setPersonal({}))
+    rejects(() => setPersonal({ botId: 'bad-id' }))
+    rejects(() => setPersonal({ botId: null, routingMode: 'ask' }))
+    rejects(() => setPersonal({ botId: null, extra: true }))
+
+    const reassign = posix['bots.reassign']
+    expect(
+      reassign({
+        requestId: 'req-1',
+        target: { kind: 'bot', botId: 'bot-aabbcc112233' },
+        rememberRule: true,
+        ruleNote: 'Route weekly reports to Weekly Bot.',
+      }),
+    ).toEqual({
+      requestId: 'req-1',
+      target: { kind: 'bot', botId: 'bot-aabbcc112233' },
+      rememberRule: true,
+      ruleNote: 'Route weekly reports to Weekly Bot.',
+    })
+    expect(
+      reassign({
+        handoffId: 'ho-1',
+        target: { kind: 'self', hostId: null, projectPath: '/workspace/app' },
+      }),
+    ).toEqual({
+      handoffId: 'ho-1',
+      target: { kind: 'self', hostId: null, projectPath: '/workspace/app' },
+    })
+    expect(reassign({ handoffId: 'ho-1', target: { kind: 'self' } })).toEqual({
+      handoffId: 'ho-1',
+      target: { kind: 'self' },
+    })
+    rejects(() => reassign({ target: { kind: 'self' } }))
+    rejects(() => reassign({ requestId: 'req-1', handoffId: 'ho-1', target: { kind: 'self' } }))
+    rejects(() => reassign({ requestId: 'req-1', target: { kind: 'bot', botId: 'not-a-bot' } }))
+    rejects(() =>
+      reassign({ requestId: 'req-1', target: { kind: 'self', projectPath: '/bad\0path' } }),
+    )
+    rejects(() => reassign({ requestId: 'req-1', target: { kind: 'self' }, rememberRule: 'yes' }))
+    rejects(() =>
+      reassign({ requestId: 'req-1', target: { kind: 'self' }, ruleNote: 'x'.repeat(201) }),
+    )
+    rejects(() => reassign({ requestId: 'req-1', target: { kind: 'self' }, unknown: 1 }))
+
+    expect(
+      posix['bots.create']({
+        name: 'Triage',
+        handle: 'triage',
+        agentId: 'claude-code',
+        routing: {
+          acceptAutoRoute: true,
+          specialties: ['bug triage', 'release notes'],
+          examples: ['Triage incoming GitHub issues'],
+          defaultTarget: { hostId: null, projectPath: '/work/repo' },
+        },
+      }),
+    ).toMatchObject({
+      routing: {
+        acceptAutoRoute: true,
+        specialties: ['bug triage', 'release notes'],
+        examples: ['Triage incoming GitHub issues'],
+        defaultTarget: { hostId: null, projectPath: '/work/repo' },
+      },
+    })
+    expect(
+      posix['bots.update']({
+        botId: 'bot-aabbcc112233',
+        changes: { routing: null },
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      changes: { routing: null },
+    })
+    rejects(() =>
+      posix['bots.update']({
+        botId: 'bot-aabbcc112233',
+        changes: { routing: { acceptAutoRoute: 'yes' } },
+      }),
+    )
+    rejects(() =>
+      posix['bots.update']({
+        botId: 'bot-aabbcc112233',
+        changes: {
+          routing: { specialties: Array.from({ length: 9 }, (_, i) => `s${i}`) },
+        },
+      }),
+    )
+    rejects(() =>
+      posix['bots.update']({
+        botId: 'bot-aabbcc112233',
+        changes: {
+          routing: { defaultTarget: { hostId: null, projectPath: '/bad\0path' } },
+        },
+      }),
+    )
+    rejects(() =>
+      posix['bots.update']({
+        botId: 'bot-aabbcc112233',
+        changes: { routing: { unknownField: true } },
+      }),
+    )
+  })
 })

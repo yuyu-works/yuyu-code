@@ -3,10 +3,12 @@
 
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
+  containsArtifactLink,
   formatNoticeCopyText,
   hasAnyNoticeAction,
   noticeDescriptionOf,
   noticeTitleOf,
+  parseMarkdown,
   resolveNoticePresentation,
 } from '@yuyu/kit';
 import type { NoticeCardActions, NoticePresentation, NoticePrimaryAction, ThreadEntry } from '@yuyu/kit';
@@ -24,6 +26,7 @@ import {
   noticeViewUsageText,
 } from '../yuyu/YuyuSessionRecoveryText';
 import { localizeTurnFailedTitle } from '../yuyu/YuyuServerCopy';
+import { MarkdownText } from './MarkdownText';
 import { YuyuIcon } from './YuyuIcon';
 
 @Component
@@ -36,6 +39,9 @@ export struct NoticeCard {
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
+  @Prop isDark: boolean = false;
+  onOpenLocalLink?: (rawTarget: string) => void;
+  onOpenArtifactLink?: (rawUrl: string) => void;
   onRetry: () => void = () => {};
   onResume: () => void = () => {};
   onSwitchAgent: () => void = () => {};
@@ -129,20 +135,44 @@ export struct NoticeCard {
 
       Column({ space: 4 }) {
         if (this.displayedTitle().length > 0) {
-          Text(this.displayedTitle())
-            .fontSize(scaledFont(14.5, this.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.presentation().tone === 'error' ? this.palette.dangerStrong : this.palette.threadInk)
-            .copyOption(CopyOptions.LocalDevice)
-            .width('100%');
+          if (containsArtifactLink(this.displayedTitle())) {
+            MarkdownText({
+              blocks: parseMarkdown(this.displayedTitle()),
+              palette: this.palette,
+              language: this.lang,
+              textSizeIndex: this.textSizeIndex,
+              isDark: this.isDark,
+              onOpenLocalLink: this.onOpenLocalLink,
+              onOpenArtifactLink: this.onOpenArtifactLink,
+            });
+          } else {
+            Text(this.displayedTitle())
+              .fontSize(scaledFont(14.5, this.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.presentation().tone === 'error' ? this.palette.dangerStrong : this.palette.threadInk)
+              .copyOption(CopyOptions.LocalDevice)
+              .width('100%');
+          }
         }
         if (noticeDescriptionOf(this.entry).length > 0) {
-          Text(noticeDescriptionOf(this.entry))
-            .fontSize(scaledFont(13.5, this.textSizeIndex))
-            .fontColor(this.palette.ink2)
-            .lineHeight(scaledFont(19, this.textSizeIndex))
-            .copyOption(CopyOptions.LocalDevice)
-            .width('100%');
+          if (containsArtifactLink(noticeDescriptionOf(this.entry))) {
+            MarkdownText({
+              blocks: parseMarkdown(noticeDescriptionOf(this.entry)),
+              palette: this.palette,
+              language: this.lang,
+              textSizeIndex: this.textSizeIndex,
+              isDark: this.isDark,
+              onOpenLocalLink: this.onOpenLocalLink,
+              onOpenArtifactLink: this.onOpenArtifactLink,
+            });
+          } else {
+            Text(noticeDescriptionOf(this.entry))
+              .fontSize(scaledFont(13.5, this.textSizeIndex))
+              .fontColor(this.palette.ink2)
+              .lineHeight(scaledFont(19, this.textSizeIndex))
+              .copyOption(CopyOptions.LocalDevice)
+              .width('100%');
+          }
         }
 
         if (hasAnyNoticeAction(this.actions)) {

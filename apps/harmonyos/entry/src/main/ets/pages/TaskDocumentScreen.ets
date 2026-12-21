@@ -42,6 +42,7 @@ export struct TaskDocumentScreen {
   @Prop isDark: boolean = false;
   onBack: () => void = () => {};
   onReviewed?: () => void;
+  onOpenArtifactLink?: (rawUrl: string) => void;
 
   @State markdown: string = '';
   @State prevMarkdown: string | null = null;
@@ -200,6 +201,8 @@ export struct TaskDocumentScreen {
                     palette: this.palette,
                     language: this.lang,
                     textSizeIndex: this.textSizeIndex,
+                    isDark: this.isDark,
+                    onOpenArtifactLink: this.onOpenArtifactLink,
                   });
                 }
                 .width('100%')

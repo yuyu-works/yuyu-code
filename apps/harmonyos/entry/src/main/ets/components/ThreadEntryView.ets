@@ -137,6 +137,7 @@ export struct ThreadEntryView {
   onForkFromEntry: (entryId: string) => void = () => {};
   onEnsureBlob: (hash: string) => void = () => {};
   onOpenLocalLink?: (rawTarget: string) => void;
+  onOpenArtifactLink?: (rawUrl: string) => void;
   onOpenMedia?: (item: MediaItem) => void;
   onOpenSession?: (fullSessionId: string) => void;
   onOpenPullRequestUrl?: (url: string) => void;
@@ -267,6 +268,7 @@ export struct ThreadEntryView {
             textSizeIndex: this.textSizeIndex,
             isDark: this.isDark,
             onOpenLocalLink: this.onOpenLocalLink,
+            onOpenArtifactLink: this.onOpenArtifactLink,
           });
           this.Images();
         }.alignItems(HorizontalAlign.Start).onAreaChange((_old: Area, next: Area): void => {
@@ -350,6 +352,7 @@ export struct ThreadEntryView {
           isDark: this.isDark,
           onOpenSession: this.onOpenSession,
           onOpenLocalLink: this.onOpenLocalLink,
+          onOpenArtifactLink: this.onOpenArtifactLink,
         });
       } else if (this.row.entries[0].kind === 'user') {
         Column({ space: 4 }) { this.UserBubble(); }
@@ -363,6 +366,7 @@ export struct ThreadEntryView {
           isDark: this.isDark,
           streaming: this.row.entries[0].streaming === true,
           onOpenLocalLink: this.onOpenLocalLink,
+          onOpenArtifactLink: this.onOpenArtifactLink,
         });
         if (this.row.id === this.row.entries[0].id) this.Images();
       } else if (this.row.entries[0].kind === 'git' && this.row.entries[0].gitEntry !== undefined) {
@@ -445,6 +449,9 @@ export struct ThreadEntryView {
           palette: this.palette,
           lang: this.strings.language,
           textSizeIndex: this.textSizeIndex,
+          isDark: this.isDark,
+          onOpenLocalLink: this.onOpenLocalLink,
+          onOpenArtifactLink: this.onOpenArtifactLink,
           onRetry: (): void => this.onRetryNotice(),
           onResume: (): void => this.onResumeNotice(),
           onSwitchAgent: (): void => this.onSwitchAgentNotice(),
@@ -492,6 +499,7 @@ export struct StoreThreadEntryView {
   onOpenTask?: (hostId: string, taskId: string) => void;
   onOpenTaskDocument?: (hostId: string, artifactId: string, version: number, title: string) => void;
   onOpenArtifact?: (artifact: ArtifactSummary) => void;
+  onOpenArtifactLink?: (rawUrl: string) => void;
   onOpenMedia?: (item: MediaItem) => void;
   onOpenMcpServer?: (hostId: string, serverId: string) => void;
   onOpenDecisionCompare?: (entry: DecisionEntry, selectedOptionId: string) => void;
@@ -550,6 +558,7 @@ export struct StoreThreadEntryView {
             textSizeIndex: this.textSizeIndex,
             onRespond: (requestId: string, optionId: string, note?: string): Promise<void> =>
               this.onResolvePermission(requestId, optionId, note),
+            onOpenArtifactLink: this.onOpenArtifactLink,
           });
         } else {
           ApprovalCard({
@@ -565,6 +574,7 @@ export struct StoreThreadEntryView {
             textSizeIndex: this.textSizeIndex,
             onRespond: (requestId: string, optionId: string, note?: string): Promise<void> =>
               this.onResolvePermission(requestId, optionId, note),
+            onOpenArtifactLink: this.onOpenArtifactLink,
           });
         }
       } else if (this.row.entries[0].kind === 'elicitation' && this.row.entries[0].permission !== undefined) {
@@ -805,6 +815,7 @@ export struct StoreThreadEntryView {
           lang: this.strings.language,
           isDark: this.isDark,
           onOpenSession: (fid: string): void => this.onOpenSession(fid),
+          onOpenArtifactLink: this.onOpenArtifactLink,
         });
       } else if (this.row.entries[0].kind === 'bot_handoff' && this.row.entries[0].botHandoff !== undefined) {
         BotHandoffRow({
