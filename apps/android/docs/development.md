@@ -53,7 +53,13 @@ node tools/icons/generate.mjs ../..
 node tools/agent-marks/generate.mjs ../..
 node ../../tools/yuyu/android-strings.mjs
 node tools/page-runtime/generate.mjs ../..
+node ../../tools/yuyu/bot-figures.mjs
+node ../../tools/yuyu/bot-felt.mjs
 ```
+
+`bot-figures.mjs` compiles the desktop's Bot avatar figures into `app/src/main/assets/bot-figures.json`
+and writes their names into `ui/bots/BotFigureText.kt`. `bot-felt.mjs` paints the plush felt into
+`app/src/main/assets/bot-felt/` in Chrome; run it when the felt or a plush shape changes.
 
 ## Release & Signing
 

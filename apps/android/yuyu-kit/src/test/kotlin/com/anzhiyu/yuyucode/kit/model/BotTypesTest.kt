@@ -130,6 +130,19 @@ class BotTypesTest {
     }
 
     @Test
+    fun `an unknown set draws as a monster, and plush wears nothing`() {
+        fun look(json: String): Pair<BotAvatarSet, BotAvatarOutfit> {
+            val avatar = ModelJson.decodeFromString<BotAvatar>(json) as BotAvatar.Preset
+            return avatar.drawnSet to avatar.drawnOutfit
+        }
+        val owl = """"kind":"preset","preset":"owl","palette":"indigo""""
+        assertEquals(BotAvatarSet.GEO to BotAvatarOutfit.NONE, look("{$owl}"))
+        assertEquals(BotAvatarSet.GEO to BotAvatarOutfit.CROWN, look("""{$owl,"outfit":"crown"}"""))
+        assertEquals(BotAvatarSet.BLOB to BotAvatarOutfit.NONE, look("""{$owl,"set":"blob","outfit":"crown"}"""))
+        assertEquals(BotAvatarSet.GEO to BotAvatarOutfit.NONE, look("""{$owl,"set":"robot","outfit":"cape"}"""))
+    }
+
+    @Test
     fun `ALL_PRESETS has twelve non-null entries even after subclass initialization`() {
         // Touch subclass singletons and BotAvatar.DEFAULT first to exercise class-init ordering.
         assertEquals(BotAvatar.Preset(BotAvatarPreset.Fox, BotAvatarPalette.FOX), BotAvatar.DEFAULT)

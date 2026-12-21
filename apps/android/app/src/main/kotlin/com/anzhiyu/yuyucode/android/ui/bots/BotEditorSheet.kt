@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -88,8 +89,10 @@ import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.kit.model.AgentOptions
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.BotAvatar
+import com.anzhiyu.yuyucode.kit.model.BotAvatarOutfit
 import com.anzhiyu.yuyucode.kit.model.BotAvatarPalette
 import com.anzhiyu.yuyucode.kit.model.BotAvatarPreset
+import com.anzhiyu.yuyucode.kit.model.BotAvatarSet
 import com.anzhiyu.yuyucode.kit.model.BotLimits
 import com.anzhiyu.yuyucode.kit.model.BotTargetMode
 import com.anzhiyu.yuyucode.kit.model.BotTargetRef
@@ -318,7 +321,14 @@ internal fun BotEditorSheet(
 
     fun submit() {
         if (!canSubmit) return
-        val selectedAvatar: BotAvatar = BotAvatar.Preset(preset = preset, palette = palette)
+        // This form picks only the character and keeps the stored set and outfit, which a new app
+        // always names when it saves.
+        val selectedAvatar: BotAvatar = BotAvatar.Preset(
+            preset = preset,
+            palette = palette,
+            set = initialAvatar.set ?: BotAvatarSet.GEO.rawValue,
+            outfit = initialAvatar.outfit ?: BotAvatarOutfit.NONE.rawValue,
+        )
         val permissionScope = PermissionScope(level = permissionLevel, web = webAllowed)
         val submitHost = targetHost
         val submitHostName = targetHostState.name
@@ -536,6 +546,8 @@ internal fun BotEditorSheet(
                                         AvatarPresetTile(
                                             preset = item,
                                             palette = itemPalette,
+                                            set = initialAvatar.drawnSet,
+                                            outfit = initialAvatar.drawnOutfit,
                                             isSelected = isSelected,
                                             onClick = {
                                                 preset = item
@@ -1407,6 +1419,8 @@ private fun TemplateChip(
 private fun AvatarPresetTile(
     preset: BotAvatarPreset,
     palette: BotAvatarPalette,
+    set: BotAvatarSet,
+    outfit: BotAvatarOutfit,
     isSelected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1419,7 +1433,7 @@ private fun AvatarPresetTile(
     Box(
         modifier = modifier
             .semantics {
-                contentDescription = preset.displayLabel()
+                contentDescription = preset.displayLabel(set)
                 role = Role.Button
                 selected = isSelected
             }
@@ -1441,13 +1455,16 @@ private fun AvatarPresetTile(
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            YuyuMonsterAvatar(
-                preset = preset,
-                palette = palette,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(4.dp),
-            )
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                BotFigure(
+                    preset = preset,
+                    palette = palette,
+                    size = maxWidth,
+                    set = set,
+                    outfit = outfit,
+                    quiet = true,
+                )
+            }
         }
     }
 }

@@ -13,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -77,8 +78,10 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
 import com.anzhiyu.yuyucode.kit.model.BotAvatar
+import com.anzhiyu.yuyucode.kit.model.BotAvatarOutfit
 import com.anzhiyu.yuyucode.kit.model.BotAvatarPalette
 import com.anzhiyu.yuyucode.kit.model.BotAvatarPreset
+import com.anzhiyu.yuyucode.kit.model.BotAvatarSet
 import java.io.ByteArrayOutputStream
 import java.util.Locale
 import kotlin.math.max
@@ -93,7 +96,7 @@ private enum class AvatarPickerTab {
 
 /**
  * Interactive Bot avatar picker sheet supporting:
- * 1. All 12 programmatic monsters × 8 color palettes
+ * 1. 12 characters in a set (geometric monsters, which can wear an outfit, or plush blobs) × 8 color palettes
  * 2. Monogram initials (1–2 characters) × 8 color palettes
  * 3. Custom photo picker + interactive drag/zoom square crop uploading via `bots.uploadAvatar`
  */
@@ -131,6 +134,26 @@ fun BotAvatarPickerSheet(
     var preset by remember { mutableStateOf(initialPreset) }
     var palette by remember { mutableStateOf(initialPalette) }
     var monogram by remember { mutableStateOf(initialMono) }
+    // The set and outfit as stored, ids only a newer app draws included, so a pick keeps them.
+    val initialLook = initialAvatar as? BotAvatar.Preset
+    var set by remember { mutableStateOf(initialLook?.set ?: BotAvatarSet.GEO.rawValue) }
+    var outfit by remember { mutableStateOf(initialLook?.outfit ?: BotAvatarOutfit.NONE.rawValue) }
+    // The outfit put away while trying the plush set, which wears none.
+    var worn by remember { mutableStateOf<String?>(outfit) }
+    val look = BotAvatar.Preset(preset = preset, palette = palette, set = set, outfit = outfit)
+
+    // Plush blobs wear nothing, so trying them puts the outfit away, and back with the monsters it
+    // goes on again.
+    fun chooseSet(next: BotAvatarSet) {
+        if (next == look.drawnSet) return
+        if (next == BotAvatarSet.BLOB) {
+            worn = outfit
+            outfit = BotAvatarOutfit.NONE.rawValue
+        } else {
+            outfit = worn ?: BotAvatarOutfit.NONE.rawValue
+        }
+        set = next.rawValue
+    }
 
     // Custom photo crop state
     var pickedBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -164,7 +187,7 @@ fun BotAvatarPickerSheet(
     }
 
     val currentPreviewAvatar: BotAvatar = when (tab) {
-        AvatarPickerTab.Monsters -> BotAvatar.Preset(preset = preset, palette = palette)
+        AvatarPickerTab.Monsters -> look
         AvatarPickerTab.Monogram -> BotAvatar.Monogram(
             text = monogram.trim().take(2).uppercase(Locale.ROOT).ifEmpty {
                 botName.trim().take(1).uppercase(Locale.ROOT).ifEmpty { "B" }
@@ -209,7 +232,7 @@ fun BotAvatarPickerSheet(
 
             // Segmented mode picker (Monsters / Monogram / Photo)
             val tabOptions = buildList {
-                add(AvatarPickerTab.Monsters to (if (YuyuStrings.isChinese()) "几何小怪" else "Monsters"))
+                add(AvatarPickerTab.Monsters to (if (YuyuStrings.isChinese()) "角色" else "Characters"))
                 add(AvatarPickerTab.Monogram to YuyuStrings.t("Letters"))
                 if (host != null && botId != null) {
                     add(AvatarPickerTab.Photo to YuyuStrings.t("Photo"))
@@ -290,6 +313,18 @@ fun BotAvatarPickerSheet(
                         },
                     )
 
+                    Text(
+                        text = BotFigureText.set.shown(),
+                        style = YuyuType.facts,
+                        color = colors.ink2,
+                    )
+                    YuyuSegmentedControl(
+                        options = BotAvatarSet.entries.map { it to (BotFigureText.sets[it.rawValue]?.shown() ?: it.rawValue) },
+                        selected = look.drawnSet,
+                        onSelect = { chooseSet(it) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
                     // 12-preset 4x3 grid
                     val rows = remember { BotAvatarPreset.ALL_PRESETS.chunked(4) }
                     Surface(
@@ -331,12 +366,12 @@ fun BotAvatarPickerSheet(
                                             verticalArrangement = Arrangement.spacedBy(4.dp),
                                         ) {
                                             BotAvatarView(
-                                                avatar = BotAvatar.Preset(item, palette),
-                                                name = item.displayLabel(),
+                                                avatar = look.copy(preset = item),
+                                                name = item.displayLabel(look.drawnSet),
                                                 size = 44.dp,
                                             )
                                             Text(
-                                                text = item.displayLabel(),
+                                                text = item.displayLabel(look.drawnSet),
                                                 style = YuyuType.tag.copy(
                                                     fontSize = 11.sp,
                                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
@@ -353,12 +388,58 @@ fun BotAvatarPickerSheet(
                         }
                     }
 
+                    Text(
+                        text = BotFigureText.outfit.shown(),
+                        style = YuyuType.facts,
+                        color = colors.ink2,
+                    )
+                    if (look.drawnSet == BotAvatarSet.GEO) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            BotAvatarOutfit.entries.forEach { item ->
+                                val picked = item == look.drawnOutfit
+                                Text(
+                                    text = BotFigureText.outfits[item.rawValue]?.shown() ?: item.rawValue,
+                                    style = YuyuType.tag.copy(
+                                        fontSize = 13.sp,
+                                        fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                    color = if (picked) colors.control else colors.ink2,
+                                    maxLines = 1,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (picked) colors.controlTint else colors.card)
+                                        .border(
+                                            width = if (picked) 1.5.dp else 0.5.dp,
+                                            color = if (picked) colors.control else colors.line,
+                                            shape = CircleShape,
+                                        )
+                                        .clickable {
+                                            haptics.segmentTick()
+                                            outfit = item.rawValue
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = BotFigureText.noOutfit.shown(),
+                            style = YuyuType.facts,
+                            color = colors.ink3,
+                        )
+                    }
+
                     YuyuButton(
                         text = YuyuStrings.t("Use this avatar"),
                         style = YuyuButtonStyle.Primary,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
-                            onPick(BotAvatar.Preset(preset = preset, palette = palette))
+                            onPick(look)
                             onDismiss()
                         },
                     )

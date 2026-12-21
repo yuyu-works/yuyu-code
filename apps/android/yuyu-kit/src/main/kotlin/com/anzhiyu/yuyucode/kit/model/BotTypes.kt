@@ -195,6 +195,31 @@ private object BotAvatarPaletteSerializer : KSerializer<BotAvatarPalette> {
     }
 }
 
+/** The sets this app draws a preset in; each fills the twelve preset ids with its own cast. */
+enum class BotAvatarSet(val rawValue: String) {
+    GEO("geo"),
+    BLOB("blob");
+
+    companion object {
+        /** `geo` when the avatar names no set, or one this app does not draw. */
+        fun fromRaw(raw: String?): BotAvatarSet = entries.firstOrNull { it.rawValue == raw } ?: GEO
+    }
+}
+
+/** What a geometric monster can wear. */
+enum class BotAvatarOutfit(val rawValue: String) {
+    NONE("none"),
+    GLASSES("glasses"),
+    PHONES("phones"),
+    PARTY("party"),
+    CROWN("crown"),
+    BOWTIE("bowtie");
+
+    companion object {
+        fun fromRaw(raw: String?): BotAvatarOutfit = entries.firstOrNull { it.rawValue == raw } ?: NONE
+    }
+}
+
 /** Bot avatar descriptor: bundled origami preset, monogram tile, or custom uploaded image. */
 @Serializable(with = BotAvatarSerializer::class)
 sealed class BotAvatar {
@@ -205,10 +230,23 @@ sealed class BotAvatar {
         val scale: Double = 1.0,
     )
 
+    /**
+     * [set] and [outfit] are kept as written, ids only a newer app draws included, so a save keeps
+     * them; null when the avatar names none, which the host reads as keeping the stored one.
+     */
     data class Preset(
         val preset: BotAvatarPreset = BotAvatarPreset.Fox,
         val palette: BotAvatarPalette = BotAvatarPalette.FOX,
-    ) : BotAvatar()
+        val set: String? = null,
+        val outfit: String? = null,
+    ) : BotAvatar() {
+        /** The set drawn here: `geo` when it names none, or one this app does not draw. */
+        val drawnSet: BotAvatarSet get() = BotAvatarSet.fromRaw(set)
+
+        /** What it wears here: only the `geo` set has outfits. */
+        val drawnOutfit: BotAvatarOutfit
+            get() = if (drawnSet == BotAvatarSet.GEO) BotAvatarOutfit.fromRaw(outfit) else BotAvatarOutfit.NONE
+    }
 
     data class Monogram(
         val text: String,
@@ -238,6 +276,8 @@ private object BotAvatarSerializer : KSerializer<BotAvatar> {
                 put("kind", "preset")
                 put("preset", value.preset.rawValue)
                 put("palette", value.palette.rawValue)
+                value.set?.let { put("set", it) }
+                value.outfit?.let { put("outfit", it) }
             }
             is BotAvatar.Monogram -> buildJsonObject {
                 put("kind", "monogram")
@@ -272,9 +312,17 @@ private object BotAvatarSerializer : KSerializer<BotAvatar> {
             else -> BotAvatar.Preset(
                 preset = BotAvatarPreset.fromRaw(obj.str("preset")),
                 palette = BotAvatarPalette.fromRaw(obj.str("palette")),
+                // One that is not an id is dropped, as the host drops it, rather than the avatar.
+                set = obj.str("set")?.takeIf(::isAvatarLookId),
+                outfit = obj.str("outfit")?.takeIf(::isAvatarLookId),
             )
         }
     }
+
+    /** Whether [value] can be a set or outfit id, as the host checks it. */
+    private fun isAvatarLookId(value: String): Boolean = AVATAR_LOOK_ID.matches(value)
+
+    private val AVATAR_LOOK_ID = Regex("[a-z][a-z0-9-]{0,31}")
 }
 
 /** Aggregate visual status of a Bot, prioritized as needs_you > running > paused > idle. */
