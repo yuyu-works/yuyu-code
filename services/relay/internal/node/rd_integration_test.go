@@ -156,6 +156,34 @@ func (d *rdWorld) ping(c *websocket.Conn) {
 	}
 }
 
+func TestHeartbeatCountsHostOnceAcrossListeners(t *testing.T) {
+	d, _ := startRD(t)
+	token := d.api.RDToken(nodeID, "alias", "host")
+	control := d.dial("/v1/hosts/" + d.id)
+	d.signIn(control, fmt.Sprintf("https://127.0.0.1:%d", d.port), token)
+	if got, err := d.read(control); err != nil || got != ready {
+		t.Fatalf("ordinary sign-in: %q %v", got, err)
+	}
+	check := func(sockets int) {
+		t.Helper()
+		wait(t, fmt.Sprintf("%d sockets in the heartbeat", sockets), func() bool {
+			h := d.heartbeat()
+			if h["tcpConnections"] != float64(sockets) {
+				return false
+			}
+			if h["computers"] != 1.0 {
+				t.Fatalf("got %v hosts for %d sockets, want 1", h["computers"], sockets)
+			}
+			return true
+		})
+	}
+	check(1)
+	d.hostRD(token)
+	check(2)
+	control.CloseNow()
+	check(1)
+}
+
 func TestRDListenerIsolationAndAccounting(t *testing.T) {
 	d, _ := startRD(t)
 	if status, _ := d.get("/v1/rd/hosts/" + d.id); status != 404 {

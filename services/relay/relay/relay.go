@@ -1016,7 +1016,7 @@ func (r *Relay) Hosts(match func(Grant) bool) []Host {
 type Stats struct {
 	// Sockets includes host, device and accept sockets currently in rooms.
 	Sockets int
-	// Hosts are the signed-in hosts.
+	// Hosts counts distinct signed-in host IDs across both listeners.
 	Hosts int
 	// Devices are the device sockets let through to a host, waiting for it or joined.
 	Devices int
@@ -1053,7 +1053,11 @@ func (r *Relay) Stats() Stats {
 	for _, rm := range r.rooms {
 		st.Sockets += rm.sockets()
 		if rm.host != nil {
-			st.Hosts++
+			if !rm.rd {
+				st.Hosts++
+			} else if ordinary := r.rooms[roomKey{id: rm.id}]; ordinary == nil || ordinary.host == nil {
+				st.Hosts++
+			}
 		}
 		for d := range rm.devices {
 			switch d.state {
