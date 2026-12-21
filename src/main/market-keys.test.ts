@@ -1,8 +1,9 @@
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { MarketServer } from '@shared/marketplace'
+import { ProviderLibrary } from '../agent-host/providers/library'
 import type { Logger } from './log'
 import { MarketKeys, MarketKeysError, marketKeysFile, type MarketKeysPush } from './market-keys'
 import type { IdentityCipher } from './remote-identity'
@@ -1044,6 +1045,110 @@ describe('model provider API keys', () => {
       },
     })
     expect((await readdir(dir)).some((name) => name.startsWith('market-keys.corrupt-'))).toBe(true)
+  })
+
+  async function startProviders(options?: Parameters<typeof load>[0]) {
+    const keys = await load(options)
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: (id, key, removeProvider) =>
+        keys.setProviderKey(id, removeProvider ? { removeProvider } : key),
+      saveHeldQueries: (id, heldQueries) => keys.setProviderKey(id, { heldQueries }),
+    })
+    await library.load()
+    const saved = keys.contentsForHost()
+    library.setSecretKeys(
+      saved.providerKeys ?? {},
+      saved.providerKeysPlainText,
+      saved.providerQueries,
+    )
+    return library
+  }
+
+  it('restores held provider queries from the encrypted store after restart', async () => {
+    const first = await startProviders()
+    const home = 'https://relay.example/api'
+    const other = 'https://other.example/v1'
+    const query = '?key=fixture-opaque-query'
+    const { id } = await first.create({ name: 'Relay', endpoints: { chat: home + query } })
+    await first.update(id, { endpoints: { chat: other } })
+    const again = await startProviders()
+    await again.update(id, { endpoints: { chat: home } })
+    expect(again.getForHost(id)?.endpoints.chat === home + query).toBe(true)
+    expect(again.get(id)?.endpoints.chat === home).toBe(true)
+    await again.update(id, { endpoints: { chat: other } })
+    expect(JSON.parse(await fileText()).encrypted).toBe(true)
+    const metadata = await readFile(join(dir, 'state', 'providers.json'), 'utf8')
+    for (const text of [metadata, await fileText(), JSON.stringify(await again.listForSync())]) {
+      expect(text.includes('fixture-opaque-query')).toBe(false)
+    }
+    expect((await load()).contentsForHost().providerKeys === undefined).toBe(true)
+    await again.setKey(id, 'fixture-separate')
+    await again.clearKey(id)
+    const restored = await startProviders()
+    await restored.update(id, { endpoints: { chat: home } })
+    expect(restored.getForHost(id)?.endpoints.chat === home + query).toBe(true)
+    await restored.update(id, { endpoints: { chat: other } })
+    await restored.setKey(id, 'fixture-new')
+    pushed.length = 0
+    await restored.remove(id)
+    expect(pushed.length).toBe(1)
+    const saved = (await load()).contentsForHost()
+    expect(saved.providerQueries === undefined && saved.providerKeys === undefined).toBe(true)
+  })
+
+  it('restores held queries from the owner-only daemon store', async () => {
+    const options = { cipher: NO_ENCRYPTION, plainTextAllowed: true }
+    const library = await startProviders(options)
+    const home = 'https://relay.example/api'
+    const chat = home + '?key=fixture-local'
+    const { id } = await library.create({ name: 'Relay', endpoints: { chat } })
+    await library.update(id, { endpoints: { chat: 'https://other.example' } })
+    if (process.platform !== 'win32') expect((await stat(marketKeysFile(dir))).mode & 0o077).toBe(0)
+    const restored = await startProviders(options)
+    await restored.update(id, { endpoints: { chat: home } })
+    expect(restored.getForHost(id)?.endpoints.chat === chat).toBe(true)
+  })
+
+  it('rolls back held queries if the provider file cannot be saved', async () => {
+    const library = await startProviders()
+    const home = 'https://relay.example/api'
+    const chat = home + '?key=fixture-local'
+    const { id } = await library.create({ name: 'Relay', endpoints: { chat } })
+    await library.update(id, { endpoints: { chat: 'https://other.example' } })
+    const file = join(dir, 'state', 'providers.json')
+    await rename(file, file + '.original')
+    await mkdir(file)
+    await expect(library.update(id, { endpoints: { chat: home } })).rejects.toThrow()
+    await rm(file, { recursive: true })
+    await rename(file + '.original', file)
+    const restored = await startProviders()
+    await restored.update(id, { endpoints: { chat: home } })
+    expect(restored.getForHost(id)?.endpoints.chat === chat).toBe(true)
+  })
+
+  it('keeps the address intact when the key store cannot hold its query', async () => {
+    const library = await startProviders({ cipher: NO_ENCRYPTION })
+    const chat = 'https://relay.example/api?key=fixture-local'
+    const { id } = await library.create({ name: 'Relay', endpoints: { chat } })
+    await expect(
+      library.update(id, { endpoints: { chat: 'https://other.example' } }),
+    ).rejects.toMatchObject({ code: 'unavailable' })
+    expect(library.getForHost(id)?.endpoints.chat === chat).toBe(true)
+    expect(await readdir(dir)).not.toContain('market-keys.json')
+  })
+
+  it('does not attach orphaned queries to a new provider reusing the id', async () => {
+    const library = await startProviders()
+    const home = 'https://relay.example'
+    const { id } = await library.create({
+      name: 'Relay',
+      endpoints: { chat: 'https://other.example' },
+    })
+    // A deletion can be interrupted after removing the metadata but before clearing the store.
+    library.setSecretKeys({}, false, { [id]: { ['chat:' + home]: home + '/?key=fixture-orphan' } })
+    await library.update(id, { endpoints: { chat: home + '/v1' } })
+    expect(library.getForHost(id)?.endpoints.chat === home + '/v1').toBe(true)
   })
 
   it('encrypts provider keys on desktop, persists across reloads, and clears cleanly', async () => {

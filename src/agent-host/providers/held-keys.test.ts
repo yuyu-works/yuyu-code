@@ -46,12 +46,37 @@ describe('credentials whose addresses changed without their user', () => {
     const again = holdCredentials({ endpoints: RELAY, ...moved }, ABROAD, null)
     expect(again.held).toEqual({
       keyOrigins: at(HOME),
-      headers: { values: headers, origins: at(HOME) },
+      headers: [
+        { values: headers, origins: at(HOME), byProtocol: { chat: 'https://api.vendor.example' } },
+      ],
     })
     expect(holdCredentials({ endpoints: ABROAD, ...again }, HOME, null)).toEqual({
       headers,
       held: undefined,
     })
+  })
+
+  it('keeps separate headers for different protocols on the same origin', () => {
+    const other = { responses: HOME.chat }
+    const first = { 'X-Api-Key': 'fixture-one' }
+    const second = { 'X-Api-Key': 'fixture-two' }
+    const moved = holdCredentials({ endpoints: HOME, headers: first }, RELAY, null)
+    const returned = holdCredentials({ endpoints: RELAY, ...moved }, other, null)
+    expect(Object.keys(returned.headers)).toHaveLength(0)
+    const away = holdCredentials({ ...returned, endpoints: other, headers: second }, RELAY, null)
+    const again = holdCredentials({ endpoints: RELAY, ...away }, HOME, null)
+    expect(again.headers['X-Api-Key'] === first['X-Api-Key']).toBe(true)
+    const back = holdCredentials({ endpoints: HOME, ...again }, other, null)
+    expect(back.headers['X-Api-Key'] === second['X-Api-Key']).toBe(true)
+  })
+
+  it('reads the original single set of held headers', () => {
+    const headers = { values: { 'X-Api-Key': 'fixture-one' }, origins: at(HOME) }
+    const held = parseHeldCredentials({ headers })
+    const own = { endpoints: RELAY, headers: {}, held }
+    expect(
+      holdCredentials(own, HOME, null).headers['X-Api-Key'] === headers.values['X-Api-Key'],
+    ).toBe(true)
   })
 
   it('stay held when what says so is damaged', () => {

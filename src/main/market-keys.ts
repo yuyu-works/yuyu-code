@@ -12,6 +12,7 @@ import { stamped } from '@shared/file-stamp'
 import { BOT_CHANNEL_CONNECTION_ID } from '@shared/plugin-bot-channels'
 import { PLUGIN_ID } from '@shared/plugins'
 import { PROVIDER_ID_RE, PROVIDER_MAX_COUNT } from '@shared/providers'
+import { isHeldProviderQueries, type HeldProviderQueries } from '@shared/yuyu/key-origins'
 import {
   specInputs,
   type MarketKeyState,
@@ -44,6 +45,8 @@ export interface MarketKeysPush {
   backupKey?: string
   /** Model provider API keys by provider id, left out with none; agent host memory only. */
   providerKeys?: Record<string, string>
+  /** Held credentials stay local, separate from the API keys eligible for sync. */
+  providerQueries?: Record<string, HeldProviderQueries>
   /** True when provider keys are stored in an unencrypted owner-only file (e.g. daemon). */
   providerKeysPlainText?: boolean
 }
@@ -98,6 +101,7 @@ interface Contents {
   botChannelSecrets: Keys
   backupKey: string | null
   providerKeys: Map<string, string>
+  providerQueries: Map<string, HeldProviderQueries>
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -209,6 +213,19 @@ function parseProviderKeys(raw: unknown): Map<string, string> | null {
   return secrets
 }
 
+function parseProviderQueries(raw: unknown): Map<string, HeldProviderQueries> | null {
+  if (!isRecord(raw)) return null
+  const entries = Object.entries(raw)
+  if (entries.length > PROVIDER_MAX_COUNT) return null
+  const queries = new Map<string, HeldProviderQueries>()
+  for (const [id, held] of entries) {
+    if (!PROVIDER_ID_RE.test(id) || !isHeldProviderQueries(held)) return null
+    if (Object.values(held).some((value) => valueProblem(value, true))) return null
+    queries.set(id, { ...held })
+  }
+  return queries
+}
+
 function parseChannelSecrets(raw: unknown): Keys | null {
   const secrets = parseValues(raw, MAX_CHANNEL_CONNECTIONS)
   if (!secrets) return null
@@ -244,6 +261,7 @@ function parseContents(raw: unknown, version: 1 | 2 | 3): Contents | null {
         botChannelSecrets: new Map(),
         backupKey: null,
         providerKeys: new Map(),
+        providerQueries: new Map(),
       }
     )
   }
@@ -263,6 +281,8 @@ function parseContents(raw: unknown, version: 1 | 2 | 3): Contents | null {
   if (backupKey !== null && !isBackupKey(backupKey)) return null
   const providerKeys =
     raw.providerKeys === undefined ? new Map() : parseProviderKeys(raw.providerKeys)
+  const providerQueries =
+    raw.providerQueries === undefined ? new Map() : parseProviderQueries(raw.providerQueries)
   return (
     keys &&
     oauth &&
@@ -270,7 +290,8 @@ function parseContents(raw: unknown, version: 1 | 2 | 3): Contents | null {
     pluginSecrets &&
     botWebhookSecrets &&
     botChannelSecrets &&
-    providerKeys && {
+    providerKeys &&
+    providerQueries && {
       keys,
       oauth,
       agentEnv,
@@ -279,6 +300,7 @@ function parseContents(raw: unknown, version: 1 | 2 | 3): Contents | null {
       botChannelSecrets,
       backupKey,
       providerKeys,
+      providerQueries,
     }
   )
 }
@@ -298,6 +320,7 @@ function contentsObject({
   botChannelSecrets,
   backupKey,
   providerKeys,
+  providerQueries,
 }: Contents): MarketKeysPush {
   return {
     values: toObject(keys),
@@ -310,6 +333,13 @@ function contentsObject({
     ...(botChannelSecrets.size > 0 ? { botChannelSecrets: toObject(botChannelSecrets) } : {}),
     ...(backupKey ? { backupKey } : {}),
     ...(providerKeys.size > 0 ? { providerKeys: Object.fromEntries(providerKeys) } : {}),
+    ...(providerQueries.size > 0
+      ? {
+          providerQueries: Object.fromEntries(
+            [...providerQueries].map(([id, held]) => [id, { ...held }]),
+          ),
+        }
+      : {}),
   }
 }
 
@@ -338,6 +368,7 @@ function pruned(
     botChannelSecrets,
     backupKey,
     providerKeys,
+    providerQueries,
   }: Contents,
   servers: readonly MarketServer[],
 ): Contents {
@@ -350,6 +381,7 @@ function pruned(
     botChannelSecrets,
     backupKey,
     providerKeys,
+    providerQueries,
   }
   for (const server of servers) {
     const inputs = keys.get(server.id)
@@ -457,6 +489,7 @@ export class MarketKeys {
       botChannelSecrets: new Map(),
       backupKey: null,
       providerKeys: new Map(),
+      providerQueries: new Map(),
     }
     let storedPlainText = false
     let readOnly: ReadOnly | null = null
@@ -690,29 +723,50 @@ export class MarketKeys {
   }
 
   /**
-   * Keeps or, with a null value, clears a model provider's API key. Settles once the file holds
-   * the change; a clearing takes effect immediately.
+   * A provider's API key and its held query credentials change independently.
+   * A null key clears the API key only. Removing the provider clears both in one write.
    */
   async setProviderKey(providerId: unknown, value: unknown): Promise<void> {
     if (typeof providerId !== 'string' || !PROVIDER_ID_RE.test(providerId)) {
       throw invalid('Not a model provider')
     }
-    if (value !== null && typeof value !== 'string') throw invalid('An API key is a text')
+    if (isRecord(value) && Object.hasOwn(value, 'heldQueries')) {
+      const held = parseProviderQueries({ [providerId]: value.heldQueries })?.get(providerId)
+      if (!held) throw invalid('Invalid provider query credentials')
+      return this.run(async () => {
+        if (this.readOnly) throw new MarketKeysError('unavailable', readOnlyText(this.readOnly))
+        const providerQueries = new Map(this.contents.providerQueries)
+        if (Object.keys(held).length === 0) {
+          if (!providerQueries.delete(providerId)) return
+        } else {
+          if (!providerQueries.has(providerId) && providerQueries.size >= PROVIDER_MAX_COUNT) {
+            throw invalid('Too many model providers keep query credentials')
+          }
+          providerQueries.set(providerId, held)
+        }
+        await this.commit({ ...this.contents, providerQueries }, true)
+      })
+    }
+    const removing = isRecord(value) && value.removeProvider === true
+    const key = removing ? null : value
+    if (key !== null && typeof key !== 'string') throw invalid('An API key is a text')
     await this.run(async () => {
       if (this.readOnly) throw new MarketKeysError('unavailable', readOnlyText(this.readOnly))
       const providerKeys = new Map(this.contents.providerKeys)
-      if (value === null) {
-        if (!providerKeys.delete(providerId)) return
-      } else {
-        const trimmed = value.trim()
-        const problem = valueProblem(trimmed, true)
-        if (problem) throw invalid(valueProblemText(problem, providerId))
-        if (!providerKeys.has(providerId) && providerKeys.size >= PROVIDER_MAX_COUNT) {
-          throw invalid('Too many model providers keep keys')
-        }
-        providerKeys.set(providerId, trimmed)
+      if (key === null) {
+        const providerQueries = new Map(this.contents.providerQueries)
+        const cleared = removing && providerQueries.delete(providerId)
+        if (!providerKeys.delete(providerId) && !cleared) return
+        return this.commit({ ...this.contents, providerKeys, providerQueries }, false)
       }
-      await this.commit({ ...this.contents, providerKeys }, value !== null)
+      const trimmed = key.trim()
+      const problem = valueProblem(trimmed, true)
+      if (problem) throw invalid(valueProblemText(problem, providerId))
+      if (!providerKeys.has(providerId) && providerKeys.size >= PROVIDER_MAX_COUNT) {
+        throw invalid('Too many model providers keep keys')
+      }
+      providerKeys.set(providerId, trimmed)
+      await this.commit({ ...this.contents, providerKeys }, true)
     })
   }
 
@@ -1006,6 +1060,7 @@ export class MarketKeys {
         botChannelSecrets,
         backupKey: this.contents.backupKey,
         providerKeys,
+        providerQueries: this.contents.providerQueries,
       }
       if (!sameContents(next, this.contents)) {
         await this.commit(next, true)
@@ -1061,7 +1116,8 @@ export class MarketKeys {
       contents.botWebhookSecrets.size === 0 &&
       contents.botChannelSecrets.size === 0 &&
       contents.backupKey === null &&
-      contents.providerKeys.size === 0
+      contents.providerKeys.size === 0 &&
+      contents.providerQueries.size === 0
     ) {
       await removeEmptiedFile(dirname(file), 'market-keys.json')
       return

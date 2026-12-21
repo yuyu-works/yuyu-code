@@ -2041,7 +2041,10 @@ export class AgentHost {
     this.harnessManifest = harnessManifestFile(options.userDataPath, log)
     this.providerLibrary = new ProviderLibrary({
       userDataPath: options.userDataPath,
-      saveSecretKey: (providerId, apiKey) => this.askProviderKey(providerId, apiKey),
+      saveSecretKey: (providerId, apiKey, removeProvider) =>
+        this.askProviderKey(providerId, removeProvider ? { removeProvider } : apiKey),
+      saveHeldQueries: (providerId, heldQueries) =>
+        this.askProviderKey(providerId, { heldQueries }),
       fetch: net,
       userAgent: options.userAgent,
       canUseDownloadService: () => this.settings.downloadService,
@@ -7138,6 +7141,7 @@ export class AgentHost {
     channelSecrets?: unknown,
     providerKeys?: unknown,
     providerKeysPlainText?: unknown,
+    providerQueries?: unknown,
   ): void {
     if (sealKey !== undefined) this.backupKey = backupKey(sealKey)
     if (providerKeys !== undefined) {
@@ -7149,9 +7153,9 @@ export class AgentHost {
               ),
             )
           : {}
-      this.providerLibrary.setSecretKeys(clean, providerKeysPlainText === true)
+      this.providerLibrary.setSecretKeys(clean, providerKeysPlainText === true, providerQueries)
     } else {
-      this.providerLibrary.setSecretKeys({}, false)
+      this.providerLibrary.setSecretKeys({}, false, providerQueries)
     }
     void this.agentProviders.refreshOpenCodeCache(true).catch(() => {})
     void this.agentProviders.refreshAddedCodexConfigs().catch(() => {})
@@ -7864,8 +7868,11 @@ export class AgentHost {
     resolve(error)
   }
 
-  /** 将模型服务商 API Key 持久化到主进程或 daemon 的加密密钥库，传 null 时清除。 */
-  private async askProviderKey(providerId: string, value: string | null): Promise<void> {
+  /** The desktop or daemon owns the provider key store. */
+  private async askProviderKey(
+    providerId: string,
+    value: Extract<HostToMain, { type: 'host:provider-key' }>['value'],
+  ): Promise<void> {
     const callId = this.nextProviderKeyCall++
     const error = await new Promise<string | null>((resolve) => {
       this.providerKeyCalls.set(callId, resolve)

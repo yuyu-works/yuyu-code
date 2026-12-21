@@ -28,6 +28,8 @@ import {
   NON_CHAT_MODEL_RE,
   deriveProtocolEndpointsFromBaseUrl,
   fetchProviderModels,
+  inferenceEndpointUrl,
+  modelsEndpointUrl,
   pickProbeModelForProtocol,
   pickProbeModelsForProtocol,
 } from './probe'
@@ -416,7 +418,7 @@ describe('provider test credentials', () => {
   const foreign = 'https://other.example'
   const masked = { 'X-Api-Key': LEFT_OUT }
 
-  async function setup(presetId?: string) {
+  async function setup(presetId?: string, probeError?: string) {
     const requests: { url: string; auth: string | null; custom: string | null }[] = []
     const userDataPath = await makeTempDir()
     const library = new ProviderLibrary({
@@ -435,6 +437,7 @@ describe('provider test credentials', () => {
           auth: headers.get('Authorization'),
           custom: headers.get('X-Api-Key'),
         })
+        if (probeError) return new Response(probeError, { status: 401 })
         if (String(input).endsWith('/v1/usage')) return Response.json({ remaining: 5 })
         return Response.json({ data: [{ id: 'example' }], x: 5 })
       },
@@ -477,16 +480,100 @@ describe('provider test credentials', () => {
     expect(library.getForHost(providerId)?.headers).toEqual({ 'X-Api-Key': 'stored-header' })
     requests.length = 0
     await library.test({ providerId })
-    expect(requests).toContainEqual({
-      url: endpoints.chat + '&' + query + '/v1/models',
-      auth: 'Bearer stored-key',
-      custom: 'stored-header',
-    })
+    expect(
+      requests.some(
+        (r) =>
+          r.url === home + '/v3/models?region=east&' + query &&
+          r.auth === 'Bearer stored-key' &&
+          r.custom === 'stored-header',
+      ),
+    ).toBe(true)
     expect(requests).toContainEqual({
       url: home + '/v1/models',
       auth: 'Bearer stored-key',
       custom: 'stored-header',
     })
+  })
+
+  it.each(['', '?key=fixture%2f%20a&region=west&region=east/'])(
+    'builds probe paths before the original query (case %#)',
+    async (query) => {
+      const { library, providerId, requests } = await setup()
+      const base = home + '/api/'
+      const chat = base + query
+      await library.update(providerId, { endpoints: { chat, responses: chat } })
+      await library.test({ providerId })
+      const models = base + 'v1/models' + query
+      expect(requests.some((request) => request.url === models)).toBe(true)
+      expect(requests.some((request) => request.url === base + 'responses' + query)).toBe(true)
+      const catalog = models + (query ? '&' : '?') + 'client_version='
+      expect(requests.some((request) => request.url.startsWith(catalog))).toBe(true)
+      const versioned = base + 'v1/'
+      const derived = deriveProtocolEndpointsFromBaseUrl(versioned + 'messages' + query)
+      expect(derived.modelsUrl === models).toBe(true)
+      expect(
+        inferenceEndpointUrl(derived.anthropic, 'anthropic') === versioned + 'messages' + query,
+      ).toBe(true)
+      expect(
+        inferenceEndpointUrl(derived.chat, 'chat') === versioned + 'chat/completions' + query,
+      ).toBe(true)
+      const gemini = models + (query ? '&' : '?') + 'pageSize=1000'
+      expect(modelsEndpointUrl(versioned + query, 'gemini') === gemini).toBe(true)
+    },
+  )
+
+  it('keeps query keys and sensitive headers across several origins and protocols', async () => {
+    const { library, providerId } = await setup()
+    const third = home + ':8443'
+    const move = (endpoints: ProviderEndpoints, headers?: Record<string, string>) =>
+      library.update(providerId, { endpoints, headers })
+    await move({ chat: home + '/v1?key=fixture-a', responses: home + '/v1?key=fixture-r' })
+    await move({ chat: foreign + '/v1?key=fixture-b' }, { 'X-Api-Key': 'fixture-header-b' })
+    for (let round = 0; round < 2; round++) {
+      await move({ chat: third })
+      const away = library.getForHost(providerId)!
+      expect(away.endpoints.chat === third && !away.headers['X-Api-Key']).toBe(true)
+      await move({ chat: home + '/v2', responses: home + '/v3' })
+      const first = library.getForHost(providerId)!
+      expect.soft(first.endpoints.chat === home + '/v2?key=fixture-a').toBe(true)
+      expect.soft(first.endpoints.responses === home + '/v3?key=fixture-r').toBe(true)
+      expect.soft(first.headers['X-Api-Key'] === 'stored-header').toBe(true)
+      await move({ chat: foreign + '/v2' })
+      const second = library.getForHost(providerId)!
+      expect.soft(second.endpoints.chat === foreign + '/v2?key=fixture-b').toBe(true)
+      expect.soft(second.headers['X-Api-Key'] === 'fixture-header-b').toBe(true)
+    }
+  })
+
+  it.each(['manual', 'sync'])('drops stale probe URLs after a %s edit', async (mode) => {
+    const { library, providerId, userDataPath } = await setup(undefined, 'Check ' + home + '/old')
+    const provider = await library.update(providerId, {
+      endpoints: { chat: home + '/old?key=fixture-probe' },
+    })
+    await library.test({ providerId })
+    expect(library.getForHost(providerId)?.status.protocols?.chat?.url?.includes('/old')).toBe(true)
+    expect(library.getForHost(providerId)?.status.error?.includes('/old')).toBe(true)
+    const endpoints = { chat: foreign + '/new' }
+    if (mode === 'manual') await library.update(providerId, { endpoints })
+    else
+      await library.syncUpsertStructure({
+        ...provider,
+        kind: 'model_provider',
+        providerKind: provider.kind,
+        endpoints,
+        models: [...provider.models],
+        needsCredentials: true,
+      })
+    const file = path.join(userDataPath, 'state', 'providers.json')
+    const disk = JSON.parse(await readFile(file, 'utf8'))
+    for (const snapshot of [
+      library.getForHost(providerId),
+      ...(await library.listForSync()),
+      ...disk.providers,
+    ]) {
+      expect(snapshot.status.protocols?.chat === undefined).toBe(true)
+      expect(JSON.stringify(snapshot.status).includes('/old')).toBe(false)
+    }
   })
 
   it.each(['replacement', ''])('honors an explicit returning key of "%s"', async (value) => {
