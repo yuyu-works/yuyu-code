@@ -48,6 +48,7 @@ class AccountTest {
         var exchangeError: Pair<Int, String>? = null
         val reports = mutableListOf<Map<String, ByteArray>>()
         val reportTimeouts = mutableListOf<Long?>()
+        val reportAcceptLanguages = mutableListOf<String?>()
         var onReportResponse: (suspend () -> Unit)? = null
         var rejectReportsWithUnauthorized: Boolean = false
         var useInvalidTokenForReports = false
@@ -159,6 +160,7 @@ class AccountTest {
                     }
                     path == "/api/v1/reports" && req.method == "POST" -> {
                         reportTimeouts.add(req.timeoutMs)
+                        reportAcceptLanguages.add(req.headers["Accept-Language"])
                         if (rejectReportsWithUnauthorized) return@synchronized unauthorizedReport
                         if (bearer(req) == null) return@synchronized if (useInvalidTokenForReports) invalidToken else unauthorizedReport
                         val ct = req.contentType ?: ""
@@ -905,5 +907,55 @@ class AccountTest {
             listOf(com.anzhiyu.yuyucode.kit.remote.RelayGroup.OFFICIAL, com.anzhiyu.yuyucode.kit.remote.RelayGroup.COMMUNITY),
             updated.account.relayGroups,
         )
+    }
+
+    @Test
+    fun `submitReport forwards Accept-Language from active language and account errors use structured codes`() = runBlocking {
+        val server = FakeAccountServer()
+        var currentLang = "zh-CN"
+        val account = YuyuAccount(
+            service = server.service(),
+            store = AccountStore(MemorySecretStore()),
+            client = AccountClientInfo("Pixel", "Android", "arm64", "0.1.0"),
+            language = { currentLang },
+        )
+        assertTrue(account.signIn { url -> server.approve(url) } is AccountStatus.SignedIn)
+
+        val validZip = byteArrayOf(0x50, 0x4b, 0x03, 0x04, 0x14, 0x00)
+        account.submitReport(validZip, "Chinese report", "0.2.0", "android 15")
+        currentLang = "en"
+        account.submitReport(validZip, "English report", "0.2.0", "android 15")
+        assertEquals(listOf("zh-CN", "en"), server.reportAcceptLanguages)
+
+        // Structured account exceptions carry stable codes and no hardcoded Chinese text.
+        val cjkRegex = Regex("[\\u4e00-\\u9fff]")
+        val notSignedIn = AccountNotSignedInException()
+        assertEquals("not_signed_in", notSignedIn.code)
+        assertFalse(cjkRegex.containsMatchIn(notSignedIn.message.orEmpty()))
+
+        val cancelled = SignInCancelledException()
+        assertEquals("sign_in_cancelled", cancelled.code)
+        assertFalse(cjkRegex.containsMatchIn(cancelled.message.orEmpty()))
+
+        val failingNet = AccountService(
+            baseUrl = "https://www.kettu.test",
+            fetcher = { throw java.io.IOException("network down") },
+        )
+        val netErr = assertThrows(AccountNetworkException::class.java) {
+            runBlocking { failingNet.me("tok", "en") }
+        }
+        assertEquals("network_error", netErr.code)
+        assertFalse(cjkRegex.containsMatchIn(netErr.message))
+
+        val failingServer = AccountService(
+            baseUrl = "https://www.kettu.test",
+            fetcher = { AccountHttpResponse(statusCode = 502, body = "<html>bad gateway</html>".toByteArray()) },
+        )
+        val srvErr = assertThrows(AccountServiceException::class.java) {
+            runBlocking { failingServer.me("tok", "en") }
+        }
+        assertEquals("server_error", srvErr.code)
+        assertEquals("http_status", srvErr.reason)
+        assertFalse(cjkRegex.containsMatchIn(srvErr.message))
     }
 }

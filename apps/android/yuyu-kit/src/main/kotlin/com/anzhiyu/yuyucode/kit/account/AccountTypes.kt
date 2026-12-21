@@ -440,17 +440,22 @@ class DelegatedDaemon(
     val subscription: String,
 )
 
-/** 账号服务网络不可达或请求超时异常。 */
+/** Raised when the account service is unreachable or times out. */
 class AccountNetworkException(
     override val message: String,
     cause: Throwable? = null,
+    val code: String = "network_error",
 ) : Exception(message, cause)
 
-/** 当前未登录账号，无法调用需鉴权接口。 */
-class AccountNotSignedInException : Exception("当前未登录鱼鱼 Code 账号")
+/** Raised when an authenticated account API is called while signed out. */
+class AccountNotSignedInException : Exception("Not signed in to Yuyu Code account") {
+    val code: String = "not_signed_in"
+}
 
-/** 用户主动取消了网页登录流程。 */
-class SignInCancelledException : Exception("用户取消了登录")
+/** Raised when the user cancels the browser sign-in flow. */
+class SignInCancelledException : Exception("Sign-in cancelled") {
+    val code: String = "sign_in_cancelled"
+}
 
 /**
  * 发送给 `PATCH /api/v1/me/clients/current` 的客户端元数据更新补丁（所有字段均为可选，仅发送规范化后非空的字段）。

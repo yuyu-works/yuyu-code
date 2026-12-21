@@ -804,7 +804,11 @@ class RemoteChannel private constructor(
 
     override suspend fun sendBinary(streamId: String, data: ByteArray): JsonElement? {
         if (data.size > MAX_UPLOAD_BYTES) {
-            throw HostRpcException("invalid_params", "Attachment exceeds the 20 MB limit.")
+            throw HostRpcException(
+                "invalid_params",
+                "Attachment exceeds the 20 MB limit.",
+                reason = HostRpcException.REASON_ATTACHMENT_TOO_LARGE,
+            )
         }
         return requestValue(
             method = "attachments.upload",
@@ -825,7 +829,7 @@ class RemoteChannel private constructor(
         synchronized(lock) {
             pairedResult?.let { return it.getOrThrow() }
             val state = pairing ?: return _host
-            if (stopped) throw CancellationException("通道已停止")
+            if (stopped) throw CancellationException("Channel stopped")
             deferred = state.waiter ?: CompletableDeferred<KnownHost>().also { state.waiter = it }
             state.confirming = confirming
         }
@@ -1189,7 +1193,11 @@ class RemoteChannel private constructor(
     /** 请求主机将本设备重命名为 [name]（先按主机规则规范化，空白名称抛 `invalid_params`）。 */
     fun rename(name: String) {
         val clean = normalizedDeviceName(name)
-            ?: throw HostRpcException("invalid_params", "设备名称为空")
+            ?: throw HostRpcException(
+                "invalid_params",
+                "Device name is empty.",
+                reason = HostRpcException.REASON_EMPTY_DEVICE_NAME,
+            )
         synchronized(lock) {
             val current = session ?: throw offlineError()
             try {
@@ -1216,14 +1224,14 @@ class RemoteChannel private constructor(
         val result = try {
             requestValue(method, params)
         } catch (e: HostRpcException) {
-            if (e.code == "unavailable") throw PushException(PushException.Reason.UNSUPPORTED, "主机不支持推送通知")
+            if (e.code == "unavailable") throw PushException(PushException.Reason.UNSUPPORTED, "Host does not support push notifications")
             throw e
         }
         val state = NotificationsState.fromJson(result)
-            ?: throw PushException(PushException.Reason.INVALID_STATE, "主机返回的通知状态无效")
+            ?: throw PushException(PushException.Reason.INVALID_STATE, "Host returned invalid notification state")
         val relayId = synchronized(lock) { _host.relay?.id }
         if (relayId != null && relayId != state.hostId) {
-            throw PushException(PushException.Reason.INVALID_STATE, "主机签名公钥与中继 ID 不一致")
+            throw PushException(PushException.Reason.INVALID_STATE, "Host signing key does not match relay ID")
         }
         synchronized(lock) {
             if (_host.signingKey == null || !_host.signingKey!!.contentEquals(state.hostKey)) {
@@ -1248,7 +1256,7 @@ class RemoteChannel private constructor(
             rollback = pairingRollback
             pairingWaiter = pairing?.waiter
             if (pairingWaiter != null) {
-                pairedResult = Result.failure(CancellationException("通道已停止"))
+                pairedResult = Result.failure(CancellationException("Channel stopped"))
                 pairing = null
             }
             runnerJob?.cancel()
@@ -1273,7 +1281,7 @@ class RemoteChannel private constructor(
             failQueuedLocked()
             wakeLocked()
         }
-        pairingWaiter?.completeExceptionally(CancellationException("通道已停止"))
+        pairingWaiter?.completeExceptionally(CancellationException("Channel stopped"))
         movedTransport?.close()
         for (a in asides) a.close()
         for (offer in p2pToClose) offer.close()
@@ -4180,7 +4188,7 @@ class RemoteChannel private constructor(
             call.posted = false
             call.uploadStreams.clear()
             if (call.cancelled || call.method == "account.attach") {
-                finishCallLocked(id, Result.failure(CancellationException("请求已取消")))
+                finishCallLocked(id, Result.failure(CancellationException("Request cancelled")))
                 continue
             }
             again.add(id)
@@ -4224,7 +4232,16 @@ class RemoteChannel private constructor(
             return
         }
         if (call.binaryUploads.values.any { it.size > MAX_UPLOAD_BYTES }) {
-            finishCallLocked(callId, Result.failure(HostRpcException("invalid_params", "Attachment exceeds the 20 MB limit.")))
+            finishCallLocked(
+                callId,
+                Result.failure(
+                    HostRpcException(
+                        "invalid_params",
+                        "Attachment exceeds the 20 MB limit.",
+                        reason = HostRpcException.REASON_ATTACHMENT_TOO_LARGE,
+                    ),
+                ),
+            )
             return
         }
         val streams = ArrayList<Pair<UInt, ByteArray>>()
@@ -4345,11 +4362,29 @@ class RemoteChannel private constructor(
         } catch (e: NoiseChannel.Failure) {
             when (e.reason) {
                 NoiseChannel.Failure.Reason.TOO_LONG -> {
-                    finishCallLocked(callId, Result.failure(HostRpcException("invalid_params", "请求体过大")))
+                    finishCallLocked(
+                        callId,
+                        Result.failure(
+                            HostRpcException(
+                                "invalid_params",
+                                "Request payload is too large.",
+                                reason = HostRpcException.REASON_REQUEST_TOO_LARGE,
+                            ),
+                        ),
+                    )
                     return
                 }
                 NoiseChannel.Failure.Reason.NOT_JSON -> {
-                    finishCallLocked(callId, Result.failure(HostRpcException("invalid_params", "请求格式无效")))
+                    finishCallLocked(
+                        callId,
+                        Result.failure(
+                            HostRpcException(
+                                "invalid_params",
+                                "Invalid request format.",
+                                reason = HostRpcException.REASON_INVALID_REQUEST,
+                            ),
+                        ),
+                    )
                     return
                 }
                 else -> {
@@ -4381,7 +4416,7 @@ class RemoteChannel private constructor(
         val call = calls[callId] ?: return
         if (call.cancelled && refs.isNotEmpty()) {
             for ((sid, _) in refs) sendJsonLocked(streamCancelMessage(sid))
-            finishCallLocked(callId, Result.failure(CancellationException("请求已取消")))
+            finishCallLocked(callId, Result.failure(CancellationException("Request cancelled")))
             return
         }
         if (refs.isEmpty()) {
@@ -4419,7 +4454,7 @@ class RemoteChannel private constructor(
         }
         if (call.cancelled) {
             sendJsonLocked(streamCancelMessage(sid))
-            finishCallLocked(callId, Result.failure(CancellationException("请求已取消")))
+            finishCallLocked(callId, Result.failure(CancellationException("Request cancelled")))
             return
         }
         call.waitingStreams.clear()
@@ -4488,7 +4523,7 @@ class RemoteChannel private constructor(
                 return
             }
             if ((call.uploadStreams.isNotEmpty() && !call.posted) || call.waitingStreams.isNotEmpty()) {
-                finishCallLocked(callId, Result.failure(CancellationException("请求已取消")))
+                finishCallLocked(callId, Result.failure(CancellationException("Request cancelled")))
                 return
             }
             call.cancelled = true
@@ -5206,12 +5241,24 @@ class RemoteChannel private constructor(
 
         private const val BINARY_REF_PREFIX = "\$kettu_binary:"
 
-        private fun offlineError(): HostRpcException = HostRpcException("offline", "主机当前离线")
-        private fun droppedError(): HostRpcException = HostRpcException("host_restarted", "与主机的连接已断开")
-        private fun brokenStreamError(): HostRpcException = HostRpcException("internal", "主机返回的二进制流长度不匹配")
+        private fun offlineError(): HostRpcException = HostRpcException(
+            "offline",
+            "Host is offline.",
+            reason = HostRpcException.REASON_HOST_OFFLINE,
+        )
+        private fun droppedError(): HostRpcException = HostRpcException(
+            "host_restarted",
+            "Connection to host dropped.",
+            reason = HostRpcException.REASON_CONNECTION_DROPPED,
+        )
+        private fun brokenStreamError(): HostRpcException = HostRpcException(
+            "internal",
+            "Host binary stream length mismatch.",
+            reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+        )
 
         internal fun parseHostError(error: JsonElement?): HostRpcException =
-            HostRpcException.fromHostError(error, fallbackMessage = "主机返回了格式无效的错误")
+            HostRpcException.fromHostError(error, fallbackMessage = "Host returned an invalid error payload")
 
         private fun parseStreamId(elem: JsonElement?): UInt? {
             val value = elem.primOrNull()?.takeIf { !it.isString }?.longOrNull ?: return null

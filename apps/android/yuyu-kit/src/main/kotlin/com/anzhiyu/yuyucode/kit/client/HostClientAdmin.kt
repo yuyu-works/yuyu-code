@@ -100,7 +100,11 @@ fun canUpdateRemoteSetting(key: String): Boolean = when (key) {
 suspend fun HostClient.updateHostSettings(patch: HostSettingsPatch): HostSettings {
     val remote = patch.json["remote"]
     if (remote != null && (remote !is JsonObject || !remote.keys.all(::canUpdateRemoteSetting))) {
-        throw HostRpcException("forbidden", "Change remote access, permissions, direct connections and relays on the host computer.")
+        throw HostRpcException(
+            "forbidden",
+            "Change remote access, permissions, direct connections and relays on the host computer.",
+            reason = HostRpcException.REASON_HOST_ONLY_SETTING,
+        )
     }
     return call("settings.update", buildJsonObject { put("patch", patch.json) })
 }
@@ -226,7 +230,11 @@ suspend fun HostClient.accountAttach(delegated: DelegatedDaemon): AccountAttachR
         },
     ) as? JsonObject
     val status = AccountAttachResult.Status.fromRaw(result?.str("status"))
-        ?: throw HostRpcException("internal", "Invalid account.attach result")
+        ?: throw HostRpcException(
+            "internal",
+            "Invalid account.attach result",
+            reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+        )
     return AccountAttachResult(
         status = status,
         accountId = result?.str("accountId"),

@@ -159,7 +159,11 @@ private fun gitWatchParams(projectPath: String, watcher: String?): JsonObject = 
 private suspend fun HostClient.gitOperation(method: String, params: JsonObject): GitStatus {
     val result = channel.request(method, params) as? JsonObject
     val statusEl = result?.get("status")
-        ?: throw HostRpcException("internal", "主机对 $method 缺少 status 字段")
+        ?: throw HostRpcException(
+            "internal",
+            "Host response for $method is missing status",
+            reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+        )
     return ModelJson.decodeFromJsonElement(statusEl)
 }
 
@@ -324,7 +328,11 @@ suspend fun HostClient.readMedia(
         if (sessionId != null) put("sessionId", sessionId)
         if (offset != null) put("offset", offset)
         if (length != null) put("length", length)
-    }) as? JsonObject ?: throw HostRpcException("internal", "主机对 media.read 返回了无效响应")
+    }) as? JsonObject ?: throw HostRpcException(
+        "internal",
+        "Host returned invalid response for media.read",
+        reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+    )
     return MediaRead.fromJson(result)
 }
 

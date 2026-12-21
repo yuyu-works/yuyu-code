@@ -481,6 +481,8 @@ class DataLaneAndRemoteDesktopBinaryTest {
         assertEquals("restricted", restricted!!.code)
         assertEquals(HostRpcException.OFFICIAL_RELAY_RESTRICTED_KEY, restricted.key)
         assertTrue(restricted.isOfficialRelayRestricted)
+        assertFalse(restricted.message.contains("Community Sponsored Pool"))
+        assertFalse(restricted.message.contains("Official Relay (Pro)"))
         assertEquals(P2pFailureReason.UNSUPPORTED, restricted.p2pReason)
         assertEquals(
             DataLaneAttempts(

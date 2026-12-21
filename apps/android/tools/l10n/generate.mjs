@@ -1,6 +1,8 @@
 // Generates YuyuStrings.kt from iOS Localizable.xcstrings and Android's L10n overlay JSON files.
 // Supports instant in-app switching between English and Simplified Chinese without restarting.
 // Usage: node tools/l10n/generate.mjs [ios-repo-path]
+// Note: android-*.json hold upstream sync sources; after running this script, always run
+// `node ../../tools/yuyu/android-strings.mjs` to re-apply branding and Yuyu Code overrides.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -174,7 +176,13 @@ object YuyuStrings {
     /** Translates a static string, resolving context-disambiguated keys and device-neutral wording. */
     fun t(en: String): String {
         val raw = if (isChinese()) zh[en] ?: enOverrides[en] ?: en else enOverrides[en] ?: en
-        return raw.replace("this iPhone", "this device").replace("这台 iPhone", "这台设备")
+        return raw
+            .replace("This iPhone", "This device")
+            .replace("this iPhone", "this device")
+            .replace("这台 iPhone", "这台设备")
+            .replace("此 iPhone", "这台设备")
+            .replace("当前 iPhone", "当前设备")
+            .replace("这部 iPhone", "这台设备")
     }
 
     /** Translates and formats a template compatible with Apple/iOS placeholders (%@, %lld, inflection). */
@@ -186,17 +194,48 @@ object YuyuStrings {
         )
     }
 
-    private val INFLECT_REGEX = Regex("""\\^\\[([^\\]]+)\\]\\(inflect:\\s*true\\)""")
+    private val FORMAT_TOKEN_REGEX = Regex(
+        """%%|\\^\\[([^\\]]+)\\]\\(inflect:\\s*true\\)|%(?:(\\d+)\\$)?[-#+ 0,(]*(?:\\d+)?(?:\\.\\d+)?(?:@|lld|ld|llu|lu|[sdfoxXeEgGaAcbBhH])""",
+    )
+    private val PHRASE_SPEC_REGEX = Regex(
+        """%%|%(?:(\\d+)\\$)?[-#+ 0,(]*(?:\\d+)?(?:\\.\\d+)?(?:(@)|(lld|ld|llu|lu|d)|[sfoxXeEgGaAcbBhH])""",
+    )
     private val APPLE_STR_REGEX = Regex("""%(\\d+\\$)?@""")
     private val APPLE_INT_REGEX = Regex("""%(\\d+\\$)?(lld|ld|llu|lu)""")
     private val POSITIONAL_SPEC_REGEX = Regex("""%(\\d+)\\$[sd]""")
     private val SEQUENTIAL_SPEC_REGEX = Regex("""%[sd]""")
-    private val INFLECT_ARG_REGEX = Regex("""%(?:(\\d+)\\$)?(?:lld|ld|llu|lu|d)""")
+    private val INVARIANT_INFLECT_WORDS = setOf("archived", "more", "running")
 
     /** Converts Apple format templates to Java/Kotlin String.format patterns safely. */
     internal fun formatAppleTemplate(template: String, locale: Locale, vararg args: Any?): String {
-        val inflected = INFLECT_REGEX.replace(template) { m ->
-            inflectEnglishPhrase(m.groupValues[1], args)
+        var seqArgIndex = 0
+        val inflected = FORMAT_TOKEN_REGEX.replace(template) { m ->
+            val whole = m.value
+            val phrase = m.groups[1]?.value
+            when {
+                whole == "%%" -> whole
+                phrase != null -> {
+                    var argIdx: Int? = null
+                    var phraseSeqCount = 0
+                    for (spec in PHRASE_SPEC_REGEX.findAll(phrase)) {
+                        if (spec.value == "%%") continue
+                        val pos = spec.groups[1]?.value?.toIntOrNull()
+                        val isInt = spec.groups[3] != null
+                        if (pos != null) {
+                            if (isInt && argIdx == null) argIdx = pos - 1
+                        } else {
+                            if (isInt && argIdx == null) argIdx = seqArgIndex + phraseSeqCount
+                            phraseSeqCount++
+                        }
+                    }
+                    seqArgIndex += phraseSeqCount
+                    inflectEnglishPhrase(phrase, args, argIdx)
+                }
+                else -> {
+                    if (m.groups[2] == null) seqArgIndex++
+                    whole
+                }
+            }
         }
         val pattern = APPLE_INT_REGEX.replace(
             APPLE_STR_REGEX.replace(inflected) { "%\${it.groupValues[1]}s" },
@@ -220,24 +259,37 @@ object YuyuStrings {
     }
 
     /** Applies lightweight English pluralization for Swift ^[...](inflect: true) phrases. */
-    private fun inflectEnglishPhrase(phrase: String, args: Array<out Any?>): String {
-        val match = INFLECT_ARG_REGEX.find(phrase) ?: return phrase
-        val argIdx = (match.groupValues[1].toIntOrNull()?.minus(1)) ?: 0
-        val count = (args.getOrNull(argIdx) as? Number)?.toLong() ?: return phrase
+    private fun inflectEnglishPhrase(phrase: String, args: Array<out Any?>, argIdx: Int?): String {
+        val idx = argIdx ?: return phrase
+        val count = (args.getOrNull(idx) as? Number)?.toLong() ?: return phrase
         if (count == 1L) return phrase
         val lastSpace = phrase.lastIndexOf(' ')
         if (lastSpace < 0 || lastSpace == phrase.lastIndex) return phrase
         val prefix = phrase.substring(0, lastSpace + 1)
         val word = phrase.substring(lastSpace + 1)
-        if (word.isEmpty() || !word.all { it.isLetter() }) return phrase
-        val plural = when {
-            word.endsWith("s") || word.endsWith("x") || word.endsWith("z") ||
-                word.endsWith("ch") || word.endsWith("sh") -> "\${word}es"
-            word.length > 1 && word.endsWith("y") && word[word.length - 2].lowercaseChar() !in "aeiou" ->
-                word.dropLast(1) + "ies"
-            else -> "\${word}s"
+        if (word.isEmpty()) return phrase
+        val lastHyphen = word.lastIndexOf('-')
+        val head: String
+        val tail: String
+        if (lastHyphen > 0 && lastHyphen < word.lastIndex) {
+            head = word.substring(0, lastHyphen + 1)
+            tail = word.substring(lastHyphen + 1)
+            val segments = word.split('-')
+            if (segments.any { seg -> seg.isEmpty() || !seg.all { it.isLetter() } }) return phrase
+        } else {
+            if (!word.all { it.isLetter() }) return phrase
+            head = ""
+            tail = word
         }
-        return prefix + plural
+        if (tail.lowercase(Locale.ROOT) in INVARIANT_INFLECT_WORDS) return phrase
+        val pluralTail = when {
+            tail.endsWith("s") || tail.endsWith("x") || tail.endsWith("z") ||
+                tail.endsWith("ch") || tail.endsWith("sh") -> "\${tail}es"
+            tail.length > 1 && tail.endsWith("y") && tail[tail.length - 2].lowercaseChar() !in "aeiou" ->
+                tail.dropLast(1) + "ies"
+            else -> "\${tail}s"
+        }
+        return prefix + head + pluralTail
     }
 
     private val enOverrides: Map<String, String> by lazy {
@@ -276,3 +328,4 @@ writeFileSync(target, out)
 console.log(
   `Generated ${pairs.length} zh-Hans entries and ${enOverridePairs.length} enOverrides in ${target}`
 )
+console.log('Next step: run `node ../../tools/yuyu/android-strings.mjs` to apply Yuyu Code branding and overrides.')

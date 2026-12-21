@@ -947,7 +947,15 @@ class RemoteDesktopBinarySession private constructor(
             close()
             return
         } catch (e: Throwable) {
-            emit(RemoteDesktopBinaryInbound.Error(HostRpcException("unavailable", e.message ?: "Data lane dial failed")))
+            emit(
+                RemoteDesktopBinaryInbound.Error(
+                    HostRpcException(
+                        "unavailable",
+                        e.message ?: "Data lane dial failed",
+                        reason = HostRpcException.REASON_DATA_LANE_UNAVAILABLE,
+                    ),
+                ),
+            )
             close()
             return
         }
@@ -1010,7 +1018,15 @@ class RemoteDesktopBinarySession private constructor(
             close()
             return
         } catch (e: Throwable) {
-            emit(RemoteDesktopBinaryInbound.Error(HostRpcException("unavailable", e.message ?: "Failed to open rd/control")))
+            emit(
+                RemoteDesktopBinaryInbound.Error(
+                    HostRpcException(
+                        "unavailable",
+                        e.message ?: "Failed to open rd/control",
+                        reason = HostRpcException.REASON_DATA_LANE_UNAVAILABLE,
+                    ),
+                ),
+            )
             close()
             return
         }
@@ -1043,7 +1059,15 @@ class RemoteDesktopBinarySession private constructor(
             close()
             return
         } catch (e: Throwable) {
-            emit(RemoteDesktopBinaryInbound.Error(HostRpcException("unavailable", e.message ?: "Failed to open rd/video")))
+            emit(
+                RemoteDesktopBinaryInbound.Error(
+                    HostRpcException(
+                        "unavailable",
+                        e.message ?: "Failed to open rd/video",
+                        reason = HostRpcException.REASON_DATA_LANE_UNAVAILABLE,
+                    ),
+                ),
+            )
             close()
             return
         }
@@ -1125,7 +1149,11 @@ class RemoteDesktopBinarySession private constructor(
                     } catch (_: Throwable) {
                         emit(
                             RemoteDesktopBinaryInbound.Error(
-                                HostRpcException("internal", "Malformed rd/video binary packet"),
+                                HostRpcException(
+                                    "internal",
+                                    "Malformed rd/video binary packet",
+                                    reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+                                ),
                             ),
                         )
                         close()
