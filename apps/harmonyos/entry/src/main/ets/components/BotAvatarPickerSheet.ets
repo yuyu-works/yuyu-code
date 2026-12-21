@@ -411,7 +411,8 @@ export struct BotAvatarPickerSheet {
                       Text(botAvatarCharacterLabel(this.drawnSet(), preset, this.chinese()))
                         .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                         .fontColor(this.selectedPreset === preset ? this.palette.ink : this.palette.ink3)
-                        .maxLines(1);
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis });
                     }
                     .width('100%')
                     .height(68)
