@@ -525,7 +525,7 @@ export struct SessionDetailPage {
       summary: this.store.activeSummary,
       thread: this.store.activeThread,
       online: this.store.isLive(this.sessionId),
-      hasPendingSwitch: this.switchingToAgentId.length > 0,
+      hasPendingSwitch: this.store.activeDraft.switchAgentId.length > 0,
       effectiveProvider: this.activeSessionProvider(),
     });
   }
@@ -561,7 +561,7 @@ export struct SessionDetailPage {
       online: this.store.isLive(this.sessionId),
       archived: summary?.archivedAt !== undefined,
       heldOutside: thread.heldOutside === true,
-      hasPendingSwitch: this.switchingToAgentId.length > 0,
+      hasPendingSwitch: this.store.activeDraft.switchAgentId.length > 0,
       summary,
       activeAgentId: this.resolvedAgentId(),
     });
@@ -831,8 +831,7 @@ export struct SessionDetailPage {
       }
       return;
     }
-    this.switchingToAgentId = execution.agentId;
-    this.switchSummarize = false;
+    this.store.stageSessionSwitch(this.sessionId, execution.agentId);
     try {
       this.getUIContext().getFocusController().requestFocus('session-reply');
     } catch {
@@ -1679,7 +1678,7 @@ export struct SessionDetailPage {
       summary: this.store.activeSummary,
       thread: this.store.activeThread,
       online: this.store.isLive(this.sessionId),
-      hasPendingSwitch: this.switchingToAgentId.length > 0,
+      hasPendingSwitch: this.store.activeDraft.switchAgentId.length > 0,
       effectiveProvider: this.activeSessionProvider(),
     });
   }
