@@ -28,6 +28,7 @@ import {
   limitsForModel,
   modelOptionForValue,
   parseAgentQuotaError,
+  parseAntigravityQuotaError,
   resolvePlanCardFaceLayout,
   RING_OF,
   RING_WINDOWS,

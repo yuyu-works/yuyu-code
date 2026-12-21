@@ -2594,7 +2594,7 @@ describe('AgentHostSyncBridge', () => {
           },
         },
         providers: {
-          list: () => [],
+          listForSync: async () => [],
           syncUpsertStructure: async () => ({ status: 'skipped' }),
           syncRemoveStructure: async (id) => {
             if (id === 'prov-fail') throw new Error('provider file locked')
@@ -2602,7 +2602,7 @@ describe('AgentHostSyncBridge', () => {
           },
         },
         memory: {
-          list: async () => [],
+          listForSync: async () => [],
           syncUpsert: async () => {},
           syncDelete: async (scope, id) => {
             memoryDeletesCalled.push({ scope, id })

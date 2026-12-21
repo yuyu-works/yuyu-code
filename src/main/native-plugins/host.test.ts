@@ -1936,7 +1936,7 @@ describe('uninstall 取消与隔离在途 install/update (#7590)', () => {
     const v2Bytes = Buffer.from('#!/bin/sh\necho rd-1.1.0\n', 'utf8')
 
     const makeChannel = (version: string, bytes: Buffer) => {
-      const baseEntry = createRemoteDesktopManifestEntry(version, 'darwin', 'arm64')
+      const baseEntry = createRemoteDesktopManifestEntry(version, 'darwin')
       const binSig = cryptoSign(
         null,
         updateFileMessage(baseEntry.binaryName, bytes),
@@ -2201,7 +2201,7 @@ describe('uninstall 取消与隔离在途 install/update (#7590)', () => {
     const bundledV1 = join(baseDir, 'bundled-rd-v1')
     await writeFile(bundledV1, v1Bytes, { mode: 0o755 })
 
-    const rdEntry = createRemoteDesktopManifestEntry('1.0.0', 'darwin', 'arm64')
+    const rdEntry = createRemoteDesktopManifestEntry('1.0.0', 'darwin')
     const binSig = cryptoSign(
       null,
       updateFileMessage(rdEntry.binaryName, v2Bytes),
@@ -2447,7 +2447,7 @@ describe('update failure and rollback keep installed state (#7589)', () => {
     ).toString('base64')
 
     const makeChannel = (version: string, bytes: Buffer) => {
-      const baseEntry = createRemoteDesktopManifestEntry(version, 'darwin', 'arm64')
+      const baseEntry = createRemoteDesktopManifestEntry(version, 'darwin')
       const binSig = cryptoSign(
         null,
         updateFileMessage(baseEntry.binaryName, bytes),
