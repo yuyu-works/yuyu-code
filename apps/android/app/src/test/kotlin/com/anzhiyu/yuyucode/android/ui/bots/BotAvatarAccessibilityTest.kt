@@ -15,6 +15,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -31,7 +32,7 @@ class BotAvatarAccessibilityTest {
     }
 
     private fun repoRoot(): File {
-        var dir = File(System.getProperty("user.dir")).canonicalFile
+        var dir = File(System.getProperty("user.dir") ?: ".").canonicalFile
         repeat(6) {
             if (File(dir, "src/shared/locales/en/bots.json").isFile) return dir
             dir = dir.parentFile ?: return@repeat
@@ -117,12 +118,14 @@ class BotAvatarAccessibilityTest {
                     }
                     assertEquals(Role.Button, presetConfig.getOrNull(SemanticsProperties.Role))
                     assertEquals(isSelected, presetConfig.getOrNull(SemanticsProperties.Selected))
+                    assertNull(presetConfig.getOrNull(SemanticsProperties.ContentDescription))
 
                     val outfitConfig = SemanticsConfiguration().apply {
                         botOutfitChipSemantics(isSelected = isSelected)
                     }
                     assertEquals(Role.RadioButton, outfitConfig.getOrNull(SemanticsProperties.Role))
                     assertEquals(isSelected, outfitConfig.getOrNull(SemanticsProperties.Selected))
+                    assertNull(outfitConfig.getOrNull(SemanticsProperties.ContentDescription))
                 }
             }
         }
