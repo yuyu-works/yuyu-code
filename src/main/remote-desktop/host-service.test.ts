@@ -365,6 +365,7 @@ describe('Computer window input gate', () => {
     ).resolves.toMatchObject({ mode: 'view' })
     await expect(desktop.rpc('remoteDesktop.takeOver', { viewerId })).rejects.toMatchObject({
       code: 'busy',
+      data: { errorReason: 'window_viewer_busy' },
     })
     expect(await gate.check('verify')).toBeNull()
     await service.demoteActiveControllerToReadOnly()
@@ -518,9 +519,11 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       service.handleRequest(botCaller, 'remoteDesktop.status', {}),
     ).rejects.toMatchObject({
       code: 'forbidden',
+      data: { errorReason: 'bot_forbidden' },
     })
     await expect(service.handleRequest(botCaller, 'remoteDesktop.open', {})).rejects.toMatchObject({
       code: 'forbidden',
+      data: { errorReason: 'bot_forbidden' },
     })
 
     const ownerCaller: RemoteDesktopCaller = {
@@ -541,6 +544,103 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     }
 
     await service.dispose()
+  })
+
+  it('attaches structured errorReason codes for host availability and permission failures', async () => {
+    const localCaller: RemoteDesktopCaller = {
+      kind: 'local',
+      deviceId: 'local',
+      deviceName: 'This computer',
+      via: 'local',
+    }
+    let installed = false
+    let enabled = false
+    const bridge = new MockPluginBridge()
+    bridge.state = {
+      ...bridge.state,
+      permissions: { screenRecording: false, accessibility: false },
+    }
+    const service = new RemoteDesktopHostService({
+      supported: false,
+      platform: 'darwin',
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled }),
+      getInstalledBinary: () => ({
+        installed,
+        enabled,
+        binaryPath: installed ? '/fake/bin' : null,
+      }),
+      bridge,
+    })
+
+    await expect(
+      service.handleRequest(localCaller, 'remoteDesktop.requestPermission', {
+        permission: 'screenRecording',
+      }),
+    ).rejects.toMatchObject({
+      code: 'unsupported',
+      data: { errorReason: 'host_unsupported' },
+    })
+    await expect(
+      service.handleRequest(localCaller, 'remoteDesktop.open', {}),
+    ).rejects.toMatchObject({
+      code: 'unavailable',
+      data: { errorReason: 'host_unsupported' },
+    })
+    await service.dispose()
+
+    const supportedService = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled }),
+      getInstalledBinary: () => ({
+        installed,
+        enabled,
+        binaryPath: installed ? '/fake/bin' : null,
+      }),
+      bridge,
+    })
+
+    await expect(
+      supportedService.handleRequest(localCaller, 'remoteDesktop.requestPermission', {
+        permission: 'screenRecording',
+      }),
+    ).rejects.toMatchObject({
+      code: 'unavailable',
+      data: { errorReason: 'plugin_not_installed' },
+    })
+    await expect(
+      supportedService.handleRequest(localCaller, 'remoteDesktop.open', {}),
+    ).rejects.toMatchObject({
+      code: 'unavailable',
+      data: { errorReason: 'plugin_not_installed' },
+    })
+
+    installed = true
+    await expect(
+      supportedService.handleRequest(localCaller, 'remoteDesktop.open', {}),
+    ).rejects.toMatchObject({
+      code: 'forbidden',
+      data: { errorReason: 'host_disabled' },
+    })
+
+    enabled = true
+    await expect(
+      supportedService.handleRequest(localCaller, 'remoteDesktop.open', {}),
+    ).rejects.toMatchObject({
+      code: 'forbidden',
+      data: { errorReason: 'permissions_missing' },
+    })
+
+    await expect(
+      supportedService.handleRequest(localCaller, 'remoteDesktop.takeOver', {
+        viewerId: 'missing-viewer',
+      }),
+    ).rejects.toMatchObject({
+      code: 'not_found',
+      data: { errorReason: 'viewer_not_active' },
+    })
+
+    await supportedService.dispose()
   })
 
   it('enforces single-controller mutex, atomic takeOver, strict view-mode input dropping, and Computer Use handoff', async () => {

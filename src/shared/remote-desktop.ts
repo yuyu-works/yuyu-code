@@ -599,10 +599,41 @@ export type RemoteDesktopEvent =
       reason: RemoteDesktopCloseReason
     }
 
+/** Structured Remote Desktop error reasons translated in the viewer UI. */
+export const REMOTE_DESKTOP_ERROR_REASONS = [
+  'connect_timeout',
+  'ice_failed',
+  'host_unsupported',
+  'plugin_not_installed',
+  'host_disabled',
+  'permissions_missing',
+  'control_permission_missing',
+  'window_viewer_busy',
+  'bot_forbidden',
+  'viewer_not_active',
+  'viewer_not_owned',
+  'helper_not_running',
+  'helper_start_timeout',
+  'helper_stream_timeout',
+  'helper_rpc_timeout',
+  'helper_stream_refused',
+  'host_offline',
+  'failed',
+] as const
+
+export type RemoteDesktopErrorReason = (typeof REMOTE_DESKTOP_ERROR_REASONS)[number]
+
+const REMOTE_DESKTOP_ERROR_REASON_SET = new Set<string>(REMOTE_DESKTOP_ERROR_REASONS)
+
+export function isRemoteDesktopErrorReason(value: unknown): value is RemoteDesktopErrorReason {
+  return typeof value === 'string' && REMOTE_DESKTOP_ERROR_REASON_SET.has(value)
+}
+
 /** Error payload returned when a binary Remote Desktop viewer session fails or is restricted. */
 export interface RemoteDesktopViewerError {
   code: string
   message: string
+  errorReason?: RemoteDesktopErrorReason
   officialRelayRestricted?: boolean
   p2pReason?: string
   directReason?: 'failed' | 'unavailable'

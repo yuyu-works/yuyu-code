@@ -137,6 +137,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/features/remote-desktop/remote-desktop-client.test.ts',
   'src/renderer/src/features/requests/requests-pane.test.ts',
   'src/renderer/src/features/session/entries/notice-entry.test.ts',
+  'src/renderer/src/features/session/i18n-regressions.test.ts',
   'src/renderer/src/features/session/new-session/workflow-blueprint.test.ts',
   'src/renderer/src/features/settings/agents-section.test.ts',
   'src/renderer/src/features/settings/theme-colors.test.ts',
