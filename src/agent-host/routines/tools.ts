@@ -1320,14 +1320,23 @@ export class RoutineTools {
         ),
       }
     }
+    // Apply the same downgrade to the preview, direct edits and edits confirmed later.
+    if (
+      changes.prompt !== undefined ||
+      changes.projectPath !== undefined ||
+      changes.agentId !== undefined ||
+      changes.inheritBotAgent !== undefined ||
+      changes.options !== undefined ||
+      changes.allowSubsessions !== undefined ||
+      changes.botId !== undefined
+    ) {
+      changes.botFullAccess = false
+    }
     const before = this.cardOf(view, bots)
     const after = this.cardOf(
       {
         ...view,
         ...changes,
-        ...(changes.botId !== undefined && changes.botId !== view.botId
-          ? { botFullAccess: false }
-          : {}),
         name:
           changes.name !== undefined
             ? routineName(changes.name, changes.prompt ?? view.prompt)
@@ -1341,9 +1350,9 @@ export class RoutineTools {
       ask: { action: 'update', routineId: view.id, routine: after, before, sessions: null },
       apply: async () => {
         const next = await this.deps.update(view.id, changes)
-        const changed = Object.keys(changes).map((key) =>
-          key === 'trigger' ? 'schedule' : key === 'botId' ? 'bot' : key,
-        )
+        const changed = Object.keys(changes)
+          .filter((key) => key !== 'botFullAccess')
+          .map((key) => (key === 'trigger' ? 'schedule' : key === 'botId' ? 'bot' : key))
         const when =
           next.nextRunAt === null
             ? next.enabled

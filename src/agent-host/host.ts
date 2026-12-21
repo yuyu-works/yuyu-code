@@ -4059,6 +4059,8 @@ export class AgentHost {
       userDataPath: options.userDataPath,
       allowsFullRoutineDispatch: (sessionId, botId) =>
         this.routines.allowsFullBotDispatch(sessionId, botId),
+      allowsFullRoutineWork: (routineId, botId, child) =>
+        this.routines.allowsFullBotWork(routineId, botId, child),
       platform,
       homeDir: options.homeDir ?? os.homedir(),
       hostName: () => this.localHostName(),

@@ -895,6 +895,7 @@ export interface BotWebhookDeps {
 export interface BotManagerDeps {
   userDataPath: string
   allowsFullRoutineDispatch?(sessionId: string, botId: string): boolean
+  allowsFullRoutineWork?(routineId: string, botId: string, child: boolean): boolean
   platform: Platform
   /** Optional home directory override for extra-folder safety checks (defaults to os.homedir()). */
   homeDir?: string
@@ -11754,7 +11755,13 @@ export class BotManager {
         ? 'bot_private'
         : (request.visibility ?? botDefaultWorkVisibility(bot)),
     }
-    const level = effectiveBotRequestLevel(request)
+    let level = effectiveBotRequestLevel(request)
+    if (level === 'full' && request.source.kind === 'routine') {
+      const id = request.source.routineId
+      if (!id || !this.deps.allowsFullRoutineWork?.(id, bot.id, !!request.parentRequestId)) {
+        level = 'commands'
+      }
+    }
     request.level = level
     if (level === 'read') delete request.inPlace
     const launchScope = scopeOfLevel(level === 'full' ? 'commands' : level)

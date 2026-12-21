@@ -3,6 +3,7 @@
 import { randomBytes } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import type { PlanLimit, RoutineList, SessionSummary } from '@shared/agent-host'
 import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { isAgentId } from '@shared/agents'
@@ -448,7 +449,6 @@ export class RoutinesManager {
         checkedThrough: triggerChanged ? now : existing.checkedThrough,
         updatedAt: now,
       }
-      if (existing.prompt !== item.prompt || !allowsBotFullAccess(next)) delete next.botFullAccess
       if (item.permissionMode !== undefined) {
         if (item.permissionMode === null || !isWorkflowPermissionMode(item.permissionMode)) {
           delete next.permissionMode
@@ -459,6 +459,21 @@ export class RoutinesManager {
       if (item.allowSubsessions !== undefined) {
         if (item.allowSubsessions === true) next.allowSubsessions = true
         else delete next.allowSubsessions
+      }
+      // Only scheduling, retention and naming may change without renewing the local choice.
+      if (
+        !allowsBotFullAccess(next) ||
+        !isDeepStrictEqual(existing, {
+          ...next,
+          name: existing.name,
+          trigger: existing.trigger,
+          timeLimitMinutes: existing.timeLimitMinutes,
+          keptRunSessions: existing.keptRunSessions,
+          checkedThrough: existing.checkedThrough,
+          updatedAt: existing.updatedAt,
+        })
+      ) {
+        delete next.botFullAccess
       }
       this.routines.set(item.id, next)
       if (triggerChanged) this.bumpScheduleGeneration(item.id)
@@ -1313,17 +1328,17 @@ export class RoutinesManager {
         return
       }
     }
-    const startRun = async (): Promise<void> => {
+    const startRun = async (routine: Routine): Promise<void> => {
       if (this.settleIfStoppedBeforeStart(live, routine.id)) return
       let summary: SessionSummary
       let effectiveScope = routine.scope
       let botFullAccess = false
       let effectivePrompt = routine.prompt
-      let effectiveAgent = routineAgent
+      let effectiveAgent = this.agentOf(routine)
       let effectiveOptions: Record<string, string | boolean> = Object.fromEntries(
         routine.options.map((option) => [option.id, option.value]),
       )
-      let effectiveModel: string | null = routineModel
+      let effectiveModel: string | null = this.modelOf(routine)
       let effectiveEffort: string | null = null
       let botRef: BotSessionRef | null = null
       let botWorktree = false
@@ -1498,9 +1513,17 @@ export class RoutinesManager {
     }
 
     if (routine.botId && this.deps.bots) {
-      await this.withBotStartLock(routine.botId, startRun)
+      await this.withBotStartLock(routine.botId, async () => {
+        if (this.settleIfStoppedBeforeStart(live, routine.id)) return
+        const current = this.presentOf(routine.id)
+        if (current.botId !== routine.botId || (routine.enabled && !current.enabled)) {
+          this.finish(live, 'skipped', { reason: 'bot_unavailable' })
+          return
+        }
+        await startRun(current)
+      })
     } else {
-      await startRun()
+      await startRun(routine)
     }
   }
 
@@ -1828,19 +1851,27 @@ export class RoutinesManager {
     }
   }
 
+  /** Held work can outlive the run that dispatched it. Check the current routine by ID. */
+  allowsFullBotWork(routineId: string, botId: string, child: boolean): boolean {
+    const current = this.routines.get(routineId)
+    return (
+      current?.botId === botId &&
+      current.enabled &&
+      (!child || current.allowSubsessions === true) &&
+      allowsBotFullAccess(current) &&
+      this.isPresent(routineId)
+    )
+  }
+
   /** Only the same Bot's live workspace run may use a choice made before it started. */
   allowsFullBotDispatch(sessionId: string, botId: string): boolean {
     const live = this.liveOfSession(sessionId)
     const start = live?.botRecordPending
     if (!live || live.intent || !start?.workspace || start.botId !== botId) return false
-    const current = this.routines.get(live.run.routineId)
     return (
       start.routine.allowSubsessions === true &&
       allowsBotFullAccess(start.routine) &&
-      current?.botId === botId &&
-      current.allowSubsessions === true &&
-      allowsBotFullAccess(current) &&
-      this.isPresent(current.id)
+      this.allowsFullBotWork(live.run.routineId, botId, true)
     )
   }
 

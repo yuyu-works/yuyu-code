@@ -213,7 +213,22 @@ describe('RoutineTools Bot binding, filtering, and Bot-chat defaults (#6588)', (
       },
       runNow: async () => ({ id: 'run-1', status: 'running' }) as RoutineRun,
       agents: () => [makeAgent('claude-code'), makeAgent('codex')],
-      agentOptions: () => null,
+      agentOptions: (agentId) => ({
+        agentId,
+        config: [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            value: 'default',
+            choices: [{ name: 'Alternate', value: 'alternate' }],
+          },
+        ],
+        levels: {},
+        remembered: {},
+        observedAt: 1,
+      }),
       optionsStale: async () => false,
       readOptions: async () => {},
       sessionAgent: () => 'claude-code',
@@ -267,6 +282,31 @@ describe('RoutineTools Bot binding, filtering, and Bot-chat defaults (#6588)', (
       })
     },
   )
+
+  it.each([
+    ['prompt', { prompt: 'Different task' }],
+    ['project', { project: null }],
+    ['agent', { agent: 'codex' }],
+    ['model', { model: 'alternate' }],
+    ['subsessions', { allowSubsessions: true }],
+    ['agent inheritance', { agent: 'claude-code' }],
+  ] as const)('clears Full access on %s edits in cards and direct updates', async (key, edit) => {
+    for (const directApply of [false, true]) {
+      const routine = makeRoutine({
+        botId: opsBot.id,
+        botFullAccess: true,
+        inheritBotAgent: key === 'agent inheritance',
+        scope: { level: 'commands', web: false },
+      })
+      const { tools, asks, store } = buildTools({ initial: [routine], directApply })
+      const caller = { sessionId: 'sess-1', project: '/repo/app' }
+      const result = await tools.call(caller, UPDATE_ROUTINE, { routine: routine.id, ...edit })
+      expect(result.isError).toBeUndefined()
+      expect(asks[0]?.before?.permissionMode).toBe('full-access')
+      expect(asks[0]?.routine.permissionMode).toBeUndefined()
+      expect(store.get(routine.id)?.botFullAccess).toBeFalsy()
+    }
+  })
 
   it('previews the cleared choice when changing Bots', async () => {
     const routine = makeRoutine({
