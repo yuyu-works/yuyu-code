@@ -1,6 +1,12 @@
 // Wire parsers and formatting helpers for Session info (`ContextSheet`), ported from Kettu for iOS.
 
-import type { SessionTokenTotals } from '../../../../../yuyu_kit/src/main/ets/model/DomainModels';
+import {
+  billedSessionCost,
+  formatSessionCost,
+} from '../../../../../yuyu_kit/src/main/ets/model/DomainModels';
+import type { SessionTokenTotals, SessionUsage } from '../../../../../yuyu_kit/src/main/ets/model/DomainModels';
+import { usageLimitsPlanTier } from './UsageLimitsModel';
+import type { UsageLimitsAgent } from './UsageLimitsModel';
 import { UsageFormat } from '../components/UsageFormat';
 
 export interface ContextCategory {
@@ -374,6 +380,32 @@ export function formatSessionTokenLine(tokens: SessionTokenTotals, language: str
   }
   parts.push(zh ? `${UsageFormat.count(tokens.output, language)} 输出` : `${UsageFormat.count(tokens.output, language)} out`);
   return parts.join(' · ');
+}
+
+/** Whether the agent is billed through a fixed subscription plan rather than pay-as-you-go rates. */
+export function isSubscribedSessionAccount(agent: UsageLimitsAgent | null | undefined): boolean {
+  const account = agent?.account;
+  if (account === null || account === undefined || account.kind !== 'account') return false;
+  if (usageLimitsPlanTier(account) !== null) return true;
+  return account.tier !== null && account.tier !== undefined && account.tier.trim().length > 0;
+}
+
+/** Formats the "This session" cost header: billed cost (all currencies) or API-price estimate fallback. */
+export function formatSessionCostLabel(
+  usage: SessionUsage | undefined,
+  subscribed: boolean,
+  overviewCostUsd: number | undefined,
+  language: string,
+): string {
+  const billed = billedSessionCost(usage, subscribed);
+  if (billed !== undefined) {
+    return formatSessionCost(billed);
+  }
+  if (overviewCostUsd !== undefined && Number.isFinite(overviewCostUsd) && overviewCostUsd >= 0) {
+    const usd = UsageFormat.usd(overviewCostUsd);
+    return language.startsWith('zh') ? `${usd}（按 API 价格）` : `${usd} at API prices`;
+  }
+  return '';
 }
 
 export function formatMcpTokensPerTurn(tokens: number): string {
