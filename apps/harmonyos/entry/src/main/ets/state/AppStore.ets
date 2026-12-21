@@ -584,6 +584,7 @@ import {
 } from './BotHelpers';
 import type { PendingBotAsk, WaitingBotWorkItem } from './BotHelpers';
 import { HostCallError, HostSessions } from './HostSessions';
+import type { DesktopConnection, DesktopEvent } from '@yuyu/kit';
 import { LiveHost } from './LiveHost';
 import type { NativeHostCallbacks } from './LiveHost';
 import { withSessionChanges, withThread } from './SessionUpdates';
@@ -1145,6 +1146,7 @@ export class AppStore {
   queuedSend: string = '';
   pageLoading: boolean = false;
   private foreground: boolean = true;
+  private desktopLocked: boolean = false;
   private cellularOnly: boolean = false;
   private drafts: Map<string, SessionDraft> = new Map();
   private draftTimers: Map<string, number> = new Map();
@@ -6658,6 +6660,12 @@ export class AppStore {
     }
   }
 
+  setDesktopLocked(locked: boolean): void {
+    if (this.desktopLocked === locked) return;
+    this.desktopLocked = locked;
+    for (const link of this.connections.values()) link.setDesktopLocked(locked);
+  }
+
   setForeground(foreground: boolean): void {
     const returning = foreground && !this.foreground;
     this.foreground = foreground;
@@ -7803,6 +7811,12 @@ export class AppStore {
     }));
   }
 
+  desktopConnection(hostId: string, onEvent: (event: DesktopEvent) => void,
+    onDisconnect: () => void): DesktopConnection | undefined {
+    if (this.desktopLocked || !this.foreground || !this.hostOnline(hostId)) return undefined;
+    return this.connections.get(hostId)?.desktopConnection(hostId, onEvent, onDisconnect);
+  }
+
   hostOnline(id: string): boolean {
     return this.hosts.some((host: HostSummary): boolean => host.id === id && this.signal(host) === 'connected');
   }
@@ -8694,6 +8708,7 @@ export class AppStore {
         if (this.connections.get(id) === link) link.relayDrained(origin);
       },
     }, callbacks);
+    if (this.desktopLocked) link.setDesktopLocked(true);
     link.setForeground(this.foreground);
     link.networkChanged(this.cellularOnly);
     return link;

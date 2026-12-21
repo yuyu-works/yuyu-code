@@ -139,6 +139,7 @@ test('HarmonyOS manifest, EntryAbility, Index, Settings and Search wire native s
 
   const index = source('ets/pages/Index.ets');
   assert.match(index, /@StorageLink\(SECURITY_LOCK_STATE_KEY\)/);
+  assert.match(index, /onSecurityChange\(\): void \{\s*this\.store\.setDesktopLocked\(this\.security\.locked\)/);
   assert.match(index, /AppLockOverlay\(/);
   assert.match(index, /if \(this\.security\.locked\)/);
 

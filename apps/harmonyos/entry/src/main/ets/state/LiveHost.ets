@@ -7,6 +7,7 @@ import {
   LiveHostCallbacks, LiveHostOptions, P2pPunchError, PairedHost, parseHostRelayRoutePreference, parsePairingLink,
   registerHarmonyCrypto, RelayGroup, utf8Decode, utf8Encode, X25519KeyPair,
 } from '@yuyu/kit';
+import type { DesktopConnection, DesktopEvent } from '@yuyu/kit';
 import { LibDataChannelPeerSystem } from './LibDataChannelPeerSystem';
 import { relayRegions } from './RelayRegionStore';
 import { HostSessions } from './HostSessions';
@@ -54,6 +55,7 @@ export class LiveHost {
   private attachState: 'idle' | 'checking' | 'verified' | 'sent' = 'idle';
   private link: HostLink | null = null;
   private foreground: boolean = true;
+  private desktopLocked: boolean = false;
   private cellularOnly: boolean = false;
   private generation: number = 0;
   private busy: boolean = false;
@@ -205,6 +207,7 @@ export class LiveHost {
         },
       }, new HarmonyChannelCompression(), peers);
       this.link = link;
+      link.setDesktopLocked(this.desktopLocked);
       link.setForeground(this.foreground);
       link.networkChanged(this.cellularOnly);
       link.start(host, key);
@@ -307,9 +310,19 @@ export class LiveHost {
     await this.link.sendControl(rawJson);
   }
 
+  desktopConnection(hostId: string, onEvent: (event: DesktopEvent) => void,
+    onDisconnect: () => void): DesktopConnection | undefined {
+    return this.link?.desktopConnection(hostId, onEvent, onDisconnect);
+  }
+
   async openPeerData(signal?: CancelSignal, bypassBackoff: boolean = false): Promise<FrameTransport> {
     if (this.link === null) throw new P2pPunchError('closed');
     return this.link.openPeerData(signal, bypassBackoff);
+  }
+
+  setDesktopLocked(locked: boolean): void {
+    this.desktopLocked = locked;
+    this.link?.setDesktopLocked(locked);
   }
 
   setForeground(foreground: boolean): void {

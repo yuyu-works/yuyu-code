@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   ClientDataLane, currentCryptoPrimitives, encodeBase64Url, EncryptedChannel, HostLink, MAX_CHANNEL_BYTES,
-  MAX_UPLOAD_BYTES, NoiseHandshake,
+  MAX_UPLOAD_BYTES, NoiseHandshake, RemoteDesktopClient,
 } from '../main/ets/index.ts';
 import { candidate, peerSystem, sdp } from './rd-p2p-fixture.mjs';
 
@@ -97,13 +97,19 @@ const peerWelcome = () => ({ role: 'owner', features: ['p2p', 'p2p-data', 'data-
 test('peer signaling stays on encrypted control, counts for resume and opens a separate IK data lane', async t => {
   const system = peerSystem();
   const features = Object.freeze(['relay-regions']);
-  const { link, rounds, dialer, key, host, received } = await fixture(t, peerWelcome, { features }, system);
+  const { link, rounds, dialer, host, received } = await fixture(t, peerWelcome, { features }, system);
   const [control] = rounds;
   for (const feature of ['relay-regions', 'p2p', 'p2p-data']) assert.ok(control.hello.features.includes(feature));
-  const opening = ClientDataLane.dial({
-    host, appVersion: '1', osVersion: 'test', deviceKey: key, cellularOnly: true,
-    dialer, controlFeatures: link.welcomeFeatures, openPeer: (signal, bypass) => link.openPeerData(signal, bypass),
-  });
+  const connect = dialer.dialDirect;
+  dialer.dialDirect = async () => {
+    dialer.dialDirect = connect;
+    throw new Error('No direct data route');
+  };
+  const binding = link.desktopConnection(host.id, () => {}, () => {});
+  const stages = [];
+  binding.options.onStage = stage => stages.push(stage);
+  binding.options.bypassPeerBackoff = true;
+  const opening = ClientDataLane.dial(binding.options);
   await until(() => control.messages.some(m => m.type === 'p2p.candidate'));
   const { id } = control.messages.find(m => m.type === 'p2p.offer');
   assert.deepEqual(control.messages.filter(m => m.type.startsWith('p2p.')), [
@@ -126,6 +132,7 @@ test('peer signaling stays on encrypted control, counts for resume and opens a s
   const lane = await opening;
   t.after(() => lane.close());
   assert.equal(lane.route, 'p2p');
+  assert.deepEqual(stages, ['direct', 'p2p']);
   assert.equal(rounds[1].hello.role, 'data');
   await until(() => control.messages.some(m => m.type === 'ack' && m.received === 4));
   assert.deepEqual(received, []);
@@ -133,6 +140,42 @@ test('peer signaling stays on encrypted control, counts for resume and opens a s
   await until(() => rounds[2]?.hello !== undefined);
   assert.equal(rounds[2].hello.resume.received, 4);
   assert.ok(peer.isClosed && data.isClosed && lane.closed);
+});
+
+test('a foreground lock stops peer traffic and requires a new viewer after unlock', async t => {
+  const system = peerSystem();
+  const { link, rounds, host } = await fixture(t, peerWelcome, {}, system);
+  let ends = 0;
+  const bind = () => link.desktopConnection(host.id, () => {}, () => { ends++; });
+  const binding = bind();
+  const opening = binding.options.openPeer(undefined, true);
+  await until(() => rounds[0].messages.some(m => m.type === 'p2p.offer'));
+  const { id } = rounds[0].messages.find(m => m.type === 'p2p.offer');
+  const peer = system.peers[0];
+  await rounds[0].send({ type: 'p2p.answer', id, sdp });
+  await until(() => peer.answers.length > 0);
+  const data = peer.channels[0];
+  data.open();
+  const transport = await opening;
+  const late = data.events;
+  let received = 0;
+  transport.onFrame(() => { received++; });
+  late.onMessage(Uint8Array.of(1));
+  await transport.send(Uint8Array.of(2));
+  link.setDesktopLocked(true);
+  assert.ok(peer.isClosed && data.isClosed && binding.options.signal.aborted);
+  late.onMessage(Uint8Array.of(3));
+  await assert.rejects(transport.send(Uint8Array.of(4)));
+  await assert.rejects(link.openPeerData(), { reason: 'closed' });
+  assert.equal(received, 1);
+  assert.equal(data.writes.length, 1);
+  assert.equal(bind(), undefined);
+  assert.equal(ends, 1);
+  assert.equal(rounds[0].closed, false);
+  link.setDesktopLocked(false);
+  await assert.rejects(binding.options.openPeer(undefined, true), { reason: 'closed' });
+  assert.equal(system.peers.length, 1);
+  bind().dispose();
 });
 
 test('a peer belongs to its active control connection and foreground interval only', async t => {
@@ -178,6 +221,225 @@ test('peer dialing requires a local adapter and data support in the authenticate
     await assert.rejects(link.openPeerData(), { name: 'P2pPunchError', reason: 'unsupported' });
   }
   assert.deepEqual(system.peers, []);
+});
+
+test('desktop RPCs share ordered wire IDs but never replay or deliver events to the session client', async t => {
+  const f = await fixture(t, round => round > 1 ? { resumed: { request: 1 } } : {});
+  const events = [];
+  let ended = 0;
+  const open = id => f.link.desktopConnection(id, e => events.push(e), () => { ended++; });
+  assert.equal(open('not-this-host'), undefined);
+  const binding = open(f.host.id);
+  assert.equal(binding.link.route, 'direct');
+  assert.equal(open(f.host.id), undefined);
+  const client = new RemoteDesktopClient(binding.link);
+  const normal = f.link.send(JSON.stringify({ type: 'request', method: 'sessions.list', id: 41, params: {} }));
+  const opening = client.openLegacy({ mode: 'view' });
+  const first = f.rounds[0];
+  await until(() => first.requests.length === 2);
+  assert.deepEqual(first.requests.map(m => [m.id, m.method]), [[1, 'sessions.list'], [2, 'remoteDesktop.open']]);
+  const event = { type: 'remoteDesktop.frame', viewerId: 'viewer', seq: 1, data: 'AA' };
+  await first.send({ type: 'event', event });
+  await first.send({ type: 'response', id: 2, result: { viewerId: 'viewer' } });
+  assert.deepEqual(await opening, { viewerId: 'viewer' });
+  assert.deepEqual(events, [event]);
+  assert.deepEqual(f.received, []);
+  const pending = assert.rejects(client.pause('viewer', true), /offline/);
+  await until(() => first.requests.length === 3);
+  first.drop();
+  await pending;
+  await until(() => f.connections.length === 2);
+  assert.equal(ended, 1);
+  assert.ok(binding.options.signal.aborted);
+  assert.equal(f.rounds[1].hello.resume.received, 2);
+  await assert.rejects(client.status(), /offline/);
+  await f.rounds[1].send({ type: 'response', id: 3, result: {} });
+  await f.rounds[1].send({ type: 'event', event });
+  await f.rounds[1].send({ type: 'response', id: 1, result: [] });
+  await normal;
+  assert.deepEqual(f.received, [{ type: 'response', id: 41, result: [] }]);
+  assert.deepEqual(f.rounds[1].requests, []);
+  assert.deepEqual(events, [event]);
+  binding.dispose();
+  const next = open(f.host.id);
+  next.dispose();
+  assert.equal(ended, 1);
+  await assert.rejects(next.link.request('remoteDesktop.status', {}), /offline/);
+});
+
+for (const cause of ['lock', 'background', 'account change', 'dispose', 'resume']) {
+  test('a late legacy open after ' + cause + ' only closes the abandoned viewer', async t => {
+    let account = 'first';
+    const f = await fixture(t, n => n > 1 ? { resumed: { request: 1 } } : {}, { getAccount: () => account });
+    const events = [];
+    const bind = () => f.link.desktopConnection(f.host.id, e => events.push(e), () => {});
+    const binding = bind();
+    const opening = assert.rejects(new RemoteDesktopClient(binding.link).openLegacy({ mode: 'control' }), /offline/);
+    const first = f.rounds[0];
+    await until(() => first.requests.length === 1);
+    const [open] = first.requests;
+    assert.equal(open.method, 'remoteDesktop.open');
+    if (cause === 'lock') f.link.setDesktopLocked(true);
+    if (cause === 'background') f.link.setForeground(false);
+    if (cause === 'account change') { account = 'second'; f.link.accountChanged(); }
+    if (cause === 'dispose') binding.dispose();
+    if (cause === 'resume') first.drop();
+    await opening;
+    assert.ok(binding.options.signal.aborted);
+    if (cause === 'resume') await until(() => f.connections.length === 2);
+    const active = f.rounds.at(-1);
+    const reply = { type: 'response', id: open.id, result: { viewerId: 'abandoned' } };
+    await active.send(reply);
+    await active.send(reply);
+    await active.send({ type: 'event', event: { type: 'remoteDesktop.frame', viewerId: 'abandoned' } });
+    await active.send({ type: 'event', event: { type: 'session.summary' } });
+    await until(() => f.received.length > 0);
+    assert.deepEqual(events, []);
+    assert.deepEqual(f.received, [{ type: 'event', event: { type: 'session.summary' } }]);
+    await f.link.sendControl(JSON.stringify({ type: 'ping' }));
+    assert.deepEqual(f.rounds.flatMap(round => round.requests).slice(1), [
+      { type: 'request', id: 2, method: 'remoteDesktop.close', params: { viewerId: 'abandoned' } },
+    ]);
+    assert.equal(active.closed, false);
+    f.link.setDesktopLocked(false);
+    f.link.setForeground(true);
+    bind().dispose();
+  });
+}
+
+test('a fresh session can reuse an abandoned legacy open ID without closing another viewer', async t => {
+  const f = await fixture(t);
+  const binding = f.link.desktopConnection(f.host.id, () => {}, () => {});
+  const opening = assert.rejects(binding.link.request('remoteDesktop.open', {}), /offline/);
+  await until(() => f.rounds[0].requests.length === 1);
+  f.rounds[0].drop();
+  await opening;
+  await until(() => f.connections.length === 2);
+  const fresh = f.rounds[1];
+  const sent = f.link.send(JSON.stringify({ type: 'request', id: 42, method: 'sessions.list', params: {} }));
+  await until(() => fresh.requests.length === 1);
+  assert.equal(fresh.requests[0].id, 1);
+  await fresh.send({ type: 'response', id: 1, result: { viewerId: 'unrelated' } });
+  await until(() => f.received.length > 0 || fresh.requests.length > 1);
+  assert.equal(fresh.requests.length, 1);
+  await sent;
+  assert.equal(f.received[0].id, 42);
+});
+
+for (const explicit of [false, true]) {
+  test('an acknowledged legacy open closes exactly once ' + (explicit ? 'with' : 'without') + ' viewer cleanup', async t => {
+    const f = await fixture(t);
+    const binding = f.link.desktopConnection(f.host.id, () => {}, () => {
+      if (explicit) void binding.link.request('remoteDesktop.close', { viewerId: 'known' }).catch(() => {});
+    });
+    const opening = binding.link.request('remoteDesktop.open', { mode: 'view' });
+    const round = f.rounds[0];
+    await until(() => round.requests.length === 1);
+    await round.send({ type: 'response', id: 1, result: { viewerId: 'known' } });
+    await opening;
+    f.link.setDesktopLocked(true);
+    await f.link.sendControl(JSON.stringify({ type: 'ping' }));
+    assert.deepEqual(round.requests.slice(1), [
+      { type: 'request', id: 2, method: 'remoteDesktop.close', params: { viewerId: 'known' } },
+    ]);
+  });
+}
+
+test('desktop teardown only lets the original legacy viewer release input and close before backgrounding', async t => {
+  const f = await fixture(t);
+  const sent = [];
+  const issue = (method, params = {}) => {
+    sent.push(binding.link.request('remoteDesktop.' + method, { viewerId: 'v', ...params }).catch(() => {}));
+  };
+  const binding = f.link.desktopConnection(f.host.id, () => {}, () => {
+    issue('takeOver');
+    issue('input', { event: { kind: 'text', text: 'discard' } });
+    issue('input', { event: { kind: 'key', code: 'KeyA', action: 'up' } });
+    issue('releaseAll');
+    issue('close');
+    binding.dispose();
+  });
+  f.link.setForeground(false);
+  await Promise.all(sent);
+  await until(() => f.rounds[0].requests.length >= 3);
+  assert.deepEqual(f.rounds[0].requests.map(r => r.method),
+    ['remoteDesktop.input', 'remoteDesktop.releaseAll', 'remoteDesktop.close']);
+  assert.equal(f.rounds[0].requests[0].params.event.action, 'up');
+  assert.equal(binding.options.signal.aborted, true);
+  await assert.rejects(binding.link.request('remoteDesktop.close', { viewerId: 'v' }), /offline/);
+});
+
+test('desktop options keep negotiated capabilities, restrict owner routes and cancel stale attempts', async t => {
+  const pin = encodeBase64Url(new Uint8Array(32));
+  const own = 'https://owner.invalid';
+  const official = 'https://verified.invalid';
+  const other = 'https://other.invalid';
+  const relay = { id: 'a'.repeat(26), urls: [], owns: [{ url: own, pin }, { url: official, pin }, { url: other }] };
+  const f = await fixture(t, () => ({ ...peerWelcome(), relay }), {
+    getRelayPin: origin => origin === official ? pin : null,
+    resolveRelayTargets: (_relay, options) => {
+      assert.equal(options.includeOfficial, false);
+      return [
+        { origin: other, pin: null, sendsToken: true },
+        { origin: official, pin, sendsToken: false, own: true },
+        { origin: own, pin: null, sendsToken: false },
+        { origin: own, pin, sendsToken: false },
+      ];
+    },
+  }, peerSystem());
+  let ended = 0;
+  const open = () => f.link.desktopConnection(f.host.id, () => {}, () => { ended++; });
+  const binding = open();
+  assert.deepEqual(binding.options.relayTargets, [{ origin: own, pin, sendsToken: false, own: true }]);
+  assert.deepEqual(binding.options.controlFeatures, peerWelcome().features);
+  await assert.rejects(binding.link.request('remoteDesktop.open', {}));
+  const stages = [];
+  binding.options.onStage = stage => stages.push(stage);
+  const lane = await ClientDataLane.dial(binding.options);
+  assert.deepEqual(stages, ['direct']);
+  assert.equal(lane.route, 'direct');
+  lane.close();
+  f.link.setForeground(false);
+  assert.equal(open(), undefined);
+  assert.equal(ended, 1);
+  await assert.rejects(ClientDataLane.dial(binding.options));
+  f.link.setForeground(true);
+  await assert.rejects(binding.options.openPeer(undefined, true), { reason: 'closed' });
+  for (const invalidate of [() => f.link.accountChanged(), () => f.link.networkChanged(true), () => f.link.close()]) {
+    const next = open();
+    invalidate();
+    assert.ok(next.options.signal.aborted);
+    await assert.rejects(next.link.request('remoteDesktop.status', {}), /offline/);
+  }
+  assert.equal(ended, 4);
+});
+
+test('desktop dials a ranked owner with its pin and no token, rechecking policy after the direct race', async t => {
+  const origin = 'https://owner.invalid';
+  const pin = encodeBase64Url(new Uint8Array(32));
+  const relay = { id: 'a'.repeat(26), urls: [origin], own: { url: origin, pin } };
+  let allowed = true;
+  const f = await fixture(t, () => ({ ...peerWelcome(), relay }), {
+    resolveRelayTargets: () => allowed ? [{ origin, pin, sendsToken: false }] : [],
+  });
+  const socket = f.dialer.dialDirect;
+  const calls = [];
+  f.dialer.dialDirect = async () => { throw new Error('No direct route'); };
+  f.dialer.dialRelay = async (url, id, token, drain, expectedPin) => {
+    calls.push([url, id, token, expectedPin]);
+    return socket();
+  };
+  const open = () => f.link.desktopConnection(f.host.id, () => {}, () => {});
+  const first = open();
+  const lane = await ClientDataLane.dial(first.options);
+  assert.equal(lane.route, 'ownRelay');
+  assert.deepEqual(calls, [[origin, relay.id, null, pin]]);
+  lane.close();
+  first.dispose();
+  const next = open();
+  next.options.onStage = stage => { if (stage === 'ownRelay') allowed = false; };
+  await assert.rejects(ClientDataLane.dial(next.options).then(lane => lane.close()), { relay: 'failed' });
+  assert.equal(calls.length, 1);
 });
 
 test('resume preserves read requests, retransmits unread requests with fresh wire IDs and carries receive cursor', async t => {

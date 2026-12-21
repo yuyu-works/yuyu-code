@@ -555,6 +555,7 @@ export class HostConnection {
 
   get supportsStandby(): boolean { return this.standbySupported; }
   get isStandby(): boolean { return this.standing && this.ended === null; }
+  get isDirect(): boolean { return this.online && this.routeKind === 'direct'; }
   get isOwnRelay(): boolean { return this.routeKind === 'relay' && this.routeSendsToken === false; }
   get isPingPending(): boolean { return this.pingAt !== 0 && !this.pingSending; }
   get failure(): Error | null { return this.ended; }

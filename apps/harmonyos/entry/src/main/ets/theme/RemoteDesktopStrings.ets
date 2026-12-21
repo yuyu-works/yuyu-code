@@ -1,0 +1,280 @@
+export interface DesktopStrings {
+  title: string;
+  entry: string;
+  offline: string;
+  unsupported: string;
+  install: string;
+  enable: string;
+  permission: string;
+  checking: string;
+  opening: string;
+  disconnected: string;
+  timeout: string;
+  paused: string;
+  resolution: string;
+  smooth: string;
+  setup: string;
+  ended: string;
+  sizeTitle: string;
+  restricted: string;
+  help: string;
+  direct: string;
+  peer: string;
+  relay: string;
+  own: string;
+  none: string;
+  cellular: string;
+  localDenied: string;
+  unreachable: string;
+  timedOut: string;
+  handshake: string;
+  peerOffline: string;
+  peerUnsupported: string;
+  blocked: string;
+  nat: string;
+  retryLater: string;
+  ice: string;
+  relayFailed: string;
+  noRelay: string;
+  retry: string;
+  leave: string;
+  takeOver: string;
+  request: string;
+  view: string;
+  inUse: string;
+  operator: string;
+  stats: string;
+  speed: string;
+  frames: string;
+  latency: string;
+  dropped: string;
+  codec: string;
+  zoom: string;
+  limited: string;
+  asleep: string;
+  compatibility: string;
+  reset: string;
+}
+
+const EN_DESKTOP: DesktopStrings = {
+  title: 'Remote Desktop',
+  entry: 'View and control this computer',
+  offline: 'Reconnect to this computer before opening its desktop.',
+  unsupported: 'Update %s on the computer to use Remote Desktop.',
+  install: 'On the computer, install Remote Desktop in Settings, then turn it on under Remote Access.',
+  enable: 'Turn on Remote Desktop in Settings › Remote Access on the computer.',
+  permission: 'On the computer, allow screen recording and accessibility for %s, then retry.',
+  checking: 'Checking this computer…',
+  opening: 'Connecting…',
+  disconnected: 'The desktop session ended. Check the connection and try again.',
+  timeout: 'The computer did not send a picture in time. Check the display and try again.',
+  paused: 'The session closed to protect your desktop. Reconnect when you’re ready.',
+  resolution: 'This picture is too large to decode. Try Smooth quality or lower the display resolution on the computer.',
+  smooth: 'Use Smooth quality',
+  setup: 'Set up on the computer',
+  ended: 'Desktop disconnected',
+  sizeTitle: 'Lower the picture quality',
+  restricted: 'No desktop connection',
+  help: 'Try joining the same Wi-Fi network as the computer or set up your own relay on the computer.',
+  direct: 'Direct',
+  peer: 'Peer to peer',
+  relay: 'Relay',
+  own: 'Own relay',
+  none: 'The computer shared no direct addresses.',
+  cellular: 'Local addresses are unavailable on cellular data.',
+  localDenied: 'Allow local network access in system settings.',
+  unreachable: 'No direct address could be reached.',
+  timedOut: 'The connection timed out.',
+  handshake: 'The computer could not be verified.',
+  peerOffline: 'The computer is offline.',
+  peerUnsupported: 'Update the computer to enable peer connections.',
+  blocked: 'No STUN response. This network may block UDP.',
+  nat: 'Symmetric NAT prevented a direct peer connection.',
+  retryLater: 'A recent attempt failed. Retry after a short wait.',
+  ice: 'The devices could not establish a peer connection.',
+  relayFailed: 'The configured relay did not connect.',
+  noRelay: 'No eligible desktop relay is configured.',
+  retry: 'Retry',
+  leave: 'Close',
+  takeOver: 'Take over',
+  request: 'Request control',
+  view: 'View only',
+  inUse: '%s has control',
+  operator: 'An agent has control',
+  stats: 'Connection details',
+  speed: 'Bitrate',
+  frames: 'Frame rate',
+  latency: 'Latency',
+  dropped: 'Dropped frames',
+  codec: 'Video',
+  zoom: 'Zoom',
+  limited: 'An elevated window is blocking input.',
+  asleep: 'Wake the display on the computer.',
+  compatibility: 'Using compatibility video mode.',
+  reset: 'Reset zoom',
+};
+
+const ZH_DESKTOP: DesktopStrings = {
+  title: '远程桌面',
+  entry: '查看和控制这台电脑',
+  offline: '请先重新连接这台电脑，再打开远程桌面。',
+  unsupported: '请先在电脑上更新 %s，再使用远程桌面。',
+  install: '请在电脑的设置中安装远程桌面插件，再到「远程访问」中开启远程桌面。',
+  enable: '请在电脑的「设置 › 远程访问」中开启远程桌面。',
+  permission: '请在电脑上允许 %s 录制屏幕和使用辅助功能，然后重试。',
+  checking: '正在检查电脑设置…',
+  opening: '正在连接…',
+  disconnected: '远程桌面已断开，请检查连接后重试。',
+  timeout: '未及时收到画面，请检查电脑显示器后重试。',
+  paused: '为保护桌面隐私，会话已关闭。需要时可重新连接。',
+  resolution: '当前画面超出解码上限。请改用流畅画质，或调低电脑显示器的分辨率。',
+  smooth: '改用流畅画质',
+  setup: '请先在电脑上设置',
+  ended: '远程桌面已断开',
+  sizeTitle: '请降低画质',
+  restricted: '无法连接远程桌面',
+  help: '请尝试让手机和电脑连接同一无线局域网，或在电脑上配置自建中继。',
+  direct: '直连',
+  peer: '点对点',
+  relay: '中继',
+  own: '自建中继',
+  none: '电脑未提供直连地址。',
+  cellular: '使用蜂窝数据时无法访问局域网地址。',
+  localDenied: '请在系统设置中允许访问本地网络。',
+  unreachable: '无法连接电脑的直连地址。',
+  timedOut: '连接超时。',
+  handshake: '无法验证电脑身份。',
+  peerOffline: '电脑已离线。',
+  peerUnsupported: '请更新电脑端以使用点对点连接。',
+  blocked: '未收到 STUN 响应，当前网络可能限制了 UDP。',
+  nat: '对称型 NAT 阻止了点对点连接。',
+  retryLater: '刚才的连接失败，请稍后重试。',
+  ice: '两台设备未能建立点对点连接。',
+  relayFailed: '未能连接已配置的中继。',
+  noRelay: '尚未配置可传输桌面画面的中继。',
+  retry: '重试',
+  leave: '关闭',
+  takeOver: '接管',
+  request: '申请控制',
+  view: '仅查看',
+  inUse: '%s 正在控制',
+  operator: '智能体正在控制',
+  stats: '连接详情',
+  speed: '码率',
+  frames: '帧率',
+  latency: '延迟',
+  dropped: '丢帧',
+  codec: '画面',
+  zoom: '缩放',
+  limited: '管理员窗口阻止了远程输入。',
+  asleep: '请唤醒电脑显示器。',
+  compatibility: '已切换到兼容视频模式。',
+  reset: '还原缩放',
+};
+
+export function desktopStrings(language: string): DesktopStrings {
+  return language.toLowerCase().startsWith('zh') ? ZH_DESKTOP : EN_DESKTOP;
+}
+
+export interface RemoteDesktopToolbarCopy {
+  controls: string;
+  collapse: string;
+  keyboard: string;
+  closeKeyboard: string;
+  placeholder: string;
+  send: string;
+  shortcuts: string;
+  copy: string;
+  paste: string;
+  undo: string;
+  switchApp: string;
+  pastePhone: string;
+  noText: string;
+  pasteFailed: string;
+  release: string;
+  trackpad: string;
+  direct: string;
+  quality: string;
+  smooth: string;
+  auto: string;
+  crisp: string;
+  native: string;
+  lock: string;
+  readOnly: string;
+  display: string;
+  modifierHint: string;
+  locked: string;
+  active: string;
+  backspace: string;
+  enter: string;
+}
+
+const EN_DESKTOP_TOOLBAR: RemoteDesktopToolbarCopy = {
+  controls: 'Controls',
+  collapse: 'Collapse toolbar',
+  keyboard: 'Keyboard',
+  closeKeyboard: 'Hide keyboard',
+  placeholder: 'Type or dictate text to send…',
+  send: 'Send',
+  shortcuts: 'Shortcuts',
+  copy: 'Copy',
+  paste: 'Paste',
+  undo: 'Undo',
+  switchApp: 'Switch app',
+  pastePhone: 'Paste phone text to computer',
+  noText: 'No plain text to paste',
+  pasteFailed: 'Couldn’t paste text',
+  release: 'Release all keys',
+  trackpad: 'Trackpad',
+  direct: 'Direct touch',
+  quality: 'Quality',
+  smooth: 'Smooth',
+  auto: 'Auto',
+  crisp: 'Crisp',
+  native: 'Native',
+  lock: 'Lock',
+  readOnly: 'Read-only',
+  display: 'Display',
+  modifierHint: 'Tap for the next key or click. Double-tap to lock.',
+  locked: 'Locked',
+  active: 'Active',
+  backspace: 'Backspace',
+  enter: 'Enter',
+};
+
+const ZH_DESKTOP_TOOLBAR: RemoteDesktopToolbarCopy = {
+  controls: '控制栏',
+  collapse: '收起工具栏',
+  keyboard: '键盘',
+  closeKeyboard: '收起键盘',
+  placeholder: '输入或听写要发送的文字…',
+  send: '发送',
+  shortcuts: '快捷键',
+  copy: '复制',
+  paste: '粘贴',
+  undo: '撤销',
+  switchApp: '切换应用',
+  pastePhone: '粘贴手机文字到电脑',
+  noText: '没有可粘贴的纯文本',
+  pasteFailed: '无法粘贴文字',
+  release: '释放所有按键',
+  trackpad: '触控板',
+  direct: '直触',
+  quality: '画质',
+  smooth: '流畅',
+  auto: '自动',
+  crisp: '清晰',
+  native: '原画',
+  lock: '锁定',
+  readOnly: '只读',
+  display: '显示器',
+  modifierHint: '轻点用于下一次按键或点击，连点两次锁定。',
+  locked: '已锁定',
+  active: '已启用',
+  backspace: '退格',
+  enter: '回车',
+};
+
+export function remoteDesktopToolbarCopy(language: string): RemoteDesktopToolbarCopy {
+  return language.toLowerCase().startsWith('zh') ? ZH_DESKTOP_TOOLBAR : EN_DESKTOP_TOOLBAR;
+}
