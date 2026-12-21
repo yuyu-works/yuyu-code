@@ -305,6 +305,8 @@ function storeFixture() {
     async sendControl(raw) { this.controls.push(JSON.parse(raw)); }
   }
   const deps = { ...kit, ...languageSync, HostCallError, AccountPairing: Pairing, LiveHost, accountSession: account, relayRegions: regions,
+    APPEARANCE_KEY_LANGUAGE: 'appearance.language',
+    writeAppearancePref: (key, value) => { f.appearancePrefs = (f.appearancePrefs ?? []).concat([[key, value]]); },
     daemonRequests: { run: (...args) => f.daemonRun(...args) },
     HarmonyTransportDialer: class {},
     i18n: { System: { getSystemLanguage: () => 'en', setAppPreferredLanguage: () => {} } },
@@ -1335,4 +1337,65 @@ test('AppStore pairs through an own relay without requesting an account token', 
   assert.equal(f.notices.some((n) => n[0] === 'ownDiscovery'), true);
   await f.store.clearOwnRelayDiscoveryLink();
   assert.equal(f.clearedOwnLinks, 1);
+});
+
+test('AppStore language switch re-translates active fallback errors, does not resurrect cleared errors, and ticks usageFeed', async () => {
+  const f = storeFixture();
+  const hostCleared = 'host-cleared';
+  const hostActive = 'host-active';
+  f.store.languagePreference = 'en';
+  f.store.hostOnline = () => true;
+
+  for (const hostId of [hostCleared, hostActive]) {
+    const emptyFailureClient = {
+      wire: {
+        listRoutines: () => ({ method: 'routines.list' }),
+        listWorkflows: () => ({ method: 'workflows.list' }),
+        updatesCheck: () => ({ method: 'updates.check' }),
+      },
+      call: async () => { throw new Error('   '); },
+    };
+    f.store.clients.set(hostId, emptyFailureClient);
+    await f.store.refreshRoutines(hostId);
+    await f.store.refreshWorkflows(hostId);
+    await assert.rejects(() => f.store.checkHostUpdate(hostId));
+  }
+
+  assert.equal(f.store.routinesErrorByHost[hostCleared], 'Failed to load routines');
+  assert.equal(f.store.workflowsErrorByHost[hostCleared], 'Failed to load workflows');
+  assert.equal(f.store.hostUpdateErrorByHost[hostCleared], 'Check failed');
+  assert.equal(f.store.routinesErrorByHost[hostActive], 'Failed to load routines');
+  assert.equal(f.store.workflowsErrorByHost[hostActive], 'Failed to load workflows');
+  assert.equal(f.store.hostUpdateErrorByHost[hostActive], 'Check failed');
+
+  f.store.receiveUpdate(hostCleared, {
+    fullRoutines: [],
+    workflows: [],
+    updateStatus: { state: 'upToDate' },
+  });
+
+  assert.equal(f.store.routinesErrorByHost[hostCleared], undefined);
+  assert.equal(f.store.workflowsErrorByHost[hostCleared], undefined);
+  assert.equal(f.store.hostUpdateErrorByHost[hostCleared], undefined);
+  assert.equal(f.store.routinesFallbackErrorByHost.has(hostCleared), false);
+  assert.equal(f.store.workflowsFallbackErrorByHost.has(hostCleared), false);
+  assert.equal(f.store.hostUpdateFallbackErrorByHost.has(hostCleared), false);
+
+  let usageTicks = 0;
+  f.store.usageFeed = { tick() { usageTicks++; } };
+
+  f.store.setLanguagePreference('zh-CN');
+
+  assert.equal(f.store.routinesErrorByHost[hostCleared], undefined);
+  assert.equal(f.store.workflowsErrorByHost[hostCleared], undefined);
+  assert.equal(f.store.hostUpdateErrorByHost[hostCleared], undefined);
+  assert.equal(f.store.routinesErrorByHost[hostActive], '加载定时任务失败');
+  assert.equal(f.store.workflowsErrorByHost[hostActive], '加载工作流失败');
+  assert.equal(f.store.hostUpdateErrorByHost[hostActive], '检查更新失败');
+  assert.equal(usageTicks, 1);
+
+  f.store.setLanguagePreference('system');
+  assert.equal(usageTicks, 2);
+  f.store.onSystemLanguageChanged();
+  assert.equal(usageTicks, 3);
 });

@@ -2,7 +2,7 @@
 // maps in-app language settings to HarmonyOS system preferred-language tags, active locale tags,
 // localized built-in theme names, notification re-publish decisions, and AppStore fallback errors.
 
-import { yuyuShownName } from '@yuyu/kit';
+import { yuyuShownName } from '../../../../../yuyu_kit/src/main/ets/index';
 
 export type EffectiveAppLanguage = 'zh-CN' | 'en';
 

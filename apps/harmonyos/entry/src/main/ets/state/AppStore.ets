@@ -3231,6 +3231,7 @@ export class AppStore {
     this.refreshRemoteStatusLabels();
     this.refreshLocalizedFallbackErrors();
     this.syncNotificationsNow();
+    this.usageFeed?.tick();
   }
 
   private applyPreferredSystemLanguage(pref: LanguagePreference): void {
@@ -3267,17 +3268,41 @@ export class AppStore {
 
   private refreshLocalizedFallbackErrors(): void {
     const lang = this.effectiveAppLanguage();
+    const staleRoutines: string[] = [];
     this.routinesFallbackErrorByHost.forEach((kind: AppStoreFallbackErrorKind, hostId: string): void => {
+      if (this.routinesErrorByHost[hostId] === undefined) {
+        staleRoutines.push(hostId);
+        return;
+      }
       this.routinesErrorByHost = recordSet(this.routinesErrorByHost, hostId, appStoreFallbackError(kind, lang));
     });
+    for (let i = 0; i < staleRoutines.length; i++) {
+      this.routinesFallbackErrorByHost.delete(staleRoutines[i]);
+    }
+    const staleWorkflows: string[] = [];
     this.workflowsFallbackErrorByHost.forEach((kind: AppStoreFallbackErrorKind, hostId: string): void => {
+      if (this.workflowsErrorByHost[hostId] === undefined) {
+        staleWorkflows.push(hostId);
+        return;
+      }
       this.workflowsErrorByHost = recordSet(this.workflowsErrorByHost, hostId, appStoreFallbackError(kind, lang));
     });
+    for (let i = 0; i < staleWorkflows.length; i++) {
+      this.workflowsFallbackErrorByHost.delete(staleWorkflows[i]);
+    }
+    const staleHostUpdates: string[] = [];
     let updatedHostError = false;
     this.hostUpdateFallbackErrorByHost.forEach((kind: AppStoreFallbackErrorKind, hostId: string): void => {
+      if (this.hostUpdateErrorByHost[hostId] === undefined) {
+        staleHostUpdates.push(hostId);
+        return;
+      }
       this.hostUpdateErrorByHost = recordSet(this.hostUpdateErrorByHost, hostId, appStoreFallbackError(kind, lang));
       updatedHostError = true;
     });
+    for (let i = 0; i < staleHostUpdates.length; i++) {
+      this.hostUpdateFallbackErrorByHost.delete(staleHostUpdates[i]);
+    }
     if (updatedHostError) {
       this.hostUpdatesRevision++;
     }
@@ -7009,6 +7034,7 @@ export class AppStore {
       this.routines = this.routines.filter((r: Routine): boolean => r.hostId !== hostId).concat(update.fullRoutines);
       this.routinesLoadedByHost = recordSet(this.routinesLoadedByHost, hostId, true);
       this.routinesErrorByHost = recordDropKey(this.routinesErrorByHost, hostId);
+      this.routinesFallbackErrorByHost.delete(hostId);
       listsDirty = true;
     }
     if (update.routineChanged !== undefined) {
@@ -7028,6 +7054,7 @@ export class AppStore {
       this.workflows = this.workflows.filter((w: WorkflowEntry): boolean => w.hostId !== hostId).concat(update.workflows);
       this.workflowsLoadedByHost = recordSet(this.workflowsLoadedByHost, hostId, true);
       this.workflowsErrorByHost = recordDropKey(this.workflowsErrorByHost, hostId);
+      this.workflowsFallbackErrorByHost.delete(hostId);
     }
     if (update.workflowEntry !== undefined) {
       this.upsertWorkflowLocal(update.workflowEntry);
@@ -9761,6 +9788,7 @@ export class AppStore {
     if (this.hostUpdateErrorByHost[hostId] !== undefined) {
       this.hostUpdateErrorByHost = recordDropKey(this.hostUpdateErrorByHost, hostId);
     }
+    this.hostUpdateFallbackErrorByHost.delete(hostId);
     this.hostUpdatesRevision++;
 
     // Fleet batch auto-confirmation (never auto-confirms when unsavedFiles > 0)

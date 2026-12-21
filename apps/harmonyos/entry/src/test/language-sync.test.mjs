@@ -102,7 +102,7 @@ test('appStoreFallbackError provides distinct localized Chinese and English mess
   }
 });
 
-test('H-15: AppScope and entry provide en_US string.json matching base and zh_CN keys', () => {
+test('AppScope and entry provide en_US string.json matching base and zh_CN keys', () => {
   const scopes = [
     [
       'AppScope/resources/base/element/string.json',
@@ -140,7 +140,7 @@ test('H-15: AppScope and entry provide en_US string.json matching base and zh_CN
   );
 });
 
-test('H-23 and H-25: release notes are user-facing and stale upstream/Android references are cleaned', () => {
+test('release notes are user-facing and stale upstream/Android references are cleaned', () => {
   const settings = readHarmony('entry/src/main/ets/pages/SettingsPage.ets');
   const start = settings.indexOf('const HARMONY_RELEASES: ReleaseNoteEntry[] = [');
   const end = settings.indexOf('\n];\n', start);
@@ -182,7 +182,7 @@ test('H-23 and H-25: release notes are user-facing and stale upstream/Android re
   assert.ok(hugeicons.includes('https://github.com/hugeicons/hugeicons/blob/main/LICENSE.md'));
 });
 
-test('H-03, H-07, H-10, H-16..H-21: language synchronization wiring stays intact across HarmonyOS entry files', () => {
+test('language synchronization wiring stays intact across HarmonyOS entry files', () => {
   const entryAbility = readHarmony('entry/src/main/ets/entryability/EntryAbility.ets');
   assert.ok(entryAbility.includes('i18n.System.setAppPreferredLanguage(preferredSystemLanguageTag(pref))'));
   assert.ok(entryAbility.includes('themeStore.refreshLanguage(effectiveAppLanguageTag(pref, sysLang))'));
@@ -195,6 +195,7 @@ test('H-03, H-07, H-10, H-16..H-21: language synchronization wiring stays intact
   assert.ok(appStore.includes('this.refreshRemoteStatusLabels()'));
   assert.ok(appStore.includes('this.refreshLocalizedFallbackErrors()'));
   assert.ok(appStore.includes('this.syncNotificationsNow()'));
+  assert.ok(appStore.includes('this.usageFeed?.tick()'));
   assert.ok(appStore.includes('this.remoteStatusRawByHost.set(hostId, raw)'));
   assert.ok(appStore.includes('i18n.getCalendar(this.effectiveUsageLocale())'));
   for (const hardcoded of [
