@@ -372,6 +372,9 @@ public actor RemoteChannel: HostChannel {
   private var keptTimer: Task<Void, Never>?
   /// A round is under way; its welcome says whether a kept session went on.
   private var attempting = false
+  /// True when `reconnect()` cancelled an in-flight dial attempt so the loop redials immediately
+  /// without sleeping or accepting a stale resumed session.
+  private var forceRedial = false
   /// 当前尚未进入配对确认阶段的拨号任务；切网时若无活跃连接可立刻取消旧网拨号并重拨。
   private var activeAttempt: Task<Attempt, any Error>?
   /// 是否处于仅蜂窝网络（无 Wi-Fi/有线且无 VPN）；开启时跳过局域网私有 IPv4 与 ULA IPv6 直连地址。
@@ -446,6 +449,8 @@ public actor RemoteChannel: HostChannel {
   private var reclaimed: ResumeRequest?
   /// While the standby takes the session over after its path failed; requests wait for it.
   private var promoting = false
+  /// The standby/aside connection currently being promoted, so `reconnect()` or `stop()` can abort it.
+  private var promotingAside: AsideConnection?
   /// Each path's round trips and failures, which moving to the fastest goes by.
   private var times = PathTimes()
   /// 慢 ping 路径比较冷却调度器（防止抖动网络反复重握手，主动事件零等待）。
@@ -842,6 +847,38 @@ public actor RemoteChannel: HostChannel {
     wake()
   }
 
+  /// Recovers an unreachable host immediately: when no active session is held, behaves like
+  /// `retry()`; when a live or half-open transport session (or quiet/promoting handoff) is still
+  /// held, tears it down along with its resumable device session so the run loop dials a fresh
+  /// non-resumed connection at once (transitioning `.reconnecting` -> `.connected`).
+  public func reconnect() {
+    guard !stopped, !ended else { return }
+    failures = 0
+    if session != nil || moved != nil || quiet || promoting || state == .connected {
+      if session != nil { lastOnline = .now }
+      forceRedial = attempting
+      endQuiet(showing: false)
+      compareTimer?.cancel()
+      compareTimer = nil
+      compareAt = nil
+      clearFailbackTimer()
+      moved?.session.transport.close()
+      moved = nil
+      promotingAside?.close()
+      promotingAside = nil
+      closeAsides()
+      closeP2pConnections()
+      endSession()
+      closeConnection()
+      endMoving()
+      activeAttempt?.cancel()
+      setState(.reconnecting)
+      wake()
+      return
+    }
+    wake()
+  }
+
   /// The device signed in, out or to another account: any active or standby official Kettu relay
   /// connection ends immediately on sign-out or account switch while direct and owner-hosted relay
   /// connections remain undisturbed; hosts of another account wait and hosts this account may reach
@@ -916,6 +953,8 @@ public actor RemoteChannel: HostChannel {
     clearFailbackTimer()
     moved?.session.transport.close()
     moved = nil
+    promotingAside?.close()
+    promotingAside = nil
     closeAsides()
     closeP2pConnections()
     reconnectingTimer?.cancel()
@@ -993,6 +1032,18 @@ public actor RemoteChannel: HostChannel {
         attempting = true
         result = await attempt(resume: resume)
         attempting = false
+        if forceRedial {
+          forceRedial = false
+          switch result {
+          case .welcomed(let session, let welcome) where resume != nil && welcome.resumed != nil:
+            session.transport.close()
+            continue
+          case .welcomed:
+            break
+          default:
+            continue
+          }
+        }
       }
       if pairing != nil, !stopped, let failure = pairingFailure(result) { return failPairing(failure) }
       switch result {
@@ -1105,9 +1156,11 @@ public actor RemoteChannel: HostChannel {
           lastOnline = .now
           closeConnection()
           promoting = true
+          promotingAside = kept
           Logger.remote.info("The connection went; the standby takes the session over")
           let move = await promote(kept)
           promoting = false
+          promotingAside = nil
           if stopped { return }
           if let move {
             moved = move
@@ -3310,8 +3363,10 @@ public actor RemoteChannel: HostChannel {
     releaseRDViewers(notify: false)
     if closingTransport { session?.transport.close() }
     session = nil
+    connection += 1
     pingSentAt = nil
     reclaiming = false
+    reclaimed = nil
     keepalive?.cancel()
     keepalive = nil
     aliveDue = nil

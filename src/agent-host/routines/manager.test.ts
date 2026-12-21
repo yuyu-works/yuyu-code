@@ -6,6 +6,7 @@ import type { AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
 import type { BotRemoteCall } from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { encodeProviderModelChoice } from '@shared/agent-providers'
+import type { NotificationTemplates } from '@shared/message-templates'
 import type { LimitView } from '@shared/plan-limits'
 import type { Platform } from '@shared/platform'
 import type { Routine, RoutineRun, RoutineView } from '@shared/routines'
@@ -194,7 +195,7 @@ function setup(overrides?: {
   const events: string[] = []
   const runEvents: RoutineRun[] = []
   const attention: string[] = []
-  const paused: { agentId: string; title: string; body: string }[] = []
+  const paused: (NotificationTemplates & { agentId: string; title: string; body: string })[] = []
   const live = new Set<string>()
   let project: Promise<void> = Promise.resolve()
   let creating: Promise<void> = Promise.resolve()
@@ -271,7 +272,8 @@ function setup(overrides?: {
       run: (run) => runEvents.push(run),
       working: () => {},
       attention: (kind, sessionId) => attention.push(`${kind} ${sessionId}`),
-      paused: (agentId, title, body) => paused.push({ agentId, title, body }),
+      paused: (agentId, title, body, templates) =>
+        paused.push({ agentId, title, body, ...templates }),
     },
     resolveProject: async (folder) => {
       await project
@@ -1463,6 +1465,22 @@ describe('RoutinesManager', () => {
       zhHost.manager.limitsChanged('claude-code')
       expect(zhHost.paused).toHaveLength(1)
       expect(zhHost.paused[0]?.body).toBe('5 小时限额剩余 8%')
+      expect(zhHost.paused[0]?.bodyTemplate).toEqual(enHost.paused[0]?.bodyTemplate)
+      expect(zhHost.paused[0]?.bodyTemplate).toEqual({
+        key: 'routines.pausedLeftNoReset',
+        params: { limit: 'five_hour', label: '5-hour', percent: 8 },
+      })
+
+      const resetsAt = NOW + 3_600_000
+      const timed = setup({ limits: () => zhLimits, limitView: () => 'left' })
+      zhLimits = []
+      await timed.manager.load()
+      zhLimits = [{ ...nearLimit, resetsAt }]
+      timed.manager.limitsChanged('claude-code')
+      expect(timed.paused[0]?.bodyTemplate).toEqual({
+        key: 'routines.pausedLeft',
+        params: { limit: 'five_hour', label: '5-hour', percent: 8, time: resetsAt },
+      })
     } finally {
       setLocale('en')
     }

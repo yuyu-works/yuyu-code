@@ -1,8 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.home
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.BorderStroke
@@ -70,6 +67,9 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.SessionIdCopyActions
+import com.anzhiyu.yuyucode.android.ui.common.copyResumeCommandToClipboard
+import com.anzhiyu.yuyucode.android.ui.common.copySessionIdToClipboard
 import com.anzhiyu.yuyucode.android.ui.projects.ProjectRpcActions
 import com.anzhiyu.yuyucode.kit.client.runningWork
 import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
@@ -119,10 +119,10 @@ internal fun archiveSessionWithUndo(
 }
 
 /**
- * Full iOS-parity session long-press menu (`HomeSessionMenu.swift`):
+ * Full session long-press menu:
  * Stop (while running), Pin/Unpin (top-level), Mark as read/unread, Rename…, Mute/Unmute
- * notifications, Fork, New sub-session, Pull request #N, Copy resume command, Archive
- * (or Archive all + Archive only this session), and Delete….
+ * notifications, Fork, New sub-session, Pull request #N, Copy resume command, Copy session ID,
+ * Archive (or Archive all + Archive only this session), and Delete….
  */
 @Composable
 internal fun ColumnScope.HomeSessionContextMenuItems(
@@ -146,8 +146,7 @@ internal fun ColumnScope.HomeSessionContextMenuItems(
     val isMuted = remember(host.cachedNotificationChoices.muted, session.id) {
         session.id in host.cachedNotificationChoices.muted
     }
-    val resumeCmd = remember(session) { ProjectRpcActions.resumeCommandOf(session) }
-    val pr = session.pr
+    val copyActions = remember(session) { SessionIdCopyActions.contextActionsFor(session) }
 
     if (session.isWorking) {
         DropdownMenuItem(
@@ -280,13 +279,15 @@ internal fun ColumnScope.HomeSessionContextMenuItems(
         },
     )
 
-    if (pr != null || resumeCmd != null) {
+    if (copyActions.hasAnyAction) {
         HorizontalDivider(thickness = 0.5.dp, color = colors.line)
-        if (pr != null) {
+        if (copyActions.hasPullRequest) {
+            val prUrl = copyActions.pullRequestUrl!!
+            val prNumber = copyActions.pullRequestNumber!!
             DropdownMenuItem(
                 text = {
                     Text(
-                        text = YuyuStrings.tf("Pull request #%@", pr.number.toString()),
+                        text = YuyuStrings.tf("Pull request #%@", prNumber.toString()),
                         style = YuyuType.rowTitle.copy(fontSize = 14.5.sp),
                         color = colors.ink,
                     )
@@ -295,20 +296,30 @@ internal fun ColumnScope.HomeSessionContextMenuItems(
                 onClick = {
                     onDismiss()
                     runCatching {
-                        CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(pr.url))
+                        CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(prUrl))
                     }
                 },
             )
         }
-        if (resumeCmd != null) {
+        if (copyActions.hasCopyResumeCommand) {
+            val resumeCmd = copyActions.resumeCommand!!
             DropdownMenuItem(
                 text = { Text(YuyuStrings.t("Copy resume command"), style = YuyuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
                 leadingIcon = { YuyuIconView(icon = YuyuIcon.Terminal, size = 16.dp, tint = colors.ink) },
                 onClick = {
                     onDismiss()
-                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    cm?.setPrimaryClip(ClipData.newPlainText("resume command", resumeCmd))
-                    app.showToast(YuyuStrings.t("Copied"))
+                    copyResumeCommandToClipboard(context = context, app = app, resumeCommand = resumeCmd)
+                },
+            )
+        }
+        if (copyActions.hasCopySessionId) {
+            val copySessionId = copyActions.sessionId!!
+            DropdownMenuItem(
+                text = { Text(YuyuStrings.t("Copy session ID"), style = YuyuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
+                leadingIcon = { YuyuIconView(icon = YuyuIcon.Copy, size = 16.dp, tint = colors.ink) },
+                onClick = {
+                    onDismiss()
+                    copySessionIdToClipboard(context = context, app = app, sessionId = copySessionId)
                 },
             )
         }

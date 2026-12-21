@@ -619,67 +619,74 @@ describe('SessionManager cross-session entry-id waiter isolation (#7478)', () =>
     const sessionA = await h.sessions.create({ agentId: 'claude-code', projectPath: '/repo-a' })
     const sessionB = await h.sessions.create({ agentId: 'claude-code', projectPath: '/repo-b' })
 
-    const tools = createDecisionTools(h.sessions, { cardWaitMs: 140, callWaitMs: 400 })
-    const callerA = { sessionId: sessionA.id, project: '/repo-a', folder: '/repo-a' }
-    const callerB = { sessionId: sessionB.id, project: '/repo-b', folder: '/repo-b' }
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const tools = createDecisionTools(h.sessions, { cardWaitMs: 1_000, callWaitMs: 2_000 })
+      const callerA = { sessionId: sessionA.id, project: '/repo-a', folder: '/repo-a' }
+      const callerB = { sessionId: sessionB.id, project: '/repo-b', folder: '/repo-b' }
 
-    const callA = tools.call(callerA, REQUEST_DECISION_TOOL, decisionToolArgs('A-one', 'A-two'))
-    const callB = tools.call(callerB, REQUEST_DECISION_TOOL, decisionToolArgs('B-one', 'B-two'))
+      const callA = tools.call(callerA, REQUEST_DECISION_TOOL, decisionToolArgs('A-one', 'A-two'))
+      const callB = tools.call(callerB, REQUEST_DECISION_TOOL, decisionToolArgs('B-one', 'B-two'))
 
-    // Wait until both cards exist in their respective threads with the same entry id `e:1`.
-    await vi.waitFor(async () => {
+      // Flush microtasks so both cards exist in their respective threads with entry id `e:1`.
+      await vi.advanceTimersByTimeAsync(0)
       const [snapA, snapB] = await Promise.all([
         h.sessions.open(sessionA.id),
         h.sessions.open(sessionB.id),
       ])
       expect(snapA.entries.find((e) => e.id === 'e:1')?.kind).toBe('decision')
       expect(snapB.entries.find((e) => e.id === 'e:1')?.kind).toBe('decision')
-    })
 
-    let settledB: Awaited<typeof callB> | null = null
-    void callB.then((res) => {
-      settledB = res
-    })
+      let settledB: Awaited<typeof callB> | null = null
+      void callB.then((res) => {
+        settledB = res
+      })
 
-    // Answer ONLY session A's `e:1`.
-    await h.sessions.answerDecision({
-      sessionId: sessionA.id,
-      entryId: 'e:1',
-      kind: 'pick',
-      optionId: 'one',
-    })
+      // Answer ONLY session A's `e:1` and commit its undo grace window.
+      await h.sessions.answerDecision({
+        sessionId: sessionA.id,
+        entryId: 'e:1',
+        kind: 'pick',
+        optionId: 'one',
+      })
+      await vi.advanceTimersByTimeAsync(15)
 
-    const resA = await callA
-    expect(resA.structuredContent).toMatchObject({
-      ok: true,
-      id: 'e:1',
-      status: 'answered',
-      answer: 'pick',
-      optionId: 'one',
-      then: 'A-one',
-    })
+      const resA = await callA
+      expect(resA.structuredContent).toMatchObject({
+        ok: true,
+        id: 'e:1',
+        status: 'answered',
+        answer: 'pick',
+        optionId: 'one',
+        then: 'A-one',
+      })
 
-    // Session B must NOT have been woken by session A's answer and must remain waiting.
-    expect(settledB).toBeNull()
-    const midB = await h.sessions.open(sessionB.id)
-    const midEntryB = midB.entries.find((e) => e.id === 'e:1') as DecisionEntry
-    expect(midEntryB.status).toBe('waiting')
-    expect(midEntryB.answer).toBeNull()
-    expect(h.sessions.summary(sessionB.id).permissionCount).toBe(1)
+      // Session B must NOT have been woken by session A's answer and must remain waiting.
+      expect(settledB).toBeNull()
+      const midB = await h.sessions.open(sessionB.id)
+      const midEntryB = midB.entries.find((e) => e.id === 'e:1') as DecisionEntry
+      expect(midEntryB.status).toBe('waiting')
+      expect(midEntryB.answer).toBeNull()
+      expect(h.sessions.summary(sessionB.id).permissionCount).toBe(1)
 
-    // Session B expires cleanly on its own deadline without hanging.
-    const resB = await callB
-    expect(resB.structuredContent).toMatchObject({
-      ok: true,
-      id: 'e:1',
-      status: 'expired',
-      reason: 'expired',
-    })
-    const afterB = await h.sessions.open(sessionB.id)
-    const afterEntryB = afterB.entries.find((e) => e.id === 'e:1') as DecisionEntry
-    expect(afterEntryB.status).toBe('expired')
-    expect(afterEntryB.blocking).toBe(false)
-    expect(h.sessions.summary(sessionB.id).permissionCount).toBe(0)
+      // Session B expires cleanly on its own deadline without hanging.
+      await vi.advanceTimersByTimeAsync(1_000)
+      const resB = await callB
+      expect(resB.structuredContent).toMatchObject({
+        ok: true,
+        id: 'e:1',
+        status: 'expired',
+        reason: 'expired',
+      })
+      const afterB = await h.sessions.open(sessionB.id)
+      const afterEntryB = afterB.entries.find((e) => e.id === 'e:1') as DecisionEntry
+      expect(afterEntryB.status).toBe('expired')
+      expect(afterEntryB.blocking).toBe(false)
+      expect(h.sessions.summary(sessionB.id).permissionCount).toBe(0)
+    } finally {
+      h.sessions.shutdown()
+      vi.useRealTimers()
+    }
   })
 
   it('keeps retry-by-id queries isolated between colliding e:1 blocking decision cards', async () => {
@@ -688,62 +695,74 @@ describe('SessionManager cross-session entry-id waiter isolation (#7478)', () =>
     const sessionA = await h.sessions.create({ agentId: 'claude-code', projectPath: '/repo-a' })
     const sessionB = await h.sessions.create({ agentId: 'claude-code', projectPath: '/repo-b' })
 
-    const tools = createDecisionTools(h.sessions, { cardWaitMs: 180, callWaitMs: 30 })
-    const callerA = { sessionId: sessionA.id, project: '/repo-a', folder: '/repo-a' }
-    const callerB = { sessionId: sessionB.id, project: '/repo-b', folder: '/repo-b' }
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const tools = createDecisionTools(h.sessions, { cardWaitMs: 1_000, callWaitMs: 30 })
+      const callerA = { sessionId: sessionA.id, project: '/repo-a', folder: '/repo-a' }
+      const callerB = { sessionId: sessionB.id, project: '/repo-b', folder: '/repo-b' }
 
-    const [initialA, initialB] = await Promise.all([
-      tools.call(callerA, REQUEST_DECISION_TOOL, decisionToolArgs('A-one', 'A-two')),
-      tools.call(callerB, REQUEST_DECISION_TOOL, decisionToolArgs('B-one', 'B-two')),
-    ])
-    expect(initialA.structuredContent).toMatchObject({
-      id: 'e:1',
-      status: 'waiting',
-      waiting: true,
-    })
-    expect(initialB.structuredContent).toMatchObject({
-      id: 'e:1',
-      status: 'waiting',
-      waiting: true,
-    })
+      const initialPending = Promise.all([
+        tools.call(callerA, REQUEST_DECISION_TOOL, decisionToolArgs('A-one', 'A-two')),
+        tools.call(callerB, REQUEST_DECISION_TOOL, decisionToolArgs('B-one', 'B-two')),
+      ])
+      await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(30)
+      const [initialA, initialB] = await initialPending
+      expect(initialA.structuredContent).toMatchObject({
+        id: 'e:1',
+        status: 'waiting',
+        waiting: true,
+      })
+      expect(initialB.structuredContent).toMatchObject({
+        id: 'e:1',
+        status: 'waiting',
+        waiting: true,
+      })
 
-    // Answer only session A and wait for the undo grace window to commit.
-    await h.sessions.answerDecision({
-      sessionId: sessionA.id,
-      entryId: 'e:1',
-      kind: 'pick',
-      optionId: 'one',
-    })
+      // Answer only session A and advance past its undo grace window to commit.
+      await h.sessions.answerDecision({
+        sessionId: sessionA.id,
+        entryId: 'e:1',
+        kind: 'pick',
+        optionId: 'one',
+      })
 
-    const retryA = await tools.call(callerA, REQUEST_DECISION_TOOL, { id: 'e:1' })
-    expect(retryA.structuredContent).toMatchObject({
-      ok: true,
-      id: 'e:1',
-      status: 'answered',
-      optionId: 'one',
-      then: 'A-one',
-    })
+      const retryAPending = tools.call(callerA, REQUEST_DECISION_TOOL, { id: 'e:1' })
+      await vi.advanceTimersByTimeAsync(10)
+      const retryA = await retryAPending
+      expect(retryA.structuredContent).toMatchObject({
+        ok: true,
+        id: 'e:1',
+        status: 'answered',
+        optionId: 'one',
+        then: 'A-one',
+      })
 
-    // Retrying session B before expiry still waits (never receives A's choice).
-    const retryBEarly = await tools.call(callerB, REQUEST_DECISION_TOOL, { id: 'e:1' })
-    expect(retryBEarly.structuredContent).toMatchObject({
-      id: 'e:1',
-      status: 'waiting',
-      waiting: true,
-    })
+      // Retrying session B before expiry still waits (never receives A's choice).
+      const retryBEarlyPending = tools.call(callerB, REQUEST_DECISION_TOOL, { id: 'e:1' })
+      await vi.advanceTimersByTimeAsync(30)
+      const retryBEarly = await retryBEarlyPending
+      expect(retryBEarly.structuredContent).toMatchObject({
+        id: 'e:1',
+        status: 'waiting',
+        waiting: true,
+      })
 
-    // After session B expires, retrying session B returns expired cleanly.
-    await vi.waitFor(async () => {
+      // After session B expires, retrying session B returns expired cleanly.
+      await vi.advanceTimersByTimeAsync(1_000)
       const snapB = await h.sessions.open(sessionB.id)
       expect((snapB.entries.find((e) => e.id === 'e:1') as DecisionEntry).status).toBe('expired')
-    })
-    const retryBExpired = await tools.call(callerB, REQUEST_DECISION_TOOL, { id: 'e:1' })
-    expect(retryBExpired.structuredContent).toMatchObject({
-      ok: true,
-      id: 'e:1',
-      status: 'expired',
-      reason: 'expired',
-    })
+      const retryBExpired = await tools.call(callerB, REQUEST_DECISION_TOOL, { id: 'e:1' })
+      expect(retryBExpired.structuredContent).toMatchObject({
+        ok: true,
+        id: 'e:1',
+        status: 'expired',
+        reason: 'expired',
+      })
+    } finally {
+      h.sessions.shutdown()
+      vi.useRealTimers()
+    }
   })
 
   it('isolates undo grace timers and blocking state across colliding e:1 decision cards', async () => {
@@ -752,66 +771,74 @@ describe('SessionManager cross-session entry-id waiter isolation (#7478)', () =>
     const sessionA = await h.sessions.create({ agentId: 'claude-code', projectPath: '/repo-a' })
     const sessionB = await h.sessions.create({ agentId: 'claude-code', projectPath: '/repo-b' })
 
-    const decA = h.sessions.decisionCreated(
-      sessionA.id,
-      customDecisionRequest('A-one', 'A-two', true, 'Decision A'),
-      5_000,
-    )!
-    const decB = h.sessions.decisionCreated(
-      sessionB.id,
-      customDecisionRequest('B-one', 'B-two', true, 'Decision B'),
-      5_000,
-    )!
-    expect(decA.entryId).toBe('e:1')
-    expect(decB.entryId).toBe('e:1')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const decA = h.sessions.decisionCreated(
+        sessionA.id,
+        customDecisionRequest('A-one', 'A-two', true, 'Decision A'),
+        5_000,
+      )!
+      const decB = h.sessions.decisionCreated(
+        sessionB.id,
+        customDecisionRequest('B-one', 'B-two', true, 'Decision B'),
+        5_000,
+      )!
+      expect(decA.entryId).toBe('e:1')
+      expect(decB.entryId).toBe('e:1')
 
-    let outcomeA: DecisionWaitOutcome | null = null
-    void decA.answer!.then((o) => {
-      outcomeA = o
-    })
+      let outcomeA: DecisionWaitOutcome | null = null
+      void decA.answer!.then((o) => {
+        outcomeA = o
+      })
 
-    await h.sessions.answerDecision({
-      sessionId: sessionA.id,
-      entryId: 'e:1',
-      kind: 'pick',
-      optionId: 'one',
-    })
-    await h.sessions.answerDecision({
-      sessionId: sessionB.id,
-      entryId: 'e:1',
-      kind: 'pick',
-      optionId: 'one',
-    })
+      await h.sessions.answerDecision({
+        sessionId: sessionA.id,
+        entryId: 'e:1',
+        kind: 'pick',
+        optionId: 'one',
+      })
+      await h.sessions.answerDecision({
+        sessionId: sessionB.id,
+        entryId: 'e:1',
+        kind: 'pick',
+        optionId: 'one',
+      })
 
-    // Undo ONLY session A during the grace window.
-    const undone = await h.sessions.undoDecision(sessionA.id, 'e:1')
-    expect(undone).toEqual({ dispatched: false })
-    const reopenedA = await h.sessions.open(sessionA.id)
-    const entryA = reopenedA.entries.find((e) => e.id === 'e:1') as DecisionEntry
-    expect(entryA.status).toBe('waiting')
-    expect(entryA.blocking).toBe(true)
-    expect(entryA.answer).toBeNull()
+      // Undo ONLY session A during the grace window.
+      const undone = await h.sessions.undoDecision(sessionA.id, 'e:1')
+      expect(undone).toEqual({ dispatched: false })
+      const reopenedA = await h.sessions.open(sessionA.id)
+      const entryA = reopenedA.entries.find((e) => e.id === 'e:1') as DecisionEntry
+      expect(entryA.status).toBe('waiting')
+      expect(entryA.blocking).toBe(true)
+      expect(entryA.answer).toBeNull()
 
-    // Session B commits independently and resolves ONLY session B's waiter.
-    expect(await decB.answer).toMatchObject({
-      kind: 'answered',
-      optionThen: 'B-one',
-      answer: { kind: 'pick', optionId: 'one' },
-    })
-    expect(outcomeA).toBeNull()
+      // Session B commits independently and resolves ONLY session B's waiter.
+      await vi.advanceTimersByTimeAsync(80)
+      expect(await decB.answer).toMatchObject({
+        kind: 'answered',
+        optionThen: 'B-one',
+        answer: { kind: 'pick', optionId: 'one' },
+      })
+      expect(outcomeA).toBeNull()
 
-    // Re-answering session A with option two resolves session A cleanly.
-    await h.sessions.answerDecision({
-      sessionId: sessionA.id,
-      entryId: 'e:1',
-      kind: 'pick',
-      optionId: 'two',
-    })
-    expect(await decA.answer).toMatchObject({
-      kind: 'answered',
-      optionThen: 'A-two',
-      answer: { kind: 'pick', optionId: 'two' },
-    })
+      // Re-answering session A with option two resolves session A cleanly.
+      await h.sessions.answerDecision({
+        sessionId: sessionA.id,
+        entryId: 'e:1',
+        kind: 'pick',
+        optionId: 'two',
+      })
+      await vi.advanceTimersByTimeAsync(80)
+      expect(await decA.answer).toMatchObject({
+        kind: 'answered',
+        optionThen: 'A-two',
+        answer: { kind: 'pick', optionId: 'two' },
+      })
+    } finally {
+      h.sessions.shutdown()
+      vi.useRealTimers()
+    }
   })
 
   it('isolates close, archive, delete, update, and withdraw on colliding e:1 decision cards', async () => {
@@ -849,34 +876,41 @@ describe('SessionManager cross-session entry-id waiter isolation (#7478)', () =>
     await archH.sessions.load()
     const archA = await archH.sessions.create({ agentId: 'claude-code', projectPath: '/repo-a' })
     const archB = await archH.sessions.create({ agentId: 'claude-code', projectPath: '/repo-b' })
-    const waitArchA = archH.sessions.decisionCreated(
-      archA.id,
-      customDecisionRequest('A-arch', 'A-two'),
-      5_000,
-    )!
-    const waitArchB = archH.sessions.decisionCreated(
-      archB.id,
-      customDecisionRequest('B-arch', 'B-two'),
-      5_000,
-    )!
-    expect(waitArchA.entryId).toBe('e:1')
-    expect(waitArchB.entryId).toBe('e:1')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const waitArchA = archH.sessions.decisionCreated(
+        archA.id,
+        customDecisionRequest('A-arch', 'A-two'),
+        5_000,
+      )!
+      const waitArchB = archH.sessions.decisionCreated(
+        archB.id,
+        customDecisionRequest('B-arch', 'B-two'),
+        5_000,
+      )!
+      expect(waitArchA.entryId).toBe('e:1')
+      expect(waitArchB.entryId).toBe('e:1')
 
-    await archH.sessions.answerDecision({
-      sessionId: archB.id,
-      entryId: 'e:1',
-      kind: 'pick',
-      optionId: 'one',
-    })
-    await archH.sessions.archive(archB.id)
-    expect(await waitArchB.answer).toEqual({ kind: 'withdrawn' })
-    await archH.sessions.answerDecision({
-      sessionId: archA.id,
-      entryId: 'e:1',
-      kind: 'pick',
-      optionId: 'one',
-    })
-    expect(await waitArchA.answer).toMatchObject({ kind: 'answered', optionThen: 'A-arch' })
+      await archH.sessions.answerDecision({
+        sessionId: archB.id,
+        entryId: 'e:1',
+        kind: 'pick',
+        optionId: 'one',
+      })
+      await archH.sessions.archive(archB.id)
+      expect(await waitArchB.answer).toEqual({ kind: 'withdrawn' })
+      await archH.sessions.answerDecision({
+        sessionId: archA.id,
+        entryId: 'e:1',
+        kind: 'pick',
+        optionId: 'one',
+      })
+      await vi.advanceTimersByTimeAsync(200)
+      expect(await waitArchA.answer).toMatchObject({ kind: 'answered', optionThen: 'A-arch' })
+    } finally {
+      archH.sessions.shutdown()
+      vi.useRealTimers()
+    }
 
     // 3. Deleting session B settles ONLY session B's blocking e:1 waiter.
     const delA = await h.sessions.create({ agentId: 'claude-code', projectPath: '/repo-a' })

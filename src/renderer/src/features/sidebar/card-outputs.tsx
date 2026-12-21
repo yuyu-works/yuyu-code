@@ -12,7 +12,11 @@ import { KindSketch } from '@renderer/features/artifacts/sketch'
 import { useThumbnail } from '@renderer/features/artifacts/thumbnails'
 import '@renderer/features/artifacts/artifact-card.css'
 import { ReferenceIcon } from '@renderer/features/git/gh-reference'
-import { referenceTitleOf, useReferenceData } from '@renderer/features/git/gh-reference-data'
+import {
+  referenceRepoLabel,
+  referenceTitleOf,
+  useReferenceData,
+} from '@renderer/features/git/gh-reference-data'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { mediumAgo } from '@renderer/lib/format'
@@ -293,10 +297,7 @@ function ReferenceRow({
   const { data } = useReferenceData(reference, hostId)
   useEffect(() => loadReference(reference, false, hostId), [reference, hostId])
   const title = referenceTitleOf(data, t)
-  const label =
-    reference.kind === 'stack'
-      ? `${reference.repo} Stack #${reference.number}`
-      : `${reference.repo}#${reference.number}`
+  const label = referenceRepoLabel(reference, t)
   return (
     <a
       {...sessionLinkProps(reference.url, sessionId, { onOpen })}

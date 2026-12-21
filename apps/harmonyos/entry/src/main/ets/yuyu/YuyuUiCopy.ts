@@ -1,0 +1,173 @@
+// Yuyu Code's own UI copy on HarmonyOS for strings added outside upstream's
+// entry/src/main/ets/theme/*Strings.ets tables. Because sync-upstream.mjs replaces
+// upstream tables verbatim on every sync, Yuyu-only keys live here instead.
+
+export interface YuyuUiCopy {
+  // Artifacts
+  versionNumber: string;
+  imageFallback: string;
+  // Bots
+  scopePlaceholder: string;
+  // Git & session PR / token telemetry
+  prChecksCompact: string;
+  prChecksSummary: string;
+  tokensLabel: string;
+  tokensInputShort: string;
+  tokensOutputShort: string;
+  // Host admin & settings
+  generalIdleReleaseSummary: string;
+  testFailed: string;
+  saveFailed: string;
+  removeFailed: string;
+  connectionFailed: string;
+  updateFailed: string;
+  reportBuildFailed: string;
+  reportSendFailed: string;
+  deleteFailed: string;
+  moveFailed: string;
+  saveKeyFailed: string;
+  addAgentFailed: string;
+  importFailed: string;
+  // Marketplace attention, add sheets, plugins & themes
+  attentionSignInExpired: string;
+  attentionConnectionError: string;
+  attentionToolsChangedOne: string;
+  attentionToolsChangedMany: string;
+  attentionFoundElsewhere: string;
+  attentionScriptDisabled: string;
+  attentionNeedsSetup: string;
+  attentionUpdateNeedsApproval: string;
+  attentionNeedsApproval: string;
+  addGitHubUrlLabel: string;
+  pluginCommandsCount: string;
+  pluginRolesCount: string;
+  pluginCommandsPrefix: string;
+  pluginRolesPrefix: string;
+  pluginSkillsPrefix: string;
+  pluginWorkflowsPrefix: string;
+  pluginMcpServersPrefix: string;
+  builtInMcpServerTitle: string;
+  themePluginFallback: string;
+  themeImportFailed: string;
+  themeImportZipTooLarge: string;
+  themeImportJsonTooLarge: string;
+  // Overview, projects, providers/sync, requests & plugins
+  requestFailed: string;
+  planFallback: string;
+  providerContextShort: string;
+  syncAnotherDevice: string;
+  agentFallback: string;
+  genUiFallbackTitle: string;
+  pluginSubmit: string;
+}
+
+const EN: YuyuUiCopy = {
+  versionNumber: 'Version {n}',
+  imageFallback: 'Image',
+  scopePlaceholder: 'e.g. yuyu-works/yuyu-code',
+  prChecksCompact: '{passed} passed / {failed} failed',
+  prChecksSummary: 'Checks: {passed} passed · {failed} failed · {pending} pending',
+  tokensLabel: 'Tokens',
+  tokensInputShort: 'in {count}',
+  tokensOutputShort: 'out {count}',
+  generalIdleReleaseSummary: '{live} live · {released} released · {minutes}m',
+  testFailed: 'Test failed',
+  saveFailed: 'Save failed',
+  removeFailed: 'Failed to remove',
+  connectionFailed: 'Connection failed',
+  updateFailed: 'Update failed',
+  reportBuildFailed: 'Failed to prepare report',
+  reportSendFailed: 'Failed to send report',
+  deleteFailed: 'Delete failed',
+  moveFailed: 'Move failed',
+  saveKeyFailed: 'Failed to save key',
+  addAgentFailed: 'Failed to add agent',
+  importFailed: 'Import failed',
+  attentionSignInExpired: 'Sign-in expired',
+  attentionConnectionError: 'Connection error',
+  attentionToolsChangedOne: '1 tool changed',
+  attentionToolsChangedMany: '{n} tools changed',
+  attentionFoundElsewhere: 'Found elsewhere',
+  attentionScriptDisabled: 'Script disabled',
+  attentionNeedsSetup: 'Needs setup',
+  attentionUpdateNeedsApproval: 'Update needs approval',
+  attentionNeedsApproval: 'Needs approval',
+  addGitHubUrlLabel: 'GitHub URL',
+  pluginCommandsCount: 'Commands ({n})',
+  pluginRolesCount: 'Roles ({n})',
+  pluginCommandsPrefix: 'Commands: ',
+  pluginRolesPrefix: 'Roles: ',
+  pluginSkillsPrefix: 'Skills: ',
+  pluginWorkflowsPrefix: 'Workflows: ',
+  pluginMcpServersPrefix: 'MCP servers: ',
+  builtInMcpServerTitle: 'Yuyu Code MCP',
+  themePluginFallback: 'Plugin',
+  themeImportFailed: 'Could not import theme.',
+  themeImportZipTooLarge: 'Theme package exceeds the 20 MB limit.',
+  themeImportJsonTooLarge: 'Theme JSON file exceeds the 128 KB limit.',
+  requestFailed: 'Request failed',
+  planFallback: 'Plan',
+  providerContextShort: 'Ctx',
+  syncAnotherDevice: 'Another device',
+  agentFallback: 'Agent',
+  genUiFallbackTitle: 'Interactive card',
+  pluginSubmit: 'Submit',
+};
+
+const ZH: YuyuUiCopy = {
+  versionNumber: '第 {n} 版',
+  imageFallback: '图片',
+  scopePlaceholder: '例如：yuyu-works/yuyu-code',
+  prChecksCompact: '{passed} 项通过 / {failed} 项失败',
+  prChecksSummary: '检查：{passed} 项通过 · {failed} 项失败 · {pending} 项进行中',
+  tokensLabel: 'Token 数',
+  tokensInputShort: '输入 {count}',
+  tokensOutputShort: '输出 {count}',
+  generalIdleReleaseSummary: '{live} 个活跃 · {released} 个已释放 · {minutes} 分钟',
+  testFailed: '测试失败',
+  saveFailed: '保存失败',
+  removeFailed: '移除失败',
+  connectionFailed: '连接失败',
+  updateFailed: '更新失败',
+  reportBuildFailed: '准备问题报告失败',
+  reportSendFailed: '发送问题报告失败',
+  deleteFailed: '删除失败',
+  moveFailed: '移动失败',
+  saveKeyFailed: '保存密钥失败',
+  addAgentFailed: '添加智能体失败',
+  importFailed: '导入失败',
+  attentionSignInExpired: '登录已过期',
+  attentionConnectionError: '连接异常',
+  attentionToolsChangedOne: '1 个工具已变更',
+  attentionToolsChangedMany: '{n} 个工具已变更',
+  attentionFoundElsewhere: '在其他工具中发现',
+  attentionScriptDisabled: '脚本已停用',
+  attentionNeedsSetup: '需要配置',
+  attentionUpdateNeedsApproval: '更新等待批准',
+  attentionNeedsApproval: '等待批准',
+  addGitHubUrlLabel: 'GitHub 链接',
+  pluginCommandsCount: '命令（{n}）',
+  pluginRolesCount: '角色（{n}）',
+  pluginCommandsPrefix: '命令：',
+  pluginRolesPrefix: '角色：',
+  pluginSkillsPrefix: '技能：',
+  pluginWorkflowsPrefix: '工作流：',
+  pluginMcpServersPrefix: 'MCP 服务器：',
+  builtInMcpServerTitle: '鱼鱼 Code MCP',
+  themePluginFallback: '插件',
+  themeImportFailed: '无法导入主题。',
+  themeImportZipTooLarge: '主题包体积超过 20 MB 上限。',
+  themeImportJsonTooLarge: '主题 JSON 文件超过 128 KB 上限。',
+  requestFailed: '请求失败',
+  planFallback: '套餐',
+  providerContextShort: '上下文',
+  syncAnotherDevice: '另一台设备',
+  agentFallback: '智能体',
+  genUiFallbackTitle: '交互卡片',
+  pluginSubmit: '提交',
+};
+
+/** Returns Yuyu Code's own HarmonyOS UI copy for the given language code. */
+export function yuyuUiCopy(language: string): YuyuUiCopy {
+  return language.toLowerCase().startsWith('zh') ? ZH : EN;
+}

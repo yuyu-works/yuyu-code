@@ -89,7 +89,7 @@ class NoiseChannel(
      * 编码校验失败不会终止通道；加密环节失败则会永久关闭通道（因为 nonce 已消耗）。
      */
     fun seal(message: Message): List<ByteArray> {
-        if (ended) throw Failure(Failure.Reason.ENDED, message = "通道已结束")
+        if (ended) throw Failure(Failure.Reason.ENDED, message = "Channel has ended")
         var (kind, body) = encode(message)
         if (kind == JSON_KIND && body.size > COMPRESS_OVER) {
             body = RawDeflate.deflate(body)
@@ -113,7 +113,7 @@ class NoiseChannel(
      * 任何解密失败、标志错误、填充非零、超长或解压失败都会永久终止通道。
      */
     fun open(sealed: ByteArray): Message? {
-        if (ended) throw Failure(Failure.Reason.ENDED, message = "通道已结束")
+        if (ended) throw Failure(Failure.Reason.ENDED, message = "Channel has ended")
         return try {
             readFrame(sealed)
         } catch (e: Throwable) {
@@ -150,22 +150,22 @@ class NoiseChannel(
     private fun readFrame(sealed: ByteArray): Message? {
         val frame = ciphers.receive.decrypt(sealed)
         if (frame.size < HEADER) {
-            throw Failure(Failure.Reason.FRAME_TOO_SHORT, message = "帧长度小于 3 字节")
+            throw Failure(Failure.Reason.FRAME_TOO_SHORT, message = "Frame shorter than 3 bytes")
         }
         val flags = frame[0].toInt() and 0xff
         val kind = flags and KIND_MASK
         val knownMask = KIND_MASK or REKEY_FLAG or MORE_FLAG
         if ((flags and knownMask.inv()) != 0 || kind == KIND_MASK) {
-            throw Failure(Failure.Reason.UNKNOWN_FLAGS, flags = flags, message = "未知帧标志: 0x${flags.toString(16)}")
+            throw Failure(Failure.Reason.UNKNOWN_FLAGS, flags = flags, message = "Unknown frame flags: 0x${flags.toString(16)}")
         }
         val payloadLen = ((frame[1].toInt() and 0xff) shl 8) or (frame[2].toInt() and 0xff)
         val end = HEADER + payloadLen
         if (end > frame.size) {
-            throw Failure(Failure.Reason.LENGTH_PAST_FRAME, message = "声明载荷长度超出帧边界")
+            throw Failure(Failure.Reason.LENGTH_PAST_FRAME, message = "Declared payload length exceeds frame boundary")
         }
         for (i in end until frame.size) {
             if (frame[i] != 0.toByte()) {
-                throw Failure(Failure.Reason.PADDING_NOT_ZERO, message = "帧尾填充包含非零字节")
+                throw Failure(Failure.Reason.PADDING_NOT_ZERO, message = "Non-zero trailing frame padding")
             }
         }
         if ((flags and REKEY_FLAG) != 0) {
@@ -179,12 +179,12 @@ class NoiseChannel(
             bodyStream = ByteArrayOutputStream(payloadLen)
         } else {
             if (partialKind != kind) {
-                throw Failure(Failure.Reason.KIND_CHANGED, message = "续传帧消息类型不一致")
+                throw Failure(Failure.Reason.KIND_CHANGED, message = "Continuation frame kind mismatch")
             }
             bodyStream = currentBody
         }
         if (bodyStream.size() + payloadLen > MAX_MESSAGE) {
-            throw Failure(Failure.Reason.TOO_LONG, message = "拼装消息超过 32 MiB 上限")
+            throw Failure(Failure.Reason.TOO_LONG, message = "Assembled message exceeds 32 MiB limit")
         }
         bodyStream.write(frame, HEADER, payloadLen)
         if ((flags and MORE_FLAG) != 0) {
@@ -258,7 +258,7 @@ class NoiseChannel(
                 if (!element.isString && element !is JsonNull) {
                     val content = element.content
                     if (content == "NaN" || content == "Infinity" || content == "-Infinity") {
-                        throw Failure(Failure.Reason.NOT_JSON, message = "JSON 不允许 NaN 或 Infinity")
+                        throw Failure(Failure.Reason.NOT_JSON, message = "JSON does not allow NaN or Infinity")
                     }
                 }
                 element
@@ -271,16 +271,16 @@ class NoiseChannel(
                 val body = try {
                     strictJson.encodeToString(JsonElement.serializer(), sorted).toByteArray(Charsets.UTF_8)
                 } catch (e: Exception) {
-                    throw Failure(Failure.Reason.NOT_JSON, message = "JSON 序列化失败", cause = e)
+                    throw Failure(Failure.Reason.NOT_JSON, message = "JSON serialization failed", cause = e)
                 }
                 if (body.size > MAX_MESSAGE) {
-                    throw Failure(Failure.Reason.TOO_LONG, message = "JSON 消息超过 32 MiB 上限")
+                    throw Failure(Failure.Reason.TOO_LONG, message = "JSON message exceeds 32 MiB limit")
                 }
                 JSON_KIND to body
             }
             is Message.Bytes -> {
                 if (4 + message.data.size > MAX_MESSAGE) {
-                    throw Failure(Failure.Reason.TOO_LONG, message = "二进制消息超过 32 MiB 上限")
+                    throw Failure(Failure.Reason.TOO_LONG, message = "Binary message exceeds 32 MiB limit")
                 }
                 val body = ByteArray(4 + message.data.size)
                 val s = message.stream
@@ -296,7 +296,7 @@ class NoiseChannel(
         private fun decode(kind: Int, body: ByteArray): Message {
             if (kind == BYTES_KIND) {
                 if (body.size < 4) {
-                    throw Failure(Failure.Reason.NO_STREAM_ID, message = "二进制消息不足 4 字节流 ID")
+                    throw Failure(Failure.Reason.NO_STREAM_ID, message = "Binary message shorter than 4-byte stream ID")
                 }
                 val stream = ((body[0].toUInt() and 0xffU) shl 24) or
                     ((body[1].toUInt() and 0xffU) shl 16) or
@@ -309,7 +309,7 @@ class NoiseChannel(
             } else {
                 body
             }
-            // 严格校验 UTF-8 字节序列，拒绝包含非法 UTF-8 编码的消息。
+            // Enforce strict UTF-8 decoding to reject malformed byte sequences.
             val text = try {
                 Charsets.UTF_8.newDecoder()
                     .onMalformedInput(CodingErrorAction.REPORT)
@@ -317,12 +317,12 @@ class NoiseChannel(
                     .decode(ByteBuffer.wrap(jsonBytes))
                     .toString()
             } catch (e: CharacterCodingException) {
-                throw Failure(Failure.Reason.NOT_JSON, message = "非法 UTF-8 编码", cause = e)
+                throw Failure(Failure.Reason.NOT_JSON, message = "Invalid UTF-8 encoding", cause = e)
             }
             val parsed = try {
                 strictJson.parseToJsonElement(text)
             } catch (e: Exception) {
-                throw Failure(Failure.Reason.NOT_JSON, message = "非法 JSON 语法", cause = e)
+                throw Failure(Failure.Reason.NOT_JSON, message = "Invalid JSON syntax", cause = e)
             }
             return Message.Json(parsed)
         }

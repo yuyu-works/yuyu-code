@@ -365,6 +365,7 @@ describe('Computer window input gate', () => {
     ).resolves.toMatchObject({ mode: 'view' })
     await expect(desktop.rpc('remoteDesktop.takeOver', { viewerId })).rejects.toMatchObject({
       code: 'busy',
+      data: { errorReason: 'window_viewer_busy', reason: 'rd_window_busy' },
     })
     expect(await gate.check('verify')).toBeNull()
     await service.demoteActiveControllerToReadOnly()
@@ -518,9 +519,11 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
       service.handleRequest(botCaller, 'remoteDesktop.status', {}),
     ).rejects.toMatchObject({
       code: 'forbidden',
+      data: { errorReason: 'bot_forbidden', reason: 'rd_bot_forbidden' },
     })
     await expect(service.handleRequest(botCaller, 'remoteDesktop.open', {})).rejects.toMatchObject({
       code: 'forbidden',
+      data: { errorReason: 'bot_forbidden', reason: 'rd_bot_forbidden' },
     })
 
     const ownerCaller: RemoteDesktopCaller = {
@@ -541,6 +544,103 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     }
 
     await service.dispose()
+  })
+
+  it('attaches structured errorReason codes for host availability and permission failures', async () => {
+    const localCaller: RemoteDesktopCaller = {
+      kind: 'local',
+      deviceId: 'local',
+      deviceName: 'This computer',
+      via: 'local',
+    }
+    let installed = false
+    let enabled = false
+    const bridge = new MockPluginBridge()
+    bridge.state = {
+      ...bridge.state,
+      permissions: { screenRecording: false, accessibility: false },
+    }
+    const service = new RemoteDesktopHostService({
+      supported: false,
+      platform: 'darwin',
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled }),
+      getInstalledBinary: () => ({
+        installed,
+        enabled,
+        binaryPath: installed ? '/fake/bin' : null,
+      }),
+      bridge,
+    })
+
+    await expect(
+      service.handleRequest(localCaller, 'remoteDesktop.requestPermission', {
+        permission: 'screenRecording',
+      }),
+    ).rejects.toMatchObject({
+      code: 'unsupported',
+      data: { errorReason: 'host_unsupported', reason: 'rd_host_unsupported' },
+    })
+    await expect(
+      service.handleRequest(localCaller, 'remoteDesktop.open', {}),
+    ).rejects.toMatchObject({
+      code: 'unavailable',
+      data: { errorReason: 'host_unsupported', reason: 'rd_host_unsupported' },
+    })
+    await service.dispose()
+
+    const supportedService = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => ({ ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled }),
+      getInstalledBinary: () => ({
+        installed,
+        enabled,
+        binaryPath: installed ? '/fake/bin' : null,
+      }),
+      bridge,
+    })
+
+    await expect(
+      supportedService.handleRequest(localCaller, 'remoteDesktop.requestPermission', {
+        permission: 'screenRecording',
+      }),
+    ).rejects.toMatchObject({
+      code: 'unavailable',
+      data: { errorReason: 'plugin_not_installed', reason: 'rd_not_installed' },
+    })
+    await expect(
+      supportedService.handleRequest(localCaller, 'remoteDesktop.open', {}),
+    ).rejects.toMatchObject({
+      code: 'unavailable',
+      data: { errorReason: 'plugin_not_installed', reason: 'rd_not_installed' },
+    })
+
+    installed = true
+    await expect(
+      supportedService.handleRequest(localCaller, 'remoteDesktop.open', {}),
+    ).rejects.toMatchObject({
+      code: 'forbidden',
+      data: { errorReason: 'host_disabled', reason: 'rd_disabled' },
+    })
+
+    enabled = true
+    await expect(
+      supportedService.handleRequest(localCaller, 'remoteDesktop.open', {}),
+    ).rejects.toMatchObject({
+      code: 'forbidden',
+      data: { errorReason: 'permissions_missing', reason: 'rd_permissions_missing' },
+    })
+
+    await expect(
+      supportedService.handleRequest(localCaller, 'remoteDesktop.takeOver', {
+        viewerId: 'missing-viewer',
+      }),
+    ).rejects.toMatchObject({
+      code: 'not_found',
+      data: { errorReason: 'viewer_not_active', reason: 'rd_viewer_not_active' },
+    })
+
+    await supportedService.dispose()
   })
 
   it('enforces single-controller mutex, atomic takeOver, strict view-mode input dropping, and Computer Use handoff', async () => {
@@ -1810,7 +1910,10 @@ describe('Remote Desktop Data Lane', () => {
             rejected = err
           },
         })
-        expect(rejected).toEqual(portError('restricted', 'remoteDesktop.officialRelayRestricted'))
+        expect(rejected).toEqual({
+          ...portError('restricted', 'remoteDesktop.officialRelayRestricted'),
+          data: { reason: 'rd_restricted' },
+        })
       }
     }
 
@@ -1929,9 +2032,10 @@ describe('Remote Desktop Data Lane', () => {
 
     const handle = bridge.viewerHandles.get('rd_p2p_1')!
     expect(handle).toBeDefined()
-    expect(handle.sentControls[0]).toMatchObject({ type: 'session.start', localCursor: true })
+    expect(handle.sentControls).toEqual([])
+    const mapPrimaryModifier = !settings.smartModifierMap
+    service.onSettingsChanged({ ...settings, smartModifierMap: mapPrimaryModifier })
 
-    // A plugin can send the decoder configuration before the viewer opens its video lane.
     const emitRaw = (kind: 'config' | 'key' | 'delta', seq: number): void => {
       handle.emitVideo(
         encodeRemoteDesktopVideoFrame({
@@ -1948,7 +2052,16 @@ describe('Remote Desktop Data Lane', () => {
       )
     }
 
-    emitRaw('config', 0)
+    // A fast encoder can emit its only keyframe synchronously on start.
+    const send = handle.sendControl
+    handle.sendControl = (msg) => {
+      const sent = send(msg)
+      if (msg.type === 'session.start') {
+        emitRaw('config', 0)
+        emitRaw('key', 1)
+      }
+      return sent
+    }
 
     await router.dispatch({
       streamId: 2,
@@ -1967,10 +2080,15 @@ describe('Remote Desktop Data Lane', () => {
       },
     })
 
+    expect(handle.sentControls.find((msg) => msg.type === 'session.start')).toMatchObject({
+      localCursor: true,
+      mapPrimaryModifier,
+    })
     expect(decodeRemoteDesktopVideoFrame(vidMock.written[0])).toMatchObject({
       kind: 'config',
       seq: 0,
     })
+    expect(decodeRemoteDesktopVideoFrame(vidMock.written[1])).toMatchObject({ kind: 'key', seq: 1 })
 
     // Verify viewer control -> plugin forwarding (video.ack, session.setLocalCursor, session.ping).
     ctrlMock.pushInbound(
@@ -2042,7 +2160,6 @@ describe('Remote Desktop Data Lane', () => {
       ),
     ).toBe(true)
 
-    emitRaw('key', 1)
     emitRaw('delta', 2)
 
     // Backpressure drops deltas 3 and 4. Replay the cached avcC before resuming at key 5.
@@ -2255,7 +2372,7 @@ describe('Remote Desktop Data Lane', () => {
         onEnd: () => () => {},
         onClose: () => () => {},
       }
-      await router.dispatch({
+      const request = {
         streamId: idx + 10,
         device,
         via: tc.via,
@@ -2266,9 +2383,15 @@ describe('Remote Desktop Data Lane', () => {
         meta: { viewerId: tc.viewerId, mode: 'view', quality: 'auto' },
         initWindow: 262_144,
         accept: () => noopStream,
-        reject: (err) => {
+        reject: (err?: PortError) => {
           throw new Error(`Unexpected lane reject (${tc.viewerId}): ${err?.message ?? 'unknown'}`)
         },
+      }
+      await router.dispatch(request)
+      await router.dispatch({
+        ...request,
+        streamId: idx + 20,
+        target: { ...target, channel: REMOTE_DESKTOP_VIDEO_CHANNEL },
       })
     }
 
@@ -2304,12 +2427,27 @@ describe('Remote Desktop Data Lane', () => {
       { viewerId: 'rd_port_p2p', mode: 'view', quality: 'auto' },
       bridgePort,
     )
-    await new Promise((r) => setTimeout(r, 15))
+    await vi.waitFor(() => expect(lanePortMessages.length).toBeGreaterThanOrEqual(2))
     expect(lanePortMessages.slice(0, 2)).toEqual([
       { type: 'lane.ack', ok: true },
       { type: 'lane.data', data: expect.any(Uint8Array) },
     ])
-    expect(bridge.viewerHandles.get('rd_port_p2p')!.sentControls[0]).toMatchObject({
+    const handle = bridge.viewerHandles.get('rd_port_p2p')!
+    expect(handle.sentControls).toEqual([])
+    service.connectDataLanePort(
+      { deviceId: 'bridge-dev-1', deviceName: 'Bridge P2P', via: 'p2p', role: 'owner' },
+      REMOTE_DESKTOP_VIDEO_CHANNEL,
+      { viewerId: 'rd_port_p2p' },
+      {
+        ...bridgePort,
+        send: (msg) => {
+          if (msg.type === 'lane.ack') lanePortMessages.push(msg, ...handle.sentControls)
+        },
+      },
+    )
+    await vi.waitFor(() => expect(handle.sentControls).toHaveLength(1))
+    expect(lanePortMessages.slice(2)).toEqual([{ type: 'lane.ack', ok: true }])
+    expect(handle.sentControls[0]).toMatchObject({
       type: 'session.start',
       viewerId: 'rd_port_p2p',
       transportHint: 'p2p',

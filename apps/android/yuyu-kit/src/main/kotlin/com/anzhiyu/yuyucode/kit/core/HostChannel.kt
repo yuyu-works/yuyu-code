@@ -63,12 +63,33 @@ class HostRpcException(
         const val OFFICIAL_RELAY_RESTRICTED_KEY: String = "remoteDesktop.officialRelayRestricted"
         const val LEGACY_MAIN_RELAY_RESTRICTED_KEY: String = "remoteDesktop.mainRelayRestricted"
 
+        // Client-side structured reason codes for locally constructed HostRpcException instances
+        // so the app layer translates them by code instead of displaying raw English or Chinese.
+        const val REASON_MALFORMED_RESPONSE: String = "malformed_response"
+        const val REASON_HOST_OFFLINE: String = "host_offline"
+        const val REASON_CONNECTION_DROPPED: String = "connection_dropped"
+        const val REASON_UPDATE_HOST: String = "update_host"
+        const val REASON_ATTACHMENT_TOO_LARGE: String = "attachment_too_large"
+        const val REASON_REQUEST_TOO_LARGE: String = "request_too_large"
+        const val REASON_INVALID_REQUEST: String = "invalid_request"
+        const val REASON_EMPTY_DEVICE_NAME: String = "empty_device_name"
+        const val REASON_HOST_ONLY_SETTING: String = "host_only_setting"
+        const val REASON_FILE_NOT_FOUND: String = "file_not_found"
+        const val REASON_FILE_ACCESS_DENIED: String = "file_access_denied"
+        const val REASON_PATH_IS_DIRECTORY: String = "path_is_directory"
+        const val REASON_ARTIFACT_FRAME_UNAVAILABLE: String = "artifact_frame_unavailable"
+        const val REASON_PLUGINS_UNAVAILABLE: String = "plugins_unavailable"
+        const val REASON_DATA_LANE_CLOSED: String = "data_lane_closed"
+        const val REASON_DATA_LANE_UNAVAILABLE: String = "data_lane_unavailable"
+        const val REASON_DATA_LANE_FORBIDDEN: String = "data_lane_forbidden"
+        const val REASON_STREAM_LIMIT_REACHED: String = "stream_limit_reached"
+
         /** Parses a host JSON error payload (`{ code, message, key?, data? }`) into [HostRpcException]. */
         fun fromHostError(error: JsonElement?, fallbackMessage: String): HostRpcException {
             val code = error.str("code")
             val message = error.str("message")
             if (code == null || message == null) {
-                return HostRpcException("internal", fallbackMessage)
+                return HostRpcException("internal", fallbackMessage, reason = REASON_MALFORMED_RESPONSE)
             }
             val data = error.obj("data")
             val key = error.str("key") ?: data.str("key")

@@ -274,6 +274,7 @@ export struct AccountPage {
           ListItem() {
             Column({ space: 0 }) {
               AccountAvatar({
+                accountId: this.profile()?.id ?? '',
                 name: accountDisplayName(this.profile()),
                 url: this.profile()?.avatarUrl ?? '',
                 avatarSize: 76,

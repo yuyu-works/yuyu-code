@@ -20,6 +20,8 @@ import { YuyuIcon } from '../components/YuyuIcon';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { showAppToast } from '../components/ToastOverlay';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 @Component
 export struct HostOwnRelayPage {
@@ -108,7 +110,7 @@ export struct HostOwnRelayPage {
         this.pinDraft = res.pin;
       }
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : 'Test failed';
+      this.errorText = rpcFailureWords(err, this.strings.language, yuyuUiCopy(this.strings.language).testFailed);
     } finally {
       this.testing = false;
     }
@@ -128,7 +130,7 @@ export struct HostOwnRelayPage {
       showAppToast(hostAdminStrings(this.strings.language).save, '', undefined, 'check-circle');
       this.onBack();
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : 'Save failed';
+      this.errorText = rpcFailureWords(err, this.strings.language, yuyuUiCopy(this.strings.language).saveFailed);
     } finally {
       this.saving = false;
     }
@@ -145,7 +147,7 @@ export struct HostOwnRelayPage {
       this.checkResult = null;
       showAppToast(hostAdminStrings(this.strings.language).remove, '', undefined, 'check-circle');
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : 'Failed to remove';
+      this.errorText = rpcFailureWords(err, this.strings.language, yuyuUiCopy(this.strings.language).removeFailed);
     } finally {
       this.saving = false;
     }
@@ -241,7 +243,7 @@ export struct HostOwnRelayPage {
                 });
                 Text(this.checkResult.ok
                   ? `${hostAdminStrings(this.strings.language).ownRelayTestOk}${this.checkResult.version ? ` · v${this.checkResult.version}` : ''}`
-                  : (this.checkResult.error ?? 'Unreachable'))
+                  : (this.checkResult.error ?? hostAdminStrings(this.strings.language).unreachable))
                   .fontSize(scaledFont(13, this.store.textSizeIndex))
                   .fontColor(this.checkResult.ok ? this.palette.success : this.palette.dangerStrong)
                   .layoutWeight(1);

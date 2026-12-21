@@ -1326,6 +1326,17 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     expect(rpcCalls.find((c) => c.method === 'bots.moveIn')?.payload).toEqual(sampleMoveBundle)
   })
 
+  it('never treats a malformed remote approval list as an empty one', async () => {
+    const result = await handleBotRemoteCall({
+      call: { kind: 'read_work_requests', hostId: HOST_ID, sessionId: 'work-1' },
+      hosts: [makeHost([SESSION_SCOPE_FEATURE])],
+      openHostIds: new Set([HOST_ID]),
+      getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+      callHost: async () => ({}),
+    })
+    expect(result).toMatchObject({ ok: false, code: 'failed' })
+  })
+
   it('在旧版远端主机缺失新 RPC 时，send_session / archive_session / respond_permission 自动回退兼容方法', async () => {
     const unknown = (method: string) =>
       new PortRequestError({ code: 'unknown_method', message: `Unknown method ${method}` })

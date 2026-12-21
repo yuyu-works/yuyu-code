@@ -15,6 +15,11 @@ import { DesktopOutput, DesktopViewState, RemoteDesktopViewer } from '../state/R
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import type { ThemePalette } from '../theme/Palette';
 import { desktopStrings, DesktopStrings } from '../theme/RemoteDesktopStrings';
+import {
+  p2pAcrossNetworksText,
+  rdApprovalRetryText,
+  rdApprovalTimeoutText,
+} from '../yuyu/YuyuDesktopText';
 
 @Component
 export struct RemoteDesktopPage {
@@ -222,7 +227,9 @@ struct DesktopStage {
     if (issue === 'resolution') return copy.resolution;
     if (issue === 'paused') return copy.paused;
     if (issue === 'restricted') {
-      return this.info.failure?.relay === 'approval-timeout' ? copy.rdApprovalRetry : copy.help;
+      return this.info.failure?.relay === 'approval-timeout'
+        ? rdApprovalRetryText(this.language)
+        : copy.help;
     }
     return copy.disconnected;
   }
@@ -258,6 +265,7 @@ struct DesktopStage {
       const reason = peer.localDiagnosis ?? peer.reason;
       if (reason === 'symmetric_nat') return copy.nat;
       if (reason === 'udp_blocked') return copy.blocked;
+      if (reason === 'no_stun') return p2pAcrossNetworksText(this.language);
       if (reason === 'rate_limited') return copy.retryLater;
       if (reason === 'timeout') return copy.timedOut;
       if (reason === 'unsupported') return copy.peerUnsupported;
@@ -280,7 +288,7 @@ struct DesktopStage {
       case 'host-policy': return copy.rdHostPolicy;
       case 'unsupported': return copy.rdUpdate;
       case 'declined': return copy.rdDeclined;
-      case 'approval-timeout': return copy.rdApprovalTimeout;
+      case 'approval-timeout': return rdApprovalTimeoutText(this.language);
       case 'no-node': return copy.rdUnavailable;
       case 'node-failed': return copy.rdFailed.replace('%s', () => node);
       case 'failed': return copy.relayFailed;

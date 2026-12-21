@@ -30,6 +30,11 @@ private data class YuyuThemeAssetState(
     val slot: String? = null,
 )
 
+/** Structured error codes for offline theme cache load failures. */
+enum class ThemeCacheError(val code: String) {
+    CORRUPT_SNAPSHOT("corrupt_snapshot"),
+}
+
 data class YuyuCachedThemesState(
     val selection: YuyuThemeSelectionRecord = YuyuThemeSelectionRecord(),
     val hostThemes: HostThemes = HostThemes.EMPTY,
@@ -40,6 +45,8 @@ data class YuyuCachedThemesState(
     val activeSnapshot: InstalledTheme? = null,
     /** Non-null when the chosen theme's cached file was corrupted on disk. */
     val cacheError: String? = null,
+    /** Structured error code for [cacheError] so the app layer can localize it. */
+    val cacheErrorCode: ThemeCacheError? = null,
 ) {
     /** Resolves the active installed theme for the current selection, or null for built-in Kettu. */
     val resolvedActiveTheme: InstalledTheme?
@@ -67,6 +74,7 @@ class YuyuThemeCache(
 
         var activeSnapshot: InstalledTheme? = null
         var cacheError: String? = null
+        var cacheErrorCode: ThemeCacheError? = null
         if (selection.selectedId != YuyuThemeConstants.BUILTIN_ID) {
             val dir = packageDirectory(selection.selectedId)
             val snapshotFile = dir?.let { File(it, SNAPSHOT_FILE_NAME) }
@@ -76,6 +84,7 @@ class YuyuThemeCache(
                     activeSnapshot = decoded
                 } else {
                     cacheError = "Cached theme snapshot could not be read."
+                    cacheErrorCode = ThemeCacheError.CORRUPT_SNAPSHOT
                 }
             }
         }
@@ -84,6 +93,7 @@ class YuyuThemeCache(
             hostThemes = hostThemes,
             activeSnapshot = activeSnapshot,
             cacheError = cacheError,
+            cacheErrorCode = cacheErrorCode,
         )
     }
 

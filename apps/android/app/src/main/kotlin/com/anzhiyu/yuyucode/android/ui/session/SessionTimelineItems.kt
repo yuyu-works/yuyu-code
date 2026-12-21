@@ -165,6 +165,7 @@ import com.anzhiyu.yuyucode.kit.model.HostRequestEntry
 import com.anzhiyu.yuyucode.kit.model.KETTU_ALLOW_BOT_MCP_OPTION_ID
 import com.anzhiyu.yuyucode.kit.model.KETTU_ALLOW_SESSION_OPTION_ID
 import com.anzhiyu.yuyucode.kit.model.IssueLookup
+import com.anzhiyu.yuyucode.kit.model.LocalFileLink
 import com.anzhiyu.yuyucode.kit.model.LineDiff
 import com.anzhiyu.yuyucode.kit.model.MarketPublishEntry
 import com.anzhiyu.yuyucode.kit.model.MemoryWriteEntry
@@ -618,6 +619,7 @@ internal fun WorkGroupRow(
     toolStartMillis: (String) -> Long? = { null },
     toolDurationMillis: (String) -> Long? = { null },
     disclosures: ComposeSessionDisclosures = remember { ComposeSessionDisclosures() },
+    projectRoots: List<String> = emptyList(),
 ) {
     // 单步直出：对齐 iOS WorkLine，只有 1 步时不包外层“1 次工具调用”套娃壳，直接渲染干净单行
     if (group.steps.size == 1) {
@@ -644,6 +646,7 @@ internal fun WorkGroupRow(
                 toolStartMillis = toolStartMillis,
                 toolDurationMillis = toolDurationMillis,
                 disclosures = disclosures,
+                projectRoots = projectRoots,
             )
         }
         return
@@ -827,6 +830,7 @@ internal fun WorkGroupRow(
                         toolStartMillis = toolStartMillis,
                         toolDurationMillis = toolDurationMillis,
                         disclosures = disclosures,
+                        projectRoots = projectRoots,
                     )
                 }
             }
@@ -895,6 +899,7 @@ private fun WorkStepItemRow(
     toolStartMillis: (String) -> Long? = { null },
     toolDurationMillis: (String) -> Long? = { null },
     disclosures: ComposeSessionDisclosures = remember { ComposeSessionDisclosures() },
+    projectRoots: List<String> = emptyList(),
 ) {
     val colors = Palette.colors
     val active = when (step) {
@@ -987,6 +992,7 @@ private fun WorkStepItemRow(
                     observedStartMs = toolStartMillis(step.entry.id),
                     observedDurationMs = toolDurationMillis(step.entry.id),
                     disclosures = disclosures,
+                    projectRoots = projectRoots,
                 )
             }
             is ThreadEntry.Memory -> MemoryWorkStepItem(
@@ -1176,6 +1182,7 @@ internal fun ToolCallCard(
     observedStartMs: Long? = null,
     observedDurationMs: Long? = null,
     disclosures: ComposeSessionDisclosures = remember { ComposeSessionDisclosures() },
+    projectRoots: List<String> = emptyList(),
 ) {
     // Render workflow step-check tools (`report_step`, `pick_step_agents`) as clean step check cards (no colored left bar).
     if (ToolNames.isStepCheckTool(tool)) {
@@ -1192,18 +1199,19 @@ internal fun ToolCallCard(
     val defaultExpanded = tool.status == ToolEntry.Status.FAILED && hasExpandableDetails
     val expanded = disclosures.isEntryExpanded(tool.id, defaultExpanded = defaultExpanded)
 
-    val resolvedTool = remember(tool, isRunning, projectFolder, YuyuStrings.currentLocale) {
+    val resolvedTool = remember(tool, isRunning, projectFolder, projectRoots, YuyuStrings.currentLocale) {
         ToolNames.resolve(
             tool = tool,
             done = !isRunning,
             projectPath = projectFolder,
             sessionTitleLookup = { sid -> host.sessionSummary(sid)?.title },
+            projectRoots = projectRoots,
         )
     }
     val displayName = resolvedTool.name
     val targetPreview = resolvedTool.target?.takeIf { it.isNotBlank() }
-        ?: remember(tool, projectFolder, YuyuStrings.currentLocale) {
-            toolTargetSummary(tool, projectFolder)
+        ?: remember(tool, projectFolder, projectRoots, YuyuStrings.currentLocale) {
+            toolTargetSummary(tool, projectFolder, projectRoots)
         }
     val resolvedIcon = resolvedTool.icon
     val isFailed = tool.status == ToolEntry.Status.FAILED
@@ -1392,13 +1400,13 @@ internal fun ToolCallCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         tool.locations.forEach { loc ->
-                            val rel = relativeToProject(loc.path, projectFolder)
-                            val label = if (loc.line != null) "$rel:${loc.line}" else rel
+                            val displayPath = displayPathRelativeToProject(loc.path, projectFolder, projectRoots)
+                            val label = if (loc.line != null) "$displayPath:${loc.line}" else displayPath
                             Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(7.dp))
                                     .background(colors.subtle)
-                                    .clickable { onOpenFile(rel, loc.line) }
+                                    .clickable { onOpenFile(loc.path, loc.line) }
                                     .padding(horizontal = 7.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1517,15 +1525,15 @@ internal fun ToolCallCard(
                         }
                         is ToolContent.Diff -> {
                             val diff = remember(content) { content.computeLineDiff() }
-                            val relPath = relativeToProject(content.path, projectFolder)
+                            val displayPath = displayPathRelativeToProject(content.path, projectFolder, projectRoots)
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.clickable { onOpenFile(relPath, null) },
+                                    modifier = Modifier.clickable { onOpenFile(content.path, null) },
                                 ) {
                                     Text(
-                                        text = relPath,
+                                        text = displayPath,
                                         style = YuyuType.code.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
                                         color = colors.control,
                                         maxLines = 1,
@@ -3197,7 +3205,7 @@ internal fun NoticeCard(
                 SelectionContainer {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = entry.title,
+                            text = localizeTurnFailedTitle(entry),
                             style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
                             color = fg,
                         )
@@ -3680,6 +3688,7 @@ internal fun TaskDeliveryCard(
     onNavigate: (AppRoute) -> Unit,
     onOpenUrl: (String) -> Unit,
     onToast: (String) -> Unit = {},
+    projectRoots: List<String> = emptyList(),
 ) {
     val colors = Palette.colors
     val hostUi by host.state.collectAsState()
@@ -3768,6 +3777,7 @@ internal fun TaskDeliveryCard(
                                 rawPath = d.path,
                                 onNavigate = onNavigate,
                                 onError = onToast,
+                                projectRoots = projectRoots,
                             )
                         }
                         is TaskDeliveryEntry.Deliverable.Link -> Triple(YuyuIcon.Link, d.title.ifBlank { d.url }) {
@@ -4361,7 +4371,7 @@ private fun RequestEntryCard(
             }
             val extraDetail = when (val o = e.outcome) {
                 is MarketPublishEntry.Outcome.Held -> buildList {
-                    o.holdReason?.takeIf { it.isNotBlank() }?.let(::add)
+                    o.holdReason?.takeIf { it.isNotBlank() }?.let { add(localizedHoldReason(it)) }
                     if (o.findings.isNotEmpty()) {
                         add(o.findings.joinToString("\n") { it.message.ifBlank { it.rule } })
                     }
@@ -4937,7 +4947,9 @@ private fun ContentRefPreview(
                 ref.uri.startsWith("https://", ignoreCase = true)
             SmallRefChip(
                 icon = if (isWeb) YuyuIcon.Globe else YuyuIcon.File,
-                label = ref.name.ifBlank { ref.uri.substringAfterLast('/') },
+                label = ref.name.ifBlank {
+                    if (isWeb) ref.uri.substringAfterLast('/') else deliverableFileDisplayName(ref.uri)
+                },
                 siteUrl = if (isWeb) ref.uri else null,
                 onClick = { onOpenFile(ref.uri) },
             )
@@ -5427,22 +5439,102 @@ internal fun humanizeToolTitle(tool: ToolEntry): String {
     }
 }
 
-internal fun toolTargetSummary(tool: ToolEntry, projectFolder: String): String {
-    ToolNames.ofMcp(tool, projectPath = projectFolder)?.let { return it.target.orEmpty() }
+internal fun toolTargetSummary(
+    tool: ToolEntry,
+    projectFolder: String,
+    projectRoots: List<String> = emptyList(),
+): String {
+    ToolNames.ofMcp(tool, projectPath = projectFolder, projectRoots = projectRoots)?.let { return it.target.orEmpty() }
     resolveBuiltinSshMcpTool(tool)?.let { (_, summary) ->
         return summary.orEmpty()
     }
     val firstLoc = tool.locations.firstOrNull()?.path
-    if (!firstLoc.isNullOrBlank()) return relativeToProject(firstLoc, projectFolder)
+    if (!firstLoc.isNullOrBlank()) return displayPathRelativeToProject(firstLoc, projectFolder, projectRoots)
     val firstDiff = (tool.content.firstOrNull { it is ToolContent.Diff } as? ToolContent.Diff)?.path
-    if (!firstDiff.isNullOrBlank()) return relativeToProject(firstDiff, projectFolder)
+    if (!firstDiff.isNullOrBlank()) return displayPathRelativeToProject(firstDiff, projectFolder, projectRoots)
     return tool.rawInput?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()?.take(60).orEmpty()
 }
 
-internal fun relativeToProject(path: String, projectFolder: String): String {
-    if (projectFolder.isBlank()) return path
-    val prefix = if (projectFolder.endsWith("/")) projectFolder else "$projectFolder/"
-    return if (path.startsWith(prefix)) path.removePrefix(prefix) else path
+/**
+ * Resolves [path] into a normalized `/`-separated relative path inside [projectFolder] (or any
+ * additional root in [projectRoots]), returning `null` if [path] is outside all project roots,
+ * traverses above a root, or is otherwise invalid for `files.read`.
+ */
+internal fun relativeToProject(
+    path: String,
+    projectFolder: String,
+    projectRoots: List<String> = emptyList(),
+): String? = resolveRelativeToProject(path, projectFolder, projectRoots)?.relativePath
+
+/**
+ * Resolves [path] against [projectFolder] and [projectRoots], returning both the matched root and
+ * normalized `/`-separated relative path when inside project boundaries, or `null` otherwise.
+ */
+internal fun resolveRelativeToProject(
+    path: String,
+    projectFolder: String,
+    projectRoots: List<String> = emptyList(),
+): LocalFileLink.ResolvedProjectPath? {
+    val roots = buildProjectRootCandidates(projectFolder, projectRoots)
+    return LocalFileLink.resolveFileSystemPath(rawPath = path, projectRoots = roots)
+}
+
+/**
+ * Formats [path] for compact UI display in tool chips, diff headers, tool target summaries, and
+ * changes cards:
+ * - Inside the primary [projectFolder]: normalized `/`-separated relative path (e.g. `src/Main.kt`).
+ * - Inside a secondary root in [projectRoots]: `<rootName>/<relativePath>` to preserve root context.
+ * - Outside all project roots: clean display path (never falsely prefix-stripped).
+ */
+internal fun displayPathRelativeToProject(
+    path: String,
+    projectFolder: String,
+    projectRoots: List<String> = emptyList(),
+): String {
+    val trimmed = path.trim()
+    if (trimmed.isEmpty()) return ""
+    val roots = buildProjectRootCandidates(projectFolder, projectRoots)
+    val resolved = LocalFileLink.resolveFileSystemPath(rawPath = trimmed, projectRoots = roots)
+    if (resolved != null) {
+        val primaryRoot = roots.firstOrNull()
+        val isPrimary = primaryRoot != null && LocalFileLink.sameProjectRoot(resolved.root, primaryRoot)
+        if (isPrimary) return resolved.relativePath
+        val rootLabel = rootDisplayName(resolved.root)
+        return if (rootLabel.isNotEmpty()) "$rootLabel/${resolved.relativePath}" else resolved.relativePath
+    }
+    return if (LocalFileLink.isFileUri(trimmed)) LocalFileLink.displayPath(trimmed) else trimmed
+}
+
+/**
+ * Splits a display path into `(fileName, parentDir)` across both POSIX `/` and Windows `\` separators.
+ */
+internal fun splitDisplayFileNameAndParent(displayPath: String): Pair<String, String> {
+    val trimmed = displayPath.trim()
+    if (trimmed.isEmpty()) return "" to ""
+    val sepIdx = maxOf(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+    return when {
+        sepIdx < 0 -> trimmed to ""
+        sepIdx == 0 -> trimmed.substring(1) to trimmed.substring(0, 1)
+        else -> trimmed.substring(sepIdx + 1) to trimmed.substring(0, sepIdx)
+    }
+}
+
+private fun buildProjectRootCandidates(
+    projectFolder: String,
+    projectRoots: List<String>,
+): List<String> = LocalFileLink.normalizeProjectRoots(
+    buildList {
+        if (projectFolder.isNotBlank()) add(projectFolder)
+        addAll(projectRoots)
+    },
+)
+
+private fun rootDisplayName(root: String): String {
+    val withoutTrailing = root.trim().trimEnd('/', '\\')
+    if (withoutTrailing.isEmpty()) return ""
+    if (withoutTrailing.length == 2 && withoutTrailing[1] == ':') return withoutTrailing
+    val lastSep = maxOf(withoutTrailing.lastIndexOf('/'), withoutTrailing.lastIndexOf('\\'))
+    return if (lastSep >= 0) withoutTrailing.substring(lastSep + 1) else withoutTrailing
 }
 
 internal fun formatShortDuration(ms: Double): String {
@@ -5621,4 +5713,40 @@ internal fun buildLinkedText(
             }
         }
     }
+}
+
+private val KNOWN_TURN_FAILED_TITLES = setOf(
+    "The turn failed",
+    "本轮对话失败",
+    "这一轮失败了",
+)
+
+/**
+ * Re-localizes generic host-baked turn-failure notice titles into the active in-app language while
+ * leaving specific provider failure titles, non-error notices, and other causes verbatim.
+ */
+internal fun localizeTurnFailedTitle(entry: NoticeEntry): String {
+    val turnFailure = entry.cause == NoticeCauses.TURN_FAILED || entry.cause == null
+    if (entry.severity == NoticeEntry.Severity.ERROR && turnFailure && entry.title in KNOWN_TURN_FAILED_TITLES) {
+        val translated = YuyuStrings.t("The turn failed")
+        return if (YuyuStrings.isChinese() && translated == "The turn failed") "本轮对话失败" else translated
+    }
+    return entry.title
+}
+
+/**
+ * Maps known Marketplace review hold codes to localized user-facing copy, keeping unknown codes verbatim.
+ */
+internal fun localizedHoldReason(code: String): String {
+    val trimmed = code.trim()
+    val (en, zh) = when (trimmed) {
+        "native_review" -> "Held for native code review" to "包含原生代码，需要人工审核"
+        "script_review" -> "Held for script review" to "包含脚本代码，需要人工审核"
+        "permission_review" -> "Held for permission review" to "请求敏感权限，需要人工审核"
+        "scan_error" -> "Automated scan failed; held for manual review" to "安全扫描异常，已转人工审核"
+        "scan_review" -> "Flagged by security scan; held for manual review" to "安全扫描命中风控项，需要人工审核"
+        else -> return trimmed
+    }
+    val translated = YuyuStrings.t(en)
+    return if (YuyuStrings.isChinese() && translated == en) zh else translated
 }

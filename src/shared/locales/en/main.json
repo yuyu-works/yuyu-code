@@ -53,6 +53,7 @@
     "chooseFolder": "Choose Folder",
     "chooseRepository": "Choose Repository Folder",
     "chooseAgentProgram": "Choose Agent Program",
+    "chooseAgentInstall": "Choose Agent Install Location",
     "chooseShell": "Choose Shell",
     "saveReport": "Save Problem Report",
     "saveReportWarning": "Keep the report to yourself: anyone can download a file attached to a public GitHub issue.",
@@ -75,7 +76,13 @@
     "chooseEditor": "Choose Editor",
     "chooseSshKey": "Choose SSH Key File",
     "chooseInboxDir": "Choose File Inbox Folder",
-    "chooseScratchRoot": "Choose No-Project Session Folder"
+    "chooseScratchRoot": "Choose No-Project Session Folder",
+    "mcpbFilter": "MCP Bundle",
+    "extensionFilter": "Extensions (.zip, .json, .yaml, .mcpb)",
+    "publishZipFilter": "Archive (.zip)",
+    "zipArchiveFilter": "ZIP Archive",
+    "themeFilter": "Theme",
+    "themePackageFilter": "Theme Package (.zip)"
   },
   "quit": {
     "titleQuit": "Quit {{name}}?",
@@ -200,7 +207,8 @@
       "tooManyListings": "An account has a limit on its listings, and this one has reached it.",
       "conflict": "This listing was published at the same time. Try again.",
       "scriptNotAllowed": "A plugin with a script can only be published by Kettu’s own publisher for now.",
-      "kindClosed": "Claude Code and Codex plugins take no new versions. Convert it to a Kettu plugin instead."
+      "kindClosed": "Claude Code and Codex plugins take no new versions. Convert it to a Kettu plugin instead.",
+      "publishingOff": "Publishing is off for this account."
     }
   },
   "agentHost": {
@@ -347,7 +355,11 @@
     "windowsLockedFilesMore": "… and {{count}} more",
     "windowsLockedFilesDetail": "Locked files:\n{{lines}}\n\nClose these processes and click Retry to continue.",
     "windowsLockedFilesRetry": "Retry",
-    "windowsLockedFilesCancel": "Cancel"
+    "windowsLockedFilesCancel": "Cancel",
+    "quitOrRestartInProgress": "Another quit or restart is already in progress",
+    "windowsConfirmationCancelled": "Windows system confirmation was cancelled on the host",
+    "windowsConfirmationIncomplete": "Windows system confirmation did not complete",
+    "windowsElevationExited": "Windows installer elevation exited with code {{code}}"
   },
   "marketKeys": {
     "valueEmpty": "The value of “{{name}}” is empty; clear it instead",
@@ -369,6 +381,14 @@
     "pluginItem": "“{{name}}” came with a plugin and leaves only with it. Remove the plugin instead.",
     "pluginItemAdded": "“{{name}}” can only be added by a plugin",
     "agentName": "An agent’s name must be 1 to {{max}} characters",
+    "agentInstall": {
+      "network": "Choose a local drive. Agents cannot be installed on a network drive.",
+      "unknown": "Could not verify that this drive is local. Choose another drive.",
+      "invalid": "Choose an absolute path on a local drive.",
+      "characters": "This path contains characters that can prevent a command-line program from starting. Choose another folder.",
+      "write": "Cannot create or write to the install folder. Check the folder permissions or choose another location.",
+      "occupied": "The yuyu-harnesses folder already contains other files. Choose another folder."
+    },
     "scratchRoot": {
       "empty": "No-project session folder must be a valid absolute folder path.",
       "control": "No-project session folder path must not contain control characters.",
@@ -392,6 +412,84 @@
   },
   "fileAccess": {
     "openTitle": "Allow Kettu to read this file",
-    "openButton": "Allow"
+    "openButton": "Allow",
+    "macOnly": "Only available on macOS."
+  },
+  "browser": {
+    "devtoolsTitle": "DevTools - {{label}}",
+    "fallbackTitle": "Browser",
+    "externalOverlay": {
+      "defaultAgent": "Kettu Agent",
+      "usingSuffix": " is using this tab",
+      "takeOver": "Take over",
+      "youPrefix": "You took over",
+      "waitingSuffix": " · {{name}} is waiting",
+      "handBack": "Hand back",
+      "asksFallback": "{{name}} asked you to finish this step",
+      "done": "Done",
+      "bubbleTitle": "{{name}} is using this tab",
+      "bubbleHint": "Input is locked · Take over to interact"
+    }
+  },
+  "nativePlugins": {
+    "invalidIdArg": "Invalid native plugin ID",
+    "invalidEnabledArg": "Enabled state must be a boolean",
+    "invalidPublicKey": "Invalid Ed25519 public key",
+    "invalidId": "Invalid native plugin ID: {{id}}",
+    "invalidVersion": "Invalid version: {{version}}",
+    "invalidBinaryName": "Invalid binary file name: {{binaryName}}",
+    "invalidEntryIdOrVersion": "Native plugin entry has an invalid ID or version",
+    "invalidEntryBinaryName": "Native plugin entry has an invalid binary name",
+    "notFound": "Native plugin not found: {{id}}",
+    "desktopOnly": "Native plugin {{id}} requires the desktop UI and cannot run in headless daemon mode",
+    "unsupportedPlatform": "Native plugin {{id}} does not support platform {{platform}}",
+    "notInstalledEnable": "Native plugin {{id}} is not installed and cannot be enabled",
+    "notInstalledRestart": "Native plugin {{id}} is not installed and cannot be restarted",
+    "noRollbackVersion": "Native plugin {{id}} has no previous version to roll back to",
+    "noSignedDownload": "No signed download of {{id}} for this version",
+    "crashSignal": "signal {{signal}}",
+    "crashExitCode": "exit code {{code}}",
+    "crashedAutoDisabled": "Disabled automatically after crashing {{maxCrashes}} times within 1 minute ({{detail}})",
+    "manifestInvalidRoot": "Invalid release manifest: root must be an object",
+    "manifestMissingAppVersion": "Release manifest is missing a valid kettuVersion",
+    "manifestMissingReleasedAt": "Release manifest is missing a valid releasedAt",
+    "manifestMissingSignature": "Release manifest is missing an Ed25519 signature",
+    "manifestInvalidSignatureFormat": "Release manifest has an invalid Ed25519 signature format",
+    "manifestInvalidPlugins": "Release manifest plugins field is invalid or exceeds the limit",
+    "manifestSignatureFailed": "Release manifest Ed25519 signature verification failed; rejected",
+    "manifestInvalidEntry": "Release manifest contains an invalid native plugin entry",
+    "manifestDuplicateId": "Release manifest contains duplicate plugin ID: {{id}}",
+    "manifestVersionMismatch": "Release manifest version {{manifestVersion}} does not match current Kettu version {{currentVersion}}",
+    "manifestTooLarge": "Release manifest exceeds the maximum allowed size",
+    "manifestInvalidJson": "Release manifest is not valid JSON",
+    "manifestFetchFailed": "Could not fetch native plugin release manifest: {{reason}}",
+    "channelInvalidRoot": "Invalid plugin channel manifest: root must be an object",
+    "channelInvalidSchemaVersion": "Plugin channel manifest schemaVersion must be 2",
+    "channelMissingPluginId": "Plugin channel manifest is missing a valid pluginId",
+    "channelPluginIdMismatch": "Plugin channel manifest pluginId ({{actual}}) does not match target plugin ({{expected}})",
+    "channelMissingReleasedAt": "Plugin channel manifest is missing a valid releasedAt",
+    "channelMissingSignature": "Plugin channel manifest is missing an Ed25519 signature",
+    "channelInvalidSignatureFormat": "Plugin channel manifest has an invalid Ed25519 signature format",
+    "channelInvalidReleases": "Plugin channel manifest releases field is invalid or empty",
+    "channelSignatureFailed": "Plugin channel manifest Ed25519 signature verification failed; rejected",
+    "channelInvalidReleaseEntry": "Plugin channel manifest contains an invalid or mismatched release entry",
+    "channelTooLarge": "Plugin channel manifest exceeds the maximum allowed size",
+    "channelInvalidJson": "Plugin channel manifest is not valid JSON",
+    "channelFetchFailed": "Could not fetch channel manifest for {{id}}: {{reason}}",
+    "binaryNotRegularFile": "Target path is not a regular file",
+    "binarySizeMismatch": "File size mismatch (actual {{actual}}, expected {{expected}})",
+    "binarySha256Mismatch": "File SHA-256 checksum mismatch",
+    "downloadStreamClosed": "Download write stream closed unexpectedly",
+    "downloadStreamClosedBeforeDrain": "Download write stream closed before drain",
+    "downloadStreamClosedBeforeFinish": "Download write stream closed before finish",
+    "downloadSizeExceeded": "Downloaded size exceeds manifest limit (received {{received}}, declared {{expected}})",
+    "bundledFileInvalidSize": "Bundled file has an invalid size: {{path}}",
+    "installSizeMismatch": "File size check failed: actual {{actual}} bytes, expected {{expected}} bytes",
+    "installSha256Failed": "File SHA-256 verification failed; installation rejected",
+    "installSignatureFailed": "Native plugin binary Ed25519 signature verification failed",
+    "downloadFailed": "Failed to download native plugin {{id}}: {{reason}}",
+    "rollbackFailed": "Could not roll back to version {{version}}: {{reason}}",
+    "protocolBridgeUnsupported": "The protocol converter does not run on this system",
+    "protocolBridgeMissingBinary": "The protocol converter installed without its binary"
   }
 }

@@ -663,7 +663,7 @@ export class Updater {
         this.outcome = {
           kind: 'failed',
           code: 'move_failed',
-          message: 'Another quit or restart is already in progress',
+          message: t('updater.quitOrRestartInProgress'),
           requestId,
           by: 'host',
           at: Date.now(),
@@ -788,7 +788,7 @@ export class Updater {
       this.outcome = {
         kind: 'failed',
         code: 'restart_failed',
-        message: 'Another quit or restart is already in progress',
+        message: t('updater.quitOrRestartInProgress'),
         requestId,
         by: 'host',
         at: Date.now(),
@@ -2668,7 +2668,7 @@ export class Updater {
               this.outcome = {
                 kind: 'failed',
                 code: 'restart_failed',
-                message: 'Another quit or restart is already in progress',
+                message: t('updater.quitOrRestartInProgress'),
                 requestId: requestId ?? null,
                 by: 'host',
                 at: Date.now(),

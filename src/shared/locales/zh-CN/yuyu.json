@@ -59,6 +59,13 @@
       "title": "{{provider}} 出错了",
       "next": "多半是暂时的，过一会儿点「重试」，或者换一个型号。"
     },
+    "inbox": {
+      "errorLabel": "错误",
+      "exitCodeLabel": "退出码",
+      "branchLabel": "分支",
+      "retryTitle": "重试本轮",
+      "retrySummary": "让智能体重新尝试中断的工作。"
+    },
     "openSettings": "服务商设置"
   },
   "pair": {
@@ -368,7 +375,13 @@
   },
   "detect": {
     "failed": "没能在这台电脑上查找 {{agent}}：{{reason}}",
-    "slow": "{{seconds}} 秒还没有结果。仍在查找，找到后会显示在这里。"
+    "slow": "{{seconds}} 秒还没有结果。仍在查找，找到后会显示在这里。",
+    "traeInstallNotice": "TRAE CLI 是字节跳动官方编程命令行，国内版可用豆包账号和豆包大模型。"
+  },
+  "harnesses": {
+    "about": {
+      "trae": "字节跳动官方编程命令行，国内版可用豆包账号和豆包大模型。"
+    }
   },
   "onboarding": {
     "findTitle": "查找你的智能体",
@@ -414,5 +427,11 @@
       "bat": "小幽灵",
       "lamb": "软方枕"
     }
+  },
+  "p2p": {
+    "noStun": "跨网 P2P 暂不可用，目前只有同一网络里的设备能直连。"
+  },
+  "remoteDesktop": {
+    "frameTimeout": "未能及时收到画面，请重试。"
   }
 }

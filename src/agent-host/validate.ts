@@ -3938,7 +3938,8 @@ export function createValidators(platform: Platform): Validators {
       let scripts: ProjectScript[] | undefined
       if (o.scripts !== undefined) {
         const checked = validateProjectScripts(o.scripts)
-        if (!checked.ok) throw invalidParams(checked.reason)
+        if (!checked.ok)
+          throw invalidParams(checked.reason, { reason: checked.code, params: checked.params })
         scripts = checked.scripts
       }
       let groupId: string | null | undefined

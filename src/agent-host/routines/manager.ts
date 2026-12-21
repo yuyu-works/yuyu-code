@@ -1,5 +1,6 @@
 // The routines: their JSON file, the runs they record, and the lifecycle of each run.
 
+import { template, type NotificationTemplates } from '@shared/message-templates'
 import { randomBytes } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
@@ -91,9 +92,10 @@ export interface RoutineEvents {
     sessionId: string,
     title: string,
     body: string,
+    templates?: NotificationTemplates,
   ): void
   /** An agent's routines paused at a plan limit, announced once per pause. */
-  paused(agentId: AgentId, title: string, body: string): void
+  paused(agentId: AgentId, title: string, body: string, templates?: NotificationTemplates): void
 }
 
 /** What the routines need of the agents: their plan limits, their model menus and their names. */
@@ -992,16 +994,29 @@ export class RoutinesManager {
       time: limit.resetsAt === null ? '' : resetTime(limit.resetsAt, this.now()),
     }
     const reached = limit.state === 'reached'
-    const body =
+    const bodyKey =
       limit.resetsAt === null
         ? reached
-          ? t('routines.pausedReachedNoReset', params)
-          : t(view === 'left' ? 'routines.pausedLeftNoReset' : 'routines.pausedUsedNoReset', params)
+          ? 'routines.pausedReachedNoReset'
+          : view === 'left'
+            ? 'routines.pausedLeftNoReset'
+            : 'routines.pausedUsedNoReset'
         : reached
-          ? t('routines.pausedReached', params)
-          : t(view === 'left' ? 'routines.pausedLeft' : 'routines.pausedUsed', params)
-    const title = t('routines.pausedTitle', { agent: this.deps.agents.name(agentId) })
-    this.deps.events.paused(agentId, title, body)
+          ? 'routines.pausedReached'
+          : view === 'left'
+            ? 'routines.pausedLeft'
+            : 'routines.pausedUsed'
+    const titleParams = { agent: this.deps.agents.name(agentId) }
+    this.deps.events.paused(agentId, t('routines.pausedTitle', titleParams), t(bodyKey, params), {
+      titleTemplate: template('routines.pausedTitle', titleParams),
+      // Clients format the window id and reset instant (epoch ms) in their own locale.
+      bodyTemplate: template(bodyKey, {
+        limit: limit.window,
+        label: limit.label,
+        percent: params.percent,
+        ...(limit.resetsAt === null ? {} : { time: limit.resetsAt }),
+      }),
+    })
   }
 
   /** The scheduler moved how far every scheduled time is accounted for. */
@@ -1229,6 +1244,12 @@ export class RoutinesManager {
           live.run.sessionId,
           t('routines.needsApproval', { name: this.nameOf(live.run.routineId) }),
           title ?? t('attention.permission'),
+          {
+            titleTemplate: template('routines.needsApproval', {
+              name: this.nameOf(live.run.routineId),
+            }),
+            ...(title == null ? { bodyTemplate: template('attention.permission') } : {}),
+          },
         )
       }
       return
@@ -1757,6 +1778,7 @@ export class RoutinesManager {
         run.sessionId,
         name,
         firstLine(run.output) ?? t('routines.ended'),
+        firstLine(run.output) == null ? { bodyTemplate: template('routines.ended') } : undefined,
       )
     } else if (run.status === 'failed' || run.status === 'timed_out') {
       // A failed run ends too, so it follows the same switch and says why it failed.
@@ -1765,6 +1787,10 @@ export class RoutinesManager {
         run.sessionId,
         t('routines.failed', { name }),
         run.error?.message ?? t('routines.timedOut'),
+        {
+          titleTemplate: template('routines.failed', { name }),
+          ...(run.error?.message == null ? { bodyTemplate: template('routines.timedOut') } : {}),
+        },
       )
     }
   }

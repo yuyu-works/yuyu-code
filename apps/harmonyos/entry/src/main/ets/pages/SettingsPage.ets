@@ -48,7 +48,17 @@ import { AccountPage } from './AccountPage';
 import { HostNotificationsSettingsPage } from './HostNotificationsSettingsPage';
 import { HostReportPage } from './HostReportPage';
 import { ThemeLibraryPage } from './ThemeLibraryPage';
-import { artifactCacheRoot, deviceCache, folderSize, linkIconCacheRoot, removeFolder } from '../state/DeviceCacheStore';
+import { accountAvatarStore } from '../state/AccountAvatarStore';
+import { botAvatarImageStore } from '../state/BotAvatarImageStore';
+import {
+  accountAvatarCacheRoot,
+  artifactCacheRoot,
+  botAvatarCacheRoot,
+  deviceCache,
+  folderSize,
+  linkIconCacheRoot,
+  removeFolder,
+} from '../state/DeviceCacheStore';
 import { formatBytes } from '../state/DeviceCache';
 import { relayRegions, RELAY_REGION_STATE_KEY, RelayRegionSnapshot, emptyRelaySnapshot } from '../state/RelayRegionStore';
 import { SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot, emptySecuritySnapshot } from '../state/SecurityLockStore';
@@ -156,12 +166,12 @@ const HARMONY_RELEASES: ReleaseNoteEntry[] = [
     version: '0.1.18',
     date: '2026-12',
     itemsEn: [
-      'Added three-tier relay combinations (Official Relay, Community Pool, and multiple Self-Hosted relays) with priority failover, Pairing v5, and AssetStoreKit isolated credentials (#155).',
+      'Added support for the official relay combined with several self-hosted relays, priority failover, Pairing v5, and isolated credential storage with AssetStoreKit (#155).',
       'Synced AgentProvidersConfig, added the bound Model API picker, and respected per-agent officialDisabled to hide official models (#153).',
       'Added online HarmonyOS release update checks, persisted reactive device name edits (#156), and watched host device lists only while shown (#140).',
     ],
     itemsZh: [
-      '新增三层中继自由组合（官方中继、社区赞助池与多个自建中继）、优先级故障转移、Pairing v5 与基于 AssetStoreKit 的多自建凭据隔离存储（#155）。',
+      '支持官方中继和多个自建中继组合、优先级故障转移、Pairing v5 与基于 AssetStoreKit 的多自建凭据隔离存储（#155）。',
       '同步 AgentProvidersConfig、新增已绑定模型 API 选择器，并支持按智能体 officialDisabled 隐藏官方模型（#153）。',
       '支持在线检查 HarmonyOS 新版本、修复设备名称持久化（#156），并改为仅在展示设备列表时监听宿主设备状态（#140）。',
     ],
@@ -1184,7 +1194,7 @@ export struct SettingsPage {
     this.storageSizes = {
       sessions: deviceCache()?.size() ?? 0,
       artifacts: folderSize(artifactCacheRoot()),
-      icons: folderSize(linkIconCacheRoot()),
+      icons: folderSize(linkIconCacheRoot()) + folderSize(accountAvatarCacheRoot()) + folderSize(botAvatarCacheRoot()),
     };
   }
 
@@ -1225,6 +1235,8 @@ export struct SettingsPage {
         removeFolder(artifactCacheRoot());
       } else {
         removeFolder(linkIconCacheRoot());
+        accountAvatarStore.clearCache();
+        botAvatarImageStore.clearCache();
       }
     } catch {
       this.toast(this.strings.storageClearFailed);
@@ -2055,6 +2067,7 @@ export struct SettingsPage {
       Column({ space: 14 }) {
         Row({ space: 12 }) {
           AccountAvatar({
+            accountId: this.account.reading.account.id,
             name: accountDisplayName(this.account.reading.account),
             url: this.account.reading.account.avatarUrl ?? '',
             avatarSize: 56,

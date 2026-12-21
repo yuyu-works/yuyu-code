@@ -1962,8 +1962,21 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
     return { id, kind: 'plan', createdAt, planSteps: planSteps(raw.items) };
   }
   if (raw.kind === 'notice') {
-    return { id, kind: 'notice', createdAt, text: [text(raw.title), text(raw.description)].filter(Boolean).join('\n'),
-      severity: raw.severity === 'warning' || raw.severity === 'error' ? raw.severity : 'info' };
+    const noticeTitle = text(raw.title) || undefined;
+    const noticeDescription = text(raw.description) || undefined;
+    const noticeCause = text(raw.cause) || undefined;
+    const noticeAfter = text(raw.after) || undefined;
+    return {
+      id,
+      kind: 'notice',
+      createdAt,
+      text: [noticeTitle ?? '', noticeDescription ?? ''].filter(Boolean).join('\n'),
+      noticeTitle,
+      noticeDescription,
+      noticeCause,
+      noticeAfter,
+      severity: raw.severity === 'warning' || raw.severity === 'error' ? raw.severity : 'info',
+    };
   }
   if (raw.kind === 'compaction') return { id, kind: 'compaction', createdAt, text: text(raw.summary),
     streaming: raw.status === 'in_progress' };

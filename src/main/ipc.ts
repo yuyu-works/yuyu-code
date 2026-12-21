@@ -9,6 +9,8 @@ import {
   ipcMain,
   type IpcMainEvent,
   type IpcMainInvokeEvent,
+  net,
+  session,
   shell,
   type WebContents,
 } from 'electron'
@@ -86,6 +88,7 @@ import {
   type NotificationSoundScenario,
 } from '@shared/notification-sounds'
 import { isAgentColor } from '@shared/settings'
+import { testProxyConnection } from './proxy'
 import { isComputerPermissionKind } from '@shared/computer-use'
 import type {
   AppInfo,
@@ -119,6 +122,8 @@ import {
 } from './daemon-retry'
 import { isDecision, pairingPage } from './pairing-approvals'
 import type { AgentFolders } from './agent-folders'
+import { HARNESSES_FOLDER, YUYU_HOME_FOLDER } from '@shared/storage'
+import { prepareInstallLocation } from './agent-install-location'
 import type { AgentHost } from './agent-host'
 import { grantClipboardFiles, grantPaths } from './attachments'
 import type { Artifacts } from './artifacts'
@@ -835,6 +840,9 @@ export async function appInfo(): Promise<AppInfo> {
     version: app.getVersion(),
     system: await systemNameForRun(),
     userDataPath: app.getPath('userData'),
+    defaultAgentInstallLocation: app.isPackaged
+      ? join(homedir(), YUYU_HOME_FOLDER, HARNESSES_FOLDER)
+      : join(app.getPath('userData'), HARNESSES_FOLDER),
     logsPath: app.getPath('logs'),
     isPackaged: app.isPackaged,
   }
@@ -1004,6 +1012,11 @@ export function registerIpcHandlers({
   })
 
   handle('settings:get', 0, () => settings.get())
+  handle('settings:test-proxy', 1, (_, url) =>
+    testProxyConnection(url, session.fromPartition('proxy-test', { cache: false }), (options) =>
+      net.request(options),
+    ),
+  )
   handle('settings:update', 1, async (_, patch) => {
     const scratchRoot =
       typeof patch === 'object' &&
@@ -1174,6 +1187,26 @@ export function registerIpcHandlers({
     return path
   })
 
+  handle('dialog:agent-install-location', 1, async ({ window }, action) => {
+    if (action === 'reset') {
+      settings.setAgentInstallLocation(null)
+      return null
+    }
+    if (action !== 'choose') throw new Error('Unknown install location action')
+    const options: Electron.OpenDialogOptions = {
+      title: t('dialogs.chooseAgentInstall'),
+      properties: ['openDirectory', 'createDirectory', 'dontAddToRecent'],
+    }
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    const [folder] = result.filePaths
+    if (result.canceled || !folder) return null
+    const location = await prepareInstallLocation(folder)
+    settings.setAgentInstallLocation(location)
+    return location
+  })
+
   handle('dialog:choose-agent-folder', 0, async ({ window }) => {
     const options: Electron.OpenDialogOptions = {
       title: t('dialogs.chooseAgentFolder'),
@@ -1190,7 +1223,7 @@ export function registerIpcHandlers({
   handle('dialog:choose-mcpb-file', 0, async ({ window }) => {
     const options: Electron.OpenDialogOptions = {
       title: t('dialogs.chooseMcpbFile'),
-      filters: [{ name: 'MCP Bundle', extensions: ['mcpb'] }],
+      filters: [{ name: t('dialogs.mcpbFilter'), extensions: ['mcpb'] }],
       properties: ['openFile', 'dontAddToRecent'],
     }
     const result = window
@@ -1204,7 +1237,7 @@ export function registerIpcHandlers({
       title: t('dialogs.chooseExtensionFile'),
       filters: [
         {
-          name: 'Extensions (.zip, .json, .yaml, .mcpb)',
+          name: t('dialogs.extensionFilter'),
           extensions: ['zip', 'json', 'yaml', 'yml', 'mcpb'],
         },
       ],
@@ -1219,7 +1252,7 @@ export function registerIpcHandlers({
   handle('dialog:choose-publish-zip', 0, async ({ window }) => {
     const options: Electron.OpenDialogOptions = {
       title: t('dialogs.choosePublishZip'),
-      filters: [{ name: 'Archive (.zip)', extensions: ['zip'] }],
+      filters: [{ name: t('dialogs.publishZipFilter'), extensions: ['zip'] }],
       properties: ['openFile', 'dontAddToRecent'],
     }
     const result = window
@@ -1787,7 +1820,7 @@ export function registerIpcHandlers({
     const defaultName = rawName.toLowerCase().endsWith('.zip') ? rawName : `${rawName}.zip`
     const saveOpts: Electron.SaveDialogOptions = {
       defaultPath: join(app.getPath('downloads'), defaultName),
-      filters: [{ name: 'ZIP Archive', extensions: ['zip'] }],
+      filters: [{ name: t('dialogs.zipArchiveFilter'), extensions: ['zip'] }],
     }
     const picked = window
       ? await dialog.showSaveDialog(window, saveOpts)

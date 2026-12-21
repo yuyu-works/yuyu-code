@@ -1,3 +1,4 @@
+import { template } from '@shared/message-templates'
 import { randomUUID as mcpId } from 'node:crypto'
 import { githubReferenceOf } from '@shared/git'
 import type {
@@ -456,7 +457,7 @@ import { LoadMonitor } from './load/monitor'
 import { ShortageMonitor } from './shortage/monitor' // yuyu: ours
 import { ShortageProcesses } from './shortage/processes' // yuyu: ours
 import { SystemReader } from './load/system'
-import { PortHub, type Handlers, type RequestContext } from './rpc'
+import { marketRequestLocale, PortHub, type Handlers, type RequestContext } from './rpc'
 import { Attachments, toArrayBuffer } from './attachments'
 import { RoutinesManager, type RoutineTimings } from './routines/manager'
 import { AutoFixService } from './autofix/service'
@@ -3967,6 +3968,8 @@ export class AgentHost {
               sessionId,
               kind,
               ...(agentId ? { agentId } : {}),
+              ...(meta?.titleTemplate ? { titleTemplate: meta.titleTemplate } : {}),
+              ...(meta?.bodyTemplate ? { bodyTemplate: meta.bodyTemplate } : {}),
               ...(meta?.changedFiles ? { changedFiles: meta.changedFiles } : {}),
               ...(meta?.soundScenario ? { soundScenario: meta.soundScenario } : {}),
               title,
@@ -4047,17 +4050,25 @@ export class AgentHost {
         removed: (routineId) => this.broadcast({ type: 'routine.removed', routineId }),
         run: (run) => this.broadcast({ type: 'routine.run', run }),
         working: (working) => options.send({ type: 'host:routines-working', working }),
-        attention: (kind, sessionId, title, body) =>
+        attention: (kind, sessionId, title, body, templates) =>
           this.attend({
             type: 'host:attention',
             sessionId,
             kind,
             title,
             body,
+            ...templates,
             front: this.front(sessionId),
           }),
-        paused: (agentId, title, body) =>
-          this.attend({ type: 'host:attention', kind: 'routine-paused', agentId, title, body }),
+        paused: (agentId, title, body, templates) =>
+          this.attend({
+            type: 'host:attention',
+            kind: 'routine-paused',
+            agentId,
+            title,
+            body,
+            ...templates,
+          }),
       },
     })
     this.bots = new BotManager({
@@ -5218,20 +5229,27 @@ export class AgentHost {
     const steps = [...task.steps].reverse()
     const step = steps.find((s) => s.state === 'needs_you' || s.state === 'error')
     const sessionId = step?.sessionId ?? steps.find((s) => s.sessionId !== null)?.sessionId
-    const title =
+    const titleKey =
       kind === 'needs-you'
-        ? t('tasks.needsYou', { title: task.title })
+        ? 'tasks.needsYou'
         : task.status === 'cancelled'
-          ? t('tasks.cancelled', { title: task.title })
+          ? 'tasks.cancelled'
           : task.end === 'done'
-            ? t('tasks.done', { title: task.title })
-            : t('tasks.dropped', { title: task.title })
-    const body =
-      kind === 'needs-you'
-        ? t('tasks.needsYouBody', { step: step?.name ?? '', workflow: task.workflowName })
-        : t('tasks.endedBody', { workflow: task.workflowName, steps: task.steps.length })
+            ? 'tasks.done'
+            : 'tasks.dropped'
+    const titleParams = { title: task.title }
+    const bodyKey = kind === 'needs-you' ? 'tasks.needsYouBody' : 'tasks.endedBody'
+    const bodyParams = {
+      step: step?.name ?? '',
+      workflow: task.workflowName,
+      steps: task.steps.length,
+    }
+    const title = t(titleKey, titleParams)
+    const body = t(bodyKey, bodyParams)
     this.attend({
       type: 'host:attention',
+      titleTemplate: template(titleKey, titleParams),
+      bodyTemplate: template(bodyKey, bodyParams),
       kind: kind === 'needs-you' ? 'task-needs-you' : 'task-ended',
       taskId: task.id,
       title,
@@ -5961,7 +5979,12 @@ export class AgentHost {
     const callId = this.nextMarketCall++
     return new Promise<MarketCallAnswer>((resolve) => {
       this.marketCalls.set(callId, resolve)
-      this.options.send({ type: 'host:market-call', callId, call })
+      const locale = marketRequestLocale()
+      this.options.send({
+        type: 'host:market-call',
+        callId,
+        call: locale ? { ...call, locale } : call,
+      })
     }).then((answer) => {
       if ('error' in answer) throw new MarketCallError(answer.error)
       return answer.result as MarketResults[K]

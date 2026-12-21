@@ -56,7 +56,7 @@ export const SshAccessEntry = memo(function SshAccessEntry({
   )
 })
 
-function SshAccessCard({
+export function SshAccessCard({
   sessionId,
   entry,
   agentName,
@@ -139,7 +139,7 @@ function SshAccessCard({
                 )}
                 {hasProduction && (
                   <span className="rounded-md bg-(--danger-tint) px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-(--danger)">
-                    PROD
+                    {t('ssh.targets.prodBadge')}
                   </span>
                 )}
               </div>
@@ -183,11 +183,13 @@ function SshAccessCard({
                     <span className="font-semibold">{target.alias}</span>
                     <span className="text-tertiary">{target.endpoint}</span>
                     {target.jumpAlias && (
-                      <span className="text-tertiary">via {target.jumpAlias}</span>
+                      <span className="text-tertiary">
+                        {t('ssh.targets.via', { jump: target.jumpAlias })}
+                      </span>
                     )}
                     {target.tier === 'production' && (
                       <span className="font-sans text-[10px] font-semibold text-(--danger)">
-                        PROD
+                        {t('ssh.targets.prodBadge')}
                       </span>
                     )}
                   </span>

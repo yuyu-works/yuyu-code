@@ -27,7 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -60,6 +60,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.tabular
+import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.kit.model.DEFAULT_SWARM_CHANNEL
 import com.anzhiyu.yuyucode.kit.model.SwarmBoardMessage
 import com.anzhiyu.yuyucode.kit.model.SwarmBoardMessageKind
@@ -183,13 +184,16 @@ internal fun SwarmBoardSection(
                     )
                 }
             } else {
+                val messageKeys = remember(filteredMessages) {
+                    LazyListKeyUtils.uniqueScopedKeys("msg", filteredMessages) { it.id }
+                }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(top = 4.dp, bottom = 20.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(filteredMessages, key = { it.id }) { msg ->
+                    itemsIndexed(filteredMessages, key = { idx, _ -> messageKeys[idx] }) { _, msg ->
                         val replyTarget = msg.replyTo?.let { messageById[it] }
                         val expanded = expandedMessageId == msg.id
                         val flashed = flashedMessageId == msg.id

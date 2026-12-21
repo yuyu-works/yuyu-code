@@ -246,6 +246,13 @@ it('says what is wrong and what to do when a relay refuses a turn', () => {
 
   const broke = refused('403 Forbidden', { code: 'INSUFFICIENT_BALANCE', message: 'No money.' })
   expect(broke?.kind).toBe('balance')
+  expect(broke).toMatchObject({
+    failureKind: 'balance',
+    titleTemplate: { key: 'turnFailure.balance.title', params: { provider: provider.name } },
+    descriptionTemplate: { key: 'turnFailure.balance.next' },
+    detail: 'HTTP 403 · No money.',
+    link: `${BASE}/dashboard`,
+  })
   expect(broke?.description).toContain(`${BASE}/dashboard\nHTTP 403 · No money.`)
   expect(refused('401 Unauthorized', { code: 'INVALID_API_KEY', message: 'x' })?.kind).toBe('key')
   expect(refused('403 Forbidden', { code: 'API_KEY_MODEL_NOT_ALLOWED' })?.kind).toBe('denied')

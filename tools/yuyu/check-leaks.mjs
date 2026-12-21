@@ -5,12 +5,14 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { mobileKeys, withoutAllowedText } from './leak-allowlist.mjs'
 
-const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim()
-const baselinePath = join(root, 'tools/yuyu/leaks-baseline.json')
-const args = new Set(process.argv.slice(2))
-const withOut = args.has('--out')
+let cachedRoot
+function repoRoot() {
+  cachedRoot ??= execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim()
+  return cachedRoot
+}
 
 const SCOPE = [
   'src',
@@ -143,10 +145,279 @@ function displaysBrand(file, line) {
   return label !== null && /["'`][^"`\n]*\bKettu\b/.test(line.slice(label.index))
 }
 
-function sourceMatches(file, text, keys, errors) {
+// Animated wordmarks can split Kettu across styled Text/Span nodes, JSX spans or letter lists.
+const SPLIT_WORDMARK = /\bkettu(?:ai)?\b/i
+const NATIVE_UI = /\.(?:ets|kt|swift)$/
+const MARKUP_UI = /\.(?:tsx|jsx|html)$/
+const LITERAL_LIST_UI = /\.(?:ets|kt|swift|tsx?|jsx?|html)$/
+const NATIVE_TEXT_ARG = /^\s*(?:(?:text\s*=|verbatim\s*:)\s*)?(["'`])([a-zA-Z]{1,4})\1\s*(?:,|$)/
+const LITERAL_LIST = /(["'`])[a-zA-Z]{1,4}\1(?:\s*,\s*(["'`])[a-zA-Z]{1,4}\2)+/g
+const LITERAL_ITEM = /(["'`])([a-zA-Z]{1,4})\1/g
+
+function isStringStart(text, i) {
+  const ch = text[i]
+  if (ch === '"' || ch === '`') return true
+  return ch === "'" && !(i > 0 && /[a-zA-Z]/.test(text[i - 1]))
+}
+
+function skipString(text, start) {
+  const quote = text[start]
+  let i = start + 1
+  while (i < text.length) {
+    const ch = text[i]
+    if (ch === '\\') {
+      i += 2
+      continue
+    }
+    if (ch === quote) return i + 1
+    if (quote !== '`' && ch === '\n') return i
+    i++
+  }
+  return i
+}
+
+/** Replace comments with spaces while preserving newlines and string literals. */
+function stripComments(text, isMarkup) {
+  let out = ''
+  let i = 0
+  while (i < text.length) {
+    if (isStringStart(text, i)) {
+      const end = skipString(text, i)
+      out += text.slice(i, end)
+      i = end
+      continue
+    }
+    if (isMarkup && text[i] === '{') {
+      let j = i + 1
+      while (j < text.length && /\s/.test(text[j])) j++
+      if (text[j] === '/' && text[j + 1] === '*') {
+        let k = j + 2
+        while (k < text.length && !(text[k] === '*' && text[k + 1] === '/')) k++
+        if (k < text.length) {
+          k += 2
+          while (k < text.length && /\s/.test(text[k])) k++
+          if (text[k] === '}') {
+            for (let p = i; p <= k; p++) out += text[p] === '\n' ? '\n' : ' '
+            i = k + 1
+            continue
+          }
+        }
+      }
+    }
+    if (isMarkup && text.startsWith('<!--', i)) {
+      let k = i + 4
+      while (k < text.length && !text.startsWith('-->', k)) k++
+      const end = k < text.length ? k + 3 : text.length
+      for (let p = i; p < end; p++) out += text[p] === '\n' ? '\n' : ' '
+      i = end
+      continue
+    }
+    if (text[i] === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') {
+        out += ' '
+        i++
+      }
+      continue
+    }
+    if (text[i] === '/' && text[i + 1] === '*') {
+      out += '  '
+      i += 2
+      while (i < text.length) {
+        if (text[i] === '*' && text[i + 1] === '/') {
+          out += '  '
+          i += 2
+          break
+        }
+        out += text[i] === '\n' ? '\n' : ' '
+        i++
+      }
+      continue
+    }
+    out += text[i]
+    i++
+  }
+  return out
+}
+
+function skipBalanced(text, start, open, close) {
+  if (text[start] !== open) return -1
+  let depth = 0
+  let i = start
+  while (i < text.length) {
+    if (isStringStart(text, i)) {
+      i = skipString(text, i)
+      continue
+    }
+    if (text[i] === open) depth++
+    else if (text[i] === close) {
+      depth--
+      if (depth === 0) return i + 1
+    }
+    i++
+  }
+  return -1
+}
+
+function lineNumber(text, index) {
+  let line = 1
+  for (let i = 0; i < index; i++) {
+    if (text[i] === '\n') line++
+  }
+  return line
+}
+
+function readNativeGlyph(text, pos) {
+  const re = /(?:Text|Span)\s*\(/y
+  re.lastIndex = pos
+  const match = re.exec(text)
+  if (!match) return null
+  if (pos > 0 && /[\w$]/.test(text[pos - 1])) return null
+  const openParen = pos + match[0].length - 1
+  const endParen = skipBalanced(text, openParen, '(', ')')
+  if (endParen < 0) return null
+  const arg = NATIVE_TEXT_ARG.exec(text.slice(openParen + 1, endParen - 1))
+  if (!arg) return null
+  return { text: arg[2], index: pos, end: endParen }
+}
+
+function skipNativeModifiers(text, pos) {
+  let i = pos
+  while (i < text.length) {
+    while (i < text.length && /\s/.test(text[i])) i++
+    if (text[i] === ';' || text[i] === '+') {
+      i++
+      continue
+    }
+    if (text[i] === '.') {
+      i++
+      while (i < text.length && /\s/.test(text[i])) i++
+      const identStart = i
+      while (i < text.length && /[\w$]/.test(text[i])) i++
+      if (i === identStart) break
+      while (i < text.length && /\s/.test(text[i])) i++
+      if (text[i] === '(') {
+        const after = skipBalanced(text, i, '(', ')')
+        if (after < 0) break
+        i = after
+        while (i < text.length && /\s/.test(text[i])) i++
+      }
+      if (text[i] === '{') {
+        const after = skipBalanced(text, i, '{', '}')
+        if (after < 0) break
+        i = after
+      }
+      continue
+    }
+    break
+  }
+  return i
+}
+
+function findNativeSplitWordmarks(file, cleaned, errors) {
+  const callRe = /(?<![\w$])(?:Text|Span)\s*\(/g
+  let match
+  while ((match = callRe.exec(cleaned)) !== null) {
+    const first = readNativeGlyph(cleaned, match.index)
+    if (!first) continue
+    const run = [first]
+    let end = first.end
+    for (;;) {
+      const nextPos = skipNativeModifiers(cleaned, end)
+      const next = readNativeGlyph(cleaned, nextPos)
+      if (!next) break
+      run.push(next)
+      end = next.end
+    }
+    callRe.lastIndex = end
+    if (run.length >= 2 && SPLIT_WORDMARK.test(run.map((part) => part.text).join(''))) {
+      errors.push(`${file}:${lineNumber(cleaned, run[0].index)}: Kettu split across text nodes`)
+    }
+  }
+}
+
+function readSpanGlyph(text, pos) {
+  const openRe = /<((?:motion\.)?span)(?=[\s>])/iy
+  openRe.lastIndex = pos
+  const open = openRe.exec(text)
+  if (!open) return null
+  const tag = open[1]
+  let i = pos + open[0].length
+  while (i < text.length) {
+    if (isStringStart(text, i)) {
+      i = skipString(text, i)
+      continue
+    }
+    if (text[i] === '{') {
+      const after = skipBalanced(text, i, '{', '}')
+      if (after < 0) return null
+      i = after
+      continue
+    }
+    if (text[i] === '/' && text[i + 1] === '>') return null
+    if (text[i] === '>') {
+      i++
+      break
+    }
+    i++
+  }
+  if (i >= text.length) return null
+  const bodyRe =
+    /\s*(?:([a-zA-Z]{1,4})|\{\s*(["'`])([a-zA-Z]{1,4})\2\s*\})\s*<\/((?:motion\.)?span)\s*>/iy
+  bodyRe.lastIndex = i
+  const body = bodyRe.exec(text)
+  if (!body || body[4].toLowerCase() !== tag.toLowerCase()) return null
+  return { text: body[1] ?? body[3], index: pos, end: bodyRe.lastIndex }
+}
+
+function findMarkupSplitWordmarks(file, cleaned, errors) {
+  const spanRe = /<(?:motion\.)?span(?=[\s>])/gi
+  let match
+  while ((match = spanRe.exec(cleaned)) !== null) {
+    const first = readSpanGlyph(cleaned, match.index)
+    if (!first) continue
+    const run = [first]
+    let end = first.end
+    for (;;) {
+      let nextPos = end
+      while (nextPos < cleaned.length && /\s/.test(cleaned[nextPos])) nextPos++
+      const next = readSpanGlyph(cleaned, nextPos)
+      if (!next) break
+      run.push(next)
+      end = next.end
+    }
+    spanRe.lastIndex = end
+    if (run.length >= 2 && SPLIT_WORDMARK.test(run.map((part) => part.text).join(''))) {
+      errors.push(`${file}:${lineNumber(cleaned, run[0].index)}: Kettu split across text nodes`)
+    }
+  }
+}
+
+function findSplitLiteralLists(file, cleaned, errors) {
+  for (const match of cleaned.matchAll(LITERAL_LIST)) {
+    const joined = [...match[0].matchAll(LITERAL_ITEM)].map((item) => item[2]).join('')
+    if (SPLIT_WORDMARK.test(joined)) {
+      errors.push(`${file}:${lineNumber(cleaned, match.index)}: Kettu split across text nodes`)
+    }
+  }
+}
+
+function checkSplitWordmarks(file, text, errors) {
+  if (!UI.test(file)) return
+  const isNative = NATIVE_UI.test(file)
+  const isMarkup = MARKUP_UI.test(file)
+  const isLiteralList = LITERAL_LIST_UI.test(file)
+  if (!isNative && !isMarkup && !isLiteralList) return
+  const cleaned = stripComments(text, isMarkup)
+  if (isNative) findNativeSplitWordmarks(file, cleaned, errors)
+  if (isMarkup) findMarkupSplitWordmarks(file, cleaned, errors)
+  if (isLiteralList) findSplitLiteralLists(file, cleaned, errors)
+}
+
+export function sourceMatches(file, text, keys, errors) {
   const counts = {}
   const catalog = /^src\/shared\/locales\//.test(file)
   const daemon = file.startsWith('src/daemon/')
+  checkSplitWordmarks(file, text, errors)
   const lines = text.split('\n')
   for (const [i, source] of lines.entries()) {
     if (/^\s*(?:\/\/|\/\*|\*)/.test(source)) continue
@@ -178,6 +449,7 @@ function sourceMatches(file, text, keys, errors) {
 }
 
 function scanSource(errors) {
+  const root = repoRoot()
   const keys = mobileKeys()
   const files = execFileSync(
     'git',
@@ -203,6 +475,7 @@ function scanSource(errors) {
 
 /** The build's matches, added up over out/, since its file names change with every build. */
 function scanOut(errors) {
+  const root = repoRoot()
   const totals = {}
   const walk = (dir) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -253,47 +526,57 @@ function compare(found, entry, label) {
   return { added, gone }
 }
 
-if (withOut && !existsSync(join(root, 'out'))) {
-  console.error('There is no out/ to check; build first.')
-  process.exit(2)
-}
-// The baseline counts the app's build and the relay's web client, which ships on its own.
-if (withOut && !existsSync(join(root, 'out/web-relay'))) {
-  console.error("out/ has no web-relay; build the relay's web client too: pnpm build:web:relay")
-  process.exit(2)
-}
-const errors = []
-const source = scanSource(errors)
-const out = withOut ? scanOut(errors) : null
-const baseline = existsSync(baselinePath) ? JSON.parse(readFileSync(baselinePath, 'utf8')) : {}
-
-const added = []
-const gone = []
-for (const file of new Set([...Object.keys(source), ...Object.keys(baseline.source ?? {})])) {
-  const result = compare(source[file] ?? {}, baseline.source?.[file], file)
-  added.push(...result.added)
-  gone.push(...result.gone)
-}
-if (out) {
-  const result = compare(out, baseline.out, 'out/')
-  added.push(...result.added)
-  gone.push(...result.gone)
-}
-if (errors.length || added.length) {
-  console.error(`Unexpected upstream text or addresses:\n  ${[...errors, ...added].join('\n  ')}`)
-  process.exit(1)
-}
-
-// --update can only shrink reviewed allowances. New uses need an explicit reason.
-if (args.has('--update')) {
-  const next = { source: {}, out: baseline.out }
-  for (const [file, matches] of Object.entries(source)) {
-    next.source[file] = { reason: baseline.source[file].reason, matches }
+function main() {
+  const root = repoRoot()
+  const baselinePath = join(root, 'tools/yuyu/leaks-baseline.json')
+  const args = new Set(process.argv.slice(2))
+  const withOut = args.has('--out')
+  if (withOut && !existsSync(join(root, 'out'))) {
+    console.error('There is no out/ to check; build first.')
+    process.exit(2)
   }
-  if (out) next.out = { reason: baseline.out.reason, matches: out }
-  writeFileSync(baselinePath, `${JSON.stringify(sorted(next), null, 2)}\n`)
-  console.log(`Updated the baseline for ${Object.keys(source).length} files.`)
-} else if (gone.length) {
-  console.log(`Gone since the baseline (run with --update to drop them):\n  ${gone.join('\n  ')}`)
+  // The baseline counts the app's build and the relay's web client, which ships on its own.
+  if (withOut && !existsSync(join(root, 'out/web-relay'))) {
+    console.error("out/ has no web-relay; build the relay's web client too: pnpm build:web:relay")
+    process.exit(2)
+  }
+  const errors = []
+  const source = scanSource(errors)
+  const out = withOut ? scanOut(errors) : null
+  const baseline = existsSync(baselinePath) ? JSON.parse(readFileSync(baselinePath, 'utf8')) : {}
+
+  const added = []
+  const gone = []
+  for (const file of new Set([...Object.keys(source), ...Object.keys(baseline.source ?? {})])) {
+    const result = compare(source[file] ?? {}, baseline.source?.[file], file)
+    added.push(...result.added)
+    gone.push(...result.gone)
+  }
+  if (out) {
+    const result = compare(out, baseline.out, 'out/')
+    added.push(...result.added)
+    gone.push(...result.gone)
+  }
+  if (errors.length || added.length) {
+    console.error(`Unexpected upstream text or addresses:\n  ${[...errors, ...added].join('\n  ')}`)
+    process.exit(1)
+  }
+
+  // --update can only shrink reviewed allowances. New uses need an explicit reason.
+  if (args.has('--update')) {
+    const next = { source: {}, out: baseline.out }
+    for (const [file, matches] of Object.entries(source)) {
+      next.source[file] = { reason: baseline.source[file].reason, matches }
+    }
+    if (out) next.out = { reason: baseline.out.reason, matches: out }
+    writeFileSync(baselinePath, `${JSON.stringify(sorted(next), null, 2)}\n`)
+    console.log(`Updated the baseline for ${Object.keys(source).length} files.`)
+  } else if (gone.length) {
+    console.log(`Gone since the baseline (run with --update to drop them):\n  ${gone.join('\n  ')}`)
+  }
+  console.log('No new Kettu addresses, commands, exports or labels.')
 }
-console.log('No new Kettu addresses, commands, exports or labels.')
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main()
+}

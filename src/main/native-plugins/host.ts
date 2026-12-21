@@ -47,6 +47,14 @@ import type { Logger } from '../log'
 import { DOWNLOADS_URL } from '../update-sources'
 import { materializeRemoteDesktopHelperApp } from './helper-app'
 import {
+  formatNativePluginMessage,
+  formatNativePluginMessageEnglish,
+  formatNativePluginReason,
+  nativePluginReasonFromError,
+  type NativePluginCrashDetail,
+  type NativePluginReason,
+} from './messages'
+import {
   canReadFile,
   fetchSignedChannelManifest,
   fetchSignedReleaseManifest,
@@ -365,6 +373,7 @@ interface PendingLaunch {
  */
 export class NativeProcessGuard {
   private state: NativePluginRunState = { state: 'off' }
+  private failedCrashDetail: NativePluginCrashDetail | null = null
   private proc: ManagedNativeProcess | null = null
   private procCleanup: (() => Promise<void> | void) | null = null
   private stopping: Promise<void> | null = null
@@ -395,6 +404,20 @@ export class NativeProcessGuard {
   }
 
   getState(): NativePluginRunState {
+    if (
+      this.state.state === 'failed' &&
+      this.state.reason === 'crashed' &&
+      this.failedCrashDetail
+    ) {
+      return {
+        ...this.state,
+        detail: formatNativePluginMessage({
+          key: 'crashedAutoDisabled',
+          maxCrashes: NATIVE_PLUGIN_MAX_CRASHES,
+          detail: this.failedCrashDetail,
+        }),
+      }
+    }
     return this.state
   }
 
@@ -552,8 +575,8 @@ export class NativeProcessGuard {
           return { ok: true }
         }
         const detail = error instanceof Error ? error.message : String(error)
-        this.log.error(`原生插件 ${this.options.id} 启动失败: ${detail}`)
-        this.recordCrash(detail)
+        this.log.error(`Native plugin ${this.options.id} failed to start: ${detail}`)
+        this.recordCrash({ kind: 'raw', message: detail })
         return { ok: false, error }
       }
       if (!this.isCurrentLaunch(gen)) {
@@ -624,19 +647,28 @@ export class NativeProcessGuard {
     const cleanup = this.procCleanup
     this.procCleanup = null
     void this.runCleanup(cleanup)
-    const detail = signal ? `收到信号 ${signal}` : `退出码 ${code ?? 'unknown'}`
-    this.log.warn(`原生插件 ${this.options.id} 异常退出 (${detail})`)
+    const detail: NativePluginCrashDetail = signal
+      ? { kind: 'signal', signal }
+      : { kind: 'exitCode', code: String(code ?? 'unknown') }
+    const logDetail = signal ? `signal ${signal}` : `exit code ${code ?? 'unknown'}`
+    this.log.warn(`Native plugin ${this.options.id} exited unexpectedly (${logDetail})`)
     this.recordCrash(detail)
   }
 
-  private recordCrash(detail: string): void {
+  private recordCrash(detail: NativePluginCrashDetail): void {
     const now = this.now()
     this.crashes = [...this.crashes.filter((at) => now - at < NATIVE_PLUGIN_CRASH_WINDOW_MS), now]
     if (this.crashes.length >= NATIVE_PLUGIN_MAX_CRASHES) {
-      const summary = `1 分钟内连续崩溃 ${NATIVE_PLUGIN_MAX_CRASHES} 次已自动停用（${detail}）`
-      this.log.error(`原生插件 ${this.options.id}: ${summary}`)
+      const msg = {
+        key: 'crashedAutoDisabled' as const,
+        maxCrashes: NATIVE_PLUGIN_MAX_CRASHES,
+        detail,
+      }
+      const summary = formatNativePluginMessage(msg)
+      this.log.error(`Native plugin ${this.options.id}: ${formatNativePluginMessageEnglish(msg)}`)
       this.wanted = false
       this.clearRestartTimer()
+      this.failedCrashDetail = detail
       this.setState({ state: 'failed', reason: 'crashed', detail: summary })
       this.options.onAutoDisabled?.('crashed', summary)
       return
@@ -688,6 +720,9 @@ export class NativeProcessGuard {
   }
 
   private setState(next: NativePluginRunState): void {
+    if (next.state !== 'failed' || next.reason !== 'crashed') {
+      this.failedCrashDetail = null
+    }
     this.state = next
     this.options.onStateChange?.(next)
   }
@@ -1095,7 +1130,7 @@ export class ClientNativePluginHost {
   private readonly guards = new Map<NativePluginId, NativeProcessGuard>()
   private readonly installStates = new Map<NativePluginId, NativePluginInstallState>()
   private readonly installProgress = new Map<NativePluginId, NativePluginInstallProgress>()
-  private readonly installErrors = new Map<NativePluginId, string>()
+  private readonly installErrors = new Map<NativePluginId, NativePluginReason>()
   private readonly inflightInstalls = new Map<NativePluginId, Promise<NativePluginRecord>>()
   private readonly checkingUpdates = new Set<NativePluginId>()
   private readonly deferredUpdates = new Set<NativePluginId>()
@@ -1271,7 +1306,7 @@ export class ClientNativePluginHost {
     onProgress?: (progress: NativePluginInstallProgress) => void,
   ): Promise<NativePluginRecord> {
     if (!isNativePluginId(id)) {
-      throw new NativePluginError('invalid', `非法的原生插件 ID: ${id}`)
+      throw new NativePluginError('invalid', { key: 'invalidId', id })
     }
     const existing = this.inflightInstalls.get(id)
     if (existing) return existing
@@ -1357,6 +1392,11 @@ export class ClientNativePluginHost {
       })
       this.driverSessionUnsubs.set(driver.id, unsub)
     }
+    this.emitChanged()
+  }
+
+  /** Re-broadcasts localized snapshot text after the main process locale changes. */
+  localeChanged(): void {
     this.emitChanged()
   }
 
@@ -1453,7 +1493,7 @@ export class ClientNativePluginHost {
     onProgress?: (progress: NativePluginInstallProgress) => void,
   ): Promise<NativePluginRecord> {
     if (!isNativePluginId(id)) {
-      throw new NativePluginError('invalid', `非法的原生插件 ID: ${id}`)
+      throw new NativePluginError('invalid', { key: 'invalidId', id })
     }
     const existing = this.inflightInstalls.get(id)
     if (existing) return existing
@@ -1518,7 +1558,7 @@ export class ClientNativePluginHost {
     const binaryPath = this.getInstalledBinaryPath(id)
     if (!state?.installed || !binaryPath) {
       if (enabled) {
-        throw new NativePluginError('not_found', `原生插件 ${id} 尚未安装，无法启用`)
+        throw new NativePluginError('not_found', { key: 'notInstalledEnable', id })
       }
       if (state) {
         state.enabled = false
@@ -1551,7 +1591,7 @@ export class ClientNativePluginHost {
     const state = this.stored.get(id)
     const binaryPath = this.getInstalledBinaryPath(id)
     if (!state?.installed || !binaryPath) {
-      throw new NativePluginError('not_found', `原生插件 ${id} 尚未安装，无法重启`)
+      throw new NativePluginError('not_found', { key: 'notInstalledRestart', id })
     }
 
     if (!state.enabled) {
@@ -1575,7 +1615,7 @@ export class ClientNativePluginHost {
     const entry = this.requireCompatibleEntry(id)
     const state = this.stored.get(id)
     if (!state?.installed || !state.previousVersion || !state.previousBinaryName) {
-      throw new NativePluginError('not_found', `原生插件 ${id} 没有可回滚的历史版本`)
+      throw new NativePluginError('not_found', { key: 'noRollbackVersion', id })
     }
 
     const driver = this.drivers.get(id)
@@ -1680,7 +1720,7 @@ export class ClientNativePluginHost {
       } catch (error) {
         // 如果连网拉清单时遇到签名篡改（untrusted），必须严格拒绝，禁止降级到本地随包掩盖风险！
         if (error instanceof NativePluginError && error.code === 'untrusted') {
-          this.markInstallError(id, error.message)
+          this.markInstallError(id, error)
           throw error
         }
         manifestError = error
@@ -1701,10 +1741,10 @@ export class ClientNativePluginHost {
           ? manifestError
           : new NativePluginError(
               'not_found',
-              `No signed download of ${id} for this version`,
+              { key: 'noSignedDownload', id },
               manifestError ?? undefined,
             )
-      this.markInstallError(id, error.message)
+      this.markInstallError(id, error)
       throw error
     }
 
@@ -1766,8 +1806,7 @@ export class ClientNativePluginHost {
       this.emitChanged()
       return this.buildRecord(entry)
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      this.markInstallError(id, message)
+      this.markInstallError(id, error)
       throw error
     }
   }
@@ -1879,8 +1918,7 @@ export class ClientNativePluginHost {
       this.emitChanged()
       return this.buildRecord(entry)
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      this.markInstallError(id, message)
+      this.markInstallError(id, error)
       throw error
     }
   }
@@ -2146,26 +2184,27 @@ export class ClientNativePluginHost {
     })
   }
 
-  private markInstallError(id: NativePluginId, message: string): void {
+  private markInstallError(id: NativePluginId, error: unknown): void {
     this.installStates.set(id, 'error')
     this.installProgress.delete(id)
-    this.installErrors.set(id, message)
+    this.installErrors.set(id, nativePluginReasonFromError(error))
     this.emitChanged()
   }
 
   private requireCompatibleEntry(id: NativePluginId): NativePluginManifestEntry {
     const entry = this.catalog.get(id)
     if (!entry) {
-      throw new NativePluginError('not_found', `未找到客户端原生插件: ${id}`)
+      throw new NativePluginError('not_found', { key: 'notFound', id })
     }
     if (this.headlessOnly && entry.headless !== true) {
-      throw new NativePluginError(
-        'invalid',
-        `原生插件 ${id} 仅支持桌面界面，无法在无头守护进程模式下运行`,
-      )
+      throw new NativePluginError('invalid', { key: 'desktopOnly', id })
     }
     if (!this.isEntryCompatible(entry)) {
-      throw new NativePluginError('invalid', `原生插件 ${id} 不支持当前系统平台 ${this.platform}`)
+      throw new NativePluginError('invalid', {
+        key: 'unsupportedPlatform',
+        id,
+        platform: this.platform,
+      })
     }
     return entry
   }
@@ -2243,7 +2282,10 @@ export class ClientNativePluginHost {
       platformLabel: nativePluginPlatformLabel(entry.platforms),
       installState,
       installProgress: this.installProgress.get(entry.id) ?? null,
-      installError: this.installErrors.get(entry.id) ?? null,
+      installError: (() => {
+        const storedError = this.installErrors.get(entry.id)
+        return storedError ? formatNativePluginReason(storedError) : null
+      })(),
       installedVersion,
       previousVersion: isInstalledOnDisk ? (state?.previousVersion ?? null) : null,
       latestVersion,

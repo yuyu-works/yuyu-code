@@ -25,6 +25,7 @@ import type {
   RelayRoutingMode,
 } from './ProtocolTypes';
 import { normalizeHostRelayRoute } from './ProtocolTypes';
+import { PRO_RELAY } from '../yuyu/YuyuBrand';
 
 export const REGIONS_PATH = '/v1/regions';
 export const PING_PATH = '/v1/ping';
@@ -118,6 +119,11 @@ export function regionGroupOf(region: RegionGroupIdentity): RelayGroup | 'main' 
     return 'main';
   }
   return isRelayGroup(region.group) ? region.group : 'community';
+}
+
+/** Whether a cloud relay tier is permitted for automatic routing and fastest-node recommendations. */
+export function isCloudRelayGroupAllowed(group: RelayGroup | 'main', proRelay: boolean = PRO_RELAY): boolean {
+  return proRelay || group !== 'official';
 }
 
 /** A list that verified. */
@@ -426,6 +432,25 @@ export function parseRelayPreference(raw: string | null | undefined): RelayPrefe
   return { kind: 'official', id: text };
 }
 
+/** Only a known paid region suspends a saved selection. Keep unknown and legacy IDs intact. */
+export function effectiveRelayPreference(
+  preference: RelayPreference,
+  regions: ReadonlyArray<RegionGroupIdentity>,
+): RelayPreference {
+  if (!PRO_RELAY && preference.kind === 'official' && preference.id !== 'main') {
+    const id = preference.id;
+    if (regions.some((row: RegionGroupIdentity): boolean => row.id === id && regionGroupOf(row) === 'official')) {
+      return { kind: 'auto' };
+    }
+  }
+  return preference;
+}
+
+export function effectiveHostRelayPreference(pref: HostRelayRoutePreference | undefined): HostRelayRoutePreference {
+  const route = normalizeHostRelayRoute(pref) ?? 'follow';
+  return !PRO_RELAY && route === 'prefer:official' ? 'follow' : route;
+}
+
 export function relayPreferenceRaw(preference: RelayPreference): string {
   if (preference.kind === 'own') {
     return `own:${preference.origin}`;
@@ -534,12 +559,13 @@ export function fastestRegions(
   list: RegionList,
   deviceRtt: (region: ListedRegion) => number | null,
   limit: number = PREFERRED_REGIONS,
-  isCoolingDown?: (region: ListedRegion) => boolean
+  isCoolingDown?: (region: ListedRegion) => boolean,
+  proRelay: boolean = PRO_RELAY
 ): string[] {
   const measured: MeasuredFastestEntry[] = [];
   for (let i = 0; i < list.regions.length; i++) {
     const region = list.regions[i];
-    if (region.state !== 'active') {
+    if (region.state !== 'active' || !isCloudRelayGroupAllowed(regionGroupOf(region), proRelay)) {
       continue;
     }
     const rtt = deviceRtt(region);
@@ -792,7 +818,7 @@ export function resolveEffectiveRelayPolicy(
     return slots;
   };
 
-  const route = normalizeHostRelayRoute(routePreference) ?? 'follow';
+  const route = effectiveHostRelayPreference(routePreference);
   if (route === 'auto') {
     return { mode: 'auto', order: defaultOrder(), hasHostPolicy: hostPolicy !== undefined };
   }
@@ -918,6 +944,8 @@ export interface RankedEndpointsInput {
   excluding?: string;
   /** Per-host route override (`follow` | `auto` | `prefer:*` | legacy `own` | `official`). */
   routePreference?: HostRelayRoutePreference;
+  /** Whether legacy paid `'official'` cloud relay nodes are permitted; defaults to `PRO_RELAY`. */
+  proRelay?: boolean;
 }
 
 /**
@@ -961,20 +989,26 @@ export function rankedEndpoints(input: RankedEndpointsInput): string[] {
     }
     return 'community';
   };
+  const allowProRelay = input.proRelay ?? PRO_RELAY;
   const groupPermitted = (origin: string): boolean => {
+    const group = cloudGroupOf(origin);
+    if (!isCloudRelayGroupAllowed(group, allowProRelay)) {
+      return false;
+    }
     if (input.hostGroups === undefined) {
       return true;
     }
     if (input.hostGroups.length === 0) {
       return false;
     }
-    const group = cloudGroupOf(origin);
     if (group === 'official') {
       return input.hostGroups.includes('official');
     }
     return input.hostGroups.includes('community');
   };
-  const effectiveIncludeOfficial = input.includeOfficial && (input.hostGroups === undefined || input.hostGroups.length > 0);
+  const hasPermittedHostGroup = input.hostGroups === undefined ||
+    input.hostGroups.some((group: RelayGroup): boolean => isCloudRelayGroupAllowed(group, allowProRelay));
+  const effectiveIncludeOfficial = input.includeOfficial && hasPermittedHostGroup;
   const official: string[] = [];
   const unmeasuredColdStart: string[] = [];
   if (effectiveIncludeOfficial && input.hostRegions !== null && input.hasRelayToken) {
@@ -1147,7 +1181,7 @@ export function rankedEndpoints(input: RankedEndpointsInput): string[] {
     allOwns,
     input.main,
   );
-  const routePref: HostRelayRoutePreference = normalizeHostRelayRoute(input.routePreference) ?? 'follow';
+  const routePref = effectiveHostRelayPreference(input.routePreference);
   const compareScore = (a: ScoredEndpointEntry, b: ScoredEndpointEntry): number => {
     if (a.tier !== b.tier) {
       return a.tier - b.tier;

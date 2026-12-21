@@ -24,11 +24,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -69,11 +67,9 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSectionHeader
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
-import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.settings.formatByteSize
 import com.anzhiyu.yuyucode.android.ui.settings.formatPlanStorage
 import com.anzhiyu.yuyucode.kit.client.RemoteDownloadCache
-import com.anzhiyu.yuyucode.kit.client.approveSyncKeyHandoff
 import com.anzhiyu.yuyucode.kit.client.archiveFiles
 import com.anzhiyu.yuyucode.kit.client.downloadFileToDir
 import com.anzhiyu.yuyucode.kit.client.fsDelete
@@ -81,9 +77,7 @@ import com.anzhiyu.yuyucode.kit.client.fsListDir
 import com.anzhiyu.yuyucode.kit.client.fsMkdir
 import com.anzhiyu.yuyucode.kit.client.fsRead
 import com.anzhiyu.yuyucode.kit.client.fsRoots
-import com.anzhiyu.yuyucode.kit.client.rejectSyncKeyHandoff
 import com.anzhiyu.yuyucode.kit.client.requestSyncKeyHandoff
-import com.anzhiyu.yuyucode.kit.client.resolveSyncGateItems
 import com.anzhiyu.yuyucode.kit.client.setSyncAutoTrustHandoff
 import com.anzhiyu.yuyucode.kit.client.setSyncBackend
 import com.anzhiyu.yuyucode.kit.client.setSyncDomain
@@ -97,8 +91,6 @@ import com.anzhiyu.yuyucode.kit.model.HostConfigSyncState
 import com.anzhiyu.yuyucode.kit.model.HostFsEntry
 import com.anzhiyu.yuyucode.kit.model.HostFsListDirResult
 import com.anzhiyu.yuyucode.kit.model.HostFsRoot
-import com.anzhiyu.yuyucode.kit.model.HostSyncKeyHandoffRequest
-import com.anzhiyu.yuyucode.kit.model.HostSyncPendingApproval
 import java.io.File
 import java.util.UUID
 
@@ -529,7 +521,7 @@ internal fun HostFileBrowserScreen(
                         scope.launch {
                             busy = true
                             runCatching {
-                                host.client.fsDelete(entry.path, trash = true)
+                                host.client.fsDelete(entry.path, permanently = false)
                                 withContext(Dispatchers.IO) {
                                     RemoteDownloadCache(context.cacheDir).evictLogicalFile(
                                         hostId = host.id,
@@ -576,7 +568,6 @@ private val OPTIONAL_SYNC_DOMAIN_KEYS: List<Pair<String, () -> String>> = listOf
     "modelProviders" to { YuyuStrings.t("Model providers") },
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HostCloudSyncScreen(
     app: AppModel,
@@ -592,8 +583,6 @@ fun HostCloudSyncScreen(
     var loading by remember(host.id) { mutableStateOf(true) }
     var busy by remember(host.id) { mutableStateOf(false) }
     var error by remember(host.id) { mutableStateOf<String?>(null) }
-    var showApproveSheet by remember { mutableStateOf(false) }
-    var showKeyHandoffSheet by remember { mutableStateOf(false) }
     var showPeerPicker by remember { mutableStateOf(false) }
 
     suspend fun reload() {
@@ -742,36 +731,50 @@ fun HostCloudSyncScreen(
                     }
                 }
 
-                // 2. Pending approvals (executable gate, 6-digit SAS key handoff, conflicts)
+                // 2. Host-local pending attention (6-digit SAS key handoff, executable gate, conflicts).
+                // Remote clients only surface status here; confirming key transfers and approving
+                // executable configs must be completed locally on the desktop host.
                 if (st.pendingAttentionCount > 0) {
                     item(key = "sync_pending") {
                         YuyuSectionHeader(title = YuyuStrings.t("Needs review"), count = st.pendingAttentionCount)
                         Spacer(Modifier.height(4.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             st.activeHandoff?.let { handoff ->
+                                val peerName = handoff.peerDeviceName.ifBlank { handoff.peerDeviceId }
+                                val viaLabel = handoff.viaLabel.ifBlank { YuyuStrings.t("Relay") }
+                                val sasCode = formatSasCode(handoff.sasCode)
                                 HostBanner(
                                     title = YuyuStrings.t("Verify encryption key transfer"),
-                                    text = YuyuStrings.tf(
-                                        "%@ requested your sync key (%@). Compare code %@ before approving.",
-                                        handoff.peerDeviceName,
-                                        handoff.viaLabel.ifBlank { "Relay" },
-                                        formatSasCode(handoff.sasCode),
-                                    ),
+                                    text = if (handoff.isOutgoing) {
+                                        YuyuStrings.tf(
+                                            "Waiting for %1\$@ to confirm key transfer (%2\$@). Compare the 6-digit code %3\$@ and confirm locally on %1\$@ in Settings › Cloud sync.",
+                                            peerName,
+                                            viaLabel,
+                                            sasCode,
+                                        )
+                                    } else {
+                                        YuyuStrings.tf(
+                                            "%@ requested your sync key (%@). Compare the 6-digit code %@ and confirm locally on %@ in Settings › Cloud sync.",
+                                            peerName,
+                                            viaLabel,
+                                            sasCode,
+                                            hostUi.name,
+                                        )
+                                    },
                                     icon = YuyuIcon.Key,
                                     tone = "warn",
-                                    actionLabel = YuyuStrings.t("Verify"),
-                                    onAction = { showKeyHandoffSheet = true },
                                 )
                             }
 
                             if (st.activePendingApprovals.isNotEmpty()) {
                                 HostBanner(
                                     title = YuyuStrings.tf("%lld executable items awaiting approval", st.activePendingApprovals.size),
-                                    text = YuyuStrings.t("Synced MCP servers, workflows, or native plugins stay paused until approved."),
+                                    text = YuyuStrings.tf(
+                                        "Synced MCP servers, workflows, or native plugins stay paused until you review and approve them locally on %@ in Settings › Cloud sync.",
+                                        hostUi.name,
+                                    ),
                                     icon = YuyuIcon.Shield,
                                     tone = "warn",
-                                    actionLabel = YuyuStrings.t("Review"),
-                                    onAction = { showApproveSheet = true },
                                 )
                             }
 
@@ -990,49 +993,6 @@ fun HostCloudSyncScreen(
         }
     }
 
-    // Executable config approval sheet
-    if (showApproveSheet && sync != null) {
-        SyncApproveExecutableSheet(
-            hostName = hostUi.name,
-            items = sync!!.activePendingApprovals,
-            onResolve = { approveIds, rejectIds ->
-                showApproveSheet = false
-                mutate {
-                    host.client.resolveSyncGateItems(approveIds = approveIds, rejectIds = rejectIds).also {
-                        app.showToast(YuyuStrings.t("Sync items updated"))
-                    }
-                }
-            },
-            onDismiss = { showApproveSheet = false },
-        )
-    }
-
-    // 6-digit SAS key transfer verification sheet
-    val activeHandoff = sync?.activeHandoff
-    if (showKeyHandoffSheet && activeHandoff != null) {
-        SyncKeyHandoffVerifySheet(
-            hostName = hostUi.name,
-            handoff = activeHandoff,
-            onApprove = {
-                showKeyHandoffSheet = false
-                mutate {
-                    host.client.approveSyncKeyHandoff(activeHandoff.requestId).also {
-                        app.showToast(YuyuStrings.t("Key transfer approved"))
-                    }
-                }
-            },
-            onReject = {
-                showKeyHandoffSheet = false
-                mutate {
-                    host.client.rejectSyncKeyHandoff(activeHandoff.requestId).also {
-                        app.showToast(YuyuStrings.t("Key transfer rejected"))
-                    }
-                }
-            },
-            onDismiss = { showKeyHandoffSheet = false },
-        )
-    }
-
     // Peer picker for requesting key handoff when multiple peers are online
     if (showPeerPicker && sync != null) {
         AlertDialog(
@@ -1063,176 +1023,6 @@ fun HostCloudSyncScreen(
                 TextButton(onClick = { showPeerPicker = false }) { Text(YuyuStrings.t("Cancel"), color = colors.ink2) }
             },
         )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SyncApproveExecutableSheet(
-    hostName: String,
-    items: List<HostSyncPendingApproval>,
-    onResolve: (approveIds: List<String>, rejectIds: List<String>) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val colors = Palette.colors
-    var selectedIds by remember(items) { mutableStateOf(items.map { it.id }.toSet()) }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.desk,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 22.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(text = YuyuStrings.t("Approve synced executables"), style = YuyuType.navTitle, color = colors.ink)
-            Text(
-                text = YuyuStrings.tf("Review executable items synced to %@ before they are allowed to run.", hostName),
-                style = YuyuType.facts,
-                color = colors.ink3,
-            )
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                items.forEach { item ->
-                    val checked = item.id in selectedIds
-                    YuyuCard(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(text = item.summary.ifBlank { item.itemId }, style = YuyuType.rowTitle, color = colors.ink)
-                                Text(text = "${item.kind} · ${item.domain}", style = YuyuType.tag, color = colors.ink3)
-                            }
-                            YuyuSwitch(
-                                checked = checked,
-                                onCheckedChange = { on ->
-                                    selectedIds = if (on) selectedIds + item.id else selectedIds - item.id
-                                },
-                            )
-                        }
-                        item.fullCommandLine?.let { cmd ->
-                            Spacer(Modifier.height(6.dp))
-                            SelectionContainer {
-                                Text(
-                                    text = cmd,
-                                    style = YuyuType.code.copy(fontSize = 12.sp),
-                                    color = colors.ink2,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(colors.codeBlock)
-                                        .padding(8.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                YuyuButton(
-                    text = YuyuStrings.t("Reject all"),
-                    style = YuyuButtonStyle.Danger,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onResolve(emptyList(), items.map { it.id }) },
-                )
-                YuyuButton(
-                    text = YuyuStrings.t("Approve selected"),
-                    enabled = selectedIds.isNotEmpty(),
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        val approve = items.filter { it.id in selectedIds }.map { it.id }
-                        val reject = items.filter { it.id !in selectedIds }.map { it.id }
-                        onResolve(approve, reject)
-                    },
-                )
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SyncKeyHandoffVerifySheet(
-    hostName: String,
-    handoff: HostSyncKeyHandoffRequest,
-    onApprove: () -> Unit,
-    onReject: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val colors = Palette.colors
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.desk,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 18.dp)
-                .padding(bottom = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(text = YuyuStrings.t("Verify encryption key transfer"), style = YuyuType.navTitle, color = colors.ink)
-            Text(
-                text = YuyuStrings.tf(
-                    "Confirm that %@ and %@ both show the exact 6-digit code below before sending your Cloud Sync master key.",
-                    hostName,
-                    handoff.peerDeviceName,
-                ),
-                style = YuyuType.facts,
-                color = colors.ink2,
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(colors.card)
-                    .border(0.5.dp, colors.line, RoundedCornerShape(14.dp))
-                    .padding(vertical = 18.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = formatSasCode(handoff.sasCode),
-                    style = YuyuType.mono.copy(fontSize = 28.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 4.sp),
-                    color = colors.ink,
-                )
-            }
-            if (handoff.viaLabel.isNotBlank()) {
-                Text(
-                    text = YuyuStrings.tf("Channel: %@", handoff.viaLabel),
-                    style = YuyuType.tag,
-                    color = colors.ink3,
-                )
-            }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                YuyuButton(
-                    text = YuyuStrings.t("Reject"),
-                    style = YuyuButtonStyle.Danger,
-                    modifier = Modifier.weight(1f),
-                    onClick = onReject,
-                )
-                YuyuButton(
-                    text = YuyuStrings.t("Approve"),
-                    style = YuyuButtonStyle.Primary,
-                    modifier = Modifier.weight(1f),
-                    onClick = onApprove,
-                )
-            }
-        }
     }
 }
 

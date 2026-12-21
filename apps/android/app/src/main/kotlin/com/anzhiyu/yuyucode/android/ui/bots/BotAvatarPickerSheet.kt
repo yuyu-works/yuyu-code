@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -56,6 +57,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsPropertyReceiver
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -319,7 +326,7 @@ fun BotAvatarPickerSheet(
                         color = colors.ink2,
                     )
                     YuyuSegmentedControl(
-                        options = BotAvatarSet.entries.map { it to (BotFigureText.sets[it.rawValue]?.shown() ?: it.rawValue) },
+                        options = BotAvatarSet.entries.map { it to it.displayLabel() },
                         selected = look.drawnSet,
                         onSelect = { chooseSet(it) },
                         modifier = Modifier.fillMaxWidth(),
@@ -345,21 +352,24 @@ fun BotAvatarPickerSheet(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     rowItems.forEach { item ->
-                                        val selected = item == preset
+                                        val isSelected = item == preset
                                         val cellShape = RoundedCornerShape(12.dp)
                                         Column(
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .clip(cellShape)
-                                                .background(if (selected) colors.controlTint else Color.Transparent)
+                                                .background(if (isSelected) colors.controlTint else Color.Transparent)
                                                 .border(
-                                                    width = if (selected) 1.5.dp else 0.5.dp,
-                                                    color = if (selected) colors.control else colors.lineSubtle,
+                                                    width = if (isSelected) 1.5.dp else 0.5.dp,
+                                                    color = if (isSelected) colors.control else colors.lineSubtle,
                                                     shape = cellShape,
                                                 )
                                                 .clickable {
                                                     haptics.segmentTick()
                                                     preset = item
+                                                }
+                                                .semantics {
+                                                    botPresetCellSemantics(isSelected)
                                                 }
                                                 .padding(vertical = 8.dp, horizontal = 4.dp),
                                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -374,9 +384,9 @@ fun BotAvatarPickerSheet(
                                                 text = item.displayLabel(look.drawnSet),
                                                 style = YuyuType.tag.copy(
                                                     fontSize = 11.sp,
-                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                                                 ),
-                                                color = if (selected) colors.control else colors.ink2,
+                                                color = if (isSelected) colors.control else colors.ink2,
                                                 maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis,
                                                 textAlign = TextAlign.Center,
@@ -397,13 +407,14 @@ fun BotAvatarPickerSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
+                                .horizontalScroll(rememberScrollState())
+                                .selectableGroup(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             BotAvatarOutfit.entries.forEach { item ->
                                 val picked = item == look.drawnOutfit
                                 Text(
-                                    text = BotFigureText.outfits[item.rawValue]?.shown() ?: item.rawValue,
+                                    text = item.displayLabel(),
                                     style = YuyuType.tag.copy(
                                         fontSize = 13.sp,
                                         fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
@@ -421,6 +432,9 @@ fun BotAvatarPickerSheet(
                                         .clickable {
                                             haptics.segmentTick()
                                             outfit = item.rawValue
+                                        }
+                                        .semantics {
+                                            botOutfitChipSemantics(picked)
                                         }
                                         .padding(horizontal = 12.dp, vertical = 7.dp),
                                 )
@@ -653,7 +667,11 @@ fun BotPaletteSwatchRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp),
+            .padding(horizontal = 4.dp)
+            .selectableGroup()
+            .semantics {
+                botPaletteGroupSemantics()
+            },
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -673,7 +691,10 @@ fun BotPaletteSwatchRow(
                     .padding(3.dp)
                     .clip(CircleShape)
                     .background(pal.swatchColor())
-                    .clickable { onSelect(pal) },
+                    .clickable { onSelect(pal) }
+                    .semantics {
+                        botPaletteSwatchSemantics(pal, isPicked)
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 if (isPicked) {
@@ -682,6 +703,29 @@ fun BotPaletteSwatchRow(
             }
         }
     }
+}
+
+internal fun SemanticsPropertyReceiver.botPaletteGroupSemantics() {
+    contentDescription = BotFigureText.palette.shown()
+}
+
+internal fun SemanticsPropertyReceiver.botPaletteSwatchSemantics(
+    palette: BotAvatarPalette,
+    isSelected: Boolean,
+) {
+    role = Role.RadioButton
+    selected = isSelected
+    contentDescription = palette.displayLabel()
+}
+
+internal fun SemanticsPropertyReceiver.botPresetCellSemantics(isSelected: Boolean) {
+    role = Role.Button
+    selected = isSelected
+}
+
+internal fun SemanticsPropertyReceiver.botOutfitChipSemantics(isSelected: Boolean) {
+    role = Role.RadioButton
+    selected = isSelected
 }
 
 private fun decodeScaledBitmap(

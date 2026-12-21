@@ -417,6 +417,7 @@ import {
   ListingChangePayload,
 } from './MarketplaceProtocol';
 import { getAppVersionName } from './AppVersion';
+import type { BotAvatarFetchResult, BotAvatarImageBridge } from './BotAvatarImageCache';
 import { deviceKey } from './DeviceKey';
 import { refreshAccountComputers, refreshOwnRelayComputers } from './AccountComputers';
 import { ownRelayDiscoveryStore, SaveOwnRelayDiscoveryResult } from './OwnRelayDiscoveryStore';
@@ -427,7 +428,7 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
 import { AttachmentDraft, restoredTile } from './AttachmentDraft';
 import type { DraftTile, UploadData } from './AttachmentDraft';
-import { pickAttachments, prepareAttachment, attachmentName, releaseCameraCapture } from './AttachmentPicker';
+import { pickAttachments, prepareAttachment, attachmentName, isImageAttachment, releaseCameraCapture } from './AttachmentPicker';
 import type { AttachmentSource } from './AttachmentPicker';
 import type {
   AgentStartOptions, ArtifactContent, ArtifactFile, PublishedArtifactMark, AttachmentRecord,
@@ -1163,6 +1164,51 @@ export class AppStore {
   private daemonDecision: ((approved: boolean) => void) | null = null;
   // Disk copy of host lists and recent threads, as Kettu for iOS DeviceCache. Null in tests.
   deviceCache: DeviceCache | null = null;
+  // Decoded PixelMap + disk cache bridge for Bot photo avatars. Null in isolated unit tests.
+  botAvatarImages: BotAvatarImageBridge | null = null;
+
+  attachBotAvatarImages(bridge: BotAvatarImageBridge): void {
+    this.botAvatarImages = bridge;
+    bridge.setFetcher(async (hostId: string, botId: string): Promise<BotAvatarFetchResult> => {
+      const client = this.clients.get(hostId);
+      if (!client || !this.hostOnline(hostId)) {
+        const offline: BotAvatarFetchResult = { kind: 'transient' };
+        return offline;
+      }
+      try {
+        const res = await client.call(client.wire.readBotAvatar(botId));
+        if (typeof res.botAvatarDataUrl === 'string' && res.botAvatarDataUrl.length > 0) {
+          const key = `${hostId}/${botId}`;
+          if (this.botAvatars[key] !== res.botAvatarDataUrl) {
+            this.botAvatars = recordSet(this.botAvatars, key, res.botAvatarDataUrl);
+          }
+          const ok: BotAvatarFetchResult = { kind: 'ok', dataUrl: res.botAvatarDataUrl };
+          return ok;
+        }
+        const missing: BotAvatarFetchResult = { kind: 'missing' };
+        return missing;
+      } catch (error) {
+        if (this.isMethodUnavailable(error as Error)) {
+          const missing: BotAvatarFetchResult = { kind: 'missing' };
+          return missing;
+        }
+        const transient: BotAvatarFetchResult = { kind: 'transient' };
+        return transient;
+      }
+    });
+  }
+
+  private syncBotAvatarForBot(bot: BotView): void {
+    if (bot.avatar.kind === 'image') {
+      this.botAvatarImages?.prefetch(bot.hostId, bot.id, bot.avatar.file ?? '', bot.updatedAt);
+    } else {
+      this.botAvatarImages?.evictBot(bot.hostId, bot.id);
+      const avatarKey = `${bot.hostId}/${bot.id}`;
+      if (this.botAvatars[avatarKey] !== undefined) {
+        this.botAvatars = recordDropKey(this.botAvatars, avatarKey);
+      }
+    }
+  }
   // Integration hooks registered by Index.ets (null in isolated unit tests).
   onHostConnected: ((hostId: string) => void) | null = null;
   onNotificationStateChanged: ((
@@ -3626,6 +3672,7 @@ export class AppStore {
           target.id, agentId, trimmed, options, summarize, attachments, refs, resolvedProvider,
         ),
       );
+      box?.releaseTiles(tiles);
       return true;
     } catch {
       box?.putBack(tiles);
@@ -3938,6 +3985,7 @@ export class AppStore {
     const normalized = this.normalizeVisibleBot(bot);
     const filtered = this.bots.filter((b: BotView): boolean => !(b.hostId === normalized.hostId && b.id === normalized.id));
     this.bots = sortBotsHomeOrder(filtered.concat([normalized]));
+    this.syncBotAvatarForBot(normalized);
     this.saveListsToCache(normalized.hostId);
   }
 
@@ -3953,6 +4001,7 @@ export class AppStore {
       }
       this.botAvatars = nextAvatars;
     }
+    this.botAvatarImages?.evictBot(hostId, botId);
     this.saveListsToCache(hostId);
   }
 
@@ -3997,12 +4046,35 @@ export class AppStore {
             if (hostBotsShowOrigamiSupport(list.bots)) {
               this.clearLegacyBotAvatarHost(id);
             }
+            const prevHostBots = this.bots.filter((b: BotView): boolean => b.hostId === id);
             const normalizedBots = list.bots.map((b: BotView): BotView => this.normalizeVisibleBot(b));
             this.bots = sortBotsHomeOrder(this.bots.filter((b: BotView): boolean => b.hostId !== id).concat(normalizedBots));
             this.botRequests = this.botRequests.filter((r: BotRequest): boolean => r.hostId !== id)
               .concat(list.requests)
               .sort((a: BotRequest, b: BotRequest): number => b.updatedAt - a.updatedAt);
             this.botChannels = this.botChannels.filter((c: BotChannelView): boolean => c.hostId !== id).concat(list.channels);
+            this.botAvatarImages?.retryHost(id);
+            const liveBotIds = new Set<string>();
+            const liveImageBotIds: string[] = [];
+            for (let i = 0; i < normalizedBots.length; i++) {
+              liveBotIds.add(normalizedBots[i].id);
+              if (normalizedBots[i].avatar.kind === 'image') {
+                liveImageBotIds.push(normalizedBots[i].id);
+              }
+            }
+            this.botAvatarImages?.reconcileHost(id, liveImageBotIds);
+            for (let i = 0; i < normalizedBots.length; i++) {
+              this.syncBotAvatarForBot(normalizedBots[i]);
+            }
+            for (let i = 0; i < prevHostBots.length; i++) {
+              if (!liveBotIds.has(prevHostBots[i].id)) {
+                this.botAvatarImages?.evictBot(id, prevHostBots[i].id);
+                const droppedKey = `${id}/${prevHostBots[i].id}`;
+                if (this.botAvatars[droppedKey] !== undefined) {
+                  this.botAvatars = recordDropKey(this.botAvatars, droppedKey);
+                }
+              }
+            }
             this.saveListsToCache(id);
           } catch (error) {
             if (!this.isMethodUnavailable(error as Error)) {
@@ -4474,7 +4546,14 @@ export class AppStore {
     const res = await client.call(client.wire.uploadBotAvatar(botId, mimeType, dataBase64, crop));
     if (res.botChanged === undefined) throw new Error('Missing bot in host response');
     const avatarKey = `${hostId}/${botId}`;
-    this.botAvatars = recordDropKey(this.botAvatars, avatarKey);
+    await this.botAvatarImages?.seedFromBase64(
+      hostId,
+      botId,
+      res.botChanged.avatar.file ?? '',
+      res.botChanged.updatedAt,
+      dataBase64,
+    );
+    this.botAvatars = recordSet(this.botAvatars, avatarKey, `data:${mimeType};base64,${dataBase64}`);
     this.upsertBot(res.botChanged);
     return res.botChanged;
   }
@@ -5028,6 +5107,11 @@ export class AppStore {
   }
 
   loadBotAvatar(hostId: string, botId: string): void {
+    const bot = this.botById(hostId, botId);
+    if (this.botAvatarImages !== null) {
+      this.botAvatarImages.prefetch(hostId, botId, bot?.avatar.file ?? '', bot?.updatedAt ?? 0);
+      return;
+    }
     const key = `${hostId}/${botId}`;
     if (this.botAvatars[key] !== undefined || this.botAvatarPending.has(key)) return;
     const client = this.clients.get(hostId);
@@ -6086,6 +6170,9 @@ export class AppStore {
         if (result.heldAttachments === undefined) throw new Error('Invalid held attachments');
         return result.heldAttachments;
       },
+      releaseLocalUri: (uri: string): void => {
+        void releaseCameraCapture(uri).catch((): void => {});
+      },
     }, changed);
   }
 
@@ -6134,15 +6221,20 @@ export class AppStore {
     language: AppLanguage, current: () => boolean): Promise<void> {
     if (box.room === 0) return;
     const uris = await pickAttachments(source, box.room, context);
+    const retained = new Set<string>();
     try {
       if (!current()) return;
       await Promise.all(uris.slice(0, box.room).map((uri: string): Promise<void> => {
         const name = source === 'files' ? attachmentName(uri) : box.nextName(language === 'en' ? 'Image' : '图片');
-        return box.add({ key: util.generateRandomUUID(), name }, (): Promise<UploadData> => prepareAttachment(uri, source));
+        const localUri = isImageAttachment(uri, source) ? uri : undefined;
+        if (localUri !== undefined) retained.add(localUri);
+        return box.add({ key: util.generateRandomUUID(), name, localUri }, (): Promise<UploadData> => prepareAttachment(uri, source));
       }));
     } finally {
       if (source === 'camera') {
-        for (const uri of uris) await releaseCameraCapture(uri);
+        for (const uri of uris) {
+          if (!retained.has(uri)) await releaseCameraCapture(uri);
+        }
       }
     }
   }
@@ -6307,6 +6399,7 @@ export class AppStore {
     if (taken.trim() === trimmed) this.setDraft(sessionId, '');
     if (!this.isLive(sessionId) || this.loadDraft(sessionId).held.length > 0) {
       const saved = await this.queueHeld(sessionId, trimmed, attachments);
+      box?.releaseTiles(tiles);
       if (this.isLive(sessionId)) this.scheduleHeld(sessionId);
       return saved;
     }
@@ -6330,7 +6423,10 @@ export class AppStore {
     try {
       if (reject !== undefined && option !== undefined) {
         await client.call(wire.respond(target.id, reject.requestId, option.optionId, option.takesNote && attachments.length === 0 ? trimmed : undefined));
-        if (option.takesNote && attachments.length === 0) return true;
+        if (option.takesNote && attachments.length === 0) {
+          box?.releaseTiles(tiles);
+          return true;
+        }
       }
       if (running || action !== 'send') {
         const update = await client.call(wire.queueText(target.id, trimmed, attachments, refs));
@@ -6339,6 +6435,7 @@ export class AppStore {
       } else {
         await client.call(wire.sendText(target.id, trimmed, attachments, refs));
       }
+      box?.releaseTiles(tiles);
       return true;
     } catch (error) {
       if (optimisticId !== undefined) wire.rollbackOptimistic(target.id, optimisticId);
@@ -6346,10 +6443,14 @@ export class AppStore {
       if (thread !== undefined) this.installThread(sessionId, thread);
       if (!receipt.echoed && !accepted) {
         if ((error as Error).message === 'offline' && this.canSend(sessionId) && !this.isLive(sessionId)) {
-          return await this.queueHeld(sessionId, trimmed, attachments);
+          const queued = await this.queueHeld(sessionId, trimmed, attachments);
+          box?.releaseTiles(tiles);
+          return queued;
         }
         box?.putBack(tiles);
         this.putBack(sessionId, taken.trim() === trimmed ? taken : trimmed);
+      } else {
+        box?.releaseTiles(tiles);
       }
       this.issue(sessionId, 'send');
       return false;
@@ -7792,10 +7893,14 @@ export class AppStore {
       const current = this.loadDraft(NEW_SESSION_DRAFT);
       if (current.text.trim() === (promptText ?? '')) this.setDraft(NEW_SESSION_DRAFT, '');
       await this.persistDraft(NEW_SESSION_DRAFT);
+      box.releaseTiles(taken);
       return hostId + '/' + response.summary.id;
     } catch (error) {
       if (this.attachmentDrafts.get(NEW_SESSION_DRAFT) === box) box.putBack(taken);
-      else for (const record of attachments) this.discardAttachment(hostId, record.id);
+      else {
+        box.releaseTiles(taken);
+        for (const record of attachments) this.discardAttachment(hostId, record.id);
+      }
       throw error instanceof Error ? error : new Error('Host request failed');
     }
   }
@@ -8380,7 +8485,10 @@ export class AppStore {
     const payload: RemoteDeviceIdParams = { id: deviceId };
     await this.requestHost(hostId, 'remote.removeDevice', payload);
     const removedSelf = deviceId.length > 0 && deviceId === this.deviceIdForHost(hostId);
-    if (!removedSelf) {
+    if (removedSelf) {
+      this.botAvatars = recordDropPrefix(this.botAvatars, hostId + '/');
+      this.botAvatarImages?.evictHost(hostId);
+    } else {
       await this.loadHostRemoteAccess(hostId).catch((): void => {});
     }
     return removedSelf;
@@ -8523,6 +8631,10 @@ export class AppStore {
       );
     } else {
       this.hosts = this.applyHostOrder(this.hosts.concat([next]));
+    }
+    if (signal !== 'connected' && (reason === 'removed' || reason === 'rejected' || reason === 'other_account')) {
+      this.botAvatars = recordDropPrefix(this.botAvatars, host.id + '/');
+      this.botAvatarImages?.evictHost(host.id);
     }
     if (signal !== 'connected' && this.artifactLoading.includes(host.id)) {
       this.artifactRequests.delete(host.id);
@@ -8826,6 +8938,12 @@ export class AppStore {
     if (cached.artifacts) this.artifacts = this.artifacts.filter(a => a.hostId !== hostId).concat(cached.artifacts);
     if (cached.bots && !this.bots.some((b: BotView): boolean => b.hostId === hostId)) {
       this.bots = sortBotsHomeOrder(this.bots.concat(cached.bots));
+      for (let i = 0; i < cached.bots.length; i++) {
+        const bot = cached.bots[i];
+        if (bot.avatar.kind === 'image') {
+          this.botAvatarImages?.warmFromDisk(bot.hostId, bot.id, bot.avatar.file ?? '', bot.updatedAt);
+        }
+      }
     }
     if (cached.botRequests && !this.botRequests.some((r: BotRequest): boolean => r.hostId === hostId)) {
       this.botRequests = this.botRequests.concat(cached.botRequests)
@@ -9130,6 +9248,8 @@ export class AppStore {
     this.agentInboxRevision++;
     this.listRequests.delete(hostId);
     this.clearLegacyBotAvatarHost(hostId);
+    this.botAvatars = recordDropPrefix(this.botAvatars, hostId + '/');
+    this.botAvatarImages?.evictHost(hostId);
     this.failedListHosts = this.failedListHosts.filter(id => id !== hostId);
     this.savedHosts.delete(hostId);
     relayRegions.setHostRoutePreference(hostId, 'auto');

@@ -2,6 +2,7 @@
 // avatars, cross-computer targets, plugin-provided external channels, Routines,
 // 6-step dispatch ledger, confirmation cards and starter templates.
 
+import type { ErrorTemplate } from './message-templates'
 import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from './agents'
 import { cleanBotLabel } from './bot-prompts'
 import type { BotDelivery } from './bot-delivery'
@@ -1849,7 +1850,7 @@ export interface BotRequestSource {
 }
 
 /** Single work dispatch / offline pending item recorded in the Home Host ledger. */
-export interface BotRequest {
+export interface BotRequest extends ErrorTemplate {
   id: string
   botId: string
   title: string

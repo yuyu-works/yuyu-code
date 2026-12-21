@@ -59,6 +59,13 @@
       "title": "{{provider}} ran into an error",
       "next": "It is likely to pass. Choose Retry in a while, or use another model."
     },
+    "inbox": {
+      "errorLabel": "Error",
+      "exitCodeLabel": "Exit code",
+      "branchLabel": "Branch",
+      "retryTitle": "Retry turn",
+      "retrySummary": "Ask the agent to retry the interrupted work."
+    },
     "openSettings": "Provider settings"
   },
   "pair": {
@@ -370,7 +377,13 @@
   },
   "detect": {
     "failed": "Could not look for {{agent}} on this computer: {{reason}}",
-    "slow": "no answer after {{seconds}} s. It is still being looked for and shows up here once it is found."
+    "slow": "no answer after {{seconds}} s. It is still being looked for and shows up here once it is found.",
+    "traeInstallNotice": "TRAE CLI is ByteDance’s official coding CLI. On TRAE CN it works with Doubao accounts and Doubao (Seed) models."
+  },
+  "harnesses": {
+    "about": {
+      "trae": "ByteDance’s official coding CLI. On TRAE CN it works with Doubao accounts and Doubao (Seed) models."
+    }
   },
   "onboarding": {
     "findTitle": "Find your agents",
@@ -416,5 +429,11 @@
       "bat": "Ghost",
       "lamb": "Pillow"
     }
+  },
+  "p2p": {
+    "noStun": "P2P across networks isn't available right now, so only devices on the same network can connect directly."
+  },
+  "remoteDesktop": {
+    "frameTimeout": "No new picture arrived. Try again."
   }
 }
