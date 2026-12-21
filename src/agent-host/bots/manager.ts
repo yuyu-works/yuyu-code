@@ -201,14 +201,12 @@ import {
   addBotMcpToolGrant,
   authorizedHostsFromGrants,
   botWorktreeForLevel,
-  capBotRoutinePermissionMode,
   deduplicateBotGrants,
   effectiveBotRequestLevel,
   entryCeiling,
   grantLevelForTarget,
   grantLevelOfModeRank,
   grantLevelOfScope,
-  grantLevelOfWorkflowPermission,
   grantLevelRank,
   grantsFromAuthorizedHosts,
   hasBotMcpToolGrant,
@@ -14580,6 +14578,11 @@ export class BotManager {
 
     if (options?.inLaunch) return true
 
+    if (!alreadyTerminal && level === 'full' && this.routineAccessRevoked(request)) {
+      await this.cancelWork(request, 'revoked')
+      return true
+    }
+
     await this.persistRequests()
     if (this.disposed) return true
     const latestBot = this.bots.get(bot.id) ?? bot
@@ -15269,6 +15272,7 @@ export class BotManager {
   private routineAccessRevoked(request: BotRequest): boolean {
     const { kind, routineId } = request.source
     return (
+      !request.workspace &&
       kind === 'routine' &&
       (!routineId ||
         !this.deps.allowsFullRoutineWork?.(routineId, request.botId, !!request.parentRequestId))
@@ -17035,21 +17039,16 @@ export class BotManager {
     }
     const { isWorkspace, isExtraFolder, grantLevel } = target
     const workspaceDir = isWorkspace ? await this.storage.ensureWorkspace(bot.id) : undefined
-    const explicitBotFull = !isWorkspace && allowsBotFullAccess(routine) && grantLevel === 'full'
-    const effectivePermissionMode =
-      routine.permissionMode !== undefined
-        ? capBotRoutinePermissionMode(routine.permissionMode, grantLevel)
-        : explicitBotFull
-          ? 'full-access'
-          : null
-    const cappedScopeLevel = minGrantLevel(
+    const ceiling =
+      !isWorkspace && allowsBotFullAccess(routine) ? 'full' : grantLevelOfScope(routine.scope.level)
+    const effectiveLevel: BotGrantLevel = minGrantLevel(
       isWorkspace ? BOT_WORKSPACE_LEVEL : grantLevel,
-      grantLevelOfScope(routine.scope.level),
+      ceiling,
     )
-    const effectiveLevel: BotGrantLevel =
-      effectivePermissionMode !== null
-        ? grantLevelOfWorkflowPermission(effectivePermissionMode)
-        : cappedScopeLevel
+    const explicitBotFull = !isWorkspace && effectiveLevel === 'full'
+    const effectivePermissionMode: WorkflowPermissionMode | null = explicitBotFull
+      ? 'full-access'
+      : null
     const scope: PermissionScope = {
       level: scopeLevelOf(effectiveLevel === 'full' ? 'commands' : effectiveLevel),
       web: routine.scope.web,

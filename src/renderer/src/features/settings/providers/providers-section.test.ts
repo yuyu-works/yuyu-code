@@ -413,6 +413,7 @@ function createHostHarness(hostId: string | null, providers: ModelProvider[] = [
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => {} },
   useTranslation: () => ({ t: (key: string) => key }),
+  Trans: ({ children }: { children?: ReactNode }) => children ?? null,
 }))
 
 vi.mock('@hugeicons/core-free-icons', () => ({
@@ -488,6 +489,8 @@ vi.mock('@renderer/lib/host-features', () => ({
 
 vi.mock('@renderer/stores/agents', () => ({
   agentName: (agentId: string) => agentId,
+  agentsOn: () => ({ byId: {}, order: [] }),
+  useAgentsStore: { getState: () => ({}) },
 }))
 
 vi.mock('@renderer/stores/agent-providers', () => ({

@@ -286,10 +286,9 @@ export async function dispatchRemoteBotSession(params: {
   const { call, host, callHost } = params
   const hostLabel = host ? hostDisplayName(host) : call.hostId
 
+  const isTrustedBotSource = call.bot.sourceKind === 'main' || call.bot.sourceKind === 'handoff'
   const modeLevel =
-    call.bot.sourceKind === 'main' ||
-    call.bot.sourceKind === 'handoff' ||
-    call.bot.sourceKind === 'routine'
+    isTrustedBotSource || call.bot.sourceKind === 'routine'
       ? requestedModeGrantLevel(call.agentId, call.mode)
       : null
   const explicitReadOnly = modeLevel === 'read'

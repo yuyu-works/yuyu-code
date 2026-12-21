@@ -705,7 +705,14 @@ export class HostFileTransferService {
     }
 
     if (!key || !expectedSha256) {
-      const upload = { transferId, targetRoot, sizeBytes, sha256: expectedSha256, rawName, overwrite }
+      const upload = {
+        transferId,
+        targetRoot,
+        sizeBytes,
+        sha256: expectedSha256,
+        rawName,
+        overwrite,
+      }
       await this.receive(request, upload, null)
       return
     }
@@ -725,7 +732,14 @@ export class HostFileTransferService {
     }
     this.receiving.set(key, receiving)
     try {
-      const upload = { transferId, targetRoot, sizeBytes, sha256: expectedSha256, rawName, overwrite }
+      const upload = {
+        transferId,
+        targetRoot,
+        sizeBytes,
+        sha256: expectedSha256,
+        rawName,
+        overwrite,
+      }
       await this.receive(request, upload, {
         key,
         stopBy: (stop) => {
@@ -765,7 +779,8 @@ export class HostFileTransferService {
     }
     const held = resume ? await this.takeHeld(resume.key, upload) : null
     const partPath =
-      held?.partPath ?? path.join(targetRoot, `.kettu-upload-${upload.transferId}-${randomUUID()}.part`)
+      held?.partPath ??
+      path.join(targetRoot, `.kettu-upload-${upload.transferId}-${randomUUID()}.part`)
     const stream = request.accept()
     let handle: TransferWriteHandle | null = null
     const hasher = held?.hasher ?? createHash('sha256')
@@ -789,9 +804,7 @@ export class HostFileTransferService {
     try {
       handle = await openPartHandle(
         partPath,
-        fsConstants.O_WRONLY |
-          (held ? 0 : fsConstants.O_CREAT | fsConstants.O_EXCL) |
-          O_NOFOLLOW,
+        fsConstants.O_WRONLY | (held ? 0 : fsConstants.O_CREAT | fsConstants.O_EXCL) | O_NOFOLLOW,
         UPLOAD_FILE_MODE,
         this.options.wrapPartHandle,
       )

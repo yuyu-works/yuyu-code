@@ -471,6 +471,9 @@ describe('RoutinesManager', () => {
                   ],
                 }
               remote.push(call)
+              if (call.kind === 'find_request_session') {
+                return { ok: true, data: null }
+              }
               if (call.kind === 'stop_session' && !online) {
                 return { ok: false, code: 'offline', message: 'Offline' }
               }

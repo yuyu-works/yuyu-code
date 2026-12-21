@@ -131,9 +131,9 @@ export function prepareRelaunch(
   const switches = app.isPackaged
     ? /^--(debug|remote-debugging-port|remote-debugging-pipe|updated)(=|$)/
     : /^--(debug|updated)(=|$)/
-  const baseArgs = stripPageRecoveryFlags(
-    stripYuyuDeepLinksFromArgv(process.argv.slice(1)),
-  ).filter((arg) => !switches.test(arg))
+  const baseArgs = stripPageRecoveryFlags(stripYuyuDeepLinksFromArgv(process.argv.slice(1))).filter(
+    (arg) => !switches.test(arg),
+  )
   if (app.isPackaged) {
     if (debug) baseArgs.push('--debug')
   } else if (debug) {

@@ -580,8 +580,6 @@ describe('BotManager & BotTools', () => {
       await manager.uploadAvatar(bot.id, 'image/png', tinyPng)
       await manager.syncUpsertPersona(persona(picked))
       expect(await exported()).toEqual(picked)
-    } finally {
-      await rm(dir, { recursive: true, force: true })
     }
   })
 
@@ -9415,7 +9413,7 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
     expect(blockedDaily.reason).toContain('daily dispatch limit (2)')
   })
 
-  it('caps Bot routine permissionMode against target grants and allows full-access on Bot workspace or full-grant targets (#6948)', async () => {
+  it('caps Bot routine access against target grants, requires explicit botFullAccess opt-in, and keeps workspace scope-gated (#6948)', async () => {
     const sessions = makeFakeSessionBridge()
     const userDataDir = path.join(tmpDir, 'userdata-rt-6948')
     const homeDir = path.join(tmpDir, 'home-rt-6948')
@@ -9462,6 +9460,7 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
       id: string
       projectPath: string | null
       scopeLevel?: 'read' | 'edit' | 'commands'
+      botFullAccess?: boolean
       permissionMode?: 'ask' | 'accept-edits' | 'auto' | 'full-access' | null
     }) =>
       ({
@@ -9473,6 +9472,7 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
         botId: bot.id,
         options: [],
         scope: { level: overrides.scopeLevel ?? 'commands', web: false },
+        ...(overrides.botFullAccess ? { botFullAccess: true } : {}),
         ...(overrides.permissionMode !== undefined
           ? { permissionMode: overrides.permissionMode }
           : {}),
@@ -9480,68 +9480,97 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
         keptRunSessions: 50 as const,
       }) as unknown as Parameters<BotManager['prepareRoutineRun']>[1]
 
-    // 1. Bot workspace (projectPath: null) allows full-access without a project worktree.
+    // 1. Bot workspace (projectPath: null) stays scope-gated without a project worktree.
     expect(await manager.routineGrantLevel(bot.id, null)).toBe('full')
-    const workspaceFull = await manager.prepareRoutineRun(
+    const workspaceRun = await manager.prepareRoutineRun(
       bot.id,
       makeRoutine({
         id: 'r-ws',
         projectPath: null,
-        scopeLevel: 'read',
+        scopeLevel: 'commands',
+        botFullAccess: true,
         permissionMode: 'full-access',
       }),
     )
-    expect(workspaceFull).toMatchObject({
+    expect(workspaceRun).toMatchObject({
       ok: true,
-      permissionMode: 'full-access',
-      level: 'full',
+      fullAccess: false,
+      permissionMode: null,
+      level: 'commands',
       workspace: true,
       worktree: false,
     })
 
-    // 2. Full-grant project allows full-access and allocates an isolated worktree even if scope is read.
+    // 2. Full-grant project honors explicit botFullAccess opt-in and allocates an isolated worktree.
     expect(await manager.routineGrantLevel(bot.id, '/Users/dev/full-proj')).toBe('full')
     const fullProj = await manager.prepareRoutineRun(
       bot.id,
       makeRoutine({
         id: 'r-full',
         projectPath: '/Users/dev/full-proj',
-        scopeLevel: 'read',
-        permissionMode: 'full-access',
+        scopeLevel: 'commands',
+        botFullAccess: true,
       }),
     )
     expect(fullProj).toMatchObject({
       ok: true,
+      fullAccess: true,
       permissionMode: 'full-access',
       level: 'full',
       worktree: true,
     })
 
-    // 3. Full-grant extra folder allows full-access without allocating a git worktree.
+    // 2b. Legacy standalone permissionMode without explicit botFullAccess opt-in stays scope-gated.
+    const legacyPresetOnly = await manager.prepareRoutineRun(
+      bot.id,
+      makeRoutine({
+        id: 'r-legacy',
+        projectPath: '/Users/dev/full-proj',
+        scopeLevel: 'commands',
+        permissionMode: 'full-access',
+      }),
+    )
+    expect(legacyPresetOnly).toMatchObject({
+      ok: true,
+      fullAccess: false,
+      permissionMode: null,
+      level: 'commands',
+      worktree: true,
+    })
+
+    // 3. Full-grant extra folder honors explicit botFullAccess without allocating a git worktree.
     expect(await manager.routineGrantLevel(bot.id, fullFolder)).toBe('full')
     const fullExtra = await manager.prepareRoutineRun(
       bot.id,
-      makeRoutine({ id: 'r-folder', projectPath: fullFolder, permissionMode: 'full-access' }),
+      makeRoutine({
+        id: 'r-folder',
+        projectPath: fullFolder,
+        scopeLevel: 'commands',
+        botFullAccess: true,
+      }),
     )
     expect(fullExtra).toMatchObject({
       ok: true,
+      fullAccess: true,
       permissionMode: 'full-access',
       level: 'full',
       worktree: false,
     })
 
-    // 4. Lower project grants strictly clamp full-access down to their ceiling.
+    // 4. Lower project grants strictly clamp explicit botFullAccess down to their ceiling.
     const cmdCapped = await manager.prepareRoutineRun(
       bot.id,
       makeRoutine({
         id: 'r-cmd',
         projectPath: '/Users/dev/cmd-proj',
-        permissionMode: 'full-access',
+        scopeLevel: 'commands',
+        botFullAccess: true,
       }),
     )
     expect(cmdCapped).toMatchObject({
       ok: true,
-      permissionMode: 'auto',
+      fullAccess: false,
+      permissionMode: null,
       level: 'commands',
       worktree: true,
     })
@@ -9551,12 +9580,14 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
       makeRoutine({
         id: 'r-write',
         projectPath: '/Users/dev/write-proj',
-        permissionMode: 'full-access',
+        scopeLevel: 'commands',
+        botFullAccess: true,
       }),
     )
     expect(writeCapped).toMatchObject({
       ok: true,
-      permissionMode: 'accept-edits',
+      fullAccess: false,
+      permissionMode: null,
       level: 'write',
       worktree: true,
     })
@@ -9566,23 +9597,26 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
       makeRoutine({
         id: 'r-read',
         projectPath: '/Users/dev/read-proj',
-        permissionMode: 'full-access',
+        scopeLevel: 'commands',
+        botFullAccess: true,
       }),
     )
     expect(readCapped).toMatchObject({
       ok: true,
-      permissionMode: 'ask',
+      fullAccess: false,
+      permissionMode: null,
       level: 'read',
       worktree: false,
     })
 
-    // 5. Scope-gated routine (permissionMode omitted) stays null and keeps scope ceiling.
+    // 5. Scope-gated routine (botFullAccess omitted) stays null and keeps scope ceiling.
     const scopedOnly = await manager.prepareRoutineRun(
       bot.id,
       makeRoutine({ id: 'r-scoped', projectPath: '/Users/dev/full-proj', scopeLevel: 'edit' }),
     )
     expect(scopedOnly).toMatchObject({
       ok: true,
+      fullAccess: false,
       permissionMode: null,
       level: 'write',
       scope: { level: 'edit', web: false },
@@ -9596,7 +9630,8 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
       makeRoutine({
         id: 'r-none',
         projectPath: '/Users/dev/ungranted',
-        permissionMode: 'full-access',
+        scopeLevel: 'commands',
+        botFullAccess: true,
       }),
     )
     expect(ungranted).toMatchObject({ ok: false, skipReason: 'bot_unavailable' })
@@ -9612,7 +9647,8 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
       routine: makeRoutine({
         id: 'r-full',
         projectPath: '/Users/dev/full-proj',
-        permissionMode: 'full-access',
+        scopeLevel: 'commands',
+        botFullAccess: true,
       }),
       run,
       sessionId: 'sess-full-6948',

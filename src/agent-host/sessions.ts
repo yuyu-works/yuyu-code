@@ -20328,6 +20328,8 @@ export class SessionManager {
         : params.parentId !== undefined
           ? (this.recordOf(params.parentId).projectOwner ?? this.projectOwnerOf(projectPath))
           : this.projectOwnerOf(projectPath)
+    const isTrustedBotSource =
+      params.bot?.sourceKind === 'main' || params.bot?.sourceKind === 'handoff'
     const rawBotMode = typeof params.options?.mode === 'string' ? params.options.mode : null
     const botModeLevel =
       params.bot !== undefined ? requestedModeGrantLevel(params.agentId, rawBotMode) : null
@@ -39443,9 +39445,10 @@ export class SessionManager {
       turn: Turn | null
     },
   ): boolean {
-    const hooks = this.deps.routine?.current
-    if (!hooks || live.record.origin !== 'routine' || live.routineTurnEnded) return false
+    if (live.record.origin !== 'routine' || live.routineTurnEnded) return false
     live.routineTurnEnded = true
+    const hooks = this.deps.routine?.current
+    if (!hooks) return false
     // A plain object, not an Error: a run's record is written as JSON.
     const error = result.error
       ? {
@@ -44204,12 +44207,18 @@ export class SessionManager {
           gateEntry?.kind === 'tool' &&
           riskyRequest(gateEntry.toolKind, gateEntry.rawInput, request.shell)
         ))
+    const fullAccessRoutineAutoAllow =
+      live.record.origin === 'routine' &&
+      this.routineRunActive(live) &&
+      this.surfaceAccessOf(live.id).fullAccess &&
+      !risky
     // Pi also stores this flag for Full access. In delegated work that flag alone is not a grant.
     if (
       !blockedByStepPaths &&
-      live.sessionAlwaysAllow &&
+      (fullAccessRoutineAutoAllow ||
+        (live.sessionAlwaysAllow &&
+          (workDecision?.reason === 'other' || !this.surfaceAccessOf(live.id).fullAccess))) &&
       !workDecision?.requiresUser &&
-      (workDecision?.reason === 'other' || !this.surfaceAccessOf(live.id).fullAccess) &&
       live.routineScope === null &&
       (live.record.origin === 'task' ||
         live.record.origin === 'bot_work' ||

@@ -456,7 +456,8 @@ export async function runProgram(options: ProgramOptions): Promise<ProgramRun> {
       }
       const stop = (tools: ToolOptions): void => {
         if (options.keepStdinOpen && child.stdin && !child.stdin.writableEnded) child.stdin.end()
-        if (child.pid) stopTree(child.pid, platform, exited, tools, options.control, !!options.probe)
+        if (child.pid)
+          stopTree(child.pid, platform, exited, tools, options.control, !!options.probe)
         if (options.probe || options.lingerMs !== undefined) finishAfter(STOPPED_LINGER_MS)
       }
       const onAttemptAbort = (): void => {
