@@ -32,6 +32,29 @@ it('has one context length for a model in the presets and in the known ones', ()
   expect(different).toEqual([])
 })
 
+it('loads Volcengine Ark presets with Doubao search keywords and documented coding models', () => {
+  const ark = presets.find(({ id }) => id === 'ark')
+  const arkCoding = presets.find(({ id }) => id === 'ark-coding')
+  expect(ark?.modelKeywords).toEqual(expect.arrayContaining(['doubao', '豆包']))
+  expect(arkCoding?.modelKeywords).toEqual(expect.arrayContaining(['doubao', '豆包']))
+  expect(ark?.models.map((m) => m.id)).toEqual(
+    expect.arrayContaining([
+      'doubao-seed-evolving',
+      'doubao-seed-2-1-pro-260915',
+      'doubao-seed-2-1-turbo-260628',
+    ]),
+  )
+  expect(arkCoding?.models.map((m) => m.id)).toEqual(
+    expect.arrayContaining([
+      'ark-code-latest',
+      'doubao-seed-evolving',
+      'doubao-seed-2.1-pro',
+      'doubao-seed-2.1-lite',
+      'doubao-seed-2.0-mini',
+    ]),
+  )
+})
+
 it('keeps the models of a preset the same over tests and starts', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'yuyu-preset-details-'))
   folders.push(dir)

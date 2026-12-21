@@ -677,6 +677,7 @@
     "hermesInstallNotice": "The official installer adds ~/.local/bin to PATH in your shell configuration files. ACP is included; browser and computer-use components are skipped.",
     "devecoInstallNotice": "Requires Node.js 22 or later on macOS or Windows. Run `deveco` in your terminal to review the terms and sign in with your HUAWEI ID. DevEco Code applies its own tool permissions.",
     "openclawInstallNotice": "OpenClaw must be installed and onboarded separately so its Gateway is configured. Kettu only detects and runs your existing `openclaw` command.",
+    "traeInstallNotice": "TRAE CLI is ByteDance's official coding CLI under the Doubao brand.",
     "hint": {
       "node": "Install Node.js from nodejs.org, then reload the environment in Settings.",
       "uv": "Install uv from docs.astral.sh/uv, then reload the environment in Settings.",

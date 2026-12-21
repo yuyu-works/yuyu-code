@@ -5,6 +5,7 @@ import {
   providerEffortOptionId,
 } from '@shared/agent-providers'
 import { harnessOf, isStartMode } from '@shared/agents'
+import { harnessSearchAliases } from '@shared/harness-list'
 import { carriedLevel, modelHasNoLevels } from '@shared/effort'
 import type { ModelProvider } from '@shared/providers'
 import {
@@ -624,7 +625,10 @@ export function menuGroups(
       if (!q) groups.push({ agentId: agent.agentId, items: [] })
       continue
     }
-    const byName = !!q && namedBy(agent.name, q)
+    const byName =
+      !!q &&
+      (namedBy(agent.name, q) ||
+        harnessSearchAliases(harnessOf(agent.agentId)).some((alias) => namedBy(alias, q)))
     if (!agent.model?.choices?.length) {
       if (!q || byName)
         groups.push({ agentId: agent.agentId, items: [itemKey(agent.agentId, null)] })

@@ -379,7 +379,10 @@ export function moreInOrder(more: readonly ModelRead[]): ModelRead[] {
 /** What a search of the models looks in: the provider, the name and the id. */
 export function modelHaystack(read: ModelRead): string {
   const { choice } = read
-  return [read.provider, choice.name, choice.value, choice.modelId ?? ''].join(' ')
+  const parts = [read.provider, choice.name, choice.value, choice.modelId ?? '']
+  const id = (choice.modelId ?? choice.value).toLowerCase()
+  if (id.includes('doubao') || id.startsWith('ark-code')) parts.push('豆包 doubao')
+  return parts.join(' ')
 }
 
 /** Whether every word of `query` is in the model's provider, name or id, ignoring case. */
