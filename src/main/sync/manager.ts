@@ -45,7 +45,7 @@ import {
   providerChoiceOf,
   type ModelsHere,
 } from '@shared/yuyu/provider-choices'
-import { resolveProfileFields, type MarketKeyValues } from '../market-keys'
+import { resolveProfileFields, type MarketKeyValues, type PluginVersionCheck } from '../market-keys'
 import { readJsonFile } from '../json-file'
 import { t } from '../i18n'
 import {
@@ -183,6 +183,7 @@ export interface SyncApplyBatch {
   settings: Record<string, unknown>
   upserts: Array<{ domain: Exclude<ConfigSyncDomain, 'settings'>; itemId: string; value: unknown }>
   expectedPluginSecrets?: MarketKeyValues
+  pluginChoiceCurrent?: PluginVersionCheck
   providerKeyHolds?: Array<{ id: string; waiting: boolean }>
   deletes: Array<{ domain: Exclude<ConfigSyncDomain, 'settings'>; itemId: string }>
 }
@@ -214,6 +215,7 @@ export interface SyncRestoreContext {
  * 本地工作区数据读写适配器：将主进程/host 的配置存储与配置同步引擎解耦。
  */
 export interface LocalSyncAdapter {
+  capturePluginVersions?(): PluginVersionCheck | null
   /** An unchanged key is absent from sync state after a restart. */
   providerKeyForMasking?(id: string): string | undefined
   /** 读取当前本机待导出的数据源（由同步 provider 负责白名单提取与脱敏）。 */
@@ -1748,8 +1750,11 @@ export class ConfigSyncManager {
     conflictId: string,
     strategy: ConfigSyncConflictStrategy | 'custom',
     customValue?: unknown,
+    pluginChoiceCurrent?: PluginVersionCheck | null,
   ): Promise<SyncConflictCopy> {
-    return this.runSerialized(this.conflictResolution(conflictId, strategy, customValue))
+    return this.runSerialized(
+      this.conflictResolution(conflictId, strategy, customValue, pluginChoiceCurrent),
+    )
   }
 
   /** Run in the same serialized operation as the user choice or the subsequent approval. */
@@ -1757,6 +1762,7 @@ export class ConfigSyncManager {
     conflictId: string,
     strategy: ConfigSyncConflictStrategy | 'custom',
     customValue?: unknown,
+    pluginChoiceCurrent = this.options.adapter.capturePluginVersions?.(),
   ): () => Promise<SyncConflictCopy> {
     return async () => {
       if (this.disposed) throw new Error('Config sync manager has been disposed')
@@ -1872,6 +1878,8 @@ export class ConfigSyncManager {
         let pluginBase: string | undefined
         if (conflict.domain === 'secrets' && conflict.itemId.startsWith('plugin-secret:')) {
           const pluginId = conflict.itemId.slice('plugin-secret:'.length)
+          if (!pluginChoiceCurrent?.(pluginId)) throw new Error(t('marketKeys.pluginConflict'))
+          batch.pluginChoiceCurrent = pluginChoiceCurrent
           const values = current === undefined ? {} : pluginValues(current, pluginId)
           batch.expectedPluginSecrets = { [pluginId]: values }
           if (choice === 'local' && chosenValue != null && current === undefined) {
@@ -3380,11 +3388,6 @@ export class ConfigSyncManager {
     }
     state.items[key] = { ...remoteMeta, record: merged.record }
     if (!side.deleted) {
-      if (domain === 'secrets' && itemId.startsWith('plugin-secret:')) {
-        const pluginId = itemId.slice('plugin-secret:'.length)
-        const expected = (incoming.batch.expectedPluginSecrets ??= {})
-        expected[pluginId] = localValue === undefined ? {} : pluginValues(localValue, pluginId)
-      }
       incoming.touched.set(key, existing)
       incoming.batch.deletes.push({ domain, itemId })
       incoming.gateRemovals.push({ domain, itemId })
@@ -3826,7 +3829,15 @@ export class ConfigSyncManager {
     const current = exportedItem(before.exported, domain, itemId)
     const was = checksumOf(exportedItem(first.exported, domain, itemId))
     const now = checksumOf(current)
-    if (now === was) return true
+    if (now === was) {
+      // A local save can still enter the vault queue ahead of a pull or retry.
+      if (domain === 'secrets' && itemId.startsWith('plugin-secret:')) {
+        const pluginId = itemId.slice('plugin-secret:'.length)
+        const expected = (incoming.batch.expectedPluginSecrets ??= {})
+        expected[pluginId] = current === undefined ? {} : pluginValues(current, pluginId)
+      }
+      return true
+    }
     const known = exportedItem(first.exported, domain, itemId)
     if (this.isFilledInOnly(before, itemId, current, known)) return true
 

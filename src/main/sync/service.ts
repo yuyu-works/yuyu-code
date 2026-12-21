@@ -1376,9 +1376,11 @@ export class ConfigSyncService {
 
   /** 解决一条文本并发冲突（保留本机 / 采用远端 / 两份都保留）。 */
   async resolveConflict(input: ConfigSyncResolveConflictInput): Promise<ConfigSyncState> {
+    // Pin the choice before account lookup or the manager queue can yield to a save.
+    const pluginChoiceCurrent = this.deps.adapter.capturePluginVersions?.() ?? null
     const acct = await this.current()
     const manager = await this.requireManager(acct)
-    await manager.resolveConflict(input.id, input.strategy)
+    await manager.resolveConflict(input.id, input.strategy, undefined, pluginChoiceCurrent)
     this.planAutoSync(AUTO_SYNC_AFTER_CONFLICT_MS)
     return this.emitChanged(acct)
   }

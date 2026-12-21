@@ -8,7 +8,7 @@ import { profileBindings } from '../agent-host/plugins/profile-policy'
 import { MarketKeys, marketKeysFile } from './market-keys'
 import { FakeSyncGateway } from './sync/fake-gateway'
 import { DesktopLocalSyncAdapter } from './sync/local-adapter'
-import { manager, pair, removeDevices, type TestDevice } from './sync/test-devices'
+import { manager, pair, removeDevices, service, type TestDevice } from './sync/test-devices'
 import { PluginProfiles } from './plugin-profiles'
 import type { IdentityCipher } from './remote-identity'
 
@@ -168,6 +168,8 @@ async function syncedDevices() {
       cipher,
       sync,
       adapter,
+      openService: () =>
+        service(device, gateway, { id: 'acc' }, { adapter, getDeviceId: () => id }),
       reopenSync: () => manager(device, gateway, id, { adapter, enabledDomains: ['secrets'] }),
     }
   }
@@ -177,10 +179,23 @@ async function syncedDevices() {
   return { left, right }
 }
 
-function queueEditBeforeSync(keys: MarketKeys) {
+async function remoteDeletionConflict() {
+  const { left, right } = await syncedDevices()
+  await left.keys.setPluginSecret(pluginId, 'token', 'classic')
+  await left.sync.sync()
+  await right.sync.sync()
+  await left.keys.setPluginSecret(pluginId, 'token', null)
+  await right.save('original')
+  await left.sync.sync()
+  const { conflicts } = await right.sync.sync()
+  expect(conflicts).toHaveLength(1)
+  return { right, id: conflicts[0]!.id }
+}
+
+function queueEditBeforeSync(keys: MarketKeys, token = 'just-saved') {
   const apply = keys.applySyncSecrets.bind(keys)
   return vi.spyOn(keys, 'applySyncSecrets').mockImplementationOnce(async (...args) => {
-    const pending = keys.setPluginSecret(pluginId, 'token', 'just-saved')
+    const pending = keys.setPluginSecret(pluginId, 'token', token)
     await apply(...args)
     await pending
   })
@@ -269,6 +284,90 @@ describe('synced profile fields', () => {
     },
   )
 
+  it('rejects a changed plugin after choosing remote deletion while the service loads', async () => {
+    const { right, id } = await remoteDeletionConflict()
+    const sync = right.openService()
+    try {
+      await sync.setDomainEnabled('secrets', true)
+      const choice = sync.resolveConflict({ id, strategy: 'remote' })
+      // A clear becomes visible before the service has finished loading the manager.
+      const edit = right.keys.setPluginSecret(pluginId, 'token', null)
+      await Promise.all([edit, expect(choice).rejects.toThrow(/plugin/i)])
+    } finally {
+      sync.stop()
+    }
+    expect(await (await right.restart()).use()).toBe('original')
+    expect(await right.reopenSync().listConflicts()).toMatchObject([{ id }])
+  })
+
+  it('keeps a field saved after choosing remote deletion but before the local read', async () => {
+    const { right, id } = await remoteDeletionConflict()
+    const read = right.adapter.readLocalInput.bind(right.adapter)
+    const blocked = vi
+      .spyOn(right.adapter, 'readLocalInput')
+      .mockImplementationOnce(async (...args) => {
+        await right.save('just-saved', 'other')
+        expect(await (await right.restart()).use('other')).toBe('just-saved')
+        return read(...args)
+      })
+    try {
+      await expect(right.sync.resolveConflict(id, 'remote')).rejects.toThrow(/plugin/i)
+      expect(blocked).toHaveBeenCalled()
+    } finally {
+      blocked.mockRestore()
+    }
+    const reopened = await right.restart()
+    expect(await reopened.use()).toBe('original')
+    expect(await reopened.use('other')).toBe('just-saved')
+    const resumed = right.reopenSync()
+    expect(await resumed.listConflicts()).toMatchObject([{ id }])
+    await resumed.resolveConflict(id, 'remote')
+    expect((await right.restart()).snapshot()[pluginId]).toBeUndefined()
+    expect(await right.reopenSync().listConflicts()).toHaveLength(0)
+  })
+
+  it.each(['first import', 'update', 'retry'])(
+    'keeps a queued local key during plugin sync (%s)',
+    async (phase) => {
+      const { left, right } = await syncedDevices()
+      if (phase !== 'first import') {
+        await left.keys.setPluginSecret(pluginId, 'token', 'classic')
+        await left.sync.sync()
+        await right.sync.sync()
+      }
+      await left.keys.setPluginSecret(pluginId, 'token', 'cloud')
+      await left.sync.sync()
+      if (phase === 'retry') {
+        const failure = vi
+          .spyOn(right.keys, 'applySyncSecrets')
+          .mockRejectedValueOnce(new Error('unavailable'))
+        try {
+          expect((await right.sync.sync()).conflicts).toHaveLength(0)
+          expect(failure).toHaveBeenCalledTimes(1)
+          expect(right.snapshot()[pluginId]).toEqual({ token: 'classic' })
+        } finally {
+          failure.mockRestore()
+        }
+      }
+      const sync = phase === 'retry' ? right.reopenSync() : right.sync
+      const write = queueEditBeforeSync(right.keys)
+      try {
+        await sync.sync()
+        expect(write).toHaveBeenCalledTimes(1)
+      } finally {
+        write.mockRestore()
+      }
+      expect((await right.restart()).snapshot()[pluginId]).toEqual({ token: 'just-saved' })
+      const resumed = right.reopenSync()
+      const conflicts = await resumed.listConflicts()
+      expect(conflicts).toHaveLength(1)
+      await resumed.resolveConflict(conflicts[0]!.id, 'local')
+      await resumed.sync()
+      await left.sync.sync()
+      expect(left.snapshot()[pluginId]).toEqual({ token: 'just-saved' })
+    },
+  )
+
   it('preserves an edit queued ahead of an incoming plugin deletion', async () => {
     const { left, right } = await syncedDevices()
     await left.keys.setPluginSecret(pluginId, 'token', 'classic')
@@ -286,26 +385,20 @@ describe('synced profile fields', () => {
     expect((await right.restart()).snapshot()[pluginId]).toEqual({ token: 'just-saved' })
   })
 
-  it.each(['a concurrent edit', 'a vault failure', 'a missing result'] as const)(
+  it.each(['a concurrent edit', 'a repeated save', 'a vault failure', 'a missing result'] as const)(
     'keeps a remote deletion open after %s',
     async (cause) => {
-      const { left, right } = await syncedDevices()
-      await left.keys.setPluginSecret(pluginId, 'token', 'classic')
-      await left.sync.sync()
-      await right.sync.sync()
-      await left.keys.setPluginSecret(pluginId, 'token', null)
-      await right.save('first')
-      await left.sync.sync()
-      const { conflicts } = await right.sync.sync()
-      expect(conflicts).toHaveLength(1)
-      const id = conflicts[0]!.id
+      const { right, id } = await remoteDeletionConflict()
       const original = right.snapshot()[pluginId]!
       const write =
         cause === 'a missing result'
           ? vi.spyOn(right.adapter, 'applyRemoteChanges').mockResolvedValueOnce({ upserts: [] })
           : cause === 'a vault failure'
             ? vi.spyOn(right.cipher, 'available').mockResolvedValue(false)
-            : queueEditBeforeSync(right.keys)
+            : queueEditBeforeSync(
+                right.keys,
+                cause === 'a repeated save' ? 'classic' : 'just-saved',
+              )
       try {
         await expect(right.sync.resolveConflict(id, 'remote')).rejects.toThrow(/plugin/i)
       } finally {

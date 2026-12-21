@@ -31,6 +31,8 @@ import { MAX_MARKET_SERVERS } from './settings-schema'
 /** The values of each server's inputs, by server id and input name, for the agent host alone. */
 export type MarketKeyValues = Record<string, Record<string, string>>
 
+export type PluginVersionCheck = (pluginId: string) => boolean
+
 /** The whole store as `host:market-keys` carries it: input values, and OAuth sign-ins by server id. */
 export interface MarketKeysPush {
   values: MarketKeyValues
@@ -868,6 +870,13 @@ export class MarketKeys {
     })
   }
 
+  // Each write replaces the affected plugin's map. Capture its identity before
+  // the conflict ID can be looked up, without copying or exposing credentials.
+  capturePluginVersions(): PluginVersionCheck {
+    const versions = this.contents.pluginSecrets
+    return (id) => !this.readOnly && versions.get(id) === this.contents.pluginSecrets.get(id)
+  }
+
   pluginSecretsForSync(): MarketKeyValues {
     return toObject(this.contents.pluginSecrets)
   }
@@ -1007,6 +1016,7 @@ export class MarketKeys {
     },
     snapshots?: {
       expected?: MarketKeyValues
+      isCurrent?: PluginVersionCheck
       conflicts: Set<string>
     },
   ): Promise<void> {
@@ -1017,9 +1027,8 @@ export class MarketKeys {
       const agentEnv: Keys = new Map(
         Array.from(this.contents.agentEnv, ([k, v]) => [k, new Map(v)]),
       )
-      const pluginSecrets: Keys = new Map(
-        Array.from(this.contents.pluginSecrets, ([k, v]) => [k, new Map(v)]),
-      )
+      // applyNested replaces whole entries. Keep other plugins' versions stable.
+      const pluginSecrets: Keys = new Map(this.contents.pluginSecrets)
       const botWebhookSecrets = new Map(this.contents.botWebhookSecrets)
       const botChannelSecrets: Keys = new Map(
         Array.from(this.contents.botChannelSecrets, ([k, v]) => [k, new Map(v)]),
@@ -1164,6 +1173,7 @@ export class MarketKeys {
           const snapshot = expected?.[id]
           if (
             matches &&
+            (!snapshots.isCurrent || snapshots.isCurrent(id)) &&
             (!snapshot || isDeepStrictEqual(Object.fromEntries(before ?? []), snapshot))
           )
             continue
