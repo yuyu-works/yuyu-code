@@ -691,7 +691,7 @@ test('LiveSessions.answerExtensionChange sends exact RPC params and handles host
   assert.equal(alreadyErr?.error?.reason, 'already_answered');
   assert.deepEqual(
     classifyExtensionChangeError(alreadyErr?.error?.code, alreadyErr?.error?.reason, alreadyErr?.error?.message),
-    { kind: 'already_answered', message: 'Already answered' },
+    { kind: 'already_answered', code: 'not_found', reason: 'already_answered', message: 'Already answered' },
   );
 
   const declineReq = client.answerExtensionChange('session-1', 'ext-1', 'decline');
@@ -710,7 +710,7 @@ test('LiveSessions.answerExtensionChange sends exact RPC params and handles host
   });
   assert.deepEqual(
     classifyExtensionChangeError(failErr?.error?.code, failErr?.error?.reason, failErr?.error?.message),
-    { kind: 'failed', message: 'Host timed out' },
+    { kind: 'failed', code: 'internal', message: 'Host timed out' },
   );
 });
 
@@ -1105,7 +1105,275 @@ test('YuyuExtensionChangeText formats EN and ZH preview rows, guards empty sourc
     { label: 'Plugin', value: 'Lint · Off → On' },
     { label: 'Skill', value: 'Deploy · Agents · All → Claude' },
   ]);
+  assert.deepEqual(extensionChangePreviewRows(switchEntry, 'zh-CN'), [
+    { label: '插件', value: 'Lint · 关闭 → 开启' },
+    { label: '技能', value: 'Deploy · 智能体 · All → Claude' },
+  ]);
+  const skillInstallEntry = parseExtensionChangeEntry(validInstallWire({
+    kind: 'skill',
+    title: 'Deploy',
+    agents: 'all',
+  }));
+  assert.ok(skillInstallEntry);
+  assert.equal(
+    extensionChangePreviewRows(skillInstallEntry, 'zh-CN').find((r) => r.label === '智能体')?.value,
+    '所有智能体',
+  );
   const failedState = resolveExtensionChangeCardState(switchEntry);
   assert.equal(extensionChangeStatusLabel(failedState, 'zh-CN'), '失败');
   assert.equal(extensionChangeSettledLineText(switchEntry, failedState, 'zh-CN'), '失败 · Extension locked');
+});
+
+// ---------------------------------------------------------------------------
+// Incremental review Blocking #1: Older-host unknown_method / method_not_found
+// degradation and structured RPC error code/reason propagation
+// ---------------------------------------------------------------------------
+
+test('Incremental Blocking #1: older-host unknown_method/method_not_found preserves error code, disables retry, and renders localized guidance', async (t) => {
+  const h = createAppStoreHarness();
+  t.after(() => h.store.closeConnections());
+
+  await h.store.openSession(h.fullSessionId);
+
+  const entry = parseExtensionChangeEntry(validInstallWire({}, { id: 'ext-1' }));
+  assert.ok(entry);
+
+  for (const methodCode of ['unknown_method', 'method_not_found']) {
+    h.setRpcHandler((req, client) => {
+      if (req.method === 'market.answerExtensionChange') {
+        client.receive({
+          type: 'error',
+          id: req.id,
+          error: {
+            code: methodCode,
+            message: 'Unknown method "market.answerExtensionChange"',
+          },
+        });
+        return true;
+      }
+      return false;
+    });
+
+    const outcome = await h.store.answerExtensionChange(h.fullSessionId, 'ext-1', 'confirm');
+    assert.equal(outcome.kind, 'failed');
+    assert.equal(outcome.code, methodCode, `outcome must preserve ${methodCode}`);
+
+    const submitting = beginExtensionChangeAnswer(entry, createExtensionChangeAnswerState(), 'confirm');
+    const failedAnswer = applyExtensionChangeRpcOutcome(submitting, outcome);
+    assert.equal(failedAnswer.errorCode, methodCode);
+
+    const cardState = resolveExtensionChangeCardState(entry, failedAnswer);
+    assert.equal(cardState.kind, 'failed_retry');
+    assert.equal(cardState.errorCode, methodCode);
+    assert.equal(cardState.canRetry, false, `${methodCode} must disable futile Retry action`);
+
+    const enText = extensionChangeErrorText(
+      cardState.offline,
+      cardState.errorMessage,
+      'en',
+      cardState.errorCode,
+      cardState.errorReason,
+    );
+    const zhText = extensionChangeErrorText(
+      cardState.offline,
+      cardState.errorMessage,
+      'zh-CN',
+      cardState.errorCode,
+      cardState.errorReason,
+    );
+    assert.equal(enText, "This computer can't do this yet. Update Yuyu Code on it, then try again.");
+    assert.equal(zhText, '此电脑暂不支持此操作，请先更新上面的鱼鱼 Code 后再试。');
+    assert.doesNotMatch(enText, /Unknown method/);
+    assert.doesNotMatch(zhText, /Unknown method/);
+  }
+
+  // Transient structured RPC errors (e.g., timeout) preserve code/reason and stay retryable
+  const timeoutOutcome = classifyExtensionChangeError('timeout', 'timeout', 'Timed out');
+  assert.equal(timeoutOutcome.kind, 'failed');
+  assert.equal(timeoutOutcome.code, 'timeout');
+  assert.equal(timeoutOutcome.reason, 'timeout');
+  const timeoutAnswer = applyExtensionChangeRpcOutcome(
+    beginExtensionChangeAnswer(entry, createExtensionChangeAnswerState(), 'decline'),
+    timeoutOutcome,
+  );
+  const timeoutCard = resolveExtensionChangeCardState(entry, timeoutAnswer);
+  assert.equal(timeoutCard.canRetry, true);
+  assert.equal(timeoutCard.errorCode, 'timeout');
+  assert.equal(timeoutCard.errorReason, 'timeout');
+  assert.equal(
+    extensionChangeErrorText(
+      timeoutCard.offline,
+      timeoutCard.errorMessage,
+      'zh-CN',
+      timeoutCard.errorCode,
+      timeoutCard.errorReason,
+    ),
+    '请求超时，请重试。',
+  );
+
+  // ArkUI cards & dock must pass errorCode/errorReason into extensionChangeErrorText and classify HostCallError
+  const cardsSource = readEntryFile('components/ExtensionChangeCards.ets');
+  assert.match(cardsSource, /extensionChangeErrorText\(\s*st\.offline,\s*st\.errorMessage,\s*this\.lang,\s*st\.errorCode,\s*st\.errorReason\s*\)/);
+  assert.match(cardsSource, /classifyExtensionChangeError\(/);
+  const dockSource = readEntryFile('components/RequestDock.ets');
+  assert.match(dockSource, /classifyExtensionChangeError\(/);
+});
+
+// ---------------------------------------------------------------------------
+// Incremental review Blocking #2: Dismissed extension_change must not resurface
+// in pendingAsksBySession across reconnect, non-active refresh, or snapshot fallback
+// ---------------------------------------------------------------------------
+
+test('Incremental Blocking #2: dismissed extension_change stays filtered across reconnect, non-active refresh, sessions.requests, and sessions.snapshot fallback', async (t) => {
+  const h = createAppStoreHarness();
+  t.after(() => h.store.closeConnections());
+
+  await h.store.openSession(h.fullSessionId);
+
+  // Host returns already_answered while installation is still finishing (outcome === null && device === undefined)
+  let requestsMode = 'ok';
+  h.setRpcHandler((req, client) => {
+    if (req.method === 'market.answerExtensionChange') {
+      client.receive({
+        type: 'error',
+        id: req.id,
+        error: {
+          code: 'not_found',
+          message: 'Already answered',
+          data: { reason: 'already_answered' },
+        },
+      });
+      return true;
+    }
+    if (req.method === 'sessions.requests') {
+      if (requestsMode === 'unknown_method') {
+        client.receive({
+          type: 'error',
+          id: req.id,
+          error: { code: 'unknown_method', message: 'Unknown method "sessions.requests"' },
+        });
+        return true;
+      }
+      client.receive({
+        type: 'response',
+        id: req.id,
+        result: {
+          entries: [validInstallWire({}, { id: 'ext-1' })],
+          suggestions: [],
+          askedAt: { 'ext-1': 1000 },
+        },
+      });
+      return true;
+    }
+    if (req.method === 'sessions.snapshot') {
+      client.receive({
+        type: 'response',
+        id: req.id,
+        result: {
+          seq: 1,
+          session: summary(),
+          entries: [validInstallWire({}, { id: 'ext-1' })],
+        },
+      });
+      return true;
+    }
+    return false;
+  });
+
+  const already = await h.store.answerExtensionChange(h.fullSessionId, 'ext-1', 'confirm');
+  assert.equal(already.kind, 'already_answered');
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  assert.equal(h.store.isExtensionChangeDismissed(h.fullSessionId, 'ext-1'), true);
+
+  // Case A: Disconnect/reconnect (readySession = null) + bumped readKey (updatedAt changes),
+  // exercising both the non-active/reconnecting memThread branch and sessions.requests branch.
+  const requestsBeforeA = h.rpcCalls.filter((c) => c.method === 'sessions.requests').length;
+  h.store.readySession = null;
+  h.store.sessions = [{ ...h.store.sessions[0], updatedAt: 2000 }];
+  h.store.refreshPendingAsks();
+
+  // Synchronously after memThread derivation: ext-1 must not resurface
+  assert.deepEqual(
+    h.store.pendingAsksBySession[h.fullSessionId]?.requests ?? [],
+    [],
+    'memThread branch while reconnecting must filter dismissed extension_change',
+  );
+  assert.equal(h.store.pendingAsksBySession[h.fullSessionId]?.answeredHere, true);
+
+  // After async sessions.requests completes: ext-1 must still stay filtered with answeredHere === true
+  for (let i = 0; i < 15; i++) await Promise.resolve();
+  assert.equal(
+    h.rpcCalls.filter((c) => c.method === 'sessions.requests').length,
+    requestsBeforeA + 1,
+    'sessions.requests must have executed for Case A',
+  );
+  assert.deepEqual(
+    h.store.pendingAsksBySession[h.fullSessionId]?.requests ?? [],
+    [],
+    'sessions.requests branch must filter dismissed extension_change',
+  );
+  assert.equal(h.store.pendingAsksBySession[h.fullSessionId]?.answeredHere, true);
+
+  // Case B: Viewing Overview/Home (activeSessionId !== s.id) + sessions.requests fails -> sessions.snapshot fallback
+  const snapshotsBeforeB = h.rpcCalls.filter((c) => c.method === 'sessions.snapshot').length;
+  requestsMode = 'unknown_method';
+  h.store.activeSessionId = '';
+  h.store.readySession = null;
+  h.store.sessions = [{ ...h.store.sessions[0], updatedAt: 3000 }];
+  h.store.refreshPendingAsks();
+  for (let i = 0; i < 15; i++) await Promise.resolve();
+  assert.equal(
+    h.rpcCalls.filter((c) => c.method === 'sessions.snapshot').length,
+    snapshotsBeforeB + 1,
+    'sessions.snapshot fallback must have executed for Case B',
+  );
+  assert.deepEqual(
+    h.store.pendingAsksBySession[h.fullSessionId]?.requests ?? [],
+    [],
+    'sessions.snapshot fallback must filter dismissed extension_change',
+  );
+  assert.equal(h.store.pendingAsksBySession[h.fullSessionId]?.answeredHere, true);
+
+  // Case C: Mixed queue ([ext-1 dismissed, ext-2 still waiting]) via sessions.snapshot fallback -> keeps ext-2 only
+  const snapshotsBeforeC = h.rpcCalls.filter((c) => c.method === 'sessions.snapshot').length;
+  h.setRpcHandler((req, client) => {
+    if (req.method === 'sessions.requests') {
+      client.receive({
+        type: 'error',
+        id: req.id,
+        error: { code: 'unknown_method', message: 'Unknown method "sessions.requests"' },
+      });
+      return true;
+    }
+    if (req.method === 'sessions.snapshot') {
+      client.receive({
+        type: 'response',
+        id: req.id,
+        result: {
+          seq: 2,
+          session: summary(),
+          entries: [
+            validInstallWire({}, { id: 'ext-1' }),
+            validInstallWire({ title: 'Other' }, { id: 'ext-2' }),
+          ],
+        },
+      });
+      return true;
+    }
+    return false;
+  });
+  h.store.sessions = [{ ...h.store.sessions[0], updatedAt: 4000, pendingRequestCount: 2 }];
+  h.store.refreshPendingAsks();
+  for (let i = 0; i < 15; i++) await Promise.resolve();
+  assert.equal(
+    h.rpcCalls.filter((c) => c.method === 'sessions.snapshot').length,
+    snapshotsBeforeC + 1,
+    'sessions.snapshot fallback must have executed for Case C',
+  );
+  assert.deepEqual(
+    (h.store.pendingAsksBySession[h.fullSessionId]?.requests ?? []).map((r) => r.entryId),
+    ['ext-2'],
+    'dismissed ext-1 must stay filtered while live ext-2 remains visible',
+  );
+  assert.equal(h.store.pendingAsksBySession[h.fullSessionId]?.answeredHere, false);
 });

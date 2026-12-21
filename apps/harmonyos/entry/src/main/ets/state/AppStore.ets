@@ -2045,12 +2045,7 @@ export class AppStore {
       if (memThread !== undefined && (s.id === this.activeSessionId && this.readySession === s.id)) {
         const rawMemReqs = waitingOpenRequests(memThread.entries, this.workflowSuggestionsFor(s.id));
         const liveAnswered = current?.readKey === readKey ? current.answeredRequestIds : undefined;
-        const dismissedExt = this.dismissedExtensionChangesFor(s.id);
-        const memReqs = rawMemReqs.filter((r: OpenRequest): boolean => {
-          if (liveAnswered !== undefined && liveAnswered.includes(r.id)) return false;
-          if (r.kind === 'extension_change' && dismissedExt.includes(r.entryId)) return false;
-          return true;
-        });
+        const memReqs = this.filterPendingRequests(rawMemReqs, liveAnswered, this.dismissedExtensionChangesFor(s.id));
         this.setPendingAskState(s.id, {
           requests: memReqs,
           askedAt: s.updatedAt,
@@ -2063,14 +2058,16 @@ export class AppStore {
         continue;
       }
       if (memThread !== undefined && (current === undefined || current.requests.length === 0)) {
-        const memReqs = waitingOpenRequests(memThread.entries, this.workflowSuggestionsFor(s.id));
-        if (memReqs.length > 0) {
+        const rawMemReqs = waitingOpenRequests(memThread.entries, this.workflowSuggestionsFor(s.id));
+        if (rawMemReqs.length > 0) {
+          const liveAnswered = current?.readKey === readKey ? current.answeredRequestIds : undefined;
+          const memReqs = this.filterPendingRequests(rawMemReqs, liveAnswered, this.dismissedExtensionChangesFor(s.id));
           this.setPendingAskState(s.id, {
             requests: memReqs,
             askedAt: s.updatedAt,
             askedAtByEntry: current?.askedAtByEntry,
-            answeredHere: false,
-            answeredRequestIds: current?.readKey === readKey ? current.answeredRequestIds : undefined,
+            answeredHere: memReqs.length === 0,
+            answeredRequestIds: liveAnswered,
             loading: false,
             readKey,
           });
@@ -2116,78 +2113,76 @@ export class AppStore {
       readKey,
     });
     try {
-      const res = await client.call(client.wire.sessionRequests(rawId));
-      const payload = res.sessionRequests;
-      if (payload !== undefined) {
-        const reqs = waitingOpenRequests(payload.entries, payload.suggestions);
-        if (payload.suggestions.length > 0) {
-          this.workflowSuggestionsBySession = recordSet(this.workflowSuggestionsBySession, fullId, payload.suggestions);
-        }
-        let latestAskedAt: number = session.updatedAt;
-        const askedKeys = Object.keys(payload.askedAt);
-        for (let k = 0; k < askedKeys.length; k++) {
-          const ts = payload.askedAt[askedKeys[k]];
-          if (ts > latestAskedAt || k === 0) {
-            latestAskedAt = ts;
+      try {
+        const res = await client.call(client.wire.sessionRequests(rawId));
+        const payload = res.sessionRequests;
+        if (payload !== undefined) {
+          const reqs = waitingOpenRequests(payload.entries, payload.suggestions);
+          if (payload.suggestions.length > 0) {
+            this.workflowSuggestionsBySession = recordSet(this.workflowSuggestionsBySession, fullId, payload.suggestions);
           }
+          let latestAskedAt: number = session.updatedAt;
+          const askedKeys = Object.keys(payload.askedAt);
+          for (let k = 0; k < askedKeys.length; k++) {
+            const ts = payload.askedAt[askedKeys[k]];
+            if (ts > latestAskedAt || k === 0) {
+              latestAskedAt = ts;
+            }
+          }
+          const livePrev = this.pendingAsksBySession[fullId];
+          const liveAnswered = livePrev !== undefined && livePrev.readKey === readKey
+            ? livePrev.answeredRequestIds
+            : undefined;
+          const filteredReqs = this.filterPendingRequests(reqs, liveAnswered, this.dismissedExtensionChangesFor(fullId));
+          this.setPendingAskState(fullId, {
+            requests: filteredReqs,
+            askedAt: latestAskedAt,
+            askedAtByEntry: payload.askedAt,
+            answeredHere: reqs.length > 0 && filteredReqs.length === 0,
+            answeredRequestIds: liveAnswered,
+            loading: false,
+            readKey,
+          });
+          return;
         }
-        const livePrev = this.pendingAsksBySession[fullId];
-        const liveAnswered = livePrev !== undefined && livePrev.readKey === readKey
-          ? livePrev.answeredRequestIds
-          : undefined;
-        const filteredReqs = liveAnswered !== undefined && liveAnswered.length > 0
-          ? reqs.filter((r: OpenRequest): boolean => !liveAnswered.includes(r.id))
-          : reqs;
-        this.setPendingAskState(fullId, {
-          requests: filteredReqs,
-          askedAt: latestAskedAt,
-          askedAtByEntry: payload.askedAt,
-          answeredHere: reqs.length > 0 && filteredReqs.length === 0,
-          answeredRequestIds: liveAnswered,
-          loading: false,
-          readKey,
-        });
-        return;
+      } catch (error) {
+        if (!this.isMethodUnavailable(error as Error)) {
+          // Fall through to snapshot fallback if host failed or is older.
+        }
       }
-    } catch (error) {
-      if (!this.isMethodUnavailable(error as Error)) {
-        // Fall through to snapshot fallback if host failed or is older.
-      }
-    }
-    try {
-      const snap = await client.call(client.wire.snapshotSession(rawId));
-      const thread = snap.thread;
-      if (thread !== undefined) {
-        const reqs = waitingOpenRequests(thread.entries, this.workflowSuggestionsFor(fullId));
-        const livePrev = this.pendingAsksBySession[fullId];
-        const liveAnswered = livePrev !== undefined && livePrev.readKey === readKey
-          ? livePrev.answeredRequestIds
-          : undefined;
-        const filteredReqs = liveAnswered !== undefined && liveAnswered.length > 0
-          ? reqs.filter((r: OpenRequest): boolean => !liveAnswered.includes(r.id))
-          : reqs;
+      try {
+        const snap = await client.call(client.wire.snapshotSession(rawId));
+        const thread = snap.thread;
+        if (thread !== undefined) {
+          const reqs = waitingOpenRequests(thread.entries, this.workflowSuggestionsFor(fullId));
+          const livePrev = this.pendingAsksBySession[fullId];
+          const liveAnswered = livePrev !== undefined && livePrev.readKey === readKey
+            ? livePrev.answeredRequestIds
+            : undefined;
+          const filteredReqs = this.filterPendingRequests(reqs, liveAnswered, this.dismissedExtensionChangesFor(fullId));
+          this.setPendingAskState(fullId, {
+            requests: filteredReqs,
+            askedAt: session.updatedAt,
+            askedAtByEntry: livePrev?.askedAtByEntry,
+            answeredHere: reqs.length > 0 && filteredReqs.length === 0,
+            answeredRequestIds: liveAnswered,
+            loading: false,
+            readKey,
+          });
+        }
+      } catch (err) {
+        const latest = this.pendingAsksBySession[fullId];
         this.setPendingAskState(fullId, {
-          requests: filteredReqs,
-          askedAt: session.updatedAt,
-          askedAtByEntry: livePrev?.askedAtByEntry,
-          answeredHere: reqs.length > 0 && filteredReqs.length === 0,
-          answeredRequestIds: liveAnswered,
+          requests: latest?.requests ?? [],
+          askedAt: latest?.askedAt ?? session.updatedAt,
+          askedAtByEntry: latest?.askedAtByEntry,
+          answeredHere: false,
+          answeredRequestIds: latest?.answeredRequestIds,
           loading: false,
+          failure: (err as Error).message,
           readKey,
         });
       }
-    } catch (err) {
-      const latest = this.pendingAsksBySession[fullId];
-      this.setPendingAskState(fullId, {
-        requests: latest?.requests ?? [],
-        askedAt: latest?.askedAt ?? session.updatedAt,
-        askedAtByEntry: latest?.askedAtByEntry,
-        answeredHere: false,
-        answeredRequestIds: latest?.answeredRequestIds,
-        loading: false,
-        failure: (err as Error).message,
-        readKey,
-      });
     } finally {
       this.pendingAskInFlight.delete(fullId);
       if (this.pendingAskNeedsDrain) {
@@ -2222,6 +2217,21 @@ export class AppStore {
       answeredRequestIds: nextAnsweredIds,
       loading: false,
       readKey: prev !== undefined && prev.readKey.length > 0 ? prev.readKey : fallbackKey,
+    });
+  }
+
+  private filterPendingRequests(
+    raw: ReadonlyArray<OpenRequest>,
+    liveAnswered: ReadonlyArray<string> | undefined,
+    dismissedExt: ReadonlyArray<string>,
+  ): OpenRequest[] {
+    if ((liveAnswered === undefined || liveAnswered.length === 0) && dismissedExt.length === 0) {
+      return raw.slice();
+    }
+    return raw.filter((r: OpenRequest): boolean => {
+      if (liveAnswered !== undefined && liveAnswered.includes(r.id)) return false;
+      if (r.kind === 'extension_change' && dismissedExt.includes(r.entryId)) return false;
+      return true;
     });
   }
 

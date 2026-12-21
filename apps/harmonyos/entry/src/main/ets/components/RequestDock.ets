@@ -9,6 +9,7 @@ import {
   botGrantLevelsUpTo,
   botTargetAccessRequestedLevel,
   canSubmitExtensionChangeAnswer,
+  classifyExtensionChangeError,
   createExtensionChangeAnswerState,
   decisionEntryOf,
   describeFileAccessPath,
@@ -46,7 +47,6 @@ import type {
   ExtensionChangeAnswerState,
   ExtensionChangeDecision,
   ExtensionChangeEntry,
-  ExtensionChangeRpcOutcome,
   FileAccessEntry,
   HostRequestEntry,
   MarketPublishEntry,
@@ -74,6 +74,7 @@ import type {
 } from '@yuyu/kit';
 import { common } from '@kit.AbilityKit';
 import type { AppStore } from '../state/AppStore';
+import { HostCallError } from '../state/HostSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { botStrings } from '../theme/BotStrings';
@@ -871,12 +872,10 @@ export struct RequestDock {
         this.onAnswered();
       }
     } catch (err) {
+      const hostErr = err instanceof HostCallError ? err : undefined;
       const msg = err instanceof Error ? err.message : '';
       if (this.requests.some((r: OpenRequest): boolean => r.id === reqId)) {
-        const failed: ExtensionChangeRpcOutcome = {
-          kind: 'failed',
-          message: msg.length > 0 ? msg : undefined,
-        };
+        const failed = classifyExtensionChangeError(hostErr?.code, hostErr?.reason, msg);
         const latest = this.extAnswerStateFor(reqId);
         this.extAnswerStates = withExtensionChangeAnswerState(
           this.extAnswerStates,

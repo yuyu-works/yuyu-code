@@ -5,6 +5,7 @@ import {
   applyExtensionChangeRpcOutcome,
   beginExtensionChangeAnswer,
   canSubmitExtensionChangeAnswer,
+  classifyExtensionChangeError,
   createExtensionChangeAnswerState,
   resolveExtensionChangeCardState,
 } from '@yuyu/kit';
@@ -15,6 +16,7 @@ import type {
   ExtensionChangeEntry,
   ExtensionChangeRpcOutcome,
 } from '@yuyu/kit';
+import { HostCallError } from '../state/HostSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
@@ -140,7 +142,7 @@ export struct ExtensionChangeCard {
 
   private errorMessageText(): string {
     const st = this.cardState();
-    return extensionChangeErrorText(st.offline, st.errorMessage, this.lang);
+    return extensionChangeErrorText(st.offline, st.errorMessage, this.lang, st.errorCode, st.errorReason);
   }
 
   private retryDecision(): ExtensionChangeDecision | undefined {
@@ -173,12 +175,10 @@ export struct ExtensionChangeCard {
         this.answerState = applyExtensionChangeRpcOutcome(this.answerState, outcome);
       }
     } catch (err) {
+      const hostErr = err instanceof HostCallError ? err : undefined;
       const msg = err instanceof Error ? err.message : '';
       if (this.entry.id === entryId) {
-        const failed: ExtensionChangeRpcOutcome = {
-          kind: 'failed',
-          message: msg.length > 0 ? msg : undefined,
-        };
+        const failed = classifyExtensionChangeError(hostErr?.code, hostErr?.reason, msg);
         this.answerState = applyExtensionChangeRpcOutcome(this.answerState, failed);
       }
     }
@@ -237,19 +237,7 @@ export struct ExtensionChangeCard {
         .width('100%')
         .padding(12);
 
-        if (this.cardState().kind === 'already_answered') {
-          Divider().color(this.palette.line).strokeWidth(0.5);
-          Row({ space: 6 }) {
-            YuyuIcon({ icon: 'info', iconSize: 13, tint: this.palette.ink3 });
-            Text(extensionChangeAlreadyAnsweredText(this.lang))
-              .fontSize(scaledFont(12.5, this.textSizeIndex))
-              .fontColor(this.palette.ink3)
-              .layoutWeight(1);
-          }
-          .width('100%')
-          .padding({ left: 12, right: 12, top: 8, bottom: 9 })
-          .alignItems(VerticalAlign.Center);
-        } else if (this.cardState().kind === 'approved_pending') {
+        if (this.cardState().kind === 'approved_pending') {
           Divider().color(this.palette.line).strokeWidth(0.5);
           Row({ space: 7 }) {
             TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 13 });
@@ -284,6 +272,7 @@ export struct ExtensionChangeCard {
                     .fontSize(scaledFont(12.5, this.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.control)
+                    .opacity(this.online ? 1 : 0.45)
                     .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                     .borderRadius(8)
                     .backgroundColor(this.palette.controlTint)
@@ -385,7 +374,7 @@ export struct ExtensionChangeDock {
 
   private errorMessageText(): string {
     const st = this.cardState();
-    return extensionChangeErrorText(st.offline, st.errorMessage, this.lang);
+    return extensionChangeErrorText(st.offline, st.errorMessage, this.lang, st.errorCode, st.errorReason);
   }
 
   private retryDecision(): ExtensionChangeDecision | undefined {
@@ -458,6 +447,7 @@ export struct ExtensionChangeDock {
                 .fontSize(scaledFont(12.5, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.control)
+                .opacity(this.online && !this.dockBusy && this.cardState().interactive ? 1 : 0.45)
                 .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                 .borderRadius(8)
                 .backgroundColor(this.palette.controlTint)

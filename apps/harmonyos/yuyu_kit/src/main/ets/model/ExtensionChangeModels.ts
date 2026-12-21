@@ -81,6 +81,8 @@ export type ExtensionChangeRpcOutcomeKind = 'ok' | 'already_answered' | 'failed'
 export interface ExtensionChangeRpcOutcome {
   kind: ExtensionChangeRpcOutcomeKind;
   offline?: boolean;
+  code?: string;
+  reason?: string;
   message?: string;
 }
 
@@ -95,6 +97,8 @@ export interface ExtensionChangeAnswerState {
   phase: ExtensionChangeAnswerPhase;
   decision?: ExtensionChangeDecision;
   offline?: boolean;
+  errorCode?: string;
+  errorReason?: string;
   errorMessage?: string;
 }
 
@@ -126,6 +130,8 @@ export interface ExtensionChangeCardState {
   tone: ExtensionChangeCardTone;
   decision?: ExtensionChangeDecision;
   offline?: boolean;
+  errorCode?: string;
+  errorReason?: string;
   errorMessage?: string;
   outcomeMessage?: string;
   rawOutcomeKind?: string;
@@ -515,16 +521,27 @@ export function extensionChangeWaits(entry: ExtensionChangeEntry): boolean {
   return entry.outcome === undefined && entry.device === undefined;
 }
 
+export function isUnsupportedExtensionChangeMethodCode(code?: string): boolean {
+  return code === 'unknown_method' || code === 'method_not_found';
+}
+
 export function classifyExtensionChangeError(
   code?: string,
   reason?: string,
   message?: string,
 ): ExtensionChangeRpcOutcome {
+  const cleanCode = code !== undefined && code.length > 0 ? code : undefined;
+  const cleanReason = reason !== undefined && reason.length > 0 ? reason : undefined;
   const cleanMsg = message !== undefined && message.length > 0 ? message : undefined;
-  if (reason === 'already_answered' || code === 'not_found') {
-    return { kind: 'already_answered', message: cleanMsg };
-  }
-  return { kind: 'failed', message: cleanMsg };
+  const kind: ExtensionChangeRpcOutcomeKind =
+    cleanReason === 'already_answered' || cleanCode === 'not_found'
+      ? 'already_answered'
+      : 'failed';
+  const outcome: ExtensionChangeRpcOutcome = { kind };
+  if (cleanCode !== undefined) outcome.code = cleanCode;
+  if (cleanReason !== undefined) outcome.reason = cleanReason;
+  if (cleanMsg !== undefined) outcome.message = cleanMsg;
+  return outcome;
 }
 
 export type ExtensionChangeAnswerMap = Record<string, ExtensionChangeAnswerState>;
@@ -601,6 +618,8 @@ export function applyExtensionChangeRpcOutcome(
     phase: 'failed',
     decision: state.decision,
     offline: outcome.offline,
+    errorCode: outcome.code,
+    errorReason: outcome.reason,
     errorMessage: outcome.message,
   };
 }
@@ -771,15 +790,18 @@ export function resolveExtensionChangeCardState(
     };
   }
   if (phase === 'failed') {
+    const unsupportedMethod = isUnsupportedExtensionChangeMethodCode(answer?.errorCode);
     return {
       kind: 'failed_retry',
       settled: false,
       interactive: true,
       busy: false,
-      canRetry: answer?.decision !== undefined,
+      canRetry: answer?.decision !== undefined && !unsupportedMethod,
       tone: 'danger',
       decision: answer?.decision,
       offline: answer?.offline,
+      errorCode: answer?.errorCode,
+      errorReason: answer?.errorReason,
       errorMessage: answer?.errorMessage,
     };
   }
