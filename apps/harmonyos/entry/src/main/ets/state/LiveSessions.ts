@@ -11,9 +11,9 @@ import type {
   CloudflareConnectionResult, ComputerAppChoice, ComputerUseStatus, ConfigChoice,
   ContentRefItem, ControlAskAnswer, DelegatedDaemon, DeviceAccessChoice, DeviceActivityEntry, DeviceReport,
   DiagnosticsStopRecordingResult, DiffFile, DiffLine, DiscoveryAnswerResult,
-  DiscoveryRequestEvent, ElicitationFormValue, GenUiStateMap, GitHubStarState,
+  DiscoveryRequestEvent, ElicitationFormValue, FromBotInfo, GenUiStateMap, GitHubStarState,
   GitPanelChanges, GitPanelStatus, HarnessUninstallPlan, HostDetails, HostDiagnosticsStatus, HostEnvironmentInfo,
-  HostLoad, HostNotificationsPatch, HostNotificationsState, HostPairingLinkState, HostRemoteOverview,
+  HostInboxStatus, HostLoad, HostNotificationsPatch, HostNotificationsState, HostPairingLinkState, HostRemoteOverview,
   HostSettings, HostSettingsPatch, HostUpdateStatus, IdleReleaseState, ImageBlobRef, ImportableSession,
   ImportableSessions, InstalledYuyuPlugin, LastRequest, LastTurnInfo, LastTurnLimit, LightAgentChoice,
   MarketPublishDecision, MarketPublishVisibility, McpChangeDecision, MemoryBackendStatusResponse, MemoryDraft, MemoryEntry,
@@ -33,17 +33,17 @@ import type {
   SshAccessDecision, SshAccessLease, SshExecDecision, SshLeaseDurationMinutes, SshRolloutDecision,
   SshVaultSnapshot, StepPick, SubagentEntryInfo, SubmittedReport, SubmittedReportResult, SurfaceAccessChoice, TakeoverEntry,
   TaskStartInput, TaskSummary, TaskViewSummary, ThreadEntry, ToolContentDigest, ToolInputDigest, ToolKind, ToolStatus,
-  UpdateConfirmationAction, UpdateOwnRelayInput, WorkflowEntry, WorkflowFile, WorkflowRefresh, WorkflowSettings, WorkflowSuggestionItem, WorkflowSuggestionReply,
+  UpdateConfirmationAction, UpdateOwnRelayInput, UserForwardsStatus, WorkflowEntry, WorkflowFile, WorkflowRefresh, WorkflowSettings, WorkflowSuggestionItem, WorkflowSuggestionReply,
   WorktreeFailure, WorktreeInspection,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import {
   buildAgentInboxAnswerParams, buildAgentInboxArchiveReportsParams, buildAgentInboxIdParams,
   buildAgentInboxLaterParams, buildAgentInboxListParams, buildAgentInboxMarkReadParams,
-  DEFAULT_WORKTREE_BRANCH_TEMPLATE, encodeProjectIcon, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
+  botRoutineTitle, DEFAULT_WORKTREE_BRANCH_TEMPLATE, encodeProjectIcon, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
   parseAgentInboxItemResult, parseAgentInboxListResult, parsePermissionRisk, parseProjectIcon,
   parseSessionBrowserTabs, parseSshBuiltInTool, registerDecisionEntry, registerKettuEvent, registerSessionContinuesAt,
   registerSessionSwarm, registerStepCheckData, registerSwarmReceiptEntry, registerUnknownEntryKind,
-  sessionSwarmOf, stepCheckKindOfTitle, unknownEntryMarker,
+  sanitizeOutlineEntries, sessionSwarmOf, stepCheckKindOfTitle, unknownEntryMarker,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import {
   MAX_DISCOVERY_DEVICE_NAME_LENGTH,
@@ -120,6 +120,7 @@ import type { MediaReadResult } from './MediaProtocol';
 import {
   encodeSessionProviderView, parsePendingSessionProvider, parseSessionProviderSwitchResult, parseSessionProviderView,
 } from './ProvidersProtocol';
+import { parseForwardsChangedEvent, parseInboxChangedEvent } from './RemoteFilesSyncProtocol';
 import { messageContent, OptimisticSend } from './OptimisticSend';
 import type { OptimisticReceipt } from './OptimisticSend';
 
@@ -581,6 +582,8 @@ export interface LiveSessionUpdate {
   answerDiscoveryResult?: DiscoveryAnswerResult;
   remoteChanged?: Object | null;
   settingsChanged?: Object | null;
+  forwardsStatus?: UserForwardsStatus;
+  inboxStatus?: HostInboxStatus;
   // HM-6 wire protocol upgrades & Host Admin Suite
   sessionBlob?: { hash: string; mimeType: string; dataUrl: string };
   hydratedEntry?: ThreadEntry;
@@ -1705,6 +1708,20 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
     const fromSessionTitle = text(fromObj?.title) || undefined;
     const fromSessionReport = fromObj?.report === true ? true : undefined;
     const fromSessionEnded = parseFromSessionEnded(fromObj);
+    const fromBotObj = optionalObject(fromObj?.bot);
+    const fromBot: FromBotInfo | undefined = fromBotObj !== undefined
+      ? { id: text(fromBotObj.id), name: text(fromBotObj.name) }
+      : undefined;
+    let singleTextPart: boolean | undefined;
+    if (Array.isArray(raw.content)) {
+      const nonAttachments: unknown[] = [];
+      for (let i = 0; i < raw.content.length; i++) {
+        const part = optionalObject(raw.content[i]);
+        if (part?.type === 'ref' && optionalObject(part.ref)?.kind === 'attachment') continue;
+        nonAttachments.push(raw.content[i]);
+      }
+      singleTextPart = nonAttachments.length === 1 && optionalObject(nonAttachments[0])?.type === 'text';
+    }
     const blobs = imageBlobRefs(raw.content);
     const bodyText = contentText(raw.content);
     const kettuEv = parseFromKettuEvent(raw, bodyText);
@@ -1721,6 +1738,8 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
       fromSessionTitle,
       fromSessionReport,
       fromSessionEnded,
+      fromBot,
+      singleTextPart,
       kettu: raw.kettu === true ? true : undefined,
       kettuEvent: kettuEv,
       images: imageSources(raw.content),
@@ -4215,6 +4234,18 @@ export class LiveSessions {
           remoteOverview: parseHostRemoteOverview(rawRemote),
         };
       }
+      if (event.type === 'forwards.changed') {
+        const forwardsStatus = parseForwardsChangedEvent(event);
+        return forwardsStatus !== undefined
+          ? { forwardsStatus, hostEvent: { type: 'forwards.changed', raw: event as Object } }
+          : {};
+      }
+      if (event.type === 'inbox.changed') {
+        const inboxStatus = parseInboxChangedEvent(event);
+        return inboxStatus !== undefined
+          ? { inboxStatus, hostEvent: { type: 'inbox.changed', raw: event as Object } }
+          : {};
+      }
       if (event.type === 'settings.changed') {
         const rawSettings = event.settings ?? event;
         const settingsObj = optionalObject(rawSettings);
@@ -4707,7 +4738,24 @@ export class LiveSessions {
           title: text(row.title) || undefined,
         });
       }
-      return { outlineEntries: list };
+      const sid = text(request.params?.sessionId);
+      const wireThread = sid.length > 0 ? this.threads.get(sid) : undefined;
+      const summaryRaw = sid.length > 0 ? this.summaries.get(sid) : undefined;
+      const rawSession = wireThread?.session ?? summaryRaw;
+      const rawOrigin = text(rawSession?.origin);
+      const origin: SessionOrigin | undefined =
+        rawOrigin === 'user' || rawOrigin === 'subagent' || rawOrigin === 'routine' ||
+        rawOrigin === 'task' || rawOrigin === 'bot_main' || rawOrigin === 'bot_work'
+          ? rawOrigin : (rawOrigin.length > 0 ? 'unknown' : undefined);
+      const bot = parseBotSessionRef(wireThread?.session?.bot ?? summaryRaw?.bot);
+      const hasOlder = wireThread !== undefined ? wireThread.older !== undefined : false;
+      let firstEntry: ThreadEntry | undefined;
+      if (wireThread !== undefined && !hasOlder && wireThread.entries.length > 0) {
+        const rawFirst = wireThread.entries[0];
+        const cached = this.mapped.get(rawFirst);
+        firstEntry = cached !== undefined ? (cached ?? undefined) : (mapEntry(rawFirst, sid) ?? undefined);
+      }
+      return { outlineEntries: sanitizeOutlineEntries(list, firstEntry, { origin, bot, hasOlder }) };
     }
     if (request.method === 'files.search') {
       const raw = optionalObject(result);
@@ -5548,6 +5596,7 @@ export class LiveSessions {
       rawOrigin === 'user' || rawOrigin === 'subagent' || rawOrigin === 'routine' ||
       rawOrigin === 'task' || rawOrigin === 'bot_main' || rawOrigin === 'bot_work'
         ? rawOrigin : (rawOrigin.length > 0 ? 'unknown' : undefined);
+    const bot = parseBotSessionRef(raw.session.bot);
     const threadTitle = text(raw.session.title) || undefined;
     const threadAgentId = text(raw.session.agentId) || undefined;
     const threadProjectPath = text(raw.session.projectPath) || undefined;
@@ -5566,7 +5615,7 @@ export class LiveSessions {
       noRewind: raw.session.noRewind === true ? true : undefined,
       rewound: parseSessionRewound(raw.session.rewound),
       heldOutside: raw.session.heldOutside === true,
-      origin, parentId, subagentCanCancel, subagentDescription,
+      origin, bot, parentId, subagentCanCancel, subagentDescription,
       startedAt: number(raw.session.turnStartedAt) || undefined,
       tokensUsed: typeof turnStartUsed === 'number' && used >= turnStartUsed ? used - turnStartUsed : undefined,
       contextPercent: size > 0 ? Math.min(100, Math.max(0, used * 100 / size)) : undefined,
@@ -5721,12 +5770,15 @@ export class LiveSessions {
     const description = text(raw.description).trim() || text(rawSubagent?.description).trim() || undefined;
     const subagentCanCancel = rawSubagent !== undefined && typeof rawSubagent.canCancel === 'boolean'
       ? rawSubagent.canCancel : undefined;
+    const bot = parseBotSessionRef(raw.bot);
     const trimmedTitle = text(raw.title).trim();
     const rawTitle = typeof raw.title === 'string' && trimmedTitle.length > 0 ? raw.title : undefined;
+    const cleanedRoutineTitle = (origin === 'routine' || bot !== undefined) && trimmedTitle.length > 0
+      ? (botRoutineTitle(trimmedTitle) ?? trimmedTitle)
+      : trimmedTitle;
     const title = origin === 'subagent'
       ? (trimmedTitle || description || '')
-      : (trimmedTitle || projectName || agentId);
-    const bot = parseBotSessionRef(raw.bot);
+      : (cleanedRoutineTitle || projectName || agentId);
     const createdAt = optionalNumber(raw.createdAt);
     const archivedAt = optionalNumber(raw.archivedAt);
     const pinnedAt = optionalNumber(raw.pinnedAt);
