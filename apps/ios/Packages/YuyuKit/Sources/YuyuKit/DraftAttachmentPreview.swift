@@ -446,6 +446,7 @@ public enum DraftAttachmentPreviewLoader {
     } catch is CancellationError {
       throw CancellationError()
     } catch {
+      try Task.checkCancellation()
       // Return thumbnail fallback uncached so reconnecting can fetch full resolution later.
       guard let fallback = DraftAttachmentPreview.decodeDataURL(fallbackThumbDataURL) else { throw error }
       return MediaBytesPayload(data: fallback, media: nil, revision: 0, contentChanged: false)
@@ -467,6 +468,7 @@ public enum DraftAttachmentPreviewLoader {
         } catch is CancellationError {
           throw CancellationError()
         } catch {
+          try Task.checkCancellation()
           if let attachmentId {
             return try await fetchAttachment(attachmentId)
           }
@@ -476,6 +478,7 @@ public enum DraftAttachmentPreviewLoader {
     } catch is CancellationError {
       throw CancellationError()
     } catch {
+      try Task.checkCancellation()
       guard let fallback = DraftAttachmentPreview.decodeDataURL(fallbackThumbDataURL) else { throw error }
       return MediaBytesPayload(data: fallback, media: nil, revision: 0, contentChanged: false)
     }

@@ -552,4 +552,106 @@ struct DraftAttachmentPreviewTests {
     #expect(blobFallback.revision == 0)
     #expect(cache.currentRevision(for: blobFallbackKey) == nil)
   }
+
+  @Test func draftPreviewLoaderPropagatesCancellationOnNonCancellationError() async throws {
+    let thumbBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+    let thumbURL = "data:image/png;base64," + thumbBytes.base64EncodedString()
+    let hostError = HostRequestError(code: "not_found", message: "Blob missing")
+
+    // 1. loadHostAttachment: if load throws HostRequestError after task cancellation (mirroring
+    // RemoteChannel.cancel leaving an in-flight RPC open until an error/drop arrives), must throw
+    // CancellationError instead of decoding the fallback thumbnail.
+    let (hostInFlight, hostInFlightCont) = AsyncStream<Void>.makeStream()
+    let (hostRelease, hostReleaseCont) = AsyncStream<Void>.makeStream()
+    let hostTask = Task {
+      try await DraftAttachmentPreviewLoader.loadHostAttachment(fallbackThumbDataURL: thumbURL) {
+        hostInFlightCont.yield()
+        hostInFlightCont.finish()
+        for await _ in hostRelease { break }
+        throw hostError
+      }
+    }
+    for await _ in hostInFlight { break }
+    hostTask.cancel()
+    hostReleaseCont.yield()
+    hostReleaseCont.finish()
+    await #expect(throws: CancellationError.self) {
+      _ = try await hostTask.value
+    }
+
+    // 2. loadSessionBlob inner catch: if fetchBlob throws HostRequestError after cancellation
+    // (including inside MediaResourceCache.loadImmutableBytes's SharedMediaOperation task), must
+    // throw CancellationError with zero secondary fetchAttachment calls and no thumbnail fallback.
+    let attachmentFetchCount = Mutex(0)
+    let (blobInFlight, blobInFlightCont) = AsyncStream<Void>.makeStream()
+    let (blobRelease, blobReleaseCont) = AsyncStream<Void>.makeStream()
+    let (innerDone, innerDoneCont) = AsyncStream<Void>.makeStream()
+    let cache = MediaResourceCache<DraftStubThumbnail>()
+    let cacheKey = MediaCacheKey.blob(hostId: "host-1", sessionId: "sess-1", hash: "sha256-host-error-after-cancel")
+
+    let cachedBlobTask = Task {
+      try await DraftAttachmentPreviewLoader.loadSessionBlob(
+        attachmentId: "att-after-cancel",
+        fallbackThumbDataURL: thumbURL,
+        loadCached: { fetch in
+          try await cache.loadImmutableBytes(for: cacheKey) {
+            defer {
+              innerDoneCont.yield()
+              innerDoneCont.finish()
+            }
+            return try await fetch()
+          }
+        },
+        fetchBlob: {
+          blobInFlightCont.yield()
+          blobInFlightCont.finish()
+          for await _ in blobRelease { break }
+          throw hostError
+        },
+        fetchAttachment: { _ in
+          attachmentFetchCount.withLock { $0 += 1 }
+          return Data([0xFF, 0xD8])
+        }
+      )
+    }
+    for await _ in blobInFlight { break }
+    cachedBlobTask.cancel()
+    blobReleaseCont.yield()
+    blobReleaseCont.finish()
+    await #expect(throws: CancellationError.self) {
+      _ = try await cachedBlobTask.value
+    }
+    for await _ in innerDone { break }
+    #expect(attachmentFetchCount.withLock { $0 } == 0)
+
+    // 3. loadSessionBlob outer catch: if loadCached / fetchAttachment throws HostRequestError while
+    // already cancelled, must throw CancellationError rather than decoding the fallback thumbnail.
+    let (outerInFlight, outerInFlightCont) = AsyncStream<Void>.makeStream()
+    let (outerRelease, outerReleaseCont) = AsyncStream<Void>.makeStream()
+    let outerBlobTask = Task {
+      try await DraftAttachmentPreviewLoader.loadSessionBlob(
+        attachmentId: nil,
+        fallbackThumbDataURL: thumbURL,
+        loadCached: { _ in
+          outerInFlightCont.yield()
+          outerInFlightCont.finish()
+          for await _ in outerRelease { break }
+          throw hostError
+        },
+        fetchBlob: { Data([0x01]) },
+        fetchAttachment: { _ in
+          attachmentFetchCount.withLock { $0 += 1 }
+          return Data([0x02])
+        }
+      )
+    }
+    for await _ in outerInFlight { break }
+    outerBlobTask.cancel()
+    outerReleaseCont.yield()
+    outerReleaseCont.finish()
+    await #expect(throws: CancellationError.self) {
+      _ = try await outerBlobTask.value
+    }
+    #expect(attachmentFetchCount.withLock { $0 } == 0)
+  }
 }
