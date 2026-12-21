@@ -3,7 +3,6 @@
 import { customUrlOrigin } from '@shared/plugin-bot-channels'
 import { PluginCallError, type PluginCallErrorCode } from '@shared/plugin-host'
 import { effectiveSetting, PLUGIN_API_VERSIONS } from '@shared/plugins'
-import type { SessionInfo } from '../../../packages/plugin-api/index'
 import type { TestFixtures } from '../../../packages/plugin-api/testing'
 import {
   missingPermission,
@@ -24,6 +23,7 @@ import {
   parseSessionStartOptions,
   validatePluginStartMode,
 } from '../../agent-host/plugin-runtime/session-params'
+import type { PluginSessionInfo } from '../../agent-host/plugin-runtime/sessions-api'
 import type { PluginStorage } from '../../agent-host/plugin-runtime/storage'
 import { yuyuCalls } from '../../agent-host/plugin-runtime/yuyu-api'
 import type { PluginManifest } from '../../agent-host/plugins/manifest'
@@ -108,7 +108,7 @@ export function fixtureCalls(
     }),
     'sessions.start': {
       permission: 'sessions.start',
-      run: (_, [input]): SessionInfo => {
+      run: (_, [input]): Omit<PluginSessionInfo, 'agent'> & { agent: string } => {
         if (fixtures.agent !== true) throw new PluginCallError('unavailable', 'No fake agent')
         const parsed = parseSessionStartOptions(input)
         if (parsed.mode !== undefined) {
