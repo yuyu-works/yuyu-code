@@ -5,27 +5,44 @@
 // do the relay's program and the daemon's command (`yuyu pair` for `kettu pair`).
 //
 // Most of the text lives in bilingual TypeScript tables under entry/src/main/ets/theme/*Strings.ets,
-// plus the four HarmonyOS element/string.json resource files.
+// plus the six HarmonyOS element/string.json resource files.
 //
 // These files are upstream's with this run over them: sync-upstream.mjs takes upstream's on every
-// sync and runs it again, so a change belongs in these rules, not in the files.
+// sync and runs it again, so a change belongs in these rules, not in the files. Text that is ours
+// alone belongs under entry/src/main/ets/yuyu/.
 //
-//   node tools/yuyu/harmonyos-strings.mjs           # write them
-//   node tools/yuyu/harmonyos-strings.mjs --check   # exit 1 while one still says Kettu
+//   node tools/yuyu/harmonyos-strings.mjs                  # write them
+//   node tools/yuyu/harmonyos-strings.mjs --check          # exit 1 on Kettu text or upstream drift
+//   node tools/yuyu/harmonyos-strings.mjs --update-baseline # refresh baseline from upstream-bases.json
 
-import { readFileSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { brand } from './ios-strings.mjs'
+import { renamedTree } from './rename-upstream.mjs'
 
 export const HARMONYOS = fileURLToPath(new URL('../../apps/harmonyos/', import.meta.url))
+export const BASELINE_PATH = fileURLToPath(
+  new URL('./harmonyos-strings-baseline.json', import.meta.url),
+)
+const UPSTREAM_BASES_PATH = fileURLToPath(new URL('./upstream-bases.json', import.meta.url))
 
-const RESOURCES = [
+const UPSTREAM_RESOURCES = [
   ['AppScope/resources/base/element/string.json', false],
   ['AppScope/resources/zh_CN/element/string.json', true],
   ['entry/src/main/resources/base/element/string.json', false],
   ['entry/src/main/resources/zh_CN/element/string.json', true],
 ]
+
+// Local en_US resources added by Yuyu Code; absent upstream so sync-upstream.mjs must not restore them.
+const OWN_RESOURCES = [
+  ['AppScope/resources/en_US/element/string.json', false],
+  ['entry/src/main/resources/en_US/element/string.json', false],
+]
+
+const RESOURCES = [...UPSTREAM_RESOURCES, ...OWN_RESOURCES]
 
 const TABLES = [
   'entry/src/main/ets/theme/ArtifactStrings.ets',
@@ -40,7 +57,6 @@ const TABLES = [
   'entry/src/main/ets/theme/ProjectStrings.ets',
   'entry/src/main/ets/theme/ProvidersThemesStrings.ets',
   'entry/src/main/ets/theme/RelayComboStrings.ets',
-  'entry/src/main/ets/theme/RemoteDesktopStrings.ets',
   'entry/src/main/ets/theme/RequestStrings.ets',
   'entry/src/main/ets/theme/RoutineStrings.ets',
   'entry/src/main/ets/theme/SessionStrings.ets',
@@ -54,7 +70,7 @@ const TABLES = [
 ]
 
 /** The files of upstream's text, under apps/harmonyos. */
-export const STRINGS = [...TABLES, ...RESOURCES.map(([path]) => path)]
+export const STRINGS = [...TABLES, ...UPSTREAM_RESOURCES.map(([path]) => path)]
 
 const HARMONY_ADDRESSES = [
   [/\bKettuAI\/harmonyos\b/g, 'yuyu-works/yuyu-code'],
@@ -152,7 +168,7 @@ const OWN_BY_KEY = new Map([
   ['entry/src/main/ets/theme/ArtifactStrings.ets:zh:newCode', '更换访问密码'],
   // Localized zh-CN fixes for untranslated upstream entries and missing placeholders.
   ['entry/src/main/ets/theme/BotStrings.ets:zh:agentLabel', '智能体'],
-  ['entry/src/main/ets/theme/BotV2Strings.ets:zh:handlePlaceholder', '标识名'],
+  ['entry/src/main/ets/theme/BotV2Strings.ets:zh:handlePlaceholder', '代号'],
   [
     'entry/src/main/ets/theme/BotV2Strings.ets:zh:roleDeliveryFooter',
     '如需让 {name} 自动推送、提 PR 或合并，请在 ROLE.md 中写明 # Delivery 规则。',
@@ -222,15 +238,30 @@ for (const [key, en, zh] of [
   OWN_BY_KEY.set(`entry/src/main/ets/theme/RelayComboStrings.ets:zh:${key}`, zh)
 }
 
-function brandValue(text, chinese, path = '', key = '') {
-  const keyed = OWN_BY_KEY.get(`${path}:${chinese ? 'zh' : 'en'}:${key}`)
-  if (keyed !== undefined) return keyed
+function hash16(text) {
+  return createHash('sha256').update(text).digest('hex').slice(0, 16)
+}
+
+function baseBrand(text, chinese) {
   const addressed = HARMONY_ADDRESSES.reduce(
     (result, [pattern, ours]) => result.replace(pattern, ours),
     text,
   )
-  const branded = brand(addressed, chinese)
-  return HARMONY_OWN_TEXT.get(branded) ?? branded
+  return brand(addressed, chinese)
+}
+
+function brandValue(
+  text,
+  chinese,
+  path = '',
+  key = '',
+  ownByKey = OWN_BY_KEY,
+  harmonyOwnText = HARMONY_OWN_TEXT,
+) {
+  const keyed = ownByKey.get(`${path}:${chinese ? 'zh' : 'en'}:${key}`)
+  if (keyed !== undefined) return keyed
+  const branded = baseBrand(text, chinese)
+  return harmonyOwnText.get(branded) ?? branded
 }
 
 function unescapeJsString(raw) {
@@ -317,12 +348,15 @@ function findBlockEnd(source, start) {
   return source.length
 }
 
-/** Rewrites every localized string literal inside one declaration body. */
-function brandBlock(block, mode, path) {
+/** Walks one declaration body, letting `onString` inspect or replace each localized literal. */
+function scanBlock(block, declName, mode, onString) {
   let out = ''
   let i = 0
   let currentKey = ''
-  let changed = 0
+  const isArray = block[0] === '['
+  let braceDepth = 0
+  let itemIndex = -1
+  let arrayIndex = 0
 
   while (i < block.length) {
     const ch = block[i]
@@ -358,14 +392,34 @@ function brandBlock(block, mode, path) {
         (mode === 'bilingual' && (currentKey.endsWith('En') || currentKey.endsWith('Zh')))
       if (shouldBrand) {
         const chinese = mode === 'zh' || (mode === 'bilingual' && currentKey.endsWith('Zh'))
+        const lang = chinese ? 'zh' : 'en'
+        const key = isArray && mode !== 'bilingual' ? '' : currentKey
+        const slot = !isArray
+          ? `${declName}.${currentKey}`
+          : mode === 'bilingual'
+            ? `${declName}[${itemIndex}].${currentKey}`
+            : `${declName}[${arrayIndex++}]`
         const decoded = unescapeJsString(raw)
-        const next = brandValue(decoded, chinese, path, currentKey)
-        if (next !== decoded) changed++
-        out += `${quote}${escapeJsString(next, quote)}${quote}`
+        out += onString({ slot, lang, key, chinese, quote, raw, decoded })
       } else {
         out += block.slice(i, end + 1)
       }
       i = end + 1
+      continue
+    }
+    if (ch === '{') {
+      if (isArray && mode === 'bilingual' && braceDepth === 0) itemIndex++
+      braceDepth++
+      currentKey = ''
+      out += ch
+      i++
+      continue
+    }
+    if (ch === '}') {
+      braceDepth = Math.max(0, braceDepth - 1)
+      currentKey = ''
+      out += ch
+      i++
       continue
     }
     if (/[A-Za-z_$]/.test(ch)) {
@@ -383,10 +437,25 @@ function brandBlock(block, mode, path) {
     i++
   }
 
-  return { text: out, changed }
+  return out
 }
 
-function brandTableFile(source, path) {
+function patchBotStrings(source, path) {
+  // Sync restores this entire table, including the upstream preset label function.
+  if (!path.endsWith('/BotStrings.ets') || source.includes('return yuyuMonsterLabel(')) {
+    return { text: source, changed: 0 }
+  }
+  const label = /^(export function botPresetShortLabel\([^\n]+\{)[\s\S]*?^}/m
+  if (!label.test(source)) throw new Error('Missing botPresetShortLabel in ' + path)
+  return {
+    text: source
+      .replace(/^import type /m, "import { yuyuMonsterLabel } from '@yuyu/kit';\nimport type ")
+      .replace(label, "$1\n  return yuyuMonsterLabel(preset, lang === 'zh-CN');\n}"),
+    changed: 1,
+  }
+}
+
+function brandTableFile(source, path, ownByKey = OWN_BY_KEY, harmonyOwnText = HARMONY_OWN_TEXT) {
   let out = ''
   let cursor = 0
   let changed = 0
@@ -402,31 +471,76 @@ function brandTableFile(source, path) {
     if (openIdx >= source.length) continue
     const endIdx = findBlockEnd(source, openIdx)
     out += source.slice(cursor, openIdx)
-    const branded = brandBlock(source.slice(openIdx, endIdx), mode, path)
-    out += branded.text
-    changed += branded.changed
+    out += scanBlock(
+      source.slice(openIdx, endIdx),
+      match[1],
+      mode,
+      ({ chinese, key, quote, decoded }) => {
+        const next = brandValue(decoded, chinese, path, key, ownByKey, harmonyOwnText)
+        if (next !== decoded) changed++
+        return `${quote}${escapeJsString(next, quote)}${quote}`
+      },
+    )
     cursor = endIdx
     DECL.lastIndex = endIdx
   }
   out += source.slice(cursor)
-  // Sync restores this entire table, including the upstream preset label function.
-  if (path.endsWith('/BotStrings.ets') && !out.includes('return yuyuMonsterLabel(')) {
-    const label = /^(export function botPresetShortLabel\([^\n]+\{)[\s\S]*?^}/m
-    if (!label.test(out)) throw new Error('Missing botPresetShortLabel in ' + path)
-    out = out
-      .replace(/^import type /m, "import { yuyuMonsterLabel } from '@yuyu/kit';\nimport type ")
-      .replace(label, "$1\n  return yuyuMonsterLabel(preset, lang === 'zh-CN');\n}")
-    changed++
-  }
-  return { text: out, changed }
+  const patched = patchBotStrings(out, path)
+  return { text: patched.text, changed: changed + patched.changed }
 }
 
-function brandResourceFile(source, chinese, path) {
+function inspectTableFile(source, path, { applyPatches = false } = {}) {
+  const text = applyPatches ? patchBotStrings(source, path).text : source
+  let skeleton = ''
+  let cursor = 0
+  /** @type {Array<{ slot: string; lang: string; key: string; chinese: boolean; value: string }>} */
+  const entries = []
+  const seen = new Set()
+  /** @type {string[]} */
+  const duplicates = []
+
+  DECL.lastIndex = 0
+  let match
+  while ((match = DECL.exec(text)) !== null) {
+    const mode = tableMode(match[1])
+    if (!mode) continue
+    let openIdx = match.index + match[0].length - 1
+    while (openIdx < text.length && text[openIdx] !== '{' && text[openIdx] !== '[') {
+      openIdx++
+    }
+    if (openIdx >= text.length) continue
+    const endIdx = findBlockEnd(text, openIdx)
+    skeleton += text.slice(cursor, openIdx)
+    skeleton += scanBlock(
+      text.slice(openIdx, endIdx),
+      match[1],
+      mode,
+      ({ slot, lang, key, chinese, decoded }) => {
+        if (seen.has(slot)) duplicates.push(slot)
+        else seen.add(slot)
+        entries.push({ slot, lang, key, chinese, value: decoded })
+        return '<STR>'
+      },
+    )
+    cursor = endIdx
+    DECL.lastIndex = endIdx
+  }
+  skeleton += text.slice(cursor)
+  return { skeleton: hash16(skeleton), entries, duplicates }
+}
+
+function brandResourceFile(
+  source,
+  chinese,
+  path,
+  ownByKey = OWN_BY_KEY,
+  harmonyOwnText = HARMONY_OWN_TEXT,
+) {
   const data = JSON.parse(source)
   let changed = 0
   for (const item of data.string ?? []) {
     if (typeof item.value !== 'string') continue
-    const next = brandValue(item.value, chinese, path, item.name ?? '')
+    const next = brandValue(item.value, chinese, path, item.name ?? '', ownByKey, harmonyOwnText)
     if (next !== item.value) {
       item.value = next
       changed++
@@ -434,6 +548,268 @@ function brandResourceFile(source, chinese, path) {
   }
   const trailing = source.endsWith('\n') ? '\n' : ''
   return { text: `${JSON.stringify(data, null, 2)}${trailing}`, changed }
+}
+
+function inspectResourceFile(source, chinese) {
+  const data = JSON.parse(source)
+  /** @type {Array<{ slot: string; lang: string; key: string; chinese: boolean; value: string }>} */
+  const entries = []
+  const seen = new Set()
+  /** @type {string[]} */
+  const duplicates = []
+  const skeletonStrings = []
+  for (const item of data.string ?? []) {
+    if (typeof item.value === 'string') {
+      const name = item.name ?? ''
+      if (seen.has(name)) duplicates.push(name)
+      else seen.add(name)
+      entries.push({
+        slot: name,
+        lang: chinese ? 'zh' : 'en',
+        key: name,
+        chinese,
+        value: item.value,
+      })
+      skeletonStrings.push({ ...item, value: '' })
+    } else {
+      skeletonStrings.push(item)
+    }
+  }
+  const skeletonData = { ...data, string: skeletonStrings }
+  return { skeleton: hash16(JSON.stringify(skeletonData)), entries, duplicates }
+}
+
+function readUpstreamHarmonyCommit(basesPath = UPSTREAM_BASES_PATH) {
+  const bases = JSON.parse(readFileSync(basesPath, 'utf8'))
+  if (typeof bases.harmonyos !== 'string' || !/^[0-9a-f]{40}$/.test(bases.harmonyos)) {
+    throw new Error(`Invalid harmonyos commit in ${basesPath}`)
+  }
+  return bases.harmonyos
+}
+
+function readBaseline(baselinePath = BASELINE_PATH) {
+  return JSON.parse(readFileSync(baselinePath, 'utf8'))
+}
+
+/**
+ * Builds the expected upstream baseline (per-file skeleton hash and per-slot base-branded hash)
+ * from raw renamed upstream files before OWN_BY_KEY / HARMONY_OWN_TEXT overrides.
+ */
+export function buildHarmonyStringsBaseline({
+  commit,
+  readFile,
+  files = STRINGS,
+  resources = RESOURCES,
+}) {
+  const resourceChinese = new Map(resources)
+  /** @type {Record<string, { skeleton: string; entries: Record<string, string> }>} */
+  const baselineFiles = {}
+  for (const path of files) {
+    const source = readFile(path)
+    const inspected = path.endsWith('.json')
+      ? inspectResourceFile(source, resourceChinese.get(path) ?? false)
+      : inspectTableFile(source, path, { applyPatches: true })
+    if (inspected.duplicates.length) {
+      throw new Error(
+        `Duplicate string keys in upstream ${path}: ${inspected.duplicates.join(', ')}`,
+      )
+    }
+    /** @type {Record<string, string>} */
+    const entryHashes = {}
+    for (const entry of inspected.entries) {
+      entryHashes[entry.slot] = hash16(baseBrand(entry.value, entry.chinese))
+    }
+    baselineFiles[path] = { skeleton: inspected.skeleton, entries: entryHashes }
+  }
+  return { commit, files: baselineFiles }
+}
+
+/**
+ * Records the upstream baseline from the unbranded upstream files currently restored on disk.
+ * Called by sync-upstream.mjs right before brandHarmonyStrings().
+ */
+export function writeHarmonyStringsBaselineFromDisk(
+  commit,
+  { harmonyosDir = HARMONYOS, baselinePath = BASELINE_PATH } = {},
+) {
+  const baseline = buildHarmonyStringsBaseline({
+    commit,
+    readFile: (path) => readFileSync(join(harmonyosDir, path), 'utf8'),
+  })
+  writeFileSync(baselinePath, `${JSON.stringify(baseline, null, 2)}\n`)
+  return baseline
+}
+
+function buildBaselineFromUpstreamGit(commit) {
+  const tree = renamedTree(commit, 'apps/harmonyos')
+  return buildHarmonyStringsBaseline({
+    commit,
+    readFile: (path) =>
+      execFileSync('git', ['show', `${tree}:apps/harmonyos/${path}`], {
+        encoding: 'utf8',
+        maxBuffer: 1 << 26,
+      }),
+  })
+}
+
+/**
+ * Verifies every upstream HarmonyOS string file against Kettu branding rules and the upstream
+ * baseline so extra keys, undeclared value edits, and non-string edits fail in CI.
+ */
+export function checkHarmonyStrings({
+  harmonyosDir = HARMONYOS,
+  baseline = readBaseline(),
+  expectedCommit = readUpstreamHarmonyCommit(),
+  tables = TABLES,
+  resources = RESOURCES,
+  upstreamFiles = STRINGS,
+  ownByKey = OWN_BY_KEY,
+  harmonyOwnText = HARMONY_OWN_TEXT,
+} = {}) {
+  /** @type {string[]} */
+  const errors = []
+  let pendingBrandCount = 0
+
+  if (expectedCommit && baseline.commit !== expectedCommit) {
+    errors.push(
+      `tools/yuyu/harmonyos-strings-baseline.json commit (${baseline.commit}) does not match tools/yuyu/upstream-bases.json (${expectedCommit}); run node tools/yuyu/harmonyos-strings.mjs --update-baseline`,
+    )
+  }
+
+  const baselineFiles = baseline.files ?? {}
+  const upstreamSet = new Set(upstreamFiles)
+  const tableSet = new Set(tables)
+  const resourceChinese = new Map(resources)
+
+  for (const path of upstreamFiles) {
+    if (!Object.hasOwn(baselineFiles, path)) {
+      errors.push(
+        `${path}: listed in STRINGS but missing from tools/yuyu/harmonyos-strings-baseline.json`,
+      )
+    }
+  }
+  for (const path of Object.keys(baselineFiles)) {
+    if (!upstreamSet.has(path)) {
+      errors.push(
+        `${path}: present in tools/yuyu/harmonyos-strings-baseline.json but missing from STRINGS`,
+      )
+    }
+  }
+
+  // Reject Yuyu-only *Strings.{ets,ts} tables dropped directly into upstream's ets/theme/ directory.
+  const themeDir = join(harmonyosDir, 'entry/src/main/ets/theme')
+  if (existsSync(themeDir)) {
+    for (const name of readdirSync(themeDir).sort()) {
+      if (!/Strings\.e?ts$/.test(name)) continue
+      const rel = `entry/src/main/ets/theme/${name}`
+      if (!tableSet.has(rel)) {
+        errors.push(
+          `${rel}: not an upstream string table; move Yuyu-only copy to apps/harmonyos/entry/src/main/ets/yuyu/`,
+        )
+      }
+    }
+  }
+
+  /** @type {Map<string, { from: string; to: string }>} */
+  const ownTextByHash = new Map()
+  for (const [from, to] of harmonyOwnText) {
+    ownTextByHash.set(hash16(from), { from, to })
+  }
+  const usedOwnByKey = new Set()
+  const usedOwnText = new Set()
+
+  for (const path of upstreamFiles) {
+    const file = join(harmonyosDir, path)
+    if (!existsSync(file)) {
+      errors.push(`${path}: file is missing`)
+      continue
+    }
+    const source = readFileSync(file, 'utf8')
+    const isJson = path.endsWith('.json')
+    const chinese = resourceChinese.get(path) ?? false
+    const branded = isJson
+      ? brandResourceFile(source, chinese, path, ownByKey, harmonyOwnText)
+      : brandTableFile(source, path, ownByKey, harmonyOwnText)
+    pendingBrandCount += branded.changed
+
+    const expected = baselineFiles[path]
+    if (!expected) continue
+
+    const actual = isJson ? inspectResourceFile(source, chinese) : inspectTableFile(source, path)
+    for (const dup of actual.duplicates) {
+      errors.push(`${path}: duplicate key ${dup}`)
+    }
+
+    const expectedEntries = expected.entries ?? {}
+    const seenSlots = new Set()
+    let hasKeyDiff = false
+
+    for (const entry of actual.entries) {
+      seenSlots.add(entry.slot)
+      const expectedBaseHash = expectedEntries[entry.slot]
+      if (expectedBaseHash === undefined) {
+        hasKeyDiff = true
+        errors.push(
+          `${path}: extra key ${entry.slot} is not in upstream; move Yuyu-only copy to apps/harmonyos/entry/src/main/ets/yuyu/`,
+        )
+        continue
+      }
+      const ownKeyId = `${path}:${entry.lang}:${entry.key}`
+      const keyed = ownByKey.get(ownKeyId)
+      if (keyed !== undefined) {
+        usedOwnByKey.add(ownKeyId)
+        if (entry.value !== keyed) {
+          errors.push(
+            `${path}: ${entry.slot} does not match OWN_BY_KEY; run node tools/yuyu/harmonyos-strings.mjs`,
+          )
+        }
+        continue
+      }
+      const ownText = ownTextByHash.get(expectedBaseHash)
+      if (ownText !== undefined) {
+        usedOwnText.add(ownText.from)
+        if (entry.value !== ownText.to) {
+          errors.push(
+            `${path}: ${entry.slot} does not match HARMONY_OWN_TEXT; run node tools/yuyu/harmonyos-strings.mjs`,
+          )
+        }
+        continue
+      }
+      if (hash16(entry.value) !== expectedBaseHash) {
+        errors.push(
+          `${path}: ${entry.slot} differs from upstream without an override in OWN_BY_KEY or HARMONY_OWN_TEXT in tools/yuyu/harmonyos-strings.mjs`,
+        )
+      }
+    }
+
+    for (const slot of Object.keys(expectedEntries)) {
+      if (!seenSlots.has(slot)) {
+        hasKeyDiff = true
+        errors.push(`${path}: missing upstream key ${slot}`)
+      }
+    }
+
+    if (!hasKeyDiff && actual.skeleton !== expected.skeleton) {
+      errors.push(
+        `${path}: code outside localized string values differs from upstream; move Yuyu-only code to apps/harmonyos/entry/src/main/ets/yuyu/`,
+      )
+    }
+  }
+
+  for (const ownKeyId of ownByKey.keys()) {
+    if (!usedOwnByKey.has(ownKeyId)) {
+      errors.push(`OWN_BY_KEY entry ${ownKeyId} does not match any upstream key`)
+    }
+  }
+  for (const from of harmonyOwnText.keys()) {
+    if (!usedOwnText.has(from)) {
+      errors.push(
+        `HARMONY_OWN_TEXT entry ${JSON.stringify(from)} does not match any upstream string`,
+      )
+    }
+  }
+
+  return { errors, pendingBrandCount }
 }
 
 /** Brands every HarmonyOS string table and resource file, or with `check` only counts. */
@@ -456,18 +832,41 @@ export function brandHarmonyStrings({ check = false } = {}) {
   return changed
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const check = process.argv.includes('--check')
-  const changed = brandHarmonyStrings({ check })
-  if (check && changed) {
-    console.error(
-      `${changed} strings in the HarmonyOS app still say Kettu: run node tools/yuyu/harmonyos-strings.mjs`,
+const isMain =
+  Boolean(process.argv[1]) &&
+  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+
+if (isMain) {
+  const args = new Set(process.argv.slice(2))
+  if (args.has('--update-baseline')) {
+    const commit = readUpstreamHarmonyCommit()
+    const baseline = buildBaselineFromUpstreamGit(commit)
+    writeFileSync(BASELINE_PATH, `${JSON.stringify(baseline, null, 2)}\n`)
+    console.log(
+      `Updated ${BASELINE_PATH} from upstream ${commit.slice(0, 12)} (${Object.keys(baseline.files).length} files).`,
     )
-    process.exit(1)
+  } else if (args.has('--check')) {
+    const { errors, pendingBrandCount } = checkHarmonyStrings()
+    if (args.has('--verify-upstream')) {
+      const commit = readUpstreamHarmonyCommit()
+      const expected = `${JSON.stringify(buildBaselineFromUpstreamGit(commit), null, 2)}\n`
+      const actual = readFileSync(BASELINE_PATH, 'utf8')
+      if (actual !== expected) {
+        errors.push(
+          `tools/yuyu/harmonyos-strings-baseline.json does not match upstream ${commit}; run node tools/yuyu/harmonyos-strings.mjs --update-baseline`,
+        )
+      }
+    }
+    if (pendingBrandCount) {
+      console.error(
+        `${pendingBrandCount} strings in the HarmonyOS app still need branding: run node tools/yuyu/harmonyos-strings.mjs`,
+      )
+    }
+    for (const error of errors) console.error(error)
+    if (pendingBrandCount || errors.length) process.exit(1)
+    console.log('The HarmonyOS strings say Yuyu Code and match the upstream baseline.')
+  } else {
+    const changed = brandHarmonyStrings({ check: false })
+    console.log(`Branded ${changed} strings in the HarmonyOS app.`)
   }
-  console.log(
-    check
-      ? 'The HarmonyOS strings say Yuyu Code.'
-      : `Branded ${changed} strings in the HarmonyOS app.`,
-  )
 }

@@ -215,7 +215,7 @@ struct AgentPage: View {
         LabeledContent {
           Text(verbatim: plan).foregroundStyle(Palette.ink)
         } label: {
-          Text(LocalizedStringResource("Subscription plan", defaultValue: "Plan"))
+          Text(LocalizedStringResource("Subscription plan", defaultValue: "Plan").shown)
         }
       }
       if agent.account == nil {

@@ -126,7 +126,7 @@ export interface PreviewFloatingChatProps {
  * restore button, keeping reading and directing the agent in one uninterrupted view.
  */
 export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloatingChatProps) {
-  const { t } = useTranslation(['files', 'session', 'common', 'composer', 'yuyu'])
+  const { t, i18n } = useTranslation(['files', 'session', 'common', 'composer', 'yuyu'])
   const mode = usePreviewChatStore((s) => s.modeByPanel[panel] ?? 'collapsed')
   const panelHeight = usePreviewChatStore(
     (s) => s.heightByPanel[panel] ?? DEFAULT_PREVIEW_CHAT_HEIGHT,
@@ -166,8 +166,8 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
 
   const turnFailureTitle = t('yuyu:turnFailure.generic')
   const feedItems = useMemo(
-    () => extractRecentChatItems(threadState, undefined, turnFailureTitle),
-    [threadState, turnFailureTitle],
+    () => extractRecentChatItems(threadState, undefined, turnFailureTitle, i18n.language),
+    [threadState, turnFailureTitle, i18n.language],
   )
   const lastFeedItem = feedItems[feedItems.length - 1]
   const lastAgentLength = lastFeedItem?.kind === 'agent' ? lastFeedItem.markdown.length : 0

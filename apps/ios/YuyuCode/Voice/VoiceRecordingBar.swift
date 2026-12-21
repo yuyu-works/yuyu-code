@@ -111,7 +111,7 @@ struct VoiceRecordingBar: View {
             Text(verbatim: "·")
               .foregroundStyle(Palette.ink3)
               .accessibilityHidden(true)
-            Text(verbatim: note)
+            Text(note.shown)
               .font(Typography.scaled(12, .medium, relativeTo: .caption))
               .foregroundStyle(Palette.ink3)
               .lineLimit(1)
@@ -402,7 +402,7 @@ private struct VoiceInputModifier: ViewModifier {
         Text("Cancel")
       }
     } message: { locale in
-      let langName = Locale.current.localizedString(forIdentifier: locale.identifier) ?? locale.identifier
+      let langName = ShownLanguage.localizedLanguageName(for: locale.identifier)
       Text(
         "On-device recognition isn’t available for \(langName) on this device. Allowing this sends audio to Apple’s servers for recognition and remembers your choice for this language.",
         tableName: "Yuyu"

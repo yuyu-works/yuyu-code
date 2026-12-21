@@ -462,7 +462,7 @@ test('H-12 & H-14: string tables have translated ZH copy, key parity, and aligne
   assert.equal(byFile.get('SshSessionStrings.ets').zh.get('prodBadge'), '生产');
 
   const botV2Zh = byFile.get('BotV2Strings.ets').zh;
-  assert.match(botV2Zh.get('handlePlaceholder'), /[\u4e00-\u9fff]/);
+  assert.equal(botV2Zh.get('handlePlaceholder'), '代号');
   assert.match(botV2Zh.get('folderPathPlaceholder'), /[\u4e00-\u9fff]/);
   // H-14: {name} placeholder must be present in both EN and ZH roleDeliveryFooter.
   assert.ok(byFile.get('BotV2Strings.ets').en.get('roleDeliveryFooter').includes('{name}'));

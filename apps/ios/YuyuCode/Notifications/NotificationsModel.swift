@@ -501,6 +501,11 @@ final class NotificationsModel {
 
   // MARK: Categories
 
+  /// Re-registers all notification action categories in the currently shown language.
+  func refreshCategories() {
+    UNUserNotificationCenter.current().setNotificationCategories(Self.categories())
+  }
+
   /// 注册全套锁屏通知长按动作分类：
   /// - 权限审批：允许一次（需解锁）/ 打开 / 拒绝（开启审批锁时隐藏允许一次）
   /// - 单选提问（2–3 项）：选第 1/2/3 项（需解锁）/ 打字回答（免解锁）/ 打开

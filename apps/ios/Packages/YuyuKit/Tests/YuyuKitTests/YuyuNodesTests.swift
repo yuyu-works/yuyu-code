@@ -342,17 +342,27 @@ private func hostRelay(_ main: String) -> HostRelay { HostRelay(id: "aaaaaaaaaaa
     let desktop = await service.dataLaneRelayEndpoints(
       for: host, hostRelay: relay, includeOfficial: true, policy: .noCommunity)
     #expect(desktop.endpoints.isEmpty)
+    let mainHost = try #require(URL(string: cloud.main)?.host())
+    let opened = Mutex<Set<String>>([])
     let result = try await Relay.dial(
-      relays: priority, id: relay.id, token: "kr1.1", timeout: .seconds(3), mode: .priority,
+      relays: priority, id: relay.id, token: "kr1.1", timeout: .seconds(5), mode: .priority,
+      tierStagger: .seconds(4),
       open: { url, _ in
-        let delay = url.host() == "192.0.2.2" ? 10 : url.host() == "192.0.2.1" ? 0 : 500
-        return AnsweringSocket(after: .milliseconds(delay), refusing: nil)
+        if let host = url.host() {
+          opened.withLock { $0.insert(host) }
+        }
+        let delay: Duration =
+          url.host() == "192.0.2.2" ? .milliseconds(300)
+          : url.host() == "192.0.2.1" ? .zero
+          : .seconds(2)
+        return AnsweringSocket(after: delay, refusing: nil)
       })
     guard case .joined(_, let winner) = result else {
       Issue.record("No relay joined")
       return
     }
     #expect(winner == premium)
+    #expect(opened.withLock { $0 } == Set(["192.0.2.2", mainHost]))
     let fallback = try await Relay.dial(
       relays: priority, id: relay.id, token: "kr1.1", timeout: .seconds(2), mode: .priority, tierStagger: .seconds(4),
       open: { url, _ in AnsweringSocket(after: .zero, refusing: url.host() == "192.0.2.1" ? nil : 4404) })

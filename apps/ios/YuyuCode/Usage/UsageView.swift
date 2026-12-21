@@ -362,7 +362,7 @@ private struct UsageHello: View {
     HStack(spacing: 5) {
       AgentMark(fullest.card.agentId, size: 16)
       if displayMode == .left {
-        Text(LocalizedStringResource("Plan limit hello left", defaultValue: "\(fullest.title) has"))
+        Text(LocalizedStringResource("Plan limit hello left", defaultValue: "\(fullest.title) has").shown)
       } else {
         Text("\(fullest.title) is at")
       }

@@ -626,11 +626,14 @@ site, relay, push gateway and downloads, the repository, and the OAuth clients `
 `entry/src/main/module.json5` and `oh-package.json5` carry the same IDs written out. The region
 list's keys are `yr1` and `yr2`, matching the desktop, iOS and Android apps (`our-keys.test.ts`).
 
-`node tools/yuyu/harmonyos-strings.mjs` writes Yuyu Code into the bilingual string tables under
-`entry/src/main/ets/theme/*Strings.ets` and the four `element/string.json` resource files using
-the rules of `ios-strings.mjs`, and `sync-upstream.mjs` re-runs it on every sync. `check-leaks.mjs`
-scans `apps/harmonyos/AppScope/resources`, `apps/harmonyos/entry/src/main` and
-`apps/harmonyos/yuyu_kit/src/main`.
+`node tools/yuyu/harmonyos-strings.mjs` writes Yuyu Code into the upstream bilingual string tables
+under `entry/src/main/ets/theme/*Strings.ets` and the four upstream `element/string.json` resource
+files using the rules of `ios-strings.mjs`, and `sync-upstream.mjs` re-runs it on every sync while
+refreshing `tools/yuyu/harmonyos-strings-baseline.json`. `--check` rejects Kettu wording, extra or
+missing keys, undeclared value edits, non-string edits in upstream tables, and non-upstream
+`*Strings.ets` files under `entry/src/main/ets/theme/` — Yuyu-only copy belongs under
+`entry/src/main/ets/yuyu/`. `check-leaks.mjs` scans `apps/harmonyos/AppScope/resources`,
+`apps/harmonyos/entry/src/main` and `apps/harmonyos/yuyu_kit/src/main`.
 
 ## Icons and pictures
 

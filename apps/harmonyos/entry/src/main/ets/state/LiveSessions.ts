@@ -1,6 +1,6 @@
 import type {
   AddOwnRelayInput, AgentCapabilities, AgentInboxAnswer, AgentInboxChangedEvent, AgentInboxItem, AgentInboxListStatus,
-  AgentQuestion, ArtifactCommentThread, ArtifactSummary, AttachmentRecord, AutoCompactSettings,
+  AgentQuestion, AgentSignInLinkEvent, ArtifactCommentThread, ArtifactSummary, AttachmentRecord, AutoCompactSettings,
   BackgroundTask, BackgroundTaskStatus,
   BotAvatarCrop, BotChangeDecision, BotChanges, BotChannelBindingPatch, BotChannelConfigPatch, BotChannelTestResult,
   BotChannelView, BotChatStart, BotCheckFolderResult, BotCopiedSessionResult, BotDeliveryAction, BotDispatchParams,
@@ -11,9 +11,9 @@ import type {
   CloudflareConnectionResult, ComputerAppChoice, ComputerUseStatus, ConfigChoice,
   ContentRefItem, ControlAskAnswer, DelegatedDaemon, DeviceAccessChoice, DeviceActivityEntry, DeviceReport,
   DiagnosticsStopRecordingResult, DiffFile, DiffLine, DiscoveryAnswerResult,
-  DiscoveryRequestEvent, ElicitationFormValue, GenUiStateMap, GitHubStarState,
+  DiscoveryRequestEvent, ElicitationFormValue, FromBotInfo, GenUiStateMap, GitHubStarState,
   GitPanelChanges, GitPanelStatus, HarnessUninstallPlan, HostDetails, HostDiagnosticsStatus, HostEnvironmentInfo,
-  HostLoad, HostNotificationsPatch, HostNotificationsState, HostPairingLinkState, HostRemoteOverview,
+  HostInboxStatus, HostLoad, HostNotificationsPatch, HostNotificationsState, HostPairingLinkState, HostRemoteOverview,
   HostSettings, HostSettingsPatch, HostUpdateStatus, IdleReleaseState, ImageBlobRef, ImportableSession,
   ImportableSessions, InstalledYuyuPlugin, LastRequest, LastTurnInfo, LastTurnLimit, LightAgentChoice,
   MarketPublishDecision, MarketPublishVisibility, McpChangeDecision, MemoryBackendStatusResponse, MemoryDraft, MemoryEntry,
@@ -33,17 +33,17 @@ import type {
   SshAccessDecision, SshAccessLease, SshExecDecision, SshLeaseDurationMinutes, SshRolloutDecision,
   SshVaultSnapshot, StepPick, SubagentEntryInfo, SubmittedReport, SubmittedReportResult, SurfaceAccessChoice, TakeoverEntry,
   TaskStartInput, TaskSummary, TaskViewSummary, ThreadEntry, ToolContentDigest, ToolInputDigest, ToolKind, ToolStatus,
-  UpdateConfirmationAction, UpdateOwnRelayInput, WorkflowEntry, WorkflowFile, WorkflowRefresh, WorkflowSettings, WorkflowSuggestionItem, WorkflowSuggestionReply,
+  UpdateConfirmationAction, UpdateOwnRelayInput, UserForwardsStatus, WorkflowEntry, WorkflowFile, WorkflowRefresh, WorkflowSettings, WorkflowSuggestionItem, WorkflowSuggestionReply,
   WorktreeFailure, WorktreeInspection,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import {
   buildAgentInboxAnswerParams, buildAgentInboxArchiveReportsParams, buildAgentInboxIdParams,
   buildAgentInboxLaterParams, buildAgentInboxListParams, buildAgentInboxMarkReadParams,
-  DEFAULT_WORKTREE_BRANCH_TEMPLATE, encodeProjectIcon, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
+  botRoutineTitle, DEFAULT_WORKTREE_BRANCH_TEMPLATE, encodeProjectIcon, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
   parseAgentInboxItemResult, parseAgentInboxListResult, parsePermissionRisk, parseProjectIcon,
-  parseSessionBrowserTabs, parseSshBuiltInTool, registerDecisionEntry, registerKettuEvent, registerSessionContinuesAt,
+  parseSessionBrowserTabs, parseSessionComputerUseState, parseSshBuiltInTool, registerDecisionEntry, registerKettuEvent, registerSessionContinuesAt,
   registerSessionSwarm, registerStepCheckData, registerSwarmReceiptEntry, registerUnknownEntryKind,
-  sessionSwarmOf, stepCheckKindOfTitle, unknownEntryMarker,
+  sanitizeOutlineEntries, sessionSwarmOf, stepCheckKindOfTitle, unknownEntryMarker,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import {
   MAX_DISCOVERY_DEVICE_NAME_LENGTH,
@@ -120,6 +120,8 @@ import type { MediaReadResult } from './MediaProtocol';
 import {
   encodeSessionProviderView, parsePendingSessionProvider, parseSessionProviderSwitchResult, parseSessionProviderView,
 } from './ProvidersProtocol';
+import type { RawSessionThreadState } from './DraftTypes';
+import { parseForwardsChangedEvent, parseInboxChangedEvent } from './RemoteFilesSyncProtocol';
 import { messageContent, OptimisticSend } from './OptimisticSend';
 import type { OptimisticReceipt } from './OptimisticSend';
 
@@ -398,9 +400,22 @@ export interface LiveSessionError {
   code: string;
   message: string;
   reason?: string;
+  serverMessage?: string;
   requestId?: number;
   method?: string;
   sessionId?: string;
+}
+
+export class ReportNotSubmittedError extends Error {
+  readonly reason: string;
+  readonly serverMessage: string | undefined;
+
+  constructor(reason: string, serverMessage?: string, message?: string) {
+    super(message ?? (reason || 'Failed to submit problem report'));
+    this.name = 'ReportNotSubmittedError';
+    this.reason = reason || 'failed';
+    this.serverMessage = serverMessage;
+  }
 }
 
 export interface ArtifactFile {
@@ -581,6 +596,8 @@ export interface LiveSessionUpdate {
   answerDiscoveryResult?: DiscoveryAnswerResult;
   remoteChanged?: Object | null;
   settingsChanged?: Object | null;
+  forwardsStatus?: UserForwardsStatus;
+  inboxStatus?: HostInboxStatus;
   // HM-6 wire protocol upgrades & Host Admin Suite
   sessionBlob?: { hash: string; mimeType: string; dataUrl: string };
   hydratedEntry?: ThreadEntry;
@@ -612,6 +629,7 @@ export interface LiveSessionUpdate {
   idleRelease?: IdleReleaseState;
   richAgents?: RichAgentStatus[];
   richAgentChanged?: RichAgentStatus;
+  agentSignInLink?: AgentSignInLinkEvent;
   hostEnvironment?: HostEnvironmentInfo;
   harnessUninstallPlan?: HarnessUninstallPlan;
   lightAgents?: LightAgentChoice[];
@@ -1705,6 +1723,20 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
     const fromSessionTitle = text(fromObj?.title) || undefined;
     const fromSessionReport = fromObj?.report === true ? true : undefined;
     const fromSessionEnded = parseFromSessionEnded(fromObj);
+    const fromBotObj = optionalObject(fromObj?.bot);
+    const fromBot: FromBotInfo | undefined = fromBotObj !== undefined
+      ? { id: text(fromBotObj.id), name: text(fromBotObj.name) }
+      : undefined;
+    let singleTextPart: boolean | undefined;
+    if (Array.isArray(raw.content)) {
+      const nonAttachments: unknown[] = [];
+      for (let i = 0; i < raw.content.length; i++) {
+        const part = optionalObject(raw.content[i]);
+        if (part?.type === 'ref' && optionalObject(part.ref)?.kind === 'attachment') continue;
+        nonAttachments.push(raw.content[i]);
+      }
+      singleTextPart = nonAttachments.length === 1 && optionalObject(nonAttachments[0])?.type === 'text';
+    }
     const blobs = imageBlobRefs(raw.content);
     const bodyText = contentText(raw.content);
     const kettuEv = parseFromKettuEvent(raw, bodyText);
@@ -1721,6 +1753,8 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
       fromSessionTitle,
       fromSessionReport,
       fromSessionEnded,
+      fromBot,
+      singleTextPart,
       kettu: raw.kettu === true ? true : undefined,
       kettuEvent: kettuEv,
       images: imageSources(raw.content),
@@ -3915,6 +3949,21 @@ export class LiveSessions {
     return this.request('agents.unskipUpdate', { agentId: identifier(agentId) });
   }
 
+  authenticateAgent(agentId: string, methodId: string, signInId?: string): LiveSessionRequest {
+    const params: WireObject = {
+      agentId: identifier(agentId),
+      methodId: identifier(methodId),
+    };
+    if (signInId !== undefined && signInId.length > 0) params.signInId = signInId;
+    return this.request('agents.authenticate', params);
+  }
+
+  cancelAgentSignIn(agentId: string, signInId?: string): LiveSessionRequest {
+    const params: WireObject = { agentId: identifier(agentId) };
+    if (signInId !== undefined && signInId.length > 0) params.signInId = signInId;
+    return this.request('agents.cancelSignIn', params);
+  }
+
   logoutAgent(agentId: string): LiveSessionRequest {
     return this.request('agents.logout', { agentId: identifier(agentId) });
   }
@@ -4067,8 +4116,34 @@ export class LiveSessions {
 
   hasOptimistic(sessionId: string): boolean { return this.optimistic.get(sessionId)?.waiting === true; }
 
-  beginOptimistic(sessionId: string, id: string, message: string, steered: boolean, at: number,
-    receipt?: OptimisticReceipt, attachments: AttachmentRecord[] = []): SessionThread | undefined {
+  ownDeviceId(): string { return this.deviceId; }
+
+  rawThreadState(sessionId: string): RawSessionThreadState | undefined {
+    const raw = this.threads.get(sessionId);
+    if (raw === undefined) return undefined;
+    return {
+      entries: raw.entries,
+      queue: array(raw.session.queue ?? []).map(object),
+      older: raw.older,
+      agentId: text(raw.session.agentId) || undefined,
+      provider: raw.session.provider === null ? null : parseSessionProviderView(raw.session.provider),
+    };
+  }
+
+  takeSettledOptimistic(sessionId: string): string[] {
+    return this.optimistic.get(sessionId)?.takeSettled() ?? [];
+  }
+
+  beginOptimistic(
+    sessionId: string,
+    id: string,
+    message: string,
+    steered: boolean,
+    at: number,
+    receipt?: OptimisticReceipt,
+    attachments: AttachmentRecord[] = [],
+    refs: ContentRefItem[] = [],
+  ): SessionThread | undefined {
     const thread = this.threads.get(sessionId);
     if (thread === undefined) return undefined;
     let queue = this.optimistic.get(sessionId);
@@ -4076,7 +4151,7 @@ export class LiveSessions {
       queue = new OptimisticSend();
       this.optimistic.set(sessionId, queue);
     }
-    queue.append(thread.entries, id, message, steered, at, receipt, attachments);
+    queue.append(thread.entries, id, message, steered, at, receipt, attachments, refs);
     return this.mapThread(thread);
   }
 
@@ -4193,6 +4268,14 @@ export class LiveSessions {
         const rich = parseRichAgentStatus(event.agent ?? event.status ?? event);
         return rich !== undefined ? { richAgentChanged: rich } : {};
       }
+      if (event.type === 'agents.signInLink') {
+        const agentId = text(event.agentId);
+        const url = text(event.url);
+        if (agentId.length === 0 || url.length === 0) return {};
+        const signInId = typeof event.signInId === 'string' && event.signInId.length > 0 ? event.signInId : undefined;
+        const deviceCode = typeof event.deviceCode === 'string' && event.deviceCode.length > 0 ? event.deviceCode : undefined;
+        return { agentSignInLink: { agentId, url, signInId, deviceCode } };
+      }
       if (event.type === 'environment.changed') {
         return { hostEnvironment: parseHostEnvironment(event.environment ?? event) };
       }
@@ -4233,6 +4316,18 @@ export class LiveSessions {
           remoteChanged: rawRemote as Object | null,
           remoteOverview: parseHostRemoteOverview(rawRemote),
         };
+      }
+      if (event.type === 'forwards.changed') {
+        const forwardsStatus = parseForwardsChangedEvent(event);
+        return forwardsStatus !== undefined
+          ? { forwardsStatus, hostEvent: { type: 'forwards.changed', raw: event as Object } }
+          : {};
+      }
+      if (event.type === 'inbox.changed') {
+        const inboxStatus = parseInboxChangedEvent(event);
+        return inboxStatus !== undefined
+          ? { inboxStatus, hostEvent: { type: 'inbox.changed', raw: event as Object } }
+          : {};
       }
       if (event.type === 'settings.changed') {
         const rawSettings = event.settings ?? event;
@@ -4429,6 +4524,18 @@ export class LiveSessions {
       return null;
     } catch (cause) {
       if (request !== undefined) this.releaseBuffer(request);
+      if (cause instanceof ReportNotSubmittedError) {
+        const error: LiveSessionError = {
+          code: 'report_not_submitted',
+          message: cause.message,
+          reason: cause.reason,
+          serverMessage: cause.serverMessage,
+          requestId: request?.id,
+          method: request?.method,
+          sessionId,
+        };
+        return { error, resyncSessionId };
+      }
       const error: LiveSessionError = {
         code: 'invalid_message', message: cause instanceof Error ? cause.message : 'Invalid session message',
         requestId: request?.id, method: request?.method, sessionId,
@@ -4726,7 +4833,24 @@ export class LiveSessions {
           title: text(row.title) || undefined,
         });
       }
-      return { outlineEntries: list };
+      const sid = text(request.params?.sessionId);
+      const wireThread = sid.length > 0 ? this.threads.get(sid) : undefined;
+      const summaryRaw = sid.length > 0 ? this.summaries.get(sid) : undefined;
+      const rawSession = wireThread?.session ?? summaryRaw;
+      const rawOrigin = text(rawSession?.origin);
+      const origin: SessionOrigin | undefined =
+        rawOrigin === 'user' || rawOrigin === 'subagent' || rawOrigin === 'routine' ||
+        rawOrigin === 'task' || rawOrigin === 'bot_main' || rawOrigin === 'bot_work'
+          ? rawOrigin : (rawOrigin.length > 0 ? 'unknown' : undefined);
+      const bot = parseBotSessionRef(wireThread?.session?.bot ?? summaryRaw?.bot);
+      const hasOlder = wireThread !== undefined ? wireThread.older !== undefined : false;
+      let firstEntry: ThreadEntry | undefined;
+      if (wireThread !== undefined && !hasOlder && wireThread.entries.length > 0) {
+        const rawFirst = wireThread.entries[0];
+        const cached = this.mapped.get(rawFirst);
+        firstEntry = cached !== undefined ? (cached ?? undefined) : (mapEntry(rawFirst, sid) ?? undefined);
+      }
+      return { outlineEntries: sanitizeOutlineEntries(list, firstEntry, { origin, bot, hasOlder }) };
     }
     if (request.method === 'files.search') {
       const raw = optionalObject(result);
@@ -4763,7 +4887,13 @@ export class LiveSessions {
     if (request.method === 'host.submitReport') {
       const raw = optionalObject(result);
       if (raw?.ok !== true || !text(raw?.id)) {
-        throw new Error(text(raw?.reason) || 'Failed to submit problem report');
+        const reason = text(raw?.reason);
+        const serverMessage = text(raw?.message);
+        throw new ReportNotSubmittedError(
+          reason.length > 0 ? reason : 'failed',
+          serverMessage.length > 0 ? serverMessage : undefined,
+          reason.length > 0 ? reason : 'Failed to submit problem report',
+        );
       }
       return {
         submittedReport: { id: text(raw.id), version: text(raw.version), system: text(raw.system) },
@@ -5567,6 +5697,7 @@ export class LiveSessions {
       rawOrigin === 'user' || rawOrigin === 'subagent' || rawOrigin === 'routine' ||
       rawOrigin === 'task' || rawOrigin === 'bot_main' || rawOrigin === 'bot_work'
         ? rawOrigin : (rawOrigin.length > 0 ? 'unknown' : undefined);
+    const bot = parseBotSessionRef(raw.session.bot);
     const threadTitle = text(raw.session.title) || undefined;
     const threadAgentId = text(raw.session.agentId) || undefined;
     const threadProjectPath = text(raw.session.projectPath) || undefined;
@@ -5585,7 +5716,7 @@ export class LiveSessions {
       noRewind: raw.session.noRewind === true ? true : undefined,
       rewound: parseSessionRewound(raw.session.rewound),
       heldOutside: raw.session.heldOutside === true,
-      origin, parentId, subagentCanCancel, subagentDescription,
+      origin, bot, parentId, subagentCanCancel, subagentDescription,
       startedAt: number(raw.session.turnStartedAt) || undefined,
       tokensUsed: typeof turnStartUsed === 'number' && used >= turnStartUsed ? used - turnStartUsed : undefined,
       contextPercent: size > 0 ? Math.min(100, Math.max(0, used * 100 / size)) : undefined,
@@ -5596,6 +5727,7 @@ export class LiveSessions {
       mcpChanged: mapMcpChanged(raw.session.mcpChanged),
       provider: raw.session.provider === null ? null : parseSessionProviderView(raw.session.provider),
       pendingProvider: raw.session.pendingProvider === null ? null : parsePendingSessionProvider(raw.session.pendingProvider),
+      computer: parseSessionComputerUseState(raw.session.computer),
       error: text(optionalObject(raw.session.error)?.message) || undefined,
       commands: array(raw.session.commands ?? []).map((value: unknown): SessionCommand => {
         const command = object(value);
@@ -5740,12 +5872,15 @@ export class LiveSessions {
     const description = text(raw.description).trim() || text(rawSubagent?.description).trim() || undefined;
     const subagentCanCancel = rawSubagent !== undefined && typeof rawSubagent.canCancel === 'boolean'
       ? rawSubagent.canCancel : undefined;
+    const bot = parseBotSessionRef(raw.bot);
     const trimmedTitle = text(raw.title).trim();
     const rawTitle = typeof raw.title === 'string' && trimmedTitle.length > 0 ? raw.title : undefined;
+    const cleanedRoutineTitle = (origin === 'routine' || bot !== undefined) && trimmedTitle.length > 0
+      ? (botRoutineTitle(trimmedTitle) ?? trimmedTitle)
+      : trimmedTitle;
     const title = origin === 'subagent'
       ? (trimmedTitle || description || '')
-      : (trimmedTitle || projectName || agentId);
-    const bot = parseBotSessionRef(raw.bot);
+      : (cleanedRoutineTitle || projectName || agentId);
     const createdAt = optionalNumber(raw.createdAt);
     const archivedAt = optionalNumber(raw.archivedAt);
     const pinnedAt = optionalNumber(raw.pinnedAt);
@@ -5815,6 +5950,7 @@ export class LiveSessions {
     const mcpChanged = mapMcpChanged(raw.mcpChanged);
     const provider = raw.provider === null ? null : parseSessionProviderView(raw.provider);
     const pendingProvider = raw.pendingProvider === null ? null : parsePendingSessionProvider(raw.pendingProvider);
+    const computer = raw.computer === undefined ? undefined : parseSessionComputerUseState(raw.computer);
     return {
       id, hostId: this.hostId, hostName: this.hostName,
       title, rawTitle, projectName, projectPath, scratch,
@@ -5827,7 +5963,7 @@ export class LiveSessions {
       cache,
       createdAt, updatedAt: number(raw.updatedAt), startedAt: number(raw.turnStartedAt) || undefined,
       unread: raw.attention === 'unread', pinned: raw.pinnedAt != null, pinnedAt,
-      parentId, acpSessionId, prs, worktree, origin, description, subagentCanCancel, task, routine, pr, lastTurnReason, lastTurn, plan, bot, archivedAt, mcpChanged, provider, pendingProvider,
+      parentId, acpSessionId, prs, worktree, origin, description, subagentCanCancel, task, routine, pr, lastTurnReason, lastTurn, plan, bot, archivedAt, mcpChanged, provider, pendingProvider, computer,
     };
   }
 }

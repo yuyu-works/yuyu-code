@@ -541,6 +541,64 @@ describe('the secrets of plugins in the key store', () => {
   const OTHER = 'pba9876543210'
   const SECRET = 'sk-plugin-SECRET-value'
 
+  it('accepts only newer versions per field before persisting a synced plugin snapshot', async () => {
+    const keys = await load()
+    const field = (key: string, version: number) =>
+      ':v2:' + key.repeat(64) + ':' + String(version).padStart(16, '0') + '-' + 'a'.repeat(36)
+    const initial = {
+      [field('a', 2)]: 'current',
+      [field('b', 2)]: 'before',
+      [field('c', 2)]: 'retain',
+    }
+    const apply = async (values: Record<string, string>) =>
+      keys.applySyncSecrets({ pluginSecrets: { [PLUGIN]: values } })
+    await apply(initial)
+    await apply({ [field('a', 1)]: 'old', [field('b', 3)]: 'after', token: 'classic' })
+    const expected = {
+      [field('a', 2)]: 'current',
+      [field('b', 3)]: 'after',
+      [field('c', 2)]: 'retain',
+      token: 'classic',
+    }
+    expect((await load()).pluginSecretsForSync()[PLUGIN]).toEqual(expected)
+    for (const bad of [
+      { [field('a', 2)]: 'collision' },
+      { [field('a', 4)]: 'bad\nvalue' },
+      { [field('a', 1) + 'bad']: 'bad' },
+    ]) {
+      await apply({ ...expected, ...bad })
+      expect((await load()).pluginSecretsForSync()[PLUGIN]).toEqual(expected)
+    }
+  })
+
+  it('checks the expected field state inside the vault write queue', async () => {
+    const keys = await load()
+    const prefix = ':v2:' + 'c'.repeat(64) + ':'
+    const first = prefix + '0000000000000001-' + 'a'.repeat(36)
+    const next = prefix + '0000000000000002-' + 'b'.repeat(36)
+    const current = () => !keys.pluginSecretsForSync()[PLUGIN]
+    const incoming = keys.applySyncSecrets({ pluginSecrets: { [PLUGIN]: { [first]: 'peer' } } })
+    const save = keys.setPluginSecret(PLUGIN, next, 'stale', current)
+    await incoming
+    await expect(save).rejects.toThrow()
+    expect((await load()).pluginSecretsForSync()[PLUGIN]).toEqual({ [first]: 'peer' })
+  })
+
+  it('keeps versioned readable settings out of bulk host pushes and replaces only the same field', async () => {
+    const keys = await load()
+    const prefix = ':v2:' + 'a'.repeat(64) + ':'
+    const first = prefix + '0000000000000001-' + 'b'.repeat(36)
+    const second = prefix + '0000000000000002-' + 'c'.repeat(36)
+    await keys.setPluginSecret(PLUGIN, 'token', 'legacy')
+    await keys.setPluginSecret(PLUGIN, first, 'retired')
+    await keys.setPluginSecret(PLUGIN, second, SECRET)
+    expect(pushed.at(-1)?.pluginSecrets).toEqual({ [PLUGIN]: { token: 'legacy' } })
+    expect((await load()).pluginSecretsForSync()).toEqual({
+      [PLUGIN]: { token: 'legacy', [second]: SECRET },
+    })
+    expect(await fileText()).not.toContain(SECRET)
+  })
+
   it('keeps a secret encrypted by plugin and key, and gives it to the agent host alone', async () => {
     const keys = await load()
     await keys.setPluginSecret(PLUGIN, 'token', SECRET)

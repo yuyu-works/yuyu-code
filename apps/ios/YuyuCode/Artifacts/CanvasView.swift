@@ -160,6 +160,7 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
   private var lastSelected = -1
   private var lastDrawing: Int?
   private var lastStyle: UIUserInterfaceStyle = .unspecified
+  private var lastLanguage: String?
   private var layoutEpoch = 0
   private var lastEpoch = -1
   /// 记录选中页标题与尺寸文本的宽度，平移阶段直接复用免重测布局。
@@ -240,6 +241,12 @@ final class CanvasUIView: UIView, UIGestureRecognizerDelegate {
   ) {
     makeFrame = frame
     notesView.author = author
+    let currentLanguage = ShownLanguage.code ?? Bundle.main.preferredLocalizations.first
+    if currentLanguage != lastLanguage {
+      lastLanguage = currentLanguage
+      pageViews.forEach { $0.refreshLocalizedText() }
+      focusView?.refreshLocalizedText()
+    }
     guard layout != self.layout || version != self.version else { return }
     let reshaped = layout != self.layout
     self.layout = layout
@@ -658,7 +665,10 @@ final class CanvasPageView: UIView {
   private let blank: Bool
   private static let radius: CGFloat = 6
 
+  private let name: String
+
   init(name: String, blank: Bool, open: @escaping () -> Void) {
+    self.name = name
     self.open = open
     self.blank = blank
     super.init(frame: .zero)
@@ -667,8 +677,6 @@ final class CanvasPageView: UIView {
     content.backgroundColor = .white
     content.clipsToBounds = true
     content.layer.cornerCurve = .continuous
-    // A frame the user drew stays empty until an agent writes its file.
-    placeholder.text = blank ? "\(name)\n\(String(localized: "Empty until an agent draws it"))" : name
     placeholder.numberOfLines = blank ? 0 : 1
     placeholder.textAlignment = .center
     placeholder.textColor = UIColor(Palette.ink3)
@@ -682,6 +690,13 @@ final class CanvasPageView: UIView {
     isAccessibilityElement = true
     accessibilityLabel = name
     accessibilityTraits = .button
+    refreshLocalizedText()
+  }
+
+  /// Updates placeholder copy and VoiceOver hint when the shown language changes.
+  func refreshLocalizedText() {
+    // A frame the user drew stays empty until an agent writes its file.
+    placeholder.text = blank ? "\(name)\n\(String(localized: "Empty until an agent draws it"))" : name
     accessibilityHint = String(localized: "Focuses the page")
   }
 
@@ -751,6 +766,7 @@ final class FocusedPageView: UIView, UIScrollViewDelegate, UIGestureRecognizerDe
   private let frameView: CanvasFrame?
   private let scrollView = UIScrollView()
   private let holder = UIView()
+  private var emptyHintLabel: UILabel?
   private var safeInsets: FocusZoom.Insets
   private var barInsets: FocusZoom.Insets
   private let onZoomChange: (Double, Bool, Bool) -> Void
@@ -819,7 +835,6 @@ final class FocusedPageView: UIView, UIScrollViewDelegate, UIGestureRecognizerDe
       accessibilityElements = [webView]
     } else {
       let hint = UILabel()
-      hint.text = String(localized: "Empty until an agent draws it")
       hint.font = Typography.preferred(.footnote)
       hint.textColor = UIColor(Palette.ink3)
       hint.textAlignment = .center
@@ -827,6 +842,8 @@ final class FocusedPageView: UIView, UIScrollViewDelegate, UIGestureRecognizerDe
       hint.autoresizingMask = [.flexibleWidth, .flexibleHeight]
       holder.backgroundColor = UIColor(Palette.subtle)
       holder.addSubview(hint)
+      emptyHintLabel = hint
+      refreshLocalizedText()
       accessibilityElements = [hint]
     }
 
@@ -847,6 +864,11 @@ final class FocusedPageView: UIView, UIScrollViewDelegate, UIGestureRecognizerDe
   }
 
   required init?(coder: NSCoder) { nil }
+
+  /// Updates the blank-frame hint when the shown language changes.
+  func refreshLocalizedText() {
+    emptyHintLabel?.text = String(localized: "Empty until an agent draws it")
+  }
 
   isolated deinit {
     contentSizeObservation?.invalidate()
