@@ -400,9 +400,22 @@ export interface LiveSessionError {
   code: string;
   message: string;
   reason?: string;
+  serverMessage?: string;
   requestId?: number;
   method?: string;
   sessionId?: string;
+}
+
+export class ReportNotSubmittedError extends Error {
+  readonly reason: string;
+  readonly serverMessage: string | undefined;
+
+  constructor(reason: string, serverMessage?: string, message?: string) {
+    super(message ?? (reason || 'Failed to submit problem report'));
+    this.name = 'ReportNotSubmittedError';
+    this.reason = reason || 'failed';
+    this.serverMessage = serverMessage;
+  }
 }
 
 export interface ArtifactFile {
@@ -4511,6 +4524,18 @@ export class LiveSessions {
       return null;
     } catch (cause) {
       if (request !== undefined) this.releaseBuffer(request);
+      if (cause instanceof ReportNotSubmittedError) {
+        const error: LiveSessionError = {
+          code: 'report_not_submitted',
+          message: cause.message,
+          reason: cause.reason,
+          serverMessage: cause.serverMessage,
+          requestId: request?.id,
+          method: request?.method,
+          sessionId,
+        };
+        return { error, resyncSessionId };
+      }
       const error: LiveSessionError = {
         code: 'invalid_message', message: cause instanceof Error ? cause.message : 'Invalid session message',
         requestId: request?.id, method: request?.method, sessionId,
@@ -4862,7 +4887,13 @@ export class LiveSessions {
     if (request.method === 'host.submitReport') {
       const raw = optionalObject(result);
       if (raw?.ok !== true || !text(raw?.id)) {
-        throw new Error(text(raw?.reason) || 'Failed to submit problem report');
+        const reason = text(raw?.reason);
+        const serverMessage = text(raw?.message);
+        throw new ReportNotSubmittedError(
+          reason.length > 0 ? reason : 'failed',
+          serverMessage.length > 0 ? serverMessage : undefined,
+          reason.length > 0 ? reason : 'Failed to submit problem report',
+        );
       }
       return {
         submittedReport: { id: text(raw.id), version: text(raw.version), system: text(raw.system) },
