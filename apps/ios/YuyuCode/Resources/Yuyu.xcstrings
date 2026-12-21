@@ -848,13 +848,13 @@
         }
       }
     },
-    "Monsters": {
+    "Characters": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "几何小怪"
+            "value": "角色"
           }
         }
       }

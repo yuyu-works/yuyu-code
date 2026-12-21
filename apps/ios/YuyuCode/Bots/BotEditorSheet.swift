@@ -23,6 +23,9 @@ struct BotEditorSheet: View {
   @State private var selectedTemplateId: String?
   @State private var preset: BotAvatarPreset
   @State private var palette: BotAvatarPalette
+  /// The set and outfit as stored; this form picks only the character and keeps them.
+  @State private var set: String?
+  @State private var outfit: String?
   @State private var name: String
   @State private var handle: String
   @State private var handleEditedManually: Bool
@@ -55,9 +58,11 @@ struct BotEditorSheet: View {
 
     if let bot = editingBot {
       _selectedTemplateId = State(initialValue: nil)
-      if case .preset(let p, let pal) = bot.avatar {
+      if case .preset(let p, let pal, let set, let outfit) = bot.avatar {
         _preset = State(initialValue: p)
         _palette = State(initialValue: pal)
+        _set = State(initialValue: set)
+        _outfit = State(initialValue: outfit)
       } else {
         _preset = State(initialValue: .architect)
         _palette = State(initialValue: .fox)
@@ -75,9 +80,11 @@ struct BotEditorSheet: View {
       _roleMarkdown = State(initialValue: bot.roleMarkdown)
     } else if let tpl = template {
       _selectedTemplateId = State(initialValue: tpl.id)
-      if case .preset(let p, let pal) = tpl.avatar {
+      if case .preset(let p, let pal, let set, let outfit) = tpl.avatar {
         _preset = State(initialValue: p)
         _palette = State(initialValue: pal)
+        _set = State(initialValue: set)
+        _outfit = State(initialValue: outfit)
       } else {
         _preset = State(initialValue: .architect)
         _palette = State(initialValue: .fox)
@@ -290,8 +297,16 @@ struct BotEditorSheet: View {
     }
   }
 
+  /// The avatar this form saves: a new app always names the set and outfit it saves.
+  private var avatar: BotAvatar {
+    .preset(
+      preset: preset, palette: palette, set: set ?? BotAvatarSet.geo.rawValue,
+      outfit: outfit ?? BotAvatarOutfit.none.rawValue)
+  }
+
   private var avatarGridCard: some View {
     let presets = BotAvatarPreset.allPresets
+    let look = (set: avatar.drawnSet, outfit: avatar.drawnOutfit)
     let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 4)
     return LazyVGrid(columns: columns, spacing: 8) {
       ForEach(presets, id: \.rawValue) { item in
@@ -304,7 +319,9 @@ struct BotEditorSheet: View {
           ZStack {
             itemPalette.gradient
             GeometryReader { proxy in
-              YuyuMonsterView(preset: item, palette: itemPalette, size: proxy.size.width, quiet: true)
+              BotFigureView(
+                preset: item, palette: itemPalette, set: look.set, outfit: look.outfit, size: proxy.size.width,
+                quiet: true)
             }
           }
           .aspectRatio(1, contentMode: .fit)
@@ -320,7 +337,7 @@ struct BotEditorSheet: View {
           )
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Text(verbatim: item.displayLabel))
+        .accessibilityLabel(Text(verbatim: item.displayLabel(in: look.set)))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
       }
     }
@@ -529,9 +546,11 @@ struct BotEditorSheet: View {
 
   private func applyTemplate(_ tpl: BotStarterTemplate) {
     selectedTemplateId = tpl.id
-    if case .preset(let p, let pal) = tpl.avatar {
+    if case .preset(let p, let pal, let set, let outfit) = tpl.avatar {
       preset = p
       palette = pal
+      self.set = set
+      self.outfit = outfit
     }
     name = tpl.name
     handle = tpl.handle
@@ -547,6 +566,8 @@ struct BotEditorSheet: View {
     selectedTemplateId = "blank"
     preset = .architect
     palette = .fox
+    set = nil
+    outfit = nil
     name = ""
     handle = ""
     handleEditedManually = false
@@ -583,7 +604,7 @@ struct BotEditorSheet: View {
       return clean.isEmpty ? BotDisplay.slugifyHandle(trimmedName) : clean
     }()
     let trimmedDesc = descriptionText.trimmingCharacters(in: .whitespacesAndNewlines)
-    let avatar: BotAvatar = .preset(preset: preset, palette: palette)
+    let avatar = self.avatar
     let scope = PermissionScope(level: permissionLevel, web: webAllowed)
     let host = targetHost
 
