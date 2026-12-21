@@ -279,11 +279,16 @@ export struct BotAvatarPickerSheet {
           .layoutWeight(1)
           .textAlign(TextAlign.Center)
           .fontSize(scaledFont(13, this.store.textSizeIndex))
+          .minFontSize(10)
+          .maxFontSize(scaledFont(13, this.store.textSizeIndex))
           .fontWeight(this.drawnSet() === item ? FontWeight.Medium : FontWeight.Normal)
           .fontColor(this.drawnSet() === item ? this.palette.ink : this.palette.ink3)
-          .padding({ top: 7, bottom: 7 })
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .padding({ left: 6, right: 6, top: 7, bottom: 7 })
           .backgroundColor(this.drawnSet() === item ? this.palette.card : Color.Transparent)
           .borderRadius(9)
+          .accessibilityDescription(yuyuText(YUYU_AVATAR_SET_LABEL, this.chinese()))
           .accessibilitySelected(this.drawnSet() === item)
           .onClick((): void => { this.chooseSet(item); });
       }, (item: BotAvatarSet): string => item);
@@ -312,6 +317,7 @@ export struct BotAvatarPickerSheet {
                 width: this.drawnOutfit() === item ? 1.5 : 0.5,
                 color: this.drawnOutfit() === item ? this.palette.control : this.palette.line,
               })
+              .accessibilityDescription(yuyuText(YUYU_AVATAR_OUTFIT_LABEL, this.chinese()))
               .accessibilitySelected(this.drawnOutfit() === item)
               .onClick((): void => { this.selectedOutfit = item; });
           }, (item: BotAvatarOutfit): string => item);
@@ -324,22 +330,26 @@ export struct BotAvatarPickerSheet {
       Text(yuyuText(YUYU_AVATAR_NO_OUTFIT, this.chinese()))
         .fontSize(scaledFont(12.5, this.store.textSizeIndex))
         .fontColor(this.palette.ink3)
-        .width('100%');
+        .width('100%')
+        .accessibilityDescription(yuyuText(YUYU_AVATAR_OUTFIT_LABEL, this.chinese()));
     }
   }
 
   @Builder
   private Preview(size: number) {
-    BotAvatarView({
-      avatar: this.previewAvatar(),
-      avatarSize: size,
-      fallbackName: this.botName || 'Bot',
-      customImageUrl: this.activeTab === 'photo' ? this.photoPreviewDataUrl : '',
-      palette: this.palette,
-      isDark: this.isDark,
-      quiet: true,
-      reduceMotion: this.store.reduceMotion,
-    });
+    Stack() {
+      BotAvatarView({
+        avatar: this.previewAvatar(),
+        avatarSize: size,
+        fallbackName: this.botName || 'Bot',
+        customImageUrl: this.activeTab === 'photo' ? this.photoPreviewDataUrl : '',
+        palette: this.palette,
+        isDark: this.isDark,
+        quiet: true,
+        reduceMotion: this.store.reduceMotion,
+      });
+    }
+    .accessibilityLevel('no-hide-descendants');
   }
 
   @Builder
@@ -354,9 +364,13 @@ export struct BotAvatarPickerSheet {
           .layoutWeight(1)
           .textAlign(TextAlign.Center)
           .fontSize(scaledFont(13, this.store.textSizeIndex))
+          .minFontSize(10)
+          .maxFontSize(scaledFont(13, this.store.textSizeIndex))
           .fontWeight(this.activeTab === tab ? FontWeight.Medium : FontWeight.Normal)
           .fontColor(this.activeTab === tab ? this.palette.ink : this.palette.ink3)
-          .padding({ top: 7, bottom: 7 })
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .padding({ left: 6, right: 6, top: 7, bottom: 7 })
           .backgroundColor(this.activeTab === tab ? this.palette.card : Color.Transparent)
           .borderRadius(9)
           .accessibilitySelected(this.activeTab === tab)
@@ -380,7 +394,12 @@ export struct BotAvatarPickerSheet {
         .fontColor(this.palette.ink2)
         .onClick((): void => { if (!this.uploading) this.onDismiss(); });
       if (this.layout().sideBySide) {
-        this.Preview(36);
+        Stack() {
+          this.Preview(36);
+        }
+        .accessibilityGroup(true)
+        .accessibilityLevel('yes')
+        .accessibilityText(botV2Strings(this.lang).botAvatarTitle);
         Row() {
           this.Tabs();
         }
@@ -449,6 +468,7 @@ export struct BotAvatarPickerSheet {
           })
           .accessibilityGroup(true)
           .accessibilityText(botAvatarCharacterLabel(this.drawnSet(), preset, this.chinese()))
+          .accessibilityDescription(yuyuText(YUYU_AVATAR_TAB, this.chinese()))
           .accessibilitySelected(this.selectedPreset === preset)
           .onClick((): void => {
             this.selectedPreset = preset;
