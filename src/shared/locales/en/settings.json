@@ -4133,6 +4133,13 @@
     "cleared": "Kettu’s record is cleared"
   },
   "harnesses": {
+    "agentInstall": {
+      "name": "Agent install location",
+      "description": "New installs and updates managed by Kettu go in yuyu-harnesses under the folder you choose. Existing copies stay in place and remain available. Vendor installers use their own locations.",
+      "choose": "Choose…",
+      "reset": "Restore default",
+      "keywords": "drive folder path installation directory"
+    },
     "groups": {
       "installed": "Installed",
       "notInstalled": "Not installed"

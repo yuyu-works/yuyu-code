@@ -53,6 +53,7 @@
     "chooseFolder": "Choose Folder",
     "chooseRepository": "Choose Repository Folder",
     "chooseAgentProgram": "Choose Agent Program",
+    "chooseAgentInstall": "Choose Agent Install Location",
     "chooseShell": "Choose Shell",
     "saveReport": "Save Problem Report",
     "saveReportWarning": "Keep the report to yourself: anyone can download a file attached to a public GitHub issue.",
@@ -369,6 +370,14 @@
     "pluginItem": "“{{name}}” came with a plugin and leaves only with it. Remove the plugin instead.",
     "pluginItemAdded": "“{{name}}” can only be added by a plugin",
     "agentName": "An agent’s name must be 1 to {{max}} characters",
+    "agentInstall": {
+      "network": "Choose a local drive. Agents cannot be installed on a network drive.",
+      "unknown": "Could not verify that this drive is local. Choose another drive.",
+      "invalid": "Choose an absolute path on a local drive.",
+      "characters": "This path contains characters that can prevent a command-line program from starting. Choose another folder.",
+      "write": "Cannot create or write to the install folder. Check the folder permissions or choose another location.",
+      "occupied": "The yuyu-harnesses folder already contains other files. Choose another folder."
+    },
     "scratchRoot": {
       "empty": "No-project session folder must be a valid absolute folder path.",
       "control": "No-project session folder path must not contain control characters.",

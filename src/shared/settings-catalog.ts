@@ -2782,6 +2782,16 @@ const ENTRIES = {
   },
 
   // ---- Harnesses
+  'harnesses.agent-install': {
+    section: 'harnesses',
+    row: 'agent-install',
+    name: 'harnesses.agentInstall.name',
+    description: 'harnesses.agentInstall.description',
+    keywords: 'harnesses.agentInstall.keywords',
+    part: 'host',
+    kind: 'path',
+    get: (file) => file.agentInstall.location,
+  },
   'harnesses.installed': {
     section: 'harnesses',
     row: 'installed',

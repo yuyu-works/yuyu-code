@@ -428,6 +428,7 @@ import type {
   RegistryListingFile,
   RememberedInit,
 } from './storage'
+import { installRoots, ownsInstallRoot, readableRoots } from './agent-install-roots'
 import { readUvxVersion, uvxFetchArgs, writeUvxVersion } from './uvx-install'
 import { neutralCodexCwd } from './codex/neutral-cwd'
 import { compareVersions, normalizeVersion, versionAtLeast } from './versions'
@@ -1789,6 +1790,22 @@ export class AgentManager {
     this.emit(this.home(h))
   }
 
+  private get installRoot(): string {
+    return this.deps.settings().agentInstall?.location ?? this.deps.adaptersDir
+  }
+
+  private get installRoots(): string[] {
+    return installRoots(this.deps.adaptersDir, this.deps.settings().agentInstall)
+  }
+
+  private async writableRoot(id: HarnessId): Promise<string> {
+    const root = this.installRoot
+    if (root !== this.deps.adaptersDir && !(await ownsInstallRoot(root, id))) {
+      throw new Error(t('agent.installLocationUnavailable'))
+    }
+    return root
+  }
+
   private async runDetect(h: Harness): Promise<void> {
     const platform = this.deps.platform
     const harnessSettings = this.deps.settings().agents[h.def.id]
@@ -1826,7 +1843,7 @@ export class AgentManager {
             archive: this.archiveToInstall(h),
             env,
             npm: node.npmPath,
-            root: this.deps.adaptersDir,
+            root: this.installRoot,
             agentId: h.def.id,
             isExecutable,
           })
@@ -1838,7 +1855,8 @@ export class AgentManager {
         nodeRuntime: this.deps.nodeRuntime,
         binaryOverride: harnessSettings?.binaryPath ?? null,
         node,
-        adaptersDir: this.deps.adaptersDir,
+        adaptersDir: this.installRoot,
+        installDirs: await readableRoots(this.installRoots, this.deps.adaptersDir, h.def.id),
         sessionRouterPath: this.deps.sessionRouterPath ?? null,
         versions: this.versionChoice(h),
         manifestRule: this.rule(h),
@@ -1859,7 +1877,7 @@ export class AgentManager {
               archive: this.archiveToInstall(h),
               env,
               npm: node.npmPath,
-              root: this.deps.adaptersDir,
+              root: this.installRoot,
               agentId: h.def.id,
               isExecutable,
             })
@@ -2101,7 +2119,11 @@ export class AgentManager {
    */
   userPrograms(): HarnessId[] {
     return [...this.harnesses.values()]
-      .filter((h) => !!h.detection && userProgramFound(h.def, h.detection, this.deps.adaptersDir))
+      .filter(
+        (h) =>
+          !!h.detection &&
+          this.installRoots.every((root) => userProgramFound(h.def, h.detection!, root)),
+      )
       .map((h) => h.def.id)
   }
 
@@ -2237,6 +2259,7 @@ export class AgentManager {
     const changed = [...this.harnesses.values()].filter(
       (h) =>
         previous.locale !== next.locale ||
+        previous.agentInstall?.location !== next.agentInstall?.location ||
         previous.agents[h.def.id]?.binaryPath !== next.agents[h.def.id]?.binaryPath ||
         previous.agents[h.def.id]?.configDir !== next.agents[h.def.id]?.configDir ||
         previous.agents[h.def.id]?.uninstalled !== next.agents[h.def.id]?.uninstalled ||
@@ -3195,7 +3218,7 @@ export class AgentManager {
     try {
       if (!adapter.npm) throw new Error(t('agent.noNpm'))
       await (this.deps.install ?? installAdapter)({
-        root: this.deps.adaptersDir,
+        root: await this.writableRoot(harnessId),
         agentId: harnessId,
         package: adapter.package,
         version,
@@ -3255,6 +3278,7 @@ export class AgentManager {
     const detection = h.detection
     const { launch } = h.def
     if (detection?.state !== 'available') return
+    const root = this.installRoot
     if (detection.release?.dir) {
       this.cleanUpArchives(slot, detection.release.dir)
       return
@@ -3262,22 +3286,24 @@ export class AgentManager {
     if (launch.kind !== 'package') return
     const current = detection.adapter?.current
     if (!current || !detection.spec || slot.launchSpec !== detection.spec) return
-    if (h.cleanedDir === current.dir) return
+    if (path.dirname(path.dirname(current.dir)) !== root || h.cleanedDir === current.dir) return
     if (this.agentsOf(h).some((agent) => this.givenUpRuns(agent))) return
     h.cleanedDir = current.dir
     const harnessId = h.def.id
-    removeStaleInstalls(this.deps.adaptersDir, harnessId, launch.package, current).then(
-      (removed) => {
-        if (removed.length > 0) {
-          this.deps.diagnostics.event(slot.id, 'removed', removed.join(', '))
-        }
-      },
-      (error: unknown) =>
-        this.deps.diagnostics.log(
-          'warn',
-          `${h.def.name}: could not remove older versions: ${(error as Error).message}`,
-        ),
-    )
+    this.writableRoot(harnessId)
+      .then(() => removeStaleInstalls(root, harnessId, launch.package, current))
+      .then(
+        (removed) => {
+          if (removed.length > 0) {
+            this.deps.diagnostics.event(slot.id, 'removed', removed.join(', '))
+          }
+        },
+        (error: unknown) =>
+          this.deps.diagnostics.log(
+            'warn',
+            `${h.def.name}: could not remove older versions: ${(error as Error).message}`,
+          ),
+      )
   }
 
   /**
@@ -3297,11 +3323,12 @@ export class AgentManager {
     if (others || this.agentsOf(h).some((agent) => this.givenUpRuns(agent))) return
     h.cleanedDir = dir
     void (async () => {
-      const keep = (await listArchiveInstalls(this.deps.adaptersDir, h.def.id)).find(
+      const root = await this.writableRoot(h.def.id)
+      const keep = (await listArchiveInstalls(root, h.def.id)).find(
         (install) => install.dir === dir,
       )
       if (!keep) return
-      const removed = await removeStaleArchives(this.deps.adaptersDir, h.def.id, keep)
+      const removed = await removeStaleArchives(root, h.def.id, keep)
       if (removed.length > 0) this.deps.diagnostics.event(slot.id, 'removed', removed.join(', '))
     })().catch((error: unknown) =>
       this.deps.diagnostics.log(
@@ -3341,7 +3368,9 @@ export class AgentManager {
     const program = removeProgram ? this.programUninstall(h) : null
     await this.stopAutoUpdate(h)
     for (const slot of this.agentsOf(h)) await this.stopProcess(slot)
-    await rm(path.join(this.deps.adaptersDir, h.def.id), { recursive: true, force: true })
+    for (const root of await readableRoots(this.installRoots, this.deps.adaptersDir, h.def.id)) {
+      await rm(path.join(root, h.def.id), { recursive: true, force: true })
+    }
     // What the stopped processes reported belongs to the install that is gone.
     for (const slot of this.agentsOf(h)) {
       slot.init = null
@@ -3465,7 +3494,12 @@ export class AgentManager {
       // The install a start runs goes, and the same version comes back.
       const detected = h.detection?.state === 'available' ? h.detection.adapter : null
       const removed = detected?.current ?? null
-      if (removed) await removeInstall(removed.dir)
+      if (
+        removed &&
+        path.dirname(path.dirname(removed.dir)) === (await this.writableRoot(h.def.id))
+      ) {
+        await removeInstall(removed.dir)
+      }
       h.cleanedDir = null
       for (const slot of agents) {
         slot.failures = []
@@ -4534,7 +4568,7 @@ export class AgentManager {
   /** Whether Kettu's own install of `version` is on disk already, such as the one kept before. */
   private async hasInstall(h: Harness, version: string): Promise<boolean> {
     const { launch, id } = h.def
-    const root = this.deps.adaptersDir
+    const root = this.installRoot
     const versions =
       launch.kind === 'package'
         ? (await listInstalled(root, id, launch.package)).map((install) => install.version)
@@ -4588,7 +4622,7 @@ export class AgentManager {
         }
         diagnostics.event(harnessId, 'update', `${launch.package}@${target.version}`)
         await (this.deps.install ?? installAdapter)({
-          root: this.deps.adaptersDir,
+          root: await this.writableRoot(harnessId),
           agentId: harnessId,
           package: launch.package,
           version: target.version,
@@ -4608,7 +4642,7 @@ export class AgentManager {
         const { entry } = target
         diagnostics.event(harnessId, 'update', `${target.version} from ${entry.url}`)
         const installed = await (this.deps.installArchive ?? installArchive)({
-          root: this.deps.adaptersDir,
+          root: await this.writableRoot(harnessId),
           agentId: harnessId,
           version: target.version,
           url: entry.url,
@@ -4654,7 +4688,7 @@ export class AgentManager {
         })
         const problem = programFailure('uvx', result, timeoutMs)
         if (problem) throw new Error(problem)
-        await writeUvxVersion(this.deps.adaptersDir, harnessId, target.version)
+        await writeUvxVersion(await this.writableRoot(harnessId), harnessId, target.version)
         break
       }
     }
@@ -4697,7 +4731,7 @@ export class AgentManager {
     const started = Date.now()
     diagnostics.event(harnessId, 'update', `${launch.package}@${version}`)
     const installed = await (this.deps.install ?? installAdapter)({
-      root: this.deps.adaptersDir,
+      root: await this.writableRoot(harnessId),
       agentId: harnessId,
       package: launch.package,
       version,
@@ -5059,7 +5093,7 @@ export class AgentManager {
       def,
       platform,
       home: os.homedir(),
-      root: this.deps.adaptersDir,
+      root: this.installRoot,
       plans: h.installPlans,
       copy,
       node,
@@ -5166,7 +5200,7 @@ export class AgentManager {
         })
         const problem = programFailure('uvx', result, timeoutMs)
         if (problem) throw new Error(problem)
-        await writeUvxVersion(this.deps.adaptersDir, harnessId, version)
+        await writeUvxVersion(await this.writableRoot(harnessId), harnessId, version)
         await this.detect(h)
         if (h.detection?.state === 'available') return
         throw new Error(h.detection?.detail ?? t('agent.cannotInstall', { agent }))
@@ -5400,7 +5434,7 @@ export class AgentManager {
       async (signal, onOutput) => {
         diagnostics.event(h.def.id, 'install', plan.command)
         const installed = await (this.deps.installArchive ?? installArchive)({
-          root: this.deps.adaptersDir,
+          root: await this.writableRoot(h.def.id),
           agentId: h.def.id,
           version: archive.version,
           url: archive.url,
@@ -10667,8 +10701,7 @@ export class AgentManager {
       platform: this.deps.platform,
       adapterDir:
         launch.kind === 'package'
-          ? (inUse ??
-            (adapter ? path.join(this.deps.adaptersDir, harnessId, adapter.version) : null))
+          ? (inUse ?? (adapter ? path.join(this.installRoot, harnessId, adapter.version) : null))
           : null,
       log: (level, message) => this.deps.diagnostics.log(level, message),
     })
@@ -12091,7 +12124,7 @@ export class AgentManager {
       slot.def,
       this.deps.nodeRuntime,
       override,
-      this.deps.adaptersDir,
+      this.installRoot,
       this.deps.sessionRouterPath ?? null,
       this.versionChoice(slot.h)?.wanted ?? null,
     )

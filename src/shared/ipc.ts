@@ -194,6 +194,7 @@ export interface AppInfo {
   /** The system and its version, then the architecture, as a bug report names them. */
   system: string
   userDataPath: string
+  defaultAgentInstallLocation?: string
   /** The folder of the log files; absent from hosts older than it. */
   logsPath?: string
   isPackaged: boolean
@@ -463,6 +464,7 @@ export interface IpcInvokeContract {
   'dialog:choose-agent-binary': { args: [harnessId: HarnessId]; result: string | null }
   // A folder for an agent to add, which `settings:add-agent` then accepts; null when cancelled.
   'dialog:choose-agent-folder': { args: []; result: string | null }
+  'dialog:agent-install-location': { args: ['choose' | 'reset']; result: string | null }
   'dialog:choose-mcpb-file': { args: []; result: string | null }
   'dialog:choose-extension-file': { args: []; result: string | null }
   'dialog:choose-publish-zip': { args: []; result: string | null }
@@ -1750,6 +1752,7 @@ export interface YuyuApi {
     chooseAgentBinary(harnessId: HarnessId): Promise<string | null>
     /** Picks or creates a configuration folder for an agent to add, which `addAgent` accepts. */
     chooseAgentFolder(): Promise<string | null>
+    agentInstallLocation(action: 'choose' | 'reset'): Promise<string | null>
     chooseMcpbFile(): Promise<string | null>
     /** Picks a local extension file (.zip, .json, .yaml, .yml, .mcpb) for smart auto-detection. */
     chooseExtensionFile(): Promise<string | null>
