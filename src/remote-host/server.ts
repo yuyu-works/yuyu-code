@@ -3230,8 +3230,7 @@ class DeviceSession {
     const queueMs = Math.max(0, Math.round(sendStartedAt - enqueuedAt))
     const writeMs = Math.max(0, Math.round(writtenAt - sendStartedAt))
     if (trace.kind === 'control') {
-      logDeviceLiveUpdate(trace.eventType, {
-        device: this.device.id,
+      writeLog('info', 'request', `${trace.eventType} written`, {
         ms,
         queueMs,
         writeMs,

@@ -219,36 +219,76 @@ describe('Outbox 送达计时与前方队列字节统计', () => {
 })
 
 describe('Outbox 按字节流控与高优插队调度', () => {
-  it('在大 patch 占满普通窗口时仍立即发送控制信令并保持 P2P 顺序', async () => {
-    const conn = fakeConnection(0)
+  function patch(sessionId: string, length: number) {
+    return {
+      kind: 'json' as const,
+      value: {
+        type: 'event',
+        event: {
+          type: 'session.patches',
+          batch: {
+            sessionId,
+            seq: 1,
+            patches: [{ op: 'entry.appendText', id: 'a', text: 'x'.repeat(length) }],
+          },
+        },
+      },
+    }
+  }
+
+  it('sends desktop signals immediately with both byte windows full', async () => {
+    const conn = fakeConnection()
+    const small = patch('small', 1)
     const outbox = new Outbox({
       acks: true,
       limits: {
-        inFlight: 16,
         inFlightBytes: 1024,
-        highPriorityReserveBytes: 512,
-        controlPriorityReserveBytes: 2048,
+        highPriorityReserveBytes: Buffer.byteLength(JSON.stringify(small.value)),
         smallMessageBytes: 512,
       },
       dropped: () => {},
       overflowed: () => {},
     })
     outbox.attach(conn.connection, 0)
+    await outbox.push(patch('large', 2048))
+    await outbox.push(small)
+    await outbox.push(patch('waiting', 1))
+    expect(conn.sent).toHaveLength(2)
 
-    await outbox.push({ kind: 'bytes', stream: 1, data: new Uint8Array(2048) })
-    await outbox.push({
-      kind: 'json',
-      value: { type: 'response', id: 10, result: { data: 'x'.repeat(1200) } },
-    })
-    const signaling = [
-      { type: 'p2p.answer', id: 'attempt-1', sdp: 'answer' },
-      { type: 'p2p.candidate', id: 'attempt-1', candidate: 'candidate' },
-      { type: 'p2p.close', id: 'attempt-1', reason: 'timeout' },
+    const signals = [
+      { type: 'p2p.answer', id: 'a', sdp: 'answer' },
+      { type: 'p2p.candidate', id: 'a', candidate: 'candidate', mid: '0' },
+      { type: 'p2p.close', id: 'a', reason: 'timeout' },
+      { type: 'rd.prepared' },
+      { type: 'computer.live.status' },
     ]
-    for (const value of signaling) await outbox.push({ kind: 'json', value })
+    // No ACK or timer tick should be needed to dispatch the signals.
+    for (const value of signals) await outbox.push({ kind: 'json', value })
+    expect(conn.sent.slice(2).map((item) => item.message)).toEqual(
+      signals.map((value) => ({ kind: 'json', value })),
+    )
+  })
 
+  it('keeps smaller candidates and close behind a blocked answer', async () => {
+    const conn = fakeConnection()
+    const outbox = new Outbox({
+      acks: true,
+      limits: { inFlightBytes: 1024, controlPriorityReserveBytes: 128 },
+      dropped: () => {},
+      overflowed: () => {},
+    })
+    outbox.attach(conn.connection, 0)
+    await outbox.push(patch('large', 2048))
+    const signals = [
+      { type: 'p2p.answer', id: 'a', sdp: 'x'.repeat(256) },
+      { type: 'p2p.candidate', id: 'a', candidate: 'candidate', mid: '0' },
+      { type: 'p2p.close', id: 'a' },
+    ]
+    for (const value of signals) await outbox.push({ kind: 'json', value })
+    expect(conn.sent).toHaveLength(1)
+    outbox.ack(1)
     expect(conn.sent.slice(1).map((item) => item.message)).toEqual(
-      signaling.map((value) => ({ kind: 'json', value })),
+      signals.map((value) => ({ kind: 'json', value })),
     )
   })
 
