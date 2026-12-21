@@ -12,12 +12,14 @@ import {
   BOT_AVATAR_SETS,
   YUYU_AVATAR_NO_OUTFIT,
   YUYU_AVATAR_OUTFIT_LABEL,
+  YUYU_AVATAR_PALETTE_LABEL,
   YUYU_AVATAR_SET_LABEL,
   YUYU_AVATAR_TAB,
   botAvatarCharacterLabel,
   botAvatarDrawnOutfit,
   botAvatarDrawnSet,
   botAvatarOutfitLabel,
+  botAvatarPaletteLabel,
   botAvatarSetLabel,
   botAvatarSwatchColor,
   defaultBotPalette,
@@ -247,6 +249,10 @@ export struct BotAvatarPickerSheet {
           width: this.selectedPalette === pal ? 2 : 0,
           color: this.palette.ink,
         })
+        .accessibilityGroup(true)
+        .accessibilityText(botAvatarPaletteLabel(pal, this.chinese()))
+        .accessibilityDescription(yuyuText(YUYU_AVATAR_PALETTE_LABEL, this.chinese()))
+        .accessibilitySelected(this.selectedPalette === pal)
         .onClick((): void => { this.selectedPalette = pal; });
       }, (pal: BotAvatarPalette): string => pal);
     }
@@ -276,6 +282,7 @@ export struct BotAvatarPickerSheet {
           .padding({ top: 7, bottom: 7 })
           .backgroundColor(this.drawnSet() === item ? this.palette.card : Color.Transparent)
           .borderRadius(9)
+          .accessibilitySelected(this.drawnSet() === item)
           .onClick((): void => { this.chooseSet(item); });
       }, (item: BotAvatarSet): string => item);
     }
@@ -303,6 +310,7 @@ export struct BotAvatarPickerSheet {
                 width: this.drawnOutfit() === item ? 1.5 : 0.5,
                 color: this.drawnOutfit() === item ? this.palette.control : this.palette.line,
               })
+              .accessibilitySelected(this.drawnOutfit() === item)
               .onClick((): void => { this.selectedOutfit = item; });
           }, (item: BotAvatarOutfit): string => item);
         }
@@ -393,6 +401,7 @@ export struct BotAvatarPickerSheet {
                 .padding({ top: 7, bottom: 7 })
                 .backgroundColor(this.activeTab === tab ? this.palette.card : Color.Transparent)
                 .borderRadius(9)
+                .accessibilitySelected(this.activeTab === tab)
                 .onClick((): void => {
                   this.activeTab = tab;
                   this.errorMsg = '';
@@ -446,6 +455,9 @@ export struct BotAvatarPickerSheet {
                       width: this.selectedPreset === preset ? 1.5 : 0.5,
                       color: this.selectedPreset === preset ? this.palette.control : this.palette.line,
                     })
+                    .accessibilityGroup(true)
+                    .accessibilityText(botAvatarCharacterLabel(this.drawnSet(), preset, this.chinese()))
+                    .accessibilitySelected(this.selectedPreset === preset)
                     .onClick((): void => {
                       this.selectedPreset = preset;
                     });
