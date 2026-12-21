@@ -59,6 +59,9 @@ data class ComposerAttachmentUploadRequest(
     )
 }
 
+internal const val COMPOSER_ATTACHED_ID_PREFIX = "draft-att:"
+internal const val COMPOSER_UPLOADING_ID_PREFIX = "draft-up:"
+
 /** One previewable unsent image in the composer strip, ready to open in the full-screen viewer. */
 internal sealed class ComposerPreviewEntry {
     abstract val id: String
@@ -72,7 +75,7 @@ internal sealed class ComposerPreviewEntry {
         val attachment: Attachment,
         override val previewUri: String? = null,
     ) : ComposerPreviewEntry() {
-        override val id: String get() = "draft-att:${attachment.id}"
+        override val id: String get() = "$COMPOSER_ATTACHED_ID_PREFIX${attachment.id}"
         override val name: String get() = attachment.name
         override val mimeType: String?
             get() = attachment.mimeType
@@ -86,7 +89,7 @@ internal sealed class ComposerPreviewEntry {
     data class Uploading(
         val upload: PendingComposerUpload,
     ) : ComposerPreviewEntry() {
-        override val id: String get() = "draft-up:${upload.localId}"
+        override val id: String get() = "$COMPOSER_UPLOADING_ID_PREFIX${upload.localId}"
         override val name: String get() = upload.name
         override val mimeType: String?
             get() = upload.mimeType
@@ -102,6 +105,13 @@ internal sealed class ComposerPreviewEntry {
 internal data class ComposerImagePreviewSelection(
     val items: List<ComposerPreviewEntry>,
     val startIndex: Int,
+)
+
+/** Live state for an open full-screen composer image viewer, tracking the viewed page ID. */
+internal data class ComposerViewerState(
+    val images: List<ViewerImage>,
+    val startIndex: Int,
+    val activeImageId: String? = images.getOrNull(startIndex)?.id,
 )
 
 /**
@@ -251,6 +261,94 @@ internal fun buildComposerViewerGallery(
         )
     }
     return images to selection.startIndex
+}
+
+/** Builds initial live [ComposerViewerState] for an open composer [ImageViewerDialog]. */
+internal fun buildComposerViewerState(
+    selection: ComposerImagePreviewSelection,
+    readUriBytes: suspend (String) -> ByteArray,
+    readAttachmentBytes: suspend (Attachment) -> ByteArray,
+    resolveCompletedAttachment: (localId: String) -> Attachment? = { null },
+): ComposerViewerState {
+    val (images, startIndex) = buildComposerViewerGallery(
+        selection = selection,
+        readUriBytes = readUriBytes,
+        readAttachmentBytes = readAttachmentBytes,
+        resolveCompletedAttachment = resolveCompletedAttachment,
+    )
+    return ComposerViewerState(
+        images = images,
+        startIndex = startIndex,
+        activeImageId = images.getOrNull(startIndex)?.id,
+    )
+}
+
+/**
+ * Reconciles an open composer [ComposerViewerState] against the current composer attachments and
+ * in-flight uploads:
+ * - Keeps `draft-att:<id>` while `<id>` remains a live previewable attachment.
+ * - Keeps `draft-up:<localId>` while `<localId>` is still uploading or has completed into a live
+ *   attachment (so successful uploads keep the viewer open without jumping or resetting zoom).
+ * - Prunes entries that were removed, failed, or evicted, and returns `null` (dismissing the
+ *   viewer) when no previewable images remain or the currently viewed image is no longer valid.
+ */
+internal fun reconcileComposerViewerState(
+    current: ComposerViewerState,
+    attachments: List<Attachment>,
+    uploading: List<PendingComposerUpload> = emptyList(),
+    localPreviewUris: Map<String, String> = emptyMap(),
+    failedAttachmentIds: Set<String> = emptySet(),
+    resolveCompletedAttachment: (localId: String) -> Attachment? = { null },
+): ComposerViewerState? {
+    val liveAttachmentIds = attachments
+        .asSequence()
+        .filter { att ->
+            att.id !in failedAttachmentIds &&
+                att.canPreviewInComposer(
+                    previewUri = localPreviewUris[att.id]?.trim()?.takeIf { it.isNotEmpty() },
+                )
+        }
+        .mapTo(HashSet()) { it.id }
+    val liveUploadIds = uploading
+        .asSequence()
+        .filter { it.canPreviewInComposer() }
+        .mapTo(HashSet()) { it.localId }
+
+    val kept = current.images.filter { image ->
+        when {
+            image.id.startsWith(COMPOSER_ATTACHED_ID_PREFIX) -> {
+                image.id.removePrefix(COMPOSER_ATTACHED_ID_PREFIX) in liveAttachmentIds
+            }
+            image.id.startsWith(COMPOSER_UPLOADING_ID_PREFIX) -> {
+                val localId = image.id.removePrefix(COMPOSER_UPLOADING_ID_PREFIX)
+                if (localId in liveUploadIds) {
+                    true
+                } else {
+                    val completedId = resolveCompletedAttachment(localId)?.id
+                    completedId != null && completedId in liveAttachmentIds
+                }
+            }
+            else -> false
+        }
+    }
+    if (kept.isEmpty()) return null
+
+    val activeId = current.activeImageId ?: current.images.getOrNull(current.startIndex)?.id
+    if (activeId != null && kept.none { it.id == activeId }) {
+        return null
+    }
+    if (kept.size == current.images.size) {
+        return current
+    }
+    val nextStartIndex = activeId
+        ?.let { id -> kept.indexOfFirst { it.id == id } }
+        ?.takeIf { it >= 0 }
+        ?: current.startIndex.coerceIn(0, kept.lastIndex)
+    return current.copy(
+        images = kept,
+        startIndex = nextStartIndex,
+        activeImageId = activeId ?: kept[nextStartIndex].id,
+    )
 }
 
 /**

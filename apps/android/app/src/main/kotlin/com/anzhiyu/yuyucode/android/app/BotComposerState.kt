@@ -484,7 +484,7 @@ class BotComposerController(
         val trackedPending = plan.accepted.mapNotNull { req ->
             if (req.isImage && !req.previewUri.isNullOrBlank()) req.toPendingUpload() else null
         }
-        val batchLocalIds = trackedPending.mapTo(HashSet()) { it.localId }
+        val batchLocalIds = plan.accepted.mapTo(HashSet()) { it.localId }
         synchronized(uploadHandoffLock) {
             if (_state.value.uploading == 0) {
                 uploadHandoffSessionId = null
@@ -610,6 +610,11 @@ class BotComposerController(
         } catch (e: Throwable) {
             e.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Failed to upload attachment")
         } finally {
+            _state.update { state ->
+                state.copy(
+                    uploadingAttachments = state.uploadingAttachments.filterNot { it.localId == request.localId },
+                )
+            }
             runCatching { request.onFinished() }
         }
 

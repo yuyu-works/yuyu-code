@@ -1,16 +1,23 @@
 package com.anzhiyu.yuyucode.android.ui.composer
 
+import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.SessionModel
+import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.SharedFile
 import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionAttachmentStorage
 import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionAttachmentsController
 import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionPendingAttachment
+import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.model.Attachment
+import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.encodeToJsonElement
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -313,5 +320,216 @@ class ComposerAttachmentPreviewTest {
             scope.cancel()
         }
         }
+    }
+
+    @Test
+    fun `attachShared clears uploadingAttachments after thumbnail-producing image finishes or fails`() {
+        runBlocking {
+        val successGate = CompletableDeferred<Unit>()
+        val failGate = CompletableDeferred<Unit>()
+        var uploadCall = 0
+        val channel = FixtureChannel()
+            .handle("attachments.add") {
+                uploadCall += 1
+                if (uploadCall == 1) {
+                    successGate.await()
+                    YuyuJson.encodeToJsonElement(
+                        Attachment(
+                            id = "att-shared-1",
+                            type = "image",
+                            name = "shared.png",
+                            mimeType = "image/png",
+                            thumb = sampleThumbUrl,
+                        ),
+                    )
+                } else {
+                    failGate.await()
+                    throw IllegalStateException("upload failed")
+                }
+            }
+        val host = HostModel(
+            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 11 }),
+            channel = channel,
+            deviceCache = null,
+            dispatcher = Dispatchers.Unconfined,
+        )
+        val session = SessionModel(
+            ref = SessionRef(hostId = host.id, sessionId = "sess-shared-1"),
+            host = host,
+            createThumbnail = { _, _ -> sampleThumbUrl },
+        )
+        try {
+            session.attachShared(
+                listOf(
+                    { Triple(sampleThumbBytes, "image/png", "shared.png") },
+                    { Triple(sampleThumbBytes, "image/png", "shared-fail.png") },
+                ),
+            )
+
+            // First upload is in flight with a generated thumbnail -> visible in uploadingAttachments.
+            assertEquals(2, session.state.value.uploading)
+            assertEquals(1, session.state.value.uploadingAttachments.size)
+            assertEquals("shared.png", session.state.value.uploadingAttachments.single().name)
+
+            // First upload finishes; second upload starts and is now in flight.
+            successGate.complete(Unit)
+            assertEquals(1, session.state.value.uploading)
+            assertEquals(listOf("att-shared-1"), session.state.value.attachments.map { it.id })
+            assertEquals(listOf("shared-fail.png"), session.state.value.uploadingAttachments.map { it.name })
+
+            // Second upload fails -> uploadingAttachments must be completely empty.
+            failGate.complete(Unit)
+            assertEquals(0, session.state.value.uploading)
+            assertTrue(session.state.value.uploadingAttachments.isEmpty())
+            assertEquals(listOf("att-shared-1"), session.state.value.attachments.map { it.id })
+        } finally {
+            host.stop()
+        }
+        }
+    }
+
+    @Test
+    fun `attachPicked cancellation clears dynamically tracked uploadingAttachments`() {
+        runBlocking {
+        val uploadGate = CompletableDeferred<Unit>()
+        val channel = FixtureChannel()
+            .handle("attachments.add") {
+                uploadGate.await()
+                YuyuJson.encodeToJsonElement(
+                    Attachment(id = "att-never", type = "image", name = "mystery.png", mimeType = "image/png"),
+                )
+            }
+        val host = HostModel(
+            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 12 }),
+            channel = channel,
+            deviceCache = null,
+            dispatcher = Dispatchers.Unconfined,
+        )
+        val session = SessionModel(
+            ref = SessionRef(hostId = host.id, sessionId = "sess-cancel-1"),
+            host = host,
+            createThumbnail = { _, _ -> sampleThumbUrl },
+        )
+        try {
+            // Untyped request starts outside trackedPending and is discovered as an image inside uploadReturningError.
+            val req = ComposerAttachmentUploadRequest(
+                localId = "up-dyn-1",
+                name = "mystery",
+                mimeType = "application/octet-stream",
+                isImage = false,
+                previewUri = null,
+                load = { Triple(sampleThumbBytes, "image/png", "mystery.png") },
+            )
+            session.attachPicked(listOf(req))
+            assertEquals(listOf("up-dyn-1"), session.state.value.uploadingAttachments.map { it.localId })
+
+            // Disposing cancels the session scope mid-upload -> finally must remove dynamically added localId.
+            session.dispose()
+            assertEquals(0, session.state.value.uploading)
+            assertTrue(session.state.value.uploadingAttachments.isEmpty())
+        } finally {
+            host.stop()
+        }
+        }
+    }
+
+    @Test
+    fun `reconcileComposerViewerState keeps successful uploads open and closes or prunes dead entries`() {
+        val img1 = Attachment(id = "att-1", type = "image", name = "one.png", mimeType = "image/png", thumb = sampleThumbUrl)
+        val img2 = Attachment(id = "att-2", type = "image", name = "two.png", mimeType = "image/png", thumb = sampleThumbUrl)
+        val up3 = PendingComposerUpload(
+            localId = "up-3",
+            name = "three.jpg",
+            mimeType = "image/jpeg",
+            isImage = true,
+            previewUri = "content://media/3",
+        )
+        val selection = buildComposerImageSelection(
+            attachments = listOf(img1, img2),
+            uploading = listOf(up3),
+            tappedUploadId = "up-3",
+        )!!
+        val initial = buildComposerViewerState(
+            selection = selection,
+            readUriBytes = { sampleThumbBytes },
+            readAttachmentBytes = { sampleThumbBytes },
+        )
+        assertEquals(2, initial.startIndex)
+        assertEquals("draft-up:up-3", initial.activeImageId)
+
+        // 1. Uploading image completes normally into attachments -> viewer stays open without losing place.
+        val completed3 = Attachment(id = "att-3", type = "image", name = "three.jpg", mimeType = "image/jpeg", thumb = sampleThumbUrl)
+        val afterComplete = reconcileComposerViewerState(
+            current = initial,
+            attachments = listOf(img1, img2, completed3),
+            uploading = emptyList(),
+            resolveCompletedAttachment = { localId -> if (localId == "up-3") completed3 else null },
+        )
+        assertNotNull(afterComplete)
+        assertEquals(listOf("draft-att:att-1", "draft-att:att-2", "draft-up:up-3"), afterComplete!!.images.map { it.id })
+        assertEquals("draft-up:up-3", afterComplete.activeImageId)
+
+        // 2. Non-active attachment before the active page is removed -> pruned and startIndex shifts cleanly.
+        val afterPruneFirst = reconcileComposerViewerState(
+            current = afterComplete,
+            attachments = listOf(img2, completed3),
+            uploading = emptyList(),
+            resolveCompletedAttachment = { localId -> if (localId == "up-3") completed3 else null },
+        )
+        assertNotNull(afterPruneFirst)
+        assertEquals(listOf("draft-att:att-2", "draft-up:up-3"), afterPruneFirst!!.images.map { it.id })
+        assertEquals(1, afterPruneFirst.startIndex)
+        assertEquals("draft-up:up-3", afterPruneFirst.activeImageId)
+
+        // 3. Previously completed attachment is later removed/evicted while still being viewed -> viewer closes.
+        assertNull(
+            reconcileComposerViewerState(
+                current = afterPruneFirst,
+                attachments = listOf(img2),
+                uploading = emptyList(),
+                resolveCompletedAttachment = { localId -> if (localId == "up-3") completed3 else null },
+            ),
+        )
+
+        // 4. Currently viewed in-flight upload fails -> viewer closes immediately.
+        assertNull(
+            reconcileComposerViewerState(
+                current = initial,
+                attachments = listOf(img1, img2),
+                uploading = emptyList(),
+                resolveCompletedAttachment = { null },
+            ),
+        )
+
+        // 5. Non-active in-flight upload fails while viewing img1 -> failed upload is pruned, viewer stays on img1.
+        val viewingFirst = initial.copy(startIndex = 0, activeImageId = "draft-att:att-1")
+        val afterFailedOther = reconcileComposerViewerState(
+            current = viewingFirst,
+            attachments = listOf(img1, img2),
+            uploading = emptyList(),
+            resolveCompletedAttachment = { null },
+        )
+        assertNotNull(afterFailedOther)
+        assertEquals(listOf("draft-att:att-1", "draft-att:att-2"), afterFailedOther!!.images.map { it.id })
+        assertEquals(0, afterFailedOther.startIndex)
+        assertEquals("draft-att:att-1", afterFailedOther.activeImageId)
+
+        // 6. Currently viewed attached image is removed or evicted by host -> viewer closes.
+        assertNull(
+            reconcileComposerViewerState(
+                current = afterFailedOther,
+                attachments = listOf(img2),
+                uploading = emptyList(),
+            ),
+        )
+
+        // 7. All attachments cleared (e.g. message sent) -> viewer closes.
+        assertNull(
+            reconcileComposerViewerState(
+                current = afterFailedOther,
+                attachments = emptyList(),
+                uploading = emptyList(),
+            ),
+        )
     }
 }

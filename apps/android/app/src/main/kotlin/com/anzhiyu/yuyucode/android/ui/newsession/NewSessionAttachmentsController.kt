@@ -297,7 +297,7 @@ internal class NewSessionAttachmentsController(
         val trackedPending = plan.accepted.mapNotNull { req ->
             if (req.isImage && !req.previewUri.isNullOrBlank()) req.toPendingUpload() else null
         }
-        val batchLocalIds = trackedPending.mapTo(HashSet()) { it.localId }
+        val batchLocalIds = plan.accepted.mapTo(HashSet()) { it.localId }
         _state.update {
             it.copy(
                 processing = it.processing + plan.accepted.size,
@@ -486,6 +486,11 @@ internal class NewSessionAttachmentsController(
         } catch (e: Throwable) {
             e.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Failed to upload attachment")
         } finally {
+            _state.update { state ->
+                state.copy(
+                    uploadingItems = state.uploadingItems.filterNot { it.localId == request.localId },
+                )
+            }
             runCatching { request.onFinished() }
         }
     }

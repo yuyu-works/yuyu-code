@@ -154,9 +154,11 @@ import com.anzhiyu.yuyucode.android.ui.composer.SendFace
 import com.anzhiyu.yuyucode.android.ui.composer.SlashCommandsSheet
 import com.anzhiyu.yuyucode.android.ui.composer.SlashTrigger
 import com.anzhiyu.yuyucode.android.ui.composer.applySlashCommandSelection
+import com.anzhiyu.yuyucode.android.ui.composer.ComposerViewerState
 import com.anzhiyu.yuyucode.android.ui.composer.buildCameraUploadRequest
-import com.anzhiyu.yuyucode.android.ui.composer.buildComposerViewerGallery
+import com.anzhiyu.yuyucode.android.ui.composer.buildComposerViewerState
 import com.anzhiyu.yuyucode.android.ui.composer.buildPickedUriUploadRequests
+import com.anzhiyu.yuyucode.android.ui.composer.reconcileComposerViewerState
 import com.anzhiyu.yuyucode.android.ui.composer.estimatePromptBytes
 import com.anzhiyu.yuyucode.android.ui.composer.filterSlashCommands
 import com.anzhiyu.yuyucode.android.ui.composer.findActiveSlashTrigger
@@ -678,7 +680,27 @@ fun NewSessionScreen(
         )
     }
     val attachmentsState by attachmentsController.state.collectAsState()
-    var viewingComposerImages by remember { mutableStateOf<Pair<List<ViewerImage>, Int>?>(null) }
+    var viewingComposerImages by remember(attachmentsController) { mutableStateOf<ComposerViewerState?>(null) }
+    LaunchedEffect(
+        attachmentsState.items,
+        attachmentsState.uploadingItems,
+        attachmentsState.previewUris,
+        viewingComposerImages,
+    ) {
+        val open = viewingComposerImages ?: return@LaunchedEffect
+        val next = reconcileComposerViewerState(
+            current = open,
+            attachments = attachmentsState.previewAttachments,
+            uploading = attachmentsState.uploadingItems,
+            localPreviewUris = attachmentsState.previewUris,
+            resolveCompletedAttachment = { localId ->
+                attachmentsController.completedAttachmentForUpload(localId)
+            },
+        )
+        if (next != open) {
+            viewingComposerImages = next
+        }
+    }
     LaunchedEffect(target.sharedFiles) { attachmentsController.importSharedFiles(target.sharedFiles) }
     DisposableEffect(attachmentsController) { onDispose { attachmentsController.dispose() } }
 
@@ -1029,7 +1051,7 @@ fun NewSessionScreen(
                     inlineMentionFiles = inlineMentionFiles,
                     editorFocusRequester = editorFocusRequester,
                     onOpenAttachmentImage = { selection ->
-                        viewingComposerImages = buildComposerViewerGallery(
+                        viewingComposerImages = buildComposerViewerState(
                             selection = selection,
                             readUriBytes = { uri ->
                                 withContext(Dispatchers.IO) { readUriPreviewBytes(appContext, uri) }
@@ -1083,13 +1105,18 @@ fun NewSessionScreen(
         onNavigate = onNavigate,
     )
 
-    viewingComposerImages?.let { (gallery, startIdx) ->
+    viewingComposerImages?.let { viewer ->
         ImageViewerDialog(
-            images = gallery,
-            startIndex = startIdx,
+            images = viewer.images,
+            startIndex = viewer.startIndex,
             title = YuyuStrings.t("Image"),
             onShare = { bytes, mimeType ->
                 scope.launch { shareImage(context, bytes, mimeType) }
+            },
+            onCurrentImageChange = { imageId ->
+                if (imageId != null && viewingComposerImages?.activeImageId != imageId) {
+                    viewingComposerImages = viewingComposerImages?.copy(activeImageId = imageId)
+                }
             },
             onDismiss = { viewingComposerImages = null },
         )

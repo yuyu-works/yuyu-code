@@ -501,7 +501,30 @@ fun ComposerTray(
     }
 
     var previewingPaste by remember { mutableStateOf<PastedText?>(null) }
-    var previewingImages by remember { mutableStateOf<Pair<List<ViewerImage>, Int>?>(null) }
+    var previewingImages by remember(sessionState.ref.sessionId) {
+        mutableStateOf<ComposerViewerState?>(null)
+    }
+
+    LaunchedEffect(
+        sessionState.attachments,
+        sessionState.uploadingAttachments,
+        sessionState.attachmentPreviewUris,
+        previewingImages,
+    ) {
+        val open = previewingImages ?: return@LaunchedEffect
+        val next = reconcileComposerViewerState(
+            current = open,
+            attachments = sessionState.attachments,
+            uploading = sessionState.uploadingAttachments,
+            localPreviewUris = sessionState.attachmentPreviewUris,
+            resolveCompletedAttachment = { localId ->
+                sessionModel.completedAttachmentForUpload(localId)
+            },
+        )
+        if (next != open) {
+            previewingImages = next
+        }
+    }
 
     // 弹窗与菜单开关状态
     var showModelPicker by remember { mutableStateOf(false) }
@@ -1248,7 +1271,7 @@ fun ComposerTray(
                 localPreviewUris = sessionState.attachmentPreviewUris,
                 onOpenImage = { selection ->
                     val appContext = context.applicationContext
-                    previewingImages = buildComposerViewerGallery(
+                    previewingImages = buildComposerViewerState(
                         selection = selection,
                         readUriBytes = { uri -> withContext(Dispatchers.IO) { readUriPreviewBytes(appContext, uri) } },
                         readAttachmentBytes = { att ->
@@ -1792,13 +1815,18 @@ fun ComposerTray(
         )
     }
 
-    previewingImages?.let { (gallery, startIdx) ->
+    previewingImages?.let { viewer ->
         ImageViewerDialog(
-            images = gallery,
-            startIndex = startIdx,
+            images = viewer.images,
+            startIndex = viewer.startIndex,
             title = YuyuStrings.t("Image"),
             onShare = { bytes, mimeType ->
                 scope.launch { shareImage(context, bytes, mimeType) }
+            },
+            onCurrentImageChange = { imageId ->
+                if (imageId != null && previewingImages?.activeImageId != imageId) {
+                    previewingImages = previewingImages?.copy(activeImageId = imageId)
+                }
             },
             onDismiss = { previewingImages = null },
         )

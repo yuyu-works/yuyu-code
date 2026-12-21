@@ -218,10 +218,12 @@ import com.anzhiyu.yuyucode.android.ui.composer.ModelPickerSheet
 import com.anzhiyu.yuyucode.android.ui.composer.PlusSheetActionRow
 import com.anzhiyu.yuyucode.android.ui.composer.QueuedPromptsStrip
 import com.anzhiyu.yuyucode.android.ui.composer.UnsentMessagesStrip
-import com.anzhiyu.yuyucode.android.ui.composer.buildComposerViewerGallery
+import com.anzhiyu.yuyucode.android.ui.composer.ComposerViewerState
+import com.anzhiyu.yuyucode.android.ui.composer.buildComposerViewerState
 import com.anzhiyu.yuyucode.android.ui.composer.buildPickedUriUploadRequests
 import com.anzhiyu.yuyucode.android.ui.composer.loadHostComposerAttachmentBytes
 import com.anzhiyu.yuyucode.android.ui.composer.readUriPreviewBytes
+import com.anzhiyu.yuyucode.android.ui.composer.reconcileComposerViewerState
 import com.anzhiyu.yuyucode.android.ui.composer.rememberMultiAttachmentPickers
 import com.anzhiyu.yuyucode.android.ui.genui.GenUiTimelineCard
 import com.anzhiyu.yuyucode.android.ui.hosts.HostBanner
@@ -578,7 +580,8 @@ fun BotChatScreen(
     var deleteChatConfirm by remember(bot.id, activeChatId) { mutableStateOf(false) }
     var loadingModelOptions by remember(bot.id) { mutableStateOf(false) }
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
-    var viewingImages by remember { mutableStateOf<Pair<List<ViewerImage>, Int>?>(null) }
+    var viewingImages by remember(bot.id, activeChatId) { mutableStateOf<Pair<List<ViewerImage>, Int>?>(null) }
+    var viewingComposerImages by remember(bot.id, activeChatId) { mutableStateOf<ComposerViewerState?>(null) }
     var playingMediaFile by remember { mutableStateOf<Triple<File, MediaKind, Pair<String, String>>?>(null) }
     var appliedQuote by remember(host.id, bot.id, activeChatId, draftQuote) { mutableStateOf(false) }
 
@@ -686,6 +689,42 @@ fun BotChatScreen(
     val activeDraft = if (hasMainSession) sessionState!!.draft else preSessionState.draft
     val activeAttachments = if (hasMainSession) sessionState!!.attachments else preSessionState.attachments
     val activeUploading = if (hasMainSession) sessionState!!.uploading + preSessionState.uploading else preSessionState.uploading
+    val activeUploadingAttachments = if (hasMainSession) {
+        sessionState!!.uploadingAttachments + preSessionState.uploadingAttachments
+    } else {
+        preSessionState.uploadingAttachments
+    }
+    val activeLocalPreviewUris = if (hasMainSession) {
+        preSessionState.attachmentPreviewUris + sessionState!!.attachmentPreviewUris
+    } else {
+        preSessionState.attachmentPreviewUris
+    }
+    val liveViewerAttachments = if (hasMainSession) {
+        (sessionState!!.attachments + preSessionState.attachments).distinctBy { it.id }
+    } else {
+        preSessionState.attachments
+    }
+    LaunchedEffect(
+        liveViewerAttachments,
+        activeUploadingAttachments,
+        activeLocalPreviewUris,
+        viewingComposerImages,
+    ) {
+        val open = viewingComposerImages ?: return@LaunchedEffect
+        val next = reconcileComposerViewerState(
+            current = open,
+            attachments = liveViewerAttachments,
+            uploading = activeUploadingAttachments,
+            localPreviewUris = activeLocalPreviewUris,
+            resolveCompletedAttachment = { localId ->
+                sessionModel?.completedAttachmentForUpload(localId)
+                    ?: botComposer.completedAttachmentForUpload(localId)
+            },
+        )
+        if (next != open) {
+            viewingComposerImages = next
+        }
+    }
     val activeAttachmentErrors = if (hasMainSession) sessionState!!.attachmentErrors else preSessionState.attachmentErrors
     val activeUnsent = if (hasMainSession) sessionState!!.unsent else preSessionState.unsent
     val hasDraftPayload = if (hasMainSession) sessionState!!.hasDraftPayload else preSessionState.hasPayload
@@ -2435,20 +2474,12 @@ fun BotChatScreen(
                         handingOver = sessionState?.handingOver == true,
                         attachments = activeAttachments,
                         uploadingCount = activeUploading,
-                        uploadingAttachments = if (sessionModel != null) {
-                            sessionState?.uploadingAttachments.orEmpty()
-                        } else {
-                            preSessionState.uploadingAttachments
-                        },
-                        localPreviewUris = if (sessionModel != null) {
-                            sessionState?.attachmentPreviewUris.orEmpty()
-                        } else {
-                            preSessionState.attachmentPreviewUris
-                        },
+                        uploadingAttachments = activeUploadingAttachments,
+                        localPreviewUris = activeLocalPreviewUris,
                         attachmentErrors = activeAttachmentErrors,
                         onOpenAttachmentImage = { selection ->
                             val appContext = context.applicationContext
-                            viewingImages = buildComposerViewerGallery(
+                            viewingComposerImages = buildComposerViewerState(
                                 selection = selection,
                                 readUriBytes = { uri ->
                                     withContext(Dispatchers.IO) { readUriPreviewBytes(appContext, uri) }
@@ -2969,6 +3000,23 @@ fun BotChatScreen(
                 scope.launch { shareImage(context, bytes, mimeType) }
             },
             onDismiss = { viewingImages = null },
+        )
+    }
+
+    viewingComposerImages?.let { viewer ->
+        ImageViewerDialog(
+            images = viewer.images,
+            startIndex = viewer.startIndex,
+            title = YuyuStrings.t("Image"),
+            onShare = { bytes, mimeType ->
+                scope.launch { shareImage(context, bytes, mimeType) }
+            },
+            onCurrentImageChange = { imageId ->
+                if (imageId != null && viewingComposerImages?.activeImageId != imageId) {
+                    viewingComposerImages = viewingComposerImages?.copy(activeImageId = imageId)
+                }
+            },
+            onDismiss = { viewingComposerImages = null },
         )
     }
 

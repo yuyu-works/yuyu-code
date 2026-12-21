@@ -588,6 +588,7 @@ class SessionModel(
     /** 流式补丁按帧合批窗口（毫秒），默认为 16 ms（约 60 fps 一帧）。 */
     private val patchCoalesceMs: Long = DEFAULT_PATCH_COALESCE_MS,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val createThumbnail: (ByteArray, String) -> String? = ::createImageThumbnailDataUrl,
 ) {
     companion object {
         internal const val DEFAULT_PATCH_COALESCE_MS = 16L
@@ -1590,7 +1591,7 @@ class SessionModel(
         val trackedPending = plan.accepted.mapNotNull { req ->
             if (req.isImage && !req.previewUri.isNullOrBlank()) req.toPendingUpload() else null
         }
-        val batchLocalIds = trackedPending.mapTo(HashSet()) { it.localId }
+        val batchLocalIds = plan.accepted.mapTo(HashSet()) { it.localId }
         _state.update {
             it.copy(
                 uploading = it.uploading + plan.accepted.size,
@@ -1656,24 +1657,38 @@ class SessionModel(
             }
             return
         }
+        val requests = plan.accepted.map { load -> ComposerAttachmentUploadRequest(load = load) }
+        val batchLocalIds = requests.mapTo(HashSet()) { it.localId }
         _state.update {
             it.copy(
-                uploading = it.uploading + plan.accepted.size,
+                uploading = it.uploading + requests.size,
                 attachmentErrors = initialErrors,
             )
         }
         scope.launch {
-            var left = plan.accepted.size
+            var left = requests.size
             val errors = initialErrors.toMutableList()
             try {
-                for (load in plan.accepted) {
-                    val failure = uploadReturningError(ComposerAttachmentUploadRequest(load = load))
+                for (request in requests) {
+                    val failure = uploadReturningError(request)
                     if (failure != null) errors += failure
                     left -= 1
-                    _state.update { it.copy(uploading = (it.uploading - 1).coerceAtLeast(0)) }
+                    _state.update { state ->
+                        state.copy(
+                            uploading = (state.uploading - 1).coerceAtLeast(0),
+                            uploadingAttachments = state.uploadingAttachments.filterNot { it.localId == request.localId },
+                        )
+                    }
                 }
             } finally {
-                if (left > 0) _state.update { it.copy(uploading = (it.uploading - left).coerceAtLeast(0)) }
+                if (left > 0) {
+                    _state.update { state ->
+                        state.copy(
+                            uploading = (state.uploading - left).coerceAtLeast(0),
+                            uploadingAttachments = state.uploadingAttachments.filterNot { it.localId in batchLocalIds },
+                        )
+                    }
+                }
             }
             if (errors.isNotEmpty()) {
                 val distinctErrors = errors.distinct()
@@ -1688,9 +1703,9 @@ class SessionModel(
         try {
             val (bytes, mimeType, name) = request.load()
             val thumb = if (host.dispatcher == Dispatchers.Unconfined) {
-                createImageThumbnailDataUrl(bytes, mimeType)
+                createThumbnail(bytes, mimeType)
             } else {
-                withContext(Dispatchers.Default) { createImageThumbnailDataUrl(bytes, mimeType) }
+                withContext(Dispatchers.Default) { createThumbnail(bytes, mimeType) }
             }
             if (mimeType.startsWith("image/", ignoreCase = true) && (thumb != null || !request.previewUri.isNullOrBlank())) {
                 _state.update { state ->
@@ -1737,6 +1752,11 @@ class SessionModel(
         } catch (e: Throwable) {
             e.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Failed to upload attachment")
         } finally {
+            _state.update { state ->
+                state.copy(
+                    uploadingAttachments = state.uploadingAttachments.filterNot { it.localId == request.localId },
+                )
+            }
             runCatching { request.onFinished() }
         }
 
