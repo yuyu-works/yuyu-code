@@ -17,6 +17,7 @@ import type {
   OutlineEntry,
   QuestionAnswer,
   QueuedMessage,
+  QueueMoveOutcome,
   SessionCommand,
   SessionConfig,
   SessionProviderView,
@@ -62,6 +63,7 @@ import {
   resolveSwitchAgentExecution,
   resolveSwitchAgentTargets,
   resolveWorktreeGoneBarState,
+  sanitizeOutlineEntries,
   sessionContinuesAtOf,
   waitingOpenRequests,
 } from '@yuyu/kit';
@@ -96,6 +98,7 @@ import { workbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import { scaledFont } from '../theme/Typography';
 import { botV2Strings } from '../theme/BotV2Strings';
 import type { NewBotPrefill } from '../theme/BotV2Strings';
+import { connectionDroppedUnansweredText } from '../yuyu/YuyuSessionText';
 import { ArchivedBar } from '../components/ArchivedBar';
 import { BotWorkReadOnlyBar } from '../components/BotThreadCardsV2';
 import { CodexDeviceSignInSheet } from '../components/CodexDeviceSignInSheet';
@@ -231,8 +234,6 @@ export struct SessionDetailPage {
   @State editFromFacts: EditFromFacts | null = null;
   @State editFromBusy: boolean = false;
   @State editFromError: string = '';
-  @State switchingToAgentId: string = '';
-  @State switchSummarize: boolean = false;
   @State mentionFiles: string[] = [];
   @State pluginMentionGroups: PluginMentionGroupResult[] = [];
   @State mentionSearching: boolean = false;
@@ -332,8 +333,6 @@ export struct SessionDetailPage {
     this.editFromFacts = null;
     this.editFromBusy = false;
     this.editFromError = '';
-    this.switchingToAgentId = '';
-    this.switchSummarize = false;
     this.mentionFiles = [];
     this.pluginMentionGroups = [];
     this.mentionSearching = false;
@@ -846,6 +845,14 @@ export struct SessionDetailPage {
     return caps?.steering === true;
   }
 
+  private supportsQueueReorderNow(): boolean {
+    const hostId = this.resolvedHostId();
+    if (this.store.activeHost !== undefined && this.store.activeHost.id === hostId) {
+      return this.store.activeHost.queueReorderSupported === true;
+    }
+    return this.store.isHostQueueReorderSupported(hostId);
+  }
+
   private editableEntryIdSet(): Set<string> {
     if (!this.store.isLive(this.sessionId)) return new Set<string>();
     const caps = this.store.agentCapabilitiesFor(this.resolvedHostId(), this.resolvedAgentId());
@@ -900,21 +907,18 @@ export struct SessionDetailPage {
   }
 
   private async handleSwitchAgentSend(text: string, refs: ContentRefItem[]): Promise<boolean> {
-    const targetAgent = this.switchingToAgentId;
+    const targetAgent = this.store.activeDraft.switchAgentId;
     if (targetAgent.length === 0) return false;
-    const ok = await this.store.switchSessionAgent(
+    return await this.store.switchSessionAgent(
       this.sessionId,
       targetAgent,
       text,
       {},
-      this.switchSummarize,
+      this.store.activeDraft.switchSummarize,
       refs,
+      undefined,
+      true,
     );
-    if (ok) {
-      this.switchingToAgentId = '';
-      this.switchSummarize = false;
-    }
-    return ok;
   }
 
   private async refreshOutline(): Promise<void> {
@@ -923,7 +927,17 @@ export struct SessionDetailPage {
     if (promise === undefined) return;
     const entries = await promise;
     if (this.sessionId === targetSession) {
-      this.outlineEntries = entries;
+      const thread = this.store.activeThread;
+      const summary = this.store.activeSummary;
+      this.outlineEntries = sanitizeOutlineEntries(
+        entries,
+        thread.entries.length > 0 ? thread.entries[0] : undefined,
+        {
+          origin: thread.origin ?? summary?.origin,
+          bot: thread.bot ?? summary?.bot,
+          hasOlder: thread.older !== undefined,
+        },
+      );
     }
   }
 
@@ -2259,7 +2273,12 @@ export struct SessionDetailPage {
         if (this.store.sessionIssue.length > 0) {
           Text(this.store.sessionIssue === 'draft' ? sessionStrings(this.strings.language).draftFailed :
             this.store.sessionIssue === 'delivery' ? sessionStrings(this.strings.language).deliveryUnknown :
-            this.store.sessionIssue === 'send' ? this.strings.sendFailed : sessionStrings(this.strings.language).actionFailed)
+            this.store.sessionIssue === 'unanswered'
+              ? connectionDroppedUnansweredText(
+                this.strings.language,
+                this.store.activeSummary?.hostName || this.store.activeHost?.name || '',
+              )
+              : this.store.sessionIssue === 'send' ? this.strings.sendFailed : sessionStrings(this.strings.language).actionFailed)
             .fontColor(this.palette.danger).fontSize(scaledFont(13, this.store.textSizeIndex))
             .padding({ left: 16, right: 16, top: 6, bottom: 2 }).width('100%');
         }
@@ -2565,12 +2584,9 @@ export struct SessionDetailPage {
             returnToSend: this.store.returnToSend,
             runningSendMode: this.store.runningSendMode,
             supportsSteering: this.supportsSteeringNow(),
+            queueReorderSupported: this.supportsQueueReorderNow(),
             promptSuggestionsEnabled: this.store.hostPromptSuggestionsEnabled(this.resolvedHostId()),
-            switchingToAgentId: this.switchingToAgentId,
-            switchingToAgentName: this.switchingToAgentId.length > 0
-              ? this.store.agentNameForHost(this.resolvedHostId(), this.switchingToAgentId)
-              : '',
-            switchSummarize: this.switchSummarize,
+            agentNameFor: (agentId: string): string => this.store.agentNameForHost(this.resolvedHostId(), agentId),
             mentionFiles: this.mentionFiles,
             browserTabs: this.store.browserTabsForSession(this.sessionId),
             sessionTerminals: this.store.sessionTerminalsByHost[this.resolvedHostId()] ?? [],
@@ -2578,16 +2594,15 @@ export struct SessionDetailPage {
             pluginMentionGroups: this.pluginMentionGroups,
             mentionSearching: this.mentionSearching,
             onDraft: (text: string): void => this.store.setDraft(this.sessionId, text),
-            onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[]): Promise<boolean> =>
-              this.store.sendMessage(this.sessionId, text, action, refs),
+            onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[], fromDraft: boolean = true): Promise<boolean> =>
+              this.store.sendMessage(this.sessionId, text, action, refs, fromDraft),
             onSwitchAgentSend: (text: string, refs: ContentRefItem[]): Promise<boolean> =>
               this.handleSwitchAgentSend(text, refs),
             onCancelSwitchAgent: (): void => {
-              this.switchingToAgentId = '';
-              this.switchSummarize = false;
+              this.store.cancelSessionSwitch(this.sessionId);
             },
             onToggleSwitchSummarize: (): void => {
-              this.switchSummarize = !this.switchSummarize;
+              this.store.setSessionSwitchSummarize(this.sessionId, !this.store.activeDraft.switchSummarize);
             },
             onPutBack: (): Promise<void> => this.handlePutBack(),
             onAttachProjectFile: async (path: string): Promise<void> => {
@@ -2600,6 +2615,8 @@ export struct SessionDetailPage {
             onStop: (): Promise<void> => this.store.sessionAction(this.sessionId, 'cancel'),
             onQueue: (item: QueuedMessage, action: 'sendNow' | 'edit' | 'remove'): Promise<void> =>
               this.store.queueAction(this.sessionId, item, action),
+            onMoveQueued: (itemId: string, beforeItemId: string | null): Promise<QueueMoveOutcome> =>
+              this.store.moveQueued(this.sessionId, itemId, beforeItemId),
             onRemoveHeld: (id: string): void => { void this.store.removeHeld(this.sessionId, id); },
             onResume: (): Promise<void> => this.store.sessionAction(this.sessionId, 'resumeQueue'),
             onCardToggle: (kind: ComposerCardKind): void => this.toggleCard(kind),
@@ -2696,8 +2713,7 @@ export struct SessionDetailPage {
           onDetachBotSession: (): void => { void this.handleDetachBotSession(); },
           onOpenParentSession: (fullSessionId: string): void => this.onOpenSession(fullSessionId),
           onSwitchAgent: (agentId: string): void => {
-            this.switchingToAgentId = agentId;
-            this.switchSummarize = false;
+            this.store.stageSessionSwitch(this.sessionId, agentId);
             this.getUIContext().getFocusController().requestFocus('session-reply');
           },
         });
@@ -2961,6 +2977,9 @@ export struct SessionDetailPage {
         hostId: this.resolvedHostId(),
         fullSessionId: this.sessionId,
         entries: this.store.activeThread.entries,
+        origin: this.store.activeThread.origin ?? this.store.activeSummary?.origin,
+        bot: this.store.activeThread.bot ?? this.store.activeSummary?.bot,
+        hasOlder: this.store.activeThread.older !== undefined,
         online: this.store.isLive(this.sessionId),
         palette: this.palette,
         lang: this.strings.language,

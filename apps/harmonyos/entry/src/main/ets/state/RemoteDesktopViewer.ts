@@ -102,8 +102,10 @@ export class RemoteDesktopViewer {
   private closed = false;
   private revision = 0;
   private displayRevision = 0;
+  private startupRecoveryRevision = 0;
   private selecting?: number;
   private presentation?: () => void;
+  private pictureQueued = false;
   private early: DesktopEvent[] = [];
   private earlyVideo: RemoteDesktopVideoPacket[] = [];
   private earlyBytes = 0;
@@ -150,6 +152,27 @@ export class RemoteDesktopViewer {
   private deadline(ms: number): void {
     clearTimeout(this.timeout);
     this.timeout = setTimeout((): void => this.close('timeout'), ms);
+  }
+
+  private clearStartupRecovery(): void {
+    this.startupRecoveryRevision++;
+    if (this.startupRecovery !== undefined) {
+      clearTimeout(this.startupRecovery);
+      this.startupRecovery = undefined;
+    }
+  }
+
+  private scheduleStartupRecovery(): void {
+    this.clearStartupRecovery();
+    const session = this.binary;
+    if (!session || this.closed || this.streaming() || this.selecting !== undefined || this.pictureQueued) return;
+    const revision = this.startupRecoveryRevision;
+    this.startupRecovery = setTimeout(() => {
+      if (this.startupRecoveryRevision !== revision) return;
+      this.startupRecovery = undefined;
+      if (this.closed || this.streaming() || this.selecting !== undefined || this.pictureQueued) return;
+      this.send(session.pause(false));
+    }, 2000);
   }
 
   async start(binding: DesktopConnection | undefined, quality: RemoteDesktopQuality,
@@ -211,11 +234,7 @@ export class RemoteDesktopViewer {
         this.id = session.viewerId;
         // Older hosts can exhaust the encoder window before rd/video opens. Resume clears
         // stale in-flight frames and requests a new picture without extending the deadline.
-        if (!this.streaming() && this.frames === 0) {
-          this.startupRecovery = setTimeout(() => {
-            if (!this.closed && !this.streaming()) this.send(session.pause(false));
-          }, 2000);
-        }
+        this.scheduleStartupRecovery();
         this.ping = setInterval(() => this.send(session.ping(++this.pingId)), 2000);
       }
       if (!this.closed && !this.streaming()) this.deadline(15000);
@@ -342,7 +361,7 @@ export class RemoteDesktopViewer {
 
   private live(): void {
     clearTimeout(this.timeout);
-    clearTimeout(this.startupRecovery);
+    this.clearStartupRecovery();
     this.state.phase = 'live';
     this.measuredAt = this.output.nowMs();
     this.publish();
@@ -360,10 +379,10 @@ export class RemoteDesktopViewer {
     if (this.selecting !== undefined || packet.displayIndex !== this.state.screen) return;
     this.output.video(packet);
     if (this.closed || packet.kind === 'config') return;
-    // The encoder is running even if the decoder has not presented the picture yet.
-    if (this.startupRecovery !== undefined) {
-      clearTimeout(this.startupRecovery);
-      this.startupRecovery = undefined;
+    if (packet.kind === 'key' || packet.kind === 'jpeg') {
+      // A decodable picture for the selected display is in the decoder even before presentation.
+      this.pictureQueued = true;
+      this.clearStartupRecovery();
     }
     const codec = packet.kind === 'jpeg' ? 'JPEG' : 'H.264';
     const changed = this.state.codec !== codec || this.state.cursorIncluded !== packet.cursorIncluded;
@@ -457,8 +476,10 @@ export class RemoteDesktopViewer {
     this.selecting = undefined;
     this.state.screen = index;
     this.state.phase = 'opening';
+    this.pictureQueued = false;
     this.deadline(15000);
     this.awaitPicture();
+    this.scheduleStartupRecovery();
   }
 
   private awaitPicture(): void {
@@ -476,6 +497,7 @@ export class RemoteDesktopViewer {
         !this.state.screens.includes(index)) return;
     this.selecting = index;
     this.state.phase = 'opening';
+    this.clearStartupRecovery();
     this.deadline(15000);
     this.publish();
     if (this.binary) this.send(this.binary.selectDisplay(index));
@@ -496,7 +518,7 @@ export class RemoteDesktopViewer {
     this.closed = true;
     this.answer(false);
     clearTimeout(this.timeout);
-    clearTimeout(this.startupRecovery);
+    this.clearStartupRecovery();
     clearInterval(this.ping);
     this.early = [];
     this.earlyVideo = [];

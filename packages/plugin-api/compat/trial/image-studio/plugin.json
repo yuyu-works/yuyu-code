@@ -1,0 +1,28 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "name": "image-studio-example",
+  "version": "0.1.0",
+  "description": "Make a synthetic image in memory.",
+  "license": "MIT",
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "api": 1,
+      "script": "./sh.kettu/main.js",
+      "views": [
+        {
+          "id": "studio",
+          "kind": "form",
+          "title": "Offline studio",
+          "icon": "sparkles",
+          "page": true
+        }
+      ]
+    },
+    "com.anzhiyu.yuyucode": {
+      "platform": 2,
+      "requires": ["yuyu.manifest@1"],
+      "app": ">=999.0.0"
+    }
+  }
+}

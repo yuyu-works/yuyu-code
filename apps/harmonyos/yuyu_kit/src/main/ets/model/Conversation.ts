@@ -1,4 +1,6 @@
-import type { AttachmentRecord, FileChange, PlanStep, ThreadEntry, ToolKind } from './DomainModels';
+import type { BotSessionRef } from './BotModels';
+import { botOpeningPrompt } from './BotPrompt';
+import type { AttachmentRecord, FileChange, PlanStep, SessionOrigin, ThreadEntry, ToolKind } from './DomainModels';
 import { parseMarkdown, splitReply } from './Markdown';
 import type { MarkdownBlock } from './Markdown';
 import { kettuEventOf, stepCheckDataOf } from './OpenRequests';
@@ -6,6 +8,12 @@ import { stripBotContextPreamble } from './SessionSanitizer';
 import { FILE_ACCESS_TOOL, isKettuDividerEvent, isKettuInlineEvent } from './ThreadRequestModels';
 import { allowsTurnClosingItems, collectTurnFileChanges } from './TurnSettlement';
 import type { TurnRunState } from './TurnSettlement';
+
+export interface ConversationBuildContext {
+  origin?: SessionOrigin;
+  bot?: BotSessionRef;
+  hasOlder?: boolean;
+}
 
 export interface ConversationRow {
   id: string;
@@ -17,6 +25,8 @@ export interface ConversationRow {
   turnDurationMs?: number;
   replyEntryId?: string;
   replyMarkdown?: string;
+  botPromptTitle?: string;
+  botPromptText?: string;
 }
 
 export interface WorkPart {
@@ -90,6 +100,8 @@ export class ConversationRows {
     turnEntries: ThreadEntry[],
     runState: TurnRunState,
     replies: Map<string, ParsedReply>,
+    firstEntryId: string | undefined,
+    context: ConversationBuildContext | undefined,
   ): ConversationRow[] {
     const allowsClosing = allowsTurnClosingItems(turnEntries, runState);
     const rows: ConversationRow[] = [];
@@ -234,23 +246,43 @@ export class ConversationRows {
       } else {
         if (entry.kind === 'compaction' && rows[rows.length - 1]?.entries[0].kind === 'compaction') rows.pop();
         let markdown: MarkdownBlock[] | undefined;
+        let botPromptTitle: string | undefined;
+        let botPromptText: string | undefined;
         if (entry.kind === 'user' || entry.kind === 'session_message') {
+          const opening = botOpeningPrompt(entry, firstEntryId, context?.origin, context?.bot);
+          if (opening !== null) {
+            botPromptTitle = opening.title ?? undefined;
+            botPromptText = opening.text;
+          }
           const prior = this.previous.get(id);
-          markdown = prior?.entries[0] === entry ? prior.markdown : parseMarkdown(stripBotContextPreamble(entry.text ?? ''));
+          const sameOpening = prior !== undefined &&
+            prior.entries[0] === entry &&
+            prior.botPromptTitle === botPromptTitle &&
+            prior.botPromptText === botPromptText;
+          markdown = sameOpening
+            ? prior.markdown
+            : parseMarkdown(opening !== null ? opening.text : stripBotContextPreamble(entry.text ?? ''));
         }
-        rows.push({ id, work: false, entries: [entry], markdown });
+        rows.push({ id, work: false, entries: [entry], markdown, botPromptTitle, botPromptText });
       }
     }
     return rows;
   }
 
-  build(entries: ThreadEntry[], lastTurnRunState: TurnRunState = 'idle'): ConversationRow[] {
+  build(
+    entries: ThreadEntry[],
+    lastTurnRunState: TurnRunState = 'idle',
+    context?: ConversationBuildContext,
+  ): ConversationRow[] {
     const rows: ConversationRow[] = [];
     const replies = new Map<string, ParsedReply>();
+    const firstEntryId = context !== undefined && context.hasOlder !== true && entries.length > 0
+      ? entries[0].id
+      : undefined;
     const turns = this.splitTurns(entries);
     for (let t = 0; t < turns.length; t++) {
       const state: TurnRunState = t === turns.length - 1 ? lastTurnRunState : 'idle';
-      const turnRows = this.buildTurnRows(turns[t], state, replies);
+      const turnRows = this.buildTurnRows(turns[t], state, replies, firstEntryId, context);
       for (let r = 0; r < turnRows.length; r++) {
         rows.push(turnRows[r]);
       }
@@ -275,6 +307,8 @@ export class ConversationRows {
       if (sameChanges && row.turnDurationMs === old.turnDurationMs &&
         row.replyEntryId === old.replyEntryId &&
         row.replyMarkdown === old.replyMarkdown &&
+        row.botPromptTitle === old.botPromptTitle &&
+        row.botPromptText === old.botPromptText &&
         row.entries.length === old.entries.length &&
         row.entries.every((entry: ThreadEntry, index: number): boolean => entry === old.entries[index])) {
         row.revision = old.revision;
@@ -285,6 +319,7 @@ export class ConversationRows {
       const attachments = row.entries[0].attachments ?? [];
       const oldAttachments = old?.entries[0].attachments ?? [];
       const sameReply = row.markdown !== undefined && row.markdown === old.markdown &&
+        row.botPromptTitle === old.botPromptTitle && row.botPromptText === old.botPromptText &&
         row.entries[0].kind === old.entries[0].kind && row.entries[0].steered === old.entries[0].steered &&
         attachments.length === oldAttachments.length && attachments.every((attachment: AttachmentRecord, index: number): boolean =>
           attachment.id === oldAttachments[index].id && attachment.name === oldAttachments[index].name) &&

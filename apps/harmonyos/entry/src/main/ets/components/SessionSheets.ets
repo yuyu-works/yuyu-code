@@ -13,9 +13,13 @@ import {
   buildConversationExportJson,
   buildConversationExportMarkdown,
   buildDelegateCarriedContext,
+  buildLocalOutlineEntries,
   rawSessionIdOf,
+  sanitizeDetailedOutlineEntries,
 } from '@yuyu/kit';
 import type {
+  BotOutlineContext,
+  BotSessionRef,
   ConversationExportPayload,
   DelegateTargetAgent,
   DetailedOutlineEntry,
@@ -24,6 +28,7 @@ import type {
   NewWorktree,
   RemoteDelegationRecord,
   SessionBranchNode,
+  SessionOrigin,
   SessionSummary,
   SessionThread,
   ThreadEntry,
@@ -92,6 +97,9 @@ export struct SessionOutlineSheet {
   @Prop hostId: string = '';
   @Prop fullSessionId: string = '';
   @Prop entries: ThreadEntry[] = [];
+  @Prop origin: SessionOrigin | undefined = undefined;
+  @Prop bot: BotSessionRef | undefined = undefined;
+  @Prop hasOlder: boolean = false;
   @Prop online: boolean = true;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
@@ -110,22 +118,16 @@ export struct SessionOutlineSheet {
     }
   }
 
+  private outlineContext(): BotOutlineContext {
+    return {
+      origin: this.origin,
+      bot: this.bot,
+      hasOlder: this.hasOlder,
+    };
+  }
+
   private localFallbackItems(): DetailedOutlineEntry[] {
-    const out: DetailedOutlineEntry[] = [];
-    for (let i = 0; i < this.entries.length; i++) {
-      const e = this.entries[i];
-      if (e.kind !== 'user' || e.approval === true) continue;
-      const body = (e.text ?? '').trim();
-      if (body.length === 0) continue;
-      out.push({
-        pos: out.length,
-        entryId: e.id,
-        text: firstLine(body),
-        body,
-        at: e.createdAt,
-      });
-    }
-    return out;
+    return buildLocalOutlineEntries(this.entries, this.outlineContext());
   }
 
   private async loadFromHost(): Promise<void> {
@@ -133,7 +135,11 @@ export struct SessionOutlineSheet {
     try {
       const rawId = rawSessionIdOf(this.fullSessionId, this.hostId);
       const res = await this.store.requestHost(this.hostId, 'sessions.outline', encodeSessionIdParams(rawId) as Object);
-      const parsed = parseDetailedOutlineEntries(res);
+      const parsed = sanitizeDetailedOutlineEntries(
+        parseDetailedOutlineEntries(res),
+        this.entries.length > 0 ? this.entries[0] : undefined,
+        this.outlineContext(),
+      );
       if (parsed.length > 0) {
         this.items = parsed;
       }

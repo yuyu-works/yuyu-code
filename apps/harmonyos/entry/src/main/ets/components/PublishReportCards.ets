@@ -19,6 +19,8 @@ import type { AppLanguage } from '../theme/Strings';
 import { formatRequestBytes, requestStrings } from '../theme/RequestStrings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { formatReportSubmitError } from '../yuyu/YuyuReportText';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { YuyuIcon } from './YuyuIcon';
 import { RequestAgentHeading, RequestDoneLine, RequestWaitingFooter } from './RequestCardParts';
 import { marketHoldReasonLabel } from '../yuyu/YuyuServerCopy';
@@ -55,7 +57,7 @@ export struct ProblemReportCard {
       await this.onSendReport(this.entry.id, desc, this.entry.error);
       this.editOpen = false;
     } catch (err) {
-      this.errorText = (err as Error).message;
+      this.errorText = formatReportSubmitError(err, this.lang, yuyuUiCopy(this.lang).reportSendFailed);
     } finally {
       this.busy = false;
     }

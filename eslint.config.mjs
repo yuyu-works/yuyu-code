@@ -117,6 +117,7 @@ export default defineConfig([
     rules: {
       'yuyu/no-color-literals': 'error',
       'yuyu/no-unstable-store-selector': 'error',
+      'yuyu/no-heavy-i18n-types': 'error',
     },
   },
   {

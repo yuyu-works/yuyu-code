@@ -7,6 +7,7 @@ import {
   resolveToolAgentStatus,
   type HostBridgeAnswer,
   type HostBridgeCall,
+  type HostBridgeCreateSessionParams,
   type HostBridgeTarget,
   type HostTargetAgent,
   type RemoteAgentCatalog,
@@ -36,6 +37,37 @@ function isUnsupportedMethodError(error: unknown): boolean {
   }
   const message = formatPortErrorMessage(error)
   return /unknown method|method not found|not implemented|no handler/i.test(message)
+}
+
+const LEGACY_CREATE_FIELDS = ['from', 'remoteStartedBy', 'permissionMode'] as const
+
+/**
+ * Matches only explicit peer rejections of unknown or unsupported legacy compatibility fields
+ * (`from`, `remoteStartedBy`, `permissionMode`) that were sent in the request, so unrelated
+ * `invalid_params` errors never strip dispatch provenance or permission ceilings.
+ */
+function isUnknownLegacyCreateFieldError(
+  error: unknown,
+  params: HostBridgeCreateSessionParams,
+): boolean {
+  if (!isPortError(error) || error.code !== 'invalid_params') return false
+  const present = LEGACY_CREATE_FIELDS.filter((field) => params[field] !== undefined)
+  if (present.length === 0) return false
+  const { message } = error
+  return present.some((field) => {
+    const escaped = field.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const named = `(?:["'\`]${escaped}["'\`]|\\b${escaped}\\b)`
+    return (
+      new RegExp(
+        `\\b(?:unknown|unrecognized|unexpected|unsupported)\\s+(?:field|property|param(?:eter)?|key)s?(?:\\s*[:=]\\s*|\\s+)${named}`,
+        'i',
+      ).test(message) ||
+      new RegExp(
+        `${named}\\s+(?:is\\s+)?(?:unknown|unrecognized|unexpected|not\\s+supported|unsupported)\\b`,
+        'i',
+      ).test(message)
+    )
+  })
 }
 
 /** Whether a remote call error indicates the peer host is offline or disconnected. */
@@ -452,14 +484,8 @@ export async function handleHostBridgeCall(params: {
           )) as SessionSummary
           return { ok: true, data: created }
         } catch (error) {
-          // 兼容尚未支持 from / remoteStartedBy / permissionMode 字段的旧版目标主机。
-          if (
-            isPortError(error) &&
-            error.code === 'invalid_params' &&
-            (call.params.from !== undefined ||
-              call.params.remoteStartedBy !== undefined ||
-              call.params.permissionMode !== undefined)
-          ) {
+          // Retry without compatibility fields only when an older peer rejects them as unknown.
+          if (isUnknownLegacyCreateFieldError(error, call.params)) {
             const legacyParams = { ...call.params }
             delete legacyParams.from
             delete legacyParams.remoteStartedBy
