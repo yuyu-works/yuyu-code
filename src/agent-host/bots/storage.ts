@@ -21,6 +21,7 @@ import {
   BOT_AVATAR_MIME_TYPES,
   BOT_DESCRIPTION_CHARS,
   BOT_HANDOFF_TITLE_CHARS,
+  BOT_ID_RE,
   BOT_MOVE_MAX_BYTES,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
@@ -42,6 +43,7 @@ import {
   isBotTargetRef,
   isBotWorkVisibility,
   isDefaultBotCollab,
+  isDefaultBotRoutingProfile,
   migrateLegacyBotTargetMode,
   normalizeAuthorizedHosts,
   normalizeBotChannels,
@@ -50,13 +52,16 @@ import {
   normalizeBotDeliverables,
   normalizeBotLimits,
   normalizeBotNotify,
+  normalizeBotReassignRef,
   normalizeBotRelocation,
+  normalizeBotRoutingProfile,
   normalizeBotWebhookDeliveries,
   normalizeBotWebhooks,
   BOT_PAUSED_CALLS_KEPT,
   BOT_TERMINAL_STATUSES,
   type BotDeliverable,
   type BotPausedCall,
+  type BotReassignRef,
   type BotSshGrantLevel,
   type BotWebhookDelivery,
   botChats,
@@ -95,7 +100,7 @@ import { isAbsolutePath, isInside, samePath } from '../paths'
 import { writeFileAtomic, type LogFn } from '../storage'
 
 /** Bot ID validation pattern preventing path traversal. */
-export const BOT_ID_RE = /^bot-[a-z0-9]{6,24}$/
+export { BOT_ID_RE }
 
 const AVATAR_EXT: Record<BotAvatarMimeType, string> = {
   'image/webp': 'webp',
@@ -200,6 +205,10 @@ export interface BotHandoffRecord {
   requestId?: string
   /** Structured deliverables produced while fulfilling this handoff. */
   deliverables?: BotDeliverable[]
+  /** Set when this handoff was replaced by reassigning the job elsewhere. */
+  reassignedTo?: BotReassignRef
+  /** Set when this handoff was created by reassigning an earlier job. */
+  reassignedFrom?: BotReassignRef
   createdAt: number
   updatedAt: number
 }
@@ -1224,6 +1233,7 @@ function parseBotJson(raw: unknown): Bot | null {
   const relocatedTo = syncMode === 'replica' ? undefined : rawRelocatedTo
   const notify = normalizeBotNotify(o.notify)
   const collab = normalizeBotCollab(o.collab)
+  const routing = normalizeBotRoutingProfile(o.routing)
   const mainSessionId =
     typeof o.mainSessionId === 'string' && o.mainSessionId.length > 0 ? o.mainSessionId : null
   const defaultChatId =
@@ -1252,6 +1262,8 @@ function parseBotJson(raw: unknown): Bot | null {
     ...(Object.values(notify).includes(false) ? { notify } : {}),
     // Kept only once it differs from a new Bot's, so a Bot saved before it loads unchanged.
     ...(isDefaultBotCollab(collab) ? {} : { collab }),
+    // Kept only once it differs from defaults, so older bot.json files load unchanged.
+    ...(isDefaultBotRoutingProfile(routing) ? {} : { routing }),
     // Kept only when explicitly turned on so new and legacy Bots default to `bot_private`.
     ...(o.showWorkInProjects === true ? { showWorkInProjects: true } : {}),
     // Kept only when non-default (`replica`), so absent defaults to `single_host`.
@@ -1321,6 +1333,8 @@ function parseRequest(raw: unknown): BotRequest | null {
   const scope = isPermissionScope(o.scope) ? o.scope : { level: 'edit' as const, web: true }
   const delivery = parseBotDelivery(o.delivery)
   const deliverables = normalizeBotDeliverables(o.deliverables)
+  const reassignedTo = normalizeBotReassignRef(o.reassignedTo)
+  const reassignedFrom = normalizeBotReassignRef(o.reassignedFrom)
   return {
     id: o.id,
     botId: o.botId,
@@ -1423,6 +1437,8 @@ function parseRequest(raw: unknown): BotRequest | null {
     ...(o.inPlace === true ? { inPlace: true as const } : {}),
     ...(delivery ? { delivery } : {}),
     ...(deliverables.length > 0 ? { deliverables } : {}),
+    ...(reassignedTo ? { reassignedTo } : {}),
+    ...(reassignedFrom ? { reassignedFrom } : {}),
   }
 }
 
@@ -1534,6 +1550,8 @@ function parseHandoff(raw: unknown): BotHandoffRecord | null {
   const fromBotId =
     typeof o.fromBotId === 'string' && BOT_ID_RE.test(o.fromBotId) ? o.fromBotId : null
   const deliverables = normalizeBotDeliverables(o.deliverables)
+  const reassignedTo = normalizeBotReassignRef(o.reassignedTo)
+  const reassignedFrom = normalizeBotReassignRef(o.reassignedFrom)
   return {
     id: o.id,
     botId: o.botId,
@@ -1552,6 +1570,8 @@ function parseHandoff(raw: unknown): BotHandoffRecord | null {
       ? { requestId: o.requestId }
       : {}),
     ...(deliverables.length > 0 ? { deliverables } : {}),
+    ...(reassignedTo ? { reassignedTo } : {}),
+    ...(reassignedFrom ? { reassignedFrom } : {}),
     createdAt,
     updatedAt,
   }
@@ -1594,6 +1614,8 @@ function parseHandoffView(raw: unknown): BotHandoffView | null {
   const fromBotId =
     typeof o.fromBotId === 'string' && BOT_ID_RE.test(o.fromBotId) ? o.fromBotId : null
   const deliverables = normalizeBotDeliverables(o.deliverables)
+  const reassignedTo = normalizeBotReassignRef(o.reassignedTo)
+  const reassignedFrom = normalizeBotReassignRef(o.reassignedFrom)
   return {
     id: o.id,
     fromBotId,
@@ -1606,6 +1628,8 @@ function parseHandoffView(raw: unknown): BotHandoffView | null {
     ...(deliverables.length > 0 ? { deliverables } : {}),
     createdAt: o.createdAt,
     endedAt: typeof o.endedAt === 'number' && Number.isFinite(o.endedAt) ? o.endedAt : null,
+    ...(reassignedTo ? { reassignedTo } : {}),
+    ...(reassignedFrom ? { reassignedFrom } : {}),
   }
 }
 
