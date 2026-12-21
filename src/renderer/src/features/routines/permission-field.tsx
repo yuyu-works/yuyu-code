@@ -30,6 +30,7 @@ import { isWeb } from '@renderer/lib/platform'
 import { Row, Toggle } from './kit'
 
 const LEVELS: readonly PermissionScope['level'][] = ['read', 'edit', 'commands']
+const BOT_LEVELS = [...LEVELS, 'full'] as const
 
 const CAPTIONS = {
   'claude-code': true,
@@ -59,10 +60,11 @@ export function PermissionField({
   allowSubsessions = false,
   onAllowSubsessions,
   botBound = false,
+  botFullAccess = false,
 }: {
   scope: PermissionScope
   agentId: AgentId | null
-  onChange: (scope: PermissionScope) => void
+  onChange: (scope: PermissionScope, botFullAccess?: boolean) => void
   readRoots?: readonly string[]
   onReadRoots?: (roots: string[]) => void
   onReadRootsError?: (message: string | null) => void
@@ -72,6 +74,7 @@ export function PermissionField({
   allowSubsessions?: boolean
   onAllowSubsessions?: (allow: boolean) => void
   botBound?: boolean
+  botFullAccess?: boolean
 }) {
   const { t } = useTranslation('routines')
   const name = useId()
@@ -143,21 +146,18 @@ export function PermissionField({
   ]
 
   const activeModeOption = modeOptions.find((opt) => opt.value === permissionMode) ?? null
-  const modeButtonLabel = botBound
-    ? t('permission.mode.botLockedLabel')
-    : activeModeOption
-      ? activeModeOption.label
-      : t('permission.mode.followScope')
+  const modeButtonLabel = activeModeOption?.label ?? t('permission.mode.followScope')
+  const selected = botBound && botFullAccess && scope.level === 'commands' ? 'full' : scope.level
   const isFullAccess = !botBound && permissionMode === 'full-access'
 
   return (
     <>
       <div className="ui-sg-card" role="radiogroup" aria-label={t('permission.levels')}>
-        {LEVELS.map((level) => (
+        {(botBound ? BOT_LEVELS : LEVELS).map((level) => (
           <label
             key={level}
             className="ui-sg-row k-radio"
-            data-on={scope.level === level || undefined}
+            data-on={selected === level || undefined}
           >
             <span className="ui-sg-label">
               <b>{t(`permission.level.${level}.name`)}</b>
@@ -166,8 +166,13 @@ export function PermissionField({
             <input
               type="radio"
               name={name}
-              checked={scope.level === level}
-              onChange={() => onChange({ ...scope, level })}
+              checked={selected === level}
+              onChange={() =>
+                onChange(
+                  { ...scope, level: level === 'full' ? 'commands' : level },
+                  level === 'full',
+                )
+              }
             />
             <span className="k-radio__mark" aria-hidden="true" />
           </label>
@@ -283,23 +288,20 @@ export function PermissionField({
 
       {(onPermissionMode || onAllowSubsessions) && (
         <div className="ui-sg-card k-perm-extra">
-          {onPermissionMode && (
+          {selected === 'full' && (
+            <div className="k-perm-danger" role="note">
+              <Icon icon={Alert02Icon} size={15} />
+              <span>{t('permission.mode.botWarning')}</span>
+            </div>
+          )}
+          {!botBound && onPermissionMode && (
             <>
-              <Row
-                title={t('permission.mode.name')}
-                note={
-                  botBound
-                    ? t('permission.mode.botLockedDescription')
-                    : t('permission.mode.description')
-                }
-              >
+              <Row title={t('permission.mode.name')} note={t('permission.mode.description')}>
                 <DropdownMenu>
                   <DropdownMenuTrigger
-                    disabled={botBound}
                     render={
                       <button
                         type="button"
-                        disabled={botBound}
                         data-tone={isFullAccess ? 'danger' : undefined}
                         className="k-perm-select"
                         aria-label={t('permission.mode.name')}
@@ -380,7 +382,11 @@ export function PermissionField({
         </div>
       )}
 
-      {caption && <p className="ui-sg-hint">{caption}</p>}
+      {botBound ? (
+        <p className="ui-sg-hint">{t('permission.mode.botLimit')}</p>
+      ) : (
+        caption && <p className="ui-sg-hint">{caption}</p>
+      )}
     </>
   )
 }

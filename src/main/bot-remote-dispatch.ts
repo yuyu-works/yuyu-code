@@ -25,9 +25,9 @@ import {
   grantLevelOfScope,
   grantLevelOfWorkflowPermission,
   minGrantLevel,
+  remoteBotPermissionMode,
   requestedModeGrantLevel,
   scopeLevelOf,
-  workflowPermissionOfGrantLevel,
 } from '@shared/bot-grants'
 import { resolveToolAgentStatus } from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
@@ -239,23 +239,18 @@ export async function dispatchRemoteBotSession(params: {
   const hostLabel = host ? hostDisplayName(host) : call.hostId
 
   const modeLevel =
-    call.bot.sourceKind === 'main' || call.bot.sourceKind === 'handoff'
+    call.bot.sourceKind === 'main' ||
+    call.bot.sourceKind === 'handoff' ||
+    call.bot.sourceKind === 'routine'
       ? requestedModeGrantLevel(call.agentId, call.mode)
       : null
   const explicitReadOnly = modeLevel === 'read'
-  const rawOwnerTier = explicitReadOnly
-    ? null
-    : call.bot.sourceKind === 'main'
-      ? (call.permissionMode ?? null)
-      : call.bot.sourceKind === 'handoff' && call.permissionMode === 'full-access'
-        ? 'full-access'
-        : null
-  const ownerTier =
-    rawOwnerTier !== null && modeLevel !== null
-      ? workflowPermissionOfGrantLevel(
-          minGrantLevel(grantLevelOfWorkflowPermission(rawOwnerTier), modeLevel),
-        )
-      : rawOwnerTier
+  const ownerTier = remoteBotPermissionMode(
+    call.bot.sourceKind,
+    call.scope,
+    call.permissionMode,
+    modeLevel,
+  )
   const narrowedScopeLevel =
     modeLevel !== null
       ? minGrantLevel(

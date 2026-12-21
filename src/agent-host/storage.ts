@@ -951,6 +951,12 @@ function routineOf(value: unknown): Routine | null {
     projectPath: value.projectPath as string | null,
     ...(readRoots ? { readRoots } : {}),
     ...(typeof value.botId === 'string' && value.botId.length > 0 ? { botId: value.botId } : {}),
+    ...(typeof value.botId === 'string' &&
+    value.botId.length > 0 &&
+    value.botFullAccess === true &&
+    value.scope.level === 'commands'
+      ? { botFullAccess: true }
+      : {}),
     ...(typeof value.botId === 'string' && value.botId.length > 0 && value.inheritBotAgent === true
       ? { inheritBotAgent: true }
       : {}),

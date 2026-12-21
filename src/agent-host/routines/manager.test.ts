@@ -2,13 +2,16 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import type { PlanLimit, SessionSummary } from '@shared/agent-host'
+import type { AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
+import type { BotRemoteCall } from '@shared/bots'
+import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { encodeProviderModelChoice } from '@shared/agent-providers'
 import type { LimitView } from '@shared/plan-limits'
 import type { Platform } from '@shared/platform'
 import type { Routine, RoutineRun, RoutineView } from '@shared/routines'
 import { nextRuns, validateSchedule } from '@shared/schedule'
 import type { AgentManager } from '../agents'
+import { BotManager, type BotSessionBridge } from '../bots/manager'
 import type { AgentConnection } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import { setLocale } from '../i18n'
@@ -341,6 +344,163 @@ function setup(overrides?: {
 }
 
 describe('RoutinesManager', () => {
+  describe.each(['schedule', 'manual'] as const)('Bot routine via %s', (trigger) => {
+    it.each([
+      ['opt-in', 'commands', true, 'full', 'full'],
+      ['lower grant', 'commands', true, 'write', 'write'],
+      ['read grant', 'commands', true, 'read', 'read'],
+      ['commands grant', 'commands', true, 'commands', 'commands'],
+      ['no opt-in', 'commands', false, 'full', 'commands'],
+      ['legacy preset only', 'commands', undefined, 'full', 'commands'],
+      ['read-only scope', 'read', true, 'full', 'read'],
+      ['edit scope', 'edit', true, 'full', 'write'],
+      ['revoked grant', 'commands', true, 'full', null],
+      ['direct project', 'commands', true, 'full', 'full', true],
+      ['direct project with lower grant', 'commands', true, 'commands', 'commands', true],
+    ] as const)(
+      'caps project work with %s',
+      async (_, level, optIn, grant, expected, direct = false) => {
+        const dir = await mkdtemp(path.join(os.tmpdir(), 'routine-access-'))
+        const createWorkSession = vi.fn(async () => ({ sessionId: 'local', branch: null }))
+        const remote: BotRemoteCall[] = []
+        const bots = new BotManager({
+          userDataPath: dir,
+          homeDir: dir,
+          platform: 'darwin',
+          hostName: () => 'Home',
+          settings: () =>
+            ({
+              ...DEFAULT_SETTINGS,
+              bots: { maxConcurrent: 6, allowAgentHandoff: true },
+            }) as HostSettings,
+          projects: () => [{ path: '/p', name: 'project', missing: false, lastOpenedAt: 1 }],
+          agents: () => [
+            {
+              id: 'claude-code',
+              name: 'Claude Code',
+              state: 'ready',
+              limits: [],
+              signIn: 'signed-in',
+              kettuServer: { runs: true, active: true },
+              capabilities: { mcpHttp: true },
+            } as AgentStatus,
+          ],
+          sessions: {
+            createMainSession: async () => ({ sessionId: 'main' }),
+            createWorkSession,
+            isSessionRunning: () => false,
+            upsertReceiptJob: () => {},
+          } as unknown as BotSessionBridge,
+          remote: async (call) => {
+            if (call.kind === 'list_targets')
+              return {
+                ok: true,
+                data: [
+                  {
+                    hostId: 'remote',
+                    name: 'Remote',
+                    platform: 'linux',
+                    self: false,
+                    online: true,
+                    projects: [{ path: '/srv/p', name: 'project' }],
+                    agents: [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }],
+                    load: null,
+                  },
+                ],
+              }
+            remote.push(call)
+            return { ok: true, data: { sessionId: 'remote-work', branch: null } }
+          },
+          emit: () => {},
+          log: () => {},
+        })
+        const h = setup({
+          initialRoutines: [],
+          bots: {
+            prepareRun: (id, routine) => bots.prepareRoutineRun(id, routine),
+            recordRun: (params) => bots.recordRoutineRun(params),
+            notifyRunEnded: (id, routine, run) => bots.notifyRoutineRunEnded(id, routine, run),
+          },
+        })
+        try {
+          await bots.load()
+          const bot = await bots.create({
+            name: 'Reviewer',
+            handle: 'reviewer',
+            agentId: 'claude-code',
+            grants: [
+              { kind: 'project', hostId: null, path: '/p', level: grant },
+              { kind: 'project', hostId: 'remote', path: '/srv/p', level: grant },
+            ],
+          })
+          await h.manager.load()
+          h.manager.start()
+          const routine = await h.manager.create({
+            ...ROUTINE,
+            botId: bot.id,
+            projectPath: direct ? '/p' : null,
+            allowSubsessions: true,
+            trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 5, from: NOW } },
+            scope: { level, web: false },
+            ...(optIn === undefined
+              ? { permissionMode: 'full-access' as const }
+              : optIn
+                ? { botFullAccess: true }
+                : {}),
+          })
+          if (trigger === 'manual') await h.manager.runNow(routine.id)
+          else h.advance(NOW + 5 * 60_000)
+          if (direct) {
+            await vi.waitFor(() => expect(h.createdRuns).toHaveLength(1), { timeout: 5000 })
+            expect(h.createdRuns[0]?.permissionMode).toBe(
+              expected === 'full' ? 'full-access' : undefined,
+            )
+            expect(h.createdRuns[0]?.routine.trigger).toBe(trigger)
+            return
+          }
+          await vi.waitFor(() => expect(bots.isFolderWorkSession('s-1')).toBe(true), {
+            timeout: 5000,
+          })
+          expect(h.createdRuns[0]?.routine.trigger).toBe(trigger)
+          expect(h.createdRuns[0]?.permissionMode).toBeUndefined()
+          expect(h.createdRuns[0]?.scope).toEqual({ level, web: false })
+          const dispatch = {
+            botId: bot.id,
+            parentSessionId: 's-1',
+            targetHostId: null,
+            projectPath: '/p',
+            title: 'Review',
+            prompt: 'Review the changes',
+          }
+          if (expected === null) {
+            await bots.update(bot.id, { grants: [] })
+            await expect(bots.dispatch(dispatch)).rejects.toMatchObject({ code: 'forbidden' })
+            expect(createWorkSession).not.toHaveBeenCalled()
+            return
+          }
+          await bots.dispatch(dispatch)
+          expect(createWorkSession).toHaveBeenCalledWith(
+            expect.objectContaining({
+              level: expected,
+              bot: expect.objectContaining({ sourceKind: 'routine' }),
+            }),
+          )
+          await bots.dispatch({ ...dispatch, targetHostId: 'remote', projectPath: '/srv/p' })
+          const call = remote.find((item) => item.kind === 'dispatch_session')
+          expect(call?.bot.sourceKind).toBe('routine')
+          expect(call?.permissionMode).toBe(expected === 'full' ? 'full-access' : undefined)
+          expect(call?.scope.level).toBe(
+            expected === 'full' ? 'commands' : expected === 'write' ? 'edit' : expected,
+          )
+        } finally {
+          await h.manager.shutdown()
+          await bots.dispose()
+          await rm(dir, { recursive: true, force: true })
+        }
+      },
+    )
+  })
+
   it('keeps a routine deleted during a run out of the list', async () => {
     const h = setup()
     await h.running()
@@ -481,6 +641,31 @@ describe('RoutinesManager', () => {
     expect(h.store.runs.size).toBe(0)
     expect(h.attention).toEqual([])
     expect(h.events.at(-1)).toBe(`removed ${ID}`)
+  })
+
+  it('keeps Full access across reloads but clears it on downgrade or Bot change', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'routine-choice-'))
+    try {
+      const file = routinesFile(dir, () => {})
+      const scope = { level: 'commands' as const, web: false }
+      const first = setup({ file })
+      const created = await first.manager.create({ ...ROUTINE, botId: 'bot-a', scope })
+      expect(created.botFullAccess).toBeUndefined()
+      await first.manager.update(created.id, { botFullAccess: true })
+      await file.flush()
+      const reloaded = routinesFile(dir, () => {})
+      const { manager } = setup({ file: reloaded })
+      expect((await manager.list()).routines[0]?.botFullAccess).toBe(true)
+      await manager.update(created.id, { scope: { level: 'read', web: false } })
+      expect((await manager.update(created.id, { scope })).botFullAccess).toBeUndefined()
+      await manager.update(created.id, { botFullAccess: true })
+      expect((await manager.update(created.id, { botId: 'bot-b' })).botFullAccess).toBeUndefined()
+      await manager.update(created.id, { botFullAccess: true })
+      expect((await manager.update(created.id, { botId: null })).botFullAccess).toBeUndefined()
+      await reloaded.flush()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('persists binding, switching, preserving, and unbinding botId across reloads', async () => {

@@ -268,6 +268,36 @@ describe('dispatchRemoteBotSession', () => {
     expect(callHost).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['routine', 'commands', 'full-access'],
+    ['routine', 'read', undefined],
+    ['routine', 'edit', undefined],
+    ['webhook', 'commands', undefined],
+    ['channel', 'commands', undefined],
+  ] as const)(
+    'forwards Full access only for eligible %s work at %s',
+    async (sourceKind, level, expected) => {
+      const callHost = vi.fn(async (_id: string, _method: string, _payload: unknown) => ({
+        id: 'work',
+        branch: null,
+      }))
+      const result = await dispatchRemoteBotSession({
+        call: makeCall({
+          scope: { level, web: true },
+          permissionMode: 'full-access',
+          bot: { ...makeCall().bot, sourceKind },
+        }),
+        host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+        callHost,
+      })
+      expect(result.ok).toBe(true)
+      const payload = callHost.mock.calls[0]?.[2] as BotDispatchRemoteCall
+      expect(payload.permissionMode).toBe(expected)
+      expect(payload.scope.level).toBe(level)
+      expect(payload.bot.sourceKind).toBe(sourceKind)
+    },
+  )
+
   it('preserves full-access permissionMode for handoff dispatches while keeping non-full handoffs scoped (#5780)', async () => {
     const callHost = vi.fn<
       (

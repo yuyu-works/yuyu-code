@@ -231,6 +231,7 @@ import {
   grantLevelOfScope,
   grantLevelOfWorkflowPermission,
   minGrantLevel,
+  remoteBotPermissionMode,
   requestedModeGrantLevel,
   scopeLevelOf,
   scopeOfLevel,
@@ -18660,19 +18661,12 @@ export class SessionManager {
     const botModeLevel =
       params.bot !== undefined ? requestedModeGrantLevel(params.agentId, rawBotMode) : null
     const explicitBotReadOnly = botModeLevel === 'read'
-    const rawOwnerBotTier = explicitBotReadOnly
-      ? null
-      : params.bot?.sourceKind === 'main'
-        ? (params.permissionMode ?? null)
-        : params.bot?.sourceKind === 'handoff' && params.permissionMode === 'full-access'
-          ? 'full-access'
-          : null
-    const ownerBotTier =
-      rawOwnerBotTier !== null && botModeLevel !== null
-        ? workflowPermissionOfGrantLevel(
-            minGrantLevel(grantLevelOfWorkflowPermission(rawOwnerBotTier), botModeLevel),
-          )
-        : rawOwnerBotTier
+    const ownerBotTier = remoteBotPermissionMode(
+      params.bot?.sourceKind,
+      params.scope,
+      params.permissionMode,
+      botModeLevel,
+    )
     const botLevel: BotGrantLevel | undefined =
       params.bot !== undefined
         ? minGrantLevel(

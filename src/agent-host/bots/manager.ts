@@ -221,6 +221,7 @@ import type { Platform } from '@shared/platform'
 import {
   DEFAULT_TIME_LIMIT,
   isPermissionScope,
+  allowsBotFullAccess,
   type PermissionScope,
   type Routine,
   type RoutineRun,
@@ -1566,6 +1567,8 @@ export class BotManager {
   private readonly bots = new Map<string, Bot>()
   private readonly roles = new Map<string, BotRoleSnapshot>()
   private readonly requests = new Map<string, BotRequest>()
+  // A live run may dispatch above its workspace level without elevating the workspace itself.
+  private readonly fullRoutineDispatches = new WeakSet<BotRequest>()
   /** Consecutive unattended report wakeups since the last user message. */
   private readonly unattendedRounds = new WatchedMap<string, number>(() => this.saveRuntimeSoon())
   /** Bots that already posted the visible pause notice for the current unattended streak. */
@@ -10729,7 +10732,7 @@ export class BotManager {
       entryCeiling(entry),
       params.level,
       modeLevel,
-      parent ? effectiveBotRequestLevel(parent) : null,
+      parent && !this.fullRoutineDispatches.has(parent) ? effectiveBotRequestLevel(parent) : null,
     )
     const scope = scopeOfLevel(level === 'full' ? 'commands' : level)
 
@@ -13553,6 +13556,7 @@ export class BotManager {
     | {
         ok: true
         scope: PermissionScope
+        fullAccess: boolean
         prompt: string
         agentId: AgentId
         options: Record<string, string | boolean>
@@ -13674,7 +13678,8 @@ export class BotManager {
       granted = best
       isExtraFolder = level === null
     }
-    const capped = minGrantLevel(granted, grantLevelOfScope(routine.scope.level))
+    const ceiling = allowsBotFullAccess(routine) ? 'full' : grantLevelOfScope(routine.scope.level)
+    const capped = minGrantLevel(granted, ceiling)
     const scope: PermissionScope = {
       level: scopeLevelOf(capped === 'full' ? 'commands' : capped),
       web: routine.scope.web,
@@ -13707,6 +13712,7 @@ export class BotManager {
     return {
       ok: true,
       scope,
+      fullAccess: capped === 'full',
       prompt: `${header}\n\n${routine.prompt}`,
       agentId: resolved.agentId,
       options: resolved.options,
@@ -13739,6 +13745,7 @@ export class BotManager {
     sessionId: string
     projectPath: string
     scope: PermissionScope
+    fullAccess?: boolean
     agentId: AgentId
     model?: string | null
     effort?: string | null
@@ -13783,7 +13790,7 @@ export class BotManager {
       model: typeof modelValue === 'string' ? modelValue : null,
       ...(params.effort ? { effort: params.effort } : {}),
       scope: params.scope,
-      level: grantLevelOfScope(params.scope.level),
+      level: params.fullAccess ? 'full' : grantLevelOfScope(params.scope.level),
       worktree: params.worktree ?? false,
       branch: params.branch ?? null,
       sessionId: params.sessionId,
@@ -13796,6 +13803,9 @@ export class BotManager {
       startedAt: now,
       endedAt: null,
       archivedAt: null,
+    }
+    if (isWorkspace && params.routine.allowSubsessions && allowsBotFullAccess(params.routine)) {
+      this.fullRoutineDispatches.add(request)
     }
     this.requests.set(request.id, request)
     this.recordBotWork(bot.id, now)
@@ -13828,6 +13838,7 @@ export class BotManager {
     if (req) {
       const prevStatus = req.status
       // What the Bot asks of this session from here on is work of its own, not the run.
+      this.fullRoutineDispatches.delete(req)
       req.dedupKey = null
       if (run.status === 'succeeded') {
         req.status = 'delivered'

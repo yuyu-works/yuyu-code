@@ -86,6 +86,8 @@ export interface Routine {
   options: RoutineOption[] // model, model_config and thought_level values
   trigger: { kind: 'schedule'; schedule: Schedule }
   scope: PermissionScope
+  /** Separate from standalone presets, which older Bot routines could store but never used. */
+  botFullAccess?: boolean
   /**
    * Optional cross-harness session permission preset applied when runs start (reusing the 4-tier
    * workflow permission model). Null or omitted keeps the legacy scope-gated asking mode.
@@ -128,6 +130,12 @@ export type RoutineDraft = Omit<
 
 /** What `routines.update` changes: any field of the draft, and the switch. */
 export type RoutineChanges = Partial<RoutineDraft> & { enabled?: boolean }
+
+export function allowsBotFullAccess(
+  routine: Pick<Routine, 'botId' | 'botFullAccess' | 'scope'>,
+): boolean {
+  return !!routine.botId && routine.botFullAccess === true && routine.scope.level === 'commands'
+}
 
 export type RunStatus =
   | 'queued' // due, waiting for a free slot

@@ -1586,6 +1586,7 @@ function routineDraft(value: unknown, platform: Platform): RoutineDraft {
     }
   }
   const allowSubsessions = optionalFlag(o, 'allowSubsessions')
+  const botFullAccess = optionalFlag(o, 'botFullAccess')
   const inheritBotAgent = optionalFlag(o, 'inheritBotAgent')
   const readRoots = o.readRoots === undefined ? undefined : routineReadRoots(o.readRoots, platform)
   return {
@@ -1605,6 +1606,7 @@ function routineDraft(value: unknown, platform: Platform): RoutineDraft {
     scope: routineScope(o.scope),
     ...(permissionMode === undefined ? {} : { permissionMode }),
     ...(allowSubsessions === undefined ? {} : { allowSubsessions }),
+    ...(botFullAccess === undefined ? {} : { botFullAccess }),
     timeLimitMinutes: routineTimeLimit(o.timeLimitMinutes),
     // Clients older than the setting send none.
     keptRunSessions:
@@ -1625,6 +1627,7 @@ function routineChanges(value: unknown, platform: Platform): RoutineChanges {
     'readRoots',
     'botId',
     'inheritBotAgent',
+    'botFullAccess',
     'options',
     'trigger',
     'scope',
@@ -1659,6 +1662,7 @@ function routineChanges(value: unknown, platform: Platform): RoutineChanges {
   if (o.inheritBotAgent !== undefined) {
     changes.inheritBotAgent = flag(o, 'inheritBotAgent')
   }
+  if (o.botFullAccess !== undefined) changes.botFullAccess = flag(o, 'botFullAccess')
   if (o.options !== undefined) changes.options = routineOptions(o.options)
   if (o.trigger !== undefined) changes.trigger = routineTrigger(o.trigger)
   if (o.scope !== undefined) changes.scope = routineScope(o.scope)

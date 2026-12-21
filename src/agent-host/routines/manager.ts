@@ -16,6 +16,7 @@ import { nextRuns, systemTimeZone, validateSchedule, type ScheduleProblem } from
 import {
   isKeptRunSessions,
   isPermissionScope,
+  allowsBotFullAccess,
   isSchedule,
   isTimeLimit,
   ROUTINE_ID,
@@ -114,6 +115,7 @@ export interface RoutineBotBridge {
     | {
         ok: true
         scope: PermissionScope
+        fullAccess?: boolean
         prompt: string
         agentId?: AgentId
         options?: Record<string, string | boolean>
@@ -137,6 +139,7 @@ export interface RoutineBotBridge {
     sessionId: string
     projectPath: string
     scope: PermissionScope
+    fullAccess?: boolean
     agentId: AgentId
     model?: string | null
     effort?: string | null
@@ -445,6 +448,7 @@ export class RoutinesManager {
         checkedThrough: triggerChanged ? now : existing.checkedThrough,
         updatedAt: now,
       }
+      if (!allowsBotFullAccess(next)) delete next.botFullAccess
       if (item.permissionMode !== undefined) {
         if (item.permissionMode === null || !isWorkflowPermissionMode(item.permissionMode)) {
           delete next.permissionMode
@@ -528,6 +532,7 @@ export class RoutinesManager {
     this.assertValidSchedule(draft.trigger.schedule, this.now())
     const {
       botId,
+      botFullAccess,
       inheritBotAgent,
       permissionMode,
       allowSubsessions,
@@ -545,6 +550,9 @@ export class RoutinesManager {
       ...rest,
       ...(readRoots.length > 0 ? { readRoots } : {}),
       ...(cleanBotId ? { botId: cleanBotId } : {}),
+      ...(cleanBotId && botFullAccess === true && draft.scope.level === 'commands'
+        ? { botFullAccess: true }
+        : {}),
       ...(cleanBotId && inheritBotAgent === true ? { inheritBotAgent: true } : {}),
       ...(permissionMode ? { permissionMode } : {}),
       ...(allowSubsessions === true ? { allowSubsessions: true } : {}),
@@ -616,6 +624,8 @@ export class RoutinesManager {
       next.trigger = changes.trigger
     }
     if (changes.scope !== undefined) next.scope = changes.scope
+    if (changes.botFullAccess !== undefined) next.botFullAccess = changes.botFullAccess
+    if (next.botId !== routine.botId || !allowsBotFullAccess(next)) delete next.botFullAccess
     if (changes.permissionMode !== undefined) {
       if (changes.permissionMode === null) delete next.permissionMode
       else next.permissionMode = changes.permissionMode
@@ -1307,6 +1317,7 @@ export class RoutinesManager {
       if (this.settleIfStoppedBeforeStart(live, routine.id)) return
       let summary: SessionSummary
       let effectiveScope = routine.scope
+      let botFullAccess = false
       let effectivePrompt = routine.prompt
       let effectiveAgent = routineAgent
       let effectiveOptions: Record<string, string | boolean> = Object.fromEntries(
@@ -1332,6 +1343,7 @@ export class RoutinesManager {
             return
           }
           effectiveScope = prepared.scope
+          botFullAccess = prepared.fullAccess === true
           effectivePrompt = prepared.prompt
           botRef = prepared.bot
           botWorkspace = prepared.workspace ?? routine.projectPath === null
@@ -1368,9 +1380,12 @@ export class RoutinesManager {
             bot: botRef,
           }
         }
-        // Bot-assigned routines stay capped by the Bot's scope sandbox and never bypass it via
-        // routine-level permission presets or extra read roots.
-        const effectivePermissionMode = routine.botId ? null : (routine.permissionMode ?? null)
+        // Only the Bot's grant check can enable Full access. Ignore standalone presets and roots.
+        const effectivePermissionMode = routine.botId
+          ? botFullAccess
+            ? 'full-access'
+            : null
+          : (routine.permissionMode ?? null)
         const effectiveReadRoots = routine.botId ? [] : (routine.readRoots ?? [])
         summary = await this.deps.sessions.createRun({
           agentId: effectiveAgent,
@@ -1456,6 +1471,7 @@ export class RoutinesManager {
               sessionId: summary.id,
               projectPath: folder,
               scope: effectiveScope,
+              fullAccess: botFullAccess,
               agentId: effectiveAgent,
               model: effectiveModel,
               effort: effectiveEffort,
