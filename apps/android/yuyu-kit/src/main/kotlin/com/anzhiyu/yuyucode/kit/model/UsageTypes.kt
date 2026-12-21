@@ -252,8 +252,8 @@ private object DayUsageSerializer : KSerializer<DayUsage> {
         val jsonDecoder = decoder as? JsonDecoder ?: throw SerializationException("DayUsage 仅支持 JSON 解码")
         val obj = jsonDecoder.decodeJsonElement() as? JsonObject ?: throw SerializationException("DayUsage 必须是 JSON 对象")
         return DayUsage(
-            day = obj.int("day") ?: throw SerializationException("DayUsage 缺少 day"),
-            agentId = obj.str("agentId") ?: throw SerializationException("DayUsage 缺少 agentId"),
+            day = obj.flexInt("day") ?: throw SerializationException("DayUsage missing day"),
+            agentId = obj.str("agentId") ?: throw SerializationException("DayUsage missing agentId"),
             parts = TokenParts.decodeFromObject(obj),
         )
     }
@@ -282,8 +282,8 @@ private object ModelUsageSerializer : KSerializer<ModelUsage> {
         val jsonDecoder = decoder as? JsonDecoder ?: throw SerializationException("ModelUsage 仅支持 JSON 解码")
         val obj = jsonDecoder.decodeJsonElement() as? JsonObject ?: throw SerializationException("ModelUsage 必须是 JSON 对象")
         return ModelUsage(
-            agentId = obj.str("agentId") ?: throw SerializationException("ModelUsage 缺少 agentId"),
-            model = obj.str("model") ?: throw SerializationException("ModelUsage 缺少 model"),
+            agentId = obj.str("agentId") ?: throw SerializationException("ModelUsage missing agentId"),
+            model = obj.str("model") ?: "",
             parts = TokenParts.decodeFromObject(obj),
         )
     }
@@ -362,8 +362,8 @@ private object HourUsageSerializer : KSerializer<HourUsage> {
         val jsonDecoder = decoder as? JsonDecoder ?: throw SerializationException("HourUsage 仅支持 JSON 解码")
         val obj = jsonDecoder.decodeJsonElement() as? JsonObject ?: throw SerializationException("HourUsage 必须是 JSON 对象")
         return HourUsage(
-            hour = obj.int("hour") ?: throw SerializationException("HourUsage 缺少 hour"),
-            agentId = obj.str("agentId") ?: throw SerializationException("HourUsage 缺少 agentId"),
+            hour = obj.flexInt("hour") ?: throw SerializationException("HourUsage missing hour"),
+            agentId = obj.str("agentId") ?: throw SerializationException("HourUsage missing agentId"),
             parts = TokenParts.decodeFromObject(obj),
         )
     }
@@ -413,9 +413,11 @@ data class UsageTotal(
 /** Log scanning progress counters. */
 @Serializable
 data class ScanProgress(
+    @Serializable(with = FlexibleIntSerializer::class)
     val files: Int,
     @Serializable(with = FlexibleLongSerializer::class)
     val bytes: Long,
+    @Serializable(with = FlexibleIntSerializer::class)
     val doneFiles: Int,
     @Serializable(with = FlexibleLongSerializer::class)
     val doneBytes: Long,
@@ -2087,20 +2089,47 @@ data class UsagePageSnapshot(
 }
 
 /**
- * Re-slices a cached [UsagePageSnapshot]'s 53-week daily array when every selected computer is
- * offline, defaulting [UsageRange.Days] (1 day / Today) to 7 days so yesterday's figures are
- * never presented as "Today".
+ * Re-slices a cached [UsagePageSnapshot]'s 53-week daily array for offline fallback.
+ *
+ * When [fallbackTodayToSevenDays] is true (every selected computer is offline),
+ * [UsageRange.Days] (1 day / Today) falls back to 7 days so yesterday's figures are never
+ * presented as "Today". When false (combining an offline host with live online hosts),
+ * [requestedRange] is preserved so the offline cache never widens the online hosts' range.
+ *
+ * Whenever the re-sliced [DayRange] differs from [saved.range], range-scoped breakdowns
+ * (`models`, `projects`) are cleared rather than presenting stale totals from another range,
+ * and `clock` is cleared when [clockRange] changes.
  */
 fun offlineCachedUsagePage(
     saved: UsagePageSnapshot,
     requestedRange: UsageRange,
+    fallbackTodayToSevenDays: Boolean = true,
+    todayMs: Double = saved.todayMs,
 ): UsagePageSnapshot {
-    val effective = if (requestedRange == UsageRange.Days(1)) UsageRange.Days(7) else requestedRange
-    val sliced = saved.calendar.range(effective, saved.todayMs, saved.summary.first)
+    val effective = if (fallbackTodayToSevenDays && requestedRange == UsageRange.Days(1)) {
+        UsageRange.Days(7)
+    } else {
+        requestedRange
+    }
+    val sliced = saved.calendar.range(effective, todayMs, saved.summary.first)
+    val nextClockRange = saved.calendar.clockRange(sliced)
+    val rangeChanged = sliced != saved.range
+    val clockChanged = nextClockRange != saved.clockRange
+    val slicedSummary = if (rangeChanged || clockChanged) {
+        saved.summary.copy(
+            clock = if (clockChanged) emptyList() else saved.summary.clock,
+            models = if (rangeChanged) emptyList() else saved.summary.models,
+            projects = if (rangeChanged) emptyList() else saved.summary.projects,
+        )
+    } else {
+        saved.summary
+    }
     return saved.copy(
+        todayMs = todayMs,
         range = sliced,
+        summary = slicedSummary,
         hourly = null,
-        clockRange = saved.calendar.clockRange(sliced),
+        clockRange = nextClockRange,
     )
 }
 
@@ -2108,13 +2137,32 @@ fun offlineCachedUsagePage(
  * Merges multiple per-host [UsagePageSnapshot] instances into one combined snapshot, aligning
  * daily rows by their actual local start-of-day timestamp rather than raw array index so hosts
  * covering different history spans (such as `All`) merge accurately.
+ *
+ * When [targetRange] is provided for a fixed range (`Today`, `7d`, `30d`, `90d`, `1y`, `Custom`),
+ * the merged snapshot preserves [targetRange] instead of widening to the union of input ranges.
  */
 fun mergeUsagePageSnapshots(
     pages: List<UsagePageSnapshot>,
     calendar: UsageCalendar = UsageCalendar(),
+    targetRange: DayRange? = null,
 ): UsagePageSnapshot? {
     if (pages.isEmpty()) return null
-    if (pages.size == 1) return pages.first()
+    if (pages.size == 1) {
+        val single = pages.first()
+        if (targetRange == null || single.range == targetRange) return single
+        val nextClockRange = calendar.clockRange(targetRange)
+        val clockChanged = nextClockRange != single.clockRange
+        return single.copy(
+            range = targetRange,
+            summary = single.summary.copy(
+                clock = if (clockChanged) emptyList() else single.summary.clock,
+                models = emptyList(),
+                projects = emptyList(),
+            ),
+            hourly = single.hourly.takeIf { calendar.isOneDay(targetRange) },
+            clockRange = nextClockRange,
+        )
+    }
 
     val validStarts = pages.filter { it.starts.size >= 2 }
     val minStart = validStarts.minOfOrNull { it.starts.first() } ?: pages.minOf { it.range.from }
@@ -2176,7 +2224,7 @@ fun mergeUsagePageSnapshots(
         pricesAsOf = pricesAsOf,
     )
 
-    val mergedRange = DayRange(
+    val mergedRange = targetRange ?: DayRange(
         from = pages.minOf { it.range.from },
         to = pages.maxOf { it.range.to },
     )

@@ -53,6 +53,16 @@ function objectOf(doc: CanvasDoc, id: string): CanvasObject | null {
   return note ? ({ type: 'note', ...note } as CanvasObject) : null
 }
 
+/** Operations that split a legacy canvas, naming its first page in the active interface language. */
+export function legacyCanvasSplitOps(
+  translate: (key: 'canvas.page', options: { number: number }) => string = (key, options) =>
+    i18n.t(`artifacts:${key}`, options),
+): CanvasOp[] {
+  return [
+    { op: 'set', id: 'canvas-1', key: 'name', value: translate('canvas.page', { number: 1 }) },
+  ]
+}
+
 /** What undoes `ops` on `doc`, in the order to apply it. */
 export function inverseOps(doc: CanvasDoc, ops: readonly CanvasOp[]): CanvasOp[] {
   const out: CanvasOp[] = []

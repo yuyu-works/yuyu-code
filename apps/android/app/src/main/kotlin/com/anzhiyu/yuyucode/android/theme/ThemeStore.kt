@@ -22,6 +22,7 @@ import kotlinx.serialization.json.Json
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.themeCacheErrorWords
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.kit.client.addTheme
 import com.anzhiyu.yuyucode.kit.client.addThemeZip
@@ -254,11 +255,12 @@ class ThemeStore(
             }
 
             val selectedId = loaded.selection.selectedId
-            val broken = if (loaded.cacheError != null && selectedId != YuyuThemeConstants.BUILTIN_ID) {
+            val cacheReason = loaded.cacheErrorCode?.let(::themeCacheErrorWords) ?: loaded.cacheError
+            val broken = if (cacheReason != null && selectedId != YuyuThemeConstants.BUILTIN_ID) {
                 BrokenThemeNotice(
                     id = selectedId,
                     name = selectedId,
-                    reason = loaded.cacheError!!,
+                    reason = cacheReason,
                     marketplace = null,
                 )
             } else {

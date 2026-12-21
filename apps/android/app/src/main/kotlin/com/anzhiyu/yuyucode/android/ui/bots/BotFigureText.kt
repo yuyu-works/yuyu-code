@@ -20,7 +20,7 @@ internal object BotFigureText {
         "bowtie" to ("Bow tie" to "领结"),
     )
     val palettes: Map<String, Pair<String, String>> = mapOf(
-        "fox" to ("Fox" to "狐狸橙"),
+        "fox" to ("Tangerine" to "柑橘橙"),
         "slate" to ("Slate" to "岩板灰"),
         "sage" to ("Sage" to "鼠尾草绿"),
         "indigo" to ("Indigo" to "靛蓝"),

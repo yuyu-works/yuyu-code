@@ -294,9 +294,20 @@ class ThemeEngineTest {
         // Clear host-themes.json so cold launch relies on snapshot only.
         File(tempDir.toFile(), "host-themes.json").delete()
 
-        val corruptedLaunch = ThemeStore(MemoryPersistence(), YuyuThemeCache(tempDir.toFile()))
-        assertNotNull(corruptedLaunch.state.value.brokenActiveTheme)
-        assertEquals(LightYuyuColors, corruptedLaunch.state.value.resolveColors(isDark = false))
+        val previousLocale = YuyuStrings.currentLocale
+        try {
+            YuyuStrings.currentLocale = "zh-CN"
+            val corruptedLaunch = ThemeStore(MemoryPersistence(), YuyuThemeCache(tempDir.toFile()))
+            assertNotNull(corruptedLaunch.state.value.brokenActiveTheme)
+            assertEquals("无法读取已缓存的主题快照。", corruptedLaunch.state.value.brokenActiveTheme?.reason)
+            assertEquals(LightYuyuColors, corruptedLaunch.state.value.resolveColors(isDark = false))
+
+            YuyuStrings.currentLocale = "en"
+            val corruptedEn = ThemeStore(MemoryPersistence(), YuyuThemeCache(tempDir.toFile()))
+            assertEquals("Cached theme snapshot could not be read.", corruptedEn.state.value.brokenActiveTheme?.reason)
+        } finally {
+            YuyuStrings.currentLocale = previousLocale
+        }
     }
 
     @Test

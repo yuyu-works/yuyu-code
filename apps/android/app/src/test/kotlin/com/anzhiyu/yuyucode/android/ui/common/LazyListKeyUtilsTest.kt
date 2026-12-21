@@ -87,4 +87,50 @@ class LazyListKeyUtilsTest {
         assertNotEquals(homeNeedsKey, recentKey)
         assertNotEquals(homeBotKey, recentKey)
     }
+
+    @Test
+    fun `uniqueScopedKeys namespaces dynamic IDs away from static section keys`() {
+        val staticKeys = setOf(
+            "section:brief",
+            "section:deliverables",
+            "section:steps_head",
+            "section:notes_head",
+            "section:bottom_spacer",
+            "note:0",
+        )
+        val rawIds = listOf(
+            "brief",
+            "deliverables",
+            "steps_head",
+            "notes_head",
+            "note_0",
+            "section:brief",
+            "note:0",
+        )
+
+        val keys = LazyListKeyUtils.uniqueScopedKeys("step", rawIds) { it }
+        assertEquals(rawIds.size, keys.size)
+        assertEquals(keys.size, keys.toSet().size)
+        assertEquals(0, keys.count { it in staticKeys })
+        assertEquals("step:brief", keys[0])
+    }
+
+    @Test
+    fun `uniqueScopedKeys disambiguates duplicate and adversarial IDs without dropping items`() {
+        val rawIds = listOf("brief", "build", "brief", "brief#2", "brief")
+        val keys = LazyListKeyUtils.uniqueScopedKeys("step", rawIds) { it }
+        assertEquals(
+            listOf("step:brief", "step:build", "step:brief#2", "step:brief#2#2", "step:brief#3"),
+            keys,
+        )
+        assertEquals(keys.size, keys.toSet().size)
+
+        val preExistingSuffix = LazyListKeyUtils.uniqueScopedKeys("step", listOf("a", "a#2", "a")) { it }
+        assertEquals(listOf("step:a", "step:a#2", "step:a#3"), preExistingSuffix)
+        assertEquals(preExistingSuffix.size, preExistingSuffix.toSet().size)
+
+        val blanks = LazyListKeyUtils.uniqueScopedKeys("row", listOf("", "")) { it }
+        assertEquals(listOf("row:", "row:#2"), blanks)
+        assertEquals(blanks.size, blanks.toSet().size)
+    }
 }

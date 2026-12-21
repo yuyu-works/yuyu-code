@@ -1,9 +1,13 @@
 package com.anzhiyu.yuyucode.android.ui.marketplace
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
 import com.anzhiyu.yuyucode.kit.model.AgentOwnPlugins
 import com.anzhiyu.yuyucode.kit.model.BuiltInSkill
@@ -62,6 +66,20 @@ internal data class MarketplaceCommunityQuery(
     val kind: String?,
 )
 
+/** Accepted community pagination request bound to host identity, normalized query, cursor, and epoch. */
+internal data class MarketplaceCommunityLoadMoreRequest(
+    val hostId: String,
+    val query: MarketplaceCommunityQuery,
+    val cursor: String,
+    val epoch: Long,
+) {
+    val queryParam: String?
+        get() = query.query.ifBlank { null }
+
+    val kindParam: String?
+        get() = query.kind
+}
+
 /** Saved LazyColumn scroll offset for a Marketplace space. */
 internal data class MarketplaceScrollPosition(
     val index: Int = 0,
@@ -94,6 +112,7 @@ internal data class MarketplaceUiSnapshot(
     val communityYours: List<CommunityItem> = emptyList(),
     val communityNext: String? = null,
     val loadingMoreCommunity: Boolean = false,
+    val communityQueryEpoch: Long = 0L,
     val communityInstalledState: CommunityInstalled? = null,
 
     val settings: MarketSettings = MarketSettings(),
@@ -137,6 +156,7 @@ internal data class MarketplaceUiSnapshot(
         communityYours = emptyList(),
         communityNext = null,
         loadingMoreCommunity = false,
+        communityQueryEpoch = communityQueryEpoch + 1L,
         communityInstalledState = null,
         ownPlugins = null,
         published = null,
@@ -172,6 +192,9 @@ internal class MarketplaceStateHolder {
     private val navLock = Any()
     private var returningFromChild: Boolean = false
     private var retainedActiveHostId: String? = null
+
+    private val paginationJobLock = Any()
+    private var loadMoreCommunityJob: Job? = null
 
     /** Records that Marketplace navigated forward to a detail/child route for [activeHostId]. */
     fun markNavigatedToChild(activeHostId: String) {
@@ -218,10 +241,13 @@ internal class MarketplaceStateHolder {
                 installedFilter = nextInstalledFilter,
                 discoverScroll = MarketplaceScrollPosition(),
                 installedScroll = MarketplaceScrollPosition(),
+                loadingMoreCommunity = false,
+                communityQueryEpoch = cur.communityQueryEpoch + 1L,
                 loading = !cur.hasLoadedOnce,
                 error = null,
             )
         }
+        cancelInFlightCommunityLoadMore()
     }
 
     /** Computes the normalized community query key for [searchQuery] and [discoverFilter]. */
@@ -290,11 +316,266 @@ internal class MarketplaceStateHolder {
     }
 
     fun setSearchQuery(query: String) {
-        _state.update { cur -> if (cur.searchQuery == query) cur else cur.copy(searchQuery = query) }
+        var changed = false
+        _state.update { cur ->
+            changed = false
+            if (cur.searchQuery == query) {
+                cur
+            } else {
+                changed = true
+                cur.copy(
+                    searchQuery = query,
+                    loadingMoreCommunity = false,
+                    communityQueryEpoch = cur.communityQueryEpoch + 1L,
+                )
+            }
+        }
+        if (changed) {
+            cancelInFlightCommunityLoadMore()
+        }
     }
 
     fun setDiscoverFilter(filter: DiscoverKindFilter) {
-        _state.update { cur -> if (cur.discoverFilter == filter) cur else cur.copy(discoverFilter = filter) }
+        var changed = false
+        _state.update { cur ->
+            changed = false
+            if (cur.discoverFilter == filter) {
+                cur
+            } else {
+                changed = true
+                cur.copy(
+                    discoverFilter = filter,
+                    loadingMoreCommunity = false,
+                    communityQueryEpoch = cur.communityQueryEpoch + 1L,
+                )
+            }
+        }
+        if (changed) {
+            cancelInFlightCommunityLoadMore()
+        }
+    }
+
+    /** Cancels any active community pagination coroutine without mutating state. */
+    fun cancelInFlightCommunityLoadMore() {
+        val active = synchronized(paginationJobLock) {
+            val prev = loadMoreCommunityJob
+            loadMoreCommunityJob = null
+            prev
+        }
+        active?.cancel()
+    }
+
+    /**
+     * Invalidates the active community pagination epoch, clears [MarketplaceUiSnapshot.loadingMoreCommunity],
+     * and cancels any in-flight pagination coroutine (e.g. on host switch, reload, or screen exit).
+     */
+    fun cancelCommunityPagination() {
+        _state.update { cur ->
+            cur.copy(
+                loadingMoreCommunity = false,
+                communityQueryEpoch = cur.communityQueryEpoch + 1L,
+            )
+        }
+        cancelInFlightCommunityLoadMore()
+    }
+
+    /**
+     * Replaces the cached first-page community dataset for [query] if it still matches the current
+     * Discover controls, advancing the query epoch and cancelling any in-flight pagination job.
+     * Returns true when applied, false when [query] has already been superseded.
+     */
+    fun applyCommunityPrimaryPage(
+        query: MarketplaceCommunityQuery,
+        searchQuery: String?,
+        page: CommunityDirectory,
+        routes: MarketRouteCache? = null,
+    ): Boolean {
+        var applied = false
+        _state.update { cur ->
+            applied = false
+            if (routes != null && cur.routes !== routes) {
+                return@update cur
+            }
+            if (desiredCommunityQuery(cur.searchQuery, cur.discoverFilter) != query) {
+                return@update cur
+            }
+            applied = true
+            cur.copy(
+                community = page,
+                communityItems = page.items,
+                communityYours = page.yours,
+                communityNext = page.next,
+                loadingMoreCommunity = false,
+                communityQueryEpoch = cur.communityQueryEpoch + 1L,
+                lastFetchedCommunityQuery = query,
+                lastFetchedSearchQuery = searchQuery,
+            )
+        }
+        if (applied) {
+            cancelInFlightCommunityLoadMore()
+        }
+        return applied
+    }
+
+    /**
+     * Atomically claims the next community pagination request for [hostId].
+     * Returns null when a pagination request or full load is already in flight, no cursor exists,
+     * or the cached cursor belongs to a different query than the current Discover controls.
+     */
+    fun beginLoadMoreCommunity(hostId: String): MarketplaceCommunityLoadMoreRequest? {
+        var accepted: MarketplaceCommunityLoadMoreRequest? = null
+        _state.update { cur ->
+            accepted = null
+            if (cur.loadingMoreCommunity || cur.loading || cur.refreshing) return@update cur
+            val cursor = cur.communityNext?.takeIf { it.isNotBlank() } ?: return@update cur
+            val desired = desiredCommunityQuery(cur.searchQuery, cur.discoverFilter)
+            if (cur.lastFetchedCommunityQuery != null && cur.lastFetchedCommunityQuery != desired) {
+                return@update cur
+            }
+            val request = MarketplaceCommunityLoadMoreRequest(
+                hostId = hostId,
+                query = desired,
+                cursor = cursor,
+                epoch = cur.communityQueryEpoch,
+            )
+            accepted = request
+            cur.copy(loadingMoreCommunity = true)
+        }
+        return accepted
+    }
+
+    /**
+     * Appends [page] for [request] only when [activeHostId], query epoch, cursor, and desired
+     * community query still match. Stale responses are discarded without polluting the new dataset.
+     */
+    fun completeLoadMoreCommunitySuccess(
+        request: MarketplaceCommunityLoadMoreRequest,
+        activeHostId: String,
+        page: CommunityDirectory,
+    ): Boolean {
+        var applied = false
+        _state.update { cur ->
+            applied = false
+            if (cur.communityQueryEpoch != request.epoch) return@update cur
+            if (
+                activeHostId != request.hostId ||
+                !cur.loadingMoreCommunity ||
+                cur.communityNext != request.cursor ||
+                desiredCommunityQuery(cur.searchQuery, cur.discoverFilter) != request.query
+            ) {
+                return@update if (cur.loadingMoreCommunity) cur.copy(loadingMoreCommunity = false) else cur
+            }
+            applied = true
+            cur.copy(
+                communityItems = (cur.communityItems + page.items).distinctBy { it.id },
+                communityYours = if (page.yours.isNotEmpty()) {
+                    (cur.communityYours + page.yours).distinctBy { it.id }
+                } else {
+                    cur.communityYours
+                },
+                communityNext = page.next,
+                loadingMoreCommunity = false,
+            )
+        }
+        return applied
+    }
+
+    /**
+     * Records pagination failure for [request] only if it still belongs to the active host, query,
+     * and epoch so stale errors cannot overwrite a newer query's error banner or loading state.
+     */
+    fun completeLoadMoreCommunityFailure(
+        request: MarketplaceCommunityLoadMoreRequest,
+        activeHostId: String,
+        errorMessage: String?,
+    ) {
+        _state.update { cur ->
+            if (cur.communityQueryEpoch != request.epoch) return@update cur
+            if (
+                activeHostId != request.hostId ||
+                desiredCommunityQuery(cur.searchQuery, cur.discoverFilter) != request.query
+            ) {
+                return@update if (cur.loadingMoreCommunity) cur.copy(loadingMoreCommunity = false) else cur
+            }
+            cur.copy(
+                loadingMoreCommunity = false,
+                error = errorMessage,
+            )
+        }
+    }
+
+    /** Clears [MarketplaceUiSnapshot.loadingMoreCommunity] if [request] still owns the active epoch. */
+    fun cancelLoadMoreCommunity(request: MarketplaceCommunityLoadMoreRequest) {
+        _state.update { cur ->
+            if (cur.communityQueryEpoch != request.epoch || !cur.loadingMoreCommunity) {
+                cur
+            } else {
+                cur.copy(loadingMoreCommunity = false)
+            }
+        }
+    }
+
+    /**
+     * Launches a single guarded community pagination request using [desiredCommunityQuery]
+     * parameters. Concurrent calls while a page is in flight are ignored; query, filter, or host
+     * changes cancel the active coroutine and reject late responses via epoch and host checks.
+     */
+    fun loadMoreCommunity(
+        scope: CoroutineScope,
+        hostId: String,
+        activeHostId: () -> String,
+        fetchPage: suspend (query: String?, kind: String?, cursor: String) -> CommunityDirectory,
+        onPageApplied: (CommunityDirectory) -> Unit = {},
+    ): Job? {
+        val request = beginLoadMoreCommunity(hostId) ?: return null
+        val job = scope.launch {
+            try {
+                val more = fetchPage(request.queryParam, request.kindParam, request.cursor)
+                val applied = completeLoadMoreCommunitySuccess(
+                    request = request,
+                    activeHostId = activeHostId(),
+                    page = more,
+                )
+                if (applied) {
+                    onPageApplied(more)
+                }
+            } catch (ce: CancellationException) {
+                cancelLoadMoreCommunity(request)
+                throw ce
+            } catch (err: Throwable) {
+                completeLoadMoreCommunityFailure(
+                    request = request,
+                    activeHostId = activeHostId(),
+                    errorMessage = err.message,
+                )
+            }
+        }
+        attachLoadMoreJob(job, request.epoch)
+        return job
+    }
+
+    private fun attachLoadMoreJob(job: Job, requestEpoch: Long) {
+        if (job.isCompleted) return
+        val shouldCancel = synchronized(paginationJobLock) {
+            if (_state.value.communityQueryEpoch != requestEpoch) {
+                true
+            } else {
+                loadMoreCommunityJob?.cancel()
+                loadMoreCommunityJob = job
+                false
+            }
+        }
+        if (shouldCancel) {
+            job.cancel()
+            return
+        }
+        job.invokeOnCompletion {
+            synchronized(paginationJobLock) {
+                if (loadMoreCommunityJob === job) {
+                    loadMoreCommunityJob = null
+                }
+            }
+        }
     }
 
     fun setExpandedDiscoverSection(section: DiscoverSectionId?) {

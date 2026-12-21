@@ -453,17 +453,23 @@ export function codeHighlight(highlight: Highlight): Extension {
 /** Draws a diagram's picture into `into`, from its Mermaid source. */
 export type DrawDiagram = (code: string, into: HTMLElement) => void
 
+type LabelText = string | (() => string)
+
+function labelText(value: LabelText | undefined): string {
+  return typeof value === 'function' ? value() : (value ?? '')
+}
+
 /** Optional interactive preview actions for rendered Mermaid diagrams and embedded images. */
 export interface PictureOptions {
   openDiagram?: {
-    label: string
-    editLabel?: string
+    label: LabelText
+    editLabel?: LabelText
     onOpen: (code: string, from: HTMLElement) => void
     /** Whether clicking the rendered diagram itself opens it (false in comment mode). */
     canClick?: () => boolean
   }
   openImage?: {
-    label: string
+    label: LabelText
     onOpen: (src: string, alt: string, from: HTMLElement) => void
     /** Whether single-clicking the image opens it (e.g. view mode). */
     canSingleClick?: () => boolean
@@ -532,6 +538,7 @@ class ImageView implements NodeView {
   constructor(
     node: PMNode,
     private readonly openImage: NonNullable<PictureOptions['openImage']>,
+    private readonly onDispose?: () => void,
   ) {
     this.node = node
     this.dom = document.createElement('div')
@@ -557,8 +564,7 @@ class ImageView implements NodeView {
     this.button = document.createElement('button')
     this.button.type = 'button'
     this.button.className = 'kd-diagram-btn'
-    this.button.setAttribute('aria-label', openImage.label)
-    this.button.title = openImage.label
+    this.refreshLabel()
     this.button.append(glyph(ArrowExpand01Icon))
     this.button.addEventListener('mousedown', (event) => event.preventDefault())
     this.button.addEventListener('click', (event) => {
@@ -569,6 +575,12 @@ class ImageView implements NodeView {
     actions.append(this.button)
     this.dom.append(this.img, actions)
     this.render()
+  }
+
+  refreshLabel(): void {
+    const label = labelText(this.openImage.label)
+    this.button.setAttribute('aria-label', label)
+    this.button.title = label
   }
 
   private render(): void {
@@ -603,6 +615,10 @@ class ImageView implements NodeView {
 
   ignoreMutation(): boolean {
     return true
+  }
+
+  destroy(): void {
+    this.onDispose?.()
   }
 }
 
@@ -655,12 +671,13 @@ export function pictures(
                     trigger()
                   })
                   const actions = el('div', 'kd-diagram-actions')
-                  if (editable && open.editLabel) {
+                  const editLabel = labelText(open.editLabel)
+                  if (editable && editLabel) {
                     const editButton = document.createElement('button')
                     editButton.type = 'button'
                     editButton.className = 'kd-diagram-btn'
-                    editButton.setAttribute('aria-label', open.editLabel)
-                    editButton.title = open.editLabel
+                    editButton.setAttribute('aria-label', editLabel)
+                    editButton.title = editLabel
                     editButton.append(glyph(SourceCodeIcon))
                     editButton.addEventListener('mousedown', (event) => event.preventDefault())
                     editButton.addEventListener('click', (event) => {
@@ -692,11 +709,12 @@ export function pictures(
                     })
                     actions.append(editButton)
                   }
+                  const expandLabel = labelText(open.label)
                   const expandButton = document.createElement('button')
                   expandButton.type = 'button'
                   expandButton.className = 'kd-diagram-btn'
-                  expandButton.setAttribute('aria-label', open.label)
-                  expandButton.title = open.label
+                  expandButton.setAttribute('aria-label', expandLabel)
+                  expandButton.title = expandLabel
                   expandButton.append(glyph(ArrowExpand01Icon))
                   expandButton.addEventListener('mousedown', (event) => event.preventDefault())
                   expandButton.addEventListener('click', (event) => {
@@ -711,7 +729,7 @@ export function pictures(
               },
               {
                 side: -1,
-                key: `diagram-${theme()}-${editable ? 'e' : 'v'}-${index}-${code}`,
+                key: `diagram-${theme()}-${editable ? 'e' : 'v'}-${labelText(options?.openDiagram?.label)}-${labelText(options?.openDiagram?.editLabel)}-${index}-${code}`,
                 ignoreSelection: true,
               },
             ),
@@ -762,6 +780,7 @@ export function pictures(
     name: 'kdPictures',
     addProseMirrorPlugins() {
       const editor = this.editor
+      const imageViews = new Set<ImageView>()
       return [
         new Plugin({
           key: pictureKey,
@@ -773,6 +792,9 @@ export function pictures(
             apply: (tr, value, _old, state) => {
               const active = activeSpecialCodePos(state, editor.isEditable)
               if (tr.docChanged || active !== value.active || tr.getMeta(pictureKey)) {
+                if (tr.getMeta(pictureKey)) {
+                  for (const view of imageViews) view.refreshLabel()
+                }
                 return { active, set: decorate(state, editor.isEditable) }
               }
               return value
@@ -781,7 +803,17 @@ export function pictures(
           props: {
             decorations: (state) => pictureKey.getState(state)?.set,
             ...(options?.openImage
-              ? { nodeViews: { image: (node) => new ImageView(node, options.openImage!) } }
+              ? {
+                  nodeViews: {
+                    image: (node) => {
+                      const view = new ImageView(node, options.openImage!, () =>
+                        imageViews.delete(view),
+                      )
+                      imageViews.add(view)
+                      return view
+                    },
+                  },
+                }
               : {}),
           },
         }),
@@ -795,10 +827,12 @@ export function redrawPictures(view: EditorView): void {
   view.dispatch(view.state.tr.setMeta(pictureKey, true).setMeta('addToHistory', false))
 }
 
+const codeHeadsKey = new PluginKey('kdCodeHeads')
+
 /** What a code block's copy button says, and how the window that shows it writes the clipboard. */
 export interface CodeCopy {
-  label: string
-  copiedLabel: string
+  label: LabelText
+  copiedLabel: LabelText
   /** Resolves once the code is on the clipboard; rejects when it could not be written. */
   write: (text: string) => Promise<void>
 }
@@ -837,11 +871,13 @@ class CodeBlockView implements NodeView {
   private readonly language: HTMLElement
   private readonly button: HTMLButtonElement
   private node: PMNode
+  private copied = false
   private timer: ReturnType<typeof setTimeout> | undefined
 
   constructor(
     node: PMNode,
     private readonly copy: CodeCopy,
+    private readonly onDispose?: () => void,
   ) {
     this.node = node
     this.dom = document.createElement('div')
@@ -874,8 +910,13 @@ class CodeBlockView implements NodeView {
     this.contentDOM.className = language ? `language-${language}` : ''
   }
 
+  refreshLabel(): void {
+    this.show(this.copied)
+  }
+
   private show(copied: boolean): void {
-    const label = copied ? this.copy.copiedLabel : this.copy.label
+    this.copied = copied
+    const label = labelText(copied ? this.copy.copiedLabel : this.copy.label)
     this.button.setAttribute('aria-label', label)
     this.button.title = label
     this.button.toggleAttribute('data-copied', copied)
@@ -914,6 +955,7 @@ class CodeBlockView implements NodeView {
 
   destroy(): void {
     clearTimeout(this.timer)
+    this.onDispose?.()
   }
 }
 
@@ -922,12 +964,35 @@ export function codeBlockHeads(copy: CodeCopy): Extension {
   return Extension.create({
     name: 'kdCodeHeads',
     addProseMirrorPlugins() {
+      const views = new Set<CodeBlockView>()
       return [
         new Plugin({
-          key: new PluginKey('kdCodeHeads'),
-          props: { nodeViews: { codeBlock: (node) => new CodeBlockView(node, copy) } },
+          key: codeHeadsKey,
+          state: {
+            init: () => null,
+            apply: (tr) => {
+              if (tr.getMeta(codeHeadsKey)) {
+                for (const view of views) view.refreshLabel()
+              }
+              return null
+            },
+          },
+          props: {
+            nodeViews: {
+              codeBlock: (node) => {
+                const view = new CodeBlockView(node, copy, () => views.delete(view))
+                views.add(view)
+                return view
+              },
+            },
+          },
         }),
       ]
     },
   })
+}
+
+/** Updates existing code block copy button labels after a language switch. */
+export function refreshCodeBlockHeads(view: EditorView): void {
+  view.dispatch(view.state.tr.setMeta(codeHeadsKey, true).setMeta('addToHistory', false))
 }

@@ -81,8 +81,10 @@ import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.LocalDustCoordinator
 import com.anzhiyu.yuyucode.android.ui.common.DashedFolderMark
 import com.anzhiyu.yuyucode.android.ui.common.ProjectIconMark
+import com.anzhiyu.yuyucode.android.ui.common.SessionIdCopyActions
 import com.anzhiyu.yuyucode.android.ui.common.SwipeRevealRow
 import com.anzhiyu.yuyucode.android.ui.common.SwipeRowAction
+import com.anzhiyu.yuyucode.android.ui.common.copySessionIdToClipboard
 import com.anzhiyu.yuyucode.android.ui.common.dustAnchor
 import com.anzhiyu.yuyucode.android.ui.home.SessionAgentBubble
 import com.anzhiyu.yuyucode.android.ui.home.displayTitle
@@ -659,6 +661,9 @@ fun ArchivedSessionsRedesignScreen(
                                 },
                                 onRestore = { restoreSessions(listOf(summary.id)) },
                                 onDelete = { deletingOne = summary },
+                                onCopySessionId = SessionIdCopyActions.sessionIdToCopy(summary)?.let { sid ->
+                                    { copySessionIdToClipboard(context = context, app = app, sessionId = sid) }
+                                },
                                 onStartSelect = {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     selecting = true
@@ -863,6 +868,7 @@ private fun ArchivedSessionRowItem(
     onTap: () -> Unit,
     onRestore: () -> Unit,
     onDelete: () -> Unit,
+    onCopySessionId: (() -> Unit)?,
     onStartSelect: () -> Unit,
 ) {
     val colors = Palette.colors
@@ -1054,6 +1060,16 @@ private fun ArchivedSessionRowItem(
                             onStartSelect()
                         },
                     )
+                    if (onCopySessionId != null) {
+                        DropdownMenuItem(
+                            text = { Text(YuyuStrings.t("Copy session ID"), style = YuyuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.ink) },
+                            leadingIcon = { YuyuIconView(icon = YuyuIcon.Copy, size = 16.dp, tint = colors.ink) },
+                            onClick = {
+                                menuOpen = false
+                                onCopySessionId()
+                            },
+                        )
+                    }
                     HorizontalDivider(thickness = 0.5.dp, color = colors.line)
                     DropdownMenuItem(
                         text = { Text(YuyuStrings.t("Delete…"), style = YuyuType.rowTitle.copy(fontSize = 14.5.sp), color = colors.danger) },

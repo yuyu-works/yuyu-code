@@ -14,6 +14,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -110,6 +111,19 @@ internal data class RemoteDesktopSessionUiState(
         ) : Phase
         data class Closed(val reason: String) : Phase
         data class Failed(val message: String) : Phase
+
+        fun isActiveOrConnecting(): Boolean = when (this) {
+            is Connecting,
+            is ConnectingP2p,
+            is ReconnectingP2p,
+            is Live,
+            is Paused,
+            -> true
+            is Restricted,
+            is Closed,
+            is Failed,
+            -> false
+        }
     }
 
     val displayRttMs: Double?
@@ -150,26 +164,44 @@ internal data class RemoteDesktopSessionUiState(
             (touchMode == RemoteDesktopTouchMode.TRACKPAD || !cursorIncluded)
 }
 
-internal interface RemoteDesktopBinaryPort {
+/** Minimal binary viewer session boundary so [RemoteDesktopSessionController] can be unit-tested on JVM. */
+internal interface RemoteDesktopBinarySessionHandle {
     val viewerId: String
-    val routeKind: RemoteDesktopRouteKind?
-    val isClosed: Boolean
+    val routeKind: RemoteDesktopRouteKind? get() = null
     val events: ReceiveChannel<RemoteDesktopBinaryInbound>
+    val isClosed: Boolean
     fun send(message: RemoteDesktopViewerToHostControl)
     fun close()
 }
 
-private class LiveRemoteDesktopBinaryPort(
+private class RealRemoteDesktopBinarySessionHandle(
     private val delegate: RemoteDesktopBinarySession,
-) : RemoteDesktopBinaryPort {
+) : RemoteDesktopBinarySessionHandle {
     override val viewerId: String get() = delegate.viewerId
     override val routeKind: RemoteDesktopRouteKind? get() = delegate.routeKind
-    override val isClosed: Boolean get() = delegate.isClosed
     override val events: ReceiveChannel<RemoteDesktopBinaryInbound> get() = delegate.events
+    override val isClosed: Boolean get() = delegate.isClosed
     override fun send(message: RemoteDesktopViewerToHostControl) = delegate.send(message)
     override fun close() = delegate.close()
 }
 
+/** Minimal remote transport boundary used by [RemoteDesktopSessionController] for Data Lane & P2P hooks. */
+internal interface RemoteDesktopRemoteTransport {
+    val reachState: Flow<HostReach?>
+    fun isOnBlockedRdRelay(): Boolean
+    fun closeP2pConnections()
+    fun openBinarySession(params: RemoteDesktopBinaryOpenParams): RemoteDesktopBinarySessionHandle
+}
+
+private class RealRemoteDesktopRemoteTransport(
+    private val remote: RemoteChannel,
+) : RemoteDesktopRemoteTransport {
+    override val reachState: Flow<HostReach?> get() = remote.reachState
+    override fun isOnBlockedRdRelay(): Boolean = remote.isOnBlockedRdRelay()
+    override fun closeP2pConnections() = remote.closeP2pConnections()
+    override fun openBinarySession(params: RemoteDesktopBinaryOpenParams): RemoteDesktopBinarySessionHandle =
+        RealRemoteDesktopBinarySessionHandle(RemoteDesktopBinarySession.open(via = remote, params = params))
+}
 /**
  * Owns the Remote Desktop binary Data Lane (`rd/control` + `rd/video`), non-official-only legacy
  * RPC fallback, immediate monotonic receive-ack backpressure, frame-coalesced fire-and-forget
@@ -180,29 +212,31 @@ internal class RemoteDesktopSessionController(
     private val scope: CoroutineScope,
     private val onRemoteCursorUpdate: (RemoteDesktopCursorState) -> Unit,
     private val onToast: (String) -> Unit,
-    private val confirmRdRelay: suspend (String) -> Boolean,
-    private val postMain: ((() -> Unit) -> Unit)? = null,
+    private val confirmRdRelay: suspend (String) -> Boolean = { false },
+    private val remoteTransport: RemoteDesktopRemoteTransport? = host.remote?.let(::RealRemoteDesktopRemoteTransport),
+    mainExecutor: ((() -> Unit) -> Unit)? = null,
     private val elapsedRealtimeMs: () -> Long = { SystemClock.elapsedRealtime() },
-    private val openBinarySession: (RemoteChannel, RemoteDesktopBinaryOpenParams) -> RemoteDesktopBinaryPort = { remote, params ->
-        LiveRemoteDesktopBinaryPort(RemoteDesktopBinarySession.open(via = remote, params = params))
-    },
+    private val elapsedRealtimeNanos: () -> Long = { SystemClock.elapsedRealtimeNanos() },
+    decoderExecutor: DecoderExecutor? = null,
 ) {
-    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+    private val postToMain: (() -> Unit) -> Unit = mainExecutor ?: run {
+        val handler = Handler(Looper.getMainLooper())
+        val runner: (() -> Unit) -> Unit = { block -> handler.post(block) }
+        runner
+    }
     private val _uiState = MutableStateFlow(RemoteDesktopSessionUiState())
     val uiState: StateFlow<RemoteDesktopSessionUiState> = _uiState.asStateFlow()
-
-    private fun onMain(block: () -> Unit) {
-        val override = postMain
-        if (override != null) override(block) else mainHandler.post(block)
-    }
 
     private var preferredCodec: RemoteDesktopCodec = RemoteDesktopCodec.H264
     private var generation: Int = 0
     private var pausedByLifecycle: Boolean = false
-    private var reopenOnResume: Boolean = false
+    private var wasActiveOrConnectingBeforePause: Boolean = false
+    private var wasP2pBeforePause: Boolean = false
+    private var needsReconnectOnResume: Boolean = false
+    private var wasP2p: Boolean = false
     private var stopped: Boolean = false
 
-    private var binarySession: RemoteDesktopBinaryPort? = null
+    private var binarySession: RemoteDesktopBinarySessionHandle? = null
     private var usingLegacyRpc: Boolean = false
     private var sessionJob: Job? = null
     private var reachGuardJob: Job? = null
@@ -225,57 +259,74 @@ internal class RemoteDesktopSessionController(
     private val recentIdrTimesMs = ArrayDeque<Long>()
     private var localDroppedFrames: Int = 0
 
-    private val decoderDelegate = lazy {
-        RemoteDesktopVideoDecoder(
-            onVideoSizeChanged = { w, h ->
-                onMain {
-                    if (stopped) return@onMain
-                    _uiState.update { it.copy(videoWidth = w, videoHeight = h) }
-                }
-            },
-            onHardwareFrameRendered = {
-                onMain {
-                    if (stopped) return@onMain
-                    _uiState.update { cur ->
-                        if (cur.hasRenderedVideo && cur.fallbackBitmap == null) {
-                            cur
-                        } else {
-                            cur.copy(hasRenderedVideo = true, fallbackBitmap = null)
-                        }
+    val decoder: RemoteDesktopVideoDecoder = createDecoder(decoderExecutor)
+
+    private fun createDecoder(decoderExecutor: DecoderExecutor?): RemoteDesktopVideoDecoder {
+        val onVideoSizeChanged: (Int, Int) -> Unit = { w, h ->
+            postToMain {
+                if (stopped) return@postToMain
+                _uiState.update { it.copy(videoWidth = w, videoHeight = h) }
+            }
+        }
+        val onHardwareFrameRendered: () -> Unit = {
+            postToMain {
+                if (stopped) return@postToMain
+                _uiState.update { cur ->
+                    if (cur.hasRenderedVideo && cur.fallbackBitmap == null) {
+                        cur
+                    } else {
+                        cur.copy(hasRenderedVideo = true, fallbackBitmap = null)
                     }
                 }
-            },
-            onJpegFrameDecoded = { bitmap, w, h ->
-                onMain {
-                    if (stopped) return@onMain
-                    _uiState.update {
-                        it.copy(
-                            videoWidth = w,
-                            videoHeight = h,
-                            fallbackBitmap = bitmap,
-                            hasRenderedVideo = true,
-                        )
-                    }
+            }
+        }
+        val onJpegFrameDecoded: (Bitmap, Int, Int) -> Unit = { bitmap, w, h ->
+            postToMain {
+                if (stopped) return@postToMain
+                _uiState.update {
+                    it.copy(
+                        videoWidth = w,
+                        videoHeight = h,
+                        fallbackBitmap = bitmap,
+                        hasRenderedVideo = true,
+                    )
                 }
-            },
-            onHardwareDecoderUnavailable = {
-                onMain {
-                    if (stopped) return@onMain
-                    if (preferredCodec == RemoteDesktopCodec.H264 && _uiState.value.viewerId != null) {
-                        preferredCodec = RemoteDesktopCodec.JPEG
-                        _uiState.update { it.copy(usingJpegFallback = true) }
-                        reconnect(bypassBackoff = true)
-                    }
+            }
+        }
+        val onHardwareDecoderUnavailable: () -> Unit = {
+            postToMain {
+                if (stopped) return@postToMain
+                if (preferredCodec == RemoteDesktopCodec.H264 && _uiState.value.viewerId != null) {
+                    preferredCodec = RemoteDesktopCodec.JPEG
+                    _uiState.update { it.copy(usingJpegFallback = true) }
+                    reconnect(bypassBackoff = true)
                 }
-            },
-            onKeyframeNeeded = {
-                onMain {
-                    if (!stopped) requestFreshKeyframe()
-                }
-            },
-        )
+            }
+        }
+        val onKeyframeNeeded: () -> Unit = {
+            postToMain {
+                if (!stopped) requestFreshKeyframe()
+            }
+        }
+        return if (decoderExecutor != null) {
+            RemoteDesktopVideoDecoder(
+                onVideoSizeChanged = onVideoSizeChanged,
+                onHardwareFrameRendered = onHardwareFrameRendered,
+                onJpegFrameDecoded = onJpegFrameDecoded,
+                onHardwareDecoderUnavailable = onHardwareDecoderUnavailable,
+                onKeyframeNeeded = onKeyframeNeeded,
+                executor = decoderExecutor,
+            )
+        } else {
+            RemoteDesktopVideoDecoder(
+                onVideoSizeChanged = onVideoSizeChanged,
+                onHardwareFrameRendered = onHardwareFrameRendered,
+                onJpegFrameDecoded = onJpegFrameDecoded,
+                onHardwareDecoderUnavailable = onHardwareDecoderUnavailable,
+                onKeyframeNeeded = onKeyframeNeeded,
+            )
+        }
     }
-    val decoder: RemoteDesktopVideoDecoder by decoderDelegate
 
     fun start() {
         if (stopped) return
@@ -295,6 +346,7 @@ internal class RemoteDesktopSessionController(
     fun reconnect(bypassBackoff: Boolean = true) {
         if (stopped) return
         p2pReconnectAttempt = 0
+        wasP2p = false
         openSession(bypassBackoff = bypassBackoff)
     }
 
@@ -303,43 +355,82 @@ internal class RemoteDesktopSessionController(
         if (stopped || pausedByLifecycle == paused) return
         pausedByLifecycle = paused
         if (paused) {
-            val state = _uiState.value
-            val route = state.routeKind
-            reopenOnResume = p2pReconnectJob?.isActive == true ||
-                (binarySession != null && (state.phase !is RemoteDesktopSessionUiState.Phase.Live ||
-                    route == RemoteDesktopRouteKind.P2P || route == RemoteDesktopRouteKind.RD_RELAY))
+            val currentState = _uiState.value
+            val currentPhase = currentState.phase
+            val isActiveOrConnecting = generation > 0 && currentPhase.isActiveOrConnecting()
+            wasActiveOrConnectingBeforePause = isActiveOrConnecting
+            needsReconnectOnResume = false
+            val route = currentState.routeKind
+            wasP2pBeforePause = isActiveOrConnecting && route == RemoteDesktopRouteKind.P2P
+            val releaseRdRelay = isActiveOrConnecting && route == RemoteDesktopRouteKind.RD_RELAY
+
+            val hadPendingP2pReconnect = p2pReconnectJob?.isActive == true
             p2pReconnectJob?.cancel()
             p2pReconnectJob = null
-            if (usingLegacyRpc) {
-                val vid = _uiState.value.viewerId
-                if (vid != null) {
-                    scope.launch { runCatching { host.remoteDesktop.pause(vid, true) } }
+            if (hadPendingP2pReconnect) {
+                needsReconnectOnResume = true
+            }
+
+            if (isActiveOrConnecting) {
+                if (usingLegacyRpc) {
+                    val vid = currentState.viewerId
+                    if (vid != null && currentPhase is RemoteDesktopSessionUiState.Phase.Live) {
+                        scope.launch { runCatching { host.remoteDesktop.pause(vid, true) } }
+                    }
+                } else {
+                    if (currentPhase is RemoteDesktopSessionUiState.Phase.Live) {
+                        binarySession?.send(RemoteDesktopViewerToHostControl.VideoPause(true))
+                    }
+                    if (wasP2pBeforePause || releaseRdRelay) {
+                        needsReconnectOnResume = true
+                        tearDownSession(closeRemoteViewer = false, resetPhase = false)
+                        if (wasP2pBeforePause) remoteTransport?.closeP2pConnections()
+                    } else if (hadPendingP2pReconnect && wasP2p) {
+                        remoteTransport?.closeP2pConnections()
+                    }
                 }
-            } else {
-                binarySession?.send(RemoteDesktopViewerToHostControl.VideoPause(true))
-                if (reopenOnResume) {
-                    generation++
-                    tearDownSession(closeRemoteViewer = false, resetPhase = false)
-                    if (route == RemoteDesktopRouteKind.P2P) host.remote?.closeP2pConnections()
+                if (currentPhase is RemoteDesktopSessionUiState.Phase.Live) {
                     _uiState.update {
-                        it.copy(phase = RemoteDesktopSessionUiState.Phase.Paused, viewerId = null, routeKind = null, rdNodeName = null)
+                        if (releaseRdRelay) {
+                            it.copy(
+                                phase = RemoteDesktopSessionUiState.Phase.Paused,
+                                viewerId = null,
+                                routeKind = null,
+                                rdNodeName = null,
+                            )
+                        } else {
+                            it.copy(phase = RemoteDesktopSessionUiState.Phase.Paused)
+                        }
                     }
                 }
             }
-            if (_uiState.value.phase is RemoteDesktopSessionUiState.Phase.Live) {
-                _uiState.update { it.copy(phase = RemoteDesktopSessionUiState.Phase.Paused) }
-            }
         } else {
-            val shouldReconnect = reopenOnResume ||
-                (_uiState.value.phase is RemoteDesktopSessionUiState.Phase.Paused && binarySession == null && !usingLegacyRpc)
-            reopenOnResume = false
-            if (shouldReconnect) {
+            val wasActiveOrConnecting = wasActiveOrConnectingBeforePause
+            val wasP2pPaused = wasP2pBeforePause
+            val needsReconnect = needsReconnectOnResume
+            wasActiveOrConnectingBeforePause = false
+            wasP2pBeforePause = false
+            needsReconnectOnResume = false
+
+            val currentState = _uiState.value
+            val currentPhase = currentState.phase
+            if (!wasActiveOrConnecting || !currentPhase.isActiveOrConnecting()) {
+                return
+            }
+
+            val missingLiveTransport = if (usingLegacyRpc) {
+                currentState.viewerId == null && sessionJob?.isActive != true
+            } else {
+                val bin = binarySession
+                bin == null || bin.isClosed
+            }
+
+            if (wasP2pPaused || needsReconnect || missingLiveTransport) {
                 reconnect(bypassBackoff = true)
             } else if (usingLegacyRpc) {
-                val vid = _uiState.value.viewerId
-                if (vid != null) {
+                val vid = currentState.viewerId
+                if (vid != null && currentPhase is RemoteDesktopSessionUiState.Phase.Paused) {
                     _uiState.update { it.copy(phase = RemoteDesktopSessionUiState.Phase.Live) }
-                    if (!_uiState.value.hasRenderedVideo) startFirstFrameWatchdog(generation)
                     scope.launch {
                         runCatching { host.remoteDesktop.pause(vid, false) }.onFailure { err ->
                             if (err is HostRpcException && err.isOfficialRelayRestricted) {
@@ -347,17 +438,19 @@ internal class RemoteDesktopSessionController(
                             }
                         }
                     }
+                    if (!currentState.hasRenderedVideo) {
+                        startFirstFrameWatchdog(generation)
+                    }
                 }
             } else {
                 val bin = binarySession
-                if (bin != null && !bin.isClosed) {
+                if (currentPhase is RemoteDesktopSessionUiState.Phase.Paused && bin != null && !bin.isClosed) {
                     _uiState.update { it.copy(phase = RemoteDesktopSessionUiState.Phase.Live) }
                     bin.send(RemoteDesktopViewerToHostControl.VideoPause(false))
                     requestFreshKeyframe(force = true)
-                    // A pause stops the first-frame watchdog, so a picture still missing gets it again.
-                    if (!_uiState.value.hasRenderedVideo) startFirstFrameWatchdog(generation)
-                } else if (_uiState.value.phase is RemoteDesktopSessionUiState.Phase.Paused) {
-                    reconnect(bypassBackoff = true)
+                    if (!currentState.hasRenderedVideo) {
+                        startFirstFrameWatchdog(generation)
+                    }
                 }
             }
         }
@@ -515,21 +608,32 @@ internal class RemoteDesktopSessionController(
     fun closeAndRelease() {
         if (stopped) return
         stopped = true
+        clearLifecycleAndReconnectState()
         tearDownSession(closeRemoteViewer = true, resetPhase = false)
-        if (decoderDelegate.isInitialized()) decoder.release()
+        decoder.release()
     }
 
     // ==================== Session Opening & Protocol Loops ====================
 
     private fun openSession(bypassBackoff: Boolean) {
         val gen = ++generation
+        val preserveP2pContext = p2pReconnectAttempt > 0
+        val previousRouteWasP2p = _uiState.value.routeKind == RemoteDesktopRouteKind.P2P
         tearDownSession(closeRemoteViewer = true, resetPhase = false)
-
-        val remote = host.remote
-        val initialPhase = if (remote?.isOnBlockedRdRelay() == true) {
-            RemoteDesktopSessionUiState.Phase.ConnectingP2p
+        wasP2p = if (preserveP2pContext) {
+            wasP2p || previousRouteWasP2p
         } else {
-            RemoteDesktopSessionUiState.Phase.Connecting
+            false
+        }
+        needsReconnectOnResume = false
+        wasP2pBeforePause = false
+        wasActiveOrConnectingBeforePause = pausedByLifecycle
+
+        val remote = remoteTransport
+        val initialPhase = when {
+            preserveP2pContext -> RemoteDesktopSessionUiState.Phase.ReconnectingP2p
+            remote?.isOnBlockedRdRelay() == true -> RemoteDesktopSessionUiState.Phase.ConnectingP2p
+            else -> RemoteDesktopSessionUiState.Phase.Connecting
         }
 
         _uiState.update { cur ->
@@ -579,43 +683,93 @@ internal class RemoteDesktopSessionController(
             },
         )
 
-        val session = openBinarySession(remote, openParams)
+        val session = remote.openBinarySession(openParams)
         binarySession = session
         usingLegacyRpc = false
 
         sessionJob = scope.launch {
             for (event in session.events) {
-                if (stopped || generation != gen) return@launch
+                if (stopped || generation != gen || binarySession !== session) return@launch
                 when (event) {
                     is RemoteDesktopBinaryInbound.PhaseChanged -> {
-                        val nextPhase = when (event.phase) {
-                            RemoteDesktopBinaryInbound.Phase.CONNECTING ->
-                                RemoteDesktopSessionUiState.Phase.Connecting
-                            RemoteDesktopBinaryInbound.Phase.P2P ->
-                                if (p2pReconnectAttempt > 0) {
+                        if (event.routeKind == RemoteDesktopRouteKind.P2P) {
+                            wasP2p = true
+                        }
+                        when (event.phase) {
+                            RemoteDesktopBinaryInbound.Phase.CONNECTING -> {
+                                val nextPhase = if (p2pReconnectAttempt > 0) {
+                                    RemoteDesktopSessionUiState.Phase.ReconnectingP2p
+                                } else {
+                                    RemoteDesktopSessionUiState.Phase.Connecting
+                                }
+                                _uiState.update { cur ->
+                                    cur.copy(
+                                        phase = nextPhase,
+                                        routeKind = event.routeKind ?: cur.routeKind,
+                                        isBinaryDataLane = true,
+                                    )
+                                }
+                            }
+                            RemoteDesktopBinaryInbound.Phase.P2P -> {
+                                val nextPhase = if (p2pReconnectAttempt > 0) {
                                     RemoteDesktopSessionUiState.Phase.ReconnectingP2p
                                 } else {
                                     RemoteDesktopSessionUiState.Phase.ConnectingP2p
                                 }
+                                _uiState.update { cur ->
+                                    cur.copy(
+                                        phase = nextPhase,
+                                        routeKind = event.routeKind ?: cur.routeKind,
+                                        isBinaryDataLane = true,
+                                    )
+                                }
+                            }
                             RemoteDesktopBinaryInbound.Phase.LIVE -> {
                                 p2pReconnectAttempt = 0
-                                startPingLoop(gen, session)
-                                startFirstFrameWatchdog(gen)
-                                RemoteDesktopSessionUiState.Phase.Live
-                            }
-                        }
-                        _uiState.update { cur ->
-                            cur.copy(
-                                phase = nextPhase,
-                                viewerId = if (event.phase == RemoteDesktopBinaryInbound.Phase.LIVE) {
-                                    cur.viewerId ?: session.viewerId
+                                val liveRoute = event.routeKind ?: _uiState.value.routeKind
+                                wasP2p = liveRoute == RemoteDesktopRouteKind.P2P
+                                if (pausedByLifecycle) {
+                                    session.send(RemoteDesktopViewerToHostControl.VideoPause(true))
+                                    if (liveRoute == RemoteDesktopRouteKind.P2P || liveRoute == RemoteDesktopRouteKind.RD_RELAY) {
+                                        if (liveRoute == RemoteDesktopRouteKind.P2P) wasP2pBeforePause = true
+                                        needsReconnectOnResume = true
+                                        _uiState.update { cur ->
+                                            cur.copy(
+                                                phase = RemoteDesktopSessionUiState.Phase.Paused,
+                                                viewerId = null,
+                                                routeKind = if (liveRoute == RemoteDesktopRouteKind.RD_RELAY) null else liveRoute,
+                                                rdNodeName = null,
+                                                isBinaryDataLane = true,
+                                            )
+                                        }
+                                        tearDownSession(closeRemoteViewer = false, resetPhase = false)
+                                        if (liveRoute == RemoteDesktopRouteKind.P2P) remote.closeP2pConnections()
+                                        return@launch
+                                    }
+                                    startPingLoop(gen, session)
+                                    _uiState.update { cur ->
+                                        cur.copy(
+                                            phase = RemoteDesktopSessionUiState.Phase.Paused,
+                                            viewerId = cur.viewerId ?: session.viewerId,
+                                            routeKind = liveRoute,
+                                            rdNodeName = event.rdNodeName,
+                                            isBinaryDataLane = true,
+                                        )
+                                    }
                                 } else {
-                                    cur.viewerId
-                                },
-                                routeKind = event.routeKind ?: cur.routeKind,
-                                rdNodeName = event.rdNodeName,
-                                isBinaryDataLane = true,
-                            )
+                                    startPingLoop(gen, session)
+                                    startFirstFrameWatchdog(gen)
+                                    _uiState.update { cur ->
+                                        cur.copy(
+                                            phase = RemoteDesktopSessionUiState.Phase.Live,
+                                            viewerId = cur.viewerId ?: session.viewerId,
+                                            routeKind = liveRoute,
+                                            rdNodeName = event.rdNodeName,
+                                            isBinaryDataLane = true,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -637,6 +791,8 @@ internal class RemoteDesktopSessionController(
                         }
                         if (binarySession === session) binarySession = null
                         session.close()
+                        p2pReconnectAttempt = 0
+                        wasP2p = false
                         startLegacyRpcSession(gen = gen, routeKind = event.routeKind)
                         return@launch
                     }
@@ -644,18 +800,30 @@ internal class RemoteDesktopSessionController(
                     is RemoteDesktopBinaryInbound.Error -> {
                         if (binarySession === session) binarySession = null
                         session.close()
+                        pingJob?.cancel()
+                        pingJob = null
+                        watchdogJob?.cancel()
+                        watchdogJob = null
+
+                        val retryable = isRetryableTransientError(event.error)
+                        if (pausedByLifecycle && retryable) {
+                            needsReconnectOnResume = true
+                            return@launch
+                        }
+                        if (!pausedByLifecycle &&
+                            retryable &&
+                            wasP2p &&
+                            p2pReconnectAttempt in 1 until P2P_RECONNECT_DELAYS_MS.size
+                        ) {
+                            scheduleP2pAutoReconnect(gen)
+                            return@launch
+                        }
                         if (event.error.isOfficialRelayRestricted) {
                             enterRestricted(event.error, openedRoute = session.routeKind)
                         } else {
-                            cancelFirstFrameWatchdog()
-                            _uiState.update {
-                                it.copy(
-                                    phase = RemoteDesktopSessionUiState.Phase.Failed(
-                                        event.error.message.ifBlank { YuyuStrings.t("Couldn't start remote desktop") },
-                                    ),
-                                    viewerId = null,
-                                )
-                            }
+                            enterFailed(
+                                event.error.message.ifBlank { YuyuStrings.t("Couldn't start remote desktop") },
+                            )
                         }
                         return@launch
                     }
@@ -663,18 +831,22 @@ internal class RemoteDesktopSessionController(
                     is RemoteDesktopBinaryInbound.Closed -> {
                         if (binarySession === session) binarySession = null
                         session.close()
+                        pingJob?.cancel()
+                        pingJob = null
                         cancelFirstFrameWatchdog()
-                        if (pausedByLifecycle) return@launch
-                        if (event.transportDropped && event.routeKind == RemoteDesktopRouteKind.P2P) {
+
+                        if (pausedByLifecycle) {
+                            needsReconnectOnResume = true
+                            return@launch
+                        }
+                        val isP2pDrop = event.routeKind == RemoteDesktopRouteKind.P2P ||
+                            (wasP2p && event.routeKind == null)
+                        if (event.transportDropped && isP2pDrop) {
+                            wasP2p = true
                             scheduleP2pAutoReconnect(gen)
                             return@launch
                         }
-                        _uiState.update {
-                            it.copy(
-                                phase = RemoteDesktopSessionUiState.Phase.Closed(event.reason ?: "host_disconnected"),
-                                viewerId = null,
-                            )
-                        }
+                        enterClosed(event.reason ?: "host_disconnected")
                         return@launch
                     }
                 }
@@ -754,15 +926,7 @@ internal class RemoteDesktopSessionController(
             }
 
             is RemoteDesktopHostToViewerControl.SessionClosed -> {
-                cancelFirstFrameWatchdog()
-                binarySession?.close()
-                binarySession = null
-                _uiState.update { cur ->
-                    cur.copy(
-                        phase = RemoteDesktopSessionUiState.Phase.Closed(message.reason),
-                        viewerId = null,
-                    )
-                }
+                enterClosed(message.reason)
             }
 
             is RemoteDesktopHostToViewerControl.SessionPong -> {
@@ -781,12 +945,12 @@ internal class RemoteDesktopSessionController(
 
     private fun handleBinaryVideo(
         packet: RemoteDesktopVideoPacket,
-        session: RemoteDesktopBinaryPort,
+        session: RemoteDesktopBinarySessionHandle,
         gen: Int,
     ) {
         if (stopped || generation != gen) return
 
-        val recvAtUs = SystemClock.elapsedRealtimeNanos() / 1_000L
+        val recvAtUs = elapsedRealtimeNanos() / 1_000L
         val nowMs = recvAtUs / 1_000L
         val wireBytes = packet.wireByteCount
 
@@ -824,9 +988,9 @@ internal class RemoteDesktopSessionController(
 
         val activeViewerId = _uiState.value.viewerId ?: session.viewerId
         decoder.submitFrame(packet.asFrame(activeViewerId)) { seq, decodeMs, _ ->
-            onMain {
-                if (stopped || generation != gen) return@onMain
-                val activeBin = binarySession ?: return@onMain
+            postToMain {
+                if (stopped || generation != gen) return@postToMain
+                val activeBin = binarySession ?: return@postToMain
                 // Flush any deferred receive-acks once decoder backlog drops to <= 2.
                 val drained = ackScheduler.onDecoderQueueDrained(decoder.pendingDecodeCount)
                 for (ack in drained) {
@@ -851,7 +1015,7 @@ internal class RemoteDesktopSessionController(
     }
 
     private fun startLegacyRpcSession(gen: Int, routeKind: RemoteDesktopRouteKind) {
-        val remote = host.remote
+        val remote = remoteTransport
         if (remote?.isOnBlockedRdRelay() == true) {
             enterRestricted(
                 ClientDataLane.officialRelayRestrictedError(),
@@ -905,8 +1069,8 @@ internal class RemoteDesktopSessionController(
                         }
                         decoder.submitFrame(frame) { seq, decodeMs, _ ->
                             if (decodeMs != null && decodeMs.isFinite() && decodeMs >= 0.0) {
-                                onMain {
-                                    if (stopped || generation != gen) return@onMain
+                                postToMain {
+                                    if (stopped || generation != gen) return@postToMain
                                     _uiState.update { cur ->
                                         val prev = cur.decodeMs
                                         val smoothed = if (prev == null) decodeMs else prev * 0.75 + decodeMs * 0.25
@@ -915,7 +1079,7 @@ internal class RemoteDesktopSessionController(
                                 }
                             }
                             if (legacyAckCoalescer.record(seq, decodeMs)) {
-                                onMain { scheduleLegacyAckDrain(gen) }
+                                postToMain { scheduleLegacyAckDrain(gen) }
                             }
                         }
                     }
@@ -965,12 +1129,7 @@ internal class RemoteDesktopSessionController(
                         openBuffer.clear()
                         resolvedViewerId = null
                         legacyAckCoalescer.reset()
-                        _uiState.update {
-                            it.copy(
-                                phase = RemoteDesktopSessionUiState.Phase.Closed(ev.reason),
-                                viewerId = null,
-                            )
-                        }
+                        enterClosed(ev.reason)
                     }
 
                     is RemoteDesktopEvent.Status -> {
@@ -1008,9 +1167,14 @@ internal class RemoteDesktopSessionController(
                 if (opened.width > 0 && opened.height > 0) {
                     decoder.updateDimensionsHint(opened.width, opened.height)
                 }
+                val nextPhase = if (pausedByLifecycle) {
+                    RemoteDesktopSessionUiState.Phase.Paused
+                } else {
+                    RemoteDesktopSessionUiState.Phase.Live
+                }
                 _uiState.update { state ->
                     state.copy(
-                        phase = RemoteDesktopSessionUiState.Phase.Live,
+                        phase = nextPhase,
                         viewerId = opened.viewerId,
                         mode = opened.mode,
                         displays = opened.displays,
@@ -1023,7 +1187,11 @@ internal class RemoteDesktopSessionController(
                         activeController = opened.activeController,
                     )
                 }
-                startFirstFrameWatchdog(gen)
+                if (pausedByLifecycle) {
+                    scope.launch { runCatching { host.remoteDesktop.pause(opened.viewerId, true) } }
+                } else {
+                    startFirstFrameWatchdog(gen)
+                }
                 openBuffer.resolve(opened.viewerId, ::applyEvent)
                 eventJob.join()
             }.onFailure { err ->
@@ -1031,17 +1199,15 @@ internal class RemoteDesktopSessionController(
                 resolvedViewerId = null
                 eventJob.cancel()
                 if (stopped || generation != gen) return@onFailure
+                val retryable = err !is HostRpcException || isRetryableTransientError(err)
+                if (pausedByLifecycle && retryable) {
+                    needsReconnectOnResume = true
+                    return@onFailure
+                }
                 if (err is HostRpcException && err.isOfficialRelayRestricted) {
                     enterRestricted(err)
                 } else {
-                    _uiState.update {
-                        it.copy(
-                            phase = RemoteDesktopSessionUiState.Phase.Failed(
-                                err.message ?: YuyuStrings.t("Couldn't start remote desktop"),
-                            ),
-                            viewerId = null,
-                        )
-                    }
+                    enterFailed(err.message?.ifBlank { null } ?: YuyuStrings.t("Couldn't start remote desktop"))
                 }
             }
         }
@@ -1068,11 +1234,14 @@ internal class RemoteDesktopSessionController(
         p2pReconnectJob = scope.launch {
             delay(delayMs)
             if (stopped || generation != gen || pausedByLifecycle) return@launch
+            if (p2pReconnectJob === coroutineContext[Job]) {
+                p2pReconnectJob = null
+            }
             openSession(bypassBackoff = true)
         }
     }
 
-    private fun startPingLoop(gen: Int, session: RemoteDesktopBinaryPort) {
+    private fun startPingLoop(gen: Int, session: RemoteDesktopBinarySessionHandle) {
         pingJob?.cancel()
         pingJob = scope.launch {
             while (!stopped && generation == gen && !session.isClosed) {
@@ -1105,11 +1274,14 @@ internal class RemoteDesktopSessionController(
             // The keyframe requests brought no picture: end with a reason rather than wait on.
             watchdogJob = null
             generation++
+            clearLifecycleAndReconnectState()
             tearDownSession(closeRemoteViewer = true, resetPhase = false)
             _uiState.update {
                 it.copy(
                     phase = RemoteDesktopSessionUiState.Phase.Failed(YuyuStrings.t("No new picture arrived. Try again.")),
                     viewerId = null,
+                    takingOver = false,
+                    rdNodeName = null,
                 )
             }
         }
@@ -1247,7 +1419,16 @@ internal class RemoteDesktopSessionController(
         }
     }
 
+    private fun clearLifecycleAndReconnectState() {
+        p2pReconnectAttempt = 0
+        wasP2p = false
+        wasActiveOrConnectingBeforePause = false
+        wasP2pBeforePause = false
+        needsReconnectOnResume = false
+    }
+
     private fun enterRestricted(err: HostRpcException, openedRoute: RemoteDesktopRouteKind? = null) {
+        clearLifecycleAndReconnectState()
         tearDownSession(closeRemoteViewer = false, resetPhase = false)
         val gen = generation
         val restriction = RemoteDesktopSessionUiState.Phase.Restricted(
@@ -1297,6 +1478,32 @@ internal class RemoteDesktopSessionController(
         }
     }
 
+    private fun enterFailed(message: String) {
+        clearLifecycleAndReconnectState()
+        tearDownSession(closeRemoteViewer = false, resetPhase = false)
+        _uiState.update {
+            it.copy(
+                phase = RemoteDesktopSessionUiState.Phase.Failed(message),
+                viewerId = null,
+                takingOver = false,
+                rdNodeName = null,
+            )
+        }
+    }
+
+    private fun enterClosed(reason: String) {
+        clearLifecycleAndReconnectState()
+        tearDownSession(closeRemoteViewer = false, resetPhase = false)
+        _uiState.update {
+            it.copy(
+                phase = RemoteDesktopSessionUiState.Phase.Closed(reason),
+                viewerId = null,
+                takingOver = false,
+                rdNodeName = null,
+            )
+        }
+    }
+
     private fun tearDownSession(closeRemoteViewer: Boolean, resetPhase: Boolean) {
         sessionJob?.cancel()
         sessionJob = null
@@ -1329,7 +1536,7 @@ internal class RemoteDesktopSessionController(
         recentByteSamples.clear()
         recentIdrTimesMs.clear()
         localDroppedFrames = 0
-        if (decoderDelegate.isInitialized()) decoder.reset()
+        decoder.reset()
 
         if (closeRemoteViewer && wasLegacy && closingViewerId != null) {
             scope.launch {
@@ -1343,10 +1550,65 @@ internal class RemoteDesktopSessionController(
         }
     }
 
-    private companion object {
+    internal companion object {
         private const val INPUT_COALESCE_INTERVAL_MS: Long = 16L
         private const val PING_INTERVAL_MS: Long = 2_000L
         private const val FIRST_FRAME_TIMEOUT_MS: Long = 15_000L
-        private val P2P_RECONNECT_DELAYS_MS = longArrayOf(1_500L, 3_000L, 6_000L)
+        internal val P2P_RECONNECT_DELAYS_MS = longArrayOf(1_500L, 3_000L, 6_000L)
+
+        private val NON_RETRYABLE_ERROR_CODES = setOf(
+            "forbidden",
+            "permission_denied",
+            "unauthorized",
+            "restricted",
+            "unsupported",
+            "disabled",
+            "not_installed",
+            "invalid_params",
+            "invalid_request",
+        )
+
+        private val NON_RETRYABLE_ERROR_REASONS = setOf(
+            "forbidden",
+            "permission_denied",
+            "permission_lost",
+            "permissions_missing",
+            "unauthorized",
+            "restricted",
+            "unsupported",
+            "disabled",
+            "not_installed",
+            "kicked_by_owner",
+            "removed",
+            "other_account",
+            "official_relay_restricted",
+            "main_relay_restricted",
+        )
+
+        /**
+         * Returns true when [error] represents a transient transport/dial failure eligible for
+         * P2P auto-reconnect backoff or foreground resume retry, strictly excluding explicit
+         * permission denials, disabled/unsupported errors, and terminal official-relay restrictions.
+         */
+        internal fun isRetryableTransientError(error: HostRpcException): Boolean {
+            if (error.isOfficialRelayRestricted) {
+                return when (error.p2pReason) {
+                    P2pFailureReason.ICE_FAILED,
+                    P2pFailureReason.TIMEOUT,
+                    P2pFailureReason.CLOSED,
+                    -> true
+                    P2pFailureReason.SYMMETRIC_NAT,
+                    P2pFailureReason.UDP_BLOCKED,
+                    P2pFailureReason.NO_STUN,
+                    P2pFailureReason.RATE_LIMITED,
+                    P2pFailureReason.UNSUPPORTED,
+                    null,
+                    -> false
+                }
+            }
+            val code = error.code.lowercase()
+            val reason = error.reason?.lowercase()
+            return code !in NON_RETRYABLE_ERROR_CODES && (reason == null || reason !in NON_RETRYABLE_ERROR_REASONS)
+        }
     }
 }

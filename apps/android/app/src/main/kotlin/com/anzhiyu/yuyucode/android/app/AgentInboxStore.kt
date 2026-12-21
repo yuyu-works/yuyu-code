@@ -135,6 +135,9 @@ class AgentInboxStore(
             _state.update { cur -> applyAgentInboxEvent(cur, host.id, AgentInboxChangedPayload(item = updated)) }
             Result.success(updated)
         } catch (e: CancellationException) {
+            if (prev != null) {
+                _state.update { cur -> applyAgentInboxEvent(cur, host.id, AgentInboxChangedPayload(item = prev)) }
+            }
             throw e
         } catch (t: Throwable) {
             if (prev != null) {
@@ -210,6 +213,9 @@ class AgentInboxStore(
             _state.update { cur -> applyAgentInboxEvent(cur, host.id, AgentInboxChangedPayload(item = updated)) }
             Result.success(updated)
         } catch (e: CancellationException) {
+            if (prev != null) {
+                _state.update { cur -> applyAgentInboxEvent(cur, host.id, AgentInboxChangedPayload(item = prev)) }
+            }
             throw e
         } catch (t: Throwable) {
             if (prev != null) {
@@ -236,6 +242,9 @@ class AgentInboxStore(
             _state.update { cur -> applyAgentInboxEvent(cur, host.id, AgentInboxChangedPayload(item = updated)) }
             Result.success(updated)
         } catch (e: CancellationException) {
+            if (prev != null) {
+                _state.update { cur -> applyAgentInboxEvent(cur, host.id, AgentInboxChangedPayload(item = prev)) }
+            }
             throw e
         } catch (t: Throwable) {
             if (prev != null) {
@@ -270,6 +279,9 @@ class AgentInboxStore(
             _state.update { cur -> applyAgentInboxEvent(cur, host.id, AgentInboxChangedPayload(item = updated)) }
             Result.success(updated)
         } catch (e: CancellationException) {
+            if (prev != null) {
+                _state.update { cur -> applyAgentInboxEvent(cur, host.id, AgentInboxChangedPayload(item = prev)) }
+            }
             throw e
         } catch (t: Throwable) {
             if (prev != null) {
