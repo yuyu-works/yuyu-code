@@ -14,7 +14,9 @@ endpoints separate from protocol identifiers shared with the other clients. Bot 
 draw the desktop's own figures in each set, from `entry/src/main/resources/rawfile`, and
 preserve existing preset IDs.
 
-The preview has no Remote Desktop viewer or Huawei Push Kit integration. Relay policies
-for other clients and the push envelope format are part of the shared protocol.
+The preview includes a Remote Desktop viewer (direct, P2P, self-hosted relay and
+Remote Desktop nodes; hardware decoding, input and clipboard are still being verified on
+physical devices), and has no Huawei Push Kit integration. Relay policies and the push
+envelope format are part of the shared protocol.
 
 See [development](development.md) for builds, tests and pairing.
