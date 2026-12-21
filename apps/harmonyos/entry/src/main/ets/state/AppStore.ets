@@ -589,7 +589,7 @@ import {
 } from './BotHelpers';
 import type { PendingBotAsk, WaitingBotWorkItem } from './BotHelpers';
 import { HostCallError, HostSessions } from './HostSessions';
-import type { DesktopConnection, DesktopEvent } from '@yuyu/kit';
+import type { ComputerLiveConnection, ComputerLiveStatus, DesktopConnection, DesktopEvent } from '@yuyu/kit';
 import { LiveHost } from './LiveHost';
 import type { NativeHostCallbacks } from './LiveHost';
 import { withSessionChanges, withThread } from './SessionUpdates';
@@ -1117,6 +1117,7 @@ export class AppStore {
   hostRichAgentsByHost: Record<string, RichAgentStatus[]> = {};
   hostEnvironmentByHost: Record<string, HostEnvironmentInfo> = {};
   hostAdminRevision: number = 0;
+  hostConnectionRev: number = 0;
   hostLoadRevision: number = 0;
   hostUpdatesRevision: number = 0;
   hostMemoryRevision: number = 0;
@@ -1184,6 +1185,7 @@ export class AppStore {
   pageLoading: boolean = false;
   private foreground: boolean = true;
   private desktopLocked: boolean = false;
+  private readonly hostConnectionListeners: Set<(hostId: string) => void> = new Set();
   private cellularOnly: boolean = false;
   private drafts: Map<string, SessionDraft> = new Map();
   private draftTimers: Map<string, number> = new Map();
@@ -6847,6 +6849,7 @@ export class AppStore {
     this.preferSent.clear();
     relayRegions.accountChanged();
     for (const link of this.connections.values()) link.accountChanged();
+    this.notifyHostConnectionChanged('');
     void this.refreshDevices();
   }
 
@@ -8088,6 +8091,49 @@ export class AppStore {
     return this.connections.get(hostId)?.desktopConnection(hostId, onEvent, onDisconnect);
   }
 
+  computerLiveConnection(
+    hostId: string,
+    requestId: string,
+    sessionId: string,
+    onStatus: (status: ComputerLiveStatus) => void,
+    onDisconnect: () => void,
+  ): ComputerLiveConnection | undefined {
+    if (this.desktopLocked || !this.foreground || !this.hostOnline(hostId)) return undefined;
+    return this.connections.get(hostId)?.computerLiveConnection(hostId, requestId, sessionId, onStatus, onDisconnect);
+  }
+
+  hostWelcomeFeatures(hostId: string): string[] {
+    return this.connections.get(hostId)?.welcomeFeatures ?? [];
+  }
+
+  async confirmShowingSession(hostId: string, rawSessionId: string): Promise<boolean> {
+    const client = this.clients.get(hostId);
+    if (client === undefined || rawSessionId.length === 0 || this.desktopLocked ||
+      !this.foreground || !this.hostOnline(hostId)) {
+      return false;
+    }
+    const rev = this.hostConnectionRev;
+    try {
+      await client.call(client.wire.show([rawSessionId]));
+    } catch {
+      return false;
+    }
+    return this.clients.get(hostId) === client && this.hostConnectionRev === rev &&
+      !this.desktopLocked && this.foreground && this.hostOnline(hostId);
+  }
+
+  onHostConnectionChange(listener: (hostId: string) => void): () => void {
+    this.hostConnectionListeners.add(listener);
+    return (): void => { this.hostConnectionListeners.delete(listener); };
+  }
+
+  private notifyHostConnectionChanged(hostId: string): void {
+    this.hostConnectionRev++;
+    this.hostConnectionListeners.forEach((listener: (id: string) => void): void => {
+      try { listener(hostId); } catch { /* Listener failure cannot interrupt host updates. */ }
+    });
+  }
+
   hostOnline(id: string): boolean {
     return this.hosts.some((host: HostSummary): boolean => host.id === id && this.signal(host) === 'connected');
   }
@@ -8950,6 +8996,7 @@ export class AppStore {
         const host = this.savedHosts.get(id);
         if (host === undefined) return;
         this.showHost(host, signal, reason);
+        this.notifyHostConnectionChanged(id);
         if (signal === 'unreachable' || signal === 'offline') relayRegions.failed();
         if (this.activeSessionId?.startsWith(id + '/')) this.threadError = null;
         this.scheduleNotificationSync();
@@ -9019,6 +9066,7 @@ export class AppStore {
       client.cancelCalls('agents.authenticate');
     }
     this.showHost(host, 'connected');
+    this.notifyHostConnectionChanged(host.id);
     if (this.usageLimitsFeed !== null) {
       this.usageLimitsFeed.ensureHostAgents(host.id);
     }
