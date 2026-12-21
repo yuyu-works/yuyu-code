@@ -1,8 +1,8 @@
 import AVKit
-import YuyuKit
 import QuartzCore
 import SwiftUI
 import UIKit
+import YuyuKit
 
 /// The viewer's colors: dark in both themes, since pictures read best on dark, as the desktop's
 /// viewer scrim is.
@@ -460,6 +460,8 @@ struct MediaViewer: View {
           throw MediaFailure.unreadable
         }
         fileURL = try TemporaryFiles.write(bytes, name: media.name)
+      case .draft:
+        throw MediaFailure.notMedia(.video)
       }
       tempFolders.append(fileURL.deletingLastPathComponent())
       sharedVideo = SharedFileItem(url: fileURL, name: media.name)

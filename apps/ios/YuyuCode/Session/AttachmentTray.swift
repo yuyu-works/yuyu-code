@@ -1,7 +1,7 @@
-import YuyuKit
 import PhotosUI
 import SwiftUI
 import UIKit
+import YuyuKit
 
 /// The draft's pictures and files above its text, a tile each, with why one was not added said
 /// under them.
@@ -10,6 +10,8 @@ struct AttachmentTray: View {
   /// Puts a long paste back in the box as text, in place of its tile.
   var pasteAsText: ((String) -> Void)?
   @State private var previewing: DraftAttachment?
+  @State private var viewingImages: DraftImagePresentation?
+  @Namespace private var mediaZoom
 
   /// The tiles: the files a mention added stay out, since the mention in the text stands for them,
   /// unless one failed.
@@ -50,7 +52,16 @@ struct AttachmentTray: View {
               .menuOrder(.fixed)
               .buttonStyle(.plain)
             } else {
-              AttachmentTile(attachment: attachment) { attachments.remove(attachment.id) }
+              let previewItem = DraftAttachmentViewer.previewItem(for: attachment)
+              AttachmentTile(
+                attachment: attachment,
+                previewItem: previewItem,
+                open: previewItem == nil
+                  ? nil
+                  : {
+                    viewingImages = DraftAttachmentViewer.presentation(from: attachments, tapped: attachment.id)
+                  }
+              ) { attachments.remove(attachment.id) }
             }
           }
         }
@@ -80,39 +91,36 @@ struct AttachmentTray: View {
           .fixedSize(horizontal: false, vertical: true)
       }
     }
+    .environment(\.mediaZoom, mediaZoom)
+    .fullScreenCover(item: $viewingImages) { presentation in
+      MediaViewer(host: presentation.host, items: presentation.target.items, start: presentation.target.index)
+        .mediaZoomTransition(presentation.target, in: mediaZoom)
+    }
   }
 }
 
 private struct AttachmentTile: View {
   let attachment: DraftAttachment
+  var previewItem: MediaItem? = nil
+  var open: (() -> Void)? = nil
   let remove: () -> Void
 
   var body: some View {
     ZStack(alignment: .topTrailing) {
-      content
-        .frame(width: 64, height: 64)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay {
-          RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .strokeBorder(attachment.failure == nil ? Palette.lineSubtle : Palette.danger, lineWidth: 1)
+      if let open {
+        Button(action: open) {
+          tileSurface
+            .accessibilityHidden(true)
         }
-        .overlay {
-          switch attachment.status {
-          case .adding:
-            RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.black.opacity(0.25))
-              .overlay { ProgressView().tint(.white) }
-          case .failed:
-            Image(icon: .alertCircle).font(Typography.icon(16)).accessibilityHidden(
-              true
-            ).foregroundStyle(Palette.danger)
-              .padding(4)
-              .background(Palette.card, in: Circle())
-          case .ready:
-            EmptyView()
-          }
-        }
-        .accessibilityElement(children: .ignore)
+        .buttonStyle(.plain)
         .accessibilityLabel(label)
+        .accessibilityHint(Text("Opens the picture", tableName: "Yuyu"))
+        .accessibilityAddTraits(.isImage)
+      } else {
+        tileSurface
+          .accessibilityElement(children: .ignore)
+          .accessibilityLabel(label)
+      }
       Button(action: remove) {
         Image(icon: .close).font(Typography.icon(13))
           .foregroundStyle(Palette.ink)
@@ -124,6 +132,37 @@ private struct AttachmentTile: View {
       .buttonStyle(.plain)
       .offset(x: 8, y: -8)
       .accessibilityLabel(Text("Remove \(attachment.name)"))
+    }
+  }
+
+  @ViewBuilder private var tileSurface: some View {
+    let base =
+      content
+      .frame(width: 64, height: 64)
+      .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+      .overlay {
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+          .strokeBorder(attachment.failure == nil ? Palette.lineSubtle : Palette.danger, lineWidth: 1)
+      }
+      .overlay {
+        switch attachment.status {
+        case .adding:
+          RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.black.opacity(0.25))
+            .overlay { ProgressView().tint(.white) }
+        case .failed:
+          Image(icon: .alertCircle).font(Typography.icon(16)).accessibilityHidden(
+            true
+          ).foregroundStyle(Palette.danger)
+            .padding(4)
+            .background(Palette.card, in: Circle())
+        case .ready:
+          EmptyView()
+        }
+      }
+    if let previewItem {
+      base.mediaZoomSource(previewItem)
+    } else {
+      base
     }
   }
 

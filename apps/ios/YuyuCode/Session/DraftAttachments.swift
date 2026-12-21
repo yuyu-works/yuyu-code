@@ -1,7 +1,7 @@
-import YuyuKit
 import Observation
 import SwiftUI
 import UniformTypeIdentifiers
+import YuyuKit
 
 /// The pictures and files that go with a draft, each added on the host as it is picked: a
 /// session's composer holds one, and New session one for the host it starts on.
@@ -387,9 +387,14 @@ final class DraftAttachments {
 
   /// Scaled and thumbnailed as the desktop does, then uploaded.
   private func addImage(_ id: UUID, _ data: Data, name: String) async {
+    update(id) { $0.previewData = data }
     do {
       let prepared = try await Task.detached(priority: .userInitiated) { try AttachmentImage.prepare(data) }.value
-      update(id) { $0.thumb = DraftAttachment.image(dataURL: prepared.thumb) }
+      update(id) {
+        $0.thumb = DraftAttachment.image(dataURL: prepared.thumb)
+        $0.thumbDataURL = prepared.thumb
+        $0.previewData = prepared.bytes
+      }
       guard let host else { return }
       let record = try await host.client.addAttachment(
         bytes: prepared.bytes, mimeType: prepared.mimeType, name: name, thumb: prepared.thumb)
@@ -413,7 +418,10 @@ final class DraftAttachments {
   }
 
   private func fail(_ id: UUID, message: String) {
-    update(id) { $0.status = .failed(message) }
+    update(id) {
+      $0.status = .failed(message)
+      $0.previewData = nil
+    }
   }
 
   private func update(_ id: UUID, _ change: (inout DraftAttachment) -> Void) {
@@ -449,6 +457,10 @@ struct DraftAttachment: Identifiable {
   var name: String
   var kind: Kind
   var thumb: UIImage?
+  /// Thumbnail data URL kept for restored drafts or fallback preview.
+  var thumbDataURL: String?
+  /// Full-resolution image bytes kept in memory until the draft sends, removes, or fails.
+  var previewData: Data?
   var status = Status.adding
   /// The word an `@` mention wrote for it in the text, such as `@report.ts`.
   var mention: String?
@@ -473,6 +485,7 @@ struct DraftAttachment: Identifiable {
   init(record: Attachment) {
     self.init(name: record.name, kind: Kind(record.type))
     thumb = Self.image(dataURL: record.thumb)
+    thumbDataURL = record.thumb
     status = .ready(record)
   }
 
@@ -488,9 +501,7 @@ struct DraftAttachment: Identifiable {
 
   /// A thumbnail's data URL as a picture.
   static func image(dataURL: String?) -> UIImage? {
-    guard let dataURL, let comma = dataURL.firstIndex(of: ","),
-      let data = Data(base64Encoded: String(dataURL[dataURL.index(after: comma)...]))
-    else { return nil }
+    guard let data = DraftAttachmentPreview.decodeDataURL(dataURL) else { return nil }
     return UIImage(data: data)
   }
 
