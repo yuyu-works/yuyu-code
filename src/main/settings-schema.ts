@@ -164,8 +164,10 @@ import {
   BOT_ARCHIVED_WORK_RETENTION_MIN_DAYS,
   BOT_GLOBAL_CONCURRENT_MAX,
   BOT_GLOBAL_CONCURRENT_MIN,
+  BOT_ROUTING_MODES,
   DEFAULT_BOT_GLOBAL_SETTINGS,
   isArchivedBotWorkRetentionDays,
+  isBotId,
 } from '@shared/bots'
 import { isOwnRelayId, isRelayRoutingMode, MAX_REGIONS, relayOrigin } from '@shared/remote/relay'
 import { isTrayWidgetList, readTrayWidgets } from '@shared/tray-widgets'
@@ -972,6 +974,9 @@ const SECTION_FIELDS = {
       isArchivedBotWorkRetentionDays(value)
         ? null
         : `${path} must be null or an integer between ${BOT_ARCHIVED_WORK_RETENTION_MIN_DAYS} and ${BOT_ARCHIVED_WORK_RETENTION_MAX_DAYS}`,
+    personalBotId: (value: unknown, path: string): string | null =>
+      value === null || isBotId(value) ? null : `${path} must be null or a valid Bot ID`,
+    routingMode: oneOf(...BOT_ROUTING_MODES),
   },
   computerUse: {
     enabled: isBoolean,

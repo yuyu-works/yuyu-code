@@ -716,6 +716,30 @@ describe('sync provider whitelist & sanitization', () => {
     expect(legacyPrepared.syncMode).toBe('single_host')
     expect(legacyPrepared.homeDeviceId).toBe('dev-legacy')
 
+    // Portable Bot.routing keeps specialties/examples/acceptAutoRoute and strips machine-local defaultTarget.
+    const withRouting = sanitizeBotPersona(
+      {
+        bot: {
+          ...bot,
+          routing: {
+            acceptAutoRoute: true,
+            specialties: ['code review'],
+            examples: ['Review a pull request'],
+            defaultTarget: { hostId: 'host-mac-studio', projectPath: '/Users/alice/secret-repo' },
+          },
+        },
+        roleMarkdown: '# Reviewer Persona',
+      },
+      { hostId: 'host-mac-studio', hostName: 'Mac Studio', deviceId: 'dev-a' },
+    )
+    expect(withRouting.routing).toEqual({
+      acceptAutoRoute: true,
+      specialties: ['code review'],
+      examples: ['Review a pull request'],
+    })
+    expect(JSON.stringify(withRouting)).not.toContain('/Users/alice/secret-repo')
+    expect(() => assertNoSensitiveLeak(withRouting)).not.toThrow()
+
     const fullJson = JSON.stringify(optedIn)
     expect(fullJson).not.toContain('PRIVATE KEY')
     expect(fullJson).not.toContain('secret-ssh-password')
