@@ -436,13 +436,14 @@ describe('Anonymous daily P2P telemetry schema in RelayStats', () => {
     stats.punched(false, 'symmetric_nat')
     stats.punched(false, 'symmetric_nat')
     stats.punched(false, 'udp_blocked')
+    stats.punched(false, 'no_stun')
 
     // Roll to next local day -> report is due.
     now = new Date(2026, 11, 15, 9, 0, 0).getTime()
     const report = stats.due('desktop')
     expect(report).not.toBeNull()
     expect(report!.p2p).toEqual({
-      attempts: 6,
+      attempts: 7,
       opened: 2,
       failedTimeout: 1,
       failedSymmetricNat: 2,

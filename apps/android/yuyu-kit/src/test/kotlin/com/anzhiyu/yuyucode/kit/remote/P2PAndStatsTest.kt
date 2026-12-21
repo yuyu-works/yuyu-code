@@ -362,6 +362,7 @@ class P2PAndStatsTest {
         stats.punched(opened = false, reason = P2pFailureReason.SYMMETRIC_NAT, atMs = day1, zone = zone)
         stats.punched(opened = false, reason = P2pFailureReason.UDP_BLOCKED, atMs = day1, zone = zone)
         stats.punched(opened = false, reason = P2pFailureReason.ICE_FAILED, atMs = day1, zone = zone)
+        stats.punched(opened = false, reason = P2pFailureReason.NO_STUN, atMs = day1, zone = zone)
 
         // Emits report on day 2 EVEN with zero regional stats because p2p.attempts > 0.
         val report = stats.due(atMs = day2, app = "android", zone = zone)
@@ -370,7 +371,7 @@ class P2PAndStatsTest {
         assertEquals("android", report.str("app"))
         assertEquals(0, report.arr("regions")!!.size)
         val p2p = report.obj("p2p")!!
-        assertEquals(5, p2p.int("attempts"))
+        assertEquals(6, p2p.int("attempts"))
         assertEquals(1, p2p.int("opened"))
         assertEquals(1, p2p.int("failedTimeout"))
         assertEquals(1, p2p.int("failedSymmetricNat"))

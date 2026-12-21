@@ -204,11 +204,12 @@ import Testing
     stats.punched(opened: false, reason: .symmetricNat, at: day1)
     stats.punched(opened: false, reason: .udpBlocked, at: day1)
     stats.punched(opened: false, reason: .iceFailed, at: day1)
+    stats.punched(opened: false, reason: .noStun, at: day1)
 
     let dueReport = stats.due(at: day2)
     let report = try #require(dueReport)
     let p2pJson = try #require(report["p2p"])
-    #expect(p2pJson["attempts"]?.intValue == 5)
+    #expect(p2pJson["attempts"]?.intValue == 6)
     #expect(p2pJson["opened"]?.intValue == 1)
     #expect(p2pJson["failedTimeout"]?.intValue == 1)
     #expect(p2pJson["failedSymmetricNat"]?.intValue == 1)
