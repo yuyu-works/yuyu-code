@@ -118,7 +118,10 @@ import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.ConnectionStatusDot
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.android.ui.common.ImageViewerDialog
+import com.anzhiyu.yuyucode.android.ui.common.ViewerImage
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
+import com.anzhiyu.yuyucode.android.ui.common.shareImage
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
@@ -133,6 +136,7 @@ import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHazeState
 import com.anzhiyu.yuyucode.android.ui.composer.AttachmentPickMode
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerAttachmentCardsStrip
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerBottomBackdrop
+import com.anzhiyu.yuyucode.android.ui.composer.ComposerImagePreviewSelection
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerModeIconButton
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerPlusButton
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerSendFace
@@ -150,13 +154,16 @@ import com.anzhiyu.yuyucode.android.ui.composer.SendFace
 import com.anzhiyu.yuyucode.android.ui.composer.SlashCommandsSheet
 import com.anzhiyu.yuyucode.android.ui.composer.SlashTrigger
 import com.anzhiyu.yuyucode.android.ui.composer.applySlashCommandSelection
+import com.anzhiyu.yuyucode.android.ui.composer.buildCameraUploadRequest
+import com.anzhiyu.yuyucode.android.ui.composer.buildComposerViewerGallery
+import com.anzhiyu.yuyucode.android.ui.composer.buildPickedUriUploadRequests
 import com.anzhiyu.yuyucode.android.ui.composer.estimatePromptBytes
 import com.anzhiyu.yuyucode.android.ui.composer.filterSlashCommands
 import com.anzhiyu.yuyucode.android.ui.composer.findActiveSlashTrigger
 import com.anzhiyu.yuyucode.android.ui.composer.pickMode
 import com.anzhiyu.yuyucode.android.ui.composer.insertVoiceTranscript
 import com.anzhiyu.yuyucode.android.ui.composer.programmaticDraftValue
-import com.anzhiyu.yuyucode.android.ui.composer.readUriAttachment
+import com.anzhiyu.yuyucode.android.ui.composer.readUriPreviewBytes
 import com.anzhiyu.yuyucode.android.ui.composer.rememberCameraAttachmentPicker
 import com.anzhiyu.yuyucode.android.ui.composer.rememberMultiAttachmentPickers
 import com.anzhiyu.yuyucode.android.ui.projects.ImportSessionsSheet
@@ -671,6 +678,7 @@ fun NewSessionScreen(
         )
     }
     val attachmentsState by attachmentsController.state.collectAsState()
+    var viewingComposerImages by remember { mutableStateOf<Pair<List<ViewerImage>, Int>?>(null) }
     LaunchedEffect(target.sharedFiles) { attachmentsController.importSharedFiles(target.sharedFiles) }
     DisposableEffect(attachmentsController) { onDispose { attachmentsController.dispose() } }
 
@@ -697,18 +705,8 @@ fun NewSessionScreen(
                 )
                 return@rememberCameraAttachmentPicker
             }
-            attachmentsController.addPickedBatch(
-                loads = listOf(
-                    suspend {
-                        withContext(Dispatchers.IO) {
-                            try {
-                                readUriAttachment(appContext, uri, AttachmentPickMode.IMAGE)
-                            } finally {
-                                cleanup()
-                            }
-                        }
-                    },
-                ),
+            attachmentsController.addPickedRequests(
+                requests = listOf(buildCameraUploadRequest(appContext, uri, cleanup)),
                 onAdded = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) },
             )
         },
@@ -1030,6 +1028,20 @@ fun NewSessionScreen(
                     activeAtTrigger = activeAtTrigger,
                     inlineMentionFiles = inlineMentionFiles,
                     editorFocusRequester = editorFocusRequester,
+                    onOpenAttachmentImage = { selection ->
+                        viewingComposerImages = buildComposerViewerGallery(
+                            selection = selection,
+                            readUriBytes = { uri ->
+                                withContext(Dispatchers.IO) { readUriPreviewBytes(appContext, uri) }
+                            },
+                            readAttachmentBytes = { att ->
+                                attachmentsController.readPreviewBytes(att.id)
+                            },
+                            resolveCompletedAttachment = { localId ->
+                                attachmentsController.completedAttachmentForUpload(localId)
+                            },
+                        )
+                    },
                     onRemoveAttachment = { id ->
                         form.errorText = null
                         attachmentsController.remove(id)
@@ -1070,6 +1082,18 @@ fun NewSessionScreen(
         onPickFiles = { attachmentPickers.pickFiles() },
         onNavigate = onNavigate,
     )
+
+    viewingComposerImages?.let { (gallery, startIdx) ->
+        ImageViewerDialog(
+            images = gallery,
+            startIndex = startIdx,
+            title = YuyuStrings.t("Image"),
+            onShare = { bytes, mimeType ->
+                scope.launch { shareImage(context, bytes, mimeType) }
+            },
+            onDismiss = { viewingComposerImages = null },
+        )
+    }
 }
 
 private fun stagePickedUris(
@@ -1082,10 +1106,8 @@ private fun stagePickedUris(
 ) {
     if (uris.isEmpty()) return
     form.errorText = null
-    val loads: List<suspend () -> Triple<ByteArray, String, String>> = uris.map { uri ->
-        suspend { withContext(Dispatchers.IO) { readUriAttachment(appContext, uri, mode) } }
-    }
-    attachmentsController.addPickedBatch(loads = loads, onAdded = onAdded)
+    val requests = buildPickedUriUploadRequests(appContext, uris, mode)
+    attachmentsController.addPickedRequests(requests = requests, onAdded = onAdded)
 }
 
 private fun submitNewSession(
@@ -1483,6 +1505,7 @@ private fun NewSessionComposerBar(
     activeAtTrigger: AtMentionTrigger?,
     inlineMentionFiles: List<String>,
     editorFocusRequester: FocusRequester,
+    onOpenAttachmentImage: ((ComposerImagePreviewSelection) -> Unit)? = null,
     onRemoveAttachment: (String) -> Unit,
     onDismissAttachmentErrors: () -> Unit,
     onSubmit: () -> Unit,
@@ -1631,6 +1654,9 @@ private fun NewSessionComposerBar(
                     errors = attachmentsState.errors,
                     onRemoveAttachment = onRemoveAttachment,
                     onDismissErrors = onDismissAttachmentErrors,
+                    uploadingAttachments = attachmentsState.uploadingItems,
+                    localPreviewUris = attachmentsState.previewUris,
+                    onOpenImage = onOpenAttachmentImage,
                     modifier = Modifier.padding(horizontal = 4.dp),
                 )
 

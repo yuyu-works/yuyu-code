@@ -209,14 +209,19 @@ import com.anzhiyu.yuyucode.android.ui.common.shareImage
 import com.anzhiyu.yuyucode.android.ui.composer.AttachmentPickMode
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerAttachmentCardsStrip
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerBottomBackdrop
+import com.anzhiyu.yuyucode.android.ui.composer.ComposerImagePreviewSelection
 import com.anzhiyu.yuyucode.android.ui.composer.HorizontalFitOrCompact
+import com.anzhiyu.yuyucode.android.ui.composer.PendingComposerUpload
 import com.anzhiyu.yuyucode.android.ui.composer.YuyuGlassComposerTray
 import com.anzhiyu.yuyucode.android.ui.composer.ModelComposerPill
 import com.anzhiyu.yuyucode.android.ui.composer.ModelPickerSheet
 import com.anzhiyu.yuyucode.android.ui.composer.PlusSheetActionRow
 import com.anzhiyu.yuyucode.android.ui.composer.QueuedPromptsStrip
 import com.anzhiyu.yuyucode.android.ui.composer.UnsentMessagesStrip
-import com.anzhiyu.yuyucode.android.ui.composer.readUriAttachment
+import com.anzhiyu.yuyucode.android.ui.composer.buildComposerViewerGallery
+import com.anzhiyu.yuyucode.android.ui.composer.buildPickedUriUploadRequests
+import com.anzhiyu.yuyucode.android.ui.composer.loadHostComposerAttachmentBytes
+import com.anzhiyu.yuyucode.android.ui.composer.readUriPreviewBytes
 import com.anzhiyu.yuyucode.android.ui.composer.rememberMultiAttachmentPickers
 import com.anzhiyu.yuyucode.android.ui.genui.GenUiTimelineCard
 import com.anzhiyu.yuyucode.android.ui.hosts.HostBanner
@@ -904,16 +909,12 @@ fun BotChatScreen(
     fun uploadPickedUris(uris: List<Uri>, mode: AttachmentPickMode) {
         if (uris.isEmpty()) return
         val appContext = context.applicationContext
-        val loads: List<suspend () -> Triple<ByteArray, String, String>> = uris.map { uri ->
-            suspend {
-                withContext(Dispatchers.IO) { readUriAttachment(appContext, uri, mode) }
-            }
-        }
+        val requests = buildPickedUriUploadRequests(appContext, uris, mode)
         val onAdded = { haptics.contextClick() }
         if (sessionModel != null) {
-            sessionModel.attachBatch(loads = loads, onAdded = onAdded)
+            sessionModel.attachPicked(requests = requests, onAdded = onAdded)
         } else {
-            botComposer.attachBatch(loads = loads, onAdded = onAdded)
+            botComposer.attachPicked(requests = requests, onAdded = onAdded)
         }
     }
 
@@ -2434,7 +2435,37 @@ fun BotChatScreen(
                         handingOver = sessionState?.handingOver == true,
                         attachments = activeAttachments,
                         uploadingCount = activeUploading,
+                        uploadingAttachments = if (sessionModel != null) {
+                            sessionState?.uploadingAttachments.orEmpty()
+                        } else {
+                            preSessionState.uploadingAttachments
+                        },
+                        localPreviewUris = if (sessionModel != null) {
+                            sessionState?.attachmentPreviewUris.orEmpty()
+                        } else {
+                            preSessionState.attachmentPreviewUris
+                        },
                         attachmentErrors = activeAttachmentErrors,
+                        onOpenAttachmentImage = { selection ->
+                            val appContext = context.applicationContext
+                            viewingImages = buildComposerViewerGallery(
+                                selection = selection,
+                                readUriBytes = { uri ->
+                                    withContext(Dispatchers.IO) { readUriPreviewBytes(appContext, uri) }
+                                },
+                                readAttachmentBytes = { att ->
+                                    loadHostComposerAttachmentBytes(
+                                        host = host,
+                                        attachment = att,
+                                        sessionId = mainSessionId,
+                                    )
+                                },
+                                resolveCompletedAttachment = { localId ->
+                                    sessionModel?.completedAttachmentForUpload(localId)
+                                        ?: botComposer.completedAttachmentForUpload(localId)
+                                },
+                            )
+                        },
                         onRemoveAttachment = { attId ->
                             if (sessionModel != null) {
                                 sessionModel.removeAttachment(attId)
@@ -3538,7 +3569,10 @@ private fun BotComposerBar(
     handingOver: Boolean,
     attachments: List<Attachment>,
     uploadingCount: Int,
+    uploadingAttachments: List<PendingComposerUpload> = emptyList(),
+    localPreviewUris: Map<String, String> = emptyMap(),
     attachmentErrors: List<String>,
+    onOpenAttachmentImage: ((ComposerImagePreviewSelection) -> Unit)? = null,
     onRemoveAttachment: (String) -> Unit,
     onDismissAttachmentErrors: () -> Unit,
     hasMainSession: Boolean,
@@ -3796,6 +3830,9 @@ private fun BotComposerBar(
                 errors = attachmentErrors,
                 onRemoveAttachment = onRemoveAttachment,
                 onDismissErrors = onDismissAttachmentErrors,
+                uploadingAttachments = uploadingAttachments,
+                localPreviewUris = localPreviewUris,
+                onOpenImage = onOpenAttachmentImage,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
 

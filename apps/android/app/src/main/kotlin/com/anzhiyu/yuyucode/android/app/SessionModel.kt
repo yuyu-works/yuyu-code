@@ -21,6 +21,8 @@ import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import com.anzhiyu.yuyucode.android.system.Traces
+import com.anzhiyu.yuyucode.android.ui.composer.ComposerAttachmentUploadRequest
+import com.anzhiyu.yuyucode.android.ui.composer.PendingComposerUpload
 import com.anzhiyu.yuyucode.android.ui.composer.formatAttachmentBatchError
 import com.anzhiyu.yuyucode.android.ui.composer.planAttachmentBatch
 import com.anzhiyu.yuyucode.android.ui.session.ComposeSessionDisclosures
@@ -297,6 +299,10 @@ data class SessionUiState(
     val attachments: List<Attachment> = emptyList(),
     /** Pictures and files being read and added on the host for the draft. */
     val uploading: Int = 0,
+    /** Lightweight metadata for in-flight uploads so images can open before upload finishes. */
+    val uploadingAttachments: List<PendingComposerUpload> = emptyList(),
+    /** Optional local content URIs for uploaded draft images (never retains raw image bytes). */
+    val attachmentPreviewUris: Map<String, String> = emptyMap(),
     /** Validation or upload errors from the latest attachment batch. */
     val attachmentErrors: List<String> = emptyList(),
     val pendingFiles: List<String> = emptyList(),
@@ -1329,7 +1335,16 @@ class SessionModel(
 
     /** Changes what the composer holds and saves it on the device. */
     private fun editDraft(change: (SessionUiState) -> SessionUiState) {
-        _state.update(change)
+        _state.update { cur ->
+            val next = change(cur)
+            if (next.attachmentPreviewUris.isEmpty()) {
+                next
+            } else {
+                val keptIds = next.attachments.mapTo(HashSet()) { it.id }
+                val pruned = next.attachmentPreviewUris.filterKeys { it in keptIds }
+                if (pruned.size == next.attachmentPreviewUris.size) next else next.copy(attachmentPreviewUris = pruned)
+            }
+        }
         persistDraft(_state.value)
     }
 
@@ -1391,6 +1406,7 @@ class SessionModel(
         attachments: List<Attachment>,
         unsent: List<UnsentMessage> = emptyList(),
         prepend: Boolean = true,
+        previewUris: Map<String, String> = emptyMap(),
     ) {
         if (text.isEmpty() && attachments.isEmpty() && unsent.isEmpty()) return
         editDraft { cur ->
@@ -1411,9 +1427,15 @@ class SessionModel(
                 val incomingIds = unsent.mapTo(HashSet()) { it.id }
                 (cur.unsent.filterNot { it.id in incomingIds } + unsent).sortedBy { it.createdAt }
             }
+            val nextPreviewUris = if (previewUris.isEmpty()) {
+                cur.attachmentPreviewUris
+            } else {
+                cur.attachmentPreviewUris + previewUris
+            }
             cur.copy(
                 draft = nextDraft,
                 attachments = nextAttachments,
+                attachmentPreviewUris = nextPreviewUris,
                 unsent = nextUnsent,
             )
         }
@@ -1513,6 +1535,13 @@ class SessionModel(
         attachBatch(listOf(load), onAdded = onAdded)
     }
 
+    private val completedUploadsLock = Any()
+    private val completedUploads = LinkedHashMap<String, Attachment>()
+
+    /** Returns the uploaded [Attachment] for an in-flight upload that finished while the viewer was open. */
+    fun completedAttachmentForUpload(localId: String): Attachment? =
+        synchronized(completedUploadsLock) { completedUploads[localId] }
+
     /**
      * Reads and uploads a batch of multi-selected pictures or files sequentially, enforcing the
      * per-message attachment limit and preserving valid items when part of the batch fails.
@@ -1521,8 +1550,23 @@ class SessionModel(
         loads: List<suspend () -> Triple<ByteArray, String, String>>,
         onAdded: () -> Unit = {},
     ) {
-        if (loads.isEmpty()) return
+        attachPicked(
+            requests = loads.map { load -> ComposerAttachmentUploadRequest(load = load) },
+            onAdded = onAdded,
+        )
+    }
+
+    /**
+     * Reads and uploads picked attachment requests sequentially while exposing lightweight preview
+     * metadata so images can be opened in the full-screen viewer before upload completes.
+     */
+    fun attachPicked(
+        requests: List<ComposerAttachmentUploadRequest>,
+        onAdded: () -> Unit = {},
+    ) {
+        if (requests.isEmpty()) return
         if (!host.isOnline) {
+            requests.forEach { runCatching { it.onFinished() } }
             val offlineMsg = YuyuStrings.t("Host is offline")
             _state.update { it.copy(attachmentErrors = listOf(offlineMsg)) }
             host.reportActionError(offlineMsg)
@@ -1530,10 +1574,11 @@ class SessionModel(
         }
         val cur = _state.value
         val plan = planAttachmentBatch(
-            picked = loads,
+            picked = requests,
             existingCount = cur.attachments.size,
             uploadingCount = cur.uploading,
         )
+        requests.drop(plan.accepted.size).forEach { runCatching { it.onFinished() } }
         val initialErrors = listOfNotNull(plan.limitMessage)
         if (plan.accepted.isEmpty()) {
             if (initialErrors.isNotEmpty()) {
@@ -1542,9 +1587,14 @@ class SessionModel(
             }
             return
         }
+        val trackedPending = plan.accepted.mapNotNull { req ->
+            if (req.isImage && !req.previewUri.isNullOrBlank()) req.toPendingUpload() else null
+        }
+        val batchLocalIds = trackedPending.mapTo(HashSet()) { it.localId }
         _state.update {
             it.copy(
                 uploading = it.uploading + plan.accepted.size,
+                uploadingAttachments = it.uploadingAttachments + trackedPending,
                 attachmentErrors = initialErrors,
             )
         }
@@ -1553,19 +1603,29 @@ class SessionModel(
             var addedCount = 0
             val errors = initialErrors.toMutableList()
             try {
-                for (load in plan.accepted) {
-                    val failure = uploadReturningError(load)
+                for (request in plan.accepted) {
+                    val failure = uploadReturningError(request)
                     if (failure == null) {
                         addedCount += 1
                     } else {
                         errors += failure
                     }
                     left -= 1
-                    _state.update { it.copy(uploading = (it.uploading - 1).coerceAtLeast(0)) }
+                    _state.update { state ->
+                        state.copy(
+                            uploading = (state.uploading - 1).coerceAtLeast(0),
+                            uploadingAttachments = state.uploadingAttachments.filterNot { it.localId == request.localId },
+                        )
+                    }
                 }
             } finally {
                 if (left > 0) {
-                    _state.update { it.copy(uploading = (it.uploading - left).coerceAtLeast(0)) }
+                    _state.update { state ->
+                        state.copy(
+                            uploading = (state.uploading - left).coerceAtLeast(0),
+                            uploadingAttachments = state.uploadingAttachments.filterNot { it.localId in batchLocalIds },
+                        )
+                    }
                 }
             }
             if (addedCount > 0) {
@@ -1607,7 +1667,7 @@ class SessionModel(
             val errors = initialErrors.toMutableList()
             try {
                 for (load in plan.accepted) {
-                    val failure = uploadReturningError(load)
+                    val failure = uploadReturningError(ComposerAttachmentUploadRequest(load = load))
                     if (failure != null) errors += failure
                     left -= 1
                     _state.update { it.copy(uploading = (it.uploading - 1).coerceAtLeast(0)) }
@@ -1624,21 +1684,60 @@ class SessionModel(
     }
 
     /** Uploads one attachment on the host; returns null on success or a user-facing error message. */
-    private suspend fun uploadReturningError(load: suspend () -> Triple<ByteArray, String, String>): String? =
+    private suspend fun uploadReturningError(request: ComposerAttachmentUploadRequest): String? =
         try {
-            val (bytes, mimeType, name) = load()
+            val (bytes, mimeType, name) = request.load()
             val thumb = if (host.dispatcher == Dispatchers.Unconfined) {
                 createImageThumbnailDataUrl(bytes, mimeType)
             } else {
                 withContext(Dispatchers.Default) { createImageThumbnailDataUrl(bytes, mimeType) }
             }
+            if (mimeType.startsWith("image/", ignoreCase = true) && (thumb != null || !request.previewUri.isNullOrBlank())) {
+                _state.update { state ->
+                    val existing = state.uploadingAttachments.indexOfFirst { it.localId == request.localId }
+                    val updatedEntry = PendingComposerUpload(
+                        localId = request.localId,
+                        name = name,
+                        mimeType = mimeType,
+                        isImage = true,
+                        previewUri = request.previewUri,
+                        thumb = thumb,
+                    )
+                    val nextList = if (existing >= 0) {
+                        state.uploadingAttachments.toMutableList().apply { set(existing, updatedEntry) }
+                    } else {
+                        state.uploadingAttachments + updatedEntry
+                    }
+                    state.copy(uploadingAttachments = nextList)
+                }
+            }
             val record = host.client.addAttachment(bytes = bytes, mimeType = mimeType, name = name, thumb = thumb)
-            editDraft { it.copy(attachments = it.attachments + record) }
+            synchronized(completedUploadsLock) {
+                completedUploads[request.localId] = record
+                while (completedUploads.size > 32) {
+                    val eldest = completedUploads.entries.iterator().next().key
+                    completedUploads.remove(eldest)
+                }
+            }
+            val savedUri = request.previewUri?.takeIf { request.persistPreviewUri && it.isNotBlank() }
+            editDraft { state ->
+                val nextUris = if (savedUri != null) {
+                    state.attachmentPreviewUris + (record.id to savedUri)
+                } else {
+                    state.attachmentPreviewUris
+                }
+                state.copy(
+                    attachments = state.attachments + record,
+                    attachmentPreviewUris = nextUris,
+                )
+            }
             null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             e.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Failed to upload attachment")
+        } finally {
+            runCatching { request.onFinished() }
         }
 
     fun removeAttachment(id: String) {
