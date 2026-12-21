@@ -335,7 +335,9 @@ test('a relay approval timeout dismisses the prompt and Retry asks again', async
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const node = 'Test node';
   const answers = [];
-  t.mock.method(ClientDataLane, 'dial', async (_, request) => {
+  const bypasses = [];
+  t.mock.method(ClientDataLane, 'dial', async (options, request) => {
+    bypasses.push(options.bypassPeerBackoff);
     answers.push(request.consent(node));
     await new Promise(resolve => setTimeout(resolve, 120_000));
     throw new DataLaneFailure('noAddresses', { kind: 'unsupported' }, 'approval-timeout', node);
@@ -346,6 +348,7 @@ test('a relay approval timeout dismisses the prompt and Retry asks again', async
     f.binding.link.features = [DATA_LANE_FEATURE];
     const opening = f.start(retry);
     await setImmediate();
+    assert.equal(bypasses.at(-1), retry);
     t.mock.timers.tick(119_999);
     assert.equal(f.state.phase, 'opening');
     assert.equal(f.state.approval, node);
@@ -359,6 +362,7 @@ test('a relay approval timeout dismisses the prompt and Retry asks again', async
     assert.equal(await answers.at(-1), false);
     assert.equal(f.disposed, 1);
   }
+  assert.deepEqual(bypasses, [false, true]);
 });
 
 test('a failed binary route keeps its diagnostics and never falls back to legacy', async t => {
