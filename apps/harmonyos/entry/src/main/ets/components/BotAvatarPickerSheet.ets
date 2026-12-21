@@ -1,26 +1,41 @@
 // Bot Avatar Picker Sheet:
-// 12 geometric monster presets x 8 palettes, 1-2 letter Monogram mode, and Photo upload
-// with zoom/pan crop controls (uploading via store.uploadBotAvatar when editing an existing Bot).
+// 12 characters in a set (geometric monsters, which can wear an outfit, or plush blobs) x 8 palettes,
+// 1-2 letter Monogram mode, and Photo upload with zoom/pan crop controls (uploading via
+// store.uploadBotAvatar when editing an existing Bot).
 
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import {
+  BOT_AVATAR_OUTFITS,
   BOT_AVATAR_PALETTES,
   BOT_AVATAR_PRESETS,
+  BOT_AVATAR_SETS,
+  YUYU_AVATAR_NO_OUTFIT,
+  YUYU_AVATAR_OUTFIT_LABEL,
+  YUYU_AVATAR_SET_LABEL,
+  YUYU_AVATAR_TAB,
+  botAvatarCharacterLabel,
+  botAvatarDrawnOutfit,
+  botAvatarDrawnSet,
+  botAvatarOutfitLabel,
+  botAvatarSetLabel,
   botAvatarSwatchColor,
   defaultBotPalette,
+  resolveBotAvatarPreset,
+  yuyuText,
 } from '@yuyu/kit';
 import type {
   BotAvatar,
   BotAvatarCrop,
+  BotAvatarOutfit,
   BotAvatarPalette,
   BotAvatarPreset,
+  BotAvatarSet,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { pickAttachments, prepareAttachment } from '../state/AttachmentPicker';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
-import { botPresetShortLabel } from '../theme/BotStrings';
 import { botV2Strings } from '../theme/BotV2Strings';
 import { scaledFont } from '../theme/Typography';
 import { BotAvatarView } from './BotAvatarView';
@@ -46,6 +61,11 @@ export struct BotAvatarPickerSheet {
   @State activeTab: AvatarPickerTab = 'animal';
   @State selectedPreset: BotAvatarPreset = 'fox';
   @State selectedPalette: BotAvatarPalette = 'fox';
+  // The set and outfit as stored, ids only a newer app draws included, so a pick keeps them.
+  @State selectedSet: string = 'geo';
+  @State selectedOutfit: string = 'none';
+  // The outfit put away while trying the plush set, which wears none.
+  @State wornOutfit: string = 'none';
   @State monogramText: string = '';
   @State photoMimeType: string = '';
   @State photoBase64: string = '';
@@ -76,9 +96,12 @@ export struct BotAvatarPickerSheet {
       }
     } else {
       this.activeTab = 'animal';
-      const p = BOT_AVATAR_PRESETS.find((x: BotAvatarPreset): boolean => x === init.preset) ?? 'fox';
+      const p = resolveBotAvatarPreset(init.preset);
       this.selectedPreset = p;
       this.selectedPalette = init.palette ?? defaultBotPalette(p);
+      this.selectedSet = init.set ?? 'geo';
+      this.selectedOutfit = init.outfit ?? 'none';
+      this.wornOutfit = this.selectedOutfit;
     }
     if (this.monogramText.length === 0 && this.botName.trim().length > 0) {
       this.monogramText = this.botName.trim().slice(0, 2).toUpperCase();
@@ -97,7 +120,42 @@ export struct BotAvatarPickerSheet {
       const crop: BotAvatarCrop = { x: this.cropX, y: this.cropY, scale: this.cropScale };
       return { kind: 'image', file: this.initialAvatar.file, crop };
     }
-    return { kind: 'preset', preset: this.selectedPreset, palette: this.selectedPalette };
+    return this.look(this.selectedPreset);
+  }
+
+  private look(preset: BotAvatarPreset): BotAvatar {
+    return {
+      kind: 'preset',
+      preset,
+      palette: this.selectedPalette,
+      set: this.selectedSet,
+      outfit: this.selectedOutfit,
+    };
+  }
+
+  private chinese(): boolean {
+    return this.lang === 'zh-CN';
+  }
+
+  private drawnSet(): BotAvatarSet {
+    return botAvatarDrawnSet(this.look(this.selectedPreset));
+  }
+
+  private drawnOutfit(): BotAvatarOutfit {
+    return botAvatarDrawnOutfit(this.look(this.selectedPreset));
+  }
+
+  // Plush blobs wear nothing, so trying them puts the outfit away, and back with the monsters it
+  // goes on again.
+  private chooseSet(next: BotAvatarSet): void {
+    if (next === this.drawnSet()) return;
+    if (next === 'blob') {
+      this.wornOutfit = this.selectedOutfit;
+      this.selectedOutfit = 'none';
+    } else {
+      this.selectedOutfit = this.wornOutfit;
+    }
+    this.selectedSet = next;
   }
 
   private async pickPhoto(): Promise<void> {
@@ -182,6 +240,70 @@ export struct BotAvatarPickerSheet {
     .justifyContent(FlexAlign.SpaceBetween);
   }
 
+  @Builder
+  private SectionLabel(text: string) {
+    Text(text)
+      .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+      .fontWeight(FontWeight.Medium)
+      .fontColor(this.palette.ink2)
+      .width('100%');
+  }
+
+  @Builder
+  private SetPicker() {
+    Row({ space: 4 }) {
+      ForEach(BOT_AVATAR_SETS, (item: BotAvatarSet) => {
+        Text(botAvatarSetLabel(item, this.chinese()))
+          .layoutWeight(1)
+          .textAlign(TextAlign.Center)
+          .fontSize(scaledFont(13, this.store.textSizeIndex))
+          .fontWeight(this.drawnSet() === item ? FontWeight.Medium : FontWeight.Normal)
+          .fontColor(this.drawnSet() === item ? this.palette.ink : this.palette.ink3)
+          .padding({ top: 7, bottom: 7 })
+          .backgroundColor(this.drawnSet() === item ? this.palette.card : Color.Transparent)
+          .borderRadius(9)
+          .onClick((): void => { this.chooseSet(item); });
+      }, (item: BotAvatarSet): string => item);
+    }
+    .width('100%')
+    .padding(3)
+    .backgroundColor(this.palette.subtle)
+    .borderRadius(12);
+  }
+
+  @Builder
+  private OutfitPicker() {
+    if (this.drawnSet() === 'geo') {
+      Scroll() {
+        Row({ space: 8 }) {
+          ForEach(BOT_AVATAR_OUTFITS, (item: BotAvatarOutfit) => {
+            Text(botAvatarOutfitLabel(item, this.chinese()))
+              .fontSize(scaledFont(13, this.store.textSizeIndex))
+              .fontWeight(this.drawnOutfit() === item ? FontWeight.Medium : FontWeight.Normal)
+              .fontColor(this.drawnOutfit() === item ? this.palette.control : this.palette.ink2)
+              .maxLines(1)
+              .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+              .borderRadius(16)
+              .backgroundColor(this.drawnOutfit() === item ? this.palette.controlTint : this.palette.subtle)
+              .border({
+                width: this.drawnOutfit() === item ? 1.5 : 0.5,
+                color: this.drawnOutfit() === item ? this.palette.control : this.palette.line,
+              })
+              .onClick((): void => { this.selectedOutfit = item; });
+          }, (item: BotAvatarOutfit): string => item);
+        }
+      }
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .width('100%');
+    } else {
+      Text(yuyuText(YUYU_AVATAR_NO_OUTFIT, this.chinese()))
+        .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+        .fontColor(this.palette.ink3)
+        .width('100%');
+    }
+  }
+
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
       Column()
@@ -240,11 +362,11 @@ export struct BotAvatarPickerSheet {
         .justifyContent(FlexAlign.Center)
         .padding({ top: 4, bottom: 4 });
 
-        // Mode segmented bar: Monsters / Letters / Photo
+        // Mode segmented bar: Characters / Letters / Photo
         Row({ space: 4 }) {
           ForEach(['animal', 'monogram', 'photo'] as AvatarPickerTab[], (tab: AvatarPickerTab) => {
             Text(tab === 'animal'
-              ? botV2Strings(this.lang).avatarTabAnimal
+              ? yuyuText(YUYU_AVATAR_TAB, this.chinese())
               : (tab === 'monogram'
                 ? botV2Strings(this.lang).avatarTabLetters
                 : botV2Strings(this.lang).avatarTabPhoto))
@@ -271,12 +393,15 @@ export struct BotAvatarPickerSheet {
         Scroll() {
           Column({ space: 14 }) {
             if (this.activeTab === 'animal') {
+              this.SectionLabel(yuyuText(YUYU_AVATAR_SET_LABEL, this.chinese()));
+              this.SetPicker();
+
               Grid() {
                 ForEach(BOT_AVATAR_PRESETS, (preset: BotAvatarPreset) => {
                   GridItem() {
                     Column({ space: 3 }) {
                       BotAvatarView({
-                        avatar: { kind: 'preset', preset, palette: this.selectedPalette },
+                        avatar: this.look(preset),
                         avatarSize: 40,
                         fallbackName: preset,
                         palette: this.palette,
@@ -284,10 +409,11 @@ export struct BotAvatarPickerSheet {
                         quiet: true,
                         reduceMotion: true,
                       });
-                      Text(botPresetShortLabel(preset, this.lang))
+                      Text(botAvatarCharacterLabel(this.drawnSet(), preset, this.chinese()))
                         .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                         .fontColor(this.selectedPreset === preset ? this.palette.ink : this.palette.ink3)
-                        .maxLines(1);
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis });
                     }
                     .width('100%')
                     .height(68)
@@ -303,7 +429,8 @@ export struct BotAvatarPickerSheet {
                       this.selectedPreset = preset;
                     });
                   }
-                }, (preset: BotAvatarPreset): string => `${preset}-${this.selectedPalette}`);
+                }, (preset: BotAvatarPreset): string =>
+                  `${preset}-${this.selectedPalette}-${this.drawnSet()}-${this.drawnOutfit()}`);
               }
               .columnsTemplate('1fr 1fr 1fr 1fr')
               .columnsGap(8)
@@ -312,6 +439,9 @@ export struct BotAvatarPickerSheet {
               .height(222);
 
               this.PaletteStrip();
+
+              this.SectionLabel(yuyuText(YUYU_AVATAR_OUTFIT_LABEL, this.chinese()));
+              this.OutfitPicker();
             } else if (this.activeTab === 'monogram') {
               TextInput({
                 text: this.monogramText,
@@ -397,7 +527,7 @@ export struct BotAvatarPickerSheet {
           .padding({ left: 18, right: 18, bottom: 26 + this.bottomInset });
         }
         .scrollBar(BarState.Off)
-        .constraintSize({ maxHeight: 420 });
+        .constraintSize({ maxHeight: 480 });
       }
       .width('100%')
       .backgroundColor(this.palette.card)

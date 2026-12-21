@@ -4,7 +4,8 @@
 // grid, and each palette's colors. A figure's colors name the palette's part they take (its body,
 // accent or badge) or the theme's tertiary text, so each app colors them itself; the plush set's
 // felt is an image pair that bot-felt.mjs exports, laid in where the desktop lays it. The names of
-// the sets, characters and outfits go from the desktop's catalogs into each app's own strings.
+// the sets, characters and outfits go from the desktop's catalogs into the iOS and Android apps' own
+// strings; bot-monsters.mjs writes the HarmonyOS app's.
 //
 //   node tools/yuyu/bot-figures.mjs          # write them
 //   node tools/yuyu/bot-figures.mjs --check  # exit 1 while they differ from the desktop's
@@ -12,6 +13,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { ROOT, useRendererSources } from './bot-figures/loader.mjs'
 import { colorReader, compileFigure, writeColor } from './bot-figures/svg.mjs'
+import { avatarText } from './bot-figures/text.mjs'
 
 const module = (source) => `data:text/javascript,${encodeURIComponent(source)}`
 // The felt is drawn in a page; here it only marks where the images go. The turn dots belong to the
@@ -153,29 +155,11 @@ const palettes = Object.fromEntries(
   ]),
 )
 
-const catalog = (lang) => JSON.parse(read(`src/shared/locales/${lang}/yuyu.json`)).avatar
-const en = catalog('en')
-const zh = catalog('zh-CN')
-const monsters = JSON.parse(read('src/shared/yuyu/monster-names.json'))
-const both = (pick) => {
-  const pair = [pick(en), pick(zh)]
-  if (pair.some((value) => typeof value !== 'string')) throw new Error('A label is missing')
-  return pair
-}
-const byId = (ids, pick) => Object.fromEntries(ids.map((id) => [id, both((c) => pick(c, id))]))
-const text = {
-  set: both((c) => c.set),
-  sets: byId(BOT_AVATAR_SETS, (c, id) => c.sets[id]),
-  outfit: both((c) => c.outfit),
-  outfits: byId(BOT_AVATAR_OUTFITS, (c, id) => c.outfits[id]),
-  noOutfit: both((c) => c.noOutfit),
-  names: {
-    geo: Object.fromEntries(
-      BOT_AVATAR_PRESETS.map((id) => [id, [monsters[id].en, monsters[id].zh]]),
-    ),
-    blob: byId(BOT_AVATAR_PRESETS, (c, id) => c.plush[id]),
-  },
-}
+const text = avatarText({
+  sets: BOT_AVATAR_SETS,
+  outfits: BOT_AVATAR_OUTFITS,
+  presets: BOT_AVATAR_PRESETS,
+})
 
 const data = {
   // Bump when the operations change meaning, so an app can refuse a file it cannot draw.
@@ -192,6 +176,7 @@ const json = `${JSON.stringify(data)}\n`
 const OUT = [
   'apps/ios/YuyuCode/Bots/BotFigures.json',
   'apps/android/app/src/main/assets/bot-figures.json',
+  'apps/harmonyos/entry/src/main/resources/rawfile/bot-figures.json',
 ]
 // The iOS app's own string table, keeping its other entries where they are.
 const STRINGS = 'apps/ios/YuyuCode/Resources/Yuyu.xcstrings'
