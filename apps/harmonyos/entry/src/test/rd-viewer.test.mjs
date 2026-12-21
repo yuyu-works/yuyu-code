@@ -331,6 +331,36 @@ test('binary stats, ping, quality and display controls stay on the lane and stop
   assert.deepEqual(f.calls.map(c => c.name), ['status']);
 });
 
+test('a relay approval timeout dismisses the prompt and Retry asks again', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const node = 'Test node';
+  const answers = [];
+  t.mock.method(ClientDataLane, 'dial', async (_, request) => {
+    answers.push(request.consent(node));
+    await new Promise(resolve => setTimeout(resolve, 120_000));
+    throw new DataLaneFailure('noAddresses', { kind: 'unsupported' }, 'approval-timeout', node);
+  });
+
+  for (const retry of [false, true]) {
+    const f = fixture(t, 'cloud');
+    f.binding.link.features = [DATA_LANE_FEATURE];
+    const opening = f.start(retry);
+    await setImmediate();
+    t.mock.timers.tick(119_999);
+    assert.equal(f.state.phase, 'opening');
+    assert.equal(f.state.approval, node);
+    assert.equal(f.state.failure, undefined);
+    t.mock.timers.tick(1);
+    await opening;
+    assert.equal(f.state.phase, 'stopped');
+    assert.equal(f.state.approval, '');
+    assert.equal(f.state.issue, 'restricted');
+    assert.equal(f.state.failure.relay, 'approval-timeout');
+    assert.equal(await answers.at(-1), false);
+    assert.equal(f.disposed, 1);
+  }
+});
+
 test('a failed binary route keeps its diagnostics and never falls back to legacy', async t => {
   const f = fixture(t);
   f.binding.link.features = [DATA_LANE_FEATURE];
