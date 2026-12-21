@@ -107,6 +107,9 @@ export struct BotCompactRow {
         ground: this.palette.app,
         showReadyDot: this.activeChannels().some((c: BotChannelView): boolean => c.state === 'connected') &&
           !this.bot.paused && this.hostConnected(),
+        botHostId: this.bot.hostId,
+        botId: this.bot.id,
+        botUpdatedAt: this.bot.updatedAt,
         customImageUrl: this.avatarUrl(),
         palette: this.palette,
         isDark: this.isDark,
