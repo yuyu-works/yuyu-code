@@ -53,7 +53,12 @@ import { isMac, isWeb } from '@renderer/lib/platform'
 import { useThemeAssetUrl } from '@renderer/lib/theme-assets'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { loadLocalThemes, receiveThemes, useThemesStore } from '@renderer/stores/themes'
+import {
+  loadLocalThemes,
+  localThemesPushVersion,
+  syncLocalThemesAfterMutation,
+  useThemesStore,
+} from '@renderer/stores/themes'
 import { openMarketplace } from '@renderer/stores/view'
 import { formatPublisherLabel } from './discover-model'
 import { GetPill } from './discover-views'
@@ -234,6 +239,7 @@ export function InstalledThemesSection({
     }
     setNotice(null)
     setReinstalling(true)
+    const pushVersion = localThemesPushVersion()
     void window.kettu.themes
       .installMarketplace(listingId, { use: true })
       .then(async (result) => {
@@ -243,7 +249,7 @@ export function InstalledThemesSection({
         } else if (result.status === 'failed') {
           setNotice({ kind: 'failed', file: failed.id, error: result.error })
         } else if (result.status === 'installed') {
-          receiveThemes(await window.kettu.themes.get())
+          await syncLocalThemesAfterMutation(pushVersion)
           void scope.useMarketplaceStore.getState().loadCommunityInstalled(true)
           toast(t('marketplace:themes.toast.reinstalled'), undefined, { tone: 'success' })
         }
@@ -257,6 +263,7 @@ export function InstalledThemesSection({
     if (!listingId || busyId) return
     setNotice(null)
     setBusyId(item.id)
+    const pushVersion = localThemesPushVersion()
     void window.kettu.themes
       .installMarketplace(listingId, { update: true })
       .then(async (result) => {
@@ -266,7 +273,7 @@ export function InstalledThemesSection({
         } else if (result.status === 'failed') {
           setNotice({ kind: 'failed', file: item.theme.name, error: result.error })
         } else if (result.status === 'installed') {
-          receiveThemes(await window.kettu.themes.get())
+          await syncLocalThemesAfterMutation(pushVersion)
           void scope.useMarketplaceStore.getState().loadCommunityInstalled(true)
           toast(t('marketplace:themes.toast.updated', { name: item.theme.name }), undefined, {
             tone: 'success',

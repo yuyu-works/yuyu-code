@@ -26,6 +26,7 @@
       "archived": "Current session is archived",
       "archivedProject": "Current session belongs to an archived project",
       "hostFiltered": "Current session is on a host hidden by the host filter",
+      "statusFiltered": "Current session is hidden by the active status filter",
       "unlisted": "Current session is not listed in the sidebar",
       "notFound": "Current session could not be found in the sidebar"
     },
@@ -137,6 +138,7 @@
     "searchedScope": "Searched {{scope}} only. Press Tab to search more.",
     "includeArchived": "Include archived",
     "archivedTag": "Archived",
+    "settledTag": "Settled",
     "tryIncludeArchived": "Search archived sessions",
     "archivedMatches_one": "{{count}} match in archived sessions",
     "archivedMatches_other": "{{count}} matches in archived sessions",
@@ -153,9 +155,13 @@
       "settings": "Nothing here."
     },
     "loading": "Loading…",
+    "loadingArchived": "Loading archived sessions…",
     "searching": "Searching conversations…",
     "minChars": "Type at least 2 characters to search conversations.",
     "failed": "Could not search conversations",
+    "failedOnHosts": "Could not search conversations on {{hosts}}",
+    "archivedFailed": "Could not load archived sessions",
+    "archivedFailedOnHosts": "Could not load archived sessions from {{hosts}}",
     "hostsAway": "Offline, not searched: {{hosts}}",
     "hostsFailed_one": "{{count}} computer could not be searched",
     "hostsFailed_other": "{{count}} computers could not be searched",
@@ -196,6 +202,7 @@
     "importSessions": "Import sessions…",
     "menu": {
       "newSession": "New session",
+      "newRoutine": "New routine",
       "edit": "Edit project…",
       "pin": "Pin project",
       "unpin": "Unpin project",
@@ -207,12 +214,14 @@
       "sortBy": "Sort by",
       "openInTerminal": "Open in terminal",
       "showIn": "Show in {{name}}",
+      "copyPath": "Copy path",
       "archiveFinished": "Archive finished sessions ({{count}})",
       "showArchived": "Show archived",
       "worktreeSettings": "Worktree settings…",
       "archive": "Archive project",
       "remove": "Remove project…"
     },
+    "copiedPath": "Path copied",
     "archivedFinished_one": "Archived {{count}} finished session",
     "archivedFinished_other": "Archived {{count}} finished sessions",
     "archivedFinishedWithSkipped_one": "Archived {{count}} finished session; skipped {{skipped}} with running or unverified work",
@@ -467,6 +476,7 @@
     "pinProject": "Pin in project",
     "pinGlobal": "Pin globally",
     "pinnedInProject": "Pinned in project",
+    "pinnedGlobally": "Pinned globally",
     "unpin": "Unpin",
     "markUnread": "Mark as unread",
     "markRead": "Mark as read",
@@ -476,6 +486,13 @@
     "showIn": "Show in {{name}}",
     "showInProject": "Show in project",
     "moveToBotPrivate": "Move back to Bot private",
+    "settle": "Settle",
+    "unsettle": "Unsettle",
+    "settleWaitingTooltip": "Answer pending approvals before settling",
+    "settled": "Settled “{{title}}”",
+    "settledCount_one": "Settled {{count}} session",
+    "settledCount_other": "Settled {{count}} sessions",
+    "settledSome": "Settled {{done}} of {{total}} sessions. {{error}}",
     "archive": "Archive",
     "archiveBotWorkRunningHint": "Stop first",
     "archiveBotWorkRunningTooltip": "Stop this Bot work session before archiving it.",
@@ -575,6 +592,10 @@
     "archivedWithSubs_one": "Archived “{{title}}” and 1 sub-session",
     "archivedWithSubs_other": "Archived “{{title}}” and {{count}} sub-sessions"
   },
+  "routine": {
+    "off": "Off",
+    "open": "Open routine"
+  },
   "botWork": {
     "groupTitle_one": "{{count}} session {{bot}} started in this project",
     "groupTitle_other": "{{count}} sessions {{bot}} started in this project",
@@ -655,8 +676,10 @@
     "browseAllFolders": "Browse all folders",
     "noMatch": "No sessions match “{{query}}”.",
     "noSessionsAll": "{{agent}} has no sessions to import.",
+    "noSessionsAllYet": "{{agent}} has no sessions in the pages checked so far.",
     "noAgents": "No agent here can list its sessions.",
     "noSessions": "{{agent}} has no sessions for this folder.",
+    "noSessionsYet": "{{agent}} has no sessions for this folder in the pages checked so far.",
     "import": "Import",
     "showMore": "Show older sessions",
     "agents": "Agents",
@@ -670,9 +693,12 @@
     "sourceCan_one": "{{count}} session to import",
     "sourceCan_other": "{{count}} sessions to import",
     "sourceCanMore": "{{count}} or more sessions to import",
+    "sourceMore": "More older sessions to check",
     "sourcePicked": "{{selected}} of {{count}} selected",
     "sourceNone": "Nothing to import",
     "sourceEmpty": "No sessions",
+    "selectionPruned_one": "1 selected session is no longer available for regular import and was unchecked.",
+    "selectionPruned_other": "{{count}} selected sessions are no longer available for regular import and were unchecked.",
     "selectedNone": "No sessions selected",
     "selected_one": "{{count}} session selected",
     "selected_other": "{{count}} sessions selected",
@@ -765,6 +791,9 @@
     "estimateHours_other": "estimated {{count}}-hour cache"
   },
   "footer": {
+    "proxyUnreachableTitle": "Proxy connection failed",
+    "proxyUnreachableDetail": "Cannot reach {{url}}. Open Settings › Advanced › Proxy to check your proxy.",
+    "proxyUnreachableAgentDetail": "Cannot reach {{url}}. Open the agent’s proxy settings to check the address.",
     "signInOne": "{{name}} needs you to sign in",
     "signInProviderOne": "{{name}} needs a model provider",
     "signInMany": "{{count}} agents need you to sign in",
@@ -803,6 +832,21 @@
     "activeLabel": "Sort projects: Active & recent",
     "manual": "Manual order",
     "activity": "Active & recent"
+  },
+  "view": {
+    "label": "View",
+    "activeLabel": "View (active)",
+    "activeSessionsFirst": "Show active sessions first",
+    "onlyShow": "Only show",
+    "filters": {
+      "running": "Running",
+      "waiting": "Needs you",
+      "unread": "Unread"
+    },
+    "filterBar": "Filter: {{filters}}",
+    "filterSeparator": ", ",
+    "clear": "Clear",
+    "noMatches": "No matching sessions."
   },
   "needsYou": {
     "label": "Needs you"
@@ -879,6 +923,12 @@
     "allHostsLine": "{{count}} hosts side by side",
     "onlineHostsLine": "Hides offline hosts automatically",
     "onlineHostsTooltip": "{{label}}: {{names}}",
+    "workspaces": "Workspaces",
+    "manageWorkspaces": "Manage workspaces…",
+    "newWorkspace": "New workspace…",
+    "workspaceMemberSep": ", ",
+    "workspaceEmptyMembers": "No paired hosts",
+    "workspaceTooltip": "{{label}}: {{names}}",
     "addHost": "Add host…",
     "limits": "Plan limits",
     "limitUsed": "{{window}}: {{percent}}% used",
@@ -930,7 +980,8 @@
   "list": {
     "showMore_one": "Show {{count}} more",
     "showMore_other": "Show {{count}} more",
-    "showLess": "Show less"
+    "showLess": "Show less",
+    "settled": "Settled {{count}}"
   },
   "card": {
     "cache": "Prompt cache",
@@ -944,6 +995,7 @@
     "timeLeft": "{{time}} left",
     "timeLeftAbout": "About {{time}} left",
     "done": "Done",
+    "settled": "Settled",
     "took": "took {{time}}",
     "moreReferences_one": "{{count}} more issue or pull request",
     "moreReferences_other": "{{count}} more issues and pull requests",
@@ -985,6 +1037,7 @@
     "menu": "Remove worktree…",
     "forkNew": "Fork in a new worktree",
     "forkSame": "Fork in the same worktree",
+    "newSession": "New session in this worktree",
     "removeTitle": "Delete worktree for “{{title}}”?",
     "afterArchive": "The session is archived and no other session uses it. The conversation stays.",
     "afterDelete": "No other session uses it. The session is deleted either way.",

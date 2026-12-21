@@ -8,6 +8,7 @@ import {
   isSessionSortMode,
   MAX_PINNED_PROJECT_ORDER,
   MAX_SESSION_ORDER,
+  sanitizeContinuePaused,
   type AgentAccount,
   type AgentUpdate,
   type LastTurn,
@@ -675,11 +676,18 @@ export interface SessionRecord {
   provider?: SessionProviderView
   /** 仅当用户显式从第三方服务商切回官方订阅时置为 true，此时允许隔离终端第三方配置。 */
   explicitOfficial?: true
+  /**
+   * Codex model pinned on the thread when compaction failed or was cancelled. Switching to a
+   * different model renews the Codex thread with carried history so pre-turn compaction runs on
+   * the new model instead of retrying the failing previous model.
+   */
+  codexStuckCompactionModel?: string
   /** Last known config option values (mode, model, effort, etc.), kept across wakes without a stored thread. */
   config?: Record<string, string | boolean>
   pinnedAt?: number // when the user pinned it, which orders pinned sessions
   pinScope?: SessionPinScope // 'project' keeps it at top of its project; omitted means global Pinned group
   archivedAt?: number // when the user archived it; off the sidebar while set
+  settledAt?: number // when the user settled it; folded under its project while set
   /** Archived alone: the sub-sessions it left in the list, which restoring it puts back under it. */
   leftSubSessions?: string[]
   startedBy?: string // the session whose agent started it through start_session, or `plugin:<id>`
@@ -846,6 +854,11 @@ export interface PendingCarry {
   summarize?: boolean
   /** The values chosen for it, set once its session opens. */
   values?: Record<string, string | boolean>
+  /**
+   * Lowest-precedence takeover fallbacks (below remembered options and startMode), such as
+   * same-harness mode/thought_level carryover or Bot chat level defaults.
+   */
+  fallbackValues?: Record<string, string | boolean>
   /** Server-authoritative permission ceiling enforced when the takeover opens (from tool switches). */
   maxRank?: ModeRank
 }
@@ -1484,6 +1497,11 @@ function lastTurnOf(value: unknown): { lastTurn?: LastTurn } {
     isFailure && isSessionFailureReason(value.failureReason) ? value.failureReason : undefined
   const retryAt =
     failureReason !== undefined ? sanitizeRetryAt(value.retryAt, value.endedAt) : undefined
+  const continuesAt = isNullable(isTime)(value.continuesAt) ? value.continuesAt : undefined
+  const continuePaused =
+    value.reason === 'limit' && typeof continuesAt !== 'number'
+      ? sanitizeContinuePaused(value.continuePaused)
+      : undefined
   return {
     lastTurn: {
       reason: value.reason as LastTurn['reason'],
@@ -1511,7 +1529,8 @@ function lastTurnOf(value: unknown): { lastTurn?: LastTurn } {
         : {}),
       ...(failureReason !== undefined ? { failureReason } : {}),
       ...(retryAt !== undefined ? { retryAt } : {}),
-      ...(isNullable(isTime)(value.continuesAt) ? { continuesAt: value.continuesAt } : {}),
+      ...(continuesAt !== undefined ? { continuesAt } : {}),
+      ...(continuePaused !== undefined ? { continuePaused } : {}),
       ...(isRecord(limit) &&
       isString(limit.window) &&
       isString(limit.label) &&
@@ -1837,6 +1856,14 @@ function carryOf(value: unknown): { carry?: PendingCarry } {
         ),
       )
     : null
+  const fallbackValues = isRecord(value.fallbackValues)
+    ? Object.fromEntries(
+        Object.entries(value.fallbackValues).filter(
+          (entry): entry is [string, string | boolean] =>
+            typeof entry[1] === 'string' || typeof entry[1] === 'boolean',
+        ),
+      )
+    : null
   const maxRank =
     value.maxRank === 1 || value.maxRank === 2 || value.maxRank === 3 || value.maxRank === 4
       ? (value.maxRank as ModeRank)
@@ -1847,6 +1874,7 @@ function carryOf(value: unknown): { carry?: PendingCarry } {
       fromTurn: value.fromTurn,
       ...(value.summarize === true ? { summarize: true } : {}),
       ...(values && Object.keys(values).length > 0 ? { values } : {}),
+      ...(fallbackValues && Object.keys(fallbackValues).length > 0 ? { fallbackValues } : {}),
       ...(maxRank !== undefined ? { maxRank } : {}),
     },
   }
@@ -2112,6 +2140,9 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(isString(item.model) ? { model: item.model } : {}),
       ...sessionProviderOf(item.provider),
       ...(item.explicitOfficial === true ? { explicitOfficial: true as const } : {}),
+      ...(isString(item.codexStuckCompactionModel) && item.codexStuckCompactionModel.trim() !== ''
+        ? { codexStuckCompactionModel: item.codexStuckCompactionModel.trim() }
+        : {}),
       ...configValuesOf(item.config),
       ...(isTime(item.pinnedAt) ? { pinnedAt: item.pinnedAt } : {}),
       ...(isTime(item.pinnedAt) &&
@@ -2121,6 +2152,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
         ? { pinScope: 'project' as const }
         : {}),
       ...(isTime(item.archivedAt) ? { archivedAt: item.archivedAt } : {}),
+      ...(isTime(item.settledAt) && !isTime(item.archivedAt) ? { settledAt: item.settledAt } : {}),
       ...leftSubSessionsOf(item.leftSubSessions),
       ...(isString(item.startedBy) ? { startedBy: item.startedBy } : {}),
       ...(item.ownerDelegatedFullAccess === true

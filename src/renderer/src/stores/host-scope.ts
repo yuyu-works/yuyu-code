@@ -50,7 +50,13 @@ import { copyPath } from '@renderer/lib/copy-path'
 import { host, hostAt, type HostRequest } from '@renderer/lib/host'
 import { folderOf, homeStart } from '@renderer/web/host-path'
 import { askHostPath, type HostPathPurpose } from '@renderer/web/host-path-request'
-import { createAgentsStore, setHostAgents, useAgentsStore, type AgentsStoreHook } from './agents'
+import {
+  createAgentsStore,
+  setHostAgentOrder,
+  setHostAgents,
+  useAgentsStore,
+  type AgentsStoreHook,
+} from './agents'
 import { useDebugStore } from './debug'
 import { useLocalDiagnosticsStore, type DiagnosticsStore } from './diagnostics'
 import { hostGitOf, loadGitTools, receiveGitTools, useGitStore } from './git'
@@ -71,7 +77,12 @@ import { createSharing, localSharing, type Sharing } from './sharing'
 import { receiveSshForwards, receiveSshLeases, receiveSshVault } from './ssh-vault'
 import { receiveProvidersChanged } from './providers'
 import { notifyProjectConfigConsentsChanged } from './project-config-events'
-import { loadLocalThemes, receiveThemes, useThemesStore } from './themes'
+import {
+  loadLocalThemes,
+  localThemesPushVersion,
+  syncLocalThemesAfterMutation,
+  useThemesStore,
+} from './themes'
 import { useUsageStore } from './usage'
 import { useWebHostStore } from './web-host'
 
@@ -267,10 +278,16 @@ export function syncHostScopeAgents(hostId: string, statuses: AgentStatus[]): vo
   const other = scopes.get(hostId)
   if (!other) return
   const valid = filterValidAgentStatuses<AgentStatus>(statuses)
+  const preferredOrder = other.scope.useSettingsStore.getState().settings.agentOrder
   other.scope.useAgentsStore.setState({
     byId: Object.fromEntries(valid.map((s) => [s.id, s])),
-    order: sortAgentIds(valid.map((s) => s.id)),
+    order: sortAgentIds(
+      valid.map((s) => s.id),
+      preferredOrder,
+    ),
     loaded: true,
+    loadStatus: 'loaded',
+    loadError: null,
   })
 }
 
@@ -395,9 +412,10 @@ export async function installMarketplaceThemeOnHost(
   options?: { update?: boolean; use?: boolean },
 ): Promise<ThemeMarketplaceInstallResult> {
   if (hostId === null) {
+    const pushVersion = localThemesPushVersion()
     const result = await window.kettu.themes.installMarketplace(listingId, options)
     if (result.status === 'installed') {
-      receiveThemes(await window.kettu.themes.get())
+      await syncLocalThemesAfterMutation(pushVersion)
     }
     return result
   }
@@ -424,9 +442,10 @@ export async function replaceThemeOnHost(
   token: string,
 ): Promise<ThemeInstallResult> {
   if (hostId === null) {
+    const pushVersion = localThemesPushVersion()
     const result = await window.kettu.themes.replace(token)
     if (result.status === 'installed') {
-      receiveThemes(await window.kettu.themes.get())
+      await syncLocalThemesAfterMutation(pushVersion)
     }
     return result
   }
@@ -446,8 +465,9 @@ export async function replaceThemeOnHost(
 /** Removes an installed theme by id from `hostId`. */
 export async function removeThemeOnHost(hostId: string | null, id: string): Promise<void> {
   if (hostId === null) {
+    const pushVersion = localThemesPushVersion()
     await window.kettu.themes.remove(id)
-    receiveThemes(await window.kettu.themes.get())
+    await syncLocalThemesAfterMutation(pushVersion)
     return
   }
   const other = ensureScope(hostId)
@@ -512,6 +532,9 @@ export function useHostNewSessionWorkspace(hostId: string | null): NewSessionWor
 
 /** One of another host's events, for its scope, if Settings has shown it. */
 export function hostScopeEvent(hostId: string, event: HostEvent | HostAdminEvent): void {
+  if (isHostAdminEvent(event) && event.type === 'settings.changed') {
+    setHostAgentOrder(hostId, event.settings.agentOrder ?? [])
+  }
   const other = scopes.get(hostId)
   if (!other) return
   if (isHostAdminEvent(event)) return adminEvent(other, event)
@@ -778,11 +801,22 @@ function createScope(hostId: string): OtherScope {
       if (split.client) await useSettingsStore.getState().update(split.client)
     },
   }))
-  const follow = (): void =>
+  const agents = createAgentsStore(request, {
+    onStatuses: (statuses) => setHostAgents(hostId, statuses),
+    getAgentOrder: () => settings.getState().settings.agentOrder,
+  })
+  const follow = (): void => {
+    const nextSettings = merged()
+    const hasRemoteSettings = part.getState().part !== null || pending.length > 0
     settings.setState({
-      settings: merged(),
+      settings: nextSettings,
       loaded: part.getState().part !== null || settings.getState().loaded,
     })
+    if (hasRemoteSettings) {
+      agents.getState().setAgentOrder(nextSettings.agentOrder)
+      setHostAgentOrder(hostId, nextSettings.agentOrder)
+    }
+  }
   part.subscribe(follow)
   useSettingsStore.subscribe((state, previous) => {
     if (state.settings !== previous.settings) follow()
@@ -1042,9 +1076,7 @@ function createScope(hostId: string): OtherScope {
       },
     },
     useSettingsStore: settings,
-    useAgentsStore: createAgentsStore(request, {
-      onStatuses: (statuses) => setHostAgents(hostId, statuses),
-    }),
+    useAgentsStore: agents,
     useRemoteStore: remote,
     sharing: createSharing(() => sharingApi),
     useUsageStore: usage,

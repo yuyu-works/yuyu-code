@@ -573,7 +573,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
       [
         linkRow('archived-sessions', 'storage.archived', 'storage', archived, sessionsGroup),
         ...pageRows('storage', archived),
-        ...under(sessionsGroup, take(advanced, ['scratch-root'])),
+        ...under(sessionsGroup, take(advanced, ['scratch-root', 'scratch-session-subdirs'])),
         // The space Kettu takes heads itself; the data folder sits under it.
         ...take(advanced, ['storage']),
         ...under(
@@ -600,6 +600,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         ...without(advanced, [
           'proxy',
           'scratch-root',
+          'scratch-session-subdirs',
           'data-folder',
           'storage',
           'remove-sessions',

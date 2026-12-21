@@ -74,6 +74,8 @@ export interface ProjectsDeps {
   /** Replaces the folder watching that keeps the found repositories current, for tests. */
   watchFolder?: WatchFolder
   rescanDebounceMs?: number
+  /** Optional guard run before registering a new project or adding a new project folder. */
+  checkFolder?: (canonical: string) => void
 }
 
 export interface ProjectUpdate {
@@ -1007,6 +1009,7 @@ export class Projects {
       this.changed()
       return this.toProject(existing)
     }
+    this.deps.checkFolder?.(canonical)
     const now = this.now()
     const places = this.records.flatMap((record) => record.order ?? [])
     const fallback = folderName(canonical, this.deps.platform)
@@ -1100,6 +1103,9 @@ export class Projects {
         const owner = this.find(canonical)
         if (owner && owner !== record) {
           throw invalidParams(t('project.folderInOtherProject', { path: raw, name: owner.name }))
+        }
+        if (existing === undefined) {
+          this.deps.checkFolder?.(canonical)
         }
         seen.add(key)
         nextMissing.set(key, isMissing)

@@ -260,7 +260,9 @@ export const HostHeading = memo(function HostHeading({
 /** 展示远端主机在线路由、连接中、离线时长或异常停止状态。 */
 export function HostStateText({ host }: { host: OtherHost }) {
   const { t } = useTranslation('settings')
-  const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
+  const needsRelayNodes =
+    host.connection.state === 'online' && 'relay' in host.connection && !host.connection.own
+  const relayNodes = useHostsStore((s) => (needsRelayNodes ? (s.status?.relayNodes ?? null) : null))
   const now = useNow()
   const { connection } = host
   if (connection.state === 'online') {

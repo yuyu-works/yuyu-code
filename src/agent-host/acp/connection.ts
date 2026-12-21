@@ -34,6 +34,7 @@ import { clampConfigThoughtLevel } from '@shared/effort'
 import type { Platform } from '@shared/platform'
 import { CLIENT_NAME } from '@shared/yuyu/brand'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { isTransientOrProxyNetworkError } from '../proxy-health'
 import {
   harnessOf,
   parseAgyInlineWarning,
@@ -70,6 +71,7 @@ import {
   type RewindPoint,
   type RewoundSession,
   SideQuestionUnsupported,
+  UnsupportedQuestionError,
   type PromptResult,
   type SessionOptions,
   type SessionSetup,
@@ -1018,6 +1020,7 @@ export class AcpConnection implements AgentConnection {
   private readonly gooseCalls = new Map<string, { tokens: TokenTotals | null; ids: Set<string> }>()
   /** agy's plan files, by session. */
   private readonly agyPlans = new Map<string, AgyPlans>()
+  private readonly agyPlanTimers = new Map<string, ReturnType<typeof setTimeout>>()
   /** The mode each agy session was in before it entered Plan mode, which a plan builds in. */
   private readonly agyBuildModes = new Map<string, string>()
   /** agy offers full access, once `initialize` has answered. */
@@ -1349,7 +1352,7 @@ export class AcpConnection implements AgentConnection {
           if (agyDecision.action === 'allow' && allowOnceId !== null) {
             // 遵守 PLUG-7：即便命中自动放行，也必须先经过已安装插件的权限预检（插件可拒绝、不能批准）。
             if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
-              const shaped = fromAgy(asked)
+              const shaped = fromAgy(asked, this.agyKnownMcpServers(ctx.params.sessionId))
               const context = this.withPlatform(target.context())
               const toolCall = askedCall(shaped, this.naming, context)
               const { entryId, output } = mapPermissionToolCall(toolCall, context)
@@ -1449,9 +1452,10 @@ export class AcpConnection implements AgentConnection {
           }
         }
 
+        const knownMcpServers = this.agy ? this.agyKnownMcpServers(ctx.params.sessionId) : undefined
         const shaped = this.agy
           ? await inWholeFile(
-              fromAgy(asked),
+              fromAgy(asked, knownMcpServers),
               (file) => target.readProjectFile?.(file) ?? Promise.resolve(null),
             )
           : ctx.params.toolCall
@@ -1499,9 +1503,7 @@ export class AcpConnection implements AgentConnection {
           }
           if (this.agy && name.startsWith('mcp_')) {
             const rest = name.slice(4)
-            const knownServers = [
-              ...(this.autoAllowed.get(ctx.params.sessionId)?.byServer.keys() ?? []),
-            ].sort((a, b) => b.length - a.length)
+            const knownServers = [...(knownMcpServers ?? [])].sort((a, b) => b.length - a.length)
             for (const server of knownServers) {
               if (rest.startsWith(`${server}_`) && rest.length > server.length + 1) {
                 return {
@@ -1597,6 +1599,11 @@ export class AcpConnection implements AgentConnection {
               ),
             )
             if (answer) return answer
+          } catch (error) {
+            if (error instanceof UnsupportedQuestionError) {
+              throw RequestError.invalidParams(undefined, error.message)
+            }
+            throw error
           } finally {
             this.agyWait?.onCardEnd(sessionId)
           }
@@ -1617,13 +1624,29 @@ export class AcpConnection implements AgentConnection {
             return { action: 'decline' }
           }
         }
+        if (
+          this.agy &&
+          asksQuestions(this.version) &&
+          !asked &&
+          typeof sessionId === 'string' &&
+          this.collectors.has(sessionId) &&
+          ctx.params.mode === 'form'
+        ) {
+          const detail =
+            'Interactive question cards are unavailable in hidden sessions; ask in plain text instead.'
+          hooks.log('info', `agy hidden session ${sessionId} form elicitation rejected`)
+          throw RequestError.invalidParams(undefined, detail)
+        }
         if (this.omp && asked && typeof sessionId === 'string') {
-          const ompResponse = await this.handleOmpElicitation(
-            sessionId,
-            ctx.params,
-            asked,
-            ctx.signal,
-          )
+          let ompResponse: CreateElicitationResponse | null
+          try {
+            ompResponse = await this.handleOmpElicitation(sessionId, ctx.params, asked, ctx.signal)
+          } catch (error) {
+            if (error instanceof UnsupportedQuestionError) {
+              throw RequestError.invalidParams(undefined, error.message)
+            }
+            throw error
+          }
           if (ompResponse) return ompResponse
           if (ctx.params.mode === 'form') {
             const info = describeOmpForm(ctx.params)
@@ -1636,15 +1659,23 @@ export class AcpConnection implements AgentConnection {
           }
         }
         if (this.droid && asked && typeof sessionId === 'string') {
-          const answer = await this.openAsks.run(ctx.params, ctx.signal, (signal) =>
-            askDroidInCard(ctx.params, {
-              fallbackToolCallId: `droid-elicit-${++this.droidElicitationSeq}`,
-              target: asked,
-              signal,
-              agentName: this.hooks.name,
-              log: (message) => hooks.log('info', message, { sessionId }),
-            }),
-          )
+          let answer: CreateElicitationResponse | null
+          try {
+            answer = await this.openAsks.run(ctx.params, ctx.signal, (signal) =>
+              askDroidInCard(ctx.params, {
+                fallbackToolCallId: `droid-elicit-${++this.droidElicitationSeq}`,
+                target: asked,
+                signal,
+                agentName: this.hooks.name,
+                log: (message) => hooks.log('info', message, { sessionId }),
+              }),
+            )
+          } catch (error) {
+            if (error instanceof UnsupportedQuestionError) {
+              throw RequestError.invalidParams(undefined, error.message)
+            }
+            throw error
+          }
           if (answer) return answer
           if (ctx.params.mode === 'form') {
             const info = describeDroidForm(ctx.params)
@@ -2067,6 +2098,24 @@ export class AcpConnection implements AgentConnection {
     if (this.agy) this.autoAllowed.set(sessionId, agyAutoAllowed(options.mcpServers))
   }
 
+  /** Known MCP server names configured on an agy session (HTTP and stdio), for accurate flat-name splitting. */
+  private agyKnownMcpServers(sessionId: string): string[] {
+    const names = new Set<string>()
+    const rootId = this.agyRootOf(sessionId)
+    for (const server of this.agyOpened.get(rootId)?.options.mcpServers ?? []) {
+      if (server.name) names.add(server.name)
+    }
+    for (const server of this.autoAllowed.get(sessionId)?.byServer.keys() ?? []) {
+      if (server) names.add(server)
+    }
+    if (rootId !== sessionId) {
+      for (const server of this.autoAllowed.get(rootId)?.byServer.keys() ?? []) {
+        if (server) names.add(server)
+      }
+    }
+    return [...names]
+  }
+
   /** 沿子智能体父链查找 agy 会话对应的根会话 ID。 */
   private agyRootOf(sessionId: string): string {
     let root = sessionId
@@ -2243,7 +2292,7 @@ export class AcpConnection implements AgentConnection {
       if (plan !== null) return mapSessionUpdate({ sessionUpdate: 'plan', ...plan }, ctx)
     }
     const shaped = this.agy
-      ? fromAgy(unwrapAgyMcpTool(update, ctx.scope))
+      ? fromAgy(unwrapAgyMcpTool(update, ctx.scope), this.agyKnownMcpServers(sessionId))
       : this.codebuddy
         ? fromCodebuddy(update, ctx)
         : this.naming === 'code'
@@ -2849,6 +2898,7 @@ export class AcpConnection implements AgentConnection {
     const access = this.agyAccess.get(sessionId)
     if (access) access.pending = null
     this.agyPlans.delete(sessionId)
+    this.clearAgyPlanTimer(sessionId)
     this.agyBuildModes.delete(sessionId)
     this.stopAgyCommandReconciler(sessionId)
     this.agyCommands.get(sessionId)?.dispose()
@@ -2910,6 +2960,8 @@ export class AcpConnection implements AgentConnection {
     this.rejectAllPendingPrompts()
     this.cancelTraces.clear()
     this.prompting.clear()
+    for (const timer of this.agyPlanTimers.values()) clearTimeout(timer)
+    this.agyPlanTimers.clear()
     for (const timer of this.agyCommandReconcilers.values()) clearInterval(timer)
     this.agyCommandReconcilers.clear()
     this.agyReconciling.clear()
@@ -3138,12 +3190,11 @@ export class AcpConnection implements AgentConnection {
         }
       }
       if (error.code === AUTH_REQUIRED) {
-        return new AgentRequestError(
-          'auth_required',
-          formatRpcErrorMessage(error),
-          error.code,
-          error.data,
-        )
+        const formatted = formatRpcErrorMessage(error)
+        if (isTransientOrProxyNetworkError(error) || isTransientOrProxyNetworkError(formatted)) {
+          return new AgentRequestError('agent_error', formatted, error.code, error.data)
+        }
+        return new AgentRequestError('auth_required', formatted, error.code, error.data)
       }
       // glm-acp-agent throws an uncoded Error when Z_AI_API_KEY and credentials.json are both absent.
       if (this.hooks.agentId && harnessOf(this.hooks.agentId) === 'glm') {
@@ -3677,6 +3728,7 @@ export class AcpConnection implements AgentConnection {
           options,
         ),
         hasNativeModelOption,
+        options,
       ),
       options,
     )
@@ -3785,6 +3837,7 @@ export class AcpConnection implements AgentConnection {
           options,
         ),
         hasNativeModelOption,
+        options,
       ),
       options,
     )
@@ -3825,6 +3878,7 @@ export class AcpConnection implements AgentConnection {
         sessionId,
         this.config(response.configOptions, response.modes, response._meta),
         hasNativeModelOption,
+        options,
       ),
     }
   }
@@ -3963,6 +4017,7 @@ export class AcpConnection implements AgentConnection {
           options,
         ),
         hasNativeModelOption,
+        options,
       ),
       options,
     )
@@ -4289,6 +4344,7 @@ export class AcpConnection implements AgentConnection {
           options,
         ),
         hasNativeModelOption,
+        options,
       ),
       options,
     )
@@ -4376,6 +4432,7 @@ export class AcpConnection implements AgentConnection {
     this.legacyModelSessions.delete(sessionId)
     this.sessionModelConfigs.delete(sessionId)
     this.agyPlans.delete(sessionId)
+    this.clearAgyPlanTimer(sessionId)
     this.agyBuildModes.delete(sessionId)
     this.agyWindows.delete(sessionId)
     this.codebuddyContext.delete(sessionId)
@@ -5563,7 +5620,19 @@ export class AcpConnection implements AgentConnection {
     target.apply(out)
     const plan = { entryId, toolCallId: written.toolCallId, file: written.file, markdown, options }
     // The host ends the turn once the prompt has answered.
-    setTimeout(() => void this.proposePlan(sessionId, target, plan), 0)
+    this.clearAgyPlanTimer(sessionId)
+    const timer = setTimeout(() => {
+      if (this.agyPlanTimers.get(sessionId) === timer) this.agyPlanTimers.delete(sessionId)
+      void this.proposePlan(sessionId, target, plan)
+    }, 0)
+    this.agyPlanTimers.set(sessionId, timer)
+  }
+
+  private clearAgyPlanTimer(sessionId: string): void {
+    const timer = this.agyPlanTimers.get(sessionId)
+    if (timer === undefined) return
+    clearTimeout(timer)
+    this.agyPlanTimers.delete(sessionId)
   }
 
   /**
@@ -6027,6 +6096,7 @@ export class AcpConnection implements AgentConnection {
   }
 
   async cancel(sessionId: string): Promise<void> {
+    this.clearAgyPlanTimer(sessionId)
     const collector = this.collectors.get(sessionId)
     if (collector) collector.cancelled = true
     const startedAt = performance.now()
@@ -6538,16 +6608,23 @@ export class AcpConnection implements AgentConnection {
     sessionId: string,
     config: ConfigOption[],
     hasNativeModelOption: boolean,
+    options?: SessionOptions,
   ): Promise<ConfigOption[]> {
     let next = config
     if (this.hermes) {
-      const read = await readHermesConfigOption({
-        env: this.hooks.env,
-        home: this.hooks.home,
-        platform: this.hooks.platform,
-      })
-      this.hermesConfigOption = read.option
-      next = mergeHermesModelConfig(config, read.option)
+      if (options?.providerLaunch) {
+        // Temporary provider-run homes only mirror `providers.kettu`; never read them back into
+        // the session's model list as duplicate bare entries.
+        this.hermesConfigOption = null
+      } else {
+        const read = await readHermesConfigOption({
+          env: this.hooks.env,
+          home: this.hooks.home,
+          platform: this.hooks.platform,
+        })
+        this.hermesConfigOption = read.option
+        next = mergeHermesModelConfig(config, read.option)
+      }
     }
     const hasModel = next.some((option) => option.category === 'model')
     if (!hasNativeModelOption && hasModel) {

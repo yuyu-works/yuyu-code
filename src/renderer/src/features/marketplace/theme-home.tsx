@@ -101,7 +101,13 @@ import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { isPackageCodeThemeAsset } from '@renderer/lib/theme-code-registry'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { loadLocalThemes, receiveThemes, useThemesStore } from '@renderer/stores/themes'
+import {
+  loadLocalThemes,
+  localThemesPushVersion,
+  receiveThemes,
+  syncLocalThemesAfterMutation,
+  useThemesStore,
+} from '@renderer/stores/themes'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { formatPublisherLabel } from './discover-model'
 import { backLabelForTab } from './item-page-model'
@@ -174,12 +180,7 @@ export function ThemeHome({
       return
     }
     let active = true
-    const request = !current.loaded
-      ? loadLocalThemes()
-      : window.kettu.themes.get().then((next) => {
-          receiveThemes(next)
-          return next
-        })
+    const request = loadLocalThemes({ bypassFreshness: current.loaded })
     void request
       .catch(() => undefined)
       .finally(() => {
@@ -808,11 +809,12 @@ function ThemeHomeInner({
     const listingId = baseInstalled?.marketplace?.listingId
     if (!listingId || updating) return
     setUpdating(true)
+    const pushVersion = localThemesPushVersion()
     void window.kettu.themes
       .installMarketplace(listingId, { update: true })
       .then(async (result) => {
         if (result.status === 'installed') {
-          receiveThemes(await window.kettu.themes.get())
+          await syncLocalThemesAfterMutation(pushVersion)
           void scope.useMarketplaceStore.getState().loadCommunityInstalled(true)
           toast(t('marketplace:themes.toast.updated', { name: themeName }), undefined, {
             tone: 'success',
@@ -1846,10 +1848,11 @@ function ThemeHomeInner({
                 variant="destructive"
                 onClick={() => {
                   setRemoveOpen(false)
+                  const pushVersion = localThemesPushVersion()
                   void window.kettu.themes
                     .remove(id)
                     .then(async () => {
-                      receiveThemes(await window.kettu.themes.get())
+                      await syncLocalThemesAfterMutation(pushVersion)
                       toast(t('settings:appearance.theme.removed', { name: themeName }))
                       back()
                     })

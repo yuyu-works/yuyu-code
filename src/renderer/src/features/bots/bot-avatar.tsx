@@ -23,7 +23,7 @@ import { figureColors } from './yuyu/palette'
 import { BotRig } from './bot-rig'
 
 export type BotAvatarSize =
-  12 | 14 | 16 | 20 | 22 | 24 | 26 | 28 | 30 | 32 | 36 | 38 | 40 | 44 | 56 | 64
+  12 | 14 | 16 | 18 | 20 | 22 | 24 | 26 | 28 | 30 | 32 | 36 | 38 | 40 | 44 | 56 | 64
 
 /** Palette background/foreground token styles for monogram and subtle backing fills. */
 const PALETTE_STYLE: Record<BotAvatarPalette, CSSProperties> = {

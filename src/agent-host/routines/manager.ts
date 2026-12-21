@@ -8,11 +8,11 @@ import { isDeepStrictEqual } from 'node:util'
 import type { PlanLimit, RoutineList, SessionSummary } from '@shared/agent-host'
 import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { isAgentId } from '@shared/agents'
-import type { BotSessionRef } from '@shared/bots'
+import type { BotGrantLevel, BotSessionRef } from '@shared/bots'
 import type { HostSyncRoutineItem } from '@shared/config-sync-bridge'
 import { keepOwnAgent } from '@shared/left-out-values'
 import { markdownFirstLine } from '@shared/markdown-line'
-import { isWorkflowPermissionMode } from '@shared/permission-modes'
+import { isWorkflowPermissionMode, type WorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { nextRuns, systemTimeZone, validateSchedule, type ScheduleProblem } from '@shared/schedule'
 import {
@@ -129,6 +129,8 @@ export interface RoutineBotBridge {
         ok: true
         scope: PermissionScope
         fullAccess?: boolean
+        permissionMode?: WorkflowPermissionMode | null
+        level?: BotGrantLevel
         prompt: string
         agentId?: AgentId
         options?: Record<string, string | boolean>
@@ -153,6 +155,7 @@ export interface RoutineBotBridge {
     projectPath: string
     scope: PermissionScope
     fullAccess?: boolean
+    level?: BotGrantLevel
     agentId: AgentId
     model?: string | null
     effort?: string | null
@@ -207,6 +210,7 @@ interface LiveRun {
     routine: Routine
     projectPath: string
     scope: PermissionScope
+    level?: BotGrantLevel
     agentId: AgentId
     model: string | null
     effort: string | null
@@ -895,7 +899,8 @@ export class RoutinesManager {
       this.finish(live, 'cancelled', {})
       return
     }
-    live.intent = 'cancelled'
+    const intent = live.intent ?? 'cancelled'
+    live.intent = intent
     live.abort?.abort()
     this.stopClock(live)
     const sessionId = live.run.sessionId
@@ -904,13 +909,13 @@ export class RoutinesManager {
       await this.deps.sessions.cancel(sessionId, routineAccessRevoked)
     } catch (error) {
       this.deps.log('warn', `Could not stop the run's turn: ${messageOf(error)}`)
-      this.finish(live, 'cancelled', {})
+      this.finish(live, intent, {})
       return
     }
     if (routineAccessRevoked) {
       await this.deps.sessions.addNotice?.(sessionId, routineAccessRevokedNotice())
     }
-    this.finishIfSessionIdle(live, sessionId, 'cancelled')
+    this.finishIfSessionIdle(live, sessionId, intent)
   }
 
   async runsOf(routineId: string, before?: number): Promise<RunPage> {
@@ -1279,6 +1284,7 @@ export class RoutinesManager {
           sessionId,
           projectPath: pending.projectPath,
           scope: pending.scope,
+          ...(pending.level !== undefined ? { level: pending.level } : {}),
           agentId: pending.agentId,
           model: pending.model,
           effort: pending.effort,
@@ -1353,18 +1359,17 @@ export class RoutinesManager {
     const live = this.liveOfSession(sessionId)
     if (!live || this.deleting.has(live.run.routineId)) return
     const status: RunStatus =
-      live.intent === 'timed_out'
-        ? 'timed_out'
-        : result.error
-          ? 'failed'
-          : result.stopReason === 'end_turn'
-            ? 'succeeded'
-            : result.stopReason === 'cancelled'
-              ? 'cancelled'
-              : 'failed'
+      live.intent ??
+      (result.error
+        ? 'failed'
+        : result.stopReason === 'end_turn'
+          ? 'succeeded'
+          : result.stopReason === 'cancelled'
+            ? 'cancelled'
+            : 'failed')
     this.finish(live, status, {
       stopReason: result.stopReason,
-      error: result.error,
+      error: status === 'cancelled' ? null : result.error,
       output: result.output,
       usage: result.usage,
       changedFiles: result.changedFiles,
@@ -1480,6 +1485,10 @@ export class RoutinesManager {
       let summary: SessionSummary
       let effectiveScope = routine.scope
       let botFullAccess = false
+      let effectivePermissionMode: WorkflowPermissionMode | null = routine.botId
+        ? null
+        : (routine.permissionMode ?? null)
+      let effectiveLevel: BotGrantLevel | undefined
       let effectivePrompt = routine.prompt
       let effectiveAgent = this.agentOf(routine)
       let effectiveOptions: Record<string, string | boolean> = Object.fromEntries(
@@ -1511,6 +1520,9 @@ export class RoutinesManager {
             return
           }
           live.botFullAccess = botFullAccess
+          effectivePermissionMode =
+            prepared.permissionMode ?? (botFullAccess ? 'full-access' : null)
+          effectiveLevel = prepared.level
           effectivePrompt = prepared.prompt
           botRef = prepared.bot
           botWorkspace = prepared.workspace ?? routine.projectPath === null
@@ -1539,6 +1551,7 @@ export class RoutinesManager {
             routine,
             projectPath: folder,
             scope: effectiveScope,
+            ...(effectiveLevel !== undefined ? { level: effectiveLevel } : {}),
             agentId: effectiveAgent,
             model: effectiveModel,
             effort: effectiveEffort,
@@ -1547,12 +1560,9 @@ export class RoutinesManager {
             bot: botRef,
           }
         }
-        // Only the Bot's grant check can enable Full access. Ignore standalone presets and roots.
-        const effectivePermissionMode = routine.botId
-          ? botFullAccess
-            ? 'full-access'
-            : null
-          : (routine.permissionMode ?? null)
+        // Bot-assigned routines honor permissionMode only up to the Bot's verified target grant
+        // ceiling (computed in prepareRun; fails closed to null without a Bot bridge) and never
+        // bypass Bot grants via routine-level readRoots.
         const effectiveReadRoots = routine.botId ? [] : (routine.readRoots ?? [])
         summary = await this.deps.sessions.createRun({
           agentId: effectiveAgent,
@@ -1638,7 +1648,8 @@ export class RoutinesManager {
               sessionId: summary.id,
               projectPath: folder,
               scope: effectiveScope,
-              fullAccess: botFullAccess,
+              ...(botFullAccess ? { fullAccess: true } : {}),
+              ...(effectiveLevel !== undefined ? { level: effectiveLevel } : {}),
               agentId: effectiveAgent,
               model: effectiveModel,
               effort: effectiveEffort,

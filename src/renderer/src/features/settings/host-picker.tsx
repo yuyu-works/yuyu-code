@@ -23,6 +23,7 @@ export function HostPicker({ hostId }: { hostId: string | null }) {
   const { t } = useTranslation('settings')
   const hosts = useOtherHosts()
   const self = useHostsStore((s) => s.status?.self ?? null)
+  const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
   const keyFailed = useHostsStore((s) => s.status?.keyFailed === true)
   const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
   const selfTriggerLabel = useLocalHostLabel(t('hostPicker.selfUnnamed'))

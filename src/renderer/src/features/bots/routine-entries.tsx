@@ -17,12 +17,19 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { Project } from '@shared/agent-host'
 import {
+  botRoutinePermissionAllowed,
+  capBotRoutinePermissionMode,
+  workflowPermissionOfGrantLevel,
+} from '@shared/bot-grants'
+import {
+  botRoutineGrantLevel,
   botRoutineRunSessionPath,
   botRoutineWorkspaceName,
   botRoutineWorkspaces,
   botRoutineWorkspaceValue,
 } from '@shared/bot-routine-workspace'
-import type { BotView } from '@shared/bots'
+import type { BotGrantLevel, BotView } from '@shared/bots'
+import { WORKFLOW_PERMISSION_MODES, type WorkflowPermissionMode } from '@shared/permission-modes'
 import { activeRoutineEditingError, displayedRoutineFields } from '@shared/routine-editing-draft'
 import {
   BOT_ROUTINE_LEVELS,
@@ -42,7 +49,7 @@ import {
   type Schedule,
   type TimeLimitMinutes,
 } from '@shared/routines'
-import type { ScheduleProblem } from '@shared/schedule'
+import { validateSchedule, type ScheduleProblem } from '@shared/schedule'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
   AlertDialog,
@@ -95,9 +102,11 @@ import {
   RowGroup,
 } from '@renderer/features/settings/rows'
 import { errorMessage, routineHost } from '@renderer/lib/host'
+import { platform } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { agentName } from '@renderer/stores/agents'
+import { hostPlatformById, useHostPlatformsStore } from '@renderer/stores/host-platforms'
 import { useProjectsStore } from '@renderer/stores/projects'
 import {
   acquireRoutineDraftSaver,
@@ -143,6 +152,120 @@ function RoutineScopeRow({
         <div className="k-perm-danger" role="note">
           <Icon icon={Alert02Icon} size={15} />
           <span>{tr('permission.mode.botWarning')}</span>
+        </div>
+      )}
+    </>
+  )
+}
+
+type PermissionModeSelectValue = '' | WorkflowPermissionMode
+
+function permissionModeTextKey(mode: WorkflowPermissionMode) {
+  switch (mode) {
+    case 'ask':
+      return { label: 'permission.mode.ask', desc: 'permission.mode.askDesc' } as const
+    case 'accept-edits':
+      return {
+        label: 'permission.mode.acceptEdits',
+        desc: 'permission.mode.acceptEditsDesc',
+      } as const
+    case 'auto':
+      return { label: 'permission.mode.auto', desc: 'permission.mode.autoDesc' } as const
+    case 'full-access':
+      return {
+        label: 'permission.mode.fullAccess',
+        desc: 'permission.mode.fullAccessDesc',
+      } as const
+  }
+}
+
+function BotRoutinePermissionModeRow({
+  permissionMode,
+  grantLevel,
+  onChange,
+}: {
+  permissionMode: WorkflowPermissionMode | null
+  grantLevel: BotGrantLevel | null
+  onChange: (mode: WorkflowPermissionMode | null) => void
+}) {
+  const { t: tr } = useTranslation('routines')
+  const effectivePermissionMode = capBotRoutinePermissionMode(permissionMode, grantLevel)
+  const maxMode = grantLevel !== null ? workflowPermissionOfGrantLevel(grantLevel) : null
+  const maxLabel = maxMode !== null ? tr(permissionModeTextKey(maxMode).label) : null
+  const configuredLabel =
+    permissionMode !== null ? tr(permissionModeTextKey(permissionMode).label) : null
+  const effectiveLabel =
+    effectivePermissionMode !== null
+      ? tr(permissionModeTextKey(effectivePermissionMode).label)
+      : null
+  const modeCapped = permissionMode !== null && effectivePermissionMode !== permissionMode
+  const modeDisabled = grantLevel === null && permissionMode === null
+  const isFullAccess = effectivePermissionMode === 'full-access'
+  const description =
+    grantLevel === 'full'
+      ? tr('permission.mode.botFullDescription')
+      : grantLevel !== null && maxLabel
+        ? tr('permission.mode.botCappedDescription', { max: maxLabel })
+        : tr('permission.mode.botNoGrantDescription')
+  const options: {
+    value: PermissionModeSelectValue
+    label: string
+    hint: string
+    divider?: boolean
+    disabled?: boolean
+    danger?: boolean
+  }[] = [
+    {
+      value: '',
+      label: tr('permission.mode.followScope'),
+      hint: tr('permission.mode.followScopeDesc'),
+    },
+    ...WORKFLOW_PERMISSION_MODES.map((mode, index) => {
+      const keys = permissionModeTextKey(mode)
+      const disabled = !botRoutinePermissionAllowed(mode, grantLevel)
+      return {
+        value: mode,
+        label: tr(keys.label),
+        hint: disabled ? tr('permission.mode.botOptionExceedsGrant') : tr(keys.desc),
+        ...(index === 0 ? { divider: true } : {}),
+        ...(disabled ? { disabled: true } : {}),
+        ...(mode === 'full-access' && !disabled ? { danger: true } : {}),
+      }
+    }),
+  ]
+  const selectValue: PermissionModeSelectValue = permissionMode ?? ''
+
+  return (
+    <>
+      <PlainRow name={tr('permission.mode.name')} line={description}>
+        <SettingSelect<PermissionModeSelectValue>
+          label={tr('permission.mode.name')}
+          value={selectValue}
+          disabled={modeDisabled}
+          className="kbm-select"
+          options={options}
+          onChange={(next) => onChange(next === '' ? null : next)}
+        />
+      </PlainRow>
+      {modeCapped && configuredLabel && (
+        <div className="k-perm-notice" role="note">
+          <Icon icon={Alert02Icon} size={15} />
+          <span>
+            {effectiveLabel
+              ? tr('permission.mode.botCappedNotice', {
+                  configured: configuredLabel,
+                  effective: effectiveLabel,
+                })
+              : tr('permission.mode.botNoGrantNotice', {
+                  configured: configuredLabel,
+                })}
+          </span>
+        </div>
+      )}
+      {isFullAccess && (
+        <div className="k-perm-danger" role="note">
+          <Icon icon={Alert02Icon} size={15} />
+          <span>{tr('permission.mode.fullAccessWarning')}</span>
         </div>
       )}
     </>
@@ -387,6 +510,8 @@ export function NewBotRoutinePage({
   const { t } = useTranslation('bots')
   const { t: tr } = useTranslation('routines')
   const projects = useProjectsStore((s) => s.projects)
+  const hostPlatform =
+    useHostPlatformsStore((s) => hostPlatformById(s, home)) ?? (home === null ? platform : 'linux')
   const hostTimeZone = useRoutinesStore((s) => hostTimeZoneOf(s, home))
   const agentSummary = useBotAgentSummary(bot, home)
   const ids = { name: useId(), prompt: useId() }
@@ -400,9 +525,11 @@ export function NewBotRoutinePage({
   const [prompt, setPrompt] = useState('')
   const [schedule, setSchedule] = useState<Schedule>(() => cloneSchedule(DEFAULT_SCHEDULE))
   const [scheduleProblem, setScheduleProblem] = useState<ScheduleProblem | null>(null)
+  const [scheduleValidatedAt, setScheduleValidatedAt] = useState<number | undefined>(undefined)
   const [projectPath, setProjectPath] = useState<string | null>(null)
   const [scope, setScope] = useState<PermissionScope>(() => ({ ...DEFAULT_SCOPE }))
   const [botFullAccess, setBotFullAccess] = useState(false)
+  const [permissionMode, setPermissionMode] = useState<WorkflowPermissionMode | null>(null)
   const [allowSubsessions, setAllowSubsessions] = useState(false)
   const [timeLimit, setTimeLimit] = useState<TimeLimitMinutes>(defaultTimeLimit)
   const [kept, setKept] = useState<KeptRunSessions>(DEFAULT_KEPT_RUN_SESSIONS)
@@ -413,12 +540,24 @@ export function NewBotRoutinePage({
     () => botRoutineWorkspaces(bot, projects, home, projectPath),
     [bot, projects, home, projectPath],
   )
+  const grantLevel = useMemo(
+    () => botRoutineGrantLevel(bot, projects, home, projectPath, hostPlatform),
+    [bot, projects, home, projectPath, hostPlatform],
+  )
   const canCreate = prompt.trim().length > 0 && scheduleProblem === null && !busy
   const timeLimitCapped =
     bot.limits.timeLimitMinutes !== null && timeLimit > bot.limits.timeLimitMinutes
 
   const create = async () => {
     if (!canCreate) return
+    const submitNow = Date.now()
+    const liveProblem = validateSchedule(schedule, submitNow)
+    if (liveProblem !== null) {
+      setScheduleProblem(liveProblem)
+      setScheduleValidatedAt(submitNow)
+      setError(tr('routine.createMissingSchedule'))
+      return
+    }
     setBusy(true)
     setError(null)
     try {
@@ -434,6 +573,7 @@ export function NewBotRoutinePage({
           trigger: { kind: 'schedule', schedule },
           scope,
           ...(botFullAccess ? { botFullAccess: true } : {}),
+          ...(permissionMode !== null ? { permissionMode } : {}),
           ...(allowSubsessions ? { allowSubsessions: true } : {}),
           timeLimitMinutes: timeLimit,
           keptRunSessions: kept,
@@ -523,8 +663,16 @@ export function NewBotRoutinePage({
             schedule={schedule}
             saved={null}
             {...(hostTimeZone ? { timeZone: hostTimeZone } : {})}
+            {...(scheduleValidatedAt !== undefined ? { validatedAt: scheduleValidatedAt } : {})}
             onSchedule={setSchedule}
-            onProblem={setScheduleProblem}
+            onProblem={(nextProblem) => {
+              setScheduleProblem(nextProblem)
+              if (nextProblem === null) {
+                setError((current) =>
+                  current === tr('routine.createMissingSchedule') ? null : current,
+                )
+              }
+            }}
           />
         </section>
 
@@ -544,7 +692,20 @@ export function NewBotRoutinePage({
                 { value: '', label: t('manage.routineWorkspaceOwn', { name: bot.name }) },
                 ...workspaces.map((item) => ({ value: item.path, label: item.name })),
               ]}
-              onChange={(next) => setProjectPath(next === '' ? null : next)}
+              onChange={(next) => {
+                const nextPath = next === '' ? null : next
+                setProjectPath(nextPath)
+                if (permissionMode !== null) {
+                  const nextGrant = botRoutineGrantLevel(
+                    bot,
+                    projects,
+                    home,
+                    nextPath,
+                    hostPlatform,
+                  )
+                  setPermissionMode(capBotRoutinePermissionMode(permissionMode, nextGrant))
+                }
+              }}
             />
           </PlainRow>
           <RoutineScopeRow
@@ -563,6 +724,11 @@ export function NewBotRoutinePage({
               onChange={(web) => setScope((prev) => ({ ...prev, web }))}
             />
           </PlainRow>
+          <BotRoutinePermissionModeRow
+            permissionMode={permissionMode}
+            grantLevel={grantLevel}
+            onChange={setPermissionMode}
+          />
           <PlainRow
             name={t('manage.routineAllowSubsessions')}
             line={t('manage.routineAllowSubsessionsHint', { name: bot.name })}
@@ -731,6 +897,12 @@ function BotRoutineBody({
   const workspaces = useMemo(
     () => botRoutineWorkspaces(bot, projects, home, routine.projectPath),
     [bot, projects, home, routine.projectPath],
+  )
+  const hostPlatform =
+    useHostPlatformsStore((s) => hostPlatformById(s, home)) ?? (home === null ? platform : 'linux')
+  const grantLevel = useMemo(
+    () => botRoutineGrantLevel(bot, projects, home, routine.projectPath, hostPlatform),
+    [bot, projects, home, routine.projectPath, hostPlatform],
   )
   const state = routineState(routine)
   const activeRun = routine.activeRun
@@ -1027,6 +1199,11 @@ function BotRoutineBody({
               onChange={(web) => save({ scope: { ...routine.scope, web } })}
             />
           </PlainRow>
+          <BotRoutinePermissionModeRow
+            permissionMode={routine.permissionMode ?? null}
+            grantLevel={grantLevel}
+            onChange={(permissionMode) => save({ permissionMode })}
+          />
           <PlainRow
             name={t('manage.routineAllowSubsessions')}
             line={t('manage.routineAllowSubsessionsHint', { name: bot.name })}

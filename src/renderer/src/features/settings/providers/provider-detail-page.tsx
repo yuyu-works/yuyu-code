@@ -2,7 +2,7 @@
 // connection card (API key, 3 protocol rows with last results, balance or dashboard link,
 // error alert when unhealthy), and Remove action. No "Used in" section.
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Add01Icon,
   ArrowLeft01Icon,
@@ -185,6 +185,16 @@ function ProviderDetailBody({
   const [removeOpen, setRemoveOpen] = useState(false)
   const [modelQuery, setModelQuery] = useState('')
   const [modelTab, setModelTab] = useState<ModelPickerFilterTab>('all')
+  const mountedRef = useRef(true)
+  const syncSeqRef = useRef(0)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      syncSeqRef.current += 1
+    }
+  }, [])
 
   const currency =
     provider.currency ?? provider.balance?.currency ?? provider.budget?.currency ?? 'USD'
@@ -275,15 +285,22 @@ function ProviderDetailBody({
   }
 
   const openSync = () => {
+    const seq = ++syncSeqRef.current
     setSyncOpen(true)
     setSyncLoading(true)
     setSyncPreview(null)
     setSyncError(null)
     void actions
       .syncModels(provider.id)
-      .then((preview) => setSyncPreview(preview))
-      .catch((e: unknown) => setSyncError(errorMessage(e)))
-      .finally(() => setSyncLoading(false))
+      .then((preview) => {
+        if (mountedRef.current && syncSeqRef.current === seq) setSyncPreview(preview)
+      })
+      .catch((e: unknown) => {
+        if (mountedRef.current && syncSeqRef.current === seq) setSyncError(errorMessage(e))
+      })
+      .finally(() => {
+        if (mountedRef.current && syncSeqRef.current === seq) setSyncLoading(false)
+      })
   }
 
   const toggleModelEnabled = (modelId: string, enabled: boolean) => {
@@ -909,7 +926,7 @@ function ProviderDetailBody({
         onOpenChange={setSyncOpen}
         onApply={async (input) => {
           await actions.applyModelSync(input)
-          toast(t('providers.toast.modelsSynced'))
+          if (mountedRef.current) toast(t('providers.toast.modelsSynced'))
         }}
       />
 
@@ -919,7 +936,10 @@ function ProviderDetailBody({
         onOpenChange={setKeyDialogOpen}
         onSetKey={async (apiKey) => {
           await actions.setKey(provider.id, apiKey)
-          void actions.test({ providerId: provider.id }).then(() => actions.refresh())
+          void actions
+            .test({ providerId: provider.id })
+            .then(() => actions.refresh())
+            .catch(() => {})
         }}
         onClearKey={async () => {
           await actions.clearKey(provider.id)
@@ -932,8 +952,15 @@ function ProviderDetailBody({
         presetBalanceReader={preset?.balance?.reader ?? null}
         onOpenChange={setEndpointsDialogOpen}
         onSave={async (patch) => {
-          const updated = await actions.updateProvider(provider.id, patch)
-          void testSavedProvider(actions, updated)
+          await actions.updateProvider(provider.id, patch)
+          void actions
+            .test({
+              providerId: provider.id,
+              ...(patch.balanceSpec !== undefined ? { balanceSpec: patch.balanceSpec } : {}),
+              ...(patch.quotaSpec !== undefined ? { quotaSpec: patch.quotaSpec } : {}),
+            })
+            .then(() => actions.refresh())
+            .catch(() => {})
         }}
       />
 
@@ -952,6 +979,7 @@ function ProviderDetailBody({
         onOpenChange={setRemoveOpen}
         onConfirm={async () => {
           await actions.removeProvider(provider.id)
+          if (!mountedRef.current) return
           toast(t('providers.toast.providerRemoved'))
           openProviderSettings(null)
         }}

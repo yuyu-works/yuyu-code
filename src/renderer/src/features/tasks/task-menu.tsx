@@ -134,24 +134,51 @@ export function CancelTaskDialog({
   archive,
   open,
   onOpenChange,
+  onCancelStart,
+  onCancelled,
+  onCancelSettled,
 }: {
   task: TaskSummary
   archive?: HostParams<'tasks.cancel'>['archive']
   open: boolean
   onOpenChange: (open: boolean) => void
+  onCancelStart?: (task: TaskSummary) => boolean | void
+  onCancelled?: (task: TaskSummary) => void
+  onCancelSettled?: (task: TaskSummary) => void
 }) {
   const { t } = useTranslation(['tasks', 'common'])
   const mayArchive =
     archive === 'if-no-output' &&
     !task.steps.some((step) => step.state === 'done') &&
     !task.needKinds?.includes('review')
+  const inFlightIdsRef = useRef<Set<string>>(new Set())
   const cancel = async () => {
+    const target = task
+    if (inFlightIdsRef.current.has(target.id)) return
+    if (onCancelStart?.(target) === false) {
+      onOpenChange(false)
+      return
+    }
+    inFlightIdsRef.current.add(target.id)
     onOpenChange(false)
     try {
-      const view = await host('tasks.cancel', { taskId: task.id, ...(archive ? { archive } : {}) })
-      useTasksStore.getState().receive(view, useTasksStore.getState().hosts[task.id] ?? null)
+      const originHostId = useTasksStore.getState().hosts[target.id] ?? null
+      const view = await host('tasks.cancel', {
+        taskId: target.id,
+        ...(archive ? { archive } : {}),
+      })
+      if (view) {
+        const currentHosts = useTasksStore.getState().hosts
+        if (originHostId === null || target.id in currentHosts) {
+          useTasksStore.getState().receive(view, currentHosts[target.id] ?? originHostId)
+        }
+      }
+      onCancelled?.(target)
     } catch (error) {
       toast(errorMessage(error))
+    } finally {
+      inFlightIdsRef.current.delete(target.id)
+      onCancelSettled?.(target)
     }
   }
   return (

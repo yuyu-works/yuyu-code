@@ -44,6 +44,7 @@ import {
   formatProviderBalance,
   hasUsableBoundProvider,
   hasUsableEffortChoices,
+  isKettuManagedModelChoice,
   isProviderKeyQuota,
   isProviderUnreachable,
   providerEffortOptionId,
@@ -132,6 +133,7 @@ import {
   agentNeed,
   canStart,
   preparedConfig,
+  sameHarnessSwitchFallback,
   startConfig,
 } from '@renderer/features/session/new-session/start-options'
 import { peerSpeedOptionIds } from '@shared/speed-option'
@@ -976,7 +978,8 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     }
     if (!shownOptions) return []
     const mergedPicks = { ...(shownStoredPicks ?? {}), ...(viewOverrides[shownId] ?? {}) }
-    return startConfig(shownOptions, mergedPicks, { startMode: true })
+    const fallback = sameHarnessSwitchFallback(originalAgentId, shownId, originalConfig)
+    return startConfig(shownOptions, mergedPicks, { startMode: true, fallback })
   }, [
     isRolesView,
     shownId,
@@ -1256,19 +1259,23 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     order?: readonly string[]
     hasFavorites?: boolean
   }>(() => {
+    const isNativeModel = (m: PickerModel): boolean =>
+      !isKettuManagedModelChoice(basePicker.byValue.get(m.id)?.choice ?? { value: m.id })
     if (!useGroupedMenu || !shownHarnessId || !shownId) {
-      return { direct: basePicker.models, more: basePicker.more, sources: new Map() }
+      return {
+        direct: basePicker.models.filter(isNativeModel),
+        more: basePicker.more.filter(isNativeModel),
+        sources: new Map(),
+      }
     }
     const allRows: PickerModel[] = []
     const disambiguationItems: ModelDisambiguationItem[] = []
     // Where each row's model comes from: told in the card head, not by headings in the list.
     const sources = new Map<string, RowSource>()
     const turnsApply = !isBotMode && viewingCurrent && hasTurns
-    // Exclude Kettu-managed `kettu_*` providers (including stale persisted option caches) from
-    // the native/official group so they never duplicate the Kettu Model Providers section below.
-    const officialAll = [...basePicker.models, ...basePicker.more].filter(
-      (m) => !m.id.startsWith('kettu_'),
-    )
+    // Exclude Kettu-managed synthetic providers (`kettu_*`, `custom:kettu:*`, `group: "kettu"`)
+    // from the native/official group so stale cached entries never leak or duplicate providers.
+    const officialAll = [...basePicker.models, ...basePicker.more].filter(isNativeModel)
     // When official source is disabled, hide all official models except the active model of an
     // existing official session that already has turns, so historical sessions stay identifiable.
     const keepLegacyOfficialCurrent =

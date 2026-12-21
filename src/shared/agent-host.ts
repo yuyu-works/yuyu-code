@@ -1,4 +1,9 @@
-import type { AvatarPackProblem, InstalledAvatarPack, MarketAvatarPackAsset } from './avatar-packs'
+import type {
+  AvatarPackProblem,
+  InstalledAvatarPack,
+  MarketAvatarPackAsset,
+  PackAvatarBundle,
+} from './avatar-packs'
 import type { ErrorTemplate } from './message-templates'
 import type { YuyuBuiltinGroup } from './yuyu-builtin'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
@@ -12,6 +17,7 @@ import type {
   McpTerminalTarget,
 } from './mcp-terminal'
 import type { SessionFailureReason } from './session-failure'
+import type { ProxyHealthStatus, ProxyTestParams, ProxyTestResult } from './proxy-health'
 import type { SkillTerminalRow } from './skill-terminal'
 // The contract between the renderer and the agent host, over the agent host port.
 
@@ -84,7 +90,7 @@ import type {
   ArtifactWritingPlace,
   VersionSummary,
 } from './artifacts'
-import type { CommentAnchor, CommentThread } from './artifact-comments'
+import type { CommentAnchor, CommentThread, SentThreadScope } from './artifact-comments'
 import type { CanvasEvent, CanvasState } from './artifact-canvas'
 import type { CanvasOp } from './canvas-doc'
 import type { ParamValue } from './artifact-params'
@@ -1556,6 +1562,8 @@ export interface SessionSummary {
   pinnedAt: number | null // when the user pinned it; a top-level session only
   pinScope?: SessionPinScope // 'project' keeps it at top of its project; omitted or 'global' means Pinned group
   archivedAt: number | null // when the user archived it; off the sidebar while set
+  /** When the user settled it; folded under its project while set. Absent on older hosts. */
+  settledAt?: number | null
   acpSessionId: string | null // the harness's own id for it, which its CLI resumes; null until known
   /** Set on untouched bot_main sessions that have no conversation content yet. */
   empty?: true
@@ -1653,6 +1661,56 @@ export function isActivelyRunning(summary: Pick<SessionSummary, 'status' | 'phas
   )
 }
 
+/** Allowlisted reasons why automatic continuation after a plan limit reset was paused. */
+export const CONTINUE_PAUSED_REASONS = ['cold_cache'] as const
+
+export type ContinuePausedReason = (typeof CONTINUE_PAUSED_REASONS)[number]
+
+/** Structured metadata explaining why Kettu paused automatic continuation on a limit-stopped turn. */
+export interface ContinuePausedInfo {
+  reason: ContinuePausedReason
+  /** Context size in tokens that triggered the pause, when known. */
+  contextTokens?: number
+}
+
+const CONTINUE_PAUSED_REASON_SET: ReadonlySet<unknown> = new Set(CONTINUE_PAUSED_REASONS)
+
+export function isContinuePausedReason(value: unknown): value is ContinuePausedReason {
+  return CONTINUE_PAUSED_REASON_SET.has(value)
+}
+
+/** Strict validator for persisted or wire `ContinuePausedInfo` objects. */
+export function isContinuePausedInfo(value: unknown): value is ContinuePausedInfo {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  if (!isContinuePausedReason(record.reason)) return false
+  if (record.contextTokens !== undefined) {
+    if (
+      typeof record.contextTokens !== 'number' ||
+      !Number.isInteger(record.contextTokens) ||
+      record.contextTokens <= 0
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+/** Sanitizes persisted `ContinuePausedInfo`, dropping invalid token counts or unknown reasons. */
+export function sanitizeContinuePaused(value: unknown): ContinuePausedInfo | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  if (!isContinuePausedReason(record.reason)) return undefined
+  const rawTokens = record.contextTokens
+  const contextTokens =
+    typeof rawTokens === 'number' && Number.isInteger(rawTokens) && rawTokens > 0
+      ? rawTokens
+      : undefined
+  return contextTokens !== undefined
+    ? { reason: record.reason, contextTokens }
+    : { reason: record.reason }
+}
+
 /**
  * How a session's last turn ended. `failed` and `limit` are turns that ended with an error, the
  * latter refused by a used-up plan limit window; the others are the agent's own stop reasons.
@@ -1683,9 +1741,15 @@ export interface LastTurn {
   limit?: LastTurnLimit
   /**
    * When Kettu sends the session a message to carry on once the window has reset, in ms since the
-   * epoch; null once the user chose not to, absent when none is planned.
+   * epoch; null once the user chose not to or Kettu paused auto-continue, absent when none is
+   * planned.
    */
   continuesAt?: number | null
+  /**
+   * Structured reason why Kettu paused automatic continue instead of scheduling it (for example,
+   * when prompt cache expiry on a heavy context is guaranteed by reset time).
+   */
+  continuePaused?: ContinuePausedInfo
 }
 
 export interface LastTurnLimit {
@@ -1919,7 +1983,7 @@ export interface EditableKettuRole {
 /** Input to create or update a user-owned role under `marketplace/roles/<slug>.md`. */
 export interface SaveKettuRoleParams {
   slug: string
-  /** Previous slug when renaming an existing user role; omitted when creating or saving in place. */
+  /** Existing slug being updated (equal to `slug` for in-place edits, different for renames); omitted when creating a new role. */
   previousSlug?: string
   title: string
   description?: string
@@ -2025,6 +2089,10 @@ export interface RetrySwitchAgentParams {
 }
 
 /** Every request the agent host accepts, keyed by method name. */
+/** `sessions.create`'s worktree choice: a new worktree cut from `base`, or an existing one by `path`. */
+export type SessionCreateWorktree =
+  { base: string; branch?: string; repositories?: string[] } | { path: string }
+
 export interface HostContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
@@ -2032,6 +2100,8 @@ export interface HostContract {
   // Detects again, then names the harnesses whose user program is found, in the order to add them.
   'agents.detectedPrograms': { params: void; result: HarnessId[] }
   'agents.environment': { params: void; result: EnvironmentInfo }
+  'proxy.status': { params: void; result: ProxyHealthStatus }
+  'proxy.test': { params: ProxyTestParams; result: ProxyTestResult }
   // Its page, when it hands one over, comes to the asking port as `agents.signInLink`. A paired
   // device may not run an agent method that opens a browser on this computer instead.
   'agents.authenticate': {
@@ -2539,7 +2609,8 @@ export interface HostContract {
       preparedId?: string
       // A new worktree, cut from `base`, to work in; `branch` is the user's name for its branch,
       // and `repositories` lists selected source repository roots for multi-repository projects.
-      worktree?: { base: string; branch?: string; repositories?: string[] }
+      // Or `{ path }` to start a new session in an existing active worktree.
+      worktree?: SessionCreateWorktree
       // A role to start as, by its `ref`: its instructions go to the agent with the session.
       role?: string
       // Optional explicit session title (used by remote Bot work dispatches).
@@ -2751,6 +2822,8 @@ export interface HostContract {
       packId: string
       avatarId: string
       palette?: BotAvatarPalette
+      /** Optional self-contained character bundle transferred when the pack lives on another host. */
+      bundle?: PackAvatarBundle
     }
     result: BotView
   }
@@ -2777,6 +2850,10 @@ export interface HostContract {
   'avatarPacks.asset': {
     params: { packId: string; path: string }
     result: { dataUrl: string } | null
+  }
+  'avatarPacks.readAvatar': {
+    params: { packId: string; avatarId: string }
+    result: { bundle: PackAvatarBundle } | null
   }
   'avatarPacks.previewAsset': {
     params: { asset: MarketAvatarPackAsset }
@@ -3033,7 +3110,10 @@ export interface HostContract {
   // Kettu's roles that the plugins that are on and the user's own folder hold, for New session and sessions.
   'roles.list': { params: void; result: { roles: YuyuRole[] } }
   // Full role definitions (including instructions and dependencies) for Settings > Roles.
-  'roles.listEditable': { params: void; result: { roles: EditableKettuRole[]; rolesDir: string } }
+  'roles.listEditable': {
+    params: void
+    result: { roles: EditableKettuRole[]; rolesDir: string; occupiedSlugs?: string[] }
+  }
   // Creates or updates a user-authored role Markdown file under marketplace/roles/<slug>.md.
   'roles.save': { params: SaveKettuRoleParams; result: { role: EditableKettuRole } }
   // Deletes a user-authored role Markdown file under marketplace/roles/<slug>.md.
@@ -3648,6 +3728,8 @@ export interface HostContract {
       content: UserContent[]
       comments?: QueuedComments
       language?: string
+      /** Optional client-generated idempotency key; retries with the same key return the prior result without enqueueing twice. */
+      requestId?: string
     }
     result: { itemId: string | null } // null when it was sent at once
   }
@@ -3668,7 +3750,7 @@ export interface HostContract {
     result: { terminalId: string }
   }
   'sessions.unqueue': {
-    params: { sessionId: string; itemId: string; holdForUndo?: boolean }
+    params: { sessionId: string; itemId: string; holdForUndo?: boolean; holdForEdit?: boolean }
     result: void
   }
   'sessions.restoreUnqueued': {
@@ -3721,6 +3803,7 @@ export interface HostContract {
     params: { sessionId: string; pinned: boolean; scope?: SessionPinScope }
     result: void
   }
+  'sessions.settle': { params: { sessionId: string; settled: boolean }; result: void }
   /**
    * `subSessions: false` archives the session alone, its sub-sessions staying in the list on their
    * own until it is restored; without it, its whole tree is archived.
@@ -3927,7 +4010,7 @@ export interface HostContract {
   // until `files.unwatch`.
   'files.watch': { params: { projectPath: string }; result: void }
   'files.unwatch': { params: { projectPath: string }; result: void }
-  // A folder's direct children, for an ignored folder that `files.list` leaves unread.
+  // A folder's direct children, for an ignored or truncated folder that `files.list` leaves unread.
   // Optional `sessionId` allows read-only access inside directories granted to that session's Bot.
   'files.listFolder': {
     params: { projectPath: string; path: string; sessionId?: string }
@@ -4162,7 +4245,13 @@ export interface HostContract {
   }
   // The user sent the threads to a session.
   'artifacts.markSent': {
-    params: { id: string; threadIds: string[]; sessionId: string }
+    params: {
+      id: string
+      threadIds: string[]
+      sessionId: string
+      /** Exact unsent user comments included in the sent prompt, so concurrent newer replies stay unsent. */
+      sentComments?: SentThreadScope[]
+    }
     result: void
   }
   // The canvas page this client shows the artifact at, for the others' faces and agents' reads.
@@ -4263,6 +4352,8 @@ export interface HostContract {
   'browser.tabs': { params: { sessionId: string }; result: { tabs: SessionBrowserTab[] } }
   // A paired desktop app reports its current browser tabs for one session; empty clears them.
   'browser.reportTabs': { params: { sessionId: string; tabs: SessionBrowserTab[] }; result: void }
+  // A paired desktop app explicitly binds this session's browser route to its own browser.
+  'browser.bind': { params: { sessionId: string }; result: void }
   // Any window's or device's Done or Skip on the card of a step an agent asked the user to do,
   // which goes to the page; the first counts.
   'control.answerAsk': {
@@ -4723,6 +4814,8 @@ export const HOST_METHODS = [
   'agents.reloadEnvironment',
   'agents.detectedPrograms',
   'agents.environment',
+  'proxy.status',
+  'proxy.test',
   'agents.authenticate',
   'agents.cancelSignIn',
   'agents.submitCodexCallback',
@@ -4987,6 +5080,7 @@ export const HOST_METHODS = [
   'sessions.regenerateTitle',
   'sessions.close',
   'sessions.pin',
+  'sessions.settle',
   'sessions.archive',
   'sessions.archiveCompletedSubsessions',
   'sessions.unarchive',
@@ -5050,6 +5144,7 @@ export const HOST_METHODS = [
   'avatarPacks.installMarketplace',
   'avatarPacks.remove',
   'avatarPacks.asset',
+  'avatarPacks.readAvatar',
   'avatarPacks.previewAsset',
   'bots.listTargets',
   'bots.checkFolder',
@@ -5285,6 +5380,7 @@ export const HOST_METHODS = [
   'browser.bind',
   'browser.tabs',
   'browser.reportTabs',
+  'browser.bind',
   'control.answerAsk',
   'genui.saveState',
   'genui.submit',
@@ -5435,6 +5531,7 @@ export type HostEvent =
     }
   | { type: 'projects.deepScanProgress'; progress: ProjectDeepScanProgress }
   | { type: 'environment.changed'; info: EnvironmentInfo }
+  | { type: 'proxy.healthChanged'; status: ProxyHealthStatus }
   | { type: 'git.changed'; status: GitStatus }
   | { type: 'git.pr'; projectPath: string; pr: PullRequest | null }
   | { type: 'git.reference'; url: string; found: ReferenceLookup } // to the ports watching `url`

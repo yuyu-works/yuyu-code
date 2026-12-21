@@ -69,6 +69,8 @@
     "otherConfigFolder": "This session was started with the configuration folder {{path}}, which its agent no longer uses, so it cannot continue here.",
     "topLevelOnly": "Only a top-level session can be pinned",
     "cannotArchive": "This session cannot be archived on its own",
+    "cannotSettle": "This session cannot be settled",
+    "cannotSettleWaiting": "Answer the pending approval before settling this session",
     "archived": "This session is archived",
     "projectArchived": "This session's project is archived",
     "worktreeGone": "This session's worktree and its branch were removed, so it can't continue.",
@@ -109,6 +111,11 @@
     "subSessionNested": "Only a top-level session can have sub-sessions",
     "subSessionNotUser": "Only a user session can have sub-sessions",
     "worktreeNeedsRepo": "A worktree needs a project in a Git repository",
+    "worktreeSubSession": "A sub-session inherits its parent's worktree",
+    "worktreeNotFound": "No session uses this worktree",
+    "worktreeRemoved": "This worktree was removed and can no longer be used for a new session",
+    "worktreeMissing": "This worktree folder is missing on disk",
+    "worktreeSetupFailed": "This worktree failed to prepare. Retry or skip its setup before starting another session in it",
     "noWorktree": "This session has no worktree",
     "noWorktreeToRemove": "This session has no worktree to remove",
     "noAttachments": "This host takes no attachments",
@@ -867,6 +874,7 @@
     "folderInTheWay": "A folder is at {{path}}, so a file cannot replace it",
     "fileInTheWay": "{{path}} is not a folder, so a folder cannot go into it",
     "tooManyCopies": "Too many copies of {{name}}",
+    "copyNameTooLong": "Filename {{name}} is too long to create a copy; shorten it first",
     "notExist": "{{path}} does not exist",
     "previewFileUri": "{{path}} uses file://, which cannot be previewed directly; use a file inside the project folder",
     "previewOutsideProject": "{{path}} is outside the project folder, so it cannot be previewed",
@@ -1257,7 +1265,8 @@
     },
     "command": {
       "plan": {
-        "description": "Turn plan mode on."
+        "description": "Toggle plan mode, or send a task directly in plan mode.",
+        "hint": "optional task to plan"
       },
       "fast": {
         "description": "Toggle fast mode for the current session.",
@@ -2554,6 +2563,7 @@
     "primaryFolderRequired": "The primary source folder cannot be removed",
     "duplicateFolder": "{{path}} is already listed in this project",
     "folderInOtherProject": "{{path}} already belongs to {{name}}",
+    "conflictsWithDirectScratch": "{{path}} overlaps the folder currently used directly for no-project sessions. Change that folder or turn on per-session scratch-* subfolders in Settings > Storage first.",
     "nameTooLong": "Project name must be at most {{max}} characters",
     "repositoryOutsideProject": "Selected folder must be inside this project",
     "repositoryNotGit": "{{path}} is not a Git repository",

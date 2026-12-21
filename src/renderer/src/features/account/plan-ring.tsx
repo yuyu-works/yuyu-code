@@ -85,6 +85,7 @@ import {
   activeHostId,
   shownHostAgents,
   useActiveHostId,
+  useActiveHostWorkspace,
   useHostName,
   useShownHostAgents,
   useWindowHost,
@@ -135,8 +136,16 @@ function readLimits(): void {
  */
 function canRefreshExpiredAgent(
   agent: ReturnType<typeof agentsOn>['byId'][AgentId] | undefined,
+  hostId: string | null,
 ): boolean {
-  if (!agent || agent.disabled || agent.signIn === 'required') return false
+  if (
+    !agent ||
+    agent.disabled ||
+    agent.signIn === 'required' ||
+    isAgentOfficialDisabled(useAgentProvidersStore.getState().byHost, hostId, agent)
+  ) {
+    return false
+  }
   if (agent.state === 'ready') return true
   return agent.harnessId === 'antigravity' && agent.state === 'available'
 }
@@ -149,7 +158,7 @@ function refreshExpiredCard(cardKey: string): boolean {
   for (const [wayKey, ways] of planLimitWays()) {
     if (wayKey !== cardKey && !cardKey.startsWith(`${wayKey}:`)) continue
     const eligible = ways.filter((way) =>
-      canRefreshExpiredAgent(agentsOn(state, way.hostId).byId[way.agentId]),
+      canRefreshExpiredAgent(agentsOn(state, way.hostId).byId[way.agentId], way.hostId),
     )
     if (eligible.length === 0) continue
     readLimitsThrough(eligible).catch((error: unknown) =>
@@ -606,7 +615,7 @@ export function PlanRing({
   const cardRefreshable = useAgentsStore((s) =>
     card
       ? card.hostIds.some((hostId) =>
-          canRefreshExpiredAgent(agentsOn(s, hostId).byId[card.agentId]),
+          canRefreshExpiredAgent(agentsOn(s, hostId).byId[card.agentId], hostId),
         )
       : false,
   )
@@ -842,6 +851,7 @@ export function PlanPopover({
   const sortHint = useId()
   const [announcement, setAnnouncement] = useState('')
   const windowHost = useWindowHost()
+  const activeWorkspace = useActiveHostWorkspace()
   const windowHostList = useWindowHosts()
   const hostFilter = useViewStore((s) => s.hostFilter)
   const hostName = useHostName()
@@ -911,7 +921,9 @@ export function PlanPopover({
         <span>{t('account.limits')}</span>
         <span className="kettu-plan-pop__host">
           {windowHost.kind === 'all'
-            ? t(hostFilter === ONLINE_HOSTS ? 'hosts.online' : 'hosts.all')
+            ? activeWorkspace
+              ? activeWorkspace.name
+              : t(hostFilter === ONLINE_HOSTS ? 'hosts.online' : 'hosts.all')
             : hostName(windowHost.hostId)}
         </span>
         <LimitViewSwitch />

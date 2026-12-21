@@ -3,7 +3,7 @@
 // Screen 2: fixed provider header + Change link, API key + Test (or single-address custom probe),
 // k-alert on failure, 3-protocol test table, family model picker on connect, collapsible Advanced, next-step note.
 
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Add01Icon,
   Alert02Icon,
@@ -493,13 +493,16 @@ export function AddProviderDialog({
     applyImportDraft(parsed.draft)
   }
 
-  // Re-initialize when the dialog opens with a new start target.
+  // Re-initialize when the dialog opens with a new start target or host scope.
+  const hostScopeKey = hostId ?? ''
   const openKey = open
-    ? start.kind === 'preset'
-      ? `preset:${start.preset.id}`
-      : start.kind === 'import'
-        ? `import:${start.nonce}`
-        : start.kind
+    ? `${hostScopeKey}:${
+        start.kind === 'preset'
+          ? `preset:${start.preset.id}`
+          : start.kind === 'import'
+            ? `import:${start.nonce}`
+            : start.kind
+      }`
     : 'closed'
   const [seenOpenKey, setSeenOpenKey] = useState(() =>
     open && start.kind === 'import' ? '__init__' : openKey,
@@ -507,6 +510,7 @@ export function AddProviderDialog({
   if (seenOpenKey !== openKey) {
     setSeenOpenKey(openKey)
     setPendingBind(null)
+    setSaving(false)
     if (open) {
       setQuery('')
       setLinkBarOpen(false)
@@ -520,6 +524,23 @@ export function AddProviderDialog({
       }
     }
   }
+
+  const mountedRef = useRef(true)
+  const testSeqRef = useRef(0)
+  const liveContextRef = useRef({ hostId, openKey })
+
+  useLayoutEffect(() => {
+    liveContextRef.current = { hostId, openKey }
+    testSeqRef.current += 1
+  }, [hostId, openKey, screen])
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      testSeqRef.current += 1
+    }
+  }, [])
 
   // Focus key input or address input cleanly on Screen 2 entry.
   useEffect(() => {
@@ -608,6 +629,8 @@ export function AddProviderDialog({
       return
     }
 
+    const testSeq = ++testSeqRef.current
+    const testHostId = hostId
     setTesting(true)
     setSaveError(null)
     try {
@@ -653,7 +676,14 @@ export function AddProviderDialog({
         }
       }
       const res = await onTest(input)
-      if (currentForm.current !== form) return
+      if (
+        currentForm.current !== form ||
+        !mountedRef.current ||
+        testSeqRef.current !== testSeq ||
+        liveContextRef.current.hostId !== testHostId
+      ) {
+        return
+      }
       setTestResult(res)
       if (res.detectedBalanceSpec) {
         setBalanceDraft(balanceSpecToDraft(res.detectedBalanceSpec))
@@ -670,7 +700,14 @@ export function AddProviderDialog({
         })
       }
     } catch (e) {
-      if (currentForm.current !== form) return
+      if (
+        currentForm.current !== form ||
+        !mountedRef.current ||
+        testSeqRef.current !== testSeq ||
+        liveContextRef.current.hostId !== testHostId
+      ) {
+        return
+      }
       setTestResult({
         outcome: 'error',
         errorKind: 'error',
@@ -680,7 +717,13 @@ export function AddProviderDialog({
         message: errorMessage(e),
       })
     } finally {
-      setTesting(false)
+      if (
+        mountedRef.current &&
+        testSeqRef.current === testSeq &&
+        liveContextRef.current.hostId === testHostId
+      ) {
+        setTesting(false)
+      }
     }
   }
 
@@ -766,6 +809,8 @@ export function AddProviderDialog({
 
   const handleSave = async () => {
     if (!canSubmit || screen.kind === 'pick') return
+    const saveHostId = hostId
+    const saveOpenKey = openKey
     setSaving(true)
     setSaveError(null)
     try {
@@ -831,9 +876,23 @@ export function AddProviderDialog({
       } else {
         await onCreate(input)
       }
+      if (
+        !mountedRef.current ||
+        liveContextRef.current.hostId !== saveHostId ||
+        liveContextRef.current.openKey !== saveOpenKey
+      ) {
+        return
+      }
       setPendingBind(null)
       onOpenChange(false)
     } catch (e) {
+      if (
+        !mountedRef.current ||
+        liveContextRef.current.hostId !== saveHostId ||
+        liveContextRef.current.openKey !== saveOpenKey
+      ) {
+        return
+      }
       if (isProviderBindError(e)) {
         setPendingBind({ provider: e.provider, bound: e.bound, phase: e.phase })
         const key = providerBindErrorMessageKey(
@@ -851,7 +910,13 @@ export function AddProviderDialog({
         setSaveError(errorMessage(e))
       }
     } finally {
-      setSaving(false)
+      if (
+        mountedRef.current &&
+        liveContextRef.current.hostId === saveHostId &&
+        liveContextRef.current.openKey === saveOpenKey
+      ) {
+        setSaving(false)
+      }
     }
   }
 

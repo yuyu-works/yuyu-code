@@ -277,6 +277,31 @@ function isControllablePageUrl(url: string): boolean {
   return !url || isAllowedExternalUrl(url)
 }
 
+/** Short display name matching the desktop browser switcher (e.g. "Edge", "Chrome", "Brave"). */
+function shortExternalBrowserName(name: string): string {
+  return name
+    .replace(/^Google\s+/i, '')
+    .replace(/^Microsoft\s+/i, '')
+    .replace(/\s+Browser$/i, '')
+    .trim()
+}
+
+/** Normalized display-name aliases accepted by `browser_select_target` for an extension profile. */
+function extensionDisplayAliases(
+  conn: Pick<ExtensionConnection, 'browserName' | 'profileName'>,
+): Set<string> {
+  const names = new Set<string>([conn.browserName])
+  const shortName = shortExternalBrowserName(conn.browserName)
+  if (shortName) names.add(shortName)
+  const aliases = new Set<string>([
+    normalizeTargetLabel(browserProfileLabel(conn.browserName, conn.profileName)),
+  ])
+  for (const browser of names) {
+    aliases.add(normalizeTargetLabel(`${browser} · ${conn.profileName}`))
+    aliases.add(normalizeTargetLabel(`${browser} ${conn.profileName}`))
+  }
+  return aliases
+}
 /** 归一化目标名称以便匹配（去除首尾空白、折叠多余空格并统一分隔符与大小写）。 */
 function normalizeTargetLabel(text: string): string {
   return text
@@ -5916,16 +5941,12 @@ export class ExternalBrowserManager {
     const byId = connections.find((conn) => conn.instanceId === query)
     if (byId) return { kind: 'extension', conn: byId }
 
-    // 2. 按完整显示名（如 "Google Chrome · test2" 或 "Google Chrome test2"）忽略大小写匹配。
-    const byDisplay = connections.filter((conn) => {
-      const full = normalizeTargetLabel(this.extensionDisplayName(conn))
-      const legacy = normalizeTargetLabel(browserProfileLabel(conn.browserName, conn.profileName))
-      const spaced = `${conn.browserName} ${conn.profileName}`
-        .replace(/\s+/g, ' ')
-        .trim()
-        .toLowerCase()
-      return full === normalized || legacy === normalized || spaced === normalized
-    })
+    // Match full, host-qualified, legacy, and short UI display names (e.g. "Edge · Default").
+    const byDisplay = connections.filter(
+      (conn) =>
+        normalizeTargetLabel(this.extensionDisplayName(conn)) === normalized ||
+        extensionDisplayAliases(conn).has(normalized),
+    )
     if (byDisplay.length === 1) return { kind: 'extension', conn: byDisplay[0]! }
     if (byDisplay.length > 1) {
       const choices = byDisplay.map(

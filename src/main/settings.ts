@@ -226,6 +226,7 @@ export class SettingsStore {
     private current: SettingsFile,
     private readonly writer: JsonFileWriter | null,
     private readonly unset: Set<string>,
+    readonly dataPath: string,
     private recovery?: Record<string, unknown>,
   ) {}
 
@@ -241,6 +242,7 @@ export class SettingsStore {
         settings,
         writer(),
         unsetIn({}, settings),
+        userDataPath,
         await savedChoices(userDataPath),
       )
     }
@@ -276,7 +278,7 @@ export class SettingsStore {
     const settings = withDirectPort(loaded.settings, randomDirectPort)
     if (loaded.readOnly) {
       log.warn('settings.json comes from a newer version; changes this run are not saved')
-      return new SettingsStore(path, settings, null, new Set())
+      return new SettingsStore(path, settings, null, new Set(), userDataPath)
     }
     const savedMarker =
       read.kind === 'ok' && isRecord(read.value) ? read.value.agentRegistrationVersion : undefined
@@ -351,7 +353,7 @@ export class SettingsStore {
         log.warn(`Moved the invalid file to ${await quarantineFile(path)}`)
       } catch (error) {
         log.error('Could not move the invalid settings.json aside', error)
-        return new SettingsStore(path, settings, null, unset)
+        return new SettingsStore(path, settings, null, unset, userDataPath)
       }
     }
     // Quarantine also marks the file as lost. Read the recovery copy only once that is
@@ -361,6 +363,7 @@ export class SettingsStore {
       settings,
       writer(),
       unset,
+      userDataPath,
       await savedChoices(userDataPath),
     )
     if (

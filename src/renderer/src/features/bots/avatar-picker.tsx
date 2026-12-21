@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent, type CSSPropert
 import { ArrowRight01Icon, ImageUploadIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
+  mergeAvatarPickerPacks,
   resolveAvatarLocalizedName,
   type AvatarPackAvatar,
   type InstalledAvatarPack,
@@ -179,6 +180,8 @@ export interface PendingPackAvatarSelection {
   mode: AvatarPackAvatar['mode']
   palette?: BotAvatarPalette
   previewUrl: string | null
+  /** Host where the selected pack is installed (`null` for this computer / local host). */
+  sourceHostId?: string | null
 }
 
 /** Center-crops an uploaded image to 160x160 and compresses it to <= 64 KB on canvas. */
@@ -245,13 +248,23 @@ export function AvatarPicker({
   const prevKindRef = useRef(value.kind)
 
   const hKey = avatarPackHostKey(hostId)
-  const packs: InstalledAvatarPack[] = useAvatarPacksStore(
+  const localKey = avatarPackHostKey(null)
+  const targetPacks: InstalledAvatarPack[] = useAvatarPacksStore(
     (s) => s.packsByHost[hKey] ?? EMPTY_AVATAR_PACKS,
+  )
+  const localPacks: InstalledAvatarPack[] = useAvatarPacksStore(
+    (s) => s.packsByHost[localKey] ?? EMPTY_AVATAR_PACKS,
   )
   const refreshPacks = useAvatarPacksStore((s) => s.refresh)
 
+  const packEntries = useMemo(
+    () => mergeAvatarPickerPacks(hostId, targetPacks, localPacks),
+    [hostId, targetPacks, localPacks],
+  )
+
   useEffect(() => {
     void refreshPacks(hostId)
+    if (hostId !== null) void refreshPacks(null)
   }, [hostId, refreshPacks])
 
   useEffect(() => {
@@ -341,7 +354,11 @@ export function AvatarPicker({
     }
   }
 
-  const pickPackCharacter = (pack: InstalledAvatarPack, av: AvatarPackAvatar) => {
+  const pickPackCharacter = (
+    pack: InstalledAvatarPack,
+    av: AvatarPackAvatar,
+    sourceHostId: string | null,
+  ) => {
     onUploadReady(null)
     const palette = av.mode === 'tinted' ? (av.defaultPalette ?? currentPalette) : undefined
     const previewUrl = pack.previews?.[av.id] ?? null
@@ -352,6 +369,7 @@ export function AvatarPicker({
         mode: av.mode,
         ...(palette ? { palette } : {}),
         previewUrl,
+        sourceHostId,
       })
     }
     onChange({
@@ -366,15 +384,16 @@ export function AvatarPicker({
 
   const handlePaletteChange = (palette: BotAvatarPalette) => {
     if (value.kind === 'pack') {
-      const pack = packs.find((p) => p.id === value.packId)
-      const av = pack?.avatars.find((a) => a.id === value.avatarId)
-      if (onPackSelect && pack && av && av.mode === 'tinted') {
+      const entry = packEntries.find((e) => e.pack.id === value.packId)
+      const av = entry?.pack.avatars.find((a) => a.id === value.avatarId)
+      if (onPackSelect && entry && av && av.mode === 'tinted') {
         onPackSelect({
-          packId: pack.id,
+          packId: entry.pack.id,
           avatarId: av.id,
           mode: av.mode,
           palette,
-          previewUrl: pack.previews?.[av.id] ?? null,
+          previewUrl: entry.pack.previews?.[av.id] ?? null,
+          sourceHostId: entry.sourceHostId,
         })
       }
       onChange({ ...value, palette })
@@ -476,7 +495,7 @@ export function AvatarPicker({
                 <span className="kbe-look__hint">{own('avatar.noOutfit')}</span>
               )}
             </div>
-            {packs.map((pack) => (
+            {packEntries.map(({ pack, sourceHostId }) => (
               <div
                 key={pack.id}
                 className="border-t border-(--border-subtle) pt-3 flex flex-col gap-2"
@@ -499,7 +518,7 @@ export function AvatarPicker({
                         title={avName}
                         aria-pressed={active}
                         data-active={active ? 'true' : undefined}
-                        onClick={() => pickPackCharacter(pack, av)}
+                        onClick={() => pickPackCharacter(pack, av, sourceHostId)}
                         className="kbe-origami-btn"
                       >
                         <PickerPackTile
@@ -507,7 +526,7 @@ export function AvatarPicker({
                           avatar={av}
                           active={active}
                           palette={currentPalette}
-                          hostId={hostId}
+                          hostId={sourceHostId}
                           avName={avName}
                         />
                         <span className="kbe-origami-btn__name">{avName}</span>

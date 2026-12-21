@@ -36,6 +36,7 @@ import { useShallow } from 'zustand/react/shallow'
 import type { Project, ProjectGroup } from '@shared/agent-host'
 import type { HostSidebarEntry } from '@shared/project-sort'
 import { SORTABLE_DROP_SLOP_Y_PX } from '@shared/sidebar-sortable'
+import { findRoutineProject, selectProjectsRoutines } from '@shared/sidebar-project-routines'
 import {
   aggregateProjectGroupStatus,
   MAX_PROJECT_GROUP_NAME,
@@ -65,9 +66,11 @@ import { toast } from '@renderer/components/ui/toast'
 import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
-import { errorMessage } from '@renderer/lib/host'
+import { errorMessage, routineHost } from '@renderer/lib/host'
+import { hostOfPath } from '@renderer/lib/host-paths'
 import { isProjectRepository } from '@renderer/stores/project-repos'
-import { projectFolders, useProjectsStore } from '@renderer/stores/projects'
+import { ownedProjectFolders, useProjectsStore } from '@renderer/stores/projects'
+import { useRoutinesStore } from '@renderer/stores/routines'
 import {
   groupSessionTree,
   projectGroupSummaries,
@@ -75,6 +78,7 @@ import {
 } from '@renderer/stores/sessions'
 import { listedTasks, useTasksStore } from '@renderer/stores/tasks'
 import { useViewStore } from '@renderer/stores/view'
+import { useShowsHost } from '@renderer/stores/window-host'
 import { folderStatusCounts, folderStatusText } from './folder-status'
 import { dissolveGroupAndCleanup } from './project-group-actions'
 import { SessionIndicator } from './session-indicator'
@@ -296,6 +300,7 @@ export const GroupedProjectList = memo(function GroupedProjectList({
   groups,
   shownBotIds,
   away,
+  filtered = false,
   onToggleCollapse,
   onCreateGroup,
   renderProject,
@@ -305,6 +310,8 @@ export const GroupedProjectList = memo(function GroupedProjectList({
   groups: readonly ProjectGroup[]
   shownBotIds: ReadonlySet<string> | undefined
   away: boolean
+  /** True while sidebar status filters are active: hides empty groups and disables drag reorder. */
+  filtered?: boolean
   onToggleCollapse: (key: string) => void
   onCreateGroup: (hostId: string | null) => void
   renderProject: (project: Project, handleRef: (element: Element | null) => void) => ReactNode
@@ -312,13 +319,21 @@ export const GroupedProjectList = memo(function GroupedProjectList({
   const { t } = useTranslation('sidebar')
   const allProjects = useProjectsStore((s) => s.projects)
   const shown = useMemo(() => projects.filter((project) => project.pinnedAt == null), [projects])
-  const partitioned = useMemo(() => partitionProjectsByGroup(shown, groups), [shown, groups])
+  const partitioned = useMemo(() => {
+    const base = partitionProjectsByGroup(shown, groups)
+    if (!filtered) return base
+    return {
+      grouped: base.grouped.filter((entry) => entry.projects.length > 0),
+      ungrouped: base.ungrouped,
+    }
+  }, [shown, groups, filtered])
   const orderedGroupIds = useMemo(
     () => partitioned.grouped.map((entry) => entry.group.id),
     [partitioned.grouped],
   )
-  const canDragProjects = !away && shown.every((project) => project.order !== undefined)
-  const canDragGroups = !away && orderedGroupIds.length > 1
+  const canDragProjects =
+    !away && !filtered && shown.every((project) => project.order !== undefined)
+  const canDragGroups = !away && !filtered && orderedGroupIds.length > 1
 
   const containerRef = useRef<HTMLDivElement>(null)
   const [registry] = useState(() => new DragRegistry())
@@ -1119,13 +1134,26 @@ function CollapsedGroupStatus({
 }) {
   const { t } = useTranslation('sidebar')
   const tasksById = useTasksStore((s) => s.summaries)
+  const showsHost = useShowsHost()
+  const groupRoutines = useRoutinesStore(
+    useShallow((s) =>
+      selectProjectsRoutines(s.order, s.byId, projects, allProjects, {
+        showsHost,
+        hostOfRoutine: routineHost,
+        hostOfPath,
+      }),
+    ),
+  )
   const [waiting, failed, running, background, interrupted, starting, unread] = useSessionsStore(
     useShallow((s): [number, number, number, number, number, number, number] => {
       const perProject: (ProjectGroupStatusCounts | null)[] = projects.map((project) => {
         const summaries = projectGroupSummaries(s.byId, project, hostId, allProjects)
         const tree = groupSessionTree(summaries, project, hostId, allProjects, shownBotIds)
-        const tasks = listedTasks(tasksById, projectFolders(project))
-        return folderStatusCounts(tree, { away: false, tasks })
+        const tasks = listedTasks(tasksById, ownedProjectFolders(project, allProjects))
+        const routines = groupRoutines.filter(
+          (routine) => findRoutineProject(routine, allProjects)?.path === project.path,
+        )
+        return folderStatusCounts(tree, { away: false, tasks, routines })
       })
       const aggregated = aggregateProjectGroupStatus(perProject)
       if (!aggregated) return [0, 0, 0, 0, 0, 0, 0]

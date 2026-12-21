@@ -10,9 +10,19 @@
 // `FileDownload` and `FileUpload` go on over a new connection from where the last one stopped. A host
 // up to 0.2.0 answers downloads from an offset, but knows neither `resume` nor `hash-file`.
 
-import { createHash, randomUUID, type Hash } from 'node:crypto'
+import { createHash, randomBytes, randomUUID, type Hash } from 'node:crypto'
 import { constants as fsConstants } from 'node:fs'
-import { mkdir, open, realpath, rename, rm, stat, type FileHandle } from 'node:fs/promises'
+import {
+  link,
+  lstat,
+  mkdir,
+  open,
+  realpath,
+  rename,
+  rm,
+  stat,
+  type FileHandle,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { isDirectoryReadError } from '@shared/files'
@@ -57,6 +67,20 @@ const WINDOW_LOOK_MS = 250
 const WINDOW_MS = 500
 /** The end the host takes for the user's, after which it keeps nothing. */
 const CANCELLED: PortError = { code: 'unavailable', message: 'Cancelled by user' }
+const O_NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0
+const UPLOAD_FILE_MODE = 0o600
+const UPLOAD_RM_RETRY_OPTIONS = { force: true, maxRetries: 3, retryDelay: 50 } as const
+const HARDLINK_UNSUPPORTED_CODES = new Set(['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV'])
+const HARDLINK_FALLBACK_CODES = new Set([
+  'EPERM',
+  'EACCES',
+  'EXDEV',
+  'ENOTSUP',
+  'EOPNOTSUPP',
+  'ENOSYS',
+  'EINVAL',
+  'EMLINK',
+])
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
 
@@ -152,12 +176,30 @@ export interface TransferWriteHandle {
   close(): Promise<void>
 }
 
+export interface UploadFinalizeFs {
+  link: typeof link
+  lstat: typeof lstat
+  open: typeof open
+  rename: typeof rename
+  rm: typeof rm
+}
+
+const DEFAULT_UPLOAD_FINALIZE_FS: UploadFinalizeFs = {
+  link,
+  lstat,
+  open,
+  rename,
+  rm,
+}
+
 export interface HostFileTransferServiceOptions {
   getInboxConfig: () => RemoteInboxSettings
   defaultInboxDir?: () => string
   log?: LogFn
   /** Wraps the temporary `.part` FileHandle opened for incoming uploads, for tests. */
   wrapPartHandle?: (handle: FileHandle, partPath: string) => TransferWriteHandle
+  /** Overrides filesystem operations used when finalizing uploaded files, for tests. */
+  finalizeFs?: Partial<UploadFinalizeFs>
 }
 
 /** What the host has of an upload whose connection was lost. */
@@ -188,21 +230,33 @@ function encodeNdjson(frame: unknown): Uint8Array<ArrayBuffer> {
   return textEncoder.encode(`${JSON.stringify(frame)}\n`)
 }
 
-export function resolveHostPath(targetPath: string, projectPath?: string): string | null {
-  const cleaned = targetPath.trim()
-  if (!cleaned || cleaned.includes('\0')) return null
+function expandAbsoluteOrHomeHostPath(targetPath: string): string | null {
+  if (!targetPath || targetPath.includes('\0')) return null
   const expanded =
-    cleaned === '~'
+    targetPath === '~'
       ? os.homedir()
-      : cleaned.startsWith('~/') || cleaned.startsWith('~\\')
-        ? path.join(os.homedir(), cleaned.slice(2))
-        : cleaned
-  if (path.isAbsolute(expanded)) {
-    return path.normalize(expanded)
-  }
-  if (projectPath && projectPath.trim() !== '') {
-    const root = path.resolve(projectPath.trim())
-    const resolved = path.resolve(root, expanded)
+      : targetPath.startsWith('~/') || targetPath.startsWith('~\\')
+        ? path.join(os.homedir(), targetPath.slice(2))
+        : targetPath
+  return path.isAbsolute(expanded) ? path.normalize(expanded) : null
+}
+
+function hasUsableProjectPath(projectPath?: string): projectPath is string {
+  return (
+    typeof projectPath === 'string' &&
+    projectPath.length > 0 &&
+    !projectPath.includes('\0') &&
+    projectPath.trim() !== ''
+  )
+}
+
+export function resolveHostPath(targetPath: string, projectPath?: string): string | null {
+  if (!targetPath || targetPath.includes('\0')) return null
+  const absolute = expandAbsoluteOrHomeHostPath(targetPath)
+  if (absolute !== null) return absolute
+  if (hasUsableProjectPath(projectPath)) {
+    const root = path.resolve(projectPath)
+    const resolved = path.resolve(root, targetPath)
     const rel = path.relative(root, resolved)
     if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
       return null
@@ -221,20 +275,14 @@ export async function verifyProjectScopedRealPath(
   rawPath: string,
   projectPath?: string,
 ): Promise<{ ok: true; fsPath: string } | { ok: false; reason: 'not_found' | 'outside' }> {
-  if (!projectPath || projectPath.trim() === '') return { ok: true, fsPath: resolved }
-  const cleaned = rawPath.trim()
-  if (
-    cleaned === '~' ||
-    cleaned.startsWith('~/') ||
-    cleaned.startsWith('~\\') ||
-    path.isAbsolute(cleaned)
-  ) {
+  if (!hasUsableProjectPath(projectPath)) return { ok: true, fsPath: resolved }
+  if (expandAbsoluteOrHomeHostPath(rawPath) !== null) {
     return { ok: true, fsPath: resolved }
   }
   let canonicalRoot: string
   let canonicalTarget: string
   try {
-    canonicalRoot = await realpath(path.resolve(projectPath.trim()))
+    canonicalRoot = await realpath(path.resolve(projectPath))
     canonicalTarget = await realpath(resolved)
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | undefined)?.code
@@ -249,6 +297,14 @@ export async function verifyProjectScopedRealPath(
     return { ok: false, reason: 'outside' }
   }
   return { ok: true, fsPath: canonicalTarget }
+}
+
+/**
+ * Builds a short, fixed-length temporary `.part` path in the same directory as `destPath` so long
+ * target filenames (e.g. 205–255 chars) never exceed filesystem path component limits.
+ */
+export function downloadPartPathFor(destPath: string): string {
+  return path.join(path.dirname(destPath), `.kettu-dl-${randomBytes(8).toString('hex')}.part`)
 }
 
 export function defaultArchiveFilename(paths: readonly string[]): string {
@@ -267,9 +323,12 @@ export class HostFileTransferService {
   private readonly held = new Map<string, HeldUpload>()
   private readonly saved = new Map<string, SavedUpload>()
   private closed = false
+  private readonly finalizeFs: UploadFinalizeFs
+  private readonly finalizeLocks = new Map<string, Promise<void>>()
 
   constructor(private readonly options: HostFileTransferServiceOptions) {
     this.getDefaultInboxDir = options.defaultInboxDir ?? defaultInboxDir
+    this.finalizeFs = { ...DEFAULT_UPLOAD_FINALIZE_FS, ...options.finalizeFs }
   }
 
   register(router: DataLaneRouter): () => void {
@@ -622,16 +681,16 @@ export class HostFileTransferService {
         : null
 
     let targetRoot: string
-    if (typeof meta.targetDir === 'string' && meta.targetDir.trim() !== '') {
-      const projectPath = typeof meta.projectPath === 'string' ? meta.projectPath : undefined
+    const projectPath = typeof meta.projectPath === 'string' ? meta.projectPath : undefined
+    if (typeof meta.targetDir === 'string' && meta.targetDir.length > 0) {
       const resolved = resolveHostPath(meta.targetDir, projectPath)
       if (!resolved) {
         request.reject({ code: 'invalid_params', message: 'Invalid targetDir' })
         return
       }
       targetRoot = resolved
-    } else if (typeof meta.projectPath === 'string' && meta.projectPath.trim() !== '') {
-      targetRoot = path.resolve(meta.projectPath.trim())
+    } else if (hasUsableProjectPath(projectPath)) {
+      targetRoot = path.resolve(projectPath)
     } else {
       const configured = this.options.getInboxConfig().dir?.trim()
       targetRoot = configured || this.getDefaultInboxDir()
@@ -646,8 +705,7 @@ export class HostFileTransferService {
     }
 
     if (!key || !expectedSha256) {
-      const partPath = path.join(targetRoot, `.kettu-upload-${transferId}.part`)
-      const upload = { partPath, targetRoot, sizeBytes, sha256: expectedSha256, rawName, overwrite }
+      const upload = { transferId, targetRoot, sizeBytes, sha256: expectedSha256, rawName, overwrite }
       await this.receive(request, upload, null)
       return
     }
@@ -667,8 +725,7 @@ export class HostFileTransferService {
     }
     this.receiving.set(key, receiving)
     try {
-      const partPath = path.join(targetRoot, `.kettu-upload-${transferId}.part`)
-      const upload = { partPath, targetRoot, sizeBytes, sha256: expectedSha256, rawName, overwrite }
+      const upload = { transferId, targetRoot, sizeBytes, sha256: expectedSha256, rawName, overwrite }
       await this.receive(request, upload, {
         key,
         stopBy: (stop) => {
@@ -686,7 +743,7 @@ export class HostFileTransferService {
   private async receive(
     request: IncomingLaneRequest,
     upload: {
-      partPath: string
+      transferId: string
       targetRoot: string
       sizeBytes: number
       sha256: string | null
@@ -695,7 +752,7 @@ export class HostFileTransferService {
     },
     resume: { key: string; stopBy(stop: () => void): void } | null,
   ): Promise<void> {
-    const { partPath, targetRoot, sizeBytes } = upload
+    const { targetRoot, sizeBytes } = upload
     const saved = resume ? this.saved.get(resume.key) : undefined
     if (
       saved &&
@@ -707,7 +764,8 @@ export class HostFileTransferService {
       return
     }
     const held = resume ? await this.takeHeld(resume.key, upload) : null
-
+    const partPath =
+      held?.partPath ?? path.join(targetRoot, `.kettu-upload-${upload.transferId}-${randomUUID()}.part`)
     const stream = request.accept()
     let handle: TransferWriteHandle | null = null
     const hasher = held?.hasher ?? createHash('sha256')
@@ -731,8 +789,10 @@ export class HostFileTransferService {
     try {
       handle = await openPartHandle(
         partPath,
-        fsConstants.O_WRONLY | fsConstants.O_CREAT | (held ? 0 : fsConstants.O_TRUNC),
-        0o600,
+        fsConstants.O_WRONLY |
+          (held ? 0 : fsConstants.O_CREAT | fsConstants.O_EXCL) |
+          O_NOFOLLOW,
+        UPLOAD_FILE_MODE,
         this.options.wrapPartHandle,
       )
       await stream.write(
@@ -845,12 +905,21 @@ export class HostFileTransferService {
         return
       }
 
-      const final = await this.finalizeUpload(
-        partPath,
-        targetRoot,
-        upload.rawName,
-        upload.overwrite,
-      )
+      let final: { savedName: string; savedPath: string }
+      try {
+        final = await this.finalizeUpload(partPath, targetRoot, upload.rawName, upload.overwrite)
+      } catch (err) {
+        await rm(partPath, UPLOAD_RM_RETRY_OPTIONS).catch(() => {})
+        await stream.write(
+          encodeNdjson({
+            done: false,
+            error: 'io_error',
+            message: err instanceof Error ? err.message : 'Failed to finalize uploaded file',
+          }),
+        )
+        await stream.end()
+        return
+      }
       const done: PushFileDone = {
         done: true,
         savedPath: final.savedPath,
@@ -930,28 +999,115 @@ export class HostFileTransferService {
     this.saved.set(key, { targetRoot, done, timer })
   }
 
+  private async withDirectoryFinalizeLock<T>(root: string, fn: () => Promise<T>): Promise<T> {
+    const key =
+      process.platform === 'win32' || process.platform === 'darwin' ? root.toLowerCase() : root
+    const prev = this.finalizeLocks.get(key) ?? Promise.resolve()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const tail = prev.then(() => gate)
+    this.finalizeLocks.set(key, tail)
+    await prev
+    try {
+      return await fn()
+    } finally {
+      release()
+      if (this.finalizeLocks.get(key) === tail) {
+        this.finalizeLocks.delete(key)
+      }
+    }
+  }
   private async finalizeUpload(
     partPath: string,
     root: string,
     safeName: string,
     overwrite: 'rename' | 'replace',
   ): Promise<{ savedName: string; savedPath: string }> {
-    if (overwrite === 'replace') {
-      const dest = path.join(root, safeName)
-      await rename(partPath, dest)
-      return { savedName: safeName, savedPath: dest }
+    return this.withDirectoryFinalizeLock(root, async () => {
+      if (overwrite === 'replace') {
+        const dest = path.join(root, safeName)
+        if (path.dirname(dest) !== root || path.basename(dest) !== safeName) {
+          throw new Error('Resolved destination path escaped target directory')
+        }
+        await this.finalizeFs.rename(partPath, dest)
+        return { savedName: safeName, savedPath: dest }
+      }
+      return commitUploadWithoutOverwrite(partPath, root, safeName, this.finalizeFs)
+    })
+  }
+}
+
+async function commitUploadWithoutOverwrite(
+  partPath: string,
+  root: string,
+  safeName: string,
+  fsOps: UploadFinalizeFs,
+): Promise<{ savedName: string; savedPath: string }> {
+  let hardLinkUnsupported = false
+  for (let i = 0; i < MAX_COLLISION_ATTEMPTS; i++) {
+    const candidate = formatCollisionFilename(safeName, i)
+    const dest = path.join(root, candidate)
+    if (path.dirname(dest) !== root || path.basename(dest) !== candidate) {
+      throw new Error('Resolved destination path escaped target directory')
     }
-    for (let i = 0; i < MAX_COLLISION_ATTEMPTS; i++) {
-      const candidate = formatCollisionFilename(safeName, i)
-      const dest = path.join(root, candidate)
-      const exists = await stat(dest).catch(() => null)
-      if (!exists) {
-        await rename(partPath, dest)
+
+    if (!hardLinkUnsupported) {
+      try {
+        await fsOps.link(partPath, dest)
+        await fsOps.rm(partPath, UPLOAD_RM_RETRY_OPTIONS).catch(() => {})
         return { savedName: candidate, savedPath: dest }
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException | undefined)?.code
+        if (code === 'EEXIST' || code === 'EISDIR') {
+          continue
+        }
+        if (!code || !HARDLINK_FALLBACK_CODES.has(code)) {
+          throw error
+        }
+        if (HARDLINK_UNSUPPORTED_CODES.has(code)) {
+          hardLinkUnsupported = true
+        }
       }
     }
-    throw new Error('Too many filename collisions in target directory')
+
+    // Fallback when hard links are unsupported (e.g. FAT32/exFAT/SMB) or blocked by a directory
+    // collision: atomically reserve an exclusive placeholder so rename never clobbers an existing
+    // file, directory, or symlink.
+    let placeholder: FileHandle
+    try {
+      placeholder = await fsOps.open(
+        dest,
+        fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | O_NOFOLLOW,
+        UPLOAD_FILE_MODE,
+      )
+    } catch (openErr) {
+      const openCode = (openErr as NodeJS.ErrnoException | undefined)?.code
+      if (openCode === 'EEXIST' || openCode === 'EISDIR') {
+        continue
+      }
+      if (openCode === 'EPERM' || openCode === 'EACCES') {
+        const existing = await fsOps.lstat(dest).catch(() => null)
+        if (existing) continue
+      }
+      throw openErr
+    }
+    try {
+      await placeholder.close()
+    } catch (closeErr) {
+      await fsOps.rm(dest, UPLOAD_RM_RETRY_OPTIONS).catch(() => {})
+      throw closeErr
+    }
+    try {
+      await fsOps.rename(partPath, dest)
+      return { savedName: candidate, savedPath: dest }
+    } catch (renameErr) {
+      await fsOps.rm(dest, UPLOAD_RM_RETRY_OPTIONS).catch(() => {})
+      throw renameErr
+    }
   }
+  throw new Error('Too many filename collisions in target directory')
 }
 
 /**
@@ -1298,7 +1454,7 @@ export class FileDownload {
     private readonly hostId: string,
     private readonly params: { path: string; projectPath?: string; destPath: string },
   ) {
-    this.partPath = `${params.destPath}.kettu-dl-${randomUUID()}.part`
+    this.partPath = downloadPartPathFor(params.destPath)
   }
 
   async run(
@@ -1313,7 +1469,13 @@ export class FileDownload {
       throwIfAborted(signal)
       const sha256 = await runTransfer((attempt) => this.attempt(attempt, options), options)
       const handle =
-        this.handle ?? (await openPartHandle(this.partPath, 'r+', 0o644, options.wrapPartHandle))
+        this.handle ??
+        (await openPartHandle(
+          this.partPath,
+          fsConstants.O_RDWR | O_NOFOLLOW,
+          0o644,
+          options.wrapPartHandle,
+        ))
       this.handle = null
       await finalizePartHandle(handle, this.written, signal)
       throwIfAborted(signal)
@@ -1383,7 +1545,9 @@ export class FileDownload {
         await mkdir(path.dirname(this.params.destPath), { recursive: true })
         this.handle = await openPartHandle(
           this.partPath,
-          offset > 0 ? 'r+' : 'w',
+          offset > 0
+            ? fsConstants.O_RDWR | O_NOFOLLOW
+            : fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | O_NOFOLLOW,
           0o644,
           options.wrapPartHandle,
         )
@@ -1663,14 +1827,21 @@ export async function pullRemoteArchiveToPath(
       movable: starts === 1 && received < ARCHIVE_MOVABLE_BYTES,
     }))
 
-    const partPath = `${params.destPath}.kettu-dl-${randomUUID()}.part`
+    const partPath = downloadPartPathFor(params.destPath)
     let handle: TransferWriteHandle | null = null
+    let partOpened = false
     let renamed = false
     try {
       throwIfAborted(signal)
       await mkdir(path.dirname(params.destPath), { recursive: true })
       throwIfAborted(signal)
-      handle = await openPartHandle(partPath, 'w', 0o644, options.wrapPartHandle)
+      handle = await openPartHandle(
+        partPath,
+        fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | O_NOFOLLOW,
+        0o644,
+        options.wrapPartHandle,
+      )
+      partOpened = true
       throwIfAborted(signal)
 
       let doneResolve!: () => void
@@ -1721,7 +1892,7 @@ export async function pullRemoteArchiveToPath(
     } finally {
       letGo()
       await handle?.close().catch(() => {})
-      if (!renamed) await rm(partPath, { force: true }).catch(() => {})
+      if (!renamed && partOpened) await rm(partPath, { force: true }).catch(() => {})
     }
   }, options)
 }

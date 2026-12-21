@@ -7,6 +7,7 @@ import {
   computeSessionRevealPlan,
   hostGroupKey,
   noProjectGroupKey,
+  pickPreferredRevealRowIndex,
   SIDEBAR_PINNED_GROUP,
   SIDEBAR_ROWS_SHOWN,
 } from './sidebar-reveal'
@@ -818,6 +819,137 @@ describe('computeSessionRevealPlan', () => {
     })
     expect(revealUnshiftedCustom.ok && revealUnshiftedCustom.showAllRowsKey).toBeNull()
   })
+
+  it('counts globally pinned duplicate rows when checking truncation in projects and No project', () => {
+    const project = makeProject({ path: '/workspace/alpha' })
+    const sessionsById: Record<string, SessionSummary> = {
+      gp0: makeSession({
+        id: 'gp0',
+        updatedAt: 20_000,
+        createdAt: 20_000,
+        pinnedAt: 100,
+        pinScope: 'global',
+      }),
+      'scratch-gp0': makeSession({
+        id: 'scratch-gp0',
+        projectPath: '/scratch/dir-gp0',
+        scratch: true,
+        updatedAt: 20_000,
+        createdAt: 20_000,
+        pinnedAt: 100,
+        pinScope: 'global',
+      }),
+    }
+    // With 1 globally pinned row + 6 unpinned rows = 7 total rows, index 5 (u4) and index 6 (u5)
+    // sit behind "Show 2 more".
+    for (let i = 0; i < SIDEBAR_ROWS_SHOWN + 1; i++) {
+      sessionsById[`u${i}`] = makeSession({
+        id: `u${i}`,
+        updatedAt: 10_000 - i * 100,
+        createdAt: 10_000 - i * 100,
+      })
+      sessionsById[`scratch-u${i}`] = makeSession({
+        id: `scratch-u${i}`,
+        projectPath: `/scratch/dir-${i}`,
+        scratch: true,
+        updatedAt: 10_000 - i * 100,
+        createdAt: 10_000 - i * 100,
+      })
+    }
+
+    // Locating the globally pinned session itself still targets Pinned (not the project duplicate).
+    const pinnedPlan = computeSessionRevealPlan({
+      sessionId: 'gp0',
+      sessionsById,
+      projects: [project],
+    })
+    expect(pinnedPlan).toEqual({
+      ok: true,
+      targetSessionId: 'gp0',
+      resolvedViaParent: false,
+      hostId: null,
+      expandCollapsedKeys: [SIDEBAR_PINNED_GROUP],
+      expandParentIds: [],
+      showAllRowsKey: null,
+    })
+
+    // Locating u4 (pushed to index 5 by gp0) must expand "Show more" in the project folder.
+    const truncatedProjectSibling = computeSessionRevealPlan({
+      sessionId: 'u4',
+      sessionsById,
+      projects: [project],
+    })
+    expect(truncatedProjectSibling.ok && truncatedProjectSibling.showAllRowsKey).toBe(
+      '/workspace/alpha',
+    )
+
+    // Locating scratch-u4 (pushed to index 5 by scratch-gp0) must expand "Show more" in No project.
+    const truncatedScratchSibling = computeSessionRevealPlan({
+      sessionId: 'scratch-u4',
+      sessionsById,
+      projects: [project],
+    })
+    expect(truncatedScratchSibling.ok && truncatedScratchSibling.showAllRowsKey).toBe(
+      noProjectGroupKey(null),
+    )
+  })
+
+  it('reports status-filtered when hidden by active status filters and bypasses the 5-row limit when matched', () => {
+    const project = makeProject({ path: '/workspace/alpha' })
+    const sessionsById: Record<string, SessionSummary> = {}
+    for (let i = 0; i < SIDEBAR_ROWS_SHOWN + 3; i++) {
+      sessionsById[`s${i}`] = makeSession({
+        id: `s${i}`,
+        updatedAt: 10_000 - i * 100,
+        createdAt: 10_000 - i * 100,
+        attention: i === SIDEBAR_ROWS_SHOWN + 2 ? 'unread' : 'none',
+      })
+    }
+
+    expect(
+      checkSessionRevealAvailability({
+        sessionId: 's0',
+        sessionsById,
+        projects: [project],
+        sessionStatusFilters: ['unread'],
+      }),
+    ).toBe('status-filtered')
+
+    const matchingDeep = computeSessionRevealPlan({
+      sessionId: `s${SIDEBAR_ROWS_SHOWN + 2}`,
+      sessionsById,
+      projects: [project],
+      sessionStatusFilters: ['unread'],
+    })
+    expect(matchingDeep.ok).toBe(true)
+    expect(matchingDeep.ok && matchingDeep.showAllRowsKey).toBeNull()
+  })
+})
+
+describe('pickPreferredRevealRowIndex', () => {
+  it('prefers the row in Pinned rows over Needs you and project duplicates', () => {
+    expect(pickPreferredRevealRowIndex([])).toBe(-1)
+
+    // Even when a pinned project folder's duplicate row appears before the Pinned rows list in DOM.
+    expect(
+      pickPreferredRevealRowIndex([
+        { inPinnedRows: false, inNeedsYou: true },
+        { inPinnedRows: false, inNeedsYou: false },
+        { inPinnedRows: true, inNeedsYou: false },
+      ]),
+    ).toBe(2)
+
+    // For non-globally-pinned sessions, skips Needs you and chooses the project row.
+    expect(
+      pickPreferredRevealRowIndex([
+        { inPinnedRows: false, inNeedsYou: true },
+        { inPinnedRows: false, inNeedsYou: false },
+      ]),
+    ).toBe(1)
+
+    // Falls back to the first match when only Needs you is mounted.
+    expect(pickPreferredRevealRowIndex([{ inPinnedRows: false, inNeedsYou: true }])).toBe(0)
+  })
 })
 
 describe('applyRevealPlanToViewState', () => {
@@ -862,5 +994,181 @@ describe('applyRevealPlanToViewState', () => {
       plan,
     )
     expect(noop).toEqual({ changed: false })
+  })
+})
+
+describe('computeSessionRevealPlan primary-path precedence (#8361)', () => {
+  it('reveals sessions under Project B primary path and excludes them from Project A row truncation', () => {
+    const projectA = makeProject({
+      path: '/data/hdsp-metadata',
+      name: 'hdsp-metadata',
+      folders: ['/data/hdsp-metadata', '/data/hdsp-agent', '/data/hdsp-ops'],
+    })
+    const projectB = makeProject({
+      path: '/data/hdsp-ops',
+      name: 'hdsp-ops',
+    })
+    const projects = [projectA, projectB]
+
+    // Project A has 4 own sessions (under the 5-row fold threshold); Project B has 4 newer sessions
+    // whose path is also listed in Project A's extra folders.
+    const sessionsById: Record<string, SessionSummary> = {
+      'a-1': makeSession({ id: 'a-1', projectPath: '/data/hdsp-metadata', updatedAt: 400 }),
+      'a-2': makeSession({ id: 'a-2', projectPath: '/data/hdsp-agent', updatedAt: 300 }),
+      'a-3': makeSession({ id: 'a-3', projectPath: '/data/hdsp-metadata', updatedAt: 200 }),
+      'a-4': makeSession({ id: 'a-4', projectPath: '/data/hdsp-metadata', updatedAt: 100 }),
+      'b-1': makeSession({ id: 'b-1', projectPath: '/data/hdsp-ops', updatedAt: 900 }),
+      'b-2': makeSession({ id: 'b-2', projectPath: '/data/hdsp-ops', updatedAt: 800 }),
+      'b-3': makeSession({ id: 'b-3', projectPath: '/data/hdsp-ops', updatedAt: 700 }),
+      'b-4': makeSession({ id: 'b-4', projectPath: '/data/hdsp-ops', updatedAt: 600 }),
+    }
+    const tasks: Record<string, TaskSummary> = {
+      'tb-1': makeTask({ id: 'tb-1', projectPath: '/data/hdsp-ops', updatedAt: 950 }),
+    }
+
+    // Revealing a session in Project B expands ONLY Project B, not Project A.
+    const revealB = computeSessionRevealPlan({
+      sessionId: 'b-1',
+      sessionsById,
+      projects,
+      tasks,
+    })
+    expect(revealB).toEqual({
+      ok: true,
+      targetSessionId: 'b-1',
+      resolvedViaParent: false,
+      hostId: null,
+      expandCollapsedKeys: ['/data/hdsp-ops'],
+      expandParentIds: [],
+      showAllRowsKey: null,
+    })
+
+    // Revealing the oldest session in Project A does NOT trigger showAllRowsKey because Project B's
+    // sessions and tasks are not counted inside Project A's rows.
+    const revealA = computeSessionRevealPlan({
+      sessionId: 'a-4',
+      sessionsById,
+      projects,
+      tasks,
+    })
+    expect(revealA).toEqual({
+      ok: true,
+      targetSessionId: 'a-4',
+      resolvedViaParent: false,
+      hostId: null,
+      expandCollapsedKeys: ['/data/hdsp-metadata'],
+      expandParentIds: [],
+      showAllRowsKey: null,
+    })
+  })
+})
+
+describe('computeSessionRevealPlan with settled sessions (#3439)', () => {
+  it('excludes settled sessions from the 5-row active limit and expands expandedSettled when revealing a settled session', () => {
+    const project = makeProject({ path: '/workspace/alpha', name: 'Alpha' })
+    const sessionsById: Record<string, SessionSummary> = {
+      'a-1': makeSession({ id: 'a-1', updatedAt: 500 }),
+      'a-2': makeSession({ id: 'a-2', updatedAt: 400 }),
+      'a-3': makeSession({ id: 'a-3', updatedAt: 300 }),
+      'a-4': makeSession({ id: 'a-4', updatedAt: 200 }),
+      'a-5': makeSession({ id: 'a-5', updatedAt: 100 }),
+      'settled-1': makeSession({ id: 'settled-1', updatedAt: 600, settledAt: 1_000 }),
+      'settled-2': makeSession({ id: 'settled-2', updatedAt: 550, settledAt: 2_000 }),
+      'scratch-settled': makeSession({
+        id: 'scratch-settled',
+        projectPath: '/scratch/s1',
+        scratch: true,
+        updatedAt: 500,
+        settledAt: 3_000,
+      }),
+    }
+
+    // Active row #5 is not truncated because the 2 settled sessions do not count toward the 5-row limit.
+    const activePlan = computeSessionRevealPlan({
+      sessionId: 'a-5',
+      sessionsById,
+      projects: [project],
+    })
+    expect(activePlan).toEqual({
+      ok: true,
+      targetSessionId: 'a-5',
+      resolvedViaParent: false,
+      hostId: null,
+      expandCollapsedKeys: ['/workspace/alpha'],
+      expandParentIds: [],
+      showAllRowsKey: null,
+    })
+
+    // Revealing a settled project session expands the project's trailing settled section.
+    const settledPlan = computeSessionRevealPlan({
+      sessionId: 'settled-1',
+      sessionsById,
+      projects: [project],
+    })
+    expect(settledPlan).toEqual({
+      ok: true,
+      targetSessionId: 'settled-1',
+      resolvedViaParent: false,
+      hostId: null,
+      expandCollapsedKeys: ['/workspace/alpha'],
+      expandParentIds: [],
+      showAllRowsKey: null,
+      expandSettledKey: '/workspace/alpha',
+    })
+
+    const patch = applyRevealPlanToViewState(
+      {
+        collapsedProjects: { '/workspace/alpha': true },
+        expandedParents: {},
+        allRowsShown: {},
+        expandedSettled: {},
+      },
+      settledPlan as Extract<typeof settledPlan, { ok: true }>,
+    )
+    expect(patch).toEqual({
+      changed: true,
+      collapsedProjects: {},
+      expandedSettled: { '/workspace/alpha': true },
+    })
+
+    // Re-applying once already expanded is a no-op.
+    expect(
+      applyRevealPlanToViewState(
+        {
+          collapsedProjects: {},
+          expandedParents: {},
+          allRowsShown: {},
+          expandedSettled: { '/workspace/alpha': true },
+        },
+        settledPlan as Extract<typeof settledPlan, { ok: true }>,
+      ),
+    ).toEqual({ changed: false })
+
+    // Revealing a settled No-project session expands the No-project settled section.
+    const scratchPlan = computeSessionRevealPlan({
+      sessionId: 'scratch-settled',
+      sessionsById,
+      projects: [project],
+    })
+    expect(scratchPlan).toEqual({
+      ok: true,
+      targetSessionId: 'scratch-settled',
+      resolvedViaParent: false,
+      hostId: null,
+      expandCollapsedKeys: [noProjectGroupKey(null)],
+      expandParentIds: [],
+      showAllRowsKey: null,
+      expandSettledKey: noProjectGroupKey(null),
+    })
+
+    // Status filters hide settled sessions consistently.
+    expect(
+      computeSessionRevealPlan({
+        sessionId: 'settled-1',
+        sessionsById,
+        projects: [project],
+        sessionStatusFilters: ['unread'],
+      }),
+    ).toEqual({ ok: false, reason: 'status-filtered' })
   })
 })

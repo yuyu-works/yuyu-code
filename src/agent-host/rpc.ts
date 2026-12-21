@@ -113,6 +113,7 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'browser.bind',
   'browser.tabs',
   'browser.reportTabs',
+  'browser.bind',
   'devices.answerAccess',
   'surfaces.answerAccess',
   'computer.answerApp',

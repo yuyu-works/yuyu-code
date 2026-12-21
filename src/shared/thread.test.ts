@@ -14,6 +14,7 @@ import {
   failedAfterTurnEnd,
   failedTurnRetryContent,
   hasTrailingRetryableNotice,
+  isAttachment,
   isDiffHunk,
   isYuyuDividerEvent,
   isLatestLimitContinueNotice,
@@ -3041,5 +3042,26 @@ describe('isUsageExemptWorkflowContainer (#6560)', () => {
         children,
       ),
     ).toBe(false)
+  })
+})
+
+describe('isAttachment animated flag validation (#6688)', () => {
+  const base = {
+    id: 'att-1',
+    type: 'image' as const,
+    name: 'demo.gif',
+    uri: 'file:///tmp/demo.gif',
+    mimeType: 'image/gif',
+    size: 4096,
+    sent: 'linked' as const,
+    thumb: 'data:image/webp;base64,AAAA',
+    blob: 'a'.repeat(64),
+  }
+
+  it('accepts omitted animated or animated: true and rejects invalid values', () => {
+    expect(isAttachment(base)).toBe(true)
+    expect(isAttachment({ ...base, animated: true })).toBe(true)
+    expect(isAttachment({ ...base, animated: false })).toBe(false)
+    expect(isAttachment({ ...base, animated: 'true' })).toBe(false)
   })
 })

@@ -165,6 +165,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.sidebarActivityTime',
   'appearance.closeSidePanelWithLastTab',
   'appearance.sidebarPins',
+  'appearance.sidebarBots',
   'appearance.projectSort',
   'appearance.thisComputerName',
   'appearance.sidebarOrder',

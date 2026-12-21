@@ -94,8 +94,10 @@ import {
   RESUME_MS,
   RESUME_VERSION,
   SESSION_AUTHORIZED_ROOT_FEATURE,
+  SESSION_EXISTING_WORKTREE_FEATURE,
   SESSION_LIST_DELTA_FEATURE,
   SESSION_SCOPE_FEATURE,
+  SESSION_SETTLE_FEATURE,
   STANDBY_FEATURE,
   STRUCTURED_DIFF_FEATURE,
   TOOL_DIGESTS_FEATURE,
@@ -2297,6 +2299,8 @@ class DeviceSession {
         DEVICE_LIST_WATCH_FEATURE,
         SESSION_SCOPE_FEATURE,
         SESSION_AUTHORIZED_ROOT_FEATURE,
+        SESSION_EXISTING_WORKTREE_FEATURE,
+        SESSION_SETTLE_FEATURE,
         RESPONSE_STREAM_FEATURE,
         DATA_LANE_FEATURE,
         ...(this.livePortId && connection.supportsComputerLive ? [COMPUTER_LIVE_FEATURE] : []),
@@ -2620,11 +2624,34 @@ class DeviceSession {
     // A dispatched attach can commit without its reply reaching the initiator.
     // From here the original pairing can no longer be abandoned.
     if (method === 'account.attach') this.finishPairing()
-    const answer = await run(this.device.id, method, params).catch((): AdminAnswer => ({
-      error: { code: 'internal', message: t('remote.hostCouldNotAnswer') },
-    }))
-    if ('error' in answer) reply({ type: 'error', id, error: answer.error })
-    else reply({ type: 'response', id, result: answer.result })
+    const answer = await run(this.device.id, method, params).catch(
+      (error: unknown): AdminAnswer => {
+        const detail = (error instanceof Error ? error.message : String(error))
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 240)
+        this.server.options.log(
+          'warn',
+          `Device ${this.device.id}'s ${method} failed before answering: ${detail || 'unknown error'}`,
+        )
+        return {
+          error: { code: 'internal', message: t('remote.hostCouldNotAnswer') },
+        }
+      },
+    )
+    if ('error' in answer) {
+      const detail = (answer.error.log ?? answer.error.message)
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 240)
+      this.server.options.log(
+        'warn',
+        `Device ${this.device.id}'s ${method} failed (${answer.error.code}): ${detail}`,
+      )
+      reply({ type: 'error', id, error: onWire(answer.error) })
+    } else {
+      reply({ type: 'response', id, result: answer.result })
+    }
   }
 
   /** Puts the bytes of the uploads a request names in their places, then passes it on. */
