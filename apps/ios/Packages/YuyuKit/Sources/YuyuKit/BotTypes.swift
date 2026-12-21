@@ -75,6 +75,11 @@ public enum BotAvatarPreset: Hashable, Sendable, Codable {
     resolvedAnimal.rawValue
   }
 
+  /// Key in the `Yuyu` string catalog for this character's localized name in a set.
+  public func labelKey(in set: BotAvatarSet) -> String {
+    set == .blob ? "bot.avatar.plush.\(animalName)" : "bot.avatar.\(animalName)"
+  }
+
   /// 旧版宿主机（尚未升级 12 折纸预设前）可识别的旧预设 ID 映射。
   public var legacyRawValue: String {
     switch resolvedAnimal {
@@ -133,6 +138,12 @@ public enum BotAvatarPreset: Hashable, Sendable, Codable {
 public enum BotAvatarPalette: String, Codable, Hashable, Sendable, CaseIterable {
   case fox, slate, sage, indigo, amber, rose, cyan, plum
 
+  /// Key in the `Yuyu` string catalog for the palette group heading.
+  public static let groupLabelKey = "bot.avatar.palette"
+
+  /// Key in the `Yuyu` string catalog for this palette's accessible name.
+  public var labelKey: String { "bot.avatar.palettes.\(rawValue)" }
+
   public init(from decoder: any Decoder) throws {
     let value = try decoder.singleValueContainer().decode(String.self)
     self = BotAvatarPalette(rawValue: value) ?? .fox
@@ -142,11 +153,23 @@ public enum BotAvatarPalette: String, Codable, Hashable, Sendable, CaseIterable 
 /// The sets this app draws a preset in; each fills the twelve preset ids with its own cast.
 public enum BotAvatarSet: String, Hashable, Sendable, CaseIterable {
   case geo, blob
+
+  /// Key in the `Yuyu` string catalog for the set picker heading.
+  public static let groupLabelKey = "bot.avatar.set"
+
+  /// Key in the `Yuyu` string catalog for this set's name.
+  public var labelKey: String { "bot.avatar.sets.\(rawValue)" }
 }
 
 /// What a geometric monster can wear.
 public enum BotAvatarOutfit: String, Hashable, Sendable, CaseIterable {
   case none, glasses, phones, party, crown, bowtie
+
+  /// Key in the `Yuyu` string catalog for the outfit picker heading.
+  public static let groupLabelKey = "bot.avatar.outfit"
+
+  /// Key in the `Yuyu` string catalog for this outfit's name.
+  public var labelKey: String { "bot.avatar.outfits.\(rawValue)" }
 }
 
 /// Bot avatar descriptor: bundled origami preset, monogram tile, or custom uploaded image.

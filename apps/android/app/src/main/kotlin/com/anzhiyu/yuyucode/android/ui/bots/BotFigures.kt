@@ -113,6 +113,18 @@ internal fun Pair<String, String>.shown(): String = if (YuyuStrings.isChinese())
 fun BotAvatarPreset.displayLabel(set: BotAvatarSet = BotAvatarSet.GEO): String =
     BotFigureText.names[set.rawValue]?.get(animalName)?.shown() ?: animalName
 
+/** The palette's localized name, matching the desktop catalog. */
+fun BotAvatarPalette.displayLabel(): String =
+    BotFigureText.palettes[rawValue]?.shown() ?: rawValue
+
+/** The set's localized name, matching the desktop catalog. */
+fun BotAvatarSet.displayLabel(): String =
+    BotFigureText.sets[rawValue]?.shown() ?: rawValue
+
+/** The outfit's localized name, matching the desktop catalog. */
+fun BotAvatarOutfit.displayLabel(): String =
+    BotFigureText.outfits[rawValue]?.shown() ?: rawValue
+
 @Composable
 internal fun botMotionEnabled(): Boolean {
     val motionScale = rememberCoroutineScope().coroutineContext[MotionDurationScale]
