@@ -1,6 +1,10 @@
 import { createHash } from 'node:crypto'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { syncReleaseToCnb } from '../../tools/workflow/sync-cnb-release.mjs'
+
+afterEach(() => {
+  vi.useRealTimers()
+})
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -22,6 +26,15 @@ function stalledRequest(signal?: AbortSignal | null): Promise<Response> {
   })
 }
 
+function stallUntilTimeout(timeoutMs: number, signal?: AbortSignal | null): Promise<Response> {
+  // Advance only the fake timeout clock once the stalled request is in flight so real disk I/O
+  // on healthy attempts never races against a wall-clock timeout.
+  setImmediate(() => {
+    if (!signal?.aborted) vi.advanceTimersByTime(timeoutMs)
+  })
+  return stalledRequest(signal)
+}
+
 function makeAsset(name: string, payload: Buffer) {
   const sha256 = createHash('sha256').update(payload).digest('hex')
   return {
@@ -34,6 +47,7 @@ function makeAsset(name: string, payload: Buffer) {
 
 describe('syncReleaseToCnb upload timeouts and retries (#5355)', () => {
   it('aborts stalled PUT uploads, backs off exponentially, re-requests a fresh presigned URL, and recovers on retry', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const payload = Buffer.from('kettu-dmg-binary-payload-'.repeat(8))
     const asset = makeAsset('Kettu-0.1.65-arm64.dmg', payload)
     const backoffDelays: number[] = []
@@ -97,7 +111,7 @@ describe('syncReleaseToCnb upload timeouts and retries (#5355)', () => {
             },
             { once: true },
           )
-          return stalledRequest(init?.signal)
+          return stallUntilTimeout(30, init?.signal)
         }
         return new Response('', { status: 200 })
       }
@@ -162,6 +176,7 @@ describe('syncReleaseToCnb upload timeouts and retries (#5355)', () => {
   })
 
   it('fails with a TimeoutError after maxAttempts stalled uploads without publishing the draft release', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const payload = Buffer.from('stalled-asset-payload')
     const asset = makeAsset('Kettu-0.1.65-arm64-mac.zip', payload)
     const backoffDelays: number[] = []
@@ -208,6 +223,9 @@ describe('syncReleaseToCnb upload timeouts and retries (#5355)', () => {
       if (url.startsWith('https://cos.cnb.test/upload/') && method === 'PUT') {
         putAttempts++
         // Intentionally never resolves even if a transport ignores AbortSignal.
+        setImmediate(() => {
+          vi.advanceTimersByTime(25)
+        })
         return new Promise<Response>(() => {})
       }
       if (method === 'PATCH') {
@@ -245,6 +263,7 @@ describe('syncReleaseToCnb upload timeouts and retries (#5355)', () => {
   })
 
   it('retries stalled API and asset download requests on timeout and succeeds once recovered', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const payload = Buffer.from('download-recovery-payload')
     const asset = makeAsset('latest-mac.yml', payload)
     let ghReleaseCalls = 0
@@ -256,7 +275,7 @@ describe('syncReleaseToCnb upload timeouts and retries (#5355)', () => {
 
       if (url === 'https://api.github.test/repos/KettuAI/Kettu/releases/tags/v0.1.65') {
         ghReleaseCalls++
-        if (ghReleaseCalls === 1) return stalledRequest(init?.signal)
+        if (ghReleaseCalls === 1) return stallUntilTimeout(25, init?.signal)
         return jsonResponse({
           tag_name: 'v0.1.65',
           target_commitish: 'main',
@@ -270,7 +289,7 @@ describe('syncReleaseToCnb upload timeouts and retries (#5355)', () => {
       }
       if (url === asset.url) {
         downloadCalls++
-        if (downloadCalls === 1) return stalledRequest(init?.signal)
+        if (downloadCalls === 1) return stallUntilTimeout(25, init?.signal)
         return new Response(payload, { status: 200 })
       }
       if (url === 'https://api.cnb.test/kettu/mirror/-/releases/tags/v0.1.65') {

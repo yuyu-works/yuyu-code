@@ -298,9 +298,11 @@ describe('dsh full-access permission upgrades', () => {
     connection.register(opened.sessionId, makeTarget('user'))
     connection.register('sub-1', makeTarget('subagent'))
 
-    // 启动进程并派发回合（read-only 模式下启动）。
+    // Start the process and dispatch a turn in read-only mode.
     const running = connection.prompt(opened.sessionId, [{ type: 'text', text: 'do edits' }])
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    await vi.waitFor(() => {
+      expect(proc.received.some((m) => m.method === 'session/prompt')).toBe(true)
+    })
     proc.notify('subagent.started', {
       parentSessionId: opened.sessionId,
       childSessionId: 'sub-1',
@@ -601,7 +603,9 @@ describe('dsh static model provider temporary --patch', () => {
     expect(opened.config.some((o) => o.category === 'thought_level')).toBe(false)
 
     const turn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'hello' }])
-    await new Promise((resolve) => setTimeout(resolve, 25))
+    await vi.waitFor(() => {
+      expect(proc.received.some((m) => m.method === 'session/prompt')).toBe(true)
+    })
 
     expect(capturedArgs).toContain('--profile')
     expect(capturedArgs).toContain('sdk')
@@ -1213,7 +1217,9 @@ describe('dsh slash commands, skills, and session/query routing', () => {
 
     // Start the process with a normal prompt, then receive a runtime skill-catalog event.
     const turn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'hello' }])
-    await new Promise((resolve) => setTimeout(resolve, 25))
+    await vi.waitFor(() => {
+      expect(proc.received.some((m) => m.method === 'session/prompt')).toBe(true)
+    })
     proc.notify('session.event', {
       sessionId: opened.sessionId,
       event: {
@@ -1454,10 +1460,13 @@ describe('dsh slash commands, skills, and session/query routing', () => {
     })
 
     // 5. Turn-starting /plan <message> waits for session.query.completed without duplicating "Plan mode on.".
+    const planSeq = cmdSeq + 1
     const planTurn = connection.prompt(opened.sessionId, [
       { type: 'text', text: '/plan design API' },
     ])
-    await new Promise((resolve) => setTimeout(resolve, 25))
+    await vi.waitFor(() => {
+      expect(cmdSeq).toBe(planSeq)
+    })
     proc.notify('session.event', {
       sessionId: opened.sessionId,
       event: { type: 'turn/start', seq: 10, time: 10, data: { turn: 1 } },
@@ -1504,8 +1513,9 @@ describe('dsh slash commands, skills, and session/query routing', () => {
     const skillTurn = connection.prompt(opened.sessionId, [
       { type: 'text', text: '/deploy staging' },
     ])
-    await new Promise((resolve) => setTimeout(resolve, 25))
-    expect(proc.received.at(-1)?.method).toBe('session/prompt')
+    await vi.waitFor(() => {
+      expect(proc.received.at(-1)?.method).toBe('session/prompt')
+    })
     proc.notify('session.event', {
       sessionId: opened.sessionId,
       event: {
@@ -2029,7 +2039,9 @@ describe('dsh process lifecycle races (#6336)', () => {
       expect(await resumedPrompt).toEqual({ stopReason: 'cancelled', tokens: null, models: [] })
 
       releaseResume()
-      await new Promise((resolve) => setTimeout(resolve, 20))
+      await vi.waitFor(() =>
+        expect(procs[1]!.received.filter((m) => m.method === 'session/query')).toHaveLength(2),
+      )
       expect(procs).toHaveLength(2)
       expect(procs[1]!.received.filter((m) => m.method === 'session/prompt')).toEqual([])
 
