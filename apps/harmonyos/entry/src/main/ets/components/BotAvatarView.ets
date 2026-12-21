@@ -427,7 +427,8 @@ export struct BotFigureCanvas {
     this.motion = next;
     this.motionGen++;
     this.stopHopTimer();
-    // Settle what moved before; a step already on its way back ends at rest by itself.
+    // Settle what moved before, the endless loops included; a step already on its way back ends at
+    // rest by itself.
     this.getUIContext().animateTo({ duration: 0 }, (): void => {
       this.lift = 0;
       this.tilt = 0;
@@ -436,9 +437,9 @@ export struct BotFigureCanvas {
     const gen = this.motionGen;
     if (next === 'float') {
       // Avatars side by side would otherwise float in step.
-      this.startFloat(gen, Math.floor(Math.random() * 1200));
+      this.startFloat(Math.floor(Math.random() * 1200));
     } else if (next === 'sway') {
-      this.startSway(gen, 2.5);
+      this.startSway(gen);
     } else if (next === 'hop') {
       this.startHop(gen);
     } else if (next === 'bounce') {
@@ -450,38 +451,38 @@ export struct BotFigureCanvas {
     return this.alive && gen === this.motionGen;
   }
 
-  private startFloat(gen: number, delay: number): void {
-    const ui = this.getUIContext();
-    ui.animateTo({
+  // Float and sway loop in ArkUI itself. A loop that restarts from onFinish would spin with no
+  // pause where animations are turned off, since each step then ends, and calls back, at once.
+  private startFloat(delay: number): void {
+    this.getUIContext().animateTo({
       duration: 1800,
       delay: delay,
       curve: Curve.EaseInOut,
-      onFinish: (): void => {
-        if (!this.moving(gen)) return;
-        ui.animateTo({
-          duration: 1800,
-          curve: Curve.EaseInOut,
-          onFinish: (): void => {
-            if (this.moving(gen)) this.startFloat(gen, 0);
-          },
-        }, (): void => {
-          this.lift = 0;
-        });
-      },
+      iterations: -1,
+      playMode: PlayMode.Alternate,
     }, (): void => {
       this.lift = 0.014;
     });
   }
 
-  private startSway(gen: number, to: number): void {
-    this.getUIContext().animateTo({
-      duration: 550,
+  private startSway(gen: number): void {
+    const ui = this.getUIContext();
+    ui.animateTo({
+      duration: 275,
       curve: Curve.EaseInOut,
       onFinish: (): void => {
-        if (this.moving(gen)) this.startSway(gen, -to);
+        if (!this.moving(gen)) return;
+        ui.animateTo({
+          duration: 550,
+          curve: Curve.EaseInOut,
+          iterations: -1,
+          playMode: PlayMode.Alternate,
+        }, (): void => {
+          this.tilt = -2.5;
+        });
       },
     }, (): void => {
-      this.tilt = to;
+      this.tilt = 2.5;
     });
   }
 
