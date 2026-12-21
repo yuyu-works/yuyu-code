@@ -91,6 +91,7 @@ export class HostSessions {
       update.diagnosticsStatus !== undefined || update.updateStatus !== undefined ||
       update.hostLoad !== undefined || update.pluginsChanged === true ||
       update.installedPlugins !== undefined || update.richAgentChanged !== undefined ||
+      update.agentSignInLink !== undefined ||
       update.hostEnvironment !== undefined || update.memoryChanged === true ||
       update.pairingEvent !== undefined || update.sharingStatus !== undefined ||
       update.agentInboxEvent !== undefined || update.hostEvent !== undefined) {

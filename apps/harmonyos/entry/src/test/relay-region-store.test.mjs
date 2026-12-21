@@ -81,7 +81,7 @@ function setup() {
   const verify = async signed => f.lists.get(signed.payload) ?? null;
   f.verify = verify;
   const overrides = {
-    verifySignedRegionList: signed => f.verify(signed),
+    verifySignedRegionList: (signed, mainArg, keysArg, kindArg) => f.verify(signed, mainArg, keysArg, kindArg),
     verifyRdSponsors: signed => f.verifySponsors(signed),
     relayHostId: key => {
       const pending = f.identifyHost(key);
@@ -2140,3 +2140,129 @@ for (const via of ['mirror', 'forwarded list']) {
     assert.equal(f.listRequests().at(-1).options.header['If-None-Match'], undefined);
   });
 }
+
+test('RelayRegionStore verifies signed Pro sponsor pools, isolates mirrors and host catalogs, and clears pool on sign-out', async () => {
+  const f = setup();
+  const crypto = kit.currentCryptoPrimitives();
+  const pair = await crypto.generateEd25519KeyPair();
+  const testKeys = { test: kit.encodeBase64Url(pair.publicKey) };
+  const pin = kit.encodeBase64Url(new Uint8Array(32).fill(5));
+  const encode = body => kit.encodeBase64Url(kit.utf8Encode(JSON.stringify(body)));
+  const signSponsors = async (serial, entries) => {
+    const payload = encode({
+      v: 1,
+      serial,
+      issuedAt: 1763300000000,
+      regions: entries.map(e => ({
+        id: e.id,
+        name: e.id,
+        url: e.origin,
+        pin,
+        state: 'active',
+        group: 'community',
+        operator: 'sponsor',
+        ...(e.pool !== undefined ? { pool: e.pool } : {}),
+        ...(e.pro !== undefined ? { pro: e.pro } : {}),
+      })),
+    });
+    const signature = kit.encodeBase64Url(
+      await crypto.ed25519Sign(pair.seed, kit.utf8Encode(kit.SPONSOR_LIST_CONTEXT + payload)),
+    );
+    return { key: 'test', payload, signature };
+  };
+
+  const baseVerify = f.verify;
+  f.verifySponsors = async signed => kit.verifyRdSponsors(signed, main, testKeys);
+  f.verify = async (signed, mainArg, _keysArg, kindArg) => {
+    if (kindArg === 'sponsors') {
+      return kit.verifySignedRegionList(signed, mainArg, testKeys, 'sponsors');
+    }
+    return baseVerify(signed);
+  };
+
+  const premOrigin = 'https://203.0.113.31:7443';
+  const ordOrigin = 'https://203.0.113.32:7443';
+  const proSponsors = await signSponsors(10, [
+    { id: 's-prem', origin: premOrigin, pool: 'premium', pro: true },
+    { id: 's-ord', origin: ordOrigin, pool: 'sponsor', pro: true },
+  ]);
+  f.answer = { ...f.signed(1, [region('hk'), region('primary', { origin: main })]), sponsors: proSponsors };
+  await f.start();
+
+  // Authenticated main request carries Bearer relay token and adopts Pro pools.
+  assert.equal(f.listRequests()[0].options.header.Authorization, 'Bearer fixture-relay-token');
+  assert.equal(f.store.proPool(premOrigin), 'premium');
+  assert.equal(f.store.proPool(ordOrigin), 'sponsor');
+  assert.equal(f.store.isSponsorOrigin(premOrigin), true);
+  assert.equal(f.store.proPool(main), undefined);
+
+  // Tampered sponsor signature is rejected whole while valid official catalog still updates.
+  const tamperedSponsors = {
+    ...proSponsors,
+    signature: (proSponsors.signature[0] === 'A' ? 'B' : 'A') + proSponsors.signature.slice(1),
+  };
+  f.answer = { ...f.signed(2, [region('sh'), region('primary', { origin: main })]), sponsors: tamperedSponsors };
+  f.etag = '"v2"';
+  await f.store.refreshList();
+  assert.equal(f.store.signedList().payload, f.answer.payload);
+  assert.equal(f.store.verifiedSponsorList().serial, 10);
+  // ETag was not kept after a bad sponsors payload so the next read re-fetches cleanly.
+  assert.equal(f.store.etag, null);
+
+  // Host-forwarded relay.sponsors with another plan at the same serial never overrides local proPool.
+  const otherPlanSponsors = await signSponsors(10, [
+    { id: 's-prem', origin: premOrigin, pool: 'sponsor', pro: true },
+    { id: 's-ord', origin: ordOrigin, pool: 'premium', pro: true },
+  ]);
+  await f.store.adoptHostSponsors({ type: 'relay.sponsors', list: otherPlanSponsors, regions: [] });
+  assert.equal(f.store.proPool(premOrigin), 'premium');
+  assert.equal(f.store.proPool(ordOrigin), 'sponsor');
+
+  // Sign-out / account change drops proPool without losing sponsor nodes and clears ETag.
+  f.account.sessionGeneration++;
+  f.account.state.status = 'signedOut';
+  f.store.accountChanged();
+  assert.equal(f.store.proPool(premOrigin), undefined);
+  assert.equal(f.store.proPool(ordOrigin), undefined);
+  assert.equal(f.store.verifiedSponsorList().regions.length, 2);
+
+  // Mirror fallback (unauthenticated) strips proPool and never sends Authorization.
+  f.account.state.status = 'signedIn';
+  const mirrorSponsors = await signSponsors(11, [
+    { id: 's-prem', origin: premOrigin, pool: 'premium', pro: true },
+    { id: 's-ord', origin: ordOrigin, pool: 'sponsor', pro: true },
+  ]);
+  f.answer = { ...f.signed(3, [region('sh'), region('primary', { origin: main })]), sponsors: mirrorSponsors };
+  const normalRespond = f.respond;
+  f.respond = async (url, opts) => url === main + '/v1/regions'
+    ? { responseCode: 503 }
+    : normalRespond(url, opts);
+  await f.store.refreshList();
+  f.respond = normalRespond;
+  const mirrorReq = f.listRequests().at(-1);
+  assert.notEqual(mirrorReq.url, main + '/v1/regions');
+  assert.equal(mirrorReq.options.header.Authorization, undefined);
+  assert.equal(f.store.verifiedSponsorList().serial, 11);
+  assert.equal(f.store.proPool(premOrigin), undefined);
+  assert.equal(f.store.proPool(ordOrigin), undefined);
+
+  // Non-Pro catalog (pro: false) leaves proPool undefined even from authenticated main.
+  const freeSponsors = await signSponsors(12, [
+    { id: 's-prem', origin: premOrigin, pool: 'premium', pro: false },
+    { id: 's-ord', origin: ordOrigin, pool: 'sponsor', pro: false },
+  ]);
+  f.answer = { ...f.signed(4, [region('sh'), region('primary', { origin: main })]), sponsors: freeSponsors };
+  f.etag = '"v4"';
+  await f.store.refreshList();
+  assert.equal(f.store.verifiedSponsorList().serial, 12);
+  // Legacy catalog without a sponsors field continues working unchanged.
+  f.answer = f.signed(5, [region('sh'), region('primary', { origin: main })]);
+  f.etag = '"v5"';
+  await f.store.refreshList();
+  assert.equal(f.store.signedList().payload, f.answer.payload);
+  assert.equal(f.store.proPool(premOrigin), undefined);
+  f.store.setPreference({ kind: 'official', id: 'sh' });
+  const pickedTarget = f.store.resolveTargets({ id: 'host-picked', urls: [main, region('sh').origin] })
+    .find(t => t.origin === region('sh').origin);
+  assert.equal(pickedTarget?.isPicked, true);
+});

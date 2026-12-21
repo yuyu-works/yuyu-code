@@ -6975,6 +6975,7 @@ export class AcpConnection implements AgentConnection {
           ),
           description: message,
           after: agentEntryBefore(ctx.thread),
+          noticeCopy: { kind: 'antigravity_full_access_failed', full },
         })
         target.apply(out)
       }

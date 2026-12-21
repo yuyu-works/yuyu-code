@@ -129,13 +129,13 @@ private struct SshTargetChip: View {
           .lineLimit(1)
       }
       if let jump = target.jumpAlias, !jump.isEmpty {
-        Text(verbatim: "via \(jump)")
+        Text("via \(jump)")
           .font(Typography.mono(10.5, relativeTo: .caption2))
           .foregroundStyle(Palette.ink3)
           .lineLimit(1)
       }
       if isProd {
-        Text(verbatim: "PROD")
+        Text("PROD", tableName: "Yuyu")
           .font(Typography.scaled(9.5, .bold, relativeTo: .caption2))
           .foregroundStyle(Palette.danger)
       }
@@ -515,7 +515,7 @@ private struct SshAccessHeaderView: View {
             KindTag(Text(verbatim: group))
           }
           if entry.hasProduction {
-            Pill(Text(verbatim: "PROD"), tone: .bad)
+            Pill(Text("PROD", tableName: "Yuyu"), tone: .bad)
           }
         }
         Text("\(entry.targets.count) servers on \(hostName)")
@@ -636,14 +636,14 @@ struct SshAccessLine: View {
                   .lineLimit(1)
               }
               if let jump = target.jumpAlias, !jump.isEmpty {
-                Text(verbatim: "via \(jump)")
+                Text("via \(jump)")
                   .font(Typography.mono(11, relativeTo: .caption2))
                   .foregroundStyle(Palette.threadFaint)
                   .lineLimit(1)
               }
               Spacer(minLength: 4)
               if target.tier == .production {
-                Text(verbatim: "PROD")
+                Text("PROD", tableName: "Yuyu")
                   .font(Typography.scaled(10, .bold, relativeTo: .caption2))
                   .foregroundStyle(Palette.danger)
               }
@@ -831,7 +831,7 @@ private struct SshExecHeaderView: View {
         if entry.isHighRisk || entry.hasProduction || entry.fullAccessOverride {
           WrapLayout(spacing: 5, lineSpacing: 5) {
             if entry.isHighRisk { Pill("High risk", tone: .bad) }
-            if entry.hasProduction { Pill(Text(verbatim: "PROD"), tone: .bad) }
+            if entry.hasProduction { Pill(Text("PROD", tableName: "Yuyu"), tone: .bad) }
             if entry.fullAccessOverride { Pill("Full Access guard", tone: .warn) }
           }
         }
@@ -1346,7 +1346,7 @@ struct SshAccessDock<Trail: View>: View {
               KindTag(Text(verbatim: group))
             }
             if entry.hasProduction {
-              Pill(Text(verbatim: "PROD"), tone: .bad)
+              Pill(Text("PROD", tableName: "Yuyu"), tone: .bad)
             }
           }
 
@@ -1475,7 +1475,7 @@ struct SshExecDock<Trail: View>: View {
           if entry.isHighRisk || entry.hasProduction || entry.fullAccessOverride {
             WrapLayout(spacing: 5, lineSpacing: 5) {
               if entry.isHighRisk { Pill("High risk", tone: .bad) }
-              if entry.hasProduction { Pill(Text(verbatim: "PROD"), tone: .bad) }
+              if entry.hasProduction { Pill(Text("PROD", tableName: "Yuyu"), tone: .bad) }
               if entry.fullAccessOverride { Pill("Full Access guard", tone: .warn) }
             }
           }

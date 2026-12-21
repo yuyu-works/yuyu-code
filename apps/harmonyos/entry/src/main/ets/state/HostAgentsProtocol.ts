@@ -4,6 +4,7 @@
 import type {
   AgentAccountInfo,
   AgentApiKeyInfo,
+  AgentAuthMethod,
   AgentCliInfo,
   AgentInstallMethod,
   AgentPackageInfo,
@@ -177,6 +178,33 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
     }
   }
 
+  const authMethods: AgentAuthMethod[] = [];
+  if (Array.isArray(o.authMethods)) {
+    for (let i = 0; i < o.authMethods.length; i++) {
+      const m = obj(o.authMethods[i]);
+      if (m === undefined) continue;
+      const mid = optStr(m.id);
+      const mtype = optStr(m.type);
+      if (mid === undefined || mtype === undefined) continue;
+      authMethods.push({
+        id: mid,
+        type: mtype,
+        delegated: m.delegated === true,
+        name: optStr(m.name),
+        description: optStr(m.description),
+        command: optStr(m.command),
+      });
+    }
+  }
+
+  const rawSignIn = optStr(o.signIn);
+  const signIn: 'unknown' | 'signed-in' | 'required' | 'expired' | undefined =
+    rawSignIn === 'unknown' || rawSignIn === 'signed-in' || rawSignIn === 'required' || rawSignIn === 'expired'
+      ? rawSignIn
+      : undefined;
+  const credentialExpired = typeof o.credentialExpired === 'boolean' ? o.credentialExpired : undefined;
+  const officialDisabled = typeof o.officialDisabled === 'boolean' ? o.officialDisabled : undefined;
+
   const task: AgentTaskInfo | undefined = taskObj !== undefined ? {
     id: optStr(taskObj.id) ?? id,
     kind: str(taskObj.kind) || 'install',
@@ -197,6 +225,7 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
   return {
     id,
     name: str(o.name) || id,
+    harnessId: optStr(o.harnessId),
     harnessName: optStr(o.harnessName),
     kind: str(o.kind) || (o.custom === true ? 'custom' : 'builtin'),
     available,
@@ -212,6 +241,10 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
     pkg,
     apiKey: parseApiKey(o.apiKey),
     account: parseAccount(o.account),
+    signIn,
+    credentialExpired,
+    officialDisabled,
+    authMethods,
     providers,
     installMethods,
     task,
@@ -220,7 +253,7 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
     skippedVersion: optStr(o.skippedVersion) ?? pkg?.skippedVersion,
     supportsUninstall: bool(o.supportsUninstall, pkg?.installed === true || o.custom === true),
     supportsApiKey: bool(o.supportsApiKey, o.apiKey !== undefined),
-    supportsLogout: bool(o.supportsLogout, o.account !== undefined),
+    supportsLogout: bool(o.supportsLogout, typeof o.canLogout === 'boolean' ? o.canLogout : o.account !== undefined),
     supportsClaudeSettings: typeof o.supportsClaudeSettings === 'boolean' ? o.supportsClaudeSettings : id === 'claude',
     supportsAutoCompact: typeof o.supportsAutoCompact === 'boolean' ? o.supportsAutoCompact : undefined,
     error: optStr(o.error) ?? task?.message,
