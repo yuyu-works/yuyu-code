@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -512,15 +513,11 @@ private fun BotDirectoryCard(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                // The handle gives way first, so the name stays readable beside the badge.
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
+                    val name: @Composable RowScope.() -> Unit = {
                         Text(
                             text = bot.name,
                             style = YuyuType.rowTitle.copy(fontWeight = FontWeight.SemiBold),
@@ -529,9 +526,21 @@ private fun BotDirectoryCard(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
-                        if (item.isPersonalAgent) {
-                            PersonalAgentBadgePill()
+                    }
+                    // The handle gives way first beside a badge, so the name stays readable.
+                    val handleGivesWay = item.hostState.supportsPersonalAgent
+                    if (handleGivesWay) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            name()
+                            if (item.isPersonalAgent) {
+                                PersonalAgentBadgePill()
+                            }
                         }
+                    } else {
+                        name()
                     }
                     if (bot.handle.isNotBlank()) {
                         Text(
@@ -539,8 +548,8 @@ private fun BotDirectoryCard(
                             style = YuyuType.tag.copy(fontFamily = YuyuMonoFont),
                             color = colors.ink3,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
+                            overflow = if (handleGivesWay) TextOverflow.Ellipsis else TextOverflow.Clip,
+                            modifier = if (handleGivesWay) Modifier.weight(1f, fill = false) else Modifier,
                         )
                     }
                 }

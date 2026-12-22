@@ -493,7 +493,9 @@ fun ArtifactViewerScreen(
             val isHostOffline = rpcCode == "host_offline" ||
                 (!proxyHostId.isNullOrBlank() &&
                     (rawMsg.contains("offline", ignoreCase = true) || rawMsg.contains("unavailable", ignoreCase = true)))
-            errorText = if (isHostOffline) {
+            errorText = if (!supportsProxyParams) {
+                e.message ?: YuyuStrings.t("Could not open this artifact")
+            } else if (isHostOffline) {
                 val metaParts = listOfNotNull(
                     sourceTitle?.takeIf { it.isNotBlank() },
                     sourceArtifactType?.takeIf { it.isNotBlank() }?.let {
@@ -734,6 +736,11 @@ fun ArtifactViewerScreen(
             exporting = exporting,
             moreMenuExpanded = moreMenuExpanded,
             isReadOnlyProxy = isReadOnlyProxy,
+            canForward = canForwardArtifact(
+                supportsPersonalAgent = hostUi.supportsPersonalAgent,
+                isOpen = payload != null && payload !is ViewerPayload.Unreadable,
+                isDeleted = summary?.deletedAt != null,
+            ),
             onBack = onBack,
             onOpenVersions = { activeSheet = ViewerSheetKind.VERSIONS },
             onToggleDesktopView = {
@@ -1129,6 +1136,7 @@ private fun ArtifactViewerTopBar(
     exporting: Boolean,
     moreMenuExpanded: Boolean,
     isReadOnlyProxy: Boolean = false,
+    canForward: Boolean = false,
     onBack: () -> Unit,
     onOpenVersions: () -> Unit,
     onToggleDesktopView: () -> Unit,
@@ -1258,11 +1266,11 @@ private fun ArtifactViewerTopBar(
                     }
                 }
 
-                if (payload != null && payload !is ViewerPayload.Unreadable) {
+                if (canForward) {
                     ViewerBarButton(
                         icon = YuyuIcon.Airdrop,
                         active = activeSheet == ViewerSheetKind.FORWARD,
-                        contentDescription = YuyuStrings.t("Forward"),
+                        contentDescription = YuyuStrings.t("Forward (assistant)"),
                         onClick = onOpenForward,
                     )
                 }
@@ -1361,7 +1369,7 @@ private fun ArtifactViewerTopBar(
                             },
                         )
                     }
-                    if (!isDeleted && payload != null && payload !is ViewerPayload.Unreadable) {
+                    if (canForward) {
                         DropdownMenuItem(
                             text = {
                                 Row(

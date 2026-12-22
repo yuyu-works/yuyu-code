@@ -458,13 +458,12 @@ private fun ShareSheetScreen(
         key(host.id) { host to host.state.collectAsState().value }
     }
     val onlineHostStates = hostStates.filter { (host, _) -> host.isOnline }
-    val offlineHostNames = hostStates
-        .filter { (host, state) -> !host.isOnline && !state.isConnecting }
-        .map { (_, state) -> state.name }
-
     val personalSegmentVisible = remember(hostStates) {
         shouldShowPersonalAgentShareSegment(hostStates.map { it.second })
     }
+    val offlineHostNames = hostStates
+        .filter { (host, state) -> !host.isOnline && !(personalSegmentVisible && state.isConnecting) }
+        .map { (_, state) -> state.name }
     val botTargets = remember(hostStates) {
         resolveShareBotTargets(hostStates.map { (host, st) -> st to host.isOnline })
     }
@@ -616,32 +615,43 @@ private fun ShareSheetScreen(
                     .background(colors.lineStrong),
             )
         }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = YuyuStrings.t("Cancel"),
-                style = YuyuType.body,
-                color = colors.control,
+        if (personalSegmentVisible) {
+            Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(enabled = !submitting, onClick = onCancel)
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
-            )
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = YuyuStrings.t("Cancel"),
+                    style = YuyuType.body,
+                    color = colors.control,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(enabled = !submitting, onClick = onCancel)
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                )
+                Text(
+                    text = YuyuStrings.t("Share to Kettu"),
+                    style = YuyuType.navTitle,
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 8.dp),
+                )
+                Spacer(Modifier.size(width = 36.dp, height = 1.dp))
+            }
+        } else {
             Text(
                 text = YuyuStrings.t("Share to Kettu"),
                 style = YuyuType.navTitle,
                 color = colors.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 8.dp),
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
             )
-            Spacer(Modifier.size(width = 36.dp, height = 1.dp))
         }
 
         Column(
@@ -666,15 +676,18 @@ private fun ShareSheetScreen(
                     )
                 }
             }
-            YuyuSegmentedControl(
-                options = segmentOptions,
-                selected = selectedSegment,
-                onSelect = {
-                    submitError = null
-                    selectedSegment = it
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
+            val segments: @Composable () -> Unit = {
+                YuyuSegmentedControl(
+                    options = segmentOptions,
+                    selected = selectedSegment,
+                    onSelect = {
+                        submitError = null
+                        selectedSegment = it
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (personalSegmentVisible) segments()
 
             // Personal Agent / Bot horizontal chip selector (v2 mockup 21-phone-share)
             if (selectedSegment == ShareTargetSegment.PERSONAL_AGENT) {
@@ -930,6 +943,8 @@ private fun ShareSheetScreen(
                 )
             }
 
+            if (!personalSegmentVisible) segments()
+
             // Connection line in Personal Agent mode. Handing over works either way: it waits in the local outbox.
             if (selectedSegment == ShareTargetSegment.PERSONAL_AGENT && selectedBot != null && !selectedBot.hostOnline) {
                 val connecting = selectedBot.hostConnecting
@@ -993,7 +1008,7 @@ private fun ShareSheetScreen(
                             text = when {
                                 appState.hosts.isEmpty() ->
                                     YuyuStrings.t("Open Kettu and add a computer first, then share to one of its sessions.")
-                                hostStates.any { (_, state) -> state.isConnecting } ->
+                                personalSegmentVisible && hostStates.any { (_, state) -> state.isConnecting } ->
                                     YuyuStrings.t("Connecting to your computer…")
                                 else -> YuyuStrings.t("No computers are online right now. Come back when one is connected.")
                             },
@@ -1287,7 +1302,7 @@ private fun ShareSheetScreen(
                     modifier = Modifier.weight(1f),
                 )
                 YuyuButton(
-                    text = if (submitting) YuyuStrings.t("Sending…") else YuyuStrings.t("Hand over"),
+                    text = if (submitting) YuyuStrings.t("Sending… (assistant)") else YuyuStrings.t("Hand over"),
                     style = YuyuButtonStyle.Primary,
                     enabled = canSubmit,
                     onClick = {

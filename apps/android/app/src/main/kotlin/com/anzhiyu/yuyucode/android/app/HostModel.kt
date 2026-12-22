@@ -4065,6 +4065,13 @@ class HostModel(
         }
     }
 
+    private fun botRequestError(error: Throwable): String? =
+        if (_state.value.supportsPersonalAgent) {
+            com.anzhiyu.yuyucode.android.ui.bots.localizePersonalAgentError(error, YuyuStrings.t("Action failed"))
+        } else {
+            error.message
+        }
+
     /** Retries an offline pending or failed Bot dispatch request. */
     fun retryPendingBotRequest(requestId: String) {
         scope.launch {
@@ -4073,14 +4080,7 @@ class HostModel(
                 hostCache.apply(HostEventMessage.BotRequestUpdated(updated))
                 publishCache()
                 persistLists()
-            }.onFailure {
-                reportActionError(
-                    com.anzhiyu.yuyucode.android.ui.bots.localizePersonalAgentError(
-                        it,
-                        YuyuStrings.t("Action failed"),
-                    ),
-                )
-            }
+            }.onFailure { reportActionError(botRequestError(it)) }
         }
     }
 
@@ -4092,14 +4092,7 @@ class HostModel(
                 hostCache.apply(HostEventMessage.BotRequestUpdated(updated))
                 publishCache()
                 persistLists()
-            }.onFailure {
-                reportActionError(
-                    com.anzhiyu.yuyucode.android.ui.bots.localizePersonalAgentError(
-                        it,
-                        YuyuStrings.t("Action failed"),
-                    ),
-                )
-            }
+            }.onFailure { reportActionError(botRequestError(it)) }
         }
     }
 

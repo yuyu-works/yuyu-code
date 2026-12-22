@@ -361,7 +361,7 @@ class AppModel(val context: Context) {
             }
         },
         onDelivered = { item, _ ->
-            showToast(YuyuStrings.tf("Sent to %@", item.botName))
+            showToast(YuyuStrings.tf("Handed over to %@", item.botName))
         },
         onFailed = { item, reason ->
             showToast(YuyuStrings.tf("Couldn't send to %@: %@", item.botName, reason))

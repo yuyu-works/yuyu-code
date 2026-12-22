@@ -567,4 +567,12 @@ class ArtifactExportTest {
         assertEquals(listOf(ArtifactExportFormat.PDF), forwardFormatsForKind(ArtifactKind.WEB))
         assertEquals(listOf(ArtifactExportFormat.PDF), forwardFormatsForKind(ArtifactKind.CANVAS))
     }
+
+    @Test
+    fun forwardingNeedsAComputerWithAPersonalAgent() {
+        assertTrue(canForwardArtifact(supportsPersonalAgent = true, isOpen = true, isDeleted = false))
+        assertFalse(canForwardArtifact(supportsPersonalAgent = false, isOpen = true, isDeleted = false))
+        assertFalse(canForwardArtifact(supportsPersonalAgent = true, isOpen = false, isDeleted = false))
+        assertFalse(canForwardArtifact(supportsPersonalAgent = true, isOpen = true, isDeleted = true))
+    }
 }

@@ -43,6 +43,10 @@ internal fun exportFormatsForKind(kind: ArtifactKind): List<ArtifactExportFormat
     ArtifactKind.WEB, ArtifactKind.CANVAS -> listOf(ArtifactExportFormat.PDF)
 }
 
+/** Forwarding came with the personal agent: a computer without it keeps the viewer it had. */
+internal fun canForwardArtifact(supportsPersonalAgent: Boolean, isOpen: Boolean, isDeleted: Boolean): Boolean =
+    supportsPersonalAgent && isOpen && !isDeleted
+
 /**
  * Returns system-share forwarding formats for an artifact kind, including PDF for typed documents
  * and slide decks so phones can forward a universally readable file to messaging apps.

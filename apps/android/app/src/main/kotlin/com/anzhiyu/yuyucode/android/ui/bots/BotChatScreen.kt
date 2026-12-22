@@ -668,11 +668,14 @@ fun BotChatScreen(
     }
     val preSessionState by botComposer.state.collectAsState()
 
-    // Apply incoming draftQuote once (appending so unsent user text is never erased).
+    // Apply incoming draftQuote once. Unsent text is never erased: a computer with a personal agent adds the
+    // quote after it, any other leaves the quote out.
     LaunchedEffect(draftQuote, sessionModel, appliedQuote) {
         val quote = draftQuote?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
         if (appliedQuote) return@LaunchedEffect
         appliedQuote = true
+        val unsent = sessionModel?.state?.value?.draft ?: botComposer.state.value.draft
+        if (unsent.isNotBlank() && !hostState.supportsPersonalAgent) return@LaunchedEffect
         if (sessionModel != null) {
             sessionModel.appendToDraft(quote)
         } else {

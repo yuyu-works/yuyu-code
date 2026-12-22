@@ -565,7 +565,7 @@ internal fun deliverableArtifactKind(artifactType: String): ArtifactKind =
 internal fun deliverableKindLabel(artifactType: String): String = when (deliverableArtifactKind(artifactType)) {
     ArtifactKind.SHEET -> YuyuStrings.t("Spreadsheet")
     ArtifactKind.DOCUMENT -> YuyuStrings.t("Document")
-    ArtifactKind.SLIDES -> YuyuStrings.t("Slides")
+    ArtifactKind.SLIDES -> YuyuStrings.t("Slides (assistant)")
     ArtifactKind.CANVAS -> YuyuStrings.t("Canvas")
     ArtifactKind.WEB -> YuyuStrings.t("Web page")
 }
@@ -744,7 +744,7 @@ private fun PersonalAgentReceiptJobBlock(
     val routingLabel = if (isSelfRun) {
         YuyuStrings.t("Doing it itself")
     } else {
-        YuyuStrings.tf("Handed to %@", targetBotName.orEmpty())
+        YuyuStrings.tf("Handed to %@ (assistant)", targetBotName.orEmpty())
     }
 
     val targetHostName = (liveRequest?.targetHostName ?: job.targetHostName)
@@ -802,7 +802,7 @@ private fun PersonalAgentReceiptJobBlock(
         status == BotRequestStatus.Running -> Triple(YuyuStrings.t("Working"), colors.fox, colors.controlTint)
         status == BotRequestStatus.Delivered -> Triple(YuyuStrings.t("Returned"), colors.success, colors.successTint)
         status == BotRequestStatus.Failed -> Triple(YuyuStrings.t("Couldn't finish"), colors.dangerStrong, colors.dangerTint)
-        status == BotRequestStatus.WaitingHost -> Triple(YuyuStrings.t("Waiting for computer"), colors.warning, colors.warningTint)
+        status == BotRequestStatus.WaitingHost -> Triple(YuyuStrings.t("Waiting for computer (assistant)"), colors.warning, colors.warningTint)
         status == BotRequestStatus.Cancelled -> Triple(YuyuStrings.t("Cancelled"), colors.ink3, colors.subtle)
         status == BotRequestStatus.Expired -> Triple(YuyuStrings.t("Expired"), colors.ink3, colors.subtle)
         else -> Triple(YuyuStrings.t("Queued"), colors.ink2, colors.subtle)
@@ -1000,7 +1000,7 @@ private fun PersonalAgentReceiptJobBlock(
                     onClick = { onAskForChanges(title) },
                 )
                 YuyuButton(
-                    text = YuyuStrings.t("Send back"),
+                    text = YuyuStrings.t("Send back (assistant)"),
                     icon = YuyuIcon.Share,
                     style = YuyuButtonStyle.Primary,
                     compact = true,
@@ -1025,7 +1025,7 @@ private fun PersonalAgentReceiptJobBlock(
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 if (whereText.isNotBlank()) {
-                    ReceiptDetailFactRow(label = YuyuStrings.t("Where"), value = whereText)
+                    ReceiptDetailFactRow(label = YuyuStrings.t("Where (assistant)"), value = whereText)
                 }
                 if (reasonText != null) {
                     ReceiptDetailFactRow(label = YuyuStrings.t("Why this pick"), value = reasonText)
@@ -1528,7 +1528,7 @@ fun BotReassignSheet(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     Text(
-                                        text = YuyuStrings.t("Current"),
+                                        text = YuyuStrings.t("Current (assistant)"),
                                         style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
                                         color = colors.control,
                                     )
@@ -1605,7 +1605,7 @@ fun BotReassignSheet(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Text(
-                                    text = YuyuStrings.t("Current"),
+                                    text = YuyuStrings.t("Current (assistant)"),
                                     style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
                                     color = colors.control,
                                 )
@@ -1989,7 +1989,7 @@ fun PersonalAgentDeliverablesCard(
                     )
                     if (hasFiles) {
                         YuyuButton(
-                            text = YuyuStrings.t("Send back"),
+                            text = YuyuStrings.t("Send back (assistant)"),
                             icon = YuyuIcon.Share,
                             style = YuyuButtonStyle.Primary,
                             compact = true,
@@ -2010,7 +2010,7 @@ fun PersonalAgentDeliverablesCard(
                         )
                     } else if (hasForwardable) {
                         YuyuButton(
-                            text = YuyuStrings.t("Send back"),
+                            text = YuyuStrings.t("Send back (assistant)"),
                             icon = YuyuIcon.Share,
                             style = YuyuButtonStyle.Primary,
                             compact = true,
@@ -2291,7 +2291,7 @@ fun BotSendBackSheet(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.padding(bottom = 2.dp)) {
                 Text(
-                    text = YuyuStrings.t("Send back"),
+                    text = YuyuStrings.t("Send back (assistant)"),
                     style = YuyuType.navTitle,
                     color = colors.ink,
                 )
@@ -2645,7 +2645,7 @@ fun PersonalAgentHandoffCard(
         effectiveStatus.waitsForUser -> Triple(YuyuStrings.t("Needs you"), colors.att, colors.attTint)
         effectiveStatus == BotRequestStatus.Running -> Triple(YuyuStrings.t("Working"), colors.fox, colors.controlTint)
         effectiveStatus == BotRequestStatus.Delivered -> Triple(YuyuStrings.t("Returned"), colors.success, colors.successTint)
-        effectiveStatus == BotRequestStatus.WaitingHost -> Triple(YuyuStrings.t("Waiting for computer"), colors.warning, colors.warningTint)
+        effectiveStatus == BotRequestStatus.WaitingHost -> Triple(YuyuStrings.t("Waiting for computer (assistant)"), colors.warning, colors.warningTint)
         effectiveStatus == BotRequestStatus.Expired -> Triple(YuyuStrings.t("Expired"), colors.ink3, colors.subtle)
         effectiveStatus == BotRequestStatus.Cancelled -> Triple(YuyuStrings.t("Cancelled"), colors.ink3, colors.subtle)
         effectiveStatus == BotRequestStatus.Failed ->
@@ -2695,7 +2695,7 @@ fun PersonalAgentHandoffCard(
                     }
                 }
                 Text(
-                    text = YuyuStrings.tf("Handed to %@", botLabel),
+                    text = YuyuStrings.tf("Handed to %@ (assistant)", botLabel),
                     style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.ink,
                     modifier = Modifier.weight(1f),
@@ -2783,7 +2783,7 @@ fun PersonalAgentHandoffCard(
                     verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     if (whereText.isNotBlank()) {
-                        ReceiptDetailFactRow(label = YuyuStrings.t("Where"), value = whereText)
+                        ReceiptDetailFactRow(label = YuyuStrings.t("Where (assistant)"), value = whereText)
                     }
                     if (reasonText != null) {
                         ReceiptDetailFactRow(label = YuyuStrings.t("Why this pick"), value = reasonText)
@@ -2988,7 +2988,7 @@ fun PendingBotSharesStrip(
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = when {
-                                sending -> YuyuStrings.t("Sending…")
+                                sending -> YuyuStrings.t("Sending… (assistant)")
                                 failed -> localizePersonalAgentError(
                                     item.lastError?.takeIf { it.isNotBlank() }?.let(::RuntimeException),
                                     YuyuStrings.t("Failed to send message"),
