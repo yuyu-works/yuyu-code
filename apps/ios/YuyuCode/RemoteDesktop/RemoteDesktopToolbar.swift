@@ -62,12 +62,14 @@ struct RemoteDesktopToolbar: View {
           .minimumScaleFactor(0.75)
       }
       .foregroundStyle(isOn ? Palette.switchOn : .white)
+      // Only what is seen gets fainter: the finger would go through a button this faint to the
+      // computer's picture, which is a view of UIKit's.
+      .opacity(works ? 1 : 0.38)
       .padding(.horizontal, 2)
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .contentShape(Rectangle())
     }
     .buttonStyle(RemoteDesktopPressStyle())
-    .opacity(works ? 1 : 0.38)
     .accessibilityAddTraits(isOn ? .isSelected : [])
   }
 
