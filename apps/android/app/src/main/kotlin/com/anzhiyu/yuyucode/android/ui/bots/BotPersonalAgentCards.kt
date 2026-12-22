@@ -338,6 +338,13 @@ internal fun resolveEffectiveHandoffStatus(
     }
 }
 
+/** Returns true while a job can still be cancelled, also when it waits for its computer or for the user. */
+internal fun canCancelPersonalJob(
+    status: BotRequestStatus,
+    reassignedTo: BotReassignRef?,
+): Boolean = reassignedTo == null &&
+    (status.isWorking || status.waitsForUser || status == BotRequestStatus.WaitingHost)
+
 /** Returns true when a Personal Agent routing receipt or handoff can still be reassigned (including Expired). */
 internal fun canReassignJob(
     status: BotRequestStatus,
@@ -1075,7 +1082,7 @@ private fun PersonalAgentReceiptJobBlock(
                             },
                         )
                     }
-                    if (!isReassigned && status.isWorking && host.isOnline) {
+                    if (canCancelPersonalJob(status, reassignedTo) && host.isOnline) {
                         DropdownMenuItem(
                             text = { Text(YuyuStrings.t("Cancel"), style = YuyuType.body, color = colors.dangerStrong) },
                             leadingIcon = { YuyuIconView(YuyuIcon.Close, size = 16.dp, tint = colors.dangerStrong) },
@@ -2768,7 +2775,9 @@ fun PersonalAgentHandoffCard(
                         onClick = { detailsExpanded = !detailsExpanded },
                     )
                 }
-                val cancellableReqId = linkedRequest?.takeIf { !isReassigned && it.status.isWorking && host.isOnline }?.id
+                val cancellableReqId = linkedRequest
+                    ?.takeIf { canCancelPersonalJob(effectiveStatus, effectiveReassignedTo) && host.isOnline }
+                    ?.id
                 if (cancellableReqId != null) {
                     ReceiptActionChip(
                         label = YuyuStrings.t("Cancel"),

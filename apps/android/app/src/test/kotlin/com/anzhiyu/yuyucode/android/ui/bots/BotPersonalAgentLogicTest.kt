@@ -224,6 +224,16 @@ class BotPersonalAgentLogicTest {
     }
 
     @Test
+    fun jobWaitingForItsComputer_canBeCancelled() {
+        assertTrue(canCancelPersonalJob(BotRequestStatus.WaitingHost, null))
+        assertTrue(canCancelPersonalJob(BotRequestStatus.Running, null))
+        assertTrue(canCancelPersonalJob(BotRequestStatus.ApprovalTimeout, null))
+        assertFalse(canCancelPersonalJob(BotRequestStatus.WaitingHost, BotReassignRef(kind = "bot", botId = "b-dev")))
+        assertFalse(canCancelPersonalJob(BotRequestStatus.Expired, null))
+        assertFalse(canCancelPersonalJob(BotRequestStatus.Delivered, null))
+    }
+
+    @Test
     fun capabilityGate_hidesPersonalCardsWhenFeatureMissing() {
         val delivery = BotDeliveryEntry(
             id = "e-del-1",
