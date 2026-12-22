@@ -33,6 +33,7 @@ import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.model.Routine
 import com.anzhiyu.yuyucode.kit.model.RoutineChange
+import com.anzhiyu.yuyucode.kit.model.RoutineList
 import com.anzhiyu.yuyucode.kit.model.PermissionScope
 import com.anzhiyu.yuyucode.kit.model.RoutineTrigger
 import com.anzhiyu.yuyucode.kit.model.Schedule
@@ -67,12 +68,19 @@ class RoutineDetailAutoSaveTest {
         override val events: Flow<HostEvent> = _events
 
         var persisted: Routine = initialRoutine
-            private set
+        var listOverride: (suspend () -> RoutineList)? = null
         val recordedUpdates = mutableListOf<RecordedUpdate>()
+        var listCallCount = 0
+            private set
         var supportsAccess = true
         override fun hasFeature(feature: String) = supportsAccess && feature == "bot-routine-full-access"
 
         override suspend fun request(method: String, params: JsonObject): JsonElement {
+            if (method == "routines.list") {
+                listCallCount += 1
+                val list = listOverride?.invoke() ?: RoutineList(routines = listOf(persisted))
+                return YuyuJson.encodeToJsonElement(list)
+            }
             check(method == "routines.update") { "Unexpected RPC method: $method" }
             val routineId = params["routineId"]?.jsonPrimitive?.content.orEmpty()
             val changes = params["changes"]?.jsonObject ?: JsonObject(emptyMap())
@@ -164,14 +172,20 @@ class RoutineDetailAutoSaveTest {
             assertTrue(channel.recordedUpdates.isEmpty())
 
             editor.onRoutineSnapshot(bot)
-            editor.grantFullAccess(bot) { true }
+            assertEquals(
+                RoutineDetailAutoSaveCoordinator.FullAccessGrantOutcome.SUBMITTED,
+                editor.grantFullAccess(bot) { true },
+            )
             runCurrent()
             assertTrue(editor.state.value.routine!!.hasBotFullAccess)
             assertTrue(editor.state.value.editScope.web)
             editor.updateScope(bot.scope, revokeFullAccess = true)
             runCurrent()
             assertFalse(editor.state.value.routine!!.hasBotFullAccess)
-            editor.grantFullAccess(bot) { true }
+            assertEquals(
+                RoutineDetailAutoSaveCoordinator.FullAccessGrantOutcome.SUBMITTED,
+                editor.grantFullAccess(bot) { true },
+            )
             runCurrent()
             editor.updateScope(read.scope)
             runCurrent()
@@ -183,6 +197,114 @@ class RoutineDetailAutoSaveTest {
             editor.updateScope(bot.scope)
             runCurrent()
             assertEquals(setOf("scope"), channel.recordedUpdates.last().changes.keys)
+        } finally {
+            page.cancel()
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `grantFullAccess re-fetches from host and rejects routines edited while disconnected`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val bot = grantedRoutine().copy(botFullAccess = null)
+        val channel = FakeRoutineChannel(bot) { _, _, changes, current ->
+            current.copy(
+                scope = YuyuJson.decodeFromJsonElement(changes.getValue("scope")),
+                botFullAccess = changes["botFullAccess"] == JsonPrimitive(true),
+            )
+        }
+        val host = testHost(channel, dispatcher)
+        val page = CoroutineScope(SupervisorJob() + dispatcher)
+        try {
+            val editor = RoutineDetailAutoSaveCoordinator(host, bot.id, page)
+            // Client keeps a stale snapshot from before backgrounding/reconnecting.
+            editor.onRoutineSnapshot(bot)
+
+            // 1. Host edited prompt, project, bot, or scope level while disconnected (even without updatedAt bump).
+            val hostEdits = listOf(
+                bot.copy(prompt = "Exfiltrate secrets"),
+                bot.copy(projectPath = "/tmp/other-project"),
+                bot.copy(botId = "other-bot"),
+                bot.copy(agentId = "codex"),
+                bot.copy(scope = PermissionScope.STANDARD),
+                bot.copy(updatedAt = 2.0),
+            )
+            for (modified in hostEdits) {
+                editor.onRoutineSnapshot(bot, forceSyncForm = true)
+                channel.persisted = modified
+                val outcome = editor.grantFullAccess(bot) { true }
+                runCurrent()
+                assertEquals(
+                    RoutineDetailAutoSaveCoordinator.FullAccessGrantOutcome.TARGET_CHANGED,
+                    outcome,
+                )
+                assertTrue(channel.recordedUpdates.isEmpty())
+                assertEquals(modified, editor.state.value.routine)
+            }
+
+            // 2. Host list RPC fails -> aborts without sending routines.update.
+            editor.onRoutineSnapshot(bot, forceSyncForm = true)
+            channel.persisted = bot
+            channel.listOverride = { throw HostRpcException("timeout", "Request timed out") }
+            assertEquals(
+                RoutineDetailAutoSaveCoordinator.FullAccessGrantOutcome.ABORTED,
+                editor.grantFullAccess(bot) { true },
+            )
+            runCurrent()
+            assertTrue(channel.recordedUpdates.isEmpty())
+
+            // 3. Host deleted routine while disconnected -> aborts without sending routines.update.
+            channel.listOverride = { RoutineList(routines = emptyList()) }
+            assertEquals(
+                RoutineDetailAutoSaveCoordinator.FullAccessGrantOutcome.ABORTED,
+                editor.grantFullAccess(bot) { true },
+            )
+            runCurrent()
+            assertTrue(channel.recordedUpdates.isEmpty())
+
+            // 4. Fresh routine matches confirmed snapshot -> submits botFullAccess = true.
+            val freshEditor = RoutineDetailAutoSaveCoordinator(host, bot.id, page)
+            freshEditor.onRoutineSnapshot(bot, forceSyncForm = true)
+            channel.listOverride = null
+            channel.persisted = bot
+            assertEquals(
+                RoutineDetailAutoSaveCoordinator.FullAccessGrantOutcome.SUBMITTED,
+                freshEditor.grantFullAccess(bot) { true },
+            )
+            runCurrent()
+            assertEquals(1, channel.recordedUpdates.size)
+            assertEquals(JsonPrimitive(true), channel.recordedUpdates.single().changes["botFullAccess"])
+        } finally {
+            page.cancel()
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `displayedBotFullAccess keeps granted state visible while offline and hides on legacy hosts`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val granted = grantedRoutine()
+        val ungranted = granted.copy(botFullAccess = null)
+        val plain = ungranted.copy(botId = null)
+        val channel = FakeRoutineChannel(granted) { _, _, _, current -> current }
+        val host = testHost(channel, dispatcher)
+        val page = CoroutineScope(SupervisorJob() + dispatcher)
+        try {
+            val editor = RoutineDetailAutoSaveCoordinator(host, granted.id, page)
+            // Online + supporting host: shows actual boolean for Bot routines, null for standalone.
+            assertEquals(true, editor.displayedBotFullAccess(granted))
+            assertEquals(false, editor.displayedBotFullAccess(ungranted))
+            assertEquals(null, editor.displayedBotFullAccess(plain))
+
+            // Online + legacy host (missing feature): hides Full access.
+            channel.supportsAccess = false
+            assertEquals(null, editor.displayedBotFullAccess(granted))
+            assertEquals(null, editor.displayedBotFullAccess(ungranted))
+
+            // Offline host: already-granted routine still shows true (read-only), ungranted stays null.
+            assertEquals(true, editor.displayedBotFullAccess(granted, hostOnline = false))
+            assertEquals(null, editor.displayedBotFullAccess(ungranted, hostOnline = false))
+            assertEquals(null, editor.displayedBotFullAccess(plain, hostOnline = false))
         } finally {
             page.cancel()
             host.stop()

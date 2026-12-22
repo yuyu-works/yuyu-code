@@ -13,6 +13,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.kit.client.routines
 import com.anzhiyu.yuyucode.kit.model.PermissionScope
 import com.anzhiyu.yuyucode.kit.model.Routine
 import com.anzhiyu.yuyucode.kit.model.RoutineChange
@@ -101,6 +102,7 @@ internal class RoutineDetailAutoSaveCoordinator(
 
     private var nextToken = 0L
     private var inFlightSaveCount = 0
+    private var grantingFullAccess = false
     private var inFlightName: PendingTextSubmission? = null
     private var inFlightPrompt: PendingTextSubmission? = null
     private val inFlightFieldTokens = HashMap<TrackedField, Long>()
@@ -201,20 +203,100 @@ internal class RoutineDetailAutoSaveCoordinator(
         commitChanges(listOf(RoutineChange.Options(options)))
     }
 
+    enum class FullAccessGrantOutcome {
+        SUBMITTED,
+        TARGET_CHANGED,
+        ABORTED,
+    }
+
     fun supportsBotFullAccess(routine: Routine): Boolean =
         host.isOnline && !routine.botId.isNullOrBlank() && host.channel.hasFeature(Routine.BOT_FULL_ACCESS_FEATURE)
 
-    suspend fun grantFullAccess(target: Routine, verify: suspend () -> Boolean) {
-        fun currentTarget(): Boolean {
-            val form = _state.value
-            val current = form.routine ?: return false
-            return !disposed && !deleted && !form.saving && current.id == target.id &&
-                current.botId == target.botId && current.updatedAt == target.updatedAt &&
-                supportsBotFullAccess(current) && current.scope.level == PermissionScope.Level.COMMANDS &&
-                form.editScope == current.scope && !current.hasBotFullAccess
+    /**
+     * Full access display state for the permission selector:
+     * - `true`/`false`: show the toggle with that state
+     * - `null`: hide the toggle (non-Bot routine, online host without capability, or offline without grant)
+     *
+     * While offline, an already-granted routine still shows `true` (disabled) rather than Commands-only.
+     */
+    fun displayedBotFullAccess(routine: Routine, hostOnline: Boolean = host.isOnline): Boolean? = when {
+        hostOnline && supportsBotFullAccess(routine) -> routine.hasBotFullAccess
+        !hostOnline && routine.hasBotFullAccess -> true
+        else -> null
+    }
+
+    internal fun matchesGrantTarget(target: Routine, candidate: Routine): Boolean =
+        candidate.id == target.id &&
+            candidate.botId == target.botId &&
+            candidate.updatedAt == target.updatedAt &&
+            candidate.prompt == target.prompt &&
+            candidate.projectPath == target.projectPath &&
+            candidate.agentId == target.agentId &&
+            candidate.scope == target.scope &&
+            candidate.scope.level == PermissionScope.Level.COMMANDS &&
+            !candidate.hasBotFullAccess
+
+    suspend fun grantFullAccess(
+        target: Routine,
+        verify: suspend () -> Boolean,
+    ): FullAccessGrantOutcome {
+        if (grantingFullAccess) return FullAccessGrantOutcome.ABORTED
+        val initialForm = _state.value
+        val initialCurrent = initialForm.routine ?: return FullAccessGrantOutcome.ABORTED
+        if (disposed || deleted || initialForm.saving || !supportsBotFullAccess(initialCurrent) ||
+            target.scope.level != PermissionScope.Level.COMMANDS || initialCurrent.hasBotFullAccess
+        ) {
+            return FullAccessGrantOutcome.ABORTED
         }
-        if (!currentTarget() || !verify() || !currentTarget()) return
-        commitChanges(listOf(RoutineChange.Scope(_state.value.editScope, botFullAccess = true)))
+        if (!matchesGrantTarget(target, initialCurrent)) return FullAccessGrantOutcome.TARGET_CHANGED
+        if (initialForm.editScope != initialCurrent.scope) return FullAccessGrantOutcome.ABORTED
+
+        grantingFullAccess = true
+        try {
+            if (!verify()) return FullAccessGrantOutcome.ABORTED
+            val afterVerifyForm = _state.value
+            val afterVerify = afterVerifyForm.routine ?: return FullAccessGrantOutcome.ABORTED
+            if (disposed || deleted || afterVerifyForm.saving || !supportsBotFullAccess(afterVerify)) {
+                return FullAccessGrantOutcome.ABORTED
+            }
+            if (afterVerify.hasBotFullAccess) return FullAccessGrantOutcome.ABORTED
+            if (!matchesGrantTarget(target, afterVerify)) return FullAccessGrantOutcome.TARGET_CHANGED
+            if (afterVerifyForm.editScope != afterVerify.scope) return FullAccessGrantOutcome.ABORTED
+
+            val freshList = try {
+                host.client.routines()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                return FullAccessGrantOutcome.ABORTED
+            }
+            if (disposed || deleted || _state.value.saving || !host.isOnline) {
+                return FullAccessGrantOutcome.ABORTED
+            }
+            val fresh = freshList.routines.firstOrNull { it.id == target.id }
+            if (fresh == null) {
+                markDeleted()
+                return FullAccessGrantOutcome.ABORTED
+            }
+            onRoutineSnapshot(fresh)
+            if (!supportsBotFullAccess(fresh) || fresh.hasBotFullAccess) {
+                return FullAccessGrantOutcome.ABORTED
+            }
+            if (!matchesGrantTarget(target, fresh)) {
+                return FullAccessGrantOutcome.TARGET_CHANGED
+            }
+            val form = _state.value
+            if (disposed || deleted || form.saving || form.editScope != fresh.scope) {
+                return FullAccessGrantOutcome.ABORTED
+            }
+            return if (commitChanges(listOf(RoutineChange.Scope(form.editScope, botFullAccess = true)))) {
+                FullAccessGrantOutcome.SUBMITTED
+            } else {
+                FullAccessGrantOutcome.ABORTED
+            }
+        } finally {
+            grantingFullAccess = false
+        }
     }
 
     fun updateScope(scope: PermissionScope, revokeFullAccess: Boolean = false) {

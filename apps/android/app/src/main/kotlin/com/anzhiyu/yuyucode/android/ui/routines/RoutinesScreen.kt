@@ -1737,6 +1737,7 @@ fun RoutineDetailScreen(
             .onSuccess { list ->
                 val found = list.routines.firstOrNull { it.id == routineId }
                 if (found != null) {
+                    loadError = null
                     autoSave.onRoutineSnapshot(found)
                 } else {
                     autoSave.markDeleted()
@@ -1752,8 +1753,15 @@ fun RoutineDetailScreen(
         reloading = false
     }
 
+    var wasOffline by remember(autoSave) { mutableStateOf(!hostOnline) }
     LaunchedEffect(autoSave, hostOnline) {
         autoSave.onOnlineChanged(hostOnline)
+        if (!hostOnline) {
+            wasOffline = true
+        } else if (wasOffline) {
+            wasOffline = false
+            reloadRoutineAndRuns()
+        }
     }
 
     // Flush any pending text edits on HostModel's persistent scope when leaving the screen
@@ -2264,8 +2272,9 @@ fun RoutineDetailScreen(
                                     scope = editScope,
                                     onChange = { autoSave.updateScope(it) },
                                     isZh = isZh,
-                                    botFullAccess = routine?.takeIf(autoSave::supportsBotFullAccess)?.hasBotFullAccess,
-                                    accessEnabled = !saving && hostOnline && routine?.scope == editScope,
+                                    botFullAccess = routine?.let { autoSave.displayedBotFullAccess(it, hostOnline = hostOnline) },
+                                    accessEnabled = !saving && hostOnline && routine != null &&
+                                        autoSave.supportsBotFullAccess(routine) && routine.scope == editScope,
                                     onFullAccess = { grant ->
                                         if (grant) confirmingAccess = routine
                                         else autoSave.updateScope(editScope, revokeFullAccess = true)
@@ -2486,18 +2495,28 @@ fun RoutineDetailScreen(
         )
     }
 
-    // Delete confirmation dialog matching desktop/iOS (run sessions are deleted with the routine)
     confirmingAccess?.let { target ->
         AlertDialog(
             onDismissRequest = { confirmingAccess = null },
             containerColor = colors.card,
             title = { Text(YuyuStrings.t("Grant Full access?"), style = YuyuType.navTitle, color = colors.ink) },
-            text = { Text(fullAccessWarning(isZh), style = YuyuType.facts, color = colors.ink2) },
+            text = { Text(fullAccessConfirmMessage(isZh), style = YuyuType.facts, color = colors.ink2) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmingAccess = null
                     scope.launch {
-                        autoSave.grantFullAccess(target) { app.lock.mayChooseFullAccess(requireAppLock = true) }
+                        val outcome = autoSave.grantFullAccess(target) {
+                            app.lock.mayChooseFullAccess(requireAppLock = true)
+                        }
+                        if (outcome == RoutineDetailAutoSaveCoordinator.FullAccessGrantOutcome.TARGET_CHANGED) {
+                            app.showToast(
+                                tr(
+                                    isZh,
+                                    "This routine changed. Review it and confirm again.",
+                                    "任务已被修改，请重新确认",
+                                ),
+                            )
+                        }
                     }
                 }) { Text(YuyuStrings.t("Allow Full access"), color = colors.dangerStrong) }
             },
@@ -2507,6 +2526,7 @@ fun RoutineDetailScreen(
         )
     }
 
+    // Delete confirmation dialog matching desktop/iOS (run sessions are deleted with the routine)
     if (showDeleteConfirm) {
         val current = routine
         AlertDialog(
@@ -3661,10 +3681,22 @@ private fun TimeOfDayPicker(
     }
 }
 
+private fun fullAccessDetail(isZh: Boolean) = tr(
+    isZh,
+    "Allow edits, commands and reads outside the project without asking where the Bot has Full access.",
+    "在 Bot 获得完全访问授权的目标上，不再逐次询问即可编辑文件、运行命令和读取项目外的文件。",
+)
+
 private fun fullAccessWarning(isZh: Boolean) = tr(
     isZh,
     "Scheduled runs and Run now can use Full access. Requests that require your approval still wait for you.",
     "定时运行和「立即运行」均可使用完全访问。需要你本人确认的请求仍会等待你审批。",
+)
+
+private fun fullAccessConfirmMessage(isZh: Boolean) = tr(
+    isZh,
+    "Once turned on, this Bot’s scheduled runs and Run now can edit files, run commands, and read outside the project without asking where the Bot has Full access. Requests that require your approval still wait for you.",
+    "打开后，在 Bot 获得完全访问授权的目标上，这个 Bot 的定时运行和「立即运行」不再询问即可编辑文件、运行命令和读取项目外的文件。需要你本人确认的请求仍会等待你审批。",
 )
 
 @Composable
@@ -3703,11 +3735,7 @@ private fun PermissionScopeSelector(
                 YuyuSwitch(checked = botFullAccess, onCheckedChange = onFullAccess, enabled = accessEnabled)
             }
             Text(
-                text = tr(
-                    isZh,
-                    "Allow edits, commands and reads outside the project without asking where the Bot has Full access.",
-                    "在 Bot 获得完全访问授权的目标上，允许直接编辑、运行命令和读取项目外的文件。",
-                ),
+                text = fullAccessDetail(isZh),
                 style = YuyuType.facts,
                 color = colors.ink2,
             )
