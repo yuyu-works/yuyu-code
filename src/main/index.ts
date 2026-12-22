@@ -566,6 +566,12 @@ async function start(): Promise<void> {
   } catch (error) {
     log.error(`Signing in to ${ACCOUNT_URL} instead`, error)
   }
+  let keyringLocked = false
+  const identityCipher = desktopCipher(safeStorage, process.platform, () => {
+    if (keyringLocked) return
+    keyringLocked = true
+    broadcast('keyring:changed', true)
+  })
   // Load server instances and managed device policy before any outbound network client initializes
   // so private/internal instances never fire official startup requests.
   let accountRef: Account | null = null
@@ -604,6 +610,15 @@ async function start(): Promise<void> {
     },
     failureText: () => t('account.browserFailed'),
     registerSecret: addLogSecret,
+    cipher: identityCipher,
+    deviceInfo: async () =>
+      clientInfo({
+        kind: 'desktop',
+        name: hostName(),
+        os: await systemReleaseForRun(),
+        arch: process.arch,
+        version: app.getVersion(),
+      }),
     changed: (snapshot) => {
       broadcast('instances:changed', snapshot)
       teams?.accountsChanged()
@@ -1266,12 +1281,6 @@ async function start(): Promise<void> {
         frame: string,
       ) => Promise<{ png: Buffer; width: number; height: number } | null>)
     | null = null
-  let keyringLocked = false
-  const identityCipher = desktopCipher(safeStorage, process.platform, () => {
-    if (keyringLocked) return
-    keyringLocked = true
-    broadcast('keyring:changed', true)
-  })
   const marketKeys = await MarketKeys.load({
     file: marketKeysFile(userDataPath),
     cipher: identityCipher,
@@ -3138,6 +3147,7 @@ async function start(): Promise<void> {
       // Devices hear that Kettu is stopping before their sessions' agent host goes.
       await Promise.all([
         account.flush(),
+        instances.flush(),
         remoteHost.stop().then(() => agentHost.stop()),
         terminalHost.stop(),
         deviceHost.stop(),
@@ -3956,6 +3966,7 @@ async function start(): Promise<void> {
     accountAvatars.resetRetryState()
     account.onResume(jumpMs)
     account.retryAvatar()
+    instances.wake()
     relayToken.resume()
     remoteHost.resume()
     externalBrowser.probeExtensionsOnResume()

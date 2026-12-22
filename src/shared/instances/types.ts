@@ -118,6 +118,8 @@ export interface InstanceDiscoveryDocument {
   /** Present only on self-hosted instances with `recovery: 'company-optional'`. */
   companyRecoveryKey?: InstanceCompanyRecoveryKey
   policy?: InstancePolicyDocument
+  /** Present while the server lets an app renew its sign-in without the browser. */
+  session?: { renewal: 'idp' }
 }
 
 export interface CertificateSummary {
@@ -203,6 +205,16 @@ export type InstanceSignInFailure =
   | 'cancelled'
   | 'local'
   | 'instance-mismatch'
+  /** The company has not let this account use the server yet. */
+  | 'not-provisioned'
+  /** The company took the account's access away, which ended the sign-in. */
+  | 'no-access'
+  /** The server ended the sign-in because a renewal reached it twice, as after a lost answer. */
+  | 'signed-out-for-safety'
+  | 'signed-out-elsewhere'
+  | 'signed-out-by-admin'
+  /** The server cannot reach the company's sign-in service. The app keeps asking. */
+  | 'sign-in-unconfirmed'
 
 export type InstanceAccountState =
   'signed-out' | 'signing-in' | 'signed-in' | 'expired' | 'disabled'
@@ -219,6 +231,11 @@ export interface InstanceAccountSession {
   } | null
   /** Unix ms when the short-lived self-hosted bearer expires (max 15 min), or null. */
   expiresAt: number | null
+  /**
+   * Unix ms when the server will ask for the browser again. Present only for a sign-in the app
+   * renews by itself: whatever `failure` says, it is still held, and signing in again may not help.
+   */
+  sessionEndsAt?: number | null
   /** Present when sign-in failed or ended due to a known reason. */
   failure: InstanceSignInFailure | null
   /** Present when the server rejected with 426 and advertised a minimum version. */

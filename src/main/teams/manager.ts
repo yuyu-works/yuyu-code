@@ -211,8 +211,11 @@ export interface TeamAccountContext {
 }
 
 export interface TeamAccount extends TeamAccountContext {
-  /** `closed`: signed in, but the space in use does not let the app ask this server. */
-  access: 'open' | 'signed-out' | 'closed'
+  /**
+   * `away`: signed in, but the server gives no access until a renewal gets through, which needs
+   * nobody. `closed`: signed in, but the space in use does not let the app ask this server.
+   */
+  access: 'open' | 'away' | 'signed-out' | 'closed'
 }
 
 export interface TeamTransportContext extends TeamAccountContext {
@@ -1615,7 +1618,7 @@ export class TeamManager {
     const ctx = await this.options.resolveTransport(instanceId)
     if (ctx && ctx.accountId !== accountId) return
     const list = ctx && (await new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher).listTeams())
-    if (account.access === 'open') {
+    if (account.access !== 'signed-out') {
       this.teamLists.set(instanceId, list?.ok ? 'read' : 'failed')
       if (!list?.ok) this.retryLater()
     }

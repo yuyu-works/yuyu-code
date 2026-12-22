@@ -1,6 +1,7 @@
 // Main-process manager for server instances, per-instance certificate trust, C1 OIDC sign-in,
 // C2 team invite preview/claim/decline, policy enforcement, and egress isolation.
 
+import { isDeepStrictEqual } from 'node:util'
 import { DESKTOP_CLIENT_ID } from '@shared/yuyu/brand'
 import {
   buildInstanceOidcStartUrl,
@@ -42,8 +43,20 @@ import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { isYuyuServiceUrl } from '@shared/yuyu-hosts'
 import { listenLoopback, type Loopback } from '../account/loopback'
 import { newPkce, newState } from '../account/service'
-import type { Logger } from '../log'
+import { describeError, type Logger } from '../log'
+import type { IdentityCipher } from '../remote-identity'
 import type { TeamAccount, TeamReceiptKeys, TeamTransportContext } from '../teams/manager'
+import { newSessionSeed, sessionPublicKey } from './session-proof'
+import {
+  errorOf,
+  readJson,
+  readRenewalAnswer,
+  SessionRenewal,
+  TOKEN_TIMEOUT_MS,
+  type RenewalTrouble,
+  type TokenAnswer,
+} from './session-renewal'
+import { SessionStore, type StoredSession } from './session-store'
 import {
   clearInstanceCache,
   instanceStorageKey,
@@ -67,12 +80,16 @@ import {
   type InstanceTransportOptions,
 } from './tls'
 
-/** Self-hosted OIDC tokens last at most 15 minutes with no refresh grant. */
-const MAX_SELF_HOSTED_LIFETIME_SEC = 15 * 60
 /** Local loopback sign-in window. */
 const SIGN_IN_TIMEOUT_MS = 10 * 60_000
-/** Local OIDC code must be exchanged within 60 seconds per C1 protocol. */
-const CODE_EXCHANGE_TIMEOUT_MS = 15_000
+/** How long the browser waits for the server to say whether it renews sign-ins. */
+const SERVER_INFO_TIMEOUT_MS = 5_000
+/** How long a check of the session, which a page waits for, gives a renewal. */
+const CHECK_RENEWAL_MS = 10_000
+/** Running tasks move to a new sign-in within 20 seconds. The one before it ends after that. */
+const REPLACED_SIGN_IN_MS = 30_000
+/** How long quitting waits for a renewal to be saved and for servers to hear of a sign-out. */
+const FLUSH_MS = 3_000
 /** Cached probe results expire after 10 minutes to prevent stale certificate trust commits. */
 const PROBE_TTL_MS = 10 * 60_000
 
@@ -86,13 +103,36 @@ interface CachedProbe {
 interface MemoryToken {
   accessToken: string
   expiresAt: number
+  /** The same moment by a clock that a change of the system's time leaves alone. */
+  expiresAtTick: number
   timer: ReturnType<typeof setTimeout> | null
 }
 
 interface PendingOidcSignIn {
   instanceId: string
-  loopback: Loopback
-  cancelled: boolean
+  /** Null until it listens. */
+  loopback: Loopback | null
+  /** Aborted by Cancel, and by whatever else ends the sign-in before it is done. */
+  cancel: AbortController
+}
+
+/** Details that go with a failure. */
+interface FailureDetails {
+  state?: InstanceAccountSession['state']
+  minimumClientVersion?: string | null
+  changedCertificate?: CertificateSummary | null
+}
+
+interface SignInFailed extends FailureDetails {
+  failure: InstanceSignInFailure
+}
+
+/** What the sign-in page sends back instead of a code. */
+const CALLBACK_FAILURES: Partial<Record<string, InstanceSignInFailure>> = {
+  account_disabled: 'disabled',
+  client_upgrade_required: 'upgrade-required',
+  group_not_allowed: 'not-provisioned',
+  upgrade_required: 'upgrade-required',
 }
 
 export interface InstanceManagerOptions {
@@ -111,11 +151,17 @@ export interface InstanceManagerOptions {
   failureText: () => string
   /** Registers sensitive tokens (such as invite fragment secrets) with the log redactor. */
   registerSecret?: (secret: string) => void
+  /** Encrypts the sign-ins that are kept. Without one, each lasts 15 minutes. */
+  cipher?: IdentityCipher
+  /** How this computer is called in the list of a company account's devices. */
+  deviceInfo?: () => Promise<{ name: string; os: string; arch: string; version: string | null }>
   changed: (snapshot: InstancesSnapshot) => void
   /** Called whenever active instance or effective policy changes so main can refresh guards. */
   onPolicyOrInstanceChanged?: () => void
   log: Logger
   now?: () => number
+  /** Milliseconds of a clock the user cannot set. */
+  monotonic?: () => number
   /** When true, runs in official-only pass-through mode without reading disk registry or policies. */
   disabled?: boolean
   /** True in packaged production builds; disables YUYU_MANAGED_POLICY_FILE env override. */
@@ -134,15 +180,25 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-async function readJsonSafe(response: Response): Promise<Record<string, unknown> | null> {
-  try {
-    const text = await response.text()
-    if (!text) return null
-    const parsed: unknown = JSON.parse(text)
-    return isRecord(parsed) ? parsed : null
-  } catch {
-    return null
-  }
+/** Resolves with `work`, or once `ms` have passed. The work itself goes on. */
+async function within(ms: number, work: Promise<unknown>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, ms)
+  })
+  await Promise.race([work, late]).finally(() => clearTimeout(timer))
+}
+
+/** Rejects with the signal's reason once it aborts. The work itself goes on. */
+async function orAborted<T>(work: Promise<T>, signal: AbortSignal | null | undefined): Promise<T> {
+  if (!signal) return work
+  signal.throwIfAborted()
+  let stop: (() => void) | undefined
+  const aborted = new Promise<never>((_, reject) => {
+    stop = () => reject(signal.reason as Error)
+    signal.addEventListener('abort', stop, { once: true })
+  })
+  return Promise.race([work, aborted]).finally(() => signal.removeEventListener('abort', stop!))
 }
 
 function emptySession(
@@ -171,21 +227,61 @@ export class InstanceManager {
   private managedPolicyError: string | null = null
   private officialDiscovery: InstanceDiscoveryDocument | null = null
   private stopped = false
+  private readonly store: SessionStore
+  private readonly renewal: SessionRenewal
+  /** Sign-ins that a new one took the place of, until their servers hear of it. */
+  private readonly replaced = new Map<
+    StoredSession,
+    { instance: SavedInstanceRecord; timer: ReturnType<typeof setTimeout> }
+  >()
+  /** Sign-ins being finished and tokens being given back, which quitting waits a moment for. */
+  private readonly closing = new Set<Promise<void>>()
   private readonly now: () => number
+  private readonly monotonic: () => number
   private readonly inspectCert: typeof inspectServerCertificate
   private readonly makeFetch: typeof createInstanceFetch
   private readonly makeProbedFetch: typeof createProbedInstanceFetch
 
   private constructor(private readonly options: InstanceManagerOptions) {
     this.now = options.now ?? Date.now
+    this.monotonic = options.monotonic ?? (() => performance.now())
     this.inspectCert = options.inspectCertificate ?? inspectServerCertificate
     this.makeFetch = options.createFetch ?? createInstanceFetch
     this.makeProbedFetch = options.createProbedFetch ?? createProbedInstanceFetch
+    this.store = new SessionStore({
+      userDataPath: options.userDataPath,
+      cipher: options.cipher ?? null,
+      log: options.log,
+    })
+    this.renewal = new SessionRenewal({
+      clientVersion: options.clientVersion,
+      store: this.store,
+      log: options.log,
+      now: this.now,
+      monotonic: this.monotonic,
+      instance: (id) => this.usableInstance(id),
+      fetch: (instance, timeoutMs) => this.instanceFetch(instance, timeoutMs),
+      revoke: (instance, refreshToken) => this.revokeTokenBestEffort(instance, refreshToken),
+      accessLeftMs: (id) => this.accessLeftMs(id),
+      renewed: (id, accessToken, lifetimeMs) => {
+        if (this.stopped) return
+        this.setMemoryToken(id, accessToken, this.now() + lifetimeMs)
+        const current = this.accounts.get(id)
+        if (current) this.accounts.set(id, { ...current, lastConnectedAt: this.now() })
+      },
+      ended: (id, failure) => {
+        this.clearMemoryToken(id)
+        this.showEnd(id, failure)
+      },
+      changed: (id) => this.showSession(id),
+    })
   }
 
   static async load(options: InstanceManagerOptions): Promise<InstanceManager> {
     const manager = new InstanceManager(options)
     await manager.init()
+    // Not waited for: the app starts at once, and a company server may be out of reach.
+    void manager.renewal.wake()
     return manager
   }
 
@@ -233,8 +329,8 @@ export class InstanceManager {
       }
     }
 
-    // Load non-sensitive per-instance account metadata; self-hosted sessions always require fresh
-    // sign-in after app restart since short-lived 15-minute access tokens are never written to disk.
+    // Load non-sensitive per-instance account metadata. Access tokens are never written to disk, so
+    // a sign-in outlives a restart only where the server renews it.
     for (const instance of this.instances) {
       const meta = await readInstanceAccountMeta(this.options.userDataPath, instance).catch(
         () => null,
@@ -269,6 +365,14 @@ export class InstanceManager {
             certMismatchesManagedPin ? 'certificate-changed' : null,
           ),
         )
+      }
+      const kept = await this.store.read(instance)
+      if (kept && kept.accountId === meta?.accountId) {
+        this.renewal.hold(instance, kept, null)
+        if (!certMismatchesManagedPin) this.showSession(instance.id)
+      } else if (kept) {
+        this.options.log.warn('Removed a saved company sign-in without its account')
+        await this.store.remove(instance.storageKey)
       }
     }
 
@@ -315,6 +419,20 @@ export class InstanceManager {
       clientVersion: this.options.clientVersion,
       now: this.now(),
     })
+  }
+
+  /** A saved server, unless a policy keeps this app from using it. */
+  private usableInstance(instanceId: string): SavedInstanceRecord | null {
+    const instance = this.instances.find((item) => item.id === instanceId)
+    if (!instance) return null
+    const policy = evaluateEffectivePolicy({
+      activeInstance: instance,
+      managedPolicy: this.managedPolicy,
+      managedPolicyUnreadable: this.managedPolicyError !== null,
+      clientVersion: this.options.clientVersion,
+      now: this.now(),
+    })
+    return policy.blockedReason === null ? instance : null
   }
 
   /** True when any private/internal instance or internal-only managed policy is active. */
@@ -609,7 +727,7 @@ export class InstanceManager {
       }
     }
 
-    const body = await readJsonSafe(response)
+    const body = await readJson(response)
     const parsed = parseInstanceDiscovery(body, normalizedOrigin, this.options.originOptions)
     if (!parsed.ok) {
       return {
@@ -836,7 +954,10 @@ export class InstanceManager {
     // Another installation or address must never get what signs in to the one before it.
     const outgoing = replaced
       .filter((item) => item.id !== record.id || item.origin !== record.origin)
-      .map((item) => ({ item, token: this.tokens.get(item.id) }))
+      .map((item) => {
+        this.cancelSignIn(item.id)
+        return { item, token: this.tokens.get(item.id), kept: this.renewal.release(item.id) }
+      })
     for (const { item } of outgoing) this.tokens.delete(item.id)
     const index = replaced[0] ? this.instances.indexOf(replaced[0]) : this.instances.length
     this.instances = this.instances
@@ -849,23 +970,30 @@ export class InstanceManager {
       // Not saved, so not added either. The probe stays, so that trying again can work.
       this.instances = this.instances.flatMap((item) => (item === record ? replaced : [item]))
       if (this.activeInstanceId === record.id) this.activeInstanceId = previousActiveId
-      for (const { item, token } of outgoing) if (token) this.tokens.set(item.id, token)
+      for (const { item, token, kept } of outgoing) {
+        if (token) this.tokens.set(item.id, token)
+        if (kept) this.renewal.hold(item, kept, this.accessLeftMs(item.id))
+        if (this.holdsSignIn(item.id)) this.showSession(item.id)
+      }
       throw error
     }
     this.probes.delete(normalizedOrigin)
 
     for (const { item, token } of outgoing) {
-      this.cancelSignIn(item.id)
       if (token?.timer) clearTimeout(token.timer)
       this.accounts.delete(item.id)
+      await this.store.remove(item.storageKey)
     }
-    for (const { item, token } of outgoing) {
-      if (!token || item.origin === record.origin) continue
-      await this.revokeTokenBestEffort(item, token.accessToken, 2_000)
+    for (const { item, token, kept } of outgoing) {
+      const issued = kept?.refreshToken ?? token?.accessToken
+      if (!issued || item.origin === record.origin) continue
+      await this.revokeTokenBestEffort(item, issued, 2_000)
     }
     if (!this.accounts.has(record.id)) {
       this.accounts.set(record.id, emptySession(record.id))
     }
+    // A sign-in that waited for the user to trust the new certificate goes on.
+    void this.renewal.wake(record.id)
     if (this.activeInstanceId !== previousActiveId) {
       await this.revokeAndExpireInstance(previousActiveId)
     }
@@ -959,10 +1087,15 @@ export class InstanceManager {
     }
 
     this.cancelSignIn(instanceId)
+    const token = this.letGo(instanceId)
     // Before the request, which can take seconds the user may quit in.
-    await removeInstanceStorage(this.options.userDataPath, target.storageKey).catch(() => undefined)
-    await this.revokeMemoryTokenBestEffort(target)
-    this.clearMemoryToken(instanceId)
+    await this.store.remove(target.storageKey)
+    await this.store
+      .exclusive(target.storageKey, () =>
+        removeInstanceStorage(this.options.userDataPath, target.storageKey),
+      )
+      .catch(() => undefined)
+    if (token) await this.revokeTokenBestEffort(target, token)
     this.accounts.delete(instanceId)
     this.options.onPolicyOrInstanceChanged?.()
     this.emit()
@@ -976,7 +1109,8 @@ export class InstanceManager {
       this.handleTokenExpired(instanceId)
     }, remainingMs)
     timer.unref?.()
-    this.tokens.set(instanceId, { accessToken, expiresAt, timer })
+    const expiresAtTick = this.monotonic() + remainingMs
+    this.tokens.set(instanceId, { accessToken, expiresAt, expiresAtTick, timer })
   }
 
   private clearMemoryToken(instanceId: string): void {
@@ -986,8 +1120,42 @@ export class InstanceManager {
     this.tokens.delete(instanceId)
   }
 
+  /**
+   * How long the access in memory lasts, by whichever clock says less: the system's time can be set
+   * back, and the other one may stand still while the computer sleeps.
+   */
+  private accessLeftMs(instanceId: string): number {
+    const mem = this.tokens.get(instanceId)
+    if (!mem) return 0
+    return Math.max(0, Math.min(mem.expiresAt - this.now(), mem.expiresAtTick - this.monotonic()))
+  }
+
+  /** Whether a sign-in holds, which one the app keeps also does while it has no access. */
+  private holdsSignIn(instanceId: string): boolean {
+    return this.renewal.view(instanceId) !== null || this.accessLeftMs(instanceId) > 0
+  }
+
+  /** What a sign-in that holds cannot be used for now because of, if anything. */
+  private troubleOf(instanceId: string): RenewalTrouble | null {
+    const trouble = this.renewal.view(instanceId)?.trouble ?? null
+    return trouble && (trouble.blocks || this.accessLeftMs(instanceId) <= 0) ? trouble : null
+  }
+
+  /** Drops what signs in to a server from memory. Returns what the server can end the sign-in by. */
+  private letGo(instanceId: string): string | null {
+    const held = this.renewal.release(instanceId)
+    const accessToken = this.tokens.get(instanceId)?.accessToken ?? null
+    this.clearMemoryToken(instanceId)
+    return held?.refreshToken ?? accessToken
+  }
+
   private handleTokenExpired(instanceId: string): void {
     this.clearMemoryToken(instanceId)
+    if (this.renewal.view(instanceId)) {
+      void this.renewal.renew(instanceId)
+      this.showSession(instanceId)
+      return
+    }
     const current = this.accounts.get(instanceId)
     if (!current || current.state !== 'signed-in') return
     this.accounts.set(instanceId, {
@@ -1003,11 +1171,74 @@ export class InstanceManager {
   getAccessToken(instanceId: string): string | null {
     const mem = this.tokens.get(instanceId)
     if (!mem) return null
-    if (this.now() >= mem.expiresAt) {
+    if (this.accessLeftMs(instanceId) <= 0) {
       this.handleTokenExpired(instanceId)
       return null
     }
     return mem.accessToken
+  }
+
+  /** The bearer token to send now. One that ran out, as while the computer slept, renews first. */
+  async freshAccessToken(instanceId: string): Promise<string | null> {
+    const token = this.getAccessToken(instanceId)
+    if (token || !this.renewal.view(instanceId)) return token
+    await this.renewal.renew(instanceId)
+    return this.getAccessToken(instanceId)
+  }
+
+  /**
+   * Sends requests as the account that is signed in now to the server as it is saved now, and never
+   * as one that signs in later: what that one may see says nothing about this one. When the server
+   * turns the token away, it renews once for all the requests this happened to, and sends each of
+   * them once more.
+   */
+  private signedInFetch(instance: SavedInstanceRecord): InstanceFetch {
+    const accountId = this.accounts.get(instance.id)?.account?.id
+    const send = async (
+      accessToken: string,
+      url: string,
+      init?: RequestInit,
+    ): Promise<Response> => {
+      const isSame =
+        this.instances.some(({ storageKey }) => storageKey === instance.storageKey) &&
+        this.accounts.get(instance.id)?.account?.id === accountId
+      if (!isSame) throw new Error('Another account or server took the place of this one')
+      const headers = new Headers(init?.headers)
+      headers.set('authorization', `Bearer ${accessToken}`)
+      return this.instanceFetch(instance)(url, { ...init, headers })
+    }
+    const turnedAway = async (response: Response): Promise<boolean> =>
+      response.status === 401 &&
+      this.renewal.view(instance.id) !== null &&
+      errorOf(await readJson(response.clone())) === 'invalid_token'
+    return async (url, init) => {
+      const accessToken = await orAborted(this.freshAccessToken(instance.id), init?.signal)
+      if (!accessToken) throw new Error('The company sign-in has no access for now')
+      const response = await send(accessToken, url, init)
+      if (!(await turnedAway(response))) return response
+      const next = await orAborted(this.replaceAccess(instance.id, accessToken), init?.signal)
+      if (!next) {
+        // Over, and shown as such, or only out of reach, which is no answer to this request.
+        if (!this.renewal.view(instance.id)) return response
+        throw new Error('The company sign-in could not be renewed for now')
+      }
+      const again = await send(next, url, init)
+      const isOver = await turnedAway(again)
+      if (isOver && this.tokens.get(instance.id)?.accessToken === next) {
+        this.endSession(instance, null)
+      }
+      return again
+    }
+  }
+
+  /** Renews because the server turned `refused` away, unless that has led to a new token already. */
+  private async replaceAccess(instanceId: string, refused: string): Promise<string | null> {
+    const current = this.tokens.get(instanceId)?.accessToken ?? null
+    if (current === null || current === refused) {
+      this.clearMemoryToken(instanceId)
+      await this.renewal.renew(instanceId, current !== null)
+    }
+    return this.getAccessToken(instanceId)
   }
 
   private matchesManagedCertificateScope(instance: SavedInstanceRecord): boolean {
@@ -1044,44 +1275,83 @@ export class InstanceManager {
     return instance.certificate
   }
 
-  private instanceFetch(instance: SavedInstanceRecord): InstanceFetch {
+  private instanceFetch(instance: SavedInstanceRecord, timeoutMs?: number): InstanceFetch {
     return this.makeFetch(
       instance.origin,
       this.effectiveTrustFor(instance),
-      this.options.tlsOptions,
+      timeoutMs === undefined ? this.options.tlsOptions : { ...this.options.tlsOptions, timeoutMs },
     )
   }
 
   /**
-   * Clears the outgoing instance's in-memory token, transitions its UI state to `'expired'`,
-   * and best-effort revokes the token on the server so no live bearer credential lingers.
+   * Ends the outgoing instance's sign-in on this computer, transitions its UI state to `'expired'`,
+   * and best-effort revokes it on the server so no live credential lingers.
    */
   private async revokeAndExpireInstance(instanceId: string): Promise<void> {
     if (instanceId === OFFICIAL_INSTANCE_ID) return
     const prevInstance = this.instances.find((item) => item.id === instanceId) ?? null
-    const mem = this.tokens.get(instanceId)
-    this.clearMemoryToken(instanceId)
+    // One still in the browser would sign in to the server the user has just left.
+    this.cancelSignIn(instanceId)
+    const held = this.renewal.view(instanceId) !== null
+    const token = this.letGo(instanceId)
     const current = this.accounts.get(instanceId)
-    if (current && current.state === 'signed-in') {
+    if (current && (held || current.state === 'signed-in')) {
       this.accounts.set(instanceId, {
         ...current,
         state: 'expired',
         expiresAt: null,
+        sessionEndsAt: null,
+        failure: null,
       })
     }
-    if (prevInstance && mem) {
-      await this.revokeTokenBestEffort(prevInstance, mem.accessToken, 2_000)
+    if (!prevInstance) return
+    await this.store.remove(prevInstance.storageKey)
+    if (token) await this.revokeTokenBestEffort(prevInstance, token, 2_000)
+  }
+
+  /**
+   * Shows a sign-in that still holds as it is: in use, or kept from its access and why. While a
+   * renewal is being tried it counts as in use, so that no page flashes by.
+   */
+  private showSession(instanceId: string): void {
+    const current = this.accounts.get(instanceId)
+    // A sign-in in the browser has the page until it ends, and then asks for this again.
+    if (!current?.account || this.pendingSignIns.has(instanceId)) return
+    const held = this.renewal.view(instanceId)
+    const trouble = this.troubleOf(instanceId)
+    const next: InstanceAccountSession = {
+      instanceId,
+      state: !trouble && this.holdsSignIn(instanceId) ? 'signed-in' : 'expired',
+      account: current.account,
+      expiresAt: held ? null : (this.tokens.get(instanceId)?.expiresAt ?? null),
+      sessionEndsAt: held?.endsAt ?? null,
+      failure: trouble?.failure ?? null,
+      minimumClientVersion: trouble?.minimumClientVersion ?? null,
+      changedCertificate: trouble?.changedCertificate ?? null,
+      lastConnectedAt: current.lastConnectedAt ?? null,
     }
+    if (isDeepStrictEqual(next, current)) return
+    this.accounts.set(instanceId, next)
+    this.emit()
+  }
+
+  /** Shows that a sign-in is over, unless the user is already making a new one in the browser. */
+  private showEnd(instanceId: string, failure: InstanceSignInFailure | null): void {
+    if (this.pendingSignIns.has(instanceId) || !this.accounts.get(instanceId)?.account) return
+    this.setSessionFailure(instanceId, failure, failure === 'disabled' ? { state: failure } : {})
+  }
+
+  /** Ends a sign-in on this computer because of what its server said. */
+  private endSession(instance: SavedInstanceRecord, failure: InstanceSignInFailure | null): void {
+    this.letGo(instance.id)
+    void this.store.remove(instance.storageKey)
+    this.showEnd(instance.id, failure)
   }
 
   private setSessionFailure(
     instanceId: string,
-    failure: InstanceSignInFailure,
-    extra?: {
-      state?: InstanceAccountSession['state']
-      minimumClientVersion?: string | null
-      changedCertificate?: CertificateSummary | null
-    },
+    failure: InstanceSignInFailure | null,
+    extra?: FailureDetails,
   ): void {
     const prev = this.accounts.get(instanceId)
     this.accounts.set(instanceId, {
@@ -1137,31 +1407,8 @@ export class InstanceManager {
     // Cancel any previous in-flight sign-in for this instance.
     this.cancelSignIn(instanceId)
 
-    const pkce = newPkce()
-    const state = newState()
-    let loopback: Loopback
-    try {
-      loopback = await listenLoopback({
-        state,
-        timeoutMs: this.options.signInTimeoutMs ?? SIGN_IN_TIMEOUT_MS,
-      })
-    } catch (error) {
-      this.options.log.warn(`Could not start loopback for instance sign-in: ${String(error)}`)
-      this.setSessionFailure(instanceId, 'local')
-      return this.snapshot()
-    }
-
-    const startUrl = buildInstanceOidcStartUrl({
-      origin: instance.origin,
-      startPath: oidc.start,
-      clientId: DESKTOP_CLIENT_ID,
-      clientVersion: this.options.clientVersion,
-      redirectUri: loopback.redirectUri,
-      codeChallenge: pkce.challenge,
-      state,
-    })
-
-    const pending: PendingOidcSignIn = { instanceId, loopback, cancelled: false }
+    // Known from the start, so that Cancel finds it at any moment from here on.
+    const pending: PendingOidcSignIn = { instanceId, loopback: null, cancel: new AbortController() }
     this.pendingSignIns.set(instanceId, pending)
     this.accounts.set(instanceId, {
       ...(this.accounts.get(instanceId) ?? emptySession(instanceId)),
@@ -1175,10 +1422,53 @@ export class InstanceManager {
     })
     this.emit()
 
+    const pkce = newPkce()
+    const state = newState()
+    let loopback: Loopback
+    try {
+      loopback = await listenLoopback({
+        state,
+        timeoutMs: this.options.signInTimeoutMs ?? SIGN_IN_TIMEOUT_MS,
+      })
+    } catch (error) {
+      this.options.log.warn(`Could not start loopback for instance sign-in: ${String(error)}`)
+      this.failSignIn(pending, { failure: 'local' })
+      return this.snapshot()
+    }
+    if (!this.isWanted(pending)) {
+      loopback.close()
+      return this.snapshot()
+    }
+    pending.loopback = loopback
+
+    const [server, canKeep] = await Promise.all([
+      this.askServer(instance, pending.cancel.signal),
+      this.store.canSave(),
+    ])
+    if (!this.isWanted(pending)) return this.snapshot()
+    if ('failure' in server) {
+      loopback.close()
+      this.failSignIn(pending, server)
+      return this.snapshot()
+    }
+    // A key of its own for each sign-in, which renewals are signed with.
+    const seed = server.renews && canKeep ? newSessionSeed() : null
+    const startUrl = buildInstanceOidcStartUrl({
+      origin: instance.origin,
+      startPath: oidc.start,
+      clientId: DESKTOP_CLIENT_ID,
+      clientVersion: this.options.clientVersion,
+      redirectUri: loopback.redirectUri,
+      codeChallenge: pkce.challenge,
+      state,
+      ...(seed ? { bindPkSha256: sessionPublicKey(seed).bindPkSha256 } : {}),
+    })
+
     try {
       await this.options.openBrowser(startUrl)
     } catch (error) {
       this.options.log.warn(`Could not open browser for instance sign-in: ${String(error)}`)
+      if (!this.isWanted(pending)) return this.snapshot()
       // Keep the loopback open briefly if user copies the URL manually; expose signInUrl on failure.
       const prev = this.accounts.get(instanceId)
       this.accounts.set(instanceId, {
@@ -1189,191 +1479,239 @@ export class InstanceManager {
         signInStartedAt: null,
       })
       this.emit()
-      void this.finishOidcSignIn(instance, pending, pkce.verifier, loopback)
-      return this.snapshot()
     }
-
-    void this.finishOidcSignIn(instance, pending, pkce.verifier, loopback)
+    void this.untilClosed(
+      this.finishOidcSignIn(instance, pending, loopback, pkce.verifier, seed, server.renews),
+    )
     return this.snapshot()
+  }
+
+  /** Whether a sign-in is still the one the user waits for. Asked again after every wait. */
+  private isWanted(pending: PendingOidcSignIn): boolean {
+    return !pending.cancel.signal.aborted && !this.stopped
+  }
+
+  /** Ends a sign-in without a session, or with the one from before, where that still holds. */
+  private failSignIn(pending: PendingOidcSignIn, { failure, ...details }: SignInFailed): void {
+    if (!this.isWanted(pending)) return
+    const { instanceId } = pending
+    this.pendingSignIns.delete(instanceId)
+    if (this.holdsSignIn(instanceId)) {
+      this.options.log.info(`Kept the company sign-in from before: ${failure}`)
+      this.showSession(instanceId)
+    } else {
+      this.setSessionFailure(instanceId, failure, details)
+    }
+  }
+
+  /** What a server says of itself. Null when this app cannot make sense of it. */
+  private async askDiscovery(
+    origin: string,
+    fetcher: InstanceFetch,
+    signal: AbortSignal,
+  ): Promise<InstanceDiscoveryDocument | null> {
+    const response = await fetcher(`${origin}/api/v1/instance`, {
+      method: 'GET',
+      headers: { accept: 'application/json' },
+      redirect: 'error',
+      signal,
+    })
+    const body = response.ok ? await readJson(response) : null
+    const parsed = parseInstanceDiscovery(body, origin, this.options.originOptions)
+    return parsed.ok ? parsed.document : null
+  }
+
+  /**
+   * Asks the server, right before a sign-in, whether it renews sign-ins, which it can start or stop
+   * doing at any time. No answer counts as no: an older server turns away a sign-in with a
+   * parameter it does not know.
+   */
+  private async askServer(
+    instance: SavedInstanceRecord,
+    signal: AbortSignal,
+  ): Promise<{ renews: boolean } | SignInFailed> {
+    try {
+      const said = await this.askDiscovery(
+        instance.origin,
+        this.instanceFetch(instance),
+        AbortSignal.any([signal, AbortSignal.timeout(SERVER_INFO_TIMEOUT_MS)]),
+      )
+      if (said && said.instanceId !== instance.id) return { failure: 'instance-mismatch' }
+      return { renews: said?.session !== undefined }
+    } catch (error) {
+      if (error instanceof InstanceCertificateChangedError) {
+        return { failure: 'certificate-changed', changedCertificate: error.certificate }
+      }
+      return { renews: false }
+    }
   }
 
   private async finishOidcSignIn(
     instance: SavedInstanceRecord,
     pending: PendingOidcSignIn,
-    verifier: string,
     loopback: Loopback,
+    verifier: string,
+    seed: Uint8Array | null,
+    renews: boolean,
   ): Promise<void> {
+    // What the server has issued, for as long as this sign-in has not taken it on.
+    let issued: string | null = null
+    const fail = (status: number, failed: SignInFailed): void => {
+      loopback.answer({ status, text: this.options.failureText() })
+      this.failSignIn(pending, failed)
+    }
+    const failRequest = (error: unknown): void =>
+      fail(
+        502,
+        error instanceof InstanceCertificateChangedError
+          ? { failure: 'certificate-changed', changedCertificate: error.certificate }
+          : { failure: 'network' },
+      )
     try {
       const callback = await loopback.result
-      if (pending.cancelled || this.stopped) return
+      if (!this.isWanted(pending)) return
       if (callback.kind === 'closed') {
-        this.setSessionFailure(instance.id, 'cancelled')
+        this.failSignIn(pending, { failure: 'cancelled' })
         return
       }
       if (callback.kind === 'timeout') {
-        this.setSessionFailure(instance.id, 'timeout')
+        this.failSignIn(pending, { failure: 'timeout' })
         return
       }
       if (callback.kind === 'denied') {
-        loopback.answer({ status: 200, text: this.options.failureText() })
-        this.setSessionFailure(instance.id, 'cancelled')
+        fail(200, { failure: 'cancelled' })
         return
       }
       if (callback.kind === 'error') {
-        loopback.answer({ status: 400, text: this.options.failureText() })
-        const failure: InstanceSignInFailure =
-          callback.error === 'account_disabled'
-            ? 'disabled'
-            : callback.error === 'upgrade_required'
-              ? 'upgrade-required'
-              : 'service'
-        this.setSessionFailure(instance.id, failure, {
-          state: failure === 'disabled' ? 'disabled' : 'signed-out',
-        })
+        const failure = CALLBACK_FAILURES[callback.error] ?? 'service'
+        fail(400, { failure, state: failure === 'disabled' ? 'disabled' : 'signed-out' })
         return
       }
 
-      const fetcher = this.instanceFetch(instance)
-      const tokenUrl = `${instance.origin}${instance.endpoints.token}`
-      let tokenResponse: Response
+      let answer: TokenAnswer
       try {
-        tokenResponse = await fetcher(tokenUrl, {
-          method: 'POST',
-          headers: { accept: 'application/json' },
-          body: new URLSearchParams({
-            grant_type: 'authorization_code',
-            client_id: DESKTOP_CLIENT_ID,
-            redirect_uri: loopback.redirectUri,
-            code: callback.code,
-            code_verifier: verifier,
-          }),
-          signal: AbortSignal.timeout(CODE_EXCHANGE_TIMEOUT_MS),
+        // Never cut short by Cancel: what the server issues has to arrive here to be given back.
+        answer = await this.renewal.request(instance, seed, {
+          grant_type: 'authorization_code',
+          client_id: DESKTOP_CLIENT_ID,
+          redirect_uri: loopback.redirectUri,
+          code: callback.code,
+          code_verifier: verifier,
+          ...(seed ? { bind_pk: sessionPublicKey(seed).bindPk } : {}),
         })
       } catch (error) {
-        loopback.answer({ status: 502, text: this.options.failureText() })
-        if (error instanceof InstanceCertificateChangedError) {
-          this.setSessionFailure(instance.id, 'certificate-changed', {
-            changedCertificate: error.certificate,
+        failRequest(error)
+        return
+      }
+      const grant = readRenewalAnswer(answer)
+      if (grant.kind === 'renewed') issued = grant.refreshToken ?? grant.accessToken
+      if (!this.isWanted(pending)) return
+      if (grant.kind !== 'renewed') {
+        const status = answer.status >= 400 ? answer.status : 502
+        if (grant.kind === 'trouble' && grant.trouble.failure === 'upgrade-required') {
+          fail(status, {
+            failure: 'upgrade-required',
+            minimumClientVersion:
+              grant.trouble.minimumClientVersion ?? instance.minimumClientVersion,
           })
-          return
+        } else if (grant.kind === 'ended' && grant.failure === 'disabled') {
+          fail(status, { failure: 'disabled', state: 'disabled' })
+        } else if (grant.kind === 'ended' && grant.failure === 'no-access') {
+          fail(status, { failure: 'not-provisioned' })
+        } else {
+          fail(status, { failure: 'service' })
         }
-        this.setSessionFailure(instance.id, 'network')
         return
       }
-
-      const tokenBody = await readJsonSafe(tokenResponse)
-      if (tokenResponse.status === 426) {
-        loopback.answer({ status: 426, text: this.options.failureText() })
-        const minVer =
-          typeof tokenBody?.minimumClientVersion === 'string'
-            ? tokenBody.minimumClientVersion
-            : instance.minimumClientVersion
-        this.setSessionFailure(instance.id, 'upgrade-required', { minimumClientVersion: minVer })
-        return
-      }
-      if (tokenResponse.status === 403 && tokenBody?.error === 'account_disabled') {
-        loopback.answer({ status: 403, text: this.options.failureText() })
-        this.setSessionFailure(instance.id, 'disabled', { state: 'disabled' })
-        return
-      }
-      if (!tokenResponse.ok || !tokenBody) {
-        loopback.answer({ status: 400, text: this.options.failureText() })
-        this.setSessionFailure(instance.id, 'service')
-        return
-      }
-
-      const accessToken = typeof tokenBody.access_token === 'string' ? tokenBody.access_token : ''
-      const expiresInRaw = typeof tokenBody.expires_in === 'number' ? tokenBody.expires_in : 0
-      if (!accessToken || !Number.isFinite(expiresInRaw) || expiresInRaw <= 0) {
-        loopback.answer({ status: 502, text: this.options.failureText() })
-        this.setSessionFailure(instance.id, 'service')
-        return
-      }
-      // Enforce C1 15-minute hard cap on self-hosted tokens regardless of larger server value.
-      const boundedExpiresInSec = Math.min(expiresInRaw, MAX_SELF_HOSTED_LIFETIME_SEC)
-      const expiresAt = this.now() + boundedExpiresInSec * 1000
+      const issuedAt = this.now()
 
       // Immediately verify identity and installation UUID via GET /api/v1/me.
-      const meUrl = `${instance.origin}${instance.endpoints.me}`
+      const fetcher = this.instanceFetch(instance)
       let meResponse: Response
       try {
-        meResponse = await fetcher(meUrl, {
+        meResponse = await fetcher(`${instance.origin}${instance.endpoints.me}`, {
           method: 'GET',
           headers: {
             accept: 'application/json',
-            authorization: `Bearer ${accessToken}`,
+            authorization: `Bearer ${grant.accessToken}`,
           },
-          signal: AbortSignal.timeout(CODE_EXCHANGE_TIMEOUT_MS),
+          signal: AbortSignal.any([pending.cancel.signal, AbortSignal.timeout(TOKEN_TIMEOUT_MS)]),
         })
       } catch (error) {
-        loopback.answer({ status: 502, text: this.options.failureText() })
-        if (error instanceof InstanceCertificateChangedError) {
-          this.setSessionFailure(instance.id, 'certificate-changed', {
-            changedCertificate: error.certificate,
-          })
-          return
-        }
-        this.setSessionFailure(instance.id, 'network')
+        failRequest(error)
         return
       }
 
-      const meBody = await readJsonSafe(meResponse)
+      const meBody = await readJson(meResponse)
+      if (!this.isWanted(pending)) return
       if (meResponse.status === 403 && meBody?.error === 'account_disabled') {
-        loopback.answer({ status: 403, text: this.options.failureText() })
-        this.setSessionFailure(instance.id, 'disabled', { state: 'disabled' })
+        fail(403, { failure: 'disabled', state: 'disabled' })
         return
       }
       if (!meResponse.ok || !meBody) {
-        loopback.answer({ status: 502, text: this.options.failureText() })
-        this.setSessionFailure(instance.id, 'service')
+        fail(502, { failure: 'service' })
         return
       }
 
       // Cross-installation confusion check: returned instanceId must match the bound installation.
       const returnedInstanceId = typeof meBody.instanceId === 'string' ? meBody.instanceId : null
       if (returnedInstanceId !== instance.id) {
-        loopback.answer({ status: 400, text: this.options.failureText() })
-        this.setSessionFailure(instance.id, 'instance-mismatch')
+        fail(400, { failure: 'instance-mismatch' })
         return
       }
 
       const accountObj = isRecord(meBody.account) ? meBody.account : null
       const accountId = typeof accountObj?.id === 'string' ? accountObj.id : ''
       if (!accountId) {
-        loopback.answer({ status: 502, text: this.options.failureText() })
-        this.setSessionFailure(instance.id, 'service')
+        fail(502, { failure: 'service' })
         return
       }
 
       const instanceAdmin = accountObj?.instanceAdmin === true
-      const rawName = typeof accountObj?.name === 'string' ? accountObj.name.trim() : ''
+      const name = (typeof accountObj?.name === 'string' ? accountObj.name.trim() : '') || null
       // Self-hosted placeholder emails (.invalid) are never surfaced in UI.
       const rawEmail = typeof accountObj?.email === 'string' ? accountObj.email.trim() : ''
-      const safeEmail = rawEmail && !rawEmail.toLowerCase().endsWith('.invalid') ? rawEmail : null
+      const email = rawEmail && !rawEmail.toLowerCase().endsWith('.invalid') ? rawEmail : null
 
-      this.setMemoryToken(instance.id, accessToken, expiresAt)
-      await writeInstanceAccountMeta(this.options.userDataPath, instance.storageKey, {
-        version: 1,
-        instanceId: instance.id,
-        origin: instance.origin,
-        accountId,
-        instanceAdmin,
-        name: rawName || null,
-        email: safeEmail,
-        signedInAt: this.now(),
-      })
-
+      // Signed in from here on, with nothing to wait for before that is so everywhere: Cancel
+      // comes either before this line, and then nothing is left of the sign-in, or too late.
+      this.pendingSignIns.delete(instance.id)
+      issued = null
+      const before = this.renewal.release(instance.id, 'replaced')
+      const lifetimeMs = Math.max(0, grant.lifetimeMs - (this.now() - issuedAt))
+      this.setMemoryToken(instance.id, grant.accessToken, issuedAt + grant.lifetimeMs)
+      // Without a refresh token the company's sign-in service renews nothing. The key is dropped.
+      const session: StoredSession | null =
+        seed && grant.refreshToken
+          ? {
+              accountId,
+              seed,
+              refreshToken: grant.refreshToken,
+              endsAt: issuedAt + (grant.endsInMs ?? grant.lifetimeMs),
+            }
+          : null
+      if (session) this.renewal.hold(instance, session, lifetimeMs)
+      const saved = Promise.all([
+        session ? this.store.save(instance, session) : this.store.remove(instance.storageKey),
+        this.store.exclusive(instance.storageKey, () =>
+          writeInstanceAccountMeta(this.options.userDataPath, instance.storageKey, {
+            version: 1,
+            instanceId: instance.id,
+            origin: instance.origin,
+            accountId,
+            instanceAdmin,
+            name,
+            email,
+            signedInAt: this.now(),
+          }),
+        ),
+      ])
       this.accounts.set(instance.id, {
         instanceId: instance.id,
         state: 'signed-in',
-        account: {
-          id: accountId,
-          instanceAdmin,
-          name: rawName || null,
-          email: safeEmail,
-          avatar: null,
-        },
-        expiresAt,
+        account: { id: accountId, instanceAdmin, name, email, avatar: null },
+        expiresAt: session ? null : issuedAt + grant.lifetimeMs,
+        sessionEndsAt: session?.endsAt ?? null,
         failure: null,
         changedCertificate: null,
         signInUrl: null,
@@ -1387,21 +1725,64 @@ export class InstanceManager {
       })
       this.options.bringToFront()
       this.emit()
+      if (before) {
+        this.endReplaced(instance, before, before.accountId === accountId ? REPLACED_SIGN_IN_MS : 0)
+      }
+      if (renews) void this.nameThisDevice(instance, grant.accessToken)
+      await saved.catch((error: unknown) => {
+        this.options.log.warn(`Could not save the company account: ${describeError(error)}`)
+      })
     } finally {
       if (this.pendingSignIns.get(instance.id) === pending) {
         this.pendingSignIns.delete(instance.id)
       }
+      // Cancelled or turned down after the server had signed it in: that must not live on there.
+      if (issued) await this.revokeTokenBestEffort(instance, issued)
+    }
+  }
+
+  /** Ends the sign-in a new one took the place of, once tasks running on it have moved over. */
+  private endReplaced(instance: SavedInstanceRecord, before: StoredSession, delayMs: number): void {
+    const timer = setTimeout(() => {
+      this.replaced.delete(before)
+      void this.revokeTokenBestEffort(instance, before.refreshToken)
+    }, delayMs)
+    timer.unref?.()
+    this.replaced.set(before, { instance, timer })
+  }
+
+  /** Lets the user recognize this computer in the company account's list of devices. */
+  private async nameThisDevice(instance: SavedInstanceRecord, accessToken: string): Promise<void> {
+    try {
+      const device = await this.options.deviceInfo?.()
+      if (!device) return
+      const { name, os, arch, version } = device
+      await this.instanceFetch(instance)(`${instance.origin}/api/v1/me/clients/current`, {
+        method: 'PATCH',
+        headers: {
+          accept: 'application/json',
+          'content-type': 'application/json',
+          authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({ name, os, arch, version }),
+      })
+    } catch (error) {
+      this.options.log.info(`Could not name this device: ${describeError(error)}`)
     }
   }
 
   cancelSignIn(instanceId: string): InstancesSnapshot {
     const pending = this.pendingSignIns.get(instanceId)
     if (pending) {
-      pending.cancelled = true
       this.pendingSignIns.delete(instanceId)
-      pending.loopback.close()
+      pending.cancel.abort(new Error('The sign-in was cancelled'))
+      pending.loopback?.close()
       const prev = this.accounts.get(instanceId)
       if (prev?.state === 'signing-in' || prev?.failure === 'local') {
+        if (this.holdsSignIn(instanceId)) {
+          this.showSession(instanceId)
+          return this.snapshot()
+        }
         this.accounts.set(instanceId, {
           ...prev,
           state: prev.account ? 'expired' : 'signed-out',
@@ -1420,52 +1801,60 @@ export class InstanceManager {
     token: string,
     timeoutMs = 5_000,
   ): Promise<void> {
-    try {
-      const fetcher = this.instanceFetch(instance)
-      await fetcher(`${instance.origin}${instance.endpoints.revoke}`, {
-        method: 'POST',
-        body: new URLSearchParams({
-          client_id: DESKTOP_CLIENT_ID,
-          token,
-        }),
-        signal: AbortSignal.timeout(timeoutMs),
-      })
-    } catch {
+    const sent = this.instanceFetch(instance)(`${instance.origin}${instance.endpoints.revoke}`, {
+      method: 'POST',
+      body: new URLSearchParams({
+        client_id: DESKTOP_CLIENT_ID,
+        token,
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    }).then(
+      () => undefined,
       // Sign-out / switch always clears local state even when offline.
-    }
+      () => undefined,
+    )
+    await this.untilClosed(sent)
   }
 
-  private async revokeMemoryTokenBestEffort(instance: SavedInstanceRecord): Promise<void> {
-    const mem = this.tokens.get(instance.id)
-    if (!mem) return
-    await this.revokeTokenBestEffort(instance, mem.accessToken)
+  private async untilClosed(work: Promise<void>): Promise<void> {
+    this.closing.add(work)
+    await work.finally(() => this.closing.delete(work))
   }
 
-  /** Signs out of `instanceId`: revokes token, wipes in-memory token, account file, and cache. */
+  /** Signs out of `instanceId`: wipes the sign-in, account file, and cache, then revokes it. */
   async signOut(instanceId: string): Promise<InstancesSnapshot> {
     const instance = this.instances.find((item) => item.id === instanceId)
     if (!instance) return this.snapshot()
 
     this.cancelSignIn(instanceId)
-    await this.revokeMemoryTokenBestEffort(instance)
-    this.clearMemoryToken(instanceId)
-    await Promise.all([
-      removeInstanceAccountMeta(this.options.userDataPath, instance.storageKey).catch(
-        () => undefined,
-      ),
-      clearInstanceCache(this.options.userDataPath, instance.storageKey).catch(() => undefined),
-    ])
+    const token = this.letGo(instanceId)
     this.accounts.set(instanceId, emptySession(instanceId))
     this.emit()
+    // Here first: the server may be out of reach, and the user may quit while it is asked.
+    await Promise.all([
+      this.store.remove(instance.storageKey),
+      this.store
+        .exclusive(instance.storageKey, () =>
+          removeInstanceAccountMeta(this.options.userDataPath, instance.storageKey),
+        )
+        .catch(() => undefined),
+      clearInstanceCache(this.options.userDataPath, instance.storageKey).catch(() => undefined),
+    ])
+    if (token) await this.revokeTokenBestEffort(instance, token)
     return this.snapshot()
   }
 
-  /** Re-validates the active session against `GET /api/v1/me` (detects disablement or expiry). */
+  /**
+   * Re-validates the active session against `GET /api/v1/me` (detects disablement or expiry). A
+   * sign-in that is due for renewal, or whose renewal is in trouble, is renewed first.
+   */
   async checkSession(instanceId: string): Promise<InstancesSnapshot> {
     const instance = this.instances.find((item) => item.id === instanceId)
     if (!instance) return this.snapshot()
+    await within(CHECK_RENEWAL_MS, this.renewal.wake(instanceId))
     const token = this.getAccessToken(instanceId)
     if (!token) {
+      if (this.renewal.view(instanceId)) return this.snapshot()
       const current = this.accounts.get(instanceId)
       if (current && current.state === 'signed-in') {
         this.accounts.set(instanceId, {
@@ -1478,35 +1867,48 @@ export class InstanceManager {
       return this.snapshot()
     }
 
+    const accountId = this.accounts.get(instanceId)?.account?.id
     try {
-      const res = await this.instanceFetch(instance)(`${instance.origin}${instance.endpoints.me}`, {
+      const res = await this.signedInFetch(instance)(`${instance.origin}${instance.endpoints.me}`, {
         method: 'GET',
-        headers: { accept: 'application/json', authorization: `Bearer ${token}` },
+        headers: { accept: 'application/json' },
         signal: AbortSignal.timeout(10_000),
       })
       if (res.status === 401) {
-        this.handleTokenExpired(instanceId)
+        const isUsed = this.tokens.get(instanceId)?.accessToken === token
+        if (isUsed && !this.renewal.view(instanceId)) this.handleTokenExpired(instanceId)
         return this.snapshot()
       }
-      const body = await readJsonSafe(res)
-      if (res.status === 403 || body?.error === 'account_disabled') {
-        this.clearMemoryToken(instanceId)
-        this.setSessionFailure(instanceId, 'disabled', { state: 'disabled' })
-        return this.snapshot()
-      }
-      if (res.ok && body && body.instanceId !== instance.id) {
-        this.clearMemoryToken(instanceId)
-        this.setSessionFailure(instanceId, 'instance-mismatch')
+      const body = await readJson(res)
+      // The user may have signed in as someone else while the server was asked.
+      if (this.accounts.get(instanceId)?.account?.id !== accountId) return this.snapshot()
+      if (errorOf(body) === 'account_disabled') {
+        this.endSession(instance, 'disabled')
+      } else if (res.ok && body && body.instanceId !== instance.id) {
+        this.endSession(instance, 'instance-mismatch')
       }
     } catch (error) {
       if (error instanceof InstanceCertificateChangedError) {
-        this.clearMemoryToken(instanceId)
-        this.setSessionFailure(instanceId, 'certificate-changed', {
+        const trouble = {
+          failure: 'certificate-changed' as const,
           changedCertificate: error.certificate,
-        })
+        }
+        if (this.renewal.view(instanceId)) {
+          this.renewal.block(instanceId, trouble)
+        } else {
+          this.clearMemoryToken(instanceId)
+          this.setSessionFailure(instanceId, trouble.failure, trouble)
+        }
       }
     }
     return this.snapshot()
+  }
+
+  /**
+   * The computer woke up or its clock jumped: what is due renews now, before anything asks for it.
+   */
+  wake(): void {
+    void this.renewal.wake()
   }
 
   private async resolveInviteTarget(rawLink: string): Promise<
@@ -1600,11 +2002,16 @@ export class InstanceManager {
       return { ok: false, code: 'policy-blocked', origin: instance.origin, instanceId: instance.id }
     }
 
-    const bearer = this.getAccessToken(instance.id)
+    const bearer = await this.freshAccessToken(instance.id)
     if (!bearer) {
+      const trouble = this.renewal.view(instance.id)?.trouble?.failure
       return {
         ok: false,
-        code: 'needs-sign-in',
+        code: !this.renewal.view(instance.id)
+          ? 'needs-sign-in'
+          : trouble === 'upgrade-required' || trouble === 'certificate-changed'
+            ? trouble
+            : 'network',
         origin: instance.origin,
         instanceId: instance.id,
         instanceName: instance.name,
@@ -1619,7 +2026,7 @@ export class InstanceManager {
       instanceName: instance.name,
       egress: instance.egress,
       retentionDays: policy.retentionDays,
-      fetcher: this.instanceFetch(instance),
+      fetcher: this.signedInFetch(instance),
       bearer,
     }
   }
@@ -1639,17 +2046,17 @@ export class InstanceManager {
   } {
     const errCode = typeof body?.error === 'string' ? body.error : ''
     if (status === 401) {
-      if (instanceId !== OFFICIAL_INSTANCE_ID) this.handleTokenExpired(instanceId)
+      if (instanceId !== OFFICIAL_INSTANCE_ID && !this.renewal.view(instanceId)) {
+        this.handleTokenExpired(instanceId)
+      }
       return { ok: false, code: 'needs-sign-in', origin, instanceId, instanceName }
     }
     if (status === 426) {
       return { ok: false, code: 'upgrade-required', origin, instanceId, instanceName }
     }
     if (errCode === 'account_disabled') {
-      if (instanceId !== OFFICIAL_INSTANCE_ID) {
-        this.clearMemoryToken(instanceId)
-        this.setSessionFailure(instanceId, 'disabled', { state: 'disabled' })
-      }
+      const instance = this.instances.find((item) => item.id === instanceId)
+      if (instance) this.endSession(instance, 'disabled')
       return { ok: false, code: 'disabled', origin, instanceId, instanceName }
     }
     if (errCode === 'expired' || status === 410) {
@@ -1710,7 +2117,7 @@ export class InstanceManager {
       }
     }
 
-    const body = await readJsonSafe(response)
+    const body = await readJson(response)
     if (!response.ok || !body) {
       return this.mapInviteHttpError(
         response.status,
@@ -1798,7 +2205,7 @@ export class InstanceManager {
       }
     }
 
-    const body = await readJsonSafe(response)
+    const body = await readJson(response)
     if (!response.ok || !body) {
       return this.mapInviteHttpError(
         response.status,
@@ -1848,7 +2255,7 @@ export class InstanceManager {
     }
 
     if (!response.ok) {
-      const body = await readJsonSafe(response)
+      const body = await readJson(response)
       return {
         ok: false,
         code: this.mapInviteHttpError(
@@ -1885,7 +2292,8 @@ export class InstanceManager {
     for (const { id, storageKey, origin, name, mode } of this.instances) {
       const session = this.accounts.get(id)
       if (!session?.account) continue
-      const signedIn = session.state === 'signed-in' && this.getAccessToken(id) !== null
+      const trouble = this.troubleOf(id)
+      const isOut = trouble ? trouble.blocks : !this.holdsSignIn(id)
       accounts.push({
         instanceId: id,
         storageKey,
@@ -1893,31 +2301,18 @@ export class InstanceManager {
         name,
         mode,
         accountId: session.account.id,
-        access: signedIn ? 'open' : 'signed-out',
+        access: isOut ? 'signed-out' : trouble ? 'away' : 'open',
       })
     }
     return accounts
   }
 
   /** What a server says of itself now. Null when it did not answer. */
-  private async readDiscovery(
+  private readDiscovery(
     origin: string,
     fetcher: InstanceFetch,
   ): Promise<InstanceDiscoveryDocument | null> {
-    try {
-      const res = await fetcher(`${origin}/api/v1/instance`, {
-        method: 'GET',
-        headers: { accept: 'application/json' },
-        redirect: 'error',
-        signal: AbortSignal.timeout(10_000),
-      })
-      if (!res.ok) return null
-      const body = await readJsonSafe(res)
-      const parsed = parseInstanceDiscovery(body, origin, this.options.originOptions)
-      return parsed.ok ? parsed.document : null
-    } catch {
-      return null
-    }
+    return this.askDiscovery(origin, fetcher, AbortSignal.timeout(10_000)).catch(() => null)
   }
 
   /**
@@ -1928,7 +2323,10 @@ export class InstanceManager {
   async readReceiptKeys(instanceId: string): Promise<TeamReceiptKeys | null> {
     const transport = await this.resolveTeamTransport(instanceId)
     if (!transport) return null
-    const { origin, fetcher, instanceUuid, mode } = transport
+    const { origin, instanceUuid, mode } = transport
+    const company = this.instances.find((item) => item.id === instanceId)
+    // Open to everyone, so it is asked without the account.
+    const fetcher = company ? this.instanceFetch(company) : transport.fetcher
     const named = await this.readDiscovery(origin, fetcher)
     if (!named || named.instanceId !== instanceUuid || named.mode !== mode) return null
     const { receiptPk, receiptVerifyKeys } = named
@@ -1993,9 +2391,9 @@ export class InstanceManager {
       now: this.now(),
     })
     if (policy.blockedReason !== null) return null
-    const session = this.accounts.get(instance.id)
-    const bearer = this.getAccessToken(instance.id)
-    if (!session?.account || !bearer) return null
+    const bearer = await this.freshAccessToken(instance.id)
+    const account = this.accounts.get(instance.id)?.account
+    if (!account || !bearer || this.troubleOf(instance.id)) return null
     return {
       instanceId: instance.id,
       instanceUuid: instance.id,
@@ -2012,25 +2410,40 @@ export class InstanceManager {
       ...(policy.allowedModelEndpoints
         ? { allowedModelEndpoints: policy.allowedModelEndpoints }
         : {}),
-      accountId: session.account.id,
-      accountName: session.account.name,
-      instanceAdmin: session.account.instanceAdmin,
+      accountId: account.id,
+      accountName: account.name,
+      instanceAdmin: account.instanceAdmin,
       bearer,
-      fetcher: this.instanceFetch(instance),
+      fetcher: this.signedInFetch(instance),
     }
   }
 
   stop(): void {
     this.stopped = true
+    this.renewal.stop()
     for (const pending of this.pendingSignIns.values()) {
-      pending.cancelled = true
-      pending.loopback.close()
+      pending.cancel.abort(new Error('The app is quitting'))
+      pending.loopback?.close()
     }
     this.pendingSignIns.clear()
     for (const mem of this.tokens.values()) {
       if (mem.timer) clearTimeout(mem.timer)
     }
     this.tokens.clear()
+  }
+
+  /**
+   * After `stop`, waits a moment for a renewal under way to be saved, without which the next start
+   * could not go on with it, and for servers to hear which sign-ins are over.
+   */
+  async flush(): Promise<void> {
+    for (const [before, { instance, timer }] of this.replaced) {
+      clearTimeout(timer)
+      void this.revokeTokenBestEffort(instance, before.refreshToken, FLUSH_MS)
+    }
+    this.replaced.clear()
+    const saved = this.renewal.settled().then(() => this.store.settled())
+    await within(FLUSH_MS, Promise.all([saved, ...this.closing]))
   }
 }
 

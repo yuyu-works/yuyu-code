@@ -38,6 +38,14 @@ async function ensurePrivateDir(dir: string): Promise<void> {
   }
 }
 
+export async function ensureInstanceDataDir(
+  userDataPath: string,
+  storageKey: string,
+): Promise<void> {
+  await ensurePrivateDir(instancesRootDir(userDataPath))
+  await ensurePrivateDir(instanceDataDir(userDataPath, storageKey))
+}
+
 export interface InstanceRegistryFile {
   version: 1
   activeInstanceId: string
@@ -80,6 +88,10 @@ export function instanceDataDir(userDataPath: string, storageKey: string): strin
 
 export function instanceAccountFilePath(userDataPath: string, storageKey: string): string {
   return join(instanceDataDir(userDataPath, storageKey), 'account.json')
+}
+
+export function instanceSessionFilePath(userDataPath: string, storageKey: string): string {
+  return join(instanceDataDir(userDataPath, storageKey), 'session.json')
 }
 
 export function instanceCacheDirPath(userDataPath: string, storageKey: string): string {
@@ -319,8 +331,7 @@ export async function writeInstanceAccountMeta(
   storageKey: string,
   meta: StoredInstanceAccountMeta,
 ): Promise<void> {
-  await ensurePrivateDir(instancesRootDir(userDataPath))
-  await ensurePrivateDir(instanceDataDir(userDataPath, storageKey))
+  await ensureInstanceDataDir(userDataPath, storageKey)
   const path = instanceAccountFilePath(userDataPath, storageKey)
   await writeFileAtomic(path, `${JSON.stringify(meta, null, 2)}\n`, FILE_MODE)
 }
@@ -352,8 +363,7 @@ export async function writeInstanceCache(
   value: unknown,
 ): Promise<void> {
   if (!/^[a-z0-9_-]{1,64}$/.test(cacheName)) throw new Error('Invalid cache name')
-  await ensurePrivateDir(instancesRootDir(userDataPath))
-  await ensurePrivateDir(instanceDataDir(userDataPath, storageKey))
+  await ensureInstanceDataDir(userDataPath, storageKey)
   const dir = instanceCacheDirPath(userDataPath, storageKey)
   await ensurePrivateDir(dir)
   await writeFileAtomic(join(dir, `${cacheName}.json`), `${JSON.stringify(value)}\n`, FILE_MODE)

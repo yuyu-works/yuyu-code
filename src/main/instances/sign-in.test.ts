@@ -1,0 +1,390 @@
+// Signing in to a company server through the browser: what it is asked, what stays on the
+// computer, and that a sign-in the user cancelled never becomes one.
+
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { CertificateSummary, InstanceAccountSession } from '@shared/instances'
+import { InstanceManager } from './manager'
+import {
+  instanceAccountFilePath,
+  instanceSessionFilePath,
+  registryFilePath,
+  writeInstanceRegistry,
+} from './storage'
+import {
+  everythingIn,
+  fakeKeychain,
+  FakeCompanyServer,
+  leaveSignedIn,
+  quietLog,
+  reply,
+} from './testing'
+
+const INFO_PATH = '/api/v1/instance'
+const TOKEN_PATH = '/api/oauth/token'
+const ME_PATH = '/api/v1/me'
+const TEAMS_PATH = '/api/v1/teams'
+
+const certificate: CertificateSummary = {
+  sha256: 'ab'.repeat(32),
+  spkiSha256: 'c'.repeat(43),
+  subject: 'CN=moved.corp.example',
+  issuer: 'CN=Corp',
+  dnsNames: ['moved.corp.example'],
+  validFrom: '2026-01-01T00:00:00Z',
+  validTo: '2036-01-01T00:00:00Z',
+  authorized: true,
+  authorizationError: null,
+  hostnameMatch: true,
+  expired: false,
+  notYetValid: false,
+  selfSigned: false,
+}
+
+let server: FakeCompanyServer
+/** Where the same installation answers after a move. */
+let moved: FakeCompanyServer
+let id: string
+let userDataPath: string
+let file: string
+let keychain: ReturnType<typeof fakeKeychain>
+let app: InstanceManager
+/** The addresses the browser was opened with. */
+let opened: string[]
+let broughtToFront: number
+
+async function start(): Promise<void> {
+  app = await InstanceManager.load({
+    userDataPath,
+    clientVersion: '1.4.0',
+    officialAccountOrigin: 'https://account.example.com',
+    openBrowser: async (url) => {
+      opened.push(url)
+    },
+    bringToFront: () => {
+      broughtToFront++
+    },
+    failureText: () => 'Failed',
+    cipher: keychain.cipher,
+    deviceInfo: async () => ({ name: 'Studio', os: 'macOS 27', arch: 'arm64', version: '1.4.0' }),
+    changed: () => {},
+    log: quietLog,
+    managedPolicyPath: path.join(userDataPath, 'no-policy.json'),
+    inspectCertificate: async () => certificate,
+    createFetch: (origin) => (origin === moved.origin ? moved : server).fetch,
+    createProbedFetch: () => moved.fetch,
+  })
+  await app.flush()
+}
+
+/** The page the browser ends on, or null when nothing listens there any more. */
+const browse = (url: string): Promise<number | null> =>
+  fetch(url).then(
+    (response) => response.status,
+    () => null,
+  )
+
+/** Signs in all the way, as whoever `server.accountId` says. */
+async function signIn(): Promise<void> {
+  await app.signIn(id)
+  expect(await browse(server.signIn(opened.at(-1)!))).toBe(200)
+}
+
+const session = (): InstanceAccountSession => app.snapshot().accounts[id]!
+
+beforeEach(async () => {
+  server = new FakeCompanyServer()
+  moved = new FakeCompanyServer('https://moved.corp.example')
+  id = server.instanceId
+  userDataPath = mkdtempSync(path.join(tmpdir(), 'yuyu-sign-in-'))
+  file = instanceSessionFilePath(userDataPath, server.saved.storageKey)
+  keychain = fakeKeychain()
+  opened = []
+  broughtToFront = 0
+  await writeInstanceRegistry(userDataPath, {
+    version: 1,
+    activeInstanceId: id,
+    instances: [server.saved],
+  })
+})
+
+afterEach(async () => {
+  app.stop()
+  await app.flush()
+  rmSync(userDataPath, { recursive: true, force: true })
+})
+
+describe('signing in to a company server', () => {
+  it('binds a new key to the sign-in, keeps it encrypted and goes on after a restart', async () => {
+    await start()
+    await signIn()
+    expect(session()).toMatchObject({ state: 'signed-in', account: { id: 'account-1' } })
+    const hash = new URL(opened[0]!).searchParams.get('bind_pk_sha256')
+    expect(hash).toMatch(/^[\w-]{43}$/)
+    await vi.waitFor(() => expect(server.sessions[0]!.name).toBe('Studio'))
+
+    await signIn()
+    expect(new URL(opened[1]!).searchParams.get('bind_pk_sha256')).not.toBe(hash)
+
+    app.stop()
+    await app.flush()
+    await start()
+    expect(app.getAccessToken(id)).not.toBeNull()
+    expect(session()).toMatchObject({ state: 'signed-in', account: { id: 'account-1' } })
+    expect(opened).toHaveLength(2)
+  })
+
+  it('sends a server that does not renew what it always has, and nothing new', async () => {
+    server.renews = false
+    await start()
+    await signIn()
+    await app.checkSession(id)
+    await app.previewInvite(`${server.origin}/team/invite#${'t'.repeat(43)}`)
+    await app.signOut(id)
+
+    expect([...new URL(opened[0]!).searchParams.keys()]).toEqual([
+      'client_id',
+      'client_version',
+      'redirect_uri',
+      'code_challenge_method',
+      'code_challenge',
+      'state',
+    ])
+    const sent = server.seen.map(({ method, path, headers, form }) => [
+      `${method} ${path}`,
+      Object.keys(headers).join(' '),
+      headers['content-type'] === 'application/json' ? 'json' : Object.keys(form).join(' '),
+    ])
+    expect(sent).toEqual([
+      [`GET ${INFO_PATH}`, 'accept', ''],
+      [
+        `POST ${TOKEN_PATH}`,
+        'accept content-type',
+        'grant_type client_id redirect_uri code code_verifier',
+      ],
+      [`GET ${ME_PATH}`, 'accept authorization', ''],
+      [`GET ${ME_PATH}`, 'accept authorization', ''],
+      ['POST /api/v1/team-invites/preview', 'accept authorization content-type', 'json'],
+      ['POST /api/oauth/revoke', '', 'client_id token'],
+    ])
+    expect(existsSync(file)).toBe(false)
+  })
+
+  it('keeps nothing without a keychain, and asks for nothing it could not keep', async () => {
+    keychain.missing = true
+    await start()
+    await signIn()
+    expect(new URL(opened[0]!).searchParams.has('bind_pk_sha256')).toBe(false)
+    expect(server.to(TOKEN_PATH)[0]!.headers).not.toHaveProperty('yuyu-session-proof')
+    expect(session()).toMatchObject({ state: 'signed-in', sessionEndsAt: null })
+    await app.flush()
+    expect(existsSync(file)).toBe(false)
+  })
+
+  it('drops the key when the company lets nothing be renewed', async () => {
+    server.idpDown = true
+    await start()
+    await signIn()
+    expect(session()).toMatchObject({ state: 'signed-in', sessionEndsAt: null })
+    expect(session().expiresAt).toBeGreaterThan(Date.now() + 14 * 60_000)
+    await app.flush()
+    expect(existsSync(file)).toBe(false)
+  })
+
+  it.each([
+    ['another account ends the one before at once', 'account-2'],
+    ['the same account ends the one before once tasks have moved over', 'account-1'],
+  ])('signing in as %s', async (_, accountId) => {
+    const before = await leaveSignedIn(server, userDataPath, keychain.cipher)
+    await start()
+    server.accountId = accountId
+    await signIn()
+    expect(session()).toMatchObject({ state: 'signed-in', account: { id: accountId } })
+    if (accountId === 'account-1') expect(server.sessions[0]!.over).toBeNull()
+    else await vi.waitFor(() => expect(server.sessions[0]!.over).toBe('signed_out'))
+
+    app.stop()
+    await app.flush()
+    expect(server.sessions.map(({ over }) => over)).toEqual(['signed_out', null])
+    const left = await everythingIn(userDataPath, keychain.cipher)
+    const gone = [
+      Buffer.from(before.seed).toString('base64'),
+      ...server.sessions[0]!.refresh.keys(),
+    ]
+    for (const secret of gone) expect(left).not.toContain(secret)
+    expect(left).toContain([...server.sessions[1]!.refresh.keys()].at(-1))
+  })
+
+  it('stays apart from what is still asked as the account before', async () => {
+    await leaveSignedIn(server, userDataPath, keychain.cipher)
+    await start()
+    const before = (await app.resolveTeamTransport(id))!
+    expect(before.accountId).toBe('account-1')
+    let arrive = (): void => {}
+    const underWay = new Promise<void>((resolve) => (arrive = resolve))
+    server.answer = ({ path }) =>
+      path === TEAMS_PATH ? reply(401, { error: 'invalid_token' }) : null
+    server.wayBack = () => (server.to(TEAMS_PATH).length === 2 ? underWay : undefined)
+    const late = before.fetcher(server.origin + TEAMS_PATH)
+    await vi.waitFor(() => expect(server.to(TEAMS_PATH)).toHaveLength(2))
+
+    server.wayBack = null
+    server.accountId = 'account-2'
+    await signIn()
+    arrive()
+    expect((await late).status).toBe(401)
+    expect(session()).toMatchObject({ state: 'signed-in', account: { id: 'account-2' } })
+    expect(app.getAccessToken(id)).not.toBeNull()
+
+    await expect(before.fetcher(server.origin + TEAMS_PATH)).rejects.toThrow('Another account')
+    expect(server.to(TEAMS_PATH)).toHaveLength(2)
+    expect((await app.resolveTeamTransport(id))!.accountId).toBe('account-2')
+  })
+
+  it('never sends what signs in to one address to another', async () => {
+    await leaveSignedIn(server, userDataPath, keychain.cipher)
+    await start()
+    const before = (await app.resolveTeamTransport(id))!
+    expect(await app.probeServer(moved.origin)).toMatchObject({ ok: true, existingInstanceId: id })
+    /** Pages may ask for anything while the new address is being saved. */
+    const move = async (): Promise<unknown> => {
+      const saved = app.trustAndAddServer({ origin: moved.origin, instanceId: id })
+      const [result] = await Promise.allSettled([saved, app.checkSession(id)])
+      return result.status
+    }
+
+    const registry = registryFilePath(userDataPath)
+    rmSync(registry)
+    mkdirSync(registry)
+    expect(await move()).toBe('rejected')
+    expect(session()).toMatchObject({ state: 'signed-in', failure: null })
+    server.dropAccess()
+    expect((await before.fetcher(server.origin + ME_PATH)).status).toBe(200)
+
+    rmSync(registry, { recursive: true })
+    expect(await move()).toBe('fulfilled')
+    expect(session()).toMatchObject({ state: 'signed-out', failure: null })
+    expect(moved.seen.map((request) => request.path)).toEqual([INFO_PATH])
+    expect(server.sessions.map(({ over }) => over)).toEqual(['signed_out'])
+    expect(existsSync(file)).toBe(false)
+
+    await app.signIn(id)
+    expect(await browse(moved.signIn(opened.at(-1)!))).toBe(200)
+    const asked = server.seen.length
+    await expect(before.fetcher(server.origin + ME_PATH)).rejects.toThrow('Another account')
+    expect(server.seen).toHaveLength(asked)
+  })
+
+  it('opens no browser for another installation at the same address', async () => {
+    await start()
+    server.instanceId = '0190f3a4-5b6c-7d8e-9fa0-000000000000'
+    await app.signIn(id)
+    expect(opened).toEqual([])
+    expect(session()).toMatchObject({ state: 'signed-out', failure: 'instance-mismatch' })
+  })
+})
+
+describe('a sign-in that is cancelled', () => {
+  async function expectSignedOut(): Promise<void> {
+    await app.flush()
+    expect(app.getAccessToken(id)).toBeNull()
+    expect(session()).toMatchObject({ state: 'signed-out', account: null, failure: null })
+    expect(existsSync(file)).toBe(false)
+    expect(existsSync(instanceAccountFilePath(userDataPath, server.saved.storageKey))).toBe(false)
+    expect(broughtToFront).toBe(0)
+    expect(server.sessions.filter(({ over }) => over !== 'signed_out')).toEqual([])
+  }
+
+  it('does not sign in when the browser comes back after that', async () => {
+    await start()
+    await app.signIn(id)
+    const back = server.signIn(opened[0]!)
+    app.cancelSignIn(id)
+    expect(await browse(back)).not.toBe(200)
+    expect(server.to(TOKEN_PATH)).toEqual([])
+    await expectSignedOut()
+  })
+
+  it.each([
+    ['the server says whether it renews sign-ins', INFO_PATH],
+    ['the browser has come back and the code is exchanged', TOKEN_PATH],
+    ['the server says who signed in', ME_PATH],
+  ])('does not sign in either when that happens while %s', async (_, during) => {
+    await start()
+    server.wayBack = (request) => {
+      if (request.path === during) app.cancelSignIn(id)
+    }
+    await app.signIn(id)
+    for (const url of opened) expect(await browse(server.signIn(url))).not.toBe(200)
+    expect(server.to(during)).toHaveLength(1)
+    await expectSignedOut()
+  })
+
+  it('is given back before the app quits', async () => {
+    await start()
+    await app.signIn(id)
+    let arrive = (): void => {}
+    const underWay = new Promise<void>((resolve) => (arrive = resolve))
+    server.wayBack = ({ path }) => (path === TOKEN_PATH ? underWay : undefined)
+    void browse(server.signIn(opened[0]!))
+    await vi.waitFor(() => expect(server.to(TOKEN_PATH)).toHaveLength(1))
+
+    app.stop()
+    setImmediate(arrive)
+    await app.flush()
+    expect(server.sessions.map(({ over }) => over)).toEqual(['signed_out'])
+    expect(existsSync(file)).toBe(false)
+  })
+
+  it.each([TOKEN_PATH, ME_PATH])(
+    'leaves the sign-in from before as it was, at %s',
+    async (during) => {
+      await leaveSignedIn(server, userDataPath, keychain.cipher)
+      await start()
+      const accessToken = app.getAccessToken(id)
+      server.accountId = 'account-2'
+      server.wayBack = (request) => {
+        if (request.path === during) app.cancelSignIn(id)
+      }
+      await app.signIn(id)
+      await browse(server.signIn(opened[0]!))
+      await app.flush()
+      expect(app.getAccessToken(id)).toBe(accessToken)
+      expect(session()).toMatchObject({ state: 'signed-in', account: { id: 'account-1' } })
+      expect(existsSync(file)).toBe(true)
+      expect(server.sessions.map(({ over }) => over)).toEqual([null, 'signed_out'])
+    },
+  )
+
+  it('cannot take the place of the one started after it', async () => {
+    await start()
+    await app.signIn(id)
+    let arrive = (): void => {}
+    const underWay = new Promise<void>((resolve) => (arrive = resolve))
+    server.wayBack = ({ path }) => (path === TOKEN_PATH ? underWay : undefined)
+    void browse(server.signIn(opened[0]!))
+    await vi.waitFor(() => expect(server.to(TOKEN_PATH)).toHaveLength(1))
+
+    server.wayBack = null
+    server.accountId = 'account-2'
+    await signIn()
+    arrive()
+    await app.flush()
+    expect(session()).toMatchObject({ state: 'signed-in', account: { id: 'account-2' } })
+    expect(server.sessions.map(({ over }) => over)).toEqual(['signed_out', null])
+  })
+
+  it('is over too when the server turns it down', async () => {
+    await start()
+    await app.signIn(id)
+    server.answer = ({ path }) =>
+      path === ME_PATH ? reply(403, { error: 'account_disabled' }) : null
+    expect(await browse(server.signIn(opened[0]!))).toBe(403)
+    await app.flush()
+    expect(app.getAccessToken(id)).toBeNull()
+    expect(session()).toMatchObject({ state: 'disabled', failure: 'disabled' })
+    expect(server.sessions.map(({ over }) => over)).toEqual(['signed_out'])
+  })
+})
