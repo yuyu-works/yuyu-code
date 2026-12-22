@@ -315,8 +315,14 @@ test('the assistant’s own work follows its live request', () => {
   assert.equal(canRetryBotJob(retried), false);
   assert.equal(canReassignBotJob(retried), false);
   const cancelled = own({ status: 'cancelled', startedAt: 3 });
-  assert.equal(cancelled.started, true);
+  assert.equal(cancelled.stopped, true);
+  assert.equal(own({ status: 'cancelled' }).stopped, false);
   assert.equal(canReassignBotJob(cancelled), false);
+  // One that was handed off is called off, whether the other Bot had begun or not.
+  const begun = botJobOfHandoff(
+    handoffEntry({ status: 'failed' }), context({ requests: [request('req-1', 'cancelled', { startedAt: 3 })] }));
+  assert.equal(begun.status, 'cancelled');
+  assert.equal(begun.stopped, false);
   // Also when only the work it was handed on from was cancelled.
   for (const summary of ['Task "Quote" was cancelled.', 'Parent task was cancelled.']) {
     const calledOff = botJobOfHandoff(handoffEntry({ status: 'failed', summary }), context());

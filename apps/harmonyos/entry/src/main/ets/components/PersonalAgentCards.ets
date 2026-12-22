@@ -207,7 +207,7 @@ struct PersonalAgentReceiptRow {
   }
 
   private stateText(): string {
-    return botJobStateText(this.job.status, this.job.started, this.lang) ?? '';
+    return botJobStateText(this.job.status, this.job.stopped, this.lang) ?? '';
   }
 
   private stateInk(): string {
@@ -719,7 +719,7 @@ export struct PersonalAgentResultCard {
     let words = this.copy().statusReturned;
     if (this.result.failed) {
       words = this.failedForGood()
-        ? this.copy().statusFailed : (botJobStateText(this.job.status, this.job.started, this.lang) ?? '');
+        ? this.copy().statusFailed : (botJobStateText(this.job.status, this.job.stopped, this.lang) ?? '');
     }
     const took = this.result.tookMs >= 1000 ? formatDurationShort(this.result.tookMs, this.lang === 'zh-CN') : '';
     return took.length > 0 ? `${words} · ${this.copy().resultTook.replace('{time}', took)}` : words;

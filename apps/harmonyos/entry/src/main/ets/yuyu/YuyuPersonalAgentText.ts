@@ -619,7 +619,7 @@ export function shareFailureText(item: QueuedBotShare, botName: string, language
 }
 
 /** How a job stands, in a word. Undefined for a state this version has no word for. */
-export function botJobStateText(status: BotJobStatus, started: boolean, language: string): string | undefined {
+export function botJobStateText(status: BotJobStatus, stopped: boolean, language: string): string | undefined {
   const c = personalAgentCopy(language);
   switch (status) {
     case 'running': return c.statusWorking;
@@ -629,7 +629,7 @@ export function botJobStateText(status: BotJobStatus, started: boolean, language
     case 'delivered': return c.statusReturned;
     case 'failed': return c.statusFailed;
     case 'expired': return c.statusExpired;
-    case 'cancelled': return started ? c.statusStopped : c.statusCancelled;
+    case 'cancelled': return stopped ? c.statusStopped : c.statusCancelled;
     default: return undefined;
   }
 }

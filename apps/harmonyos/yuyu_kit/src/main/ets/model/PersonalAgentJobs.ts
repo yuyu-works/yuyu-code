@@ -156,8 +156,8 @@ export interface BotJob {
   handoffId: string;
   title: string;
   status: BotJobStatus;
-  /** It had started, so that a cancelled one was stopped. */
-  started: boolean;
+  /** The assistant's own work was cancelled after it had begun. One that was handed off is only cancelled. */
+  stopped: boolean;
   /** The user retried it, so another run has the job. */
   superseded: boolean;
   reassignedTo?: BotReassignRef;
@@ -291,7 +291,7 @@ function describeHandoff(
     handoffId,
     title: firstText([entry.title, entry.prompt]),
     status: state.status,
-    started: request?.startedAt !== undefined,
+    stopped: false,
     superseded: request?.supersededBy !== undefined,
     reassignedTo: live?.reassignedTo ?? entry.reassignedTo,
     byUser,
@@ -364,7 +364,7 @@ export function botJobOfReceipt(job: BotReceiptJob, originBotId: string, context
     handoffId: '',
     title: firstText([job.title, request?.title, job.projectName]),
     status,
-    started: request?.startedAt !== undefined,
+    stopped: status === 'cancelled' && request?.startedAt !== undefined,
     superseded: request?.supersededBy !== undefined,
     reassignedTo: request?.reassignedTo ?? job.reassignedTo,
     byUser,
