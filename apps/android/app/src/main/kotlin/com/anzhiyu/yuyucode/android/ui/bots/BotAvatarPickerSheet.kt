@@ -13,7 +13,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -103,7 +102,7 @@ private enum class AvatarPickerTab {
 
 /**
  * Interactive Bot avatar picker sheet supporting:
- * 1. 12 characters in a set (geometric monsters, which can wear an outfit, or plush blobs) × 8 color palettes
+ * 1. 12 characters in a set (geometric monsters or plush blobs) × 8 color palettes
  * 2. Monogram initials (1–2 characters) × 8 color palettes
  * 3. Custom photo picker + interactive drag/zoom square crop uploading via `bots.uploadAvatar`
  */
@@ -398,56 +397,6 @@ fun BotAvatarPickerSheet(
                         }
                     }
 
-                    Text(
-                        text = BotFigureText.outfit.shown(),
-                        style = YuyuType.facts,
-                        color = colors.ink2,
-                    )
-                    if (look.drawnSet == BotAvatarSet.GEO) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .selectableGroup(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            BotAvatarOutfit.entries.forEach { item ->
-                                val picked = item == look.drawnOutfit
-                                Text(
-                                    text = item.displayLabel(),
-                                    style = YuyuType.tag.copy(
-                                        fontSize = 13.sp,
-                                        fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
-                                    ),
-                                    color = if (picked) colors.control else colors.ink2,
-                                    maxLines = 1,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(if (picked) colors.controlTint else colors.card)
-                                        .border(
-                                            width = if (picked) 1.5.dp else 0.5.dp,
-                                            color = if (picked) colors.control else colors.line,
-                                            shape = CircleShape,
-                                        )
-                                        .clickable {
-                                            haptics.segmentTick()
-                                            outfit = item.rawValue
-                                        }
-                                        .semantics {
-                                            botOutfitChipSemantics(picked)
-                                        }
-                                        .padding(horizontal = 12.dp, vertical = 7.dp),
-                                )
-                            }
-                        }
-                    } else {
-                        Text(
-                            text = BotFigureText.noOutfit.shown(),
-                            style = YuyuType.facts,
-                            color = colors.ink3,
-                        )
-                    }
-
                     YuyuButton(
                         text = YuyuStrings.t("Use this avatar"),
                         style = YuyuButtonStyle.Primary,
@@ -720,11 +669,6 @@ internal fun SemanticsPropertyReceiver.botPaletteSwatchSemantics(
 
 internal fun SemanticsPropertyReceiver.botPresetCellSemantics(isSelected: Boolean) {
     role = Role.Button
-    selected = isSelected
-}
-
-internal fun SemanticsPropertyReceiver.botOutfitChipSemantics(isSelected: Boolean) {
-    role = Role.RadioButton
     selected = isSelected
 }
 

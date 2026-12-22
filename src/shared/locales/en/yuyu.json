@@ -889,6 +889,17 @@
       "errServiceBody": "Try again in a bit, and ask IT if it keeps happening."
     }
   },
+  "queueReorder": {
+    "drag": "Drag to reorder",
+    "moreActions": "Reorder",
+    "moveUp": "Move up",
+    "moveDown": "Move down",
+    "moveToFront": "Move to front",
+    "movedTo": "Moved to position {{position}}",
+    "restoredAt": "Couldn't move. Still at position {{position}}.",
+    "restored": "Order restored.",
+    "failed": "Couldn't reorder: {{reason}}"
+  },
   "personalAgent": {
     "badge": "Assistant",
     "setAsPersonal": "Set as Personal Assistant",
