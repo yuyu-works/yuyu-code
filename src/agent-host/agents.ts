@@ -580,6 +580,12 @@ export interface AgentSessionHooks {
   ): void
   /** Drops un-adopted prepared draft sessions for `agentId` before restarting an idle runtime. */
   dropPrepared?(agentId: AgentId): Promise<void>
+  /**
+   * Detaches the sessions of `agentId` from its process, which is about to be replaced; false,
+   * with none detached, while one attached to it is busy. One still waiting for a process, such as
+   * the session being retried, is not attached.
+   */
+  leaveProcess?(agentId: AgentId): boolean
   /** The agent's configuration folder was changed in Settings; it applies from its next start. */
   configChanged(agentId: AgentId): void
 }
@@ -842,6 +848,8 @@ class Slot {
   detail: string | null = null
   init: AgentInit | null = null
   runtime: AgentRuntime | null = null
+  /** The process that last refused a session for want of a sign-in. */
+  refusedBy: AgentRuntime | null = null
   launched: AgentRun | null = null
   starting: Promise<AgentRuntime> | null = null
   stopping: Promise<void> | null = null
@@ -2339,21 +2347,12 @@ export class AgentManager {
     if (h.installing) await h.installing.catch(() => {})
     this.registeredSlot(agentId)
     this.assertEnabled(agentId)
-    if (slot.runtime) {
-      if (
-        slot.def.id === 'doubao' &&
-        slot.signIn === 'required' &&
-        (this.hooks.busySessions?.(slot.id) ?? 0) === 0
-      ) {
-        // Doubao CLI caches auth state per ACP process; restart it before retrying after sign-in.
-        await this.stopProcess(slot)
-        this.registeredSlot(agentId)
-        this.assertEnabled(agentId)
-        if (slot.runtime) return slot.runtime
-      } else {
-        return slot.runtime
-      }
+    if (this.keepsRefusal(agentId) && this.hooks.leaveProcess?.(agentId)) {
+      await this.stopProcess(slot)
+      this.registeredSlot(agentId)
+      this.assertEnabled(agentId)
     }
+    if (slot.runtime) return slot.runtime
     if (slot.starting) return slot.starting
     if (slot.state === 'failed') {
       throw new HostError(
@@ -10872,15 +10871,7 @@ export class AgentManager {
 
   /** 判断终端登录结束后是否应先停掉无活跃会话的空转进程，避免旧进程缓存登录前的未登录态。 */
   private shouldRestartIdleAfterSignIn(slot: Slot): boolean {
-    if (!slot.runtime) return false
-    if (
-      slot.def.id === 'doubao' &&
-      slot.signIn === 'required' &&
-      (this.hooks.busySessions?.(slot.id) ?? 0) === 0
-    ) {
-      return true
-    }
-    if (this.hooks.liveSessions(slot.id) > 0) return false
+    if (!slot.runtime || this.hooks.liveSessions(slot.id) > 0) return false
     return ![
       'codex',
       'claude-code',
@@ -11492,6 +11483,7 @@ export class AgentManager {
   authRequired(agentId: AgentId, options?: { credentialExpired?: boolean }): void {
     const slot = this.slots.get(agentId)
     if (!slot || slot.signInCheck) return
+    slot.refusedBy = slot.runtime
     const expired =
       options?.credentialExpired === true ||
       slot.signIn === 'signed-in' ||
@@ -11508,6 +11500,15 @@ export class AgentManager {
     slot.credentialExpired = nextExpired
     this.clearAntigravityLimitsDeferred(slot)
     this.emit(slot)
+  }
+
+  /**
+   * Whether the agent's process goes on refusing sessions once the user has signed in: Doubao CLI
+   * reads its sign-in once, as a process starts.
+   */
+  keepsRefusal(agentId: AgentId): boolean {
+    const slot = this.slots.get(agentId)
+    return slot?.def.id === 'doubao' && slot.runtime !== null && slot.refusedBy === slot.runtime
   }
 
   /**
