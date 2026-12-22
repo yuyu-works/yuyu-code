@@ -19,7 +19,6 @@ import com.anzhiyu.yuyucode.kit.client.exportArtifact
 import com.anzhiyu.yuyucode.kit.client.readArtifact
 import com.anzhiyu.yuyucode.kit.client.reassignBotWork
 import com.anzhiyu.yuyucode.kit.client.setPersonalBot
-import com.anzhiyu.yuyucode.kit.client.snapshot
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.core.bool
 import com.anzhiyu.yuyucode.kit.core.jsonObj

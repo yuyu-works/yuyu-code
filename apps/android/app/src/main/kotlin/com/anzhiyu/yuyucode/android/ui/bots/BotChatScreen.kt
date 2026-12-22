@@ -3260,29 +3260,27 @@ fun BotChatScreen(
                     else -> BotReassignTarget.Bot(req.currentTargetBotId)
                 }
                 if (undoTarget != null) {
-                    app.showToast(
+                    app.showAsyncToast(
                         message = YuyuStrings.tf("Reassigned to %@", targetName),
                         actionLabel = YuyuStrings.t("Undo"),
                         onAction = {
-                            app.runDetachedAction {
-                                val undoParams = BotReassignParams(
-                                    requestId = if (newHandoffId == null) newRequestId else null,
-                                    handoffId = newHandoffId,
-                                    target = undoTarget,
-                                    rememberRule = false,
-                                )
-                                host.reassignBotWork(undoParams)
-                                    .onSuccess {
-                                        val memId = result.rememberedMemoryId?.takeIf { it.isNotBlank() }
-                                        if (memId != null) {
-                                            runCatching { host.client.removeMemory(MemoryScope.Bot(bot.id), memId) }
-                                        }
-                                        app.showToast(YuyuStrings.t("Reassignment undone"))
+                            val undoParams = BotReassignParams(
+                                requestId = if (newHandoffId == null) newRequestId else null,
+                                handoffId = newHandoffId,
+                                target = undoTarget,
+                                rememberRule = false,
+                            )
+                            host.reassignBotWork(undoParams)
+                                .onSuccess {
+                                    val memId = result.rememberedMemoryId?.takeIf { it.isNotBlank() }
+                                    if (memId != null) {
+                                        runCatching { host.client.removeMemory(MemoryScope.Bot(bot.id), memId) }
                                     }
-                                    .onFailure { err ->
-                                        app.showToast(localizePersonalAgentError(err, YuyuStrings.t("Action failed")))
-                                    }
-                            }
+                                    app.showToast(YuyuStrings.t("Reassignment undone"))
+                                }
+                                .onFailure { err ->
+                                    app.showToast(localizePersonalAgentError(err, YuyuStrings.t("Action failed")))
+                                }
                         },
                     )
                 } else {
