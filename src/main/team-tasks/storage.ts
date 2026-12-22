@@ -41,7 +41,7 @@ export interface StoredTask {
   steps: StoredStep[]
   lock: TeamTaskLock | null
   /** What the server gave out as the step the lock names. */
-  contradiction: Omit<StoredStep, 'account' | 'object'> | null
+  contradiction: StoredStep | null
   /** The task in the server's words, which nobody signed, and when it said them. */
   server: ServerTask | null
   syncedAt: number | null
@@ -171,6 +171,10 @@ export class TaskStore {
 
   async removeTask(ref: TeamTaskRef): Promise<void> {
     await rm(this.file(uuidSegment(ref.projectId), ref.taskId), { force: true })
+  }
+
+  async removeProject(projectId: string): Promise<void> {
+    await rm(join(this.dir, uuidSegment(projectId)), { recursive: true, force: true })
   }
 
   /** The list as the server last gave it. A damaged one is only read again. */

@@ -108,8 +108,7 @@ export class TaskWorld {
   readonly teamId = generateUuidV4()
   readonly projectId = generateUuidV4()
   readonly origin = 'https://yuyu.shanque.example'
-  private readonly receiptSeed = randomBytes(32)
-  readonly receiptKey = ed25519.getPublicKey(this.receiptSeed)
+  private readonly receiptSeeds = [randomBytes(32)]
   readonly people = new Map<string, Person>()
   readonly tasks = new Map<string, FakeTask>()
   readonly teamStates = new Map<number, State>()
@@ -123,6 +122,10 @@ export class TaskWorld {
   readonly requests: string[] = []
   /** Decides how the next requests fare: no answer before or after the server did its part. */
   network: (request: string) => 'ok' | 'lost' | 'answer lost' = () => 'ok'
+  /** Runs before the server takes a request, for what others do meanwhile. */
+  before: (request: string) => Promise<void> = async () => {}
+  /** What a poll is answered with, and when. Left alone it stays open until it is given up. */
+  poll: (cursor: number) => Promise<Json> = () => new Promise(() => {})
   /** Changes an answer on its way, as another server would. */
   tamper: (request: string, answer: Json) => Json = (_request, answer) => answer
   private readonly answers = new Map<string, { body: string; status: number; answer: Json }>()
@@ -248,7 +251,18 @@ export class TaskWorld {
   receipt(task: Uint8Array, [seq, hash]: Head): Uint8Array {
     const scope = [this.instanceId, this.teamId, this.projectId].map(uuidToBytes)
     const body = encode(fields(...scope, task, seq, hash))
-    return ed25519.sign(message('task-receipt', body), this.receiptSeed)
+    return ed25519.sign(message('task-receipt', body), this.receiptSeeds.at(-1)!)
+  }
+  get receiptKeys(): Uint8Array[] {
+    return this.receiptSeeds.map((seed) => ed25519.getPublicKey(seed))
+  }
+  /** Receipts are signed with a new key from now on. */
+  renewReceiptKey(): void {
+    this.receiptSeeds.push(randomBytes(32))
+  }
+  /** As after a day: a request that was answered before is a new one. */
+  forgetAnswers(): void {
+    this.answers.clear()
   }
 
   account(name: string): TeamAccount {
@@ -270,7 +284,7 @@ export class TaskWorld {
       instanceUuid: this.instanceId,
       egress: 'internal',
       recovery: 'members-only',
-      receiptPk: toBase64(this.receiptKey),
+      receiptPk: toBase64(this.receiptKeys.at(-1)!),
       accountName: name,
       instanceAdmin: false,
       bearer: `token-${name}`,
@@ -289,7 +303,7 @@ export class TaskWorld {
         newestTeam: this.team,
         newestProject: this.project,
       },
-      receiptKeys: [this.receiptKey],
+      receiptKeys: this.receiptKeys,
       device: {
         deviceId: person.deviceId,
         kind: 1,
@@ -316,7 +330,12 @@ export class TaskWorld {
       init?.signal?.throwIfAborted()
       const fate = this.network(request)
       if (fate === 'lost') throw new Error('socket hang up')
+      await this.before(request)
       const body = typeof init?.body === 'string' ? init.body : ''
+      if (pathname === `/api/v1/teams/${this.teamId}/poll`) {
+        const { cursor } = JSON.parse(body) as { cursor: number }
+        return Response.json(await this.poll(cursor))
+      }
       const { status, answer } = this.serve(
         name,
         method,
@@ -372,8 +391,6 @@ export class TaskWorld {
     const account = hex(uuidToBytes(me.accountId))
     if (!active(this.project, this.team, account)) refuse(404, 'not_found')
     if (path === '/api/v1/teams/inbox') return ok({ updatedAt: this.iso(), items: this.inbox(me) })
-    if (path === `/api/v1/teams/${this.teamId}/poll`)
-      return ok({ cursor: this.now, reset: input.cursor === 0, changes: [] })
     if (!path.startsWith(project)) refuse(404, 'not_found')
     const [area, id, part, ref, last] = path.slice(project.length + 1).split('/')
     if (area === 'presence') {

@@ -19,7 +19,7 @@ import {
   type TeamTaskStatus,
   type TeamTaskStopReason,
 } from '@shared/teams'
-import { TeamHttpClient, type TeamHttpError, type TeamHttpResult } from '../teams/http'
+import { TeamHttpClient, type TeamHttpResult } from '../teams/http'
 import type { TaskObjectRecord } from './history'
 
 export interface ServerAttempt {
@@ -398,9 +398,4 @@ export class TaskHttpClient extends TeamHttpClient {
   ): Promise<TeamHttpResult<Json>> {
     return this.ask('POST', `/api/v1/teams/${teamId}/devices/${deviceId}/presence`, body, json)
   }
-}
-
-/** Whether the server took a write is unknown: nothing answered, or not the server itself. */
-export function isUnanswered(error: TeamHttpError): boolean {
-  return !error.fromServer || error.status >= 500
 }

@@ -1,0 +1,1081 @@
+// Team tasks on this computer. It shows nothing of a task that was not checked, signs what the
+// member does, and finds out afterwards whether a command without an answer was taken. With team
+// tasks off it asks for nothing, keeps nothing and starts nothing.
+
+import { createHash } from 'node:crypto'
+import { bytesToHex as hex } from '@noble/hashes/utils.js'
+import { ProtocolError } from '@shared/team-crypto/cbor'
+import { active, lead } from '@shared/team-crypto/chain'
+import { TaskObject } from '@shared/team-crypto/tasks'
+import {
+  generateUuidV4,
+  toBase64,
+  uuidToBytes,
+  type AssignTeamTaskInput,
+  type CancelTeamTaskInput,
+  type CreateTeamTaskInput,
+  type DeliverTeamTaskInput,
+  type FinishManualTeamTaskInput,
+  type ReconfirmTeamTaskInput,
+  type RejectTeamTaskInput,
+  type ReviewTeamTaskInput,
+  type TeamConnection,
+  type TeamTaskCommand,
+  type TeamTaskCommandInput,
+  type TeamTaskDeliveryDraft,
+  type TeamTaskDeliveryProblem,
+  type TeamTaskDetail,
+  type TeamTaskErrorCode,
+  type TeamTaskFailure,
+  type TeamTaskInbox,
+  type TeamTaskInboxItem,
+  type TeamTaskList,
+  type TeamTaskListInput,
+  type TeamTaskLock,
+  type TeamTaskPresence,
+  type TeamTaskRef,
+  type TeamTaskResult,
+  type TeamTasksChange,
+  type TeamTaskSubmission,
+  type UpdateTeamTaskInput,
+} from '@shared/teams'
+import type { TeamHttpResult } from '../teams/http'
+import type {
+  TeamAccount,
+  TeamManager,
+  TeamProjectScope,
+  TeamTransportContext,
+} from '../teams/manager'
+import { KeyringUnavailableError } from '../teams/storage'
+import { deliveryProblems } from './delivery-text'
+import { accessFailures, fail, failureOf, isUnanswered } from './failures'
+import { receiveObject, receiveStep, type ScopeStates, type TaskHistory } from './history'
+import {
+  TaskHttpClient,
+  type InboxRow,
+  type ServerDetail,
+  type ServerRow,
+  type ServerStep,
+  type ServerTask,
+} from './http'
+import {
+  planAssign,
+  planClaim,
+  planCreate,
+  planDeliver,
+  planEnd,
+  planFinishManual,
+  planReconfirm,
+  planReview,
+  planStartManual,
+  planUpdate,
+  signStep,
+  type StepPlan,
+} from './steps'
+import {
+  emptyTask,
+  storedObject,
+  storedStep,
+  TaskStore,
+  type SavedTask,
+  type StoredSubmission,
+  type StoredTask,
+} from './storage'
+import {
+  allowedCommands,
+  contentStep,
+  detailOf,
+  hexId,
+  openTexts,
+  summaryOf,
+  type TaskStanding,
+  type TaskTexts,
+} from './view'
+
+export interface TeamTasksOptions {
+  enabled: boolean
+  teams: Pick<TeamManager, 'openProject' | 'act' | 'syncTeam' | 'snapshot'>
+  listAccounts(): readonly TeamAccount[]
+  resolveTransport(instanceId: string): Promise<TeamTransportContext | null>
+  changed(change: TeamTasksChange): void
+  log: Record<'info' | 'warn' | 'error', (message: string, error?: unknown) => void>
+  now?: () => number
+  /** Waits before another try. */
+  wait?: (ms: number) => Promise<void>
+}
+
+/** A project as opened for one request. */
+export interface OpenProject {
+  scope: TeamProjectScope
+  connection: TeamConnection
+  /** Null while the server cannot be asked. */
+  http: TaskHttpClient | null
+  store: TaskStore
+}
+/** A task that was read and checked just now. */
+export interface FreshTask extends OpenProject, TaskStanding {
+  ref: TeamTaskRef
+  http: TaskHttpClient
+  saved: SavedTask
+}
+
+interface Command {
+  ref: TeamTaskRef
+  requestId: string
+  command: TeamTaskCommand | 'create'
+  wish: string
+  /** Null for a new task. */
+  revision: number | null
+  plan(now: TaskStanding): StepPlan | TeamTaskFailure | TeamTaskErrorCode
+}
+/** A command that was sent, by request ID. */
+interface Sent {
+  stored: StoredSubmission
+  state: TeamTaskSubmission['state']
+}
+type Outcome = TeamTaskResult<TeamTaskDetail>
+
+const PAGE_SIZE = 100
+const LOADERS = 4
+const CACHED_TASKS = 500
+const REQUESTS_REMEMBERED = 200
+/** After this long a request that the server does not know of did not arrive. */
+const LOST_AFTER_MS = 10 * 60_000
+/** Tasks that were closed leave the server after this long, and with it this computer. */
+const CLOSED_KEPT_MS = 90 * 24 * 60 * 60_000
+const CHANGE_DELAY_MS = 150
+const MAX_BACKOFF_MS = 60_000
+
+const ok = <T>(data: T) => ({ ok: true as const, data })
+const taskKey = (ref: TeamTaskRef) => `${ref.teamId}/${ref.projectId}/${ref.taskId}`
+const refOf = ({ teamId, projectId, taskId }: TeamTaskRef): TeamTaskRef => ({
+  teamId,
+  projectId,
+  taskId,
+})
+const isClosed = ({ status }: Pick<ServerRow, 'status'>) =>
+  status === 'completed' || status === 'canceled'
+const breathe = () => new Promise<void>((resolve) => setImmediate(resolve))
+
+export class TeamTasks {
+  private readonly now: () => number
+  private readonly wait: (ms: number) => Promise<void>
+  private readonly queues = new Map<string, Promise<unknown>>()
+  private readonly stores = new Map<string, TaskStore>()
+  /** What was read of tasks, by the team's folder and the task. */
+  private readonly saved = new Map<string, SavedTask>()
+  private readonly outboxes = new Map<TaskStore, Promise<Map<string, Sent>>>()
+  private readonly asked = new Map<string, { wish: string; answer: Promise<Outcome> }>()
+  private readonly toLoad = new Map<string, TeamTaskRef>()
+  private loaders = 0
+  private readonly changes = new Map<string, TeamTasksChange>()
+  private changeTimer: ReturnType<typeof setTimeout> | null = null
+  private readonly polls = new Map<string, AbortController>()
+  private readonly inboxes = new Map<
+    string,
+    { accountId: string; rows: InboxRow[]; syncedAt: number }
+  >()
+  private stopped = false
+
+  constructor(private readonly options: TeamTasksOptions) {
+    this.now = options.now ?? Date.now
+    this.wait = options.wait ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
+  }
+
+  stop(): void {
+    this.stopped = true
+    for (const poll of this.polls.values()) poll.abort()
+    if (this.changeTimer) clearTimeout(this.changeTimer)
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Reading
+  // -------------------------------------------------------------------------------------------
+
+  list(input: TeamTaskListInput): Promise<TeamTaskResult<TeamTaskList>> {
+    return this.guarded(async () => {
+      const { teamId, projectId, cursor, statuses, assigneeId, reviewerId, priority } = input
+      const opening = await this.open(teamId, projectId)
+      if (!opening.ok) return opening
+      const opened = opening.data
+      const { scope, store, http } = opened
+      this.watch(scope.account, teamId)
+      const answer = (list: Partial<TeamTaskList>) =>
+        ok<TeamTaskList>({
+          ...{ teamId, projectId, access: scope.access, connection: opened.connection },
+          ...{ syncedAt: null, tasks: [], nextCursor: null, creating: [], ...list },
+        })
+      if (['waiting_key', 'no_access', 'locked'].includes(scope.access)) return answer({})
+      const creating = [...(await this.outbox(store)).values()]
+        .filter(({ stored }) => stored.command === 'create' && stored.projectId === projectId)
+        .map((sent) => submissionOf(sent))
+
+      const filter = { statuses, assigneeId, reviewerId, priority }
+      const limit = Math.min(input.limit ?? PAGE_SIZE, PAGE_SIZE)
+      const page = http && (await http.queryTasks(teamId, projectId, { ...filter, cursor, limit }))
+      if (page?.ok) {
+        const { rows, nextCursor } = page.data
+        const all = !cursor && !nextCursor && !Object.values(filter).some((value) => value)
+        const syncedAt = await this.keepRows(store, { teamId, projectId }, rows, all)
+        const summary = (row: ServerRow) =>
+          this.summary(opened, { teamId, projectId, taskId: row.taskId }, row, true)
+        const tasks = await Promise.all(rows.map(summary))
+        // What was made here and is listed already only has to be read to be known for done.
+        const listed = new Set(rows.map((row) => row.taskId))
+        for (const { taskId } of creating) {
+          if (listed.has(taskId)) this.loadLater({ teamId, projectId, taskId })
+        }
+        return answer({
+          ...{ syncedAt, tasks, nextCursor },
+          creating: creating.filter(({ taskId }) => !listed.has(taskId)),
+        })
+      }
+      if (page) {
+        const failure = failureOf(page)
+        if (failure.code === 'unsupported') return answer({ access: 'unsupported' })
+        if (failure.code === 'not_found') {
+          this.renewTeam(scope.account, teamId)
+          return answer({ access: 'no_access' })
+        }
+        if (failure.code === 'signed_out') opened.connection = 'signed-out'
+        else if (isUnanswered(page)) opened.connection = 'offline'
+        else return failure
+      }
+      const { rows, syncedAt } = await store.readList(projectId)
+      const wanted = rows
+        .filter((row) => !statuses?.length || statuses.includes(row.status))
+        .filter((row) => !assigneeId || row.assigneeId === assigneeId)
+        .filter((row) => !reviewerId || row.reviewerId === reviewerId)
+        .filter((row) => !priority || row.priority === priority)
+        .sort((a, b) => a.priority - b.priority || a.createdAt - b.createdAt)
+      const summary = (row: ServerRow) =>
+        this.summary(opened, { teamId, projectId, taskId: row.taskId }, row, false)
+      const tasks = await Promise.all(wanted.map(summary))
+      return answer({ syncedAt, tasks, creating })
+    })
+  }
+
+  get(input: TeamTaskRef): Promise<Outcome> {
+    return this.guarded(async () => {
+      const ref = refOf(input)
+      const opening = await this.open(ref.teamId, ref.projectId)
+      if (!opening.ok) return opening
+      const opened = opening.data
+      const { scope } = opened
+      if (['waiting_key', 'no_access', 'locked'].includes(scope.access)) {
+        return fail(accessFailures[scope.access as keyof typeof accessFailures])
+      }
+      this.watch(scope.account, ref.teamId)
+      const read = opened.http && (await this.queued(ref, () => this.read(opened, ref)))
+      if (read?.ok) return this.detail(opened, ref, read.data)
+      if (read && read.code !== 'offline' && read.code !== 'signed_out') return read
+      if (read) opened.connection = read.code === 'signed_out' ? 'signed-out' : 'offline'
+      const saved = await this.load(opened, ref)
+      return saved ? this.detail(opened, ref, saved) : fail(read?.code ?? 'offline')
+    })
+  }
+
+  /** Reads a locked task from its first step again. */
+  recheck(input: TeamTaskRef): Promise<Outcome> {
+    return this.guarded(async () => {
+      const ref = refOf(input)
+      const opening = await this.open(ref.teamId, ref.projectId, true)
+      if (!opening.ok) return opening
+      const opened = opening.data
+      const blocked = this.blocked(opened)
+      if (blocked) return blocked
+      const read = await this.queued(ref, () => this.read(opened, ref, { afresh: true }))
+      return read.ok ? this.detail(opened, ref, read.data) : read
+    })
+  }
+
+  inbox(): Promise<TeamTaskResult<TeamTaskInbox>> {
+    return this.guarded(async () => {
+      const accounts = this.options.listAccounts()
+      for (const { teamId, instanceId } of this.options.teams.snapshot().teams) {
+        const account = accounts.find((a) => a.instanceId === instanceId)
+        if (account?.access === 'open') this.watch(account, teamId)
+      }
+      const parts = await Promise.all(accounts.map((account) => this.inboxOf(account)))
+      return ok({
+        items: parts.flatMap((part) => part?.items ?? []),
+        servers: parts.flatMap((part) => part?.server ?? []),
+      })
+    })
+  }
+
+  private async inboxOf(account: TeamAccount) {
+    const { instanceId, accountId, access } = account
+    const ctx = access === 'open' ? await this.options.resolveTransport(instanceId) : null
+    const answer = ctx && (await clientOf(ctx).inbox(PAGE_SIZE))
+    if (answer?.ok) {
+      this.inboxes.set(instanceId, { accountId, rows: answer.data, syncedAt: this.now() })
+    } else if (answer && failureOf(answer).code === 'unsupported') {
+      return null
+    }
+    const kept = this.inboxes.get(instanceId)
+    const last = kept?.accountId === accountId ? kept : null
+    const connection: TeamConnection = answer?.ok
+      ? 'online'
+      : access === 'signed-out'
+        ? 'signed-out'
+        : 'offline'
+    const items: TeamTaskInboxItem[] = []
+    const projects = new Map<string, Promise<TeamTaskResult<OpenProject>>>()
+    for (const row of last?.rows ?? []) {
+      const ref = refOf(row)
+      const project = `${row.teamId}/${row.projectId}`
+      if (!projects.has(project)) projects.set(project, this.open(row.teamId, row.projectId))
+      const opening = await projects.get(project)!
+      const opened = opening.ok && opening.data.scope.access !== 'no_access' ? opening.data : null
+      const saved = opened && (await this.load(opened, ref))
+      const text = opened && saved && [...openTexts(opened.scope, saved, true).texts.values()][0]
+      if (opened?.http && !saved) this.loadLater(ref)
+      items.push({
+        ...row,
+        instanceId,
+        projectName:
+          opened?.scope.detail?.projects.find((p) => p.projectId === row.projectId)?.name ?? null,
+        title: text?.type === 16 ? text.value.title : null,
+      })
+    }
+    return { items, server: { instanceId, connection, syncedAt: last?.syncedAt ?? null } }
+  }
+
+  presence(input: {
+    teamId: string
+    projectId: string
+  }): Promise<TeamTaskResult<TeamTaskPresence[]>> {
+    return this.guarded(async () => {
+      const { teamId, projectId } = input
+      const opening = await this.open(teamId, projectId)
+      if (!opening.ok) return opening
+      const { http, scope, connection } = opening.data
+      if (!http) return fail(connection === 'signed-out' ? 'signed_out' : 'offline')
+      const answer = await http.readPresence(teamId, projectId)
+      if (!answer.ok) return failureOf(answer)
+      return ok(
+        answer.data.map((member) => ({
+          ...member,
+          displayName: scope.names.get(member.accountId) ?? null,
+          isMe: member.accountId === scope.account.accountId,
+        })),
+      )
+    })
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Commands
+  // -------------------------------------------------------------------------------------------
+
+  create(input: CreateTeamTaskInput): Promise<Outcome> {
+    const { teamId, projectId } = input
+    const ref = { teamId, projectId, taskId: generateUuidV4() }
+    // The ID is new each time it is asked, and no part of what is asked for.
+    return this.command('create', { ...input, ...ref, revision: null }, input, () =>
+      planCreate(input, ref.taskId),
+    )
+  }
+  updateContent(input: UpdateTeamTaskInput): Promise<Outcome> {
+    return this.command('update_content', input, input, (now) => planUpdate(input, now))
+  }
+  assign(input: AssignTeamTaskInput): Promise<Outcome> {
+    return this.command('assign', input, input, (now) => planAssign(input, now))
+  }
+  claim(input: TeamTaskCommandInput): Promise<Outcome> {
+    return this.command('claim', input, input, (now) => planClaim(input.revision, now))
+  }
+  reject(input: RejectTeamTaskInput): Promise<Outcome> {
+    return this.command('reject', input, input, () => planEnd('reject', input))
+  }
+  reconfirm(input: ReconfirmTeamTaskInput): Promise<Outcome> {
+    return this.command('reconfirm', input, input, (now) => planReconfirm(input, now))
+  }
+  cancel(input: CancelTeamTaskInput): Promise<Outcome> {
+    return this.command('cancel', input, input, () => planEnd('cancel', input))
+  }
+  startManual(input: TeamTaskCommandInput): Promise<Outcome> {
+    return this.command('start_manual', input, input, (now) => planStartManual(input.revision, now))
+  }
+  finishManual(input: FinishManualTeamTaskInput): Promise<Outcome> {
+    return this.command('finish_manual', input, input, (now) => planFinishManual(input, now))
+  }
+  review(input: ReviewTeamTaskInput): Promise<Outcome> {
+    return this.command('review', input, input, (now) => planReview(input, now))
+  }
+  deliver(input: DeliverTeamTaskInput): Promise<Outcome> {
+    return this.command('deliver', input, input, (now) => {
+      const problems = deliveryProblems(input.draft, repositoryOf(now.scope))
+      if (problems.length) return { ...fail('private_text'), deliveryProblems: problems }
+      return planDeliver(input, now)
+    })
+  }
+
+  /** What `deliver` would refuse. Nothing is sent. */
+  checkDelivery(
+    input: TeamTaskRef & { draft: TeamTaskDeliveryDraft },
+  ): Promise<TeamTaskResult<TeamTaskDeliveryProblem[]>> {
+    return this.guarded(async () => {
+      const scope = await this.options.teams.openProject(input.teamId, input.projectId)
+      if (!scope) return fail('not_found')
+      return ok(deliveryProblems(input.draft, repositoryOf(scope)))
+    })
+  }
+
+  private command(
+    command: Command['command'],
+    target: TeamTaskRef & { requestId: string; revision: number | null },
+    wish: unknown,
+    plan: Command['plan'],
+  ): Promise<Outcome> {
+    return this.guarded(async () => {
+      const { requestId, revision } = target
+      const text = createHash('sha256')
+        .update(JSON.stringify([command, wish]))
+        .digest('hex')
+      const before = this.asked.get(requestId)
+      if (before) {
+        if (before.wish === text) return before.answer
+        return fail('invalid_input', 'The request ID belongs to something else')
+      }
+      const ref = refOf(target)
+      const answer = this.queued(ref, () =>
+        this.take({ ref, requestId, command, wish: text, revision, plan }),
+      )
+      this.asked.set(requestId, { wish: text, answer })
+      if (this.asked.size > REQUESTS_REMEMBERED) {
+        this.asked.delete(this.asked.keys().next().value!)
+      }
+      const result = await answer.catch((error: unknown) => {
+        this.asked.delete(requestId)
+        throw error
+      })
+      // What did not happen may be asked for again.
+      if (!result.ok) this.asked.delete(requestId)
+      return result
+    })
+  }
+
+  private async take(asked: Command): Promise<Outcome> {
+    // A commit to one of the chains after they were read makes the server refuse what was signed.
+    for (let signings = 0; signings < 3; signings++) {
+      const opening = await this.open(asked.ref.teamId, asked.ref.projectId, true)
+      if (!opening.ok) return opening
+      const opened = opening.data
+      const blocked = this.blocked(opened)
+      if (blocked) return blocked
+      const { scope, store } = opened
+      const outbox = await this.outbox(store)
+      let sent = outbox.get(asked.requestId)
+      if (sent && sent.stored.wish !== asked.wish) {
+        return fail('invalid_input', 'The request ID belongs to something else')
+      }
+      const ref = sent ? refOf(sent.stored) : asked.ref
+      const isNew = asked.revision === null
+      let saved: SavedTask | null = null
+      if (sent || !isNew) {
+        const read = await this.read(opened, ref)
+        if (read.ok) saved = read.data
+        else if (!isNew || read.code !== 'not_found') return read
+      }
+      if (saved?.stored.lock) return lockedBy(saved.stored.lock)
+      const fate = sent && fateOf(sent.stored, saved?.history ?? null)
+      if (sent && fate !== 'open') {
+        await this.forget(store, outbox, sent)
+        return fate === 'taken' ? this.detail(opened, ref, saved!) : changedTo(saved!)
+      }
+      if (!sent) {
+        const plan = this.planned(opened, saved, asked)
+        if (!('body' in plan)) return plan
+        const signed = this.signed(scope, ref, saved, plan)
+        if (!signed.ok) return signed
+        const { requestId, command, wish } = asked
+        const since = this.now()
+        sent = {
+          stored: {
+            ...{ version: 1, requestId, ...ref, command, wish, ...signed.data },
+            ...{ since, lastSentAt: since },
+          },
+          state: 'sending',
+        }
+        outbox.set(requestId, sent)
+      }
+      const answer = await this.send(opened, sent)
+      if (answer.ok) {
+        // The answer proves nothing. The step has to be among the task's, with its receipt.
+        const read = await this.read(opened, ref)
+        if (read.ok && read.data.stored.lock) return lockedBy(read.data.stored.lock)
+        if (read.ok && fateOf(sent.stored, read.data.history) === 'taken') {
+          await this.forget(store, outbox, sent)
+          return this.detail(opened, ref, read.data)
+        }
+      }
+      this.touch(ref)
+      if (answer.ok || isUnanswered(answer)) {
+        sent.state = 'unconfirmed'
+        return fail('unconfirmed', answer.ok ? 'Not among the steps' : answer.message)
+      }
+      await this.forget(store, outbox, sent)
+      if (answer.errorCode === 'rekey_pending') this.renewTeam(scope.account, ref.teamId)
+      const stale = answer.errorCode === 'chain_conflict' || answer.errorCode === 'stale_epoch'
+      if (!stale) return failureOf(answer)
+    }
+    return fail('service', 'The team or the project changed each time')
+  }
+
+  /** The step to sign, or why there is none. */
+  private planned(
+    opened: OpenProject,
+    saved: SavedTask | null,
+    asked: Command,
+  ): StepPlan | TeamTaskFailure {
+    const { scope } = opened
+    const { newestTeam, newestProject } = scope.chains!
+    const me = hexId(scope.account.accountId)
+    if (!saved) {
+      // Only `planCreate` takes this path, and it does not look at a task.
+      const plan = asked.plan({ scope } as TaskStanding)
+      if (typeof plan === 'string') return fail(plan)
+      if (!('body' in plan)) return plan
+      const { assignee, reviewer } = plan.fields ?? {}
+      if ((assignee || reviewer) && !lead(newestProject, newestTeam, me)) return fail('not_allowed')
+      for (const person of [assignee, reviewer]) {
+        if (person && !active(newestProject, newestTeam, hex(person))) return fail('not_found')
+      }
+      return plan
+    }
+    const now = standingOf(opened, saved)
+    if (!now) return fail('service', 'The task was not read')
+    const { status, revision } = now.server
+    if (revision !== asked.revision) return changedTo(saved)
+    if (!allowedCommands(now).includes(asked.command as TeamTaskCommand)) {
+      const mayStart = asked.command === 'start_manual' && status === 'assigned'
+      return fail(mayStart && now.history.assignee === me ? 'needs_reconfirm' : 'not_allowed')
+    }
+    const plan = asked.plan(now)
+    return typeof plan === 'string' ? fail(plan) : plan
+  }
+
+  private signed(
+    scope: TeamProjectScope,
+    ref: TeamTaskRef,
+    saved: SavedTask | null,
+    plan: StepPlan,
+  ): TeamTaskResult<Pick<StoredSubmission, 'write' | 'step'>> {
+    const before = saved && { history: saved.history!, server: saved.stored.server! }
+    try {
+      return ok(signStep(scope, ref, before, plan, this.now()))
+    } catch (error) {
+      if (!(error instanceof ProtocolError)) throw error
+      // Everything else was checked before, so it is the text that does not fit.
+      return fail(error.code === 'commit_forbidden' ? 'not_allowed' : 'invalid_input', error.code)
+    }
+  }
+
+  /** Sends a command, a few times when nothing answers: the server does the same bytes once. */
+  private async send({ http, store }: OpenProject, sent: Sent): Promise<TeamHttpResult<unknown>> {
+    sent.state = 'sending'
+    let answer: TeamHttpResult<unknown> | undefined
+    for (const pause of [0, 1_000, 3_000]) {
+      if (pause) await this.wait(pause)
+      sent.stored.lastSentAt = this.now()
+      // Written first: after a crash it is still known that something may have been sent.
+      await store.writeSubmission(sent.stored)
+      answer = await http!.write(sent.stored.write)
+      if (answer.ok || !isUnanswered(answer)) return answer
+    }
+    return answer!
+  }
+
+  private async forget(store: TaskStore, outbox: Map<string, Sent>, sent: Sent): Promise<void> {
+    outbox.delete(sent.stored.requestId)
+    await store.removeSubmission(sent.stored.requestId)
+  }
+
+  /** What was sent from this computer and never answered, a crash included. */
+  private outbox(store: TaskStore): Promise<Map<string, Sent>> {
+    let outbox = this.outboxes.get(store)
+    if (!outbox) {
+      outbox = store
+        .readSubmissions()
+        .then(
+          (all) =>
+            new Map(
+              all.map((stored) => [stored.requestId, { stored, state: 'unconfirmed' as const }]),
+            ),
+        )
+      this.outboxes.set(store, outbox)
+      outbox.catch(() => this.outboxes.delete(store))
+    }
+    return outbox
+  }
+
+  /** Drops what is known by now to have been taken, or never will be. */
+  private async settle(store: TaskStore, ref: TeamTaskRef, history: TaskHistory | null) {
+    const outbox = await this.outbox(store)
+    for (const sent of [...outbox.values()]) {
+      if (sent.state !== 'unconfirmed' || sent.stored.taskId !== ref.taskId) continue
+      const old = this.now() - sent.stored.lastSentAt >= LOST_AFTER_MS
+      if (fateOf(sent.stored, history) === 'open' && !old) continue
+      await this.forget(store, outbox, sent)
+      this.touch(ref)
+    }
+  }
+
+  private async settleAll(teamId: string): Promise<void> {
+    for (const outbox of await Promise.all(this.outboxes.values())) {
+      for (const { stored, state } of [...outbox.values()]) {
+        if (stored.teamId !== teamId || state !== 'unconfirmed') continue
+        const ref = refOf(stored)
+        const opening = await this.open(ref.teamId, ref.projectId)
+        if (!opening.ok || !opening.data.http) return
+        const { data: opened } = opening
+        const read = await this.queued(ref, () => this.read(opened, ref))
+        if (!read.ok && read.code === 'not_found') await this.settle(opened.store, ref, null)
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // One task, checked
+  // -------------------------------------------------------------------------------------------
+
+  /** The task as the server has it now, checked. For what is about to be signed or run. */
+  async fresh(ref: TeamTaskRef): Promise<TeamTaskResult<FreshTask>> {
+    const opening = await this.open(ref.teamId, ref.projectId, true)
+    if (!opening.ok) return opening
+    const opened = opening.data
+    const blocked = this.blocked(opened)
+    if (blocked) return blocked
+    const read = await this.queued(ref, () => this.read(opened, ref))
+    if (!read.ok) return read
+    if (read.data.stored.lock) return lockedBy(read.data.stored.lock)
+    const standing = standingOf(opened, read.data)
+    if (!standing) return fail('service', 'The task was not read')
+    return ok({ ...opened, ...standing, http: opened.http!, ref, saved: read.data })
+  }
+
+  private async load({ store, scope }: OpenProject, ref: TeamTaskRef): Promise<SavedTask | null> {
+    const key = `${scope.teamDir}|${taskKey(ref)}`
+    const known = this.saved.get(key)
+    if (known) return known
+    const saved = await store.readTask(ref, this.now())
+    if (saved) this.remember(key, saved)
+    return saved
+  }
+  private remember(key: string, saved: SavedTask) {
+    this.saved.delete(key)
+    this.saved.set(key, saved)
+    if (this.saved.size > CACHED_TASKS) this.saved.delete(this.saved.keys().next().value!)
+  }
+
+  /** Reads what is new of a task and checks it, in the task's turn. */
+  private async read(
+    opened: OpenProject,
+    ref: TeamTaskRef,
+    how: { afresh?: boolean; contentOnly?: boolean } = {},
+  ): Promise<TeamTaskResult<SavedTask>> {
+    const before = await this.load(opened, ref)
+    if (before?.stored.lock && !how.afresh) return ok(before)
+    for (let again = false; ; again = true) {
+      if (!opened.http || !opened.scope.chains) {
+        return opened.scope.failed ? failureOf(opened.scope.failed) : fail('offline')
+      }
+      const answer = await opened.http.getTask(ref)
+      if (!answer.ok) return failureOf(answer)
+      const found = await this.check(opened, ref, before, answer.data, how)
+      if (found.ok) return ok(await this.keep(opened, ref, before, found.data))
+      if (again) {
+        if (!found.lock) return fail('service', found.message)
+        return ok(await this.lock(opened, ref, before, found.lock, found.step))
+      }
+      // What was written while it was read, or since the chains were, only looks wrong once.
+      const opening = await this.open(ref.teamId, ref.projectId, true)
+      if (!opening.ok) return opening
+      if (opening.data.scope.access === 'locked') return fail('scope_locked')
+      // The caller goes on with what was just read, new names and heads included.
+      Object.assign(opened, opening.data)
+    }
+  }
+
+  private async check(
+    { scope, http }: OpenProject,
+    ref: TeamTaskRef,
+    before: SavedTask | null,
+    { task, content, steps: given }: ServerDetail,
+    { afresh = false, contentOnly = false }: { afresh?: boolean; contentOnly?: boolean },
+  ): Promise<
+    | { ok: true; data: { stored: StoredTask & { server: ServerTask }; history: TaskHistory } }
+    | { ok: false; lock: Pick<TeamTaskLock, 'reason' | 'seq'>; step?: ServerStep }
+    | { ok: false; lock: null; message: string }
+  > {
+    const bad = (reason: TeamTaskLock['reason'], seq: number) => ({
+      ok: false as const,
+      lock: { reason, seq },
+      ...(given[seq - 1] ? { step: given[seq - 1] } : {}),
+    })
+    const torn = (message: string) => ({ ok: false as const, lock: null, message })
+    const chains: ScopeStates = scope.chains!
+    const known = before?.stored.steps ?? []
+    for (const [i, { body }] of known.entries()) {
+      if (!given[i]) return bad('rollback', i + 1)
+      if (toBase64(given[i].body) !== body) return bad('fork', i + 1)
+    }
+    const steps = [...known]
+    let history = afresh ? null : (before?.history ?? null)
+    for (const step of given.slice(history?.steps.length ?? 0)) {
+      const seq = (history?.steps.length ?? 0) + 1
+      try {
+        const { receipt } = step
+        const task = uuidToBytes(ref.taskId)
+        history = receiveStep(chains, task, history, step, receipt, scope.receiptKeys)
+      } catch (error) {
+        if (!(error instanceof ProtocolError)) throw error
+        return error.code === 'sync_required' ? torn(error.code) : bad('invalid', seq)
+      }
+      const stored = storedStep(step, history.steps.at(-1)!.account)
+      // A text that came with it before was checked against the same bytes.
+      steps[seq - 1] = { ...stored, ...(steps[seq - 1]?.object ? steps[seq - 1] : {}) }
+      await breathe()
+    }
+    if (!history) return torn('A task without steps')
+    if (task.revision < history.revision) return torn('The steps are newer than the task')
+
+    const missing = history.steps.filter(
+      ({ event, head }) =>
+        event.object &&
+        !steps[head[0] - 1]!.object &&
+        (event.object.type !== TaskObject.content || head[0] === contentStep(history)),
+    )
+    const texts = await Promise.all(
+      missing.map(async (step) => {
+        const [seq] = step.head
+        if (step.event.object!.type === TaskObject.content) {
+          return { step, object: content.version === history.content.version ? content : null }
+        }
+        const answer = contentOnly ? null : await http!.getObject(ref, seq)
+        return { step, object: answer?.ok ? answer.data : undefined }
+      }),
+    )
+    for (const { step, object } of texts) {
+      const [seq] = step.head
+      if (object === null) return torn('The text is not the one the last step wrote')
+      if (!object) continue
+      try {
+        receiveObject(chains, step, object)
+        steps[seq - 1] = { ...steps[seq - 1]!, object: storedObject(object) }
+      } catch (error) {
+        if (!(error instanceof ProtocolError)) throw error
+        return bad('invalid', seq)
+      }
+    }
+    const stored = {
+      ...{ version: 1 as const, steps, lock: null, contradiction: null },
+      ...{ server: task, syncedAt: this.now() },
+    }
+    const { wrong } = openTexts(scope, { stored, history })
+    return wrong ? bad('invalid', wrong) : { ok: true, data: { stored, history } }
+  }
+
+  private async keep(
+    { store, scope }: OpenProject,
+    ref: TeamTaskRef,
+    before: SavedTask | null,
+    now: SavedTask,
+  ): Promise<SavedTask> {
+    const facts = ({ steps, lock, server }: StoredTask) => JSON.stringify([steps, lock, server])
+    const changed = !before || facts(before.stored) !== facts(now.stored)
+    if (changed) await store.writeTask(ref, now.stored)
+    this.remember(`${scope.teamDir}|${taskKey(ref)}`, now)
+    if (changed) this.touch(ref)
+    await this.settle(store, ref, now.history)
+    return now
+  }
+
+  /** Keeps what was verified, beside what the server says instead. */
+  private async lock(
+    opened: OpenProject,
+    ref: TeamTaskRef,
+    before: SavedTask | null,
+    found: Pick<TeamTaskLock, 'reason' | 'seq'>,
+    step?: ServerStep,
+  ): Promise<SavedTask> {
+    this.options.log.error(`Task ${ref.taskId}: ${found.reason} at step ${found.seq}`)
+    const stored: StoredTask = {
+      ...(before?.stored ?? emptyTask()),
+      lock: { ...found, detectedAt: this.now() },
+      contradiction: step ? storedStep(step, '') : null,
+    }
+    return this.keep(opened, ref, before, { stored, history: before?.history ?? null })
+  }
+
+  private async detail(opened: OpenProject, ref: TeamTaskRef, saved: SavedTask): Promise<Outcome> {
+    const { scope, connection, store } = opened
+    const { texts, wrong } = openTexts(scope, saved)
+    if (wrong && !saved.stored.lock) {
+      // Its key came after it was checked, and does not open it.
+      saved = await this.lock(opened, ref, saved, { reason: 'invalid', seq: wrong })
+    }
+    const { stored, history } = saved
+    if (!stored.server) {
+      return stored.lock ? lockedBy(stored.lock) : fail('service', 'The task was not read')
+    }
+    const submission = await this.submission(store, ref)
+    const known = { stored: { ...stored, server: stored.server }, history }
+    return ok(detailOf(scope, connection, ref, known, texts, submission))
+  }
+
+  private async submission(store: TaskStore, ref: TeamTaskRef): Promise<TeamTaskSubmission | null> {
+    const sent = [...(await this.outbox(store)).values()].findLast(
+      ({ stored }) => stored.taskId === ref.taskId,
+    )
+    return sent ? submissionOf(sent) : null
+  }
+
+  /** A row of a list, with what is known of the task here. */
+  private async summary(opened: OpenProject, ref: TeamTaskRef, row: ServerRow, load: boolean) {
+    const { scope, store } = opened
+    const saved = await this.load(opened, ref)
+    const server = saved?.stored.server ?? null
+    const locked = Boolean(saved?.stored.lock)
+    const current = server && server.revision >= row.revision ? server : null
+    if (load && !locked && !(current && saved?.history)) this.loadLater(ref)
+    const texts: TaskTexts = saved ? openTexts(scope, saved, true).texts : new Map()
+    // A locked task stays as it was last verified, whatever the server says of it since.
+    const shown = (locked && server) || current || row
+    return summaryOf(scope, ref, saved, shown, texts, await this.submission(store, ref))
+  }
+
+  /** Reads tasks that only a list has named so far, a few at a time. */
+  private loadLater(ref: TeamTaskRef): void {
+    this.toLoad.set(taskKey(ref), ref)
+    if (this.loaders >= LOADERS) return
+    this.loaders++
+    void this.loadNext().finally(() => this.loaders--)
+  }
+  private async loadNext(): Promise<void> {
+    for (;;) {
+      const next = this.toLoad.entries().next().value
+      if (!next || this.stopped) return
+      const [key, ref] = next
+      this.toLoad.delete(key)
+      try {
+        const opening = await this.open(ref.teamId, ref.projectId)
+        if (!opening.ok || !opening.data.http) continue
+        await this.queued(ref, () => this.read(opening.data, ref, { contentOnly: true }))
+      } catch (error) {
+        this.options.log.warn('A team task could not be read', error)
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // The project, the server and the window
+  // -------------------------------------------------------------------------------------------
+
+  private async open(
+    teamId: string,
+    projectId: string,
+    pull = false,
+  ): Promise<TeamTaskResult<OpenProject>> {
+    const { teams } = this.options
+    let scope = await teams.openProject(teamId, projectId, pull)
+    // A key that has come since, or a project never read here, is only known after a sync.
+    const unread = scope?.ctx && !scope.keysUnread && !pull
+    if (unread && (!scope!.chains || scope!.access === 'waiting_key') && scope!.device) {
+      scope = await teams.openProject(teamId, projectId, true)
+    }
+    if (!scope) return fail('not_found')
+    if (scope.keysUnread) return fail('keyring_unavailable')
+    const { ctx, failed, account, teamDir } = scope
+    const store = this.stores.get(teamDir) ?? new TaskStore(teamDir)
+    this.stores.set(teamDir, store)
+    if (scope.access === 'no_access' && hasLeft(scope)) await this.leave(store, scope, projectId)
+    return ok({
+      ...{ scope, store },
+      connection:
+        ctx && !failed ? 'online' : account.access === 'signed-out' ? 'signed-out' : 'offline',
+      http: ctx && clientOf(ctx),
+    })
+  }
+
+  /** Nothing of a project stays on the computer of somebody who is no longer in it. */
+  private async leave(store: TaskStore, scope: TeamProjectScope, projectId: string) {
+    for (const key of this.saved.keys()) {
+      if (key.startsWith(`${scope.teamDir}|`) && key.includes(`/${projectId}/`)) {
+        this.saved.delete(key)
+      }
+    }
+    const outbox = await this.outbox(store)
+    for (const sent of [...outbox.values()]) {
+      if (sent.stored.projectId === projectId) await this.forget(store, outbox, sent)
+    }
+    await store.removeProject(projectId)
+  }
+
+  private blocked({ scope, connection, http }: OpenProject): TeamTaskFailure | null {
+    if (scope.access !== 'ready') return fail(accessFailures[scope.access])
+    if (connection === 'signed-out') return fail('signed_out')
+    if (scope.failed) return failureOf(scope.failed)
+    return http && scope.chains && scope.device ? null : fail('offline')
+  }
+
+  private keepRows(
+    store: TaskStore,
+    project: Omit<TeamTaskRef, 'taskId'>,
+    rows: ServerRow[],
+    all: boolean,
+  ): Promise<number> {
+    const { projectId } = project
+    return this.queued({ ...project, taskId: 'list' }, async () => {
+      const syncedAt = this.now()
+      const before = (await store.readList(projectId)).rows
+      const merged = new Map([...(all ? [] : before), ...rows].map((row) => [row.taskId, row]))
+      for (const row of merged.values()) {
+        const over = isClosed(row) && syncedAt - row.updatedAt > CLOSED_KEPT_MS
+        if (over) merged.delete(row.taskId)
+      }
+      await store.writeList(projectId, { version: 1, rows: [...merged.values()], syncedAt })
+      for (const row of before) {
+        if (isClosed(row) && !merged.has(row.taskId)) await store.removeTask({ ...project, ...row })
+      }
+      return syncedAt
+    })
+  }
+
+  /** Learns what the server already knows: a new key, a removal. */
+  private renewTeam({ instanceId }: TeamAccount, teamId: string): void {
+    const { teams, log } = this.options
+    teams
+      .act(teamId, () => teams.syncTeam(instanceId, teamId))
+      .catch((error: unknown) => log.warn('A team could not be read again', error))
+  }
+
+  /** Follows a team's changes from the first time a window asks about it. */
+  private watch(account: TeamAccount, teamId: string): void {
+    if (this.stopped || this.polls.has(teamId)) return
+    const stop = new AbortController()
+    this.polls.set(teamId, stop)
+    this.poll(account, teamId, stop.signal)
+      .catch((error: unknown) => this.options.log.error('Following a team failed', error))
+      .finally(() => this.polls.delete(teamId))
+  }
+  private async poll(account: TeamAccount, teamId: string, signal: AbortSignal): Promise<void> {
+    let cursor = 0
+    let failures = 0
+    while (!signal.aborted) {
+      const ctx = await this.options.resolveTransport(account.instanceId)
+      // Whoever signed in since asks for themselves.
+      if (ctx && ctx.accountId !== account.accountId) return
+      const answer = ctx && (await clientOf(ctx).poll(teamId, cursor, signal))
+      if (signal.aborted) return
+      if (!answer?.ok) {
+        const failure = answer && failureOf(answer)
+        if (failure && ['unsupported', 'not_found', 'not_allowed'].includes(failure.code)) return
+        if (++failures === 1) this.touchTeam(teamId)
+        const backoff = Math.min(1_000 * 2 ** (failures - 1), MAX_BACKOFF_MS)
+        const jitter = 0.5 + Math.random() / 2
+        await this.wait(Math.max(failure?.retryAfterMs ?? 0, backoff * jitter))
+        continue
+      }
+      const { reset, changes } = answer.data
+      if (reset || failures) this.touchTeam(teamId)
+      for (const { projectId, taskId } of changes) this.touch({ teamId, projectId, taskId })
+      cursor = answer.data.cursor
+      failures = 0
+      await this.settleAll(teamId)
+    }
+  }
+
+  private touchTeam(teamId: string): void {
+    const { projects = [] } = this.options.teams.snapshot().byTeamId[teamId] ?? {}
+    for (const { projectId } of projects) this.touch({ teamId, projectId, taskId: null })
+  }
+  /** Tells the windows soon, and once for what changes together. */
+  private touch({
+    teamId,
+    projectId,
+    taskId,
+  }: Omit<TeamTaskRef, 'taskId'> & { taskId: string | null }) {
+    if (this.stopped) return
+    const before = this.changes.get(projectId)
+    const known = before ? before.taskIds : []
+    const taskIds = taskId && known ? [...new Set([...known, taskId])] : null
+    this.changes.set(projectId, { teamId, projectId, taskIds })
+    this.changeTimer ??= setTimeout(() => {
+      this.changeTimer = null
+      const changes = [...this.changes.values()]
+      this.changes.clear()
+      for (const change of changes) this.options.changed(change)
+    }, CHANGE_DELAY_MS)
+  }
+
+  /** One request after another for the same task, so that each begins where the last one ended. */
+  private queued<T>(ref: TeamTaskRef, run: () => Promise<T>): Promise<T> {
+    const key = taskKey(ref)
+    const result = (this.queues.get(key) ?? Promise.resolve()).then(run)
+    const settled = result.then(
+      () => undefined,
+      () => undefined,
+    )
+    this.queues.set(key, settled)
+    void settled.then(() => {
+      if (this.queues.get(key) === settled) this.queues.delete(key)
+    })
+    return result
+  }
+
+  private async guarded<T>(run: () => Promise<TeamTaskResult<T>>): Promise<TeamTaskResult<T>> {
+    if (!this.options.enabled) return fail('unsupported')
+    try {
+      return await run()
+    } catch (error) {
+      if (error instanceof KeyringUnavailableError) return fail('keyring_unavailable')
+      this.options.log.error('A request for team tasks failed', error)
+      return fail('service', error instanceof Error ? error.message : String(error))
+    }
+  }
+}
+
+const clientOf = (ctx: TeamTransportContext) =>
+  new TaskHttpClient(ctx.origin, ctx.bearer, ctx.fetcher)
+
+const lockedBy = (lock: TeamTaskLock): TeamTaskFailure => ({ ...fail('task_locked'), lock })
+function changedTo({ stored }: SavedTask): TeamTaskFailure {
+  const { status, revision } = stored.server!
+  return { ...fail('task_changed'), current: { status, revision } }
+}
+
+function submissionOf({ stored, state }: Sent): TeamTaskSubmission {
+  const { requestId, command, since } = stored
+  return { ...refOf(stored), requestId, command, state, since }
+}
+
+/** Whether a step that was sent is among the task's, or its place was taken by another. */
+function fateOf({ step }: StoredSubmission, history: TaskHistory | null) {
+  const there = history?.steps[step.seq - 1]
+  if (!there) return 'open'
+  return hex(there.head[1]) === step.hash ? 'taken' : 'gone'
+}
+
+function standingOf({ scope, connection }: OpenProject, saved: SavedTask): TaskStanding | null {
+  const { stored, history } = saved
+  if (!history || !stored.server) return null
+  const text = openTexts(scope, saved, true).texts.get(contentStep(history))
+  const content = text?.type === 16 ? text.value : null
+  return { scope, connection, history, server: stored.server, content }
+}
+
+/** Where the project's repository is registered, as its signed record says. */
+function repositoryOf({ detail, chains }: TeamProjectScope): string | null {
+  const id = chains?.newestProject.project
+  const project = id && detail?.projects.find((p) => hexId(p.projectId) === hex(id))
+  return (project && project.repo?.canonicalUrl) || null
+}
+
+/** Known from the project's own record, not from a server that has nothing to say of it. */
+function hasLeft({ chains, account }: TeamProjectScope): boolean {
+  const me = hexId(account.accountId)
+  if (!chains || chains.newestProject.members.has(me)) return false
+  return [...chains.project.values()].some((state) => state.members.has(me))
+}

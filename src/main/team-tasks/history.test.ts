@@ -77,7 +77,7 @@ class Chain {
     const states = { team: world.teamStates, project: world.projectStates }
     const seq = (history?.steps.length ?? 0) + 1
     const given = receipt ?? world.receipt(task, [seq, taskEventHash(signed.body)])
-    return receiveStep(states, task, history, signed, given, [world.receiptKey])
+    return receiveStep(states, task, history, signed, given, world.receiptKeys)
   }
   add(who: string, action: number, more?: Partial<TaskEvent>): this {
     const signed = this.sign(who, action, more)
@@ -172,10 +172,10 @@ describe('the signed steps of a task', () => {
     const chain = new Chain(later)
     const signed = chain.sign('lead', create, chain.content(1))
     const receipt = later.receipt(chain.task, [1, taskEventHash(signed.body)])
-    const receive = (project: TaskWorld['projectStates']) =>
-      receiveStep({ team: later.teamStates, project }, chain.task, null, signed, receipt, [
-        later.receiptKey,
-      ])
+    const receive = (project: TaskWorld['projectStates']) => {
+      const states = { team: later.teamStates, project }
+      return receiveStep(states, chain.task, null, signed, receipt, later.receiptKeys)
+    }
     const behind = new Map([...later.projectStates].slice(0, -1))
     expect(() => receive(behind)).toThrow('sync_required')
     expect(receive(later.projectStates).steps).toHaveLength(1)
