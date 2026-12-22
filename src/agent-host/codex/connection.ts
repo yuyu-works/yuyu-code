@@ -57,6 +57,7 @@ import { isFinalRefusal, MAX_TURN_RETRIES, retryDelay } from '../providers/turn-
 import {
   findToolEntryId,
   mergeConfig,
+  toLf,
   type MapperEffect,
   type MapperOutput,
 } from '../session-updates'
@@ -128,6 +129,7 @@ import {
   isOmittedServiceTierWarningMessage,
   isSwitchedModelWarningMessage,
   parseConfigWarningNotification,
+  type CodexConfigWarningContext,
 } from './config-warning'
 import { readCodexGeneratedImage } from './generated-image'
 import {
@@ -190,7 +192,11 @@ import type {
 } from './protocol'
 import { neutralCodexCwd } from './neutral-cwd'
 import { messageStream, methodNotFound, RpcClosed, RpcError, RpcPeer } from './rpc'
-import { unwrapSubagentNotification, wrapSubagentNotification } from './subagent-notification'
+import {
+  isSubagentNotification,
+  unwrapSubagentNotification,
+  wrapSubagentNotification,
+} from './subagent-notification'
 
 /** What the driver knows of the launch, for the sign-in and sign-out Codex runs in a terminal. */
 export interface CodexLaunch {
@@ -214,6 +220,8 @@ const PENDING_UPDATES = 2_000
 const PENDING_TTL_MS = 60_000
 const CLOSED_THREADS = 256
 const KNOWN_CHILDREN = 1_000
+const MAX_ORPHAN_CHILD_TURN_EFFECTS = 32
+const MAX_SENT_LIVE_USER_KEYS = 64
 const RECENT_CONFIG_WARNINGS = 64
 const STARTUP_CONFIG_WARNINGS = 16
 
@@ -817,6 +825,12 @@ interface ThreadRecord {
   sampling: number
   /** Tunable effort levels from a third-party provider model when absent from Codex's catalog. */
   customEffortLevels?: readonly string[]
+  /** Out-of-order child turn effects buffered until this thread's parent is learned. */
+  pendingChildTurnEffects: MapperEffect[]
+  /** Normalized `<subagent_notification>` bodies sent by the host, used to suppress live echoes. */
+  sentSubagentNotifications: string[]
+  /** Normalized user text sent by the host on a subagent thread, used to suppress live echoes. */
+  sentSubagentUserTexts: string[]
 }
 
 /** Wire response of Codex 0.164+ `thread/sample`. */
@@ -868,6 +882,9 @@ function threadRecord(
     customProvider: false,
     modelProvider: null,
     sampling: 0,
+    pendingChildTurnEffects: [],
+    sentSubagentNotifications: [],
+    sentSubagentUserTexts: [],
   }
 }
 
@@ -1625,8 +1642,7 @@ export class CodexConnection implements AgentConnection {
           serviceTier: initialServiceTier(response.serviceTier, model),
         }
     const configContext = { codexHome: this.codexHome, cwd }
-    const mapper =
-      seen?.mapper ?? new ThreadMapper(configContext, (childId) => this.subagentTitles.has(childId))
+    const mapper = seen?.mapper ?? this.makeMapper(id, configContext)
     mapper.setConfigContext(configContext)
     const record = threadRecord(id, settings, {
       cwd,
@@ -1653,6 +1669,9 @@ export class CodexConnection implements AgentConnection {
       record.contextTracker = seen.contextTracker
       record.calibratedContextTokens = seen.calibratedContextTokens
       record.dynamicMcpServers = seen.dynamicMcpServers
+      record.pendingChildTurnEffects = seen.pendingChildTurnEffects
+      record.sentSubagentNotifications = seen.sentSubagentNotifications
+      record.sentSubagentUserTexts = seen.sentSubagentUserTexts
     }
     this.threads.set(id, record)
     void this.publishCommands(id)
@@ -1846,8 +1865,11 @@ export class CodexConnection implements AgentConnection {
     this.reconcileConstrainedSandbox(record, response.approvalPolicy, response.sandbox)
     record.prompted = true
     const parentId = subagentParentId(response.thread)
-    if (parentId && parentId !== response.thread.id) {
-      this.learnChild(response.thread.id, parentId)
+    if (
+      parentId &&
+      parentId !== response.thread.id &&
+      this.learnChild(response.thread.id, parentId, true)
+    ) {
       const title = subagentTitle(response.thread)
       if (title) {
         this.noteFormalSubagentTitle(response.thread.id, title, parentId)
@@ -1855,6 +1877,7 @@ export class CodexConnection implements AgentConnection {
           { kind: 'subagent', sessionId: response.thread.id, canCancel: true, title },
         ])
       }
+      this.flushOrphanChildTurns(response.thread.id)
     }
     return { record, thread: response.thread }
   }
@@ -2067,8 +2090,7 @@ export class CodexConnection implements AgentConnection {
       if (firstUserText === null && item.type === 'userMessage') {
         firstUserText = firstUserItemText(item.content)
       }
-      for (const child of childThreads(item, record.id)) {
-        this.learnChild(child, record.id)
+      for (const child of this.learnItemChildren(item, record.id)) {
         if (!children.includes(child)) children.push(child)
       }
       const hydrated = await this.hydrateGeneratedImage(record.id, codexHome, item)
@@ -2813,6 +2835,10 @@ export class CodexConnection implements AgentConnection {
   register(sessionId: string, target: SessionTarget): void {
     this.targets.set(sessionId, target)
     this.unregistered.delete(sessionId)
+    if (!this.parents.has(sessionId)) {
+      const record = this.threads.get(sessionId)
+      if (record) record.pendingChildTurnEffects.length = 0
+    }
     const early = this.pending.get(sessionId)
     if (early) {
       this.pending.delete(sessionId)
@@ -2833,6 +2859,9 @@ export class CodexConnection implements AgentConnection {
     if (record) {
       record.commands = null
       record.agentTurnId = null
+      record.pendingChildTurnEffects.length = 0
+      record.sentSubagentNotifications.length = 0
+      record.sentSubagentUserTexts.length = 0
     }
     this.unregistered.add(sessionId)
     if (this.unregistered.size > CLOSED_THREADS) {
@@ -2855,11 +2884,109 @@ export class CodexConnection implements AgentConnection {
     return this.targets.has(current) ? current : (this.parents.get(id) ?? id)
   }
 
-  private learnChild(child: string, parent: string): void {
-    if (child === parent || this.parents.get(child) === parent) return
+  private isKnownRoot(threadId: string): boolean {
+    return !this.parents.has(threadId) && this.threads.get(threadId)?.known === true
+  }
+
+  private isAncestor(candidate: string, ofThread: string): boolean {
+    let current: string | undefined = ofThread
+    for (let depth = 0; depth < 32 && current; depth++) {
+      const parent = this.parents.get(current)
+      if (!parent) return false
+      if (parent === candidate) return true
+      current = parent
+    }
+    return false
+  }
+
+  private learnChild(child: string, parent: string, authoritative = false): boolean {
+    if (child === parent) return false
+    const existing = this.parents.get(child)
+    if (existing === parent) return true
+    if (this.isAncestor(child, parent)) return false
+    if (!authoritative && (existing !== undefined || this.isKnownRoot(child))) return false
     this.parents.delete(child)
     this.parents.set(child, parent)
     if (this.parents.size > KNOWN_CHILDREN) this.parents.delete(this.parents.keys().next().value!)
+    return true
+  }
+
+  private learnItemChildren(item: ThreadItem, ownerThreadId: string): string[] {
+    const allowNew =
+      item.type !== 'collabAgentToolCall' ||
+      item.tool === 'spawnAgent' ||
+      !this.parents.has(ownerThreadId)
+    const learned: string[] = []
+    for (const child of childThreads(item, ownerThreadId)) {
+      if (this.parents.get(child) === ownerThreadId) {
+        learned.push(child)
+        continue
+      }
+      if (!allowNew) continue
+      if (this.learnChild(child, ownerThreadId)) learned.push(child)
+    }
+    return learned
+  }
+
+  private flushOrphanChildTurns(childId: string): void {
+    if (!this.parents.has(childId)) return
+    const record = this.threads.get(childId)
+    if (!record || record.pendingChildTurnEffects.length === 0) return
+    const effects = record.pendingChildTurnEffects.splice(0)
+    this.toParent(childId, effects)
+  }
+
+  private makeMapper(threadId: string, configContext: CodexConfigWarningContext): ThreadMapper {
+    return new ThreadMapper(configContext, (childId) => this.subagentTitles.has(childId), {
+      isChildSubagent: (childId) => this.parents.get(childId) === threadId,
+      isSubagentThread: () =>
+        this.parents.has(threadId) ||
+        this.targets.get(threadId)?.context().thread.session.origin === 'subagent',
+      shouldEmitLiveUserMessage: (item) => this.shouldEmitLiveUserMessage(threadId, item),
+    })
+  }
+
+  private shouldEmitLiveUserMessage(
+    threadId: string,
+    item: Extract<ThreadItem, { type: 'userMessage' }>,
+  ): boolean {
+    const record = this.threads.get(threadId)
+    const isSubagent =
+      this.parents.has(threadId) ||
+      this.targets.get(threadId)?.context().thread.session.origin === 'subagent'
+    const notifKey = userMessageNotificationKey(item.content)
+    if (isSubagent) {
+      const plainKey = userMessagePlainKey(item.content)
+      if (record && plainKey !== '' && consumeFirst(record.sentSubagentUserTexts, plainKey)) {
+        if (notifKey !== null) consumeFirst(record.sentSubagentNotifications, notifKey)
+        return false
+      }
+      if (record && notifKey !== null && consumeFirst(record.sentSubagentNotifications, notifKey)) {
+        return false
+      }
+      return true
+    }
+    if (notifKey === null) return false
+    if (record && consumeFirst(record.sentSubagentNotifications, notifKey)) return false
+    return true
+  }
+
+  private trackSentUserInputs(record: ThreadRecord, inputs: readonly UserInput[]): () => void {
+    const notifKey = userMessageNotificationKey(inputs)
+    if (notifKey !== null) {
+      pushBounded(record.sentSubagentNotifications, notifKey, MAX_SENT_LIVE_USER_KEYS)
+    }
+    const isSubagent =
+      this.parents.has(record.id) ||
+      this.targets.get(record.id)?.context().thread.session.origin === 'subagent'
+    const plainKey = isSubagent ? userMessagePlainKey(inputs) : ''
+    if (plainKey !== '') {
+      pushBounded(record.sentSubagentUserTexts, plainKey, MAX_SENT_LIVE_USER_KEYS)
+    }
+    return () => {
+      if (notifKey !== null) removeLast(record.sentSubagentNotifications, notifKey)
+      if (plainKey !== '') removeLast(record.sentSubagentUserTexts, plainKey)
+    }
   }
 
   private noteFormalSubagentTitle(childId: string, title: string, parentId?: string): void {
@@ -2911,9 +3038,7 @@ export class CodexConnection implements AgentConnection {
       hidden: false,
       known: false,
       prompted: true,
-      mapper: new ThreadMapper({ codexHome: this.codexHome, cwd }, (childId) =>
-        this.subagentTitles.has(childId),
-      ),
+      mapper: this.makeMapper(id, { codexHome: this.codexHome, cwd }),
     })
     if (from) {
       record.dynamicMcpServers = from.dynamicMcpServers
@@ -3062,9 +3187,7 @@ export class CodexConnection implements AgentConnection {
       hidden: false,
       known: false,
       prompted: true,
-      mapper: new ThreadMapper({ codexHome: this.codexHome, cwd: null }, (childId) =>
-        this.subagentTitles.has(childId),
-      ),
+      mapper: this.makeMapper(id, { codexHome: this.codexHome, cwd: null }),
     })
     this.threads.set(id, created)
     return created
@@ -3204,6 +3327,7 @@ export class CodexConnection implements AgentConnection {
       if (!QUIET.has(method)) this.hooks.ignored(null, `notification ${method}`)
       return
     }
+    let learnedChildren: string[] = []
     switch (method) {
       case 'turn/started':
         this.turnStarted(threadId, p.turn as Turn)
@@ -3247,9 +3371,7 @@ export class CodexConnection implements AgentConnection {
       case 'item/started':
       case 'item/completed': {
         const item = p.item as ThreadItem
-        for (const child of childThreads(item, threadId)) {
-          this.learnChild(child, threadId)
-        }
+        learnedChildren = this.learnItemChildren(item, threadId)
         if (method === 'item/completed' && item.type === 'plan')
           this.thread(threadId).plan = item.id
         break
@@ -3279,6 +3401,7 @@ export class CodexConnection implements AgentConnection {
         this.deliver(threadId, { method, params })
       }
     }
+    for (const child of learnedChildren) this.flushOrphanChildTurns(child)
     if (method === 'item/started' || method === 'item/completed') {
       const item = p.item as ThreadItem
       const running = this.threads.get(threadId)?.running
@@ -3380,7 +3503,7 @@ export class CodexConnection implements AgentConnection {
   private threadStarted(thread: Thread | undefined): void {
     const parentId = thread ? subagentParentId(thread) : null
     if (!thread || !parentId || parentId === thread.id) return
-    this.learnChild(thread.id, parentId)
+    if (!this.learnChild(thread.id, parentId, true)) return
     const title = subagentTitle(thread)
     if (title) this.noteFormalSubagentTitle(thread.id, title, parentId)
     this.toParent(thread.id, [
@@ -3391,6 +3514,7 @@ export class CodexConnection implements AgentConnection {
         ...(title ? { title } : {}),
       },
     ])
+    this.flushOrphanChildTurns(thread.id)
   }
 
   private turnStarted(threadId: string, turn: Turn): void {
@@ -3427,7 +3551,19 @@ export class CodexConnection implements AgentConnection {
       }
     }
     record.watch?.('turn')
-    if (this.parents.has(threadId)) this.toParent(threadId, [childTurnEffect(threadId, null, null)])
+    if (this.parents.has(threadId)) {
+      this.toParent(threadId, [childTurnEffect(threadId, null, null)])
+    } else if (
+      !record.known &&
+      !record.hidden &&
+      !this.targets.has(threadId) &&
+      !this.collectors.has(threadId)
+    ) {
+      record.pendingChildTurnEffects.push(childTurnEffect(threadId, null, null))
+      if (record.pendingChildTurnEffects.length > MAX_ORPHAN_CHILD_TURN_EFFECTS) {
+        record.pendingChildTurnEffects.shift()
+      }
+    }
   }
 
   private countTokens(threadId: string, params: Record<string, unknown>): void {
@@ -3673,6 +3809,16 @@ export class CodexConnection implements AgentConnection {
     const tokens = usage ? totals(usage) : null
     if (this.parents.has(threadId)) {
       this.toParent(threadId, [childTurnEffect(threadId, turn, tokens)])
+    } else if (
+      !record.known &&
+      !record.hidden &&
+      !this.targets.has(threadId) &&
+      !this.collectors.has(threadId)
+    ) {
+      record.pendingChildTurnEffects.push(childTurnEffect(threadId, turn, tokens))
+      if (record.pendingChildTurnEffects.length > MAX_ORPHAN_CHILD_TURN_EFFECTS) {
+        record.pendingChildTurnEffects.shift()
+      }
     }
     const plan = record.plan
     record.plan = null
@@ -4027,8 +4173,14 @@ export class CodexConnection implements AgentConnection {
     const mode = modeOf(record.settings.mode) ?? modeOf(DEFAULT_MODE)!
     record.activeTurnSandbox = record.sandboxConstrained ? 'workspaceWrite' : mode.sandbox.type
     record.deferredModeSync = false
-    const response = await this.call<{ turn: Turn }>('turn/start', this.turnParams(record, input))
-    return response.turn.id
+    const undoTrack = this.trackSentUserInputs(record, input)
+    try {
+      const response = await this.call<{ turn: Turn }>('turn/start', this.turnParams(record, input))
+      return response.turn.id
+    } catch (error) {
+      undoTrack()
+      throw error
+    }
   }
 
   private cancelPendingTurn(record: ThreadRecord, prompting: Prompting): boolean {
@@ -4201,18 +4353,23 @@ export class CodexConnection implements AgentConnection {
     if (!options?.interSession && parseCommand(prompt)) return 'promptRequired'
     const record = this.threads.get(sessionId)
     const turnId = record?.running?.id ?? record?.prompting?.turnId ?? record?.agentTurnId ?? null
-    if (!turnId) return 'promptRequired'
+    if (!record || !turnId) return 'promptRequired'
+    const input = userInputs(prompt, options)
+    const undoTrack = this.trackSentUserInputs(record, input)
     try {
       await this.rpc.request('turn/steer', {
         threadId: sessionId,
-        input: userInputs(prompt, options),
+        input,
         expectedTurnId: turnId,
       })
       return 'injected'
     } catch (error) {
+      undoTrack()
       if (
         error instanceof RpcError &&
-        error.code === INVALID_REQUEST &&
+        (error.code === INVALID_REQUEST ||
+          error.code === INVALID_PARAMS ||
+          error.code === RESOURCE_NOT_FOUND) &&
         /turn/i.test(error.message)
       ) {
         return 'promptRequired'
@@ -4761,7 +4918,7 @@ export class CodexConnection implements AgentConnection {
 function subAgentSource(thread: Thread): SubAgentSource | null {
   const source = thread.source
   if (!source || typeof source !== 'object') return null
-  return source.subAgent ?? source.sub_agent ?? null
+  return source.subAgent ?? source.sub_agent ?? source.subagent ?? null
 }
 
 function threadSpawnSource(thread: Thread): SubAgentThreadSpawnSource | null {
@@ -4815,4 +4972,46 @@ function listedTitle(thread: Thread): string | null {
     if (collapsed !== '' && !isReservedCodexTitle(collapsed)) return collapsed
   }
   return null
+}
+
+function userMessageNotificationKey(content: readonly UserInput[]): string | null {
+  let hasEnvelope = false
+  const parts: string[] = []
+  for (const part of content) {
+    if (part.type !== 'text') continue
+    if (isSubagentNotification(part.text)) {
+      hasEnvelope = true
+      parts.push(toLf(unwrapSubagentNotification(part.text)).trim())
+    } else {
+      parts.push(toLf(part.text).trim())
+    }
+  }
+  if (!hasEnvelope) return null
+  return parts.filter((part) => part !== '').join('\n')
+}
+
+function userMessagePlainKey(content: readonly UserInput[]): string {
+  return content
+    .flatMap((part) =>
+      part.type === 'text' ? [toLf(unwrapSubagentNotification(part.text)).trim()] : [],
+    )
+    .filter((part) => part !== '')
+    .join('\n')
+}
+
+function pushBounded(list: string[], value: string, max: number): void {
+  list.push(value)
+  if (list.length > max) list.shift()
+}
+
+function removeLast(list: string[], value: string): void {
+  const index = list.lastIndexOf(value)
+  if (index !== -1) list.splice(index, 1)
+}
+
+function consumeFirst(list: string[], value: string): boolean {
+  const index = list.indexOf(value)
+  if (index === -1) return false
+  list.splice(index, 1)
+  return true
 }
