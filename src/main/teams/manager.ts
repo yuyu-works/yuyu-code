@@ -979,10 +979,14 @@ export class TeamManager {
     )
 
     let teamMeta = knownMeta
+    let teamListFetched = false
+    let listedInTeamList = Boolean(knownMeta)
     if (!teamMeta) {
       const teamsRes = await http.listTeams()
-      if (teamsRes.ok) {
+      if (teamsRes.ok && Array.isArray(teamsRes.data.teams)) {
+        teamListFetched = true
         teamMeta = teamsRes.data.teams.find((t) => t.id === teamId)
+        listedInTeamList = Boolean(teamMeta)
       }
     }
 
@@ -992,33 +996,50 @@ export class TeamManager {
     while (hasMore) {
       const chainRes = await http.getTeamChain(teamId, fromSeq)
       if (!chainRes.ok) {
-        if (chainRes.status === 404 || chainRes.status === 403) {
-          // Account was removed or revoked from this team -> wipe keys & cache (§6.4).
-          if (secrets) {
-            await wipeTeamSecretsAndCache(
+        // Only treat 403/404 as confirmed removal when the team server itself answered with a
+        // structured error AND a fresh GET /api/v1/teams confirms this team is absent.
+        // Gateway/maintenance HTML 403/404 or transient errors must never wipe local team keys.
+        const isPendingOpenJoin = Boolean(secrets?.pendingEnrollment && !secrets.device)
+        if (
+          !isPendingOpenJoin &&
+          chainRes.fromServer &&
+          (chainRes.status === 404 || chainRes.status === 403)
+        ) {
+          let confirmedAbsent = teamListFetched && !listedInTeamList
+          if (!teamListFetched) {
+            const verifyList = await http.listTeams()
+            if (verifyList.ok && Array.isArray(verifyList.data.teams)) {
+              confirmedAbsent = !verifyList.data.teams.some((t) => t.id === teamId)
+            }
+          }
+          if (confirmedAbsent) {
+            // Account was confirmed removed from this team -> wipe keys & cache (§6.4).
+            if (secrets) {
+              await wipeTeamSecretsAndCache(
+                this.options.userDataPath,
+                ctx.storageKey,
+                ctx.accountId,
+                teamId,
+                { byName: null, at: this.now(), keysCleared: true },
+              )
+              secrets = null
+            }
+            const wipedState = await readTeamState(
               this.options.userDataPath,
               ctx.storageKey,
               ctx.accountId,
               teamId,
-              { byName: null, at: this.now(), keysCleared: true },
             )
-            secrets = null
+            const removedSnap = this.buildRemovedTeamSnapshot(
+              ctx,
+              teamId,
+              teamMeta?.name ?? 'Team',
+              wipedState,
+            )
+            this.details.set(teamId, removedSnap)
+            this.emit()
+            return { ok: true, data: removedSnap }
           }
-          const wipedState = await readTeamState(
-            this.options.userDataPath,
-            ctx.storageKey,
-            ctx.accountId,
-            teamId,
-          )
-          const removedSnap = this.buildRemovedTeamSnapshot(
-            ctx,
-            teamId,
-            teamMeta?.name ?? 'Team',
-            wipedState,
-          )
-          this.details.set(teamId, removedSnap)
-          this.emit()
-          return { ok: true, data: removedSnap }
         }
         break
       }

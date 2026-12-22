@@ -11,6 +11,8 @@ export interface TeamHttpError {
   ok: false
   status: number
   errorCode: string
+  /** True only when the response body was a structured JSON error from the team server. */
+  fromServer: boolean
   projectIds?: string[]
   message?: string
 }
@@ -223,16 +225,16 @@ export class TeamHttpClient {
       })
       const parsed = await readJsonBody(res)
       if (!res.ok) {
-        const errorCode =
-          typeof parsed?.error === 'string' && parsed.error
-            ? parsed.error
-            : res.status === 401
-              ? 'unauthorized'
-              : res.status === 403
-                ? 'forbidden'
-                : res.status === 404
-                  ? 'not_found'
-                  : `http_${res.status}`
+        const hasServerError = typeof parsed?.error === 'string' && parsed.error.length > 0
+        const errorCode = hasServerError
+          ? (parsed!.error as string)
+          : res.status === 401
+            ? 'unauthorized'
+            : res.status === 403
+              ? 'forbidden'
+              : res.status === 404
+                ? 'not_found'
+                : `http_${res.status}`
         const projectIds = Array.isArray(parsed?.projectIds)
           ? parsed.projectIds.filter((id): id is string => typeof id === 'string')
           : undefined
@@ -240,6 +242,7 @@ export class TeamHttpClient {
           ok: false,
           status: res.status,
           errorCode,
+          fromServer: hasServerError,
           projectIds,
           message: typeof parsed?.message === 'string' ? parsed.message : undefined,
         }
@@ -250,6 +253,7 @@ export class TeamHttpClient {
         ok: false,
         status: 0,
         errorCode: 'network',
+        fromServer: false,
         message: error instanceof Error ? error.message : String(error),
       }
     }

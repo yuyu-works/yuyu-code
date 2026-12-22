@@ -1622,10 +1622,12 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
   let memberDir: string
   let secondDevDir: string
   let server: FakeTeamServer
+  let drop: { path: RegExp; how: 'network' | 'lost' | number } | null = null
   const ownerId = generateUuidV4()
   const memberId = generateUuidV4()
 
   beforeEach(() => {
+    drop = null
     ownerDir = mkdtempSync(join(tmpdir(), 'yuyu-tm-owner-'))
     memberDir = mkdtempSync(join(tmpdir(), 'yuyu-tm-member-'))
     secondDevDir = mkdtempSync(join(tmpdir(), 'yuyu-tm-dev2-'))
@@ -1660,7 +1662,14 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       accountName: server.users.get(accountId)?.name ?? null,
       instanceAdmin: false,
       bearer: 'test-bearer',
-      fetcher: server.fetcherFor(accountId),
+      fetcher: async (url: string, init?: RequestInit) => {
+        if (!drop?.path.test(new URL(url).pathname)) return server.fetcherFor(accountId)(url, init)
+        // Number: gateway or maintenance page without structured team-server JSON error.
+        if (typeof drop.how === 'number') return new Response('<html></html>', { status: drop.how })
+        // 'lost': server received and processed the request, but the HTTP response was lost in flight.
+        if (drop.how === 'lost') await server.fetcherFor(accountId)(url, init)
+        throw new TypeError('fetch failed')
+      },
     }
     return new TeamManager({
       userDataPath: dir,
@@ -2265,5 +2274,15 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     } finally {
       rmSync(ownerCDir, { recursive: true, force: true })
     }
+  })
+
+  it.each([403, 404] as const)('1 keeps the team keys when a gateway answers %s', async (how) => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    drop = { path: /.*/, how }
+    await owner.syncTeam(server.instanceId, teamId)
+    drop = null
+    await owner.syncTeam(server.instanceId, teamId)
+    expect(owner.snapshot().byTeamId[teamId]!.summary.myDeviceStatus).toBe('approved')
   })
 })
