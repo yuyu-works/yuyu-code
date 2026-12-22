@@ -642,6 +642,8 @@ export type Detection =
       cli?: InstalledCli
       /** True when `cli` is a custom launcher/wrapper rather than the harness's own CLI binary. */
       cliCustomLauncher?: true
+      /** yuyu: The file on PATH that starts `cli`, when it is another one. */
+      cliLauncher?: string
       /**
        * Kettu's own install of a registry release that a start runs: a release archive and its
        * folder, or a uvx package's version, which uv keeps. Absent when the user's program runs.
@@ -657,6 +659,8 @@ export type Detection =
       cli?: InstalledCli
       /** True when `cli` is a custom launcher/wrapper rather than the harness's own CLI binary. */
       cliCustomLauncher?: true
+      /** yuyu: The file on PATH that starts `cli`, when it is another one. */
+      cliLauncher?: string
       unused?: UnusedProgram
     }
 
@@ -1059,10 +1063,16 @@ function checkUserCli(
         ...problem,
         cli: installed,
         ...(found.customLauncher ? { cliCustomLauncher: true as const } : {}),
+        ...launcherOf(found),
       },
     }
   }
   return { found: { ...found, installed } }
+}
+
+/** yuyu: Where detection keeps the file on PATH that starts the CLI, which clients are not sent. */
+function launcherOf({ launcher }: FoundCli): { cliLauncher?: string } {
+  return launcher ? { cliLauncher: launcher } : {}
 }
 
 /** What every launch of the harness's own program adds. */
@@ -1093,6 +1103,7 @@ function ownProgramDetection(
         detail: t('detect.noRouter', { agent: def.name }),
         reason: { kind: 'cannot-run', why },
         cli: found.installed,
+        ...launcherOf(found),
       }
     }
     const runtime = ctx.nodeRuntime
@@ -1108,6 +1119,7 @@ function ownProgramDetection(
       },
       adapter: null,
       cli: found.installed,
+      ...launcherOf(found),
     }
   }
   return {
@@ -1121,6 +1133,7 @@ function ownProgramDetection(
     },
     adapter: null,
     cli: found.installed,
+    ...launcherOf(found),
   }
 }
 
@@ -1481,6 +1494,7 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
         },
         ...(cli ? { cli: cli.installed } : {}),
         ...(cli?.customLauncher ? { cliCustomLauncher: true as const } : {}),
+        ...(cli ? launcherOf(cli) : {}),
       }
     }
     case 'binary': {
@@ -1503,12 +1517,14 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
             ...routedDetection(command, { ...launch, args }, ctx, cliDisplay, runEnv),
             cli: installed,
             ...(result.found.customLauncher ? { cliCustomLauncher: true as const } : {}),
+            ...launcherOf(result.found),
           }
         }
         return {
           ...binaryDetection(command, args, ctx.platform, cliDisplay, runEnv),
           cli: installed,
           ...(result.found.customLauncher ? { cliCustomLauncher: true as const } : {}),
+          ...launcherOf(result.found),
         }
       }
       if (ctx.binaryOverride) {
@@ -1605,7 +1621,12 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
           launch.perSession && ctx.sessionRouterPath
             ? routedDetection(command, { ...launch, args }, ctx, overrideDisplay, runEnv)
             : binaryDetection(command, args, ctx.platform, overrideDisplay, runEnv)
-        return cli ? { ...detected, cli } : detected
+        if (!cli) return detected
+        return {
+          ...detected,
+          cli,
+          ...(targetPath !== ctx.binaryOverride ? { cliLauncher: ctx.binaryOverride } : {}),
+        }
       }
       let program: string | null = null
       let desktopMatch: string | null = null

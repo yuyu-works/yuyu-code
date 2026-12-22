@@ -15,10 +15,10 @@ import {
   MAX_SESSION_ORDER,
   PINNED_NO_PROJECT_KEY,
   THOUGHT_TRANSLATE_MAX_CHARS,
-  type AgentInstallMethod,
   type HostMethod,
   type HostParams,
   type PinnedSessionSortMode,
+  type ProgramMethod,
   type SessionCreateWorktree,
   type SessionPinScope,
   type SideChatImageInput,
@@ -436,12 +436,15 @@ const BUNDLE_KEY = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/
 const BUNDLE_VALUE_CHARS = 16_384
 // Attachments the drafts name, checked once at launch.
 const HELD_ATTACHMENTS = 100_000
-const INSTALL_METHODS: ReadonlySet<unknown> = new Set<AgentInstallMethod['id']>([
+const INSTALL_METHODS: ReadonlySet<unknown> = new Set<ProgramMethod>([
   'archive',
   'brew',
   'script',
   'winget',
   'npm',
+  'pnpm',
+  'bun',
+  'yarn',
 ])
 
 type Fields = Record<string, unknown>
@@ -3492,11 +3495,11 @@ export function createValidators(
       const o = fields(params)
       const method = o.method
       if (method !== undefined && !INSTALL_METHODS.has(method)) {
-        throw invalidParams('method must be archive, brew, script, winget or npm')
+        throw invalidParams('method must be archive, brew, script, winget, npm, pnpm, bun or yarn')
       }
       return {
         agentId: agentId(o),
-        ...(method !== undefined ? { method: method as AgentInstallMethod['id'] } : {}),
+        ...(method !== undefined ? { method: method as ProgramMethod } : {}),
       }
     },
     'agents.installOffer': agent,
