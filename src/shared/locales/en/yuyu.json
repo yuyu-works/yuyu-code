@@ -1043,6 +1043,7 @@
       "sheetFormulaFallback": "Some formulas couldn’t be calculated here. Export to Excel to see all values.",
       "sheetRowsTruncated": "Showing first {{shown}} of {{total}} rows.",
       "sheetColsTruncated": "Showing first {{shown}} of {{total}} columns.",
+      "sheetRowsAndColsTruncated": "Showing first {{shownRows}} of {{totalRows}} rows and {{shownCols}} of {{totalCols}} columns.",
       "exportExcel": "Export Excel",
       "slidesOutlineNotice": "Simplified text preview — export to PowerPoint for full layout, theme, and images.",
       "exportPowerPoint": "Export PowerPoint",

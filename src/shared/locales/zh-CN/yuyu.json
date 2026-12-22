@@ -1040,6 +1040,7 @@
       "sheetFormulaFallback": "部分公式无法在预览中计算，请导出为 Excel 查看完整数值。",
       "sheetRowsTruncated": "当前仅显示前 {{shown}} 行（共 {{total}} 行）。",
       "sheetColsTruncated": "当前仅显示前 {{shown}} 列（共 {{total}} 列）。",
+      "sheetRowsAndColsTruncated": "当前仅显示前 {{shownRows}} 行（共 {{totalRows}} 行）和前 {{shownCols}} 列（共 {{totalCols}} 列）。",
       "exportExcel": "导出 Excel",
       "slidesOutlineNotice": "简化文本预览，导出 PowerPoint 可查看完整排版、主题与配图。",
       "exportPowerPoint": "导出 PowerPoint",

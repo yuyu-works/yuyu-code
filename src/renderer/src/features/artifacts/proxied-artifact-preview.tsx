@@ -20,8 +20,9 @@ import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Markdown } from '@renderer/features/session/markdown'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { useDark } from '@renderer/hooks/use-dark'
 import { SheetChartView } from '@renderer/viewers/sheet/chart'
-import { columnName, evaluateProxiedSheet, fillContrastColor } from './proxied-sheet-eval'
+import { columnName, evaluateProxiedSheet, resolveProxiedCellTextColor } from './proxied-sheet-eval'
 import { callArtifactFile, type ArtifactReadProxy } from './proxy'
 import { readArtifactFailure, type ShownVersion, type ViewerError } from './use-artifact'
 
@@ -176,6 +177,7 @@ function ProxiedSheetPreview({
   onExportXlsx?: () => void
 }) {
   const { t } = useTranslation('yuyu')
+  const dark = useDark()
   const book = useMemo<Workbook | null>(() => {
     const parsed = parseWorkbook(raw)
     return 'book' in parsed ? parsed.book : null
@@ -225,17 +227,24 @@ function ProxiedSheetPreview({
             <Glyph icon={InformationCircleIcon} size={14} className="shrink-0 text-(--warning)" />
             <span>
               {[
-                evaluated.truncatedRows
-                  ? t('personalAgent.deliverables.sheetRowsTruncated', {
-                      shown: evaluated.maxRow,
-                      total: evaluated.totalRows,
+                evaluated.truncatedRows && evaluated.truncatedCols
+                  ? t('personalAgent.deliverables.sheetRowsAndColsTruncated', {
+                      shownRows: evaluated.maxRow.toLocaleString(),
+                      totalRows: evaluated.totalRows.toLocaleString(),
+                      shownCols: evaluated.maxCol.toLocaleString(),
+                      totalCols: evaluated.totalCols.toLocaleString(),
                     })
-                  : evaluated.truncatedCols
-                    ? t('personalAgent.deliverables.sheetColsTruncated', {
-                        shown: evaluated.maxCol,
-                        total: evaluated.totalCols,
+                  : evaluated.truncatedRows
+                    ? t('personalAgent.deliverables.sheetRowsTruncated', {
+                        shown: evaluated.maxRow.toLocaleString(),
+                        total: evaluated.totalRows.toLocaleString(),
                       })
-                    : null,
+                    : evaluated.truncatedCols
+                      ? t('personalAgent.deliverables.sheetColsTruncated', {
+                          shown: evaluated.maxCol.toLocaleString(),
+                          total: evaluated.totalCols.toLocaleString(),
+                        })
+                      : null,
                 evaluated.hasUncalculatedFormulas
                   ? t('personalAgent.deliverables.sheetFormulaFallback')
                   : null,
@@ -293,7 +302,11 @@ function ProxiedSheetPreview({
                         : cell?.kind === 'signal'
                           ? 'center'
                           : 'left')
-                    const textColor = cell?.style.color ?? fillContrastColor(cell?.style.fill)
+                    const textColor = resolveProxiedCellTextColor(
+                      cell?.style.color,
+                      cell?.style.fill,
+                      dark,
+                    )
                     const cellStyle: CSSProperties = {
                       textAlign: align,
                       ...(cell?.style.bold ? { fontWeight: 600 } : {}),

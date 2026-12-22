@@ -55,43 +55,125 @@ function isErrorValue(value: CellValue): boolean {
   return typeof value === 'string' && EXCEL_ERROR_RE.test(value)
 }
 
-/**
- * Picks a theme-invariant readable text token for a spreadsheet cell that specifies an explicit
- * `fill` without an explicit `color`, preventing unreadable light-on-light text in dark mode.
- */
-export function fillContrastColor(
-  fill: string | undefined,
-): 'var(--bot-figure-ink)' | 'var(--hud-ink)' | undefined {
-  if (!fill) return undefined
-  const raw = fill.trim()
-  let r: number
-  let g: number
-  let b: number
-  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(raw)
+const DARK_INK_LUMINANCE = 0.0086 // --bot-figure-ink (#18161d)
+const LIGHT_INK_LUMINANCE = 1.0 // --hud-ink (#ffffff)
+const DARK_SURFACE_LUMINANCE = 0.016 // Dark --bg-surface (#212124)
+const MIN_TEXT_CONTRAST = 4.5
+const TARGET_DARK_TEXT_CONTRAST = 5.5
+
+function parseCssRgb(raw: string | undefined): { r: number; g: number; b: number } | null {
+  if (!raw) return null
+  const trimmed = raw.trim()
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(trimmed)
   if (hex) {
     const h = hex[1]!
     if (h.length === 3) {
-      r = parseInt(h[0]! + h[0]!, 16)
-      g = parseInt(h[1]! + h[1]!, 16)
-      b = parseInt(h[2]! + h[2]!, 16)
-    } else {
-      r = parseInt(h.slice(0, 2), 16)
-      g = parseInt(h.slice(2, 4), 16)
-      b = parseInt(h.slice(4, 6), 16)
+      return {
+        r: parseInt(h[0]! + h[0]!, 16),
+        g: parseInt(h[1]! + h[1]!, 16),
+        b: parseInt(h[2]! + h[2]!, 16),
+      }
     }
-  } else {
-    const rgb = /^rgba?\(\s*(\d{1,3})\s*[, ]\s*(\d{1,3})\s*[, ]\s*(\d{1,3})/i.exec(raw)
-    if (!rgb) return undefined
-    r = Number(rgb[1])
-    g = Number(rgb[2])
-    b = Number(rgb[3])
+    return {
+      r: parseInt(h.slice(0, 2), 16),
+      g: parseInt(h.slice(2, 4), 16),
+      b: parseInt(h.slice(4, 6), 16),
+    }
   }
+  const rgb = /^rgba?\(\s*(\d{1,3})\s*[, ]\s*(\d{1,3})\s*[, ]\s*(\d{1,3})/i.exec(trimmed)
+  if (!rgb) return null
+  return { r: Number(rgb[1]), g: Number(rgb[2]), b: Number(rgb[3]) }
+}
+
+function relativeLuminance(rgb: { r: number; g: number; b: number }): number {
   const linear = (c: number) => {
     const s = Math.min(255, Math.max(0, c)) / 255
     return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
   }
-  const luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
-  return luminance > 0.35 ? 'var(--bot-figure-ink)' : 'var(--hud-ink)'
+  return 0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
+}
+
+function wcagContrast(l1: number, l2: number): number {
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
+}
+
+function lightenForDarkSurface(color: string, rgb: { r: number; g: number; b: number }): string {
+  let lo = 0
+  let hi = 1
+  for (let i = 0; i < 12; i++) {
+    const mid = (lo + hi) / 2
+    const candidate = {
+      r: Math.round(rgb.r + (255 - rgb.r) * mid),
+      g: Math.round(rgb.g + (255 - rgb.g) * mid),
+      b: Math.round(rgb.b + (255 - rgb.b) * mid),
+    }
+    if (
+      wcagContrast(relativeLuminance(candidate), DARK_SURFACE_LUMINANCE) >=
+      TARGET_DARK_TEXT_CONTRAST
+    ) {
+      hi = mid
+    } else {
+      lo = mid
+    }
+  }
+  const keepPct = Math.max(0, Math.min(100, Math.floor((1 - hi) * 100)))
+  return `color-mix(in srgb, ${color} ${keepPct}%, var(--hud-ink))`
+}
+
+/**
+ * Picks whichever theme-invariant ink (`--bot-figure-ink` or `--hud-ink`) yields higher WCAG
+ * contrast against `fill` (crossover near luminance 0.19, ensuring mid-tone fills like orange,
+ * green, and sky blue get dark ink with >6:1 contrast).
+ */
+export function fillContrastColor(
+  fill: string | undefined,
+): 'var(--bot-figure-ink)' | 'var(--hud-ink)' | undefined {
+  const rgb = parseCssRgb(fill)
+  if (!rgb) return undefined
+  const bgLum = relativeLuminance(rgb)
+  const darkRatio = wcagContrast(bgLum, DARK_INK_LUMINANCE)
+  const lightRatio = wcagContrast(bgLum, LIGHT_INK_LUMINANCE)
+  return darkRatio >= lightRatio ? 'var(--bot-figure-ink)' : 'var(--hud-ink)'
+}
+
+/**
+ * Resolves a readable text color for a proxied spreadsheet cell:
+ * - On filled cells, keeps `color` when it meets 4.5:1 against `fill`, otherwise picks the
+ *   higher-contrast theme-invariant ink (`fillContrastColor`).
+ * - On unfilled cells in dark mode, lightens dark explicit text colors (such as `#1f3864`,
+ *   `#595959`, `#c00000`) while preserving their hue so contrast reaches >= 5.5:1.
+ */
+export function resolveProxiedCellTextColor(
+  color: string | undefined,
+  fill: string | undefined,
+  dark: boolean,
+): string | undefined {
+  if (fill) {
+    if (color) {
+      const fgRgb = parseCssRgb(color)
+      const bgRgb = parseCssRgb(fill)
+      if (
+        fgRgb &&
+        bgRgb &&
+        wcagContrast(relativeLuminance(fgRgb), relativeLuminance(bgRgb)) >= MIN_TEXT_CONTRAST
+      ) {
+        return color
+      }
+      if (!fgRgb || !bgRgb) return color
+    }
+    return fillContrastColor(fill)
+  }
+  if (!color) return undefined
+  if (dark) {
+    const fgRgb = parseCssRgb(color)
+    if (
+      fgRgb &&
+      wcagContrast(relativeLuminance(fgRgb), DARK_SURFACE_LUMINANCE) < MIN_TEXT_CONTRAST
+    ) {
+      return lightenForDarkSurface(color, fgRgb)
+    }
+  }
+  return color
 }
 
 function shiftDecimal(v: number, by: number): number {

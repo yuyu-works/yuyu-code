@@ -8918,10 +8918,28 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(evaluated.cellMap.get('15:5')?.display).toBe('4') // MATCH("丙",C1:C5,0) exact match
       expect(evaluated.hasUncalculatedFormulas).toBe(false)
 
-      // Dark-mode contrast on explicit fills: light fill gets dark ink token, dark fill gets light ink token.
+      // Dark-mode contrast on explicit fills & mid-tone fills: picks whichever ink has higher WCAG
+      // contrast, and lightens dark unfilled text colors in dark mode.
       expect(sheetEval.fillContrastColor('#eef2f7')).toBe('var(--bot-figure-ink)')
+      expect(sheetEval.fillContrastColor('#ed7d31')).toBe('var(--bot-figure-ink)')
+      expect(sheetEval.fillContrastColor('#70ad47')).toBe('var(--bot-figure-ink)')
+      expect(sheetEval.fillContrastColor('#5b9bd5')).toBe('var(--bot-figure-ink)')
+      expect(sheetEval.fillContrastColor('#00b050')).toBe('var(--bot-figure-ink)')
       expect(sheetEval.fillContrastColor('#1e3a5f')).toBe('var(--hud-ink)')
       expect(sheetEval.fillContrastColor(undefined)).toBeUndefined()
+      // Explicit white text on low-contrast mid-tone fill is overridden to dark ink; high-contrast
+      // explicit colors on fills are preserved.
+      expect(sheetEval.resolveProxiedCellTextColor('#ffffff', '#ed7d31', false)).toBe(
+        'var(--bot-figure-ink)',
+      )
+      expect(sheetEval.resolveProxiedCellTextColor('#9c0006', '#ffc7ce', true)).toBe('#9c0006')
+      expect(sheetEval.resolveProxiedCellTextColor('#1f3864', undefined, false)).toBe('#1f3864')
+      for (const darkColor of ['#1f3864', '#595959', '#c00000']) {
+        const lightened = sheetEval.resolveProxiedCellTextColor(darkColor, undefined, true)
+        expect(lightened).toMatch(/^color-mix\(in srgb, /)
+        expect(lightened).toContain('var(--hud-ink)')
+        expect(lightened).not.toBe(darkColor)
+      }
 
       // 1,200-row sheet tracks totalRows=1200 and truncatedRows=true while rendering first 500 rows.
       const longCells: Record<string, string | number> = {}
