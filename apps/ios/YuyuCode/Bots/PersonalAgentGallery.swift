@@ -8,7 +8,8 @@
   /// Personal Agent Phase 1 (#408) screen and state on iOS Simulator:
   /// - `-KettuGallery personal-agent` with `-KettuPersonalStage`:
   ///   `home` | `home-asks` | `bots` | `bots-asks` | `chat-empty` | `chat-cards` | `chat-states` |
-  ///   `chat-asks` | `chat-results` | `bot-page` | `bot-tasks` | `chat-interrupted` | `tasks-interrupted` | `reassign` | `send-back` | `artifact` |
+  ///   `chat-asks` | `chat-results` | `bot-page` | `bot-tasks` | `chat-interrupted` |
+  ///   `tasks-interrupted` | `reassign` | `send-back` | `artifact` |
   ///   `settings` | `legacy`
   /// Optional `-KettuPersonalQueue`: shares waiting on this device, `offline` for a computer that is
   /// offline, `failed` for one the computer refused, `several` for a mix.
