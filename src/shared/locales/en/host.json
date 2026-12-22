@@ -731,7 +731,7 @@
       "claudeCode": "Install Claude Code in Settings › Harnesses, or choose its program there.",
       "codex": "Install Codex in Settings › Harnesses, or choose its program there.",
       "zcode": "Install the ZCode CLI (`zcode`) or choose its executable in Settings › Harnesses.",
-      "deveco": "Install DevEco Code with `npm install -g @deveco/deveco-code`, then run `deveco` in your terminal to finish setup.",
+      "deveco": "Install DevEco Code with `npm install -g --allow-scripts=@deveco/deveco-code @deveco/deveco-code`, then run `deveco` in your terminal to finish setup.",
       "openclaw": "Install OpenClaw from openclaw.ai, run its onboarding to configure a Gateway, then reload the environment in Settings."
     },
     "cliMissing": "{{agent}} runs your own {{command}}, which was not found on PATH. Install it in Settings › Harnesses.",

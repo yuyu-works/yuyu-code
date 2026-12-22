@@ -26,6 +26,7 @@ import {
   type BotChat,
   type BotRequest,
 } from '@shared/bots'
+import { hostWords } from '@renderer/lib/host-words'
 
 /** How far back the done list reaches. */
 export const BOT_DONE_DAYS = 7
@@ -188,11 +189,12 @@ export function botNotDoneBuckets(
     .slice(0, maxBuckets)
 }
 
-/** Collapses a raw error string into a single compact line suitable for list rows. */
-export function botErrorOneLine(error: string | null | undefined): string | null {
-  if (!error) return null
-  const flat = error.replace(/\s+/g, ' ').trim()
-  return flat.length > 0 ? flat : null
+/** Collapses a request's error into a single compact line suitable for list rows. */
+export function botErrorOneLine(
+  request: Pick<BotRequest, 'error' | 'errorCode' | 'errorParams'>,
+): string | null {
+  const error = hostWords(request.error, request.errorCode, request.errorParams)
+  return error?.replace(/\s+/g, ' ').trim() || null
 }
 
 /**

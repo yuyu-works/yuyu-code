@@ -66,10 +66,14 @@ object HomeBotOrder {
         savedOrder: List<String>,
         keyOf: (T) -> String,
         createdAtOf: (T) -> Double,
+        isPersonalOf: (T) -> Boolean = { false },
     ): List<T> {
         val rank = HashMap<String, Int>()
         savedOrder.forEachIndexed { idx, id -> rank.putIfAbsent(id, idx) }
         return items.sortedWith { a, b ->
+            val pa = isPersonalOf(a)
+            val pb = isPersonalOf(b)
+            if (pa != pb) return@sortedWith if (pa) -1 else 1
             val ka = keyOf(a)
             val kb = keyOf(b)
             val ra = rank[ka]

@@ -61,6 +61,7 @@ function viewerErrorOf(error: unknown): RemoteDesktopViewerError {
         : {}),
       code: error.code,
       message: error.message,
+      ...(typeof data?.reason === 'string' ? { reason: data.reason, params: data.params } : {}),
       ...(isRemoteDesktopErrorReason(data?.errorReason) ? { errorReason: data.errorReason } : {}),
       ...(data?.officialRelayRestricted === true ? { officialRelayRestricted: true } : {}),
       ...(typeof data?.p2pReason === 'string' ? { p2pReason: data.p2pReason } : {}),

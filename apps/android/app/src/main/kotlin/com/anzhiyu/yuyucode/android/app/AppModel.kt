@@ -39,6 +39,21 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import com.anzhiyu.yuyucode.android.BuildConfig
+import com.anzhiyu.yuyucode.android.share.FilePendingBotShareStorage
+import com.anzhiyu.yuyucode.android.share.PendingBotShare
+import com.anzhiyu.yuyucode.android.share.PendingBotShareDeliveryResult
+import com.anzhiyu.yuyucode.android.share.PendingBotShareDispatcher
+import com.anzhiyu.yuyucode.android.share.PendingBotShareStore
+import com.anzhiyu.yuyucode.android.share.SubmitBotShareOutcome
+import com.anzhiyu.yuyucode.android.share.discard
+import com.anzhiyu.yuyucode.android.share.isAmbiguousPostSendError
+import com.anzhiyu.yuyucode.android.share.isTransientShareError
+import com.anzhiyu.yuyucode.android.share.promoteToPersistentShareCopy
+import com.anzhiyu.yuyucode.android.share.readPrepared
+import com.anzhiyu.yuyucode.android.ui.session.createImageThumbnailDataUrl
+import com.anzhiyu.yuyucode.kit.client.addAttachment
+import com.anzhiyu.yuyucode.kit.model.ContentRef
+import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.android.system.AndroidSecureStore
 import com.anzhiyu.yuyucode.android.system.ApkInstallController
 import com.anzhiyu.yuyucode.android.system.AppIconSwitcher
@@ -168,6 +183,7 @@ import com.anzhiyu.yuyucode.kit.remote.SecretStore
 import com.anzhiyu.yuyucode.kit.remote.Welcome
 import com.anzhiyu.yuyucode.kit.voice.VoiceInputSecretStore
 import com.anzhiyu.yuyucode.kit.voice.VolcenginePolishOptions
+import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.io.File
 import java.util.Locale
@@ -332,6 +348,27 @@ class AppModel(val context: Context) {
     val knownHostStore = KnownHostStore(File(context.filesDir, "known_hosts.json"))
     val deviceCache = DeviceCache(File(context.cacheDir, "kettu_device_cache"))
     val drafts = DraftStore(File(context.filesDir, "drafts"))
+    val pendingBotShares = PendingBotShareStore(
+        storage = FilePendingBotShareStorage(File(context.filesDir, "pending_bot_shares.json")),
+        uncertainDeliveryMessage = YuyuStrings.t("May have already been sent. Check the conversation before retrying."),
+    )
+    private val pendingBotShareDispatcher = PendingBotShareDispatcher(
+        store = pendingBotShares,
+        isHostOnline = { hostId -> hostById(hostId)?.isOnline == true },
+        deliver = { item -> deliverPendingBotShare(item) },
+        discardFiles = { files ->
+            scope.launch(Dispatchers.IO) {
+                files.forEach { it.discard(context) }
+            }
+        },
+        onDelivered = { item, _ ->
+            showToast(YuyuStrings.tf("Handed over to %@", item.botName))
+        },
+        onFailed = { item, reason ->
+            showToast(YuyuStrings.tf("Couldn't send to %@: %@", item.botName, reason))
+        },
+        uncertainDeliveryMessage = YuyuStrings.t("May have already been sent. Check the conversation before retrying."),
+    )
     val siteIcons: SiteIconStore = run {
         val validator: (ByteArray) -> Boolean = { bytes ->
             runCatching {
@@ -527,6 +564,7 @@ class AppModel(val context: Context) {
 
     init {
         YuyuStrings.currentLocale = _state.value.language
+        HostMessage.showsChinese = YuyuStrings::isChinese
         lastEffectiveLanguageKey = resolveEffectiveLanguageKey(_state.value.language, Locale.getDefault())
         SiteIconRegistry.attach(siteIcons)
         AccountAvatarRegistry.attach(accountAvatars)
@@ -718,6 +756,7 @@ class AppModel(val context: Context) {
                     livePendingApprovalsByKey[approvalKey] = LivePendingApproval(
                         allowOnce = effectiveAllowOnce,
                         summary = cleanBody,
+                        summaryTemplate = attention.bodyTemplate,
                         isDestructive = isDestructive,
                         denyRequestId = denyRequestId,
                     )
@@ -736,6 +775,28 @@ class AppModel(val context: Context) {
                     denyRequestId = denyRequestId,
                     agentName = agentName,
                     questionSpec = questionSpec,
+                    soundScenario = soundScenario,
+                )
+            } else if (
+                attention.kind == HostAttention.Kind.TURN_ENDED &&
+                (attention.botId != null ||
+                    attention.requestId != null ||
+                    attention.deliverableCount != null ||
+                    attention.primaryDeliverable != null)
+            ) {
+                notifications.showBotDeliveryNotification(
+                    hostId = host.id,
+                    hostName = hostName,
+                    sessionId = attention.sessionId,
+                    title = attention.title,
+                    body = attention.body,
+                    botId = attention.botId,
+                    botName = attention.botName,
+                    requestId = attention.requestId,
+                    deliverableCount = attention.deliverableCount,
+                    primaryDeliverable = attention.primaryDeliverable,
+                    details = choices.details,
+                    agentName = agentName,
                     soundScenario = soundScenario,
                 )
             } else {
@@ -862,11 +923,13 @@ class AppModel(val context: Context) {
             pairingRequests.onHostDropped(id)
             clearLiveUpdateStateForHost(id)
             taskScreenState.clearInMemoryForHost(id)
+            pendingBotShareDispatcher.removeHost(id)
             hostModels.remove(id)?.stop()
             BotAvatarRegistry.evictHost(id)
         }
         if (clearBotAvatars) {
             BotAvatarRegistry.clear()
+            pendingBotShareDispatcher.pruneForAccountChange(currentAccountId)
         }
 
         // Freshly paired channels are already installed by pairComputer.
@@ -1045,6 +1108,7 @@ class AppModel(val context: Context) {
             nowMs = nowMs,
             bench = bench,
             includeInboxSamples = !bench,
+            chinese = YuyuStrings.isChinese(),
         )
         this.demoChannel = demoChannel
         val demoKnown = KnownHost(
@@ -1568,6 +1632,65 @@ class AppModel(val context: Context) {
     }
 
     /**
+     * Opens a Bot delivery card (or directly its primary artifact when invoked from the notification
+     * quick action), degrading gracefully to [openExternalSession] on legacy hosts or unknown Bots.
+     */
+    fun openExternalBotDelivery(
+        hostId: String,
+        botId: String?,
+        sessionId: String?,
+        requestId: String?,
+        artifactId: String? = null,
+        deliverableHostId: String? = null,
+        openArtifactDirectly: Boolean = false,
+    ) {
+        if (_state.value.phase == AppPhase.Welcome && hostModels.isNotEmpty()) {
+            finishWelcome()
+        }
+        val hostStatesById = hostModels.mapValues { it.value.state.value }
+        val onlineHostIds = hostModels.filterValues { it.isOnline }.keys
+        when (
+            val target = resolveBotDeliveryDeepLinkTarget(
+                hostId = hostId,
+                botId = botId,
+                sessionId = sessionId,
+                requestId = requestId,
+                artifactId = artifactId,
+                deliverableHostId = deliverableHostId,
+                openArtifactDirectly = openArtifactDirectly,
+                hostStatesById = hostStatesById,
+                onlineHostIds = onlineHostIds,
+            )
+        ) {
+            is BotDeliveryDeepLinkTarget.OpenArtifact -> {
+                navigateTo(
+                    AppRoute.Artifact(
+                        hostId = target.viewerHostId,
+                        artifactId = target.artifactId,
+                        sourceHostId = target.proxySourceHostId,
+                        sourceSessionId = sessionId?.takeIf { it.isNotBlank() },
+                        sourceBotId = target.sourceBotId,
+                    ),
+                )
+            }
+            is BotDeliveryDeepLinkTarget.OpenBotChat -> {
+                navigateTo(
+                    AppRoute.BotChat(
+                        hostId = target.hostId,
+                        botId = target.botId,
+                        chatId = target.chatId,
+                        focusRequestId = target.focusRequestId,
+                    ),
+                )
+            }
+            is BotDeliveryDeepLinkTarget.OpenSessionFallback -> {
+                openExternalSession(target.hostId, target.sessionId)
+            }
+            BotDeliveryDeepLinkTarget.None -> Unit
+        }
+    }
+
+    /**
      * Opens a session from an external entry point (notification, Live Update, widget, deep link)
      * with contextual back-stack synthesis via [ExternalNavigationPlanner].
      */
@@ -1775,6 +1898,198 @@ class AppModel(val context: Context) {
             val target = themeStore.targetHost(this@AppModel) ?: host
             if (target.id == host.id || themeStore.state.value.sourceHostId == null) {
                 themeStore.refresh(target)
+            }
+        }
+    }
+
+    private fun currentSignedInAccountId(): String? =
+        (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id
+
+    /** Drains locally queued shares addressed to Bots on [host] as soon as it reconnects. */
+    fun onHostConnectedForPendingShares(host: HostModel) {
+        scope.launch {
+            pendingBotShareDispatcher.flushHost(host.id)
+        }
+    }
+
+    /** Clears pending shares when a host forgets this device. */
+    fun onHostForgotten(hostId: String) {
+        pendingBotShareDispatcher.removeHost(hostId)
+    }
+
+    /** Clears pending shares targeting a deleted or migrated Bot. */
+    fun onHostBotRemoved(hostId: String, botId: String) {
+        pendingBotShareDispatcher.removeBot(hostId, botId)
+    }
+
+    /** Prunes pending shares for Bots no longer present after a full Bot sync. */
+    fun onHostBotsSynced(hostId: String, validBotIds: Set<String>) {
+        pendingBotShareDispatcher.pruneMissingBots(hostId, validBotIds)
+    }
+
+    /**
+     * Submits a share directly to a Bot (Personal Agent or persistent Bot). When the host is
+     * offline or drops mid-send, persists the payload and files locally until the computer is back.
+     */
+    suspend fun submitShareToBot(
+        hostId: String,
+        botId: String,
+        text: String,
+        sharedFiles: List<SharedFile>,
+    ): SubmitBotShareOutcome {
+        val host = hostById(hostId)
+        val hostName = host?.state?.value?.name ?: hostId
+        val botName = host?.state?.value?.bot(botId)?.name ?: YuyuStrings.t("Assistant")
+        val persistentFiles = withContext(Dispatchers.IO) {
+            sharedFiles.map { it.promoteToPersistentShareCopy(context) }
+        }
+        val outcome = pendingBotShareDispatcher.submit(
+            hostId = hostId,
+            hostName = hostName,
+            botId = botId,
+            botName = botName,
+            text = text,
+            sharedFiles = persistentFiles,
+            accountId = currentSignedInAccountId(),
+        )
+        // Once sent or persisted in the outbox, discard the temporary cacheDir copies (keeping them
+        // intact on immediate failure so ShareActivity can retry or switch destination safely).
+        if (outcome !is SubmitBotShareOutcome.Failed && sharedFiles.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                sharedFiles.forEachIndexed { idx, src ->
+                    if (persistentFiles.getOrNull(idx)?.path != src.path) {
+                        src.discard(context)
+                    }
+                }
+            }
+        }
+        return outcome
+    }
+
+    /** Retries a queued or failed locally stored Bot share on demand. */
+    fun retryPendingBotShare(shareId: String) {
+        scope.launch {
+            when (val res = pendingBotShareDispatcher.retry(shareId)) {
+                is SubmitBotShareOutcome.QueuedOffline -> {
+                    showToast(
+                        YuyuStrings.t(
+                            "Computers are offline. It will send next time you open Yuyu Code when a computer is online.",
+                        ),
+                    )
+                }
+                is SubmitBotShareOutcome.Failed -> {
+                    showToast(res.reason)
+                }
+                is SubmitBotShareOutcome.Sent, null -> Unit
+            }
+        }
+    }
+
+    /** Cancels a queued or failed locally stored Bot share and deletes its copied files. */
+    fun cancelPendingBotShare(shareId: String) {
+        if (pendingBotShareDispatcher.cancel(shareId)) {
+            showToast(YuyuStrings.t("Removed from outbox"))
+        }
+    }
+
+    /** Takes a share that could not be sent out of the outbox again, as the share page still holds it. */
+    internal fun takeBackBotShare(shareId: String, stillNeeded: List<SharedFile>) {
+        pendingBotShareDispatcher.cancel(shareId, keep = stillNeeded)
+    }
+
+    /** Saves shared text and files for a Bot's draft. They wait on the device until its chat has taken them. */
+    fun saveBotDraft(hostId: String, botId: String, text: String, sharedFiles: List<SharedFile>) {
+        if (text.isBlank() && sharedFiles.isEmpty()) return
+        val host = hostById(hostId)
+        launchPersistentAction {
+            try {
+                val kept = withContext(Dispatchers.IO) {
+                    sharedFiles.map { it.promoteToPersistentShareCopy(context) }
+                }
+                pendingBotShareDispatcher.saveForDraft(
+                    PendingBotShare(
+                        accountId = currentSignedInAccountId(),
+                        hostId = hostId,
+                        hostName = host?.state?.value?.name ?: hostId,
+                        botId = botId,
+                        botName = host?.state?.value?.bot(botId)?.name ?: YuyuStrings.t("Assistant"),
+                        text = text,
+                        sharedFiles = kept,
+                        createdAtMs = System.currentTimeMillis(),
+                    ),
+                )
+                withContext(Dispatchers.IO) { (sharedFiles - kept.toSet()).forEach { it.discard(context) } }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showToast(YuyuStrings.t("Couldn't save this to the draft. Check the free space on this phone."))
+            }
+        }
+    }
+
+    /** See [PendingBotShareDispatcher.moveDrafts]. */
+    internal suspend fun moveBotDrafts(
+        hostId: String,
+        botId: String,
+        addText: (String) -> Unit,
+        attach: suspend (SharedFile) -> String?,
+    ) = pendingBotShareDispatcher.moveDrafts(hostId, botId, addText, attach)
+
+    private suspend fun deliverPendingBotShare(item: PendingBotShare): PendingBotShareDeliveryResult {
+        val activeAccountId = currentSignedInAccountId()
+        if (item.accountId != null && item.accountId != activeAccountId) {
+            return PendingBotShareDeliveryResult.PermanentFailure(YuyuStrings.t("Computer is no longer paired"))
+        }
+        val host = hostById(item.hostId)
+            ?: return PendingBotShareDeliveryResult.PermanentFailure(YuyuStrings.t("Computer is no longer paired"))
+        if (!host.isOnline) {
+            return PendingBotShareDeliveryResult.RetryWhenOnline()
+        }
+        if (host.hasSyncedBotList && host.state.value.bot(item.botId) == null) {
+            onHostBotRemoved(item.hostId, item.botId)
+            return PendingBotShareDeliveryResult.PermanentFailure(YuyuStrings.t("Bot not found"))
+        }
+        var sendMainDispatched = false
+        return try {
+            val uploaded = mutableListOf<com.anzhiyu.yuyucode.kit.model.Attachment>()
+            for (file in item.sharedFiles) {
+                val (bytes, mime, name) = withContext(Dispatchers.IO) { file.readPrepared(context) }
+                val thumb = withContext(Dispatchers.Default) { createImageThumbnailDataUrl(bytes, mime) }
+                uploaded += host.client.addAttachment(bytes = bytes, mimeType = mime, name = name, thumb = thumb)
+            }
+            val trimmed = item.text.trim()
+            val content = buildList<UserContent> {
+                if (trimmed.isNotEmpty()) add(UserContent.Text(trimmed))
+                uploaded.forEach { add(UserContent.Ref(ContentRef.AttachmentRef(it))) }
+            }
+            sendMainDispatched = true
+            val result = host.sendBotMain(
+                botId = item.botId,
+                text = trimmed,
+                content = content.takeIf { it.isNotEmpty() },
+            ).getOrThrow()
+            PendingBotShareDeliveryResult.Sent(result.sessionId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            if (!sendMainDispatched && isTransientShareError(e, host.isOnline)) {
+                PendingBotShareDeliveryResult.RetryWhenOnline(
+                    com.anzhiyu.yuyucode.android.ui.bots.localizePersonalAgentError(
+                        e,
+                        YuyuStrings.t("The computer did not respond. Check its connection and try again."),
+                    ),
+                )
+            } else if (sendMainDispatched && isAmbiguousPostSendError(e, host.isOnline)) {
+                PendingBotShareDeliveryResult.PermanentFailure(
+                    YuyuStrings.t("May have already been sent. Check the conversation before retrying."),
+                )
+            } else {
+                PendingBotShareDeliveryResult.PermanentFailure(
+                    com.anzhiyu.yuyucode.android.ui.bots.localizePersonalAgentError(
+                        e,
+                        YuyuStrings.t("Failed to send message"),
+                    ),
+                )
             }
         }
     }
@@ -2489,6 +2804,7 @@ class AppModel(val context: Context) {
         pairingRequests.onHostDropped(hostId)
         requests.removeHost(hostId)
         agentInbox.removeHost(hostId)
+        pendingBotShareDispatcher.removeHost(hostId)
         clearLiveUpdateStateForHost(hostId)
         hostModels.remove(hostId)?.let {
             it.stopSavingDrafts()
@@ -2739,6 +3055,7 @@ class AppModel(val context: Context) {
                         LivePendingApproval(
                             allowOnce = null,
                             summary = base?.summary,
+                            summaryTemplate = base?.summaryTemplate,
                             isDestructive = true,
                             denyRequestId = base?.denyRequestId ?: cachedDestructive.permission.requestId,
                         )
@@ -3269,6 +3586,130 @@ private fun ExternalNavTab.toAppSection(): AppSection = when (this) {
     ExternalNavTab.ARTIFACTS -> AppSection.Artifacts
     ExternalNavTab.ROUTINES -> AppSection.Routines
     ExternalNavTab.USAGE -> AppSection.Usage
+}
+
+/** Resolved navigation target for a tapped delivery completion notification. */
+internal sealed class BotDeliveryDeepLinkTarget {
+    data class OpenArtifact(
+        val viewerHostId: String,
+        val artifactId: String,
+        val proxySourceHostId: String? = null,
+        val sourceBotId: String? = null,
+    ) : BotDeliveryDeepLinkTarget()
+
+    data class OpenBotChat(
+        val hostId: String,
+        val botId: String,
+        val chatId: String,
+        val focusRequestId: String? = null,
+    ) : BotDeliveryDeepLinkTarget()
+
+    data class OpenSessionFallback(
+        val hostId: String,
+        val sessionId: String,
+    ) : BotDeliveryDeepLinkTarget()
+
+    data object None : BotDeliveryDeepLinkTarget()
+}
+
+/**
+ * Pure deep-link resolver for delivery completion notifications:
+ * - Quick-action "View deliverable" opens the primary artifact directly (preferring a paired
+ *   online computer, otherwise proxying via the Home Host with `sourceHostId`).
+ * - Tapping the notification opens the Bot's conversation scrolled to [requestId].
+ * - Missing Bot metadata falls back to [OpenSessionFallback].
+ */
+internal fun resolveBotDeliveryDeepLinkTarget(
+    hostId: String,
+    botId: String?,
+    sessionId: String?,
+    requestId: String?,
+    artifactId: String?,
+    deliverableHostId: String?,
+    openArtifactDirectly: Boolean,
+    hostStatesById: Map<String, HostUiState>,
+    onlineHostIds: Set<String>,
+): BotDeliveryDeepLinkTarget {
+    val cleanHostId = hostId.trim()
+    if (cleanHostId.isEmpty()) return BotDeliveryDeepLinkTarget.None
+
+    val hostState = hostStatesById[cleanHostId]
+    val resolvedBot = botId?.takeIf { it.isNotBlank() }?.let { id -> hostState?.bot(id) }
+        ?: sessionId?.takeIf { it.isNotBlank() }?.let { sid ->
+            hostState?.bots?.firstOrNull { bot ->
+                bot.chatForSessionId(sid) != null || bot.mainSessionId == sid
+            }
+        }
+    val resolvedBotId = resolvedBot?.id ?: botId?.takeIf { it.isNotBlank() }
+
+    if (openArtifactDirectly && !artifactId.isNullOrBlank()) {
+        val inferredHostId = deliverableHostId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: run {
+                val matchingReq = requestId?.takeIf { it.isNotBlank() }?.let { rid ->
+                    hostState?.botRequests?.firstOrNull { it.id == rid || it.source?.handoffId == rid }
+                }
+                val fromReq = matchingReq?.let { req ->
+                    req.deliverables.orEmpty()
+                        .filterIsInstance<com.anzhiyu.yuyucode.kit.model.BotDeliverable.Artifact>()
+                        .firstOrNull { it.artifactId == artifactId }
+                        ?.hostId?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: req.targetHostId?.trim()?.takeIf { it.isNotEmpty() }
+                }
+                val fromAnyReq = fromReq ?: hostState?.botRequests.orEmpty().firstNotNullOfOrNull { req ->
+                    val art = req.deliverables.orEmpty()
+                        .filterIsInstance<com.anzhiyu.yuyucode.kit.model.BotDeliverable.Artifact>()
+                        .firstOrNull { it.artifactId == artifactId }
+                        ?: return@firstNotNullOfOrNull null
+                    art.hostId?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: req.targetHostId?.trim()?.takeIf { it.isNotEmpty() }
+                }
+                val handoffsToSearch = resolvedBot?.handoffs
+                    ?: hostState?.bots.orEmpty().flatMap { it.handoffs.orEmpty() }
+                fromAnyReq ?: handoffsToSearch.firstNotNullOfOrNull { ho ->
+                    val art = ho.deliverables.orEmpty()
+                        .filterIsInstance<com.anzhiyu.yuyucode.kit.model.BotDeliverable.Artifact>()
+                        .firstOrNull { it.artifactId == artifactId }
+                        ?: return@firstNotNullOfOrNull null
+                    art.hostId?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: ho.targetHostId?.trim()?.takeIf { it.isNotEmpty() }
+                }
+            }
+        val remoteHost = inferredHostId?.takeIf { it != cleanHostId }
+        return if (remoteHost != null && remoteHost in onlineHostIds) {
+            BotDeliveryDeepLinkTarget.OpenArtifact(
+                viewerHostId = remoteHost,
+                artifactId = artifactId,
+                proxySourceHostId = null,
+                sourceBotId = resolvedBotId,
+            )
+        } else {
+            BotDeliveryDeepLinkTarget.OpenArtifact(
+                viewerHostId = cleanHostId,
+                artifactId = artifactId,
+                proxySourceHostId = remoteHost,
+                sourceBotId = resolvedBotId,
+            )
+        }
+    }
+
+    if (resolvedBotId != null) {
+        val chatId = sessionId?.let { sid -> resolvedBot?.chatForSessionId(sid)?.id }
+            ?: resolvedBot?.defaultChat?.id
+            ?: "main"
+        return BotDeliveryDeepLinkTarget.OpenBotChat(
+            hostId = cleanHostId,
+            botId = resolvedBotId,
+            chatId = chatId,
+            focusRequestId = requestId?.takeIf { it.isNotBlank() },
+        )
+    }
+
+    val cleanSessionId = sessionId?.trim()?.takeIf { it.isNotEmpty() }
+    return if (cleanSessionId != null) {
+        BotDeliveryDeepLinkTarget.OpenSessionFallback(cleanHostId, cleanSessionId)
+    } else {
+        BotDeliveryDeepLinkTarget.None
+    }
 }
 
 internal fun resolveExternalSessionContext(

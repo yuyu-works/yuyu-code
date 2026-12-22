@@ -742,6 +742,7 @@
       "window": "Window",
       "toolbar": "Toolbar",
       "sidebar": "Sidebar",
+      "newSession": "New session",
       "motion": "Motion",
       "fonts": "Fonts"
     },
@@ -790,6 +791,25 @@
         "description": "Code blocks, inline code, diffs, the editor, and the terminal unless it has a font of its own. Primary lists monospace fonts only.",
         "cjkName": "Code Chinese font",
         "cjkDescription": "Optional Chinese font for code blocks, inline code, diffs and the editor. Follows the primary code font; leave blank for the system Chinese font."
+      }
+    },
+    "showPet": {
+      "name": "Show pet",
+      "description": "A small pixel pet sits on the box when you start a new session, and dresses up for holidays. Pick “Daily” to meet a different one each day.",
+      "keywords": "pet pixel fish holiday costume new session home daily Yuyu Lolo Mochi Pip Puddles Jelly Coral Shelly"
+    },
+    "pet": {
+      "name": "Pet",
+      "options": {
+        "yu": "Yuyu",
+        "axo": "Lolo",
+        "seal": "Mochi",
+        "bird": "Pip",
+        "duck": "Puddles",
+        "jelly": "Jelly",
+        "horse": "Coral",
+        "pearl": "Shelly",
+        "daily": "Daily"
       }
     }
   },

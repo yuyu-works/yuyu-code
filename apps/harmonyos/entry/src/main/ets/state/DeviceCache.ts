@@ -4,7 +4,7 @@
 // logic itself is plain TypeScript the Node tests drive with in-memory files.
 
 import type {
-  ArtifactSummary, BotChannelView, BotRequest, BotView, NoProject, Project, SessionSummary, SessionThread, TaskSummary, ThreadEntry,
+  ArtifactSummary, BotChannelView, BotRequest, BotRoutingMode, BotView, NoProject, Project, SessionSummary, SessionThread, TaskSummary, ThreadEntry,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 
 export interface CacheFileOps {
@@ -28,6 +28,9 @@ export interface CachedLists {
   bots?: BotView[];
   botRequests?: BotRequest[];
   botChannels?: BotChannelView[];
+  personalBotId?: string | null;
+  personalRoutingMode?: BotRoutingMode;
+  personalAgentSupported?: boolean;
 }
 
 export interface CachedThread {

@@ -197,4 +197,25 @@ describe('WebInstanceManager: storage isolation, policy enforcement, and egress 
       Array.from({ length: 31 }, (_, n) => idOf(n + 1)),
     )
   })
+
+  it('says what is wrong with an address without contacting it', async () => {
+    const fetcher = vi.fn(async () => Response.json({}))
+    const manager = new WebInstanceManager({
+      clientVersion: '0.2.5',
+      officialAccountOrigin: ACCOUNT_URL,
+      storage: null,
+      sessionStorage: null,
+      fetcher,
+    })
+    const refused = [
+      ['https://yuyu.corp.example/login', 'has-path'],
+      ['http://yuyu.corp.example', 'http-not-allowed'],
+      ['ftp://yuyu.corp.example', 'invalid-url'],
+      [ACCOUNT_URL, 'official-service'],
+    ] as const
+    for (const [address, errorCode] of refused) {
+      expect(await manager.probeServer(address), address).toMatchObject({ ok: false, errorCode })
+    }
+    expect(fetcher).not.toHaveBeenCalled()
+  })
 })

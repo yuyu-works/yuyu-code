@@ -22,6 +22,7 @@ import {
   type TaskSummary,
   type TaskView,
 } from '@shared/workflow'
+import type { ReviewReason } from '@shared/message-templates'
 import type { AgentId } from '@shared/thread'
 import {
   resolveProviderChoiceEffortLabel,
@@ -31,6 +32,7 @@ import { joinBackground, type RowStatus } from '@renderer/features/sidebar/row-s
 import { resetTime, tokens } from '@renderer/lib/format'
 import { learnSessionHosts } from '@renderer/lib/host'
 import { hostPath, onHost } from '@renderer/lib/host-paths'
+import { hostWords } from '@renderer/lib/host-words'
 import { i18n } from '@renderer/lib/i18n'
 import { agentName } from '@renderer/stores/agents'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
@@ -212,6 +214,13 @@ export function pickLine(
   return [agentName(pick.agentId, hostId), text.model, text.effort]
     .filter(Boolean)
     .join(t('separator'))
+}
+
+/** Why an agent was chosen, as the one that chose it says. */
+export function pickReason(
+  pick: (ReviewReason & { reason: string | null }) | null | undefined,
+): string | null {
+  return pick ? hostWords(pick.reason, pick.reasonKind, pick.reasonParams) : null
 }
 
 /** How a round's agent was chosen, in a few words. */

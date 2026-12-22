@@ -10,6 +10,7 @@ import {
   normalizeBotHostId,
   normalizeBotProjectPath,
   unassignedRemoteBotHosts,
+  wordedText,
 } from '@yuyu/kit';
 import type {
   BotDispatchParams,
@@ -273,7 +274,7 @@ export struct BotQuickDispatchSheet {
     } else if (request.status === 'failed') {
       this.queuedOfflineRequest = undefined;
       this.failedRequest = request;
-      const reason = (request.error ?? '').trim();
+      const reason = wordedText(request.errorMessage, request.error ?? '', this.lang).trim();
       this.errorMessage = reason.length > 0 ? reason : botStrings(this.lang).dispatchFailedFallback;
     } else {
       this.onDispatched(request);

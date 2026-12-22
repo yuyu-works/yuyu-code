@@ -17,6 +17,68 @@ struct AccountView: View {
   @State private var switching = false
 
   var body: some View {
+    if app.activeInstance.isPrivate {
+      companyAccountBody
+    } else {
+      hostedAccountBody
+    }
+  }
+
+  private var companyAccountBody: some View {
+    let instance = app.activeInstance
+    return Form {
+      if let account = app.account.account {
+        Section {
+          VStack(spacing: 0) {
+            AccountAvatar(name: account.profile.name, url: nil, size: 76)
+            Text(verbatim: account.profile.name ?? yuyuText("Company account"))
+              .font(Typography.scaled(21, .semibold, relativeTo: .title3))
+              .tracking(-0.4)
+              .padding(.top, 10)
+            Text(verbatim: yuyuText("Company account on \(instance.displayTitle)"))
+              .font(Typography.scaled(14.5, relativeTo: .subheadline))
+              .foregroundStyle(Palette.ink3)
+              .padding(.top, 1)
+            ViewThatFits(in: .horizontal) {
+              HStack(spacing: 6) { pills(account) }
+              VStack(spacing: 6) { pills(account) }
+            }
+            .padding(.top, 12)
+          }
+          .multilineTextAlignment(.center)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.top, 10)
+          .padding(.horizontal, 24)
+          .formBareRow()
+        }
+
+        Section {
+          CompanyFact(Text("Company", tableName: "Yuyu"), instance.displayTitle)
+          CompanyFact(Text("Address", tableName: "Yuyu"), code: instance.displayHost)
+        }
+
+        Section {
+          DestructiveRow(title: Text("Sign out of company account", tableName: "Yuyu")) {
+            Task { await app.account.signOut() }
+          }
+        }
+      }
+    }
+    .formPage(Text("Account"))
+    .yuyuProtectedSurface()
+    .task { await app.account.refresh() }
+    .refreshable { await app.account.refresh() }
+    .onChange(of: app.account.isSignedIn) { if !app.account.isSignedIn { dismiss() } }
+  }
+
+  @ViewBuilder private func pills(_ account: SignedInAccount) -> some View {
+    Pill(Text("Internet off", tableName: "Yuyu"), tone: .neutral, icon: .lock)
+    if account.isInstanceAdmin {
+      Pill(Text("Server admin", tableName: "Yuyu"), tone: .blue)
+    }
+  }
+
+  private var hostedAccountBody: some View {
     Form {
       if let account = app.account.account {
         Section {

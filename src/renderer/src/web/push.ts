@@ -18,6 +18,7 @@ import {
 import { decodeRelayBytes, encodeRelayBytes, relayHostId } from '@shared/remote/relay'
 import { parseWithdrawn, WEB_PUSH_FEATURE, type WebPushSubscription } from '@shared/remote/web-push'
 import type { SettingsFile } from '@shared/settings'
+import { pageLocale } from './browser-env'
 import {
   keepClick,
   loadPushRecord,
@@ -188,6 +189,7 @@ export async function syncPush(
     vapid: kept?.vapid ?? (await newVapidPair()),
     hosts: { ...kept?.hosts, [id]: key },
     sound: settings.notifications.sound,
+    locale: pageLocale(settings.general.language),
   }
   // Kept before the host has the subscription, so its first push already checks out.
   await savePushRecord(record)
@@ -297,7 +299,11 @@ export class WebPush {
   }
 
   private wish(settings: SettingsFile): string {
-    return JSON.stringify([choicesOf(settings), settings.notifications.sound])
+    return JSON.stringify([
+      choicesOf(settings),
+      settings.notifications.sound,
+      settings.general.language,
+    ])
   }
 
   private clicked(click: PushClick): void {

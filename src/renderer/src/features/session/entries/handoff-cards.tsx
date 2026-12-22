@@ -5,6 +5,7 @@
 import { lazy, Suspense, useMemo, useState } from 'react'
 import {
   AlertCircleIcon,
+  Clock01Icon,
   File02Icon,
   Image01Icon,
   SquareLock01Icon,
@@ -60,8 +61,13 @@ export function HandoffSentCard({
   entry: BotHandoffEntry & { title: string }
   className?: string
 }) {
-  const { t } = useTranslation('bots')
+  const { t } = useTranslation(['bots', 'yuyu'])
   const bot = useBotsStore((s) => s.byId[entry.botId])
+  const ended = useBotsStore((s) =>
+    entry.status === 'failed'
+      ? resolveHandoffEffectiveState({ entry, requestsById: s.requestsById }).ended
+      : undefined,
+  )
   const senderBotId = useBotsStore((s) =>
     sessionId
       ? (Object.values(s.byId).find((item) => botChatOfSession(item, sessionId) !== null)?.id ??
@@ -106,6 +112,11 @@ export function HandoffSentCard({
           <span className="ks-botst" data-tone="done">
             <Glyph icon={Tick02Icon} size={13} />
             {t('handoff.ticketBack')}
+          </span>
+        ) : ended ? (
+          <span className="ks-botst" data-tone="muted">
+            {ended === 'expired' && <Glyph icon={Clock01Icon} size={13} />}
+            {t(`yuyu:personalAgent.ticket.status.${ended}`)}
           </span>
         ) : entry.status === 'failed' ? (
           <span className="ks-botst" data-tone="fail">
@@ -190,7 +201,7 @@ export function HandoffResultCard({
       }),
     [liveHandoff, liveHandoffEntry, handoff.id, handoff.status, handoff.result, requestsById],
   )
-  const ended = senderIsPersonal && failed ? effective.ended : undefined
+  const ended = failed ? effective.ended : undefined
   const linkedRequest = effective.linkedRequest
   const expiredReason =
     ended === 'expired' ? expiredJobReason(linkedRequest, linkedRequest?.targetHostName) : null

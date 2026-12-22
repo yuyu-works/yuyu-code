@@ -1,11 +1,9 @@
 // Agent & Harness modal sheets (1:1 port of AgentKeySheet.swift & HarnessLogPage.swift):
 // - AgentKeySheet: enter & save API key for an agent or provider
 // - HarnessLogSheet: inspect live install/update task output lines & cancel
-// - AddCustomAgentSheet: register a custom CLI agent on the host
 
 import { pasteboard } from '@kit.BasicServicesKit';
-import { AGENT_DOT_COLORS } from '@yuyu/kit';
-import type { AgentDotColor, AgentTaskInfo } from '@yuyu/kit';
+import type { AgentTaskInfo } from '@yuyu/kit';
 import type { ThemePalette } from '../theme/Palette';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import type { AppLanguage } from '../theme/Strings';
@@ -220,104 +218,5 @@ export struct HarnessLogSheet {
     .backgroundColor(this.palette.desk)
     .width('100%')
     .height('100%');
-  }
-}
-
-@Component
-export struct AddCustomAgentSheet {
-  @Prop palette: ThemePalette;
-  @Prop language: AppLanguage = 'en';
-  @Prop textSizeIndex: number = 2;
-  onAdd: (name: string, command: string, args: string[], color: string) => Promise<void> = async () => {};
-  onClose: () => void = () => {};
-
-  @State name: string = '';
-  @State command: string = '';
-  @State argsText: string = '';
-  @State selectedColor: string = AGENT_DOT_COLORS[1].hex;
-  @State saving: boolean = false;
-  @State errorText: string = '';
-
-  private async submit(): Promise<void> {
-    const cleanName = this.name.trim();
-    const cleanCmd = this.command.trim();
-    if (cleanName.length === 0 || cleanCmd.length === 0 || this.saving) return;
-    this.saving = true;
-    this.errorText = '';
-    const args = this.argsText.trim().length > 0 ? this.argsText.trim().split(/\s+/) : [];
-    try {
-      await this.onAdd(cleanName, cleanCmd, args, this.selectedColor);
-      this.onClose();
-    } catch (err) {
-      this.errorText = rpcFailureWords(err, this.language, yuyuUiCopy(this.language).addAgentFailed);
-    } finally {
-      this.saving = false;
-    }
-  }
-
-  build() {
-    Column({ space: 12 }) {
-      Row() {
-        Text(hostAdminStrings(this.language).agentAddCustom)
-          .fontSize(scaledFont(17, this.textSizeIndex))
-          .fontWeight(600)
-          .fontColor(this.palette.ink);
-        Blank();
-        Button(hostAdminStrings(this.language).cancel)
-          .height(32).padding({ left: 12, right: 12 })
-          .fontSize(scaledFont(13, this.textSizeIndex))
-          .fontColor(this.palette.ink2).backgroundColor(this.palette.subtle).borderRadius(16)
-          .onClick((): void => this.onClose());
-      }
-      .width('100%');
-
-      TextInput({ text: this.name, placeholder: hostAdminStrings(this.language).agentCustomName })
-        .height(44).borderRadius(12).backgroundColor(this.palette.card)
-        .fontColor(this.palette.ink).fontSize(scaledFont(14.5, this.textSizeIndex))
-        .onChange((v: string): void => { this.name = v; });
-
-      TextInput({ text: this.command, placeholder: hostAdminStrings(this.language).agentCustomCommand })
-        .height(44).borderRadius(12).backgroundColor(this.palette.card)
-        .fontColor(this.palette.ink).fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(14, this.textSizeIndex))
-        .onChange((v: string): void => { this.command = v; });
-
-      TextInput({ text: this.argsText, placeholder: hostAdminStrings(this.language).agentCustomArgs })
-        .height(44).borderRadius(12).backgroundColor(this.palette.card)
-        .fontColor(this.palette.ink).fontFamily(MONO_FONT_FAMILY).fontSize(scaledFont(14, this.textSizeIndex))
-        .onChange((v: string): void => { this.argsText = v; });
-
-      Row({ space: 10 }) {
-        ForEach(AGENT_DOT_COLORS, (c: AgentDotColor) => {
-          Stack() {
-            Column().width(24).height(24).borderRadius(12).backgroundColor(c.hex);
-            if (this.selectedColor === c.hex) {
-              YuyuIcon({ icon: 'check', iconSize: 13, tint: '#FFFFFF' });
-            }
-          }
-          .width(28).height(28).borderRadius(14)
-          .border({ width: this.selectedColor === c.hex ? 2 : 0, color: this.palette.ink })
-          .onClick((): void => { this.selectedColor = c.hex; });
-        }, (c: AgentDotColor): string => c.id);
-      }
-      .width('100%');
-
-      if (this.errorText.length > 0) {
-        Text(this.errorText)
-          .fontSize(scaledFont(12.5, this.textSizeIndex))
-          .fontColor(this.palette.dangerStrong)
-          .width('100%');
-      }
-
-      Button(this.saving ? hostAdminStrings(this.language).loading : hostAdminStrings(this.language).add)
-        .width('100%').height(44).borderRadius(14)
-        .fontSize(scaledFont(15, this.textSizeIndex)).fontWeight(600)
-        .fontColor('#FFFFFF')
-        .backgroundColor(this.name.trim().length > 0 && this.command.trim().length > 0 ? this.palette.control : this.palette.disabled)
-        .enabled(this.name.trim().length > 0 && this.command.trim().length > 0 && !this.saving)
-        .onClick((): void => { void this.submit(); });
-    }
-    .padding(16)
-    .backgroundColor(this.palette.desk)
-    .width('100%');
   }
 }

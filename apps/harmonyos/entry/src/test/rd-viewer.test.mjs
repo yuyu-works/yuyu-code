@@ -162,6 +162,20 @@ test('legacy input requires live control and ignores stale takeover replies afte
   assert.equal(f.sent('releaseAll').length, 1);
 });
 
+test('the name of the controlling device goes away when that device leaves', async t => {
+  const f = fixture(t);
+  await f.start();
+  f.frame(1);
+  f.presented();
+  const status = activeController => f.emit('status', { status: { ...ready, activeController } });
+  status(null);
+  assert.equal(f.state.control, true);
+  f.emit('modeChanged', { mode: 'view', activeController: { viewerId: 'other', deviceName: 'Tablet' } });
+  assert.equal(f.state.owner, 'Tablet');
+  status(null);
+  assert.deepEqual([f.state.owner, f.state.control], ['', false]);
+});
+
 test('older plugins receive key ups in reverse order before display selection and stale frames stay hidden', async t => {
   const f = fixture(t, 'direct', '1.1.0');
   await f.start();
@@ -270,7 +284,10 @@ async function binary(t) {
     return {
       async openStream(target, config) {
         const channel = target.channel;
-        if (channel === 'rd/control') f.id = config.meta.viewerId;
+        if (channel === 'rd/control') {
+          f.meta = config.meta;
+          f.id = config.meta.viewerId;
+        }
         assert.equal(config.meta.viewerId, f.id);
         return {
           onData(callback) { streams.set(channel, callback); },
@@ -298,6 +315,14 @@ async function binary(t) {
   f.ready = () => f.control('session.ready', { mode: 'control', activeDisplayIndex: 0, displays });
   return f;
 }
+
+test('the host sends the keys the phone shows, without swapping Ctrl and Command', async t => {
+  const legacy = fixture(t);
+  await legacy.start();
+  assert.equal(legacy.sent('open')[0].mapPrimaryModifier, false);
+  const lane = await binary(t);
+  assert.equal(lane.meta.mapPrimaryModifier, false);
+});
 
 test('a stalled binary viewer resumes video once without extending the first picture deadline', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });

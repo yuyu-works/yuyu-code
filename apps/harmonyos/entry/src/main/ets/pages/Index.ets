@@ -10,11 +10,14 @@
 import { KeyboardAvoidMode, window } from '@kit.ArkUI';
 import {
   AccountViewState,
+  closedShareSheet,
   initialAccountState,
   parseArtifactLink,
   planExternalSession,
   resolveAdaptiveLayout,
+  resolveArtifactDeepLinkTarget,
   resolvedColorModeIsDark,
+  ShareIntake,
   yuyuShownName,
 } from '@yuyu/kit';
 import type {
@@ -35,6 +38,9 @@ import type {
   Routine,
   RoutineExample,
   SessionSummary,
+  ShareArrival,
+  ShareEnding,
+  ShareSheetView,
   SwarmPendingApproval,
   TeamUnsupportedTarget,
   ThemeMode,
@@ -51,6 +57,7 @@ import {
   PENDING_DEEP_LINK_KEY,
   PENDING_NOTIFICATION_ACTION_KEY,
   PENDING_PAIRING_LINK_KEY,
+  PENDING_SYSTEM_SHARE_KEY,
   SYSTEM_BOTTOM_INSET_KEY,
   SYSTEM_DARK_MODE_KEY,
   SYSTEM_LANGUAGE_KEY,
@@ -59,7 +66,11 @@ import {
   WINDOW_HEIGHT_KEY,
   WINDOW_WIDTH_KEY,
 } from '../entryability/EntryAbility';
-import type { DemoLaunchConfig, FoldPostureName, PendingDeepLinkEnvelope } from '../entryability/EntryAbility';
+import type {
+  DemoLaunchConfig,
+  FoldPostureName,
+  PendingDeepLinkEnvelope,
+} from '../entryability/EntryAbility';
 import {
   DEMO_BOT_PRIMARY_ID,
   DEMO_HERO_SESSION_ID,
@@ -124,6 +135,8 @@ import type {
   WorkbenchSessionAction,
 } from '../components/SessionWorkbenchSheet';
 import { TabTopBar } from '../components/TabTopBar';
+import { SystemShareSheet } from '../components/SystemShareSheet';
+import { cleanupStagedShareFiles } from '../state/OfflineShareStore';
 import { ThemeBackgroundLayer } from '../components/ThemeBackgroundLayer';
 import { ToastOverlay } from '../components/ToastOverlay';
 import { askLinkConfirmation, LinkConfirmationOverlay } from '../components/LinkConfirmationSheet';
@@ -155,9 +168,7 @@ import { HostHarnessesPage } from './HostHarnessesPage';
 import { HostLoadPage } from './HostLoadPage';
 import { HostMemoryPage } from './HostMemoryPage';
 import { HostNotificationsSettingsPage } from './HostNotificationsSettingsPage';
-import { HostOwnRelayPage } from './HostOwnRelayPage';
 import { HostPluginsSettingsPage } from './HostPluginsSettingsPage';
-import { HostRemoteActivityPage } from './HostRemoteActivityPage';
 import { HostReportPage } from './HostReportPage';
 import { HostSharingSettingsPage } from './HostSharingSettingsPage';
 import { HostUpdatesPage } from './HostUpdatesPage';
@@ -236,9 +247,7 @@ type NavRouteKind =
   | 'host_harnesses'
   | 'host_general'
   | 'host_sharing'
-  | 'host_own_relay'
   | 'host_plugins'
-  | 'host_remote_activity'
   | 'host_notifications'
   | 'host_artifacts_permissions'
   | 'host_devices'
@@ -264,6 +273,7 @@ interface NavRoute {
   artifact?: ArtifactSummary;
   artifactInitialSheet?: string;
   artifactInTrash?: boolean;
+  artifactBotId?: string;
   artifactInitialPlace?: string;
   artifactOpenLatest?: boolean;
   sessionId?: string;
@@ -271,11 +281,13 @@ interface NavRoute {
   botId?: string;
   chatId?: string;
   draftQuote?: string;
+  revealRequestId?: string;
   panelTab?: BotPanelTab;
   settingsTab?: BotSettingsTab;
   channelKey?: string;
   webhookId?: string;
   newBotPrefill?: NewBotPrefill;
+  setAsPersonal?: boolean;
   noProject?: boolean;
   routineId?: string;
   routineTemplate?: RoutineExample;
@@ -330,6 +342,7 @@ struct Index {
   @StorageLink(PENDING_PAIRING_LINK_KEY) @Watch('consumePairingLink') pendingPairingLink: string = '';
   @StorageLink(PENDING_DEEP_LINK_KEY) @Watch('consumeDeepLink') pendingDeepLink: string = '';
   @StorageLink(PENDING_NOTIFICATION_ACTION_KEY) @Watch('consumeNotificationAction') pendingNotificationAction: string = '';
+  @StorageLink(PENDING_SYSTEM_SHARE_KEY) @Watch('consumeSystemShare') pendingSystemShare: string = '';
   @StorageLink(DEMO_LAUNCH_KEY) @Watch('applyDemoLaunch') demoLaunchJson: string = '';
   @StorageLink(SECURITY_LOCK_STATE_KEY) @Watch('onSecurityChange') security: SecurityLockSnapshot = emptySecuritySnapshot();
   @State @Watch('syncStatusBar') store: AppStore = new AppStore();
@@ -360,6 +373,11 @@ struct Index {
   @State overviewDetailHostId: string = '';
   @State showingShortcuts: boolean = false;
   @State sessionActionSignal: string = '';
+  @State shareView: ShareSheetView = closedShareSheet();
+  private shareIntake: ShareIntake = new ShareIntake(
+    (uris: string[]): void => cleanupStagedShareFiles(uris),
+    (view: ShareSheetView): void => { this.shareView = view; },
+  );
   @State teamUnsupportedTarget: TeamUnsupportedTarget | null = null;
   private tabsController: HdsTabsController = new HdsTabsController();
   @State settingsSubPage: YouSubPage = 'none';
@@ -706,6 +724,10 @@ struct Index {
 
   onBackPress(): boolean {
     if (this.security.locked) return false;
+    if (this.shareView.open) {
+      this.shareIntake.close('cancelled');
+      return true;
+    }
     if (this.teamUnsupportedTarget !== null) {
       this.teamUnsupportedTarget = null;
       return true;
@@ -917,6 +939,7 @@ struct Index {
     inTrash: boolean = false,
     initialPlace: string = '',
     openLatest: boolean = false,
+    botId: string = '',
   ): void {
     this.pushRoute({
       id: this.nextRouteId(),
@@ -927,6 +950,7 @@ struct Index {
       artifactInTrash: inTrash,
       artifactInitialPlace: initialPlace,
       artifactOpenLatest: openLatest,
+      artifactBotId: botId,
     });
   }
 
@@ -986,9 +1010,7 @@ struct Index {
     else if (dest === 'agents') kind = 'host_agents';
     else if (dest === 'harnesses') kind = 'host_harnesses';
     else if (dest === 'sharing') kind = 'host_sharing';
-    else if (dest === 'ownRelay') kind = 'host_own_relay';
     else if (dest === 'plugins') kind = 'host_plugins';
-    else if (dest === 'remote') kind = 'host_remote_activity';
     else if (dest === 'notifications') kind = 'host_notifications';
     else if (dest === 'artifactsPermissions') kind = 'host_artifacts_permissions';
     else if (dest === 'mobileDevices') kind = 'host_devices';
@@ -1062,6 +1084,28 @@ struct Index {
     });
   }
 
+  /** Opens a Bot's chat at the result of a finished request, in place of that chat if it is open. */
+  private openBotResult(hostId: string, botId: string, chatId: string, requestId: string): void {
+    const top = this.topRoute();
+    const shown = top?.kind === 'bot_chat' && top.hostId === hostId && top.botId === botId && top.chatId === chatId;
+    const route: NavRoute = {
+      id: this.nextRouteId(),
+      kind: 'bot_chat',
+      hostId,
+      botId,
+      chatId,
+      revealRequestId: requestId,
+    };
+    this.activeBotHostId = hostId;
+    this.activeBotId = botId;
+    this.navStack = (shown ? this.navStack.slice(0, this.navStack.length - 1) : this.navStack).concat([route]);
+  }
+
+  private askBotToRevise(hostId: string, botId: string, prompt: string): void {
+    this.store.addRevisionToBotDraft(hostId, botId, prompt);
+    this.openBotChat(hostId, botId, this.store.botDefaultChatId(hostId, botId));
+  }
+
   private openBotPanel(hostId: string, botId: string, panelTab: BotPanelTab): void {
     this.pushRoute({
       id: this.nextRouteId(),
@@ -1111,7 +1155,7 @@ struct Index {
     });
   }
 
-  private openNewBotPage(hostId: string = '', prefill?: NewBotPrefill): void {
+  private openNewBotPage(hostId: string = '', prefill?: NewBotPrefill, setAsPersonal: boolean = false): void {
     if (!this.hasConnectedHost()) {
       this.store.openPairingSheet();
       return;
@@ -1124,6 +1168,7 @@ struct Index {
       kind: 'new_bot',
       hostId: targetHostId,
       newBotPrefill: prefill,
+      setAsPersonal: setAsPersonal ? true : undefined,
     });
   }
 
@@ -1409,6 +1454,12 @@ struct Index {
         isRoutine: ev.isRoutine,
         isSubtask: ev.isSubtask,
         isBot: ev.isBot,
+        botId: ev.botId,
+        botName: ev.botName,
+        requestId: ev.requestId,
+        deliverableCount: ev.deliverableCount,
+        primaryDeliverable: ev.primaryDeliverable,
+        supportsPersonalAgent: ev.supportsPersonalAgent,
         sessionOrigin: ev.sessionOrigin,
         parentId: ev.parentId,
         routineId: ev.routineId,
@@ -1421,11 +1472,14 @@ struct Index {
     this.syncActiveMainTab();
     this.syncHostNetwork();
     this.syncHostAccount();
+    // Before the computers connect, or the first to come online would find nothing to send.
+    this.store.loadOfflineBotShares();
     this.store.restoreHosts();
     this.applyDemoLaunch();
     this.consumePairingLink();
     this.consumeDeepLink();
     this.consumeNotificationAction();
+    this.consumeSystemShare();
     this.store.syncNotificationsNow();
     if (this.demoLaunchJson.length === 0) {
       void appUpdateStore.checkForUpdates(false, false);
@@ -1474,6 +1528,7 @@ struct Index {
       this.consumePairingLink();
       this.consumeDeepLink();
       this.consumeNotificationAction();
+      this.consumeSystemShare();
     }
   }
 
@@ -1690,9 +1745,64 @@ struct Index {
     void this.handleNotificationActionLink(link);
   }
 
+  consumeSystemShare(): void {
+    if (this.security.locked || this.pendingSystemShare.length === 0) return;
+    const raw = this.pendingSystemShare;
+    this.pendingSystemShare = '';
+    let arrival: ShareArrival | null = null;
+    try {
+      arrival = JSON.parse(raw) as ShareArrival;
+    } catch {
+      return;
+    }
+    if (arrival !== null) this.shareIntake.arrived(arrival);
+  }
+
+  private async openArtifactDeepLink(link: ExternalDeepLink): Promise<void> {
+    if (link.hostId === undefined || link.artifactId === undefined) return;
+    const homeId = link.hostId;
+    const hostNameFor = (hId: string): string => this.store.hostById(hId)?.name ??
+      (this.store.botTargetsByHost[homeId] ?? []).find((target): boolean => target.hostId === hId)?.name ?? '';
+    let resolved = resolveArtifactDeepLinkTarget(
+      link,
+      this.store.artifacts,
+      this.store.botRequests,
+      this.store.bots,
+      hostNameFor,
+    );
+    if (
+      resolved !== null &&
+      link.deliverableSourceHostId === undefined &&
+      !resolved.foundDeliverableMetadata &&
+      (link.requestId !== undefined || link.botId !== undefined) &&
+      this.store.isHostConnected(link.hostId)
+    ) {
+      try {
+        await this.store.refreshBots(link.hostId);
+      } catch { /* proceed with available metadata */ }
+      resolved = resolveArtifactDeepLinkTarget(
+        link,
+        this.store.artifacts,
+        this.store.botRequests,
+        this.store.bots,
+        hostNameFor,
+      );
+    }
+    if (resolved === null) return;
+    this.openArtifactViewer(resolved.summary, '', false, '', resolved.openLatest, link.botId ?? '');
+  }
+
   private routeExternalDeepLink(link: ExternalDeepLink): void {
     if (link.kind === 'team_unsupported') {
       this.teamUnsupportedTarget = link.teamTarget ?? 'team';
+      return;
+    }
+    if (link.kind === 'artifact' && link.hostId !== undefined && link.artifactId !== undefined) {
+      void this.openArtifactDeepLink(link);
+      return;
+    }
+    if (link.kind === 'artifact' && link.rawUri !== undefined && link.rawUri.length > 0) {
+      void this.openArtifactLink(link.rawUri);
       return;
     }
     if (link.kind === 'session') {
@@ -1707,7 +1817,10 @@ struct Index {
       return;
     }
     if (link.kind === 'bot' && link.hostId !== undefined && link.botId !== undefined) {
-      if (link.chatId !== undefined && link.chatId.length > 0) {
+      if (link.requestId !== undefined && link.requestId.length > 0) {
+        const chatId = link.chatId ?? this.store.botDefaultChatId(link.hostId, link.botId);
+        this.openBotResult(link.hostId, link.botId, chatId, link.requestId);
+      } else if (link.chatId !== undefined && link.chatId.length > 0) {
         this.openBotChat(link.hostId, link.botId, link.chatId);
       } else {
         this.openBot(link.hostId, link.botId);
@@ -1950,6 +2063,7 @@ struct Index {
         store: this.store,
         art: route.artifact,
         inTrash: route.artifactInTrash === true,
+        associatedBotId: route.artifactBotId ?? '',
         palette: this.palette(),
         language: this.strings().language,
         isDark: this.isDark(),
@@ -1960,6 +2074,10 @@ struct Index {
         onOpenSession: (sid: string): void => {
           this.popRoute();
           this.openSessionWithExternalPlan(sid);
+        },
+        onAskAssistantToRevise: (hId: string, bId: string, prompt: string): void => {
+          this.popRoute();
+          this.askBotToRevise(hId, bId, prompt);
         },
         onOpenArtifactLink: (rawUrl: string): void => {
           void this.openArtifactLink(rawUrl, route.artifact?.hostId ?? route.hostId);
@@ -2246,15 +2364,6 @@ struct Index {
         strings: this.strings(),
         onBack: (): void => { this.popRoute(); },
       });
-    } else if (route.kind === 'host_own_relay') {
-      HostOwnRelayPage({
-        store: this.store,
-        hostId: route.hostId ?? '',
-        palette: this.palette(),
-        isDark: this.isDark(),
-        strings: this.strings(),
-        onBack: (): void => { this.popRoute(); },
-      });
     } else if (route.kind === 'host_plugins') {
       HostPluginsSettingsPage({
         store: this.store,
@@ -2264,16 +2373,6 @@ struct Index {
         strings: this.strings(),
         onBack: (): void => { this.popRoute(); },
         onOpenHostMemory: (hId: string): void => this.openHostManage(hId, 'memory'),
-      });
-    } else if (route.kind === 'host_remote_activity') {
-      HostRemoteActivityPage({
-        store: this.store,
-        hostId: route.hostId ?? '',
-        palette: this.palette(),
-        isDark: this.isDark(),
-        strings: this.strings(),
-        onBack: (): void => { this.popRoute(); },
-        onOpenOwnRelay: (): void => this.openHostManage(route.hostId ?? '', 'ownRelay'),
       });
     } else if (route.kind === 'host_notifications') {
       HostNotificationsSettingsPage({
@@ -2440,7 +2539,8 @@ struct Index {
           onOpenBot: (hostId: string, botId: string): void => this.openBot(hostId, botId),
           onOpenBotSettings: (hostId: string, botId: string, tab: BotSettingsTab): void =>
             this.openBotSettings(hostId, botId, tab),
-          onNewBot: (hostId: string, prefill?: NewBotPrefill): void => this.openNewBotPage(hostId, prefill),
+          onNewBot: (hostId: string, prefill?: NewBotPrefill, setAsPersonal?: boolean): void =>
+            this.openNewBotPage(hostId, prefill, setAsPersonal === true),
           onOpenSession: (fullSessionId: string): void => this.openSessionInStack(fullSessionId),
           onOpenMarketplace: (hostId: string): void => this.openMarketplace('discover', 'plugin', hostId),
           onOpenHostPlugins: (hostId: string): void => this.openHostManage(hostId, 'plugins'),
@@ -2583,6 +2683,7 @@ struct Index {
         botId: route.botId,
         chatId: route.chatId ?? 'main',
         draftQuote: route.draftQuote ?? '',
+        revealRequestId: route.revealRequestId ?? '',
         palette: this.palette(),
         strings: this.strings(),
         showBackButton: true,
@@ -2689,6 +2790,7 @@ struct Index {
         store: this.store,
         initialHostId: route.hostId ?? '',
         prefill: route.newBotPrefill ?? null,
+        setAsPersonal: route.setAsPersonal === true,
         palette: this.palette(),
         strings: this.strings(),
         isDark: this.isDark(),
@@ -2732,6 +2834,8 @@ struct Index {
         onOpenUsage: (hId: string): void => this.switchToUsageForHost(hId),
         onOpenMcpServer: (hId: string, srvId: string): void => this.openMcpServer(hId, srvId),
         onManageMcp: (hId: string): void => this.openMcpManage(hId),
+        onAskAssistantToRevise: (hId: string, bId: string, prompt: string): void =>
+          this.askBotToRevise(hId, bId, prompt),
       });
     }
   }
@@ -2949,6 +3053,31 @@ struct Index {
           .height('100%');
         }
 
+        // System Share intake bottom sheet (#408 Personal Agent). It stays under the app lock, so that
+        // locking the app ends no upload and loses no note.
+        if (this.shareView.open) {
+          SystemShareSheet({
+            store: this.store,
+            loading: this.shareView.loading,
+            payload: this.shareView.payload,
+            loadError: this.shareView.error,
+            palette: this.palette(),
+            lang: this.strings().language,
+            isDark: this.isDark(),
+            onClose: (ending: ShareEnding): void => { this.shareIntake.close(ending); },
+            onBusyChange: (busy: boolean): void => this.shareIntake.setBusy(busy),
+            onPairComputer: (): void => {
+              this.store.openPairingSheet();
+            },
+            onOpenBot: (hId: string, bId: string): void => {
+              this.openBotChat(hId, bId, this.store.botDefaultChatId(hId, bId));
+            },
+            onOpenSession: (fullSessionId: string): void => {
+              this.openSessionWithExternalPlan(fullSessionId);
+            },
+          });
+        }
+
         ToastOverlay({
           palette: this.palette(),
           textSizeIndex: this.store.textSizeIndex,
@@ -2963,7 +3092,7 @@ struct Index {
       }
       .width('100%')
       .height('100%')
-      .padding(this.store.showsOnboarding ? 0 : { top: this.topInset })
+      .padding(this.store.showsOnboarding || this.topRoute()?.kind === 'host_desktop' ? 0 : { top: this.topInset })
       .backgroundColor(this.palette().app)
       .onAreaChange((_oldArea, newArea) => {
         this.phoneScreen = hasPhoneScreen();
@@ -3058,7 +3187,6 @@ struct Index {
         store: this.store,
         hostId: route.hostId ?? '',
         palette: this.palette(),
-        isDark: this.isDark(),
         language: this.strings().language,
         onBack: (): void => { this.popRoute(); },
       });
@@ -3561,6 +3689,8 @@ struct Index {
         onOpenUsage: (hId: string): void => this.switchToUsageForHost(hId),
         onOpenMcpServer: (hId: string, srvId: string): void => this.openMcpServer(hId, srvId),
         onManageMcp: (hId: string): void => this.openMcpManage(hId),
+        onAskAssistantToRevise: (hId: string, bId: string, prompt: string): void =>
+          this.askBotToRevise(hId, bId, prompt),
       });
     } else if (this.showsNarrowSplitHomeRoot()) {
       this.NarrowSplitHomeDetail();

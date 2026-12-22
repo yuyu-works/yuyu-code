@@ -1,4 +1,5 @@
 import type { PluginProfiles } from './plugin-profiles'
+import type { PluginJobRunner } from './plugin-job-runner'
 import { cancelPluginImage, parsePluginImage } from './plugin-media'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { McpInstallEntry } from '@shared/mcp-discovery'
@@ -102,7 +103,8 @@ import sessionRouterPath from '../agent-host/session-router/router?modulePath'
 import agyWorkerPath from '../agent-host/acp/agy-worker?modulePath'
 import threadWorkerPath from '../agent-host/threads/worker?modulePath'
 import usageWorkerPath from '../agent-host/usage/worker?modulePath'
-import { processControl, stopTrees, type ProcessId } from '../agent-host/process-tree'
+import { stopAgentTrees, treeRoot } from '../agent-host/doubao-service'
+import { processControl, type TreeRoot } from '../agent-host/process-tree'
 import { ContentCache } from './artifacts/content-cache'
 import { computerHostOptions } from './computer-use'
 import { copyProtectedAttachmentInMain, fullDiskAccessStatus, pickAndCopyFile } from './file-access'
@@ -248,6 +250,7 @@ export interface AgentHostDeps {
   /** The themes plugins bring changed, so main reads them again. */
   onPluginThemes?(): void
   profiles?: PluginProfiles
+  jobRunner?: PluginJobRunner
   /** 已启用插件的同步后端列表或动态权限快照变化时通知主进程。 */
   onPluginStateChanged?(): void
   /** 插件被禁用或卸载时通知主进程关闭其归属的全部活跃端口隧道。 */
@@ -527,7 +530,7 @@ function isBackgroundWork(value: unknown): value is BackgroundWork {
 /** Main's side of the agent host: supervision, ports, and what the host asks main to do. */
 export class AgentHost {
   private readonly host: UtilityHost<MainToHost, HostToMain>
-  private agentProcesses: ProcessId[] = []
+  private agentProcesses: TreeRoot[] = []
   private readonly busyRequests = new Map<number, (result: BusyQueryResult<BusySession>) => void>()
   private nextBusyId = 1
   private readonly deviceLeaseReconcileRequests = new Map<
@@ -1580,6 +1583,81 @@ export class AgentHost {
       case 'host:plugin-media-cancel':
         cancelPluginImage(message.id)
         break
+      case 'host:plugin-job-prepare': {
+        const { callId } = message
+        if (typeof callId !== 'string' || !callId) break
+        const runner = this.deps.jobRunner
+        if (!runner) {
+          this.host.post({
+            type: 'plugin-job-prepare-result',
+            callId,
+            result: { ok: false, code: 'unavailable' },
+          })
+          break
+        }
+        void runner
+          .prepare(message)
+          .catch(() => ({ ok: false as const, code: 'unavailable' as const }))
+          .then((result) => this.host.post({ type: 'plugin-job-prepare-result', callId, result }))
+        break
+      }
+      case 'host:plugin-job-execute': {
+        const { callId } = message
+        if (typeof callId !== 'string' || !callId) break
+        const runner = this.deps.jobRunner
+        if (!runner) {
+          this.host.post({
+            type: 'plugin-job-execute-result',
+            callId,
+            result: { ok: false, sent: false, failureCode: 'unavailable' },
+          })
+          break
+        }
+        void runner
+          .execute(message)
+          .catch(() => ({ ok: false, sent: false, failureCode: 'unavailable' as const }))
+          .then((result) => this.host.post({ type: 'plugin-job-execute-result', callId, result }))
+        break
+      }
+      case 'host:plugin-job-poll': {
+        const { callId } = message
+        if (typeof callId !== 'string' || !callId) break
+        const runner = this.deps.jobRunner
+        if (!runner) {
+          this.host.post({
+            type: 'plugin-job-execute-result',
+            callId,
+            result: { ok: false, sent: true, failureCode: 'unavailable' },
+          })
+          break
+        }
+        void runner
+          .poll(message)
+          .catch(() => ({ ok: false, sent: true, failureCode: 'unavailable' as const }))
+          .then((result) => this.host.post({ type: 'plugin-job-execute-result', callId, result }))
+        break
+      }
+      case 'host:plugin-job-download': {
+        const { callId } = message
+        if (typeof callId !== 'string' || !callId) break
+        const runner = this.deps.jobRunner
+        if (!runner) {
+          this.host.post({
+            type: 'plugin-job-download-result',
+            callId,
+            result: { ok: false, errorCode: 'unavailable' },
+          })
+          break
+        }
+        void runner
+          .download(message)
+          .catch(() => ({ ok: false, errorCode: 'connection_failed' as const }))
+          .then((result) => this.host.post({ type: 'plugin-job-download-result', callId, result }))
+        break
+      }
+      case 'host:plugin-job-abort':
+        if (typeof message.callId === 'string') this.deps.jobRunner?.abort(message.callId)
+        break
       case 'host:focus-window': {
         this.deps.focusWindow?.()
         break
@@ -1832,7 +1910,7 @@ export class AgentHost {
         if (Array.isArray(message.processes)) {
           this.agentProcesses = message.processes.flatMap((entry) =>
             Number.isSafeInteger(entry?.pid) && entry.pid > 1 && Number.isFinite(entry.startedAt)
-              ? [{ pid: entry.pid, startedAt: entry.startedAt }]
+              ? [treeRoot(entry.agentId, entry)]
               : [],
           )
         }
@@ -2232,7 +2310,9 @@ export class AgentHost {
     // They ran until the host died a moment ago.
     const seenAt = Date.now()
     const trees = roots.map((root) => ({ ...root, seenAt }))
-    stopTrees(processControl(process.platform), trees, GRACE_MS, { excludeDetached: true }).then(
+    stopAgentTrees(processControl(process.platform), trees, GRACE_MS, {
+      excludeDetached: true,
+    }).then(
       ({ failures }) => {
         for (const { target, error } of failures) log.warn(`Could not stop ${target}: ${error}`)
       },

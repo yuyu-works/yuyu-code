@@ -35,3 +35,19 @@ export class RemoteDesktopOrientation<T> {
     if (this.found !== undefined) this.window.write(orientation);
   }
 }
+
+// Calls to the window service can hold up the app for seconds, and a phone that turns asks several times.
+export class RemoteDesktopStatusBar {
+  private readonly show: (shown: boolean) => void;
+  private hidden = false;
+
+  constructor(show: (shown: boolean) => void) {
+    this.show = show;
+  }
+
+  hide(hidden: boolean): void {
+    if (this.hidden === hidden) return;
+    this.hidden = hidden;
+    this.show(!hidden);
+  }
+}

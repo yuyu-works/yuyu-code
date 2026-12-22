@@ -46,11 +46,14 @@ import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import { relayComboStrings } from '../theme/RelayComboStrings';
 import { desktopStrings } from '../yuyu/RemoteDesktopStrings';
+import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { HostDiagnosticsBanners } from '../components/HostDiagnosticsSection';
 import { HostFolderBrowser } from '../components/HostFolderBrowser';
 import { HostMarkTile, platformDisplayName } from '../components/HostIcon';
 import { HostLoadLine } from '../components/HostLoadParts';
+import { AgentSwitch } from '../components/AgentSettingsControls';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { ProjectIconMark } from '../components/ProjectIconMark';
@@ -72,8 +75,6 @@ export type HostManageDestination =
   | 'diagnostics'
   | 'report'
   | 'sharing'
-  | 'remote'
-  | 'ownRelay'
   | 'updates'
   | 'plugins'
   | 'notifications'
@@ -103,6 +104,7 @@ export struct HostViewPage {
   @State showRenameSheet: boolean = false;
   @State renameDraft: string = '';
   @State renameSaving: boolean = false;
+  @State renameError: string = '';
   @State showFolderBrowser: boolean = false;
   @State iconPickerProject: Project | null = null;
   @State confirmRemoveHost: boolean = false;
@@ -233,12 +235,13 @@ export struct HostViewPage {
     const clean = normalizedDeviceName(this.renameDraft);
     if (clean === null || this.renameSaving) return;
     this.renameSaving = true;
+    this.renameError = '';
     try {
       await this.store.renameHost(this.hostId, clean);
       this.showRenameSheet = false;
       showAppToast(clean, '', undefined, 'check-circle');
-    } catch {
-      // Ignore error.
+    } catch (err) {
+      this.renameError = rpcFailureWords(err, this.strings.language, yuyuUiCopy(this.strings.language).saveFailed);
     } finally {
       this.renameSaving = false;
     }
@@ -419,6 +422,13 @@ export struct HostViewPage {
         .fontColor(this.palette.ink)
         .onChange((val: string): void => { this.renameDraft = val; });
 
+      if (this.renameError.length > 0) {
+        Text(this.renameError)
+          .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+          .fontColor(this.palette.dangerStrong)
+          .width('100%');
+      }
+
       Text(hostAdminStrings(this.strings.language).renameHostFootnote)
         .fontSize(scaledFont(12, this.store.textSizeIndex))
         .fontColor(this.palette.ink3)
@@ -536,6 +546,7 @@ export struct HostViewPage {
                 label: hostAdminStrings(this.strings.language).renameHost,
                 action: () => {
                   this.renameDraft = this.host()?.name ?? '';
+                  this.renameError = '';
                   this.showRenameSheet = true;
                 },
               },
@@ -617,6 +628,7 @@ export struct HostViewPage {
                   .borderRadius(15)
                   .onClick((): void => {
                     this.renameDraft = this.host()?.name ?? '';
+                    this.renameError = '';
                     this.showRenameSheet = true;
                   });
               }
@@ -750,13 +762,10 @@ export struct HostViewPage {
                         .onClick((): void => this.onOpenAgent(agent.id));
 
                         if (this.online()) {
-                          Toggle({ type: ToggleType.Switch, isOn: agent.enabled })
-                            .selectedColor(this.palette.switchOn)
-                            .onChange((isOn: boolean): void => {
-                              if (isOn !== agent.enabled) {
-                                void this.store.setHostAgentEnabled(this.hostId, agent.id, isOn);
-                              }
-                            });
+                          AgentSwitch({
+                            store: this.store, hostId: this.hostId, agentId: agent.id, agentName: agent.name,
+                            on: agent.enabled, palette: this.palette, language: this.strings.language,
+                          });
                         }
                       }
                       .padding({ left: 14, right: 14, top: 10, bottom: 10 })
@@ -937,8 +946,6 @@ export struct HostViewPage {
                 this.ManageRow('bell', hostAdminStrings(this.strings.language).hostManageNotifications, 'notifications');
                 Divider().color(this.palette.lineSubtle).margin({ left: 44 });
                 this.ManageRow('globe', hostAdminStrings(this.strings.language).hostManageSharing, 'sharing');
-                Divider().color(this.palette.lineSubtle).margin({ left: 44 });
-                this.ManageRow('relay', hostAdminStrings(this.strings.language).hostManageOwnRelay, 'ownRelay');
                 Divider().color(this.palette.lineSubtle).margin({ left: 44 });
                 this.ManageRow('apps', hostAdminStrings(this.strings.language).hostManagePlugins, 'plugins');
                 Divider().color(this.palette.lineSubtle).margin({ left: 44 });

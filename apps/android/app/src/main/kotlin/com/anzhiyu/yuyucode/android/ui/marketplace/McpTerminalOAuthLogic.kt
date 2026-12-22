@@ -106,7 +106,7 @@ internal fun formatTerminalSwitchSubtitle(
  */
 internal fun isUnsupportedServerTerminalError(error: Throwable): Boolean {
     val rpc = error as? HostRpcException
-    val msg = error.message.orEmpty()
+    val msg = (rpc?.hostMessage ?: error.message).orEmpty()
     val mentionsTerminal = msg.contains(".terminal") ||
         msg.contains("\"terminal\"") ||
         (msg.contains("terminal", ignoreCase = true) &&

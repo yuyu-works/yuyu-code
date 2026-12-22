@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 extension SignInFailure {
   /// Why the sign-in did not finish, with what to do next.
@@ -14,6 +14,32 @@ extension SignInFailure {
           "Your plan's devices are all signed in. Sign one out on kettu.sh, then sign in again."
       )
     case .local: String(localized: "The sign-in page couldn't open. Try again.")
+    case .upgradeRequired:
+      String(
+        localized: "Update Yuyu Code before signing in to this company server.",
+        table: "Yuyu")
+    case .policyBlocked:
+      String(
+        localized: "Your company’s settings need an update before you can sign in.",
+        table: "Yuyu")
+    case .notAllowed:
+      String(
+        localized:
+          "Your company account isn’t set up for Yuyu Code. Ask IT to give your account access, then try again.",
+        table: "Yuyu")
+    case .certificateChanged:
+      String(
+        localized: "This server’s certificate changed. Check the new fingerprint with IT before signing in.",
+        table: "Yuyu")
+    case .certificateUntrusted:
+      String(
+        localized: "This server’s certificate couldn’t be verified.",
+        table: "Yuyu")
+    case .providerFailed:
+      String(
+        localized:
+          "Your company’s sign-in service couldn’t finish. Try again in a bit, or ask IT if it keeps happening.",
+        table: "Yuyu")
     }
   }
 }

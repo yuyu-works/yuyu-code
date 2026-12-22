@@ -260,6 +260,8 @@ export interface HostSettingsPart {
   startedSessions: Pick<SettingsFile['startedSessions'], 'working' | 'reports'> & {
     /** Optional unarchived child limit; absent from older hosts, which fall back to default (null). */
     unarchived?: SettingsFile['startedSessions']['unarchived']
+    /** Whether new ones show at the top level; absent from older hosts, which keep them nested. */
+    topLevel?: SettingsFile['startedSessions']['topLevel']
   }
   /** Host-wide Bot concurrency cap and agent handoff toggle; absent from older hosts. */
   bots?: SettingsFile['bots']

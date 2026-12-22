@@ -574,11 +574,14 @@ public struct PushDeliverable: Codable, Hashable, Sendable {
   public var kind: Kind
   public var title: String
   public var artifactId: String?
+  /// The computer that has it; nil on the one that sent the notification, or where it does not say.
+  public var hostId: String?
 
-  public init(kind: Kind, title: String, artifactId: String? = nil) {
+  public init(kind: Kind, title: String, artifactId: String? = nil, hostId: String? = nil) {
     self.kind = kind
     self.title = title
     self.artifactId = artifactId
+    self.hostId = hostId
   }
 
   init?(json: JSONValue?) {
@@ -589,7 +592,8 @@ public struct PushDeliverable: Codable, Hashable, Sendable {
     let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !title.isEmpty else { return nil }
     let artifactId = obj["artifactId"]?.stringValue.flatMap { isPushId($0) ? $0 : nil }
-    self.init(kind: Kind(rawValue: rawKind), title: title, artifactId: artifactId)
+    let hostId = obj["hostId"]?.stringValue.flatMap { isPushId($0) ? $0 : nil }
+    self.init(kind: Kind(rawValue: rawKind), title: title, artifactId: artifactId, hostId: hostId)
   }
 }
 
@@ -618,6 +622,8 @@ public enum BotJobEnding: Hashable, Sendable {
       } else {
         return nil
       }
+    } else if text == "Parent task was cancelled." {
+      self = .cancelled
     } else {
       return nil
     }

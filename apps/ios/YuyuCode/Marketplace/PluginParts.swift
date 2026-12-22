@@ -301,6 +301,9 @@ extension MarketTileArt {
 final class MarketRemoteIconStore {
   static let shared = MarketRemoteIconStore()
 
+  /// Disabled on private internal-egress instances and in example mode to prevent public icon fetches.
+  var remoteFetchAllowed = true
+
   private let cache: NSCache<NSString, UIImage> = {
     let cache = NSCache<NSString, UIImage>()
     cache.countLimit = 128
@@ -331,11 +334,22 @@ final class MarketRemoteIconStore {
 
   /// 同步读取内存缓存中的已解码位图，命中后可直接无闪烁绘制。
   func cached(for urlString: String) -> UIImage? {
-    cache.object(forKey: urlString as NSString)
+    guard remoteFetchAllowed else { return nil }
+    return cache.object(forKey: urlString as NSString)
+  }
+
+  /// Clears in-memory and URL cache entries when switching server instances.
+  func clearMemory() {
+    for task in inFlight.values { task.cancel() }
+    inFlight.removeAll()
+    failed.removeAll()
+    cache.removeAllObjects()
+    session.configuration.urlCache?.removeAllCachedResponses()
   }
 
   /// 异步拉取并解码远程图标；同一地址的并发请求自动合并，失败地址记录防抖。
   func load(_ urlString: String) async -> UIImage? {
+    guard remoteFetchAllowed else { return nil }
     let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
     if let hit = cache.object(forKey: trimmed as NSString) { return hit }
     if failed.contains(trimmed) { return nil }

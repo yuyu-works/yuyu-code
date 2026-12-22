@@ -3,6 +3,7 @@ import {
   Add01Icon,
   Archive01Icon,
   ArrowMoveDownRightIcon,
+  ArrowMoveUpLeftIcon,
   Cancel01Icon,
   CancelCircleIcon,
   CheckmarkCircle02Icon,
@@ -115,6 +116,7 @@ import {
   useHostSupportsSessionSettle,
   useTerminalAllowed,
 } from '@renderer/stores/hosts'
+import { hostSupportsTopLevel, useHostSupportsTopLevel } from '@renderer/stores/host-top-level'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { clearSelection } from '@renderer/stores/session-selection'
 import {
@@ -168,6 +170,7 @@ import {
 } from './archive-confirm-model'
 import { archiveWithUndo } from './archive-with-undo'
 import { settleWithUndo } from './settle-with-undo'
+import { canMoveToTopLevel, movableSubSessions, moveToTopLevelWithUndo } from './move-to-top-level'
 import { workAtStake, type WorkAtStake } from './running-work'
 import { RunningWorkList } from './running-work-list'
 import { dissolveRows } from './row-dust'
@@ -245,7 +248,7 @@ export function SessionMenuItems({
   /** The row's sub-agents, which the menu lists as its badge does; left out where it has none. */
   subagents?: readonly SessionSummary[]
 }) {
-  const { t } = useTranslation(['sidebar', 'common', 'shell', 'bots'])
+  const { t } = useTranslation(['sidebar', 'common', 'shell', 'bots', 'yuyu'])
   const pane = usePane()
   const canLeave = place === 'more' && !!pane && !pane.split && pane.view.kind === 'session'
   // The agents of the session's host that can run one now; More options opens New session with
@@ -303,6 +306,11 @@ export function SessionMenuItems({
   const archivePending = useArchivePending(id)
   const terminalCount = useTerminalsStore((s) => (terminal ? terminalsOf(s.byId, id).length : 0))
   const subSessions = useListedSubSessions([id])
+  const hostMoves = useHostSupportsTopLevel(hostId)
+  const canMove = useSessionsStore((s) => hostMoves && canMoveToTopLevel(s.byId, summary))
+  const movable = useSessionsStore(
+    useShallow((s) => (hostMoves ? movableSubSessions(s.byId, id) : [])),
+  )
   const showFinished = useViewStore((s) => s.showFinishedSubagents)
   const listed = subagents ? listedSubagents(subagents, showFinished) : []
 
@@ -569,6 +577,20 @@ export function SessionMenuItems({
               </DropdownMenuItem>
             </DropdownMenuSubContent>
           </DropdownMenuSub>
+        )
+      case 'moveToTopLevel':
+        return (
+          <DropdownMenuItem key={name} {...props} onClick={() => moveToTopLevelWithUndo([summary])}>
+            <MenuGlyph icon={ArrowMoveUpLeftIcon} />
+            {t('yuyu:topLevel.move')}
+          </DropdownMenuItem>
+        )
+      case 'moveSubSessionsToTopLevel':
+        return (
+          <DropdownMenuItem key={name} {...props} onClick={() => moveToTopLevelWithUndo(movable)}>
+            <MenuGlyph icon={ArrowMoveUpLeftIcon} />
+            {t('yuyu:topLevel.moveSubSessions')}
+          </DropdownMenuItem>
         )
       case 'subagents':
         return (
@@ -881,6 +903,8 @@ export function SessionMenuItems({
     worktree: hasLiveWorktree(summary),
     newInWorktree: canStartNewSessionInWorktree(summary, hostSupportsExistingWorktree),
     canSettle: hostSupportsSettle && supportsSessionSettle(summary),
+    canMoveToTopLevel: canMove,
+    canMoveSubSessions: movable.length > 0,
     removeWorktree: canRemoveWorktree(summary),
     subagents: listed.length > 0,
     leave: canLeave,
@@ -952,7 +976,7 @@ export function MultiSessionMenuItems({
   ids: readonly string[]
   onDelete: () => void
 }) {
-  const { t } = useTranslation('sidebar')
+  const { t } = useTranslation(['sidebar', 'yuyu'])
   const summaries = useSessionsStore(
     useShallow((s) => ids.map((id) => s.byId[id]).filter((x): x is SessionSummary => !!x)),
   )
@@ -998,11 +1022,20 @@ export function MultiSessionMenuItems({
   const anyWaitingForApproval = useSessionsStore((s) =>
     summaries.some((summary) => isSessionTreeWaitingForApproval(s.byId, summary.id)),
   )
+  const movable = useSessionsStore(
+    useShallow((s) =>
+      summaries.map(
+        (summary) =>
+          hostSupportsTopLevel(hostOfSession(summary)) && canMoveToTopLevel(s.byId, summary),
+      ),
+    ),
+  )
   const groups = multiSessionMenuGroups(
     summaries,
     (index) => front[index] ?? false,
     (index) => activeBotWork[index] ?? false,
     (index) => hostSupportsSessionSettle(hostOfSession(summaries[index]!)),
+    (index) => movable[index] ?? false,
   )
   const shortcut = (accelerator: string | undefined) =>
     accelerator && <DropdownMenuShortcut>{shortcutLabel(accelerator)}</DropdownMenuShortcut>
@@ -1087,6 +1120,20 @@ export function MultiSessionMenuItems({
                         : name === 'pin'
                           ? t('row.pin')
                           : t('row.unpin')}
+                  </DropdownMenuItem>
+                )
+              case 'moveToTopLevel':
+                return (
+                  <DropdownMenuItem
+                    key={name}
+                    {...props}
+                    onClick={() => {
+                      clearSelection()
+                      moveToTopLevelWithUndo(summaries)
+                    }}
+                  >
+                    <MenuGlyph icon={ArrowMoveUpLeftIcon} />
+                    {t('yuyu:topLevel.move')}
                   </DropdownMenuItem>
                 )
               case 'settle':

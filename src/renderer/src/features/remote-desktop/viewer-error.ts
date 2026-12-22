@@ -5,6 +5,7 @@ import {
   type RemoteDesktopViewerError,
 } from '@shared/remote-desktop'
 import { errorMessage } from '@renderer/lib/host'
+import { hostWords } from '@renderer/lib/host-words'
 
 export type P2pReasonCopyKey =
   | 'viewer.p2p.symmetricNat'
@@ -71,7 +72,7 @@ export function formatRemoteDesktopViewerError(
     return t(`viewer.errors.${byCode}`)
   }
   const trimmed = error.message?.trim() ?? ''
-  return trimmed || t('viewer.errors.failed')
+  return hostWords(trimmed, error.reason, error.params) || t('viewer.errors.failed')
 }
 
 /** Formats a rejected Remote Desktop RPC request using its structured error reason when present. */

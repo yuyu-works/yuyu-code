@@ -91,6 +91,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { formatBotModelDisplay } from '@renderer/lib/bot-ui-state'
 import { basename, clockTime, monthDay, shortAgo, shortDuration } from '@renderer/lib/format'
 import { botHost, errorMessage, host } from '@renderer/lib/host'
+import { hostWords } from '@renderer/lib/host-words'
 import { hostOfPath, onHost } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -1316,7 +1317,7 @@ function notDoneMetaLine(request: BotRequest, t: T): string {
   if (request.status === 'approval_timeout') {
     return `${t('tasks.timeout')} · ${t('tasks.timeoutNote')}`
   }
-  const err = botErrorOneLine(request.error)
+  const err = botErrorOneLine(request)
   if (request.status === 'expired') {
     return [t('tasks.expired'), err].filter(Boolean).join(' · ')
   }
@@ -1337,7 +1338,7 @@ function formatNotDoneSummary(requests: readonly BotRequest[], t: T): string | n
   const buckets = botNotDoneBuckets(requests, 3)
   if (buckets.length === 0) return null
   if (buckets.length === 1 && buckets[0]!.category === 'failed') {
-    const sample = requests.map((item) => botErrorOneLine(item.error)).find(Boolean)
+    const sample = requests.map((item) => botErrorOneLine(item)).find(Boolean)
     return sample ?? null
   }
   return buckets
@@ -1486,7 +1487,7 @@ function NotDoneDock({
         ? t('tasks.timeout')
         : request.status === 'expired'
           ? t('tasks.expired')
-          : (botErrorOneLine(request.error) ?? t('tasks.failed'))
+          : (botErrorOneLine(request) ?? t('tasks.failed'))
     const sub = `${t('tasks.groups.notDone')} · ${reason}`
 
     return (
@@ -2304,6 +2305,7 @@ function TaskAlertCard({ request }: { request: BotRequest }) {
 
   const status = request.status
   const raw = request.error?.trim() ?? ''
+  const said = hostWords(raw, request.errorCode, request.errorParams)
   const interruptedWaiting = isInterruptedWaitingRequest(request)
   const sessionLost = isMissingSessionFailure(request)
 
@@ -2316,7 +2318,7 @@ function TaskAlertCard({ request }: { request: BotRequest }) {
     tone = 'warn'
     label = t('tasks.interruptedTitle')
     hint = t('tasks.interruptedHint')
-    code = raw
+    code = said
   } else if (status === 'waiting_user') {
     tone = 'warn'
     label = t('tasks.approvalWaitingTitle')
@@ -2324,20 +2326,20 @@ function TaskAlertCard({ request }: { request: BotRequest }) {
   } else if (status === 'approval_timeout') {
     tone = 'warn'
     label = t('tasks.timeout')
-    hint = raw || t('tasks.timeoutNote')
+    hint = said || t('tasks.timeoutNote')
   } else if (status === 'expired') {
     tone = 'muted'
     label = t('tasks.expired')
-    hint = raw || t('tasks.expiredHint')
+    hint = said || t('tasks.expiredHint')
   } else if (status === 'cancelled') {
     tone = 'muted'
     label = t('tasks.cancelled')
-    hint = raw || t('tasks.cancelledHint')
+    hint = said || t('tasks.cancelledHint')
   } else if (sessionLost) {
     tone = 'bad'
     label = t('tasks.sessionLostTitle')
     hint = t('tasks.sessionLostHint')
-    code = raw && !/^Work session no longer exists\.?$/i.test(raw) ? raw : ''
+    code = raw && !/^Work session no longer exists\.?$/i.test(raw) ? said : ''
   } else if (status === 'failed') {
     const category = botNotDoneCategory(request)
     const baseLabel =
@@ -2346,16 +2348,16 @@ function TaskAlertCard({ request }: { request: BotRequest }) {
       request.attempt && request.attempt > 1
         ? `${baseLabel} · ${t('work.attempt', { count: request.attempt })}`
         : baseLabel
-    code = raw
+    code = said
     if (!code) hint = t('tasks.failed')
   } else {
     return null
   }
 
   const handleCopy = () => {
-    if (!raw || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return
+    if (!said || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return
     void navigator.clipboard
-      .writeText(raw)
+      .writeText(said)
       .then(() => setCopied(true))
       .catch(() => {})
   }

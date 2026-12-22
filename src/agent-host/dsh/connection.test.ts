@@ -150,6 +150,19 @@ describe('dsh MCP patch', () => {
     expect(mcpPatch([{ type: 'sse', name: 'old', url: 'http://x', headers: [] }]).yaml).toBe('')
   })
 
+  it('limits how long each server may hold up the start, longer for a command dsh runs', () => {
+    const { yaml } = mcpPatch([
+      { type: 'http', name: 'remote', url: 'http://127.0.0.1:4100/mcp', headers: [] },
+      { type: 'stdio', name: 'local', command: 'npx', args: ['-y', 'server'], env: [] },
+    ])
+    const rows = parseDocument(yaml).toJS() as { insert: { config: Record<string, unknown> }[] }[]
+    const limits = rows[0]!.insert.map(({ config }) => [config.transport, config.startupTimeoutMs])
+    expect(limits).toEqual([
+      ['streamable-http', 15_000],
+      ['stdio', 60_000],
+    ])
+  })
+
   it('makes server names dsh accepts, each once', () => {
     const taken = new Set(['kettu'])
     expect(serverName('kettu', taken)).toBe('kettu_2')
@@ -577,7 +590,8 @@ describe('dsh static model provider temporary --patch', () => {
     await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
   })
 
-  function fakeDsh() {
+  /** A dsh that answers each request at once, except `held`, which waits for `release`. */
+  function fakeDsh(held?: string) {
     const stdin = new PassThrough()
     const stdout = new PassThrough()
     const rawChild = Object.assign(new EventEmitter(), {
@@ -595,6 +609,9 @@ describe('dsh static model provider temporary --patch', () => {
     })
     const child = rawChild as unknown as ChildProcess
     const received: { id?: number; method?: string; params?: unknown }[] = []
+    const answer = (id: number | undefined): void => {
+      stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id, result: {} })}\n`)
+    }
     let buf = ''
     stdin.on('data', (chunk: Buffer) => {
       buf += chunk.toString()
@@ -605,15 +622,14 @@ describe('dsh static model provider temporary --patch', () => {
         if (!line) continue
         const msg = JSON.parse(line) as { id?: number; method?: string; params?: unknown }
         received.push(msg)
-        if (msg.id !== undefined) {
-          stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} })}\n`)
-        }
+        if (msg.id !== undefined && msg.method !== held) answer(msg.id)
       }
     })
+    const release = (): void => answer(received.find((msg) => msg.method === held)?.id)
     const notify = (method: string, params: unknown): void => {
       stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`)
     }
-    return { child, received, notify }
+    return { child, received, notify, release }
   }
 
   it('compiles providerPatch with zero plaintext secrets on disk and SECRET-named env vars', () => {
@@ -821,6 +837,81 @@ describe('dsh static model provider temporary --patch', () => {
     expect(accounts).toHaveLength(0)
 
     connection.close()
+  })
+
+  it('still takes a dsh that answers only once its MCP client gave up on a server', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const proc = fakeDsh('initialize')
+      const connection = new DshConnection({
+        def: DEEPSEEK,
+        spec: {
+          command: 'dsh',
+          args: [],
+          env: {},
+          shell: false,
+          display: { command: 'dsh', args: [], env: {} },
+        },
+        env: { DSH_HOME: '/nonexistent-dsh-home' },
+        spawn: () => proc.child,
+        hooks: {
+          log: () => {},
+          traffic: () => {},
+          ignored: () => {},
+          account: () => {},
+        },
+      })
+      const opened = await connection.newSession('/repo', {
+        mcpServers: [{ type: 'stdio', name: 'hung', command: 'hung', args: [], env: [] }],
+        providerLaunch: {
+          env: {},
+          dshProvider: {
+            providerKey: 'kettu_custom',
+            displayName: 'Custom',
+            api: 'openai-completions',
+            baseUrl: 'https://proxy.example.com/v1',
+            model: 'deepseek-chat',
+            authKind: 'bearer',
+            apiKey: 'sk-secret',
+            models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat', input: ['text'] }],
+          },
+        },
+      })
+      const turn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'hi' }])
+      turn.catch(() => {})
+      await vi.waitFor(() => {
+        expect(proc.received.some((msg) => msg.method === 'initialize')).toBe(true)
+      })
+
+      // The client's 60 s for a server that never answers, its 5 s to close, and dsh's own start.
+      await vi.advanceTimersByTimeAsync(75_000)
+      proc.release()
+      await vi.waitFor(() => {
+        expect(proc.received.some((msg) => msg.method === 'session/prompt')).toBe(true)
+      })
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: {
+          type: 'assistant/message',
+          seq: 1,
+          time: 1,
+          data: {
+            turn: 1,
+            step: 1,
+            message: { id: 'a-late-1', role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+          },
+        },
+      })
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
+        event: { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+      })
+      await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+      await connection.closeSession(opened.sessionId)
+      connection.close()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('cleans up temporary --patch directory immediately when spawn throws', async () => {

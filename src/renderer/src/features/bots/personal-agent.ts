@@ -243,7 +243,7 @@ export function expiredJobReason(
         hours: request.errorParams?.hours ?? 24,
       })
     default:
-      return botErrorOneLine(request.error)
+      return botErrorOneLine(request)
   }
 }
 

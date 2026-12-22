@@ -249,6 +249,8 @@ import com.anzhiyu.yuyucode.kit.model.knownPromptCacheExpiry
 import com.anzhiyu.yuyucode.kit.model.lastUserEntryId
 import com.anzhiyu.yuyucode.kit.model.plainText
 import com.anzhiyu.yuyucode.kit.model.sessionTitle
+import com.anzhiyu.yuyucode.kit.yuyu.shownDescription
+import com.anzhiyu.yuyucode.kit.yuyu.shownTitle
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -1743,6 +1745,7 @@ fun SessionScreen(
                                         }
                                         BotDispatchCard(
                                             entry = entry.entry,
+                                            request = hostState.botRequests.firstOrNull { it.id == entry.entry.requestId },
                                             projectIcon = dispatchHostState.projectIcon(entry.entry.projectPath),
                                             onOpenSession = entry.entry.sessionId?.let { sid ->
                                                 {
@@ -4165,8 +4168,8 @@ private fun entryMatchesQuery(entry: ThreadEntry, query: String): Boolean {
         is ThreadEntry.Thought -> entry.entry.markdown.contains(query, ignoreCase = true)
         is ThreadEntry.Tool -> entry.entry.title.contains(query, ignoreCase = true) ||
             (entry.entry.rawInput?.contains(query, ignoreCase = true) == true)
-        is ThreadEntry.Notice -> entry.entry.title.contains(query, ignoreCase = true) ||
-            (entry.entry.description?.contains(query, ignoreCase = true) == true)
+        is ThreadEntry.Notice -> entry.entry.shownTitle.contains(query, ignoreCase = true) ||
+            (entry.entry.shownDescription?.contains(query, ignoreCase = true) == true)
         is ThreadEntry.BotDispatch -> entry.entry.title.contains(query, ignoreCase = true) ||
             entry.entry.projectName.contains(query, ignoreCase = true) ||
             (entry.entry.summary?.contains(query, ignoreCase = true) == true)

@@ -279,6 +279,7 @@ import type {
   PluginPageActionReply,
   PluginPageReply,
 } from './plugin-pages'
+import type { PluginJobCardView, PluginJobConsentAsk, PluginJobOutcome } from './plugin-jobs'
 import type {
   InstalledYuyuPlugin,
   PluginLogEntry,
@@ -830,7 +831,9 @@ export interface InstalledCli {
 
 export type InstalledCliProblem =
   | { kind: 'unsupported'; reason?: 'windows-shim' } // cannot run without a shell, or Windows .cmd/.bat shim for a native-exe CLI
-  | { kind: 'failed'; reason: string } // its version could not be read
+  // its version could not be read; `inconclusive` when it did not answer in time or its file was
+  // busy, which does not say that it cannot run
+  | { kind: 'failed'; reason: string; inconclusive?: true }
   | { kind: 'too-old'; minimum: string }
 
 /**
@@ -3155,6 +3158,7 @@ export interface HostContract {
       instance: string
       revision: number
       action: string
+      actionId?: string
       values?: Record<string, unknown>
       item?: string
     }
@@ -3166,6 +3170,30 @@ export interface HostContract {
   'plugins.pageMedia': {
     params: { pluginId: string; instance: string; ref: string }
     result: { dataUrl: string } | null
+  }
+  // Pending dedicated cost confirmation cards for managed plugin jobs on this host.
+  'plugins.pendingJobConsents': { params: void; result: { asks: PluginJobConsentAsk[] } }
+  // Answers a dedicated plugin job cost confirmation card; local user windows only.
+  'plugins.answerJobConsent': {
+    params: { job: string; token: string; allow: boolean; revealConfirmed?: boolean }
+    result: { outcome: 'accepted' | 'declined' | 'expired' | 'stale' }
+  }
+  // Host-owned managed job status card snapshot for Progress and BatchRow components.
+  'plugins.jobGet': {
+    params: { pluginId: string; job: string }
+    result: { job: PluginJobCardView | null }
+  }
+  'plugins.jobCancel': {
+    params: { pluginId: string; job: string }
+    result: { job: PluginJobCardView | null }
+  }
+  'plugins.jobRetryDownload': {
+    params: { pluginId: string; job: string; index?: number }
+    result: { job: PluginJobCardView | null }
+  }
+  'plugins.jobCheckStatus': {
+    params: { pluginId: string; job: string }
+    result: { job: PluginJobCardView | null }
   }
   // What the plugins that are on declare for the composer's `@` menu and for links in replies.
   'plugins.refs': { params: void; result: { plugins: PluginRefSource[] } }
@@ -3907,6 +3935,11 @@ export interface HostContract {
     result: void
   }
   'sessions.settle': { params: { sessionId: string; settled: boolean }; result: void }
+  /**
+   * Shows a sub-session at the top level, on its own from then on, or with `topLevel: false` puts
+   * it back under the parent it left. The link to the session that started it stays either way.
+   */
+  'sessions.setTopLevel': { params: { sessionId: string; topLevel: boolean }; result: void }
   /**
    * `subSessions: false` archives the session alone, its sub-sessions staying in the list on their
    * own until it is restored; without it, its whole tree is archived.
@@ -5243,6 +5276,7 @@ export const HOST_METHODS = [
   'sessions.close',
   'sessions.pin',
   'sessions.settle',
+  'sessions.setTopLevel',
   'sessions.archive',
   'sessions.archiveCompletedSubsessions',
   'sessions.unarchive',
@@ -5360,6 +5394,12 @@ export const HOST_METHODS = [
   'plugins.pageAction',
   'plugins.pageClose',
   'plugins.pageMedia',
+  'plugins.pendingJobConsents',
+  'plugins.answerJobConsent',
+  'plugins.jobGet',
+  'plugins.jobCancel',
+  'plugins.jobRetryDownload',
+  'plugins.jobCheckStatus',
   'plugins.refs',
   'plugins.mentionSearch',
   'plugins.linkCard',
@@ -5732,6 +5772,9 @@ export type HostEvent =
   | { type: 'plugins.changed' } // an installed plugin changed; a page showing them reads again
   // To the windows showing a plugin's page: its script asked them to read it again.
   | { type: 'plugins.pageInvalidated'; pluginId: string; page: string }
+  | { type: 'plugins.jobConsentAsked'; ask: PluginJobConsentAsk }
+  | { type: 'plugins.jobConsentSettled'; job: string; outcome: PluginJobOutcome }
+  | { type: 'plugins.jobChanged'; pluginId: string; job: PluginJobCardView }
   | { type: 'plugins.permissionAsked'; ask: PluginPermissionAsk }
   | { type: 'plugins.permissionSettled'; requestId: string }
   | { type: 'plugins.projectAddAsked'; ask: PluginProjectAddAsk }
