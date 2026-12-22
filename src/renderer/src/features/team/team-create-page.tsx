@@ -12,7 +12,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { OFFICIAL_INSTANCE_ID } from '@shared/instances'
 import type { PreparedRecoveryCode, TeamRecoveryMode } from '@shared/teams'
-import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { productName } from '@shared/yuyu/brand-text'
 import { canShow } from '@renderer/app/history'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { isWeb } from '@renderer/lib/platform'
@@ -50,7 +50,7 @@ export interface TeamCreatePageProps {
 
 export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProps) {
   const { t } = useTeamWorkspaceText()
-  const { t: ty } = useTeamText()
+  const { t: ty, i18n } = useTeamText()
   const instancesSnap = useInstancesStore((s) => s.snapshot)
   const instancesLoaded = useInstancesStore((s) => s.loaded)
   const officialStatus = useAccountStore((s) => s.status)
@@ -72,7 +72,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
     ) {
       list.push({
         id: OFFICIAL_INSTANCE_ID,
-        name: PRODUCT_NAME,
+        name: productName(i18n.language),
         recovery: 'members-only',
       })
     }
@@ -87,7 +87,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
       }
     }
     return list
-  }, [instancesSnap, officialStatus?.state])
+  }, [i18n.language, instancesSnap, officialStatus?.state])
 
   const [selectedServerId, setSelectedServerId] = useState<string>(
     initialInstanceId ?? signedInServers[0]?.id ?? '',
