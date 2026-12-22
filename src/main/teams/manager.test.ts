@@ -15,7 +15,7 @@ import { randomBytes } from '@noble/hashes/utils.js'
 import { decode, encode, fields } from '@shared/team-crypto/cbor'
 import { apply, initial, type State } from '@shared/team-crypto/chain'
 import { parseCommit } from '@shared/team-crypto/commit'
-import { verifyEnrollment } from '@shared/team-crypto/identity'
+import { fingerprint, verifyEnrollment } from '@shared/team-crypto/identity'
 import { deviceID, digest, generateDevice, message, scopeValues } from '@shared/team-crypto/suite'
 import {
   buildProjectMemberGrantOrRoleCommit,
@@ -89,6 +89,8 @@ class FakeTeamServer {
   rollbackResourceVersion: { resourceId: string; version: number } | null = null
   tamperSasChallengeNonce: string | null = null
   confirmOpenInviteCalls = 0
+  /** Company recovery as its discovery document names it, when it offers that. */
+  companyRecovery: Partial<Pick<TeamTransportContext, 'recovery' | 'companyRecoveryKey'>> = {}
   readonly teams = new Map<
     string,
     {
@@ -1756,6 +1758,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       accountName: server.users.get(accountId)?.name ?? null,
       instanceAdmin: false,
       bearer: 'test-bearer',
+      ...server.companyRecovery,
       fetcher: async (url: string, init?: RequestInit) => {
         const { pathname } = new URL(url)
         sent.push(`${init?.method ?? 'GET'} ${pathname}`)
@@ -1844,18 +1847,25 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     })
   }
 
-  async function bootstrapTeam(owner: TeamManager, name = 'Shanque Mobile') {
+  /** A team recovery code that the owner has written down and confirmed. */
+  async function newCode(owner: TeamManager) {
     const prep = await owner.prepareRecoveryCode(3)
     if (!prep.ok) throw new Error('prep failed')
+    const { code, draftToken: recoveryDraftToken, verifyGroups } = prep.data
+    const confirmedGroups = verifyGroups.map((g) => ({ index: g.index, value: g.expected }))
+    return { code, recoveryDraftToken, confirmedGroups }
+  }
+
+  async function bootstrapTeam(owner: TeamManager, name = 'Shanque Mobile') {
+    const { code, ...confirmed } = await newCode(owner)
     const created = await owner.createTeam({
       instanceId: server.instanceId,
       name,
       recoveryMode: 'members-only',
-      recoveryDraftToken: prep.data.draftToken,
-      confirmedGroups: prep.data.verifyGroups.map((g) => ({ index: g.index, value: g.expected })),
+      ...confirmed,
     })
     if (!created.ok) throw new Error(`createTeam failed: ${created.code}`)
-    return { teamId: created.data.teamId, ytrkCode: prep.data.code }
+    return { teamId: created.data.teamId, ytrkCode: code }
   }
 
   it('creates a team with mandatory 4-group YTRK check, runs directed 4-part invite + enroll-mac approval, and rejects YCRS online', async () => {
@@ -1930,6 +1940,8 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     const ycrsReject = await owner.recoverTeamWithCode({
       teamId,
       recoveryCode: 'YCRS-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF',
+      newRecoveryDraftToken: 'draft',
+      confirmedGroups: [],
     })
     expect(ycrsReject.ok).toBe(false)
     if (!ycrsReject.ok) expect(ycrsReject.code).toBe('offline_only')
@@ -2117,6 +2129,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       teamId,
       requestId: req.requestId,
       method: 'admin-sas',
+      projectId: req.projectId,
       confirmedSafetyCodeGroups: codeGroups,
     })
     expect(approved.ok).toBe(true)
@@ -3230,10 +3243,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     })
     expect(result).toEqual({ ok: false, code: 'sas_expired' })
     await owner.syncTeam(server.instanceId, teamId)
-    expect(owner.snapshot().byTeamId[teamId]!.enrollmentRequests[0]).toMatchObject({
-      checkTimedOut: true,
-      safetyCode: null,
-    })
+    expect(owner.snapshot().byTeamId[teamId]!.enrollmentRequests[0]?.checkTimedOut).toBe(true)
     // The server takes one check of a request from each computer, so it cannot start over.
     expect(await owner.startSasChallenge(teamId, requestId)).toEqual(result)
 
@@ -3304,6 +3314,99 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     await member.syncTeam(server.instanceId, teamId)
     expect(summaryOf(member, teamId)?.lockState).toMatchObject({ level: 'alarm', reasonCode })
     expect(keyFiles(memberDir, memberId, teamId)).toEqual([])
+  })
+
+  it('lets a company recover a team only when the owner has the fingerprint of its key', async () => {
+    const newKey = () => {
+      const { sign, kem } = generateDevice()
+      const named = fingerprint({ sign, kem })
+      return { signPk: toBase64(sign), kemPk: toBase64(kem), fingerprint: named }
+    }
+    const [real, other] = [newKey(), newKey()]
+    server.companyRecovery = { recovery: 'company-optional', companyRecoveryKey: real }
+    const owner = makeManager(ownerDir, ownerId)
+    const confirmed = await newCode(owner)
+    const create = (verifiedCompanyFingerprint?: string) =>
+      owner.createTeam({
+        instanceId: server.instanceId,
+        name: 'Shanque Mobile',
+        recoveryMode: 'company',
+        recoveryDraftToken: confirmed.recoveryDraftToken,
+        confirmedGroups: confirmed.confirmedGroups,
+        verifiedCompanyFingerprint,
+      })
+    for (const wrong of [undefined, '', '12345', other.fingerprint, `${real.fingerprint} 1`]) {
+      expect(await create(wrong)).toMatchObject({ ok: false, code: 'invalid_code' })
+    }
+    expect(server.teams.size).toBe(0)
+    // As IT may write it in a ticket.
+    const created = await create(`Fingerprint: ${real.fingerprint.replaceAll(' ', '-')}.`)
+    if (!created.ok) throw new Error(created.code)
+    const { devices } = server.teams.get(created.data.teamId)!.state
+    const company = [...devices.values()].filter((device) => device.kind === 5)
+    expect(company.map(({ sign, kem }) => fingerprint({ sign, kem }))).toEqual([real.fingerprint])
+  })
+
+  it('4 lets someone from an open invite into no project that the approver was not shown', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const member = makeManager(memberDir, memberId)
+    const { teamId, requestId, approverDeviceId } = await startedCheck(owner, member)
+    const made = await owner.createProject({ teamId, name: 'Pay', enableProjectRecovery: false })
+    const shown = await member.lockAndRevealSas(teamId, approverDeviceId)
+    if (!made.ok || !shown.ok) throw new Error('setup failed')
+    await owner.syncTeam(server.instanceId, teamId)
+    const { projectId } = made.data
+    const card = () => owner.snapshot().byTeamId[teamId]!.enrollmentRequests[0]!
+    const approve = (seen: string | null) =>
+      owner.approveDeviceRequest({
+        teamId,
+        requestId,
+        method: 'admin-sas',
+        projectId: seen,
+        confirmedSafetyCodeGroups: shown.data.safetyCode.split(' '),
+      })
+    expect(card().projectId).toBeNull()
+    // Now the server says that the invite was for a project, which nobody chose on any computer.
+    const team = server.teams.get(teamId)!
+    for (const invite of team.invites.values()) invite.projectId = projectId
+    expect(await approve(null)).toEqual({ ok: false, code: 'project_changed' })
+    expect(team.state.members.size).toBe(1)
+    expect(card().projectId).toBe(projectId)
+    expect((await approve(projectId)).ok).toBe(true)
+    expect(team.projects.get(projectId)!.state.members.size).toBe(2)
+  })
+
+  it('4 lets someone from a personal invite into the project that this computer kept', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const member = makeManager(memberDir, memberId)
+    const { teamId } = await bootstrapTeam(owner)
+    const [web, pay] = await Promise.all(
+      ['Web', 'Pay'].map((name) =>
+        owner.act(teamId, () =>
+          owner.createProject({ teamId, name, enableProjectRecovery: false }),
+        ),
+      ),
+    )
+    if (!web?.ok || !pay?.ok) throw new Error('create failed')
+    const { projectId } = web.data
+    const invite = await owner.createInvite({ teamId, targetAccountId: memberId, projectId })
+    if (!invite.ok) throw new Error('invite failed')
+    const joined = await member.joinAndEnrollFromInvite(invite.data.nativeLink!)
+    if (!joined.ok || !joined.data.requestId) throw new Error('join failed')
+    // The server names another project for it, and an open invite that never was.
+    const team = server.teams.get(teamId)!
+    const [real] = [...team.invites.values()]
+    real!.projectId = pay.data.projectId
+    const id = generateUuidV4()
+    team.invites.set(id, { ...real!, id, accountId: null, claimedBy: memberId, confirmed: false })
+    await owner.syncTeam(server.instanceId, teamId)
+    const [card] = owner.snapshot().byTeamId[teamId]!.enrollmentRequests
+    expect(card!.projectId).toBe(projectId)
+    const { requestId } = joined.data
+    const approval = { teamId, requestId, method: 'invite-link', projectId } as const
+    expect((await owner.approveDeviceRequest(approval)).ok).toBe(true)
+    await member.syncTeam(server.instanceId, teamId)
+    expect(member.snapshot().byTeamId[teamId]!.projects.map((p) => p.name)).toEqual(['Web'])
   })
 
   it('4 leaves no key behind when the user declines what the invite led to', async () => {
@@ -3586,12 +3689,16 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     const created = await owner.createProject({ teamId, name: 'Pay', enableProjectRecovery: false })
     if (!created.ok) throw new Error('create failed')
     const team = server.teams.get(teamId)!
+    const recover = async () => {
+      const { recoveryDraftToken: newRecoveryDraftToken, confirmedGroups } = await newCode(owner)
+      const code = { newRecoveryDraftToken, confirmedGroups }
+      return owner.recoverTeamWithCode({ teamId, recoveryCode, ...code })
+    }
     drop = { path: /\/envelopes\/from\//, how: 'network' }
-    const failed = await owner.recoverTeamWithCode({ teamId, recoveryCode })
-    expect(failed).toMatchObject({ ok: false, code: 'network' })
+    expect(await recover()).toMatchObject({ ok: false, code: 'network' })
     expect(team.commits).toHaveLength(1)
     drop = null
-    expect((await owner.recoverTeamWithCode({ teamId, recoveryCode })).ok).toBe(true)
+    expect((await recover()).ok).toBe(true)
     expect(team.commits).toHaveLength(2)
     const published = await owner.publishResourceVersion({
       teamId,

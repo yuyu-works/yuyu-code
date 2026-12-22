@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto'
 import { equalBytes } from '@noble/ciphers/utils.js'
 import { bytesToHex, hexToBytes, randomBytes } from '@noble/hashes/utils.js'
 import {
+  companyFingerprintDigits,
   decodeCanonicalBase64Key32,
   parseNativeTeamInviteDeepLink,
   parseTeamInviteLink,
@@ -804,6 +805,26 @@ function applyLocks(detail: TeamDetailSnapshot, state: StoredTeamState): TeamDet
   }
 }
 
+/**
+ * The open invite that a request came of, if it was one, and the project that the invite is for.
+ * What this computer kept of a personal invite that it sent counts. Of any other invite there is
+ * only the server's word, so whoever approves has to see the project first.
+ */
+function inviteOf(
+  secrets: StoredTeamSecrets | null,
+  invites: readonly WireInviteRecord[],
+  { accountId, inviteId }: Pick<WireDeviceRequest, 'accountId' | 'inviteId'>,
+): { open: WireInviteRecord | undefined; projectId: string | null } {
+  const sent = inviteId ? secrets?.inviteSecrets[inviteId] : undefined
+  if (sent?.targetAccountId === accountId) {
+    return { open: undefined, projectId: sent.projectId ?? null }
+  }
+  const open = invites.find(
+    (row) => !row.accountId && (row.id === inviteId || row.claimedBy === accountId),
+  )
+  return { open, projectId: open?.projectId ?? null }
+}
+
 /** What may be saved: invite links and safety codes are only for the run that made them. */
 function withoutCodes(detail: TeamDetailSnapshot): TeamDetailSnapshot {
   return {
@@ -814,7 +835,6 @@ function withoutCodes(detail: TeamDetailSnapshot): TeamDetailSnapshot {
       nativeLink: null,
       fourPartCode: null,
     })),
-    enrollmentRequests: detail.enrollmentRequests.map((r) => ({ ...r, safetyCode: null })),
     myPendingEnrollment: null,
   }
 }
@@ -1487,7 +1507,8 @@ export class TeamManager {
           message: 'Company recovery is not available on this server',
         }
       }
-      if (input.verifiedCompanyFingerprint?.trim() !== ctx.companyRecoveryKey.fingerprint) {
+      const fromIt = companyFingerprintDigits(input.verifiedCompanyFingerprint ?? '')
+      if (!fromIt || fromIt !== companyFingerprintDigits(ctx.companyRecoveryKey.fingerprint)) {
         return { ok: false, code: 'invalid_code', message: 'Company recovery fingerprint mismatch' }
       }
     }
@@ -2044,7 +2065,7 @@ export class TeamManager {
       ? await this.readOwnRequest(pass, secrets, secrets.pendingEnrollment)
       : null
     const enrollmentRequests = requestRows
-      ? await this.readRequests(pass, secrets, requestRows)
+      ? await this.readRequests(pass, secrets, requestRows, inviteRows ?? [])
       : (last?.enrollmentRequests ?? [])
     if (secrets && requestsRes.ok) {
       const open = new Set(requestsRes.data.requests.map((r) => r.requestId))
@@ -2649,6 +2670,7 @@ export class TeamManager {
     pass: SyncPass,
     secrets: StoredTeamSecrets | null,
     rows: readonly WireDeviceRequest[],
+    invites: readonly WireInviteRecord[],
   ): Promise<TeamEnrollmentRequestView[]> {
     const { ctx, teamId, names } = pass
     const teamDevices = [...pass.team.state.devices.values()]
@@ -2671,7 +2693,7 @@ export class TeamManager {
           linkMacVerified = false
         }
       }
-      const check = await this.readOwnCheck(pass, secrets, row, request)
+      const check = await this.readOwnCheck(pass, secrets, row)
       const account = bytesToHex(request.account)
       const theirs = teamDevices.filter((d) => d.kind <= 2 && d.account === account)
       views.push({
@@ -2685,6 +2707,8 @@ export class TeamManager {
         hasLinkMac: Boolean(request.mac),
         linkMacVerified,
         isOwnDevice: row.accountId === ctx.accountId,
+        projectId:
+          row.accountId === ctx.accountId ? null : inviteOf(secrets, invites, row).projectId,
         isAllDevicesLostReset: theirs.length > 0 && theirs.every((d) => d.revoked),
         ...check,
         expiresAt: row.expiresAt,
@@ -2698,12 +2722,8 @@ export class TeamManager {
     pass: SyncPass,
     secrets: StoredTeamSecrets | null,
     row: WireDeviceRequest,
-    request: ReturnType<typeof readEnrollment>,
   ): Promise<
-    Pick<
-      TeamEnrollmentRequestView,
-      'approverChallengeSent' | 'checkTimedOut' | 'revealed' | 'safetyCode'
-    >
+    Pick<TeamEnrollmentRequestView, 'approverChallengeSent' | 'checkTimedOut' | 'revealed'>
   > {
     const { ctx, http, teamId, localState } = pass
     const own = secrets?.device
@@ -2712,7 +2732,6 @@ export class TeamManager {
       approverChallengeSent: false,
       checkTimedOut: false,
       revealed: Boolean(row.revealedNonce),
-      safetyCode: null,
     }
     if (!own || !check) return none
     const res = await http.getDeviceRequest(teamId, row.requestId)
@@ -2723,23 +2742,16 @@ export class TeamManager {
         ...none,
         approverChallengeSent: true,
         checkTimedOut: before?.checkTimedOut ?? false,
-        safetyCode: before?.safetyCode ?? null,
       }
     }
     const mine = res.data.challenges.find((c) => c.approverDeviceId === own.deviceId)
     const checkTimedOut = mine ? !this.isLive(mine) : this.now() - check.createdAt > CHECK_MS
     const { revealedNonce } = res.data
-    let code: string | null = null
     if (revealedNonce) {
       try {
         const nonce = fromBase64(revealedNonce)
         if (!equalBytes(nonceCommit(nonce), fromBase64(check.nonceCommitB64))) {
           throw new ProtocolError('invalid_signature')
-        }
-        if (mine && !checkTimedOut) {
-          const keys = { sign: fromBase64(own.signB64), kem: fromBase64(own.kemB64) }
-          const sent = fromBase64(check.approverNonceB64)
-          code = safetyCode(request, nonce, keys, sent, fromBase64(mine.nonce))
         }
       } catch {
         await this.raiseScopeAlarm(
@@ -2756,7 +2768,6 @@ export class TeamManager {
       approverChallengeSent: Boolean(mine) || checkTimedOut,
       checkTimedOut,
       revealed: Boolean(revealedNonce),
-      safetyCode: code,
     }
   }
 
@@ -4393,6 +4404,7 @@ export class TeamManager {
     teamId: string
     requestId: string
     method: 'own-qr' | 'own-sas' | 'invite-link' | 'admin-sas'
+    projectId?: string | null
     scannedQrPayload?: string
     confirmedSafetyCodeGroups?: string[]
   }): Promise<TeamActionResult<void>> {
@@ -4629,6 +4641,17 @@ export class TeamManager {
         }
       } else {
         // New member or all-devices-lost reset (method 3 or 4): rotate TK!
+        const invitesRes = await http.listInvites(params.teamId)
+        if (!invitesRes.ok) return mapHttpError(invitesRes)
+        const { open: matchingOpenInvite, projectId: attachedProjectId } = inviteOf(
+          secrets,
+          invitesRes.data.invites,
+          wire,
+        )
+        if (attachedProjectId !== (params.projectId ?? null)) {
+          await this.syncTeam(ctx.instanceId, params.teamId)
+          return { ok: false, code: 'project_changed' }
+        }
         const built = await buildTeamAddMemberAndDeviceCommit({
           state: teamState,
           signer: signing,
@@ -4638,19 +4661,6 @@ export class TeamManager {
           method: params.method === 'invite-link' ? 3 : 4,
           requestId: params.requestId,
         })
-
-        // Detect pending open invite and optional attached project grant.
-        const invitesRes = await http.listInvites(params.teamId)
-        if (!invitesRes.ok) return mapHttpError(invitesRes)
-        const matchingOpenInvite = invitesRes.data.invites.find(
-          (inv) =>
-            !inv.accountId &&
-            ((reqInviteId && inv.id === reqInviteId) || inv.claimedBy === reqAccountId),
-        )
-        const attachedProjectId =
-          matchingOpenInvite?.projectId ??
-          (reqInviteId ? secrets.inviteSecrets[reqInviteId]?.projectId : undefined) ??
-          null
 
         let projectGrant:
           | {
@@ -5154,8 +5164,8 @@ export class TeamManager {
   async recoverTeamWithCode(params: {
     teamId: string
     recoveryCode: string
-    newRecoveryDraftToken?: string
-    confirmedGroups?: Array<{ index: number; value: string }>
+    newRecoveryDraftToken: string
+    confirmedGroups: Array<{ index: number; value: string }>
   }): Promise<TeamActionResult<void>> {
     // Strictly reject YCRS company recovery shares before touching keyring or network.
     const normalized = params.recoveryCode.replace(/[\s-]/g, '').toUpperCase()
@@ -5184,21 +5194,17 @@ export class TeamManager {
     }
     const { ctx, http } = resolved
 
-    let newSeed: Uint8Array
-    if (params.newRecoveryDraftToken && params.confirmedGroups) {
-      const consumed = this.consumeRecoveryDraft(
-        params.newRecoveryDraftToken,
-        3,
-        params.confirmedGroups,
-      )
-      if (!consumed.ok) {
-        oldSeed.fill(0)
-        return consumed
-      }
-      newSeed = consumed.seed
-    } else {
-      newSeed = randomBytes(32)
+    // The old code ends here, so the owner needs a new one that they wrote down.
+    const consumed = this.consumeRecoveryDraft(
+      params.newRecoveryDraftToken,
+      3,
+      params.confirmedGroups,
+    )
+    if (!consumed.ok) {
+      oldSeed.fill(0)
+      return consumed
     }
+    const newSeed = consumed.seed
 
     const newDevice = generateDevice()
     const oldKind3 = recovery(oldSeed, 3)

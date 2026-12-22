@@ -4,7 +4,7 @@
 import type { TFunction } from 'i18next'
 import type { AccountStatus } from '@shared/account'
 import type { InstanceAccountSession, SavedInstanceRecord } from '@shared/instances'
-import { openSettings, openTeamServerAdd, openTeamServerInfo } from '@renderer/stores/view'
+import { openSettings, openTeamServerAdd } from '@renderer/stores/view'
 import type { TeamTranslate } from './team-i18n'
 
 export interface SignInProblem {
@@ -33,7 +33,7 @@ export function isSignInOpen(session: InstanceAccountSession | null | undefined)
 /** Null when no sign-in was tried, or it is still open or was given up here. */
 export function companySignInProblem(
   t: TeamTranslate,
-  { id, name, origin }: Pick<SavedInstanceRecord, 'id' | 'name' | 'origin'>,
+  { name, origin }: Pick<SavedInstanceRecord, 'name' | 'origin'>,
   session: InstanceAccountSession | null | undefined,
   clientVersion: string,
   returnToInvite?: string,
@@ -55,7 +55,10 @@ export function companySignInProblem(
           host: URL.parse(origin)?.host ?? origin,
         }),
         body: t('teamInstances.home.differentServerBody'),
-        fix: { text: t('teamInstances.info.removeButton'), run: () => openTeamServerInfo(id) },
+        fix: {
+          text: t('teamInstances.home.addAgain'),
+          run: () => openTeamServerAdd({ initialUrl: origin, returnToInvite }),
+        },
       }
     case 'upgrade-required':
       return {

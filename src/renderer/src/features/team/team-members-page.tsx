@@ -158,6 +158,7 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
         teamId,
         requestId: req.requestId,
         method,
+        projectId: req.projectId,
         ...(method === 'own-qr'
           ? { scannedQrPayload: (qrInputs[req.requestId] ?? '').trim() }
           : {}),
@@ -528,6 +529,8 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                 req.accountName,
                 'teamWorkspace.common.personNew',
               )
+              // Only what the project's members wrote counts as its name, not the server's code for it.
+              const project = detail.projects.find((p) => p.projectId === req.projectId)?.name
               const canStart = canApproveThis && !byLink && !req.approverChallengeSent
               const hints = !canApproveThis
                 ? []
@@ -556,7 +559,18 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                             : t('teamWorkspace.members.pendingMethodSas')}
                       </Pill>
                     }
-                    lines={<TeamMono>{req.fingerprint}</TeamMono>}
+                    lines={
+                      <>
+                        <TeamMono>{req.fingerprint}</TeamMono>
+                        {req.projectId && (
+                          <span className="block text-(--ink)">
+                            {project
+                              ? t('teamWorkspace.members.requestProject', { project })
+                              : t('teamWorkspace.members.requestProjectUnread')}
+                          </span>
+                        )}
+                      </>
+                    }
                   >
                     {canApproveThis && byLink && (
                       <Button
