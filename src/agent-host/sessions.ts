@@ -10658,7 +10658,7 @@ export class SessionManager {
       targetHostName?: string
       projectPath?: string
       projectName?: string
-      workspace?: true
+      workspace?: boolean
       reassignedFrom?: BotReassignRef
       fromBot?: true
     },
@@ -10698,8 +10698,8 @@ export class SessionManager {
     sessionId: string,
     entryId: string,
     changes: {
-      status: 'sent' | 'completed' | 'failed'
-      summary: string | null
+      status?: 'sent' | 'completed' | 'failed'
+      summary?: string | null
       endedAt?: number
       dispatches?: BotHandoffDispatchRef[]
       deliverables?: BotDeliverable[]
@@ -10707,7 +10707,7 @@ export class SessionManager {
       targetHostName?: string
       projectPath?: string
       projectName?: string
-      workspace?: true | undefined
+      workspace?: boolean
       reassignedTo?: BotReassignRef
     },
   ): Promise<void> {

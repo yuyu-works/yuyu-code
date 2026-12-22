@@ -1647,6 +1647,7 @@ function parseHandoffView(raw: unknown): BotHandoffView | null {
   }
   const fromBotId =
     typeof o.fromBotId === 'string' && BOT_ID_RE.test(o.fromBotId) ? o.fromBotId : null
+  const entryId = typeof o.entryId === 'string' && o.entryId.length > 0 ? o.entryId : undefined
   const deliverables = normalizeBotDeliverables(o.deliverables)
   const routingReason = cleanBotRoutingReason(o.routingReason)
   const targetHostId =
@@ -1668,6 +1669,7 @@ function parseHandoffView(raw: unknown): BotHandoffView | null {
     fromBotId,
     toBotId: o.toBotId,
     fromSessionId: o.fromSessionId,
+    ...(entryId ? { entryId } : {}),
     title: o.title.slice(0, BOT_HANDOFF_TITLE_CHARS),
     chain: parseChain(o.chain, fromBotId, o.toBotId),
     // A hand-off kept only once it ended never stays running.

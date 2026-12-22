@@ -2652,8 +2652,8 @@ export interface BotHandoffEntry {
   projectPath?: string
   /** Target project or workspace display name. */
   projectName?: string
-  /** True when running in the target Bot's own workspace rather than a project. */
-  workspace?: true
+  /** True when running in the target Bot's own workspace rather than a project; false explicitly clears workspace on updates. */
+  workspace?: boolean
   /** Set when this handoff was replaced by reassigning the job elsewhere. */
   reassignedTo?: BotReassignRef
   /** Set when this handoff was created by reassigning an earlier job. */
@@ -4657,7 +4657,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.targetHostName === undefined || typeof value.targetHostName === 'string') &&
         (value.projectPath === undefined || typeof value.projectPath === 'string') &&
         (value.projectName === undefined || typeof value.projectName === 'string') &&
-        (value.workspace === undefined || value.workspace === true) &&
+        (value.workspace === undefined || typeof value.workspace === 'boolean') &&
         (value.reassignedTo === undefined || isBotReassignRef(value.reassignedTo)) &&
         (value.reassignedFrom === undefined || isBotReassignRef(value.reassignedFrom)) &&
         (value.fromBot === undefined || value.fromBot === true) &&

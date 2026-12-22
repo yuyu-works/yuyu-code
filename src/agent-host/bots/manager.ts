@@ -896,7 +896,7 @@ export interface BotSessionBridge {
       targetHostName?: string
       projectPath?: string
       projectName?: string
-      workspace?: true
+      workspace?: boolean
       reassignedFrom?: BotReassignRef
       fromBot?: true
     },
@@ -906,8 +906,8 @@ export interface BotSessionBridge {
     sessionId: string,
     entryId: string,
     changes: {
-      status: 'sent' | 'completed' | 'failed'
-      summary: string | null
+      status?: 'sent' | 'completed' | 'failed'
+      summary?: string | null
       endedAt?: number
       dispatches?: BotHandoffDispatchRef[]
       deliverables?: BotDeliverable[]
@@ -915,7 +915,7 @@ export interface BotSessionBridge {
       targetHostName?: string
       projectPath?: string
       projectName?: string
-      workspace?: true | undefined
+      workspace?: boolean
       reassignedTo?: BotReassignRef
     },
   ): void | Promise<void>
@@ -4299,17 +4299,19 @@ export class BotManager {
 
   /** A hand-off in flight as Tasks and the Collaboration tab list it. */
   private handoffView(record: BotHandoffRecord): BotHandoffView {
+    const deliverables = this.handoffs.has(record.id)
+      ? this.collectHandoffDeliverables(record)
+      : (record.deliverables ?? [])
     return {
       id: record.id,
       fromBotId: record.fromBotId,
       toBotId: record.botId,
       fromSessionId: record.sourceSessionId,
+      ...(record.entryId ? { entryId: record.entryId } : {}),
       title: record.title,
       chain: [...record.chain],
       status: 'running',
-      ...(record.deliverables && record.deliverables.length > 0
-        ? { deliverables: record.deliverables }
-        : {}),
+      ...(deliverables.length > 0 ? { deliverables } : {}),
       ...(record.routingReason ? { routingReason: record.routingReason } : {}),
       ...(record.targetHostId !== undefined ? { targetHostId: record.targetHostId } : {}),
       ...(record.targetHostName ? { targetHostName: record.targetHostName } : {}),
@@ -4425,7 +4427,7 @@ export class BotManager {
   }
 
   /** Marks open chats of the Personal Agent (and optional prior Personal Agent) dirty to refresh the routing catalog. */
-  private markPersonalBotContextsDirty(extraBotId?: string | null): void {
+  markPersonalBotContextsDirty(extraBotId?: string | null): void {
     if (!this.loaded) return
     const ids = new Set<string>()
     const personalId = botPersonalBotId(this.deps.settings().bots)
@@ -4558,7 +4560,7 @@ export class BotManager {
       if (request.pendingRoutineStop) pinnedIds.add(request.id)
     }
     for (const handoff of this.handoffs.values()) {
-      for (const reqId of handoff.requestIds) pinnedIds.add(reqId)
+      for (const req of this.resolveHandoffRequests(handoff)) pinnedIds.add(req.id)
     }
     await this.storage.saveRequests([...this.requests.values()], pinnedIds)
   }
@@ -5102,6 +5104,7 @@ export class BotManager {
         throw new HostError(
           'conflict',
           `Bot "${bot.name}" moved to another computer and cannot be set as the Personal Agent here.`,
+          { reason: 'bot_relocated', params: { bot: bot.name } },
         )
       }
     }
@@ -5147,14 +5150,41 @@ export class BotManager {
     return this.withReassignLock(lockKey, () => this.runReassign(params))
   }
 
+  private findActiveHandoffForRequest(req: BotRequest): BotHandoffRecord | null {
+    if (req.source.kind === 'handoff' && req.source.handoffId) {
+      const direct = this.handoffs.get(req.source.handoffId)
+      if (direct) return direct
+    }
+    const seen = new Set<string>()
+    let cur: BotRequest | undefined = req
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id)
+      for (const handoff of this.handoffs.values()) {
+        if (handoff.requestId === cur.id || handoff.requestIds.includes(cur.id)) {
+          return handoff
+        }
+      }
+      cur = cur.parentRequestId ? this.requests.get(cur.parentRequestId) : undefined
+    }
+    return null
+  }
+
+  private findHandoffIdForRequest(req: BotRequest): string | null {
+    const live = this.findActiveHandoffForRequest(req)
+    if (live) return live.id
+    if (req.source.kind === 'handoff' && req.source.handoffId) {
+      const ended = this.handoffHistory.find((item) => item.id === req.source.handoffId)
+      if (ended) return ended.id
+    }
+    return null
+  }
+
   private reassignLockKey(params: BotReassignParams): string {
     if (params.handoffId !== undefined) return `handoff:${params.handoffId}`
     const req = params.requestId !== undefined ? this.requests.get(params.requestId) : undefined
-    if (req?.source.kind === 'handoff' && req.source.handoffId) {
-      const linked =
-        this.handoffs.get(req.source.handoffId) ??
-        this.handoffHistory.find((item) => item.id === req.source.handoffId)
-      if (linked) return `handoff:${linked.id}`
+    if (req) {
+      const linkedHandoffId = this.findHandoffIdForRequest(req)
+      if (linkedHandoffId) return `handoff:${linkedHandoffId}`
     }
     return `request:${params.requestId ?? ''}`
   }
@@ -5186,14 +5216,10 @@ export class BotManager {
     if (resolvedRequestId !== undefined) {
       const req = this.requests.get(resolvedRequestId)
       if (!req) throw notFound(`Bot request ${resolvedRequestId} not found`)
-      if (req.source.kind === 'handoff' && req.source.handoffId) {
-        const linked =
-          this.handoffs.get(req.source.handoffId) ??
-          this.handoffHistory.find((item) => item.id === req.source.handoffId)
-        if (linked) {
-          resolvedHandoffId = linked.id
-          resolvedRequestId = undefined
-        }
+      const linkedHandoffId = this.findHandoffIdForRequest(req)
+      if (linkedHandoffId) {
+        resolvedHandoffId = linkedHandoffId
+        resolvedRequestId = undefined
       }
     }
 
@@ -5218,12 +5244,17 @@ export class BotManager {
       const req = this.requests.get(resolvedRequestId)
       if (!req) throw notFound(`Bot request ${resolvedRequestId} not found`)
       if (req.reassignedTo || req.supersededBy) {
-        throw new HostError('conflict', 'This work request was already reassigned or superseded.')
+        throw new HostError('conflict', 'This work request was already reassigned or superseded.', {
+          reason: 'already_reassigned',
+        })
       }
       const ownerBot = this.bots.get(req.botId)
       if (!ownerBot) throw notFound(`Bot ${req.botId} not found`)
       if (ownerBot.relocatedTo) {
-        throw new HostError('conflict', `Bot "${ownerBot.name}" moved to another computer.`)
+        throw new HostError('conflict', `Bot "${ownerBot.name}" moved to another computer.`, {
+          reason: 'bot_relocated',
+          params: { bot: ownerBot.name },
+        })
       }
       sourceRequest = req
       originBotId = ownerBot.id
@@ -5240,7 +5271,9 @@ export class BotManager {
         : (this.handoffHistory.find((item) => item.id === resolvedHandoffId) ?? null)
       if (!live && !ended) throw notFound(`Bot handoff ${resolvedHandoffId} not found`)
       if ((live ?? ended)!.reassignedTo) {
-        throw new HostError('conflict', 'This handoff was already reassigned.')
+        throw new HostError('conflict', 'This handoff was already reassigned.', {
+          reason: 'already_reassigned',
+        })
       }
       liveHandoff = live
       endedHandoff = ended
@@ -5292,22 +5325,51 @@ export class BotManager {
       const targetBot = this.bots.get(target.botId)
       if (!targetBot) throw notFound(`Bot ${target.botId} not found`)
       if (targetBot.relocatedTo) {
-        throw new HostError('conflict', `Bot "${targetBot.name}" moved to another computer.`)
+        throw new HostError('conflict', `Bot "${targetBot.name}" moved to another computer.`, {
+          reason: 'bot_relocated',
+          params: { bot: targetBot.name },
+        })
       }
       if (targetBot.paused) {
         throw new HostError(
           'conflict',
           `Bot "${targetBot.name}" is paused. Resume it before reassigning work to it.`,
+          { reason: 'bot_paused', params: { bot: targetBot.name } },
         )
       }
       if (liveHandoff && liveHandoff.botId === targetBot.id) {
-        throw new HostError('conflict', `This job is already assigned to "${targetBot.name}".`)
+        throw new HostError('conflict', `This job is already assigned to "${targetBot.name}".`, {
+          reason: 'already_assigned',
+          params: { bot: targetBot.name },
+        })
       }
       if (endedHandoff && endedHandoff.toBotId === targetBot.id) {
-        throw new HostError('conflict', `This job was already assigned to "${targetBot.name}".`)
+        throw new HostError('conflict', `This job was already assigned to "${targetBot.name}".`, {
+          reason: 'already_assigned',
+          params: { bot: targetBot.name },
+        })
       }
       if (sourceRequest && sourceRequest.botId === targetBot.id && !sourceRequest.handedOff) {
-        throw new HostError('conflict', `This job is already owned by "${targetBot.name}".`)
+        throw new HostError('conflict', `This job is already owned by "${targetBot.name}".`, {
+          reason: 'already_assigned',
+          params: { bot: targetBot.name },
+        })
+      }
+      const collab = normalizeBotCollab(targetBot.collab)
+      if (collab.private) {
+        if (!fromBotId || !collab.exceptions.includes(fromBotId)) {
+          throw new HostError(
+            'forbidden',
+            `Bot "${targetBot.name}" is private and does not accept reassigned work from this source.`,
+            { reason: 'bot_private', params: { bot: targetBot.name } },
+          )
+        }
+      } else if (!collab.acceptHandoffs) {
+        throw new HostError(
+          'forbidden',
+          `Bot "${targetBot.name}" does not accept handoffs from other Bots.`,
+          { reason: 'handoffs_disabled', params: { bot: targetBot.name } },
+        )
       }
       if (
         targetBot.limits.maxDaily !== null &&
@@ -5316,6 +5378,10 @@ export class BotManager {
         throw new HostError(
           'conflict',
           `Bot "${targetBot.name}" reached its daily dispatch limit (${targetBot.limits.maxDaily}).`,
+          {
+            reason: 'daily_limit',
+            params: { bot: targetBot.name, limit: targetBot.limits.maxDaily },
+          },
         )
       }
       this.assertQueueRoom(targetBot)
@@ -5404,12 +5470,16 @@ export class BotManager {
     const selfBot = this.bots.get(originBotId)
     if (!selfBot) throw notFound(`Bot ${originBotId} not found`)
     if (selfBot.relocatedTo) {
-      throw new HostError('conflict', `Bot "${selfBot.name}" moved to another computer.`)
+      throw new HostError('conflict', `Bot "${selfBot.name}" moved to another computer.`, {
+        reason: 'bot_relocated',
+        params: { bot: selfBot.name },
+      })
     }
     if (selfBot.paused) {
       throw new HostError(
         'conflict',
         `Bot "${selfBot.name}" is paused. Resume it before reassigning work to it.`,
+        { reason: 'bot_paused', params: { bot: selfBot.name } },
       )
     }
     this.assertQueueRoom(selfBot)
@@ -5429,7 +5499,9 @@ export class BotManager {
         sourceRequest.targetHostId === targetHostId &&
         sourceRequest.projectPath === rawProject
       if (sameWorkspace || sameProject) {
-        throw new HostError('conflict', 'This work request is already running on that target.')
+        throw new HostError('conflict', 'This work request is already running on that target.', {
+          reason: 'same_target',
+        })
       }
     }
     if (!useWorkspace) {
@@ -5574,6 +5646,26 @@ export class BotManager {
       if (entry) {
         entry.reassignedTo = reassignedTo
         await this.persistHandoffs()
+      }
+      const endedEntryId = !liveHandoff ? (entry?.entryId ?? endedHandoff?.entryId) : undefined
+      const endedSessionId = !liveHandoff
+        ? (entry?.fromSessionId ?? endedHandoff?.fromSessionId)
+        : undefined
+      if (endedEntryId && endedSessionId) {
+        try {
+          await Promise.resolve(
+            this.deps.sessions.updateHandoffEntry(endedSessionId, endedEntryId, {
+              reassignedTo,
+            }),
+          )
+        } catch (error) {
+          this.deps.log(
+            'warn',
+            `Failed to update ended handoff entry ${endedEntryId} in session ${endedSessionId}: ${String(error)}`,
+          )
+        }
+      }
+      if (entry) {
         const botsToEmit = new Set<string>([entry.toBotId, ...entry.chain])
         if (entry.fromBotId) botsToEmit.add(entry.fromBotId)
         for (const id of botsToEmit) {
@@ -5872,6 +5964,7 @@ export class BotManager {
       } else {
         delete next.notify
       }
+      const wasPrivate = isBotPrivate(current)
       if (item.collab !== undefined) {
         const collab = normalizeBotCollab(item.collab)
         collab.exceptions = collab.exceptions.filter((id) => id !== current.id)
@@ -5882,8 +5975,20 @@ export class BotManager {
       }
       const nextPrivate = isBotPrivate(next)
       if (item.routing === undefined) {
-        // Legacy sync clients omit `routing`: preserve local routing settings untouched.
-        if (current.routing) next.routing = current.routing
+        // Legacy sync clients omit `routing`: preserve local routing settings untouched, except
+        // tightening `acceptAutoRoute` to false if sync turned this Bot private.
+        if (current.routing) {
+          if (!wasPrivate && nextPrivate && current.routing.acceptAutoRoute !== false) {
+            const tightened = normalizeBotRoutingProfile(
+              { ...current.routing, acceptAutoRoute: false },
+              { private: true },
+            )
+            if (isDefaultBotRoutingProfile(tightened, { private: true })) delete next.routing
+            else next.routing = tightened
+          } else {
+            next.routing = current.routing
+          }
+        }
       } else if (item.routing === null) {
         // Explicit reset from a newer sync client: clear portable fields while preserving local defaultTarget.
         if (current.routing?.defaultTarget) {
@@ -10901,9 +11006,13 @@ export class BotManager {
   }
 
   /**
-   * Stage A deterministic Personal Agent matcher (0 extra model calls):
+   * Stage A deterministic Personal Agent matcher helper (0 extra model calls):
    * 1. Explicit leading `@handle` addressed by the user (enforcing privacy & handoff gates);
    * 2. Unique eligible auto-route specialist Bot authorized for the given computer/project.
+   *
+   * Note: Exposed as a host-side helper in `personal-agent-v1`; `sendMain` / `sendChat` do not
+   * auto-intercept user messages through it yet, leaving Phase 1 runtime routing driven by the
+   * Personal Agent catalog preamble.
    */
   async matchPersonalRoute(params: {
     text: string
@@ -10915,7 +11024,9 @@ export class BotManager {
     if (!personalId || !this.bots.has(personalId)) return null
 
     const trimmed = params.text.trim()
-    const handleMatch = trimmed.match(/^@([a-z0-9][a-z0-9_-]{0,31})(?:\s|$)/i)
+    const handleMatch = trimmed.match(
+      /^@([a-z0-9][a-z0-9_-]{0,31})(?:$|[\s:,;!?\uFF1A\uFF0C\uFF1B\u3001\u3002\uFF01\uFF1F])/i,
+    )
     if (handleMatch) {
       const targetHandle = handleMatch[1]!.toLowerCase()
       const found = this.findByHandle(targetHandle)
@@ -11811,12 +11922,13 @@ export class BotManager {
           existing.dedupKey === params.dedupKey &&
           !BOT_TERMINAL_STATUSES.has(existing.status)
         ) {
-          if (fromMainChat) {
-            const linked = this.attachRequestIdToActiveHandoff(bot.id, existing.id)
-            if (linked) {
-              await this.persistHandoffs()
-              await this.syncHandoffEntry(linked)
-            }
+          const linked = fromMainChat
+            ? this.attachRequestIdToActiveHandoff(bot.id, existing.id)
+            : parent
+              ? this.findActiveHandoffForRequest(existing)
+              : null
+          if (linked) {
+            await this.syncLinkedHandoff(linked)
           }
           return existing
         }
@@ -12017,7 +12129,9 @@ export class BotManager {
     this.syncRemoteEventsNeeded()
     const linkedHandoff = fromMainChat
       ? this.attachRequestIdToActiveHandoff(titledBot.id, request.id)
-      : null
+      : parent
+        ? this.findActiveHandoffForRequest(request)
+        : null
 
     // Work that comes after other work waits for it first, wherever it runs.
     if (before) {
@@ -12030,8 +12144,7 @@ export class BotManager {
       this.holdForHost(request)
       await this.persistRequests()
       if (linkedHandoff) {
-        await this.persistHandoffs()
-        await this.syncHandoffEntry(linkedHandoff)
+        await this.syncLinkedHandoff(linkedHandoff)
       }
       this.syncMainDispatchCard(titledBot, request)
       this.emitRequest(request)
@@ -12050,8 +12163,7 @@ export class BotManager {
       this.markQueued(request)
       await this.persistRequests()
       if (linkedHandoff) {
-        await this.persistHandoffs()
-        await this.syncHandoffEntry(linkedHandoff)
+        await this.syncLinkedHandoff(linkedHandoff)
       }
       this.syncMainDispatchCard(titledBot, request)
       this.emitRequest(request)
@@ -12072,8 +12184,7 @@ export class BotManager {
       if (restored) await this.emitBotChanged(this.bots.get(bot.id) ?? restored)
     }
     if (linkedHandoff) {
-      await this.persistHandoffs()
-      await this.syncHandoffEntry(linkedHandoff)
+      await this.syncLinkedHandoff(linkedHandoff)
     }
     return launched
   }
@@ -12198,8 +12309,7 @@ export class BotManager {
     this.markQueued(request)
     await this.persistRequests()
     if (linkedHandoff) {
-      await this.persistHandoffs()
-      await this.syncHandoffEntry(linkedHandoff)
+      await this.syncLinkedHandoff(linkedHandoff)
     }
     this.syncMainDispatchCard(bot, request)
     this.emitRequest(request)
@@ -19556,13 +19666,15 @@ export class BotManager {
     if (this.disposed) return
     const pushedOther = this.enqueueMainTurn(bot.id, bot.mainSessionId, { kind: 'other' })
     this.mainTurnArmed.add(bot.id)
-    this.notePendingPushDeliveriesFromRequests(bot.mainSessionId, items)
+    const prevPendingPush = this.snapshotPendingPushDeliveries(bot.mainSessionId)
+    const writtenPendingPush = this.notePendingPushDeliveriesFromRequests(bot.mainSessionId, items)
     await this.deps.sessions
       .sendMessage(bot.mainSessionId, [{ type: 'text', text: reportText }], {
         kettu: true,
         from: reportFrom,
       })
       .catch((error: unknown) => {
+        this.rollbackPendingPushDeliveries(bot.mainSessionId!, writtenPendingPush, prevPendingPush)
         this.deps.log('warn', `Failed to deliver report to bot ${bot.id}: ${String(error)}`)
         if (pushedOther) {
           const queue = this.mainTurnQueues.get(bot.id)
@@ -19593,13 +19705,15 @@ export class BotManager {
       return
     }
     this.unattendedRounds.set(bot.id, rounds + 1)
-    this.notePendingPushDeliveriesFromRequests(chatSessionId, items)
+    const prevPendingPush = this.snapshotPendingPushDeliveries(chatSessionId)
+    const writtenPendingPush = this.notePendingPushDeliveriesFromRequests(chatSessionId, items)
     await this.deps.sessions
       .sendMessage(chatSessionId, [{ type: 'text', text: workReportText(items) }], {
         kettu: true,
         from: this.mainReportFrom(bot, items),
       })
       .catch((error: unknown) => {
+        this.rollbackPendingPushDeliveries(chatSessionId, writtenPendingPush, prevPendingPush)
         this.deps.log(
           'warn',
           `Failed to deliver report to a chat of bot ${bot.id}: ${String(error)}`,
@@ -19877,11 +19991,38 @@ export class BotManager {
 
   private resolveHandoffRequests(handoff: BotHandoffRecord): BotRequest[] {
     const linked: BotRequest[] = []
-    for (const id of handoff.requestIds) {
-      const req = this.requests.get(id)
-      if (req) linked.push(req)
+    const seen = new Set<string>()
+    const add = (req: BotRequest | undefined): void => {
+      if (!req || seen.has(req.id)) return
+      seen.add(req.id)
+      linked.push(req)
+    }
+    if (handoff.requestId) add(this.requests.get(handoff.requestId))
+    for (const id of handoff.requestIds) add(this.requests.get(id))
+    let grew = true
+    while (grew) {
+      grew = false
+      for (const req of this.requests.values()) {
+        if (seen.has(req.id)) continue
+        if (
+          (req.parentRequestId && seen.has(req.parentRequestId)) ||
+          (req.source.kind === 'handoff' && req.source.handoffId === handoff.id)
+        ) {
+          add(req)
+          grew = true
+        }
+      }
     }
     return linked
+  }
+
+  private resolveDirectHandoffRequests(handoff: BotHandoffRecord): BotRequest[] {
+    const direct: BotRequest[] = []
+    for (const id of handoff.requestIds) {
+      const req = this.requests.get(id)
+      if (req) direct.push(req)
+    }
+    return direct
   }
 
   private hasActiveHandoffRequests(handoff: BotHandoffRecord): boolean {
@@ -19924,7 +20065,7 @@ export class BotManager {
     status: 'completed' | 'failed'
     summary: string
   } {
-    const linked = this.resolveHandoffRequests(handoff)
+    const linked = this.resolveDirectHandoffRequests(handoff)
     if (linked.length === 0) {
       return {
         status: 'failed',
@@ -19983,7 +20124,8 @@ export class BotManager {
         const linked =
           (request.source.kind === 'handoff' && request.source.handoffId === handoff.id) ||
           handoff.requestId === request.id ||
-          handoff.requestIds.includes(request.id)
+          handoff.requestIds.includes(request.id) ||
+          this.resolveHandoffRequests(handoff).some((item) => item.id === request.id)
         if (linked) matchedHandoffs.push(handoff)
       }
     } else {
@@ -20272,8 +20414,8 @@ export class BotManager {
   private async applyHandoffEntryUpdate(
     handoff: BotHandoffRecord,
     changes: {
-      status: 'sent' | 'completed' | 'failed'
-      summary: string | null
+      status?: 'sent' | 'completed' | 'failed'
+      summary?: string | null
       endedAt?: number
       dispatches?: BotHandoffDispatchRef[]
       deliverables?: BotDeliverable[]
@@ -20281,7 +20423,7 @@ export class BotManager {
       targetHostName?: string
       projectPath?: string
       projectName?: string
-      workspace?: true | undefined
+      workspace?: boolean
       reassignedTo?: BotReassignRef
     },
   ): Promise<void> {
@@ -20303,7 +20445,7 @@ export class BotManager {
     targetHostName?: string
     projectPath?: string
     projectName?: string
-    workspace?: true | undefined
+    workspace?: boolean
   } {
     const projectReq = [...this.resolveHandoffRequests(handoff)]
       .reverse()
@@ -20319,7 +20461,7 @@ export class BotManager {
         targetHostName: projectReq.targetHostName,
         projectPath: projectReq.projectPath,
         projectName: projectReq.projectName,
-        workspace: undefined,
+        workspace: false,
       }
     }
     return {
@@ -20327,7 +20469,7 @@ export class BotManager {
       ...(handoff.targetHostName ? { targetHostName: handoff.targetHostName } : {}),
       ...(handoff.projectPath !== undefined ? { projectPath: handoff.projectPath } : {}),
       ...(handoff.projectName ? { projectName: handoff.projectName } : {}),
-      ...(handoff.workspace ? { workspace: true as const } : {}),
+      ...(handoff.workspace ? { workspace: true } : {}),
     }
   }
 
@@ -20342,6 +20484,12 @@ export class BotManager {
       deliverables,
       ...targetPatch,
     })
+  }
+
+  private async syncLinkedHandoff(handoff: BotHandoffRecord): Promise<void> {
+    await this.syncHandoffEntry(handoff)
+    await this.persistHandoffs()
+    await this.emitHandoffBots(handoff)
   }
 
   private async settleHandoff(
@@ -20642,13 +20790,25 @@ export class BotManager {
       this.enqueueMainTurn(sourceMainBotId, handoff.sourceSessionId, { kind: 'other' })
       this.mainTurnArmed.add(sourceMainBotId)
     }
+    let prevPendingPush: { requestId?: string; deliverables: BotDeliverable[] } | undefined
+    let writtenPendingPush: { requestId?: string; deliverables: BotDeliverable[] } | undefined
     if (this.botIdOfChat(handoff.sourceSessionId)) {
       const linkedRequestId = handoff.requestId ?? handoff.requestIds[handoff.requestIds.length - 1]
-      this.notePendingPushDeliveries(handoff.sourceSessionId, linkedRequestId, deliverables)
+      prevPendingPush = this.snapshotPendingPushDeliveries(handoff.sourceSessionId)
+      writtenPendingPush = this.notePendingPushDeliveries(
+        handoff.sourceSessionId,
+        linkedRequestId,
+        deliverables,
+      )
     }
     try {
       const delivered = await deliver(handoff.sourceSessionId, text, from)
       if (delivered === false) {
+        this.rollbackPendingPushDeliveries(
+          handoff.sourceSessionId,
+          writtenPendingPush,
+          prevPendingPush,
+        )
         // Reports paused there still show the result to the user, without waking the agent.
         await this.deps.sessions.showReport?.(handoff.sourceSessionId, text, from)
       }
@@ -20660,6 +20820,11 @@ export class BotManager {
         }
       }
     } catch (error) {
+      this.rollbackPendingPushDeliveries(
+        handoff.sourceSessionId,
+        writtenPendingPush,
+        prevPendingPush,
+      )
       if (sourceMainBotId) {
         const queue = this.mainTurnQueues.get(sourceMainBotId)
         if (queue && queue.length > 0 && queue[queue.length - 1]?.kind === 'other') {
@@ -20747,10 +20912,11 @@ export class BotManager {
     options: { allowSettle: boolean },
   ): Promise<void> {
     await this.reportToFolderWork(request)
-    const matching = [...this.handoffs.values()].filter(
+    const direct = [...this.handoffs.values()].filter(
       (h) => h.botId === request.botId && h.requestIds.includes(request.id),
     )
-    for (const handoff of matching) {
+    const directIds = new Set(direct.map((h) => h.id))
+    for (const handoff of direct) {
       if (
         options.allowSettle &&
         handoff.phase === 'waiting_requests' &&
@@ -20760,7 +20926,17 @@ export class BotManager {
         await this.settleHandoffFromRequests(handoff)
       } else {
         await this.syncHandoffEntry(handoff)
+        await this.emitHandoffBots(handoff)
       }
+    }
+    const ancestorHandoffs = [...this.handoffs.values()].filter(
+      (h) =>
+        h.botId === request.botId &&
+        !directIds.has(h.id) &&
+        this.resolveHandoffRequests(h).some((item) => item.id === request.id),
+    )
+    for (const handoff of ancestorHandoffs) {
+      await this.syncLinkedHandoff(handoff)
     }
   }
 
@@ -20887,26 +21063,50 @@ export class BotManager {
     }
   }
 
+  private snapshotPendingPushDeliveries(
+    sessionId: string,
+  ): { requestId?: string; deliverables: BotDeliverable[] } | undefined {
+    const prev = this.pendingPushDeliveries.get(sessionId)
+    return prev ? { ...prev, deliverables: [...prev.deliverables] } : undefined
+  }
+
+  private rollbackPendingPushDeliveries(
+    sessionId: string,
+    written: { requestId?: string; deliverables: BotDeliverable[] } | undefined,
+    previous: { requestId?: string; deliverables: BotDeliverable[] } | undefined,
+  ): void {
+    if (written === undefined || this.pendingPushDeliveries.get(sessionId) !== written) return
+    if (previous) this.pendingPushDeliveries.set(sessionId, previous)
+    else this.pendingPushDeliveries.delete(sessionId)
+  }
+
+  /** Drops queued deliverable push metadata for a Bot chat (e.g. muted notification or error turn). */
+  clearPendingPushDeliveries(sessionId: string): void {
+    this.pendingPushDeliveries.delete(sessionId)
+  }
+
   /** Records finished work deliverables waiting to be aggregated onto the chat's next `turn-ended` push. */
   private notePendingPushDeliveries(
     chatSessionId: string,
     requestId: string | undefined,
     deliverables: readonly BotDeliverable[],
-  ): void {
+  ): { requestId?: string; deliverables: BotDeliverable[] } | undefined {
     const prev = this.pendingPushDeliveries.get(chatSessionId)
     const merged = mergeBotDeliverables(prev?.deliverables, deliverables)
     const resolvedRequestId = requestId ?? prev?.requestId
-    if (!resolvedRequestId && merged.length === 0) return
-    this.pendingPushDeliveries.set(chatSessionId, {
+    if (!resolvedRequestId && merged.length === 0) return undefined
+    const next = {
       ...(resolvedRequestId ? { requestId: resolvedRequestId } : {}),
       deliverables: merged,
-    })
+    }
+    this.pendingPushDeliveries.set(chatSessionId, next)
+    return next
   }
 
   private notePendingPushDeliveriesFromRequests(
     chatSessionId: string,
     items: readonly BotRequest[],
-  ): void {
+  ): { requestId?: string; deliverables: BotDeliverable[] } | undefined {
     const deliverables: BotDeliverable[] = []
     let latestRequestId: string | undefined
     for (const item of items) {
@@ -20916,7 +21116,7 @@ export class BotManager {
       }
     }
     if (!latestRequestId && items.length > 0) latestRequestId = items[items.length - 1]!.id
-    this.notePendingPushDeliveries(chatSessionId, latestRequestId, deliverables)
+    return this.notePendingPushDeliveries(chatSessionId, latestRequestId, deliverables)
   }
 
   private buildTurnEndedPushMeta(

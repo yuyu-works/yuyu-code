@@ -3996,7 +3996,15 @@ export class AgentHost {
                 : kind === 'permission'
                   ? 'waiting'
                   : null
-          if (bot && moment && !this.bots.notifies(bot.botId, moment)) return
+          if (bot && moment && !this.bots.notifies(bot.botId, moment)) {
+            if (!isBotWork && (kind === 'turn-ended' || kind === 'error')) {
+              this.bots.clearPendingPushDeliveries(sessionId)
+            }
+            return
+          }
+          if (bot && !isBotWork && kind === 'error') {
+            this.bots.clearPendingPushDeliveries(sessionId)
+          }
           const botPush =
             bot && kind === 'turn-ended'
               ? this.bots.consumeTurnEndedPushMeta(bot.botId, sessionId, isBotWork)
@@ -5707,6 +5715,7 @@ export class AgentHost {
       botPersonalBotId(previous.bots) !== botPersonalBotId(next.bots) ||
       botRoutingMode(previous.bots) !== botRoutingMode(next.bots)
     ) {
+      this.bots.markPersonalBotContextsDirty(botPersonalBotId(previous.bots))
       this.broadcast({
         type: 'bot.personalChanged',
         personalBotId: botPersonalBotId(next.bots),

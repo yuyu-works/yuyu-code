@@ -1385,6 +1385,8 @@ export interface BotHandoffView {
   toBotId: string
   /** The chat or session it was handed from, where its result goes back. */
   fromSessionId: string
+  /** Thread entry ID of the originating `BotHandoffEntry` in `fromSessionId`, when known. */
+  entryId?: string
   title: string
   /** Every Bot the work passed through, the one it was handed to last. */
   chain: string[]
