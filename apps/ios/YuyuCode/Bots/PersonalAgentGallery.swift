@@ -8,7 +8,8 @@
   /// Personal Agent Phase 1 (#408) screen and state on iOS Simulator:
   /// - `-KettuGallery personal-agent` with `-KettuPersonalStage`:
   ///   `home` | `home-asks` | `bots` | `bots-asks` | `chat-empty` | `chat-cards` | `chat-states` |
-  ///   `chat-asks` | `chat-results` | `reassign` | `send-back` | `artifact` | `settings` | `legacy`
+  ///   `chat-asks` | `chat-results` | `bot-page` | `bot-tasks` | `reassign` | `send-back` | `artifact` |
+  ///   `settings` | `legacy`
   /// Optional `-KettuPersonalQueue`: shares waiting on this device, `offline` for a computer that is
   /// offline, `failed` for one the computer refused, `several` for a mix.
   enum PersonalAgentGallery {
@@ -69,6 +70,14 @@
       case "chat-cards", "chat-states", "chat-asks", "chat-results":
         pushAfterConnect(app) {
           app.open(.botChat(BotChatRoute(hostId: hostId, botId: assistantBotId, chatId: "main")))
+        }
+      case "bot-page":
+        pushAfterConnect(app) {
+          app.open(.bot(BotRef(hostId: hostId, botId: assistantBotId)))
+        }
+      case "bot-tasks":
+        pushAfterConnect(app) {
+          app.open(.botPanel(BotPanelRoute(hostId: hostId, botId: assistantBotId, tab: .tasks)))
         }
       case "artifact":
         pushAfterConnect(app) {
@@ -611,6 +620,10 @@
       id: "ho-prices", to: writer, title: "Write the January price sheet", reason: "Writer has the last one",
       status: "queued", project: "sales")
 
+    static let invoices = PersonalAgentSampleJob(
+      id: "ho-invoices", to: analyst, title: "Check the December invoices", reason: "Analyst keeps the invoices",
+      status: "running", project: "finance")
+
     static let notes = PersonalAgentSampleJob(
       id: "notes", title: "Sort the meeting notes into to-dos", status: "running", project: "notes")
 
@@ -626,6 +639,11 @@
         quoted.asksIn = PersonalAgentGallery.chatSessionId
         checked.asksIn = PersonalAgentGallery.chatSessionId
         return [quoted, checked]
+      case "bot-page", "bot-tasks":
+        // One for each group of the assistant's Tasks, beside a job it does itself.
+        var asking = export
+        asking.asksIn = PersonalAgentGallery.chatSessionId
+        return [asking, invoices, prices, revenue, summary, notes]
       case "chat-results":
         var priced = prices
         priced.status = "delivered"
@@ -808,6 +826,7 @@
         "status": .string(error != nil ? "failed" : ended ? "completed" : "running"),
         "createdAt": .double(now - 200_000),
       ]
+      if ended { view["endedAt"] = .double(now - 90_000) }
       view["summary"] = (result ?? error).map(JSONValue.string)
       view["routingReason"] = reason.map(JSONValue.string)
       if !files.isEmpty { view["deliverables"] = .array(files) }

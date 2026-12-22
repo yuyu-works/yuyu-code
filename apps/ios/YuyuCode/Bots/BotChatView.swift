@@ -540,11 +540,17 @@ struct BotChatView: View {
     let ceiling = bot.chatCeiling(for: resolvedChat)
     let isOutside = resolvedChat?.isOutsideGroup == true
     let canSetDefault = resolvedChat.map { $0.isDefaultCandidate && !bot.isDefaultChat($0) } ?? false
-    let waitingTotal = waitingWorkItems.count + (bot.channelReplies?.count ?? 0) + (bot.grantAsks?.count ?? 0)
+    let handed = host.handedOut(by: bot)
+    let waitingItems = waitingWorkItems
+    // Of the jobs it handed out, those its own chats ask for are among them.
+    let listed = Set(waitingItems.compactMap(\.request?.id))
+    let waitingElsewhere = handed.needsYou.count { !listed.contains($0.state.request?.id ?? "") }
+    let waitingTotal =
+      waitingItems.count + waitingElsewhere + (bot.channelReplies?.count ?? 0) + (bot.grantAsks?.count ?? 0)
     let activeReqs = host.requests(forBot: bot.id).count {
       $0.archivedAt == nil && ($0.status == .running || $0.status == .queued || $0.status == .received)
     }
-    let activeTotal = max(bot.activeCount, activeReqs)
+    let activeTotal = max(bot.activeCount, activeReqs) + handed.running.count
     return BotChatHeaderContext(
       bot: bot,
       host: host,

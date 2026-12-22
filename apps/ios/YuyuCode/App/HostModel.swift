@@ -1244,6 +1244,21 @@ final class HostModel: Identifiable {
     botRequests.filter { $0.botId == botId }
   }
 
+  /// The jobs `bot` handed to other Bots, by where each one stands.
+  func handedOut(by bot: BotView) -> BotHandoffSections {
+    BotHandoffSections.build(for: bot, requests: botRequests)
+  }
+
+  /// What one of them opens: the chat that asks its question while it waits for the user, else the Bot doing it.
+  func route(toHandedOut row: BotHandoffSections.Row) -> AppRoute {
+    let worker = row.handoff.toBotId
+    guard row.state.status == .waitingUser, let bot = bot(worker) else {
+      return .bot(BotRef(hostId: id, botId: worker))
+    }
+    let asking = BotWorkApprovalTarget.resolve(bot: bot, request: row.state.request, bots: bots)
+    return .botChat(BotChatRoute(hostId: id, botId: asking.botId, chatId: asking.chatId))
+  }
+
   /// Installed plugin channels explicitly bound and enabled on `botId`.
   func boundChannels(forBot botId: String) -> [BotChannelView] {
     guard let bot = bot(botId) else { return [] }

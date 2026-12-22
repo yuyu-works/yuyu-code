@@ -54,14 +54,16 @@ struct BotPanelView: View {
       ($0.isAwaitingApproval && $0.askingBot(in: host.bots) == nil)
         || ($0.status == .delivered && $0.awaitsDeliveryAction)
     }
-    return max(bot.needsYouCount, reqWait) + (bot.channelReplies?.count ?? 0) + (bot.grantAsks?.count ?? 0)
+    // `needsYouCount` has the questions its own chats ask for the jobs it handed out.
+    let waiting = max(bot.needsYouCount, reqWait + host.handedOut(by: bot).needsYou.count)
+    return waiting + (bot.channelReplies?.count ?? 0) + (bot.grantAsks?.count ?? 0)
   }
 
   private var activeTasksCount: Int {
     guard let bot else { return 0 }
     let rows = BotRequest.groupedAttempts(host.requests(forBot: botId)).rows.filter { $0.archivedAt == nil }
     let reqRun = rows.count { $0.status == .running || $0.status == .queued || $0.status == .received }
-    return max(bot.activeCount, reqRun)
+    return max(bot.activeCount, reqRun) + host.handedOut(by: bot).running.count
   }
 
   private var memoryProposalCount: Int {

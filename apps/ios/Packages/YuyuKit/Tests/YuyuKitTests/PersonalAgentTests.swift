@@ -1299,6 +1299,41 @@ struct PersonalAgentTests {
     #expect(listed.status == .waitingUser)
   }
 
+  @Test func handedOutJobsAreListedWhereTheyStand() throws {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try #require(TimeZone(identifier: "Asia/Shanghai"))
+    let midnight = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 23)))
+    let today = midnight.timeIntervalSince1970 * 1000
+    func job(
+      _ id: String, to worker: String = "bot-quotes", _ status: BotHandoffStatus = .running, ended: Double? = nil
+    ) -> BotHandoffView {
+      BotHandoffView(id: id, fromBotId: "bot-pa", toBotId: worker, status: status, endedAt: ended)
+    }
+    var moved = job("moved")
+    moved.reassignedTo = BotReassignRef(kind: .bot, botId: "bot-qa")
+    let assistant = BotView(
+      id: "bot-pa", name: "My Assistant", handle: "me",
+      handoffs: [
+        job("asks"), job("late"), job("works"), job("unknown"), job("queued"), job("away"), moved,
+        job("own", to: "bot-pa"), job("done", .completed, ended: today), job("before", .completed, ended: today - 1),
+        job("failed", .failed, ended: today),
+      ])
+    let requests = try [
+      ("asks", "waiting_user"), ("late", "approval_timeout"), ("works", "running"), ("queued", "queued"),
+      ("away", "waiting_host"), ("moved", "waiting_user"), ("own", "waiting_user"),
+    ].map { try handoffRequest("req-" + $0, $1, handoffId: $0) }
+
+    let sections = BotHandoffSections.build(
+      for: assistant, requests: requests, now: midnight.addingTimeInterval(3600), calendar: calendar)
+    #expect(sections.needsYou.map(\.id) == ["asks", "late"])
+    #expect(sections.running.map(\.id) == ["works", "unknown"])
+    #expect(sections.queued.map(\.id) == ["queued"])
+    #expect(sections.waitingHost.map(\.id) == ["away"])
+    #expect(sections.todayDone.map(\.id) == ["done"])
+    // The question is in the job's own request, which leads to the chat that asks it.
+    #expect(sections.needsYou.first?.state.request?.id == "req-asks")
+  }
+
   @Test func endedHandoffTellsWhyItEnded() throws {
     let completed = handoffState(
       .completed, try handoffRequest("req-1", "delivered"), try handoffRequest("req-2", "failed", updatedAt: 9))
