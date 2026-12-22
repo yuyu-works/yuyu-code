@@ -4,6 +4,7 @@ import type { SessionComputerUseState } from './ComputerUseState';
 import type { HostSignal } from '../protocol/HostLink';
 import type { HostRelayRoutePreference } from '../protocol/ProtocolTypes';
 import { YUYU_BRANCH_PREFIX } from '../yuyu/YuyuBrand';
+import type { ExtensionChangeEntry } from './ExtensionChangeModels';
 import type { BotChangeEntry, BotDispatchEntry, BotHandoffEntry, BotSessionRef } from './BotModels';
 import type {
   BotChannelReplyEntry,
@@ -675,7 +676,7 @@ export interface FromBotInfo {
 
 export type ThreadEntryKind = 'user' | 'assistant' | 'thought' | 'tool' | 'permission' | 'question' | 'elicitation' | 'plan' |
   'notice' | 'compaction' | 'turn_end' | 'subagent' | 'memory' | 'device_access' | 'project_mcp' | 'project_hooks' |
-  'mcp_change' | 'host_request' | 'control_ask' | 'control_note' | 'settings_change' | 'surface_access' |
+  'mcp_change' | 'extension_change' | 'host_request' | 'control_ask' | 'control_note' | 'settings_change' | 'surface_access' |
   'problem_report' | 'market_publish' | 'plugin_denial' | 'genui' | 'takeover' | 'diff' | 'changes' |
   'artifact' | 'git' | 'session_message' | 'ref' | 'remote_delegation' | 'file_access' | 'decision' | 'swarm_receipt' |
   'bot_dispatch' | 'bot_handoff' | 'bot_change' | 'bot_receipt' | 'bot_delivery' | 'bot_notice' | 'bot_event' |
@@ -750,6 +751,7 @@ export interface ThreadEntry {
   projectMcp?: ProjectMcpEntry;
   projectHooks?: ProjectHooksEntry;
   mcpChange?: McpChangeEntry;
+  extensionChange?: ExtensionChangeEntry;
   hostRequest?: HostRequestEntry;
   memoryWrite?: MemoryWriteEntry;
   controlAsk?: ControlAskEntry;

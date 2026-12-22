@@ -88,7 +88,11 @@ import { isFullAccessMode, modeIconOf } from './ModeMenuCard';
 import type { ComposerCardKind, ComposerGeometry } from './NewSessionComposer';
 import { TurnDots } from './TurnDots';
 import { ThemeBackgroundLayer } from './ThemeBackgroundLayer';
+import { SlowConnectionPill } from './SlowConnectionBanner';
+import { showAppToast } from './ToastOverlay';
 import { UsageFormat } from './UsageFormat';
+import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
+import { pendingErrorMessage, slowConnectionShortText } from '../yuyu/YuyuPendingText';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 
 const TRAY_PADDING_VP: number = 8;
@@ -207,6 +211,7 @@ export struct ComposerBar {
   @Prop officialDisabled: boolean = false;
   @Prop hasUsableProvider: boolean = false;
   @Prop reduceMotion: boolean = false;
+  @Prop slowHost: boolean = false;
   @State submitting: boolean = false;
   @State editorFocused: boolean = false;
   @State pendingRefs: ContentRefItem[] = [];
@@ -214,7 +219,7 @@ export struct ComposerBar {
   @State cacheNow: number = Date.now();
   @State dismissedCacheExpiry: number = -1;
   @State activeMentionQuery: MentionQuery | null = null;
-  @State rewindingPutBack: boolean = false;
+  @State private pendingRev: number = 0;
 
   onDraft: (text: string) => void = () => {};
   onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[], fromDraft?: boolean) => Promise<boolean> = async () => false;
@@ -223,15 +228,15 @@ export struct ComposerBar {
   onToggleSwitchSummarize: () => void = () => {};
   agentNameFor: (agentId: string) => string = (id: string): string => id;
   onPutBack: () => Promise<void> = async () => {};
-  onStop: () => Promise<void> = async () => {};
-  onQueue: (item: QueuedMessage, action: 'sendNow' | 'edit' | 'remove') => Promise<void> = async () => {};
+  onStop: () => Promise<boolean> = async () => false;
+  onQueue: (item: QueuedMessage, action: 'sendNow' | 'edit' | 'remove') => Promise<boolean> = async () => false;
   onMoveQueued: (itemId: string, beforeItemId: string | null) => Promise<QueueMoveOutcome> = async () => 'unchanged';
   onRemoveHeld: (id: string) => void = () => {};
   onRemoveAttachment: (key: string) => void = () => {};
   onAttachProjectFile: (path: string) => Promise<void> = async () => {};
   onMentionQueryChange: (query: string | null) => void = () => {};
   onPasteAttachment: (text: string) => boolean = () => false;
-  onResume: () => Promise<void> = async () => {};
+  onResume: () => Promise<boolean> = async () => false;
   onCardToggle: (kind: ComposerCardKind) => void = () => {};
   onOpenInfo: () => void = () => {};
   @Prop suppressLimitTab: boolean = false;
@@ -247,6 +252,9 @@ export struct ComposerBar {
   private suggestionTouch?: SuggestionTouch;
   private cacheTimer: number = -1;
   private lastSessionId: string = '';
+  private pending: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingRev++;
+  });
 
   aboutToAppear(): void {
     this.lastSessionId = this.session.id;
@@ -259,12 +267,54 @@ export struct ComposerBar {
   aboutToDisappear(): void {
     clearInterval(this.cacheTimer);
     this.cacheTimer = -1;
+    this.pending.dispose();
+  }
+
+  private isPendingAction(key: string): boolean {
+    const _rev = this.pendingRev;
+    void _rev;
+    return this.pending.isPending(key);
+  }
+
+  private isSpinningAction(key: string): boolean {
+    const _rev = this.pendingRev;
+    void _rev;
+    return this.pending.isShowingSpinner(key);
+  }
+
+  private isStopPending(): boolean {
+    const _rev = this.pendingRev;
+    void _rev;
+    return this.pending.isGroupPending('stop');
+  }
+
+  private isStopSpinning(): boolean {
+    const _rev = this.pendingRev;
+    void _rev;
+    return this.pending.isShowingSpinner('stop') || this.pending.isShowingSpinner('primary-stop');
+  }
+
+  private isPrimaryBusy(): boolean {
+    return this.draft.handingOver || this.isPrimaryPending();
+  }
+
+  private isPrimaryPending(): boolean {
+    const _rev = this.pendingRev;
+    void _rev;
+    return this.submitting || this.pending.isPending('primary') || this.pending.isPending('primary-stop');
+  }
+
+  private isPrimarySpinning(): boolean {
+    const _rev = this.pendingRev;
+    void _rev;
+    return this.pending.isShowingSpinner('primary') || this.pending.isShowingSpinner('primary-stop');
   }
 
   private syncSessionReset(): void {
     if (this.lastSessionId !== this.session.id) {
       this.lastSessionId = this.session.id;
       this.suggestionState.reset();
+      this.pending.reset();
       this.pendingRefs = [];
       this.activeMentionQuery = null;
       this.dismissedCacheExpiry = -1;
@@ -299,11 +349,11 @@ export struct ComposerBar {
       this.status(),
       waitingPermission(this.thread.entries),
       this.hasContent(),
-      this.canSend && attachmentsReady(this.items) && !this.submitting && !this.draft.handingOver,
+      this.canSend && attachmentsReady(this.items) && !this.isPrimaryBusy(),
       this.online,
       this.thread.queuedMessages,
       this.thread.queuePaused === true,
-      this.submitting || this.draft.handingOver || this.queuedSend.length > 0,
+      this.isPrimaryBusy() || this.queuedSend.length > 0,
       this.runningSendMode,
       this.supportsSteering,
       this.thread.waitingBackground === true,
@@ -334,7 +384,7 @@ export struct ComposerBar {
       hasAttachments: this.items.length > 0 || this.pendingRefs.length > 0,
       isPickerOpen: this.openCard !== 'none',
     };
-    if (this.thread.heldOutside === true || this.submitting) return undefined;
+    if (this.thread.heldOutside === true || this.isPrimaryBusy()) return undefined;
     return canDisplaySuggestion(visInput) ? visibleText : undefined;
   }
 
@@ -358,7 +408,7 @@ export struct ComposerBar {
 
   private async sendSuggestionNow(): Promise<void> {
     const raw = this.rawSuggestion();
-    if (raw === undefined || this.submitting || this.draft.handingOver) return;
+    if (raw === undefined || this.draft.handingOver || this.isPrimaryPending()) return;
     const accepted = acceptedSuggestionText(raw);
     if (accepted === null || accepted.length === 0) return;
     const holdToken: SuggestionHoldToken = this.suggestionState.beginSend(raw);
@@ -427,7 +477,7 @@ export struct ComposerBar {
         false,
         false,
       );
-      if (action === 'submit' && !this.submitting && !this.draft.handingOver) {
+      if (action === 'submit' && !this.isPrimaryBusy()) {
         void this.submit();
       }
     }
@@ -560,85 +610,123 @@ export struct ComposerBar {
     return copy.reply;
   }
 
+  private handleSeparateStop(): void {
+    if (!this.controls().stopEnabled || this.isStopPending()) return;
+    void this.pending.run(
+      'stop',
+      async (): Promise<void> => {
+        const ok = await this.onStop();
+        if (!ok) throw new Error('action_failed');
+      },
+      {
+        groupKey: 'stop',
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.strings.language), '', undefined, 'alert', 3.0);
+        },
+      },
+    );
+  }
+
   private async submit(): Promise<void> {
-    if (this.submitting || this.draft.handingOver) return;
+    if (this.isPrimaryBusy()) return;
     if (this.switchWaits()) {
       if (!this.canSubmitSwitch()) return;
-      const hadText = this.draft.text.trim().length > 0;
-      const prevHeld = this.draft.held.length;
-      const refsToSend = this.pendingRefs.slice();
-      this.pendingRefs = [];
-      this.submitting = true;
-      try {
-        const ok = await this.onSwitchAgentSend(this.draft.text, refsToSend);
-        if (!ok && refsToSend.length > 0 && this.draft.held.length <= prevHeld &&
-          (!hadText || this.draft.text.trim().length > 0)) {
-          this.pendingRefs = refsToSend.concat(this.pendingRefs);
-        }
-      } finally {
-        this.submitting = false;
-      }
+      await this.sendTrackedDraft('switch');
       return;
     }
     const control = this.controls();
     if (!control.enabled) return;
-    const refsToSend = this.pendingRefs.slice();
-    this.submitting = true;
-    try {
-      if (control.action === 'stop') {
-        await this.onStop();
-      } else if (control.action === 'sendQueued' && control.item !== undefined) {
-        await this.onQueue(control.item, 'sendNow');
-      } else {
-        const hadText = this.draft.text.trim().length > 0;
-        const prevHeld = this.draft.held.length;
-        this.pendingRefs = [];
-        if (this.shouldShowExpiredCachePop() && this.summarizeBeforeColdSend && this.online) {
-          this.summarizeBeforeColdSend = false;
-          try {
-            await this.onCompactBeforeSend();
-          } catch { /* Continue sending user prompt even if compact fails. */ }
-        }
-        const sendMode: 'send' | 'now' | 'deny' =
-          control.action === 'deny' ? 'deny' : control.action === 'steer' ? 'now' : 'send';
-        const ok = await this.onSend(this.draft.text, sendMode, refsToSend, true);
-        if (!ok && refsToSend.length > 0 && this.draft.held.length <= prevHeld &&
-          (!hadText || this.draft.text.trim().length > 0)) {
-          this.pendingRefs = refsToSend.concat(this.pendingRefs);
-        }
-      }
-    } finally {
-      this.submitting = false;
+    if (control.action === 'stop') {
+      await this.pending.run(
+        'primary-stop',
+        async (): Promise<void> => {
+          const ok = await this.onStop();
+          if (!ok) throw new Error('action_failed');
+        },
+        {
+          groupKey: 'stop',
+          onError: (err: Error, timedOut: boolean): void => {
+            showAppToast(pendingErrorMessage(err, timedOut, this.strings.language), '', undefined, 'alert', 3.0);
+          },
+        },
+      );
+      return;
     }
+    if (control.action === 'sendQueued' && control.item !== undefined) {
+      const item = control.item;
+      await this.pending.run(
+        'primary',
+        async (): Promise<void> => {
+          const ok = await this.onQueue(item, 'sendNow');
+          if (!ok) throw new Error('action_failed');
+        },
+        {
+          onError: (err: Error, timedOut: boolean): void => {
+            showAppToast(pendingErrorMessage(err, timedOut, this.strings.language), '', undefined, 'alert', 3.0);
+          },
+        },
+      );
+      return;
+    }
+    const sendMode: 'send' | 'now' | 'deny' =
+      control.action === 'deny' ? 'deny' : control.action === 'steer' ? 'now' : 'send';
+    await this.sendTrackedDraft(sendMode, this.shouldShowExpiredCachePop() && this.summarizeBeforeColdSend && this.online);
   }
 
   private async sendDraft(action: 'send' | 'now'): Promise<void> {
-    if (!this.canSend || this.submitting || this.draft.handingOver || !this.hasContent() || !attachmentsReady(this.items) ||
+    if (!this.canSend || this.isPrimaryBusy() || !this.hasContent() || !attachmentsReady(this.items) ||
       (action === 'now' && !this.online)) return;
+    await this.sendTrackedDraft(action);
+  }
+
+  private async sendTrackedDraft(action: 'send' | 'now' | 'deny' | 'switch', compact: boolean = false): Promise<void> {
     const hadText = this.draft.text.trim().length > 0;
     const prevHeld = this.draft.held.length;
     const refsToSend = this.pendingRefs.slice();
     this.pendingRefs = [];
-    this.submitting = true;
-    try {
-      const ok = await this.onSend(this.draft.text, action, refsToSend, true);
-      if (!ok && refsToSend.length > 0 && this.draft.held.length <= prevHeld &&
-        (!hadText || this.draft.text.trim().length > 0)) {
-        this.pendingRefs = refsToSend.concat(this.pendingRefs);
-      }
-    } finally {
-      this.submitting = false;
-    }
+    await this.pending.run(
+      'primary',
+      async (): Promise<void> => {
+        if (compact) {
+          this.summarizeBeforeColdSend = false;
+          try {
+            await this.onCompactBeforeSend();
+          } catch { /* Continue sending the prompt if compaction fails. */ }
+        }
+        const ok = action === 'switch'
+          ? await this.onSwitchAgentSend(this.draft.text, refsToSend)
+          : await this.onSend(this.draft.text, action, refsToSend, true);
+        if (!ok) {
+          if (refsToSend.length > 0 && this.draft.held.length <= prevHeld &&
+            (!hadText || this.draft.text.trim().length > 0)) {
+            this.pendingRefs = refsToSend.concat(this.pendingRefs);
+          }
+          throw new Error('action_failed');
+        }
+      },
+      {
+        onError: (err: Error, timedOut: boolean): void => {
+          if (timedOut || action === 'switch') {
+            showAppToast(pendingErrorMessage(err, timedOut, this.strings.language), '', undefined, 'alert', 3.0);
+          }
+        },
+      },
+    );
   }
 
-  private async handlePutBack(): Promise<void> {
-    if (this.rewindingPutBack || !this.online) return;
-    this.rewindingPutBack = true;
-    try {
-      await this.onPutBack();
-    } finally {
-      this.rewindingPutBack = false;
-    }
+  private handlePutBack(): void {
+    if (!this.online || this.isPendingAction('putBack')) return;
+    void this.pending.run(
+      'putBack',
+      async (): Promise<void> => {
+        await this.onPutBack();
+      },
+      {
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.strings.language), '', undefined, 'alert', 3.0);
+        },
+      },
+    );
   }
 
   // MARK: Config Chips & Metrics
@@ -750,10 +838,10 @@ export struct ComposerBar {
       MenuItem({ content: this.supportsSteering
         ? sessionStrings(this.strings.language).queueSteerAction
         : sessionStrings(this.strings.language).sendNow })
-        .enabled(this.online && this.canSend && !this.submitting && !this.draft.handingOver && this.hasContent() && attachmentsReady(this.items))
+        .enabled(this.online && this.canSend && !this.isPrimaryBusy() && this.hasContent() && attachmentsReady(this.items))
         .onClick((): void => { void this.sendDraft('now'); });
       MenuItem({ content: this.strings.composerQueue })
-        .enabled(this.canSend && !this.submitting && !this.draft.handingOver && this.hasContent() && attachmentsReady(this.items))
+        .enabled(this.canSend && !this.isPrimaryBusy() && this.hasContent() && attachmentsReady(this.items))
         .onClick((): void => { void this.sendDraft('send'); });
     }
   }
@@ -764,7 +852,7 @@ export struct ComposerBar {
       MenuItem({ content: sessionStrings(this.strings.language).suggestionEditThis })
         .onClick((): void => { this.acceptSuggestion(true); });
       MenuItem({ content: sessionStrings(this.strings.language).suggestionSendNow })
-        .enabled(this.online && this.canSend && !this.submitting && !this.draft.handingOver)
+        .enabled(this.online && this.canSend && !this.isPrimaryBusy())
         .onClick((): void => { void this.sendSuggestionNow(); });
       MenuItem({ content: sessionStrings(this.strings.language).suggestionDismiss })
         .onClick((): void => { this.dismissSuggestion(); });
@@ -1048,15 +1136,16 @@ export struct ComposerBar {
                 .fontSize(scaledFont(12.5, this.textSizeIndex))
                 .fontColor(this.palette.ink2)
                 .layoutWeight(1);
-              if (this.rewindingPutBack) {
-                TurnDots({ phase: 'edit', color: this.palette.control, dotGridSize: 14 });
+              if (this.isSpinningAction('putBack')) {
+                TurnDots({ phase: 'edit', color: this.palette.control, dotGridSize: 14, reduceMotion: this.reduceMotion });
               } else {
                 Text(sessionStrings(this.strings.language).putBackAction)
                   .fontSize(scaledFont(12.5, this.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.control)
+                  .opacity(this.online && !this.isPendingAction('putBack') ? 1 : 0.45)
                   .padding({ left: 8, right: 4, top: 3, bottom: 3 })
-                  .onClick((): void => { void this.handlePutBack(); });
+                  .onClick((): void => this.handlePutBack());
               }
             }
             .width('100%')
@@ -1145,7 +1234,7 @@ export struct ComposerBar {
               .onTouch((event: TouchEvent): void => this.touchEditor(event))
               .onKeyEvent((event: KeyEvent): void => this.handleKeyEvent(event))
               .onSubmit((): void => {
-                if (this.returnToSend && !this.submitting && !this.draft.handingOver) {
+                if (this.returnToSend && !this.isPrimaryBusy()) {
                   void this.submit();
                 }
               })
@@ -1204,21 +1293,31 @@ export struct ComposerBar {
             .justifyContent(FlexAlign.End);
             if (this.controls().separateStop) {
               Row() {
-                YuyuIcon({ icon: 'stop', iconSize: 13, tint: this.palette.ink3 });
+                if (this.isStopSpinning()) {
+                  TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 13, reduceMotion: this.reduceMotion });
+                } else {
+                  YuyuIcon({ icon: 'stop', iconSize: 13, tint: this.palette.ink3 });
+                }
               }
               .width(30)
               .height(34)
               .justifyContent(FlexAlign.Center)
               .accessibilityText(this.strings.composerStop)
-              .opacity(this.controls().stopEnabled ? 1 : 0.45)
-              .onClick((): void => {
-                if (this.controls().stopEnabled) void this.onStop();
-              });
+              .enabled(this.controls().stopEnabled && !this.isStopPending())
+              .opacity(this.controls().stopEnabled ? (this.isStopPending() && !this.isStopSpinning() ? 0.55 : 1) : 0.45)
+              .onClick((): void => this.handleSeparateStop());
             }
             Row() {
               Stack({ alignContent: Alignment.Center }) {
-                if (this.submitting || this.draft.handingOver) {
-                  TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 16 });
+                if (this.isPrimarySpinning() || this.submitting || (this.draft.handingOver && !this.pending.isPending('primary'))) {
+                  TurnDots({
+                    phase: 'chase',
+                    color: (this.controls().enabled || this.canSubmitSwitch()) &&
+                      this.controls().action !== 'stop'
+                      ? this.palette.primaryInk : this.palette.ink3,
+                    dotGridSize: 16,
+                    reduceMotion: this.reduceMotion,
+                  });
                 } else {
                   YuyuIcon({
                     icon: this.controls().action === 'stop' ? 'stop' :
@@ -1240,9 +1339,9 @@ export struct ComposerBar {
               );
             }
             .onClick((): void => {
-              if (!this.submitting && !this.draft.handingOver) void this.submit();
+              if (!this.isPrimaryBusy()) void this.submit();
             })
-            .enabled((this.controls().enabled || this.canSubmitSwitch()) && !this.submitting && !this.draft.handingOver)
+            .enabled((this.controls().enabled || this.canSubmitSwitch()) && !this.isPrimaryBusy())
             .accessibilityText(this.actionLabel())
             .bindContextMenu(this.SendActions, ResponseType.LongPress);
           }
@@ -1311,6 +1410,12 @@ export struct ComposerBar {
                 .fontColor(this.palette.ink3)
                 .maxLines(1)
                 .flexShrink(0);
+            } else if (this.online && this.slowHost) {
+              SlowConnectionPill({
+                label: slowConnectionShortText(this.strings.language),
+                palette: this.palette,
+                textSizeIndex: this.textSizeIndex,
+              });
             } else if (this.hasPlanLimit() || this.hasContext() || this.currentCachePhase() !== null) {
               Row({ space: 8 }) {
                 // Prompt cache tray indicator (warm/ending countdown or cold dot)

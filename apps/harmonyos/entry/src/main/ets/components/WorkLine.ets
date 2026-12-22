@@ -32,6 +32,9 @@ import { YuyuIcon } from './YuyuIcon';
 import { MarkdownText } from './MarkdownText';
 import { ThreadCarriedRefsView } from './ThreadRichCards';
 import { TurnDots } from './TurnDots';
+import { showAppToast } from './ToastOverlay';
+import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
+import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 
 interface TruncatedToolOutput {
   text: string;
@@ -89,6 +92,37 @@ export struct WorkLine {
   onHydrateEntry: (entryId: string) => void = () => {};
   onOpenMedia?: (item: MediaItem) => void;
   onOpenArtifactLink?: (rawUrl: string) => void;
+  @State private pendingRev: number = 0;
+  private pending: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingRev++;
+  });
+
+  private isUndoPending(entryId: string): boolean {
+    const _rev = this.pendingRev;
+    void _rev;
+    return this.pending.isPending(`undo:${entryId}`);
+  }
+
+  private isUndoSpinning(entryId: string): boolean {
+    const _rev = this.pendingRev;
+    void _rev;
+    return this.pending.isShowingSpinner(`undo:${entryId}`);
+  }
+
+  private handleUndoMemory(entryId: string): void {
+    if (!this.online || this.isUndoPending(entryId)) return;
+    void this.pending.run(
+      `undo:${entryId}`,
+      async (): Promise<void> => {
+        await this.onUndoMemory(entryId);
+      },
+      {
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.language), '', undefined, 'alert', 3.0);
+        },
+      },
+    );
+  }
   @State now: number = 0;
   @State private expandedOutputIds: string[] = [];
   private clock: number = -1;
@@ -185,7 +219,10 @@ export struct WorkLine {
   }
 
   aboutToAppear(): void { this.trackActivity(); }
-  aboutToDisappear(): void { clearInterval(this.clock); }
+  aboutToDisappear(): void {
+    clearInterval(this.clock);
+    this.pending.dispose();
+  }
 
   trackActivity(): void {
     clearInterval(this.clock);
@@ -390,12 +427,19 @@ export struct WorkLine {
         (entry.memoryWrite.layer === 'project' || entry.memoryWrite.layer === 'bot') &&
         entry.memoryWrite.status === 'written' &&
         entry.memoryWrite.undo !== undefined && this.online) {
-        Text(requestStrings(this.language).undo)
-          .fontSize(scaledFont(12, this.textSizeIndex))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.control)
-          .padding({ left: 6, right: 2, top: 2, bottom: 2 })
-          .onClick((): void => { void this.onUndoMemory(entry.id); });
+        Row({ space: 4 }) {
+          if (this.isUndoSpinning(entry.id)) {
+            TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 11, reduceMotion: this.store.reduceMotion });
+          }
+          Text(requestStrings(this.language).undo)
+            .fontSize(scaledFont(12, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette.control);
+        }
+        .alignItems(VerticalAlign.Center)
+        .opacity(this.isUndoPending(entry.id) && !this.isUndoSpinning(entry.id) ? 0.5 : 1)
+        .padding({ left: 6, right: 2, top: 2, bottom: 2 })
+        .onClick((): void => this.handleUndoMemory(entry.id));
       }
       if (this.entryTime(entry) !== undefined) {
         Text(`${compact ? '· ' : ''}${stepTime(this.entryTime(entry) ?? 0, this.language === 'zh-CN')}`)

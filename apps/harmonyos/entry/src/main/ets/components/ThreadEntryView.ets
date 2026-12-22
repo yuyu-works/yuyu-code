@@ -23,6 +23,8 @@ import type {
   DecisionEntry,
   DeviceAccessChoice,
   ElicitationFormValue,
+  ExtensionChangeDecision,
+  ExtensionChangeRpcOutcome,
   GenUiStateMap,
   ImageBlobRef,
   MarketPublishDecision,
@@ -74,6 +76,7 @@ import {
 import { ChangesCard } from './ChangesCard';
 import { DecisionThreadCard } from './DecisionCards';
 import { ElicitationCard } from './ElicitationCards';
+import { ExtensionChangeCard } from './ExtensionChangeCards';
 import { MarkdownText } from './MarkdownText';
 import { NoticeCard } from './NoticeCard';
 import { PlanApprovalCard } from './PlanApprovalCard';
@@ -693,6 +696,19 @@ export struct StoreThreadEntryView {
           isDark: this.isDark,
           onAnswer: (entryId: string, decision: ProjectHooksChoice): Promise<void> =>
             this.store.answerProjectHooks(this.sessionId, entryId, decision),
+        });
+      } else if (this.row.entries[0].kind === 'extension_change' && this.row.entries[0].extensionChange !== undefined) {
+        ExtensionChangeCard({
+          entry: this.row.entries[0].extensionChange,
+          online: this.online,
+          answersInDock: this.answersInDock,
+          dismissed: this.store.isExtensionChangeDismissed(this.sessionId, this.row.entries[0].extensionChange.id),
+          palette: this.palette,
+          lang: this.strings.language,
+          textSizeIndex: this.textSizeIndex,
+          isDark: this.isDark,
+          onAnswer: (entryId: string, decision: ExtensionChangeDecision): Promise<ExtensionChangeRpcOutcome> =>
+            this.store.answerExtensionChange(this.sessionId, entryId, decision),
         });
       } else if (this.row.entries[0].kind === 'mcp_change' && this.row.entries[0].mcpChange !== undefined) {
         McpChangeCard({

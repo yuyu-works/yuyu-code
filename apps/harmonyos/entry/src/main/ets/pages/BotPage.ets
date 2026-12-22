@@ -54,8 +54,11 @@ import { BotQuickDispatchSheet } from '../components/BotQuickDispatchSheet';
 import { BotTaskDetailSheet } from '../components/BotTasksView';
 import { BotPausedCallsSheet } from '../components/BotV2Parts';
 import { YuyuIcon } from '../components/YuyuIcon';
+import { SlowConnectionBanner } from '../components/SlowConnectionBanner';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
+import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 
 let botHubScreenSeq: number = 0;
 
@@ -86,16 +89,18 @@ export struct BotPage {
   @State memoryEntries: MemoryEntry[] = [];
   @State space: BotSpaceList = emptyBotSpaceList('');
   @State spaceLoaded: boolean = false;
-  @State creatingChat: boolean = false;
+  @State private pendingTick: number = 0;
   @State pausedCallsOpen: boolean = false;
   @State quickDispatchOpen: boolean = false;
   @State archivedSheetOpen: boolean = false;
   @State inspectingRequest: BotRequest | null = null;
   @State renamingChat: BotChat | null = null;
   @State renameDraft: string = '';
-  @State busyAction: boolean = false;
   private screenId: string = '';
   private scroller: ListScroller = new ListScroller();
+  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingTick++;
+  });
 
   aboutToAppear(): void {
     botHubScreenSeq += 1;
@@ -104,9 +109,50 @@ export struct BotPage {
   }
 
   aboutToDisappear(): void {
+    this.pendingActions.dispose();
     if (this.screenId.length > 0) {
       this.store.botDisappear(this.hostId, this.screenId);
     }
+  }
+
+  private isCreatingChat(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending('new_chat');
+  }
+
+  private isPauseBusy(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending('pause');
+  }
+
+  private isActionBusy(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending('bot_chat_action');
+  }
+
+  private isSpinning(key: string): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isShowingSpinner(key);
+  }
+
+  private async setPaused(paused: boolean, source: string): Promise<void> {
+    if (!this.hostOnline()) return;
+    await this.pendingActions.run(
+      `pause:${source}`,
+      async (): Promise<void> => {
+        await this.store.setBotPaused(this.hostId, this.botId, paused);
+      },
+      {
+        groupKey: 'pause',
+        onError: (err: Error, timedOut: boolean): void => {
+          this.store.showToast(pendingErrorMessage(err, timedOut, this.lang()), '', undefined, 'alert');
+        },
+      },
+    );
   }
 
   onBotTargetChanged(): void {
@@ -292,67 +338,83 @@ export struct BotPage {
     return sess !== undefined && sess.unread;
   }
 
-  private async startNewChat(): Promise<void> {
-    if (!this.hostOnline() || this.creatingChat) return;
-    this.creatingChat = true;
-    try {
-      const res = await this.store.newBotChat(this.hostId, this.botId);
-      this.onOpenChat(this.hostId, this.botId, res.chatId);
-    } catch (error) {
-      this.store.showToast((error as Error).message, '', undefined, 'alert');
-    } finally {
-      this.creatingChat = false;
-    }
+  private async startNewChat(source: string = 'bar'): Promise<void> {
+    if (!this.hostOnline()) return;
+    await this.pendingActions.run(
+      `new_chat:${source}`,
+      async (): Promise<void> => {
+        const res = await this.store.newBotChat(this.hostId, this.botId);
+        this.onOpenChat(this.hostId, this.botId, res.chatId);
+      },
+      {
+        groupKey: 'new_chat',
+        onError: (err: Error, timedOut: boolean): void => {
+          this.store.showToast(pendingErrorMessage(err, timedOut, this.lang()), '', undefined, 'alert');
+        },
+      },
+    );
   }
 
   private async archiveChat(bot: BotView, chat: BotChat): Promise<void> {
-    if (!this.hostOnline() || this.busyAction) return;
+    if (!this.hostOnline()) return;
     const wasDefault = isBotDefaultChat(bot, chat);
     const title = botChatDisplayTitle(chat, this.sessionForChat(chat)?.title, this.lang());
-    this.busyAction = true;
-    try {
-      const updated = await this.store.archiveBotChat(this.hostId, this.botId, chat.id);
-      const s = botV2Strings(this.lang());
-      const nextDefault = defaultBotChat(updated);
-      const msg = (wasDefault && nextDefault !== undefined && nextDefault.id !== chat.id)
-        ? s.archivedDefaultToast
-            .replace('{title}', title)
-            .replace('{next}', botChatDisplayTitle(nextDefault, this.sessionForChat(nextDefault)?.title, this.lang()))
-        : s.archivedToast.replace('{title}', title);
-      this.store.showToast(msg, s.undo, (): void => {
-        void this.store.restoreBotChat(this.hostId, this.botId, chat.id).catch(() => {});
-      }, 'archive');
-    } catch (error) {
-      this.store.showToast((error as Error).message, '', undefined, 'alert');
-    } finally {
-      this.busyAction = false;
-    }
+    await this.pendingActions.run(
+      `archive:${chat.id}`,
+      async (): Promise<void> => {
+        const updated = await this.store.archiveBotChat(this.hostId, this.botId, chat.id);
+        const s = botV2Strings(this.lang());
+        const nextDefault = defaultBotChat(updated);
+        const msg = (wasDefault && nextDefault !== undefined && nextDefault.id !== chat.id)
+          ? s.archivedDefaultToast
+              .replace('{title}', title)
+              .replace('{next}', botChatDisplayTitle(nextDefault, this.sessionForChat(nextDefault)?.title, this.lang()))
+          : s.archivedToast.replace('{title}', title);
+        this.store.showToast(msg, s.undo, (): void => {
+          void this.store.restoreBotChat(this.hostId, this.botId, chat.id).catch(() => {});
+        }, 'archive');
+      },
+      {
+        groupKey: 'bot_chat_action',
+        onError: (err: Error, timedOut: boolean): void => {
+          this.store.showToast(pendingErrorMessage(err, timedOut, this.lang()), '', undefined, 'alert');
+        },
+      },
+    );
   }
 
   private async restoreChat(chat: BotChat): Promise<void> {
-    if (!this.hostOnline() || this.busyAction) return;
-    this.busyAction = true;
-    try {
-      await this.store.restoreBotChat(this.hostId, this.botId, chat.id);
-    } catch (error) {
-      this.store.showToast((error as Error).message, '', undefined, 'alert');
-    } finally {
-      this.busyAction = false;
-    }
+    if (!this.hostOnline()) return;
+    await this.pendingActions.run(
+      `restore:${chat.id}`,
+      async (): Promise<void> => {
+        await this.store.restoreBotChat(this.hostId, this.botId, chat.id);
+      },
+      {
+        groupKey: 'bot_chat_action',
+        onError: (err: Error, timedOut: boolean): void => {
+          this.store.showToast(pendingErrorMessage(err, timedOut, this.lang()), '', undefined, 'alert');
+        },
+      },
+    );
   }
 
   private async setAsDefault(bot: BotView, chat: BotChat): Promise<void> {
-    if (!this.hostOnline() || this.busyAction) return;
-    this.busyAction = true;
+    if (!this.hostOnline()) return;
     const title = botChatDisplayTitle(chat, this.sessionForChat(chat)?.title, this.lang());
-    try {
-      await this.store.setBotDefaultChat(this.hostId, this.botId, chat.id);
-      this.store.showToast(botV2Strings(this.lang()).nowDefaultChatToast.replace('{title}', title), '', undefined, 'star-filled');
-    } catch (error) {
-      this.store.showToast((error as Error).message, '', undefined, 'alert');
-    } finally {
-      this.busyAction = false;
-    }
+    await this.pendingActions.run(
+      `default:${chat.id}`,
+      async (): Promise<void> => {
+        await this.store.setBotDefaultChat(this.hostId, this.botId, chat.id);
+        this.store.showToast(botV2Strings(this.lang()).nowDefaultChatToast.replace('{title}', title), '', undefined, 'star-filled');
+      },
+      {
+        groupKey: 'bot_chat_action',
+        onError: (err: Error, timedOut: boolean): void => {
+          this.store.showToast(pendingErrorMessage(err, timedOut, this.lang()), '', undefined, 'alert');
+        },
+      },
+    );
   }
 
   private confirmDeleteChat(bot: BotView, chat: BotChat): void {
@@ -371,40 +433,48 @@ export struct BotPage {
   }
 
   private async performDeleteChat(bot: BotView, chat: BotChat): Promise<void> {
-    if (!this.hostOnline() || this.busyAction) return;
+    if (!this.hostOnline()) return;
     const wasDefault = isBotDefaultChat(bot, chat);
     const title = botChatDisplayTitle(chat, this.sessionForChat(chat)?.title, this.lang());
-    this.busyAction = true;
-    try {
-      const updated = await this.store.deleteBotChat(this.hostId, this.botId, chat.id);
-      const s = botV2Strings(this.lang());
-      const nextDefault = defaultBotChat(updated);
-      const msg = (wasDefault && nextDefault !== undefined && nextDefault.id !== chat.id)
-        ? s.deletedDefaultToast
-            .replace('{title}', title)
-            .replace('{next}', botChatDisplayTitle(nextDefault, this.sessionForChat(nextDefault)?.title, this.lang()))
-        : s.deletedToast.replace('{title}', title);
-      this.store.showToast(msg, '', undefined, 'trash');
-    } catch (error) {
-      this.store.showToast((error as Error).message, '', undefined, 'alert');
-    } finally {
-      this.busyAction = false;
-    }
+    await this.pendingActions.run(
+      `delete:${chat.id}`,
+      async (): Promise<void> => {
+        const updated = await this.store.deleteBotChat(this.hostId, this.botId, chat.id);
+        const s = botV2Strings(this.lang());
+        const nextDefault = defaultBotChat(updated);
+        const msg = (wasDefault && nextDefault !== undefined && nextDefault.id !== chat.id)
+          ? s.deletedDefaultToast
+              .replace('{title}', title)
+              .replace('{next}', botChatDisplayTitle(nextDefault, this.sessionForChat(nextDefault)?.title, this.lang()))
+          : s.deletedToast.replace('{title}', title);
+        this.store.showToast(msg, '', undefined, 'trash');
+      },
+      {
+        groupKey: 'bot_chat_action',
+        onError: (err: Error, timedOut: boolean): void => {
+          this.store.showToast(pendingErrorMessage(err, timedOut, this.lang()), '', undefined, 'alert');
+        },
+      },
+    );
   }
 
   private async submitRename(): Promise<void> {
     const chat = this.renamingChat;
     const trimmed = this.renameDraft.trim();
-    if (chat === null || trimmed.length === 0 || !this.hostOnline() || this.busyAction) return;
-    this.busyAction = true;
-    try {
-      await this.store.renameBotChat(this.hostId, this.botId, chat.id, trimmed);
-      this.renamingChat = null;
-    } catch (error) {
-      this.store.showToast((error as Error).message, '', undefined, 'alert');
-    } finally {
-      this.busyAction = false;
-    }
+    if (chat === null || trimmed.length === 0 || !this.hostOnline()) return;
+    await this.pendingActions.run(
+      'chat:rename',
+      async (): Promise<void> => {
+        await this.store.renameBotChat(this.hostId, this.botId, chat.id, trimmed);
+        this.renamingChat = null;
+      },
+      {
+        groupKey: 'bot_chat_action',
+        onError: (err: Error, timedOut: boolean): void => {
+          this.store.showToast(pendingErrorMessage(err, timedOut, this.lang()), '', undefined, 'alert');
+        },
+      },
+    );
   }
 
   @Builder
@@ -422,10 +492,10 @@ export struct BotPage {
             ? botV2Strings(this.lang()).resumeNamedBot.replace('{name}', this.liveBot()!.name)
             : botV2Strings(this.lang()).pauseNamedBot.replace('{name}', this.liveBot()?.name ?? ''),
         })
-          .enabled(this.hostOnline())
+          .enabled(this.hostOnline() && !this.isPauseBusy())
           .onClick((): void => {
             const b = this.liveBot();
-            if (b !== undefined) void this.store.setBotPaused(this.hostId, b.id, !b.paused).catch(() => {});
+            if (b !== undefined) void this.setPaused(!b.paused, 'menu');
           });
       }
     }
@@ -632,16 +702,27 @@ export struct BotPage {
             .fontColor(this.palette.ink2)
             .maxLines(2)
             .layoutWeight(1);
-          Text(botStrings(this.lang()).resume)
-            .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.primaryInk)
-            .padding({ left: 11, right: 11, top: 6, bottom: 6 })
-            .backgroundColor(this.palette.primaryBg)
-            .borderRadius(999)
-            .onClick((): void => {
-              void this.store.setBotPaused(this.hostId, bot.id, false).catch(() => {});
-            });
+          Row({ space: 5 }) {
+            if (this.isSpinning('pause:bar')) {
+              TurnDots({
+                phase: 'chase',
+                color: this.palette.primaryInk,
+                dotGridSize: 12,
+                reduceMotion: this.store.reduceMotion,
+              });
+            }
+            Text(botStrings(this.lang()).resume)
+              .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.primaryInk);
+          }
+          .padding({ left: 11, right: 11, top: 6, bottom: 6 })
+          .backgroundColor(this.palette.primaryBg)
+          .borderRadius(999)
+          .opacity(!this.isPauseBusy() ? 1 : 0.6)
+          .onClick((): void => {
+            if (!this.isPauseBusy()) void this.setPaused(false, 'bar');
+          });
         }
         .width('100%')
         .padding({ left: 14, right: 12, top: 10, bottom: 10 })
@@ -657,7 +738,7 @@ export struct BotPage {
       } else {
         Row({ space: 10 }) {
           Stack({ alignContent: Alignment.Center }) {
-            if (this.creatingChat) {
+            if (this.isSpinning('new_chat:bar')) {
               TurnDots({
                 phase: 'chase',
                 color: this.palette.primaryInk,
@@ -702,8 +783,8 @@ export struct BotPage {
         })
         .border({ width: 0.5, color: this.glassBorder() })
         .shadow({ radius: 16, color: this.isDark ? '#44000000' : '#1A000000', offsetY: 5 })
-        .opacity(!this.creatingChat ? 1 : 0.6)
-        .onClick((): void => { void this.startNewChat(); });
+        .opacity(!this.isCreatingChat() ? 1 : 0.6)
+        .onClick((): void => { void this.startNewChat('bar'); });
       }
     }
     .width('100%')
@@ -749,15 +830,27 @@ export struct BotPage {
               .borderRadius(12)
               .onClick((): void => { this.renamingChat = null; });
 
-            Button(botV2Strings(this.lang()).save, { type: ButtonType.Normal })
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 6 }) {
+                if (this.isSpinning('chat:rename')) {
+                  TurnDots({
+                    phase: 'chase',
+                    color: this.palette.primaryInk,
+                    dotGridSize: 13,
+                    reduceMotion: this.store.reduceMotion,
+                  });
+                }
+                Text(botV2Strings(this.lang()).save)
+                  .fontSize(scaledFont(14, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.primaryInk);
+              }
+            }
               .layoutWeight(1)
               .height(40)
-              .fontSize(scaledFont(14, this.store.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.primaryInk)
               .backgroundColor(this.palette.primaryBg)
               .borderRadius(12)
-              .enabled(this.renameDraft.trim().length > 0 && !this.busyAction)
+              .enabled(this.renameDraft.trim().length > 0 && !this.isActionBusy())
               .onClick((): void => { void this.submitRename(); });
           }
           .width('100%');
@@ -964,23 +1057,44 @@ export struct BotPage {
                   .layoutWeight(1)
                   .alignItems(HorizontalAlign.Start);
 
-                  Text(botStrings(this.lang()).resume)
-                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.primaryInk)
-                    .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                    .backgroundColor(this.palette.primaryBg)
-                    .borderRadius(999)
-                    .opacity(this.hostOnline() ? 1 : 0.45)
-                    .onClick((): void => {
-                      if (this.hostOnline()) void this.store.setBotPaused(this.hostId, this.botId, false).catch(() => {});
-                    });
+                  Row({ space: 5 }) {
+                    if (this.isSpinning('pause:banner')) {
+                      TurnDots({
+                        phase: 'chase',
+                        color: this.palette.primaryInk,
+                        dotGridSize: 12,
+                        reduceMotion: this.store.reduceMotion,
+                      });
+                    }
+                    Text(botStrings(this.lang()).resume)
+                      .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.primaryInk);
+                  }
+                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                  .backgroundColor(this.palette.primaryBg)
+                  .borderRadius(999)
+                  .opacity(this.hostOnline() && !this.isPauseBusy() ? 1 : 0.45)
+                  .onClick((): void => {
+                    if (this.hostOnline() && !this.isPauseBusy()) void this.setPaused(false, 'banner');
+                  });
                 }
                 .width('100%')
                 .padding(12)
                 .backgroundColor(this.palette.warningTint)
                 .borderRadius(14)
                 .alignItems(VerticalAlign.Center);
+              }
+            }
+
+            if (this.hostOnline() && this.store.isHostSlow(this.hostId)) {
+              ListItem() {
+                SlowConnectionBanner({
+                  notice: this.store.slowNoticeForHost(this.hostId, this.lang()),
+                  palette: this.palette,
+                  textSizeIndex: this.store.textSizeIndex,
+                  reduceMotion: this.store.reduceMotion,
+                });
               }
             }
 
@@ -1038,13 +1152,23 @@ export struct BotPage {
 
                 if (this.hostOnline() && !this.liveBot()!.paused) {
                   Row({ space: 3 }) {
-                    YuyuIcon({ icon: 'plus', iconSize: 12, tint: this.palette.control });
+                    if (this.isSpinning('new_chat:header')) {
+                      TurnDots({
+                        phase: 'chase',
+                        color: this.palette.control,
+                        dotGridSize: 11,
+                        reduceMotion: this.store.reduceMotion,
+                      });
+                    } else {
+                      YuyuIcon({ icon: 'plus', iconSize: 12, tint: this.palette.control });
+                    }
                     Text(botV2Strings(this.lang()).newChat)
                       .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette.control);
                   }
-                  .onClick((): void => { void this.startNewChat(); });
+                  .opacity(!this.isCreatingChat() ? 1 : 0.5)
+                  .onClick((): void => { void this.startNewChat('header'); });
                 }
               }
               .width('100%')

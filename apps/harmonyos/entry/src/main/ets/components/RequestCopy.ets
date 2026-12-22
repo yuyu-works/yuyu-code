@@ -23,6 +23,7 @@ import { requestStrings } from '../theme/RequestStrings';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { routineChangeActionHeading, routineCopy } from '../theme/RoutineStrings';
 import { sshAccessSubtitle, sshExecHeading, sshSessionStrings } from '../theme/SshSessionStrings';
+import { extensionChangeHeadline, extensionChangeInboxKindLabel } from '../yuyu/YuyuExtensionChangeText';
 
 /** Concise one-line headline describing an OpenRequest (for RequestBar & project waiting rows). */
 export function openRequestHeadline(
@@ -106,6 +107,10 @@ export function openRequestHeadline(
       const e = req.entry?.projectMcp;
       if (e === undefined) return '';
       return projectMcpIsWhole(e) ? s.projectSettingsTitle : s.projectMcpTitle.replace('{n}', String(e.servers.length));
+    }
+    case 'extension_change': {
+      const e = req.entry?.extensionChange;
+      return e !== undefined ? extensionChangeHeadline(e, lang) : '';
     }
     case 'mcp_change': {
       const e = req.entry?.mcpChange;
@@ -387,6 +392,8 @@ export function inboxRequestKindInfo(item: NeedItem, lang: AppLanguage): InboxRe
       return { label: s.kindBot, destructive: false };
     case 'routine_change':
       return { label: s.kindRoutine, destructive: false };
+    case 'extension_change':
+      return { label: extensionChangeInboxKindLabel(lang), destructive: false };
     case 'publish':
       return { label: s.kindPublish, destructive: false };
     case 'report':
