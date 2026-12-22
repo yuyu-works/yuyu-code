@@ -187,15 +187,15 @@ struct OverviewButton: View {
   }
 }
 
-/// The computer scope (`.scope`): a glass capsule that says All, or the chosen computer's mark,
-/// name and state. It filters every tab. A tap opens the sheet of
+/// The computer scope (`.scope`): a glass capsule that says All, the company server in use, or the
+/// chosen computer's mark, name and state. It filters every tab. A tap opens the sheet of
 /// computers; a long press opens the system menu, where a finger slides onto a computer.
 struct ComputerScope: View {
   /// Compact sizing for narrow split sidebars (`304pt` / `280pt`) so a selected computer name
   /// stays generously readable and truncates cleanly instead of overflowing the top bar.
   var compact: Bool = false
   @Environment(AppModel.self) private var app
-  @State private var picking = false
+  @Environment(\.dynamicTypeSize) private var textSize
 
   var body: some View {
     Menu {
@@ -203,19 +203,23 @@ struct ComputerScope: View {
     } label: {
       label
     } primaryAction: {
-      picking = true
+      app.pickingComputer = true
     }
     .menuOrder(.fixed)
     .menuIndicator(.hidden)
     .buttonStyle(.plain)
     .tint(Palette.ink)
-    .sheet(isPresented: $picking) { ComputerPickerSheet() }
     .accessibilityLabel(Text("Computers"))
-    .accessibilityValue(shown.map { Text(verbatim: $0.displayName) } ?? Text("All computers"))
+    .accessibilityValue((shown?.displayName ?? server).map { Text(verbatim: $0) } ?? Text("All computers"))
   }
 
   /// The computer the capsule names: the chosen one, nil while All is.
   private var shown: HostModel? { app.hostFilter.flatMap(app.host) }
+
+  /// The company server in use, named while no computer is.
+  private var server: String? { app.activeInstance.isPrivate ? app.activeInstance.displayTitle : nil }
+
+  private var font: Font { Typography.scaled(compact ? 14 : 15, .medium, relativeTo: .subheadline) }
 
   private var label: some View {
     let host = shown
@@ -231,6 +235,16 @@ struct ComputerScope: View {
         ComputerDot(host: host, size: compact ? 7 : 8)
           .padding(.horizontal, compact ? 1 : 3)
           .fixedSize()
+      } else if let server {
+        Image(icon: .serverStack)
+          .font(Typography.icon(compact ? 15 : 16.5))
+          .fixedSize()
+        // Not grown with the largest text sizes, where nothing but an ellipsis would be left of it.
+        Text(verbatim: server)
+          .font(textSize.isAccessibilitySize ? .system(size: compact ? 14 : 15, weight: .medium) : font)
+          .lineLimit(1)
+          .truncationMode(.tail)
+          .layoutPriority(-1)
       } else {
         Image(icon: .layers)
           .font(Typography.icon(compact ? 15.5 : 17))
@@ -244,7 +258,7 @@ struct ComputerScope: View {
         .foregroundStyle(Palette.ink3)
         .fixedSize()
     }
-    .font(Typography.scaled(compact ? 14 : 15, .medium, relativeTo: .subheadline))
+    .font(font)
     .foregroundStyle(Palette.ink)
     .padding(.leading, compact ? 8 : 10)
     .padding(.trailing, compact ? 9 : 12)

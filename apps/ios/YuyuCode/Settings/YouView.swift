@@ -5,18 +5,19 @@ import YuyuKit
 
 /// The pages under You, each a route so You, Search and a gallery reach them the same way.
 enum YouPage: Hashable {
-  case account, servers, addCompanyServer, name, notifications, lock, input, voice, appearance, appIcon, storage,
-    connection, help, whatsNew, about, acknowledgements
-  #if DEBUG
-    case galleryCompanyReview, galleryCompanyReviewMembers, galleryCompanyReviewUpgrade,
-      galleryCertVerify, galleryCertVerifyMatch, galleryCertVerifyMismatch, galleryCertChanged
-  #endif
+  case account, servers, name, notifications, lock, input, voice, appearance, appIcon, storage, connection, help,
+    whatsNew, about, acknowledgements
+  /// What keeps the company server in use from being used.
+  case serverState
+  /// A saved company server's certificate, by the server's id.
+  case serverCertificate(String)
 
   @MainActor @ViewBuilder var view: some View {
     switch self {
     case .account: AccountView()
     case .servers: ServerListView()
-    case .addCompanyServer: AddCompanyServerView()
+    case .serverState: ServerStateView()
+    case .serverCertificate(let id): ServerCertificateView(id: id)
     case .name: DeviceNameSettingView()
     case .notifications: YouNotificationsView()
     case .lock: LockView()
@@ -30,17 +31,6 @@ enum YouPage: Hashable {
     case .whatsNew: WhatsNewView()
     case .about: AboutView()
     case .acknowledgements: AcknowledgementsView()
-    #if DEBUG
-      case .galleryCompanyReview: YouGallery.companyReviewView(recovery: .companyOptional)
-      case .galleryCompanyReviewMembers: YouGallery.companyReviewView(recovery: .membersOnly)
-      case .galleryCompanyReviewUpgrade:
-        YouGallery.companyReviewView(
-          recovery: .companyOptional, minVersion: SemanticVersion(major: 1, minor: 0, patch: 0))
-      case .galleryCertVerify: YouGallery.certVerifyView(prefill: "")
-      case .galleryCertVerifyMatch: YouGallery.certVerifyView(prefill: YouGallery.sampleCertHex)
-      case .galleryCertVerifyMismatch: YouGallery.certVerifyView(prefill: YouGallery.sampleNewCertHex)
-      case .galleryCertChanged: YouGallery.certChangedView()
-    #endif
     }
   }
 }
@@ -89,12 +79,12 @@ struct YouView: View {
         } else {
           Button(action: signIn) {
             if app.activeInstance.isPrivate {
-              CompanySignInCard(instance: app.activeInstance, blocked: !app.instancePolicy.canSignIn)
+              CompanySignInCard(trouble: app.companyTrouble ?? .signedOut)
             } else {
               SignInCard()
             }
           }
-          .disabled(app.account.isSigningIn || !app.instancePolicy.canSignIn)
+          .disabled(app.account.isSigningIn)
           .formRowInsets(EdgeInsets(top: 14, leading: 14, bottom: 14, trailing: 14))
         }
         if app.teamInstancesEnabled {
@@ -301,9 +291,7 @@ struct YouView: View {
       } footer: {
         if !app.instancePolicy.allowsOfficialRelay {
           FormFootnoteMark {
-            Text(
-              "Official relays aren’t used on \(app.activeInstance.name).",
-              tableName: "Yuyu")
+            Text(verbatim: yuyuText("Official relays aren’t used on \(app.activeInstance.displayTitle)."))
           }
         } else if account == nil {
           FormFootnoteMark {
@@ -511,10 +499,25 @@ struct YouView: View {
       app.leaveSample?(.signIn)
       return
     }
+    if app.activeInstance.isPrivate { return signInToCompany() }
     Task {
       if case .signedOut(_, let failed?) = await app.account.signIn(using: webAuthenticationSession) {
         failure = failed
       }
+    }
+  }
+
+  /// Signs in where that is all it takes. Whatever else keeps the server from it has a page of its own, as does a
+  /// sign-in that did not finish.
+  private func signInToCompany() {
+    let page = AppRoute.you(.serverState)
+    let open = { if let onOpenRoute { onOpenRoute(page) } else { app.open(page) } }
+    switch app.companyTrouble {
+    case nil, .signedOut, .expired:
+      Task {
+        if case .signedOut(_, .some) = await app.signInToCompany(using: webAuthenticationSession) { open() }
+      }
+    default: open()
     }
   }
 }
@@ -643,17 +646,17 @@ private struct CompanyAccountCard: View {
 
   var body: some View {
     HStack(spacing: 12) {
-      Tile(icon: .serverStack, tone: .blue, size: .large)
+      AccountAvatar(name: account.profile.name, url: nil, size: 52)
       VStack(alignment: .leading, spacing: 3) {
         HStack(spacing: 6) {
-          Text(verbatim: account.profile.name ?? String(localized: "Company account", table: "Yuyu"))
+          Text(verbatim: account.profile.name ?? yuyuText("Company account"))
             .font(Typography.scaled(18, .semibold, relativeTo: .headline))
             .lineLimit(1)
           if account.isInstanceAdmin {
-            Pill(Text("Admin", tableName: "Yuyu"), tone: .blue)
+            Pill(Text("Server admin", tableName: "Yuyu"), tone: .blue).fixedSize()
           }
         }
-        Text("Company account on \(instance.name)", tableName: "Yuyu")
+        Text(verbatim: yuyuText("Company account on \(instance.displayTitle)"))
           .font(Typography.scaled(14, relativeTo: .subheadline))
           .foregroundStyle(Palette.ink3)
           .lineLimit(1)
@@ -665,31 +668,31 @@ private struct CompanyAccountCard: View {
   }
 }
 
-/// Signed-out card at the top of You when active server is a company server.
+/// The card at the top of You while a company server is in use without a sign-in: what keeps it from one, or that a
+/// tap signs in.
 private struct CompanySignInCard: View {
-  let instance: ServerInstance
-  let blocked: Bool
+  let trouble: CompanyTrouble
+  @Environment(AppModel.self) private var app
 
   var body: some View {
+    let words = app.words(for: trouble)
     HStack(spacing: 12) {
-      Tile(icon: .serverStack, tone: blocked ? .warn : .blue, size: .large)
+      Tile(icon: trouble == .signedOut ? .serverStack : words.icon, tone: words.tone, size: .large)
       VStack(alignment: .leading, spacing: 2) {
-        Text("Sign in to \(instance.name)", tableName: "Yuyu")
+        Text(verbatim: words.title)
           .font(Typography.scaled(18, .semibold, relativeTo: .headline))
           .foregroundStyle(Palette.ink)
-          .lineLimit(1)
-        Group {
-          if blocked {
-            Text("Check Server for details before signing in.", tableName: "Yuyu")
-          } else {
-            Text("Use your company account, in your browser.", tableName: "Yuyu")
-          }
+          .fixedSize(horizontal: false, vertical: true)
+        // The rest of it is a tap away, on a page of its own.
+        if trouble == .signedOut, let text = words.text {
+          Text(verbatim: text)
+            .font(Typography.scaled(14, relativeTo: .subheadline))
+            .foregroundStyle(Palette.ink3)
+            .lineSpacing(1.5)
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .font(Typography.scaled(14, relativeTo: .subheadline))
-        .foregroundStyle(blocked ? Palette.danger : Palette.ink3)
-        .lineSpacing(1.5)
-        .fixedSize(horizontal: false, vertical: true)
       }
+      .multilineTextAlignment(.leading)
       Spacer(minLength: 4)
       Image(icon: .chevronRight).font(Typography.icon(14, .semibold)).foregroundStyle(Palette.faint)
     }

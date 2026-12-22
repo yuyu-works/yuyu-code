@@ -6163,28 +6163,6 @@
         }
       }
     },
-    "%@ is now a different server. It isn’t the one you trusted, so Yuyu Code stopped and sent nothing.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ 上换了一台服务器。和你信任的那台不是同一台，已经停下，什么都没发送。"
-          }
-        }
-      }
-    },
-    "%@ needs version %@ or later. This phone has %@.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ 要求 %@ 或更新的版本，这部手机是 %@。"
-          }
-        }
-      }
-    },
     "%@’s certificate changed": {
       "extractionState": "manual",
       "localizations": {
@@ -6268,17 +6246,6 @@
         }
       }
     },
-    "Add your company’s server to sign in with your company account while staying off the public internet.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "添加公司服务器后，可用公司账号登录，所有连接保持在公司内网、不连公网。"
-          }
-        }
-      }
-    },
     "Address": {
       "extractionState": "manual",
       "localizations": {
@@ -6286,17 +6253,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "地址"
-          }
-        }
-      }
-    },
-    "Admin": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "管理员"
           }
         }
       }
@@ -6340,7 +6296,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "连不上 %@"
+            "value": "连不上%@"
           }
         }
       }
@@ -6422,17 +6378,6 @@
         }
       }
     },
-    "Check Server for details before signing in.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请打开“服务器”查看详情后再登录。"
-          }
-        }
-      }
-    },
     "Check again": {
       "extractionState": "manual",
       "localizations": {
@@ -6440,17 +6385,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "再检查一次"
-          }
-        }
-      }
-    },
-    "Check format": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "检查格式"
           }
         }
       }
@@ -6494,7 +6428,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ 核对过，%@ 到期。"
+            "value": "%@核对过，%@到期。"
           }
         }
       }
@@ -6565,17 +6499,6 @@
         }
       }
     },
-    "Company server · Internet off": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "公司服务器 · 不连公网"
-          }
-        }
-      }
-    },
     "Company server · Not signed in": {
       "extractionState": "manual",
       "localizations": {
@@ -6583,28 +6506,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "公司服务器 · 没登录"
-          }
-        }
-      }
-    },
-    "Company server · Signed in": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "公司服务器 · 已登录"
-          }
-        }
-      }
-    },
-    "Company servers": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "公司服务器"
           }
         }
       }
@@ -6686,17 +6587,6 @@
         }
       }
     },
-    "Current connections on %@ will stop. %@ keeps its own sign-in and computers separate.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "当前在 %@ 上的连接会先停下。%@ 单独保存自己的登录和电脑，互不影响。"
-          }
-        }
-      }
-    },
     "Current server": {
       "extractionState": "manual",
       "localizations": {
@@ -6759,17 +6649,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "要用的都走公司内网，鱼鱼 Code 不会连接官方中继。"
-          }
-        }
-      }
-    },
-    "Fingerprint checked for this server": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已为这台服务器核对过指纹"
           }
         }
       }
@@ -6890,7 +6769,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "由 %@ 签发，%@ 到期。"
+            "value": "由%@签发，%@到期。"
           }
         }
       }
@@ -6901,7 +6780,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "签给 %@，%@ 到期。"
+            "value": "签给%@，%@到期。"
           }
         }
       }
@@ -6923,7 +6802,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ 到期。请 IT 换一张新证书，换好再试。已经停下，什么都没发送。"
+            "value": "%@到期。请 IT 换一张新证书，换好再试。已经停下，什么都没发送。"
           }
         }
       }
@@ -6950,7 +6829,7 @@
         }
       }
     },
-    "Logs hold no messages, code or keys. Private company servers do not send reports to official services — export and share the archive with your administrator.": {
+    "Logs hold no messages, code or keys. Company servers stay off the internet, so reports aren’t sent to official services. Export the archive and share it with IT.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
@@ -7016,17 +6895,6 @@
         }
       }
     },
-    "Next, your phone asks to use %@ to sign in. Choose Continue.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "接下来手机会问能不能用 %@ 登录，点「继续」。"
-          }
-        }
-      }
-    },
     "No camera access": {
       "extractionState": "manual",
       "localizations": {
@@ -7034,17 +6902,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "没有相机权限"
-          }
-        }
-      }
-    },
-    "No camera access. You can paste the setup text from IT instead.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "没有相机权限。可以粘贴 IT 发来的配置文字。"
           }
         }
       }
@@ -7154,7 +7011,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在 %@ 里不走官方中继。"
+            "value": "在%@里不走官方中继。"
           }
         }
       }
@@ -7187,7 +7044,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "打开 %@"
+            "value": "打开%@"
           }
         }
       }
@@ -7225,7 +7082,7 @@
         }
       }
     },
-    "Private company servers do not send diagnostic reports to official services. Export and share the archive with your administrator.": {
+    "Company servers stay off the internet, so reports aren’t sent to official services. Export the archive and share it with IT.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
@@ -7275,7 +7132,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "移除 %@？"
+            "value": "移除%@？"
           }
         }
       }
@@ -7287,17 +7144,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "移除这台服务器…"
-          }
-        }
-      }
-    },
-    "Save and sign in later": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "先保存，稍后登录"
           }
         }
       }
@@ -7374,7 +7220,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "登录 %@"
+            "value": "登录%@"
           }
         }
       }
@@ -7401,17 +7247,6 @@
         }
       }
     },
-    "Sign-in method": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "登录方式"
-          }
-        }
-      }
-    },
     "Sign-in service": {
       "extractionState": "manual",
       "localizations": {
@@ -7429,18 +7264,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "登录后会切到 %@。你自己的电脑照常运行，随时能切回来。"
-          }
-        }
-      }
-    },
-    "Something went wrong on %@. Try again in a bit, and tell IT if it keeps happening.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ 出了点问题。不是你这边的事。过一会儿再试；一直这样就找 IT。"
+            "value": "登录后会切到%@。你自己的电脑照常运行，随时能切回来。"
           }
         }
       }
@@ -7463,17 +7287,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "切换服务器"
-          }
-        }
-      }
-    },
-    "Switch to %@?": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "切换到 %@？"
           }
         }
       }
@@ -7529,17 +7342,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "服务器报的地址和你填的不一样，为了安全停下了。找 IT 核对正式地址。"
-          }
-        }
-      }
-    },
-    "The server’s certificate changed and needs to be checked again.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "服务器证书变了，要重新核对。"
           }
         }
       }
@@ -7610,17 +7412,6 @@
         }
       }
     },
-    "This is the official Yuyu Code service. Choose Official service in the server list instead.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "这是鱼鱼 Code 官方服务，在服务器列表里选“官方服务”就行。"
-          }
-        }
-      }
-    },
     "This isn’t a Yuyu Code company server. Check the address or ask IT.": {
       "extractionState": "manual",
       "localizations": {
@@ -7654,94 +7445,6 @@
         }
       }
     },
-    "This phone can only use %@.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "这部手机只能用 %@。"
-          }
-        }
-      }
-    },
-    "This phone can only use the server set by your company.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "这部手机只能用公司指定的服务器。"
-          }
-        }
-      }
-    },
-    "This phone forgets its certificate and your sign-in there. Nothing on the server is deleted. To use it again, you’ll add, check and sign in again.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "这部手机会忘掉它的证书和你在那里的登录。服务器上的东西不会删。以后要用，得重新添加、核对、登录。"
-          }
-        }
-      }
-    },
-    "This phone is locked to a specific certificate by your company. Yuyu Code stopped and sent nothing. Ask IT for help.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "公司已在这部手机上固定了指定证书。已经停下，什么都没发送，请联系公司 IT。"
-          }
-        }
-      }
-    },
-    "This phone is offline. Connect, then try again.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "这部手机没联网。连上网络再试。"
-          }
-        }
-      }
-    },
-    "This phone’s clock may be wrong. Check the date and time, then try again.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "可能是这部手机的时间不对。看看系统时间，再试一次。"
-          }
-        }
-      }
-    },
-    "This server isn’t allowed by your company’s settings.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "公司的安全设置不允许使用这台服务器。"
-          }
-        }
-      }
-    },
-    "This server uses your company’s own certificate, which this phone doesn’t know yet. Check it once to be sure it’s really your company’s server.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "这台服务器用的是公司自己的证书，这部手机还不认识。核对一次，确认连的是公司那台，不是别人冒充的。"
-          }
-        }
-      }
-    },
     "This server’s certificate changed. Check the new fingerprint with IT before signing in.": {
       "extractionState": "manual",
       "localizations": {
@@ -7760,50 +7463,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法核对这台服务器的证书。"
-          }
-        }
-      }
-    },
-    "This server’s certificate needs to be checked before continuing.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "先核对这台服务器的证书，再继续。"
-          }
-        }
-      }
-    },
-    "This version is missing a safety feature your company requires. Update Yuyu Code, then try again.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "这个版本缺一项公司要求的安全功能。更新鱼鱼 Code 后再试。"
-          }
-        }
-      }
-    },
-    "To stay safe, team actions are paused. Ask IT to fix it.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "为了安全，团队相关的操作先停下了。找 IT 处理。"
-          }
-        }
-      }
-    },
-    "Trust and continue": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "信任并继续"
           }
         }
       }
@@ -7837,17 +7496,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "已信任"
-          }
-        }
-      }
-    },
-    "Trusted by this phone": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "这部手机信任这张证书"
           }
         }
       }
@@ -7913,7 +7561,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "你在 %@ 的账号停用了"
+            "value": "你在%@的账号停用了"
           }
         }
       }
@@ -7924,7 +7572,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ 的登录过期了"
+            "value": "%@的登录过期了"
           }
         }
       }
@@ -7936,17 +7584,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "你的公司账号还没开通鱼鱼 Code。找 IT 给你的账号开通，再试一次。"
-          }
-        }
-      }
-    },
-    "Your company asks you to sign in again from time to time.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "公司要求隔一阵重新登录。"
           }
         }
       }
@@ -7984,17 +7621,6 @@
         }
       }
     },
-    "Your own computers and sessions aren’t affected.": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "你自己的电脑和会话不受影响。"
-          }
-        }
-      }
-    },
     "Your own content isn’t included": {
       "extractionState": "manual",
       "localizations": {
@@ -8023,7 +7649,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已经加过 %@ 了。"
+            "value": "已经加过%@了。"
           }
         }
       }
@@ -8068,6 +7694,1003 @@
           "stringUnit": {
             "state": "translated",
             "value": "这是这个页面上的指纹，要用 IT 给你的那串。"
+          }
+        }
+      }
+    },
+    "%@ didn’t accept this sign-in. Try again, and ask IT if it keeps happening.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@没收下这次登录。再试一次，还不行就找 IT。"
+          }
+        }
+      }
+    },
+    "%@ is now a different server": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@上换了一台服务器"
+          }
+        }
+      }
+    },
+    "%@ needs version %@ or later. This device has %@. Your own computers and sessions aren’t affected.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@要求 %2$@ 或更新的版本，这台设备是 %3$@。你自己的电脑和会话不受影响。"
+          }
+        }
+      }
+    },
+    "Ask IT to give your account access, then try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找 IT 给你的账号开通，再试一次。"
+          }
+        }
+      }
+    },
+    "Can’t connect": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连不上"
+          }
+        }
+      }
+    },
+    "Can’t connect · %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连不上 · %@"
+          }
+        }
+      }
+    },
+    "Can’t find the server you last used": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到上次用的服务器"
+          }
+        }
+      }
+    },
+    "Can’t read your company’s settings for this device": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读不懂这台设备的公司设置"
+          }
+        }
+      }
+    },
+    "Certificate changed · Check again": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "证书变了，要重新核对"
+          }
+        }
+      }
+    },
+    "Check %@’s certificate": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核对%@的证书"
+          }
+        }
+      }
+    },
+    "Check %@’s certificate first, then sign in.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先核对%@的证书，再登录。"
+          }
+        }
+      }
+    },
+    "Choose a server again. Nothing connects until you do.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新选一台服务器，选好之前什么都不连。"
+          }
+        }
+      }
+    },
+    "Company certificate not installed": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没装公司的证书"
+          }
+        }
+      }
+    },
+    "Company settings need an update": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公司的安全设置要更新"
+          }
+        }
+      }
+    },
+    "Connect to your company server": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接公司服务器"
+          }
+        }
+      }
+    },
+    "Install your company’s certificate to connect. You only do this once.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "装好公司的证书才能连。装一次就行。"
+          }
+        }
+      }
+    },
+    "It isn’t the one you trusted, so Yuyu Code stopped and sent nothing. Check with IT, then remove it and add it again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "和你信任的那台不是同一台，已经停下，什么都没发送。找 IT 确认后，移除再重新添加。"
+          }
+        }
+      }
+    },
+    "It reconnects to %@ once you’re back online.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连上网络后，会自动重连%@。"
+          }
+        }
+      }
+    },
+    "It’s not on your side. Try again in a bit, and tell IT if it keeps happening.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不是你这边的事。过一会儿再试；一直这样就找 IT。"
+          }
+        }
+      }
+    },
+    "Keeps trying on its own.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会自己隔一会儿再试。"
+          }
+        }
+      }
+    },
+    "Last connected %@. Check that you’re on your company’s network or VPN. Yuyu Code won’t switch to the public internet meanwhile.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次连上是%@。看看是不是连着公司内网或 VPN。连不上的时候，鱼鱼 Code 不会改走公网。"
+          }
+        }
+      }
+    },
+    "Not set up for Yuyu Code": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没开通鱼鱼 Code"
+          }
+        }
+      }
+    },
+    "Now a different server": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "换了一台服务器"
+          }
+        }
+      }
+    },
+    "Server problem": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器出了点问题"
+          }
+        }
+      }
+    },
+    "Something went wrong on %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@出了点问题"
+          }
+        }
+      }
+    },
+    "The sign-in page couldn’t open. Try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录页没打开，再试一次。"
+          }
+        }
+      }
+    },
+    "This %@ doesn’t know your company’s certificate yet": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 %@ 还不认识公司的证书"
+          }
+        }
+      }
+    },
+    "This device is offline": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台设备没联网"
+          }
+        }
+      }
+    },
+    "This device’s clock may be wrong. Check the date and time, then try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可能是这台设备的时间不对。看看系统时间，再试一次。"
+          }
+        }
+      }
+    },
+    "This server uses your company’s own certificate, which this device doesn’t know yet. Check it once to be sure it’s really your company’s server.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台服务器用的是公司自己的证书，这台设备还不认识。核对一次，确认连的是公司那台，不是别人冒充的。"
+          }
+        }
+      }
+    },
+    "This version is missing a safety feature your company requires": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个版本缺一项公司要求的安全功能"
+          }
+        }
+      }
+    },
+    "To stay safe, nothing connects for now. Ask IT to check how this device is managed.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为了安全，先什么都不连。找 IT 检查这台设备的管理设置。"
+          }
+        }
+      }
+    },
+    "To stay safe, team actions are paused. Your own computers and sessions still work. Ask IT to fix it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为了安全，团队相关的操作先停下了。你自己的电脑和会话照常能用。找 IT 处理。"
+          }
+        }
+      }
+    },
+    "Update Yuyu Code, then try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新鱼鱼 Code 后再试。"
+          }
+        }
+      }
+    },
+    "Your company account isn’t set up for Yuyu Code": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的公司账号还没开通鱼鱼 Code"
+          }
+        }
+      }
+    },
+    "Your company allows only one certificate on this device. Yuyu Code stopped and sent nothing. Ask IT for help.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公司在这台设备上只认一张指定的证书。已经停下，什么都没发送。找 IT 处理。"
+          }
+        }
+      }
+    },
+    "Your company filled this in for you.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公司已经替你填好了。"
+          }
+        }
+      }
+    },
+    "company.status.signInAgain": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in again"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要重新登录"
+          }
+        }
+      }
+    },
+    "company.status.update": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update Yuyu Code first"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要先更新鱼鱼 Code"
+          }
+        }
+      }
+    },
+    "just now": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刚刚"
+          }
+        }
+      }
+    },
+    "Company server · No teams yet": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公司服务器 · 还没有团队"
+          }
+        }
+      }
+    },
+    "Couldn’t switch. Try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没切换成功，再试一次。"
+          }
+        }
+      }
+    },
+    "Managed by your company · %@ only": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公司管理的设备，只能用%@"
+          }
+        }
+      }
+    },
+    "TestFlight didn’t open. Update Yuyu Code where you installed it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TestFlight 没打开。在你安装鱼鱼 Code 的地方更新。"
+          }
+        }
+      }
+    },
+    "Your company doesn’t allow adding computers here": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公司管理的设备不能添加别的电脑"
+          }
+        }
+      }
+    },
+    "Your company manages updates on this device. Ask IT for the new version.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台设备的更新由公司管理，找 IT 装新版本。"
+          }
+        }
+      }
+    },
+    "Back to my computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回到我的电脑"
+          }
+        }
+      }
+    },
+    "Check certificate": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "核对证书"
+          }
+        }
+      }
+    },
+    "Check for updates": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检查更新"
+          }
+        }
+      }
+    },
+    "Choose a server": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选服务器"
+          }
+        }
+      }
+    },
+    "Couldn’t remove it. Try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没移除成功，再试一次。"
+          }
+        }
+      }
+    },
+    "No teams here yet": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这里还没有你的团队"
+          }
+        }
+      }
+    },
+    "See how": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "看看怎么装"
+          }
+        }
+      }
+    },
+    "Still connecting to %@…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还在连%@…"
+          }
+        }
+      }
+    },
+    "This device forgets its certificate and your sign-in there. Nothing on the server is deleted. To use it again, you’ll add, check and sign in again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台设备会忘掉它的证书和你在那里的登录。服务器上的东西不会删。以后要用，得重新添加、核对、登录。"
+          }
+        }
+      }
+    },
+    "You can’t join teams in the mobile app yet. Open invites on a computer for now.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手机版还不能加入团队，收到邀请后先在电脑上打开。"
+          }
+        }
+      }
+    },
+    "Your own computers keep running. Switch back to see them.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你自己的电脑照常运行，切回去就能看到。"
+          }
+        }
+      }
+    },
+    "Add one using the address or QR code from your company’s IT.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拿到公司 IT 给的地址或二维码后，可以在这里添加。"
+          }
+        }
+      }
+    },
+    "Company server": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公司服务器"
+          }
+        }
+      }
+    },
+    "Reason": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原因"
+          }
+        }
+      }
+    },
+    "Trusted by this device": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台设备信任这张证书"
+          }
+        }
+      }
+    },
+    "Server admin": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器管理员"
+          }
+        }
+      }
+    },
+    "Couldn’t save this server. Try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没保存成功，再试一次。"
+          }
+        }
+      }
+    },
+    "Enter only the server address without a path, like https://yuyu.example.com": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只填服务器地址就行，不要带后面的路径，比如 https://yuyu.example.com"
+          }
+        }
+      }
+    },
+    "Something went wrong on %@. It’s not on your side. Try again in a bit, and tell IT if it keeps happening.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@出了点问题。不是你这边的事。过一会儿再试；一直这样就找 IT。"
+          }
+        }
+      }
+    },
+    "That’s the official service address, so you don’t need to add it as a company server.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这是官方服务的地址，不用作为公司服务器添加。"
+          }
+        }
+      }
+    },
+    "This device can only use %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台设备只能用%@。"
+          }
+        }
+      }
+    },
+    "This device is offline. Connect, then try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台设备没联网。连上网络再试。"
+          }
+        }
+      }
+    },
+    "You can add up to 31 company servers. Remove one you don’t use, then try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最多能加 31 台公司服务器。先移除一台不用的，再添加。"
+          }
+        }
+      }
+    },
+    "Yuyu Code can’t read this setup text. Paste all of it, exactly as IT sent it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这段配置读不懂。把 IT 发来的整段原样粘贴过来。"
+          }
+        }
+      }
+    },
+    "If your browser says the site isn’t private, this device doesn’t have your company’s certificate yet. Don’t continue there. Ask IT to install it, then try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如果浏览器说这个网站不安全，是这台设备还没装公司的证书。别点继续访问，找 IT 装好再来。"
+          }
+        }
+      }
+    },
+    "Next, you’ll be asked if Yuyu Code can use your company’s site to sign in. Choose Continue.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接下来系统会问能不能用公司的网址登录，点「继续」。"
+          }
+        }
+      }
+    },
+    "How you sign in": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录方式"
+          }
+        }
+      }
+    },
+    "The server chose this name. Go by the address above.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个名字是服务器自己写的，请认准上面的地址。"
+          }
+        }
+      }
+    },
+    "company.signIn.notNow": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not now"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先不登录"
+          }
+        }
+      }
+    },
+    "Domain & validity": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "域名和有效期"
+          }
+        }
+      }
+    },
+    "Invalid format": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "格式不对"
+          }
+        }
+      }
+    },
+    "I’ve installed it, try again": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "装好了，再试一次"
+          }
+        }
+      }
+    },
+    "This certificate still isn’t recognized. Check that the switch in step 3 is on.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还是不认识这张证书。看看第 3 步的开关是不是打开了。"
+          }
+        }
+      }
+    },
+    "Ask IT for your company’s configuration profile and open it on this %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找 IT 要公司的描述文件，在这台 %@ 上打开。"
+          }
+        }
+      }
+    },
+    "Open Settings, tap Profile Downloaded near the top, then tap Install.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开「设置」，点顶上的「已下载描述文件」，再点「安装」。"
+          }
+        }
+      }
+    },
+    "In Settings › General › About › Certificate Trust Settings, turn on your company’s certificate.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在「设置 › 通用 › 关于本机 › 证书信任设置」里，打开公司证书的开关。"
+          }
+        }
+      }
+    },
+    "Copy a note for IT": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制给 IT 的说明"
+          }
+        }
+      }
+    },
+    "This %@ can’t connect to %@ because it doesn’t know the server’s certificate.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 %1$@ 不认识 %2$@ 的证书，所以连不上。"
+          }
+        }
+      }
+    },
+    "Send a configuration profile with the root certificate that issued it, or install it through device management.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请把签发这张证书的根证书做成描述文件发给我，或者用设备管理装上。"
+          }
+        }
+      }
+    },
+    "iOS also asks that the certificate is valid for 825 days or less, lists the server’s name under Subject Alternative Name, allows server authentication, uses RSA of at least 2048 bits or ECC of at least 256 bits, and is signed with SHA-256 or stronger.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS 对证书还有这些要求：有效期不超过 825 天；服务器的名字写在「使用者可选名称」（SAN）里；用途包含服务器身份验证；RSA 至少 2048 位，或 ECC 至少 256 位；签名用 SHA-256 或更强的算法。"
+          }
+        }
+      }
+    },
+    "That isn’t the QR code from your IT.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这不是 IT 给的二维码。"
+          }
+        }
+      }
+    },
+    "This device can’t scan codes": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台设备用不了扫码"
+          }
+        }
+      }
+    },
+    "You can paste the setup text from IT instead.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可以粘贴 IT 发来的配置文字。"
           }
         }
       }

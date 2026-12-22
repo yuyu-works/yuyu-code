@@ -19,7 +19,7 @@ extension AppRoute {
   var sampleAnswer: SampleAnswer? {
     switch self {
     case .session, .hosts, .host, .hostProjects, .hostSessions, .project, .noProject, .archivedSessions, .usage,
-      .planLimits, .overview, .inboxDetail, .search, .settings, .you(.servers), .you(.addCompanyServer):
+      .planLimits, .overview, .inboxDetail, .search, .settings, .you(.servers):
       nil
     case .addComputer, .ownRelayDiscovery: .leave(.addComputer)
     case .you(.account): .leave(.signIn)

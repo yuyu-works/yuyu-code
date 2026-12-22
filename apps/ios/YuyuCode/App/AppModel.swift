@@ -172,8 +172,15 @@ final class AppModel {
   private(set) var activeInstance: ServerInstance
   private(set) var instances: [ServerInstance]
   private(set) var instancePolicy: InstancePolicy
-  /// Set when a pinned company server presents a different certificate at runtime.
-  var pendingCertificateChange: (instance: ServerInstance, error: InstanceCertificateChangedError)?
+  /// Whether the company server in use answers, with the certificate the user trusted.
+  let companyWatch = CompanyServerWatch()
+  /// The computer picker, which a notification of one of the user's own computers opens too while a company server
+  /// is in use.
+  var pickingComputer = false
+  /// The user's own computers while a company server is in use, as they were left on the official service.
+  private(set) var ownComputers: [KnownHost] = []
+  /// This device has no network at all.
+  private(set) var offline = false
   /// The active instance's account (isolated Keychain and storage per server instance).
   private(set) var account: AccountModel
   /// What the Overview read of its sessions and tasks, kept while it is closed.
@@ -339,6 +346,7 @@ final class AppModel {
       isLocked: { [lock] in lock.locked }, account: { [accountModel] in accountModel.pairingAccount },
       mainRelay: services.relay, defaults: defaults)
     pairingRequests.app = self
+    companyWatch.app = self
     // The example follows no account, network or notification, and keeps nothing.
     if sample { return }
     peerSystem = LibDataChannelPeerSystem { [weak self] in
@@ -350,6 +358,7 @@ final class AppModel {
     language.storeShared()
     ownRelayDiscoveries = (try? ownRelayDiscoveryStore.list()) ?? []
     if defaults.bool(forKey: "welcomeFinished") { phase = .main }
+    readOwnComputers()
     startKnownHosts()
     followAccount()
     followNetwork()
@@ -380,13 +389,16 @@ final class AppModel {
   static func policy(of instance: ServerInstance, in store: InstanceStore) -> @Sendable () -> InstancePolicy {
     let version = AboutView.version.isEmpty ? "1.0.0" : AboutView.version
     return {
-      InstancePolicy.evaluate(
-        instance: instance, appVersion: version, managed: YuyuBrand.TEAM_INSTANCES ? store.managedConfig : nil)
+      // What the server last said of itself, which can be newer than what the account began with.
+      let saved = store.companyInstances.first { $0.id == instance.id }
+      return InstancePolicy.evaluate(
+        instance: saved ?? instance, appVersion: version, managed: YuyuBrand.TEAM_INSTANCES ? store.managedConfig : nil,
+        certificateChanged: store.isDistrusted(id: instance.id))
     }
   }
 
   /// Reads the rules of the server in use again: back in front, or once one of them has run out.
-  private func refreshInstancePolicy() {
+  func refreshInstancePolicy() {
     guard teamInstancesEnabled, !isSample else { return }
     if instanceStore.reloadManagedConfig() {
       // Device management may have closed the server in use, or changed what its account runs with.
@@ -446,80 +458,65 @@ final class AppModel {
   /// in-memory caches and credentials, and reloading strictly from the target instance's isolated stores.
   @discardableResult
   func switchInstance(to id: String) throws -> ServerInstance {
-    if isSample {
-      if let target = instances.first(where: { $0.id == id }) {
-        activeInstance = target
-        instancePolicy = InstancePolicy.evaluate(
-          instance: target, appVersion: AboutView.version.isEmpty ? "1.0.0" : AboutView.version)
-        return target
-      }
-      throw InstanceStoreError.notFound
-    }
+    guard !isSample else { throw InstanceStoreError.notFound }
     guard id != activeInstance.id else { return activeInstance }
     let next = try instanceStore.select(id: id)
     activateInstance(next)
     return next
   }
 
-  /// Saves a newly verified company server and activates it with isolated account and cache storage.
-  @discardableResult
-  func addAndActivateCompanyServer(
-    discovery: InstanceDiscovery,
-    origin: String,
-    pinnedCertificate: PinnedCertificate?
+  /// Keeps a company server the user trusted, without using it yet.
+  func saveCompanyServer(
+    discovery: InstanceDiscovery, origin: String, pinnedCertificate: PinnedCertificate?
   ) throws -> ServerInstance {
-    if isSample {
-      let added = ServerInstance.company(from: discovery, origin: origin, pinnedCertificate: pinnedCertificate)
-      instances.removeAll { $0.id == added.id }
-      instances.append(added)
-      activeInstance = added
-      instancePolicy = InstancePolicy.evaluate(
-        instance: added, appVersion: AboutView.version.isEmpty ? "1.0.0" : AboutView.version)
-      return added
-    }
+    guard !isSample else { throw InstanceStoreError.notFound }
     let saved = try instanceStore.upsertCompany(
-      discovery: discovery,
-      origin: origin,
-      pinnedCertificate: pinnedCertificate,
-      activate: false)
-    instances = instanceStore.instances
-    let activated = try instanceStore.select(id: saved.id)
-    activateInstance(activated)
-    if phase == .welcome { finishWelcome() }
-    return activated
+      discovery: discovery, origin: origin, pinnedCertificate: pinnedCertificate)
+    companyServerRead(saved)
+    return saved
   }
 
-  /// Replaces a company server's pinned certificate after explicit user re-verification.
-  @discardableResult
-  func updateCompanyServerPin(_ pin: PinnedCertificate?, for instanceId: String) throws -> ServerInstance {
-    if isSample {
-      if let idx = instances.firstIndex(where: { $0.id == instanceId }) {
-        instances[idx].pinnedCertificate = pin
-        if activeInstance.id == instanceId { activeInstance = instances[idx] }
-        return instances[idx]
-      }
-      throw InstanceStoreError.notFound
+  /// The account of a saved server that is not in use, to sign in to it first.
+  func account(of server: ServerInstance) -> AccountModel {
+    AccountModel(
+      services: .current, instance: server, policy: Self.policy(of: server, in: instanceStore),
+      managedLockedSHA256: instanceStore.managedConfig?.lockedCertificateSHA256)
+  }
+
+  /// Uses a server once its sign-in is done.
+  func useSignedInServer(_ id: String) throws {
+    activateInstance(try instanceStore.select(id: id))
+  }
+
+  /// Takes what a saved server said of itself. The one in use keeps running unless its account runs with
+  /// something new.
+  func companyServerRead(_ saved: ServerInstance) {
+    let before = activeInstance
+    guard before.id == saved.id else {
+      instances = instanceStore.instances
+      return
     }
-    let updated = try instanceStore.updatePinnedCertificate(pin, for: instanceId)
+    let certificate = \ServerInstance.pinnedCertificate?.sha256Fingerprint
+    if before.endpoints != saved.endpoints || before.identityProviders != saved.identityProviders
+      || before[keyPath: certificate] != saved[keyPath: certificate]
+    {
+      activateInstance(saved, keepsPages: true)
+      return
+    }
+    activeInstance = saved
     instances = instanceStore.instances
-    if activeInstance.id == updated.id {
-      pendingCertificateChange = nil
-      activateInstance(updated)
-    }
-    return updated
+    refreshInstancePolicy()
+  }
+
+  /// Replaces a company server's pinned certificate after the user checked the new one.
+  func updateCompanyServerPin(_ pin: PinnedCertificate, for instanceId: String) throws {
+    guard !isSample else { throw InstanceStoreError.notFound }
+    companyServerRead(try instanceStore.updatePinnedCertificate(pin, for: instanceId))
   }
 
   /// Removes a saved company server and purges its isolated Keychain credentials and disk caches.
   func removeCompanyServer(id: String) throws {
-    if isSample {
-      instances.removeAll { $0.id == id }
-      if activeInstance.id == id, let fallback = instances.first {
-        activeInstance = fallback
-        instancePolicy = InstancePolicy.evaluate(
-          instance: fallback, appVersion: AboutView.version.isEmpty ? "1.0.0" : AboutView.version)
-      }
-      return
-    }
+    guard !isSample else { throw InstanceStoreError.notFound }
     let wasActive = activeInstance.id == id
     let removed = try instanceStore.removeCompany(id: id)
     let scope = removed.storageScope
@@ -542,7 +539,8 @@ final class AppModel {
   /// Replaces active runtime account, stores, hosts, and caches when switching or refreshing an instance.
   /// Leaving a company server revokes its short-lived server session and clears its local credential so
   /// returning later never displays a stale signed-in state; leaving Official preserves the personal account.
-  private func activateInstance(_ next: ServerInstance) {
+  /// - Parameter keepsPages: for the server in use going on with something new, so the page that changed it stays.
+  private func activateInstance(_ next: ServerInstance, keepsPages: Bool = false) {
     let previousInstance = activeInstance
     let previousAccount = account
 
@@ -552,10 +550,9 @@ final class AppModel {
     allHosts.forEach { $0.stop() }
     allHosts = []
     selection = nil
-    paths = [:]
+    if !keepsPages { paths = [:] }
     remoteDesktop = nil
     newSession = nil
-    pendingCertificateChange = nil
     previousAccount.stop()
     if previousInstance.isPrivate && previousInstance.id != next.id {
       Task { await previousAccount.signOut() }
@@ -597,20 +594,43 @@ final class AppModel {
       mainRelay: services.relay, defaults: defaults)
 
     applyInstancePolicy()
+    readOwnComputers()
     startKnownHosts()
     startHosts()
     followAccount()
+    // One that answered just now, as while it was added, needs no wait to show.
+    companyWatch.follow(answered: next.lastVerifiedAt.map { Date.now.timeIntervalSince($0) < 30 } ?? false)
+  }
+
+  private func readOwnComputers() {
+    guard activeInstance.isPrivate else {
+      ownComputers = []
+      return
+    }
+    let scope = InstanceStorageScope(instance: .official())
+    var hosts = KnownHostStore(file: scope.knownHostsFile()).hosts
+    do {
+      let signedIn = try AccountStore(scope: scope).signedInId()
+      hosts.removeAll { $0.belongsElsewhere(signedIn: signedIn) }
+    } catch {
+      // A sign-in that cannot be read says nothing of whose computers these are, so all of them stay.
+      Logger.server.error("Could not read the personal sign-in: \(error.localizedDescription)")
+    }
+    let order = defaults.stringArray(forKey: scope.hostOrderDefaultsKey) ?? []
+    ownComputers = HomeSequenceOrder.ordered(hosts, savedOrder: order, id: \.id)
   }
 
   #if DEBUG
     /// Stages example server instances for preview galleries and simulator screenshots.
-    func stageGalleryInstances(_ list: [ServerInstance], activeId: String) {
+    func stageGalleryInstances(_ list: [ServerInstance], activeId: String, ownComputers: [KnownHost] = []) {
+      self.ownComputers = ownComputers
       teamInstancesEnabled = true
       instances = list
       if let active = list.first(where: { $0.id == activeId }) ?? list.first {
         activeInstance = active
         instancePolicy = InstancePolicy.evaluate(
           instance: active, appVersion: AboutView.version.isEmpty ? "1.0.0" : AboutView.version)
+        if active.isPrivate { allHosts = [] }
       }
     }
   #endif
@@ -705,6 +725,8 @@ final class AppModel {
   private func networkChanged(_ path: NWPath) {
     let cellular = Self.isCellularOnly(path)
     cellularOnly = cellular
+    let nowOffline = path.status == .unsatisfied
+    if offline != nowOffline { offline = nowOffline }
     let now =
       path.status == .satisfied ? path.availableInterfaces.map(\.name) + path.gateways.map(\.debugDescription) : []
     defer { lastNetwork = now }
@@ -714,6 +736,7 @@ final class AppModel {
       return
     }
     guard now != lastNetwork else { return }
+    companyWatch.restart()
     allHosts.forEach { host in Task { await host.remote?.networkChanged(cellularOnly: cellular) } }
   }
 
@@ -1200,6 +1223,7 @@ final class AppModel {
     try? instanceStore.markInitialSelection()
     phase = .main
     applyInstancePolicy()
+    companyWatch.restart()
   }
 
   /// Connects to every host not yet connecting, once the app is in front and the local network
@@ -1212,11 +1236,18 @@ final class AppModel {
   /// Whether the hosts are being dialed: in front, past the local network note. Not observed.
   var dialsHosts: Bool { foreground && localNetworkNoteShown }
 
+  var isInFront: Bool { foreground }
+
   /// In the background a dropped connection waits for the foreground before it is made again.
   func setForeground(_ foreground: Bool) {
     guard self.foreground != foreground else { return }
     self.foreground = foreground
-    if foreground { refreshInstancePolicy() }
+    if foreground {
+      refreshInstancePolicy()
+      companyWatch.restart()
+    } else {
+      companyWatch.stop()
+    }
     // While iOS still runs the app after it leaves, the hosts hear the background pace and their
     // pings are answered, so a quick switch keeps the connections.
     if foreground { endBackgroundTask() } else { holdBackgroundTask() }
@@ -1315,6 +1346,16 @@ final class AppModel {
   /// and `SplitMain`'s detail column on iPad.
   private var stack: AppSection { .sessions }
 
+  /// The pages on that stack, for a flow that puts its steps on it.
+  var stackPath: Binding<[AppRoute]> {
+    let stack = stack
+    return Binding { [weak self] in
+      self?.paths[stack] ?? []
+    } set: { [weak self] in
+      self?.paths[stack] = $0
+    }
+  }
+
   /// Pushes a page on the stack in front.
   func open(_ route: AppRoute) {
     pendingExternalBackfill = nil
@@ -1322,6 +1363,14 @@ final class AppModel {
     // or collide with SwiftUI keyboard safe-area layout when popping back.
     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     paths[stack, default: []].append(route)
+  }
+
+  /// Opens a page in place of the one in front.
+  func openInPlace(_ route: AppRoute) {
+    var path = paths[stack] ?? []
+    if !path.isEmpty { path.removeLast() }
+    path.append(route)
+    paths[stack] = path
   }
 
   /// Pops the stack in front to its root.
@@ -1352,10 +1401,7 @@ final class AppModel {
       newSession = nil
       open(ref, regular: false)
     } else {
-      var path = paths[stack] ?? []
-      if !path.isEmpty { path.removeLast() }
-      path.append(.session(ref))
-      paths[stack] = path
+      openInPlace(.session(ref))
     }
   }
 
@@ -1477,7 +1523,7 @@ final class AppModel {
     case "routines":
       openExternalRoutines(hostId: query["host"])
     case "session":
-      guard let hostId = query["host"], let id = query["id"], host(hostId) != nil else { return }
+      guard let hostId = query["host"], let id = query["id"] else { return }
       openExternalSession(
         hostId: hostId,
         sessionId: id,
@@ -1486,7 +1532,8 @@ final class AppModel {
         revealRequestId: query["request"]
       )
     case "bot-deliverable":
-      guard let hostId = query["host"], let targetHost = host(hostId) else { return }
+      guard let hostId = query["host"] else { return }
+      guard let targetHost = host(hostId) else { return offerOwnComputer(hostId) }
       let requestId = query["request"]
       if let sessionId = query["session"], !sessionId.isEmpty {
         openExternalSession(
@@ -1515,13 +1562,19 @@ final class AppModel {
         open(.artifact(hostId: hostId, id: artifactId, sheet: nil, place: nil, deliverable: context))
       }
     case "task":
-      guard let hostId = query["host"], let id = query["id"], host(hostId) != nil else { return }
+      guard let hostId = query["host"], let id = query["id"] else { return }
       openExternalTask(hostId: hostId, taskId: id, regular: regular)
     case "new-session":
       section = .sessions
       startNewSession()
     default: break
     }
+  }
+
+  /// A notification can come from one of the user's own computers while a company server is in use: the picker shows
+  /// them, to switch back.
+  private func offerOwnComputer(_ hostId: String) {
+    if ownComputers.contains(where: { $0.id == hostId }) { pickingComputer = true }
   }
 
   /// 外部入口（通知、灵动岛、小组件、分享）打开会话：按归属合成容器返回栈并保留热启动上下文。
@@ -1532,7 +1585,7 @@ final class AppModel {
     hintRoutine: Bool = false,
     revealRequestId: String? = nil
   ) {
-    guard let host = host(hostId) else { return }
+    guard let host = host(hostId) else { return offerOwnComputer(hostId) }
     let ref = SessionRef(hostId: hostId, sessionId: sessionId)
     prefetch(ref)
     if let revealRequestId, !revealRequestId.isEmpty {
@@ -1579,7 +1632,7 @@ final class AppModel {
 
   /// 外部入口打开 Workflow 任务页：已知所属项目时将项目页合成在返回栈下方。
   func openExternalTask(hostId: String, taskId: String, regular: Bool) {
-    guard let host = host(hostId) else { return }
+    guard let host = host(hostId) else { return offerOwnComputer(hostId) }
     if regular && usesSplitSelection {
       pendingExternalBackfill = nil
       section = .sessions

@@ -269,7 +269,7 @@ struct PhoneReportPage: View {
       FormFootnoteMark {
         if !app.instancePolicy.allowsProblemReportUpload {
           Text(
-            "Logs hold no messages, code or keys. Private company servers do not send reports to official services — export and share the archive with your administrator.",
+            "Logs hold no messages, code or keys. Company servers stay off the internet, so reports aren’t sent to official services. Export the archive and share it with IT.",
             tableName: "Yuyu")
         } else {
           Text(
@@ -359,7 +359,7 @@ struct PhoneReportPage: View {
       if !app.instancePolicy.allowsProblemReportUpload {
         FormFootnoteMark {
           Text(
-            "Private company servers do not send diagnostic reports to official services. Export and share the archive with your administrator.",
+            "Company servers stay off the internet, so reports aren’t sent to official services. Export the archive and share it with IT.",
             tableName: "Yuyu")
         }
       } else if !app.account.isSignedIn {

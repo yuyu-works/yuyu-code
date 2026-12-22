@@ -291,14 +291,17 @@ struct OnboardingChoose: View {
       }
       .padding(.top, 12)
     } actions: {
-      Button("Continue", action: next).buttonStyle(.primary(.large, fill: true)).disabled(choice == nil)
       if let addCompanyServer {
+        // Under the cards, where it shows however far they scroll.
         Button(action: addCompanyServer) {
           Text(LocalizedStringResource("Add company server menu", defaultValue: "Add company server…", table: "Yuyu"))
             .font(Typography.scaled(14, .medium, relativeTo: .footnote))
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.startText)
       }
+      Button("Continue", action: next).buttonStyle(.primary(.large, fill: true)).disabled(choice == nil)
     }
   }
 }

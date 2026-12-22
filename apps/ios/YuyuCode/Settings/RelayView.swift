@@ -239,72 +239,72 @@ struct ConnectionView: View {
       } else {
         Section {
           if signedIn {
-          Toggle(isOn: Binding(get: { app.account.relayOn }, set: { app.setRelay($0) })) {
-            TwoLineLabel(
-              title: Text("Use official Kettu relay"),
-              note: officialToggleNote(use: use),
-              icon: .relay)
-          }
-          if YuyuBrand.PRO_RELAY || regions.snapshot.regions.count > 1 {
-            Button {
-              showingRegionPicker = true
-            } label: {
-              HStack(spacing: 10) {
-                TwoLineLabel(
-                  title: Text("Official relay region"),
-                  note: Text(verbatim: officialPreferenceSummary(use: use)),
-                  icon: .globe
-                )
-                .foregroundStyle(Palette.ink)
-                Spacer(minLength: 8)
-                HStack(spacing: 4) {
-                  Text("Choose")
-                  Image(icon: .chevronRight).font(Typography.icon(13, .semibold))
+            Toggle(isOn: Binding(get: { app.account.relayOn }, set: { app.setRelay($0) })) {
+              TwoLineLabel(
+                title: Text("Use official Kettu relay"),
+                note: officialToggleNote(use: use),
+                icon: .relay)
+            }
+            if YuyuBrand.PRO_RELAY || regions.snapshot.regions.count > 1 {
+              Button {
+                showingRegionPicker = true
+              } label: {
+                HStack(spacing: 10) {
+                  TwoLineLabel(
+                    title: Text("Official relay region"),
+                    note: Text(verbatim: officialPreferenceSummary(use: use)),
+                    icon: .globe
+                  )
+                  .foregroundStyle(Palette.ink)
+                  Spacer(minLength: 8)
+                  HStack(spacing: 4) {
+                    Text("Choose")
+                    Image(icon: .chevronRight).font(Typography.icon(13, .semibold))
+                  }
+                  .font(Typography.scaled(14, relativeTo: .subheadline))
+                  .foregroundStyle(Palette.ink3)
+                  .fixedSize()
                 }
-                .font(Typography.scaled(14, relativeTo: .subheadline))
-                .foregroundStyle(Palette.ink3)
-                .fixedSize()
+                .contentShape(Rectangle())
               }
-              .contentShape(Rectangle())
+              .buttonStyle(.plain)
+              .opacity(showOfficialNodes ? 1 : 0.45)
+              .disabled(!showOfficialNodes)
             }
-            .buttonStyle(.plain)
-            .opacity(showOfficialNodes ? 1 : 0.45)
-            .disabled(!showOfficialNodes)
-          }
-          if app.account.showsSponsorNodes {
-            OfficialNodesOnlyToggle().disabled(!showOfficialNodes)
-          }
-        } else {
-          LabeledContent {
-            Text("Needs an account")
-          } label: {
-            TwoLineLabel(
-              title: Text("Official Kettu relay"),
-              note: Text("Reach computers without your own relay and enable one-tap discovery"),
-              icon: .relay)
-          }
-        }
-      } header: {
-        Text("Official relay")
-      } footer: {
-        if !signedIn {
-          FormFootnoteMark {
-            if use.hasOwnRelay {
-              Text(
-                "The official Kettu relay needs a Kettu account. Computers on your own relay still connect without one."
-              )
-            } else {
-              Text(
-                "The official Kettu relay needs a Kettu account. Without one this \(device) reaches your computers on your local network or VPN only."
-              )
+            if app.account.showsSponsorNodes {
+              OfficialNodesOnlyToggle().disabled(!showOfficialNodes)
+            }
+          } else {
+            LabeledContent {
+              Text("Needs an account")
+            } label: {
+              TwoLineLabel(
+                title: Text("Official Kettu relay"),
+                note: Text("Reach computers without your own relay and enable one-tap discovery"),
+                icon: .relay)
             }
           }
-        } else if showOfficialNodes && use.kettuUnreachable && use.kettuOrigins.isEmpty {
-          FormFootnoteMark {
-            Text("Kettu keeps trying. On your local network, computers are still reached directly.")
+        } header: {
+          Text("Official relay")
+        } footer: {
+          if !signedIn {
+            FormFootnoteMark {
+              if use.hasOwnRelay {
+                Text(
+                  "The official Kettu relay needs a Kettu account. Computers on your own relay still connect without one."
+                )
+              } else {
+                Text(
+                  "The official Kettu relay needs a Kettu account. Without one this \(device) reaches your computers on your local network or VPN only."
+                )
+              }
+            }
+          } else if showOfficialNodes && use.kettuUnreachable && use.kettuOrigins.isEmpty {
+            FormFootnoteMark {
+              Text("Kettu keeps trying. On your local network, computers are still reached directly.")
+            }
           }
         }
-      }
       }
 
       if allowsOfficialRelay && signedIn && !app.account.relayOn {
