@@ -234,10 +234,10 @@ private struct TaskNeedDock: View {
         Text(TaskWords.stuckDetail(reason, step: step, agent: TaskDockWords.agent(round(roundId), host: host))))
       code(detail.map { [$0] } ?? [])
       TaskDockField(placeholder: String(localized: "A note for the step's agent (optional)"), text: $note)
-    case .endMerge(_, let conflicts, let error, let code):
+    case .endMerge(_, let conflicts, let error, let errorCode):
       paragraph(
         Text(
-          HostMessage.worded(error, code: code)
+          HostMessage.worded(error, code: errorCode)
             ?? String(
               localized:
                 "^[\(conflicts.count) file](inflect: true) conflict. Resolve them in the task's worktree, then retry.")

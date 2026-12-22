@@ -100,7 +100,8 @@ import Testing
     }
     try await inEnglish {
       let one: JSONValue = ["key": "attention.withChanges", "params": ["text": "Tests pass.", "count": 1]]
-      #expect(try push(ended.merging(changes: ["bodyTemplate": one])).body == "Tests pass. 1 file changed.")
+      let shown = try push(ended.merging(changes: ["bodyTemplate": one]))
+      #expect(shown.body == "Tests pass. 1 file changed.")
     }
   }
 
@@ -128,29 +129,37 @@ import Testing
   }
 
   @Test func wordsAPauseByItsWindowAndTime() async throws {
-    func body(_ key: String, _ params: JSONObject) throws -> String? {
-      try push([
-        "kind": "routine-paused", "agentId": "claude-code", "title": "Routines paused for Claude Code",
-        "titleTemplate": ["key": "routines.pausedTitle", "params": ["agent": "Claude Code"]],
-        "body": "In the computer's words", "bodyTemplate": ["key": .string(key), "params": .object(params)],
-      ]).body
-    }
     // Noon on 5 March 2099 in UTC.
     let far: JSONValue = 4_076_395_200_000
+    let pauses: [(key: String, params: JSONObject, words: String)] = [
+      (
+        "routines.pausedLeft", ["limit": "five_hour", "label": "5-hour", "percent": 8, "time": far],
+        "5 小时限额剩余 8% · 3月5日 重置"
+      ),
+      (
+        "routines.pausedReachedNoReset", ["limit": "seven_day_opus", "label": "Weekly · Opus", "percent": 100],
+        "Opus 每周限额已用完"
+      ),
+      (
+        "routines.pausedReachedNoReset", ["limit": "gpt_5_monthly", "label": "Monthly · GPT-5", "percent": 100],
+        "GPT-5 每月限额已用完"
+      ),
+      (
+        "routines.pausedReachedNoReset", ["limit": "new_window", "label": "Credits", "percent": 100],
+        "Credits限额已用完"
+      ),
+      ("routines.pausedLeft", ["limit": "five_hour", "label": "5-hour", "percent": 8], "In the computer's words"),
+    ]
     try await inChinese {
-      #expect(
-        try body("routines.pausedLeft", ["limit": "five_hour", "label": "5-hour", "percent": 8, "time": far])
-          == "5 小时限额剩余 8% · 3月5日 重置")
-      #expect(
-        try body(
-          "routines.pausedReachedNoReset", ["limit": "seven_day_opus", "label": "Weekly · Opus", "percent": 100])
-          == "Opus 每周限额已用完")
-      #expect(
-        try body("routines.pausedReachedNoReset", ["limit": "new_window", "label": "Credits", "percent": 100])
-          == "Credits限额已用完")
-      #expect(
-        try body("routines.pausedLeft", ["limit": "five_hour", "label": "5-hour", "percent": 8])
-          == "In the computer's words")
+      for pause in pauses {
+        let shown = try push([
+          "kind": "routine-paused", "agentId": "claude-code", "title": "Routines paused for Claude Code",
+          "titleTemplate": ["key": "routines.pausedTitle", "params": ["agent": "Claude Code"]],
+          "body": "In the computer's words",
+          "bodyTemplate": ["key": .string(pause.key), "params": .object(pause.params)],
+        ])
+        #expect(shown.body == pause.words)
+      }
     }
   }
 
