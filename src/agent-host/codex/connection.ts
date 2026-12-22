@@ -4405,8 +4405,8 @@ export class CodexConnection implements AgentConnection {
 
   private turnError(params: Record<string, unknown>): void {
     const threadId = typeof params.threadId === 'string' ? params.threadId : null
-    if (params.willRetry === true) {
-      if (threadId) this.retrying(threadId, params.error as TurnError)
+    if (params.willRetry === true && threadId && this.threads.get(threadId)?.customProvider) {
+      this.retrying(threadId, params.error as TurnError)
       return
     }
     const running = threadId ? this.threads.get(threadId)?.running : null
