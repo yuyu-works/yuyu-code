@@ -3,7 +3,14 @@ import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
 import { aggregateBotNeedsYou } from '@shared/bot-needs-you'
 import { collectBotWorkflowTasks } from '@shared/bot-sidebar-state'
-import { botChats, botRequestChatSession, type BotRequest, type BotView } from '@shared/bots'
+import {
+  botChatOfSession,
+  botChats,
+  botRequestChatSession,
+  isBotRequestAwaitingApproval,
+  type BotRequest,
+  type BotView,
+} from '@shared/bots'
 import { useNow } from '@renderer/lib/use-now'
 import { requestsOfBot, useBotsStore } from '@renderer/stores/bots'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -65,6 +72,21 @@ export function useBotOpenChatSummaries(bot: BotView): Record<string, SessionSum
       }
       return map
     }),
+  )
+}
+
+/** Other Bots' requests whose questions wait in `bot`'s chats: jobs the assistant handed out. */
+export function useAskedHere(bot: BotView): BotRequest[] {
+  return useBotsStore(
+    useShallow((s) =>
+      Object.values(s.requestsById).filter(
+        (req) =>
+          req.botId !== bot.id &&
+          !req.supersededBy &&
+          isBotRequestAwaitingApproval(req) &&
+          botChatOfSession(bot, req.escalatedSessionId) !== null,
+      ),
+    ),
   )
 }
 
@@ -152,6 +174,7 @@ export function useBotColumnCounts(bot: BotView): BotColumnCounts {
   const channels = useBotChannels(bot.id)
   const chatSummaries = useBotOpenChatSummaries(bot)
   const tasks = useBotRunningWorkflowTasks(bot, requests)
+  const askedHere = useAskedHere(bot)
   const now = useNow()
   return useMemo(() => {
     const lists = botTaskLists(requests, now)
@@ -161,6 +184,7 @@ export function useBotColumnCounts(bot: BotView): BotColumnCounts {
       channels,
       sessionsById: chatSummaries,
       workflowTasks: tasks,
+      askedHere,
     })
     let runningExtras = 0
     let handoffWaiting = 0
@@ -181,5 +205,5 @@ export function useBotColumnCounts(bot: BotView): BotColumnCounts {
       totalWaiting: waitingTasks + proposals,
       working,
     }
-  }, [allRequestsById, bot, channels, chatSummaries, now, proposals, requests, tasks])
+  }, [allRequestsById, askedHere, bot, channels, chatSummaries, now, proposals, requests, tasks])
 }

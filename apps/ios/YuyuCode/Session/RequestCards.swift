@@ -365,7 +365,7 @@ struct AnsweredLine: View {
       optionId: answer?.optionId, isEdit: tool.toolKind == .edit, hasDetailsName: answer?.details?.name != nil)
     {
       words = localized
-    } else if let name = answer?.details?.name {
+    } else if let name = answer?.details?.shownName {
       words = name
     } else {
       switch answer?.kind {

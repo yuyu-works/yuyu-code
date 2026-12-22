@@ -1032,7 +1032,7 @@ struct NewSessionView: View {
     }
     .buttonStyle(ComposerChipStyle(filled: true, open: card == .mode || choosingModePopover))
     .layoutPriority(1)
-    .accessibilityLabel(Text("Mode, \(mode.valueName)"))
+    .accessibilityLabel(Text("Mode, \(mode.shownValueName)"))
     .popover(isPresented: $choosingModePopover) {
       ModeMenu(
         option: mode,

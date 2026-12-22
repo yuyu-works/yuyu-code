@@ -1062,6 +1062,7 @@
   },
   "personalAgent": {
     "badge": "助理",
+    "asksYou": "问你：",
     "setAsPersonal": "设为个人助理",
     "unsetPersonal": "取消个人助理身份",
     "setDone": "已将「{{name}}」设为个人助理。",

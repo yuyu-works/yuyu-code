@@ -381,7 +381,7 @@ enum BotDisplay {
       )
     }
     if let latest = sorted.first {
-      if let summary = latest.summary, !summary.isEmpty {
+      if let summary = latest.shownSummary, !summary.isEmpty {
         return (nil, summary, false)
       }
       if latest.status == .failed, let error = latest.shownError, !error.isEmpty {

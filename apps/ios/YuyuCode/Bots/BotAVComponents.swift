@@ -703,7 +703,7 @@ struct BotAVSegmentPreview: View {
               .font(Typography.scaled(14, .semibold, relativeTo: .callout))
               .foregroundStyle(Palette.ink)
               .lineLimit(1)
-            Text(verbatim: req.waitingTitle.map(YuyuBrand.toolTitle) ?? taskPlaceLine(req))
+            Text(verbatim: req.shownWaitingTitle ?? taskPlaceLine(req))
               .font(Typography.scaled(12, relativeTo: .caption))
               .foregroundStyle(Palette.ink2)
               .lineLimit(1)

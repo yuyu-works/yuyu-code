@@ -220,7 +220,7 @@ struct NewSubSessionPage: View {
         }
         .buttonStyle(ComposerChipStyle(filled: true, open: card == .mode))
         .layoutPriority(1)
-        .accessibilityLabel(Text("Mode, \(mode.valueName)"))
+        .accessibilityLabel(Text("Mode, \(mode.shownValueName)"))
       }
       Spacer(minLength: 0)
       if let agent {

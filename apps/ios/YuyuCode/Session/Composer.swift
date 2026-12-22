@@ -700,7 +700,7 @@ struct ComposerArea: View {
         .buttonStyle(ComposerChipStyle(filled: true, open: card == .mode))
         .layoutPriority(1)
         .offline(!connected || model.handover != nil)
-        .accessibilityLabel(Text("Mode, \(mode.valueName)"))
+        .accessibilityLabel(Text("Mode, \(mode.shownValueName)"))
       }
       Spacer(minLength: 0)
       Button {

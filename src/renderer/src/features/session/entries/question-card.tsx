@@ -52,7 +52,7 @@ const plainName = (name: string): string =>
 /** What every question card shares: the agent's mark, the waiting tag and the last row's words. */
 function useChoiceCard(
   sessionId: string,
-  override?: { agentId?: AgentId | null; hostId?: string | null },
+  override?: { agentId?: AgentId | null; hostId?: string | null; botId?: string },
 ) {
   const { t } = useTranslation('session')
   const sessionAgentId = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
@@ -63,7 +63,8 @@ function useChoiceCard(
   const botRef = useSessionsStore((s) =>
     override?.agentId !== undefined ? null : (s.byId[sessionId]?.bot ?? null),
   )
-  const bot = useBotsStore((s) => (botRef ? s.byId[botRef.botId] : undefined))
+  const botId = override?.botId ?? botRef?.botId
+  const bot = useBotsStore((s) => (botId ? s.byId[botId] : undefined))
   const botName = bot?.name ?? botRef?.botName ?? null
   const labels = useMemo<Partial<ExperimentLabels>>(
     () => ({
@@ -117,6 +118,7 @@ export function QuestionCard({
   className,
   agentIdOverride,
   hostIdOverride,
+  askingBotId,
   respondSessionId,
 }: {
   ref: Ref<HTMLDivElement>
@@ -126,13 +128,15 @@ export function QuestionCard({
   className?: string
   agentIdOverride?: AgentId | null
   hostIdOverride?: string | null
+  /** The Bot whose work asks, shown in the agent's place. */
+  askingBotId?: string
   respondSessionId?: string
 }) {
   const { t } = useTranslation('session')
   const { botName, ...shared } = useChoiceCard(
     sessionId,
     agentIdOverride !== undefined
-      ? { agentId: agentIdOverride, hostId: hostIdOverride }
+      ? { agentId: agentIdOverride, hostId: hostIdOverride, botId: askingBotId }
       : undefined,
   )
   const agentName = botName ?? agent
