@@ -15,7 +15,7 @@
 
 import { execFile } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
@@ -70,6 +70,7 @@ const PI_RPC_HANDSHAKE_TIMEOUT_MS = 15_000
 const PI_RPC_PROMPT_TIMEOUT_MS = 120_000
 export const MIN_TEAM_PI_VERSION = '1.8.0'
 const TEAM_PI_PROVIDER_KEY = 'yuyu_team_intranet'
+const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 export interface TeamAdapterLaunchOverride {
   /** Executable inside the pivoted sandbox (e.g. `/usr/local/bin/node`). */
@@ -143,6 +144,17 @@ interface LiveTeamRun {
   preparingPromise: Promise<void> | null
   stoppingPromise: Promise<{ snapshot: TeamIsolatedRunSnapshot; verifiedDead: boolean }> | null
 }
+
+/**
+ * Lies beside a run's worktree, where the sandbox cannot reach it, for a later start of the host to
+ * look at what the run left.
+ */
+interface WorktreeRecord {
+  branch: string
+  baseCommit: string
+  gitConfigSha256: string
+}
+const WORKTREE_RECORD = 'worktree.json'
 
 function piApiKindForProtocol(
   protocol: string,
@@ -503,7 +515,7 @@ export class TeamIsolationExecutor {
     if (this.runs.has(runId)) throw new HostError('conflict', 'A run with this ID exists already.')
     if (this.revokedRunIds.has(runId)) throw new HostError('forbidden', 'The run was revoked.')
     const createdAt = this.now()
-    const runDir = path.join(this.deps.isolationRoot, 'runs', runId)
+    const runDir = this.runDirOf(runId)
     const workspacePath = path.join(runDir, 'workspace')
     const skillsPath = path.join(runDir, 'team-skills')
     const runtimeDir = path.join(runDir, 'runtime')
@@ -621,6 +633,12 @@ export class TeamIsolationExecutor {
       })
       live.gitConfigSha256 = preparedWorktree.gitConfigSha256
       live.worktreePreserved = true
+      const record: WorktreeRecord = {
+        branch: manifest.repository.branch,
+        baseCommit: manifest.repository.baseCommit,
+        gitConfigSha256: preparedWorktree.gitConfigSha256,
+      }
+      await writeFile(path.join(runDir, WORKTREE_RECORD), JSON.stringify(record), { mode: 0o600 })
       assertNotRevokedOrStopped()
 
       await stageApprovedTeamSkills(skillsPath, params.skills)
@@ -984,10 +1002,34 @@ export class TeamIsolationExecutor {
     return [...this.runs.values()].map((live) => this.snapshotOf(live))
   }
 
+  /** Where all of a run is. The ID may come from a client. */
+  private runDirOf(runId: string): string {
+    if (!RUN_ID.test(runId)) throw notFound(`Unknown team isolated run: ${runId}`)
+    return path.join(this.deps.isolationRoot, 'runs', runId)
+  }
+
+  /** What an earlier start of the host wrote about a run's worktree. */
+  private async worktreeRecord(runId: string): Promise<WorktreeRecord> {
+    try {
+      const file = path.join(this.runDirOf(runId), WORKTREE_RECORD)
+      return JSON.parse(await readFile(file, 'utf8')) as WorktreeRecord
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException
+      if (code === 'ENOENT') throw notFound(`Unknown team isolated run: ${runId}`)
+      throw error
+    }
+  }
+
   /** Inspects a preserved isolated worktree after verifying `.git` integrity. */
   async inspectWorktree(runId: string): Promise<TeamWorktreeInspection> {
     const live = this.runs.get(runId)
-    if (!live) throw notFound(`Unknown team isolated run: ${runId}`)
+    if (!live) {
+      const { branch, baseCommit, gitConfigSha256 } = await this.worktreeRecord(runId)
+      return inspectIsolatedWorktree({
+        ...{ runId, branch, baseCommit, expectedConfigSha256: gitConfigSha256 },
+        workspacePath: path.join(this.runDirOf(runId), 'workspace'),
+      })
+    }
     return inspectIsolatedWorktree({
       runId,
       workspacePath: live.workspacePath,
@@ -1006,7 +1048,11 @@ export class TeamIsolationExecutor {
       throw invalidParams('Explicit user confirmation is required to delete a team worktree.')
     }
     const live = this.runs.get(runId)
-    if (!live) throw notFound(`Unknown team isolated run: ${runId}`)
+    if (!live) {
+      // One of an earlier start of the host. All of it ended with that, so only its files are left.
+      await removeIsolatedDirectory(this.runDirOf(runId))
+      return { removed: true }
+    }
     if (
       live.status === 'preparing' ||
       live.status === 'running' ||

@@ -293,6 +293,8 @@ export interface TestHostOptions {
   limitMergeMs?: number
   processControl?: ProcessControl
   launcher?: AgentLauncher
+  /** What runs in the sandbox of a team task. */
+  teamAdapter?: HostOptions['teamAdapter']
   projectDir?: string
   resolveEnv?: HostOptions['resolveEnv']
   /** Log readers for Usage on this computer, read by both the manager and the worker. */
@@ -478,6 +480,7 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
     },
     git: options.git ?? null,
     launcher,
+    teamAdapter: options.teamAdapter,
     resolveEnv:
       options.resolveEnv ??
       (async ({ baseEnv }) => ({

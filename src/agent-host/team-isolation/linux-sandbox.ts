@@ -67,6 +67,12 @@ const DEFAULT_MAX_FSIZE_BYTES = 64 * 1024 * 1024
 const SANDBOX_HOME_TMPFS_BYTES = 64 * 1024 * 1024
 const SANDBOX_TMP_TMPFS_BYTES = 256 * 1024 * 1024
 
+/**
+ * `setpriv` options that end a process with the one that started it, as `--die-with-parent` does for
+ * bwrap. The sandbox's first process needs them again after it changed its user, which clears them.
+ */
+const DIE_WITH_PARENT = ['--pdeathsig', 'KILL'] as const
+
 const SYSTEM_BIN_DIRS = [
   '/usr/local/sbin',
   '/usr/local/bin',
@@ -591,23 +597,23 @@ cd "${SANDBOX_WORKSPACE_DIR}"
 
 if [ -n "$PYTHON_BIN" ] && [ -x "$PYTHON_BIN" ] && [ -f "${SANDBOX_RUNTIME_DIR}/${SECCOMP_WRAPPER_FILENAME}" ]; then
   if [ "$DROP_NOBODY" = "1" ]; then
-    exec "$SETPRIV_BIN" --reuid=${NOBODY_UID} --regid=${NOBODY_GID} --clear-groups \
+    exec "$SETPRIV_BIN" ${DIE_WITH_PARENT.join(' ')} --reuid=${NOBODY_UID} --regid=${NOBODY_GID} --clear-groups \
       --no-new-privs --inh-caps -all --ambient-caps -all --bounding-set -all \
       "$PYTHON_BIN" "${SANDBOX_RUNTIME_DIR}/${SECCOMP_WRAPPER_FILENAME}" "$MAX_NPROC" "$MAX_FSIZE" \
       "$NODE_BIN" "${SANDBOX_RUNTIME_DIR}/${SANDBOX_ENTRY_FILENAME}" "$@"
   else
-    exec "$SETPRIV_BIN" --no-new-privs --inh-caps -all --ambient-caps -all --bounding-set -all \
+    exec "$SETPRIV_BIN" ${DIE_WITH_PARENT.join(' ')} --no-new-privs --inh-caps -all --ambient-caps -all --bounding-set -all \
       "$PYTHON_BIN" "${SANDBOX_RUNTIME_DIR}/${SECCOMP_WRAPPER_FILENAME}" "$MAX_NPROC" "$MAX_FSIZE" \
       "$NODE_BIN" "${SANDBOX_RUNTIME_DIR}/${SANDBOX_ENTRY_FILENAME}" "$@"
   fi
 fi
 
 if [ "$DROP_NOBODY" = "1" ]; then
-  exec "$SETPRIV_BIN" --reuid=${NOBODY_UID} --regid=${NOBODY_GID} --clear-groups \
+  exec "$SETPRIV_BIN" ${DIE_WITH_PARENT.join(' ')} --reuid=${NOBODY_UID} --regid=${NOBODY_GID} --clear-groups \
     --no-new-privs --inh-caps -all --ambient-caps -all --bounding-set -all \
     "$NODE_BIN" "${SANDBOX_RUNTIME_DIR}/${SANDBOX_ENTRY_FILENAME}" "$@"
 else
-  exec "$SETPRIV_BIN" --no-new-privs --inh-caps -all --ambient-caps -all --bounding-set -all \
+  exec "$SETPRIV_BIN" ${DIE_WITH_PARENT.join(' ')} --no-new-privs --inh-caps -all --ambient-caps -all --bounding-set -all \
     "$NODE_BIN" "${SANDBOX_RUNTIME_DIR}/${SANDBOX_ENTRY_FILENAME}" "$@"
 fi
 `
@@ -1012,9 +1018,11 @@ if [ -n "$IP" ] && [ -x "$IP" ]; then
     echo lo-up-ok
   fi
 fi
-exec "$SETPRIV" --no-new-privs --inh-caps -all --ambient-caps -all --bounding-set -all /bin/sh -c 'echo unshare-probe-ok'
+exec "$SETPRIV" ${DIE_WITH_PARENT.join(' ')} --no-new-privs --inh-caps -all --ambient-caps -all --bounding-set -all /bin/sh -c 'echo unshare-probe-ok'
 `
-      const test = await execCheck(unsharePath, [
+      const test = await execCheck(setprivPath, [
+        ...DIE_WITH_PARENT,
+        unsharePath,
         ...nsFlags,
         '/bin/sh',
         '-c',
@@ -1213,7 +1221,7 @@ export async function spawnInLinuxSandbox(
     if (!params.probe.unsharePath || !params.probe.setprivPath) {
       throw new Error('Linux unshare backend requires unshare and setpriv binaries.')
     }
-    spawnFile = params.probe.unsharePath
+    spawnFile = params.probe.setprivPath
     const nsFlags = params.probe.runningAsRoot
       ? ['--mount', '--pid', '--fork', '--net', '--ipc', '--uts', '--kill-child=SIGKILL']
       : [
@@ -1228,6 +1236,8 @@ export async function spawnInLinuxSandbox(
           '--kill-child=SIGKILL',
         ]
     spawnArgs = [
+      ...DIE_WITH_PARENT,
+      params.probe.unsharePath,
       ...nsFlags,
       '/bin/sh',
       '-c',

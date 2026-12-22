@@ -25,17 +25,30 @@
 //    handshake, `tool_call` permission gate, and authenticated egress bridge request.
 // 8. Explicit manual_only refusal for unsupported platforms/adapters/Pi versions/sandboxes.
 
+import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
-import type { TeamPolicyLimits, TeamTaskScope } from '@shared/team-isolation'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { HostMethod, HostParams } from '@shared/agent-host'
+import type {
+  TeamPolicyLimits,
+  TeamPreviewManifestParams,
+  TeamTaskScope,
+} from '@shared/team-isolation'
 import { sha256Hex } from '../team-isolation/clean-worktree'
+import { buildSanitizedTeamEnv } from '../team-isolation/env-sanitizer'
 import { TeamIsolationExecutor } from '../team-isolation/executor'
 import { probeLinuxSandbox } from '../team-isolation/linux-sandbox'
-import { createTestGitRepo, execAsync, SANDBOX_PI_RPC_STUB } from '../testing/team-isolation'
+import { startTestHost } from '../testing/harness'
+import {
+  createTestGitRepo,
+  execAsync,
+  findHostPidsByMarker,
+  SANDBOX_STUB_ADAPTER,
+} from '../testing/team-isolation'
 import { tempFolder } from '../testing/temp'
 
 /**
@@ -212,17 +225,6 @@ rl.on('line', (line) => {
 })
 `
 
-async function findHostPidsByMarker(marker: string): Promise<number[]> {
-  const { stdout } = await execAsync('ps', ['-Aww', '-o', 'pid=,args='])
-  const pids: number[] = []
-  for (const line of stdout.split('\n')) {
-    if (!line.includes(marker)) continue
-    const match = /^\s*(\d+)\s+/.exec(line)
-    if (match) pids.push(Number(match[1]))
-  }
-  return pids
-}
-
 function isPidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0)
@@ -231,6 +233,8 @@ function isPidAlive(pid: number): boolean {
     return false
   }
 }
+
+type TeamMethod = Extract<HostMethod, `teamIsolation.${string}`>
 
 function makeScope(taskId: string, attempt = 1): TeamTaskScope {
   return {
@@ -378,6 +382,51 @@ describe('team isolation executor compatibility & fail-closed boundaries (all pl
         },
       }),
     ).rejects.toThrow(/AppArmor|unavailable/i)
+  })
+
+  it('takes no call of a paired device, whatever it asks', async () => {
+    const root = await tempFolder('team-device-')
+    const policy = makePolicy('http://127.0.0.1:9999')
+    const runId = randomUUID()
+    const plan: TeamPreviewManifestParams = {
+      scope: makeScope('task-device'),
+      harnessId: 'pi',
+      sourceRepoPath: root,
+      boundRepoId: 'repo-1',
+      baseCommit: 'a'.repeat(40),
+      teamPolicy: policy,
+      projectRole: 'member',
+      userChoice: 'read',
+      modelDestination: null,
+    }
+    const calls: { [M in TeamMethod]: HostParams<M> } = {
+      'teamIsolation.checkSupport': { harnessId: 'pi' },
+      'teamIsolation.previewManifest': plan,
+      'teamIsolation.startRun': plan,
+      'teamIsolation.sendPrompt': { runId, text: 'Go on' },
+      'teamIsolation.getRun': { runId },
+      'teamIsolation.listRuns': undefined,
+      'teamIsolation.answerToolConfirmation': { runId, requestId: 'c', decision: 'allow_once' },
+      'teamIsolation.hold': { runId, hold: 'none' },
+      'teamIsolation.emergencyStop': { runId },
+      'teamIsolation.revoke': { target: { runId } },
+      'teamIsolation.inspectWorktree': { runId },
+      'teamIsolation.cleanupWorktree': { runId, confirmed: true },
+    }
+    const host = await startTestHost()
+    try {
+      const phone = host.connect({ id: 'a'.repeat(32), name: 'Phone' })
+      for (const [method, params] of Object.entries(calls)) {
+        await expect(
+          phone.request(method as HostMethod, params as never),
+          method,
+        ).rejects.toMatchObject({ code: 'forbidden' })
+      }
+      // The window next to it is heard.
+      expect(await host.connect().request('teamIsolation.listRuns', undefined)).toEqual([])
+    } finally {
+      await host.stop()
+    }
   })
 })
 
@@ -535,11 +584,7 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
       isolationRoot: path.join(root, 'isolation-root'),
       hostHomeDir: fakeHome,
       forbiddenHostPaths: [fakeHome, personalMemoryDir, otherWorktreeDir],
-      adapterOverride: options?.adapterOverride ?? {
-        command: process.execPath,
-        args: ['/sandbox-runtime/stub-pi-rpc.mjs'],
-        stageRuntimeFiles: [{ filename: 'stub-pi-rpc.mjs', content: SANDBOX_PI_RPC_STUB }],
-      },
+      adapterOverride: options?.adapterOverride ?? SANDBOX_STUB_ADAPTER,
     })
     cleanups.push(() => executor.shutdown())
 
@@ -960,6 +1005,50 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
     expect(revoked).toEqual({ revokedRunIds: [], verifiedDead: true })
     await expect(starting).rejects.toMatchObject({ code: 'forbidden' })
     expect(h.executor.listRuns()).toEqual([])
+  })
+
+  it('goes with a host that is killed, whatever still runs in it', async () => {
+    const root = await tempFolder('team-killed-host-')
+    const [workspacePath, skillsPath, runDir, runtimeDir] = await Promise.all(
+      ['workspace', 'skills', 'run', 'runtime'].map(async (name) => {
+        await mkdir(path.join(root, name), { mode: 0o755 })
+        return path.join(root, name)
+      }),
+    )
+    const marker = `yuyu-killed-host-${randomUUID()}`
+    const code = `
+      import { runnerImport } from 'vite'
+      const { probeLinuxSandbox, spawnInLinuxSandbox } = (
+        await runnerImport(process.env.SANDBOX, {
+          configFile: false,
+          resolve: { alias: { '@shared': process.env.SHARED } },
+        })
+      ).module
+      const params = JSON.parse(process.env.PARAMS)
+      await spawnInLinuxSandbox({ ...params, probe: await probeLinuxSandbox() })
+      setInterval(() => {}, 1_000)`
+    const PARAMS = JSON.stringify({
+      ...{ runDir, workspacePath, skillsPath, runtimeDir, egressDir: null },
+      workspaceReadOnly: true,
+      command: '/bin/sh',
+      args: ['-c', 'setsid sh -c "sleep 120; :" "$0" & sleep 120; :', marker],
+      env: buildSanitizedTeamEnv(),
+    })
+    const SANDBOX = path.resolve('src/agent-host/team-isolation/linux-sandbox.ts')
+    const host = spawn(process.execPath, ['--input-type=module', '-e', code], {
+      env: { ...process.env, PARAMS, SANDBOX, SHARED: path.resolve('src/shared') },
+      stdio: ['ignore', 'ignore', 'inherit'],
+    })
+    cleanups.push(async () => {
+      host.kill('SIGKILL')
+      for (const pid of await findHostPidsByMarker(marker)) process.kill(pid, 'SIGKILL')
+    })
+    await vi.waitFor(
+      async () => expect((await findHostPidsByMarker(marker)).length).toBeGreaterThan(3),
+      { timeout: 20_000, interval: 100 },
+    )
+    host.kill('SIGKILL')
+    await vi.waitFor(async () => expect(await findHostPidsByMarker(marker)).toEqual([]), 5_000)
   })
 
   it('blocks /proc environ/mem/ptrace secret theft, sibling git objects, .git tampering, writable egress & fork limits', async () => {

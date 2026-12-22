@@ -323,7 +323,11 @@ import { setLocale, t, tSettings, tSettingsEnglish } from './i18n'
 import { FilesService } from './files'
 import { FilesWatches } from './files-watch'
 import { HostFsService } from './host-fs'
-import { probePiBinaryVersion, TeamIsolationExecutor } from './team-isolation/executor'
+import {
+  probePiBinaryVersion,
+  TeamIsolationExecutor,
+  type TeamAdapterLaunchOverride,
+} from './team-isolation/executor'
 import { resolveSystemNodeBinary } from './team-isolation/linux-sandbox'
 import { withLocalProvider } from './team-isolation/local-provider'
 import { HtmlPreviews } from './html-preview'
@@ -774,6 +778,8 @@ export interface HostOptions {
   /** The git service, or how to make one with the host's log; without it every `git.*` fails. */
   git?: GitServiceApi | ((deps: GitServiceDeps) => GitServiceApi) | null
   launcher?: AgentLauncher
+  /** What runs in the sandbox of a team task instead of Pi, as a test's own. */
+  teamAdapter?: TeamAdapterLaunchOverride
   resolveEnv?: EnvironmentServiceDeps['resolve']
   probeNode?: EnvironmentServiceDeps['probe']
   detect?: AgentManagerDeps['detect']
@@ -1951,6 +1957,7 @@ export class AgentHost {
       resolvePiVersion: (piBin) => probePiBinaryVersion(piBin),
       resolveSystemNode: () =>
         options.platform === 'linux' ? resolveSystemNodeBinary() : Promise.resolve(null),
+      adapterOverride: options.teamAdapter,
       onRunChanged: (run) =>
         this.hub.send(this.hub.localPorts(), { type: 'teamIsolation.changed', run }),
       onConfirmationAsked: (request) =>

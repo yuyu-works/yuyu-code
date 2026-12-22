@@ -23,6 +23,17 @@ export function execAsync(
   })
 }
 
+export async function findHostPidsByMarker(marker: string): Promise<number[]> {
+  const { stdout } = await execAsync('ps', ['-Aww', '-o', 'pid=,args='])
+  const pids: number[] = []
+  for (const line of stdout.split('\n')) {
+    if (!line.includes(marker)) continue
+    const match = /^\s*(\d+)\s+/.exec(line)
+    if (match) pids.push(Number(match[1]))
+  }
+  return pids
+}
+
 export async function createTestGitRepo(
   repoDir: string,
   options?: { escapeSymlinkTarget?: string },
@@ -78,7 +89,7 @@ export async function createTestGitRepo(
  * `set_model`, `prompt`, `extension_ui_request` / `extension_ui_response`), and runs scripted
  * isolation probes.
  */
-export const SANDBOX_PI_RPC_STUB = `import { spawn, spawnSync } from 'node:child_process'
+const SANDBOX_PI_RPC_STUB = `import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
@@ -269,6 +280,13 @@ async function runAction(spec) {
     }
 
     case 'tool_sequence': {
+      if (spec.askModel) {
+        await httpFetch(provider.baseUrl + '/chat/completions', {
+          method: 'POST',
+          headers: { ...provider.headers, 'content-type': 'application/json' },
+          body: JSON.stringify({ model: provider.model }),
+        })
+      }
       if (spec.createRuntimeSymlink) {
         try {
           fs.symlinkSync(spec.createRuntimeSymlink.target, spec.createRuntimeSymlink.linkPath)
@@ -525,3 +543,9 @@ rl.on('line', (line) => {
   }
 })
 `
+
+export const SANDBOX_STUB_ADAPTER = {
+  command: process.execPath,
+  args: ['/sandbox-runtime/stub-pi-rpc.mjs'],
+  stageRuntimeFiles: [{ filename: 'stub-pi-rpc.mjs', content: SANDBOX_PI_RPC_STUB }],
+}
