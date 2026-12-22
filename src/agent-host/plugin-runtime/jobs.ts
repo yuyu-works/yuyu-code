@@ -289,6 +289,8 @@ export class PluginJobs {
     { path: string; thumbPath: string; mime: string }
   >()
   private persistChain = Promise.resolve()
+  private pumping = false
+  private pumpAgain = false
   private stopped = false
 
   constructor(private readonly deps: PluginJobsDeps) {
@@ -919,7 +921,9 @@ export class PluginJobs {
     if (!job || job.pluginId !== pluginId || !job.serverJobId || !job.operationSpec.poll) {
       return job && job.pluginId === pluginId ? this.toCardView(job) : null
     }
+    const wasRunning = RUNNING_STATES.has(job.state)
     await this.runSinglePoll(job)
+    if (wasRunning && !RUNNING_STATES.has(job.state)) void this.pump()
     return this.toCardView(job)
   }
 
@@ -989,64 +993,77 @@ export class PluginJobs {
 
   private async pump(): Promise<void> {
     if (this.stopped) return
-    while (!this.stopped) {
-      let runningTotal = 0
-      const runningByPlugin = new Map<string, number>()
-      for (const j of this.jobs.values()) {
-        if (RUNNING_STATES.has(j.state)) {
-          runningTotal++
-          runningByPlugin.set(j.pluginId, (runningByPlugin.get(j.pluginId) ?? 0) + 1)
+    if (this.pumping) {
+      this.pumpAgain = true
+      return
+    }
+    this.pumping = true
+    try {
+      do {
+        this.pumpAgain = false
+        while (!this.stopped) {
+          let runningTotal = 0
+          const runningByPlugin = new Map<string, number>()
+          for (const j of this.jobs.values()) {
+            if (RUNNING_STATES.has(j.state)) {
+              runningTotal++
+              runningByPlugin.set(j.pluginId, (runningByPlugin.get(j.pluginId) ?? 0) + 1)
+            }
+          }
+          if (runningTotal >= PLUGIN_JOB_LIMITS.runningPerHost) break
+
+          const candidate = [...this.jobs.values()]
+            .filter(
+              (j) =>
+                j.state === 'queued' &&
+                (runningByPlugin.get(j.pluginId) ?? 0) < PLUGIN_JOB_LIMITS.runningPerPlugin,
+            )
+            .sort((a, b) => (a.approvedAt ?? a.createdAt) - (b.approvedAt ?? b.createdAt))[0]
+
+          if (!candidate) break
+
+          const now = this.now()
+          // Section 6.2: If 5 minutes elapsed since approval without sending, return to awaitingConsent.
+          if (
+            !candidate.approvedAt ||
+            now - candidate.approvedAt > PLUGIN_JOB_LIMITS.approvedToSubmitMs
+          ) {
+            candidate.approvedAt = undefined
+            candidate.outcome = undefined
+            candidate.consentToken = randomBytes(24).toString('base64url')
+            candidate.consentExpiresAt = now + PLUGIN_JOB_LIMITS.consentTimeoutMs
+            this.setState(candidate, 'awaitingConsent')
+            await this.persist()
+            this.armConsentTimer(candidate)
+            const localWindows = this.deps.windows().filter((id) => this.deps.isLocalWindow(id))
+            if (localWindows.length) {
+              this.deps.send(localWindows, {
+                type: 'plugins.jobConsentAsked',
+                ask: this.toConsentAsk(candidate),
+              })
+            }
+            continue
+          }
+
+          // Re-verify authorization immediately before transitioning queued -> submitting.
+          const authorized = await this.verifyStillAuthorized(candidate)
+          if (this.stopped || candidate.state !== 'queued') continue
+          if (!authorized) {
+            this.setState(candidate, 'failed', { failureCode: 'revoked' })
+            await this.cleanupInputs(candidate)
+            await this.persist()
+            continue
+          }
+
+          // Atomically commit `submitting` to disk BEFORE dispatching to main so a crash after this
+          // point never duplicates a paid request on restart.
+          this.setState(candidate, 'submitting')
+          await this.persist()
+          void this.executeSubmitted(candidate)
         }
-      }
-      if (runningTotal >= PLUGIN_JOB_LIMITS.runningPerHost) return
-
-      const candidate = [...this.jobs.values()]
-        .filter(
-          (j) =>
-            j.state === 'queued' &&
-            (runningByPlugin.get(j.pluginId) ?? 0) < PLUGIN_JOB_LIMITS.runningPerPlugin,
-        )
-        .sort((a, b) => (a.approvedAt ?? a.createdAt) - (b.approvedAt ?? b.createdAt))[0]
-
-      if (!candidate) return
-
-      const now = this.now()
-      // Section 6.2: If 5 minutes elapsed since approval without sending, return to awaitingConsent.
-      if (
-        !candidate.approvedAt ||
-        now - candidate.approvedAt > PLUGIN_JOB_LIMITS.approvedToSubmitMs
-      ) {
-        candidate.approvedAt = undefined
-        candidate.outcome = undefined
-        candidate.consentToken = randomBytes(24).toString('base64url')
-        candidate.consentExpiresAt = now + PLUGIN_JOB_LIMITS.consentTimeoutMs
-        this.setState(candidate, 'awaitingConsent')
-        await this.persist()
-        this.armConsentTimer(candidate)
-        const localWindows = this.deps.windows().filter((id) => this.deps.isLocalWindow(id))
-        if (localWindows.length) {
-          this.deps.send(localWindows, {
-            type: 'plugins.jobConsentAsked',
-            ask: this.toConsentAsk(candidate),
-          })
-        }
-        continue
-      }
-
-      // Re-verify authorization immediately before transitioning queued -> submitting.
-      const authorized = await this.verifyStillAuthorized(candidate)
-      if (!authorized) {
-        this.setState(candidate, 'failed', { failureCode: 'revoked' })
-        await this.cleanupInputs(candidate)
-        await this.persist()
-        continue
-      }
-
-      // Atomically commit `submitting` to disk BEFORE dispatching to main so a crash after this
-      // point never duplicates a paid request on restart.
-      this.setState(candidate, 'submitting')
-      await this.persist()
-      void this.executeSubmitted(candidate)
+      } while (this.pumpAgain && !this.stopped)
+    } finally {
+      this.pumping = false
     }
   }
 
@@ -1142,38 +1159,42 @@ export class PluginJobs {
   }
 
   private async runPollLoop(job: StoredJob, isRecovery = false): Promise<void> {
-    if (
-      this.stopped ||
-      TERMINAL_STATES.has(job.state) ||
-      !job.serverJobId ||
-      !job.operationSpec.poll
-    ) {
-      return
+    try {
+      if (
+        this.stopped ||
+        TERMINAL_STATES.has(job.state) ||
+        !job.serverJobId ||
+        !job.operationSpec.poll
+      ) {
+        return
+      }
+      const startedAt = job.pollStartedAt ?? job.approvedAt ?? job.createdAt
+      const deadline = startedAt + PLUGIN_JOB_LIMITS.jobTimeoutMs
+      if (!isRecovery && this.now() >= deadline) {
+        this.setState(job, 'unknown', { failureCode: 'timeout', sent: true })
+        await this.persist()
+        return
+      }
+      const finished = await this.runSinglePoll(job, deadline)
+      if (finished || this.stopped || TERMINAL_STATES.has(job.state)) return
+      const remaining = deadline - this.now()
+      if (remaining <= 0) {
+        this.setState(job, 'unknown', { failureCode: 'timeout', sent: true })
+        await this.persist()
+        return
+      }
+      const timer = setTimeout(
+        () => {
+          this.pollTimers.delete(job.job)
+          void this.runPollLoop(job)
+        },
+        Math.min(POLL_INTERVAL_MS, Math.max(1, remaining)),
+      )
+      timer.unref?.()
+      this.pollTimers.set(job.job, timer)
+    } finally {
+      if (!this.stopped && !RUNNING_STATES.has(job.state)) void this.pump()
     }
-    const startedAt = job.pollStartedAt ?? job.approvedAt ?? job.createdAt
-    const deadline = startedAt + PLUGIN_JOB_LIMITS.jobTimeoutMs
-    if (!isRecovery && this.now() >= deadline) {
-      this.setState(job, 'unknown', { failureCode: 'timeout', sent: true })
-      await this.persist()
-      return
-    }
-    const finished = await this.runSinglePoll(job, deadline)
-    if (finished || this.stopped || TERMINAL_STATES.has(job.state)) return
-    const remaining = deadline - this.now()
-    if (remaining <= 0) {
-      this.setState(job, 'unknown', { failureCode: 'timeout', sent: true })
-      await this.persist()
-      return
-    }
-    const timer = setTimeout(
-      () => {
-        this.pollTimers.delete(job.job)
-        void this.runPollLoop(job)
-      },
-      Math.min(POLL_INTERVAL_MS, Math.max(1, remaining)),
-    )
-    timer.unref?.()
-    this.pollTimers.set(job.job, timer)
   }
 
   private async runSinglePoll(job: StoredJob, deadline?: number): Promise<boolean> {
@@ -1278,34 +1299,38 @@ export class PluginJobs {
   }
 
   private async downloadPendingItems(job: StoredJob): Promise<void> {
-    const map = this.pendingUrls[job.job]
-    if (!map) {
-      await this.finalizeJobFromItemsDurable(job)
-      return
-    }
-    const outDir = path.join(this.deps.dir, 'outputs', job.job)
-    await mkdir(outDir, { recursive: true })
-
-    const indices = Object.keys(map)
-      .map(Number)
-      .filter((n) => Number.isInteger(n))
-      .sort((a, b) => a - b)
-
-    for (const index of indices) {
-      if (this.stopped || job.state === 'cancelled') return
-      const existing = job.items.find((i) => i.index === index)
-      if (existing?.state === 'ready') {
-        delete map[String(index)]
-        continue
+    try {
+      const map = this.pendingUrls[job.job]
+      if (!map) {
+        await this.finalizeJobFromItemsDurable(job)
+        return
       }
-      await this.downloadSingleItem(job, index, outDir)
-    }
+      const outDir = path.join(this.deps.dir, 'outputs', job.job)
+      await mkdir(outDir, { recursive: true })
 
-    if (this.stopped || job.state === 'cancelled') return
-    if (this.pendingUrls[job.job] && Object.keys(this.pendingUrls[job.job]!).length === 0) {
-      delete this.pendingUrls[job.job]
+      const indices = Object.keys(map)
+        .map(Number)
+        .filter((n) => Number.isInteger(n))
+        .sort((a, b) => a - b)
+
+      for (const index of indices) {
+        if (this.stopped || job.state === 'cancelled') return
+        const existing = job.items.find((i) => i.index === index)
+        if (existing?.state === 'ready') {
+          delete map[String(index)]
+          continue
+        }
+        await this.downloadSingleItem(job, index, outDir)
+      }
+
+      if (this.stopped || job.state === 'cancelled') return
+      if (this.pendingUrls[job.job] && Object.keys(this.pendingUrls[job.job]!).length === 0) {
+        delete this.pendingUrls[job.job]
+      }
+      await this.finalizeJobFromItemsDurable(job)
+    } finally {
+      if (!this.stopped && !RUNNING_STATES.has(job.state)) void this.pump()
     }
-    await this.finalizeJobFromItemsDurable(job)
   }
 
   private async downloadSingleItem(job: StoredJob, index: number, outDir: string): Promise<void> {
@@ -1367,13 +1392,17 @@ export class PluginJobs {
     const outDir = path.join(this.deps.dir, 'outputs', job.job)
     await mkdir(outDir, { recursive: true })
     this.setState(job, 'downloading')
-    await this.persist()
-    await this.downloadSingleItem(job, index, outDir)
-    if (this.stopped || this.currentState(job) === 'cancelled') return
-    if (this.pendingUrls[job.job] && Object.keys(this.pendingUrls[job.job]!).length === 0) {
-      delete this.pendingUrls[job.job]
+    try {
+      await this.persist()
+      await this.downloadSingleItem(job, index, outDir)
+      if (this.stopped || this.currentState(job) === 'cancelled') return
+      if (this.pendingUrls[job.job] && Object.keys(this.pendingUrls[job.job]!).length === 0) {
+        delete this.pendingUrls[job.job]
+      }
+      await this.finalizeJobFromItemsDurable(job)
+    } finally {
+      if (!this.stopped && !RUNNING_STATES.has(job.state)) void this.pump()
     }
-    await this.finalizeJobFromItemsDurable(job)
   }
 
   private updateItemFailure(
@@ -1461,7 +1490,8 @@ export class PluginJobs {
       }
     }
     const wasAwaiting = job.state === 'awaitingConsent'
-    const wasSent = job.sent || RUNNING_STATES.has(job.state)
+    const wasRunning = RUNNING_STATES.has(job.state)
+    const wasSent = job.sent || wasRunning
     this.clearConsentTimer(job.job)
     const pollTimer = this.pollTimers.get(job.job)
     if (pollTimer) {
@@ -1487,6 +1517,7 @@ export class PluginJobs {
     await this.cleanupInputs(job)
     await this.persist()
     if (wasAwaiting) this.notifyConsentSettled(job.job, 'cancelled')
+    if (wasRunning) void this.pump()
     return {
       job: job.job,
       state: 'cancelled',

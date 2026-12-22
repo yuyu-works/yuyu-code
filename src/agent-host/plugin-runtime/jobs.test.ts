@@ -765,4 +765,176 @@ describe('PluginJobs security, dedup, consent, cancellation, and restart recover
     expect(timeoutPoll).toHaveBeenCalledTimes(1)
     env4.jobs.stop()
   })
+
+  it('pumps queued jobs after a polling job finishes, cancels during poll wait, or finishes a recovered download', async () => {
+    // A. Poll completion frees a runningPerPlugin slot and wakes the queued 3rd job
+    const pollGate1 = Promise.withResolvers<JobExecuteReply>()
+    const pollGate2 = Promise.withResolvers<JobExecuteReply>()
+    let pollCalls = 0
+    let execSyncCalls = 0
+    const envA = await setup({
+      executeJob: async (input) => {
+        if (input.operation === 'create-async') {
+          return {
+            ok: true,
+            sent: true,
+            serverJobId: `srv-${input.jobId}`,
+            pollStatus: 'pending',
+          }
+        }
+        execSyncCalls++
+        return { ok: true, sent: true, outputs: [{ index: 0, kind: 'image', image: SAMPLE_IMAGE }] }
+      },
+      pollJob: async () => {
+        pollCalls++
+        return pollCalls === 1 ? pollGate1.promise : pollGate2.promise
+      },
+    })
+
+    const approveNew = async (
+      env: Awaited<ReturnType<typeof setup>>,
+      key: string,
+      operation: 'create' | 'create-async',
+    ) => {
+      const res = await env.jobs.submit(env.actionCtx(key), {
+        profile: 'prof-1',
+        revision: 1,
+        operation,
+        request: { prompt: key, count: 1 },
+      })
+      env.advance(600)
+      await env.jobs.answerConsent(
+        { job: res.job, token: env.latestConsent()!.token, allow: true },
+        'win-1',
+      )
+      return res.job
+    }
+
+    const a1 = await approveNew(envA, 'pump-a1', 'create-async')
+    const a2 = await approveNew(envA, 'pump-a2', 'create-async')
+    await vi.waitFor(() => {
+      expect(envA.jobs.get('p0123456789ab', { job: a1 }).state).toBe('running')
+      expect(envA.jobs.get('p0123456789ab', { job: a2 }).state).toBe('running')
+    })
+    const a3 = await approveNew(envA, 'pump-a3', 'create')
+    expect(envA.jobs.get('p0123456789ab', { job: a3 }).state).toBe('queued')
+    expect(execSyncCalls).toBe(0)
+
+    pollGate1.resolve({
+      ok: true,
+      sent: true,
+      pollStatus: 'done',
+      outputs: [{ index: 0, kind: 'image', image: SAMPLE_IMAGE }],
+    })
+    await vi.waitFor(() => {
+      expect(envA.jobs.get('p0123456789ab', { job: a1 }).state).toBe('succeeded')
+      expect(envA.jobs.get('p0123456789ab', { job: a3 }).state).toBe('succeeded')
+    })
+    expect(execSyncCalls).toBe(1)
+    pollGate2.resolve({
+      ok: true,
+      sent: true,
+      pollStatus: 'done',
+      outputs: [{ index: 0, kind: 'image', image: SAMPLE_IMAGE }],
+    })
+    envA.jobs.stop()
+
+    // B. Cancelling a polling job during its poll timer wait wakes the queued 3rd job
+    let syncB = 0
+    const envB = await setup({
+      executeJob: async (input) => {
+        if (input.operation === 'create-async') {
+          return {
+            ok: true,
+            sent: true,
+            serverJobId: `srv-${input.jobId}`,
+            pollStatus: 'pending',
+          }
+        }
+        syncB++
+        return { ok: true, sent: true, outputs: [{ index: 0, kind: 'image', image: SAMPLE_IMAGE }] }
+      },
+      pollJob: async () => ({ ok: true, sent: true, pollStatus: 'pending' }),
+    })
+
+    const b1 = await approveNew(envB, 'pump-b1', 'create-async')
+    const b2 = await approveNew(envB, 'pump-b2', 'create-async')
+    await vi.waitFor(() => {
+      expect(envB.jobs.get('p0123456789ab', { job: b1 }).state).toBe('running')
+      expect(envB.jobs.get('p0123456789ab', { job: b2 }).state).toBe('running')
+    })
+    // Wait briefly so both first polls return pending and sit in pollTimers
+    await new Promise((r) => setTimeout(r, 30))
+    const b3 = await approveNew(envB, 'pump-b3', 'create')
+    expect(envB.jobs.get('p0123456789ab', { job: b3 }).state).toBe('queued')
+
+    await envB.jobs.cancel('p0123456789ab', { job: b1 })
+    await vi.waitFor(() => {
+      expect(envB.jobs.get('p0123456789ab', { job: b3 }).state).toBe('succeeded')
+    })
+    expect(syncB).toBe(1)
+    envB.jobs.stop()
+
+    // C. Completing a recovered downloading job wakes a queued job
+    const dlHold1 = Promise.withResolvers<{ ok: boolean; image?: ProcessedImage }>()
+    const dlHold2 = Promise.withResolvers<{ ok: boolean; image?: ProcessedImage }>()
+    let dlSeed = 0
+    const envC = await setup({
+      executeJob: async () => ({
+        ok: true,
+        sent: true,
+        outputs: [{ index: 0, kind: 'url', url: 'https://images.example.com/item.png' }],
+      }),
+      downloadItem: async () => {
+        dlSeed++
+        return dlSeed === 1 ? dlHold1.promise : dlHold2.promise
+      },
+    })
+    const c1 = await approveNew(envC, 'pump-c1', 'create')
+    const c2 = await approveNew(envC, 'pump-c2', 'create')
+    await vi.waitFor(() => {
+      expect(envC.jobs.get('p0123456789ab', { job: c1 }).state).toBe('downloading')
+      expect(envC.jobs.get('p0123456789ab', { job: c2 }).state).toBe('downloading')
+    })
+    envC.jobs.stop()
+    await envC.jobs.flush()
+
+    const recDl1 = Promise.withResolvers<{ ok: boolean; image?: ProcessedImage }>()
+    const recDl2 = Promise.withResolvers<{ ok: boolean; image?: ProcessedImage }>()
+    let recDlCalls = 0
+    let recExecCalls = 0
+    const recovered = new PluginJobs({
+      ...envC.makeDeps(),
+      executeJob: async () => {
+        recExecCalls++
+        return { ok: true, sent: true, outputs: [{ index: 0, kind: 'image', image: SAMPLE_IMAGE }] }
+      },
+      downloadItem: async () => {
+        recDlCalls++
+        return recDlCalls === 1 ? recDl1.promise : recDl2.promise
+      },
+    })
+    activeInstances.push(recovered)
+    await recovered.recover()
+    const c3Res = await recovered.submit(envC.actionCtx('pump-c3'), {
+      profile: 'prof-1',
+      revision: 1,
+      operation: 'create',
+      request: { prompt: 'after recover dl', count: 1 },
+    })
+    envC.advance(600)
+    await recovered.answerConsent(
+      { job: c3Res.job, token: envC.latestConsent()!.token, allow: true },
+      'win-1',
+    )
+    expect(recovered.get('p0123456789ab', { job: c3Res.job }).state).toBe('queued')
+
+    recDl1.resolve({ ok: true, image: SAMPLE_IMAGE })
+    await vi.waitFor(() => {
+      expect(recovered.get('p0123456789ab', { job: c3Res.job }).state).toBe('succeeded')
+    })
+    expect(recExecCalls).toBe(1)
+    recDl2.resolve({ ok: true, image: SAMPLE_IMAGE })
+    recovered.stop()
+  })
 })
