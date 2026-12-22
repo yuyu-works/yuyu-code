@@ -9,9 +9,8 @@ enum JumpState: Equatable {
 
 /// The round button that returns to the latest entry once the user scrolled up.
 struct JumpButton: View {
-  /// How far it stays above what is under the thread, and the height it takes with that.
+  /// How far it stays above what is under the thread.
   static let gap: CGFloat = 12
-  static let room: CGFloat = 44 + gap
 
   let state: JumpState
   let action: () -> Void
