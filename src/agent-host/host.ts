@@ -6152,12 +6152,9 @@ export class AgentHost {
       next.usage.disabledLogAgents ?? [],
       next.usage.customLogPaths ?? {},
     )
-    if (JSON.stringify(previous.computerUse) !== JSON.stringify(next.computerUse)) {
-      this.computer?.settingsChanged()
-      if (previous.computerUse.enabled !== next.computerUse.enabled) {
-        void this.artifactService.notifyBuiltinConfigChanged()
-        void this.ownSkillsChanged()
-      }
+    if (previous.computerUse.enabled !== next.computerUse.enabled) {
+      void this.artifactService.notifyBuiltinConfigChanged()
+      void this.ownSkillsChanged()
     }
     if (
       shouldExcludeArchivedBotWorkFromSearch(previous.bots) !==
