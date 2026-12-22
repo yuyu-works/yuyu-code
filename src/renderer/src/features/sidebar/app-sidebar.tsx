@@ -1,9 +1,4 @@
-<<<<<<< HEAD
 import { BETA_VERIFICATION } from '@shared/yuyu/features'
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-=======
 import {
   memo,
   useCallback,
@@ -14,20 +9,13 @@ import {
   useRef,
   useState,
 } from 'react'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import {
   Add01Icon,
   ArrowRight01Icon,
   FolderAddIcon,
   Gps01Icon,
-<<<<<<< HEAD
-  Layers01Icon,
-  Link01Icon,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  Layers01Icon,
-=======
   InboxDownloadIcon,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  Link01Icon,
   MoreHorizontalIcon,
   PencilEdit02Icon,
   RoboticIcon,
@@ -194,15 +182,9 @@ import { ArchiveProjectDialog } from './archive-project'
 import { archiveProjectWithCheck, type ProjectArchiveWorkState } from './archive-project-actions'
 import { EditProjectDialog } from './edit-project'
 import { BotsGroup, GlobalBotsGroup, HostBots } from './bot-group'
-<<<<<<< HEAD
-import { SidebarBotsMenu } from './bot-menu'
-import { PluginSidebarGroup } from '@renderer/features/plugin-pages/sidebar-entries'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { SidebarBotsMenu } from './bot-menu'
-=======
 import { HostFoldAvatars, HostFoldState } from './bot-head'
 import { foldStateRank } from './bot-group-hooks'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+import { PluginSidebarGroup } from '@renderer/features/plugin-pages/sidebar-entries'
 import { BotWorkGroupRow } from './bot-work-group-row'
 import { HostEmpty, HostHeading, HostStateText } from './host-groups'
 import { HostHover } from './host-hover'

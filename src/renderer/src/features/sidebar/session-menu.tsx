@@ -175,13 +175,7 @@ import {
   useArchivePending,
 } from './archive-confirm-model'
 import { archiveWithUndo } from './archive-with-undo'
-<<<<<<< HEAD
-import { settleWithUndo } from './settle-with-undo'
 import { canMoveToTopLevel, movableSubSessions, moveToTopLevelWithUndo } from './move-to-top-level'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { settleWithUndo } from './settle-with-undo'
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { workAtStake, type WorkAtStake } from './running-work'
 import { RunningWorkList } from './running-work-list'
 import { dissolveRows } from './row-dust'
@@ -269,13 +263,7 @@ export function SessionMenuItems({
   /** The row's sub-agents, which the menu lists as its badge does; left out where it has none. */
   subagents?: readonly SessionSummary[]
 }) {
-<<<<<<< HEAD
-  const { t } = useTranslation(['sidebar', 'common', 'shell', 'bots', 'yuyu'])
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  const { t } = useTranslation(['sidebar', 'common', 'shell', 'bots'])
-=======
-  const { t } = useTranslation(['sidebar', 'common', 'shell', 'bots', 'composer'])
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  const { t } = useTranslation(['sidebar', 'common', 'shell', 'bots', 'composer', 'yuyu'])
   const pane = usePane()
   const canLeave = place === 'more' && !!pane && !pane.split && pane.view.kind === 'session'
   // The agents of the session's host that can run one now; More options opens New session with
@@ -597,7 +585,6 @@ export function SessionMenuItems({
             </DropdownMenuSubContent>
           </DropdownMenuSub>
         )
-<<<<<<< HEAD
       case 'moveToTopLevel':
         return (
           <DropdownMenuItem key={name} {...props} onClick={() => moveToTopLevelWithUndo([summary])}>
@@ -611,8 +598,7 @@ export function SessionMenuItems({
             <MenuGlyph icon={ArrowMoveUpLeftIcon} />
             {t('yuyu:topLevel.moveSubSessions')}
           </DropdownMenuItem>
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
+        )
       case 'pinMenu':
         return (
           <Fragment key={name}>
@@ -688,7 +674,6 @@ export function SessionMenuItems({
               )}
             </DropdownMenuSubContent>
           </DropdownMenuSub>
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         )
       case 'subagents':
         return (
@@ -1012,14 +997,8 @@ export function SessionMenuItems({
     rename: onRename !== undefined,
     worktree: hasLiveWorktree(summary),
     newInWorktree: canStartNewSessionInWorktree(summary, hostSupportsExistingWorktree),
-<<<<<<< HEAD
-    canSettle: hostSupportsSettle && supportsSessionSettle(summary),
     canMoveToTopLevel: canMove,
     canMoveSubSessions: movable.length > 0,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    canSettle: hostSupportsSettle && supportsSessionSettle(summary),
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     removeWorktree: canRemoveWorktree(summary),
     subagents: listed.length > 0,
     leave: canLeave,
@@ -1104,13 +1083,7 @@ export function MultiSessionMenuItems({
   ids: readonly string[]
   onDelete: () => void
 }) {
-<<<<<<< HEAD
-  const { t } = useTranslation(['sidebar', 'yuyu'])
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  const { t } = useTranslation('sidebar')
-=======
-  const { t } = useTranslation(['sidebar', 'composer'])
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  const { t } = useTranslation(['sidebar', 'composer', 'yuyu'])
   const summaries = useSessionsStore(
     useShallow((s) => ids.map((id) => s.byId[id]).filter((x): x is SessionSummary => !!x)),
   )
@@ -1157,10 +1130,6 @@ export function MultiSessionMenuItems({
   const subSessions = useListedSubSessions(listed)
   const archiveChecking = useAnyArchiveChecking(listed)
   const archivePending = useAnyArchivePending(listed)
-<<<<<<< HEAD
-  const anyWaitingForApproval = useSessionsStore((s) =>
-    summaries.some((summary) => isSessionTreeWaitingForApproval(s.byId, summary.id)),
-  )
   const movable = useSessionsStore(
     useShallow((s) =>
       summaries.map(
@@ -1169,23 +1138,11 @@ export function MultiSessionMenuItems({
       ),
     ),
   )
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  const anyWaitingForApproval = useSessionsStore((s) =>
-    summaries.some((summary) => isSessionTreeWaitingForApproval(s.byId, summary.id)),
-  )
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   const groups = multiSessionMenuGroups(
     summaries,
     (index) => (front[index] ?? false) && !hostKeepsUnreadMarks(sessionHost(listed[index]!)),
     (index) => activeBotWork[index] ?? false,
-<<<<<<< HEAD
-    (index) => hostSupportsSessionSettle(hostOfSession(summaries[index]!)),
     (index) => movable[index] ?? false,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    (index) => hostSupportsSessionSettle(hostOfSession(summaries[index]!)),
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   )
   const shortcut = (accelerator: string | undefined) =>
     accelerator && <DropdownMenuShortcut>{shortcutLabel(accelerator)}</DropdownMenuShortcut>
@@ -1309,7 +1266,6 @@ export function MultiSessionMenuItems({
                           : t('row.unpin')}
                   </DropdownMenuItem>
                 )
-<<<<<<< HEAD
               case 'moveToTopLevel':
                 return (
                   <DropdownMenuItem
@@ -1324,67 +1280,6 @@ export function MultiSessionMenuItems({
                     {t('yuyu:topLevel.move')}
                   </DropdownMenuItem>
                 )
-              case 'settle':
-                return (
-                  <DropdownMenuItem
-                    key={name}
-                    {...props}
-                    disabled={anyWaitingForApproval}
-                    title={anyWaitingForApproval ? t('row.settleWaitingTooltip') : undefined}
-                    onClick={() => {
-                      clearSelection()
-                      settleWithUndo(summaries)
-                    }}
-                  >
-                    <MenuGlyph icon={CheckmarkCircle02Icon} />
-                    {t('row.settle')}
-                    {shortcut(accelerator)}
-                  </DropdownMenuItem>
-                )
-              case 'unsettle':
-                return (
-                  <DropdownMenuItem
-                    key={name}
-                    {...props}
-                    onClick={each((s) => settleSession(s.id, false))}
-                  >
-                    <MenuGlyph icon={CheckmarkCircle02Icon} />
-                    {t('row.unsettle')}
-                    {shortcut(accelerator)}
-                  </DropdownMenuItem>
-                )
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-              case 'settle':
-                return (
-                  <DropdownMenuItem
-                    key={name}
-                    {...props}
-                    disabled={anyWaitingForApproval}
-                    title={anyWaitingForApproval ? t('row.settleWaitingTooltip') : undefined}
-                    onClick={() => {
-                      clearSelection()
-                      settleWithUndo(summaries)
-                    }}
-                  >
-                    <MenuGlyph icon={CheckmarkCircle02Icon} />
-                    {t('row.settle')}
-                    {shortcut(accelerator)}
-                  </DropdownMenuItem>
-                )
-              case 'unsettle':
-                return (
-                  <DropdownMenuItem
-                    key={name}
-                    {...props}
-                    onClick={each((s) => settleSession(s.id, false))}
-                  >
-                    <MenuGlyph icon={CheckmarkCircle02Icon} />
-                    {t('row.unsettle')}
-                    {shortcut(accelerator)}
-                  </DropdownMenuItem>
-                )
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
               case 'archive': {
                 const archive = (subSessions?: boolean) => () => {
                   clearSelection()

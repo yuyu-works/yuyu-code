@@ -3,14 +3,8 @@ import { create } from 'zustand'
 import { SIDE_IMAGE_LIMIT, SIDE_QUOTE_CHARS } from '@shared/attachments'
 import type { AgentId, SideChatImage, SideChatQueuedItem, SideChatView } from '@shared/thread'
 import type { SideChatAskResult, SideChatImageInput } from '@shared/agent-host'
-<<<<<<< HEAD
 import { PrepareImageError, prepareImage } from '@renderer/features/session/composer/image-work'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { prepareImage } from '@renderer/features/session/composer/image-work'
-=======
-import { prepareImage } from '@renderer/features/session/composer/image-work'
 import { leaveThread, sideChatPlace } from '@renderer/features/session/reading-position'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { errorMessage, host } from '@renderer/lib/host'
 import {
   nextGeneratedAttachmentNumber,

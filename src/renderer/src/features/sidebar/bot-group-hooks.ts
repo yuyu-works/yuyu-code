@@ -1,29 +1,19 @@
 import { useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { visibleBotsForHost } from '@shared/bot-sidebar-dedupe'
-<<<<<<< HEAD
-import { botChats, type BotView } from '@shared/bots'
-import { collectGlobalSidebarBots, type GlobalSidebarBotEntry } from '@shared/sidebar-bots'
-import {
-  sortWithPersonalFirst,
-  usePersonalBotId,
-  usePersonalBotIds,
-} from '@renderer/features/bots/personal-agent'
-import { botsOn, useBotsStore } from '@renderer/stores/bots'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { botChats, type BotView } from '@shared/bots'
-import { collectGlobalSidebarBots, type GlobalSidebarBotEntry } from '@shared/sidebar-bots'
-import { botsOn, useBotsStore } from '@renderer/stores/bots'
-=======
 import { botChats, type BotRequest, type BotView } from '@shared/bots'
 import {
   collectGlobalSidebarBots,
   resolveGlobalNewBotTarget,
   type GlobalSidebarBotEntry,
 } from '@shared/sidebar-bots'
+import {
+  sortWithPersonalFirst,
+  usePersonalBotId,
+  usePersonalBotIds,
+} from '@renderer/features/bots/personal-agent'
 import { useBotsStore } from '@renderer/stores/bots'
 import { isHostOnline, useOtherHosts } from '@renderer/stores/hosts'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { useConfigSyncStore } from '@renderer/stores/config-sync'
 import { activeBotSessionsByBotId, botWorkTrees, useSessionsStore } from '@renderer/stores/sessions'
 import { THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
@@ -45,36 +35,20 @@ export function useHostBots(hostId: string | null, away = false): BotView[] {
   const homes = useBotsStore((s) => s.homes)
   const remoteBotBackups = useConfigSyncStore((s) => s.state?.remoteBotBackups)
   const order = useViewStore((s) => s.botOrder[hostId ?? THIS_COMPUTER])
-<<<<<<< HEAD
   const personalBotId = usePersonalBotId(hostId)
-  return useMemo(() => {
-    const bots = visibleBotsForHost({ byId, homes, hostId, remoteBotBackups, away })
-    const place = (id: string) => {
-      const at = order?.indexOf(id) ?? -1
-      return at < 0 ? Number.MAX_SAFE_INTEGER : at
-    }
-    const sorted = [...bots].sort((a, b) => place(a.id) - place(b.id) || a.createdAt - b.createdAt)
-    return sortWithPersonalFirst(sorted, personalBotId)
-  }, [byId, homes, hostId, remoteBotBackups, away, order, personalBotId])
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  return useMemo(() => {
-    const bots = visibleBotsForHost({ byId, homes, hostId, remoteBotBackups, away })
-    const place = (id: string) => {
-      const at = order?.indexOf(id) ?? -1
-      return at < 0 ? Number.MAX_SAFE_INTEGER : at
-    }
-    return [...bots].sort((a, b) => place(a.id) - place(b.id) || a.createdAt - b.createdAt)
-  }, [byId, homes, hostId, remoteBotBackups, away, order])
-=======
   return useMemo(
-    () => inDragOrder(visibleBotsForHost({ byId, homes, hostId, remoteBotBackups, away }), order),
-    [byId, homes, hostId, remoteBotBackups, away, order],
+    () =>
+      sortWithPersonalFirst(
+        inDragOrder(visibleBotsForHost({ byId, homes, hostId, remoteBotBackups, away }), order),
+        personalBotId,
+      ),
+    [byId, homes, hostId, remoteBotBackups, away, order, personalBotId],
   )
 }
 
 /**
  * The Bots a Bot section lists, in the order its rows show them: merged across `hosts` in the
- * cross-host order, or host by host in each host's own order.
+ * cross-host order, or host by host in each host's own order, its Personal Agent first.
  */
 export function useBotSectionEntries(
   hosts: readonly (string | null)[],
@@ -86,20 +60,22 @@ export function useBotSectionEntries(
   const homes = useBotsStore((s) => s.homes)
   const remoteBotBackups = useConfigSyncStore((s) => s.state?.remoteBotBackups)
   const botOrder = useViewStore((s) => s.botOrder)
+  const personalBotIds = usePersonalBotIds(hosts)
   const perHost = useMemo(() => {
     if (merged) return []
     return hosts.flatMap((hostId) => {
       const hostAway = hostId !== null && away.includes(hostId)
       const bots = visibleBotsForHost({ byId, homes, hostId, remoteBotBackups, away: hostAway })
-      return inDragOrder(bots, botOrder[hostId ?? THIS_COMPUTER]).map((bot) => ({
+      const ordered = inDragOrder(bots, botOrder[hostId ?? THIS_COMPUTER])
+      const personal = ordered.find((bot) => personalBotIds.includes(bot.id))?.id ?? null
+      return sortWithPersonalFirst(ordered, personal).map((bot) => ({
         bot,
         hostId,
         away: hostAway,
       }))
     })
-  }, [merged, hosts, away, byId, homes, remoteBotBackups, botOrder])
+  }, [merged, hosts, away, byId, homes, remoteBotBackups, botOrder, personalBotIds])
   return merged ? global : perHost
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 }
 
 /** Returns merged, deduplicated Bots across `hosts` in cross-host global order, with any configured

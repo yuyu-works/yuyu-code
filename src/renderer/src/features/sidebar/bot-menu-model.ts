@@ -20,28 +20,14 @@ export function startNewBotChat(botId: string): void {
 
 /** 侧边栏 Bot 行的菜单项标识。 */
 export type BotMenuItem =
-<<<<<<< HEAD
   | 'newChat'
   | 'edit'
   | 'togglePersonal'
   | 'toggleChats'
-  | 'rowSize'
   | 'showInFileManager'
   | 'export'
   | 'togglePause'
   | 'delete'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  | 'newChat'
-  | 'edit'
-  | 'toggleChats'
-  | 'rowSize'
-  | 'showInFileManager'
-  | 'export'
-  | 'togglePause'
-  | 'delete'
-=======
-  'newChat' | 'edit' | 'toggleChats' | 'showInFileManager' | 'export' | 'togglePause' | 'delete'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 
 /** 决定侧边栏 Bot 菜单展示哪些分组与禁用状态的上下文。 */
 export interface BotMenuContext {
@@ -60,18 +46,13 @@ export interface BotMenuContext {
  * conversations shows only with several chats, Show workspace only where it can be revealed.
  */
 export function botMenuGroups(ctx: BotMenuContext): BotMenuItem[][] {
-<<<<<<< HEAD
-  const groups: BotMenuItem[][] = [
-    ['newChat', 'edit', ...(ctx.supportsPersonal ? (['togglePersonal'] as const) : [])],
-    [...(ctx.hasMultipleChats ? (['toggleChats'] as const) : []), 'rowSize'],
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  const groups: BotMenuItem[][] = [
-    ['newChat', 'edit'],
-    [...(ctx.hasMultipleChats ? (['toggleChats'] as const) : []), 'rowSize'],
-=======
   return [
-    ['newChat', 'edit', ...(ctx.hasMultipleChats ? (['toggleChats'] as const) : [])],
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+    [
+      'newChat',
+      'edit',
+      ...(ctx.supportsPersonal ? (['togglePersonal'] as const) : []),
+      ...(ctx.hasMultipleChats ? (['toggleChats'] as const) : []),
+    ],
     [...(ctx.revealable ? (['showInFileManager'] as const) : []), 'export'],
     ['togglePause', 'delete'],
   ]

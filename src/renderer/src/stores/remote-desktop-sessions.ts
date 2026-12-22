@@ -1245,12 +1245,7 @@ function startConnection(
             pausedAt: null,
             pauseExpiresAt: null,
           })
-<<<<<<< HEAD
-          if (entry.activityId) upsertActivity(entry, 'closed', 'host_disconnected')
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
           closeOpenActivity(entry)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
           break
         case 'closed': {
           entry.keyTracker.clear()

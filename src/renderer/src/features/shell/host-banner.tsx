@@ -14,18 +14,12 @@ import { openReport } from '@renderer/stores/report'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { RefreshCacheButton } from '@renderer/web/refresh-cache-action'
 import { Glyph } from './glyph'
-<<<<<<< HEAD
-import { useHostAwaySaid } from './host-notice'
-import { SlowLinePill } from './slow-line-pill'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { useHostAwaySaid } from './host-notice'
-=======
 import { isHostReturning, setHostNoticeRoom, useHostAwaySaid } from './host-notice'
 import { usePhoneWindow } from './narrow'
+import { SlowLinePill } from './slow-line-pill'
 
 /** What is free above and below the notice, in pixels: it centers one line in the title row. */
 const GAP = 9
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 
 /**
  * The agent host's state while it is away, and a recording of steps to reproduce: small status

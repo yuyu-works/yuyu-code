@@ -1,11 +1,5 @@
-<<<<<<< HEAD
 import { CLOUD_SYNC, TEAM_INSTANCES } from '@shared/yuyu/features'
-import type { HostEvent } from '@shared/agent-host'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import type { HostEvent } from '@shared/agent-host'
-=======
 import type { HostEvent, SessionSummary } from '@shared/agent-host'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { hasValidAgentId, type AgentId } from '@shared/agents'
 import {
   FrontBotTracker,
@@ -961,12 +955,8 @@ export function bootstrap(): Promise<unknown> {
   syncScrollbarStyles()
   installScrollbars()
   document.documentElement.dataset.client = window.kettu.client
-<<<<<<< HEAD
   watchPresses() // yuyu
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
   registerRoutineNameReader((id) => useRoutinesStore.getState().byId[id]?.name)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   registerOpenSessionIdsReader(() => {
     const state = useViewStore.getState()
     if (state.main.kind === 'launch') return new Set<string>()

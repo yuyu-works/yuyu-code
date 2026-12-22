@@ -1951,7 +1951,7 @@ export function suppressSuggestion(sessionId: string): (restore?: boolean) => vo
 
 export function sendPoint(sessionId: string): SendPoint {
   const order = useThreadsStore.getState().replicas[sessionId]?.state?.order
-  const after = order?.findLast((id) => !id.startsWith('sending-')) ?? null
+  const after = order?.findLast((id) => isValidEntryId(id) && !isOptimisticSendingId(id)) ?? null
   return { sentAt: Date.now(), after, empty: order !== undefined && after === null }
 }
 
@@ -1984,16 +1984,6 @@ export function showSending(
   content: UserContent[],
 ): (options?: { restoreSuggestion?: boolean }) => void {
   const replica = useThreadsStore.getState().replicas[sessionId]
-<<<<<<< HEAD
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  const order = replica?.state?.order ?? []
-  const after = replica?.state ? (order.findLast((id) => !id.startsWith('sending-')) ?? null) : null
-=======
-  const order = replica?.state?.order ?? []
-  const after = replica?.state
-    ? (order.findLast((id) => isValidEntryId(id) && !isOptimisticSendingId(id)) ?? null)
-    : null
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   const list = sending.get(sessionId) ?? []
   const item: Sending = {
     entry: { kind: 'user', id: `sending-${++sendingCount}`, content, at: Date.now() },
@@ -2128,7 +2118,7 @@ function echoOf(
   for (let i = state.order.length - 1; i > start; i--) {
     const id = state.order[i]!
     const entry = state.byId[id]
-    if (!entry || id.startsWith('sending-') || taken?.has(id)) continue
+    if (!entry || isOptimisticSendingId(id) || taken?.has(id)) continue
     if (!isOwnMessage(sessionId, entry) || !sameContent(content, entry.content)) continue
     // Without the entry it followed (and when the thread already had history), only a message
     // from about the send's time is its own.

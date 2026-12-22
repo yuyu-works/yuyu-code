@@ -82,14 +82,10 @@ import { openImportBotDialog, useImportBotStore } from '@renderer/stores/import-
 import { useMigrationStore } from '@renderer/stores/migration'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { usePluginProjectAddsStore } from '@renderer/stores/plugin-project-adds'
-<<<<<<< HEAD
 import { usePluginPermissions } from '@renderer/stores/plugin-permissions'
 import { usePluginJobs } from '@renderer/stores/plugin-jobs'
 import { openPluginProfiles, usePluginProfiles } from '@renderer/stores/plugin-profiles'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
 import { useFolderLinkStore } from '@renderer/stores/folder-link'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { useReportStore } from '@renderer/stores/report'
 import { useTopologyStore } from '@renderer/stores/topology'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
@@ -468,7 +464,6 @@ export function App() {
           </Suspense>
         )}
         <ArtifactConsentDialog />
-<<<<<<< HEAD
         {!isWeb && pluginPermissionPending && (
           <Suspense fallback={null}>
             <PluginPermissionDialog />
@@ -485,12 +480,11 @@ export function App() {
               {...profilePrompt}
               onClose={() => usePluginProfiles.setState({ prompt: null })}
             />
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
+          </Suspense>
+        )}
         {folderLinkMounted && (
           <Suspense fallback={null}>
             <FolderLinkDialog />
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
           </Suspense>
         )}
         {pluginProjectAddMounted && (

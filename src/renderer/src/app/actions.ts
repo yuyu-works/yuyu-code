@@ -1312,25 +1312,11 @@ export async function pinSession(
   }
 }
 
-<<<<<<< HEAD
-/** Marks or unmarks a session as manually settled on its host. */
-export async function settleSession(sessionId: string, settled: boolean): Promise<void> {
-  await host('sessions.settle', { sessionId, settled })
-}
-
 /** Shows a sub-session at the top level of the list, or puts it back under its former parent. */
 export async function setSessionTopLevel(sessionId: string, topLevel: boolean): Promise<void> {
   await host('sessions.setTopLevel', { sessionId, topLevel })
 }
 
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-/** Marks or unmarks a session as manually settled on its host. */
-export async function settleSession(sessionId: string, settled: boolean): Promise<void> {
-  await host('sessions.settle', { sessionId, settled })
-}
-
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 /**
  * Closes the session with its sub-sessions, or without them when `subSessions` is false, leaving
  * them in the list on their own, and takes it off the list; Settings lists it.

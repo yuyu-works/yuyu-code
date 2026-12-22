@@ -36,15 +36,7 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { HostSwitchBar } from '@renderer/features/account/host-switch'
 import { HostFootBar } from '@renderer/features/account/host-foot-bar'
 import { HostSwitcher } from '@renderer/features/account/host-switcher'
-<<<<<<< HEAD
 import { PluginSidebarGroup } from '@renderer/features/plugin-pages/sidebar-entries'
-import { RemoteDesktopMenuItem } from '@renderer/features/remote-desktop/remote-desktop-entry'
-import { newSessionDraftId, useDraftedSelector } from '@renderer/features/session/composer/drafts'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { RemoteDesktopMenuItem } from '@renderer/features/remote-desktop/remote-desktop-entry'
-import { newSessionDraftId, useDraftedSelector } from '@renderer/features/session/composer/drafts'
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { projectNameHints } from '@renderer/features/session/project-names'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'

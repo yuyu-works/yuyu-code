@@ -946,27 +946,16 @@ export function qualifyBotRecord(hostId: string | null, value: unknown): void {
   }
 }
 
-<<<<<<< HEAD
-/** Qualifies a BotRequest's `botId`, `handoffChain`, and reassignment refs for `hostId` (in place, idempotent). */
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-/** Qualifies a BotRequest's `botId` and `handoffChain` for `hostId` (in place, idempotent). */
-=======
-/** Qualifies a BotRequest's Bot, hand-over chain and source routine for `hostId` (in place). */
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+/** Qualifies a BotRequest's Bots, source routine and reassignment refs for `hostId` (in place). */
 export function qualifyBotRequestRecord(hostId: string | null, value: unknown): void {
-<<<<<<< HEAD
   const item = value as {
     botId?: unknown
     handoffChain?: unknown
+    source?: unknown
     reassignedTo?: unknown
     reassignedFrom?: unknown
     deliverables?: unknown
   } | null
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  const item = value as { botId?: unknown; handoffChain?: unknown } | null
-=======
-  const item = value as { botId?: unknown; handoffChain?: unknown; source?: unknown } | null
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   if (typeof item?.botId !== 'string') return
   item.botId = botKey(hostId, item.botId)
   qualifyRoutineId(hostId, item.source)

@@ -57,13 +57,7 @@ import { identityOf } from '@renderer/features/account/model'
 import { PlanRing } from '@renderer/features/account/plan-ring'
 import { RemoteButton } from '@renderer/features/account/remote-button'
 import { useSettingsAttention, useThisComputerName } from '@renderer/features/account/use-account'
-<<<<<<< HEAD
 import { usePluginSidebarEntries } from '@renderer/features/plugin-pages/use-plugin-sidebar-entries'
-import { TurnDots } from '@renderer/features/session/turn-dots'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { TurnDots } from '@renderer/features/session/turn-dots'
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { useNarrowWindow } from '@renderer/features/shell/narrow'
 import { useCloudOff } from '@renderer/lib/cloud'

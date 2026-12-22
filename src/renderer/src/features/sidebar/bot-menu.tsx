@@ -13,13 +13,7 @@ import {
   PencilEdit02Icon,
   PlayIcon,
   Settings02Icon,
-<<<<<<< HEAD
   SparklesIcon,
-  UnfoldMoreIcon,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  UnfoldMoreIcon,
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'

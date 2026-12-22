@@ -618,19 +618,6 @@ export async function clearAgentCredentials(
   await hostAt(hostId, 'agents.clearCredentials', { agentId })
 }
 
-<<<<<<< HEAD
-/** A Codex CLI may already have opened a browser. Let the user choose where to open its link. */
-export function receiveSignInLink(
-  hostId: string | null,
-  agentId: AgentId,
-  url: string,
-  signInId?: string,
-  deviceCode?: string,
-): void {
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-/** `agents.signInLink`: opens the page in this device's browser, if this window asked for it. */
-export function receiveSignInLink(hostId: string | null, agentId: AgentId, url: string): void {
-=======
 /**
  * The account a sign-in the agent shares with its vendor's apps was changed to outside Kettu; null
  * when the user knows it, or has accepted it with `accept`. A host that cannot say, as an older
@@ -650,9 +637,14 @@ export async function checkSharedAccount(
   )
 }
 
-/** `agents.signInLink`: opens the page in this device's browser, if this window asked for it. */
-export function receiveSignInLink(hostId: string | null, agentId: AgentId, url: string): void {
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+/** A Codex CLI may already have opened a browser. Let the user choose where to open its link. */
+export function receiveSignInLink(
+  hostId: string | null,
+  agentId: AgentId,
+  url: string,
+  signInId?: string,
+  deviceCode?: string,
+): void {
   const key = signInKey(hostId, agentId)
   const current = useStartedSignIns.getState().started[key]
   if (!current || current.cancelled || (signInId && signInId !== current.signInId)) return
@@ -790,14 +782,9 @@ export const AGENT_NAMES: Record<HarnessId, string> = {
   zcode: 'ZCode',
   kiro: 'Kiro CLI',
   trae: 'TRAE CLI',
-<<<<<<< HEAD
   doubao: 'Doubao CLI',
   deveco: 'DevEco Code',
   openclaw: 'OpenClaw',
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
-  deveco: 'DevEco Code',
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   'fake-agent': 'Fake agent',
 }
 

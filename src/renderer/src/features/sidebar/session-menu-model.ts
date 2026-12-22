@@ -142,18 +142,10 @@ export interface SessionMenuContext {
   worktree?: boolean
   /** Its host supports opening a new top-level session in this live worktree. */
   newInWorktree?: boolean
-<<<<<<< HEAD
-  /** Its host supports manually settling/unsettling sessions. */
-  canSettle?: boolean
   /** It may leave its parent for the top level. */
   canMoveToTopLevel?: boolean
   /** It has sub-sessions that may. */
   canMoveSubSessions?: boolean
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  /** Its host supports manually settling/unsettling sessions. */
-  canSettle?: boolean
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   /** Its worktree can be removed now. */
   removeWorktree?: boolean
   /** Its row's badge lists sub-agents, which the menu lists too. */
@@ -196,14 +188,8 @@ export function sessionMenuGroups(
     rename = true,
     worktree = false,
     newInWorktree = false,
-<<<<<<< HEAD
-    canSettle = false,
     canMoveToTopLevel = false,
     canMoveSubSessions = false,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    canSettle = false,
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     removeWorktree = false,
     subagents = false,
     leave = false,
@@ -328,6 +314,8 @@ export function sessionMenuGroups(
       [
         ...(topLevel && canFork ? (['fork'] as const) : []),
         ...newSubSession,
+        ...(canMoveToTopLevel ? (['moveToTopLevel'] as const) : []),
+        ...(canMoveSubSessions ? (['moveSubSessionsToTopLevel'] as const) : []),
         ...(subagents ? (['subagents'] as const) : []),
         ...(worktreeItems.length > 0 ? (['worktreeMenu'] as const) : []),
         'copyMenu',
@@ -366,8 +354,6 @@ export function sessionMenuGroups(
             ...forks,
             ...newInWorktreeItems,
             ...newSubSession,
-            ...(canMoveToTopLevel ? (['moveToTopLevel'] as const) : []),
-            ...(canMoveSubSessions ? (['moveSubSessionsToTopLevel'] as const) : []),
             ...(subagents ? (['subagents'] as const) : []),
           ],
           [
@@ -470,15 +456,7 @@ export type MultiSessionMenuItem =
   | 'pinProject'
   | 'pinGlobal'
   | 'unpin'
-<<<<<<< HEAD
   | 'moveToTopLevel'
-  | 'settle'
-  | 'unsettle'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  | 'settle'
-  | 'unsettle'
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   | 'archive'
   | 'delete'
 
@@ -506,13 +484,7 @@ export function multiSessionMenuGroups(
   })[],
   keptRead: (index: number) => boolean = () => false,
   isActiveBotWork?: (index: number) => boolean,
-<<<<<<< HEAD
-  canSettleHost?: (index: number) => boolean,
   canMoveToTopLevel: (index: number) => boolean = () => false,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  canSettleHost?: (index: number) => boolean,
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 ): MultiSessionMenuItem[][] {
   const every = (test: (s: (typeof summaries)[number], index: number) => boolean) =>
     summaries.length > 0 && summaries.every(test)

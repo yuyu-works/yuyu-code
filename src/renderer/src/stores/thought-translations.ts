@@ -1,17 +1,10 @@
 import type { TFunction } from 'i18next'
 import { create } from 'zustand'
-<<<<<<< HEAD
-import { errorMessage, host } from '@renderer/lib/host'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { errorMessage, host } from '@renderer/lib/host'
-import { i18n } from '@renderer/lib/i18n'
-=======
 import { THOUGHT_TRANSLATE_MAX_CHARS } from '@shared/agent-host'
 import { thoughtNeedsTranslation, type ThoughtEntry } from '@shared/thought-auto-translate'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { useSettingsStore } from './settings'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 
 export type ThoughtViewMode = 'original' | 'translation'
 export type ThoughtTranslationErrorCode = 'empty'

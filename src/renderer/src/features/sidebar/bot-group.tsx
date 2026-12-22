@@ -67,8 +67,7 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-<<<<<<< HEAD
-import { BotAvatar, type BotAvatarSize } from '@renderer/features/bots/bot-avatar'
+import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { Button } from '@renderer/components/ui/button'
 import {
   computePersonalSidebarCounts,
@@ -81,11 +80,6 @@ import {
   usePersonalBotIds,
 } from '@renderer/features/bots/personal-agent'
 import '@renderer/features/bots/personal-agent.css'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { BotAvatar, type BotAvatarSize } from '@renderer/features/bots/bot-avatar'
-=======
-import { BotAvatar } from '@renderer/features/bots/bot-avatar'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { useBotChannels } from '@renderer/features/bots/bot-page-model'
 import { ChannelMark } from '@renderer/features/bots/channel-mark'
 import { TurnDots } from '@renderer/features/session/turn-dots'
@@ -508,30 +502,14 @@ export function GlobalBotList({
   away: readonly string[]
 }) {
   const entries = useGlobalBots(hosts, away)
-<<<<<<< HEAD
-  const density = useViewStore((s) => s.botDensity)
-  const showHost = showsHostAcrossHosts(hosts)
   const personalBotIds = usePersonalBotIds(hosts)
   const setupHere = useShowsPersonalSetup(null, false)
   const showSetupRow = setupHere && hosts.includes(null) && personalBotIds.length === 0
   const pinned = entries.filter((entry) => personalBotIds.includes(entry.bot.id)).length
   const movable = entries.length > pinned + 1
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  const density = useViewStore((s) => s.botDensity)
-  const showHost = showsHostAcrossHosts(hosts)
-  const movable = entries.length > 1
-=======
-  const movable = entries.length > 1
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   return (
-<<<<<<< HEAD
-    <div className="kettu-bot-list" data-density={density}>
-      {showSetupRow && <PersonalSetupRow hostId={null} />}
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    <div className="kettu-bot-list" data-density={density}>
-=======
     <div className="kettu-bot-list">
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+      {showSetupRow && <PersonalSetupRow hostId={null} />}
       <SortableList
         className="kettu-bot-rows"
         onMove={(from, to) => {
@@ -545,14 +523,8 @@ export function GlobalBotList({
             key={entry.bot.id}
             id={entry.bot.id}
             index={index}
-<<<<<<< HEAD
             disabled={!movable || index < pinned}
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-          <SortableGroup key={entry.bot.id} id={entry.bot.id} index={index} disabled={!movable}>
-=======
-            disabled={!movable}
             host={hostGroup(entry.hostId)}
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
           >
             {(handleRef) => (
               <BotRow
@@ -668,21 +640,12 @@ function PersonalSetupRow({ hostId }: { hostId: string | null }) {
 /** 单台电脑下的 Bot 列表，支持拖拽排序（个人智能体固定在第一行）。 */
 export function BotList({ hostId, away }: { hostId: string | null; away: boolean }) {
   const bots = useHostBots(hostId, away)
-<<<<<<< HEAD
-  const density = useViewStore((s) => s.botDensity)
   const personalBotId = usePersonalBotId(hostId)
   const pinnedFirst = Boolean(personalBotId && bots[0]?.id === personalBotId)
   const showSetupRow = useShowsPersonalSetup(hostId, away)
   const movable = !away && bots.length > (pinnedFirst ? 2 : 1)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  const density = useViewStore((s) => s.botDensity)
-  const movable = !away && bots.length > 1
-=======
-  const movable = !away && bots.length > 1
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   return (
-<<<<<<< HEAD
-    <div className="kettu-bot-list" data-density={density}>
+    <div className="kettu-bot-list">
       {showSetupRow && <PersonalSetupRow key={hostId ?? ''} hostId={hostId} />}
       {bots.length > 0 && (
         <SortableList
@@ -690,64 +653,20 @@ export function BotList({ hostId, away }: { hostId: string | null; away: boolean
           onMove={(from, to) => moveBot(hostId, bots, from, to, pinnedFirst)}
           onPress={(id) => openBot(id)}
         >
-          {bots.map((bot, index) => {
-            const isPersonal = pinnedFirst && index === 0
-            return (
-              <SortableGroup
-                key={bot.id}
-                id={bot.id}
-                index={index}
-                disabled={!movable || isPersonal}
-              >
-                {(handleRef) => (
-                  <BotRow
-                    bot={bot}
-                    hostId={hostId}
-                    away={away}
-                    density={density}
-                    handleRef={handleRef}
-                  />
-                )}
-              </SortableGroup>
-            )
-          })}
+          {bots.map((bot, index) => (
+            <SortableGroup
+              key={bot.id}
+              id={bot.id}
+              index={index}
+              disabled={!movable || (pinnedFirst && index === 0)}
+            >
+              {(handleRef) => (
+                <BotRow bot={bot} hostId={hostId} away={away} handleRef={handleRef} />
+              )}
+            </SortableGroup>
+          ))}
         </SortableList>
       )}
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    <div className="kettu-bot-list" data-density={density}>
-      <SortableList
-        className="kettu-bot-rows"
-        onMove={(from, to) => moveBot(hostId, bots, from, to)}
-        onPress={(id) => openBot(id)}
-      >
-        {bots.map((bot, index) => (
-          <SortableGroup key={bot.id} id={bot.id} index={index} disabled={!movable}>
-            {(handleRef) => (
-              <BotRow
-                bot={bot}
-                hostId={hostId}
-                away={away}
-                density={density}
-                handleRef={handleRef}
-              />
-            )}
-          </SortableGroup>
-        ))}
-      </SortableList>
-=======
-    <div className="kettu-bot-list">
-      <SortableList
-        className="kettu-bot-rows"
-        onMove={(from, to) => moveBot(hostId, bots, from, to)}
-        onPress={(id) => openBot(id)}
-      >
-        {bots.map((bot, index) => (
-          <SortableGroup key={bot.id} id={bot.id} index={index} disabled={!movable}>
-            {(handleRef) => <BotRow bot={bot} hostId={hostId} away={away} handleRef={handleRef} />}
-          </SortableGroup>
-        ))}
-      </SortableList>
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     </div>
   )
 }
@@ -1052,16 +971,12 @@ const BotRow = memo(function BotRow({
       <span className="kettu-bot-row__text">
         <span className="kettu-bot-row__head">
           <span className="ui-as-side__text kettu-bot-row__name">{bot.name}</span>
-<<<<<<< HEAD
           {isPersonal && (
             <span className="kpa-tag" data-personal-badge="">
               {t('yuyu:personalAgent.badge')}
             </span>
           )}
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
           <RowHostName hostId={home} />
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
           <span className="kettu-bot-row__agent" title={modelShort}>
             <AgentMark agent={bot.agentId} hostId={home} size={12} className="shrink-0" />
           </span>

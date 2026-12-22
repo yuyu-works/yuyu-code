@@ -613,16 +613,11 @@ export function hostScopeEvent(hostId: string, event: HostEvent | HostAdminEvent
 /** A new session with the host opened: what changed while away is read again. */
 export function hostScopeOpened(hostId: string): void {
   const other = scopes.get(hostId)
-<<<<<<< HEAD
   if (other) {
     other.scope.useMarketplaceStore.getState().resetCommunity()
     marketPublishedChanged(hostId, true)
     void load(other)
   }
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  if (other) void load(other)
-=======
-  if (other) void load(other)
   providersHostOpened(hostId)
 }
 
@@ -630,7 +625,6 @@ export function hostScopeOpened(hostId: string): void {
 export async function retryHostScope(hostId: string): Promise<void> {
   const other = scopes.get(hostId)
   if (other) await load(other)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 }
 
 function adminEvent(other: OtherScope, event: HostAdminEvent): void {

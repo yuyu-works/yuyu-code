@@ -625,7 +625,6 @@ function seenFrom(home: string | null, request: BotRequest): BotRequest {
   return connectsTo(target) ? request : { ...request, targetHostId: null }
 }
 
-<<<<<<< HEAD
 function scopeReassignRef(
   hostId: string | null,
   ref: BotReassignRef | undefined,
@@ -633,14 +632,13 @@ function scopeReassignRef(
   if (!ref) return undefined
   const scopedBotId = botKey(hostId, ref.botId)
   return scopedBotId === ref.botId ? ref : { ...ref, botId: scopedBotId }
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
+}
+
 /** Points the work another host sent here at that host's Bot, once its requests are known. */
 function relinkSentWork(hostId: string | null): void {
   if (hostId === null) return
   const sessions = useSessionsStore.getState()
   sessions.upsertMany(relinkBotWork(Object.values(sessions.byId)), { hydrated: true })
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 }
 
 /** Ensures a `BotView` and its same-host Bot ID references carry `hostId`'s renderer scope. */
