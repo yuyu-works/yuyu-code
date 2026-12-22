@@ -186,6 +186,8 @@ class AsideConnection(
     private val quietMs: Long,
     private val answerMs: Long,
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    /** When this device dialed it. */
+    val dialedAtMs: Long = nowMs(),
     private val onEvent: (AsideConnection, Event) -> Unit,
 ) {
     sealed class Event {
@@ -204,7 +206,10 @@ class AsideConnection(
     private var channel: NoiseChannel = channel
     private var standing: Boolean = false
     private var done: Boolean = false
-    private var heardAtMs: Long = nowMs()
+    /** When the host was last heard on it, while it was kept aside. */
+    var heardAtMs: Long = nowMs()
+        get() = synchronized(lock) { field }
+        private set
     private var pingedAtMs: Long? = null
     private var fastVerify: Boolean = false
     private var activeQuietMs: Long = quietMs
