@@ -1223,17 +1223,16 @@ class RemoteChannel private constructor(
 
     /** Starts the loop again after [endChannel]. The loop that called it may still be returning, so this one waits. */
     private fun restartLoopLocked() {
-        val previous = runnerJob
-        runnerJob = scope.launch {
-            previous?.join()
-            runLoop()
+        if (runnerJob?.isActive != true) {
+            runnerJob = scope.launch { runLoop() }
         }
     }
 
     private fun interruptAttemptLocked() {
+        val job = currentAttemptJob ?: return
         if (currentAttemptHandshaken?.get() == true) return
         attemptInterrupted = true
-        currentAttemptJob?.cancel()
+        job.cancel()
     }
 
     /** 请求主机将本设备重命名为 [name]（先按主机规则规范化，空白名称抛 `invalid_params`）。 */
@@ -1885,8 +1884,6 @@ class RemoteChannel private constructor(
                 synchronized(lock) {
                     currentAttemptJob = work
                     currentAttemptHandshaken = handshakenFlag
-                    // An interruption since the route was read found no job to cancel.
-                    if (attemptInterrupted) interruptAttemptLocked()
                 }
                 val pairingTimeoutJob = if (pairingLimitMs != null) {
                     launch {
@@ -5089,16 +5086,15 @@ class RemoteChannel private constructor(
         }
 
         val outbound = Channel<P2pMessage>(Channel.UNLIMITED)
-        val offer = PeerOffer(system = system, label = P2pChannelLabel.DATA, dispatcher = dispatcher) { msg ->
-            outbound.trySend(msg)
-        }
-        synchronized(lock) { p2pOffers[offer.id] = offer }
-        // Nothing leaves before the offer is recorded, since a reply to an unknown offer is dropped.
         val forwarder = scope.launch {
             for (msg in outbound) {
                 sendP2pMessage(msg, expectedConnection = currentConn)
             }
         }
+        val offer = PeerOffer(system = system, label = P2pChannelLabel.DATA, dispatcher = dispatcher) { msg ->
+            outbound.trySend(msg)
+        }
+        synchronized(lock) { p2pOffers[offer.id] = offer }
 
         try {
             val transport = offer.waitForOpen()
