@@ -85,7 +85,7 @@ import type { SheetAgent } from './page-sheet'
 import { Waiting } from './page-frame'
 import type { ArtifactReadProxy } from './proxy'
 import { sheetSave } from './sheet-save'
-import { useUnsaved } from './unsaved'
+import { useSheetUnsaved } from './unsaved'
 import { useDocParagraphs } from './use-doc-paragraphs'
 import { SaveChip } from './tool-parts'
 import { framePageUrl, type ShownVersion } from './use-artifact'
@@ -296,7 +296,6 @@ export function DocumentSheet({
   const [save, setSave] = useState<Save | null>(null)
   const pendingKeptRef = useRef<DocKept | null>(null)
   const saveStateRef = useRef<DocSaveState | null>(null)
-  useUnsaved(id, !!save && ['failed', 'conflict', 'refused'].includes(save.state))
   const [loaded, setLoaded] = useState(false)
   // A change typed that did not confirm saved before the viewer was left, to verify or restore.
   const kept = useArtifactUnsavedStore((s) => {
@@ -320,6 +319,18 @@ export function DocumentSheet({
     (what: DocAsk) => link.post({ v: RUNTIME_VERSION, kind: 'select-doc-do', do: what }),
     [link],
   )
+  const { reportSaveState, resetUnsaved } = useSheetUnsaved({
+    id,
+    slot: 'document',
+    failed: !!save && ['failed', 'conflict', 'refused'].includes(save.state),
+    onRetry: () => ask('retry'),
+    onDiscard: () => {
+      pendingKeptRef.current = null
+      saveStateRef.current = null
+      setSave(null)
+      dropUnsaved(id, 'document')
+    },
+  })
   const attachFrame = useCallback((el: HTMLIFrameElement | null) => link.attach(el), [link])
   const handlePortReady = useCallback(() => link.loaded(), [link])
   const handleLoaded = useCallback(() => setLoaded(true), [])
@@ -481,6 +492,7 @@ export function DocumentSheet({
   useEffect(() => {
     pendingKeptRef.current = null
     saveStateRef.current = null
+    resetUnsaved()
     return () => {
       const pending = pendingKeptRef.current
       const currentState = saveStateRef.current
@@ -488,7 +500,7 @@ export function DocumentSheet({
         keepPendingDocument(id, { ...pending, autoSave: true })
       }
     }
-  }, [id, reloads])
+  }, [id, reloads, resetUnsaved])
 
   const typedOnce = useRef(false)
   const onReport = useRef<(doc: DocReport) => void>(() => {})
@@ -630,6 +642,7 @@ export function DocumentSheet({
           } else if (doc.kept !== undefined) {
             pendingKeptRef.current = doc.kept
           }
+          reportSaveState(doc.state)
           return
         case 'copy': {
           // The frame may not write the clipboard, so its code blocks copy through this window.

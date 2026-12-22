@@ -440,6 +440,32 @@ struct PersonalAgentTests {
 
   // MARK: - Completion Push Notifications & Redaction
 
+  @Test func completionPushTellsWhichComputerHasTheResult() throws {
+    func primary(_ more: JSONObject) throws -> PushDeliverable {
+      let deliverable: JSONObject = ["kind": "artifact", "title": "Q4 Review.docx", "artifactId": "art_99"]
+      let content = try #require(
+        PushContent.unsealed([
+          "v": 1, "host": "abcdefghijklmnopqrstuvwxyz", "hostName": "Mac Studio", "at": 1_700_000_000_000,
+          "tag": "turn:s1", "kind": "turn-ended", "sessionId": "s1", "title": "Q4 Review ready", "body": "Done.",
+          "primaryDeliverable": .object(deliverable.merging(more) { $1 }),
+        ]))
+      // The app reads what the notification extension left in the notification.
+      let sent = try #require(PushNotice(content))
+      let notice = try #require(PushNotice(userInfo: sent.userInfo))
+      #expect(notice.category == PushNotice.deliverableCategory)
+      return try #require(notice.primaryDeliverable)
+    }
+
+    #expect(try primary(["hostId": "h-office"]).hostId == "h-office")
+    // On the computer that sent it, from one that does not say, or with what is no computer's ID.
+    let bad: JSONValue = .string(String(repeating: "h", count: 201))
+    for more: JSONObject in [["hostId": .null], [:], ["hostId": ""], ["hostId": 7], ["hostId": bad]] {
+      let deliverable = try primary(more)
+      #expect(deliverable.hostId == nil)
+      #expect(deliverable.artifactId == "art_99")
+    }
+  }
+
   @Test func completionPushCarriesBotDeliverableFieldsAndRespectsRedaction() async throws {
     let hostId = "abcdefghijklmnopqrstuvwxyz"
     let payload: JSONValue = [
@@ -1230,6 +1256,7 @@ struct PersonalAgentTests {
     // Without its request, the sentence the host closes the job with says it.
     #expect(handoffState(.failed, summary: #"Task "Weekly report" expired."#).status == .expired)
     #expect(handoffState(.failed, summary: #"Task "Weekly report" was cancelled."#).status == .cancelled)
+    #expect(handoffState(.failed, summary: "Parent task was cancelled.").status == .cancelled)
     #expect(handoffState(.failed, summary: "The numbers do not add up.").status == .failed)
     #expect(handoffState(.failed).status == .failed)
   }
@@ -1239,10 +1266,12 @@ struct PersonalAgentTests {
     #expect(BotJobEnding(#"Task "Weekly report" failed."#) == .failed)
     #expect(BotJobEnding(#"Task "Weekly report" expired."#) == .expired)
     #expect(BotJobEnding(#"Task "Weekly report" was cancelled."#) == .cancelled)
+    #expect(BotJobEnding("Parent task was cancelled.") == .cancelled)
     // A Bot's own words stay what they are.
     #expect(BotJobEnding(#"Completed "Weekly report" and "Budget"."#) == nil)
     #expect(BotJobEnding("Completed the weekly report.") == nil)
     #expect(BotJobEnding("The task failed.") == nil)
+    #expect(BotJobEnding("The task was cancelled.") == nil)
     #expect(BotJobEnding(nil) == nil)
   }
 

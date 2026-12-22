@@ -51,6 +51,7 @@ function makeFormatters(locale: string) {
       minute: '2-digit',
     }),
     clock: new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit' }),
+    date: new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }),
     full: new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }),
     compact: new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 }),
     integer: new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }),
@@ -157,6 +158,11 @@ export function resetDay(at: number, now = Date.now()): string {
 
 export function fullTime(at: number): string {
   return format().full.format(at)
+}
+
+/** Calendar date including the year. */
+export function calendarDate(at: number): string {
+  return format().date.format(at)
 }
 
 /** The clock time alone: "14:32", or "2:32 PM" in English. */
@@ -347,6 +353,8 @@ const IN_TEXT_WINDOW_KINDS: ReadonlySet<WindowKind> = new Set([
   'budget',
   'usage',
   'unlimited',
+  'resource_pack',
+  'org_resource_pack',
 ])
 
 /** Concise notice naming exhausted secondary model pools, or null when none are exhausted. */
@@ -580,6 +588,8 @@ const BALANCE_LABELS = {
   'Prepaid balance': 'usage:limits.prepaidBalance',
   'Extra usage': 'usage:limits.extraUsage',
   'Add-on credits': 'usage:limits.addOnCredits',
+  'Org resource pack': 'usage:limits.orgResourcePack',
+  'Dedicated credits': 'usage:limits.dedicatedCredits',
   'Workspace AI Credits': 'usage:limits.workspaceAiCredits',
   'Recharge balance': 'usage:limits.rechargeBalance',
   'Bonus balance': 'usage:limits.bonusBalance',

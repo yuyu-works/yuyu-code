@@ -9,6 +9,7 @@ import type { ConfigChoice, PermissionRequest, SessionSummary, ToolKind } from '
 import type { FromDevice } from './ThreadRequestModels';
 import { standardBotLimits } from './BotLimits';
 import type { BotLimits } from './BotLimits';
+import type { BotDeliverable, BotReassignRef } from './PersonalAgentModels';
 import type {
   BotAvatar,
   BotChannelConnectionState,
@@ -635,6 +636,7 @@ export interface BotHandoffView {
   fromBotId?: string;
   toBotId: string;
   fromSessionId: string;
+  entryId?: string;
   title: string;
   chain: string[];
   status: BotHandoffViewStatus;
@@ -642,6 +644,16 @@ export interface BotHandoffView {
   endedAt?: number;
   summary?: string;
   error?: string;
+  reassignedTo?: BotReassignRef;
+  reassignedFrom?: BotReassignRef;
+  deliverables?: BotDeliverable[];
+  routingReason?: string;
+  targetHostId?: string | null;
+  targetHostName?: string;
+  projectPath?: string;
+  projectName?: string;
+  workspace?: boolean;
+  originalPromptUnavailable?: boolean;
 }
 
 export interface BotGrantSshAsk {
@@ -1012,6 +1024,7 @@ export interface BotHandoffDispatchRef {
   status: BotRequestStatus;
   sessionId?: string;
   targetHostId?: string | null;
+  targetHostName?: string;
   projectPath: string;
   projectName: string;
 }
@@ -1166,6 +1179,10 @@ export interface BotReceiptJob {
   sessionId?: string;
   status: BotRequestStatus;
   waitsFor?: string;
+  reassignedTo?: BotReassignRef;
+  reassignedFrom?: BotReassignRef;
+  routingReason?: string;
+  deliverables?: BotDeliverable[];
 }
 
 export interface BotReceiptEntry {
@@ -1212,4 +1229,5 @@ export interface BotDeliveryEntry {
   sessionId?: string;
   delivery: BotDelivery;
   after?: string;
+  deliverables?: BotDeliverable[];
 }

@@ -3,44 +3,76 @@ import Foundation
 import Synchronization
 import os
 
-/// What this device keeps of its sign-in: the refresh token, and the account as last read so the
-/// app shows it at once. One item in the keychain, readable only on this device after it was
-/// first unlocked, never in a backup.
+/// What this device keeps of its sign-in: the refresh token (hosted) or short-lived access token
+/// (self-hosted), and the account as last read so the app shows it at once. Isolated per instance
+/// in the keychain, readable only on this device after it was first unlocked, never in a backup.
 public final class AccountStore: Sendable {
   struct Stored: Codable, Hashable, Sendable {
-    var refreshToken: String
+    var refreshToken: String?
+    var accessToken: String?
+    var accessExpiresAt: Date?
+    var instanceId: String?
+    var origin: String?
     var account: SignedInAccount
   }
 
-  private static let item = "kettu-account"
+  private static let legacyItem = "kettu-account"
+  private let item: String
+  private let scope: InstanceStorageScope?
   private let store: any SecretStore
   private let voiceStore: (any SecretStore)?
   private let defaults: @Sendable () -> UserDefaults
 
-  public convenience init() {
+  public convenience init(scope: InstanceStorageScope? = nil) {
     self.init(
-      store: KeychainStore(service: "sh.kettu.ios"), voiceStore: KeychainStore(service: VoiceInputStorage.service))
+      store: KeychainStore(service: "sh.kettu.ios"),
+      voiceStore: (scope?.isOfficial ?? true) ? KeychainStore(service: VoiceInputStorage.service) : nil,
+      scope: scope)
   }
 
   public init(
-    store: any SecretStore, voiceStore: (any SecretStore)? = nil,
-    defaults: @escaping @Sendable () -> UserDefaults = { .standard }
+    store: any SecretStore,
+    voiceStore: (any SecretStore)? = nil,
+    defaults: @escaping @Sendable () -> UserDefaults = { .standard },
+    scope: InstanceStorageScope? = nil
   ) {
     self.store = store
     self.voiceStore = voiceStore
     self.defaults = defaults
+    self.scope = scope
+    self.item = scope?.keychainAccount ?? Self.legacyItem
   }
 
-  func read() throws -> Stored? {
-    guard let data = try store.read(account: Self.item) else { return nil }
-    return try JSONDecoder().decode(Stored.self, from: data)
+  func read(now: Date = .now) throws -> Stored? {
+    guard let data = try store.read(account: item) else { return nil }
+    let decoded = try JSONDecoder().decode(Stored.self, from: data)
+    if let scope, !scope.isOfficial {
+      guard decoded.origin == scope.expectedOrigin,
+        decoded.instanceId?.lowercased() == scope.expectedInstanceId?.lowercased()
+      else {
+        return nil
+      }
+      // Self-hosted credentials have no refresh token; discard expired access tokens on read.
+      if decoded.refreshToken == nil {
+        guard let token = decoded.accessToken, !token.isEmpty,
+          let expiresAt = decoded.accessExpiresAt, expiresAt > now
+        else {
+          return nil
+        }
+      }
+    }
+    return decoded
   }
+
+  /// The id of the account signed in here, nil while signed out.
+  public func signedInId() throws -> String? { try read()?.account.profile.id }
 
   func write(_ stored: Stored) throws {
-    try store.write(try JSONEncoder().encode(stored), account: Self.item)
+    try store.write(try JSONEncoder().encode(stored), account: item)
   }
 
-  func remove() throws {
+  /// Removes this instance's sign-in from the Keychain.
+  public func remove() throws {
     if let voiceStore {
       defaults().removeObject(forKey: VoiceInputStorage.engine)
       for attempt in 1...2 {
@@ -52,7 +84,7 @@ public final class AccountStore: Sendable {
         }
       }
     }
-    try store.delete(account: Self.item)
+    try store.delete(account: item)
   }
 
   fileprivate enum Conflict: UInt8, Codable {
@@ -199,6 +231,8 @@ public actor YuyuAccount {
   private let service: AccountService
   private let store: AccountStore
   private let client: AccountClientInfo
+  /// Read each time it counts, since a policy can expire or change while the app runs.
+  private let policy: @Sendable () -> InstancePolicy
   private let language: @Sendable () -> String
   private var stored: AccountStore.Stored?
   private var access: (token: String, expiresAt: Date)?
@@ -217,16 +251,27 @@ public actor YuyuAccount {
   ///   - client: how the account page lists this device.
   ///   - language: `en` or `zh-CN`, for the website's pages and the plan's name.
   public init(
-    service: AccountService, store: AccountStore = AccountStore(), client: AccountClientInfo,
-    language: @escaping @Sendable () -> String, now: @escaping @Sendable () -> Date = Date.init
+    service: AccountService,
+    store: AccountStore = AccountStore(),
+    client: AccountClientInfo,
+    policy: (@Sendable () -> InstancePolicy)? = nil,
+    language: @escaping @Sendable () -> String,
+    now: @escaping @Sendable () -> Date = Date.init
   ) {
     self.service = service
     self.store = store
     self.client = client
+    self.policy =
+      policy ?? {
+        InstancePolicy.evaluate(instance: service.instance, appVersion: client.version ?? "1.0.0", at: now())
+      }
     self.language = language
     self.now = now
     do {
-      stored = try store.read()
+      stored = try store.read(now: now())
+      if let kept = stored, let token = kept.accessToken, let expiresAt = kept.accessExpiresAt, expiresAt > now() {
+        access = (token, expiresAt)
+      }
     } catch {
       Logger.account.error("Could not read the sign-in: \(error.localizedDescription)")
       stored = nil
@@ -235,6 +280,9 @@ public actor YuyuAccount {
     launchStatus = status
     pairing = Mutex(PairingAccount(status.account?.profile.id))
   }
+
+  /// When the current short-lived access token expires, if one is held (useful for self-hosted UI).
+  public var accessExpiresAt: Date? { access?.expiresAt }
 
   /// The status now, then each change.
   public nonisolated func statuses() -> AsyncStream<AccountStatus> {
@@ -258,16 +306,45 @@ public actor YuyuAccount {
   /// The section of the website that deletes the account, in the app's language.
   public nonisolated var deletionPage: URL { service.deletionPage(language: language()) }
 
-  /// Signs in through the website, opened with `web`, and returns how it ended. Cancelling the
-  /// task, or the user closing the page, leaves the app signed out without a failure.
+  /// Signs in through the website (hosted) or company OIDC provider (self-hosted), opened with `web`,
+  /// and returns how it ended. Cancelling the task, or the user closing the page, leaves the app signed out
+  /// without a failure.
   public func signIn(with web: WebSignIn) async -> AccountStatus {
     guard case .signedOut = status else { return status }
+    let policy = policy()
+    if !policy.canSignIn {
+      if policy.requiresUpgrade {
+        return set(.signedOut(reason: nil, failure: .upgradeRequired))
+      }
+      if policy.blockingReasons.contains(.certificateChanged) {
+        return set(.signedOut(reason: nil, failure: .certificateChanged))
+      }
+      return set(.signedOut(reason: nil, failure: .policyBlocked))
+    }
+
     let pkce = PKCE()
     let state = randomToken(bytes: 24)
+    let url: URL
+    if service.instance.mode == .selfHosted {
+      guard let oidc = service.instance.oidcProvider,
+        let startPath = oidc.start,
+        let built = service.oidcSignInURL(
+          startPath: startPath,
+          challenge: pkce.challenge,
+          state: state,
+          clientVersion: client.version ?? "1.0.0",
+          allowLoopbackHTTP: service.base.scheme?.lowercased() == "http")
+      else {
+        return set(.signedOut(reason: nil, failure: .policyBlocked))
+      }
+      url = built
+    } else {
+      url = service.signInURL(challenge: pkce.challenge, state: state, client: client, language: language())
+    }
+
     generation += 1
     let signing = generation
     set(.signingIn)
-    let url = service.signInURL(challenge: pkce.challenge, state: state, client: client, language: language())
     let callback: URL
     do {
       callback = try await web(url)
@@ -290,6 +367,10 @@ public actor YuyuAccount {
     case "access_denied": return set(.signedOut)
     // The website hands this back when the user leaves its full-devices step.
     case "device_limit": return set(.signedOut(reason: nil, failure: .deviceLimit))
+    case "client_upgrade_required": return set(.signedOut(reason: nil, failure: .upgradeRequired))
+    case "account_disabled": return set(.signedOut(reason: nil, failure: .disabled))
+    case "group_not_allowed": return set(.signedOut(reason: nil, failure: .notAllowed))
+    case "provider_failed": return set(.signedOut(reason: nil, failure: .providerFailed))
     case let error?:
       Logger.account.error("The sign-in came back with \(error)")
       return set(.signedOut(reason: nil, failure: .service))
@@ -306,9 +387,14 @@ public actor YuyuAccount {
       guard generation == signing, !Task.isCancelled else { throw SignedOut() }
       try keep(exchanged, reading.account)
     } catch {
-      if let refresh = tokens?.refreshToken {
+      if let tokens {
         let service = service
-        Task { try? await service.revoke(refresh) }
+        if let refresh = tokens.refreshToken {
+          Task { try? await service.revoke(refresh) }
+        } else {
+          let accessToken = tokens.accessToken
+          Task { try? await service.revokeAccessToken(accessToken) }
+        }
       }
       guard generation == signing else { return status }
       if error is SignedOut || error is CancellationError { return set(.signedOut) }
@@ -325,23 +411,34 @@ public actor YuyuAccount {
     set(.signedOut)
   }
 
-  /// Signs out at the service, then forgets the sign-in here, even when the service is away.
+  /// Forgets the sign-in here, then ends it at the service. In this order a service that is away, or an app
+  /// that closes meanwhile, never leaves the sign-in on this device.
   public func signOut() async {
     if case .signingIn = status { return cancelSignIn() }
-    if stored != nil { pairingAccount.invalidate() }
+    guard stored != nil else {
+      // The service ended it already: only the reason is left to forget.
+      set(.signedOut)
+      return
+    }
+    pairingAccount.invalidate()
     // After a refresh in flight, so the token revoked is the newest.
     _ = try? await refreshing?.value
-    guard let token = stored?.refreshToken else { return }
+    let refreshToken = stored?.refreshToken
+    let accessToken = access?.token ?? stored?.accessToken
+    forget(nil)
     do {
-      try await service.revoke(token)
+      if let refreshToken {
+        try await service.revoke(refreshToken)
+      } else if let accessToken {
+        try await service.revokeAccessToken(accessToken)
+      }
     } catch {
       Logger.account.warning("Signed out here, but not at the account service: \(error.localizedDescription)")
     }
-    if stored?.refreshToken == token || stored == nil { forget(nil) }
   }
 
-  /// Reads the account again, refreshing the access token when needed, as the account's page does
-  /// when it shows. A sign-in the service ended signs out here and says why.
+  /// Reads the account again, refreshing the access token when needed (hosted only), as the account's
+  /// page does when it shows. A sign-in the service ended signs out here and says why.
   @discardableResult
   public func check() async -> AccountStatus {
     guard stored != nil, case .signedIn = status else { return status }
@@ -351,7 +448,7 @@ public actor YuyuAccount {
       let reading: AccountReading
       do {
         reading = try await service.me(token, language: language())
-      } catch let error as AccountServiceError where error.code == "invalid_token" {
+      } catch let error as AccountServiceError where error.code == "invalid_token" && service.instance.mode == .hosted {
         token = try await accessToken(refusing: token)
         reading = try await service.me(token, language: language())
       }
@@ -364,7 +461,9 @@ public actor YuyuAccount {
           Logger.account.error("Could not keep the account: \(error.localizedDescription)")
         }
       }
-      await syncClientMetadata(using: token, generation: checking)
+      if service.instance.mode == .hosted {
+        await syncClientMetadata(using: token, generation: checking)
+      }
     } catch {
       failed(error)
     }
@@ -372,9 +471,9 @@ public actor YuyuAccount {
   }
 
   /// Syncs this app's current version, OS, arch, and installation deviceId to the account service
-  /// once per sign-in generation, degrading quietly on older services or transient failures.
+  /// once per sign-in generation (hosted mode only), degrading quietly on older services or transient failures.
   public func syncClientMetadata() async {
-    guard stored != nil, case .signedIn = status else { return }
+    guard service.instance.mode == .hosted, stored != nil, case .signedIn = status else { return }
     let currentGeneration = generation
     guard syncedMetadataGeneration != currentGeneration,
       metadataSyncUnsupportedGeneration != currentGeneration
@@ -614,6 +713,12 @@ public actor YuyuAccount {
   /// A relay token of the account, which only the relays take, for about an hour. Throws
   /// `AccountNotSignedIn` while signed out, and what the service answered otherwise.
   public func relayToken(remoteDesktop: Bool = false) async throws -> RelayToken {
+    let policy = policy()
+    guard policy.allowsOfficialRelay else {
+      throw InstanceEgressBlockedError(
+        reason: .policyBlocked(policy.blockingReasons),
+        url: service.base.appending(path: "api/v1/relay/token"))
+    }
     let service = service
     return try await authorized { try await service.relayToken($0, remoteDesktop: remoteDesktop) }
   }
@@ -623,6 +728,12 @@ public actor YuyuAccount {
   public func submitReport(bundle: Data, description: String, version: String, platform: String) async throws
     -> String
   {
+    let policy = policy()
+    guard policy.allowsProblemReportUpload else {
+      throw InstanceEgressBlockedError(
+        reason: .policyBlocked(policy.blockingReasons),
+        url: service.base.appending(path: "api/v1/reports"))
+    }
     let service = service
     return try await authorized(retryUnauthorized: true) {
       try await service.submitReport(
@@ -670,6 +781,10 @@ public actor YuyuAccount {
 
   private func accessToken(refusing refused: String?) async throws -> String {
     if let access, access.token != refused, access.expiresAt > now() { return access.token }
+    // Self-hosted instances never refresh tokens; expiry requires interactive re-authentication.
+    if service.instance.mode == .selfHosted || stored?.refreshToken == nil {
+      throw AccountServiceError(code: "invalid_grant", message: "Access token expired.", status: 401, reason: "expired")
+    }
     // One refresh at a time: each use of the refresh token replaces it, and a second use of the
     // old one makes the service sign this device out.
     if let refreshing { return try await refreshing.value }
@@ -685,7 +800,9 @@ public actor YuyuAccount {
     let tokens = try await service.refresh(token)
     guard refreshing == generation, var kept = stored else {
       let service = service
-      Task { try? await service.revoke(tokens.refreshToken) }
+      if let refreshToken = tokens.refreshToken {
+        Task { try? await service.revoke(refreshToken) }
+      }
       throw SignedOut()
     }
     kept.refreshToken = tokens.refreshToken
@@ -699,7 +816,14 @@ public actor YuyuAccount {
   }
 
   private func keep(_ tokens: TokenSet, _ account: SignedInAccount) throws {
-    let kept = AccountStore.Stored(refreshToken: tokens.refreshToken, account: account)
+    let isSelfHosted = service.instance.mode == .selfHosted
+    let kept = AccountStore.Stored(
+      refreshToken: tokens.refreshToken,
+      accessToken: isSelfHosted ? tokens.accessToken : nil,
+      accessExpiresAt: isSelfHosted ? tokens.accessExpiresAt : nil,
+      instanceId: service.instance.instanceId,
+      origin: service.instance.origin,
+      account: account)
     try store.write(kept)
     generation += 1
     syncedMetadataGeneration = nil

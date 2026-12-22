@@ -172,6 +172,21 @@ describe('plugin media decoder queue', () => {
     }
   })
 
+  it('queues a job result where it refuses another upload, and decodes one at a time', async () => {
+    const images = [
+      parsePluginImage('first', pixel),
+      parsePluginImage('second', pixel),
+      parsePluginImage('result', pixel, 'wait'),
+    ]
+    await expect(parsePluginImage('overflow', pixel)).resolves.toBeNull()
+    for (const [index, image] of images.entries()) {
+      await flushMicrotasks()
+      expect(windows).toHaveLength(index + 1)
+      windows[index]!.webContents.reply(decoded)
+      await expect(image).resolves.toEqual(decoded)
+    }
+  })
+
   it('recovers after a decoder process crash and runs queued work in a fresh window', async () => {
     const crashed = parsePluginImage('crash', pixel)
     const queued = parsePluginImage('after-crash', pixel)

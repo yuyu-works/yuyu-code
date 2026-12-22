@@ -147,8 +147,8 @@ interface Entry {
   merged: number
   /** 是否已上报首次写出完成，避免断线重传重复记录。 */
   recorded: boolean
-  /** When it was written to the connection that has it now. */
-  departure: Departure | null
+  /** When it was written to the connection that has it now, as either window saw it. */
+  departure: { all: Departure; streams: Departure } | null
 }
 
 export class Outbox {
@@ -177,6 +177,8 @@ export class Outbox {
   private streamBytes = 0
   /** How many of them the device's link takes without holding up everything else. */
   private readonly streamWindow = new StreamWindow()
+  /** The same for all that is on its way, so an answer waits for little of it on a slow link. */
+  private readonly window = new StreamWindow()
   private paceMs = 0
   private lastPatches = Number.NEGATIVE_INFINITY
   private paceTimer: ReturnType<typeof setTimeout> | null = null
@@ -215,6 +217,7 @@ export class Outbox {
     // How long the last connection's messages took says nothing about this one.
     for (const entry of this.unacked) entry.departure = null
     this.streamWindow.moved()
+    this.window.moved()
     this.trim(received)
     for (const entry of this.unacked) this.transmit(connection, entry)
     this.pump()
@@ -357,11 +360,13 @@ export class Outbox {
     if (received <= this.acked || received > this.written) return false
     this.acked = received
     let done = 0
+    let bytes = 0
     let freed = 0
-    let departure: Departure | null = null
+    let departure: Entry['departure'] = null
     while (done < this.unacked.length && this.unacked[done]!.seq <= received) {
       const entry = this.unacked[done++]!
       departure = entry.departure
+      bytes += entry.size
       this.unackedBytes = Math.max(0, this.unackedBytes - entry.size)
       if (entry.priority === 'high') {
         this.unackedHighBytes = Math.max(0, this.unackedHighBytes - entry.size)
@@ -375,7 +380,11 @@ export class Outbox {
       }
     }
     this.unacked = this.unacked.slice(done)
-    if (departure) this.streamWindow.acknowledged(departure, freed, this.now())
+    if (departure) {
+      const now = this.now()
+      this.window.acknowledged(departure.all, bytes, now)
+      this.streamWindow.acknowledged(departure.streams, freed, now)
+    }
     if (freed > 0) this.wake()
     if (this.unacked.length === 0 && this.queued.length === 0) this.flushed()
     return true
@@ -631,23 +640,24 @@ export class Outbox {
     return paceBlocked ? 'pace' : -1
   }
 
-  /** 检查该消息是否满足当前在途字节流控窗口（通道空闲必放行，高优可使用独立预留额度）。 */
+  /**
+   * 检查该消息是否满足当前在途字节流控窗口（通道空闲必放行，高优可使用独立预留额度）。
+   * The window follows the link: an update once written holds up every answer after it, and a newer
+   * one can no longer take its place.
+   */
   private fitsByteWindow(entry: Entry): boolean {
     if (this.unacked.length === 0) return true
-    if (this.unackedBytes + entry.size <= this.limits.inFlightBytes) return true
-    if (
-      entry.priority === 'control' &&
-      this.unackedControlBytes + entry.size <= this.limits.controlPriorityReserveBytes
-    ) {
-      return true
+    const link = this.window.bytes
+    if (this.unackedBytes + entry.size <= Math.min(this.limits.inFlightBytes, link)) return true
+    if (entry.priority === 'control') {
+      return this.unackedControlBytes + entry.size <= this.limits.controlPriorityReserveBytes
     }
-    if (
-      entry.priority === 'high' &&
-      this.unackedHighBytes + entry.size <= this.limits.highPriorityReserveBytes
-    ) {
-      return true
+    if (entry.priority === 'high') {
+      const reserve = Math.min(this.limits.highPriorityReserveBytes, link)
+      return this.unackedHighBytes + entry.size <= reserve
     }
-    return false
+    // A longer one still gets its turn, or small ones would keep it waiting for good.
+    return this.unackedBytes === this.unackedHighBytes + this.unackedControlBytes
   }
 
   /** Check whether this high-priority message can safely pass earlier entries. */
@@ -677,7 +687,10 @@ export class Outbox {
   private transmit(connection: OutboxConnection, entry: Entry): void {
     const sendStartedAt = this.now()
     const bytes = entry.size
-    entry.departure = this.streamWindow.departed(entry.stream ? bytes : 0, sendStartedAt)
+    entry.departure = {
+      all: this.window.departed(bytes, sendStartedAt),
+      streams: this.streamWindow.departed(entry.stream ? bytes : 0, sendStartedAt),
+    }
     this.writingBytes += bytes
     // A channel fails only as its connection ends, and the entry waits for the next one.
     connection.channel.send(entry.message).then(
@@ -889,6 +902,7 @@ function batchOf(value: unknown): Batch | null {
 const WHOLE_STATES: ReadonlySet<string> = new Set([
   'projects.changed',
   'environment.changed',
+  'proxy.healthChanged',
   'git.tools',
   'star.changed',
   'usage.changed',

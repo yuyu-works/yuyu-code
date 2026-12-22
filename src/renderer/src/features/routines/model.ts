@@ -24,6 +24,7 @@ import type { OptionValues } from '@renderer/stores/agent-options'
 import { routineHost } from '@renderer/lib/host'
 import { agentName, agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { nextRuns, scheduleWords as sharedScheduleWords, validateSchedule } from '@shared/schedule'
+import { findRoutineProject } from '@shared/sidebar-project-routines'
 import { routineUnseenKind, type RoutineSignal } from './signal'
 
 export {
@@ -621,9 +622,7 @@ export function routineProject(
   routine: Pick<Routine, 'projectPath'>,
   projects: readonly Project[],
 ): Project | null {
-  return routine.projectPath === null
-    ? null
-    : (projects.find((project) => project.path === routine.projectPath) ?? null)
+  return findRoutineProject(routine, projects)
 }
 
 /** Snapshot passed to New routine when duplicating an existing routine. */
@@ -692,6 +691,7 @@ export function duplicateRoutineDraft(routine: Routine): RoutineDraft {
     ...(routine.allowSubsessions !== undefined
       ? { allowSubsessions: routine.allowSubsessions }
       : {}),
+    ...(routine.reportPolicy !== undefined ? { reportPolicy: routine.reportPolicy } : {}),
     timeLimitMinutes: routine.timeLimitMinutes,
     keptRunSessions: routine.keptRunSessions,
   }

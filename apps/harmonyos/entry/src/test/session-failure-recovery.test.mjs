@@ -308,7 +308,7 @@ test('#399: account or model failure notice offers Switch agent on the marked no
   assert.equal(actionsMap['n-2'].showCopyDetails, true);
 
   // Copy details includes title + description and never leaks raw protocol cause.
-  const copied = formatNoticeCopyText(thread.entries[3]);
+  const copied = formatNoticeCopyText(thread.entries[3], 'en');
   assert.equal(copied, 'This turn failed\nAPI Error: 403 MODEL_NOT_ALLOWED');
   assert.equal(copied.includes('turn_failed'), false);
 

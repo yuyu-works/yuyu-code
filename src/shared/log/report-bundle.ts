@@ -35,6 +35,8 @@ export interface ReportParts {
   logDir: string | null
   /** Native crash dumps, where the desktop app keeps them. */
   crashDir: string | null
+  /** Time windows when sensitive credentials or job requests were active, whose dumps are excluded. */
+  sensitiveDumpWindows?: readonly { start: number; end: number | null }[]
   screenshot: Uint8Array | null
   redact: (text: string) => string
 }
@@ -258,7 +260,28 @@ async function recordsInRange(files: LogFile[], from: number, to: number): Promi
   return kept
 }
 
-async function crashDumps(dir: string, from: number, to: number): Promise<LogFile[]> {
+/** How far around a window a dump still belongs to it: it is written late, and clocks differ. */
+export const SENSITIVE_DUMP_BEFORE_PAD_MS = 2_000
+export const SENSITIVE_DUMP_AFTER_PAD_MS = 30_000
+
+function dumpInSensitiveWindow(
+  mtimeMs: number,
+  windows: readonly { start: number; end: number | null }[] | undefined,
+): boolean {
+  if (!windows?.length) return false
+  for (const win of windows) {
+    if (mtimeMs < win.start - SENSITIVE_DUMP_BEFORE_PAD_MS) continue
+    if (win.end === null || mtimeMs <= win.end + SENSITIVE_DUMP_AFTER_PAD_MS) return true
+  }
+  return false
+}
+
+async function crashDumps(
+  dir: string,
+  from: number,
+  to: number,
+  sensitiveWindows?: readonly { start: number; end: number | null }[],
+): Promise<LogFile[]> {
   const dumps: LogFile[] = []
   const walk = async (folder: string): Promise<void> => {
     const entries = await fs.readdir(folder, { withFileTypes: true }).catch(() => [])
@@ -267,7 +290,12 @@ async function crashDumps(dir: string, from: number, to: number): Promise<LogFil
       if (entry.isDirectory()) await walk(file)
       else if (entry.name.endsWith('.dmp')) {
         const stat = await fs.stat(file).catch(() => null)
-        if (stat && stat.mtimeMs >= from && stat.mtimeMs <= to) {
+        if (
+          stat &&
+          stat.mtimeMs >= from &&
+          stat.mtimeMs <= to &&
+          !dumpInSensitiveWindow(stat.mtimeMs, sensitiveWindows)
+        ) {
           dumps.push({ name: entry.name, index: 0, file, mtime: stat.mtimeMs })
         }
       }
@@ -339,7 +367,7 @@ export async function buildReportFiles(parts: ReportParts): Promise<Map<string, 
     }
   }
   if (extras.has('dumps') && parts.crashDir) {
-    for (const dump of await crashDumps(parts.crashDir, from, to)) {
+    for (const dump of await crashDumps(parts.crashDir, from, to, parts.sensitiveDumpWindows)) {
       const bytes = await fs.readFile(dump.file).catch(() => null)
       if (bytes) files.set(`crash/${dump.name}`, new Uint8Array(bytes))
     }

@@ -1,10 +1,13 @@
 import { EventEmitter } from 'node:events'
 import { mkdir, readFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import type WebSocket from 'ws'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { createRedactor, REDACTED } from '@shared/log/redact'
+import { LOG_LIMITS, redactLogText } from '@shared/log/process-log'
 import {
   PLUGIN_LOG_BUFFER_LIMIT,
   PLUGIN_LOG_LINE_CHARS,
@@ -18,8 +21,15 @@ import {
 import { PLUGIN_HOOK_EVENTS, PLUGIN_PERMISSIONS } from '@shared/plugins'
 import { PLUGIN_BOT_CHANNEL_EVENTS, PLUGIN_WS_EVENTS } from '@shared/plugin-bot-channels'
 import { PLUGIN_REMOTE_MESSAGE_EVENT } from '@shared/plugin-remote'
-import { PLUGIN_SYNC_EVENTS } from '@shared/plugin-sync'
+import {
+  PLUGIN_SYNC_EVENTS,
+  PLUGIN_SYNC_LIMITS,
+  pluginSyncBackendId,
+  syncBackendTrigger,
+} from '@shared/plugin-sync'
 import { PLUGIN_MEMORY_EVENTS } from '@shared/plugin-memory'
+import { PLUGIN_JOB_EVENTS } from '@shared/plugin-jobs'
+import { PLUGIN_QUOTA_EVENTS } from '@shared/external-quotas'
 import { PLUGIN_PAGE_EVENTS } from '@shared/plugin-pages'
 import { PLATFORM_PERMISSIONS, pluginCapabilities } from '@shared/plugin-platform'
 import { PLUGIN_REF_EVENTS } from '@shared/plugin-refs'
@@ -32,13 +42,19 @@ import { HostError } from '../errors'
 import { parseManifest } from '../plugins/manifest'
 import { readPackage, readPackageFolder } from '../plugins/package'
 import { createPluginService, type PluginService } from '../../plugin-host/start'
-import type { PluginApiCall } from './call'
+import { SecretAnswer, type PluginApiCall } from './call'
 import { PluginHostClient } from './client'
 import { PluginFiles } from './files'
 import { PLUGIN_EVENTS, RANDOM_BYTES_MAX, createPluginApi, type PluginApiDeps } from './functions'
 import { InstalledScripts } from './installed'
-import type { HttpTransport } from './network'
+import {
+  FETCH_REQUEST_BYTES,
+  FETCH_RESPONSE_BYTES,
+  createCustomHttpTransport,
+  type HttpTransport,
+} from './network'
 import { PluginStorage } from './storage'
+import { PluginSyncBackendDispatcher } from './sync-backend'
 import { PluginWebSockets } from './ws'
 import { ALL_PLUGIN_EVENTS } from './yuyu-api'
 import { tempFolder } from '../testing/temp'
@@ -52,6 +68,7 @@ beforeAll(async () => {
 
 interface End<Out> extends PortChannel<Out> {
   raw(message: unknown): void
+  sent: unknown[]
 }
 
 /** Two ends of a port that carries only what JSON can, as the real ones do. */
@@ -60,12 +77,15 @@ function pair(): [End<AgentToPluginHost>, End<PluginHostToAgent>] {
     let listener: ((data: unknown) => void) | null = null
     const queued: unknown[] = []
     const closers: (() => void)[] = []
+    const sent: unknown[] = []
     let open = true
     const self = {
       peer: null as End<unknown> | null,
       deliver: (data: unknown) => (listener ? listener(data) : queued.push(data)),
+      sent,
       raw: (message: unknown) => {
         if (!open) return
+        sent.push(message)
         const copy: unknown = JSON.parse(JSON.stringify(message))
         const peer = self.peer as unknown as { deliver(data: unknown): void }
         queueMicrotask(() => peer.deliver(copy))
@@ -116,8 +136,10 @@ interface Setup {
 function setup(
   functions: Record<string, PluginApiCall> = {},
   options?: {
+    now?: () => number
     redact?: (pluginId: string, text: string) => string
     askPermission?: (id: string, permission: string) => Promise<boolean>
+    limits?: { callMs?: number; answerMs?: number; memoryBytes?: number }
   },
 ): Setup {
   const scripts = new Map<string, string>()
@@ -128,9 +150,10 @@ function setup(
   const startHost = (): void => {
     service = createPluginService({
       engine,
+      ...(options?.now ? { now: options.now } : {}),
       readScript: async (path) => scripts.get(path)!,
       log: (pluginId, level, text) => logs.push(`${pluginId} ${level} ${text}`),
-      limits: { callMs: 100, answerMs: 1000 },
+      limits: { callMs: 100, answerMs: 1000, ...options?.limits },
     })
     const [agentEnd, hostEnd] = pair()
     agent = agentEnd
@@ -881,6 +904,15 @@ describe('platform profile access from QuickJS', () => {
     expect(await ask(read, { key })).toEqual({ error: 'unavailable' })
   })
 
+  it('masks a secret in the logs once the script has it', async () => {
+    const { ask, request } = await script([])
+    const value = 'fixture-value-12345'
+    request.mockResolvedValueOnce(value)
+    expect(redactLogText(value)).toBe(value)
+    expect(await ask(read, { key: 'token' })).toBe(value)
+    expect(redactLogText(value)).toBe(REDACTED)
+  })
+
   it('rejects late secret replies after script replacement', async () => {
     const { ask, request, add } = await script()
     request.mockImplementationOnce(async () => {
@@ -1047,6 +1079,201 @@ describe('the plugin API', () => {
     expect(await call('one', 'storage.keys')).toEqual({ ok: [] })
     expect(await call('one', 'storage.get', 7)).toEqual({
       error: expect.stringContaining('storage key'),
+    })
+  })
+
+  describe('masks a secret in both hosts while a script holds it', () => {
+    const first = 'first-value-12345'
+    const second = 'second-value-6789'
+
+    async function holder() {
+      const values: Record<string, string | null> = { token: first, other: 'other-value-12345' }
+      const { deps } = apiDeps()
+      deps.own.secret = (_pluginId, key) => values[key] ?? null
+      const host = setup(createPluginApi(deps))
+      const load = async (): Promise<void> => {
+        host.add('holder', `${RELAY}; exports.hang = () => { while (true) {} }`)
+        await host.client.activate('holder', 'command:run')
+      }
+      await load()
+      return {
+        ...host,
+        values,
+        load,
+        read: (key = 'token') => host.client.call('holder', 'call', ['settings.secret', key]),
+        /** What the plugin host was told to mask, from its last message about it. */
+        told: () =>
+          host
+            .agentEnd()
+            .sent.map((message) => message as AgentToPluginHost)
+            .filter((message) => message.type === 'log-secrets')
+            .at(-1)?.values,
+      }
+    }
+
+    it('from before the script gets it', async () => {
+      const { client, read, agentEnd } = await holder()
+      expect(redactLogText(first)).toBe(first)
+      expect(await read()).toEqual({ ok: first })
+      const types = agentEnd().sent.map((message) => (message as AgentToPluginHost).type)
+      expect(types.slice(-2)).toEqual(['log-secrets', 'function-result'])
+      expect(agentEnd().sent.at(-2)).toEqual({
+        type: 'log-secrets',
+        pluginId: 'holder',
+        values: [first],
+      })
+      expect([...client.heldSecrets()]).toEqual([first])
+      expect(redactLogText(`using ${first}`)).toBe(`using ${REDACTED}`)
+      client.recordLog('holder', 'info', `using ${first}`)
+      expect(client.logs('holder').at(-1)?.text).toBe(`using ${REDACTED}`)
+      client.stop()
+    })
+
+    it('until it reads the value that replaced it', async () => {
+      const { client, read, told, values, agentEnd } = await holder()
+      await read()
+      await read('other')
+      expect(told()).toEqual([first, values.other])
+      values.token = second
+      await read()
+      expect(told()).toEqual([second, values.other])
+      expect([...client.heldSecrets()]).toEqual([second, values.other])
+      values.token = null
+      await read()
+      expect(told()).toEqual([values.other])
+      const { length } = agentEnd().sent
+      await read()
+      expect(agentEnd().sent.slice(length)).not.toContainEqual(
+        expect.objectContaining({ type: 'log-secrets' }),
+      )
+      client.stop()
+    })
+
+    it.each(['turned off', 'stopped by a limit', 'gone with its process'])(
+      'until the script is %s',
+      async (how) => {
+        const { client, read, told, load, agentEnd, crashHost } = await holder()
+        await read()
+        const before = agentEnd()
+        if (how === 'turned off') await client.unregister('holder')
+        else if (how === 'stopped by a limit') {
+          expect(await code(client.call('holder', 'hang', []))).toBe('crashed')
+        } else {
+          crashHost()
+          await vi.waitFor(() => expect(agentEnd()).not.toBe(before))
+        }
+        expect([...client.heldSecrets()]).toEqual([])
+        expect(redactLogText(first)).toBe(first)
+        if (agentEnd() === before) expect(told()).toEqual([])
+        await load()
+        await read()
+        expect(told()).toEqual([first])
+        client.stop()
+        expect(redactLogText(first)).toBe(first)
+      },
+    )
+
+    it('also while it still loads, and no longer once that failed', async () => {
+      const { deps } = apiDeps()
+      deps.own.secret = () => first
+      const functions = createPluginApi(deps)
+      const client = new PluginHostClient({ want: () => {}, functions, log: () => {} })
+      const [agentEnd, hostEnd] = pair()
+      client.register({ id: 'holder', scriptPath: '/holder.js', activation: ['command:run'] })
+      const loading = client.activate('holder', 'command:run')
+      client.attach(agentEnd)
+      const asked = await vi.waitFor(() => {
+        const messages = agentEnd.sent as AgentToPluginHost[]
+        const message = messages.find(({ type }) => type === 'activate')
+        return (message as Extract<AgentToPluginHost, { type: 'activate' }>).requestId
+      })
+      hostEnd.raw({
+        type: 'function-call',
+        callId: 1,
+        pluginId: 'holder',
+        name: 'settings.secret',
+        args: ['token'],
+      })
+      await vi.waitFor(() => expect([...client.heldSecrets()]).toEqual([first]))
+      const other = { id: 'other', state: 'idle', crashes: 0, reason: null }
+      hostEnd.raw({ type: 'status', plugins: [other] })
+      await vi.waitFor(() => expect(client.status()).toEqual([other]))
+      expect([...client.heldSecrets()]).toEqual([first])
+      const error = { code: 'failed', message: 'It failed' }
+      hostEnd.raw({ type: 'answer', requestId: asked, error })
+      expect(await code(loading)).toBe('failed')
+      expect([...client.heldSecrets()]).toEqual([])
+      expect(agentEnd.sent.at(-1)).toEqual({ type: 'log-secrets', pluginId: 'holder', values: [] })
+      client.stop()
+    })
+
+    it.each(['turned off', 'replaced', 'stopped by a limit', 'lost with its process'])(
+      'and gives none to a script that was %s while it asked',
+      async (how) => {
+        let answer = (): void => {}
+        const asked = new Promise<void>((resolve) => (answer = resolve))
+        const run = vi.fn(async () => {
+          await asked
+          return new SecretAnswer('late', first, [first])
+        })
+        const { client, add, agentEnd, crashHost } = setup({ late: { permission: null, run } })
+        const source = `${RELAY}; exports.hang = () => { while (true) {} }`
+        add('late', source)
+        await client.activate('late', 'command:run')
+        const call = client.call('late', 'call', ['late']).catch(() => {})
+        await vi.waitFor(() => expect(run).toHaveBeenCalled())
+        if (how === 'stopped by a limit') {
+          expect(await code(client.call('late', 'hang', []))).toBe('crashed')
+        } else if (how === 'lost with its process') {
+          const before = agentEnd()
+          crashHost()
+          await vi.waitFor(() => expect(agentEnd()).not.toBe(before))
+          await client.activate('late', 'command:run')
+        } else {
+          await client.unregister('late')
+          if (how === 'replaced') {
+            add('late', source)
+            await client.activate('late', 'command:run')
+          }
+        }
+        answer()
+        await call
+        await wait(5)
+        expect([...client.heldSecrets()]).toEqual([])
+        expect(JSON.stringify(agentEnd().sent)).not.toContain(first)
+        client.stop()
+      },
+    )
+
+    it('but not a value too short to tell from other text', async () => {
+      const { client, read, told, values } = await holder()
+      values.token = 'on'
+      values.other = '          '
+      expect(await read()).toEqual({ ok: 'on' })
+      await read('other')
+      expect(told()).toBeUndefined()
+      expect([...client.heldSecrets()]).toEqual([])
+      client.stop()
+    })
+
+    it('and the account’s token like the plugin’s own', async () => {
+      const { deps } = apiDeps()
+      deps.connector = {
+        session: async () => ({
+          signedIn: true,
+          connectorUrl: 'https://connector.example.com',
+          hostId: 'host-one',
+          accessToken: first,
+        }),
+      }
+      const { client, add } = setup(createPluginApi(deps))
+      add('linked', RELAY, undefined, ['kettu.connector'])
+      await client.activate('linked', 'command:run')
+      expect(await client.call('linked', 'call', ['connector.session'])).toMatchObject({
+        ok: { accessToken: first, hostId: 'host-one' },
+      })
+      expect([...client.heldSecrets()]).toEqual([first])
+      client.stop()
     })
   })
 
@@ -1302,6 +1529,7 @@ describe('the sample plugin and the published types', () => {
         ...PLUGIN_EVENTS,
         ...PLUGIN_VIEW_EVENTS,
         ...PLUGIN_PAGE_EVENTS,
+        ...PLUGIN_JOB_EVENTS,
         ...PLUGIN_REF_EVENTS,
         PLUGIN_CHANNEL_EVENT,
         ...Object.values(PLUGIN_BOT_CHANNEL_EVENTS),
@@ -1309,6 +1537,7 @@ describe('the sample plugin and the published types', () => {
         PLUGIN_REMOTE_MESSAGE_EVENT,
         ...Object.values(PLUGIN_SYNC_EVENTS),
         ...Object.values(PLUGIN_MEMORY_EVENTS),
+        ...Object.values(PLUGIN_QUOTA_EVENTS),
         ...Object.keys(PLUGIN_HOOK_EVENTS),
       ].sort(),
     )
@@ -1316,8 +1545,40 @@ describe('the sample plugin and the published types', () => {
 })
 
 describe('plugin runtime log ring buffer and secret redaction', () => {
+  it('limits forwarded log lines per plugin and resumes after a minute', async () => {
+    let now = 1000
+    const received: string[] = []
+    const { client, add, logs } = setup(
+      {},
+      {
+        now: () => now,
+        redact: (id, text) => {
+          received.push(id)
+          return text
+        },
+        limits: { callMs: 2_000 },
+      },
+    )
+    const source = 'exports.run = n => { for (let i = 0; i < n; i++) console.log(i) }'
+    add('first', source)
+    add('second', source)
+    await client.activate('first', 'command:run')
+    await client.activate('second', 'command:run')
+    // The host's Loaded line also uses one slot.
+    await client.call('first', 'run', [LOG_LIMITS.linesPerMinute])
+    await client.call('second', 'run', [1])
+    expect(logs.filter((line) => line.startsWith('first '))).toHaveLength(
+      LOG_LIMITS.linesPerMinute + 1,
+    )
+    expect(received.filter((id) => id === 'first')).toHaveLength(LOG_LIMITS.linesPerMinute)
+    expect(received.filter((id) => id === 'second')).toHaveLength(2)
+    now += 60_000
+    await client.call('first', 'run', [1])
+    expect(received.at(-1)).toBe('first')
+  })
+
   it('caps buffered logs at 200 entries per plugin in chronological order and supports clearLogs', async () => {
-    const { client, add } = setup()
+    const { client, add } = setup({}, { limits: { callMs: 2_000 } })
     add(
       'noisy',
       `exports.spam = () => {
@@ -1424,6 +1685,23 @@ describe('plugin runtime log ring buffer and secret redaction', () => {
     expect(entry?.text).not.toContain('topsec')
   })
 
+  it('shows no start of a secret that a cut left without its end', async () => {
+    const { client, add, logs } = setup()
+    // Masking the first makes the line so short that its end, cut within the second, is shown.
+    const masked = `https://ann:${'x'.repeat(PLUGIN_LOG_LINE_CHARS + 100)}@example.com/ `
+    const last = 'https://bob:topsec'
+    const line = masked.padEnd(2 * PLUGIN_LOG_LINE_CHARS - last.length, '. ') + last
+    add('sample', `console.error(${JSON.stringify(`${line}retpass@example.com/`)})`)
+    await client.activate('sample', 'command:run')
+
+    const texts = [logs[0]!, client.logs('sample')[0]!.text]
+    for (const text of texts) {
+      expect(text).toContain('https://ann:<redacted>@')
+      expect(text).not.toContain('topsec')
+      expect(text.endsWith('...')).toBe(true)
+    }
+  })
+
   it('bounds plugin host log lines with custom values', async () => {
     const value = 'fixture-value-12345'
     const redact = createRedactor({ secrets: () => [value] })
@@ -1454,5 +1732,167 @@ describe('plugin runtime log ring buffer and secret redaction', () => {
 
     await client.enable('spin')
     expect(client.logs('spin').some((entry) => /re-enabled/i.test(entry.text))).toBe(true)
+  })
+
+  it('round-trips a 2 MiB ciphertext sync item via network.fetch for syncBackend plugins while keeping non-sync plugins capped (#7682)', async () => {
+    const stored = new Map<string, string>()
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = []
+      req.on('data', (chunk: Buffer) => chunks.push(chunk))
+      req.on('end', () => {
+        const url = req.url ?? '/'
+        if (req.method === 'PUT') {
+          stored.set(url, Buffer.concat(chunks).toString('utf8'))
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end('{"ok":true}')
+          return
+        }
+        if (url === '/over-default') {
+          res.writeHead(200, { 'content-type': 'text/plain' })
+          res.end('R'.repeat(FETCH_RESPONSE_BYTES + 1))
+          return
+        }
+        const body = stored.get(url)
+        if (body === undefined) {
+          res.writeHead(404)
+          res.end('missing')
+          return
+        }
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(body)
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+
+    const syncPluginId = 'p112233445566'
+    const regularPluginId = 'paabbccddeeff'
+    const { deps } = apiDeps()
+    const api = createPluginApi({
+      ...deps,
+      customOrigins: () => [origin],
+      customTransport: createCustomHttpTransport(),
+    })
+    const { client, add } = setup(api, {
+      limits: { callMs: 2_000, answerMs: 10_000, memoryBytes: 64 * 1024 * 1024 },
+    })
+
+    try {
+      add(
+        syncPluginId,
+        `
+          let nextRevision = 1
+          kettu.on('sync.putItem', async (req) => {
+            const revision = nextRevision++
+            const etag = '"rev-' + revision + '"'
+            const updatedAt = 1700000000000 + revision
+            const record = {
+              domain: req.domain,
+              itemId: req.itemId,
+              revision,
+              etag,
+              schemaVersion: req.schemaVersion,
+              sizeBytes: Math.floor((req.ciphertextBase64.length * 3) / 4),
+              deleted: false,
+              tombstoneExpiresAt: null,
+              deviceId: req.deviceId || null,
+              updatedAt,
+              ciphertextBase64: req.ciphertextBase64,
+            }
+            const res = await kettu.call(
+              'network.fetch',
+              '${origin}/vault/' + encodeURIComponent(req.domain + ':' + req.itemId),
+              { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(record) },
+            )
+            if (res.status !== 200) throw new Error('PUT failed: ' + res.status)
+            return { ok: true, revision, etag, sizeBytes: record.sizeBytes, updatedAt }
+          })
+          kettu.on('sync.getItem', async (req) => {
+            const res = await kettu.call(
+              'network.fetch',
+              '${origin}/vault/' + encodeURIComponent(req.domain + ':' + req.itemId),
+            )
+            if (res.status === 404) return null
+            if (res.status !== 200) throw new Error('GET failed: ' + res.status)
+            return JSON.parse(res.body)
+          })
+        `,
+        [syncBackendTrigger('webdav')],
+        ['network.custom'],
+      )
+      add(
+        regularPluginId,
+        `
+          exports.put = (size) =>
+            kettu.call('network.fetch', '${origin}/regular', {
+              method: 'PUT',
+              body: 'x'.repeat(size),
+            }).then(() => 'ok', (error) => error.message)
+          exports.get = (path) =>
+            kettu.call('network.fetch', '${origin}' + path)
+              .then(() => 'ok', (error) => error.message)
+        `,
+        ['command:run'],
+        ['network.custom'],
+      )
+
+      const dispatcher = new PluginSyncBackendDispatcher({
+        client,
+        syncBackendOf: (id) =>
+          id === syncPluginId ? { id: 'webdav', title: { en: 'WebDAV' } } : null,
+        log: () => {},
+      })
+      const backendId = pluginSyncBackendId(syncPluginId, 'webdav')
+      const maxCiphertext = Buffer.alloc(
+        Math.floor((PLUGIN_SYNC_LIMITS.maxCiphertextBase64Bytes * 3) / 4),
+        0x5a,
+      ).toString('base64')
+      expect(maxCiphertext.length).toBe(PLUGIN_SYNC_LIMITS.maxCiphertextBase64Bytes)
+
+      const putAnswer = await dispatcher.invoke({
+        backendId,
+        action: 'putItem',
+        payload: {
+          domain: 'skills',
+          itemId: 'multi-file-skill',
+          generation: 1,
+          expectedEtag: null,
+          schemaVersion: 1,
+          ciphertextBase64: maxCiphertext,
+          deviceId: 'dev-a',
+        },
+      })
+      expect(putAnswer).toMatchObject({ ok: true, result: { ok: true, revision: 1 } })
+
+      const getAnswer = await dispatcher.invoke({
+        backendId,
+        action: 'getItem',
+        payload: { domain: 'skills', itemId: 'multi-file-skill' },
+      })
+      expect(getAnswer).toMatchObject({
+        ok: true,
+        result: {
+          domain: 'skills',
+          itemId: 'multi-file-skill',
+          revision: 1,
+          ciphertextBase64: maxCiphertext,
+        },
+      })
+
+      // Non-sync plugins sharing the same host remain strictly capped at 256 KB / 1 MiB.
+      await client.activate(regularPluginId, 'command:run')
+      expect(await client.call(regularPluginId, 'put', [FETCH_REQUEST_BYTES + 1])).toContain(
+        'larger than 256 KB',
+      )
+      expect(await client.call(regularPluginId, 'put', [PLUGIN_MESSAGE_LIMIT_CHARS + 1])).toContain(
+        'The arguments are too large',
+      )
+      expect(await client.call(regularPluginId, 'get', ['/over-default'])).toContain(
+        'larger than 256 KB',
+      )
+    } finally {
+      client.stop()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
   })
 })

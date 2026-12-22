@@ -209,6 +209,8 @@ import com.anzhiyu.yuyucode.kit.model.parseGenUiActionNotice
 import com.anzhiyu.yuyucode.kit.model.plainText
 import com.anzhiyu.yuyucode.kit.model.unwrapFencedOutput
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
+import com.anzhiyu.yuyucode.kit.yuyu.shownDescription
+import com.anzhiyu.yuyucode.kit.yuyu.shownTitle
 import java.util.Locale
 
 // ============================================================================
@@ -3167,7 +3169,7 @@ internal fun NoticeCard(
         NoticeIconKind.PAUSE -> YuyuIcon.Pause
         NoticeIconKind.INFO -> YuyuIcon.Info
     }
-    val description = entry.description?.takeIf { it.isNotBlank() }
+    val description = entry.shownDescription?.takeIf { it.isNotBlank() }
     val linkedDescription = remember(description, colors.control, onLinkClick) {
         description?.let {
             buildLinkedText(
@@ -3357,7 +3359,7 @@ internal fun WorktreeStatusCard(
                 if (worktree.failure != null) {
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = worktree.failure!!.message,
+                        text = worktree.failure!!.shownMessage,
                         style = YuyuType.code.copy(fontSize = 12.sp),
                         color = colors.ink2,
                         maxLines = 3,
@@ -5722,8 +5724,8 @@ private val KNOWN_TURN_FAILED_TITLES = setOf(
 )
 
 /**
- * Re-localizes generic host-baked turn-failure notice titles into the active in-app language while
- * leaving specific provider failure titles, non-error notices, and other causes verbatim.
+ * Re-localizes generic host-baked turn-failure notice titles into the active in-app language; any
+ * other title is the text of its template, or as the host wrote it.
  */
 internal fun localizeTurnFailedTitle(entry: NoticeEntry): String {
     val turnFailure = entry.cause == NoticeCauses.TURN_FAILED || entry.cause == null
@@ -5731,7 +5733,7 @@ internal fun localizeTurnFailedTitle(entry: NoticeEntry): String {
         val translated = YuyuStrings.t("The turn failed")
         return if (YuyuStrings.isChinese() && translated == "The turn failed") "本轮对话失败" else translated
     }
-    return entry.title
+    return entry.shownTitle
 }
 
 /**

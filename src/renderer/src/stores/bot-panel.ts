@@ -158,10 +158,14 @@ export interface BotSpaceFileFocus {
   botId: string
   /** Bot whose workspace holds `path` (defaults to `botId`; set to a specialist Bot for in-place deliverable previews). */
   ownerBotId?: string
-  /** Workspace-relative POSIX file path (e.g. `notes/review.md`). */
+  /** Workspace-relative or root-relative POSIX file path (e.g. `notes/review.md`). */
   path: string
   line: number | null
   seq: number
+  /** Authorized external root (e.g. Bot-granted project or folder) when outside the Bot workspace. */
+  root?: string
+  /** Optional Bot session ID authorizing reads from `root`. */
+  sessionId?: string
 }
 
 export interface BotSpaceFolderFocus {
@@ -368,12 +372,15 @@ export function openBotColumn(botId: string, view?: BotPanelView): void {
 
 let fileFocusSeq = 0
 
-/** Opens `botId`'s Files column and previews the workspace-relative file at `path` (optionally from `ownerBotId`'s workspace). */
+/**
+ * Opens `botId`'s Files column and previews the file at `path`, in the Bot's workspace, in
+ * `ownerBotId`'s workspace or in a granted root.
+ */
 export function openBotSpaceFile(
   botId: string,
   path: string,
   line: number | null = null,
-  ownerBotId: string = botId,
+  options?: { root?: string; sessionId?: string; ownerBotId?: string },
 ): void {
   const normalized = path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
   if (!normalized) return
@@ -388,7 +395,15 @@ export function openBotSpaceFile(
         closed,
         view: { ...s.view, [botId]: 'space' },
         overlay: botId,
-        fileFocus: { botId, ownerBotId, path: normalized, line, seq },
+        fileFocus: {
+          botId,
+          ownerBotId: options?.ownerBotId ?? botId,
+          path: normalized,
+          line,
+          seq,
+          ...(options?.root && { root: options.root }),
+          ...(options?.sessionId && { sessionId: options.sessionId }),
+        },
         diffPreview: s.diffPreview?.botId === botId ? null : s.diffPreview,
         artifactPreview: s.artifactPreview?.botId === botId ? null : s.artifactPreview,
         record: s.record === botId ? null : s.record,

@@ -1,5 +1,6 @@
 // What a Bot's Tasks view lists, worked out from its stored requests.
 
+import type { TFunction } from 'i18next'
 import {
   botDeliveryMerged,
   botDeliveryPr,
@@ -8,6 +9,13 @@ import {
   type BotDelivery,
   type BotDeliveryStuck,
 } from '@shared/bot-delivery'
+import {
+  matchesBotWorkRecordQuery,
+  resolveBotRequestSource as resolveSharedBotRequestSource,
+  type BotRequestSourceLookup,
+  type BotRequestSourceTranslator,
+  type ResolvedBotRequestSource,
+} from '@shared/bot-work-source'
 import {
   BOT_APPROVAL_EXPIRE_MS,
   BOT_APPROVAL_RELEASE_MS,
@@ -18,6 +26,7 @@ import {
   type BotChat,
   type BotRequest,
 } from '@shared/bots'
+import { hostWords } from '@renderer/lib/host-words'
 
 /** How far back the done list reaches. */
 export const BOT_DONE_DAYS = 7
@@ -180,11 +189,12 @@ export function botNotDoneBuckets(
     .slice(0, maxBuckets)
 }
 
-/** Collapses a raw error string into a single compact line suitable for list rows. */
-export function botErrorOneLine(error: string | null | undefined): string | null {
-  if (!error) return null
-  const flat = error.replace(/\s+/g, ' ').trim()
-  return flat.length > 0 ? flat : null
+/** Collapses a request's error into a single compact line suitable for list rows. */
+export function botErrorOneLine(
+  request: Pick<BotRequest, 'error' | 'errorCode' | 'errorParams'>,
+): string | null {
+  const error = hostWords(request.error, request.errorCode, request.errorParams)
+  return error?.replace(/\s+/g, ' ').trim() || null
 }
 
 /**
@@ -340,8 +350,10 @@ export function botDeliveryOutcome(
   const pr = botDeliveryPr(delivery)
   if (delivery.choice === 'discard') return { kind: 'discarded' }
   if (botDeliveryMerged(delivery)) return { kind: 'merged', pr }
+  if (delivery.passedAt !== undefined) return null
   if (botDeliveryWaits(delivery)) return { kind: 'choose', stuck: botDeliveryStuck(delivery) }
   const steps = delivery.steps.filter((step) => step.kind !== 'cleanup')
+  if (steps.length === 0) return null
   // A rule that stops before merging leaves the merge to the user.
   if (!steps.some((step) => step.kind === 'merge') && !steps.some((s) => s.state === 'running')) {
     return { kind: 'waitsMerge', pr }
@@ -433,6 +445,34 @@ export function botLastLikeRun(
   return last
 }
 
+export type { BotRequestSourceLookup, ResolvedBotRequestSource }
+
+export interface BotWorkRecordSearchOptions extends BotRequestSourceLookup {
+  t?: TFunction<'bots'>
+}
+
+function sourceTranslator(
+  t: TFunction<'bots'> | undefined,
+): BotRequestSourceTranslator | undefined {
+  if (!t) return undefined
+  return (key, params) => t(key, params)
+}
+
+/**
+ * Resolves a request's historical origin name, display label, and searchable terms in one place so
+ * the work record list, task detail "From" row, and work record search stay strictly consistent.
+ */
+export function resolveBotRequestSource(
+  request: Pick<BotRequest, 'source'>,
+  lookup?: BotRequestSourceLookup,
+  options?: { t?: TFunction<'bots'>; variant?: 'record' | 'detail' },
+): ResolvedBotRequestSource {
+  return resolveSharedBotRequestSource(request, lookup, {
+    translate: sourceTranslator(options?.t),
+    variant: options?.variant,
+  })
+}
+
 /**
  * The work record: every job the Bot took, archived ones too, each task once as its latest
  * attempt, by the day it came in, newest first.
@@ -440,25 +480,15 @@ export function botLastLikeRun(
 export function botWorkRecord(
   requests: readonly BotRequest[],
   filter: BotRecordFilter,
+  options?: BotWorkRecordSearchOptions,
 ): BotRecordDay[] {
   const { rows } = groupBotAttempts(requests)
-  const words = filter.query.trim().toLowerCase()
+  const translate = sourceTranslator(options?.t)
   const byDay = new Map<number, BotRequest[]>()
   for (const request of rows) {
     if (filter.source !== 'all' && botRecordSource(request) !== filter.source) continue
     if (filter.result !== 'all' && botRecordResult(request) !== filter.result) continue
-    if (words) {
-      const text = [
-        request.title,
-        request.projectName,
-        request.source.channelTitle,
-        request.source.senderLabel,
-      ]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase()
-      if (!text.includes(words)) continue
-    }
+    if (!matchesBotWorkRecordQuery(request, filter.query, options, { translate })) continue
     const day = startOfDay(request.createdAt)
     const list = byDay.get(day)
     if (list) list.push(request)

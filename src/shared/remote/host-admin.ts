@@ -3,6 +3,7 @@
 // desktop app's main process or the daemon, which runs it with the checks of the local page.
 
 import type { ThumbnailPage, ThumbnailPart } from '../artifacts'
+import { DEFAULT_CLI_SETTINGS, resolveCliSettings, type CliSettings } from '../cli-agents'
 import { isComputerApp, isStopShortcut, type ComputerUseStatus } from '../computer-use'
 import { PortRequestError } from '../port-rpc'
 import { DEFAULT_REMOTE_DESKTOP_SETTINGS, isRemoteDesktopQuality } from '../remote-desktop'
@@ -83,6 +84,8 @@ import type {
   SyncConfirmKind,
 } from '../config-sync'
 import type {
+  ArchivedBotWorkPruneOptions,
+  ArchivedBotWorkPruneResult,
   CleanableStorageCategoryId,
   StorageCleanResult,
   StorageScanResult,
@@ -122,11 +125,13 @@ export const HOST_SETTING_KEYS = {
     'sessionTitleConstraints',
     'thinkingTranslationModel',
     'scratchRoot',
+    'scratchSessionSubdirs',
     'sponsoredProviders', // yuyu: which presets the host lists to add
   ],
   agents: 'all',
   addedAgents: 'all',
   disabledAgents: 'all',
+  agentOrder: 'all',
   proxy: 'all',
   agentProxies: 'all',
   terminal: ['shellPath'],
@@ -143,7 +148,7 @@ export const HOST_SETTING_KEYS = {
   computerUse: ['enabled', 'allowedApps', 'pauseOnUse', 'stopShortcut'],
   remoteDesktop: 'all',
   notifications: ['botWork'],
-  usage: ['fromComputer'],
+  usage: ['fromComputer', 'disabledLogAgents', 'customLogPaths'],
   remote: ['name', 'relayRegions', 'allowUserForwards', 'allowLanForwards', 'inbox'],
 } as const satisfies Partial<Record<keyof SettingsFile, 'all' | readonly string[]>>
 
@@ -152,7 +157,8 @@ export const HOST_SETTING_KEYS = {
  * change over the channel; only the host itself switches them.
  */
 export const READ_ONLY_HOST_SETTING_KEYS = {
-  cloud: ['enabled'],
+  cloud: ['enabled', 'marketplaceCatalog'],
+  cli: ['agents'],
   computerUse: ['allowRemoteAgentAutomation'],
   remote: [
     'enabled',
@@ -213,8 +219,10 @@ export interface HostSettingsPart {
     sessionTitleConstraints?: SettingsFile['general']['sessionTitleConstraints']
     /** Dedicated model override for thinking translations; absent from older hosts, which follow lightModel. */
     thinkingTranslationModel?: SettingsFile['general']['thinkingTranslationModel']
-    /** 无项目（Scratch）会话默认根目录；旧版主机缺省时按默认目录处理。 */
+    /** Custom default root directory for no-project sessions; absent from older hosts (defaults to null). */
     scratchRoot?: SettingsFile['general']['scratchRoot']
+    /** Whether new no-project sessions create isolated `scratch-*` subfolders under a custom root; absent from older hosts (defaults to true). */
+    scratchSessionSubdirs?: SettingsFile['general']['scratchSessionSubdirs']
     /** Whether to auto-resume interrupted sessions after an update restart; absent from older hosts. */
     autoResumeAfterUpdate?: SettingsFile['general']['autoResumeAfterUpdate']
     /** 遇限额时自动切换至同 Harness 同模型就绪备用账号；旧版主机缺省时关闭。 */
@@ -228,6 +236,8 @@ export interface HostSettingsPart {
   agents: SettingsFile['agents']
   addedAgents: SettingsFile['addedAgents']
   disabledAgents: SettingsFile['disabledAgents']
+  /** User-defined display order of agents on this host; absent from older hosts (defaults to []). */
+  agentOrder?: SettingsFile['agentOrder']
   proxy: SettingsFile['proxy']
   /** Per-agent proxy overrides; absent from older hosts, which follow global. */
   agentProxies?: SettingsFile['agentProxies']
@@ -250,13 +260,15 @@ export interface HostSettingsPart {
   startedSessions: Pick<SettingsFile['startedSessions'], 'working' | 'reports'> & {
     /** Optional unarchived child limit; absent from older hosts, which fall back to default (null). */
     unarchived?: SettingsFile['startedSessions']['unarchived']
+    /** Whether new ones show at the top level; absent from older hosts, which keep them nested. */
+    topLevel?: SettingsFile['startedSessions']['topLevel']
   }
   /** Host-wide Bot concurrency cap and agent handoff toggle; absent from older hosts. */
   bots?: SettingsFile['bots']
   updates: SettingsFile['updates']
   /** Detailed records window of the host; absent from older hosts, which default to off. */
   diagnostics?: SettingsFile['diagnostics']
-  usage: Pick<SettingsFile['usage'], 'fromComputer'>
+  usage: Pick<SettingsFile['usage'], 'fromComputer' | 'disabledLogAgents' | 'customLogPaths'>
   /**
    * `relay` holds the official Kettu relay boolean; `ownRelayEnabled` holds the independent own-relay
    * boolean (absent from older hosts, which encoded both in `relayChoice`). `relayRegions` holds
@@ -306,10 +318,12 @@ export interface HostSettingsPart {
     inbox?: SettingsFile['remote']['inbox']
   }
   /**
-   * Whether Kettu's cloud services are on for the host; absent from older hosts, which are treated
-   * as on. Read-only for paired devices.
+   * Whether Kettu's cloud services and the Local-mode public Marketplace catalog switch are on for
+   * the host; absent from older hosts, which are treated as cloud on and catalog switch off.
+   * Read-only for paired devices.
    */
-  cloud?: Pick<SettingsFile['cloud'], 'enabled'>
+  cloud?: Pick<SettingsFile['cloud'], 'enabled'> &
+    Partial<Pick<SettingsFile['cloud'], 'marketplaceCatalog'>>
   /**
    * 主机的 Computer use 设置；在旧版主机或不支持桌面控制的无头 daemon 上缺省为关闭。
    */
@@ -318,6 +332,8 @@ export interface HostSettingsPart {
   remoteDesktop?: SettingsFile['remoteDesktop']
   /** Host-side notification filtering switches; absent from older hosts (defaults to false). */
   notifications?: Partial<Pick<SettingsFile['notifications'], 'botWork'>>
+  /** Local CLI opt-in settings; read-only for paired devices, off by default. */
+  cli?: CliSettings
 }
 
 type Keys = 'all' | readonly string[]
@@ -349,7 +365,9 @@ export function hostSettingsPart(file: SettingsFile): HostSettingsPart {
     ...Object.entries(HOST_SETTING_KEYS),
     ...Object.entries(READ_ONLY_HOST_SETTING_KEYS),
   ] as [keyof SettingsFile, Keys][]) {
-    const value = file[section]
+    const rawValue = file[section]
+    const value = rawValue === undefined && section === 'cli' ? DEFAULT_CLI_SETTINGS : rawValue
+    if (value === undefined) continue
     if (keys === 'all') {
       part[section] = structuredClone(value)
     } else {
@@ -498,7 +516,13 @@ function remoteOf(
 /** The host's cloud section as a client keeps it, from a host of any version. */
 function cloudOf(part: HostSettingsPart['cloud'] | undefined): SettingsFile['cloud'] {
   return typeof part?.enabled === 'boolean'
-    ? { enabled: part.enabled }
+    ? {
+        enabled: part.enabled,
+        marketplaceCatalog:
+          typeof part.marketplaceCatalog === 'boolean'
+            ? part.marketplaceCatalog
+            : DEFAULT_SETTINGS.cloud.marketplaceCatalog,
+      }
     : structuredClone(DEFAULT_SETTINGS.cloud)
 }
 
@@ -685,6 +709,8 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
           hostGeneral.scratchRoot !== undefined
             ? hostGeneral.scratchRoot
             : DEFAULT_SETTINGS.general.scratchRoot,
+        scratchSessionSubdirs:
+          hostGeneral.scratchSessionSubdirs ?? DEFAULT_SETTINGS.general.scratchSessionSubdirs,
         sponsoredProviders: sponsoredPresetsShown(hostGeneral), // yuyu: as an older host lists them
       }
       continue
@@ -701,15 +727,25 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
       const hostUsage = (value as HostSettingsPart['usage'] | undefined) ?? {
         fromComputer: DEFAULT_SETTINGS.usage.fromComputer,
       }
-      next.usage = {
+      const nextUsage: Record<string, unknown> = {
         ...own,
         fromComputer: hostUsage.fromComputer,
       }
+      if (hostUsage.disabledLogAgents && hostUsage.disabledLogAgents.length > 0) {
+        nextUsage.disabledLogAgents = [...hostUsage.disabledLogAgents]
+      }
+      if (hostUsage.customLogPaths && Object.keys(hostUsage.customLogPaths).length > 0) {
+        nextUsage.customLogPaths = structuredClone(hostUsage.customLogPaths)
+      }
+      next.usage = nextUsage
       continue
     }
     next[section] = { ...own, ...(value as object) }
   }
   next.cloud = cloudOf(part.cloud)
+  if (part.cli !== undefined) {
+    next.cli = resolveCliSettings(part.cli)
+  }
   return next as unknown as SettingsFile
 }
 
@@ -1089,11 +1125,21 @@ export interface HostAdminContract {
   }
   'sharing.remove': { params: undefined; result: SharingStatus }
   'sharing.publish': {
-    params: { id: string; version: number; target: SharingTarget; access: ShareAccess }
+    params: {
+      id: string
+      version: number
+      target: SharingTarget
+      access: ShareAccess
+      code?: string | null
+    }
     result: SharingResult
   }
   'sharing.update': { params: { id: string; version: number }; result: SharingResult }
-  'sharing.setAccess': { params: { id: string; access: ShareAccess }; result: SharingResult }
+  'sharing.setAccess': {
+    params: { id: string; access: ShareAccess; code?: string | null }
+    result: SharingResult
+  }
+  'sharing.setCode': { params: { id: string; code: string }; result: SharingResult }
   'sharing.newCode': { params: { id: string }; result: SharingResult }
   'sharing.openLink': { params: { id: string }; result: SharingOpenResult }
   /** How many people look at the artifact's page on Kettu now; null when nobody can say. */
@@ -1144,7 +1190,7 @@ export interface HostAdminContract {
    * debug mode.
    */
   'diagnostics.restartNormally': { params: undefined; result: null }
-  'themes.get': { params: undefined; result: HostThemes }
+  'themes.get': { params: { force?: boolean } | undefined; result: HostThemes }
   /** Installs a theme file or zip package the device read, named `file`, or names what it replaces. */
   'themes.add': {
     params: { file: string; text?: string; zipBase64?: string }
@@ -1279,10 +1325,20 @@ export interface HostAdminContract {
     params: { categories: CleanableStorageCategoryId[] }
     result: StorageCleanResult
   }
+  'storage.pruneArchivedBotWork': {
+    params: ArchivedBotWorkPruneOptions | undefined
+    result: ArchivedBotWorkPruneResult
+  }
 }
 
 export type HostAdminMethod = keyof HostAdminContract
 export type HostAdminParams<M extends HostAdminMethod> = HostAdminContract[M]['params']
+export type HostAdminArgs<M extends HostAdminMethod> =
+  HostAdminParams<M> extends undefined
+    ? []
+    : undefined extends HostAdminParams<M>
+      ? [params?: HostAdminParams<M>]
+      : [params: HostAdminParams<M>]
 export type HostAdminResult<M extends HostAdminMethod> = HostAdminContract[M]['result']
 
 const METHODS: Record<HostAdminMethod, true> = {
@@ -1328,6 +1384,7 @@ const METHODS: Record<HostAdminMethod, true> = {
   'sharing.unpublish': true,
   'sharing.setAuto': true,
   'sharing.setAccess': true,
+  'sharing.setCode': true,
   'sharing.newCode': true,
   'sharing.openLink': true,
   'sharing.visitors': true,
@@ -1400,6 +1457,7 @@ const METHODS: Record<HostAdminMethod, true> = {
   'sync.handoff': true,
   'storage.scan': true,
   'storage.clean': true,
+  'storage.pruneArchivedBotWork': true,
 }
 
 export function isHostAdminMethod(method: string): method is HostAdminMethod {

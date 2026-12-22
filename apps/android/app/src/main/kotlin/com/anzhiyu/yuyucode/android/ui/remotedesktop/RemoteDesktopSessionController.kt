@@ -38,6 +38,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopCursorState
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopDisplay
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopFrameKind
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostStatus
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputCoalescer
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
@@ -248,6 +249,7 @@ internal class RemoteDesktopSessionController(
     private var binarySession: RemoteDesktopBinarySessionHandle? = null
     private var usingLegacyRpc: Boolean = false
     private var sessionJob: Job? = null
+    private var statusJob: Job? = null
     private var reachGuardJob: Job? = null
     private var pingJob: Job? = null
     private var watchdogJob: Job? = null
@@ -700,6 +702,13 @@ internal class RemoteDesktopSessionController(
         binarySession = session
         usingLegacyRpc = false
 
+        // The lane reports this viewer's own mode. Only a status says that another controller left.
+        statusJob = scope.launch {
+            host.remoteDesktop.events.collect { ev ->
+                if (ev is RemoteDesktopEvent.Status && !stopped && generation == gen) applyStatus(ev.status)
+            }
+        }
+
         sessionJob = scope.launch {
             for (event in session.events) {
                 if (stopped || generation != gen || binarySession !== session) return@launch
@@ -865,6 +874,15 @@ internal class RemoteDesktopSessionController(
                     }
                 }
             }
+        }
+    }
+
+    private fun applyStatus(status: RemoteDesktopHostStatus) {
+        _uiState.update { cur ->
+            cur.copy(
+                activeController = status.activeController?.takeIf { it.viewerId != cur.viewerId },
+                agentOperator = status.agentOperator,
+            )
         }
     }
 
@@ -1146,9 +1164,7 @@ internal class RemoteDesktopSessionController(
                         enterClosed(ev.reason)
                     }
 
-                    is RemoteDesktopEvent.Status -> {
-                        _uiState.update { it.copy(agentOperator = ev.status.agentOperator) }
-                    }
+                    is RemoteDesktopEvent.Status -> applyStatus(ev.status)
                 }
             }
 
@@ -1522,6 +1538,8 @@ internal class RemoteDesktopSessionController(
     private fun tearDownSession(closeRemoteViewer: Boolean, resetPhase: Boolean) {
         sessionJob?.cancel()
         sessionJob = null
+        statusJob?.cancel()
+        statusJob = null
         reachGuardJob?.cancel()
         reachGuardJob = null
         pingJob?.cancel()

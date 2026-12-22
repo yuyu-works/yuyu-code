@@ -646,7 +646,7 @@ private fun describeDetailTaskNeed(need: TaskNeed, view: TaskView): String {
             BlockedReason.Unknown -> YuyuStrings.tf("Blocked at %@", stepName)
         }
         is TaskNeed.Stuck -> need.detail?.takeIf { it.isNotBlank() } ?: YuyuStrings.tf("Stuck at %@", stepName)
-        is TaskNeed.EndMerge -> need.error?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Merge conflicts need attention")
+        is TaskNeed.EndMerge -> need.shownError?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Merge conflicts need attention")
         TaskNeed.Unknown -> YuyuStrings.t("Needs your attention")
     }
 }

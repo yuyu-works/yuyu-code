@@ -15,10 +15,15 @@ import { ArrowRight01Icon, Search01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus } from '@shared/agent-host'
-import { nextModelPickerFillState, type ModelPickerFillState } from '@shared/model-picker-fill'
+import {
+  nextModelPickerFillState,
+  shouldFillModelPickerList,
+  type ModelPickerFillState,
+} from '@shared/model-picker-fill'
 import {
   decodeProviderModelChoice,
   encodeProviderModelChoice,
+  isKettuManagedModelChoice,
   providerEffortOptionId,
   resolveProviderEffortOption,
   supportsModelProviders,
@@ -80,6 +85,7 @@ import { tightestLimit } from '@shared/session-groups'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
 import { limitLabel } from '@renderer/lib/format'
 import { errorMessage, hostAt } from '@renderer/lib/host'
+import { statusDetail } from '@renderer/lib/host-words'
 import { LIMIT_TEXT, limitLevel, limitPercent, type LimitLevel } from '@renderer/lib/plan-limit'
 import { newestLimits } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
@@ -312,7 +318,7 @@ export function AgentMenu({
 
       const rawModelOpt = base?.find((o) => o.category === 'model' && o.type === 'select')
       const rawOfficialChoices = (rawModelOpt?.choices ?? []).filter(
-        (c) => !c.value.startsWith('kettu_'),
+        (c) => !isKettuManagedModelChoice(c),
       )
       const officialReads =
         rawOfficialChoices.length > 0 ? modelLists(rawOfficialChoices, undefined).all : undefined
@@ -434,7 +440,7 @@ export function AgentMenu({
         if (opt.category !== 'model' || opt.type !== 'select') return opt
         const keptOfficial = officialDisabled
           ? []
-          : (opt.choices ?? []).filter((c) => !c.value.startsWith('kettu_'))
+          : (opt.choices ?? []).filter((c) => !isKettuManagedModelChoice(c))
         const existingValues = new Set([
           ...keptOfficial.map((c) => c.value),
           ...providerChoices.map((c) => c.value),
@@ -548,15 +554,18 @@ export function AgentMenu({
   const searching = query.trim().length > 0
   const shownAgent = shown ? agents.find((a) => a.agentId === shown) : undefined
   const shownOfficial = shownAgent ? officialAgentLists(shownAgent) : null
+  const allowFillPane = shouldFillModelPickerList({
+    hasFavorites: Boolean(shownOfficial?.hasFavorites),
+  })
   const shownOfficialMainIds = shownOfficial?.main.map((r) => r.value).join('\n') ?? ''
   const shownOfficialMoreIds = shownOfficial
     ? moreInOrder(shownOfficial.more)
         .map((r) => r.value)
         .join('\n')
     : ''
-  const fillSig = `${openGen}:${shown ?? ''}:${modelOnly ? 1 : 0}:${fillLayoutGen}:${shownOfficialMainIds}:${shownOfficialMoreIds}`
+  const fillSig = `${openGen}:${shown ?? ''}:${modelOnly ? 1 : 0}:${allowFillPane ? 1 : 0}:${fillLayoutGen}:${shownOfficialMainIds}:${shownOfficialMoreIds}`
   const promoted =
-    open && !modelOnly && !searching && shownOfficial && fillState.sig === fillSig
+    open && !modelOnly && !searching && allowFillPane && shownOfficial && fillState.sig === fillSig
       ? Math.min(fillState.count, shownOfficial.more.length)
       : 0
   const remainingMoreCount = shownOfficial ? Math.max(0, shownOfficial.more.length - promoted) : 0
@@ -681,6 +690,7 @@ export function AgentMenu({
     loaded &&
     !modelOnly &&
     !searching &&
+    allowFillPane &&
     expanded !== shown &&
     Boolean(shownOfficial && shownOfficial.more.length > 0)
 
@@ -1514,7 +1524,7 @@ function Pane({
     } else if (need === 'failed') {
       notice = (
         <Notice
-          text={status.detail ?? t('newSession.agentMenu.failedLong', { agent: name })}
+          text={statusDetail(status) ?? t('newSession.agentMenu.failedLong', { agent: name })}
           tone="danger"
         >
           <Button
@@ -1810,7 +1820,8 @@ export function ModelGroup({
   const lists = agentLists(agent)
   const officialLists = officialAgentLists(agent)
   const moreIndex = !searching && expanded ? group.items.findIndex(isMoreKey) : -1
-  const remainingMoreCount = Math.max(0, (officialLists?.more.length ?? 0) - promotedCount)
+  const effectivePromoted = officialLists?.hasFavorites ? 0 : promotedCount
+  const remainingMoreCount = Math.max(0, (officialLists?.more.length ?? 0) - effectivePromoted)
   return (
     <ComboboxGroup items={group.items}>
       {searching ? (

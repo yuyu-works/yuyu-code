@@ -86,6 +86,12 @@
         "body": "Yuyu Code will reach it at this link’s addresses and relay. It stays paired. If you did not start this, choose Cancel.",
         "agree": "Update"
       },
+      "wsl": {
+        "title": "Add this WSL distribution?",
+        "body": "Yuyu Code will start this local distribution and install or update its daemon. If you did not start this, choose Cancel.",
+        "distro": "Distribution",
+        "agree": "Add"
+      },
       "ssh": {
         "title": "Add this computer over SSH?",
         "titleMany": "Add these {{count}} computers over SSH?",
@@ -375,13 +381,19 @@
     "simulator": "{{name}} simulator",
     "simulatorNote": "This shuts it down. Its apps and data stay."
   },
+  "agentInstall": {
+    "scriptsOff": "{{tool}} is set to skip install scripts (ignore-scripts), and {{agent}} needs its own, so nothing was changed. To let them run this once, run this in a terminal: {{command}}",
+    "putBack": "The program did not run after the update, so {{version}} was put back. Reason: {{reason}}",
+    "notPutBack": "The program did not run after the update, and {{version}} could not be put back. Reason: {{reason}} To put it back yourself, run this in a terminal: {{command}}",
+    "notAProgram": "{{name}} is not a program this computer can run, so its install may be incomplete."
+  },
   "detect": {
     "failed": "Could not look for {{agent}} on this computer: {{reason}}",
     "slow": "no answer after {{seconds}} s. It is still being looked for and shows up here once it is found.",
     "doubaoInstallNotice": "Requires Node.js 18 or later on macOS (Apple Silicon), Windows (x64), or Linux (x64). Run `doubao login` in your terminal to sign in with your Doubao account.",
     "traeInstallNotice": "TRAE CLI is ByteDance’s official coding CLI. On TRAE CN it works with Doubao accounts and Doubao (Seed) models.",
     "hint": {
-      "doubao": "Install Doubao CLI with `npm install -g @bytedance/doubao-cli`, then run `doubao login` in your terminal to sign in."
+      "doubao": "Install Doubao CLI with `npm install -g --allow-scripts=@bytedance/doubao-cli @bytedance/doubao-cli`, then run `doubao login` in your terminal to sign in."
     }
   },
   "doubao": {
@@ -686,6 +698,8 @@
       "connectingLine": "Connecting to {{host}}…",
       "slowLine": "{{host}} hasn’t answered yet…",
       "companyLabel": "Company",
+      "companyNoteFingerprint": "The server chose this name. It only counts once the fingerprints match.",
+      "companyNoteTrusted": "The server chose this name. Go by the address above.",
       "signInMethodLabel": "Sign-in",
       "signInMethodValue": "Company account, in your browser",
       "signInMethodNote": "Separate from your Yuyu Code account.",
@@ -698,6 +712,7 @@
       "fpMatched": "They match",
       "fpMismatched": "They don’t match",
       "fpMismatchHint": "Don’t go on. This may not be your company’s server. Check with IT.",
+      "fpFromPageHint": "That’s the fingerprint from this page. Use the one IT gave you.",
       "noFpSummary": "Don’t have a fingerprint?",
       "noFpBody": "Ask your company’s IT. Yuyu Code won’t trust a server you haven’t checked.",
       "certHostValidityLabel": "Address and validity",
@@ -738,6 +753,8 @@
       "openServer": "Open {{server}}",
       "errNotUrl": "That’s not an address. Start with https://, like https://yuyu.example.com",
       "errHttp": "Company server addresses start with https://.",
+      "errHasPath": "Enter only the server address without a path, like https://yuyu.example.com",
+      "errOfficialService": "That’s the official service address, so you don’t need to add it as a company server.",
       "errUnreachable": "Can’t reach {{host}}. Check that you’re on your company’s network or VPN, and that the address is right.",
       "errTimeout": "{{host}} didn’t answer. Check that you’re on your company’s network or VPN.",
       "errOffline": "This computer is offline. Connect, then try again.",
@@ -746,6 +763,7 @@
       "errOriginMismatch": "The server reports a different address from the one you entered, so Yuyu Code stopped. Ask IT for the exact address.",
       "errBadConfig": "Yuyu Code can’t read this setup text. Paste all of it, exactly as IT sent it.",
       "errManagedMismatch": "This computer is managed by your company and can’t add another server.",
+      "errServerLimit": "You can add up to {{limit}} company servers. Remove one you don’t use, then try again.",
       "errTrustFailed": "Couldn’t save this server. Try again.",
       "webCertUntrustedTitle": "This browser doesn’t trust {{server}}’s certificate",
       "webCertUntrustedBody": "Ask IT to install your company’s certificate on this computer, then reload.",
@@ -755,6 +773,7 @@
       "title": "Sign in to your company account in your browser",
       "body": "Your browser opened {{login}}. You’ll come back here when you’re done.",
       "openAgain": "Open browser again",
+      "notPrivateNote": "If your browser says the site isn’t private, this device doesn’t have your company’s certificate yet. Don’t continue there. Ask IT to install it, then try again.",
       "troubleSummary": "Seeing an error in your browser?",
       "troubleBody": "Usually your company account isn’t set up for Yuyu Code yet, or it’s turned off. Ask IT, then try again.",
       "timeoutTitle": "Sign-in didn’t finish",
@@ -900,6 +919,124 @@
       "errServiceBody": "Try again in a bit, and ask IT if it keeps happening."
     }
   },
+  "pluginJobs": {
+    "consent": {
+      "title": "Confirm this request",
+      "titleWithPlugin": "{{plugin}} wants to send a request",
+      "loading": "Loading request details…",
+      "empty": "No pending request to confirm.",
+      "errorFallback": "Could not send your response. Try again.",
+      "fields": {
+        "plugin": "Plugin",
+        "target": "Destination",
+        "model": "Model",
+        "requests": "Requests",
+        "maxOutputs": "Max outputs",
+        "parameters": "Parameters",
+        "cost": "Estimated cost",
+        "prompt": "Prompt",
+        "refs": "Reference images"
+      },
+      "requestCount_one": "{{count}} request",
+      "requestCount_other": "{{count}} requests",
+      "outputCount": "Up to {{count}}",
+      "outputCountUnknown": "Decided by the service",
+      "outputCountInParameters": "Decided by the service; see the parameters below",
+      "showAll_one": "Show all ({{count}} character)",
+      "showAll_other": "Show all ({{count}} characters)",
+      "costUnknown": "May incur charges; pricing is determined by the provider",
+      "noPrompt": "No prompt text",
+      "noRefs": "None",
+      "refLabel": "Reference {{index}} ({{width}}×{{height}})",
+      "remoteMaskedNotice": "Started from another device. Prompt and reference images are hidden until you expand and review them.",
+      "revealContent": "Show prompt and reference images",
+      "hideContent": "Hide prompt and reference images",
+      "revealRequired": "Expand and review the prompt and reference images before confirming.",
+      "expires": "Expires in {{time}}",
+      "arming": "Review details before confirming…",
+      "decline": "Decline",
+      "confirmOnce": "Confirm once",
+      "submitting": "Confirming…",
+      "footerNote": "Applies to this single request only. No automatic approval."
+    },
+    "card": {
+      "loading": "Loading job status…",
+      "empty": "No job details available yet.",
+      "loadError": "Could not load the latest job status.",
+      "retryLoad": "Refresh status",
+      "sentMayBeCharged": "The request was already sent and may have incurred charges.",
+      "notSentSafe": "Not sent yet; no charges were incurred. You can regenerate.",
+      "unknownTitle": "Result unconfirmed",
+      "unknownExplain": "The app closed or lost connection while waiting for a response. Check the original job or your provider bill before regenerating.",
+      "failure": {
+        "address_restricted": {
+          "title": "Address restricted",
+          "body": "Direct public HTTPS only. Proxies and local network addresses are not supported."
+        },
+        "download_domain_blocked": {
+          "title": "Download domain not approved",
+          "body": "The service returned an image URL outside this plugin’s approved download domains, so it was not fetched."
+        },
+        "connection_failed": {
+          "title": "Connection failed",
+          "bodyNotSent": "Could not reach the service before sending the request. No charges were incurred.",
+          "bodySent": "The connection dropped after the request was sent. It may have already been charged."
+        },
+        "timeout": {
+          "title": "Request timed out",
+          "body": "The service did not respond in time."
+        },
+        "too_large": {
+          "title": "Response too large",
+          "body": "The service returned more data than allowed."
+        },
+        "service_error": {
+          "title": "Service error",
+          "body": "The service rejected or failed this request."
+        },
+        "parse_failed": {
+          "title": "Could not read service response",
+          "body": "The response format or image data could not be verified."
+        },
+        "quota_exceeded": {
+          "title": "Library space full",
+          "body": "Free up space in this plugin’s library before generating more."
+        },
+        "revoked": {
+          "title": "Access changed",
+          "body": "The plugin or service settings changed before this job finished."
+        },
+        "unavailable": {
+          "title": "Service unavailable",
+          "body": "Check your service configuration and key in settings."
+        },
+        "cancelled": {
+          "title": "Stopped",
+          "body": "This job was stopped."
+        },
+        "declined": {
+          "title": "Declined",
+          "body": "You declined this request. Nothing was sent."
+        },
+        "expired": {
+          "title": "Confirmation expired",
+          "body": "Nobody confirmed within 90 seconds. Nothing was sent."
+        }
+      },
+      "actions": {
+        "openSettings": "Change address in settings",
+        "switchService": "Switch service",
+        "cancel": "Cancel",
+        "stop": "Stop",
+        "retryDownload": "Retry download",
+        "retryItemDownload": "Retry #{{index}}",
+        "checkStatus": "Check original job",
+        "regenerate": "Regenerate",
+        "mayChargeAgain": "May incur new charges",
+        "actionFailed": "Could not complete that action. Try again."
+      }
+    }
+  },
   "queueReorder": {
     "drag": "Drag to reorder",
     "moreActions": "Reorder",
@@ -994,6 +1131,7 @@
       "waitingHostNote": "Starts automatically when {{host}} comes online",
       "waitingHostExpiry": "Valid for about {{hours}}h",
       "expiredNote": "{{host}} stayed offline",
+      "expiredNoAnswer": "No one answered within {{hours}} hours",
       "details": {
         "target": "Handled by",
         "selfTarget": "{{name}} (fresh session)",
@@ -1131,6 +1269,23 @@
       "scopeOverviewEmpty": "No other specialist Bots are enabled for auto-routing yet. Your assistant will handle everything in its own sessions.",
       "scopeOverviewSkipped_one": "{{count}} Bot excluded (private or auto-route off)",
       "scopeOverviewSkipped_other": "{{count}} Bots excluded (private or auto-route off)"
+    }
+  },
+  "topLevel": {
+    "move": "Move to top level",
+    "moveSubSessions": "Move sub-sessions to top level",
+    "moved": "Moved “{{title}}” to the top level",
+    "movedMany_one": "Moved {{count}} session to the top level",
+    "movedMany_other": "Moved {{count}} sessions to the top level",
+    "movedSome": "Moved {{done}} of {{total}} sessions to the top level. {{error}}",
+    "cannotMove": "This session can’t be moved to the top level",
+    "closing": "This session or its parent is being archived or deleted",
+    "parentGone": "Its former parent was archived or deleted, so it stays at the top level",
+    "hasSubSessions": "It has sub-sessions of its own now, so it stays at the top level",
+    "setting": {
+      "name": "Show at top level",
+      "description": "New sessions agents start appear on their own at the top level, not under the session that started them. Ones already started stay where they are.",
+      "keywords": "top level sub-session parent nested indent own list sidebar"
     }
   }
 }

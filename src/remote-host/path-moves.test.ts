@@ -721,6 +721,8 @@ describe("the web client's link moving between relay regions", () => {
       fastUp = true
       link.wake()
       await expect.poll(() => dials.fast, { timeout: 15_000 }).toBe(1)
+      // The dial only starts the move; until it ends, events still come over the old route.
+      await expect.poll(() => link.currentRoute?.key, { timeout: 15_000 }).toBe('relay fast')
       const moved = sent
       await expect.poll(() => events.length, { timeout: 15_000 }).toBeGreaterThan(moved + 5)
 
@@ -728,6 +730,7 @@ describe("the web client's link moving between relay regions", () => {
       let left = false
       link.drained('relay fast', () => (left = true))
       await expect.poll(() => dials.slow, { timeout: 15_000 }).toBe(2)
+      await expect.poll(() => link.currentRoute?.key, { timeout: 15_000 }).toBe('relay slow')
       const back = sent
       await expect.poll(() => events.length, { timeout: 15_000 }).toBeGreaterThan(back + 5)
 

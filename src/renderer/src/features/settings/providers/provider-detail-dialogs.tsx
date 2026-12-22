@@ -35,7 +35,6 @@ import { Checkbox } from '@renderer/components/ui/checkbox'
 import { Dialog } from '@renderer/components/ui/dialog'
 import { errorMessage } from '@renderer/lib/host'
 import {
-  CONFIRM,
   ControlError,
   DangerButton,
   Pill,
@@ -52,18 +51,22 @@ import {
   SettingsDialogHeader,
   SettingsField,
 } from '../settings-dialog'
-import { BalanceSpecFields } from './balance-fields'
+import { BalanceSpecFields, QuotaSpecFields } from './balance-fields'
 import {
   CONTEXT_WINDOW_PRESETS,
   balanceSpecToDraft,
   draftToBalanceSpec,
+  draftToQuotaSpec,
   endpointsProtocols,
   formatContextWindow,
   formatNameList,
   headersToRecord,
   isBalanceSpecDraftValid,
+  isQuotaSpecDraftValid,
+  quotaSpecToDraft,
   recordToHeaders,
   type BalanceSpecDraft,
+  type QuotaSpecDraft,
 } from './helpers'
 
 export function SyncModelsDialog({
@@ -698,6 +701,9 @@ export function EditEndpointsDialog({
   const [balanceDraft, setBalanceDraft] = useState<BalanceSpecDraft>(() =>
     balanceSpecToDraft(provider.balanceSpec),
   )
+  const [quotaDraft, setQuotaDraft] = useState<QuotaSpecDraft>(() =>
+    quotaSpecToDraft(provider.quotaSpec),
+  )
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -719,6 +725,7 @@ export function EditEndpointsDialog({
       setAuthKind(provider.authKind)
       setHeaders(recordToHeaders(provider.headers))
       setBalanceDraft(balanceSpecToDraft(provider.balanceSpec))
+      setQuotaDraft(quotaSpecToDraft(provider.quotaSpec))
       setError(null)
     }
   }
@@ -729,8 +736,12 @@ export function EditEndpointsDialog({
   const currentEndpoints = useMemo(() => rowsToEndpoints(rows), [rows])
   const isLocalTarget = isLocalEndpoints(currentEndpoints)
   const balanceValid = isLocalTarget || isBalanceSpecDraftValid(balanceDraft)
+  const quotaValid = isQuotaSpecDraftValid(quotaDraft)
   const canSubmit =
-    name.trim().length > 0 && rows.some((row) => row.url.trim().length > 0) && balanceValid
+    name.trim().length > 0 &&
+    rows.some((row) => row.url.trim().length > 0) &&
+    balanceValid &&
+    quotaValid
 
   const held = heldByEdit(provider, {
     endpoints: currentEndpoints,
@@ -786,6 +797,7 @@ export function EditEndpointsDialog({
         authKind,
         headers: headersToRecord(headers),
         balanceSpec: isLocalEndpoints(endpoints) ? null : draftToBalanceSpec(balanceDraft),
+        quotaSpec: draftToQuotaSpec(quotaDraft),
       })
       onOpenChange(false)
     } catch (e) {
@@ -982,6 +994,12 @@ export function EditEndpointsDialog({
               />
             )}
 
+            <QuotaSpecFields
+              draft={quotaDraft}
+              endpoints={currentEndpoints}
+              onChange={setQuotaDraft}
+            />
+
             <ControlError error={error} wrap />
           </SettingsDialogBody>
           <SettingsDialogFooter>
@@ -1024,7 +1042,7 @@ export function RemoveProviderConfirmDialog({
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent className={CONFIRM}>
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
             {t('providers.detail.remove.confirmTitle', { name: provider.name })}
