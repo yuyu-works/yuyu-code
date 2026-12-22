@@ -23,12 +23,21 @@ nonisolated final class SignedInAccountId: Sendable {
 @Observable
 final class AccountModel {
   private(set) var status: AccountStatus
+  private(set) var accessExpiresAt: Date?
+
+  /// The server instance this account belongs to (official hosted or self-hosted company server).
+  let instance: ServerInstance
+  /// Effective client-side policy enforced for `instance`.
+  let policy: InstancePolicy
+  /// Storage namespace isolating Keychain credentials and defaults to `instance`.
+  let scope: InstanceStorageScope
 
   /// The signed-in account, nil while signed out or signing in.
   var account: SignedInAccount? { status.account }
   var isSignedIn: Bool { account != nil }
   var pairingAccount: PairingAccount { core.pairingAccount }
   var isSigningIn: Bool { status == .signingIn }
+  var isPrivateInstance: Bool { instance.isPrivate }
 
   /// Cloud relay groups authorized for this account (from active `kr1.` relay token or `/api/v1/me`).
   var entitledRelayGroups: [RelayGroup] {
@@ -115,40 +124,97 @@ final class AccountModel {
   @ObservationIgnored private var watching: Task<Void, Never>?
 
   /// - Parameter sample: the example's account: signed out, and it reads, keeps and sends nothing.
-  init(services: CloudServices = .current, sample: Bool = false) {
+  init(
+    services: CloudServices = .current,
+    instance: ServerInstance? = nil,
+    policy: InstancePolicy? = nil,
+    managedLockedSHA256: String? = nil,
+    sample: Bool = false
+  ) {
     self.services = services
+    let resolvedInstance = instance ?? ServerInstance.official(origin: services.account.absoluteString)
+    let resolvedPolicy =
+      policy
+      ?? InstancePolicy.evaluate(
+        instance: resolvedInstance,
+        appVersion: AboutView.version.isEmpty ? "1.0.0" : AboutView.version)
+    let resolvedScope = resolvedInstance.storageScope
+    self.instance = resolvedInstance
+    self.policy = resolvedPolicy
+    self.scope = resolvedScope
+
+    let allowLoopbackHTTP: Bool
+    #if DEBUG
+      allowLoopbackHTTP = resolvedInstance.isOfficial && services.account.scheme?.lowercased() == "http"
+    #else
+      allowLoopbackHTTP = false
+    #endif
+    let fetch: AccountService.Fetch =
+      sample
+      ? SampleAccount.fetch
+      : InstanceTransport.makeFetch(
+        for: resolvedInstance,
+        policy: resolvedPolicy,
+        managedLockedSHA256: managedLockedSHA256,
+        allowLoopbackHTTP: allowLoopbackHTTP)
+    let accountService = AccountService(
+      base: resolvedInstance.originURL,
+      instance: resolvedInstance,
+      fetch: fetch)
+    let accountStore = sample ? SampleAccount.store() : AccountStore(scope: resolvedScope)
     let core = YuyuAccount(
-      service: AccountService(base: services.account, fetch: sample ? SampleAccount.fetch : nil),
-      store: sample ? SampleAccount.store() : AccountStore(), client: Self.client, language: { Self.language })
+      service: accountService,
+      store: accountStore,
+      client: Self.client(for: resolvedScope),
+      policy: resolvedPolicy,
+      language: { Self.language })
     self.core = core
     // The kept sign-in at once, so the hosts of another account are folded from the first frame.
     status = core.launchStatus
     signedInId = SignedInAccountId(core.launchStatus.account?.profile.id)
     let initialPreference = RelayPreference(
       rawValue: UserDefaults.standard.string(forKey: AccountModel.preferredRelayKey))
+    let useOfficialRegions = !sample && resolvedPolicy.allowsOfficialRelay
     let regions =
-      sample
-      ? SampleAccount.regions(main: services.relay)
-      : RelayRegionService(
+      useOfficialRegions
+      ? RelayRegionService(
         main: services.relay, keys: services.regionKeys,
-        file: (AppGroup.container ?? URL.applicationSupportDirectory).appending(path: "relay-regions.json"),
+        file: resolvedScope.relayRegionsFile(base: AppGroup.container ?? URL.applicationSupportDirectory),
         accessToken: { await core.accessToken(refused: $0) }, exchange: { try await core.relayToken() },
         preference: initialPreference,
         officialOnly: UserDefaults.standard.bool(forKey: AccountModel.officialNodesOnlyKey), rdAccount: core)
+      : SampleAccount.regions(main: services.relay)
     self.regions = regions
     regionStatus = RelayRegionStatus(regions)
+    let allowsOfficialRelay = resolvedPolicy.allowsOfficialRelay
     relayAccess = RemoteChannel.RelayAccess(
       main: services.relay, token: { await regions.token(refused: $0) }, regions: regions,
-      allowed: { UserDefaults.standard.object(forKey: AccountModel.relayKey) as? Bool ?? true })
+      allowed: {
+        allowsOfficialRelay && (UserDefaults.standard.object(forKey: AccountModel.relayKey) as? Bool ?? true)
+      })
     watching = Task { [weak self] in
+      if let initialExpiry = await core.accessExpiresAt {
+        self?.accessExpiresAt = initialExpiry
+      }
       for await status in core.statuses() {
         #if DEBUG
           if self?.gallery != nil { continue }
         #endif
         self?.signedInId.set(status.account?.profile.id)
+        self?.accessExpiresAt = await core.accessExpiresAt
         self?.status = status
       }
     }
+  }
+
+  /// Tears down watchers, in-flight sign-ins, and background region timers when switching server instances.
+  func stop() {
+    watching?.cancel()
+    watching = nil
+    signing?.cancel()
+    signing = nil
+    let regions = regions
+    Task { await regions.setActive(false) }
   }
 
   /// The status now, then each change, for what follows the account beside the screens.
@@ -229,20 +295,19 @@ final class AccountModel {
     await core.signOut()
   }
 
-  /// Stable installation identifier persisted in UserDefaults so re-sign-ins replace this device's entry.
-  nonisolated private static let deviceIdKey = "accountDeviceId"
-
-  private static var deviceId: String {
-    if let existing = AccountClientInfo.normalizedDeviceId(UserDefaults.standard.string(forKey: deviceIdKey)) {
+  /// Stable installation identifier persisted per instance so re-sign-ins never link across instances.
+  private static func deviceId(for scope: InstanceStorageScope) -> String {
+    let key = scope.deviceIdDefaultsKey
+    if let existing = AccountClientInfo.normalizedDeviceId(UserDefaults.standard.string(forKey: key)) {
       return existing
     }
     let created = UUID().uuidString.lowercased()
-    UserDefaults.standard.set(created, forKey: deviceIdKey)
+    UserDefaults.standard.set(created, forKey: key)
     return created
   }
 
   /// How the account page lists this device.
-  private static var client: AccountClientInfo {
+  private static func client(for scope: InstanceStorageScope) -> AccountClientInfo {
     let device = UIDevice.current
     #if arch(arm64)
       let arch = "arm64"
@@ -252,7 +317,7 @@ final class AccountModel {
     return AccountClientInfo(
       name: device.model, os: device.canonicalPlatform, arch: arch,
       version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
-      deviceId: deviceId)
+      deviceId: deviceId(for: scope))
   }
 
   /// The language the website's pages and the plan's name come in, as the app shows its own.

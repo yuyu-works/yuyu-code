@@ -62,15 +62,19 @@ final class AppModel {
     didSet { language.store(in: .standard) }
   }
   /// The computer the tabs' lists are filtered to; nil, the default, shows every computer. Kept
-  /// on this device across launches.
+  /// per server instance across launches.
   var hostFilter: String? {
-    didSet { defaults.set(hostFilter, forKey: "computerFilter") }
+    didSet {
+      guard !isSample else { return }
+      defaults.set(hostFilter, forKey: activeInstance.storageScope.hostFilterDefaultsKey)
+    }
   }
-  /// 本机保存的主机自定义顺序（仅影响当前设备上的展示顺序，不回写远端主机）。
-  var hostOrder: [String] =
-    UserDefaults.standard.stringArray(forKey: HomeDisplayStorageKeys.hostOrder) ?? []
-  {
-    didSet { defaults.set(hostOrder, forKey: HomeDisplayStorageKeys.hostOrder) }
+  /// 本机保存的主机自定义顺序（仅影响当前实例下的展示顺序，不回写远端主机）。
+  var hostOrder: [String] = [] {
+    didSet {
+      guard !isSample else { return }
+      defaults.set(hostOrder, forKey: activeInstance.storageScope.hostOrderDefaultsKey)
+    }
   }
   /// 首页项目展示样式偏好：两层项目列表（默认）或桌面同款展开树。
   var homeProjectStyle: HomeProjectStyle =
@@ -149,11 +153,20 @@ final class AppModel {
   var sampleDockHeight: CGFloat = 0
   /// A pairing link another app opened Kettu with, until the welcome page or the tabs open it.
   var openedPairing: PairingStart?
-  let pairingLinks: PairingLinks
+  private(set) var pairingLinks: PairingLinks
   /// Face ID before Kettu shows, when the user turned it on.
   let lock = AppLock()
-  /// The Kettu account, which reaches hosts through the relay while signed in.
-  let account: AccountModel
+  /// Configured server instances (official hosted + added company servers) and active policy.
+  @ObservationIgnored let instanceStore: InstanceStore
+  /// Feature gate keeping team/company server entry points hidden until enabled.
+  private(set) var teamInstancesEnabled = YuyuBrand.TEAM_INSTANCES
+  private(set) var activeInstance: ServerInstance
+  private(set) var instances: [ServerInstance]
+  private(set) var instancePolicy: InstancePolicy
+  /// Set when a pinned company server presents a different certificate at runtime.
+  var pendingCertificateChange: (instance: ServerInstance, error: InstanceCertificateChangedError)?
+  /// The active instance's account (isolated Keychain and storage per server instance).
+  private(set) var account: AccountModel
   /// What the Overview read of its sessions and tasks, kept while it is closed.
   let overview = OverviewReads()
   /// Non-blocking Agent Inbox messages across all paired computers (`agentInbox.*`).
@@ -190,17 +203,19 @@ final class AppModel {
   var localMode = UserDefaults.standard.bool(forKey: "localMode") {
     didSet {
       defaults.set(localMode, forKey: "localMode")
+      applyInstancePolicy()
       NotificationsModel.shared.syncAll()
     }
   }
 
   @ObservationIgnored private let defaults = UserDefaults.standard
-  @ObservationIgnored let knownHosts = KnownHostStore()
-  @ObservationIgnored let ownRelayDiscoveryStore = OwnRelayDiscoveryStore()
+  @ObservationIgnored private(set) var knownHosts: KnownHostStore
+  @ObservationIgnored private(set) var ownRelayDiscoveryStore: OwnRelayDiscoveryStore
   @ObservationIgnored private let deviceKeys = DeviceKeyStore.shared
   @ObservationIgnored private var peerSystem: LibDataChannelPeerSystem?
-  @ObservationIgnored let deviceCache = DeviceCache()
-  @ObservationIgnored let draftStore = DraftStore()
+  @ObservationIgnored private(set) var deviceCache: DeviceCache
+  @ObservationIgnored private(set) var draftStore: DraftStore
+  @ObservationIgnored private var followAccountTask: Task<Void, Never>?
   @ObservationIgnored private let network = NWPathMonitor()
   /// The interfaces and gateways of the last network path, empty while there is none.
   @ObservationIgnored private var lastNetwork: [String]?
@@ -256,16 +271,55 @@ final class AppModel {
 
   init(sample: Bool = false) {
     isSample = sample
-    account = AccountModel(sample: sample)
-    pairingLinks = PairingLinks(
-      isLocked: { [lock] in lock.locked }, account: { [account] in account.pairingAccount },
-      mainRelay: account.services.relay, defaults: defaults)
+    let services = CloudServices.current
+    let appVersion = AboutView.version.isEmpty ? "1.0.0" : AboutView.version
+    let store =
+      sample
+      ? InstanceStore(
+        file: FileManager.default.temporaryDirectory.appending(path: "yuyu-sample-instances-\(UUID().uuidString).json"),
+        officialOrigin: services.account.absoluteString,
+        managedConfig: nil)
+      : InstanceStore(officialOrigin: services.account.absoluteString)
+    let teamEnabled = YuyuBrand.TEAM_INSTANCES
+    let active =
+      teamEnabled
+      ? store.activeInstance
+      : ServerInstance.official(origin: services.account.absoluteString)
+    let visibleInstances = teamEnabled ? store.instances : [active]
+    let managed = teamEnabled ? store.managedConfig : nil
+    let policy = InstancePolicy.evaluate(instance: active, appVersion: appVersion, managed: managed)
+    let scope = active.storageScope
+    if !sample, active.isPrivate {
+      try? scope.ensurePrivateDirectories()
+    }
+
+    self.instanceStore = store
+    self.teamInstancesEnabled = teamEnabled
+    self.activeInstance = active
+    self.instances = visibleInstances
+    self.instancePolicy = policy
+    self.knownHosts = KnownHostStore(file: scope.knownHostsFile())
+    self.ownRelayDiscoveryStore = OwnRelayDiscoveryStore(namespace: scope.ownRelayKeychainNamespace)
+    self.deviceCache = DeviceCache(folder: scope.deviceCacheFolder())
+    self.draftStore = DraftStore(folder: scope.draftsFolder())
+    self.hostOrder =
+      sample ? [] : (UserDefaults.standard.stringArray(forKey: scope.hostOrderDefaultsKey) ?? [])
+    let accountModel = AccountModel(
+      services: services,
+      instance: active,
+      policy: policy,
+      managedLockedSHA256: managed?.lockedCertificateSHA256,
+      sample: sample)
+    self.account = accountModel
+    self.pairingLinks = PairingLinks(
+      isLocked: { [lock] in lock.locked }, account: { [accountModel] in accountModel.pairingAccount },
+      mainRelay: services.relay, defaults: defaults)
     pairingRequests.app = self
     // The example follows no account, network or notification, and keeps nothing.
     if sample { return }
-    let regions = account.regions
-    peerSystem = LibDataChannelPeerSystem {
-      await regions.stunServers()
+    peerSystem = LibDataChannelPeerSystem { [weak self] in
+      guard let self else { return [] }
+      return await self.currentStunServers()
     }
     LegacyDefaults.remove(from: defaults)
     ShownLanguage.show(language.localization)
@@ -276,6 +330,7 @@ final class AppModel {
     followNetwork()
     Task { await syncAppGroup() }
     NotificationsModel.shared.attach(self)
+    applyInstancePolicy()
     CrashReports.shared.start()
     MetricReports.shared.start()
     NotificationCenter.default.addObserver(
@@ -293,6 +348,203 @@ final class AppModel {
       }
     }
   }
+
+  /// Returns STUN servers only when the active instance policy allows official relay egress.
+  private func currentStunServers() async -> [String] {
+    guard instancePolicy.allowsOfficialRelay else { return [] }
+    return await account.regions.stunServers()
+  }
+
+  /// Enforces the active server instance's policy across site icons, marketplace icons, avatars,
+  /// vendor APNs registration, and official relays. On first launch before an instance is chosen
+  /// (`phase == .welcome`), keeps all official background egress turned off.
+  func applyInstancePolicy() {
+    guard !isSample else { return }
+    let policy = instancePolicy
+    let activeInMain = phase == .main
+    InstanceAvatarGate.shared.update(instance: activeInstance, policy: policy)
+    SiteIcons.shared.paused = !activeInMain || !policy.allowsPublicSiteIcons
+    MarketRemoteIconStore.shared.remoteFetchAllowed = activeInMain && policy.allowsPublicMarketplace
+    NotificationsModel.shared.updatePolicy(allowsVendorPush: activeInMain && !localMode && policy.allowsVendorPush)
+    let relayActive = activeInMain && policy.allowsOfficialRelay && account.isSignedIn && account.relayOn
+    Task { [regions = account.regions] in
+      await regions.setActive(relayActive)
+    }
+  }
+
+  /// Switches to another configured server instance, tearing down active connections, clearing all
+  /// in-memory caches and credentials, and reloading strictly from the target instance's isolated stores.
+  @discardableResult
+  func switchInstance(to id: String) throws -> ServerInstance {
+    if isSample {
+      if let target = instances.first(where: { $0.id == id }) {
+        activeInstance = target
+        instancePolicy = InstancePolicy.evaluate(
+          instance: target, appVersion: AboutView.version.isEmpty ? "1.0.0" : AboutView.version)
+        return target
+      }
+      throw InstanceStoreError.notFound
+    }
+    guard id != activeInstance.id else { return activeInstance }
+    let next = try instanceStore.select(id: id)
+    activateInstance(next)
+    return next
+  }
+
+  /// Saves a newly verified company server and activates it with isolated account and cache storage.
+  @discardableResult
+  func addAndActivateCompanyServer(
+    discovery: InstanceDiscovery,
+    origin: String,
+    pinnedCertificate: PinnedCertificate?
+  ) throws -> ServerInstance {
+    if isSample {
+      let added = ServerInstance.company(from: discovery, origin: origin, pinnedCertificate: pinnedCertificate)
+      instances.removeAll { $0.id == added.id }
+      instances.append(added)
+      activeInstance = added
+      instancePolicy = InstancePolicy.evaluate(
+        instance: added, appVersion: AboutView.version.isEmpty ? "1.0.0" : AboutView.version)
+      return added
+    }
+    let saved = try instanceStore.upsertCompany(
+      discovery: discovery,
+      origin: origin,
+      pinnedCertificate: pinnedCertificate,
+      activate: false)
+    instances = instanceStore.instances
+    let activated = try instanceStore.select(id: saved.id)
+    activateInstance(activated)
+    if phase == .welcome { finishWelcome() }
+    return activated
+  }
+
+  /// Replaces a company server's pinned certificate after explicit user re-verification.
+  @discardableResult
+  func updateCompanyServerPin(_ pin: PinnedCertificate?, for instanceId: String) throws -> ServerInstance {
+    if isSample {
+      if let idx = instances.firstIndex(where: { $0.id == instanceId }) {
+        instances[idx].pinnedCertificate = pin
+        if activeInstance.id == instanceId { activeInstance = instances[idx] }
+        return instances[idx]
+      }
+      throw InstanceStoreError.notFound
+    }
+    let updated = try instanceStore.updatePinnedCertificate(pin, for: instanceId)
+    instances = instanceStore.instances
+    if activeInstance.id == updated.id {
+      pendingCertificateChange = nil
+      activateInstance(updated)
+    }
+    return updated
+  }
+
+  /// Removes a saved company server and purges its isolated Keychain credentials and disk caches.
+  func removeCompanyServer(id: String) throws {
+    if isSample {
+      instances.removeAll { $0.id == id }
+      if activeInstance.id == id, let fallback = instances.first {
+        activeInstance = fallback
+        instancePolicy = InstancePolicy.evaluate(
+          instance: fallback, appVersion: AboutView.version.isEmpty ? "1.0.0" : AboutView.version)
+      }
+      return
+    }
+    let wasActive = activeInstance.id == id
+    let removed = try instanceStore.removeCompany(id: id)
+    let scope = removed.storageScope
+    if wasActive {
+      activateInstance(instanceStore.activeInstance)
+    } else {
+      instances = instanceStore.instances
+    }
+    // Purge isolated Keychain items, UserDefaults keys, and disk folders belonging only to the removed server.
+    try? AccountStore(scope: scope).remove()
+    try? OwnRelayDiscoveryStore(namespace: scope.ownRelayKeychainNamespace).clearAll()
+    defaults.removeObject(forKey: scope.deviceIdDefaultsKey)
+    defaults.removeObject(forKey: scope.hostFilterDefaultsKey)
+    defaults.removeObject(forKey: scope.hostOrderDefaultsKey)
+    if let root = scope.instanceRootFolder() {
+      try? FileManager.default.removeItem(at: root)
+    }
+  }
+
+  /// Replaces active runtime account, stores, hosts, and caches when switching or refreshing an instance.
+  /// Leaving a company server revokes its short-lived server session and clears its local credential so
+  /// returning later never displays a stale signed-in state; leaving Official preserves the personal account.
+  private func activateInstance(_ next: ServerInstance) {
+    let previousInstance = activeInstance
+    let previousAccount = account
+
+    followAccountTask?.cancel()
+    followAccountTask = nil
+    interruptPairing()
+    allHosts.forEach { $0.stop() }
+    allHosts = []
+    selection = nil
+    paths = [:]
+    remoteDesktop = nil
+    newSession = nil
+    pendingCertificateChange = nil
+    previousAccount.stop()
+    if previousInstance.isPrivate && previousInstance.id != next.id {
+      Task { await previousAccount.signOut() }
+    }
+    NotificationsModel.shared.resetForInstanceSwitch()
+    ArtifactThumbnails.shared.trimMemory()
+    MarketRemoteIconStore.shared.clearMemory()
+    Task { await SiteIcons.shared.clear() }
+
+    let appVersion = AboutView.version.isEmpty ? "1.0.0" : AboutView.version
+    let nextPolicy = InstancePolicy.evaluate(
+      instance: next, appVersion: appVersion, managed: instanceStore.managedConfig)
+    let scope = next.storageScope
+    if next.isPrivate {
+      try? scope.ensurePrivateDirectories()
+    }
+    let services = CloudServices.current
+
+    activeInstance = next
+    instances = instanceStore.instances
+    instancePolicy = nextPolicy
+    knownHosts = KnownHostStore(file: scope.knownHostsFile())
+    ownRelayDiscoveryStore = OwnRelayDiscoveryStore(namespace: scope.ownRelayKeychainNamespace)
+    deviceCache = DeviceCache(folder: scope.deviceCacheFolder())
+    draftStore = DraftStore(folder: scope.draftsFolder())
+    ownRelayDiscoveries = (try? ownRelayDiscoveryStore.list()) ?? []
+    ownRelayDiscoveryRevision += 1
+    hostFilter = defaults.string(forKey: scope.hostFilterDefaultsKey)
+    hostOrder = defaults.stringArray(forKey: scope.hostOrderDefaultsKey) ?? []
+
+    let nextAccount = AccountModel(
+      services: services,
+      instance: next,
+      policy: nextPolicy,
+      managedLockedSHA256: instanceStore.managedConfig?.lockedCertificateSHA256,
+      sample: false)
+    account = nextAccount
+    pairingLinks = PairingLinks(
+      isLocked: { [lock] in lock.locked }, account: { [nextAccount] in nextAccount.pairingAccount },
+      mainRelay: services.relay, defaults: defaults)
+
+    applyInstancePolicy()
+    startKnownHosts()
+    startHosts()
+    followAccount()
+  }
+
+  #if DEBUG
+    /// Stages example server instances for preview galleries and simulator screenshots.
+    func stageGalleryInstances(_ list: [ServerInstance], activeId: String) {
+      teamInstancesEnabled = true
+      instances = list
+      if let active = list.first(where: { $0.id == activeId }) ?? list.first {
+        activeInstance = active
+        instancePolicy = InstancePolicy.evaluate(
+          instance: active, appVersion: AboutView.version.isEmpty ? "1.0.0" : AboutView.version)
+      }
+    }
+  #endif
 
   /// A connection of its own to a known host that saves nothing, as to answer a notification in
   /// the background.
@@ -312,16 +564,18 @@ final class AppModel {
   /// Reads the account at launch once the app is in front, and once signed in tries every host
   /// again at once, the relay now within reach.
   private func followAccount() {
+    followAccountTask?.cancel()
     let statuses = account.statuses()
-    Task { [weak self] in
+    followAccountTask = Task { [weak self] in
       var signedIn: Bool?
       var accountId = self?.account.signedInId.value
       for await status in statuses {
-        guard let self else { return }
+        guard let self, !Task.isCancelled else { return }
         pairingLinks.accountChanged()
         let now = status.account != nil
         if now && localMode { localMode = false }
-        await account.regions.setActive(now && account.relayOn)
+        let relayAllowed = instancePolicy.allowsOfficialRelay && phase == .main
+        await account.regions.setActive(now && account.relayOn && relayAllowed)
         if signedIn == false && now { allHosts.forEach { host in Task { await host.remote?.retry() } } }
         // Hosts of another account than this one end their connections; the others are tried again.
         let id = status.account?.profile.id
@@ -329,7 +583,7 @@ final class AppModel {
           accountId = id
           allHosts.forEach { host in Task { await host.remote?.accountChanged() } }
         }
-        if now {
+        if now && instancePolicy.allowsOfficialDomains {
           allHosts.forEach { $0.maybeBackfillDaemonAccount() }
         }
         // In the background the first return to the foreground reads it.
@@ -344,7 +598,7 @@ final class AppModel {
   func setRelay(_ on: Bool) {
     guard account.relayOn != on else { return }
     account.relayOn = on
-    let active = account.isSignedIn && on
+    let active = instancePolicy.allowsOfficialRelay && phase == .main && account.isSignedIn && on
     Task { await account.regions.setActive(active) }
     allHosts.forEach { host in Task { await host.remote?.relayChanged() } }
   }
@@ -485,7 +739,11 @@ final class AppModel {
       return model
     }
     // The computer chosen last time, while this device still knows it.
-    if let id = defaults.string(forKey: "computerFilter"), allHosts.contains(where: { $0.id == id }) { hostFilter = id }
+    if let id = defaults.string(forKey: activeInstance.storageScope.hostFilterDefaultsKey),
+      allHosts.contains(where: { $0.id == id })
+    {
+      hostFilter = id
+    }
     syncOwnRelays()
     phase = .main
     if !localNetworkNoteShown { needsLocalNetworkNote = true }
@@ -538,9 +796,9 @@ final class AppModel {
     case failed
   }
 
-  /// 判断当前客户端是否需要为目标未登录 daemon 代签发账号并纳入设备额度（纯自建中继豁免）。
+  /// 判断当前客户端是否需要为目标未登录 daemon 代签发账号并纳入设备额度（纯自建中继或私有实例豁免）。
   func needsDaemonAccountAttach(_ snapshot: DaemonAttachSnapshot?) -> Bool {
-    guard !localMode, account.isSignedIn, let snapshot else { return false }
+    guard !localMode, instancePolicy.allowsOfficialDomains, account.isSignedIn, let snapshot else { return false }
     guard snapshot.account == nil else { return false }
     guard snapshot.features.contains(accountAttachFeature) else { return false }
     guard let daemon = snapshot.daemon, !daemon.ownRelayOnly else { return false }
@@ -611,6 +869,7 @@ final class AppModel {
     #if DEBUG
       if PairingGallery.isOn { return .listed(PairingGallery.listed) }
     #endif
+    guard instancePolicy.allowsOfficialRelay else { return .unavailable }
     let access = account.relayAccess
     guard account.relayOn else { return .unavailable }
     guard let token = await access.token(nil) else { return .signedOut }
@@ -828,7 +1087,9 @@ final class AppModel {
   /// Leaves the welcome pages for the tabs, with or without a host, where the next launch opens too.
   func finishWelcome() {
     defaults.set(true, forKey: "welcomeFinished")
+    try? instanceStore.markInitialSelection()
     phase = .main
+    applyInstancePolicy()
   }
 
   /// Connects to every host not yet connecting, once the app is in front and the local network
@@ -860,8 +1121,8 @@ final class AppModel {
     allHosts.forEach { $0.setForeground(foreground) }
     sample?.foreground = foreground
     sample?.allHosts.forEach { $0.setForeground(foreground) }
-    // Nothing is read or timed behind the example.
-    let reads = foreground && sample == nil
+    // Nothing is read or timed behind the example or while official relay egress is disabled.
+    let reads = foreground && sample == nil && phase == .main && instancePolicy.allowsOfficialRelay
     Task { [regions = account.regions] in await regions.setForeground(reads) }
     if foreground {
       startHosts()

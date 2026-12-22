@@ -28,20 +28,30 @@ public struct SignedInAccount: Codable, Hashable, Sendable {
   public var usage: AccountUsage?
   /// Entitled cloud relay groups reported by `/api/v1/me` (omitted on older servers -> `[.community]`).
   public var relayGroups: [RelayGroup]?
+  /// Installation UUID reported by a self-hosted instance's `/api/v1/me`.
+  public var instanceId: String?
+  /// Whether this account is an instance administrator on a self-hosted company server.
+  public var instanceAdmin: Bool?
 
   public init(
     profile: AccountProfile,
     subscription: String,
     plan: AccountPlan?,
     usage: AccountUsage?,
-    relayGroups: [RelayGroup]? = nil
+    relayGroups: [RelayGroup]? = nil,
+    instanceId: String? = nil,
+    instanceAdmin: Bool? = nil
   ) {
     self.profile = profile
     self.subscription = subscription
     self.plan = plan
     self.usage = usage
     self.relayGroups = relayGroups
+    self.instanceId = instanceId
+    self.instanceAdmin = instanceAdmin
   }
+
+  public var isInstanceAdmin: Bool { instanceAdmin == true }
 
   /// Effective cloud relay groups this account may connect through (defaults to `[.community]`).
   public var effectiveRelayGroups: [RelayGroup] {
@@ -73,8 +83,12 @@ public struct AccountProfile: Codable, Hashable, Sendable {
     self.avatarURL = avatarURL
   }
 
-  /// The name, or the email where it is cleared.
-  public var displayName: String { name ?? email }
+  /// The name, or the email where it is cleared, falling back to the opaque id for OIDC-only accounts.
+  public var displayName: String {
+    if let name, !name.isEmpty { return name }
+    if !email.isEmpty && !email.hasSuffix(".invalid") { return email }
+    return id
+  }
 }
 
 /// The account's plan, with the limits the service checks.
@@ -143,12 +157,28 @@ public enum SignInFailure: String, Hashable, Sendable {
   case deviceLimit = "device-limit"
   /// The system's web sign-in could not open.
   case local
+  /// The company server requires a newer client version (HTTP 426 or discovery version floor).
+  case upgradeRequired = "upgrade-required"
+  /// Instance policy (expired policy, unsupported capability, or managed lock) blocks sign-in.
+  case policyBlocked = "policy-blocked"
+  /// The server's TLS certificate changed since it was last trusted.
+  case certificateChanged = "certificate-changed"
+  /// The server's TLS certificate failed validation or has not been trusted.
+  case certificateUntrusted = "certificate-untrusted"
 
   init(_ error: any Error) {
-    if error is AccountNetworkError {
+    if error is InstanceCertificateChangedError {
+      self = .certificateChanged
+    } else if error is InstanceCertificateRejectedError {
+      self = .certificateUntrusted
+    } else if error is InstanceEgressBlockedError {
+      self = .policyBlocked
+    } else if error is AccountNetworkError {
       self = .network
     } else if let error = error as? AccountServiceError {
-      if error.code == "device_limit" {
+      if error.status == 426 || error.code == "client_upgrade_required" {
+        self = .upgradeRequired
+      } else if error.code == "device_limit" {
         self = .deviceLimit
       } else if error.code == "account_disabled" || error.reason == "account_disabled" {
         self = .disabled
@@ -165,7 +195,27 @@ public enum SignInFailure: String, Hashable, Sendable {
 public struct AccountReading: Hashable, Sendable {
   public var account: SignedInAccount
 
-  init?(json: JSONValue, base: URL) {
+  init?(json: JSONValue, base: URL, expectedInstanceId: String? = nil) {
+    // Self-hosted C1 `/api/v1/me`: `{"instanceId": "<uuid>", "account": {"id": "<uid>", "instanceAdmin": <bool>}}`
+    if let expectedInstanceId {
+      guard let returnedInstanceId = json["instanceId"]?.stringValue,
+        returnedInstanceId.lowercased() == expectedInstanceId.lowercased(),
+        let account = json["account"],
+        let id = account["id"]?.stringValue, !id.isEmpty,
+        case .bool(let admin)? = account["instanceAdmin"]
+      else { return nil }
+      let rawName = account["name"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+      self.account = SignedInAccount(
+        profile: AccountProfile(id: id, email: "", name: rawName, avatarURL: nil),
+        subscription: "none",
+        plan: nil,
+        usage: nil,
+        relayGroups: nil,
+        instanceId: returnedInstanceId.lowercased(),
+        instanceAdmin: admin)
+      return
+    }
+
     guard let account = json["account"], let id = account["id"]?.stringValue, !id.isEmpty,
       let email = account["email"]?.stringValue, !email.isEmpty,
       let subscription = json["subscription"]?["status"]?.stringValue, !subscription.isEmpty

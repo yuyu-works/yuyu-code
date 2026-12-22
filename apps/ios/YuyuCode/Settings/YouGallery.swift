@@ -1,6 +1,7 @@
 #if DEBUG
   import CryptoKit
   import Foundation
+  import SwiftUI
   import YuyuKit
   import UIKit
   import UserNotifications
@@ -82,9 +83,31 @@
           ids[2]: state(2, turnEnded: false),
         ].compactMapValues { $0 })
       app.star.galleryShown = signedIn
+      let teamPages = [
+        "team-you", "servers", "add-server", "company-review", "company-review-members",
+        "cert-verify", "cert-verify-match", "cert-verify-mismatch", "cert-changed", "company-you",
+      ]
+      if teamPages.contains(page ?? "") {
+        let company = sampleCompanyInstance()
+        let activeId = page == "company-you" ? company.id : ServerInstance.officialId
+        app.stageGalleryInstances([ServerInstance.official(), company], activeId: activeId)
+        if page == "company-you" {
+          app.account.showGallery(signedIn ? companyAccount(company) : nil, clients: [])
+        }
+      }
       app.open(.settings)
       switch page {
       case "account": app.open(.you(.account))
+      case "team-you": break
+      case "servers": app.open(.you(.servers))
+      case "add-server": app.open(.you(.addCompanyServer))
+      case "company-review": app.open(.you(.galleryCompanyReview))
+      case "company-review-members": app.open(.you(.galleryCompanyReviewMembers))
+      case "cert-verify": app.open(.you(.galleryCertVerify))
+      case "cert-verify-match": app.open(.you(.galleryCertVerifyMatch))
+      case "cert-verify-mismatch": app.open(.you(.galleryCertVerifyMismatch))
+      case "cert-changed": app.open(.you(.galleryCertChanged))
+      case "company-you": break
       case "notifications", "notifications-off": app.open(.you(.notifications))
       case "notifications-computer":
         app.open(.you(.notifications))
@@ -130,6 +153,100 @@
     }
 
     // MARK: Fixtures
+
+    private static let sampleOrigin = "https://yuyu.shanque.example"
+    private static let sampleHost = "yuyu.shanque.example"
+    static let sampleCertHex = "b1d40e976c2f83a51c7a08f25db3e6c14a9072ee3f18c5d7b06a29e481fd570c"
+    static let sampleNewCertHex = "b1d40e979f21c8a01c7a08f27b9d63f14a9072ee91bd47f2b06a29e4c87b2d4e"
+
+    private static func sampleCertificate(hex: String = sampleCertHex, issuer: String = "Shanque Internal Root CA · Shanque")
+      -> X509CertificateInfo
+    {
+      let cal = Calendar(identifier: .gregorian)
+      let start = cal.date(from: DateComponents(year: 2025, month: 12, day: 1)) ?? .now
+      let end = cal.date(from: DateComponents(year: 2027, month: 11, day: 30)) ?? .now.addingTimeInterval(365 * 86400)
+      return X509CertificateInfo(
+        sha256Fingerprint: hex,
+        spkiPin: "sample-spki-\(hex.prefix(12))",
+        subjectCommonName: sampleHost,
+        subjectSummary: sampleHost,
+        issuerCommonName: "Shanque Internal Root CA",
+        issuerSummary: issuer,
+        notBefore: start,
+        notAfter: end,
+        dnsNames: [sampleHost],
+        ipAddresses: [],
+        isSelfSigned: true)
+    }
+
+    private static func sampleDiscovery(recovery: InstanceRecovery = .companyOptional) -> InstanceDiscovery {
+      InstanceDiscovery(
+        schemaVersion: 1,
+        instanceId: "7f3a21c9-4e82-4b10-9c3d-0123456789ab",
+        mode: .selfHosted,
+        name: "山雀内网",
+        identityProviders: [
+          InstanceIdentityProvider(type: "oidc", issuer: "https://login.shanque.example", start: "/api/auth/oidc/start")
+        ],
+        endpoints: InstanceEndpoints(account: sampleOrigin),
+        minimumClientVersion: SemanticVersion(major: 1, minor: 0, patch: 0),
+        modules: ["account"],
+        egress: .internalOnly,
+        recovery: recovery)
+    }
+
+    private static func sampleCompanyInstance() -> ServerInstance {
+      let cert = sampleCertificate()
+      let pin = cert.pinned(forOrigin: sampleOrigin, host: sampleHost)
+      return ServerInstance.company(from: sampleDiscovery(), origin: sampleOrigin, pinnedCertificate: pin)
+    }
+
+    @MainActor static func companyReviewView(recovery: InstanceRecovery = .companyOptional) -> some View {
+      let cert = sampleCertificate()
+      let pin = cert.pinned(forOrigin: sampleOrigin, host: sampleHost)
+      return AddCompanyServerView(
+        initialStage: .reviewServer(
+          origin: sampleOrigin,
+          certificate: cert,
+          pinnedCertificate: pin,
+          systemTrusted: false,
+          discovery: sampleDiscovery(recovery: recovery)))
+    }
+
+    @MainActor static func certVerifyView(prefill: String = "") -> some View {
+      CertificateVerifyView(
+        mode: .firstTrust(
+          origin: sampleOrigin,
+          host: sampleHost,
+          serverName: "山雀内网",
+          certificate: sampleCertificate(),
+          initialExpectedFingerprint: prefill,
+          onTrust: { _ in },
+          onCancel: {}))
+    }
+
+    @MainActor static func certChangedView() -> some View {
+      let oldCert = sampleCertificate(hex: sampleCertHex)
+      let newCert = sampleCertificate(hex: sampleNewCertHex, issuer: "Unknown Intermediate CA")
+      let prevPin = oldCert.pinned(forOrigin: sampleOrigin, host: sampleHost)!
+      return CertificateVerifyView(
+        mode: .changedPin(
+          origin: sampleOrigin,
+          host: sampleHost,
+          serverName: "山雀内网",
+          previous: prevPin,
+          presented: newCert,
+          onTrust: { _ in },
+          onCancel: {}))
+    }
+
+    private static func companyAccount(_ instance: ServerInstance) -> SignedInAccount {
+      SignedInAccount(
+        profile: AccountProfile(
+          id: "u_8f31a2c904e1", email: "oidc@oidc.invalid", name: "林晓", avatarURL: nil),
+        subscription: "self-hosted", plan: nil, usage: nil,
+        instanceId: instance.instanceId, instanceAdmin: true)
+    }
 
     private static func account() -> SignedInAccount? {
       let plan = try? JSONDecoder().decode(

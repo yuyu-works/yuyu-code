@@ -93,13 +93,19 @@ public final class OwnRelayDiscoveryStore: Sendable {
   private static let indexItem = "kettu-own-relay-discovery-index"
   private static let keyItemPrefix = "kettu-own-relay-discovery-key."
   private let store: any SecretStore
+  private let namespace: String
 
-  public init(store: any SecretStore = KeychainStore(service: "sh.kettu.ios")) {
+  public init(store: any SecretStore = KeychainStore(service: "sh.kettu.ios"), namespace: String = "") {
     self.store = store
+    self.namespace = namespace
   }
 
-  private static func keyAccount(for id: String) -> String {
-    "\(keyItemPrefix)\(id)"
+  private var indexAccount: String {
+    namespace.isEmpty ? Self.indexItem : "\(namespace)\(Self.indexItem)"
+  }
+
+  private func keyAccount(for id: String) -> String {
+    namespace.isEmpty ? "\(Self.keyItemPrefix)\(id)" : "\(namespace)\(Self.keyItemPrefix)\(id)"
   }
 
   // MARK: Multi-relay API (0...N entries)
@@ -118,7 +124,7 @@ public final class OwnRelayDiscoveryStore: Sendable {
     for entry in entries {
       guard OwnRelay.problem(entry.url) == nil else { continue }
       if let pin = entry.pin, (!entry.url.hasPrefix("https:") || !HostRelay.isPin(pin)) { continue }
-      guard let keyData = try store.read(account: Self.keyAccount(for: entry.id)),
+      guard let keyData = try store.read(account: keyAccount(for: entry.id)),
         let key = String(data: keyData, encoding: .utf8),
         OwnRelay.isAccessKey(key)
       else { continue }
@@ -142,7 +148,7 @@ public final class OwnRelayDiscoveryStore: Sendable {
       throw SaveError.limitReached
     }
     let summary = Self.summary(url: origin, key: key, pin: pin, alias: normalizedAlias)
-    try store.write(Data(key.utf8), account: Self.keyAccount(for: summary.id))
+    try store.write(Data(key.utf8), account: keyAccount(for: summary.id))
     entries.append(summary)
     try writeIndex(entries)
     return summary
@@ -181,7 +187,7 @@ public final class OwnRelayDiscoveryStore: Sendable {
       if let maybeKey {
         nextKey = maybeKey
       } else {
-        guard let existingKeyData = try store.read(account: Self.keyAccount(for: existing.id)),
+        guard let existingKeyData = try store.read(account: keyAccount(for: existing.id)),
           let existingKey = String(data: existingKeyData, encoding: .utf8),
           OwnRelay.isAccessKey(existingKey)
         else { throw SaveError.invalidKey }
@@ -190,7 +196,7 @@ public final class OwnRelayDiscoveryStore: Sendable {
     } else {
       nextOrigin = existing.url
       nextPin = existing.pin
-      guard let existingKeyData = try store.read(account: Self.keyAccount(for: existing.id)),
+      guard let existingKeyData = try store.read(account: keyAccount(for: existing.id)),
         let existingKey = String(data: existingKeyData, encoding: .utf8),
         OwnRelay.isAccessKey(existingKey)
       else { throw SaveError.invalidKey }
@@ -198,9 +204,9 @@ public final class OwnRelayDiscoveryStore: Sendable {
     }
 
     let updated = Self.summary(url: nextOrigin, key: nextKey, pin: nextPin, alias: nextAlias)
-    try store.write(Data(nextKey.utf8), account: Self.keyAccount(for: updated.id))
+    try store.write(Data(nextKey.utf8), account: keyAccount(for: updated.id))
     if updated.id != existing.id {
-      try? store.delete(account: Self.keyAccount(for: existing.id))
+      try? store.delete(account: keyAccount(for: existing.id))
     }
     entries[index] = updated
     try writeIndex(entries)
@@ -213,11 +219,11 @@ public final class OwnRelayDiscoveryStore: Sendable {
     let removed = entries.filter { $0.id == id }
     entries.removeAll { $0.id == id }
     for entry in removed {
-      try store.delete(account: Self.keyAccount(for: entry.id))
+      try store.delete(account: keyAccount(for: entry.id))
     }
-    try store.delete(account: Self.keyAccount(for: id))
+    try store.delete(account: keyAccount(for: id))
     if entries.isEmpty {
-      try store.delete(account: Self.indexItem)
+      try store.delete(account: indexAccount)
     } else {
       try writeIndex(entries)
     }
@@ -227,10 +233,12 @@ public final class OwnRelayDiscoveryStore: Sendable {
   public func clearAll() throws {
     let entries = (try? loadIndexRaw()) ?? []
     for entry in entries {
-      try store.delete(account: Self.keyAccount(for: entry.id))
+      try store.delete(account: keyAccount(for: entry.id))
     }
-    try store.delete(account: Self.indexItem)
-    try store.delete(account: Self.legacyItem)
+    try store.delete(account: indexAccount)
+    if namespace.isEmpty {
+      try store.delete(account: Self.legacyItem)
+    }
   }
 
   // MARK: Backward-compatible single-entry API
@@ -255,23 +263,23 @@ public final class OwnRelayDiscoveryStore: Sendable {
     if let existingIdx = entries.firstIndex(where: { $0.url == origin }) {
       let existing = entries[existingIdx]
       let kept = Self.summary(url: origin, key: key, pin: pin, alias: existing.alias)
-      try store.write(Data(key.utf8), account: Self.keyAccount(for: kept.id))
+      try store.write(Data(key.utf8), account: keyAccount(for: kept.id))
       entries[existingIdx] = kept
       try writeIndex(entries)
       return kept
     }
     if entries.count == 1 {
       let old = entries[0]
-      try store.write(Data(key.utf8), account: Self.keyAccount(for: summary.id))
+      try store.write(Data(key.utf8), account: keyAccount(for: summary.id))
       if old.id != summary.id {
-        try? store.delete(account: Self.keyAccount(for: old.id))
+        try? store.delete(account: keyAccount(for: old.id))
       }
       entries = [summary]
       try writeIndex(entries)
       return summary
     }
     guard entries.count < Self.maxEntries else { throw SaveError.limitReached }
-    try store.write(Data(key.utf8), account: Self.keyAccount(for: summary.id))
+    try store.write(Data(key.utf8), account: keyAccount(for: summary.id))
     entries.insert(summary, at: 0)
     try writeIndex(entries)
     return summary
@@ -325,19 +333,19 @@ public final class OwnRelayDiscoveryStore: Sendable {
   }
 
   private func loadIndexRaw() throws -> [OwnRelayDiscoverySummary]? {
-    guard let data = try store.read(account: Self.indexItem) else { return nil }
+    guard let data = try store.read(account: indexAccount) else { return nil }
     return try JSONDecoder().decode([OwnRelayDiscoverySummary].self, from: data)
   }
 
   private func writeIndex(_ entries: [OwnRelayDiscoverySummary]) throws {
-    try store.write(try JSONEncoder().encode(entries), account: Self.indexItem)
+    try store.write(try JSONEncoder().encode(entries), account: indexAccount)
   }
 
   private func loadIndexMigratingIfNeeded() throws -> [OwnRelayDiscoverySummary] {
     if let existing = try loadIndexRaw() {
       return existing
     }
-    guard let legacyData = try store.read(account: Self.legacyItem) else {
+    guard namespace.isEmpty, let legacyData = try store.read(account: Self.legacyItem) else {
       return []
     }
     let legacy = try JSONDecoder().decode(LegacyStored.self, from: legacyData)
@@ -349,7 +357,7 @@ public final class OwnRelayDiscoveryStore: Sendable {
     }
     let origin = Relay.origin(of: legacy.url) ?? legacy.url
     let migrated = Self.summary(url: origin, key: legacy.key, pin: legacy.pin, alias: nil)
-    try store.write(Data(legacy.key.utf8), account: Self.keyAccount(for: migrated.id))
+    try store.write(Data(legacy.key.utf8), account: keyAccount(for: migrated.id))
     try writeIndex([migrated])
     try? store.delete(account: Self.legacyItem)
     return [migrated]

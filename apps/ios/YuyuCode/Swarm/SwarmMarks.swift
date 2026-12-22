@@ -124,7 +124,7 @@ struct SwarmYouMark: View {
         }
       }
       .overlay {
-        if let url = profile?.avatarURL {
+        if let url = profile?.avatarURL, InstanceAvatarGate.shared.allows(url) {
           AsyncImage(url: url) { image in
             image.resizable().scaledToFill()
           } placeholder: {

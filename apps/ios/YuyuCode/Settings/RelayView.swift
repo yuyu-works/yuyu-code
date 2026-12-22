@@ -216,12 +216,29 @@ struct ConnectionView: View {
     let use = RelayUse(app: app)
     let device = UIDevice.current.model
     let signedIn = app.account.isSignedIn
-    let showOfficialNodes = signedIn && app.account.relayOn
+    let allowsOfficialRelay = app.instancePolicy.allowsOfficialRelay
+    let showOfficialNodes = allowsOfficialRelay && signedIn && app.account.relayOn
     let ownRelayHostNames = app.hosts.filter { $0.ownRelayEndpoint != nil }.map(\.displayName)
 
     Form {
-      Section {
-        if signedIn {
+      if !allowsOfficialRelay {
+        Section {
+          Banner(tone: .neutral, icon: .globe) {
+            VStack(alignment: .leading, spacing: 4) {
+              Text("Official relays aren’t used on \(app.activeInstance.name).", tableName: "Yuyu")
+                .fontWeight(.semibold)
+              Text(
+                "Everything goes through your company’s network. Yuyu Code doesn’t contact official relay servers.",
+                tableName: "Yuyu")
+            }
+            .lineSpacing(2)
+          }
+          .padding(.top, 8)
+          .formBareRow()
+        }
+      } else {
+        Section {
+          if signedIn {
           Toggle(isOn: Binding(get: { app.account.relayOn }, set: { app.setRelay($0) })) {
             TwoLineLabel(
               title: Text("Use official Kettu relay"),
@@ -288,8 +305,9 @@ struct ConnectionView: View {
           }
         }
       }
+      }
 
-      if signedIn && !app.account.relayOn {
+      if allowsOfficialRelay && signedIn && !app.account.relayOn {
         Section {
           Banner(tone: .blue, icon: .shieldCheck) {
             if !ownRelayHostNames.isEmpty {
@@ -829,9 +847,11 @@ private struct SelfHostedRelayDiscoverySection: View {
               .fixedSize()
           }
         }
-        OutLink(
-          title: Text("How to set up your own relay", tableName: "Yuyu"), icon: .book,
-          url: app.account.relayGuideURL)
+        if app.instancePolicy.allowsPublicLinks {
+          OutLink(
+            title: Text("How to set up your own relay", tableName: "Yuyu"), icon: .book,
+            url: app.account.relayGuideURL)
+        }
       }
     } header: {
       if saved.isEmpty {

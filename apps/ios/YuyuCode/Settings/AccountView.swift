@@ -17,6 +17,98 @@ struct AccountView: View {
   @State private var switching = false
 
   var body: some View {
+    if app.activeInstance.isPrivate {
+      companyAccountBody
+    } else {
+      hostedAccountBody
+    }
+  }
+
+  private var companyAccountBody: some View {
+    let instance = app.activeInstance
+    return Form {
+      if let account = app.account.account {
+        Section {
+          VStack(spacing: 6) {
+            Tile(icon: .serverStack, tone: .blue, size: .xlarge)
+            Text(verbatim: account.profile.name ?? String(localized: "Company account", table: "Yuyu"))
+              .font(Typography.scaled(21, .semibold, relativeTo: .title3))
+              .tracking(-0.4)
+              .padding(.top, 6)
+            Text("Company account on \(instance.name)", tableName: "Yuyu")
+              .font(Typography.scaled(14.5, relativeTo: .subheadline))
+              .foregroundStyle(Palette.ink3)
+            HStack(spacing: 6) {
+              Pill(Text("Internet off", tableName: "Yuyu"), tone: .neutral, icon: .lock)
+              if account.isInstanceAdmin {
+                Pill(Text("Admin", tableName: "Yuyu"), tone: .blue)
+              }
+            }
+            .padding(.top, 2)
+          }
+          .padding(.vertical, 10)
+          .formBareRow()
+        }
+
+        Section {
+          LabeledContent {
+            Text(verbatim: instance.name)
+          } label: {
+            Text("Company", tableName: "Yuyu")
+          }
+          LabeledContent {
+            Text(verbatim: instance.displayHost)
+              .font(Typography.mono(13, relativeTo: .footnote))
+              .foregroundStyle(Palette.ink2)
+          } label: {
+            Text("Address", tableName: "Yuyu")
+          }
+        } footer: {
+          FormFootnoteMark {
+            Text(
+              "Your company asks you to sign in again from time to time.",
+              tableName: "Yuyu")
+          }
+        }
+
+        Section {
+          Button {
+            switchAccount()
+          } label: {
+            HStack {
+              Label {
+                Text("Sign in again", tableName: "Yuyu").foregroundStyle(Palette.ink)
+              } icon: {
+                Image(icon: .refresh)
+              }
+              Spacer()
+              if switching { ProgressView().controlSize(.small) }
+            }
+          }
+          .disabled(switching || !app.instancePolicy.canSignIn)
+
+          DestructiveRow(title: Text("Sign out of company account", tableName: "Yuyu")) {
+            Task { await app.account.signOut() }
+          }
+        }
+      }
+    }
+    .formPage(Text("Account"))
+    .yuyuProtectedSurface()
+    .task { await app.account.refresh() }
+    .refreshable { await app.account.refresh() }
+    .onChange(of: app.account.isSignedIn) { if !app.account.isSignedIn && !switching { dismiss() } }
+    .alert(
+      String(localized: "Sign-in didn’t finish", table: "Yuyu"),
+      isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })
+    ) {
+      Button("OK", role: .cancel) {}
+    } message: {
+      Text(verbatim: problem ?? "")
+    }
+  }
+
+  private var hostedAccountBody: some View {
     Form {
       if let account = app.account.account {
         Section {
@@ -213,7 +305,9 @@ struct AccountView: View {
         problem = failed.notice
         dismiss()
       } else if app.account.isSignedIn {
-        await load()
+        if !app.activeInstance.isPrivate {
+          await load()
+        }
       } else {
         dismiss()
       }

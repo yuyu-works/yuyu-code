@@ -103,7 +103,7 @@ struct UpdatesPage: View {
             }
           } else {
             Button("Check for updates", action: check)
-              .disabled(!host.state.isConnected || admin.isRestartingForUpdate || actionBusy)
+              .disabled(!app.instancePolicy.allowsPublicUpdates || !host.state.isConnected || admin.isRestartingForUpdate || actionBusy)
           }
         }
       }

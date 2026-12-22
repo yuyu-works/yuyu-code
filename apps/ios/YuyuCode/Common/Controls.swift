@@ -201,6 +201,26 @@ extension GlassButton where Label == AnyView {
   }
 }
 
+/// Controls whether remote avatar URLs may be fetched under the active server instance policy.
+/// On private internal-egress instances, external and official avatar URLs are blocked.
+@MainActor
+final class InstanceAvatarGate {
+  static let shared = InstanceAvatarGate()
+  private var activeInstance: ServerInstance = .official()
+  private var activePolicy: InstancePolicy = InstancePolicy.evaluate(instance: .official(), appVersion: "1.0.0")
+
+  private init() {}
+
+  func update(instance: ServerInstance, policy: InstancePolicy) {
+    activeInstance = instance
+    activePolicy = policy
+  }
+
+  func allows(_ url: URL) -> Bool {
+    InstanceEgressGuard.evaluateAvatarRequest(url: url, instance: activeInstance, policy: activePolicy).isAllowed
+  }
+}
+
 /// The account's round picture: its own, else its initial on the kit's slate gradient, or a
 /// person while no one is signed in.
 struct AccountAvatar: View {
@@ -211,7 +231,7 @@ struct AccountAvatar: View {
   var body: some View {
     initial
       .overlay {
-        if let url {
+        if let url, InstanceAvatarGate.shared.allows(url) {
           AsyncImage(url: url) { image in
             image.resizable().scaledToFill()
           } placeholder: {

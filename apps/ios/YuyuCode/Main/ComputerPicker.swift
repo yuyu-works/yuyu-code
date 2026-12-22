@@ -102,6 +102,32 @@ struct ComputerMenuItems: View {
       }
       .pickerStyle(.inline)
     }
+    if app.teamInstancesEnabled {
+      Section {
+        Button {
+          app.open(.you(.servers))
+        } label: {
+          Label {
+            Text(verbatim: app.activeInstance.displayTitle)
+            Text(
+              app.activeInstance.isPrivate
+                ? String(localized: "Company server · Internet off", table: "Yuyu")
+                : String(localized: "Official service", table: "Yuyu"))
+          } icon: {
+            Image(icon: app.activeInstance.isPrivate ? .serverStack : .cloud, tint: ink)
+          }
+        }
+        Button {
+          app.open(.you(.addCompanyServer))
+        } label: {
+          Label {
+            Text("Add company server…", tableName: "Yuyu")
+          } icon: {
+            Image(icon: .serverStack, tint: ink)
+          }
+        }
+      }
+    }
     Section {
       Button {
         app.open(.addComputer)
@@ -191,6 +217,62 @@ struct ComputerPickerSheet: View {
                 Text("Add another computer to see its sessions here too.")
               }
             }
+          }
+        }
+        if app.teamInstancesEnabled {
+          Section {
+            ForEach(app.instances) { instance in
+              let current = instance.id == app.activeInstance.id
+              Button {
+                if !current {
+                  _ = try? app.switchInstance(to: instance.id)
+                }
+                dismiss()
+              } label: {
+                HStack(spacing: 10) {
+                  Label {
+                    VStack(alignment: .leading, spacing: 1) {
+                      Text(verbatim: instance.displayTitle).foregroundStyle(Palette.ink).lineLimit(1)
+                      Text(
+                        verbatim: instance.isOfficial
+                          ? instance.displayHost
+                          : (current
+                            ? (app.account.isSignedIn
+                              ? String(localized: "Company server · Signed in", table: "Yuyu")
+                              : String(localized: "Company server · Not signed in", table: "Yuyu"))
+                            : instance.displayHost)
+                      )
+                      .font(Typography.facts)
+                      .foregroundStyle(Palette.ink3)
+                      .lineLimit(1)
+                    }
+                  } icon: {
+                    Image(icon: instance.isPrivate ? .serverStack : .cloud)
+                      .foregroundStyle(current ? Palette.control : Palette.iconInk)
+                  }
+                  .frame(maxWidth: .infinity, alignment: .leading)
+                  Image(icon: .check)
+                    .font(Typography.icon(17, .semibold))
+                    .foregroundStyle(Palette.control)
+                    .opacity(current ? 1 : 0)
+                }
+                .contentShape(Rectangle())
+              }
+              .accessibilityAddTraits(current ? .isSelected : [])
+            }
+            Button {
+              close(then: .you(.addCompanyServer))
+            } label: {
+              Label {
+                Text("Add company server…", tableName: "Yuyu")
+              } icon: {
+                Image(icon: .serverStack)
+              }
+              .fontWeight(.medium)
+            }
+            .labelStyle(TintedLabelStyle())
+          } header: {
+            Text("Teams", tableName: "Yuyu")
           }
         }
         Section {

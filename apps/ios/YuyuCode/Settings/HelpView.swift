@@ -87,7 +87,9 @@ struct HelpView: View {
       }
 
       Section {
-        OutLink(title: Text("Docs"), icon: .book, value: Text(verbatim: YuyuBrand.host), url: app.account.docsURL)
+        if app.instancePolicy.allowsPublicLinks {
+          OutLink(title: Text("Docs"), icon: .book, value: Text(verbatim: YuyuBrand.host), url: app.account.docsURL)
+        }
         NavigationLink(value: AppRoute.you(.whatsNew)) {
           LabeledContent {
             Text(verbatim: AboutView.version)
@@ -106,37 +108,41 @@ struct HelpView: View {
             note: Text("Logs, crash reports or a computer's diagnostics"),
             icon: .bug)
         }
-        Button {
-          Task { await app.star.star(app) { openURL($0) } }
-        } label: {
-          LabeledContent {
-            HStack(spacing: 6) {
-              switch phase {
-              case .idle: Text(verbatim: YuyuBrand.repository)
-              case .starring: ProgressView().controlSize(.small)
-              case .starred: Text("Starred")
-              }
-              if app.star.via(app) == nil && phase == .idle {
-                Image(icon: .external).font(Typography.icon(15)).foregroundStyle(Palette.faint)
-              }
-            }
+        if app.instancePolicy.allowsPublicLinks {
+          Button {
+            Task { await app.star.star(app) { openURL($0) } }
           } label: {
-            Label {
-              Text("Star Kettu on GitHub").foregroundStyle(Palette.ink)
-            } icon: {
-              StarGlyph(on: phase == .starred, size: 19)
+            LabeledContent {
+              HStack(spacing: 6) {
+                switch phase {
+                case .idle: Text(verbatim: YuyuBrand.repository)
+                case .starring: ProgressView().controlSize(.small)
+                case .starred: Text("Starred")
+                }
+                if app.star.via(app) == nil && phase == .idle {
+                  Image(icon: .external).font(Typography.icon(15)).foregroundStyle(Palette.faint)
+                }
+              }
+            } label: {
+              Label {
+                Text("Star Kettu on GitHub").foregroundStyle(Palette.ink)
+              } icon: {
+                StarGlyph(on: phase == .starred, size: 19)
+              }
             }
+            .contentShape(Rectangle())
           }
-          .contentShape(Rectangle())
+          .disabled(phase != .idle)
         }
-        .disabled(phase != .idle)
       } header: {
         Text("Support")
       } footer: {
-        FormFootnoteMark {
-          Text(
-            "Reports go to the Kettu team with your Kettu account, after you see what is in them. \(app.star.viaText(app))"
-          )
+        if app.instancePolicy.allowsPublicLinks {
+          FormFootnoteMark {
+            Text(
+              "Reports go to the Kettu team with your Kettu account, after you see what is in them. \(app.star.viaText(app))"
+            )
+          }
         }
       }
     }
@@ -180,10 +186,12 @@ struct WhatsNewView: View {
           .fontWeight(.regular)
         }
       }
-      Section {
-        OutLink(
-          title: Text("Every release"), icon: .list, value: Text(verbatim: YuyuBrand.host),
-          url: app.account.changelogURL)
+      if app.instancePolicy.allowsPublicLinks {
+        Section {
+          OutLink(
+            title: Text("Every release"), icon: .list, value: Text(verbatim: YuyuBrand.host),
+            url: app.account.changelogURL)
+        }
       }
     }
     .formPage(Text("What's new"))
