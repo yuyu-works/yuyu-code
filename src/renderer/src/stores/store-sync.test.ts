@@ -7103,11 +7103,12 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
-  describe('Personal Agent capability gate, ordering, and reassign candidates (#408)', () => {
-    it('hides Personal Agent UI when personal-agent-v1 is absent and isolates private Bots from candidates', async () => {
+  describe('Personal Assistant capability gate, ordering, and reassign candidates (#408)', () => {
+    it('hides Personal Assistant UI when personal-agent-v1 is absent and isolates private Bots from candidates', async () => {
       const botsMod = await import('./bots')
       const hostsMod = await import('./hosts')
       const personalMod = await import('@renderer/features/bots/personal-agent')
+      const featuresMod = await import('@shared/yuyu/features')
 
       const remoteWithFeature = '11111111111111111111111111111111'
       const remoteLegacy = '22222222222222222222222222222222'
@@ -7154,7 +7155,6 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
               connection: {
                 state: 'online',
                 relay: 'https://relay.example.test',
-                features: [],
               },
               lastOnlineAt: 1000,
             },
@@ -7179,7 +7179,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(personalMod.hostSupportsPersonalAgent(remoteLegacy)).toBe(false)
       expect(personalMod.hostSupportsPersonalAgent(remoteOffline)).toBe(false)
 
-      // Local desktop host keeps Personal Agent hidden until personal-agent-v1 is explicitly declared,
+      // Local desktop host falls back to the shared switch when it cannot report personal-agent-v1,
       // even when bots.list already includes personalBotId / routingMode from #600.
       botsMod.useBotsStore.setState({
         byId: {},
@@ -7189,6 +7189,12 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         routingModeByHost: {},
       })
       botsMod.useBotsStore.getState().receiveBotList({ bots: [], requests: [], channels: [] }, null)
+      expect(personalMod.hostSupportsPersonalAgent(null)).toBe(featuresMod.PERSONAL_AGENT_V1)
+      hostsMod.useHostsStore.setState((prev) => ({
+        status: prev.status
+          ? { ...prev.status, self: { ...prev.status.self, features: [] } }
+          : null,
+      }))
       expect(personalMod.hostSupportsPersonalAgent(null)).toBe(false)
 
       const makeBot = (
@@ -7277,12 +7283,12 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         },
         null,
       )
-      // Without personal-agent-v1 declared on the local host, the UI stays hidden even when
+      // With the shared switch off and no local feature declaration, the UI stays hidden even when
       // personalBotId is stored by the host.
       expect(personalMod.hostSupportsPersonalAgent(null)).toBe(false)
       expect(botsMod.useBotsStore.getState().personalBotByHost['']).toBe('bot-zhuli001')
 
-      // Once the host declares personal-agent-v1 in self.features, the gate opens cleanly.
+      // Once the host declares personal-agent-v1 in self.features, that declaration opens the gate.
       hostsMod.useHostsStore.setState((prev) => ({
         status: prev.status
           ? {
@@ -7490,7 +7496,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(result.request?.id).toBe('req-running-2')
     })
 
-    it('keeps remote and offline deliverable artifacts visible after local artifact lists load (#1)', async () => {
+    it('keeps remote and offline deliverable artifacts visible after local artifact lists load', async () => {
       const delivMod = await import('@renderer/features/bots/personal-deliverables')
       const remoteItem: Extract<import('@shared/bots').BotDeliverable, { kind: 'artifact' }> = {
         kind: 'artifact',
@@ -7574,7 +7580,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ).toBe(false)
     })
 
-    it('routes cross-host artifact previews via proxy without polluting hintArtifactHost and surfaces hostOffline (#2)', async () => {
+    it('routes cross-host artifact previews via proxy without polluting hintArtifactHost and surfaces hostOffline', async () => {
       const botPanelMod = await import('./bot-panel')
       const proxyMod = await import('@renderer/features/artifacts/proxy')
       const useArtifactMod = await import('@renderer/features/artifacts/use-artifact')
@@ -7694,7 +7700,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ).toBe('unavailable')
     })
 
-    it('pairs reassigned/undone and recurring same-title handoffs accurately without wiping deliverables (#3)', async () => {
+    it('pairs reassigned/undone and recurring same-title handoffs accurately without wiping deliverables', async () => {
       const delivMod = await import('@renderer/features/bots/personal-deliverables')
 
       const artDelivered: import('@shared/bots').BotDeliverable = {
@@ -7865,7 +7871,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(explicitPaired.entryToHandoff.get('entry-3')?.id).toBe('ho-3')
     })
 
-    it('guards local moveRequest to waiting_host with matching targetsHome (#4)', async () => {
+    it('guards local moveRequest to waiting_host with matching targetsHome', async () => {
       const personalMod = await import('@renderer/features/bots/personal-agent')
       const baseReq: import('@shared/bots').BotRequest = {
         id: 'req-wait-1',
@@ -7941,7 +7947,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ).toBe(false)
     })
 
-    it('previews specialist file deliverables in-place inside the Personal Assistant column (#4)', async () => {
+    it('previews specialist file deliverables in-place inside the Personal Assistant column', async () => {
       const delivMod = await import('@renderer/features/bots/personal-deliverables')
       const botPanelMod = await import('./bot-panel')
       const calls: string[] = []
@@ -7967,7 +7973,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       botPanelMod.takeBotFileFocus()
     })
 
-    it('compares both hostId and normalized projectPath for self-work reassignment (#6)', async () => {
+    it('compares both hostId and normalized projectPath for self-work reassignment', async () => {
       const personalMod = await import('@renderer/features/bots/personal-agent')
 
       // Switching a running self-work job to the SAME path on a DIFFERENT computer must be allowed!
@@ -7997,7 +8003,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(personalMod.normalizeReassignProjectPath(qualifiedPath)).toBe('/work/app')
     })
 
-    it('covers sidebar count deduplication (#7), setup row sync gating (#8), undo memory cleanup (#9), and drawer keyboard resize (#10)', async () => {
+    it('covers sidebar count deduplication, setup row sync gating, undo memory cleanup, and drawer keyboard resize', async () => {
       const personalMod = await import('@renderer/features/bots/personal-agent')
       const botPanelMod = await import('./bot-panel')
 
@@ -8107,7 +8113,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(botPanelMod.stepBotArtifactDrawerWidth(620, 1400, 'Enter', false)).toBeUndefined()
     })
 
-    it('aligns #620 workspace boolean on handoff target meta, private Bot auto-route default, and reassign error reasons (R2-3)', async () => {
+    it('aligns #620 workspace boolean on handoff target meta, private Bot auto-route default, and reassign error reasons', async () => {
       const delivMod = await import('@renderer/features/bots/personal-deliverables')
       const personalMod = await import('@renderer/features/bots/personal-agent')
 
@@ -8209,7 +8215,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ).toMatchObject({ kind: 'quota_or_limit' })
     })
 
-    it('derives real handed-off job states (needs_you / waiting_host / queued / expired) and today-only sidebar failures & counts (Opus #1, #5)', async () => {
+    it('derives real handed-off job states (needs_you / waiting_host / queued / expired) and today-only sidebar failures & counts', async () => {
       const delivMod = await import('@renderer/features/bots/personal-deliverables')
       const personalMod = await import('@renderer/features/bots/personal-agent')
 
@@ -8338,7 +8344,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(counts.doneToday).toBe(1) // Only today's result; 3-day-old result excluded!
     })
 
-    it('evaluates formulas and formats currency/dates in proxied sheet previews without leaking raw formulas (Opus #10)', async () => {
+    it('evaluates formulas and formats currency/dates in proxied sheet previews without leaking raw formulas', async () => {
       const sheetEval = await import('@renderer/features/artifacts/proxied-sheet-eval')
       const book: import('@shared/artifact-sheet').Workbook = {
         title: 'Quote',
@@ -8385,7 +8391,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(evaluated.hasUncalculatedFormulas).toBe(true)
     })
 
-    it('keeps reassign dialog unselected & remember-rule opt-in, and aligns setup/settings copy with bots.json (Opus #3, #6, #7)', async () => {
+    it('keeps reassign dialog unselected & remember-rule opt-in, and aligns setup/settings copy with bots.json', async () => {
       const personalMod = await import('@renderer/features/bots/personal-agent')
       expect(personalMod.initialReassignSelection()).toBeNull()
       expect(personalMod.DEFAULT_REASSIGN_REMEMBER_RULE).toBe(false)
@@ -8418,7 +8424,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(zhYuyu.default.personalAgent.settings.personalSection).toBe('个人助理')
     })
 
-    it('preserves settled handoff outcomes over stale/expired requests and handles deleted, offline, and cross-host edge cases (R3-1)', async () => {
+    it('preserves settled handoff outcomes over stale/expired requests and handles deleted, offline, and cross-host edge cases', async () => {
       const delivMod = await import('@renderer/features/bots/personal-deliverables')
       const personalMod = await import('@renderer/features/bots/personal-agent')
 
@@ -8640,7 +8646,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(remoteSidebar.hasRunningOutgoing).toBe(true)
     })
 
-    it('resolves result-footer artifact export hints, botHome offline state, and proxied folder gating (R3-2)', async () => {
+    it('resolves result-footer artifact export hints, botHome offline state, and proxied folder gating', async () => {
       const proxyMod = await import('@renderer/features/artifacts/proxy')
       const hostMod = await import('@renderer/lib/host')
 
@@ -8766,7 +8772,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(remoteTwoHopOffline.canExport).toBe(false)
     })
 
-    it('clamps whole-column ranges in proxied sheet formula evaluation without silent miscalculation (R4-1)', async () => {
+    it('clamps whole-column ranges in proxied sheet formula evaluation without silent miscalculation', async () => {
       const sheetEval = await import('@renderer/features/artifacts/proxied-sheet-eval')
 
       // 1. 501+ row table (600 rows) + 52-week wide table (53 columns, A..BA):
@@ -8858,7 +8864,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(denseEval.hasUncalculatedFormulas).toBe(true)
     })
 
-    it('matches Excel across all 13 reviewed formulas, whole-column B:B refs, fill contrast, and truncation counts (Opus R2 #3)', async () => {
+    it('matches Excel across 13 formulas, whole-column B:B refs, fill contrast, and truncation counts', async () => {
       const sheetEval = await import('@renderer/features/artifacts/proxied-sheet-eval')
 
       const book: import('@shared/artifact-sheet').Workbook = {
@@ -8961,7 +8967,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(longEval.cellMap.get('1:2')?.display).toBe('1200')
     })
 
-    it('rounds tiny float remainders, compares/stringifies numbers at 15 sig digits, and fails closed on uncalculated IFERROR and date-text COUNTIF (Opus R3 #1)', async () => {
+    it('rounds tiny float remainders, compares/stringifies numbers at 15 sig digits, and fails closed on uncalculated IFERROR and date-text COUNTIF', async () => {
       const sheetEval = await import('@renderer/features/artifacts/proxied-sheet-eval')
       const book: import('@shared/artifact-sheet').Workbook = {
         title: 'Reconciliation',
@@ -9036,7 +9042,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ])
     })
 
-    it('localizes host offline/retry errors and strips Markdown when copying replies (Opus R2 #2, #4)', async () => {
+    it('localizes host offline/retry errors and strips Markdown when copying replies', async () => {
       const personalMod = await import('@renderer/features/bots/personal-agent')
       const delivMod = await import('@renderer/features/bots/personal-deliverables')
 
@@ -9067,7 +9073,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       )
     })
 
-    it('localizes reassign/move host errors, formats tables and links in plain text, and restores focus target after reassign (Opus R3 should-fixes)', async () => {
+    it('localizes reassign/move host errors, formats tables and links in plain text, and restores focus target after reassign', async () => {
       const personalMod = await import('@renderer/features/bots/personal-agent')
       const delivMod = await import('@renderer/features/bots/personal-deliverables')
       const zhMod = await import('@shared/locales/zh-CN/yuyu.json')

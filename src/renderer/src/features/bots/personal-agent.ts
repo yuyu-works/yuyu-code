@@ -14,6 +14,7 @@ import {
 } from '@shared/bots'
 import { formatPortErrorMessage, portErrorCode } from '@shared/port-rpc'
 import type { HostsStatus } from '@shared/remote/hosts'
+import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import { errorMessage } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
@@ -27,22 +28,14 @@ import { resolveHandoffEffectiveState } from './personal-deliverables'
 /** Capability flag advertised in `welcome.features` by hosts supporting Personal Agent v1. */
 export const PERSONAL_AGENT_V1_FEATURE = 'personal-agent-v1'
 
-/**
- * Whether the bundled local desktop host declares `personal-agent-v1` by default.
- * Kept false until the final host PR declares `personal-agent-v1` (routing receipts, catalog
- * injection, and push payload fields). When `HostsStatus.self` explicitly carries a `features`
- * array, that declaration takes precedence automatically.
- */
-export const LOCAL_HOST_PERSONAL_AGENT_V1 = false
-
 const DISMISSED_SETUP_KEY = 'bots.personalSetupDismissed'
 
 function selfSupportsPersonalAgent(status: HostsStatus | null | undefined): boolean {
-  const selfFeatures = (status?.self as { features?: readonly string[] } | undefined)?.features
+  const selfFeatures = status?.self?.features
   if (Array.isArray(selfFeatures)) {
     return selfFeatures.includes(PERSONAL_AGENT_V1_FEATURE)
   }
-  return LOCAL_HOST_PERSONAL_AGENT_V1
+  return PERSONAL_AGENT_V1
 }
 
 /**
@@ -51,9 +44,8 @@ function selfSupportsPersonalAgent(status: HostsStatus | null | undefined): bool
  * - Remote paired hosts (`hostId !== null`) and the web client's primary host (`isWeb && hostId === null`)
  *   require the `personal-agent-v1` capability flag on the live connection so legacy hosts stay clean
  *   and never receive unsupported RPCs.
- * - On desktop local host (`!isWeb && hostId === null`), the feature stays hidden until
- *   `personal-agent-v1` is declared (either via `HostsStatus.self.features` or once the bundled
- *   host enables `LOCAL_HOST_PERSONAL_AGENT_V1`).
+ * - On desktop local host (`!isWeb && hostId === null`), use `HostsStatus.self.features`; fall
+ *   back to the shared feature switch only when the host does not report a feature list.
  */
 export function hostSupportsPersonalAgent(hostId: string | null): boolean {
   if (hostId === null) {
