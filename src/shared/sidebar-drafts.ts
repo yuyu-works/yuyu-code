@@ -15,6 +15,89 @@ export const NEW_SESSION_DRAFT_PREFIX = 'new:'
 /** Prefix for a Bot's initial empty main-conversation draft before its first turn starts. */
 export const BOT_DRAFT_PREFIX = 'bot:'
 
+const BOT_HOST_PREFIX = 'kettu-host:'
+
+/**
+ * Extracts the full renderer-scoped Bot ID from a Bot empty-composer draft key without truncating
+ * remote `kettu-host:<hostId>:<rawBotId>` keys:
+ * - `"bot:<rawBotId>"` / `"bot:<rawBotId>:<chatId>"` -> `"<rawBotId>"`
+ * - `"bot:kettu-host:<hostId>:<rawBotId>"` / `"bot:kettu-host:<hostId>:<rawBotId>:<chatId>"`
+ *   -> `"kettu-host:<hostId>:<rawBotId>"`
+ * Returns `null` for non-Bot draft keys or malformed `bot:` / `bot:kettu-host:` keys.
+ */
+export function parseBotDraftBotId(draft: string): string | null {
+  if (!draft.startsWith(BOT_DRAFT_PREFIX)) return null
+  const rest = draft.slice(BOT_DRAFT_PREFIX.length)
+  if (!rest) return null
+  if (rest.startsWith(BOT_HOST_PREFIX)) {
+    const hostEnd = rest.indexOf(':', BOT_HOST_PREFIX.length)
+    if (hostEnd <= BOT_HOST_PREFIX.length || hostEnd + 1 >= rest.length) return null
+    const botEnd = rest.indexOf(':', hostEnd + 1)
+    if (botEnd === hostEnd + 1) return null
+    return botEnd >= 0 ? rest.slice(0, botEnd) : rest
+  }
+  const colon = rest.indexOf(':')
+  return (colon >= 0 ? rest.slice(0, colon) : rest) || null
+}
+
+/**
+ * Resolves the active renderer-scoped Bot ID for a composer from its explicit `botId` prop,
+ * owning `bot_main` session Bot ID, or fallback `bot:*` draft key.
+ */
+export function resolvePromptBoxBotId(input: {
+  botId?: string | null
+  sessionBotId?: string | null
+  draft: string
+}): string | null {
+  const explicit = input.botId?.trim() || null
+  if (explicit) return explicit
+  const session = input.sessionBotId?.trim() || null
+  if (session) return session
+  return parseBotDraftBotId(input.draft)
+}
+
+/** Resolved identity and routing target for an empty Bot chat composer before its first turn. */
+export interface BotEmptyComposerTarget {
+  /** Renderer-scoped Bot ID passed explicitly to `<PromptBox botId={...}>`. */
+  botId: string
+  /** Target host ID for slash commands, attachments, and host-scoped composer hooks (`null` = local). */
+  hostId: string | null
+  /** Start-override cache key matching `botEmptyStartKey(botId, chatId)`. */
+  chatKey: string
+  /** Composer draft key (`bot:<botId>` for main chat, `bot:<botId>:<chatId>` for sub-chats). */
+  draft: string
+}
+
+/**
+ * Builds the host, Bot ID, start-config key, and draft key for `BotEmptyComposer`.
+ * When `hostId` is omitted or null for a remote `kettu-host:<hostId>:<rawBotId>` key, recovers
+ * the remote host ID from `botId` so slash commands and host-scoped requests stay routed to the
+ * Bot's home host.
+ */
+export function resolveBotEmptyComposerTarget(input: {
+  botId: string
+  chatId: string
+  isMain: boolean
+  hostId?: string | null
+}): BotEmptyComposerTarget {
+  const chatKey = `${input.botId}:${input.chatId}`
+  const draft = input.isMain ? `${BOT_DRAFT_PREFIX}${input.botId}` : `${BOT_DRAFT_PREFIX}${chatKey}`
+  const explicitHostId = input.hostId?.trim() || null
+  let embeddedHostId: string | null = null
+  if (input.botId.startsWith(BOT_HOST_PREFIX)) {
+    const sep = input.botId.indexOf(':', BOT_HOST_PREFIX.length)
+    if (sep > BOT_HOST_PREFIX.length && sep + 1 < input.botId.length) {
+      embeddedHostId = input.botId.slice(BOT_HOST_PREFIX.length, sep)
+    }
+  }
+  return {
+    botId: input.botId,
+    hostId: explicitHostId ?? embeddedHostId,
+    chatKey,
+    draft,
+  }
+}
+
 /** Whether `id` is any New session draft key (scoped or fallback). */
 export function isNewSessionDraft(id: string): boolean {
   return id === NEW_SESSION_DRAFT || id.startsWith(NEW_SESSION_DRAFT_PREFIX)
@@ -23,10 +106,11 @@ export function isNewSessionDraft(id: string): boolean {
 const NEW_SESSION_PROJECT_PREFIX = `${NEW_SESSION_DRAFT_PREFIX}project:`
 const NEW_SESSION_SCRATCH_PREFIX = `${NEW_SESSION_DRAFT_PREFIX}scratch:`
 const NEW_SESSION_SUB_PREFIX = `${NEW_SESSION_DRAFT_PREFIX}sub:`
+const NEW_SESSION_BOT_PREFIX = `${NEW_SESSION_DRAFT_PREFIX}bot:`
 
 /**
  * Whether `id` is a trackable New session draft key (`new`, `new:project:<path>`,
- * `new:scratch:<host|local>`, or `new:sub:<parentId>`).
+ * `new:scratch:<host|local>`, `new:sub:<parentId>`, or `new:bot:<botId>`).
  */
 export function isTrackableNewSessionDraftId(id: string): boolean {
   if (id === NEW_SESSION_DRAFT) return true
@@ -38,6 +122,9 @@ export function isTrackableNewSessionDraftId(id: string): boolean {
   }
   if (id.startsWith(NEW_SESSION_SUB_PREFIX)) {
     return id.length > NEW_SESSION_SUB_PREFIX.length
+  }
+  if (id.startsWith(NEW_SESSION_BOT_PREFIX)) {
+    return id.length > NEW_SESSION_BOT_PREFIX.length
   }
   return false
 }
@@ -198,7 +285,11 @@ export interface DebouncedDraftStore<TDraft extends DraftContentSummary> {
   draftedSessions(): string[]
   draftedIds(): ReadonlySet<string>
   subscribeDraftedIds(listener: () => void): () => void
-  handleStorageChange(eventKey: string | null, newValue: string | null): void
+  /**
+   * Treats a cross-window storage notification as invalidation for `eventKey` (or all clean
+   * entries when `null`) and reconciles cached content and `draftedIds()` from current storage.
+   */
+  handleStorageChange(eventKey: string | null): void
   listenerCount(): number
 }
 
@@ -336,7 +427,7 @@ export function createDebouncedDraftStore<TDraft extends DraftContentSummary>(
     tracker.setDrafted(sessionId, false)
   }
 
-  const handleStorageChange = (eventKey: string | null, newValue: string | null): void => {
+  const handleStorageChange = (eventKey: string | null): void => {
     if (eventKey === null) {
       for (const sessionId of [...memory.keys()]) {
         if (!dirty.has(sessionId)) memory.delete(sessionId)
@@ -347,15 +438,11 @@ export function createDebouncedDraftStore<TDraft extends DraftContentSummary>(
     if (!eventKey.startsWith(prefix)) return
     const sessionId = eventKey.slice(prefix.length)
     if (dirty.has(sessionId)) return
-    if (newValue === null) {
-      memory.delete(sessionId)
-      if (isTrackableDraftId(sessionId)) tracker.setDrafted(sessionId, false)
-      return
-    }
-    const parsed = options.parse(newValue)
-    memory.set(sessionId, parsed)
+    // Treat the storage event as invalidation only: its snapshot may predate a newer local flush
+    // or clear that does not emit a storage event back to this window.
+    memory.delete(sessionId)
     if (!isTrackableDraftId(sessionId)) return
-    tracker.setDrafted(sessionId, hasDraftContent(parsed))
+    tracker.setDrafted(sessionId, hasDraftContent(read(sessionId)))
   }
 
   return {
@@ -391,6 +478,7 @@ export type DraftableSidebarRow<TNode extends DraftableSessionNode = DraftableSe
   | { kind: 'session'; id: string; node: TNode }
   | { kind: 'task'; id: string; task: TaskSummary; origin?: TNode }
   | { kind: 'bot-work'; id: string; nodes: readonly TNode[] }
+  | { kind: 'routine'; id: string }
 
 /** Extended session node shape carrying running/permission fields for `keepInSight` / `rowInSight`. */
 export interface SightSessionNode<
@@ -406,6 +494,7 @@ export type SightSidebarRow<TNode extends SightSessionNode = SightSessionNode> =
   | { kind: 'session'; id: string; node: TNode }
   | { kind: 'task'; id: string; task: TaskSummary; origin?: TNode }
   | { kind: 'bot-work'; id: string; nodes: readonly TNode[] }
+  | { kind: 'routine'; id: string }
 
 /** Whether a non-archived session node or any of its non-archived sub-sessions holds an unsent draft. */
 export function nodeHasDraft(
@@ -423,6 +512,7 @@ export function nodeHasDraft(
  */
 export function rowHasDraft(row: DraftableSidebarRow, draftedIds?: ReadonlySet<string>): boolean {
   if (!draftedIds || draftedIds.size === 0) return false
+  if (row.kind === 'routine') return false
   if (row.kind === 'session') return nodeHasDraft(row.node, draftedIds)
   if (row.kind === 'bot-work') return row.nodes.some((node) => nodeHasDraft(node, draftedIds))
   if (row.task.archivedAt != null) return false
@@ -464,7 +554,9 @@ export function draftedIdsKeyForRows(
   if (draftedIds.size === 0 || rows.length === 0) return ''
   const matched = new Set<string>()
   for (const row of rows) {
-    if (row.kind === 'session') {
+    if (row.kind === 'routine') {
+      continue
+    } else if (row.kind === 'session') {
       collectDraftedIdsInNode(row.node, draftedIds, matched)
     } else if (row.kind === 'bot-work') {
       for (const node of row.nodes) collectDraftedIdsInNode(node, draftedIds, matched)
@@ -495,11 +587,14 @@ export function prioritizeDraftRows<
   if (options?.sortMode === 'custom' || !draftedIds || draftedIds.size === 0 || rows.length < 2) {
     return [...rows]
   }
+  const routines: TRow[] = []
   const pinned: TRow[] = []
   const drafted: TRow[] = []
   const rest: TRow[] = []
   for (const row of rows) {
-    if (row.kind === 'session' && isProjectPinned(row.node.summary)) {
+    if (row.kind === 'routine') {
+      routines.push(row)
+    } else if (row.kind === 'session' && isProjectPinned(row.node.summary)) {
       pinned.push(row)
     } else if (rowHasDraft(row, draftedIds)) {
       drafted.push(row)
@@ -508,7 +603,7 @@ export function prioritizeDraftRows<
     }
   }
   if (drafted.length === 0) return [...rows]
-  return [...pinned, ...drafted, ...rest]
+  return [...routines, ...pinned, ...drafted, ...rest]
 }
 
 /**
@@ -553,14 +648,22 @@ export function resolveSidebarGroupRows<T extends SightSidebarRow>(
     rowsShown = SIDEBAR_ROWS_SHOWN,
     minHidden = SIDEBAR_MIN_HIDDEN_ROWS,
   } = options
+  const routineRows: T[] = []
+  const limitableRows: T[] = []
+  for (const row of rows) {
+    if (row.kind === 'routine') routineRows.push(row)
+    else limitableRows.push(row)
+  }
   const keepRow = (row: T) => rowInSight(row, shownId, draftedIds)
-  const limited = limitSidebarRows(rows, allShown, keepRow, rowsShown, minHidden)
+  const limited = limitSidebarRows(limitableRows, allShown, keepRow, rowsShown, minHidden)
+  const combined = routineRows.length > 0 ? [...routineRows, ...limited.rows] : limited.rows
   if (!allShown) {
-    return { ...limited, collapsible: limited.hidden > 0 }
+    return { rows: combined, hidden: limited.hidden, collapsible: limited.hidden > 0 }
   }
   const keepPersistent = (row: T) => rowInSight(row, null, draftedIds)
-  const collapsible = limitSidebarRows(rows, false, keepPersistent, rowsShown, minHidden).hidden > 0
-  return { ...limited, collapsible }
+  const collapsible =
+    limitSidebarRows(limitableRows, false, keepPersistent, rowsShown, minHidden).hidden > 0
+  return { rows: combined, hidden: limited.hidden, collapsible }
 }
 
 /**
@@ -592,6 +695,7 @@ export function rowInSight(
   shownId: string | null,
   draftedIds?: ReadonlySet<string>,
 ): boolean {
+  if (row.kind === 'routine') return true
   if (row.kind === 'session') return keepInSight(row.node, shownId, draftedIds)
   if (row.kind === 'bot-work') {
     return row.nodes.some((node) => keepInSight(node, shownId, draftedIds))

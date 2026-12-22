@@ -1,3 +1,4 @@
+import { join } from 'node:path'
 import {
   isYuyuBuiltinGroup,
   YUYU_BUILTIN_GROUPS,
@@ -12,6 +13,14 @@ import {
   takesOptionalPermissionModes,
   takesStartMode,
 } from '@shared/agents'
+import {
+  DEFAULT_CLI_AGENTS_SETTINGS,
+  DEFAULT_CLI_SETTINGS,
+  resolveCliAgentsSettings,
+  resolveCliSettings,
+  type CliAgentsSettings,
+  type CliSettings,
+} from '@shared/cli-agents'
 import {
   DEFAULT_EXTERNAL_MCP_SETTINGS,
   EXTERNAL_MCP_PORT_MAX,
@@ -68,16 +77,20 @@ import {
   isValidInboxMinFreeBytes,
   readSidebarOrder,
   readSidebarPages,
+  readSidebarStyle,
   readUsageIndicators,
   LIGHT_MODEL_CHARS,
+  marketplaceCatalogEnabled,
   MAX_LINK_SITES,
   MAX_SESSION_TITLE_CONSTRAINTS_CHARS,
   NEW_SESSION_LISTS,
   NEW_SESSION_WORKSPACES,
   ONBOARDING_STEPS,
   RUNNING_SENDS,
+  SIDEBAR_BOTS_MODES,
   SIDEBAR_PAGES,
   SIDEBAR_PINS_MODES,
+  SIDEBAR_STYLES,
   THIS_COMPUTER_NAMES,
   THOUGHT_EXPAND_MODES,
   TOKEN_UNITS,
@@ -111,6 +124,7 @@ import {
 } from '@shared/settings'
 import { isComputerApp, isStopShortcut } from '@shared/computer-use'
 import { REMOTE_DESKTOP_QUALITIES } from '@shared/remote-desktop'
+import { sanitizeHostWorkspaces, validateHostWorkspaces } from '@shared/host-workspaces'
 import {
   CUSTOMIZABLE_SHORTCUT_MAP,
   isCustomizableShortcutId,
@@ -146,10 +160,13 @@ import type { DirectAddress } from '@shared/remote/protocol'
 import { DEVICE_NAME_CHARS, isDeviceName } from '@shared/remote/device'
 import { isRelayPin, ownRelayProblem } from '@shared/remote/own-relay'
 import {
+  BOT_ARCHIVED_WORK_RETENTION_MAX_DAYS,
+  BOT_ARCHIVED_WORK_RETENTION_MIN_DAYS,
   BOT_GLOBAL_CONCURRENT_MAX,
   BOT_GLOBAL_CONCURRENT_MIN,
   BOT_ROUTING_MODES,
   DEFAULT_BOT_GLOBAL_SETTINGS,
+  isArchivedBotWorkRetentionDays,
   isBotId,
 } from '@shared/bots'
 import { isOwnRelayId, isRelayRoutingMode, MAX_REGIONS, relayOrigin } from '@shared/remote/relay'
@@ -178,6 +195,9 @@ import {
   validateScratchRootPath,
   type ScratchRootIssue,
 } from '../agent-host/scratch'
+import { parseProjectsFile } from '../agent-host/storage'
+import { readJsonFile } from './json-file'
+import { isRetiredHarness } from '@shared/agents'
 import {
   AUTO_AGENT_HARNESSES,
   HARNESS_IDS,
@@ -565,19 +585,105 @@ const isUsageIndicators: Check = (value, path) =>
     ? null
     : `"${path}" must list indicators of ${USAGE_INDICATORS_LIST}, each at most once`
 
+const MAX_DISABLED_LOG_AGENTS = 64
+const MAX_CUSTOM_LOG_PATH_AGENTS = 64
+const MAX_CUSTOM_LOG_PATHS_PER_AGENT = 32
+const MAX_CUSTOM_LOG_PATH_CHARS = 1024
+
+const isAgentIdString = (value: unknown): value is AgentId =>
+  typeof value === 'string' && value.trim().length > 0 && value.length <= 128
+
+const isDisabledLogAgents: Check = (value, path) => {
+  if (!Array.isArray(value) || value.length > MAX_DISABLED_LOG_AGENTS) {
+    return `"${path}" must be an array of at most ${MAX_DISABLED_LOG_AGENTS} agent ids`
+  }
+  const seen = new Set<string>()
+  for (const item of value) {
+    if (!isAgentIdString(item)) return `"${path}" entries must be non-empty agent ids`
+    if (seen.has(item)) return `"${path}" must not repeat "${item}"`
+    seen.add(item)
+  }
+  return null
+}
+
+function readDisabledLogAgents(value: unknown): AgentId[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const out: AgentId[] = []
+  const seen = new Set<string>()
+  for (const item of value) {
+    if (!isAgentIdString(item)) continue
+    const trimmed = item.trim() as AgentId
+    if (seen.has(trimmed)) continue
+    seen.add(trimmed)
+    out.push(trimmed)
+    if (out.length >= MAX_DISABLED_LOG_AGENTS) break
+  }
+  return out
+}
+
+const isCustomLogPaths: Check = (value, path) => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return `"${path}" must be an object mapping agent ids to path arrays`
+  }
+  const entries = Object.entries(value)
+  if (entries.length > MAX_CUSTOM_LOG_PATH_AGENTS) {
+    return `"${path}" may configure at most ${MAX_CUSTOM_LOG_PATH_AGENTS} agents`
+  }
+  for (const [agentId, paths] of entries) {
+    if (!isAgentIdString(agentId)) return `"${path}" contains an invalid agent id "${agentId}"`
+    if (!Array.isArray(paths) || paths.length > MAX_CUSTOM_LOG_PATHS_PER_AGENT) {
+      return `"${path}.${agentId}" must be an array of at most ${MAX_CUSTOM_LOG_PATHS_PER_AGENT} paths`
+    }
+    for (const p of paths) {
+      if (typeof p !== 'string' || p.trim().length === 0 || p.length > MAX_CUSTOM_LOG_PATH_CHARS) {
+        return `"${path}.${agentId}" entries must be non-empty path strings`
+      }
+    }
+  }
+  return null
+}
+
+function readCustomLogPaths(value: unknown): Partial<Record<AgentId, string[]>> | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const out: Partial<Record<AgentId, string[]>> = {}
+  let agentCount = 0
+  for (const [agentId, rawPaths] of Object.entries(value)) {
+    if (!isAgentIdString(agentId) || !Array.isArray(rawPaths)) continue
+    const cleaned: string[] = []
+    const seen = new Set<string>()
+    for (const item of rawPaths) {
+      if (typeof item !== 'string') continue
+      const trimmed = item.trim()
+      if (!trimmed || trimmed.length > MAX_CUSTOM_LOG_PATH_CHARS || seen.has(trimmed)) continue
+      seen.add(trimmed)
+      cleaned.push(trimmed)
+      if (cleaned.length >= MAX_CUSTOM_LOG_PATHS_PER_AGENT) break
+    }
+    if (cleaned.length > 0) {
+      out[agentId as AgentId] = cleaned
+      agentCount++
+      if (agentCount >= MAX_CUSTOM_LOG_PATH_AGENTS) break
+    }
+  }
+  return out
+}
+
 // Stored values read leniently, so a file a later version wrote keeps what this one knows.
 const LENIENT_FIELDS: Partial<Record<FieldSection, Record<string, (value: unknown) => unknown>>> = {
   appearance: {
+    sidebarStyle: readSidebarStyle,
     sidebarOrder: readSidebarOrder,
     sidebarHidden: readSidebarPages,
     trayWidgets: readTrayWidgets,
   },
   usage: {
     indicators: readUsageIndicators,
+    disabledLogAgents: readDisabledLogAgents,
+    customLogPaths: readCustomLogPaths,
   },
 }
 
-/** 将无项目会话根目录安全校验失败码转为当前语言的清晰报错文案。 */
+/** Converts a scratch root validation issue code into a localized user-facing error message. */
 export function scratchRootErrorMessage(issue: ScratchRootIssue): string {
   switch (issue) {
     case 'system-root':
@@ -596,21 +702,76 @@ export function scratchRootErrorMessage(issue: ScratchRootIssue): string {
       return t('settings.scratchRoot.notDirectory')
     case 'empty':
       return t('settings.scratchRoot.empty')
+    case 'registered-project':
+      return t('settings.scratchRoot.registeredProject')
+    case 'project-ancestor':
+      return t('settings.scratchRoot.projectAncestor')
   }
 }
 
-/** 校验无项目（Scratch）会话默认根目录：允许 null（默认目录）或通过严格安全校验的绝对路径。 */
+/** Validates the custom no-project session root path (null for default, or a safe absolute path). */
 function isScratchRoot(value: unknown): string | null {
   if (value === null) return null
   const issue = validateScratchRootPath(value)
   return issue ? scratchRootErrorMessage(issue) : null
 }
 
-/** 对磁盘上的无项目会话根目录执行符号链接与非目录复核，失败时抛出本地化 SettingsError。 */
-export async function assertSafeScratchRootOnDisk(dir: string | null): Promise<void> {
+export interface ScratchRootDiskCheckOptions {
+  /** Direct mode (`scratchSessionSubdirs === false`) rejects registered projects and their ancestors. */
+  directMode?: boolean
+  /** Explicit registered project folders; falls back to `state/projects.json` under `userDataPath`. */
+  registeredProjectPaths?: readonly string[]
+  /** Host data folder used to read `state/projects.json` when `registeredProjectPaths` is omitted. */
+  userDataPath?: string | null
+}
+
+/** Reads all registered project folders (primary + additional) from `state/projects.json`. */
+export async function readRegisteredProjectPaths(userDataPath: string): Promise<string[]> {
+  const file = join(userDataPath, 'state', 'projects.json')
+  const read = await readJsonFile(file)
+  if (read.kind !== 'ok' || !isRecord(read.value)) return []
+  const parsed = parseProjectsFile(read.value)
+  if (typeof parsed === 'string') return []
+  const out: string[] = []
+  for (const project of parsed.projects) {
+    out.push(project.path)
+    if (project.folders) out.push(...project.folders)
+  }
+  return out
+}
+
+/** Verifies scratch root safety on disk (symlinks, folder type, and direct-mode project conflicts). */
+export async function assertSafeScratchRootOnDisk(
+  dir: string | null,
+  options: ScratchRootDiskCheckOptions = {},
+): Promise<void> {
   if (dir === null) return
-  const checked = await validateScratchRootOnDisk(dir)
+  const registeredProjectPaths = options.directMode
+    ? (options.registeredProjectPaths ??
+      (options.userDataPath ? await readRegisteredProjectPaths(options.userDataPath) : undefined))
+    : undefined
+  const checked = await validateScratchRootOnDisk(dir, {
+    ...(registeredProjectPaths && registeredProjectPaths.length > 0
+      ? { registeredProjectPaths }
+      : {}),
+  })
   if (!checked.ok) throw new SettingsError(scratchRootErrorMessage(checked.issue))
+}
+
+/** Validates scratch root and direct-mode boundaries whenever a patch changes either setting. */
+export async function assertSafeScratchSettingsOnDisk(
+  next: SettingsFile,
+  validated: SettingsPatch,
+  options: Omit<ScratchRootDiskCheckOptions, 'directMode'> = {},
+): Promise<void> {
+  const rootChanged = typeof validated.general?.scratchRoot === 'string'
+  const directToggledOn =
+    validated.general?.scratchSessionSubdirs === false && next.general.scratchRoot !== null
+  if (!rootChanged && !directToggledOn) return
+  await assertSafeScratchRootOnDisk(next.general.scratchRoot, {
+    ...options,
+    directMode: !next.general.scratchSessionSubdirs,
+  })
 }
 
 /** Null, or an absolute path on this computer that has no NUL. */
@@ -681,6 +842,7 @@ const SECTION_FIELDS = {
     sessionTitleConstraints: isSessionTitleConstraintsValue,
     thinkingTranslationModel: isThinkingTranslationModel,
     scratchRoot: isScratchRoot,
+    scratchSessionSubdirs: isBoolean,
   },
   thread: {
     outlineSummaries: isBoolean,
@@ -711,6 +873,7 @@ const SECTION_FIELDS = {
     colorTheme: isThemeId,
     themeMix: isThemeMix,
     appIcon: isAppIconChoice,
+    macSyncAppBundleIcon: isBoolean,
     trayIconStyle: isTrayIconStyleChoice,
     trayIconColor: isTrayIconColorChoice,
     effortStyle: oneOf(...EFFORT_STYLES),
@@ -723,11 +886,13 @@ const SECTION_FIELDS = {
     reduceMotion: oneOf('system', 'always'),
     zoom: oneOf(...ZOOM_LEVELS),
     alwaysOnTop: isBoolean,
+    sidebarStyle: oneOf(...SIDEBAR_STYLES),
     sidebarHover: isBoolean,
     sidebarAutoFollow: isBoolean,
     sidebarActivityTime: isBoolean,
     closeSidePanelWithLastTab: isBoolean,
     sidebarPins: oneOf(...SIDEBAR_PINS_MODES),
+    sidebarBots: oneOf(...SIDEBAR_BOTS_MODES),
     projectSort: oneOf(...PROJECT_SORT_MODES),
     thisComputerName: oneOf(...THIS_COMPUTER_NAMES),
     sidebarOrder: isSidebarOrder,
@@ -769,6 +934,8 @@ const SECTION_FIELDS = {
   diagnostics: { verboseUntil: isVerboseUntil },
   usage: {
     fromComputer: isBoolean,
+    disabledLogAgents: isDisabledLogAgents,
+    customLogPaths: isCustomLogPaths,
     sidebar: oneOf('today', 'cost', 'limit', 'off'),
     limits: oneOf('used', 'left'),
     tokenUnit: oneOf(...TOKEN_UNITS),
@@ -802,6 +969,11 @@ const SECTION_FIELDS = {
         ? null
         : `${path} must be null or an integer between ${BOT_GLOBAL_CONCURRENT_MIN} and ${BOT_GLOBAL_CONCURRENT_MAX}`,
     allowAgentHandoff: isBoolean,
+    excludeArchivedWorkFromSearch: isBoolean,
+    archivedWorkRetentionDays: (value: unknown, path: string): string | null =>
+      isArchivedBotWorkRetentionDays(value)
+        ? null
+        : `${path} must be null or an integer between ${BOT_ARCHIVED_WORK_RETENTION_MIN_DAYS} and ${BOT_ARCHIVED_WORK_RETENTION_MAX_DAYS}`,
     personalBotId: (value: unknown, path: string): string | null =>
       value === null || isBotId(value) ? null : `${path} must be null or a valid Bot ID`,
     routingMode: oneOf(...BOT_ROUTING_MODES),
@@ -823,7 +995,7 @@ const SECTION_FIELDS = {
     overrides: isShortcutOverrides,
     toggleWindow: isToggleWindowShortcut,
   },
-  cloud: { enabled: isBoolean },
+  cloud: { enabled: isBoolean, marketplaceCatalog: isBoolean },
   onboarding: { done: isBoolean, step: oneOf(...ONBOARDING_STEPS) },
 } as const satisfies Record<string, Record<string, Check>>
 
@@ -1003,6 +1175,30 @@ function parseDisabledGroups(raw: unknown, path: string): YuyuBuiltinGroup[] | s
     }
   }
   return out
+}
+
+function checkCliAgents(value: unknown, path: string): string | null {
+  if (!isRecord(value)) return `"${path}" must be an object`
+  const extra = Object.keys(value).find((key) => key !== 'enabled')
+  if (extra) return `Unknown setting "${path}.${extra}"`
+  if (value.enabled !== undefined && typeof value.enabled !== 'boolean') {
+    return `"${path}.enabled" must be a boolean`
+  }
+  return null
+}
+
+function checkCli(value: unknown, path: string): NonNullable<SettingsPatch['cli']> | string {
+  if (!isRecord(value)) return `"${path}" must be an object`
+  const extra = Object.keys(value).find((key) => key !== 'agents')
+  if (extra) return `Unknown setting "${path}.${extra}"`
+  if (value.agents === undefined) return `"${path}" must include at least one setting`
+  const agentsProblem = checkCliAgents(value.agents, `${path}.agents`)
+  if (agentsProblem) return agentsProblem
+  const agents = value.agents as Partial<CliAgentsSettings>
+  if (agents.enabled === undefined) {
+    return `"${path}.agents" must include at least one setting`
+  }
+  return { agents: { enabled: agents.enabled } }
 }
 
 function checkMcp(value: unknown, path: string): NonNullable<SettingsPatch['mcp']> | string {
@@ -2324,12 +2520,22 @@ export function validateSettingsPatch(raw: unknown): SettingsPatch {
       const mcp = checkMcp(value, 'mcp')
       if (typeof mcp === 'string') problems.push(mcp)
       else checked.mcp = mcp
+    } else if (section === 'cli') {
+      const cli = checkCli(value, 'cli')
+      if (typeof cli === 'string') problems.push(cli)
+      else checked.cli = cli
     } else if (section === 'marketplace') {
       const marketplace = checkMarketplace(value, 'marketplace')
       if (typeof marketplace === 'string') problems.push(marketplace)
       else checked.marketplace = marketplace
     } else if (section === 'disabledAgents') {
       const problem = checkAgentIds(value, 'disabledAgents')
+      if (problem) problems.push(problem)
+    } else if (section === 'agentOrder') {
+      const problem = checkAgentIds(value, 'agentOrder')
+      if (problem) problems.push(problem)
+    } else if (section === 'hostWorkspaces') {
+      const problem = validateHostWorkspaces(value, 'hostWorkspaces')
       if (problem) problems.push(problem)
     } else if (section === 'startModes') {
       const problem = checkStartModes(value, 'startModes')
@@ -2569,6 +2775,16 @@ export function mergeSettings(
     next.mcp = { kettu }
     cloned.add('mcp')
   }
+  if (patch.cli?.agents) {
+    const baseCliAgents = resolveCliAgentsSettings(current.cli?.agents)
+    next.cli = {
+      agents: {
+        ...baseCliAgents,
+        ...patch.cli.agents,
+      },
+    }
+    cloned.add('cli')
+  }
   if (patch.marketplace?.mcp) {
     const marketplace = edit('marketplace')
     const whole = structuredClone(patch.marketplace.mcp)
@@ -2610,6 +2826,14 @@ export function mergeSettings(
   if (patch.disabledAgents) {
     next.disabledAgents = [...patch.disabledAgents]
     cloned.add('disabledAgents')
+  }
+  if (patch.agentOrder) {
+    next.agentOrder = [...patch.agentOrder]
+    cloned.add('agentOrder')
+  }
+  if (patch.hostWorkspaces !== undefined) {
+    next.hostWorkspaces = sanitizeHostWorkspaces(patch.hostWorkspaces)
+    cloned.add('hostWorkspaces')
   }
   if (patch.startModes) {
     const startModes = edit('startModes')
@@ -2861,6 +3085,7 @@ export function withFirstStart(current: SettingsFile, found: unknown): SettingsF
     (id) =>
       wanted.has(id) &&
       !AUTO_AGENT_HARNESSES.includes(id) &&
+      !isRetiredHarness(id) &&
       next.agents[id]?.enabled === undefined,
   )
   for (const id of added) next.agents[id] = { ...next.agents[id], enabled: true }
@@ -2941,6 +3166,7 @@ export function withMovedAgent(
     if (item.agents !== 'all') item.agents = item.agents.filter((id) => id !== agentId)
   }
   next.disabledAgents = next.disabledAgents.filter((id) => id !== agentId)
+  next.agentOrder = next.agentOrder.filter((id) => id !== agentId)
   delete next.agentProxies[agentId]
   delete next.startModes[agentId]
   if (next.general.defaultAgent === agentId) next.general.defaultAgent = null
@@ -3177,12 +3403,24 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
     if (!isRecord(raw.mcp)) problems.push('"mcp" must be an object')
     else settings.mcp = readMcp(raw.mcp)
   }
+  if (raw.cli !== undefined) {
+    if (!isRecord(raw.cli)) problems.push('"cli" must be an object')
+    else settings.cli = readCli(raw.cli)
+  }
   if (raw.marketplace !== undefined) {
     settings.marketplace = readMarketplace(raw.marketplace, problems)
   }
   if (raw.disabledAgents !== undefined) {
     if (!Array.isArray(raw.disabledAgents)) problems.push('"disabledAgents" must be an array')
     else settings.disabledAgents = readAgentIds(raw.disabledAgents)
+  }
+  if (raw.agentOrder !== undefined) {
+    if (!Array.isArray(raw.agentOrder)) problems.push('"agentOrder" must be an array')
+    else settings.agentOrder = readAgentIds(raw.agentOrder)
+  }
+  if (raw.hostWorkspaces !== undefined) {
+    if (!Array.isArray(raw.hostWorkspaces)) problems.push('"hostWorkspaces" must be an array')
+    else settings.hostWorkspaces = sanitizeHostWorkspaces(raw.hostWorkspaces)
   }
   if (raw.startModes !== undefined) settings.startModes = readStartModes(raw.startModes, problems)
   if (raw.remote !== undefined) {
@@ -3566,6 +3804,16 @@ function readExternalMcp(raw: unknown): ExternalMcpSettings {
   }
 }
 
+function readCli(raw: Record<string, unknown>): CliSettings {
+  const agents = isRecord(raw.agents) ? raw.agents : {}
+  return {
+    agents: {
+      enabled:
+        typeof agents.enabled === 'boolean' ? agents.enabled : DEFAULT_CLI_AGENTS_SETTINGS.enabled,
+    },
+  }
+}
+
 function readMcp(raw: Record<string, unknown>): SettingsFile['mcp'] {
   const kettu = isRecord(raw.kettu) ? raw.kettu : {}
   const off = readAgentIds(Array.isArray(kettu.off) ? kettu.off : [])
@@ -3680,12 +3928,14 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     agentInstall: structuredClone(settings.agentInstall),
     addedAgents: structuredClone(settings.addedAgents),
     disabledAgents: [...settings.disabledAgents],
+    agentOrder: [...settings.agentOrder],
     proxy: structuredClone(settings.proxy),
     ownRelayUrl: enabledOwnUrls[0] ?? null,
     ownRelayUrls: enabledOwnUrls,
     agentProxies: structuredClone(settings.agentProxies),
     git: { ...settings.git },
     mcp: structuredClone(settings.mcp),
+    cli: resolveCliSettings(settings.cli ?? DEFAULT_CLI_SETTINGS),
     marketplace: structuredClone(settings.marketplace),
     startModes: { ...settings.startModes },
     idleSessions: { ...settings.idleSessions },
@@ -3695,6 +3945,8 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     usage: {
       fromComputer: settings.usage.fromComputer,
       limits: settings.usage.limits,
+      disabledLogAgents: [...(settings.usage.disabledLogAgents ?? [])],
+      customLogPaths: structuredClone(settings.usage.customLogPaths ?? {}),
     },
     sessionTitles: settings.general.sessionTitles,
     promptSuggestions: settings.general.promptSuggestions,
@@ -3713,10 +3965,12 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     sessionTitleConstraints: settings.general.sessionTitleConstraints,
     thinkingTranslationModel: structuredClone(settings.general.thinkingTranslationModel),
     scratchRoot: settings.general.scratchRoot,
+    scratchSessionSubdirs: settings.general.scratchSessionSubdirs,
     terminalShellPath: settings.terminal.shellPath ?? null,
     defaultAgent: settings.general.defaultAgent,
     computerUse: structuredClone(settings.computerUse),
     downloadService: settings.cloud.enabled && settings.updates.source === 'auto',
+    marketplaceCatalog: marketplaceCatalogEnabled(settings.cloud),
     autoUpdateSafeExtensions: settings.updates.autoUpdateSafeExtensions !== false,
   }
 }
@@ -3740,10 +3994,12 @@ const HOST_SECTIONS: ReadonlySet<SettingsSection> = new Set([
   'agents',
   'addedAgents',
   'disabledAgents',
+  'agentOrder',
   'proxy',
   'agentProxies',
   'git',
   'mcp',
+  'cli',
   'marketplace',
   'startModes',
   'idleSessions',

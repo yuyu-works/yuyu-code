@@ -426,7 +426,7 @@ export interface AccountApiOptions {
 }
 
 export class AccountApi {
-  private readonly refreshTimeoutMs: number
+  readonly refreshTimeoutMs: number
 
   constructor(
     readonly base: string,

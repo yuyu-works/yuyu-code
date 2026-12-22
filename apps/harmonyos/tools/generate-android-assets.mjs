@@ -13,7 +13,7 @@ const ICONS = ['Back', 'Check', 'CheckCircle', 'ChevronDown', 'ChevronRight', 'C
   'Sessions', 'Bot', 'Artifacts', 'Usage', 'Plus', 'Edit', 'Layers', 'ChevronUp', 'Overview', 'Search', 'User',
   'Folder', 'Branch', 'Chat', 'Stop', 'Filter', 'Phone', 'Bell', 'Appearance', 'Apps', 'Database', 'Relay',
   'Bug', 'Help', 'Sparkles', 'Download', 'Info', 'Computer', 'Github', 'Star', 'StarFill', 'Marketplace', 'Routines',
-  'Settings', 'Alert', 'Pin', 'More', 'Activity', 'Copy', 'Doc', 'Refresh', 'Shield', 'Eye', 'Bolt', 'Sliders', 'XCircle', 'FolderOpen']
+  'Settings', 'Alert', 'Pin', 'More', 'Activity', 'Copy', 'Doc', 'Refresh', 'Shield', 'Eye', 'Bolt', 'Sliders', 'XCircle', 'FolderOpen', 'ScreenRotate']
 const iconsSrc = readFileSync(join(theme, 'YuyuIcons.kt'), 'utf8').split(String.fromCharCode(13)).join('')
 const out = []
 const keys = []

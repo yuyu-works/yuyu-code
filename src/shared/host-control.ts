@@ -53,6 +53,9 @@ import type {
   SshAddress,
   SshManageAction,
   SshManageResult,
+  WslManageAction,
+  WslManageResult,
+  WslStartupMode,
 } from './remote/hosts'
 import type { PushPrimaryDeliverable } from './remote/push'
 import type { ConfigSyncDomain, SyncKeyHandoffEnvelope } from './config-sync'
@@ -86,6 +89,7 @@ import type {
   SettingsPatch,
   TerminalSettings,
 } from './settings'
+import type { ArchivedBotWorkPruneOptions, ArchivedBotWorkPruneSummary } from './storage-cleanup'
 import type { ThemeGithubSource, ThemeInstallResult, ThemeMarketplaceInstallResult } from './themes'
 import type { LiveQuickOptions } from './remote/push'
 import type { AgentId, HarnessId } from './thread'
@@ -284,6 +288,8 @@ export type MainToHost =
   | { type: 'browser-result'; callId: number; result?: unknown; error?: unknown }
   // The answer to a host:device-call, from the device host.
   | { type: 'device-result'; callId: number; answer: DeviceCallAnswer }
+  // Asks the agent host which persisted device lease holders are archived, deleted, or ended.
+  | { type: 'host:reconcile-device-leases'; requestId: number; sessionIds: string[] }
   // The answer to a host:terminal-call, from the terminal host.
   | { type: 'terminal-result'; callId: number; answer: TerminalCallAnswer }
   // The host's Kettu account while it is signed in with Kettu's services on, which lists the
@@ -406,6 +412,12 @@ export type MainToHost =
   | { type: 'file-access-reopen-result'; callId: number; ok: boolean; error?: string }
   // Ask agent-host to safely rebuild and compact the derived search index online (threads.db stays read-only).
   | { type: 'host:storage-rebuild-search-request'; requestId: number }
+  // Ask agent-host to prune expired archived bot_work sessions beyond the retention window.
+  | {
+      type: 'host:storage-prune-bot-work-request'
+      requestId: number
+      options?: ArchivedBotWorkPruneOptions
+    }
   | { type: 'host:shutdown' }
 
 /**
@@ -456,7 +468,7 @@ export interface HostThemeInstallFile {
 }
 
 export type ThemeCall =
-  | { kind: 'list' }
+  | { kind: 'list'; force?: boolean }
   | { kind: 'installMarketplace'; listingId: string; use: boolean }
   | {
       kind: 'installGithub'
@@ -465,7 +477,7 @@ export type ThemeCall =
       use: boolean
     }
   | { kind: 'installLocal'; path: string; use: boolean }
-  | { kind: 'path'; id: string }
+  | { kind: 'path'; id: string; force?: boolean }
   | { kind: 'remove'; id: string }
 
 export type ThemeCallResult =
@@ -762,6 +774,8 @@ export type HostToMain =
   | { type: 'host:browser-ask-answer'; sessionId: string; outcome: ControlOutcome }
   // An agent's device tool call for the device host; answered by device-result.
   | { type: 'host:device-call'; callId: number; call: DeviceCall }
+  // Answers host:reconcile-device-leases with ended/orphaned session IDs.
+  | { type: 'host:device-leases-reconciled'; requestId: number; endedSessionIds: string[] }
   // Cross-computer Bot bridge calls routed through main's HostSessions; answered via bot-remote-result.
   | { type: 'host:bot-remote-call'; callId: number; call: BotRemoteCall }
   // Whether local Bots currently need remote host/session events forwarded from main.
@@ -785,6 +799,8 @@ export type HostToMain =
   | { type: 'host:reveal-path'; callId: number; path: string; isDirectory: boolean }
   // 请求主进程在宿主机系统默认浏览器中打开受信任的 http(s) 登录链接；由 open-browser-result 应答。
   | { type: 'host:open-browser'; callId: number; url: string }
+  // Ask main to bring the desktop window back to the foreground after a browser OAuth callback settles.
+  | { type: 'host:focus-window' }
   // Ask main or the daemon to resolve the OS system proxy for an http(s) URL; answered by proxy-result.
   | { type: 'host:resolve-proxy'; callId: number; url: string }
   // Ask main or the daemon for the installed protocol converter, downloading it first when missing;
@@ -879,6 +895,14 @@ export type HostToMain =
   | { type: 'host:sync-backend-result'; requestId: number; answer: PluginSyncBackendAnswer }
   // Answer to host:storage-rebuild-search-request after the thread workers finish rebuilding search.db.
   | { type: 'host:storage-rebuild-search'; requestId: number; ok: boolean; error?: string }
+  // Answer to host:storage-prune-bot-work-request after agent-host finishes pruning expired archived bot_work history.
+  | {
+      type: 'host:storage-prune-bot-work'
+      requestId: number
+      ok: boolean
+      summary?: ArchivedBotWorkPruneSummary
+      error?: string
+    }
   // agent-host 向主进程发起插件远程数据原语调用（`remote.*`），由 plugin-remote-result 应答。
   | { type: 'host:plugin-remote-call'; callId: number; pluginId: string; call: PluginRemoteCall }
   // 插件被禁用或卸载时，通知主进程关闭该插件在 remote-host 中残留的全部端口隧道。
@@ -927,7 +951,7 @@ export type MainToTerminalHost =
       socketPath?: string
     }
   // The port travels in the transfer list; `device` names the paired device it serves, if any.
-  | { type: 'terminal-host:connect'; windowId: number; device?: PortDevice }
+  | { type: 'terminal-host:connect'; windowId: number; device?: PortDevice; devicePortId?: number }
   | { type: 'terminal-host:settings'; settings: TerminalSettings }
   | { type: 'terminal-host:proxy'; proxy: ProxySettings }
   | { type: 'terminal-host:locale'; locale: Locale }
@@ -946,6 +970,7 @@ export type TerminalHostToMain =
   | { type: 'terminal-host:busy'; requestId: number; terminals: BusyTerminal[] }
   | { type: 'terminal-host:answer'; callId: number; answer: TerminalCallAnswer }
   | { type: 'terminal-host:handed-back'; sessionId: string; durationMs: number }
+  | { type: 'terminal-host:device-port-closed'; devicePortId: number }
   | { type: 'terminal-host:stopped' }
 
 export type MainToDeviceHost =
@@ -965,14 +990,20 @@ export type MainToDeviceHost =
       windowsVisible?: boolean
       // Under Node.js, the local socket the host takes its ports on; the desktop app hands them over.
       socketPath?: string
+      /** Sessions that ended while the device host was offline before this startup. */
+      endedSessionIds?: string[]
+      /** When true, the host asks main/daemon to reconcile persisted lease holders on startup. */
+      reconcileLeases?: boolean
     }
   // The port travels in the transfer list; `device` names the paired device it serves, if any.
-  | { type: 'device-host:connect'; windowId: number; device?: PortDevice }
+  | { type: 'device-host:connect'; windowId: number; device?: PortDevice; devicePortId?: number }
   | { type: 'device-host:allow-devices'; allowed: boolean }
   // Every desktop window was hidden or minimized, or one shows again.
   | { type: 'device-host:windows-visible'; visible: boolean }
   | { type: 'device-host:locale'; locale: Locale }
   | { type: 'device-host:sessions-ended'; sessionIds: string[] }
+  /** Answers device-host:reconcile-leases with the subset of ended/orphaned session IDs. */
+  | { type: 'device-host:reconcile-leases-result'; requestId: number; endedSessionIds: string[] }
   /** An agent's device tool call, which the agent host sent its parent. */
   | { type: 'device-host:call'; callId: number; call: DeviceCall }
   /** The turn of a session whose agent used devices ended; null: every turn, as the host stopped. */
@@ -982,8 +1013,11 @@ export type MainToDeviceHost =
 export type DeviceHostToMain =
   | { type: 'device-host:ready' }
   | { type: 'device-host:answer'; callId: number; answer: DeviceCallAnswer }
+  /** Asks main/daemon which persisted lease holders are archived, deleted, or disconnected. */
+  | { type: 'device-host:reconcile-leases'; requestId: number; sessionIds: string[] }
   /** The user handed a device back to the turn of `sessionId` after holding it for `durationMs`. */
   | { type: 'device-host:handed-back'; sessionId: string; durationMs: number }
+  | { type: 'device-host:device-port-closed'; devicePortId: number }
   | { type: 'device-host:stopped' }
 
 export type RemoteHostStopReason = 'remote_off' | 'stopping'
@@ -1263,6 +1297,14 @@ export type MainToRemoteHost =
   // Adds the machine at an SSH address, the same way, and is closed as a pairing is; several
   // run at once under their own ids.
   | { type: 'remote-host:add-ssh-host'; pairId: number; address: SshAddress; model: string }
+  // Adds or links a local WSL 2 distribution on Windows, reporting progress via host-pairing.
+  | {
+      type: 'remote-host:add-wsl-host'
+      pairId: number
+      distro: string
+      startup: WslStartupMode
+      model: string
+    }
   // Add host closed: the pairing connection ends, unless it was added.
   | { type: 'remote-host:pair-host-close'; pairId: number }
   // Renames this computer on a host it is connected to; the host's `renamed` answers.
@@ -1280,6 +1322,8 @@ export type MainToRemoteHost =
   // An action of the page of a host added over SSH, run there over SSH; answered by
   // remote-host:ssh-managed under the same id.
   | { type: 'remote-host:manage-ssh'; requestId: number; id: string; action: SshManageAction }
+  // An action on a local WSL 2 host on Windows; answered by remote-host:wsl-managed.
+  | { type: 'remote-host:manage-wsl'; requestId: number; id: string; action: WslManageAction }
   // A port on this computer's loopback that reaches a dev server on a host, for the page of the
   // host's session; answered by remote-host:forwarding under the same id.
   | {
@@ -1645,6 +1689,9 @@ export type RemoteHostToMain =
   // The port remote-host:forward listens on, null when the host's session or the port is not there.
   | { type: 'remote-host:forwarding'; requestId: number; port: number | null }
   | { type: 'remote-host:ssh-managed'; requestId: number; result: SshManageResult }
+  | { type: 'remote-host:wsl-managed'; requestId: number; result: WslManageResult }
+  /** Reports spawned/exited wsl.exe child PIDs so Main can reap orphans on utility process crash. */
+  | { type: 'remote-host:wsl-pid'; pid: number; alive: boolean }
   // A call an owner's device makes of the host beyond its sessions; answered by
   // remote-host:admin-result.
   | {
