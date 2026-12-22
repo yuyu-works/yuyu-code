@@ -88,6 +88,8 @@ export const YUYU_STRINGS: Strings = {
       // Yuyu Code downloads no program of Kettu's to run; see WORKBENCH_MIGRATION.
       'migration.helperNotTrusted':
         'Yuyu Code does not download a migration helper. You can still import a migration folder or a Bot export (.zip).',
+      'migration.helperAddressNotHttps':
+        'The migration helper can only be downloaded from an https address.',
       'plugins.kettuVersion':
         'it needs Kettu {{range}}, and this app is built on Kettu {{version}}.',
       'detect.cliFailed': '{{agent}} found {{path}}, but it does not work: {{reason}}',
@@ -334,6 +336,7 @@ export const YUYU_STRINGS: Strings = {
     host: {
       'migration.helperNotTrusted':
         '鱼鱼 Code 不下载迁移脚本。你仍可以导入标准迁移文件夹或 Bot 导出包（.zip）。',
+      'migration.helperAddressNotHttps': '迁移脚本只能从 https 地址下载。',
       'plugins.kettuVersion': '它需要 Kettu {{range}}，这个应用基于 Kettu {{version}}。',
       'detect.cliFailed': '{{agent}} 找到了 {{path}}，但它无法正常运行：{{reason}}',
       'modelProviders.keyUnconfirmed':

@@ -124,7 +124,11 @@ const EMPTY_PLAN_SCRIPT = sampleMigratorScript(`() => ({
 })`)
 
 describe('pinned migration helper (#8700)', () => {
-  async function setup(options: {
+  // yuyu: no release address is built in, so these tests give one.
+  async function setup({
+    releaseBaseUrl = 'https://example.test/releases',
+    ...options
+  }: {
     served: string
     pinned: PinnedMigrator
     releaseBaseUrl?: string
@@ -141,7 +145,7 @@ describe('pinned migration helper (#8700)', () => {
       nodeRuntime: { command: process.execPath, env: {} },
       platform: process.platform as 'darwin' | 'linux' | 'win32',
       pinned: options.pinned,
-      ...(options.releaseBaseUrl ? { releaseBaseUrl: options.releaseBaseUrl } : {}),
+      releaseBaseUrl,
       fetchImpl,
     })
     return { cacheDir, fetchImpl, runner }
@@ -162,7 +166,7 @@ describe('pinned migration helper (#8700)', () => {
 
     await expect(
       runner.scan({ scanId: 's', source: 'orca', onProgress: (event) => progress.push(event) }),
-    ).rejects.toThrow(/no trusted checksum/)
+    ).rejects.toThrow(/does not download a migration helper/)
     expect(fetchImpl).not.toHaveBeenCalled()
     expect(progress).toEqual([])
     await expect(stat(sentinel)).rejects.toThrow()
@@ -210,13 +214,13 @@ describe('pinned migration helper (#8700)', () => {
     await expect(stat(sentinel)).rejects.toThrow()
   })
 
-  it('refuses an http address, also from KETTU_MIGRATE_BASE_URL, except on localhost', async () => {
+  it('refuses an http address except on localhost', async () => {
     const pinned = pinnedTo(EMPTY_PLAN_SCRIPT)
-    const scanFrom = async (releaseBaseUrl?: string) => {
+    const scanFrom = async (releaseBaseUrl: string) => {
       const { runner, fetchImpl } = await setup({
         served: EMPTY_PLAN_SCRIPT,
         pinned,
-        ...(releaseBaseUrl ? { releaseBaseUrl } : {}),
+        releaseBaseUrl,
       })
       return { fetchImpl, scan: runner.scan({ scanId: 's', source: 'orca' }) }
     }
@@ -227,30 +231,23 @@ describe('pinned migration helper (#8700)', () => {
       'file:///tmp/releases',
       'not an address',
     ]) {
-      const option = await scanFrom(address)
-      await expect(option.scan).rejects.toThrow(/https address/)
-      expect(option.fetchImpl).not.toHaveBeenCalled()
-
-      vi.stubEnv('KETTU_MIGRATE_BASE_URL', address)
-      const override = await scanFrom()
-      await expect(override.scan).rejects.toThrow(/https address/)
-      expect(override.fetchImpl).not.toHaveBeenCalled()
-      vi.unstubAllEnvs()
+      const { scan, fetchImpl } = await scanFrom(address)
+      await expect(scan).rejects.toThrow(/https address/)
+      expect(fetchImpl).not.toHaveBeenCalled()
     }
 
-    vi.stubEnv('KETTU_MIGRATE_BASE_URL', 'http://localhost:8787/releases')
-    await expect((await scanFrom()).scan).resolves.toMatchObject({ fromCache: false })
-    await expect((await scanFrom('http://127.0.0.1:8787/releases')).scan).resolves.toMatchObject({
-      fromCache: false,
-    })
+    for (const address of ['http://localhost:8787/releases', 'http://127.0.0.1:8787/releases']) {
+      await expect((await scanFrom(address)).scan).resolves.toMatchObject({ fromCache: false })
+    }
   })
 
-  // yuyu: no release address is built in, since the app runs no program of Kettu's.
-  it('downloads nothing without an address', async () => {
-    vi.stubEnv('KETTU_MIGRATE_BASE_URL', '')
+  // yuyu: the app runs no program of Kettu's, whatever its environment says.
+  it('downloads nothing without an address of its own', async () => {
+    vi.stubEnv('KETTU_MIGRATE_BASE_URL', 'https://example.test/releases')
     const { runner, fetchImpl } = await setup({
       served: EMPTY_PLAN_SCRIPT,
       pinned: pinnedTo(EMPTY_PLAN_SCRIPT),
+      releaseBaseUrl: '',
     })
     await expect(runner.scan({ scanId: 's', source: 'orca' })).rejects.toThrow(/https address/)
     expect(fetchImpl).not.toHaveBeenCalled()

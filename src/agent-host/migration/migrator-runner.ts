@@ -87,7 +87,7 @@ export interface MigratorRunnerOptions {
   homeDir?: string
   /** Returns proxy-aware environment variables for downloads. */
   getEnv?: () => Env
-  /** Base URL for `manifest.json` and `kettu-migrate.mjs` (overridable via `KETTU_MIGRATE_BASE_URL`). */
+  /** Base URL for `manifest.json` and `kettu-migrate.mjs`. */
   releaseBaseUrl?: string
   /** The helper to run, `PINNED_MIGRATOR` by default; tests pass their own. */
   pinned?: PinnedMigrator
@@ -234,11 +234,8 @@ export class MigratorRunner {
 
   /** The folder the helper is downloaded from: https, or http from this computer for tests. */
   private releaseBaseUrl(): string {
-    const envOverride = process.env.KETTU_MIGRATE_BASE_URL?.trim()
-    const raw =
-      this.options.releaseBaseUrl?.trim() ||
-      envOverride ||
-      `${MIGRATOR_RELEASES_URL}/${this.pinned.tag}`
+    // yuyu: KETTU_MIGRATE_BASE_URL is not read; no variable may name a program for the app to run.
+    const raw = this.options.releaseBaseUrl?.trim() || `${MIGRATOR_RELEASES_URL}/${this.pinned.tag}`
     const url = URL.canParse(raw) ? new URL(raw) : null
     const allowed =
       url?.protocol === 'https:' || (url?.protocol === 'http:' && isLoopbackHost(url.hostname))
