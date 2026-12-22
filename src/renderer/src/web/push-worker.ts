@@ -3,7 +3,9 @@
 // a click hands what the notification names to a page of the client, opening one if none is.
 
 import type { AppCommand } from '@shared/ipc'
+import { isLocale, matchLocale } from '@shared/locale'
 import { openWebPush, type WebPushContent } from '@shared/remote/web-push'
+import { alertText } from '@shared/template-text'
 import { keepClick, loadPushRecord, type PushClick } from './push-store'
 
 // The DOM library has no service worker types, and the WebWorker one clashes with it; these are
@@ -65,8 +67,10 @@ async function show(worker: PushWorkerScope, event: PushEvent): Promise<void> {
     host: content.host,
     command: commandOf(content),
   }
-  await worker.registration.showNotification(content.title ?? content.hostName, {
-    ...(content.title && content.body ? { body: content.body } : {}),
+  const locale = isLocale(record.locale) ? record.locale : matchLocale(navigator.languages)
+  const { title, body } = alertText(content, locale)
+  await worker.registration.showNotification(title ?? content.hostName, {
+    ...(title && body ? { body } : {}),
     tag: content.tag,
     data: click,
     silent: !record.sound,
