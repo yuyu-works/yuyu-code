@@ -776,6 +776,17 @@ describe('after a run', () => {
     expect([last(ann).phase, task.status]).toEqual(['failed', 'failed'])
   })
 
+  it('is told to the server although it cannot be written down', async () => {
+    const task = await given()
+    const ann = desk()
+    await begun(ann, task)
+    rmSync(join(ann.dir, 'task-runs'), { recursive: true })
+    writeFileSync(join(ann.dir, 'task-runs'), 'in the way')
+    ann.host.end('completed')
+    await world.clock.until(() => last(ann).stopConfirmed)
+    expect([task.status, turns.size]).toEqual(['pending_publish', 0])
+  })
+
   it('sends the same report until it is answered', async () => {
     const task = await given()
     const ann = desk()

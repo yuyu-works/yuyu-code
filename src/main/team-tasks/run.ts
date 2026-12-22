@@ -316,7 +316,7 @@ export class TaskRun {
   }
 
   private async finish(how: End): Promise<void> {
-    const { stored, gone } = this.options
+    const { stored, gone, log } = this.options
     this.keeper.close()
     if (how.by !== 'itself') {
       stored.stopReason = how.reason
@@ -325,7 +325,8 @@ export class TaskRun {
     const empty = await this.kill(stored.stopReason ?? 'over')
     stored.endedAt = this.options.now()
     this.phase(how.by !== 'itself' ? 'stopped' : how.failed ? 'failed' : 'finished')
-    await this.save()
+    // A full disk, which the run may have filled, is no reason not to say that it is over.
+    await this.save().catch((error: unknown) => log.error('The end of a run was not saved', error))
     if (empty) gone()
     this.emptied.resolve(empty)
     // Without a word the lease runs out, and a lead is told that the run may still go on.
