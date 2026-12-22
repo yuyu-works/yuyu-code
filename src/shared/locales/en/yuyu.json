@@ -1264,5 +1264,22 @@
       "scopeOverviewSkipped_one": "{{count}} Bot excluded (private or auto-route off)",
       "scopeOverviewSkipped_other": "{{count}} Bots excluded (private or auto-route off)"
     }
+  },
+  "topLevel": {
+    "move": "Move to top level",
+    "moveSubSessions": "Move sub-sessions to top level",
+    "moved": "Moved “{{title}}” to the top level",
+    "movedMany_one": "Moved {{count}} session to the top level",
+    "movedMany_other": "Moved {{count}} sessions to the top level",
+    "movedSome": "Moved {{done}} of {{total}} sessions to the top level. {{error}}",
+    "cannotMove": "This session can’t be moved to the top level",
+    "closing": "This session or its parent is being archived or deleted",
+    "parentGone": "Its former parent was archived or deleted, so it stays at the top level",
+    "hasSubSessions": "It has sub-sessions of its own now, so it stays at the top level",
+    "setting": {
+      "name": "Show at top level",
+      "description": "New sessions agents start appear on their own at the top level, not under the session that started them. Ones already started stay where they are.",
+      "keywords": "top level sub-session parent nested indent own list sidebar"
+    }
   }
 }

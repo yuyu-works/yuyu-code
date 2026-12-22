@@ -2774,6 +2774,17 @@ const ENTRIES = {
     kind: 'info',
     on: () => false,
   },
+  'agents.started-top-level': {
+    section: 'agents',
+    row: 'started-top-level',
+    group: 'agents.started.group',
+    name: 'yuyu:topLevel.setting.name',
+    description: 'yuyu:topLevel.setting.description',
+    keywords: 'yuyu:topLevel.setting.keywords',
+    part: 'host',
+    access: 'change',
+    ...flag('startedSessions', 'topLevel', (file) => file.startedSessions.topLevel),
+  },
   'agents.started-working': {
     section: 'agents',
     row: 'started-working',

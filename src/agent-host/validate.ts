@@ -5589,6 +5589,10 @@ export function createValidators(
       const o = fields(params)
       return { sessionId: sessionId(o), settled: flag(o, 'settled') }
     },
+    'sessions.setTopLevel': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), topLevel: flag(o, 'topLevel') }
+    },
     'sessions.archive': (params) => {
       const o = fields(params)
       const subSessions = optionalFlag(o, 'subSessions')

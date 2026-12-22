@@ -37,6 +37,8 @@ export type SessionMenuItem =
   | 'forkSame'
   | 'newInWorktree'
   | 'newSubSession'
+  | 'moveToTopLevel'
+  | 'moveSubSessionsToTopLevel'
   | 'subagents'
   | 'openInSplit'
   | 'pullRequest'
@@ -138,6 +140,10 @@ export interface SessionMenuContext {
   newInWorktree?: boolean
   /** Its host supports manually settling/unsettling sessions. */
   canSettle?: boolean
+  /** It may leave its parent for the top level. */
+  canMoveToTopLevel?: boolean
+  /** It has sub-sessions that may. */
+  canMoveSubSessions?: boolean
   /** Its worktree can be removed now. */
   removeWorktree?: boolean
   /** Its row's badge lists sub-agents, which the menu lists too. */
@@ -181,6 +187,8 @@ export function sessionMenuGroups(
     worktree = false,
     newInWorktree = false,
     canSettle = false,
+    canMoveToTopLevel = false,
+    canMoveSubSessions = false,
     removeWorktree = false,
     subagents = false,
     leave = false,
@@ -323,6 +331,8 @@ export function sessionMenuGroups(
             ...forks,
             ...newInWorktreeItems,
             ...newSubSession,
+            ...(canMoveToTopLevel ? (['moveToTopLevel'] as const) : []),
+            ...(canMoveSubSessions ? (['moveSubSessionsToTopLevel'] as const) : []),
             ...(subagents ? (['subagents'] as const) : []),
           ],
           [
@@ -357,6 +367,7 @@ export type MultiSessionMenuItem =
   | 'pinProject'
   | 'pinGlobal'
   | 'unpin'
+  | 'moveToTopLevel'
   | 'settle'
   | 'unsettle'
   | 'archive'
@@ -386,6 +397,7 @@ export function multiSessionMenuGroups(
   inFront: (index: number) => boolean = () => false,
   isActiveBotWork?: (index: number) => boolean,
   canSettleHost?: (index: number) => boolean,
+  canMoveToTopLevel: (index: number) => boolean = () => false,
 ): MultiSessionMenuItem[][] {
   const every = (test: (s: (typeof summaries)[number], index: number) => boolean) =>
     summaries.length > 0 && summaries.every(test)
@@ -444,6 +456,7 @@ export function multiSessionMenuGroups(
         : []
   const groups: MultiSessionMenuItem[][] = [
     own ? [...reading, ...pinning] : [],
+    every((_, index) => canMoveToTopLevel(index)) ? ['moveToTopLevel'] : [],
     [
       ...(running ? (['stop'] as const) : []),
       ...settleItems,
