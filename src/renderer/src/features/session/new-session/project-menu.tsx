@@ -390,8 +390,12 @@ export function ProjectMenu({
             {t('newSession.hostNotConnected', { host: hostName(host) })}
           </p>
         )}
-        {/* A column that shrinks to the popup's height: the project and Bot lists take what is left. */}
-        <ComboboxList className="flex min-h-0 max-h-none flex-col overflow-y-visible">
+        {/*
+          A column that shrinks to the popup's height. The project and Bot lists take what is left,
+          each keeping a row in sight; their groups add no box, so one list's floor holds against
+          the others'. With no room even for those rows, the whole column scrolls.
+        */}
+        <ComboboxList className="flex min-h-0 max-h-none flex-col overflow-x-hidden">
           {(group: ProjectGroup, index: number) =>
             group.value === 'none' ? (
               <ComboboxGroup key={group.value} items={group.items}>
@@ -413,20 +417,16 @@ export function ProjectMenu({
                 showSeparator={index > 0}
               />
             ) : group.value === 'pinned' || group.value === 'recent' ? (
-              <ComboboxGroup
-                key={group.value}
-                items={group.items}
-                className="flex min-h-0 flex-col"
-              >
+              <ComboboxGroup key={group.value} items={group.items} className="contents">
                 {index > 0 && <ComboboxSeparator className="shrink-0" />}
                 <ComboboxLabel className="shrink-0">
                   {t(group.value === 'pinned' ? 'newSession.pinned' : 'newSession.recent')}
                 </ComboboxLabel>
                 {/* Only the projects scroll, leaving room for the search field and Open project… */}
-                <div className="relative -mx-1.5 flex min-h-0 flex-col scroll-fade-y-overlay [--scroll-fade-bg:var(--popover)]">
+                <div className="relative -mx-1.5 flex min-h-row flex-col scroll-fade-y-overlay [--scroll-fade-bg:var(--popover)]">
                   <div
                     className={cn(
-                      'relative overflow-y-auto overscroll-contain px-1.5 [scroll-timeline:--scroll-fade-y_y]',
+                      'relative overflow-y-auto px-1.5 [scroll-timeline:--scroll-fade-y_y]',
                       group.value === 'pinned' ? 'max-h-56' : 'max-h-72',
                     )}
                   >
@@ -463,15 +463,11 @@ export function ProjectMenu({
                 </div>
               </ComboboxGroup>
             ) : group.value === 'bots' ? (
-              <ComboboxGroup
-                key={group.value}
-                items={group.items}
-                className="flex min-h-0 flex-col"
-              >
+              <ComboboxGroup key={group.value} items={group.items} className="contents">
                 {index > 0 && <ComboboxSeparator className="shrink-0" />}
                 <ComboboxLabel className="shrink-0">{t('newSession.botsGroup')}</ComboboxLabel>
-                <div className="relative -mx-1.5 flex min-h-0 flex-col scroll-fade-y-overlay [--scroll-fade-bg:var(--popover)]">
-                  <div className="relative max-h-56 overflow-y-auto overscroll-contain px-1.5 [scroll-timeline:--scroll-fade-y_y]">
+                <div className="relative -mx-1.5 flex min-h-row flex-col scroll-fade-y-overlay [--scroll-fade-bg:var(--popover)]">
+                  <div className="relative max-h-56 overflow-y-auto px-1.5 [scroll-timeline:--scroll-fade-y_y]">
                     <ComboboxCollection>
                       {(value: string) => {
                         if (value === MORE_BOTS) {
@@ -613,7 +609,7 @@ function HostProjects({
   const away = isAway(host?.connection ?? null)
   const name = group.hostId === null ? t('newSession.thisComputer') : (host?.name ?? '')
   return (
-    <ComboboxGroup items={group.items} className="flex min-h-0 flex-col">
+    <ComboboxGroup items={group.items} className="contents">
       {showSeparator && <ComboboxSeparator className="shrink-0" />}
       <ComboboxLabel className="flex shrink-0 items-center gap-1.5">
         {group.hostId === null ? (
@@ -625,8 +621,8 @@ function HostProjects({
         {away && <span className="shrink-0">{t('newSession.hostOffline')}</span>}
       </ComboboxLabel>
       {/* Only the projects scroll, a host's at a time. */}
-      <div className="relative -mx-1.5 flex min-h-0 flex-col scroll-fade-y-overlay [--scroll-fade-bg:var(--popover)]">
-        <div className="relative max-h-56 overflow-y-auto overscroll-contain px-1.5 [scroll-timeline:--scroll-fade-y_y]">
+      <div className="relative -mx-1.5 flex min-h-row flex-col scroll-fade-y-overlay [--scroll-fade-bg:var(--popover)]">
+        <div className="relative max-h-56 overflow-y-auto px-1.5 [scroll-timeline:--scroll-fade-y_y]">
           <ComboboxCollection>
             {(path: string) => {
               const p = byPath.get(path)
