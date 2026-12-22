@@ -2363,4 +2363,29 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       restarted: online,
     })
   })
+
+  it('3 does not pause the team when I paste the code of my other device', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const first = await makeManager(secondDevDir, ownerId).startOwnDeviceEnrollment(
+      teamId,
+      server.instanceId,
+    )
+    const second = await makeManager(memberDir, ownerId).startOwnDeviceEnrollment(
+      teamId,
+      server.instanceId,
+    )
+    if (!first.ok || !second.ok) throw new Error('request failed')
+    await owner.syncTeam(server.instanceId, teamId)
+    const approve = (scannedQrPayload: string) =>
+      owner.approveDeviceRequest({
+        teamId,
+        requestId: first.data.requestId,
+        method: 'own-qr',
+        scannedQrPayload,
+      })
+    expect((await approve(second.data.qrPayload)).ok).toBe(false)
+    expect(owner.snapshot().byTeamId[teamId]!.summary.lockState.level).toBe('none')
+    expect(await approve(first.data.qrPayload)).toEqual({ ok: true, data: undefined })
+  })
 })

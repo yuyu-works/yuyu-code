@@ -12,7 +12,7 @@ import {
   parseTeamInviteLink,
   type InstanceCompanyRecoveryKey,
 } from '@shared/instances'
-import { decode, map as cborMap, ProtocolError } from '@shared/team-crypto/cbor'
+import { bytes as cborBytes, decode, map as cborMap, ProtocolError } from '@shared/team-crypto/cbor'
 import {
   active,
   initial,
@@ -4180,7 +4180,33 @@ export class TeamManager {
       if (!qr.startsWith('yuyu-team-enroll:')) {
         return { ok: false, code: 'invalid_code' }
       }
-      const scannedBytes = fromBase64Url(qr.slice('yuyu-team-enroll:'.length))
+      let scannedBytes: Uint8Array
+      let scannedInstanceId: string
+      let scannedTeamId: string
+      let scannedAccountId: string
+      let scannedRequestId: string
+      try {
+        scannedBytes = fromBase64Url(qr.slice('yuyu-team-enroll:'.length))
+        const m = cborMap(decode(scannedBytes), [0, 1, 2, 3, 4, 5, 6, 7], [8, 9])
+        scannedInstanceId = bytesToUuid(cborBytes(m.get(0), 16))
+        scannedTeamId = bytesToUuid(cborBytes(m.get(1), 16))
+        scannedAccountId = bytesToUuid(cborBytes(m.get(2), 16))
+        scannedRequestId = bytesToUuid(cborBytes(m.get(7), 16))
+      } catch {
+        return { ok: false, code: 'invalid_code' }
+      }
+      if (
+        scannedInstanceId !== ctx.instanceUuid ||
+        scannedTeamId !== params.teamId ||
+        scannedAccountId !== ctx.accountId
+      ) {
+        return { ok: false, code: 'invalid_code' }
+      }
+      // Different requestId means the user pasted the approval code of another pending device;
+      // reject cleanly without locking the team. Alarm only when the SAME requestId differs.
+      if (scannedRequestId !== params.requestId) {
+        return { ok: false, code: 'wrong_device_code' }
+      }
       if (!equalBytes(scannedBytes, rawReqBody)) {
         await this.raiseScopeAlarm(
           ctx,

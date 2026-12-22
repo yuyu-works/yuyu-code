@@ -98,8 +98,14 @@ export function formatTeamError(
       return t('teamWorkspace.errors.last_lead')
     case 'invalid_code':
       return t('teamWorkspace.errors.invalid_code')
+    case 'wrong_device_code':
+      return t('teamWorkspace.errors.wrong_device_code')
     case 'sas_mismatch':
       return t('teamWorkspace.errors.sas_mismatch')
+    case 'sas_expired':
+      return t('teamWorkspace.errors.sas_expired')
+    case 'request_expired':
+      return t('teamWorkspace.errors.request_expired')
     case 'anchor_mismatch':
       return t('teamWorkspace.errors.anchor_mismatch')
     case 'preview_mismatch':
