@@ -1,4 +1,4 @@
-// Pure TypeScript loader for Bot workspace deliverable files (#408 PR 1E).
+// Loads the files a Bot handed back (#408).
 // Always resolves the Bot's workspace on the Bot's Home Host (`hostId`, never guessing a remote
 // host from `file.hostId`), and streams binary / media / truncated files through `media.read`
 // (when `mediaFile` is present) and `file.read` fallback instead of expecting base64 in
@@ -73,69 +73,51 @@ function concatChunks(chunks: Uint8Array[], totalBytes: number): Uint8Array {
   return out;
 }
 
-async function streamViaMediaRead(
-  hostId: string,
-  workspacePath: string,
-  filePath: string,
-  expectedSize: number,
-  deps: DeliverableFileFetchDeps,
-): Promise<Uint8Array | null> {
-  const chunks: Uint8Array[] = [];
-  let offset = 0;
-  let total = expectedSize;
-  let totalCollected = 0;
-  for (let round = 0; round < MAX_DELIVERABLE_READ_CHUNKS; round++) {
-    const res = await deps.readMedia(hostId, workspacePath, filePath, offset, MEDIA_CHUNK_BYTES);
-    if (res.kind !== 'granted') return null;
-    if (res.media !== undefined && res.media.size >= 0) {
-      total = res.media.size;
-    }
-    const bytes = res.bytes;
-    if (bytes === undefined || bytes.byteLength === 0) {
-      if (total === 0) return new Uint8Array(0);
-      break;
-    }
-    chunks.push(bytes);
-    totalCollected += bytes.byteLength;
-    offset += bytes.byteLength;
-    if (offset >= total || bytes.byteLength < MEDIA_CHUNK_BYTES) {
-      break;
-    }
-  }
-  return chunks.length > 0 ? concatChunks(chunks, totalCollected) : null;
+interface FileChunk {
+  /** The size of the whole file. */
+  total: number;
+  bytes: Uint8Array;
 }
 
-async function streamViaRawFileRead(
+/** Reads a file to its end. Null when a part is missing, which must not pass for the file. */
+async function readWhole(readChunk: (offset: number) => Promise<FileChunk | null>): Promise<Uint8Array | null> {
+  const chunks: Uint8Array[] = [];
+  let offset = 0;
+  for (let round = 0; round < MAX_DELIVERABLE_READ_CHUNKS; round++) {
+    const chunk = await readChunk(offset);
+    if (chunk === null) return null;
+    chunks.push(chunk.bytes);
+    offset += chunk.bytes.byteLength;
+    if (offset >= chunk.total) return concatChunks(chunks, offset);
+    if (chunk.bytes.byteLength === 0) return null;
+  }
+  return null;
+}
+
+function streamViaMediaRead(
   hostId: string,
   workspacePath: string,
   filePath: string,
   expectedSize: number,
   deps: DeliverableFileFetchDeps,
 ): Promise<Uint8Array | null> {
-  if (deps.readRawFile === undefined) return null;
-  const chunks: Uint8Array[] = [];
-  let offset = 0;
-  let total = expectedSize;
-  let totalCollected = 0;
-  for (let round = 0; round < MAX_DELIVERABLE_READ_CHUNKS; round++) {
-    const res = await deps.readRawFile(hostId, filePath, workspacePath, offset, MEDIA_CHUNK_BYTES);
+  return readWhole(async (offset: number): Promise<FileChunk | null> => {
+    const res = await deps.readMedia(hostId, workspacePath, filePath, offset, MEDIA_CHUNK_BYTES);
     if (res.kind !== 'granted') return null;
-    if (res.size >= 0) {
-      total = res.size;
-    }
-    const bytes = res.bytes;
-    if (bytes === undefined || bytes.byteLength === 0) {
-      if (total === 0) return new Uint8Array(0);
-      break;
-    }
-    chunks.push(bytes);
-    totalCollected += bytes.byteLength;
-    offset += bytes.byteLength;
-    if (offset >= total || bytes.byteLength < MEDIA_CHUNK_BYTES) {
-      break;
-    }
-  }
-  return chunks.length > 0 ? concatChunks(chunks, totalCollected) : null;
+    return { total: res.media?.size ?? expectedSize, bytes: res.bytes ?? new Uint8Array(0) };
+  });
+}
+
+function streamViaRawFileRead(
+  hostId: string,
+  workspacePath: string,
+  filePath: string,
+  readRawFile: NonNullable<DeliverableFileFetchDeps['readRawFile']>,
+): Promise<Uint8Array | null> {
+  return readWhole(async (offset: number): Promise<FileChunk | null> => {
+    const res = await readRawFile(hostId, filePath, workspacePath, offset, MEDIA_CHUNK_BYTES);
+    return res.kind === 'granted' ? { total: res.size, bytes: res.bytes ?? new Uint8Array(0) } : null;
+  });
 }
 
 /**
@@ -166,11 +148,8 @@ export async function loadDeliverableFileBytes(
   }
 
   if (loaded.binary || loaded.truncated) {
-    if (wsPath.length > 0) {
-      const rawBytes = await streamViaRawFileRead(hostId, wsPath, relPath, expectedSize, deps);
-      if (rawBytes !== null) return rawBytes;
-    }
-    return null;
+    return wsPath.length > 0 && deps.readRawFile !== undefined
+      ? await streamViaRawFileRead(hostId, wsPath, relPath, deps.readRawFile) : null;
   }
 
   return utf8Encode(loaded.content);

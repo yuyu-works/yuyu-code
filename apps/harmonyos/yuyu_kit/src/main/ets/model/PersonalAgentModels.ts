@@ -1,8 +1,8 @@
 // Pure ArkTS-strict domain models and helpers for Personal Agent (#408).
-// Mirrors src/shared/bots.ts (PR #600) and the personal-agent-v1 contract.
-// Pure ArkTS-strict TypeScript (no any/unknown, no object spread, no dynamic indexing).
+// Mirrors src/shared/bots.ts and the personal-agent-v1 contract.
 
-import type { BotHandoffEntry, BotRequest, BotView } from './BotModels';
+import { botChatForSessionId, defaultBotChat } from './BotModels';
+import type { BotAvatar, BotRequest, BotView } from './BotModels';
 import type { BotHandoffView } from './BotModelsV2';
 import type { ArtifactSummary } from './DomainModels';
 import type { ExternalDeepLink, NotificationDeepLinkParams } from './ExternalNavigationPlan';
@@ -63,8 +63,8 @@ export function isDefaultBotRoutingProfile(profile: BotRoutingProfile): boolean 
 }
 
 /**
- * Effective auto-route toggle for a Bot: per §4.1, private Bots default to false when `routing`
- * is omitted, while non-private Bots default to true.
+ * Effective auto-route toggle for a Bot: private Bots default to false when `routing` is omitted,
+ * while others default to true.
  */
 export function effectiveAcceptAutoRoute(bot: BotView): boolean {
   if (bot.routing !== undefined) {
@@ -161,7 +161,7 @@ export interface BotReassignResult {
   rememberedMemoryId: string | null;
 }
 
-// MARK: - Deliverables & Routing Metadata
+// MARK: - Deliverables
 
 export type BotDeliverableArtifactType = 'page' | 'document' | 'sheet' | 'slides' | 'canvas';
 
@@ -199,29 +199,31 @@ export interface BotDeliverableCodeChange {
 
 export type BotDeliverable = BotDeliverableArtifact | BotDeliverableFile | BotDeliverableCodeChange;
 
-export interface BotRoutingMeta {
-  reason?: string;
-  matchedBy?: string;
-  hostName?: string;
-  projectName?: string;
-  visibleScope?: string;
-  suggestedReply?: string;
-  replyTo?: string;
-  tookMs?: number;
+/** What came back from a job handed to a Bot, on the message its computer adds to the chat. */
+export interface FromHandoff {
+  /** The hand-off's id. */
+  id: string;
+  botId: string;
+  name: string;
+  avatar?: BotAvatar;
+  title: string;
+  failed: boolean;
+  /** The Bot's answer, or the sentence the computer closed the job with. */
+  result: string;
+  tookMs: number;
+  deliverables: BotDeliverable[];
 }
 
-// MARK: - Push / Local Completion Notification Fields
+// MARK: - Local Completion Notification Fields
 
-export interface PushPrimaryDeliverable {
+/** The first of a finished job's results, which its notification names. */
+export interface PrimaryDeliverable {
   kind: 'artifact' | 'file';
   title: string;
   artifactId?: string;
   artifactType?: BotDeliverableArtifactType;
   version?: number;
-  relativePath?: string;
-  mimeType?: string | null;
   hostId?: string | null;
-  projectPath?: string;
 }
 
 export interface BotCompletionNotificationInput {
@@ -229,13 +231,16 @@ export interface BotCompletionNotificationInput {
   hostName: string;
   sessionId: string;
   sessionTitle: string;
+  /** The Bot whose chat the result comes back to, and that chat. */
   botId?: string;
+  chatId?: string;
+  /** Who did the job. */
   botName?: string;
   requestId?: string;
   summaryText: string;
   isError: boolean;
   deliverableCount?: number;
-  primaryDeliverable?: PushPrimaryDeliverable;
+  primaryDeliverable?: PrimaryDeliverable;
   supportsPersonalAgent: boolean;
 }
 
@@ -243,9 +248,9 @@ export interface PersonalAgentNotificationSpec {
   title: string;
   body: string;
   meta: string;
+  /** Where a tap leads. */
   primaryLink: NotificationDeepLinkParams;
   artifactLink?: NotificationDeepLinkParams;
-  botChatLink?: NotificationDeepLinkParams;
 }
 
 // MARK: - Feature Flag & Bot Ordering Helpers
@@ -306,89 +311,33 @@ export function routableBots(bots: ReadonlyArray<BotView>, hostId: string, origi
     acceptsWorkFrom(bot, originBotId) && effectiveAcceptAutoRoute(bot));
 }
 
-// MARK: - Reassignment Options
-
-export interface ReassignBotOption {
-  kind: 'bot' | 'self';
-  botId: string;
-  name: string;
-  description: string;
-  bot?: BotView;
-  isCurrent: boolean;
-  isPaused: boolean;
-  disabledReason?: string;
-}
-
 /**
- * Computes candidate destinations for the Reassign bottom sheet:
- * - Other non-private Bots on the same host (or private Bots whose collab.exceptions includes the originating Bot),
- * - Followed by the originating / Personal Agent Bot as `kind: 'self'`.
+ * Who else can take a job over: the Bots that would accept it and the one that has it, which is
+ * shown as such; paused ones come last.
  */
-export function eligibleReassignTargets(
+export function reassignCandidates(
   bots: ReadonlyArray<BotView>,
   hostId: string,
   originBotId: string,
-  currentTargetBotId: string | null,
-  isSelfAssigned: boolean,
-  isZh: boolean,
-): ReassignBotOption[] {
-  const options: ReassignBotOption[] = [];
-  let originBot: BotView | undefined;
-  for (let i = 0; i < bots.length; i++) {
-    const b = bots[i];
-    if (b.hostId !== hostId) continue;
-    if (b.id === originBotId) {
-      originBot = b;
-      continue;
-    }
-    const isPrivate = b.collab?.isPrivate === true;
-    const allowedByException = b.collab?.exceptions !== undefined && b.collab.exceptions.includes(originBotId);
-    if (isPrivate && !allowedByException) {
-      continue;
-    }
-    const isCurrent = !isSelfAssigned && currentTargetBotId === b.id;
-    const specialties = b.routing?.specialties ?? [];
-    let desc = b.description.trim();
-    if (desc.length === 0 && specialties.length > 0) {
-      desc = specialties.join(isZh ? '、' : ', ');
-    }
-    let disabledReason: string | undefined;
-    if (b.paused) {
-      disabledReason = isZh ? '已暂停' : 'Paused';
-    } else if (b.collab?.acceptHandoffs === false) {
-      disabledReason = isZh ? '暂不接收转交' : 'Not accepting hand-offs';
-    }
-    options.push({
-      kind: 'bot',
-      botId: b.id,
-      name: b.name,
-      description: desc,
-      bot: b,
-      isCurrent,
-      isPaused: b.paused,
-      disabledReason,
-    });
-  }
-  const selfName = originBot !== undefined
-    ? (isZh ? `${originBot.name}自己做` : `${originBot.name} handles it`)
-    : (isZh ? '我的助理自己做' : 'Assistant handles it');
-  const selfDesc = isSelfAssigned
-    ? (isZh ? '现在是它' : 'Assigned now')
-    : (isZh ? '开一个独立会话，干完把结果带回来' : 'Run in a fresh session and bring the result back');
-  options.push({
-    kind: 'self',
-    botId: originBotId,
-    name: selfName,
-    description: selfDesc,
-    bot: originBot,
-    isCurrent: isSelfAssigned,
-    isPaused: originBot?.paused === true,
-    disabledReason: originBot?.paused === true ? (isZh ? '已暂停' : 'Paused') : undefined,
-  });
-  return options;
+  currentBotId: string,
+): BotView[] {
+  const open = bots.filter((bot: BotView): boolean =>
+    bot.hostId === hostId && bot.id !== originBotId &&
+    (bot.id === currentBotId || acceptsWorkFrom(bot, originBotId)));
+  return open.filter((bot: BotView): boolean => !bot.paused)
+    .concat(open.filter((bot: BotView): boolean => bot.paused));
 }
 
 // MARK: - Deliverable & Notification Helpers
+
+/**
+ * The other computer a deliverable is on, or null on the Bot's own. A computer refuses to be asked
+ * to go through itself.
+ */
+export function otherSourceHostId(sourceHostId: string | null | undefined, homeHostId: string): string | null {
+  return sourceHostId === undefined || sourceHostId === null || sourceHostId.length === 0 ||
+    sourceHostId === homeHostId ? null : sourceHostId;
+}
 
 /**
  * Resolves live vs. snapshot deliverables while honoring an explicit empty `deliverables: []`
@@ -420,129 +369,6 @@ export function deliverablesRenderKey(deliverables: ReadonlyArray<BotDeliverable
   return parts.join('|');
 }
 
-export interface ResolvedHandoffRowState {
-  handoffId: string;
-  originBotId: string;
-  reassignedTo?: BotReassignRef;
-  routingReason: string;
-  targetHostName: string;
-  projectName: string;
-  workspace: boolean;
-  originalPromptUnavailable: boolean;
-  deliverables: BotDeliverable[];
-}
-
-/**
- * Correlates a thread `BotHandoffEntry` with live `BotHandoffView`s and `BotRequest`s so:
- * - Ended handoffs reassigned via #620 pick up `reassignedTo` from `bot.handoffs`
- * - Missing `handoffId` never falls back to thread `entry.id`
- * - `originBotId` never falls back to target `entry.botId`
- * - Top-level #620 fields (`routingReason`, `targetHostName`, `projectName`, `workspace`,
- *   `originalPromptUnavailable`) populate receipt details and reassign prompt recovery
- * - Explicit `deliverables: []` clears stale deliverables.
- */
-export function resolveHandoffRowState(
-  entry: BotHandoffEntry,
-  bots: ReadonlyArray<BotView>,
-  requests: ReadonlyArray<BotRequest>,
-  hostId: string,
-  parentSessionBotId: string | undefined,
-  personalBotId: string | null | undefined,
-): ResolvedHandoffRowState {
-  let matchedView: BotHandoffView | undefined;
-  for (let i = 0; i < bots.length; i++) {
-    const bot = bots[i];
-    if (bot.hostId !== hostId || bot.handoffs === undefined) continue;
-    for (let j = 0; j < bot.handoffs.length; j++) {
-      const hv = bot.handoffs[j];
-      if (entry.handoffId !== undefined && entry.handoffId.length > 0 && hv.id === entry.handoffId) {
-        matchedView = hv;
-        break;
-      }
-      if (matchedView === undefined && hv.entryId !== undefined && hv.entryId.length > 0 && hv.entryId === entry.id) {
-        matchedView = hv;
-      }
-    }
-    if (matchedView !== undefined && entry.handoffId !== undefined && matchedView.id === entry.handoffId) {
-      break;
-    }
-  }
-
-  const firstDispatch = entry.dispatches !== undefined && entry.dispatches.length > 0
-    ? entry.dispatches[0]
-    : undefined;
-  let linkedReq: BotRequest | undefined;
-  if (firstDispatch !== undefined) {
-    for (let i = 0; i < requests.length; i++) {
-      const r = requests[i];
-      if (r.hostId === hostId && r.id === firstDispatch.requestId) {
-        linkedReq = r;
-        break;
-      }
-    }
-  }
-
-  const handoffId = (entry.handoffId !== undefined && entry.handoffId.length > 0)
-    ? entry.handoffId
-    : (matchedView !== undefined ? matchedView.id : '');
-
-  let originBotId = '';
-  if (matchedView?.fromBotId !== undefined && matchedView.fromBotId.length > 0) {
-    originBotId = matchedView.fromBotId;
-  } else if (parentSessionBotId !== undefined && parentSessionBotId.length > 0 && parentSessionBotId !== entry.botId) {
-    originBotId = parentSessionBotId;
-  } else if (personalBotId !== undefined && personalBotId !== null && personalBotId.length > 0 &&
-    personalBotId !== entry.botId) {
-    originBotId = personalBotId;
-  }
-
-  const reassignedTo = matchedView?.reassignedTo ?? entry.reassignedTo ?? linkedReq?.reassignedTo;
-
-  const routingReason = (entry.routingReason ?? '').trim() ||
-    (matchedView?.routingReason ?? '').trim() ||
-    (linkedReq?.routingReason ?? '').trim() ||
-    (entry.routingMeta?.reason ?? '').trim();
-
-  const targetHostName = (entry.targetHostName ?? '').trim() ||
-    (matchedView?.targetHostName ?? '').trim() ||
-    (firstDispatch?.targetHostName ?? '').trim() ||
-    (linkedReq?.targetHostName ?? '').trim() ||
-    (entry.routingMeta?.hostName ?? '').trim();
-
-  const projectName = (entry.projectName ?? '').trim() ||
-    (matchedView?.projectName ?? '').trim() ||
-    (firstDispatch?.projectName ?? '').trim() ||
-    (linkedReq?.projectName ?? '').trim() ||
-    (entry.routingMeta?.projectName ?? '').trim();
-
-  const workspace = entry.workspace !== undefined
-    ? entry.workspace
-    : (matchedView?.workspace === true || linkedReq?.workspace === true);
-
-  const originalPromptUnavailable = matchedView?.originalPromptUnavailable === true;
-
-  let deliverables: BotDeliverable[];
-  if (matchedView !== undefined && matchedView.deliverables !== undefined) {
-    deliverables = matchedView.deliverables.slice();
-  } else if (entry.deliverables !== undefined) {
-    deliverables = entry.deliverables.slice();
-  } else {
-    deliverables = resolveEffectiveDeliverables(linkedReq?.deliverables, undefined);
-  }
-
-  return {
-    handoffId,
-    originBotId,
-    reassignedTo,
-    routingReason,
-    targetHostName,
-    projectName,
-    workspace,
-    originalPromptUnavailable,
-    deliverables,
-  };
-}
-
 /**
  * True when exporting an artifact as PDF should go through `artifacts.export` (which supports
  * typed artifacts and cross-host `{ hostId, sessionId }` proxying) instead of local-only
@@ -554,17 +380,56 @@ export function shouldUseArtifactExportRpcForPdf(
   return kind === 'document' || kind === 'slides' || kind === 'sheet';
 }
 
+/** A free `@handle` for the assistant the user sets up in one tap. */
+export function pickPersonalHandle(existing: ReadonlyArray<string>): string {
+  const taken = existing.map((handle: string): string => handle.trim().toLowerCase());
+  if (!taken.includes('me')) return 'me';
+  if (!taken.includes('assistant')) return 'assistant';
+  let n = 2;
+  while (taken.includes(`me-${n}`)) n++;
+  return `me-${n}`;
+}
+
+/** Where the result of a job comes back to; no Bot when a session of the user's own handed it over. */
+export interface BotReportPlace {
+  botId: string;
+  chatId: string;
+  sessionId: string;
+}
+
+/** The computer reports a finished request to the chat it was asked for in, a handed-off one to the Bot that gave it away. */
+export function botReportPlace(request: BotRequest, bots: ReadonlyArray<BotView>): BotReportPlace {
+  const handoffId = request.source.handoffId ?? '';
+  let botId = request.botId;
+  let sessionId = request.source.kind === 'main' ? (request.source.sessionId ?? '') : '';
+  for (let i = 0; i < bots.length && handoffId.length > 0; i++) {
+    if (bots[i].hostId !== request.hostId) continue;
+    const handoff = bots[i].handoffs?.find((view: BotHandoffView): boolean => view.id === handoffId);
+    if (handoff === undefined) continue;
+    botId = handoff.fromBotId ?? '';
+    sessionId = handoff.fromSessionId;
+    break;
+  }
+  const bot = bots.find((item: BotView): boolean => item.hostId === request.hostId && item.id === botId);
+  if (bot === undefined) return { botId, chatId: '', sessionId };
+  const asked = botChatForSessionId(bot, sessionId);
+  const chat = asked !== undefined && !asked.archived ? asked : defaultBotChat(bot);
+  return { botId, chatId: chat?.id ?? 'main', sessionId: chat?.sessionId ?? bot.mainSessionId ?? sessionId };
+}
+
 /**
  * Picks the deliverable-bearing BotRequest belonging strictly to the current turn completion:
  * - If the session is bound to an explicit `sessionRequestId`, matches ONLY that request.
- * - Otherwise (e.g. `bot_main`), matches ONLY a delivered request whose completion/update
- *   occurred during this turn (`>= prevTurnUpdatedAt`) and has not already been notified.
+ * - Otherwise (a Bot's chat), matches ONLY a delivered request that comes back to this chat, whose
+ *   completion/update occurred during this turn (`>= prevTurnUpdatedAt`) and has not already been
+ *   notified.
  * Prevents stale historical requests from leaking onto unrelated follow-up turns.
  */
 export function selectTurnCompletionRequest(
-  botId: string | undefined,
+  chatSessionId: string,
   sessionRequestId: string | undefined,
   requests: ReadonlyArray<BotRequest>,
+  bots: ReadonlyArray<BotView>,
   hostId: string,
   prevTurnUpdatedAt: number | undefined,
   alreadyNotifiedRequestIds: ReadonlySet<string>,
@@ -578,18 +443,16 @@ export function selectTurnCompletionRequest(
     }
     return undefined;
   }
-  if (botId === undefined || botId.length === 0) return undefined;
   if (prevTurnUpdatedAt === undefined || prevTurnUpdatedAt <= 0) return undefined;
   let best: BotRequest | undefined;
   let bestAt = -1;
   for (let i = 0; i < requests.length; i++) {
     const r = requests[i];
-    if (r.hostId !== hostId || r.botId !== botId) continue;
-    if (r.status !== 'delivered') continue;
+    if (r.hostId !== hostId || r.status !== 'delivered') continue;
     if (alreadyNotifiedRequestIds.has(r.id)) continue;
     if (deliverablesOfRequest(r).length === 0) continue;
     const deliveredAt = r.endedAt ?? r.updatedAt;
-    if (deliveredAt <= prevTurnUpdatedAt) continue;
+    if (deliveredAt <= prevTurnUpdatedAt || botReportPlace(r, bots).sessionId !== chatSessionId) continue;
     if (deliveredAt > bestAt) {
       bestAt = deliveredAt;
       best = r;
@@ -684,11 +547,8 @@ export function resolveArtifactDeepLinkTarget(
       ? link.deliverableSourceHostId
       : (matchedDeliverable !== undefined ? matchedDeliverable.hostId : undefined);
 
-  const isRemoteDeliverable =
-    resolvedSourceHostId !== undefined &&
-    resolvedSourceHostId !== null &&
-    resolvedSourceHostId.length > 0 &&
-    resolvedSourceHostId !== homeHostId;
+  const otherHostId = otherSourceHostId(resolvedSourceHostId, homeHostId);
+  const isRemoteDeliverable = otherHostId !== null;
 
   let existing: ArtifactSummary | undefined;
   if (!isRemoteDeliverable) {
@@ -708,9 +568,7 @@ export function resolveArtifactDeepLinkTarget(
       ? rawType
       : (existing !== undefined ? existing.kind : 'page');
 
-  const sourceHostName = isRemoteDeliverable
-    ? hostNameFor(resolvedSourceHostId!)
-    : hostNameFor(homeHostId);
+  const sourceHostName = hostNameFor(otherHostId ?? homeHostId);
 
   const resolvedVersion = !openLatest
     ? link.artifactVersion!
@@ -762,17 +620,6 @@ export function deliverablesOfRequest(req: BotRequest | undefined): BotDeliverab
   return req.deliverables;
 }
 
-export function deliverablesOfHandoff(
-  entry: BotHandoffEntry | undefined,
-  req?: BotRequest,
-): BotDeliverable[] {
-  // Honor explicit empty array (`deliverables: []`) from #607 when the last deliverable was deleted.
-  if (entry !== undefined && entry.deliverables !== undefined) {
-    return entry.deliverables;
-  }
-  return deliverablesOfRequest(req);
-}
-
 export function primaryArtifactDeliverable(
   deliverables: ReadonlyArray<BotDeliverable>,
 ): BotDeliverableArtifact | undefined {
@@ -793,6 +640,23 @@ export function primaryFileDeliverable(
   return undefined;
 }
 
+export function primaryDeliverableOf(deliverables: ReadonlyArray<BotDeliverable>): PrimaryDeliverable | undefined {
+  const artifact = primaryArtifactDeliverable(deliverables);
+  if (artifact !== undefined) {
+    return {
+      kind: 'artifact',
+      title: artifact.title,
+      artifactId: artifact.artifactId,
+      artifactType: artifact.artifactType,
+      version: artifact.version,
+      hostId: artifact.hostId,
+    };
+  }
+  const file = primaryFileDeliverable(deliverables);
+  return file !== undefined ? { kind: 'file', title: file.name, hostId: file.hostId } : undefined;
+}
+
+/** What can be sent on as a file. */
 export function previewableDeliverables(
   deliverables: ReadonlyArray<BotDeliverable>,
 ): BotDeliverable[] {
@@ -848,16 +712,6 @@ export function formatDurationShort(ms: number | undefined, isZh: boolean): stri
   return isZh ? `${hours} 小时 ${remMins} 分` : `${hours}h ${remMins}m`;
 }
 
-export function buildRevisionPromptForDeliverable(title: string, isZh: boolean): string {
-  const clean = title.trim();
-  if (clean.length === 0) {
-    return isZh ? '把刚才这份结果再改一下：' : 'Please revise the latest result: ';
-  }
-  return isZh
-    ? `基于「${clean}」继续修改：`
-    : `Revise "${clean}": `;
-}
-
 /**
  * Suppresses noisy background completion alerts for `bot_work` child sessions when the host
  * supports personal-agent aggregated completion notifications (errors are still surfaced).
@@ -872,9 +726,9 @@ export function shouldSuppressBotWorkCompletionNotification(
 }
 
 /**
- * Builds notification text and deep links for Personal Agent / Bot completion notifications.
- * Respects `showDetails` privacy redaction and routes directly to artifact preview when a
- * primary artifact deliverable is present on a `personal-agent-v1` host.
+ * Builds the text and links of the notification for a job a Bot finished. A tap opens the chat at
+ * the result; an artifact it handed back has a link of its own. `showDetails` off keeps names and
+ * content out of the text.
  */
 export function buildPersonalAgentNotificationSpec(
   input: BotCompletionNotificationInput,
@@ -927,16 +781,22 @@ export function buildPersonalAgentNotificationSpec(
     meta = `${who} · ${input.hostName}`;
   }
 
-  const botChatLink: NotificationDeepLinkParams | undefined =
+  const primaryLink: NotificationDeepLinkParams =
     input.botId !== undefined && input.botId.length > 0
       ? {
         kind: 'bot',
         hostId: input.hostId,
         botId: input.botId,
+        chatId: input.chatId,
         requestId: input.requestId,
         notificationId,
       }
-      : undefined;
+      : {
+        kind: 'session',
+        hostId: input.hostId,
+        sessionId: input.sessionId,
+        notificationId,
+      };
 
   let artifactLink: NotificationDeepLinkParams | undefined;
   if (
@@ -947,13 +807,6 @@ export function buildPersonalAgentNotificationSpec(
     primary.artifactId !== undefined &&
     primary.artifactId.length > 0
   ) {
-    // Preserve `undefined` when #620 push omits `hostId` instead of forcing local `null`.
-    let sourceHostId: string | null | undefined;
-    if (primary.hostId === null) {
-      sourceHostId = null;
-    } else if (primary.hostId !== undefined && primary.hostId.length > 0) {
-      sourceHostId = primary.hostId;
-    }
     artifactLink = {
       kind: 'artifact',
       hostId: input.hostId,
@@ -961,7 +814,8 @@ export function buildPersonalAgentNotificationSpec(
       artifactVersion: primary.version,
       artifactType: primary.artifactType,
       artifactTitle: primary.title,
-      deliverableSourceHostId: sourceHostId,
+      // Undefined when the computer did not say which one the artifact is on.
+      deliverableSourceHostId: primary.hostId,
       botId: input.botId,
       requestId: input.requestId,
       sessionId: input.sessionId.length > 0 ? input.sessionId : undefined,
@@ -969,19 +823,5 @@ export function buildPersonalAgentNotificationSpec(
     };
   }
 
-  const fallbackLink: NotificationDeepLinkParams = botChatLink ?? {
-    kind: 'session',
-    hostId: input.hostId,
-    sessionId: input.sessionId,
-    notificationId,
-  };
-
-  return {
-    title,
-    body,
-    meta,
-    primaryLink: artifactLink ?? fallbackLink,
-    artifactLink,
-    botChatLink,
-  };
+  return { title, body, meta, primaryLink, artifactLink };
 }

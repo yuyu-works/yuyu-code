@@ -9,7 +9,7 @@ import type { ConfigChoice, PermissionRequest, SessionSummary, ToolKind } from '
 import type { FromDevice } from './ThreadRequestModels';
 import { standardBotLimits } from './BotLimits';
 import type { BotLimits } from './BotLimits';
-import type { BotDeliverable, BotReassignRef, BotRoutingMeta } from './PersonalAgentModels';
+import type { BotDeliverable, BotReassignRef } from './PersonalAgentModels';
 import type {
   BotAvatar,
   BotChannelConnectionState,
@@ -1179,12 +1179,9 @@ export interface BotReceiptJob {
   sessionId?: string;
   status: BotRequestStatus;
   waitsFor?: string;
-  targetBotId?: string;
-  targetBotName?: string;
   reassignedTo?: BotReassignRef;
   reassignedFrom?: BotReassignRef;
   routingReason?: string;
-  routingMeta?: BotRoutingMeta;
   deliverables?: BotDeliverable[];
 }
 
@@ -1233,5 +1230,4 @@ export interface BotDeliveryEntry {
   delivery: BotDelivery;
   after?: string;
   deliverables?: BotDeliverable[];
-  routingMeta?: BotRoutingMeta;
 }

@@ -12,7 +12,6 @@ import {
 import type {
   BotDeliverable,
   BotReassignRef,
-  BotRoutingMeta,
   BotRoutingMode,
   BotRoutingProfile,
 } from './PersonalAgentModels';
@@ -708,7 +707,6 @@ export interface BotRequest {
   reassignedFrom?: BotReassignRef;
   deliverables?: BotDeliverable[];
   routingReason?: string;
-  routingMeta?: BotRoutingMeta;
 }
 
 export function botRequestQueueOrderKey(req: BotRequest): number {
@@ -809,7 +807,6 @@ export interface BotHandoffEntry {
   projectPath?: string;
   projectName?: string;
   workspace?: boolean;
-  routingMeta?: BotRoutingMeta;
 }
 
 export type BotChangeAction = 'create' | 'update' | 'delete' | 'role_edit';

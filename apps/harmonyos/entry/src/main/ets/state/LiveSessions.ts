@@ -97,7 +97,7 @@ import {
   parseBotRequest, parseBotRoutines,
   parseBotSendMainResult, parseBotSessionRef, parseBotSpaceList, parseBotSshAccessEntry, parseBotTargetAccessEntry,
   parseBotView, parseBotWebhookSecretResult, parseBotWorkRequestEntry, parseBotWorkspaceEntry,
-  parseBotWorkspaceFileContent, parseBotWorkspaceList, parseSshVaultSnapshot,
+  parseBotWorkspaceFileContent, parseBotWorkspaceList, parseFromHandoff, parseSshVaultSnapshot,
 } from './BotProtocol';
 import type { AgentStartOptions } from './BotProtocol';
 import {
@@ -731,6 +731,15 @@ function identifier(value: unknown): string {
   const id = text(value);
   if (id.length === 0) throw new Error('Missing protocol identifier');
   return id;
+}
+
+/** The longest `text` the host takes in a message to a Bot. It sends `content` when there is one. */
+const BOT_TEXT_MAX = 4_096;
+
+function botText(value: string): string {
+  if (value.length <= BOT_TEXT_MAX) return value;
+  const last = value.charCodeAt(BOT_TEXT_MAX - 1);
+  return value.slice(0, last >= 0xd800 && last < 0xdc00 ? BOT_TEXT_MAX - 1 : BOT_TEXT_MAX);
 }
 
 function number(value: unknown, fallback: number = 0): number {
@@ -1793,6 +1802,7 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
       fromSessionReport,
       fromSessionEnded,
       fromBot,
+      fromHandoff: parseFromHandoff(fromObj?.handoff),
       singleTextPart,
       kettu: raw.kettu === true ? true : undefined,
       kettuEvent: kettuEv,
@@ -2624,8 +2634,8 @@ export class LiveSessions {
     start?: BotChatStart,
     refs: ContentRefItem[] = [],
   ): LiveSessionRequest {
-    const params: WireObject = { botId: identifier(botId), chatId: identifier(chatId), text: textValue };
-    if (attachments.length > 0 || refs.length > 0) {
+    const params: WireObject = { botId: identifier(botId), chatId: identifier(chatId), text: botText(textValue) };
+    if (textValue.length > BOT_TEXT_MAX || attachments.length > 0 || refs.length > 0) {
       params.content = messageContent(textValue, attachments, refs);
     }
     if (start !== undefined) params.start = encodeBotChatStart(start);
@@ -2711,8 +2721,8 @@ export class LiveSessions {
     refs: ContentRefItem[] = [],
     start?: BotChatStart,
   ): LiveSessionRequest {
-    const params: WireObject = { botId: identifier(botId), text: textValue };
-    if (attachments.length > 0 || refs.length > 0) {
+    const params: WireObject = { botId: identifier(botId), text: botText(textValue) };
+    if (textValue.length > BOT_TEXT_MAX || attachments.length > 0 || refs.length > 0) {
       params.content = messageContent(textValue, attachments, refs);
     }
     if (sourceSessionId !== undefined) params.sourceSessionId = sourceSessionId;
