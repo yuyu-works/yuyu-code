@@ -319,10 +319,15 @@ export default function PluginPage({
     // A page returned to stays where it was left.
     let following = placedRef.current || !restore
     placedRef.current = true
+    let end = -1
     const follow = () => {
-      if (following) scroller.scrollTop = scroller.scrollHeight
+      if (!following) return
+      scroller.scrollTop = scroller.scrollHeight
+      end = scroller.scrollTop
     }
     const track = () => {
+      // Its own scroll is told of late, when the page may have grown again.
+      if (following && scroller.scrollTop === end) return
       following = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < FOLLOW_PX
     }
     follow()
