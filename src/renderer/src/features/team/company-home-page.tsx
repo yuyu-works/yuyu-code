@@ -14,6 +14,7 @@ import {
 import { useTeamText } from './team-i18n'
 import {
   OFFICIAL_INSTANCE_ID,
+  markPageFingerprint,
   normalizeFingerprintInput,
   type ServerProbeResult,
 } from '@shared/instances'
@@ -189,7 +190,7 @@ export default function CompanyHomePage() {
       ...(currentSha ? [`Received now: ${currentSha}`] : []),
     ]
     try {
-      await navigator.clipboard.writeText(lines.join('\n'))
+      await navigator.clipboard.writeText(markPageFingerprint(lines.join('\n')))
       setCopiedDetails(true)
       window.setTimeout(() => setCopiedDetails(false), 1800)
     } catch {
@@ -517,6 +518,7 @@ export default function CompanyHomePage() {
       >
         <BrowserSignInCard
           loginHost={loginHost}
+          certificate={instance.certificate}
           signInUrl={session.signInUrl}
           startedAt={session.signInStartedAt}
           openFailed={session.failure === 'local'}

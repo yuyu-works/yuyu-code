@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.kit.remote
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -158,6 +159,7 @@ class RemoteChannel private constructor(
     private val nowMonotonicMs: () -> Long,
     private val nowWallMs: () -> Long,
     private val peers: P2PPeerSystem? = null,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val connect: suspend (DirectAddress) -> Transport,
 ) : HostChannel {
 
@@ -365,7 +367,7 @@ class RemoteChannel private constructor(
         val deflated: Boolean,
     )
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val lock = Any()
 
     private var _host: KnownHost = initialHost
@@ -548,6 +550,7 @@ class RemoteChannel private constructor(
         nowMonotonicMs: () -> Long = { System.nanoTime() / 1_000_000L },
         nowWallMs: () -> Long = System::currentTimeMillis,
         peers: P2PPeerSystem? = null,
+        dispatcher: CoroutineDispatcher = Dispatchers.Default,
         connect: suspend (DirectAddress) -> Transport = { TcpTransport.connect(it) },
     ) : this(
         initialHost = host,
@@ -560,6 +563,7 @@ class RemoteChannel private constructor(
         nowMonotonicMs = nowMonotonicMs,
         nowWallMs = nowWallMs,
         peers = peers,
+        dispatcher = dispatcher,
         connect = connect,
     )
 
@@ -1113,9 +1117,7 @@ class RemoteChannel private constructor(
                         missedProblem = null
                         missedFailure = null
                         setStateLocked(ConnectionState.Connecting)
-                        if (runnerJob?.isActive != true) {
-                            runnerJob = scope.launch { runLoop() }
-                        }
+                        restartLoopLocked()
                     } else if (_connectionState.value is ConnectionState.Failed || _connectionState.value is ConnectionState.Offline) {
                         setStateLocked(ConnectionState.Reconnecting)
                     }
@@ -1204,9 +1206,7 @@ class RemoteChannel private constructor(
                 failures = 0
                 manualRetryPending = true
                 setStateLocked(ConnectionState.Connecting)
-                if (runnerJob?.isActive != true) {
-                    runnerJob = scope.launch { runLoop() }
-                }
+                restartLoopLocked()
                 wakeLocked()
                 return
             }
@@ -1221,11 +1221,19 @@ class RemoteChannel private constructor(
         }
     }
 
+    /** Starts the loop again after [endChannel]. The loop that called it may still be returning, so this one waits. */
+    private fun restartLoopLocked() {
+        val previous = runnerJob
+        runnerJob = scope.launch {
+            previous?.join()
+            runLoop()
+        }
+    }
+
     private fun interruptAttemptLocked() {
-        val job = currentAttemptJob ?: return
         if (currentAttemptHandshaken?.get() == true) return
         attemptInterrupted = true
-        job.cancel()
+        currentAttemptJob?.cancel()
     }
 
     /** 请求主机将本设备重命名为 [name]（先按主机规则规范化，空白名称抛 `invalid_params`）。 */
@@ -1877,6 +1885,8 @@ class RemoteChannel private constructor(
                 synchronized(lock) {
                     currentAttemptJob = work
                     currentAttemptHandshaken = handshakenFlag
+                    // An interruption since the route was read found no job to cancel.
+                    if (attemptInterrupted) interruptAttemptLocked()
                 }
                 val pairingTimeoutJob = if (pairingLimitMs != null) {
                     launch {
@@ -1988,7 +1998,7 @@ class RemoteChannel private constructor(
         // Detach child races onto a channel-owned SupervisorJob so the first handshake winner
         // returns immediately without waiting for slow direct-IP sockets to unwind.
         val raceJob = SupervisorJob(scope.coroutineContext[Job])
-        val raceScope = CoroutineScope(raceJob + Dispatchers.Default)
+        val raceScope = CoroutineScope(raceJob + dispatcher)
         val directJobs = ArrayList<Job>(addresses.size)
 
         for (address in addresses) {
@@ -5079,15 +5089,16 @@ class RemoteChannel private constructor(
         }
 
         val outbound = Channel<P2pMessage>(Channel.UNLIMITED)
+        val offer = PeerOffer(system = system, label = P2pChannelLabel.DATA, dispatcher = dispatcher) { msg ->
+            outbound.trySend(msg)
+        }
+        synchronized(lock) { p2pOffers[offer.id] = offer }
+        // Nothing leaves before the offer is recorded, since a reply to an unknown offer is dropped.
         val forwarder = scope.launch {
             for (msg in outbound) {
                 sendP2pMessage(msg, expectedConnection = currentConn)
             }
         }
-        val offer = PeerOffer(system = system, label = P2pChannelLabel.DATA) { msg ->
-            outbound.trySend(msg)
-        }
-        synchronized(lock) { p2pOffers[offer.id] = offer }
 
         try {
             val transport = offer.waitForOpen()

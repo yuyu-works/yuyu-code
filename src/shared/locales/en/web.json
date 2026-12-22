@@ -1,7 +1,7 @@
 {
   "pair": {
     "title": "Use Kettu in this browser",
-    "intro": "In Kettu on the computer, or on a device already added to it, open Settings › Remote access › Add device, choose Browser and scan its QR code with this device's camera, or paste its link here.",
+    "intro": "In Kettu on the computer, or on a device already added to it, open Settings › Remote control › Add device, choose Browser and scan its QR code with this device's camera, or paste its link here.",
     "introHosted": "Choose a computer signed in to your Kettu account, or enter a pairing link or 8-character code from Add device or `kettu pair`.",
     "introOwnRelay": "Enter this relay’s access key to list online computers with no Kettu account required, or pair with a link.",
     "linkLabel": "Pairing link",
@@ -94,7 +94,7 @@
       "update_client": "This page is older than Kettu on the computer. Reload the page.",
       "update_host": "Kettu on the computer is too old for this page. Update Kettu on the computer.",
       "failed": "Pairing did not finish. Try again.",
-      "relay_off": "This code is for the computer’s own network: it uses no relay. Choose Kettu relay under Relay in its Settings › Remote access, or open the browser link from Add device on the same network.",
+      "relay_off": "This code is for the computer’s own network: it uses no relay. Choose Kettu relay under Relay in its Settings › Remote control, or open the browser link from Add device on the same network.",
       "wrong_account": "The computer is signed in to another Kettu account. Sign in here with the account the computer uses.",
       "other_account": "This computer belongs to another Kettu account. Sign in with that account to use it.",
       "host_offline": "The computer is not on the Kettu relay now. Check that it is on, Kettu is running with remote access on, and it is signed in to your Kettu account.",
@@ -208,6 +208,75 @@
       "other_account": "{{name}} belongs to another Kettu account. Sign in with that account to use it.",
       "unreachable": "Kettu can’t reach its relay. Check this device’s connection.",
       "retry": "Try again"
+    }
+  },
+  "lock": {
+    "showPassword": "Show password",
+    "hidePassword": "Hide password",
+    "screen": {
+      "title": "Kettu is locked",
+      "intro": "Enter the lock password for this browser to reconnect and continue.",
+      "placeholder": "Lock password",
+      "unlock": "Unlock",
+      "forgot": "Forgot password? Clear this browser’s data"
+    },
+    "resetDialog": {
+      "title": "Clear this browser’s data?",
+      "description": "Once cleared, you can pair this browser again.",
+      "confirm": "Clear",
+      "goesLock": "Lock password",
+      "goesPaired": "Paired computers and sign-in state",
+      "goesSettings": "Browser settings",
+      "staysHost": "Sessions and data on your computers"
+    },
+    "settings": {
+      "setPassword": "Set password",
+      "lockNow": "Lock now",
+      "lockNowHint": "Lock Kettu now ({{shortcut}})",
+      "change": "Change password",
+      "turnOff": "Turn off",
+      "autoLockName": "Auto-lock after inactivity"
+    },
+    "timeouts": {
+      "off": "Off",
+      "minutes": "{{count}} min"
+    },
+    "fields": {
+      "currentPassword": "Current password",
+      "currentPlaceholder": "Enter current password",
+      "newPassword": "New password",
+      "newPlaceholder": "At least {{min}} characters",
+      "confirmPassword": "Confirm password",
+      "confirmPlaceholder": "Re-enter password"
+    },
+    "dialogs": {
+      "enable": {
+        "title": "Set browser lock password",
+        "description": "Encrypts paired computer records in this browser so stepping away won’t let others use your sessions. No re-pairing is needed.",
+        "confirm": "Enable lock"
+      },
+      "change": {
+        "title": "Change lock password",
+        "description": "Enter your current password, then choose a new password for this browser.",
+        "confirm": "Save password"
+      },
+      "disable": {
+        "title": "Turn off browser lock?",
+        "description": "Enter your current password to remove the lock screen from this browser.",
+        "confirm": "Turn off lock"
+      }
+    },
+    "errors": {
+      "wrongPassword": "Incorrect password. Try again.",
+      "cooldown": "Too many incorrect attempts. Try again in {{seconds}}s.",
+      "tooShort": "Use at least {{min}} characters.",
+      "mismatch": "The two passwords do not match.",
+      "failed": "Could not update the browser lock. Try again."
+    },
+    "toast": {
+      "enabled": "Browser lock enabled",
+      "changed": "Lock password updated",
+      "disabled": "Browser lock turned off"
     }
   }
 }

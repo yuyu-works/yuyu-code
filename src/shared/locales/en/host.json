@@ -69,6 +69,8 @@
     "otherConfigFolder": "This session was started with the configuration folder {{path}}, which its agent no longer uses, so it cannot continue here.",
     "topLevelOnly": "Only a top-level session can be pinned",
     "cannotArchive": "This session cannot be archived on its own",
+    "cannotSettle": "This session cannot be settled",
+    "cannotSettleWaiting": "Answer the pending approval before settling this session",
     "archived": "This session is archived",
     "projectArchived": "This session's project is archived",
     "worktreeGone": "This session's worktree and its branch were removed, so it can't continue.",
@@ -109,6 +111,11 @@
     "subSessionNested": "Only a top-level session can have sub-sessions",
     "subSessionNotUser": "Only a user session can have sub-sessions",
     "worktreeNeedsRepo": "A worktree needs a project in a Git repository",
+    "worktreeSubSession": "A sub-session inherits its parent's worktree",
+    "worktreeNotFound": "No session uses this worktree",
+    "worktreeRemoved": "This worktree was removed and can no longer be used for a new session",
+    "worktreeMissing": "This worktree folder is missing on disk",
+    "worktreeSetupFailed": "This worktree failed to prepare. Retry or skip its setup before starting another session in it",
     "noWorktree": "This session has no worktree",
     "noWorktreeToRemove": "This session has no worktree to remove",
     "noAttachments": "This host takes no attachments",
@@ -269,6 +276,20 @@
     "protocolConversionDetailWithStatus": "HTTP {{status}} · {{detail}}",
     "protocolConversionFallback": "Could not convert the request or response for this provider.",
     "protocolBridgeUpstreamFallback": "The provider rejected the request.",
+    "accountAutoSwitchFailed": {
+      "title": "Could not switch to backup account {{to}}",
+      "description": "Automatic switch from {{from}} to {{to}} failed: {{detail}}"
+    },
+    "contentRestricted": {
+      "title": "Request blocked by content restriction",
+      "description": "This request matched an upstream content, safety, or copyright restriction and stayed on {{agent}} without switching accounts. Adjust your message before retrying.\n{{detail}}",
+      "descriptionNoDetail": "This request matched an upstream content, safety, or copyright restriction and stayed on {{agent}} without switching accounts. Adjust your message before retrying."
+    },
+    "concurrencyLimit": {
+      "title": "Too many concurrent requests",
+      "description": "{{agent}} hit a concurrent request or burst rate limit and stayed on this account without switching. Wait for other active requests to finish, then retry.\n{{detail}}",
+      "descriptionNoDetail": "{{agent}} hit a concurrent request or burst rate limit and stayed on this account without switching. Wait for other active requests to finish, then retry."
+    },
     "pendingModelSwitchFailed": {
       "title": "Could not switch to the queued model",
       "description": "{{detail}}. Queued messages have been paused so they do not run on the previous model."
@@ -489,6 +510,8 @@
     "tokens": "Tokens",
     "usage": "Usage",
     "unlimited": "Unlimited",
+    "resource_pack": "Resource pack",
+    "org_resource_pack": "Org resource pack",
     "scoped": "{{window}} · {{scope}}"
   },
   "planWindowInText": {
@@ -503,6 +526,8 @@
     "budget": "monthly budget",
     "usage": "usage",
     "unlimited": "unlimited",
+    "resource_pack": "resource pack",
+    "org_resource_pack": "org resource pack",
     "scoped": "{{scope}} {{window}}"
   },
   "agent": {
@@ -653,7 +678,11 @@
       "terminal": "Sign in in a terminal"
     },
     "sessionFolderMissing": "The session's folder {{folder}} does not exist",
-    "noSessionFlag": "The agent has no session flag to start with"
+    "noSessionFlag": "The agent has no session flag to start with",
+    "crowMcpMissingModule": "{{agent}}'s default MCP server \"crow-mcp\" failed to start (crow-cli mcp crashed with ModuleNotFoundError: No module named 'crow_cli.mcp.execute'). This is a known packaging bug in crow-cli's macOS build. Until crow-cli ships a fixed build, disable crow-mcp by setting \"mcpServers: {}\" in ~/.agents/crow/config.yaml (sessions will run without crow-cli's built-in tools).",
+    "crowMcpBinaryNotOnPath": "{{agent}}'s default MCP server \"crow-mcp\" failed to start because \"crow-cli\" was not found on PATH. Add the folder containing crow-cli to PATH and reload the environment in Settings, or disable crow-mcp by setting \"mcpServers: {}\" in ~/.agents/crow/config.yaml.",
+    "crowMcpConnectFailedMacos": "{{agent}}'s default MCP server \"crow-mcp\" failed to connect. crow-cli's macOS build has a known bug where \"crow-cli mcp\" fails on startup. Until crow-cli ships a fixed build, disable crow-mcp by setting \"mcpServers: {}\" in ~/.agents/crow/config.yaml (sessions will run without crow-cli's built-in tools).",
+    "crowMcpConnectFailed": "{{agent}}'s default MCP server \"crow-mcp\" failed to connect. Check that \"crow-cli mcp\" runs cleanly, or disable crow-mcp by setting \"mcpServers: {}\" in ~/.agents/crow/config.yaml."
   },
   "detect": {
     "noVersion": "No version of {{agent}} fits this computer, so it cannot be installed.",
@@ -677,6 +706,8 @@
     "hermesInstallNotice": "The official installer adds ~/.local/bin to PATH in your shell configuration files. ACP is included; browser and computer-use components are skipped.",
     "devecoInstallNotice": "Requires Node.js 22 or later on macOS or Windows. Run `deveco` in your terminal to review the terms and sign in with your HUAWEI ID. DevEco Code applies its own tool permissions.",
     "openclawInstallNotice": "OpenClaw must be installed and onboarded separately so its Gateway is configured. Kettu only detects and runs your existing `openclaw` command.",
+    "crowMacosMcpNoteTitle": "Known macOS issue with default crow-mcp server",
+    "crowMacosMcpNoteBody": "crow-cli's macOS build ships a broken `crow-cli mcp` subcommand (`ModuleNotFoundError: No module named 'crow_cli.mcp.execute'`), causing sessions to fail with the default `crow-mcp` entry. Until crow-cli ships a fixed build, set `mcpServers: {}` in `~/.agents/crow/config.yaml` to start sessions without built-in tools.",
     "hint": {
       "node": "Install Node.js from nodejs.org, then reload the environment in Settings.",
       "uv": "Install uv from docs.astral.sh/uv, then reload the environment in Settings.",
@@ -694,7 +725,6 @@
       "muse": "Install Muse Code from dev.meta.ai, or choose its binary in Settings › Harnesses.",
       "codewhale": "Install CodeWhale with the installer at codewhale.net, or choose its binary in Settings › Harnesses.",
       "deepseek": "Install Node.js 24.9 or later from nodejs.org, which brings npm, then reload the environment in Settings.",
-      "harn": "Install Harn, or choose its binary in Settings › Harnesses.",
       "kimchi": "Install Kimchi, or choose its binary in Settings › Harnesses.",
       "archive": "Install it in Settings › Harnesses.",
       "fakeAgent": "The fake agent runs tools/fake-agent/main.ts from the repository.",
@@ -742,6 +772,8 @@
     "operationInProgress": "Finish the merge or rebase in progress first",
     "conflicts": "Resolve the conflicts first",
     "notAChange": "{{path}} has no uncommitted changes",
+    "ambiguousChange": "{{path}} matches multiple change entries; specify which entry to act on or refresh and try again",
+    "changeStatusChanged": "{{path}} changed state since it was selected; refresh and try again",
     "nestedRepository": "{{path}} is a repository of its own; handle it from the terminal",
     "alreadyPublished": "The branch already tracks {{upstream}}",
     "remoteNotFound": "This repository has no remote named {{remote}}",
@@ -788,6 +820,12 @@
     "stashNothingToSave": "No local changes to stash",
     "stashNoCommits": "Make an initial commit before stashing changes",
     "discardConflicted": "Not discarding a conflicted file: {{path}}",
+    "commitRenameOldPathOccupied": "Cannot commit {{path}} alone: its previous path {{oldPath}} is occupied by an unselected file or folder. Select it too or move it away first.",
+    "commitRenameAncestorOccupied": "Cannot commit {{path}} alone: unselected {{blockingPath}} blocks its previous path {{oldPath}}. Select {{blockingPath}} too or move it away first.",
+    "discardRenameOldPathOccupied": "Cannot discard {{path}} alone: restoring its previous path {{oldPath}} would overwrite an unselected file or folder. Select it too or move it away first.",
+    "discardRenameAncestorOccupied": "Cannot discard {{path}} alone: restoring {{oldPath}} would overwrite unselected {{blockingPath}}. Select {{blockingPath}} too or move it away first.",
+    "discardPathOccupied": "Cannot discard {{path}} alone: restoring it would overwrite or delete an unselected file or folder at {{path}}. Select it too or move it away first.",
+    "discardAncestorOccupied": "Cannot discard {{path}} alone: restoring {{path}} would overwrite unselected {{blockingPath}}. Select {{blockingPath}} too or move it away first.",
     "notRepositoryName": "Not a repository name: {{name}}",
     "noPullRequestUrl": "gh did not print the new pull request's URL",
     "notPullRequestUrl": "Not a GitHub pull request URL: {{url}}",
@@ -827,6 +865,7 @@
     "folderInTheWay": "A folder is at {{path}}, so a file cannot replace it",
     "fileInTheWay": "{{path}} is not a folder, so a folder cannot go into it",
     "tooManyCopies": "Too many copies of {{name}}",
+    "copyNameTooLong": "Filename {{name}} is too long to create a copy; shorten it first",
     "notExist": "{{path}} does not exist",
     "previewFileUri": "{{path}} uses file://, which cannot be previewed directly; use a file inside the project folder",
     "previewOutsideProject": "{{path}} is outside the project folder, so it cannot be previewed",
@@ -998,6 +1037,10 @@
       "waitingPrompt": "Answer the open prompt before switching Full access",
       "backgroundRunning": "Stop running background tasks, schedules, or subagents before switching Full access",
       "cancelling": "Wait for the turn to finish stopping before switching Full access"
+    },
+    "mcpBlocked": {
+      "title": "{{agent}} did not load MCP tools",
+      "description": "Kettu passed its MCP servers to {{agent}}, but {{agent}} did not connect to any of them. If this account belongs to a Google Workspace organization, Admin Controls may have MCP servers disabled — enable MCP Servers in the Gemini Admin console (gemini.admin.google.com › Browser and MCP) and restart this session."
     }
   },
   "grok": {
@@ -1213,7 +1256,8 @@
     },
     "command": {
       "plan": {
-        "description": "Turn plan mode on."
+        "description": "Toggle plan mode, or send a task directly in plan mode.",
+        "hint": "optional task to plan"
       },
       "fast": {
         "description": "Toggle fast mode for the current session.",
@@ -1406,6 +1450,10 @@
     },
     "noModel": "DeepSeek Harness has no model to run on",
     "didNotStart": "DeepSeek Harness did not start",
+    "emptyReply": "DeepSeek Harness ended the turn without a response.",
+    "emptyReplyAfterReasoning": "DeepSeek Harness finished reasoning without returning a response.",
+    "emptyReplyWithDetail": "DeepSeek Harness ended the turn without a response: {{detail}}",
+    "queryUnsupported": "This DeepSeek Harness runtime does not support {{command}} (session/query is unavailable). Update DeepSeek Harness to 0.2.2 or newer.",
     "credentialsInvalid": "{{file}} is not valid YAML; fix it or remove the key there",
     "credentialsNotMap": "{{file}} does not hold a credential map"
   },
@@ -1445,6 +1493,14 @@
     },
     "model": {
       "name": "Model"
+    },
+    "permission": {
+      "allowAlways": "Always allow in this session",
+      "reject": "Deny"
+    },
+    "provider": {
+      "noBuiltIn": "ZCode can run on a model API only with the built-in provider file of ZCode Desktop beside it. Install ZCode Desktop or choose its CLI in Settings › Harnesses.",
+      "modelFixed": "ZCode keeps the model a conversation began on. Start a new session to use another model."
     },
     "loginFailed": "ZCode sign-in failed.",
     "loginCancelled": "ZCode sign-in was cancelled.",
@@ -1561,7 +1617,8 @@
     },
     "start": {
       "failed": "Pi exited before it answered",
-      "failedWith": "Pi exited before it answered: {{reason}}"
+      "failedWith": "Pi exited before it answered: {{reason}}",
+      "commandTooLong": "Pi launch command is too long for Windows ({{length}} characters, limit {{limit}}). Disable some skills or update Pi to 1.0.0+ so Kettu can pass skills via its extension."
     },
     "fork": {
       "noReply": "Pi does not have that reply in the session",
@@ -1664,6 +1721,7 @@
     },
     "model": "Model",
     "provider": {
+      "needsSdk": "Cline can run on a model API only through its SDK, which did not start for this version. Update Cline in Settings › Harnesses, or use another model.",
       "name": "Provider",
       "description": "The provider Cline reaches the model through"
     },
@@ -1786,6 +1844,7 @@
     "notPerson": "This step waits for no answer",
     "notCollab": "This step is not waiting for collaborative completion",
     "inputRequired": "Enter input or attach a file before continuing",
+    "attachmentsNotAllowed": "This step does not accept attachments",
     "outcomeRequired": "Choose one of this step’s branches before continuing",
     "retriggerEmpty": "Enter instructions or material to retrigger this step",
     "noOutcome": "{{step}} has no outcome “{{outcome}}”",
@@ -1942,6 +2001,7 @@
     "channelsNeedScript": "its channel {{channel}} has no script to tell its notices to, so the package needs one.",
     "syncBackendNeedsScript": "its sync backend {{id}} has no script to store encrypted items, so the package needs one.",
     "memoryBackendNeedsScript": "its memory backend {{id}} has no script to read or write memories, so the package needs one.",
+    "quotaSourceNeedsScript": "its quota source {{id}} has no script to read quotas, so the package needs one.",
     "unsafePath": "it names a path outside the package, {{path}}.",
     "link": "{{path}} is a link, and a plugin may hold none.",
     "tooLarge": "it holds more than {{files}} files or {{mb}} MB.",
@@ -1989,6 +2049,7 @@
       "channelField": "The channel {{channel}} has a field this Kettu doesn’t know, {{field}}. It’s ignored.",
       "syncBackendField": "The sync backend {{id}} has a field this Kettu doesn’t know, {{field}}. It’s ignored.",
       "memoryBackendField": "The memory backend {{id}} has a field this Kettu doesn’t know, {{field}}. It’s ignored.",
+      "quotaSourceField": "The quota source {{id}} has a field this Kettu doesn’t know, {{field}}. It’s ignored.",
       "item": "{{path}} was left out: {{reason}}",
       "server": "The MCP server {{name}} was left out: {{reason}}",
       "cwd": "The MCP server {{name}} asks to start in {{cwd}}. Agents start it in the session’s folder instead.",
@@ -2050,6 +2111,7 @@
   "commands": {
     "missingArguments": "/{{command}} wasn’t sent. It needs a value for {{names}}, typed after it.",
     "notSent": "/{{command}} wasn’t sent. It needs {{items}}.",
+    "ambiguous": "/{{command}} wasn’t sent. More than one plugin provides it; use {{options}}.",
     "missing": {
       "skill": "the skill {{name}}, which isn’t installed",
       "mcp": "the MCP server {{name}}, which isn’t installed"
@@ -2269,7 +2331,11 @@
     "modeKind": "must be auto, input, collab or review",
     "outputKind": "must be note or document",
     "limitsMapping": "must be a mapping with send_back, max_rounds or max_minutes",
-    "optionsMapping": "must be a mapping with review_of, tools, host, project, role or model_hint",
+    "optionsMapping": "must be a mapping with review_of, tools, host, project, role, model_hint, permission or allowed_paths",
+    "permissionKind": "must be read-only, ask, accept-edits or auto (workflows cannot grant full-access)",
+    "allowedPathsList": "must be a list of relative file or directory paths",
+    "tooManyAllowedPaths": "lists more than {{max}} allowed paths",
+    "allowedPathText": "must be a relative path without .. or absolute roots, up to {{max}} characters",
     "inputMapping": "must be a mapping with placeholder, allow_attachments, required or choices",
     "inputOnlyMode": "input is only allowed when mode is input",
     "inputNoDocument": "an input step cannot hand in a document",
@@ -2441,8 +2507,41 @@
     "noServer": "Kettu keeps no server of that id that signs in",
     "noLogin": "That browser sign-in is no longer active",
     "landing": {
-      "done": "Signed in. You can close this tab and return to Kettu.",
-      "failed": "The sign-in did not finish. You can close this tab and try again in Kettu."
+      "done": "Your access token is saved locally in Kettu. You can close this tab and return to Kettu.",
+      "cancelled": "Access was not granted and no credentials were saved. You can close this tab and reconnect in Kettu whenever you are ready.",
+      "failed": "The sign-in did not finish. You can close this tab and try again in Kettu.",
+      "expired": "This authorization already finished, timed out after five minutes, or belongs to a different attempt. Close this tab and start again from Kettu.",
+      "badgeSuccess": "Connected",
+      "badgeCancelled": "Cancelled",
+      "badgeFailed": "Failed",
+      "badgeExpired": "Expired",
+      "titleSuccess": "Signed in · Kettu",
+      "titleSuccessNamed": "Connected to {{name}} · Kettu",
+      "titleCancelled": "Sign-in cancelled · Kettu",
+      "titleFailed": "Connection failed · Kettu",
+      "titleExpired": "Link expired · Kettu",
+      "headingSuccess": "Signed in to Kettu",
+      "headingSuccessNamed": "Connected to {{name}}",
+      "headingCancelled": "Sign-in cancelled",
+      "headingCancelledNamed": "{{name}} connection cancelled",
+      "headingFailed": "Could not finish signing in",
+      "headingFailedNamed": "Could not connect to {{name}}",
+      "headingExpired": "This sign-in link has expired",
+      "factServer": "Server",
+      "factStorage": "Credentials",
+      "factStorageValue": "Local keychain (never shared with agents)",
+      "factProtocol": "Protocol",
+      "factStatus": "Status",
+      "factReason": "Reason",
+      "factNext": "Next step",
+      "expiredReason": "Invalid state or session closed",
+      "expiredNext": "Return to Kettu and click Connect",
+      "closeTab": "Close this tab",
+      "shortcutHint": "or press ⌘W / Ctrl+W to return to Kettu",
+      "closeHint": "Your browser blocked automatic closing. Press ⌘W (or Ctrl+W) to close this tab.",
+      "copyError": "Copy error",
+      "copied": "Copied",
+      "footerNote": "Local loopback · self-contained"
     }
   },
   "project": {
@@ -2455,6 +2554,7 @@
     "primaryFolderRequired": "The primary source folder cannot be removed",
     "duplicateFolder": "{{path}} is already listed in this project",
     "folderInOtherProject": "{{path}} already belongs to {{name}}",
+    "conflictsWithDirectScratch": "{{path}} overlaps the folder currently used directly for no-project sessions. Change that folder or turn on per-session scratch-* subfolders in Settings > Storage first.",
     "nameTooLong": "Project name must be at most {{max}} characters",
     "repositoryOutsideProject": "Selected folder must be inside this project",
     "repositoryNotGit": "{{path}} is not a Git repository",

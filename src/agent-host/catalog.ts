@@ -45,7 +45,6 @@ import { GEMINI } from './agents/gemini'
 import { GLM } from './agents/glm'
 import { GOOSE } from './agents/goose'
 import { GROK } from './agents/grok'
-import { HARN } from './agents/harn'
 import { HERMES } from './agents/hermes'
 import { KILO } from './agents/kilo'
 import { KIMCHI } from './agents/kimchi'
@@ -81,7 +80,9 @@ import {
   CLI_FILES,
   checkCli,
   findInstalledCli,
+  isNodeScriptFile,
   packageCli,
+  resolveNodeScriptCli,
   type AdapterCli,
   type CliFiles,
   type CliProbe,
@@ -90,7 +91,7 @@ import {
 import { orderInstalls, type VersionChoice } from './harness-versions'
 import { formatCommand, quotePowerShell } from './quote'
 import { satisfiesNode, type ConfigFolder, type NodeProbe } from './shell-env'
-import { readUvxVersion } from './uvx-install'
+import { readUvxVersion, uvxLaunchArgs } from './uvx-install'
 import { compareVersions } from './versions'
 
 /** The router's flag that starts each session's process in the session's folder. */
@@ -149,8 +150,16 @@ export type LaunchKind =
       sessionFlag?: string
       sessionArgs?: readonly string[]
     }
-  // Run as `uvx <package>==<version> <args>`, which installs the package on first use.
-  | { kind: 'uvx'; package: string; args: string[]; minimum?: string }
+  // Run as `uvx <package>==<version> <args>` (or `uvx --from <package>==<version> --with <req>
+  // <package> <args>` when `with` pins extra dependencies), which installs the package on first use.
+  | {
+      kind: 'uvx'
+      package: string
+      args: string[]
+      minimum?: string
+      /** Extra PEP 508 dependency requirements passed to uvx as `--with <req>`. */
+      with?: readonly string[]
+    }
   // A script run with Electron's own Node.js, so it needs no Node.js on the machine.
   | { kind: 'node-script'; script: string }
 
@@ -213,6 +222,12 @@ export interface AgentDefinition {
    * again never helps.
    */
   movedAccounts?: MovedAccounts
+  /** A known platform-specific caveat shown on the harness's page in Settings > Harnesses. */
+  harnessNote?: {
+    title: HostKey
+    body: HostKey
+    platforms?: readonly Platform[]
+  }
   limitsReason?: LimitsReason
   /** Why no model API of the user's own runs on it, for its page; absent when one can. */
   modelApi?: { unsupported: ModelApiReason }
@@ -365,7 +380,6 @@ export {
   GLM,
   GOOSE,
   GROK,
-  HARN,
   HERMES,
   KILO,
   KIMCHI,
@@ -434,7 +448,6 @@ export function buildCatalog(
     HERMES,
     MUSE,
     CODEWHALE,
-    HARN,
     KIMCHI,
     supportsDevEco(platform) ? { ...DEVECO, installs: { npm: '@deveco/deveco-code' } } : DEVECO,
     DEVIN,
@@ -573,10 +586,7 @@ export function displayCommand(
     case 'uvx':
       return {
         command: 'uvx',
-        args: [
-          version ? `${def.launch.package}==${version}` : def.launch.package,
-          ...def.launch.args,
-        ],
+        args: uvxLaunchArgs(def.launch.package, def.launch.args, version, def.launch.with),
         env: { ...def.env },
       }
     case 'node-script':
@@ -1237,12 +1247,16 @@ export async function detectAgent(def: AgentDefinition, ctx: DetectContext): Pro
   const { launch } = def
   const chosen = ctx.binaryOverride
   if (chosen && (launch.kind === 'package' || launch.kind === 'uvx')) {
-    if (!(await ctx.isExecutable(chosen))) return chosenUnusable(def, chosen)
+    const files = ctx.cliFiles ?? CLI_FILES
+    const isScriptOverride = isNodeScriptFile(chosen)
+    const executable = await ctx.isExecutable(chosen)
+    const canRunOverride = executable || (isScriptOverride && (await files.isFile(chosen)))
+    if (!canRunOverride) return chosenUnusable(def, chosen)
     if (await isDesktopApp(chosen, ctx)) return chosenDesktopApp(def, chosen)
     if (!def.cli) {
-      const files = ctx.cliFiles ?? CLI_FILES
-      const resolved =
-        launch.kind === 'package' && launch.command && needsShell(chosen, ctx.platform)
+      const resolved = isScriptOverride
+        ? await resolveNodeScriptCli(chosen, ctx.platform, files, ctx.node.nodePath)
+        : launch.kind === 'package' && launch.command && needsShell(chosen, ctx.platform)
           ? await packageCli(launch.command, launch.installedAt).resolve(
               chosen,
               ctx.platform,
@@ -1251,6 +1265,14 @@ export async function detectAgent(def: AgentDefinition, ctx: DetectContext): Pro
               ctx.env,
             )
           : null
+      if (
+        isScriptOverride &&
+        (!resolved || (!resolved.runner && (ctx.platform === 'win32' || !executable)))
+      ) {
+        return !ctx.node.nodePath
+          ? nodeMissing(def, ctx.node, 'detect.nodeMissing')
+          : chosenUnusable(def, chosen)
+      }
       if (resolved) {
         const probeEnv = { ...ctx.env, ...resolved.env }
         const runnerArgs = resolved.runnerArgs?.length ? resolved.runnerArgs : undefined
@@ -1489,10 +1511,10 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
       }
       if (ctx.binaryOverride) {
         const files = ctx.cliFiles ?? CLI_FILES
-        const isScriptOverride = /\.(?:cjs|mjs|js)$/i.test(ctx.binaryOverride)
+        const isScriptOverride = isNodeScriptFile(ctx.binaryOverride)
+        const executable = await ctx.isExecutable(ctx.binaryOverride)
         const canRunOverride =
-          (await ctx.isExecutable(ctx.binaryOverride)) ||
-          (isScriptOverride && !!def.cli && (await files.isFile(ctx.binaryOverride)))
+          executable || (isScriptOverride && (await files.isFile(ctx.binaryOverride)))
         if (!canRunOverride) {
           return chosenUnusable(def, ctx.binaryOverride)
         }
@@ -1509,9 +1531,16 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
                 ctx.node.nodePath,
                 ctx.env,
               )
-            : null
-        if (!resolvedOverride && def.cli) {
-          if (isWindowsShimOverride && def.cli.requiresNativeWindowsBinary) {
+            : isScriptOverride
+              ? await resolveNodeScriptCli(
+                  ctx.binaryOverride,
+                  ctx.platform,
+                  files,
+                  ctx.node.nodePath,
+                )
+              : null
+        if (!resolvedOverride) {
+          if (def.cli && isWindowsShimOverride && def.cli.requiresNativeWindowsBinary) {
             const installed: InstalledCli = {
               path: ctx.binaryOverride,
               version: null,
@@ -1522,8 +1551,23 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
             return { state: 'not-installed', ...problem, cli: installed }
           }
           if (isScriptOverride && ctx.platform === 'win32') {
+            if (!def.cli?.requiresNativeWindowsBinary && !ctx.node.nodePath) {
+              return nodeMissing(def, ctx.node, 'detect.nodeMissing')
+            }
             return chosenUnusable(def, ctx.binaryOverride)
           }
+        }
+        if (
+          isScriptOverride &&
+          resolvedOverride &&
+          !resolvedOverride.runner &&
+          isNodeScriptFile(resolvedOverride.path) &&
+          (ctx.platform === 'win32' || !executable)
+        ) {
+          if (!def.cli?.requiresNativeWindowsBinary && !ctx.node.nodePath) {
+            return nodeMissing(def, ctx.node, 'detect.nodeMissing')
+          }
+          return chosenUnusable(def, ctx.binaryOverride)
         }
         const targetPath = resolvedOverride?.path ?? ctx.binaryOverride
         if (
@@ -1653,7 +1697,7 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
           reason: { kind: 'not-installed' },
         }
       }
-      const args = [`${launch.package}==${version}`, ...launch.args]
+      const args = uvxLaunchArgs(launch.package, launch.args, version, launch.with)
       return {
         state: 'available',
         spec: {

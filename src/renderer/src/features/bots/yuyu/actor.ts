@@ -39,6 +39,12 @@ export interface Act {
   through?: boolean
 }
 
+/** A point in the window. */
+export interface Place {
+  x: number
+  y: number
+}
+
 export interface Particle {
   id: number
   kind: 'confetti' | 'heart'
@@ -49,6 +55,8 @@ const CONFETTI = ['fox', 'amber', 'cyan', 'rose', 'indigo', 'sage'] as const
 const BLINK_MS = 700
 /** From this many px away the eyes turn all the way. */
 const FAR = 160
+/** It does nothing on its own this soon after what its eyes follow has moved. */
+const FOLLOW_MS = 1500
 const FLIGHT_MS = 1800
 
 let nextParticle = 0
@@ -105,8 +113,11 @@ export function createActor(on: {
   let hovered = false
   let through = false
   /** Finds what the eyes rest on; the figure may lean in to it as well. */
-  let rest: (() => Element | null) | null = null
+  let rest: (() => Place | null) | null = null
   let leaning = false
+  /** Finds what it has turned to for a moment instead. */
+  let turned: (() => Place | null) | null = null
+  let followedAt = -FOLLOW_MS
   let touchedAt = 0
   let shown: (() => void) | null = null
   const timers = new Set<number>()
@@ -137,17 +148,18 @@ export function createActor(on: {
     el?.style.setProperty('--gy', (y / far).toFixed(3))
     el?.style.setProperty('--look', '1')
   }
-  /** Turns the eyes to what they rest on, or straight ahead. */
-  const home = () => {
-    const to = rest?.()?.getBoundingClientRect()
+  /** Turns the eyes to what they rest on, or straight ahead. `box` is where the figure is. */
+  const home = (box?: DOMRect) => {
+    window.clearTimeout(looking)
+    left.delete(looking)
+    const to = (turned ?? rest)?.()
     if (!el || !to) {
       for (const name of ['--gx', '--gy', '--look']) el?.style.removeProperty(name)
       return
     }
-    const from = el.getBoundingClientRect()
-    // Text starts at the left, so it looks there rather than at the middle.
-    const x = to.left + to.width * 0.3 - (from.left + from.width / 2)
-    const y = to.top + to.height / 2 - (from.top + from.height / 2)
+    const from = box ?? el.getBoundingClientRect()
+    const x = to.x - (from.left + from.width / 2)
+    const y = to.y - (from.top + from.height / 2)
     el.style.setProperty('--side', x < 0 ? '-1' : '1')
     aim(x / FAR, y / FAR)
   }
@@ -194,7 +206,17 @@ export function createActor(on: {
       return mood === 'yawn' || mood === 'asleep'
     },
     get busy() {
-      return hovered || leaning || mood !== null || el?.hasAttribute('data-react') === true
+      const taken = hovered || leaning || turned !== null || mood !== null
+      const follows = performance.now() - followedAt < FOLLOW_MS
+      return taken || follows || el?.hasAttribute('data-react') === true
+    },
+    /** The pointer is on it. */
+    get hovered() {
+      return hovered
+    },
+    /** It has nothing to do, so it may join in what others do. */
+    get free() {
+      return el?.dataset.state === 'idle' || el?.dataset.state === 'unread'
     },
     /** Whether the act playing goes on through a change of state. */
     get through() {
@@ -206,6 +228,13 @@ export function createActor(on: {
     },
     touch() {
       touchedAt = performance.now()
+    },
+    /** Counts as a touch, and wakes it if it has dozed off or was about to. */
+    wake() {
+      actor.touch()
+      if (!actor.drowsy) return false
+      actor.act({ move: 'enter-needs', mood: 'surprised', ms: 600 })
+      return true
     },
     get offscreen() {
       return el?.hasAttribute('data-offscreen') === true
@@ -254,13 +283,24 @@ export function createActor(on: {
       left.delete(looking)
       if (ms) looking = actor.next(ms, () => hovered || home())
     },
-    home,
+    home: () => home(),
     /** Rests the eyes on what `find` gives, or straight ahead; `near`, it leans in to it. */
-    attend(find: (() => Element | null) | null, near = false) {
+    attend(find: (() => Place | null) | null, near = false) {
       rest = find
       leaning = near
       if (!hovered) home()
       el?.toggleAttribute('data-near', near)
+    },
+    /** What the eyes rest on has moved, and the figure is at `box`. */
+    follow(box: DOMRect) {
+      followedAt = performance.now()
+      if (!hovered) home(box)
+    },
+    /** Turns to what `find` gives, whatever the eyes rest on, until turned back with none. */
+    turn(find: (() => Place | null) | null) {
+      turned = find
+      if (!hovered) home()
+      el?.toggleAttribute('data-turned', find !== null)
     },
     /** While the pointer is on it, the eyes are the pointer's. */
     hover(on: boolean) {

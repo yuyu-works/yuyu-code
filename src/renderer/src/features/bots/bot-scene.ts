@@ -1,7 +1,7 @@
 // A Bot's chat as the Bot's figures on its page follow it: the user typing, sending and allowing
-// what it asks for, and how its turns and tasks end.
+// what it asks for, and how its turns and tasks end. Elsewhere they hear only of the bad ends.
 import { isActivelyRunning, type SessionSummary } from '@shared/agent-host'
-import type { BotRequestStatus } from '@shared/bots'
+import { botChats, type BotRequestStatus, type BotView } from '@shared/bots'
 import type { UserContent } from '@shared/thread'
 import { turnEndAnnouncement } from '@shared/turn-phase'
 import { onAppEvent } from '@renderer/app/events'
@@ -19,7 +19,7 @@ const TYPING_MS = 2200
 const OPENS =
   /(?:^|[,.!?;:~\n，。！？；：～])[^\S\n]*(?:(?:thanks|thank you|thx)\b|谢谢|謝謝|多谢|多謝|谢啦|谢了|感谢(?!信)|感謝(?!信))/iu
 const CLOSES =
-  /(?:thanks|thank you|谢谢|謝謝)[你您啦了哦呀]*[\s.!~。！～…\p{Extended_Pictographic}]*$/iu
+  /(?:thanks|thank you|谢谢|謝謝)[你您啦了哦呀]*[\s.!~。！～…\p{Extended_Pictographic}\p{Emoji_Modifier}\u{FE0F}\u{200D}]*$/iu
 
 const isThanks = (content: readonly UserContent[]) =>
   content.some((part) => part.type === 'text' && (OPENS.test(part.text) || CLOSES.test(part.text)))
@@ -38,6 +38,18 @@ function endedBadly(before: SessionSummary, now: SessionSummary): 'failed' | 'st
   const stopped = now.interrupted || now.lastTurn?.reason === 'cancelled'
   return stopped && isActivelyRunning(before) && !isActivelyRunning(now) ? 'stopped' : null
 }
+
+/** Tells of the Bot's tasks that go wrong or are called off. */
+const watchTasks = (botId: string, tell: (cue: Cue) => void) =>
+  useBotsStore.subscribe(({ requestsById }, { requestsById: old }) => {
+    if (requestsById === old) return
+    for (const [id, task] of Object.entries(requestsById)) {
+      const was = old[id]
+      if (task.botId !== botId || !was || was.status === task.status) continue
+      const ended = TASK_ENDS[task.status]
+      if (ended) tell(ended)
+    }
+  })
 
 /** Tells of the cards that wait in a session and are answered, and of its turns that end badly. */
 function watchSession(sessionId: string, tell: (cue: Cue) => void): (() => void)[] {
@@ -121,14 +133,8 @@ export function botScene({
         const first = now.pendingMain[botId] ?? now.pendingChat[chatId]
         const last = before.pendingMain[botId] ?? before.pendingChat[chatId]
         if (first && first !== last) sent(first.content)
-        if (now.requestsById === before.requestsById) return
-        for (const [id, task] of Object.entries(now.requestsById)) {
-          const was = before.requestsById[id]
-          if (task.botId !== botId || !was || was.status === task.status) continue
-          const ended = TASK_ENDS[task.status]
-          if (ended) tell(ended)
-        }
       }),
+      watchTasks(botId, tell),
     ]
     if (sessionId) stops.push(...watchSession(sessionId, tell))
     return () => {
@@ -149,14 +155,45 @@ export function botScene({
         stop = null
       }
     },
-    composer: () => composer,
-    // Some kinds of card load on first use, but the chat has a row for each from the start. What
-    // waits elsewhere, as in another chat, is listed beside this one.
-    card() {
-      const id = sessionId && firstWaiting(sessionId)
-      const at = id && CSS.escape(id)
-      const card = at && page.querySelector(`[data-entry-id="${at}"], [data-message-id="${at}"]`)
-      return card || document.querySelector('[data-bot-needs-you]')
+    view: {
+      composer: () => composer,
+      // Some kinds of card load on first use, but the chat has a row for each from the start. What
+      // waits elsewhere, as in another chat, is listed beside this one.
+      card() {
+        const id = sessionId && firstWaiting(sessionId)
+        const at = id && CSS.escape(id)
+        const card = at && page.querySelector(`[data-entry-id="${at}"], [data-message-id="${at}"]`)
+        return card || document.querySelector('[data-bot-needs-you]')
+      },
+    },
+  }
+}
+
+/** A Bot away from its page: only that a turn in one of its chats, or a task, ends badly. */
+export function botEndings(botId: string): Scene {
+  let bot: BotView | undefined
+  let chats: string[] = []
+  const turns = (tell: (cue: Cue) => void) =>
+    useSessionsStore.subscribe(({ byId }, { byId: old }) => {
+      if (byId === old) return
+      const now = useBotsStore.getState().byId[botId]
+      if (now !== bot) {
+        bot = now
+        chats = now ? botChats(now).flatMap(({ sessionId }) => sessionId ?? []) : []
+      }
+      for (const id of chats) {
+        const before = old[id]
+        const after = byId[id]
+        const ended = before && after && before !== after && endedBadly(before, after)
+        if (ended) tell(ended)
+      }
+    })
+  return {
+    listen(hear) {
+      const stops = [watchTasks(botId, hear), turns(hear)]
+      return () => {
+        for (const stop of stops) stop()
+      }
     },
   }
 }

@@ -12,17 +12,22 @@ import {
   MARKET_KEPT_MS,
   type AgentOwnPlugins,
   type BuiltinSkillInfo,
+  type CatalogServer,
   type CommandsAndRolesResult,
   type ConnectStart,
   type MarketCatalog,
+  type MarketConnection,
   type MarketConnections,
   type MarketKeyState,
   type MarketKeysPatch,
   type MarketSearch,
   type MarketSkillRepository,
   type MarketSkills,
+  type SkillRecentUpdate,
   type SkillUpdateInfo,
+  type SkillUsageSnapshot,
 } from '@shared/marketplace'
+import { rememberCatalogServer } from '@shared/marketplace-discover'
 import type { CommunityInstalled, CommunityItem, CommunityListing } from '@shared/market-community'
 import type {
   MarketDirectorySort,
@@ -64,6 +69,8 @@ export interface CommunityPages {
   yours: CommunityItem[]
   /** The cursor of the next page; null on the last. */
   next: string | null
+  /** Total public listings matching this scope; null when not provided by the host/service. */
+  total?: number | null
   /** The first page or a further one is on its way. */
   loading: boolean
   /** Why the first page, or the account's own listings, could not be read. */
@@ -133,6 +140,7 @@ export interface MarketplaceStore {
   loadSkillTerminal(): Promise<void>
   setSkillTerminal(agentId: AgentId, on: boolean): Promise<SkillTerminalRow[]>
   loadMcpChecks(): Promise<void>
+  mcpCheckChanged(serverId: string, check: McpCheck): void
   loadMcpToolChanges(): Promise<void>
   mcpToolsChanged(serverId: string, changes: McpToolChanges | null): void
   /** The MCP catalog the host last answered with; null until it has. */
@@ -141,11 +149,15 @@ export interface MarketplaceStore {
   catalogError: string | null
   catalogLoading: boolean
   search: MarketSearchState | null
+  /** Opened or acted-on MCP server snapshots kept by id across query edits. */
+  rememberedServers: Record<string, CatalogServer>
   /** Which inputs of the servers Kettu keeps have a value; null until read. */
   keys: MarketKeyState | null
   keysError: string | null
-  /** Where each OAuth server Kettu keeps stands with its sign-in; null until read. */
+  /** Where each OAuth server Kettu keeps stands with its sign-in; null until read or pushed. */
   connections: MarketConnections | null
+  /** True once a full `market.connections` snapshot has loaded from the host. */
+  connectionsLoaded: boolean
   connectionsError: string | null
   /** By server id. */
   connecting: Record<string, ConnectFlow>
@@ -163,6 +175,10 @@ export interface MarketplaceStore {
   /** Upstream update check results for managed skills, indexed by skill ID. */
   skillUpdates: Record<string, SkillUpdateInfo>
   skillUpdatesLoading: boolean
+  /** Host-tracked Skill last-used timestamps; null until loaded or on older hosts. */
+  skillUsage: SkillUsageSnapshot | null
+  /** Recent 7-day Skill updates that can be rolled back on the host. */
+  recentSkillUpdates: SkillRecentUpdate[]
   /** Pre-classified update risk for community workflows, indexed by workflow entry ID. */
   workflowUpdateRisks: Record<string, WorkflowUpdateRisk>
   /** Timestamp (epoch ms) of the last completed Marketplace-wide update check, or null. */
@@ -208,9 +224,13 @@ export interface MarketplaceStore {
   loadCatalog(refresh?: boolean, cached?: boolean): Promise<void>
   find(query: string): Promise<void>
   clearSearch(): void
+  /** Snapshots an MCP server by id so its detail page survives subsequent search edits. */
+  rememberServer(server: CatalogServer): void
   loadKeys(): Promise<void>
   setKeys(patch: MarketKeysPatch): Promise<void>
   loadConnections(): Promise<void>
+  /** Applies one server's sign-in change without marking the full connections snapshot loaded. */
+  putConnection(serverId: string, connection: MarketConnection): void
   loadOwnPlugins(refresh?: boolean): Promise<void>
   loadPlugins(): Promise<void>
   /** A plugin as the host just changed it, in place of the one shown. */
@@ -228,12 +248,16 @@ export interface MarketplaceStore {
   ensureCommunity(scope: CommunityScope): void
   /** Reads the page after the last one read, if there is one. */
   loadMoreCommunity(scope: CommunityScope): Promise<void>
+  /** Loads additional pages sequentially until at least `minItems` public items are buffered (or the list ends). */
+  ensureCommunityCount(scope: CommunityScope, minItems: number): Promise<void>
   /** Forgets every search's pages. */
   clearCommunitySearch(): void
   loadCommunityListing(id: string, refresh?: boolean): Promise<void>
   loadCommunityInstalled(refresh?: boolean): Promise<void>
   /** Checks upstream updates for managed skills in batch. */
   checkSkillUpdates(ids?: string[]): Promise<void>
+  /** Loads per-skill usage timestamps and recent 7-day rollbackable updates from the host. */
+  loadSkillUsage(): Promise<void>
   /** Records or clears pre-inspected update risk for a community workflow entry. */
   setWorkflowUpdateRisk(workflowId: string, risk: WorkflowUpdateRisk | null): void
   /** Runs a combined update check across plugins, skills, community listings, and optional local native plugins. */
@@ -281,12 +305,27 @@ export function createMarketplaceStore(
   let terminalRead = 0
   let skillTerminalRead = 0
   let checkRevision = 0
+  let checkPushVersion = 0
+  // Tracks the latest push version per server so an in-flight loadMcpChecks() started earlier
+  // never overwrites a newer market.mcpCheckChanged update, while fresh host snapshots still
+  // overwrite stale cached entries and drop removed ones.
+  const checkPushedAt = new Map<string, number>()
+  let toolChangesRead = 0
+  let toolChangesPushVersion = 0
+  // Tracks the latest push version per server so an in-flight loadMcpToolChanges() started
+  // earlier never overwrites newer market.mcpToolsChanged updates or resurrects cleared ones.
+  const toolChangesPushedAt = new Map<string, number>()
   let connectionsRead = 0
+  let connectionVersion = 0
+  // Tracks the latest push version per server so an in-flight loadConnections() started earlier
+  // never overwrites a newer market.connectionChanged or disconnect update.
+  const connectionPushedAt = new Map<string, number>()
   let ownPluginsRead = 0
   let pluginsRead = 0
   let skillsRead = 0
   // By scope key; a first page read voids any read of the same scope still on its way.
   const communityReads = new Map<string, number>()
+  const communityMoreInFlight = new Map<string, Promise<void>>()
   // The search asked for last; an answer to an earlier one is dropped, never kept over it.
   let searchKey: string | null = null
   let installedRead = 0
@@ -305,19 +344,22 @@ export function createMarketplaceStore(
     | 'mcpChecks'
     | 'mcpToolChanges'
     | 'commandsAndRoles'
-  const auxReadAt: Record<AuxKind, number> = {
-    keys: 0,
-    connections: 0,
-    discovery: 0,
-    terminal: 0,
-    skillTerminal: 0,
-    mcpChecks: 0,
-    mcpToolChanges: 0,
-    commandsAndRoles: 0,
+    | 'skillUsage'
+  const auxReadAt: Record<AuxKind, number | null> = {
+    keys: null,
+    connections: null,
+    discovery: null,
+    terminal: null,
+    skillTerminal: null,
+    mcpChecks: null,
+    mcpToolChanges: null,
+    commandsAndRoles: null,
+    skillUsage: null,
   }
   const auxInFlight = new Set<AuxKind>()
   const auxStale = (kind: AuxKind): boolean =>
-    !auxInFlight.has(kind) && Date.now() - auxReadAt[kind] >= AUX_FRESH_MS
+    !auxInFlight.has(kind) &&
+    (auxReadAt[kind] === null || Date.now() - auxReadAt[kind] >= AUX_FRESH_MS)
   const params = (refresh: boolean, cached: boolean) =>
     refresh ? { refresh } : cached ? { cached } : {}
   const old = (kind: keyof typeof readAt) => Date.now() - readAt[kind] >= MARKET_KEPT_MS[kind]
@@ -388,13 +430,27 @@ export function createMarketplaceStore(
     },
     async loadMcpChecks() {
       const revision = ++checkRevision
+      const startedAtVersion = checkPushVersion
       auxInFlight.add('mcpChecks')
       try {
         const checks = await request('market.mcpChecks', undefined)
         if (revision === checkRevision) {
+          const settledVersion = checkPushVersion
           auxReadAt.mcpChecks = Date.now()
-          if (Object.keys(checks).length > 0 || Object.keys(get().mcpChecks).length > 0) {
-            set((state) => ({ mcpChecks: { ...checks, ...state.mcpChecks } }))
+          set((state) => {
+            const merged: Record<string, McpCheck> = { ...checks }
+            for (const [serverId, ver] of checkPushedAt) {
+              if (ver > startedAtVersion && Object.hasOwn(state.mcpChecks, serverId)) {
+                merged[serverId] = state.mcpChecks[serverId]!
+              }
+            }
+            if (Object.keys(merged).length === 0 && Object.keys(state.mcpChecks).length === 0) {
+              return state
+            }
+            return { mcpChecks: merged }
+          })
+          for (const [serverId, ver] of checkPushedAt) {
+            if (ver <= settledVersion) checkPushedAt.delete(serverId)
           }
         }
       } catch {
@@ -403,22 +459,56 @@ export function createMarketplaceStore(
         if (revision === checkRevision) auxInFlight.delete('mcpChecks')
       }
     },
+    mcpCheckChanged(serverId, check) {
+      checkPushVersion++
+      checkPushedAt.set(serverId, checkPushVersion)
+      set((state) => ({
+        mcpChecks: { ...state.mcpChecks, [serverId]: check },
+      }))
+    },
     async loadMcpToolChanges() {
+      const revision = ++toolChangesRead
+      const startedAtVersion = toolChangesPushVersion
       auxInFlight.add('mcpToolChanges')
       try {
         const list = await request('market.mcpToolChanges', undefined)
-        auxReadAt.mcpToolChanges = Date.now()
-        if (list.length > 0 || Object.keys(get().mcpToolChanges).length > 0) {
-          set({ mcpToolChanges: Object.fromEntries(list.map((item) => [item.serverId, item])) })
+        if (revision === toolChangesRead) {
+          const settledVersion = toolChangesPushVersion
+          auxReadAt.mcpToolChanges = Date.now()
+          set((state) => {
+            const merged = Object.fromEntries(list.map((item) => [item.serverId, item]))
+            for (const [serverId, ver] of toolChangesPushedAt) {
+              if (ver > startedAtVersion) {
+                if (Object.hasOwn(state.mcpToolChanges, serverId)) {
+                  merged[serverId] = state.mcpToolChanges[serverId]!
+                } else {
+                  delete merged[serverId]
+                }
+              }
+            }
+            if (
+              Object.keys(merged).length === 0 &&
+              Object.keys(state.mcpToolChanges).length === 0
+            ) {
+              return state
+            }
+            return { mcpToolChanges: merged }
+          })
+          for (const [serverId, ver] of toolChangesPushedAt) {
+            if (ver <= settledVersion) toolChangesPushedAt.delete(serverId)
+          }
         }
       } catch {
         // A host from before tool changes were held has none to show.
       } finally {
-        auxInFlight.delete('mcpToolChanges')
+        if (revision === toolChangesRead) auxInFlight.delete('mcpToolChanges')
       }
     },
     mcpToolsChanged(serverId, changes) {
+      toolChangesPushVersion++
+      toolChangesPushedAt.set(serverId, toolChangesPushVersion)
       set((state) => {
+        if (!changes && !Object.hasOwn(state.mcpToolChanges, serverId)) return state
         const next = { ...state.mcpToolChanges }
         if (changes) next[serverId] = changes
         else delete next[serverId]
@@ -429,9 +519,11 @@ export function createMarketplaceStore(
     catalogError: null,
     catalogLoading: false,
     search: null,
+    rememberedServers: {},
     keys: null,
     keysError: null,
     connections: null,
+    connectionsLoaded: false,
     connectionsError: null,
     connecting: {},
     plugins: null,
@@ -444,6 +536,8 @@ export function createMarketplaceStore(
     skillsLoading: false,
     skillUpdates: {},
     skillUpdatesLoading: false,
+    skillUsage: null,
+    recentSkillUpdates: [],
     workflowUpdateRisks: {},
     lastCheckedAt: null,
     checkingUpdates: false,
@@ -494,6 +588,7 @@ export function createMarketplaceStore(
       if (installed) {
         if (auxStale('skillTerminal') || s.skillTerminalError) void s.loadSkillTerminal()
         if (auxStale('commandsAndRoles')) void s.loadCommandsAndRoles()
+        if (auxStale('skillUsage')) void s.loadSkillUsage()
       }
     },
     async loadCatalog(refresh = false, cached = false) {
@@ -536,6 +631,12 @@ export function createMarketplaceStore(
       searchRead++
       if (get().search) set({ search: null })
     },
+    rememberServer(server) {
+      set((s) => {
+        const next = rememberCatalogServer(s.rememberedServers, server)
+        return next === s.rememberedServers ? s : { rememberedServers: next }
+      })
+    },
     async loadKeys() {
       const id = ++keysRead
       auxInFlight.add('keys')
@@ -562,19 +663,45 @@ export function createMarketplaceStore(
     },
     async loadConnections() {
       const id = ++connectionsRead
+      const startedAtVersion = connectionVersion
       auxInFlight.add('connections')
       if (get().connectionsError !== null) set({ connectionsError: null })
       try {
-        const connections = await request('market.connections', undefined)
+        const fetched = await request('market.connections', undefined)
         if (id === connectionsRead) {
+          const settledVersion = connectionVersion
           auxReadAt.connections = Date.now()
-          set({ connections, connectionsError: null })
+          set((s) => {
+            const merged: MarketConnections = { ...fetched }
+            if (s.connections) {
+              for (const [serverId, ver] of connectionPushedAt) {
+                if (ver > startedAtVersion && serverId in s.connections) {
+                  merged[serverId] = s.connections[serverId]!
+                }
+              }
+            }
+            return {
+              connections: merged,
+              connectionsLoaded: true,
+              connectionsError: null,
+            }
+          })
+          for (const [serverId, ver] of connectionPushedAt) {
+            if (ver <= settledVersion) connectionPushedAt.delete(serverId)
+          }
         }
       } catch (e) {
         if (id === connectionsRead) set({ connectionsError: errorMessage(e) })
       } finally {
         if (id === connectionsRead) auxInFlight.delete('connections')
       }
+    },
+    putConnection(serverId, connection) {
+      connectionVersion++
+      connectionPushedAt.set(serverId, connectionVersion)
+      set((s) => ({
+        connections: { ...(s.connections ?? {}), [serverId]: connection },
+      }))
     },
     async loadOwnPlugins(refresh = false) {
       const id = ++ownPluginsRead
@@ -645,6 +772,7 @@ export function createMarketplaceStore(
         items: known?.items ?? [],
         yours: known?.yours ?? [],
         next: known?.next ?? null,
+        total: known?.total ?? null,
         loading: true,
         error: null,
         moreError: null,
@@ -661,11 +789,16 @@ export function createMarketplaceStore(
           ...(refresh ? { refresh } : {}),
         })
         if (communityReads.get(key) !== id || (scope.q && searchKey !== key)) return
+        const total =
+          typeof page.total === 'number' && Number.isInteger(page.total) && page.total >= 0
+            ? page.total
+            : null
         put({
           signedIn: page.signedIn,
           items: page.items,
           yours: page.yours,
           next: page.next,
+          total,
           loading: false,
           error: page.error,
           moreError: null,
@@ -690,8 +823,11 @@ export function createMarketplaceStore(
     },
     async loadMoreCommunity(scope) {
       const key = communityScopeKey(scope)
+      const pending = communityMoreInFlight.get(key)
+      if (pending) return pending
       const known = get().communityPages[key]
-      if (!known || known.loading || !known.next) return
+      const nextCursor = known?.next
+      if (!known || known.loading || !nextCursor) return
       const id = communityReads.get(key) ?? 0
       const update = (change: Partial<CommunityPages>) =>
         set((s) => {
@@ -700,33 +836,72 @@ export function createMarketplaceStore(
             ? { communityPages: { ...s.communityPages, [key]: { ...pages, ...change } } }
             : {}
         })
-      update({ loading: true, moreError: null })
-      try {
-        const page = await request('market.community', {
-          ...(scope.kind ? { kind: scope.kind } : {}),
-          ...(scope.q ? { q: scope.q } : {}),
-          ...(scope.category ? { category: scope.category } : {}),
-          ...(scope.publisher ? { publisher: scope.publisher } : {}),
-          ...(scope.sort ? { sort: scope.sort } : {}),
-          ...(scope.runtimeTier !== undefined ? { runtimeTier: scope.runtimeTier } : {}),
-          cursor: known.next,
-        })
-        if (communityReads.get(key) !== id) return
+      const run = (async () => {
+        update({ loading: true, moreError: null })
+        try {
+          const page = await request('market.community', {
+            ...(scope.kind ? { kind: scope.kind } : {}),
+            ...(scope.q ? { q: scope.q } : {}),
+            ...(scope.category ? { category: scope.category } : {}),
+            ...(scope.publisher ? { publisher: scope.publisher } : {}),
+            ...(scope.sort ? { sort: scope.sort } : {}),
+            ...(scope.runtimeTier !== undefined ? { runtimeTier: scope.runtimeTier } : {}),
+            cursor: nextCursor,
+          })
+          if (communityReads.get(key) !== id || (scope.q && searchKey !== key)) return
+          const current = get().communityPages[key]
+          if (!current) return
+          // Allow paginating the public directory while signed out; stop only on actual errors.
+          if (page.error) {
+            update({ loading: false, moreError: page.error })
+            return
+          }
+          const seen = new Set(current.items.map((item) => item.id))
+          const nextTotal =
+            typeof page.total === 'number' && Number.isInteger(page.total) && page.total >= 0
+              ? page.total
+              : (current.total ?? null)
+          update({
+            items: [...current.items, ...page.items.filter((item) => !seen.has(item.id))],
+            next: page.next,
+            total: nextTotal,
+            loading: false,
+          })
+        } catch (e) {
+          if (communityReads.get(key) === id && (!scope.q || searchKey === key)) {
+            update({ loading: false, moreError: errorMessage(e) })
+          }
+        }
+      })()
+      const tracked = run.finally(() => {
+        if (communityMoreInFlight.get(key) === run) communityMoreInFlight.delete(key)
+      })
+      communityMoreInFlight.set(key, run)
+      return tracked
+    },
+    async ensureCommunityCount(scope, minItems) {
+      const key = communityScopeKey(scope)
+      const startId = communityReads.get(key) ?? 0
+      for (let step = 0; step < 20; step += 1) {
+        const pending = communityMoreInFlight.get(key)
+        if (pending) await pending
+        if ((communityReads.get(key) ?? 0) !== startId) return
         const current = get().communityPages[key]
-        if (!current) return
-        // Allow paginating the public directory while signed out; stop only on actual errors.
-        if (page.error) {
-          update({ loading: false, moreError: page.error })
+        if (!current || current.loading || current.error || current.moreError) return
+        if (current.items.length >= minItems || !current.next) return
+        const before = current.items.length
+        const cursorBefore = current.next
+        await get().loadMoreCommunity(scope)
+        const after = get().communityPages[key]
+        if (
+          !after ||
+          (communityReads.get(key) ?? 0) !== startId ||
+          after.moreError ||
+          !after.next ||
+          (after.items.length <= before && after.next === cursorBefore)
+        ) {
           return
         }
-        const seen = new Set(current.items.map((item) => item.id))
-        update({
-          items: [...current.items, ...page.items.filter((item) => !seen.has(item.id))],
-          next: page.next,
-          loading: false,
-        })
-      } catch (e) {
-        if (communityReads.get(key) === id) update({ loading: false, moreError: errorMessage(e) })
       }
     },
     clearCommunitySearch() {
@@ -829,6 +1004,21 @@ export function createMarketplaceStore(
         set({ skillUpdatesLoading: false })
       }
     },
+    async loadSkillUsage() {
+      auxInFlight.add('skillUsage')
+      try {
+        const res = await request('market.skillUsage', undefined)
+        auxReadAt.skillUsage = Date.now()
+        set({
+          skillUsage: { trackedSince: res.trackedSince, usage: res.usage },
+          recentSkillUpdates: res.recentUpdates ?? [],
+        })
+      } catch {
+        // Older remote hosts may not expose `market.skillUsage`; fall back cleanly.
+      } finally {
+        auxInFlight.delete('skillUsage')
+      }
+    },
     setWorkflowUpdateRisk(workflowId, risk) {
       set((s) => {
         if (risk === null) {
@@ -857,6 +1047,7 @@ export function createMarketplaceStore(
         if (options?.hasSkills !== false) {
           tasks.push(get().checkSkillUpdates())
         }
+        tasks.push(get().loadSkillUsage())
         if (options?.checkNative) {
           tasks.push(options.checkNative().catch(() => undefined))
         }
@@ -957,9 +1148,7 @@ export function marketConnectionChanged(
   event: ConnectionEvent,
   store: MarketplaceStoreHook = useMarketplaceStore,
 ): void {
-  store.setState((s) =>
-    s.connections ? { connections: { ...s.connections, [event.serverId]: event.connection } } : s,
-  )
+  store.getState().putConnection(event.serverId, event.connection)
   if (!event.loginId) return
   const waiter = loginWaiters.get(event.loginId)
   if (waiter) return waiter(event)

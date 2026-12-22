@@ -16,7 +16,7 @@ import {
 import { Dialog } from '@renderer/components/ui/dialog'
 import { isWeb } from '@renderer/lib/platform'
 import { useConfigSyncStore, useSyncDialogStore } from '@renderer/stores/config-sync'
-import { CONFIRM, SetButton } from './controls'
+import { SetButton } from './controls'
 import {
   SettingsDialogBody,
   SettingsDialogContent,
@@ -182,7 +182,7 @@ function SyncAccountDialog({
 
   return (
     <AlertDialog open={resume !== null} onOpenChange={(next) => !next && decline()}>
-      <AlertDialogContent className={CONFIRM}>
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('sync.accountDialog.title')}</AlertDialogTitle>
           <AlertDialogDescription>{t('sync.accountDialog.body')}</AlertDialogDescription>
