@@ -3,13 +3,15 @@ import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import { CANVAS_SPLIT_NOTE } from '@shared/artifact-canvas'
 import type { VersionSummary } from '@shared/artifacts'
-import { artifactHost, errorMessage, host } from '@renderer/lib/host'
+import { artifactHost, errorMessage } from '@renderer/lib/host'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { artifactProxyCacheKey, callArtifactVersions, type ArtifactReadProxy } from './proxy'
 
 /** Every version, newest first, read again whenever the latest changes. */
 export function useVersions(
   id: string,
   head: number | null,
+  proxy?: ArtifactReadProxy | null,
 ): {
   versions: VersionSummary[] | null
   error: string | null
@@ -18,17 +20,29 @@ export function useVersions(
     versions: null,
     error: null,
   })
-  const hostId = artifactHost(id)
+  const hostId = proxy ? proxy.viaHostId : artifactHost(id)
+  const proxyKey = artifactProxyCacheKey(proxy)
+  const proxyVia = proxy?.viaHostId ?? null
+  const proxyTarget = proxy?.hostId ?? null
+  const proxySession = proxy?.sessionId ?? null
   useEffect(() => {
     let live = true
-    host('artifacts.versions', { id }).then(
+    const activeProxy: ArtifactReadProxy | null =
+      proxyTarget !== null
+        ? {
+            viaHostId: proxyVia,
+            hostId: proxyTarget,
+            ...(proxySession ? { sessionId: proxySession } : {}),
+          }
+        : null
+    callArtifactVersions(id, activeProxy).then(
       (versions) => live && setRead({ versions, error: null }),
       (error: unknown) => live && setRead((r) => ({ ...r, error: errorMessage(error) })),
     )
     return () => {
       live = false
     }
-  }, [id, head, hostId])
+  }, [id, head, hostId, proxyKey, proxyVia, proxyTarget, proxySession])
   return read
 }
 

@@ -208,6 +208,8 @@ struct ArtifactPDF: Transferable {
   let id: String
   let version: Int
   let title: String
+  var hostId: String? = nil
+  var sessionId: String? = nil
 
   static var transferRepresentation: some TransferRepresentation {
     FileRepresentation(exportedContentType: .pdf) { export in
@@ -217,9 +219,14 @@ struct ArtifactPDF: Transferable {
     }
   }
 
+  /// Renders the PDF bytes directly for explicit share sheet forwarding.
+  @MainActor func renderData() async throws -> Data {
+    try await render()
+  }
+
   /// The page in a locked-down web view inside the window, under the app's views, then printed.
   @MainActor private func render() async throws -> Data {
-    let handler = ArtifactSchemeHandler(client: client, artifactId: id)
+    let handler = ArtifactSchemeHandler(client: client, artifactId: id, sourceHostId: hostId, sessionId: sessionId)
     guard let configuration = await ArtifactWeb.configuration(handler),
       let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first
     else { throw ArtifactFiles.failure }

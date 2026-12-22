@@ -4,6 +4,7 @@ import {
   KanbanIcon,
   PencilEdit02Icon,
   PieChartIcon,
+  PuzzleIcon,
   ServerStack01Icon,
   Settings01Icon,
   StackStarIcon,
@@ -75,6 +76,8 @@ function PageIcon({ place }: { place: HistoryPlace }) {
       return <Glyph icon={StackStarIcon} size={15} />
     case 'marketplace':
       return <Glyph icon={Store01Icon} size={15} />
+    case 'plugin-page':
+      return <Glyph icon={PuzzleIcon} size={15} />
     case 'workflow-editor':
       return <Glyph icon={FlowIcon} size={15} />
     case 'remote-desktop-hub':

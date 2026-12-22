@@ -39,7 +39,7 @@ import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { WORKFLOW_ICON } from '@renderer/features/session/new-session/workflow-picks'
-import { VIEW_ICONS } from '@renderer/features/plugin-views/icons'
+import { PAGE_ICONS } from '@renderer/features/plugin-pages/page-icons'
 import { openPluginPage } from '@renderer/features/marketplace/plugin-landing'
 import { PluginTile } from '@renderer/features/plugin-views/plugin-tile'
 import { runPluginAction } from '@renderer/features/plugin-views/run-action'
@@ -64,6 +64,7 @@ import {
   openBotEditor,
   openMarketplace,
   openOverview,
+  openPluginPageView,
   openRemoteDesktopHub,
   openRoutine,
   openRoutines,
@@ -238,12 +239,20 @@ function openEntry(entry: SearchEntry): void {
       runAction(entry.action)
       break
     case 'pluginAction':
-      void runPluginAction({
-        hostId: entry.hostId,
-        pluginId: entry.pluginId,
-        actionId: entry.actionId,
-        label: entry.title,
-      })
+      if (entry.pageId) {
+        openPluginPageView({
+          hostId: entry.hostId,
+          pluginId: entry.pluginId,
+          pageId: entry.pageId,
+        })
+      } else {
+        void runPluginAction({
+          hostId: entry.hostId,
+          pluginId: entry.pluginId,
+          actionId: entry.actionId,
+          label: entry.title,
+        })
+      }
       break
   }
 }
@@ -621,7 +630,7 @@ function commandOf(entry: SearchEntry): Command {
     case 'pluginAction':
       return {
         ...base,
-        icon: <Icon icon={entry.icon ? VIEW_ICONS[entry.icon] : FlashIcon} size={16} />,
+        icon: <Icon icon={entry.icon ? PAGE_ICONS[entry.icon] : FlashIcon} size={16} />,
       }
   }
 }

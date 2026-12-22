@@ -466,8 +466,8 @@ class AppLockController(context: Context) {
     private val fullAccessPrompt = SharedPrompt { verify(YuyuStrings.t("Choose Full access")) }
 
     /** Whether Full access may be chosen: at once, unless the user asked to verify first. */
-    suspend fun mayChooseFullAccess(): Boolean =
-        !_confirmFullAccess.value || fullAccessPrompt.answer()
+    suspend fun mayChooseFullAccess(requireAppLock: Boolean = false): Boolean =
+        (!_confirmFullAccess.value && !(requireAppLock && _lockApp.value)) || fullAccessPrompt.answer()
 
     private suspend fun verify(title: String): Boolean = withContext(Dispatchers.Main.immediate) {
         verifying.withLock {

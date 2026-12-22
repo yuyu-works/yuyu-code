@@ -953,6 +953,8 @@ public enum HostEvent: Sendable {
   case botMemoryProposals(botId: String, proposals: [BotMemoryProposal])
   /// Installed plugin Bot channel states or shared configuration changed.
   case botChannelsChanged([BotChannelView])
+  /// The host's designated Personal Agent or routing mode changed (`bot.personalChanged`).
+  case botPersonalChanged(personalBotId: String?, routingMode: BotRoutingMode)
   /// 本机目标电脑元数据（如显示名称）变更。
   case botTargetsChanged
   /// A target computer reconnected with pending Bot dispatches.
@@ -992,6 +994,10 @@ public enum HostEvent: Sendable {
       let proposals: [BotMemoryProposal] = (try? (json["proposals"] ?? .array([])).decode()) ?? []
       self = .botMemoryProposals(botId: botId, proposals: proposals)
     case "bot.channelsChanged": self = .botChannelsChanged(try (json["channels"] ?? .array([])).decode())
+    case "bot.personalChanged":
+      let personalBotId = json["personalBotId"]?.stringValue
+      let routingMode = json["routingMode"]?.stringValue.flatMap(BotRoutingMode.init(rawValue:)) ?? .auto
+      self = .botPersonalChanged(personalBotId: personalBotId, routingMode: routingMode)
     case "bot.targetsChanged": self = .botTargetsChanged
     case "bot.hostOnline":
       let botIds: [String] = (try? (json["botIds"] ?? .array([])).decode()) ?? []

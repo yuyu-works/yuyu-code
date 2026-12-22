@@ -138,6 +138,10 @@ final class SessionModel {
   /// A message to scroll to once the thread is on screen, as a search hit opens it: its entry and
   /// its position in the thread.
   var revealOnOpen: (entryId: String, pos: Int)?
+  /// Entry ID briefly highlighted after jumping from a completion notification or routing receipt.
+  private(set) var highlightedEntryId: String?
+  @ObservationIgnored private var pendingDeliverableReveal: DeliverableReveal?
+  @ObservationIgnored private var highlightClearTask: Task<Void, Never>?
   /// The model menu is asked to open on its agents, as a notice's Switch agent does.
   var choosingAgent = false
   /// Like `choosingAgent`, but selecting another agent immediately retries the failed or
@@ -515,6 +519,63 @@ final class SessionModel {
       let sessionId = id
       Task { [weak host] in
         await host?.ensureSshLeasesLoaded(for: sessionId)
+      }
+    }
+    resolveDeliverableRevealIfReady()
+  }
+
+  /// A finished job whose result is to be shown once the thread and the host's requests have it.
+  private struct DeliverableReveal {
+    var requestId: String?
+    var handoffId: String?
+    /// The receipt was shown meanwhile, as when the thread kept on the phone ends before the result.
+    var showedReceipt = false
+    let until = Date.now.addingTimeInterval(20)
+  }
+
+  /// Scrolls to the result card of a finished Bot job and highlights it for a moment, or its
+  /// receipt until the result is there.
+  func revealDeliverable(requestId: String?, handoffId: String? = nil) {
+    let requestId = requestId?.isEmpty == false ? requestId : nil
+    let handoffId = handoffId?.isEmpty == false ? handoffId : nil
+    guard requestId != nil || handoffId != nil else { return }
+    pendingDeliverableReveal = DeliverableReveal(requestId: requestId, handoffId: handoffId)
+    resolveDeliverableRevealIfReady()
+  }
+
+  /// Also called when the host's requests change: a notification names the request, and only the
+  /// requests say which hand-off's result that is.
+  func resolveDeliverableRevealIfReady() {
+    guard let pending = pendingDeliverableReveal else { return }
+    guard pending.until > .now else {
+      pendingDeliverableReveal = nil
+      return
+    }
+    let entries = turns.entries
+    if let result = PersonalAgentHelpers.resultEntryId(
+      forRequestId: pending.requestId, handoffId: pending.handoffId, requests: host.botRequests, in: entries)
+    {
+      pendingDeliverableReveal = nil
+      reveal(entryId: result)
+    } else if !pending.showedReceipt,
+      let receipt = PersonalAgentHelpers.deliverableEntryId(
+        forRequestId: pending.requestId, handoffId: pending.handoffId, requests: host.botRequests, in: entries)
+    {
+      pendingDeliverableReveal?.showedReceipt = true
+      reveal(entryId: receipt)
+    }
+  }
+
+  private func reveal(entryId: String) {
+    let pos = turns.rows.firstIndex { $0.id == entryId } ?? max(0, turns.rows.count - 1)
+    revealOnOpen = (entryId: entryId, pos: pos)
+    highlightedEntryId = entryId
+    highlightClearTask?.cancel()
+    highlightClearTask = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(2.2))
+      guard !Task.isCancelled else { return }
+      if self?.highlightedEntryId == entryId {
+        self?.highlightedEntryId = nil
       }
     }
   }
@@ -914,6 +975,7 @@ final class SessionModel {
       }
     }
     do {
+      let summaryVersion = host.summaryVersion(for: id)
       guard let snapshot = try await read(self) else {
         guard !Task.isCancelled, readGeneration == generation else { return false }
         needsRead = true
@@ -949,6 +1011,7 @@ final class SessionModel {
       optimisticQueueReorder.clear()
       self.thread = thread
       threadChanged(.whole)
+      host.reconcileSessionSummary(from: thread.session, expectedVersion: summaryVersion)
       threadGeneration += 1
       invalidateSessionMedia(immediate: true)
       older = snapshot.older
