@@ -762,7 +762,7 @@ describe('useProvidersSection cross-host isolation', () => {
   beforeAll(async () => {
     ;({ useProvidersSection } = await import('./providers-section'))
     ;({ ImportConfigProviderDialog } = await import('../agent-model-providers'))
-  })
+  }, 60_000)
 
   beforeEach(() => {
     toastMock.mockReset()

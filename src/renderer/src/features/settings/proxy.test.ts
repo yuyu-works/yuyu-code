@@ -6,9 +6,15 @@ import { Proxy } from './sections'
 
 let proxy = { mode: 'custom', url: 'http://localhost:7890', noProxy: '' }
 const testProxy = vi.fn<(url: string) => Promise<ProxyTestResult>>()
-vi.mock('@renderer/lib/platform', () => ({ isMac: false, isWeb: false, platform: 'linux', TITLE_ROW: 44 }))
+vi.mock('@renderer/lib/platform', () => ({
+  isMac: false,
+  isWeb: false,
+  platform: 'linux',
+  TITLE_ROW: 44,
+}))
 vi.mock('@renderer/stores/host-scope', () => ({
   useHostScope: () => ({ hostId: null, useSettingsStore: () => ({ proxy }) }),
+  useSettingsHostStore: { subscribe: vi.fn() },
 }))
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
