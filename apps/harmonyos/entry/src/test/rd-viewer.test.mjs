@@ -583,7 +583,7 @@ test('a late status reply cannot restart an abandoned connection or open a secon
   f.answers.status = () => gate.promise;
   const checking = f.start();
   t.mock.timers.tick(12001);
-  assert.equal(f.state.issue, 'timeout');
+  assert.deepEqual([f.state.issue, f.state.answered], ['timeout', false]);
   gate.resolve(ready);
   await checking;
   const next = fixture(t);
@@ -713,7 +713,7 @@ test('only a failed connection counts as a lost desktop', async t => {
   dropped.presented();
   dropped.end();
   await setImmediate();
-  assert.deepEqual([dropped.state.issue, dropped.state.lost], ['disconnected', true]);
+  assert.deepEqual([dropped.state.issue, dropped.state.lost, dropped.state.answered], ['disconnected', true, true]);
   const ended = fixture(t);
   await ended.start();
   ended.emit('closed');
@@ -792,7 +792,8 @@ test('a try that never reached the computer does not use up the three', t => {
   r.stopped(true, { lost: true });
   for (let tries = 0; tries < 10; tries++) {
     r.wait(1500);
-    r.stopped(false, { issue: 'offline' });
+    // The main connection can still look fine, so that a try fails while the question waits for an answer.
+    r.stopped(false, tries % 2 ? { issue: 'offline' } : { issue: 'disconnected', lost: true });
   }
   assert.deepEqual([r.opened, r.active], [10, true]);
   r.wait(45_000);
@@ -806,7 +807,7 @@ test('reopening ends after three tries, after a minute or when it is stopped', t
   for (const issue of ['timeout', 'restricted', 'timeout']) {
     assert.equal(r.active, true);
     r.wait(1500);
-    r.stopped(false, { issue });
+    r.stopped(false, { issue, answered: true });
   }
   assert.deepEqual([r.opened, r.active], [3, false]);
   r.reachable = false;

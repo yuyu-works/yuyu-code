@@ -17,6 +17,8 @@ export class DesktopViewState {
   issue: DesktopIssue = 'offline';
   /** The connection failed, and neither side chose to end the desktop. */
   lost = false;
+  /** The computer has said whether it can share its desktop. */
+  answered = false;
   route?: DataLaneRoute;
   failure?: DataLaneFailure;
   control = false;
@@ -201,6 +203,7 @@ export class RemoteDesktopViewer {
     try {
       const status = record(await client.status());
       if (this.closed) return;
+      this.state.answered = true;
       const issue = status ? desktopSetup(status) : 'unsupported';
       if (issue) { this.close(issue); return; }
       this.state.phase = 'opening';
@@ -609,7 +612,7 @@ export class DesktopReconnect {
     if (streamed) {
       this.since = state.lost ? this.nowMs() : undefined;
       this.tries = 0;
-    } else if (state.issue !== 'offline') this.tries++; // An offline one never reached the computer.
+    } else if (state.answered) this.tries++; // The main connection can take seconds to notice an outage.
     if (this.since === undefined || this.tries >= REOPEN_TRIES || !mayReopen(state)) this.stop();
     else {
       this.changed(true);
