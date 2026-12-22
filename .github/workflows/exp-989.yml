@@ -1,0 +1,60 @@
+name: Throwaway 989
+on:
+  push:
+    branches: [exp/989-base2]
+permissions:
+  contents: read
+jobs:
+  gradle:
+    name: Gradle ${{ matrix.code }} x${{ matrix.times }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { code: 429, times: 2 }
+          - { code: 403, times: 99 }
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/android
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+      - name: Wait longer when a repository turns downloads away
+        run: |
+          mkdir -p ~/.gradle
+          {
+            echo 'systemProp.org.gradle.internal.repository.max.tentatives=4'
+            echo 'systemProp.org.gradle.internal.repository.initial.backoff=20000'
+          } >> ~/.gradle/gradle.properties
+      - name: Compile against the fake repository
+        run: |
+          python3 ../../tools/exp989/repo.py ${{ matrix.code }} ${{ matrix.times }} > /tmp/repo.log &
+          python3 - <<'P'
+          p='settings.gradle.kts'; s=open(p).read(); i=s.index('dependencyResolutionManagement')
+          open(p,'w').write(s[:i]+s[i:].replace('mavenCentral()','maven { url = uri("http://127.0.0.1:8765"); isAllowInsecureProtocol = true }'))
+          P
+          ./gradlew --no-parallel :yuyu-kit:compileTestKotlin
+      - if: always()
+        run: cat /tmp/repo.log
+  issue:
+    name: Issue in dev ${{ matrix.mode }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: ['pulls:502:2', 'pulls:404:9']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - env:
+          MODE: ${{ matrix.mode }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          chmod +x tools/exp989/gh; export D="$RUNNER_TEMP" PATH="$PWD/tools/exp989:$PATH"
+          python3 tools/exp989/s.py
