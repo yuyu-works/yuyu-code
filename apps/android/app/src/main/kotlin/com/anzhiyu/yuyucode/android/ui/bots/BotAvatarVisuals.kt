@@ -67,6 +67,16 @@ import kotlinx.coroutines.launch
 /** Eye center and radius in the 512 grid, matching desktop `monsters.json`. */
 internal data class GeoEyeRig(val x: Float, val y: Float, val radius: Float)
 
+/** Mouth center and width in the 512 grid, matching desktop `rig.ts` and iOS `BotFigures.swift`. */
+internal data class GeoMouthRig(val x: Float, val y: Float, val width: Float)
+
+/** Geometric face metadata: eye rigs, dizzy mouth placement, and trailing idle-mouth op count. */
+internal data class GeoFaceRig(
+    val eyes: List<GeoEyeRig>,
+    val mouth: GeoMouthRig?,
+    val ownMouthOpCount: Int,
+)
+
 /** Plush eye pair center and spacing in the 512 grid, matching desktop `rig.ts`. */
 internal data class PlushFaceRig(val cx: Float, val cy: Float, val gap: Float)
 
@@ -88,23 +98,71 @@ private val FIGURE_BLUSH = Color(0xFFFF8FA3)
  */
 internal val LocalBotBurstSink = staticCompositionLocalOf<((Any, BotFigureMotionController) -> Unit)?> { null }
 
-private val GEO_EYE_RIGS: Map<String, List<GeoEyeRig>> = mapOf(
-    "fox" to listOf(GeoEyeRig(295.5f, 205f, 123f)),
-    "penguin" to listOf(GeoEyeRig(197f, 201.5f, 50.5f), GeoEyeRig(302.5f, 201.5f, 50.5f)),
-    "turtle" to listOf(GeoEyeRig(200.5f, 268f, 52.5f), GeoEyeRig(316.5f, 268f, 53f)),
-    "bear" to listOf(GeoEyeRig(190.5f, 217f, 60f), GeoEyeRig(320.5f, 217f, 60f)),
-    "bat" to listOf(GeoEyeRig(179f, 266f, 68f), GeoEyeRig(335f, 266f, 68f)),
-    "lamb" to listOf(GeoEyeRig(178.5f, 321f, 73f), GeoEyeRig(336f, 321f, 73f)),
-    "owl" to listOf(GeoEyeRig(256f, 254f, 96f)),
-    "snail" to listOf(GeoEyeRig(180.5f, 95f, 53.5f), GeoEyeRig(346f, 113.5f, 49.5f)),
-    "elephant" to listOf(
-        GeoEyeRig(120f, 255f, 64.5f),
-        GeoEyeRig(257.5f, 255f, 64f),
-        GeoEyeRig(393.5f, 255f, 64f),
+private val GEO_FACE_RIGS: Map<String, GeoFaceRig> = mapOf(
+    "fox" to GeoFaceRig(
+        eyes = listOf(GeoEyeRig(295.5f, 205f, 123f)),
+        mouth = GeoMouthRig(208.05f, 353.5f, 110.1f),
+        ownMouthOpCount = 1,
     ),
-    "rabbit" to listOf(GeoEyeRig(182f, 278f, 69.5f), GeoEyeRig(335f, 276.5f, 69f)),
-    "lion" to listOf(GeoEyeRig(192.5f, 230.5f, 56f), GeoEyeRig(328f, 230.5f, 55f)),
-    "whale" to listOf(GeoEyeRig(185f, 235.5f, 67f), GeoEyeRig(331f, 254f, 67.5f)),
+    "penguin" to GeoFaceRig(
+        eyes = listOf(GeoEyeRig(197f, 201.5f, 50.5f), GeoEyeRig(302.5f, 201.5f, 50.5f)),
+        mouth = GeoMouthRig(245.15f, 337.25f, 44.1f),
+        ownMouthOpCount = 1,
+    ),
+    "turtle" to GeoFaceRig(
+        eyes = listOf(GeoEyeRig(200.5f, 268f, 52.5f), GeoEyeRig(316.5f, 268f, 53f)),
+        mouth = GeoMouthRig(257.15f, 355.65f, 29.9f),
+        ownMouthOpCount = 1,
+    ),
+    "bear" to GeoFaceRig(
+        eyes = listOf(GeoEyeRig(190.5f, 217f, 60f), GeoEyeRig(320.5f, 217f, 60f)),
+        mouth = GeoMouthRig(254.75f, 345.8f, 178.9f),
+        ownMouthOpCount = 1,
+    ),
+    "bat" to GeoFaceRig(
+        eyes = listOf(GeoEyeRig(179f, 266f, 68f), GeoEyeRig(335f, 266f, 68f)),
+        mouth = GeoMouthRig(256.5f, 386.75f, 147.4f),
+        ownMouthOpCount = 2,
+    ),
+    "lamb" to GeoFaceRig(
+        eyes = listOf(GeoEyeRig(178.5f, 321f, 73f), GeoEyeRig(336f, 321f, 73f)),
+        mouth = GeoMouthRig(257.25f, 392.7f, 110f),
+        ownMouthOpCount = 0,
+    ),
+    "owl" to GeoFaceRig(
+        eyes = listOf(GeoEyeRig(256f, 254f, 96f)),
+        mouth = GeoMouthRig(256f, 402.8f, 110f),
+        ownMouthOpCount = 0,
+    ),
+    "snail" to GeoFaceRig(
+        eyes = listOf(GeoEyeRig(180.5f, 95f, 53.5f), GeoEyeRig(346f, 113.5f, 49.5f)),
+        mouth = GeoMouthRig(249.65f, 293.65f, 168.9f),
+        ownMouthOpCount = 1,
+    ),
+    "elephant" to GeoFaceRig(
+        eyes = listOf(
+            GeoEyeRig(120f, 255f, 64.5f),
+            GeoEyeRig(257.5f, 255f, 64f),
+            GeoEyeRig(393.5f, 255f, 64f),
+        ),
+        mouth = null,
+        ownMouthOpCount = 0,
+    ),
+    "rabbit" to GeoFaceRig(
+        eyes = listOf(GeoEyeRig(182f, 278f, 69.5f), GeoEyeRig(335f, 276.5f, 69f)),
+        mouth = GeoMouthRig(260f, 376.65f, 102.6f),
+        ownMouthOpCount = 1,
+    ),
+    "lion" to GeoFaceRig(
+        eyes = listOf(GeoEyeRig(192.5f, 230.5f, 56f), GeoEyeRig(328f, 230.5f, 55f)),
+        mouth = GeoMouthRig(260.05f, 326.9f, 42.1f),
+        ownMouthOpCount = 1,
+    ),
+    "whale" to GeoFaceRig(
+        eyes = listOf(GeoEyeRig(185f, 235.5f, 67f), GeoEyeRig(331f, 254f, 67.5f)),
+        mouth = GeoMouthRig(241.35f, 370.6f, 147.3f),
+        ownMouthOpCount = 1,
+    ),
 )
 
 private val PLUSH_FACE_RIGS: Map<String, PlushFaceRig> = mapOf(
@@ -122,11 +180,23 @@ private val PLUSH_FACE_RIGS: Map<String, PlushFaceRig> = mapOf(
     "whale" to PlushFaceRig(256f, 266f, 72f),
 )
 
+internal fun geoFaceRigFor(preset: BotAvatarPreset): GeoFaceRig =
+    GEO_FACE_RIGS[preset.animalName] ?: GEO_FACE_RIGS.getValue("fox")
+
 internal fun geoEyeRigsFor(preset: BotAvatarPreset): List<GeoEyeRig> =
-    GEO_EYE_RIGS[preset.animalName] ?: GEO_EYE_RIGS.getValue("fox")
+    geoFaceRigFor(preset).eyes
 
 internal fun plushFaceRigFor(preset: BotAvatarPreset): PlushFaceRig =
     PLUSH_FACE_RIGS[preset.animalName] ?: PLUSH_FACE_RIGS.getValue("fox")
+
+/**
+ * Identifies the primary geometric body layer (which carries the monster's body fill, patches, and
+ * resting mouth ops at the tail) as distinct from shaded limb layers (`weight = 0.8`).
+ */
+internal fun isGeoBodyLayer(ops: List<FigureOp>): Boolean {
+    val first = ops.firstOrNull()?.fill as? FigureTone.Role ?: return false
+    return first.role == "body" && first.weight == 1f && first.rest == 0
+}
 
 /**
  * Classifies whether a `geo` figure layer from `bot-figures.json` represents an eye layer so
@@ -308,6 +378,7 @@ internal class BotFigureMotionController(
             if (interruptTracker.snapshot.activeMove == FigureMove.PET) {
                 interruptTracker.clearActiveMove()
                 moveSnapshot = interruptTracker.snapshot
+                moveTransform = FigureTransform.Identity
             }
             setMood(null, durationMs = 0L)
         },
@@ -783,19 +854,23 @@ internal fun BotFigurePainter.drawBodyWithExpressions(
     gazeX: Float,
     gazeY: Float,
 ) = with(scope) {
-    val k = size.width / figure.side
+    val activeState = resolvedFigureStateForMood(state, mood, set)
+    val activeFigure = if (mood != null && activeState != state) {
+        library.figure(set, preset, activeState, outfit, compact) ?: figure
+    } else {
+        figure
+    }
+    val k = size.width / activeFigure.side
     withTransform({
         scale(k, k, pivot = Offset.Zero)
-        translate(-figure.x, -figure.y)
+        translate(-activeFigure.x, -activeFigure.y)
     }) {
         if (set == BotAvatarSet.BLOB) {
             drawBlobBodyWithExpressions(
                 scope = this,
-                library = library,
                 preset = preset,
                 state = state,
-                compact = compact,
-                figure = figure,
+                figure = activeFigure,
                 mood = mood,
                 blinkScaleY = blinkScaleY,
                 gazeX = gazeX,
@@ -804,12 +879,9 @@ internal fun BotFigurePainter.drawBodyWithExpressions(
         } else {
             drawGeoBodyWithExpressions(
                 scope = this,
-                library = library,
                 preset = preset,
                 state = state,
-                outfit = outfit,
-                compact = compact,
-                figure = figure,
+                figure = activeFigure,
                 mood = mood,
                 blinkScaleY = blinkScaleY,
                 gazeX = gazeX,
@@ -821,10 +893,8 @@ internal fun BotFigurePainter.drawBodyWithExpressions(
 
 internal fun BotFigurePainter.drawBlobBodyWithExpressions(
     scope: DrawScope,
-    library: BotFigureLibrary,
     preset: BotAvatarPreset,
     state: FigureState,
-    compact: Boolean,
     figure: Figure,
     mood: FigureMood?,
     blinkScaleY: Float,
@@ -845,11 +915,8 @@ internal fun BotFigurePainter.drawBlobBodyWithExpressions(
 
     when (mood) {
         FigureMood.SURPRISED -> {
-            val surprisedEyes = library.figure(BotAvatarSet.BLOB, preset, FigureState.NEEDS, BotAvatarOutfit.NONE, compact)
-                ?.body
-                ?.lastOrNull()
-                ?: eyeLayer
-            for (op in surprisedEyes) drawClippedOp(this, op, 0)
+            // `figure` is already resolved to NEEDS for SURPRISED.
+            for (op in eyeLayer) drawClippedOp(this, op, 0)
         }
         FigureMood.HAPPY -> {
             drawPlushHappyArc(leftX, face.cy, eyeW * 1.9f, eyeW * 0.62f)
@@ -919,18 +986,7 @@ private fun DrawScope.drawPlushDizzySpiral(x: Float, y: Float, r: Float) {
     )
 }
 
-private fun DrawScope.drawGeoDizzyEye(eyeWhiteOp: FigureOp?, rig: GeoEyeRig) {
-    if (eyeWhiteOp?.path != null) {
-        if (eyeWhiteOp.clips.isNotEmpty()) {
-            clipPath(eyeWhiteOp.clips[0].path, ClipOp.Intersect) {
-                drawPath(eyeWhiteOp.path, FIGURE_PAPER, style = Fill)
-            }
-        } else {
-            drawPath(eyeWhiteOp.path, FIGURE_PAPER, style = Fill)
-        }
-    } else {
-        drawCircle(color = FIGURE_PAPER, radius = rig.radius, center = Offset(rig.x, rig.y))
-    }
+private fun DrawScope.drawGeoDizzySpiral(rig: GeoEyeRig) {
     val spiral = Path().apply {
         for (i in 0..28) {
             val a = i * 0.6
@@ -947,110 +1003,97 @@ private fun DrawScope.drawGeoDizzyEye(eyeWhiteOp: FigureOp?, rig: GeoEyeRig) {
     )
 }
 
-private fun DrawScope.drawGeoHappyCheeks(eyes: List<GeoEyeRig>) {
-    if (eyes.isEmpty()) return
-    val maxR = eyes.maxOf { it.radius }
-    val y = eyes.maxOf { it.y } + maxR * 1.05f
-    val left = if (eyes.size == 1) eyes[0].x - maxR * 1.05f else eyes.minOf { it.x } - maxR * 0.35f
-    val right = if (eyes.size == 1) eyes[0].x + maxR * 1.05f else eyes.maxOf { it.x } + maxR * 0.35f
-    val rx = max(22f, maxR * 0.4f)
-    val ry = rx * 0.62f
-    drawOval(
-        color = FIGURE_BLUSH,
-        topLeft = Offset(left - rx, y - ry),
-        size = Size(rx * 2f, ry * 2f),
-        alpha = 0.6f,
-    )
-    drawOval(
-        color = FIGURE_BLUSH,
-        topLeft = Offset(right - rx, y - ry),
-        size = Size(rx * 2f, ry * 2f),
-        alpha = 0.6f,
+private fun DrawScope.drawGeoDizzyMouth(mouth: GeoMouthRig) {
+    val q = mouth.width * 0.2f
+    val startX = mouth.x - mouth.width * 0.4f
+    val y = mouth.y
+    val path = Path().apply {
+        moveTo(startX, y)
+        for (i in 0 until 4) {
+            val x0 = startX + i * q
+            val sign = if (i % 2 == 0) -1f else 1f
+            quadraticTo(x0 + q * 0.5f, y + sign * 14f, x0 + q, y)
+        }
+    }
+    drawPath(
+        path = path,
+        color = FIGURE_INK,
+        style = Stroke(width = 12f, cap = StrokeCap.Round),
     )
 }
 
 internal fun BotFigurePainter.drawGeoBodyWithExpressions(
     scope: DrawScope,
-    library: BotFigureLibrary,
     preset: BotAvatarPreset,
     state: FigureState,
-    outfit: BotAvatarOutfit,
-    compact: Boolean,
     figure: Figure,
     mood: FigureMood?,
     blinkScaleY: Float,
     gazeX: Float,
     gazeY: Float,
 ) = with(scope) {
-    val eyeRigs = geoEyeRigsFor(preset)
-    val moodEyes: List<List<FigureOp>>? = when (mood) {
-        FigureMood.SURPRISED -> library.figure(BotAvatarSet.GEO, preset, FigureState.NEEDS, outfit, compact)
-            ?.body
-            ?.filter { classifyGeoEyeLayer(it) != null }
-        FigureMood.HAPPY -> library.figure(BotAvatarSet.GEO, preset, FigureState.DONE, outfit, compact)
-            ?.body
-            ?.filter { classifyGeoEyeLayer(it) != null }
-        FigureMood.DIZZY -> library.figure(BotAvatarSet.GEO, preset, FigureState.IDLE, outfit, compact)
-            ?.body
-            ?.filter { classifyGeoEyeLayer(it) != null }
-        null -> null
+    // SURPRISED (`NEEDS`) and HAPPY (`DONE`) already carry their full face, blush, and raised-arm
+    // poses in `figure.body`.
+    if (mood == FigureMood.SURPRISED || mood == FigureMood.HAPPY) {
+        for (layer in figure.body) {
+            for (op in layer) drawClippedOp(this, op, 0)
+        }
+        return@with
     }
 
+    val faceRig = geoFaceRigFor(preset)
+    val eyeRigs = faceRig.eyes
+    val isDizzy = mood == FigureMood.DIZZY
     var eyeIndex = 0
-    var drewHappyCheeks = false
+
     for (layer in figure.body) {
-        val eyeKind = classifyGeoEyeLayer(layer)
-        if (eyeKind == null) {
-            for (op in layer) drawClippedOp(this, op, 0)
+        if (isDizzy && isGeoBodyLayer(layer)) {
+            val trim = if (faceRig.mouth != null) minOf(faceRig.ownMouthOpCount, layer.size) else 0
+            for (i in 0 until (layer.size - trim)) {
+                drawClippedOp(this, layer[i], 0)
+            }
+            faceRig.mouth?.let { drawGeoDizzyMouth(it) }
             continue
         }
-        val rig = eyeRigs.getOrElse(eyeIndex) { eyeRigs.last() }
-        if (mood == FigureMood.HAPPY && !drewHappyCheeks && state != FigureState.DONE && state != FigureState.UNREAD) {
-            drawGeoHappyCheeks(eyeRigs)
-            drewHappyCheeks = true
-        }
-        when (mood) {
-            FigureMood.DIZZY -> {
-                val idleEyeWhite = moodEyes?.getOrNull(eyeIndex)?.firstOrNull()
-                drawGeoDizzyEye(idleEyeWhite, rig)
-            }
-            FigureMood.SURPRISED, FigureMood.HAPPY -> {
-                val replacement = moodEyes?.getOrNull(eyeIndex) ?: layer
-                for (op in replacement) drawClippedOp(this, op, 0)
-            }
-            null -> {
-                if (eyeKind == GeoEyeLayerKind.OPEN) {
-                    val applyBlink = state == FigureState.IDLE && blinkScaleY < 0.999f
-                    val dx = gazeX * rig.radius * 0.28f
-                    val dy = gazeY * rig.radius * 0.28f
-                    withTransform({
-                        if (applyBlink) {
-                            scale(scaleX = 1f, scaleY = blinkScaleY, pivot = Offset(rig.x, rig.y))
-                        }
-                    }) {
-                        // Draw eye white stationary, shift pupil + catchlight inside eye clip, draw eyelid stationary.
-                        drawClippedOp(this, layer[0], 0)
-                        val eyeClip = layer[0].clips.firstOrNull()?.path
-                        if (eyeClip != null && (dx != 0f || dy != 0f)) {
-                            clipPath(eyeClip, ClipOp.Intersect) {
-                                withTransform({ translate(left = dx, top = dy) }) {
-                                    drawUnclippedOp(this, layer[1])
-                                    drawUnclippedOp(this, layer[2])
-                                }
-                            }
-                        } else {
-                            drawClippedOp(this, layer[1], 0)
-                            drawClippedOp(this, layer[2], 0)
-                        }
-                        for (i in 3 until layer.size) {
-                            drawClippedOp(this, layer[i], 0)
-                        }
+
+        val eyeKind = classifyGeoEyeLayer(layer)
+        if (eyeKind == GeoEyeLayerKind.OPEN && eyeIndex < eyeRigs.size) {
+            val rig = eyeRigs[eyeIndex]
+            eyeIndex += 1
+            if (isDizzy) {
+                drawClippedOp(this, layer[0], 0)
+                drawGeoDizzySpiral(rig)
+            } else {
+                val applyBlink = state == FigureState.IDLE && blinkScaleY < 0.999f
+                val dx = gazeX * rig.radius * 0.28f
+                val dy = gazeY * rig.radius * 0.28f
+                withTransform({
+                    if (applyBlink) {
+                        scale(scaleX = 1f, scaleY = blinkScaleY, pivot = Offset(rig.x, rig.y))
                     }
-                } else {
-                    for (op in layer) drawClippedOp(this, op, 0)
+                }) {
+                    // Draw eye white stationary, shift pupil + catchlight inside eye clip, draw eyelid stationary.
+                    drawClippedOp(this, layer[0], 0)
+                    val eyeClip = layer[0].clips.firstOrNull()?.path
+                    if (eyeClip != null && (dx != 0f || dy != 0f)) {
+                        clipPath(eyeClip, ClipOp.Intersect) {
+                            withTransform({ translate(left = dx, top = dy) }) {
+                                drawUnclippedOp(this, layer[1])
+                                drawUnclippedOp(this, layer[2])
+                            }
+                        }
+                    } else {
+                        drawClippedOp(this, layer[1], 0)
+                        drawClippedOp(this, layer[2], 0)
+                    }
+                    for (i in 3 until layer.size) {
+                        drawClippedOp(this, layer[i], 0)
+                    }
                 }
             }
+            continue
         }
-        eyeIndex += 1
+
+        for (op in layer) drawClippedOp(this, op, 0)
     }
 }

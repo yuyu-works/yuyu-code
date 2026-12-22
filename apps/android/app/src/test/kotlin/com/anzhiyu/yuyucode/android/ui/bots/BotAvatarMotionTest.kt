@@ -228,10 +228,84 @@ class BotAvatarMotionTest {
         val pet = tracker.triggerMove(FigureMove.PET)
         assertEquals(FigureMove.PET, tracker.clearMoveIfCurrent(pet.moveGeneration).activeMove)
 
+        val cleared = tracker.clearActiveMove()
+        assertNull(cleared.activeMove)
+        assertTrue(
+            cleared.moveGeneration > pet.moveGeneration,
+            "Clearing an active move must bump moveGeneration so running PET effects cancel",
+        )
+
+        val petAgain = tracker.triggerMove(FigureMove.PET)
         val stopped = tracker.onMotionStopped()
         assertNull(stopped.activeMove)
         assertNull(stopped.mood)
-        assertTrue(stopped.moveGeneration > pet.moveGeneration)
+        assertTrue(stopped.moveGeneration > petAgain.moveGeneration)
+    }
+
+    @Test
+    fun `releasing a hold pet bumps moveGeneration and returns transform to identity on fake clock`() {
+        val clock = FakeClock()
+        val tracker = MoveInterruptTracker()
+        var beats = 0
+        var activeTransform = FigureTransform.Identity
+        val personality = personalityFor(BotAvatarSet.GEO)
+
+        fun resolveCurrentTransform(progress: Float): FigureTransform {
+            val move = tracker.snapshot.activeMove ?: return FigureTransform.Identity
+            return evaluateMoveTransform(move, personality, progress)
+        }
+
+        val press = HoldPetController(
+            onPet = {
+                tracker.setMood(FigureMood.HAPPY)
+                tracker.triggerMove(FigureMove.PET)
+            },
+            onBeat = { beats++ },
+            onEnd = {
+                if (tracker.snapshot.activeMove == FigureMove.PET) {
+                    tracker.clearActiveMove()
+                    activeTransform = FigureTransform.Identity
+                }
+                tracker.setMood(null)
+            },
+            timers = clock,
+        )
+
+        press.down(hearts = true)
+        clock.advance(HOLD_PET_MS + HEART_BEAT_MS + 50L)
+
+        val duringPet = tracker.snapshot
+        assertTrue(press.isPetting)
+        assertEquals(FigureMove.PET, duringPet.activeMove)
+        assertEquals(FigureMood.HAPPY, duringPet.mood)
+        assertEquals(2, beats)
+
+        activeTransform = resolveCurrentTransform(0.5f)
+        assertNotEquals(FigureTransform.Identity, activeTransform)
+
+        // Releasing must cancel the running PET effect (by bumping moveGeneration), clear mood,
+        // swallow the trailing tap, and return the body transform to identity.
+        assertTrue(press.up())
+        val afterRelease = tracker.snapshot
+        assertFalse(press.isPetting)
+        assertNull(afterRelease.activeMove)
+        assertNull(afterRelease.mood)
+        assertTrue(
+            afterRelease.moveGeneration > duringPet.moveGeneration,
+            "Releasing hold-pet must bump moveGeneration (was ${duringPet.moveGeneration}, now ${afterRelease.moveGeneration})",
+        )
+        assertEquals(FigureTransform.Identity, activeTransform)
+        assertEquals(FigureTransform.Identity, resolveCurrentTransform(0.5f))
+
+        // Advancing the fake clock long past release emits no more beats or PET moves.
+        val beatsAtRelease = beats
+        val genAtRelease = afterRelease.moveGeneration
+        clock.advance(HEART_BEAT_MS * 10L)
+        assertEquals(beatsAtRelease, beats)
+        assertEquals(0, clock.pendingCount())
+        assertNull(tracker.snapshot.activeMove)
+        assertEquals(genAtRelease, tracker.snapshot.moveGeneration)
+        assertEquals(FigureTransform.Identity, resolveCurrentTransform(0.5f))
     }
 
     @Test
@@ -430,9 +504,25 @@ class BotAvatarMotionTest {
             return false
         }
 
+        fun isBodyLayerJson(ops: JsonArray): Boolean {
+            if (ops.isEmpty()) return false
+            val f0 = (ops[0] as JsonObject)["f"] as? JsonArray ?: return false
+            return f0.size == 3 &&
+                (f0[0] as? JsonPrimitive)?.content == "body" &&
+                (f0[1] as? JsonPrimitive)?.doubleOrNull == 1.0 &&
+                (f0[2] as? JsonPrimitive)?.content == "#000000"
+        }
+
         for (preset in BotAvatarPreset.ALL_PRESETS) {
+            val faceRig = geoFaceRigFor(preset)
             val expectedEyes = geoEyeRigsFor(preset).size
             assertTrue(expectedEyes in 1..3)
+            if (preset == BotAvatarPreset.Elephant) {
+                assertNull(faceRig.mouth)
+            } else {
+                assertNotNull(faceRig.mouth)
+                assertTrue(faceRig.mouth!!.width > 0f)
+            }
             val plushRig = plushFaceRigFor(preset)
             assertTrue(plushRig.gap > 0f)
 
@@ -448,6 +538,29 @@ class BotAvatarMotionTest {
                             isEyeLayerJson(layers[idx] as JsonArray)
                         }
                         assertEquals(expectedEyes, eyeCount, "Eye layer mismatch for $key")
+
+                        val bodyLayers = figLayers.mapNotNull { idxEl ->
+                            val idx = (idxEl as JsonPrimitive).intOrNull!!
+                            (layers[idx] as JsonArray).takeIf { isBodyLayerJson(it) }
+                        }
+                        assertEquals(1, bodyLayers.size, "Body layer count mismatch for $key")
+
+                        if (state == FigureState.IDLE) {
+                            val bodyOps = bodyLayers.single()
+                            val trim = if (faceRig.mouth != null) faceRig.ownMouthOpCount else 0
+                            assertTrue(
+                                bodyOps.size - trim >= 2,
+                                "Trimming $trim mouth ops from $key leaves too few ops (${bodyOps.size})",
+                            )
+                            if (trim > 0) {
+                                val firstMouthOp = bodyOps[bodyOps.size - trim] as JsonObject
+                                assertEquals(
+                                    "#18161d",
+                                    (firstMouthOp["f"] as? JsonPrimitive)?.content,
+                                    "First trimmed op for $key should be the ink resting mouth",
+                                )
+                            }
+                        }
                     }
                     val blobKey = "blob/${preset.animalName}/${state.id}/none/$size"
                     val blobEntry = figures[blobKey] as JsonObject
@@ -455,5 +568,49 @@ class BotAvatarMotionTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun `mood figure resolution maps geometric reactions to full pose states`() {
+        for (state in FigureState.entries) {
+            assertEquals(state, resolvedFigureStateForMood(state, null, BotAvatarSet.GEO))
+            assertEquals(state, resolvedFigureStateForMood(state, null, BotAvatarSet.BLOB))
+            assertEquals(FigureState.NEEDS, resolvedFigureStateForMood(state, FigureMood.SURPRISED, BotAvatarSet.GEO))
+            assertEquals(FigureState.NEEDS, resolvedFigureStateForMood(state, FigureMood.SURPRISED, BotAvatarSet.BLOB))
+            assertEquals(FigureState.DONE, resolvedFigureStateForMood(state, FigureMood.HAPPY, BotAvatarSet.GEO))
+            assertEquals(FigureState.IDLE, resolvedFigureStateForMood(state, FigureMood.HAPPY, BotAvatarSet.BLOB))
+            assertEquals(FigureState.IDLE, resolvedFigureStateForMood(state, FigureMood.DIZZY, BotAvatarSet.GEO))
+            assertEquals(FigureState.IDLE, resolvedFigureStateForMood(state, FigureMood.DIZZY, BotAvatarSet.BLOB))
+        }
+
+        val bodyOp = FigureOp(
+            path = null,
+            fill = FigureTone.Role("body", 1f, 0),
+            shade = null,
+            stroke = null,
+            style = null,
+            alpha = 1f,
+            clips = emptyList(),
+            felt = null,
+            feltTint = null,
+            rect = null,
+            matrix = null,
+        )
+        val limbOp = FigureOp(
+            path = null,
+            fill = FigureTone.Role("body", 0.8f, 0x050406),
+            shade = null,
+            stroke = null,
+            style = null,
+            alpha = 1f,
+            clips = emptyList(),
+            felt = null,
+            feltTint = null,
+            rect = null,
+            matrix = null,
+        )
+        assertTrue(isGeoBodyLayer(listOf(bodyOp)))
+        assertFalse(isGeoBodyLayer(listOf(limbOp)))
+        assertFalse(isGeoBodyLayer(emptyList()))
     }
 }

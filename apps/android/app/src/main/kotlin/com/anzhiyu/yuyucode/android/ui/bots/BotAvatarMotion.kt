@@ -32,6 +32,18 @@ internal enum class FigureMood {
     HAPPY,
 }
 
+/** Resolves the base figure state to look up when a temporary reaction mood overrides the face. */
+internal fun resolvedFigureStateForMood(
+    state: FigureState,
+    mood: FigureMood?,
+    set: BotAvatarSet,
+): FigureState = when (mood) {
+    null -> state
+    FigureMood.SURPRISED -> FigureState.NEEDS
+    FigureMood.HAPPY -> if (set == BotAvatarSet.GEO) FigureState.DONE else FigureState.IDLE
+    FigureMood.DIZZY -> FigureState.IDLE
+}
+
 /** One-shot or hold reaction animations ported from desktop `motion.ts` and `monster.css`. */
 internal enum class FigureMove {
     POKE,
@@ -240,7 +252,10 @@ internal class MoveInterruptTracker {
 
     fun clearActiveMove(): ActiveMoveSnapshot {
         if (snapshot.activeMove != null) {
-            snapshot = snapshot.copy(activeMove = null)
+            snapshot = snapshot.copy(
+                activeMove = null,
+                moveGeneration = snapshot.moveGeneration + 1L,
+            )
         }
         return snapshot
     }
