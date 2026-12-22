@@ -117,6 +117,9 @@ import {
 import { WorkLine } from '../components/WorkLine';
 import { AudioClipView, LocalFilePreviewSheet, MediaViewerSheet } from '../components/MediaViewerSheet';
 import { ArtifactViewerPage } from './ArtifactViewerPage';
+import { showAppToast } from '../components/ToastOverlay';
+import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
+import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { codexSignInText } from '../yuyu/YuyuCodexSignInText';
 
@@ -212,7 +215,11 @@ export struct SessionDetailPage {
   @State compareDecision: DecisionEntry | null = null;
   @State compareInitialOptionId: string = '';
   @State continueCancelledLocally: boolean = false;
+  @State private pendingRev: number = 0;
 
+  private pending: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingRev++;
+  });
   private scroller: Scroller = new Scroller();
   private scrollTimer: number = -1;
   private searchTimer: number = -1;
@@ -312,6 +319,7 @@ export struct SessionDetailPage {
     this.compareDecision = null;
     this.compareInitialOptionId = '';
     this.continueCancelledLocally = false;
+    this.pending.reset();
     clearTimeout(this.findTimer);
     clearTimeout(this.mentionSearchTimer);
     this.store.ensureSessionLimits?.(this.sessionId);
@@ -333,7 +341,92 @@ export struct SessionDetailPage {
     clearTimeout(this.findTimer);
     clearTimeout(this.toastTimer);
     clearTimeout(this.mentionSearchTimer);
+    this.pending.dispose();
     this.releasePanelWatch();
+  }
+
+  private isPageActionPending(key: string): boolean {
+    const _rev = this.pendingRev;
+    void _rev;
+    return this.pending.isPending(key);
+  }
+
+  private isPageActionSpinning(key: string): boolean {
+    const _rev = this.pendingRev;
+    void _rev;
+    return this.pending.isShowingSpinner(key);
+  }
+
+  private runSessionAction(action: 'cancel' | 'retry'): void {
+    void this.pending.run(
+      action === 'cancel' ? 'stop' : 'retry',
+      async (): Promise<void> => {
+        const ok = await this.store.sessionAction(this.sessionId, action);
+        if (!ok) throw new Error('action_failed');
+      },
+      {
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.strings.language), '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
+  }
+
+  private handleRetrySession(): void {
+    void this.pending.run(
+      'retrySession',
+      async (): Promise<void> => {
+        await this.store.retrySession(this.sessionId);
+      },
+      {
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.strings.language), '', undefined, 'alert', 3.0);
+        },
+      },
+    );
+  }
+
+  private handleRestoreArchived(): void {
+    const sid = this.sessionId;
+    const title = this.store.activeSummary?.title ?? projectStrings(this.strings.language).untitledSession;
+    void this.pending.run(
+      'restoreArchived',
+      async (): Promise<void> => {
+        const ok = await this.store.unarchiveSession(sid);
+        if (!ok) throw new Error('action_failed');
+        const ps = projectStrings(this.strings.language);
+        this.store.showToast(
+          ps.restoredOneToast.replace('{title}', title),
+          ps.undo,
+          (): void => { void this.store.archiveSession(sid); },
+          'undo',
+        );
+      },
+      {
+        groupKey: 'archivedBar',
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.strings.language), '', undefined, 'alert', 3.0);
+        },
+      },
+    );
+  }
+
+  private handleDeleteArchived(): void {
+    const sid = this.sessionId;
+    void this.pending.run(
+      'deleteArchived',
+      async (): Promise<void> => {
+        const ok = await this.store.deleteSession(sid);
+        if (!ok) throw new Error('action_failed');
+        this.onBack();
+      },
+      {
+        groupKey: 'archivedBar',
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.strings.language), '', undefined, 'alert', 3.0);
+        },
+      },
+    );
   }
 
   private syncPanelWatch(): void {
@@ -536,32 +629,38 @@ export struct SessionDetailPage {
     if (this.editFromBusy || this.editFromTargetId.length === 0) return;
     this.editFromBusy = true;
     this.editFromError = '';
-    try {
-      const res = await this.store.rewindSession(
-        this.sessionId,
-        this.editFromTargetId,
-        this.store.activeDraft.text,
-      );
-      if (res !== null) {
+    const targetId = this.editFromTargetId;
+    const res = await this.pending.run(
+      'editFromHere',
+      async (): Promise<void> => {
+        const rewound = await this.store.rewindSession(
+          this.sessionId,
+          targetId,
+          this.store.activeDraft.text,
+        );
+        if (rewound === null) throw new Error('action_failed');
         this.sheetOpen = false;
         this.activeSheetKind = 'none';
         this.editFromTargetId = '';
         this.editFromFacts = null;
         this.getUIContext().getFocusController().requestFocus('session-reply');
-      }
-    } catch (error) {
-      this.editFromError = error instanceof Error ? error.message : String(error);
-    } finally {
-      this.editFromBusy = false;
-    }
+      },
+      {
+        onError: (error: Error, timedOut: boolean): void => {
+          const msg = pendingErrorMessage(error, timedOut, this.strings.language);
+          this.editFromError = msg;
+          if (!this.sheetOpen) {
+            showAppToast(msg, '', undefined, 'alert', 3.0);
+          }
+        },
+      },
+    );
+    void res;
+    this.editFromBusy = false;
   }
 
   private async handlePutBack(): Promise<void> {
-    try {
-      await this.store.putBackRewound(this.sessionId);
-    } catch {
-      this.showToast(sessionStrings(this.strings.language).actionFailed);
-    }
+    await this.store.putBackRewound(this.sessionId);
   }
 
   private async handleSwitchAgentSend(text: string, refs: ContentRefItem[]): Promise<boolean> {
@@ -1601,8 +1700,10 @@ export struct SessionDetailPage {
             swarmWorkingCount: this.swarmActivityCounts().workingCount,
             swarmNeedsYouCount: this.swarmActivityCounts().needsYouCount,
             swarmPanelOpen: this.swarmPanelOpen,
+            slowNotice: this.store.slowNoticeForHost(this.resolvedHostId(), this.strings.language),
+            reduceMotion: this.store.reduceMotion,
             onBack: (): void => this.onBack(),
-            onRetry: (): void => { void this.store.retrySession(this.sessionId); },
+            onRetry: (): void => this.handleRetrySession(),
             onToggleSessionMenu: (): void => this.toggleBarMenu('session'),
             onTogglePanelMenu: (): void => {
               if (this.onOpenWorkbench !== undefined) {
@@ -1675,8 +1776,21 @@ export struct SessionDetailPage {
               (this.strings.language === 'zh-CN' ? '同步失败。当前会话内容可能不是最新的。' :
                 'Sync failed. This conversation may be out of date.'))
               .fontColor(this.palette.danger).layoutWeight(1);
-            Button(this.strings.retry).height(32).fontColor(this.palette.control).backgroundColor(Color.Transparent)
-              .onClick((): void => { void this.store.retrySession(this.sessionId); });
+            Button() {
+              Row({ space: 5 }) {
+                if (this.isPageActionSpinning('retrySession')) {
+                  TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                }
+                Text(this.strings.retry)
+                  .fontColor(this.palette.control)
+                  .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium);
+              }
+            }
+            .height(32)
+            .backgroundColor(Color.Transparent)
+            .enabled(!this.isPageActionPending('retrySession'))
+            .onClick((): void => this.handleRetrySession());
           }.padding(12).width('100%');
         }
         Stack({ alignContent: Alignment.Top }) {
@@ -1955,7 +2069,7 @@ export struct SessionDetailPage {
             palette: this.palette,
             strings: this.strings,
             textSizeIndex: this.store.textSizeIndex,
-            onStop: (): void => { void this.store.sessionAction(this.sessionId, 'cancel'); },
+            onStop: (): Promise<boolean> => this.store.sessionAction(this.sessionId, 'cancel'),
             onOpenInfo: (): void => this.openSheet('info'),
           });
         } else if (this.store.activeSummary && this.store.activeThread.status === 'auth_required') {
@@ -1986,33 +2100,15 @@ export struct SessionDetailPage {
         } else if (this.store.activeSummary !== undefined && this.store.activeSummary.archivedAt !== undefined) {
           ArchivedBar({
             online: this.store.isHostConnected(this.store.activeSummary.hostId),
-            busy: false,
+            busy: this.isPageActionSpinning('restoreArchived') || this.isPageActionSpinning('deleteArchived') ||
+              this.isPageActionPending('restoreArchived') || this.isPageActionPending('deleteArchived'),
             palette: this.palette,
             lang: this.strings.language,
             textSizeIndex: this.store.textSizeIndex,
             isDark: this.isDark,
             reduceMotion: this.store.reduceMotion,
-            onRestore: (): void => {
-              const sid = this.sessionId;
-              const title = this.store.activeSummary?.title ?? projectStrings(this.strings.language).untitledSession;
-              void this.store.unarchiveSession(sid).then((ok: boolean): void => {
-                if (ok) {
-                  const ps = projectStrings(this.strings.language);
-                  this.store.showToast(
-                    ps.restoredOneToast.replace('{title}', title),
-                    ps.undo,
-                    (): void => { void this.store.archiveSession(sid); },
-                    'undo',
-                  );
-                }
-              });
-            },
-            onDelete: (): void => {
-              const sid = this.sessionId;
-              void this.store.deleteSession(sid).then((ok: boolean): void => {
-                if (ok) this.onBack();
-              });
-            },
+            onRestore: (): void => this.handleRestoreArchived(),
+            onDelete: (): void => this.handleDeleteArchived(),
           });
         } else if (this.store.activeSummary && this.store.activeHost?.signal === 'offline') {
           Column() {
@@ -2105,7 +2201,7 @@ export struct SessionDetailPage {
               palette: this.palette,
               lang: this.strings.language,
               isDark: this.isDark,
-              onStop: (): void => { void this.store.sessionAction(this.sessionId, 'cancel'); },
+              onStop: (): Promise<boolean> => this.store.sessionAction(this.sessionId, 'cancel'),
               onTellBot: (hId: string, bId: string, cId: string, quote: string): void =>
                 this.onOpenBotChat(hId, bId, cId, quote),
               onOpenSession: (fid: string): void => this.onOpenSession(fid),
@@ -2181,6 +2277,7 @@ export struct SessionDetailPage {
             palette: this.palette, strings: this.strings, textSizeIndex: this.store.textSizeIndex,
             isDark: this.isDark,
             reduceMotion: this.store.reduceMotion,
+            slowHost: this.store.isHostSlow(this.resolvedHostId()),
             online: this.store.isLive(this.sessionId),
             canSend: this.store.canSend(this.sessionId),
             openCard: this.card,
@@ -2220,13 +2317,13 @@ export struct SessionDetailPage {
               }
             },
             onMentionQueryChange: (query: string | null): void => this.handleMentionQueryChange(query),
-            onStop: (): Promise<void> => this.store.sessionAction(this.sessionId, 'cancel'),
-            onQueue: (item: QueuedMessage, action: 'sendNow' | 'edit' | 'remove'): Promise<void> =>
+            onStop: (): Promise<boolean> => this.store.sessionAction(this.sessionId, 'cancel'),
+            onQueue: (item: QueuedMessage, action: 'sendNow' | 'edit' | 'remove'): Promise<boolean> =>
               this.store.queueAction(this.sessionId, item, action),
             onMoveQueued: (itemId: string, beforeItemId: string | null): Promise<QueueMoveOutcome> =>
               this.store.moveQueued(this.sessionId, itemId, beforeItemId),
             onRemoveHeld: (id: string): void => { void this.store.removeHeld(this.sessionId, id); },
-            onResume: (): Promise<void> => this.store.sessionAction(this.sessionId, 'resumeQueue'),
+            onResume: (): Promise<boolean> => this.store.sessionAction(this.sessionId, 'resumeQueue'),
             onCardToggle: (kind: ComposerCardKind): void => this.toggleCard(kind),
             onOpenInfo: (): void => this.openSheet('info'),
             suppressLimitTab: this.reachedPlanLimit() !== null,
@@ -2303,8 +2400,8 @@ export struct SessionDetailPage {
             this.activePrUrl = url;
             this.openSheet('pr');
           },
-          onStop: (): void => { void this.store.sessionAction(this.sessionId, 'cancel'); },
-          onRetry: (): void => { void this.store.sessionAction(this.sessionId, 'retry'); },
+          onStop: (): void => this.runSessionAction('cancel'),
+          onRetry: (): void => this.runSessionAction('retry'),
           onCopyResumeCommand: (cmd: string): void => {
             this.copyToClipboard(cmd, sessionStrings(this.strings.language).copiedResumeCommand);
           },

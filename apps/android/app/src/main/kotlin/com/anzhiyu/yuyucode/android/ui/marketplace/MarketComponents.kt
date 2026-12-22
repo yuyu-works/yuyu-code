@@ -210,6 +210,7 @@ internal fun MarketAvatarButton(
     avatarUrl: String?,
     showDot: Boolean,
     onClick: () -> Unit,
+    accountId: String? = null,
 ) {
     val colors = Palette.colors
     val label = if (!displayName.isNullOrBlank()) {
@@ -233,6 +234,7 @@ internal fun MarketAvatarButton(
                 name = displayName,
                 avatarUrl = avatarUrl,
                 size = 38.dp,
+                accountId = accountId,
             )
         } else {
             Box(

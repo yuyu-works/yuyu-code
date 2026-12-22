@@ -185,6 +185,7 @@ fun MarketYouScreen(
                         name = displayName.ifBlank { account.email },
                         avatarUrl = phoneProfile?.avatarUrl,
                         size = 76.dp,
+                        accountId = phoneProfile?.id,
                     )
                     Text(
                         text = displayName.ifBlank { account.email },

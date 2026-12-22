@@ -637,6 +637,7 @@ import {
 } from './BotHelpers';
 import type { PendingBotAsk, WaitingBotWorkItem } from './BotHelpers';
 import { HostCallError, HostSessions } from './HostSessions';
+import { slowConnectionBannerText } from '../yuyu/YuyuPendingText';
 import type { ComputerLiveConnection, ComputerLiveStatus, DesktopConnection, DesktopEvent, SessionComputerUseState } from '@yuyu/kit';
 import { LiveHost } from './LiveHost';
 import type { NativeHostCallbacks } from './LiveHost';
@@ -928,6 +929,7 @@ export class AppStore {
   noProjectByHost: Record<string, NoProject> = {};
   projectsLoadedHosts: Record<string, boolean> = {};
   hostOfflineSince: Record<string, number> = {};
+  slowHosts: Record<string, boolean> = {};
   homeBotOrder: string = '';
   hostOrder: string[] = [];
   homeProjectStyle: HomeProjectStyle = 'drilldown';
@@ -4032,10 +4034,31 @@ export class AppStore {
     return rewound;
   }
 
+  isHostSlow(hostId: string): boolean {
+    return hostId.length > 0 && this.slowHosts[hostId] === true && this.hostOnline(hostId);
+  }
+
+  slowNoticeForHost(hostId: string, lang: AppLanguage): string {
+    if (!this.isHostSlow(hostId)) return '';
+    const hostName = this.hostById(hostId)?.name ?? '';
+    return slowConnectionBannerText(hostName, lang);
+  }
+
+  private setHostSlow(hostId: string, slow: boolean): void {
+    if (hostId.length === 0) return;
+    if (slow) {
+      if (this.slowHosts[hostId] !== true) {
+        this.slowHosts = recordSet(this.slowHosts, hostId, true);
+      }
+    } else if (this.slowHosts[hostId] !== undefined) {
+      this.slowHosts = recordDropKey(this.slowHosts, hostId);
+    }
+  }
+
   async putBackRewound(sessionId: string): Promise<RewoundContentResult | null> {
-    if (!this.isLive(sessionId)) return null;
+    if (!this.isLive(sessionId)) throw new Error('offline');
     const target = this.target(sessionId);
-    if (target === undefined) return null;
+    if (target === undefined) throw new Error('offline');
     const update = await target.client.call(target.client.wire.putBackSession(target.id));
     const restored = update.rewoundContent ?? { text: '', attachments: [], refs: [] };
     this.setDraft(sessionId, restored.text);
@@ -6239,7 +6262,7 @@ export class AppStore {
       const code = (error as HostCallError)?.code;
       if (code === 'not_found') return true;
       this.issue(sessionId, 'action');
-      return false;
+      throw error instanceof Error ? error : new Error('action_failed');
     }
   }
 
@@ -6360,11 +6383,14 @@ export class AppStore {
   }
 
   async resolvePermission(sessionId: string, requestId: string, optionId: string, note?: string): Promise<void> {
-    await this.callSessionApprovalWithBotWorkFallback(
+    const err = await this.callSessionApprovalWithBotWorkFallback(
       sessionId,
       'permission',
       (wire: LiveSessions, rawSid: string): LiveSessionRequest => wire.respond(rawSid, requestId, optionId, note),
     );
+    if (err !== undefined && !this.isBotWorkDirectRestricted(sessionId)) {
+      throw new Error(err);
+    }
   }
 
   /** Sends a permission response and returns the failure reason when the host rejects or is offline. */
@@ -6637,19 +6663,25 @@ export class AppStore {
   }
 
   async submitQuestion(sessionId: string, requestId: string, answers: QuestionAnswer[]): Promise<void> {
-    await this.callSessionApprovalWithBotWorkFallback(
+    const err = await this.callSessionApprovalWithBotWorkFallback(
       sessionId,
       'questions',
       (wire: LiveSessions, rawSid: string): LiveSessionRequest => wire.answer(rawSid, requestId, answers),
     );
+    if (err !== undefined && !this.isBotWorkDirectRestricted(sessionId)) {
+      throw new Error(err);
+    }
   }
 
   async submitElicitationForm(sessionId: string, requestId: string, values: Record<string, ElicitationFormValue>): Promise<void> {
-    await this.callSessionApprovalWithBotWorkFallback(
+    const err = await this.callSessionApprovalWithBotWorkFallback(
       sessionId,
       'mcp_ask',
       (wire: LiveSessions, rawSid: string): LiveSessionRequest => wire.respondWithValues(rawSid, requestId, values),
     );
+    if (err !== undefined && !this.isBotWorkDirectRestricted(sessionId)) {
+      throw new Error(err);
+    }
   }
 
   async answerDeviceAccess(sessionId: string, entryId: string, decision: DeviceAccessChoice): Promise<void> {
@@ -6912,6 +6944,7 @@ export class AppStore {
       const code = (error as HostCallError)?.code;
       if (code === 'not_found') return;
       this.issue(sessionId, 'action');
+      throw error instanceof Error ? error : new Error('action_failed');
     }
   }
 
@@ -7673,10 +7706,11 @@ export class AppStore {
     }
   }
 
-  async sessionAction(id: string, action: 'cancel' | 'resumeQueue' | 'retry'): Promise<void> {
-    if (!this.isLive(id)) return;
+  async sessionAction(id: string, action: 'cancel' | 'resumeQueue' | 'retry'): Promise<boolean> {
+    if (!this.isLive(id)) return false;
     const target = this.target(id);
-    if (target !== undefined) await this.call(id, target, target.client.wire.sessionAction(action, target.id));
+    if (target === undefined) return false;
+    return await this.call(id, target, target.client.wire.sessionAction(action, target.id));
   }
 
   private async sendNow(id: string, target: LiveSessionTarget, itemId: string): Promise<void> {
@@ -7691,17 +7725,19 @@ export class AppStore {
     }
   }
 
-  async queueAction(id: string, item: QueuedMessage, action: 'sendNow' | 'edit' | 'remove'): Promise<void> {
-    if (!this.isLive(id) || (action === 'edit' && item.textOnly !== true)) return;
+  async queueAction(id: string, item: QueuedMessage, action: 'sendNow' | 'edit' | 'remove'): Promise<boolean> {
+    if (!this.isLive(id) || (action === 'edit' && item.textOnly !== true)) return false;
     this.clearIssue(id);
     const target = this.target(id);
-    if (target === undefined) return;
+    if (target === undefined) return false;
     try {
       if (action === 'sendNow') await this.sendNow(id, target, item.id);
       else await target.client.call(target.client.wire.queueAction('unqueue', target.id, item.id));
       if (action === 'edit') this.putBack(id, item.text);
+      return true;
     } catch {
       this.issue(id, 'action');
+      return false;
     }
   }
 
@@ -8515,6 +8551,7 @@ export class AppStore {
     this.cancelSessionShow(hostId);
     this.clients.get(hostId)?.close();
     this.clients.delete(hostId);
+    this.setHostSlow(hostId, false);
   }
 
   private cancelSessionShow(hostId: string): void {
@@ -10053,6 +10090,9 @@ export class AppStore {
     } else {
       this.hosts = this.applyHostOrder(this.hosts.concat([next]));
     }
+    if (signal !== 'connected') {
+      this.setHostSlow(host.id, false);
+    }
     if (signal !== 'connected' && (reason === 'removed' || reason === 'rejected' || reason === 'other_account')) {
       this.botAvatars = recordDropPrefix(this.botAvatars, host.id + '/');
       this.botAvatarImages?.evictHost(host.id);
@@ -10197,6 +10237,7 @@ export class AppStore {
       },
       onState: (signal: HostSignal, reason?: string): void => {
         if (this.connections.get(id) !== link || signal === 'connected') return;
+        this.clients.get(id)?.setConnected(false);
         this.hostConnectionGenByHost.delete(id);
         this.cancelSessionShow(id);
         this.botScreensByHost.get(id)?.disconnected();
@@ -10297,6 +10338,7 @@ export class AppStore {
       this.hostDeviceIds.set(host.id, deviceId);
     }
     client.wire.identify(host.name, deviceId, resumed);
+    client.setConnected(true);
     if (!resumed) {
       client.cancelCalls('agents.authenticate');
     }
@@ -10502,9 +10544,14 @@ export class AppStore {
     this.connections.set(id, link);
     this.sshLeasesLoadedHosts.delete(id);
     this.sshLeasesInFlight.delete(id);
-    this.clients.set(id, new HostSessions(id, host.name, (raw: string, upload?: Uint8Array): Promise<void> => link.send(raw, upload),
+    this.clients.set(id, new HostSessions(
+      id,
+      host.name,
+      (raw: string, upload?: Uint8Array): Promise<void> => link.send(raw, upload),
       (update: LiveSessionUpdate): void => this.receiveUpdate(id, update),
-      (requestId: number): void => link.cancelRequest(requestId)));
+      (requestId: number): void => link.cancelRequest(requestId),
+      (slow: boolean): void => this.setHostSlow(id, slow),
+    ));
     try {
       await link.connect(host);
     } catch {
@@ -10789,6 +10836,7 @@ export class AppStore {
     this.noProjectByHost = recordDropKey(this.noProjectByHost, hostId);
     this.projectsLoadedHosts = recordDropKey(this.projectsLoadedHosts, hostId);
     this.hostOfflineSince = recordDropKey(this.hostOfflineSince, hostId);
+    this.setHostSlow(hostId, false);
     this.pendingAsksBySession = recordDropPrefix(this.pendingAsksBySession, hostId + '/');
     this.dismissedExtensionChangesBySession = recordDropPrefix(this.dismissedExtensionChangesBySession, hostId + '/');
     this.tasks = this.tasks.filter((t: TaskSummary): boolean => t.hostId !== hostId);
@@ -10994,6 +11042,8 @@ export class AppStore {
           }
         },
         (update: LiveSessionUpdate): void => this.receiveUpdate(host.id, update),
+        undefined,
+        (slow: boolean): void => this.setHostSlow(host.id, slow),
       );
       this.clients.set(host.id, client);
       this.connected(host, false, 'demo-harmony-phone');
