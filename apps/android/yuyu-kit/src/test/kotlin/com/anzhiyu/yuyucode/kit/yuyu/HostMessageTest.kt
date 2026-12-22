@@ -6,9 +6,12 @@ import com.anzhiyu.yuyucode.kit.client.marketPublished
 import com.anzhiyu.yuyucode.kit.client.reportCommunity
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.BotRequest
+import com.anzhiyu.yuyucode.kit.model.ConfigOption
+import com.anzhiyu.yuyucode.kit.model.LastTurn
 import com.anzhiyu.yuyucode.kit.model.ModelJson
 import com.anzhiyu.yuyucode.kit.model.NoticeEntry
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
+import com.anzhiyu.yuyucode.kit.model.PermissionResult
 import com.anzhiyu.yuyucode.kit.model.TaskNeed
 import com.anzhiyu.yuyucode.kit.model.WorkflowProblem
 import com.anzhiyu.yuyucode.kit.push.HostAttention
@@ -17,6 +20,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
@@ -172,6 +176,121 @@ class HostMessageTest {
         inEnglish {
             assertEquals(known.name, known.wordedName)
             assertEquals(writes.name, writes.wordedName)
+        }
+    }
+
+    @Test
+    fun `words a message inside another`() {
+        fun near(limit: String) = decode<HostMessage>(
+            json("""{"key": "planLimitNotice.near", "params": {"percent": "94", "limit": $limit}}"""),
+        )
+
+        val hours = """{"key": "planWindow.hours", "params": {"count": 3}}"""
+        // What is inside may be newer than this version, or go on without end.
+        val endless = (1..40).fold("\"5-hour\"") { inner, _ ->
+            """{"key": "joined.comma", "params": {"first": "5-hour", "rest": $inner}}"""
+        }
+        val limits = listOf(
+            """{"key": "planWindow.five_hour"}""" to "5 小时限额已用 94%",
+            """{"key": "planWindowInText.scoped", "params": {"scope": "Relay ·", "window": $hours}}""" to
+                "Relay · 3 小时限额已用 94%",
+            "\"Credits\"" to "Credits限额已用 94%",
+            """{"key": "planWindow.melted"}""" to null,
+            endless to null,
+            // Android has no words for a time in milliseconds.
+            """{"key": "planLimitNotice.resetTime", "params": {"time": 4076395200000}}""" to null,
+        )
+        inChinese {
+            for ((limit, text) in limits) assertEquals(text, near(limit).text)
+        }
+    }
+
+    @Test
+    fun `words the modes of an agent`() {
+        val mode = decode<ConfigOption>(
+            json(
+                """
+                {"id": "mode", "name": "Mode", "category": "mode", "type": "select", "value": "acceptEdits",
+                 "choices": [
+                     {"value": "acceptEdits", "name": "Accept edits",
+                      "nameTemplate": {"key": "claude.mode.acceptEdits.name"},
+                      "description": "Edits files freely; still asks before commands",
+                      "descriptionTemplate": {"key": "claude.mode.acceptEdits.description"}},
+                     {"value": "melt", "name": "Melt", "nameTemplate": {"key": "claude.mode.melt.name"}},
+                     {"value": "architect", "name": "Architect", "description": "Plans first"}]}
+                """,
+            ),
+        )
+        val choices = mode.choices.orEmpty()
+        inChinese {
+            assertEquals("接受编辑", mode.shownChoiceName("acceptEdits"))
+            // The others are a newer computer's, and one that the agent names itself.
+            assertEquals(listOf("接受编辑", "Melt", "Architect"), choices.map { it.shownName })
+            assertEquals(
+                listOf("可直接修改文件；运行命令前仍会询问", null, "Plans first"),
+                choices.map { it.shownDescription },
+            )
+        }
+        inEnglish {
+            assertEquals(choices.map { it.name }, choices.map { it.shownName })
+            assertEquals(choices.map { it.description }, choices.map { it.shownDescription })
+        }
+    }
+
+    @Test
+    fun `words why a turn failed`() {
+        val stopped = json(
+            """
+            {"reason": "failed", "endedAt": 10, "error": "Codex exited before finishing this turn: Exited with code 1.",
+             "errorTemplate": {"key": "joined.detail", "params": {
+                 "title": {"key": "notice.stopped.title", "params": {"agent": "Codex"}},
+                 "detail": {"key": "notice.stopped.code", "params": {"code": 1}}}}}
+            """,
+        )
+        val known = decode<LastTurn>(stopped)
+        val own = decode<LastTurn>(stopped + """{"errorTemplate": null}""")
+        inChinese {
+            assertEquals("Codex 在本轮对话完成前退出了：进程已退出，退出码 1。", known.shownError)
+            assertEquals(own.error, own.shownError)
+        }
+        inEnglish { assertEquals(known.error, known.shownError) }
+    }
+
+    @Test
+    fun `words a mode that a plan starts in`() {
+        val name = """"name": "Workspace access", "nameTemplate": {"key": "codex.mode.workspace-write.name"}"""
+        val option = decode<PendingPermission.Option>(
+            json(
+                """
+                {"id": "exit-plan-workspace-write", "kind": "allow_once", $name,
+                 "description": "Ask for outside edits or network access",
+                 "descriptionTemplate": {"key": "codex.mode.workspace-write.description"}}
+                """,
+            ),
+        )
+        val sent = json("""{"optionId": "exit-plan-workspace-write", "kind": "allow_once", $name}""")
+        // The app keeps what it read, so it reads the answer again as it wrote it.
+        val answer = decode<PermissionResult>(ModelJson.encodeToJsonElement(decode<PermissionResult>(sent)))
+        inChinese {
+            assertEquals("工作区访问", option.wordedName)
+            assertEquals("可改工作区；改外部文件、联网需授权", option.shownDescription)
+            assertEquals("工作区访问", (answer as PermissionResult.Answered).details?.shownName)
+        }
+    }
+
+    @Test
+    fun `words a Bot that waits for its computer`() {
+        val request = json(
+            """
+            {"id": "w:1", "botId": "b:1", "status": "waiting_host", "targetHostName": "Studio",
+             "summary": "Studio is offline. It starts once it is back online."}
+            """,
+        )
+        val waiting = decode<BotRequest>(request)
+        val started = decode<BotRequest>(request + """{"status": "running", "summary": "Reads the logs"}""")
+        inChinese {
+            assertEquals("Studio 不在线，上线后自动开始。", waiting.shownSummary)
+            assertEquals("Reads the logs", started.shownSummary)
         }
     }
 

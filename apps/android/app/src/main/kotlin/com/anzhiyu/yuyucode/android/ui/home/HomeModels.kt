@@ -36,6 +36,7 @@ import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.StepState
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.model.limitHomeTreeRows
+import com.anzhiyu.yuyucode.kit.yuyu.shownError
 import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneId
@@ -613,7 +614,7 @@ internal fun formatAbnormalTurnLine(
             text to true
         }
         LastTurn.Reason.FAILED -> {
-            val firstLine = lastTurn.error?.lineSequence()?.firstOrNull()?.takeIf { it.isNotBlank() }
+            val firstLine = lastTurn.shownError?.lineSequence()?.firstOrNull()?.takeIf { it.isNotBlank() }
                 ?: YuyuStrings.t("The last turn failed")
             firstLine to true
         }

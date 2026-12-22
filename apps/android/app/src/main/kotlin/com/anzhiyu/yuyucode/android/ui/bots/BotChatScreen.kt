@@ -1,7 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.bots
 import com.anzhiyu.yuyucode.android.app.serverCacheDir
 import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
-import com.anzhiyu.yuyucode.android.ui.session.McpCall
+import com.anzhiyu.yuyucode.android.ui.session.shownWaitingTitle
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
 import android.net.Uri
@@ -467,7 +467,7 @@ fun BotChatScreen(
             out.add(
                 BotWorkApprovalItem(
                     key = "req:${req.id}",
-                    title = req.waitingTitle?.let { McpCall.displayTitle(it) }?.takeIf { it.isNotBlank() }
+                    title = req.shownWaitingTitle
                         ?: req.title.ifBlank { req.projectName.ifBlank { YuyuStrings.t("Waiting for approval") } },
                     projectName = req.projectName.ifBlank { req.projectPath.substringAfterLast('/') },
                     hostName = req.targetHostName.ifBlank { targetHost?.state?.value?.name ?: hostState.name },
@@ -4227,8 +4227,8 @@ private fun BotComposerBar(
         ) {
             if (pendingMode != null && modeOption != null) {
                 ModeSwitchBanner(
+                    option = modeOption,
                     pending = pendingMode,
-                    modeName = modeOption.pendingValueName ?: pendingMode.value,
                     onCancel = if (pendingMode.wait != ConfigOption.PendingWait.RESTARTING && onCancelPendingMode != null) {
                         {
                             haptics.contextClick()
@@ -4462,13 +4462,8 @@ private fun BotComposerBar(
                 )
 
                 if (modeOption != null) {
-                    val modeValue = (modeOption.value as? ConfigValue.Text)?.value.orEmpty()
-                    val modeName = modeOption.valueName
                     ComposerModeIconButton(
-                        modeValue = modeValue,
-                        modeName = modeName,
-                        pending = modeOption.pending,
-                        pendingModeName = modeOption.pendingValueName,
+                        option = modeOption,
                         open = modePickerOpen,
                         enabled = isOnline && !switchTaken,
                         onClick = onOpenModePicker,

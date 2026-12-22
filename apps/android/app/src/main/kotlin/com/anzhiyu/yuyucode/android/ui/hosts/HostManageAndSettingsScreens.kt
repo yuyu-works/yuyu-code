@@ -275,6 +275,7 @@ import com.anzhiyu.yuyucode.kit.remote.Relay
 import com.anzhiyu.yuyucode.kit.remote.RelayGroup
 import com.anzhiyu.yuyucode.kit.remote.RelayRegionService
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
+import com.anzhiyu.yuyucode.kit.yuyu.shownName
 import java.io.File
 import java.text.DateFormat
 import java.text.SimpleDateFormat
@@ -8150,7 +8151,7 @@ fun AgentDetailScreen(
                                 val modeLabel = if (storedStartMode == null) {
                                     YuyuStrings.tf("Follow %@", a.harnessName ?: a.name)
                                 } else {
-                                    modeChoices.firstOrNull { it.value == storedStartMode }?.name ?: storedStartMode
+                                    modeChoices.firstOrNull { it.value == storedStartMode }?.shownName ?: storedStartMode
                                 }
                                 Row(
                                     modifier = Modifier
@@ -8392,7 +8393,7 @@ fun AgentDetailScreen(
                 ) {
                     val entries: List<Pair<String?, String>> = listOf(
                         null to YuyuStrings.tf("Follow %@", a.harnessName ?: a.name),
-                    ) + modeChoices.map { it.value to it.name }
+                    ) + modeChoices.map { it.value to it.shownName }
                     entries.forEach { (value, label) ->
                         val picked = currentMode == value
                         Row(
