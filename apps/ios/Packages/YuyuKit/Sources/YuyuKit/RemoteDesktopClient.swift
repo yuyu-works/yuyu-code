@@ -9,7 +9,11 @@ public struct RemoteDesktopClient: Sendable {
   }
 
   private func send(_ method: String, _ params: JSONObject) async throws -> JSONValue {
-    try await channel.request(method, .object(params))
+    do {
+      return try await channel.request(method, .object(params))
+    } catch let error as HostRequestError {
+      throw error.markingRemoteDesktopRelayRestrictedIfNeeded()
+    }
   }
 
   /// Reads whether the host supports remote desktop, whether local authorization and OS permissions
@@ -42,7 +46,7 @@ public struct RemoteDesktopClient: Sendable {
     quality: RemoteDesktopQuality? = nil,
     codec: RemoteDesktopCodec? = nil,
     displayIndex: Int? = nil,
-    mapPrimaryModifier: Bool? = nil,
+    mapPrimaryModifier: Bool = false,
     localCursor: Bool? = nil
   ) async throws -> RemoteDesktopOpenResult {
     var params: JSONObject = [:]
@@ -51,7 +55,7 @@ public struct RemoteDesktopClient: Sendable {
     if let quality { params["quality"] = .string(quality.rawValue) }
     if let codec { params["codec"] = .string(codec.rawValue) }
     if let displayIndex { params["displayIndex"] = .int(displayIndex) }
-    if let mapPrimaryModifier { params["mapPrimaryModifier"] = .bool(mapPrimaryModifier) }
+    params["mapPrimaryModifier"] = .bool(mapPrimaryModifier)
     if let localCursor { params["localCursor"] = .bool(localCursor) }
     return try await send("remoteDesktop.open", params).decode()
   }

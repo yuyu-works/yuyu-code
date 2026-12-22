@@ -48,6 +48,12 @@ final class AvatarImageStore {
     return cache.phase(for: key)
   }
 
+  /// Whether a picture for `key` can draw now, subscribing the calling view to that key.
+  func hasImage(for key: AvatarKey) -> Bool {
+    if case .ready = phase(for: key) { return true }
+    return false
+  }
+
   /// Whether a disk-only hydration for `key` has already completed without finding a cached file.
   func isKnownDiskMiss(for key: AvatarKey) -> Bool {
     _ = revisions[key]
@@ -85,12 +91,13 @@ final class AvatarImageStore {
     case .bot:
       return
     }
-    guard cache.needsLoad(for: key, maxPixelSize: maxPixelSize, canFetch: canFetch) else { return }
+    let effectiveCanFetch = canFetch && InstanceAvatarGate.shared.allows(url)
+    guard cache.needsLoad(for: key, maxPixelSize: maxPixelSize, canFetch: effectiveCanFetch) else { return }
     let session = self.session
     _ = await cache.load(
       for: key,
       maxPixelSize: maxPixelSize,
-      canFetch: canFetch,
+      canFetch: effectiveCanFetch,
       onUpdate: { [weak self] in
         Task { @MainActor in self?.bump(key) }
       }
@@ -128,6 +135,7 @@ final class AvatarImageStore {
   /// Warms the signed-in account's avatar in the background (hydrating from disk first when
   /// present) so screens that open later already hit memory on their first frame.
   func prefetch(accountId: String, url: URL) {
+    guard InstanceAvatarGate.shared.allows(url) else { return }
     let key = AvatarKey.account(id: accountId, url: url)
     guard cache.needsLoad(for: key) else { return }
     Task { await loadRemote(for: key) }

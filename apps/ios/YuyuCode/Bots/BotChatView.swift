@@ -30,15 +30,18 @@ struct BotChatView: View {
   let botId: String
   var chatId: String = "main"
   var draftQuote: String? = nil
+  var revealRequestId: String? = nil
 
   @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
   @Environment(\.tabletWorkbench) private var tabletWorkbench
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.scenePhase) private var scenePhase
   @AppStorage(ComposerPreferences.returnToSendKey) private var returnToSend = false
 
   @State private var currentChatId: String
+  @State private var emptyChatPokeToken = 0
   /// Tracks a chat ID that has already been observed with a live session so only remotely deleted
   /// populated chats passively fall back to `defaultChat`, never a newly started empty chat.
   @State private var seenPopulatedChatId: String?
@@ -70,15 +73,23 @@ struct BotChatView: View {
   @State private var showBotColumn = false
   @State private var showQuickDispatch = false
   @State private var didApplyQuote = false
+  @State private var didApplyReveal = false
   @State private var renameTarget: BotChat?
   @State private var renameDraft = ""
   @State private var deleteTarget: BotChat?
 
-  init(host: HostModel, botId: String, chatId: String = "main", draftQuote: String? = nil) {
+  init(
+    host: HostModel,
+    botId: String,
+    chatId: String = "main",
+    draftQuote: String? = nil,
+    revealRequestId: String? = nil
+  ) {
     self.host = host
     self.botId = botId
     self.chatId = chatId
     self.draftQuote = draftQuote
+    self.revealRequestId = revealRequestId
     _currentChatId = State(initialValue: chatId)
     let initialBot = host.bot(botId)
     let initialSeenPopulated = initialBot?.chat(id: chatId)?.sessionId?.isEmpty == false ? chatId : nil
@@ -203,7 +214,9 @@ struct BotChatView: View {
     var seen: Set<String> = []
     var out: [WaitingBotWork] = []
 
-    for req in host.requests(forBot: bot.id) where req.isAwaitingApproval {
+    // The assistant's chats ask for the jobs it handed out, which are then none of their own Bots'.
+    for req in host.botRequests
+    where req.isAwaitingApproval && (req.askingBot(in: host.bots)?.id ?? req.botId) == bot.id {
       let targetHost = req.targetHostId.flatMap { app.host($0) } ?? (req.targetHostId == nil ? host : nil)
       let target = BotWorkApprovalTarget.resolve(bot: bot, request: req)
       let key = target.entryId ?? req.sessionId ?? "req/\(req.id)"
@@ -242,6 +255,8 @@ struct BotChatView: View {
   /// 若某项正上报在当前已打开的 Bot 对话中，则交由 `SessionScreen` 原生 `RequestDock` 处理，避免双 Dock 冲突与回闪。
   private var dockWaitingWorkItems: [WaitingBotWork] {
     waitingWorkItems.filter { item in
+      // Nothing asks for interrupted work in any chat, this one included.
+      if item.interrupted { return true }
       guard let currentSid = resolvedSessionId, let approvalSid = item.approvalSessionId else { return true }
       return currentSid != approvalSid
     }
@@ -249,7 +264,7 @@ struct BotChatView: View {
 
   private var askSources: [AskSource] {
     dockWaitingWorkItems.compactMap { item in
-      guard let approvalSessionId = item.approvalSessionId else { return nil }
+      guard !item.interrupted, let approvalSessionId = item.approvalSessionId else { return nil }
       let chatUpdated = item.homeHost.summary(approvalSessionId)?.updatedAt ?? 0
       return AskSource(
         host: item.homeHost,
@@ -279,6 +294,7 @@ struct BotChatView: View {
           }
           .onAppear {
             applyQuoteIfNeeded(sessionId: sessionId)
+            applyRevealIfNeeded(sessionId: sessionId)
           }
         } else {
           emptyChatView(bot)
@@ -392,6 +408,14 @@ struct BotChatView: View {
     }
     .onAppear {
       ensureFirstAttachments()
+      let sharedFiles = app.takePendingSharedBotFiles(hostId: host.id, botId: botId)
+      if !sharedFiles.isEmpty {
+        if let sid = resolvedSessionId {
+          host.session(sid).attachments.addShared(sharedFiles)
+        } else {
+          activeFirstAttachments?.addShared(sharedFiles)
+        }
+      }
       if let draftQuote, !didApplyQuote, resolvedSessionId == nil {
         firstDraft = draftQuote
         let endOffset = (draftQuote as NSString).length
@@ -414,6 +438,7 @@ struct BotChatView: View {
         if bot?.chat(id: currentChatId)?.sessionId?.isEmpty == false {
           seenPopulatedChatId = currentChatId
         }
+        applyRevealIfNeeded(sessionId: sid)
       }
     }
     .trackBotVisibility(host: host, botId: botId, chatSessionId: resolvedSessionId)
@@ -517,11 +542,17 @@ struct BotChatView: View {
     let ceiling = bot.chatCeiling(for: resolvedChat)
     let isOutside = resolvedChat?.isOutsideGroup == true
     let canSetDefault = resolvedChat.map { $0.isDefaultCandidate && !bot.isDefaultChat($0) } ?? false
-    let waitingTotal = waitingWorkItems.count + (bot.channelReplies?.count ?? 0) + (bot.grantAsks?.count ?? 0)
+    let handed = host.handedOut(by: bot)
+    let waitingItems = waitingWorkItems
+    // Of the jobs it handed out, those its own chats ask for are among them.
+    let listed = Set(waitingItems.compactMap(\.request?.id))
+    let waitingElsewhere = handed.needsYou.count { !listed.contains($0.state.request?.id ?? "") }
+    let waitingTotal =
+      waitingItems.count + waitingElsewhere + (bot.channelReplies?.count ?? 0) + (bot.grantAsks?.count ?? 0)
     let activeReqs = host.requests(forBot: bot.id).count {
       $0.archivedAt == nil && ($0.status == .running || $0.status == .queued || $0.status == .received)
     }
-    let activeTotal = max(bot.activeCount, activeReqs)
+    let activeTotal = max(bot.activeCount, activeReqs) + handed.running.count
     return BotChatHeaderContext(
       bot: bot,
       host: host,
@@ -685,54 +716,82 @@ struct BotChatView: View {
     model.focusComposer = true
   }
 
+  private func applyRevealIfNeeded(sessionId: String) {
+    guard let revealRequestId, !revealRequestId.isEmpty, !didApplyReveal else { return }
+    didApplyReveal = true
+    host.session(sessionId).revealDeliverable(requestId: revealRequestId)
+  }
+
+  private var queuedOfflineSharesForBot: [PendingShare] {
+    guard host.supportsPersonalAgent else { return [] }
+    return app.pendingOfflineBotShares.filter { share in
+      guard case .bot(let destHostId, let destBotId, _) = share.destination else { return false }
+      return destHostId == host.id && destBotId == botId
+    }
+  }
+
   @ViewBuilder
   private func statusBannerOverlay(_ bot: BotView) -> some View {
-    if !host.state.isConnected {
-      HStack(spacing: 8) {
-        Image(icon: .wifiOff).font(Typography.icon(14)).foregroundStyle(Palette.warning)
-        Text("\(host.displayName) is offline · Read-only until reconnected")
+    VStack(spacing: 0) {
+      if !host.state.isConnected {
+        HStack(spacing: 8) {
+          Image(icon: .wifiOff).font(Typography.icon(14)).foregroundStyle(Palette.warning)
+          Text("\(host.displayName) is offline · Read-only until reconnected")
+            .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
+            .foregroundStyle(Palette.ink)
+            .lineLimit(1)
+          Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Palette.warningTint)
+        .overlay(alignment: .bottom) { Rectangle().fill(Palette.line).frame(height: 0.5) }
+      } else if bot.paused {
+        let callsCount = bot.pausedCalls?.count ?? 0
+        HStack(spacing: 8) {
+          Image(icon: .pause).font(Typography.icon(13, .semibold)).foregroundStyle(Palette.ink2)
+          Text(
+            callsCount > 0
+              ? String(localized: "Paused · \(callsCount) external calls turned away")
+              : String(localized: "Paused · Not dispatching new tasks")
+          )
           .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
-          .foregroundStyle(Palette.ink)
+          .foregroundStyle(Palette.ink2)
           .lineLimit(1)
-        Spacer(minLength: 0)
+          Spacer(minLength: 6)
+          if callsCount > 0 {
+            Button("View") { showPausedCalls = true }
+              .font(Typography.scaled(12, .semibold, relativeTo: .caption))
+              .foregroundStyle(Palette.ink2)
+              .buttonStyle(.plain)
+          }
+          Button("Resume") {
+            host.setBotPaused(bot.id, paused: false)
+          }
+          .font(Typography.scaled(12, .semibold, relativeTo: .caption))
+          .foregroundStyle(Palette.primaryInk)
+          .padding(.horizontal, 9)
+          .padding(.vertical, 4)
+          .background(Palette.primaryBg, in: Capsule())
+          .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Palette.subtle)
+        .overlay(alignment: .bottom) { Rectangle().fill(Palette.line).frame(height: 0.5) }
       }
-      .padding(.horizontal, 14)
-      .padding(.vertical, 8)
-      .background(Palette.warningTint)
-      .overlay(alignment: .bottom) { Rectangle().fill(Palette.line).frame(height: 0.5) }
-    } else if bot.paused {
-      let callsCount = bot.pausedCalls?.count ?? 0
-      HStack(spacing: 8) {
-        Image(icon: .pause).font(Typography.icon(13, .semibold)).foregroundStyle(Palette.ink2)
-        Text(
-          callsCount > 0
-            ? String(localized: "Paused · \(callsCount) external calls turned away")
-            : String(localized: "Paused · Not dispatching new tasks")
+
+      let queued = queuedOfflineSharesForBot
+      if !queued.isEmpty {
+        OfflineBotSharesBanner(
+          shares: queued,
+          host: host,
+          onRetry: { app.flushOfflineBotShares(for: host.id, includeFailed: true) },
+          onCancel: { app.cancelOfflineBotShare($0) }
         )
-        .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
-        .foregroundStyle(Palette.ink2)
-        .lineLimit(1)
-        Spacer(minLength: 6)
-        if callsCount > 0 {
-          Button("View") { showPausedCalls = true }
-            .font(Typography.scaled(12, .semibold, relativeTo: .caption))
-            .foregroundStyle(Palette.ink2)
-            .buttonStyle(.plain)
-        }
-        Button("Resume") {
-          host.setBotPaused(bot.id, paused: false)
-        }
-        .font(Typography.scaled(12, .semibold, relativeTo: .caption))
-        .foregroundStyle(Palette.primaryInk)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4)
-        .background(Palette.primaryBg, in: Capsule())
-        .buttonStyle(.plain)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
       }
-      .padding(.horizontal, 14)
-      .padding(.vertical, 8)
-      .background(Palette.subtle)
-      .overlay(alignment: .bottom) { Rectangle().fill(Palette.line).frame(height: 0.5) }
     }
   }
 
@@ -759,19 +818,46 @@ struct BotChatView: View {
 
   private func emptyChatView(_ bot: BotView) -> some View {
     let headerCtx = makeHeaderContext(bot: bot)
+    let isPersonal = host.isPersonalBot(bot.id)
+    let routableHelpers =
+      isPersonal
+      ? PersonalAgentHelpers.reassignCandidates(
+        from: HomeBotOrder.bots(on: host), originatingBotId: bot.id, includePaused: false
+      )
+      .filter { PersonalAgentHelpers.effectiveAcceptAutoRoute(for: $0) }
+      : []
     let channels = BotDisplay.activeChannels(for: bot, allChannels: host.botChannels)
     let suggestions: [(icon: ImageResource, text: String)] =
-      isDefaultChat
-      ? BotDisplay.starterSuggestions(for: bot, host: host, channels: channels)
-      : [
-        (icon: .taskDaily, text: String(localized: "Summarize open work across my projects")),
-        (icon: .note, text: String(localized: "Draft a weekly engineering recap")),
-      ]
+      if isPersonal {
+        [
+          (icon: .chat, text: String(localized: "Summarize a chat or screenshot", table: "Yuyu")),
+          (icon: .doc, text: String(localized: "Turn notes into a polished document", table: "Yuyu")),
+          (icon: .chart, text: String(localized: "Organize a table or report", table: "Yuyu")),
+        ]
+      } else if isDefaultChat {
+        BotDisplay.starterSuggestions(for: bot, host: host, channels: channels)
+      } else {
+        [
+          (icon: .taskDaily, text: String(localized: "Summarize open work across my projects")),
+          (icon: .note, text: String(localized: "Draft a weekly engineering recap")),
+        ]
+      }
 
     return ScrollView {
       VStack(spacing: 0) {
         statusBannerOverlay(bot)
         Spacer(minLength: 36)
+        let canPokeEmptyAvatar: Bool = {
+          guard host.state.isConnected, case .preset = bot.avatar else { return false }
+          return BotAvatarMotionPolicy(
+            size: 64,
+            surface: .hero,
+            interactive: true,
+            reduceMotion: reduceMotion,
+            isVisible: true,
+            isAppActive: scenePhase == .active
+          ).allowsInteraction
+        }()
         BotAvatarView(
           avatar: bot.avatar,
           size: 64,
@@ -781,22 +867,103 @@ struct BotChatView: View {
           host: host,
           botId: bot.id,
           fallbackName: bot.name,
-          ground: Palette.app
+          ground: Palette.app,
+          surface: .hero,
+          interactive: true,
+          pokeTrigger: emptyChatPokeToken
         )
         .shadow(color: .black.opacity(0.08), radius: 8, y: 3)
 
-        Text(verbatim: isSoleEmptyChat ? bot.name : String(localized: "New chat with \(bot.name)"))
-          .font(Typography.scaled(20, .semibold, relativeTo: .title3))
-          .foregroundStyle(Palette.ink)
-          .padding(.top, 14)
+        ViewThatFits(in: .horizontal) {
+          HStack(spacing: 6) {
+            Text(verbatim: isSoleEmptyChat ? bot.name : String(localized: "New chat with \(bot.name)"))
+              .font(Typography.scaled(20, .semibold, relativeTo: .title3))
+              .foregroundStyle(Palette.ink)
+              .lineLimit(1)
+            if isPersonal {
+              PersonalAgentBadgePill()
+            }
+          }
+          VStack(spacing: 6) {
+            Text(verbatim: isSoleEmptyChat ? bot.name : String(localized: "New chat with \(bot.name)"))
+              .font(Typography.scaled(20, .semibold, relativeTo: .title3))
+              .foregroundStyle(Palette.ink)
+              .multilineTextAlignment(.center)
+            if isPersonal {
+              PersonalAgentBadgePill()
+            }
+          }
+        }
+        .accessibilityElement(children: .combine)
+        .modifier(
+          BotPokeAccessibilityActionModifier(enabled: canPokeEmptyAvatar) {
+            emptyChatPokeToken &+= 1
+          }
+        )
+        .padding(.horizontal, 24)
+        .padding(.top, 14)
 
-        Text("Shares \(bot.name)’s memory, workspace and grants from a clean context.")
+        if isPersonal {
+          Text(
+            "Drop anything here — chats, screenshots, or files. I’ll hand it to the right Bot or do it myself.",
+            tableName: "Yuyu"
+          )
           .font(Typography.scaled(13.5, relativeTo: .footnote))
           .foregroundStyle(Palette.ink2)
           .multilineTextAlignment(.center)
           .lineSpacing(2)
-          .frame(maxWidth: 305)
+          .frame(maxWidth: 310)
           .padding(.top, 6)
+
+          if !routableHelpers.isEmpty {
+            VStack(spacing: 6) {
+              Text("Can hand off to", tableName: "Yuyu")
+                .font(Typography.scaled(11.5, .medium, relativeTo: .caption2))
+                .foregroundStyle(Palette.ink3)
+              let helperChips = HStack(spacing: 6) {
+                ForEach(routableHelpers.prefix(6)) { helper in
+                  HStack(spacing: 5) {
+                    BotAvatarView(
+                      avatar: helper.avatar,
+                      size: 18,
+                      host: host,
+                      botId: helper.id,
+                      fallbackName: helper.name,
+                      ground: Palette.subtle,
+                      showStatusDot: false
+                    )
+                    Text(verbatim: helper.name)
+                      .font(Typography.scaled(12, .medium, relativeTo: .caption))
+                      .foregroundStyle(Palette.ink2)
+                      .lineLimit(1)
+                  }
+                  .padding(.leading, 4)
+                  .padding(.trailing, 9)
+                  .padding(.vertical, 4)
+                  .background(Palette.subtle, in: Capsule())
+                }
+              }
+              if routableHelpers.count <= 3 {
+                helperChips
+                  .padding(.horizontal, 24)
+              } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                  helperChips
+                    .padding(.horizontal, 24)
+                }
+              }
+            }
+            .padding(.top, 12)
+          }
+        } else {
+          Text("Shares \(bot.name)’s memory, workspace and grants from a clean context.")
+            .font(Typography.scaled(13.5, relativeTo: .footnote))
+            .foregroundStyle(Palette.ink2)
+            .multilineTextAlignment(.center)
+            .lineSpacing(2)
+            .frame(maxWidth: 305)
+            .padding(.top, 6)
+        }
 
         VStack(spacing: 7) {
           ForEach(Array(suggestions.enumerated()), id: \.offset) { _, item in
@@ -852,7 +1019,7 @@ struct BotChatView: View {
       }
       .frame(maxWidth: .infinity)
     }
-    .ignoresSafeArea(.keyboard, edges: .bottom)
+    .ownKeyboardRoom()
     .background { KeyboardInsetAnchor(observer: firstKeyboard).ignoresSafeArea() }
     .navigationBarTitleDisplayMode(.inline)
     .toolbarVisibility(.hidden, for: .tabBar)
@@ -1098,7 +1265,9 @@ struct BotChatView: View {
     let attachmentsReady = attachments?.isReady ?? true
     let canSend = (!trimmed.isEmpty || hasAttachments) && attachmentsReady && !sendingFirst && connected
     let placeholderText: LocalizedStringResource =
-      "Give \(bot.name) a job, or ask about its work…"
+      host.isPersonalBot(bot.id)
+      ? LocalizedStringResource("Drop in a chat, screenshot, or file", table: "Yuyu")
+      : "Give \(bot.name) a job, or ask about its work…"
     let agentId = firstAgentId(for: bot)
     let options = firstOptions(for: bot)
     let modeOption = options.first { $0.category == .mode }
@@ -1226,7 +1395,7 @@ struct BotChatView: View {
               .layoutPriority(1)
               .disabled(!connected)
               .opacity(connected ? 1 : 0.38)
-              .accessibilityLabel(Text("Mode, \(modeOption.valueName)"))
+              .accessibilityLabel(Text("Mode, \(modeOption.shownValueName)"))
             }
 
             Spacer(minLength: 0)
@@ -1748,7 +1917,8 @@ struct BotNavTitleView: View {
           host: context.host,
           botId: context.bot.id,
           fallbackName: context.bot.name,
-          ground: Palette.app
+          ground: Palette.app,
+          surface: .hero
         )
         VStack(alignment: .leading, spacing: 1) {
           HStack(spacing: 3.5) {
@@ -1836,6 +2006,32 @@ struct WaitingBotWork: Identifiable {
   let sourceKind: BotRequestSourceKind
   let sourceLabel: String?
   let updatedAt: Double
+
+  /// A restart interrupted the work: it has no card to answer and is resumed instead.
+  var interrupted: Bool { request?.isInterruptedWaiting == true }
+}
+
+/// Resume and Cancel for work a restart interrupted, in place of the answers of a request.
+struct InterruptedWorkButtons: View {
+  let item: WaitingBotWork
+
+  var body: some View {
+    if let request = item.request {
+      HStack(spacing: 8) {
+        Button("Cancel") {
+          Task { await item.homeHost.cancelBotRequest(request.id) }
+        }
+        .buttonStyle(.secondary(.regular, fill: true))
+        Button {
+          Task { await item.homeHost.retryPendingBotRequest(request.id) }
+        } label: {
+          Label("Resume", image: .play)
+        }
+        .buttonStyle(.primary(.regular, fill: true))
+      }
+      .disabled(!item.homeHost.state.isConnected)
+    }
+  }
 }
 
 struct BotWorkApprovalDock: View {
@@ -1859,13 +2055,14 @@ struct BotWorkApprovalDock: View {
 
   var body: some View {
     if let item = current {
-      let ask = item.approvalSessionId.flatMap {
+      let approvalSessionId = item.interrupted ? nil : item.approvalSessionId
+      let ask = approvalSessionId.flatMap {
         asks.ask(item.homeHost, $0, entryId: item.approvalEntryId)
       }
-      let answerer = item.approvalSessionId.map {
+      let answerer = approvalSessionId.map {
         asks.answerer(item.homeHost, $0, entryId: item.approvalEntryId)
       }
-      let failure = item.approvalSessionId.flatMap {
+      let failure = approvalSessionId.flatMap {
         asks.failure(item.homeHost, $0, entryId: item.approvalEntryId)
       }
       let answers = (ask != nil && answerer != nil) ? (ask?.answers(answerer!) ?? []) : []
@@ -1911,6 +2108,11 @@ struct BotWorkApprovalDock: View {
               .font(Typography.scaled(13.5, .medium, relativeTo: .footnote))
               .foregroundStyle(Palette.ink)
               .lineLimit(2)
+            if item.interrupted {
+              Text(verbatim: BotV2Labels.interruptedNote)
+                .font(Typography.scaled(12, relativeTo: .caption))
+                .foregroundStyle(Palette.ink3)
+            }
           }
         }
         .padding(.horizontal, 12)
@@ -1926,7 +2128,9 @@ struct BotWorkApprovalDock: View {
           .transition(.opacity)
         }
 
-        if let approve {
+        if item.interrupted {
+          InterruptedWorkButtons(item: item)
+        } else if let approve {
           Button(action: approve.action) {
             Label {
               approve.title
@@ -1964,10 +2168,12 @@ struct BotWorkApprovalDock: View {
         }
 
         HStack(spacing: 8) {
-          Text("Approvals stay inside Kettu")
-            .font(Typography.scaled(11.5, relativeTo: .caption2))
-            .foregroundStyle(Palette.ink3)
-            .lineLimit(1)
+          if !item.interrupted {
+            Text("Approvals stay inside Kettu")
+              .font(Typography.scaled(11.5, relativeTo: .caption2))
+              .foregroundStyle(Palette.ink3)
+              .lineLimit(1)
+          }
           Spacer(minLength: 4)
           Button(action: onReplyInstead) {
             Text("Message Bot")
@@ -1990,7 +2196,7 @@ struct BotWorkApprovalDock: View {
   }
 
   private func headerLine(_ item: WaitingBotWork) -> String {
-    var parts = [String(localized: "Needs approval")]
+    var parts = [item.interrupted ? String(localized: "Interrupted") : String(localized: "Needs approval")]
     if !item.hostName.isEmpty { parts.append(item.hostName) }
     if !item.projectName.isEmpty { parts.append(item.projectName) }
     return parts.joined(separator: " · ")

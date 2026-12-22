@@ -18,6 +18,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -99,39 +100,42 @@ val YuyuMonoFont = FontFamily(
     ),
 )
 
-@OptIn(ExperimentalTextApi::class)
 val YuyuSerifFont = FontFamily(
-    Font(
+    SerifFallbackResourceFont(
         resId = R.font.frost_ui_serif,
         weight = FontWeight.Normal,
-        variationSettings = FontVariation.Settings(FontVariation.weight(400)),
     ),
-    Font(
+    SerifFallbackResourceFont(
         resId = R.font.frost_ui_serif,
         weight = FontWeight.Medium,
-        variationSettings = FontVariation.Settings(FontVariation.weight(500)),
     ),
-    Font(
+    SerifFallbackResourceFont(
         resId = R.font.frost_ui_serif,
         weight = FontWeight.SemiBold,
-        variationSettings = FontVariation.Settings(FontVariation.weight(600)),
     ),
-    Font(
+    SerifFallbackResourceFont(
         resId = R.font.frost_ui_serif,
         weight = FontWeight.Bold,
-        variationSettings = FontVariation.Settings(FontVariation.weight(700)),
     ),
-    Font(
+    SerifFallbackResourceFont(
         resId = R.font.frost_ui_serif_italic,
         weight = FontWeight.Normal,
         style = FontStyle.Italic,
-        variationSettings = FontVariation.Settings(FontVariation.weight(400)),
     ),
-    Font(
+    SerifFallbackResourceFont(
+        resId = R.font.frost_ui_serif_italic,
+        weight = FontWeight.Medium,
+        style = FontStyle.Italic,
+    ),
+    SerifFallbackResourceFont(
         resId = R.font.frost_ui_serif_italic,
         weight = FontWeight.SemiBold,
         style = FontStyle.Italic,
-        variationSettings = FontVariation.Settings(FontVariation.weight(600)),
+    ),
+    SerifFallbackResourceFont(
+        resId = R.font.frost_ui_serif_italic,
+        weight = FontWeight.Bold,
+        style = FontStyle.Italic,
     ),
 )
 
@@ -145,45 +149,147 @@ private val YuyuLineHeightStyle = LineHeightStyle(
 val TextStyle.tabular: TextStyle
     get() = copy(fontFeatureSettings = "tnum")
 
-/** Type scale matching Kettu's cross-platform typography tokens with clean vertical metrics. */
+/** Resolved Kettu typography token set propagated via [LocalYuyuTypography]. */
+@Immutable
+data class YuyuTypography(
+    val hello: TextStyle,
+    val pageTitle: TextStyle,
+    val navTitle: TextStyle,
+    val rowTitle: TextStyle,
+    val body: TextStyle,
+    val facts: TextStyle,
+    val section: TextStyle,
+    val buttonSmall: TextStyle,
+    val button: TextStyle,
+    val buttonLarge: TextStyle,
+    val pill: TextStyle,
+    val tag: TextStyle,
+    val proseGreeting: TextStyle,
+    val code: TextStyle,
+    val mono: TextStyle,
+) {
+    companion object {
+        private fun token(
+            fontSize: TextUnit,
+            fontWeight: FontWeight,
+            lineHeight: TextUnit,
+            letterSpacing: TextUnit = TextUnit.Unspecified,
+            fontFamily: FontFamily? = null,
+        ): TextStyle = TextStyle(
+            fontFamily = fontFamily,
+            fontSize = fontSize,
+            fontWeight = fontWeight,
+            lineHeight = lineHeight,
+            letterSpacing = letterSpacing,
+            platformStyle = YuyuPlatformTextStyle,
+            lineHeightStyle = YuyuLineHeightStyle,
+        )
+
+        val BUILT_IN = YuyuTypography(
+            hello = token(fontSize = 26.sp, fontWeight = FontWeight.SemiBold, lineHeight = 32.sp, letterSpacing = (-0.4).sp),
+            pageTitle = token(fontSize = 28.sp, fontWeight = FontWeight.SemiBold, lineHeight = 34.sp, letterSpacing = (-0.5).sp),
+            navTitle = token(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, lineHeight = 22.sp),
+            rowTitle = token(fontSize = 16.sp, fontWeight = FontWeight.Medium, lineHeight = 21.sp),
+            body = token(fontSize = 16.sp, fontWeight = FontWeight.Normal, lineHeight = 23.sp),
+            facts = token(fontSize = 13.sp, fontWeight = FontWeight.Normal, lineHeight = 18.sp),
+            section = token(fontSize = 13.5.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp),
+            buttonSmall = token(fontSize = 13.5.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp),
+            button = token(fontSize = 15.sp, fontWeight = FontWeight.Medium, lineHeight = 20.sp),
+            buttonLarge = token(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, lineHeight = 22.sp),
+            pill = token(fontSize = 12.5.sp, fontWeight = FontWeight.Medium, lineHeight = 16.sp),
+            tag = token(fontSize = 11.sp, fontWeight = FontWeight.Medium, lineHeight = 14.sp),
+            proseGreeting = token(fontFamily = YuyuSerifFont, fontSize = 24.sp, fontWeight = FontWeight.Normal, lineHeight = 30.sp),
+            code = token(fontFamily = YuyuMonoFont, fontSize = 13.sp, fontWeight = FontWeight.Normal, lineHeight = 19.sp),
+            mono = token(fontFamily = YuyuMonoFont, fontSize = 14.sp, fontWeight = FontWeight.Normal, lineHeight = 20.sp),
+        )
+
+        /** Resolves all typography tokens for [activeFonts], returning [BUILT_IN] when unchanged. */
+        fun from(activeFonts: ActiveThemeFonts): YuyuTypography {
+            val uiFamily = activeFonts.ui
+            val headingFamily = activeFonts.heading ?: uiFamily
+            val proseFamily = activeFonts.prose ?: uiFamily
+            val codeFamily = activeFonts.code
+            if (uiFamily == null && headingFamily == null && proseFamily == null && codeFamily == null) {
+                return BUILT_IN
+            }
+            fun TextStyle.withFamily(family: FontFamily?): TextStyle =
+                if (family != null) copy(fontFamily = family) else this
+            val greetingFamily = proseFamily ?: headingFamily
+            return YuyuTypography(
+                hello = BUILT_IN.hello.withFamily(headingFamily),
+                pageTitle = BUILT_IN.pageTitle.withFamily(headingFamily),
+                navTitle = BUILT_IN.navTitle.withFamily(headingFamily),
+                rowTitle = BUILT_IN.rowTitle.withFamily(uiFamily),
+                body = BUILT_IN.body.withFamily(proseFamily),
+                facts = BUILT_IN.facts.withFamily(uiFamily),
+                section = BUILT_IN.section.withFamily(uiFamily),
+                buttonSmall = BUILT_IN.buttonSmall.withFamily(uiFamily),
+                button = BUILT_IN.button.withFamily(uiFamily),
+                buttonLarge = BUILT_IN.buttonLarge.withFamily(uiFamily),
+                pill = BUILT_IN.pill.withFamily(uiFamily),
+                tag = BUILT_IN.tag.withFamily(uiFamily),
+                proseGreeting = BUILT_IN.proseGreeting.withFamily(greetingFamily),
+                code = BUILT_IN.code.withFamily(codeFamily),
+                mono = BUILT_IN.mono.withFamily(codeFamily),
+            )
+        }
+    }
+}
+
+/** CompositionLocal exposing the active [YuyuTypography] token set across the Compose tree. */
+val LocalYuyuTypography = staticCompositionLocalOf { YuyuTypography.BUILT_IN }
+
+/**
+ * Type scale matching Kettu's cross-platform typography tokens with clean vertical metrics.
+ * Each token reads [LocalYuyuTypography] so switching Appearance reading font or applying a
+ * theme font updates all text surfaces reactively.
+ */
 object YuyuType {
-    private val platformStyle = PlatformTextStyle(includeFontPadding = false)
-    private val lineHeightStyle = LineHeightStyle(
-        alignment = LineHeightStyle.Alignment.Center,
-        trim = LineHeightStyle.Trim.None,
-    )
-
-    private fun token(
-        fontSize: TextUnit,
-        fontWeight: FontWeight,
-        lineHeight: TextUnit,
-        letterSpacing: TextUnit = TextUnit.Unspecified,
-        fontFamily: FontFamily? = null,
-    ): TextStyle = TextStyle(
-        fontFamily = fontFamily,
-        fontSize = fontSize,
-        fontWeight = fontWeight,
-        lineHeight = lineHeight,
-        letterSpacing = letterSpacing,
-        platformStyle = platformStyle,
-        lineHeightStyle = lineHeightStyle,
-    )
-
-    val hello = token(fontSize = 26.sp, fontWeight = FontWeight.SemiBold, lineHeight = 32.sp, letterSpacing = (-0.4).sp)
-    val pageTitle = token(fontSize = 28.sp, fontWeight = FontWeight.SemiBold, lineHeight = 34.sp, letterSpacing = (-0.5).sp)
-    val navTitle = token(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, lineHeight = 22.sp)
-    val rowTitle = token(fontSize = 16.sp, fontWeight = FontWeight.Medium, lineHeight = 21.sp)
-    val body = token(fontSize = 16.sp, fontWeight = FontWeight.Normal, lineHeight = 23.sp)
-    val facts = token(fontSize = 13.sp, fontWeight = FontWeight.Normal, lineHeight = 18.sp)
-    val section = token(fontSize = 13.5.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp)
-    val buttonSmall = token(fontSize = 13.5.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp)
-    val button = token(fontSize = 15.sp, fontWeight = FontWeight.Medium, lineHeight = 20.sp)
-    val buttonLarge = token(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, lineHeight = 22.sp)
-    val pill = token(fontSize = 12.5.sp, fontWeight = FontWeight.Medium, lineHeight = 16.sp)
-    val tag = token(fontSize = 11.sp, fontWeight = FontWeight.Medium, lineHeight = 14.sp)
-    val proseGreeting = token(fontFamily = YuyuSerifFont, fontSize = 24.sp, fontWeight = FontWeight.Normal, lineHeight = 30.sp)
-    val code = token(fontFamily = YuyuMonoFont, fontSize = 13.sp, fontWeight = FontWeight.Normal, lineHeight = 19.sp)
-    val mono = token(fontFamily = YuyuMonoFont, fontSize = 14.sp, fontWeight = FontWeight.Normal, lineHeight = 20.sp)
+    val hello: TextStyle
+        @Composable
+        get() = LocalYuyuTypography.current.hello
+    val pageTitle: TextStyle
+        @Composable
+        get() = LocalYuyuTypography.current.pageTitle
+    val navTitle: TextStyle
+        @Composable
+        get() = LocalYuyuTypography.current.navTitle
+    val rowTitle: TextStyle
+        @Composable
+        get() = LocalYuyuTypography.current.rowTitle
+    val body: TextStyle
+        @Composable
+        get() = LocalYuyuTypography.current.body
+    val facts: TextStyle
+        @Composable
+        get() = LocalYuyuTypography.current.facts
+    val section: TextStyle
+        @Composable
+        get() = LocalYuyuTypography.current.section
+    val buttonSmall: TextStyle
+        @Composable
+        get() = LocalYuyuTypography.current.buttonSmall
+    val button: TextStyle
+        @Composable
+        get() = LocalYuyuTypography.current.button
+    val buttonLarge: TextStyle
+        @Composable
+        get() = LocalYuyuTypography.current.buttonLarge
+    val pill: TextStyle
+        @Composable
+        get() = LocalYuyuTypography.current.pill
+    val tag: TextStyle
+        @Composable
+        get() = LocalYuyuTypography.current.tag
+    val proseGreeting: TextStyle
+        @Composable
+        get() = LocalYuyuTypography.current.proseGreeting
+    val code: TextStyle
+        @Composable
+        get() = LocalYuyuTypography.current.code
+    val mono: TextStyle
+        @Composable
+        get() = LocalYuyuTypography.current.mono
 }
 
 private fun TextStyle.withYuyuMetrics(): TextStyle = copy(
@@ -192,6 +298,7 @@ private fun TextStyle.withYuyuMetrics(): TextStyle = copy(
 )
 
 private val YuyuMaterialTypography: Typography by lazy {
+    val baseTokens = YuyuTypography.BUILT_IN
     Typography().let { base ->
         Typography(
             displayLarge = base.displayLarge.withYuyuMetrics(),
@@ -200,15 +307,15 @@ private val YuyuMaterialTypography: Typography by lazy {
             headlineLarge = base.headlineLarge.withYuyuMetrics(),
             headlineMedium = base.headlineMedium.withYuyuMetrics(),
             headlineSmall = base.headlineSmall.withYuyuMetrics(),
-            titleLarge = YuyuType.navTitle,
-            titleMedium = YuyuType.rowTitle,
-            titleSmall = YuyuType.section,
-            bodyLarge = YuyuType.body,
-            bodyMedium = YuyuType.body.copy(fontSize = 15.sp, lineHeight = 21.sp),
-            bodySmall = YuyuType.facts,
-            labelLarge = YuyuType.button,
-            labelMedium = YuyuType.pill,
-            labelSmall = YuyuType.tag,
+            titleLarge = baseTokens.navTitle,
+            titleMedium = baseTokens.rowTitle,
+            titleSmall = baseTokens.section,
+            bodyLarge = baseTokens.body,
+            bodyMedium = baseTokens.body.copy(fontSize = 15.sp, lineHeight = 21.sp),
+            bodySmall = baseTokens.facts,
+            labelLarge = baseTokens.button,
+            labelMedium = baseTokens.pill,
+            labelSmall = baseTokens.tag,
         )
     }
 }
@@ -229,11 +336,10 @@ val LocalYuyuAppIcon = staticCompositionLocalOf { YuyuAppIcon.Default }
 /** True inside trust, pairing, sign-in, security, and recovery surfaces where themes never apply. */
 val LocalProtectedSurface = staticCompositionLocalOf { false }
 
-private fun yuyuMaterialTypography(themeFonts: ActiveThemeFonts): Typography {
-    val uiFamily = themeFonts.ui
-    val headingFamily = themeFonts.heading ?: uiFamily
-    val proseFamily = themeFonts.prose ?: uiFamily
-    if (uiFamily == null && headingFamily == null && proseFamily == null) return YuyuMaterialTypography
+internal fun yuyuMaterialTypography(themeFonts: ActiveThemeFonts): Typography {
+    val kettuType = YuyuTypography.from(themeFonts)
+    val headingFamily = themeFonts.heading ?: themeFonts.ui
+    if (kettuType === YuyuTypography.BUILT_IN && headingFamily == null) return YuyuMaterialTypography
     fun TextStyle.withFamily(family: FontFamily?): TextStyle =
         if (family != null) copy(fontFamily = family) else this
     return Typography(
@@ -243,15 +349,15 @@ private fun yuyuMaterialTypography(themeFonts: ActiveThemeFonts): Typography {
         headlineLarge = YuyuMaterialTypography.headlineLarge.withFamily(headingFamily),
         headlineMedium = YuyuMaterialTypography.headlineMedium.withFamily(headingFamily),
         headlineSmall = YuyuMaterialTypography.headlineSmall.withFamily(headingFamily),
-        titleLarge = YuyuMaterialTypography.titleLarge.withFamily(headingFamily),
-        titleMedium = YuyuMaterialTypography.titleMedium.withFamily(uiFamily),
-        titleSmall = YuyuMaterialTypography.titleSmall.withFamily(uiFamily),
-        bodyLarge = YuyuMaterialTypography.bodyLarge.withFamily(proseFamily),
-        bodyMedium = YuyuMaterialTypography.bodyMedium.withFamily(proseFamily),
-        bodySmall = YuyuMaterialTypography.bodySmall.withFamily(uiFamily),
-        labelLarge = YuyuMaterialTypography.labelLarge.withFamily(uiFamily),
-        labelMedium = YuyuMaterialTypography.labelMedium.withFamily(uiFamily),
-        labelSmall = YuyuMaterialTypography.labelSmall.withFamily(uiFamily),
+        titleLarge = kettuType.navTitle,
+        titleMedium = kettuType.rowTitle,
+        titleSmall = kettuType.section,
+        bodyLarge = kettuType.body,
+        bodyMedium = kettuType.body.copy(fontSize = 15.sp, lineHeight = 21.sp),
+        bodySmall = kettuType.facts,
+        labelLarge = kettuType.button,
+        labelMedium = kettuType.pill,
+        labelSmall = kettuType.tag,
     )
 }
 
@@ -333,6 +439,9 @@ fun YuyuTheme(
             userFontPref = themeState.fontPreference,
         )
     }
+    val kettuTypography = remember(activeFonts) {
+        YuyuTypography.from(activeFonts)
+    }
     val typography = remember(activeFonts) {
         yuyuMaterialTypography(activeFonts)
     }
@@ -354,6 +463,7 @@ fun YuyuTheme(
         LocalYuyuColors provides colors,
         LocalYuyuRadii provides resolvedTheme.radii,
         LocalActiveThemeFonts provides activeFonts,
+        LocalYuyuTypography provides kettuTypography,
         LocalThemeStore provides resolvedStore,
         LocalFontPreference provides themeState.fontPreference,
         LocalProtectedSurface provides false,
@@ -398,6 +508,7 @@ fun YuyuProtectedSurface(
         LocalYuyuColors provides builtInColors,
         LocalYuyuRadii provides YuyuResolvedRadii.BUILT_IN,
         LocalActiveThemeFonts provides ActiveThemeFonts.BUILT_IN,
+        LocalYuyuTypography provides YuyuTypography.BUILT_IN,
     ) {
         MaterialTheme(
             colorScheme = m3Scheme,

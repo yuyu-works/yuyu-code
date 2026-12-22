@@ -2,9 +2,12 @@
 // square of the 512 grid each layer shows.
 
 export type FigureState = 'idle' | 'working' | 'needs' | 'paused' | 'done' | 'unread'
-/** A face for a moment, from a click, three quick clicks or a long press. */
-export type FigureMood = 'surprised' | 'dizzy' | 'happy'
-/** The states a figure is drawn in; unread shows the done face without its props. */
+/**
+ * A face for a moment, from something the user did to the figure. A yawn comes before it dozes off,
+ * and asleep lasts until something wakes it.
+ */
+export type FigureMood = 'surprised' | 'dizzy' | 'happy' | 'yawn' | 'asleep'
+/** The states a figure is drawn in; unread shows the done face. */
 export type Pose = 'idle' | 'working' | 'needs' | 'paused' | 'done'
 
 export const INK = 'var(--bot-figure-ink)'
@@ -14,8 +17,6 @@ export const BLUSH = 'var(--bot-figure-blush)'
 export const GOLD = 'var(--bot-figure-gold)'
 /** The palette's body color, set on the tile. */
 export const BODY = 'var(--c)'
-/** The palette's opposite, for outfits and signs. */
-export const ACCENT = 'var(--ym-accent)'
 
 const percent = (k: number) => Math.round(k * 1000) / 10
 
@@ -36,10 +37,20 @@ export interface View {
   s: number
 }
 
-/** The whole grid, for small avatars and the plush set. */
-export const SQUARE: View = { x: 0, y: 0, s: 512 }
-/** The grid with room above for hats and bubbles and below for feet, from 32 px up. */
-export const ROOMY: View = { x: -30, y: -48, s: 572 }
+/** The grid drawn `k` times its size about its middle, leaving room all round the figure. */
+const zoomed = (k: number): View => ({
+  x: f((-256 * (1 - k)) / k),
+  y: f((-262 * (1 - k)) / k),
+  s: f(512 / k),
+})
+
+/** Up to 30 px a figure fills its tile, and leaves out what would not read. */
+export const isCompact = (size: number) => size <= 30
+
+/** A geometric monster sits a little inside the tile, and nearly fills a small one. */
+export const geoView = (compact: boolean) => zoomed(compact ? 0.98 : 0.9)
+/** The plush set is drawn on the grid as it is. */
+export const PLUSH_VIEW: View = { x: 0, y: 0, s: 512 }
 
 export const viewBox = (v: View) => `${v.x} ${v.y} ${v.s} ${v.s}`
 

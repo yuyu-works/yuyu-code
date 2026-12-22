@@ -1,6 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.files
 
-import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.MediaController
@@ -75,6 +74,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.anzhiyu.yuyucode.android.app.serverCacheDir
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -117,7 +118,9 @@ import com.anzhiyu.yuyucode.android.ui.common.routeLinkTap
 import com.anzhiyu.yuyucode.android.ui.common.shareImage
 import com.anzhiyu.yuyucode.android.ui.hosts.shareArchiveBytes
 import com.anzhiyu.yuyucode.android.ui.hosts.shareOrOpenExportedFile
+import com.anzhiyu.yuyucode.android.ui.main.RegisterTabletWorkbenchHeader
 import com.anzhiyu.yuyucode.android.ui.main.SecondaryTopBar
+import com.anzhiyu.yuyucode.android.ui.main.TabletWorkbenchHeaderAction
 import com.anzhiyu.yuyucode.kit.client.archiveFiles
 import com.anzhiyu.yuyucode.kit.client.createFile
 import com.anzhiyu.yuyucode.kit.client.deleteFiles
@@ -185,6 +188,7 @@ fun FilesPanelScreen(
     onNavigate: (AppRoute) -> Unit,
     sessionRef: SessionRef? = null,
     onMentionPath: ((String) -> Unit)? = null,
+    embedded: Boolean = false,
 ) {
     val colors = Palette.colors
     val context = LocalContext.current
@@ -351,7 +355,7 @@ fun FilesPanelScreen(
                     shareArchiveBytes(context, zip.filename, zip.bytes)
                 } else {
                     val (file, _, mime) = host.client.downloadFileToDir(
-                        cacheRoot = context.cacheDir,
+                        cacheRoot = context.serverCacheDir,
                         path = target.path,
                         projectPath = projectPath,
                         hostId = host.id,
@@ -371,7 +375,7 @@ fun FilesPanelScreen(
             archivingZip = true
             runCatching {
                 val (file, name, mime) = host.client.downloadFileToDir(
-                    cacheRoot = context.cacheDir,
+                    cacheRoot = context.serverCacheDir,
                     path = target.path,
                     projectPath = projectPath,
                     hostId = host.id,
@@ -384,109 +388,129 @@ fun FilesPanelScreen(
         }
     }
 
+    val moreDropdownMenu: @Composable () -> Unit = {
+        DropdownMenu(
+            expanded = moreMenuOpen,
+            onDismissRequest = { moreMenuOpen = false },
+            modifier = Modifier.background(colors.card),
+        ) {
+            DropdownMenuItem(
+                text = { Text(YuyuStrings.t("New file"), style = YuyuType.body, color = colors.ink) },
+                leadingIcon = { YuyuIconView(icon = YuyuIcon.FileAdd, size = 17.dp, tint = colors.iconInk) },
+                onClick = {
+                    moreMenuOpen = false
+                    newItemRequest = NewItemRequest(folderPath = "", isFolder = false)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(YuyuStrings.t("New folder"), style = YuyuType.body, color = colors.ink) },
+                leadingIcon = { YuyuIconView(icon = YuyuIcon.FolderAdd, size = 17.dp, tint = colors.iconInk) },
+                onClick = {
+                    moreMenuOpen = false
+                    newItemRequest = NewItemRequest(folderPath = "", isFolder = true)
+                },
+            )
+            HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+            DropdownMenuItem(
+                text = { Text(YuyuStrings.t("Show hidden files"), style = YuyuType.body, color = colors.ink) },
+                leadingIcon = {
+                    YuyuIconView(
+                        icon = if (showHidden) YuyuIcon.Check else YuyuIcon.Eye,
+                        size = 17.dp,
+                        tint = if (showHidden) colors.control else colors.iconInk,
+                    )
+                },
+                onClick = {
+                    moreMenuOpen = false
+                    showHidden = !showHidden
+                },
+            )
+            if (openFolders.isNotEmpty()) {
+                DropdownMenuItem(
+                    text = { Text(YuyuStrings.t("Collapse all"), style = YuyuType.body, color = colors.ink) },
+                    leadingIcon = { YuyuIconView(icon = YuyuIcon.Shrink, size = 17.dp, tint = colors.iconInk) },
+                    onClick = {
+                        moreMenuOpen = false
+                        openFolders = emptySet()
+                    },
+                )
+            }
+            DropdownMenuItem(
+                text = { Text(YuyuStrings.t("Download as ZIP…"), style = YuyuType.body, color = colors.ink) },
+                leadingIcon = { YuyuIconView(icon = YuyuIcon.Archive, size = 17.dp, tint = colors.iconInk) },
+                enabled = !archivingZip,
+                onClick = {
+                    moreMenuOpen = false
+                    scope.launch {
+                        archivingZip = true
+                        runCatching {
+                            val zip = host.client.archiveFiles(
+                                paths = listOf("."),
+                                projectPath = projectPath,
+                                filename = "$projectName.zip",
+                            )
+                            shareArchiveBytes(context, zip.filename, zip.bytes)
+                        }.onFailure { err ->
+                            app.showToast(err.message ?: YuyuStrings.t("Download failed"))
+                        }
+                        archivingZip = false
+                    }
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(YuyuStrings.t("Refresh"), style = YuyuType.body, color = colors.ink) },
+                leadingIcon = { YuyuIconView(icon = YuyuIcon.Refresh, size = 17.dp, tint = colors.iconInk) },
+                onClick = {
+                    moreMenuOpen = false
+                    scope.launch { loadFiles() }
+                },
+            )
+        }
+    }
+
+    RegisterTabletWorkbenchHeader(
+        enabled = embedded,
+        subtitle = projectName,
+        actions = listOf(
+            TabletWorkbenchHeaderAction(
+                id = "files_more",
+                icon = YuyuIcon.More,
+                contentDescription = YuyuStrings.t("More"),
+                onClick = { moreMenuOpen = true },
+                menuContent = moreDropdownMenu,
+            ),
+        ),
+    )
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.app)
             .navigationBarsPadding(),
     ) {
-        SecondaryTopBar(
-            title = YuyuStrings.t("Files"),
-            subtitle = projectName,
-            onBack = onBack,
-            trailing = {
-                Box {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(colors.card)
-                            .border(0.5.dp, colors.line, CircleShape)
-                            .clickable { moreMenuOpen = true },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        YuyuIconView(icon = YuyuIcon.More, size = 18.dp, tint = colors.ink)
-                    }
-                    DropdownMenu(
-                        expanded = moreMenuOpen,
-                        onDismissRequest = { moreMenuOpen = false },
-                        modifier = Modifier.background(colors.card),
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(YuyuStrings.t("New file"), style = YuyuType.body, color = colors.ink) },
-                            leadingIcon = { YuyuIconView(icon = YuyuIcon.FileAdd, size = 17.dp, tint = colors.iconInk) },
-                            onClick = {
-                                moreMenuOpen = false
-                                newItemRequest = NewItemRequest(folderPath = "", isFolder = false)
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(YuyuStrings.t("New folder"), style = YuyuType.body, color = colors.ink) },
-                            leadingIcon = { YuyuIconView(icon = YuyuIcon.FolderAdd, size = 17.dp, tint = colors.iconInk) },
-                            onClick = {
-                                moreMenuOpen = false
-                                newItemRequest = NewItemRequest(folderPath = "", isFolder = true)
-                            },
-                        )
-                        HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                        DropdownMenuItem(
-                            text = { Text(YuyuStrings.t("Show hidden files"), style = YuyuType.body, color = colors.ink) },
-                            leadingIcon = {
-                                YuyuIconView(
-                                    icon = if (showHidden) YuyuIcon.Check else YuyuIcon.Eye,
-                                    size = 17.dp,
-                                    tint = if (showHidden) colors.control else colors.iconInk,
-                                )
-                            },
-                            onClick = {
-                                moreMenuOpen = false
-                                showHidden = !showHidden
-                            },
-                        )
-                        if (openFolders.isNotEmpty()) {
-                            DropdownMenuItem(
-                                text = { Text(YuyuStrings.t("Collapse all"), style = YuyuType.body, color = colors.ink) },
-                                leadingIcon = { YuyuIconView(icon = YuyuIcon.Shrink, size = 17.dp, tint = colors.iconInk) },
-                                onClick = {
-                                    moreMenuOpen = false
-                                    openFolders = emptySet()
-                                },
-                            )
+        if (!embedded) {
+            SecondaryTopBar(
+                title = YuyuStrings.t("Files"),
+                subtitle = projectName,
+                onBack = onBack,
+                trailing = {
+                    Box {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(colors.card)
+                                .border(0.5.dp, colors.line, CircleShape)
+                                .clickable { moreMenuOpen = true },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            YuyuIconView(icon = YuyuIcon.More, size = 18.dp, tint = colors.ink)
                         }
-                        DropdownMenuItem(
-                            text = { Text(YuyuStrings.t("Download as ZIP…"), style = YuyuType.body, color = colors.ink) },
-                            leadingIcon = { YuyuIconView(icon = YuyuIcon.Archive, size = 17.dp, tint = colors.iconInk) },
-                            enabled = !archivingZip,
-                            onClick = {
-                                moreMenuOpen = false
-                                scope.launch {
-                                    archivingZip = true
-                                    runCatching {
-                                        val zip = host.client.archiveFiles(
-                                            paths = listOf("."),
-                                            projectPath = projectPath,
-                                            filename = "$projectName.zip",
-                                        )
-                                        shareArchiveBytes(context, zip.filename, zip.bytes)
-                                    }.onFailure { err ->
-                                        app.showToast(err.message ?: YuyuStrings.t("Download failed"))
-                                    }
-                                    archivingZip = false
-                                }
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(YuyuStrings.t("Refresh"), style = YuyuType.body, color = colors.ink) },
-                            leadingIcon = { YuyuIconView(icon = YuyuIcon.Refresh, size = 17.dp, tint = colors.iconInk) },
-                            onClick = {
-                                moreMenuOpen = false
-                                scope.launch { loadFiles() }
-                            },
-                        )
+                        moreDropdownMenu()
                     }
-                }
-            },
-        )
+                },
+            )
+        }
 
         // Search bar + Changes (N) / All files segmented control (collapses while filtering)
         Column(
@@ -1462,7 +1486,7 @@ fun FileViewerScreen(
             downloadingFile = true
             runCatching {
                 val (file, _, mime) = host.client.downloadFileToDir(
-                    cacheRoot = context.cacheDir,
+                    cacheRoot = context.serverCacheDir,
                     path = effectiveFilePath,
                     projectPath = effectiveProjectPath,
                     hostId = host.id,
@@ -1491,7 +1515,7 @@ fun FileViewerScreen(
             apkDownloadProgress = null
             runCatching {
                 val (file, name, mime) = host.client.downloadFileToDir(
-                    cacheRoot = context.cacheDir,
+                    cacheRoot = context.serverCacheDir,
                     path = effectiveFilePath,
                     projectPath = effectiveProjectPath,
                     hostId = host.id,
@@ -1503,7 +1527,7 @@ fun FileViewerScreen(
                 val validation = withContext(Dispatchers.IO) {
                     ApkInstaller.validateApkFile(
                         file = file,
-                        allowedRoots = listOf(context.cacheDir),
+                        allowedRoots = listOf(context.serverCacheDir),
                         mimeType = resolvedMime,
                         requireApkArchive = true,
                     )
@@ -1646,7 +1670,7 @@ fun FileViewerScreen(
                     MediaKind.VIDEO, MediaKind.AUDIO -> {
                         val downloaded = runCatching {
                             host.client.downloadFileToDir(
-                                cacheRoot = context.cacheDir,
+                                cacheRoot = context.serverCacheDir,
                                 path = effectiveFilePath,
                                 projectPath = effectiveProjectPath,
                                 hostId = host.id,
@@ -2178,11 +2202,7 @@ fun FileViewerScreen(
             url = url,
             onConfirm = {
                 pendingExternalUrl = null
-                runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                }.onFailure {
-                    app.showToast(YuyuStrings.t("Cannot open link"))
-                }
+                openExternalUrl(context, url) { app.showToast(YuyuStrings.t("Cannot open link")) }
             },
             onDismiss = { pendingExternalUrl = null },
         )

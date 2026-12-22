@@ -479,6 +479,14 @@ public struct RemoteDesktopCursorState: Codable, Hashable, Sendable {
     shape = try container.decodeIfPresent(Shape.self, forKey: .shape) ?? .arrow
   }
 
+  /// Whether the phone draws the pointer over the picture. `steering` is true where a finger moves it
+  /// as on a trackpad; `inPicture` while the host's frames carry a pointer of their own. A steered
+  /// pointer stays in view even when the host reports its own hidden, as Windows does with no mouse
+  /// plugged in.
+  public func isDrawn(steering: Bool, inPicture: Bool) -> Bool {
+    steering || (visible && !inPicture)
+  }
+
   private static func clampUnit(_ value: Double) -> Double {
     value.isFinite ? min(1, max(0, value)) : 0.5
   }
@@ -490,6 +498,16 @@ public enum RemoteDesktopModifier: String, Codable, Hashable, Sendable, CaseIter
   case ctrl
   case alt
   case shift
+
+  /// The modifiers held on an external keyboard, as the computer's own: the Ctrl of a Windows
+  /// keyboard is a Mac's Command, and an Apple keyboard's Command is Ctrl anywhere else. With both
+  /// held they stay as they are. The keys the phone draws are already the computer's.
+  public static func fromKeyboard(_ held: [Self], hostIsMacOS: Bool) -> [Self] {
+    let main: Self = hostIsMacOS ? .meta : .ctrl
+    let other: Self = hostIsMacOS ? .ctrl : .meta
+    guard !held.contains(main) else { return held }
+    return held.map { $0 == other ? main : $0 }
+  }
 }
 
 /// Input event sent via `remoteDesktop.input`.
@@ -1353,11 +1371,32 @@ public struct RemoteDesktopViewport: Hashable, Sendable {
     }
   }
 
+  /// How much of the container's edges a toolbar or a camera covers.
+  public struct Covers: Hashable, Sendable {
+    public var top: Double
+    public var left: Double
+    public var bottom: Double
+    public var right: Double
+    /// Whether the unzoomed video gets smaller to fit between them, on a screen with room to spare.
+    public var shrinksVideo: Bool
+
+    public init(
+      top: Double = 0, left: Double = 0, bottom: Double = 0, right: Double = 0, shrinksVideo: Bool = false
+    ) {
+      self.top = top
+      self.left = left
+      self.bottom = bottom
+      self.right = right
+      self.shrinksVideo = shrinksVideo
+    }
+  }
+
   public static let minScale: Double = 1.0
   public static let maxScale: Double = 4.0
 
   public private(set) var scale: Double
-  /// Offset in container points relative to the centered scaled video.
+  public var covers = Covers()
+  /// Offset in container points relative to where the scaled video rests.
   public private(set) var panX: Double
   public private(set) var panY: Double
 
@@ -1383,36 +1422,50 @@ public struct RemoteDesktopViewport: Hashable, Sendable {
     return Rect(x: (containerSize.width - w) / 2.0, y: (containerSize.height - h) / 2.0, width: w, height: h)
   }
 
-  /// Maximum allowed absolute pan offset `(maxPanX, maxPanY)` for the current `scale`.
-  public func maxPan(videoSize: Size, containerSize: Size) -> (x: Double, y: Double) {
-    let base = Self.aspectFitRect(videoSize: videoSize, containerSize: containerSize)
-    let scaledW = base.width * scale
-    let scaledH = base.height * scale
-    return (max(0, (scaledW - containerSize.width) / 2.0), max(0, (scaledH - containerSize.height) / 2.0))
+  /// Where the scaled video rests along one axis, and how far it can be panned either way. It stays
+  /// as near the middle as the covers let it. Too large to fit between them, it can be panned until
+  /// its own edges come out from under them; unzoomed it is shown whole instead, under them if need be
+  /// and they do not shrink it.
+  private func rest(
+    _ length: Double, in container: Double, near: Double, far: Double
+  ) -> (origin: Double, reach: Double) {
+    let middle = (container - length) / 2.0
+    let end = container - far
+    let excess = length - (end - near)
+    if excess <= 0 { return (min(max(middle, near), end - length), 0) }
+    if scale == Self.minScale { return (max(0, min(middle, end - length)), 0) }
+    return ((near + end - length) / 2.0, excess / 2.0)
+  }
+
+  private func rest(videoSize: Size, containerSize: Size) -> (video: Rect, reachX: Double, reachY: Double) {
+    var room = containerSize
+    if covers.shrinksVideo {
+      room.width -= covers.left + covers.right
+      room.height -= covers.top + covers.bottom
+    }
+    let base = Self.aspectFitRect(videoSize: videoSize, containerSize: room)
+    let width = base.width * scale
+    let height = base.height * scale
+    let x = rest(width, in: containerSize.width, near: covers.left, far: covers.right)
+    let y = rest(height, in: containerSize.height, near: covers.top, far: covers.bottom)
+    return (Rect(x: x.origin, y: y.origin, width: width, height: height), x.reach, y.reach)
   }
 
   /// Clamps `panX` and `panY` so the zoomed video stays within valid viewport bounds.
   public mutating func clampPan(videoSize: Size, containerSize: Size) {
-    let limit = maxPan(videoSize: videoSize, containerSize: containerSize)
-    panX = min(limit.x, max(-limit.x, panX.isFinite ? panX : 0))
-    panY = min(limit.y, max(-limit.y, panY.isFinite ? panY : 0))
+    let rest = rest(videoSize: videoSize, containerSize: containerSize)
+    panX = min(rest.reachX, max(-rest.reachX, panX.isFinite ? panX : 0))
+    panY = min(rest.reachY, max(-rest.reachY, panY.isFinite ? panY : 0))
   }
 
   /// Rendered video rectangle in container coordinates for the current zoom and pan.
   public func videoRect(videoSize: Size, containerSize: Size) -> Rect {
-    let base = Self.aspectFitRect(videoSize: videoSize, containerSize: containerSize)
-    let scaledW = base.width * scale
-    let scaledH = base.height * scale
-    let limitX = max(0, (scaledW - containerSize.width) / 2.0)
-    let limitY = max(0, (scaledH - containerSize.height) / 2.0)
-    let clampedPanX = min(limitX, max(-limitX, panX.isFinite ? panX : 0))
-    let clampedPanY = min(limitY, max(-limitY, panY.isFinite ? panY : 0))
-    return Rect(
-      x: (containerSize.width - scaledW) / 2.0 + clampedPanX,
-      y: (containerSize.height - scaledH) / 2.0 + clampedPanY,
-      width: scaledW,
-      height: scaledH
-    )
+    var panned = self
+    panned.clampPan(videoSize: videoSize, containerSize: containerSize)
+    var video = rest(videoSize: videoSize, containerSize: containerSize).video
+    video.x += panned.panX
+    video.y += panned.panY
+    return video
   }
 
   /// Maps a container point (e.g. a direct finger touch) to normalized `[0, 1]` display coordinates.
@@ -1467,13 +1520,9 @@ public struct RemoteDesktopViewport: Hashable, Sendable {
     let nx = (anchor.x - before.x) / before.width
     let ny = (anchor.y - before.y) / before.height
     scale = clamped
-    let base = Self.aspectFitRect(videoSize: videoSize, containerSize: containerSize)
-    let newW = base.width * scale
-    let newH = base.height * scale
-    let desiredOriginX = anchor.x - nx * newW
-    let desiredOriginY = anchor.y - ny * newH
-    panX = desiredOriginX - (containerSize.width - newW) / 2.0
-    panY = desiredOriginY - (containerSize.height - newH) / 2.0
+    let rest = rest(videoSize: videoSize, containerSize: containerSize).video
+    panX = anchor.x - nx * rest.width - rest.x
+    panY = anchor.y - ny * rest.height - rest.y
     clampPan(videoSize: videoSize, containerSize: containerSize)
   }
 
@@ -1488,24 +1537,14 @@ public struct RemoteDesktopViewport: Hashable, Sendable {
   ) {
     guard scale > 1.0, containerSize.width > 0, containerSize.height > 0 else { return }
     let marginFraction = min(0.4, max(0.0, edgeMarginFraction))
-    let marginX = containerSize.width * marginFraction
-    let marginY = containerSize.height * marginFraction
     let cursorPoint = viewPoint(forNormalized: cursorX, y: cursorY, videoSize: videoSize, containerSize: containerSize)
 
-    var adjustX = 0.0
-    if cursorPoint.x < marginX {
-      adjustX = marginX - cursorPoint.x
-    } else if cursorPoint.x > containerSize.width - marginX {
-      adjustX = (containerSize.width - marginX) - cursorPoint.x
+    func adjustment(_ position: Double, _ container: Double, near: Double, far: Double) -> Double {
+      let margin = (container - near - far) * marginFraction
+      return min(max(position, near + margin), container - far - margin) - position
     }
-
-    var adjustY = 0.0
-    if cursorPoint.y < marginY {
-      adjustY = marginY - cursorPoint.y
-    } else if cursorPoint.y > containerSize.height - marginY {
-      adjustY = (containerSize.height - marginY) - cursorPoint.y
-    }
-
+    let adjustX = adjustment(cursorPoint.x, containerSize.width, near: covers.left, far: covers.right)
+    let adjustY = adjustment(cursorPoint.y, containerSize.height, near: covers.top, far: covers.bottom)
     if adjustX != 0 || adjustY != 0 {
       pan(dx: adjustX, dy: adjustY, videoSize: videoSize, containerSize: containerSize)
     }

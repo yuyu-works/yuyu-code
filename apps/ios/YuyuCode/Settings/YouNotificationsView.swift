@@ -1,19 +1,37 @@
-import YuyuKit
 import SwiftUI
 import UserNotifications
+import YuyuKit
 
 /// Phone notifications settings under You: iOS permission status, per-computer notification pages
 /// (with visible Unmute buttons on muted sessions), Live Activity + Dynamic Island scope
 /// (`All activity` / `Needs you only`), and Lock Screen details privacy toggle.
 struct YouNotificationsView: View {
   @Environment(AppModel.self) private var app
+  @Environment(ThemeStore.self) private var themes
+  @State private var themeSounds = ThemeSoundManager.shared
 
   var body: some View {
     @Bindable var notifications = NotificationsModel.shared
+    let _ = themeSounds.revision
+    let _ = themes.generation
     let denied = notifications.authorization == .denied
     let device = UIDevice.current.model
     Form {
-      if denied {
+      if !app.instancePolicy.allowsVendorPush {
+        Section {
+          Banner(tone: .neutral, icon: .bellOff) {
+            VStack(alignment: .leading, spacing: 4) {
+              Text("Push notifications aren’t used here", tableName: "Yuyu").fontWeight(.semibold)
+              Text(
+                "Company servers stay off the internet. Open Yuyu Code to check for updates.",
+                tableName: "Yuyu")
+            }
+            .lineSpacing(2)
+          }
+          .padding(.top, 8)
+          .formBareRow()
+        }
+      } else if denied {
         Section {
           Banner(tone: .fox, icon: .bellOff) {
             VStack(alignment: .leading, spacing: 0) {
@@ -94,6 +112,25 @@ struct YouNotificationsView: View {
               icon: .sliders)
           }
           .pickerStyle(.menu)
+          Toggle(isOn: $notifications.liveActivitySound) {
+            TwoLineLabel(
+              title: Text("Play sound on state changes"),
+              note: Text("Alert on approvals, finished turns, errors, or limits; silent while running"),
+              icon: .volumeUp)
+          }
+        }
+        NavigationLink(value: AppRoute.you(.notificationSounds)) {
+          LabeledContent {
+            Text(
+              verbatim: notifications.soundsSummary(
+                themeName: themes.activeThemeName,
+                hasThemeSounds: themeSounds.hasAnyActiveThemeSound))
+          } label: {
+            TwoLineLabel(
+              title: Text("Sounds"),
+              note: Text("Different tones by status, with preview"),
+              icon: .volume)
+          }
         }
         Toggle(isOn: $notifications.showDetails) {
           TwoLineLabel(

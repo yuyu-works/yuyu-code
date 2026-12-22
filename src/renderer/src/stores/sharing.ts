@@ -32,9 +32,11 @@ export interface Sharing {
     version: number,
     target: SharingTarget,
     access: ShareAccess,
+    code?: string | null,
   ): Promise<SharingResult>
   update(id: string, version: number): Promise<SharingResult>
-  setAccess(id: string, access: ShareAccess): Promise<SharingResult>
+  setAccess(id: string, access: ShareAccess, code?: string | null): Promise<SharingResult>
+  setCode(id: string, code: string): Promise<SharingResult>
   newCode(id: string): Promise<SharingResult>
   openLink(id: string): Promise<SharingOpenResult>
   /** How many people look at the artifact's page on Kettu now; null when nobody can say. */
@@ -96,12 +98,13 @@ export function createSharing(api: () => YuyuApi['sharing']): Sharing {
     },
     remove: () => call(async () => ({ status: await api().remove() })),
     refresh: () => call(async () => ({ status: await api().refresh() })),
-    publish: (id, version, target, access) =>
+    publish: (id, version, target, access, code) =>
       (!CLOUD_SHARING && target === 'kettu') || useSharingStore.getState().hostedIds.has(id)
         ? Promise.resolve<SharingResult>({ failed: 'not_found', message: null })
-        : call(() => api().publish(id, version, target, access)),
+        : call(() => api().publish(id, version, target, access, code)),
     update: (id, version) => call(() => api().update(id, version)),
-    setAccess: (id, access) => call(() => api().setAccess(id, access)),
+    setAccess: (id, access, code) => call(() => api().setAccess(id, access, code)),
+    setCode: (id, code) => call(() => api().setCode(id, code)),
     newCode: (id) => call(() => api().newCode(id)),
     openLink: async (id) => {
       try {
@@ -145,6 +148,7 @@ export const refreshSharing = localSharing.refresh
 export const publishArtifact = localSharing.publish
 export const updateSharedArtifact = localSharing.update
 export const setSharedAccess = localSharing.setAccess
+export const setSharedCode = localSharing.setCode
 export const newSharedCode = localSharing.newCode
 export const sharedPageLink = localSharing.openLink
 export const sharedPageVisitors = localSharing.visitors

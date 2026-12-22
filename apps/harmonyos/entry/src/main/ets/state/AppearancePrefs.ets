@@ -19,6 +19,7 @@ export const APPEARANCE_KEY_RUNNING_SEND_MODE: string = 'runningSendMode';
 export const APPEARANCE_KEY_STAR_RECORD: string = 'githubStar';
 export const APPEARANCE_KEY_HOST_FILTER: string = 'hostFilter';
 export const APPEARANCE_KEY_HOME_BOT_ORDER: string = 'homeBotOrder';
+export const APPEARANCE_KEY_HOME_BOT_ORDER_UNSENT: string = 'homeBotOrderUnsent';
 export const APPEARANCE_KEY_HOME_PROJECT_STYLE: string = 'homeProjectStyle';
 export const APPEARANCE_KEY_OVERVIEW_MODE: string = 'overviewMode';
 export const APPEARANCE_KEY_READING_FONT: string = 'readingFont';
@@ -30,6 +31,8 @@ export const APPEARANCE_KEY_THEME_OVERRIDES: string = 'activeThemeOverridesJson'
 export const APPEARANCE_KEY_THEME_OPTIONS: string = 'themeOptionsJson';
 export const APPEARANCE_KEY_DEVICE_NAME: string = 'chosenDeviceName';
 export const APPEARANCE_KEY_UPDATE_LAST_CHECK_MS: string = 'appUpdateLastCheckMs';
+export const APPEARANCE_KEY_DESKTOP_POINTER: string = 'desktopPointer';
+export const APPEARANCE_KEY_DESKTOP_MOUSE_BUTTONS: string = 'desktopMouseButtons';
 
 export interface AppearancePreferences {
   theme: string;

@@ -23,12 +23,19 @@ nonisolated final class SignedInAccountId: Sendable {
 @Observable
 final class AccountModel {
   private(set) var status: AccountStatus
+  private(set) var accessExpiresAt: Date?
+
+  /// The server instance this account belongs to (official hosted or self-hosted company server).
+  let instance: ServerInstance
+  /// Storage namespace isolating Keychain credentials and defaults to `instance`.
+  let scope: InstanceStorageScope
 
   /// The signed-in account, nil while signed out or signing in.
   var account: SignedInAccount? { status.account }
   var isSignedIn: Bool { account != nil }
   var pairingAccount: PairingAccount { core.pairingAccount }
   var isSigningIn: Bool { status == .signingIn }
+  var isPrivateInstance: Bool { instance.isPrivate }
 
   /// Cloud relay groups authorized for this account (from active `kr1.` relay token or `/api/v1/me`).
   var entitledRelayGroups: [RelayGroup] {
@@ -73,8 +80,11 @@ final class AccountModel {
   /// The website's list of releases.
   var changelogURL: URL { core.page("/changelog/") }
 
-  /// How hosts are reached through the Kettu relay with this account's relay token.
+  /// How hosts are reached through the Kettu relay with this account's relay token, and through relays of
+  /// the user's or the company's own.
   let relayAccess: RemoteChannel.RelayAccess
+  /// Throws for a relay the server in use keeps this device from.
+  @ObservationIgnored let checkRelay: @Sendable (URL) throws -> Void
   nonisolated static let relayKey = "relayOn"
   nonisolated static let preferredRelayKey = "preferredRelay"
   /// Whether this iPhone uses the Kettu relay, kept on it; off, only its own network, VPN, or
@@ -114,46 +124,113 @@ final class AccountModel {
   @ObservationIgnored private var signing: Task<AccountStatus, Never>?
   @ObservationIgnored private var watching: Task<Void, Never>?
 
-  /// - Parameter sample: the example's account: signed out, and it reads, keeps and sends nothing.
-  init(services: CloudServices = .current, sample: Bool = false) {
+  /// - Parameters:
+  ///   - policy: the rules for `instance`, read whenever they matter, since they can change while the app runs.
+  ///   - sample: the example's account: signed out, and it reads, keeps and sends nothing.
+  init(
+    services: CloudServices, instance: ServerInstance, policy: @escaping @Sendable () -> InstancePolicy,
+    managedLockedSHA256: String?, sample: Bool = false
+  ) {
     self.services = services
+    self.instance = instance
+    let scope = instance.storageScope
+    self.scope = scope
+
+    let allowLoopbackHTTP: Bool
+    #if DEBUG
+      allowLoopbackHTTP = instance.isOfficial && services.account.scheme?.lowercased() == "http"
+    #else
+      allowLoopbackHTTP = false
+    #endif
+    let fetch: AccountService.Fetch =
+      sample
+      ? SampleAccount.fetch
+      : InstanceTransport.makeFetch(
+        for: instance,
+        policy: policy,
+        managedLockedSHA256: managedLockedSHA256,
+        allowLoopbackHTTP: allowLoopbackHTTP)
+    let accountService = AccountService(
+      base: instance.originURL,
+      instance: instance,
+      fetch: fetch)
+    let accountStore = sample ? SampleAccount.store() : AccountStore(scope: scope)
     let core = YuyuAccount(
-      service: AccountService(base: services.account, fetch: sample ? SampleAccount.fetch : nil),
-      store: sample ? SampleAccount.store() : AccountStore(), client: Self.client, language: { Self.language })
+      service: accountService,
+      store: accountStore,
+      client: Self.client(for: scope),
+      policy: policy,
+      language: { Self.language })
     self.core = core
     // The kept sign-in at once, so the hosts of another account are folded from the first frame.
     status = core.launchStatus
     signedInId = SignedInAccountId(core.launchStatus.account?.profile.id)
-    if !sample, let profile = core.launchStatus.account?.profile, let url = profile.avatarURL {
+    let launchPolicy = policy()
+    if !sample, launchPolicy.allowsOfficialDomains, let profile = core.launchStatus.account?.profile,
+      let url = profile.avatarURL, InstanceAvatarGate.shared.allows(url)
+    {
       AvatarImageStore.shared.prefetch(accountId: profile.id, url: url)
     }
     let initialPreference = RelayPreference(
       rawValue: UserDefaults.standard.string(forKey: AccountModel.preferredRelayKey))
+    let checkRelay: @Sendable (URL) throws -> Void = { url in
+      if case .blocked(let reason) = InstanceEgressGuard.evaluateAuxiliaryRequest(
+        url: url, kind: .ownRelay, instance: instance, policy: policy())
+      {
+        throw InstanceEgressBlockedError(reason: reason, url: url)
+      }
+    }
+    self.checkRelay = checkRelay
+    let useOfficialRegions = !sample && launchPolicy.allowsOfficialRelay
     let regions =
-      sample
-      ? SampleAccount.regions(main: services.relay)
-      : RelayRegionService(
+      useOfficialRegions
+      ? RelayRegionService(
         main: services.relay, keys: services.regionKeys,
-        file: (AppGroup.container ?? URL.applicationSupportDirectory).appending(path: "relay-regions.json"),
+        file: scope.relayRegionsFile(base: AppGroup.container ?? URL.applicationSupportDirectory),
         accessToken: { await core.accessToken(refused: $0) }, exchange: { try await core.relayToken() },
+        reachable: { relay in URL(string: relay.origin).map { (try? checkRelay($0)) != nil } ?? false },
         preference: initialPreference,
         officialOnly: UserDefaults.standard.bool(forKey: AccountModel.officialNodesOnlyKey), rdAccount: core)
+      : SampleAccount.regions(main: services.relay)
     self.regions = regions
     regionStatus = RelayRegionStatus(regions)
     relayAccess = RemoteChannel.RelayAccess(
       main: services.relay, token: { await regions.token(refused: $0) }, regions: regions,
-      allowed: { UserDefaults.standard.object(forKey: AccountModel.relayKey) as? Bool ?? true })
+      allowed: {
+        policy().allowsOfficialRelay
+          && (UserDefaults.standard.object(forKey: AccountModel.relayKey) as? Bool ?? true)
+      },
+      open: { url, pin in
+        try checkRelay(url)
+        return URLSessionRelaySocket(url: url, pin: pin)
+      })
     watching = Task { [weak self] in
+      if let initialExpiry = await core.accessExpiresAt {
+        self?.accessExpiresAt = initialExpiry
+      }
       for await status in core.statuses() {
         #if DEBUG
           if self?.gallery != nil { continue }
         #endif
         guard let self else { return }
-        Self.syncAvatarCache(from: self.status, to: status, sample: sample)
+        if policy().allowsOfficialDomains {
+          Self.syncAvatarCache(from: self.status, to: status, sample: sample)
+        }
         self.signedInId.set(status.account?.profile.id)
+        self.accessExpiresAt = await core.accessExpiresAt
         self.status = status
       }
     }
+  }
+
+  /// Tears down watchers, in-flight sign-ins, and background region timers when switching server instances.
+  func stop() {
+    watching?.cancel()
+    watching = nil
+    signing?.cancel()
+    signing = nil
+    let regions = regions
+    Task { await regions.setActive(false) }
   }
 
   /// The status now, then each change, for what follows the account beside the screens.
@@ -256,20 +333,19 @@ final class AccountModel {
     await core.signOut()
   }
 
-  /// Stable installation identifier persisted in UserDefaults so re-sign-ins replace this device's entry.
-  nonisolated private static let deviceIdKey = "accountDeviceId"
-
-  private static var deviceId: String {
-    if let existing = AccountClientInfo.normalizedDeviceId(UserDefaults.standard.string(forKey: deviceIdKey)) {
+  /// Stable installation identifier persisted per instance so re-sign-ins never link across instances.
+  private static func deviceId(for scope: InstanceStorageScope) -> String {
+    let key = scope.deviceIdDefaultsKey
+    if let existing = AccountClientInfo.normalizedDeviceId(UserDefaults.standard.string(forKey: key)) {
       return existing
     }
     let created = UUID().uuidString.lowercased()
-    UserDefaults.standard.set(created, forKey: deviceIdKey)
+    UserDefaults.standard.set(created, forKey: key)
     return created
   }
 
   /// How the account page lists this device.
-  private static var client: AccountClientInfo {
+  private static func client(for scope: InstanceStorageScope) -> AccountClientInfo {
     let device = UIDevice.current
     #if arch(arm64)
       let arch = "arm64"
@@ -279,7 +355,7 @@ final class AccountModel {
     return AccountClientInfo(
       name: device.model, os: device.canonicalPlatform, arch: arch,
       version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
-      deviceId: deviceId)
+      deviceId: deviceId(for: scope))
   }
 
   /// The language the website's pages and the plan's name come in, as the app shows its own.

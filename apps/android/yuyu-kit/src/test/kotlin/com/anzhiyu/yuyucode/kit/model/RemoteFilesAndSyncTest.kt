@@ -46,7 +46,7 @@ class RemoteFilesAndSyncTest {
                   "type": "sync.changed",
                   "state": {
                     "enabled": true,
-                    "status": "synced",
+                    "status": "idle",
                     "plan": "pro",
                     "cloudOff": false,
                     "keyInitialized": true,
@@ -58,16 +58,16 @@ class RemoteFilesAndSyncTest {
                     "usedBytes": 2048,
                     "quotaBytes": 1073741824,
                     "coreDomains": {"settings": true, "memory": true},
-                    "optionalDomains": {"themes": true},
+                    "optionalDomains": {"routines": true},
                     "backendId": "kettu-cloud",
-                    "availableBackends": [{"id": "kettu-cloud", "name": "Kettu Cloud", "kind": "kettu-cloud", "requiresPro": false}],
+                    "availableBackends": [{"id": "kettu-cloud", "name": "Yuyu Code Cloud", "kind": "official", "requiresPro": false}],
                     "relayPushEnabled": true,
                     "autoTrustPairedKeyHandoff": true,
                     "requireExecutableGate": false,
                     "pendingApprovals": [
                       {
                         "id": "gate-1",
-                        "kind": "mcp_server",
+                        "kind": "mcp_stdio",
                         "domain": "mcp",
                         "itemId": "mcp:fs",
                         "summary": "Filesystem MCP",
@@ -85,7 +85,7 @@ class RemoteFilesAndSyncTest {
                       "direction": "incoming",
                       "peerDeviceId": "host-2",
                       "peerDeviceName": "Mac Studio",
-                      "viaLabel": "Kettu relay",
+                      "viaLabel": "noise",
                       "sasCode": "482910",
                       "status": "pending"
                     },
@@ -175,16 +175,16 @@ class RemoteFilesAndSyncTest {
                   "enabled": false,
                   "keyInitialized": false,
                   "pendingApprovals": [
-                    {"id": "g1", "kind": "mcp_server", "domain": "mcp", "itemId": "mcp:1", "status": "pending"},
+                    {"id": "g1", "kind": "mcp_stdio", "domain": "mcp", "itemId": "mcp:1", "status": "pending"},
                     {"id": "g2", "kind": "workflow", "domain": "workflows", "itemId": "wf:1", "status": "approved"},
-                    {"id": "g3", "kind": "native_plugin", "domain": "plugins", "itemId": "pl:1", "status": "rejected"}
+                    {"id": "g3", "kind": "plugin_code", "domain": "plugins", "itemId": "pl:1", "status": "rejected"}
                   ],
                   "handoff": {
                     "requestId": "req-out-1",
                     "direction": "outgoing",
                     "peerDeviceId": "host-source",
                     "peerDeviceName": "Mac Studio",
-                    "viaLabel": "Kettu relay",
+                    "viaLabel": "noise",
                     "sasCode": "654321",
                     "status": "pending"
                   }

@@ -346,12 +346,18 @@ describe("a plan's approval", () => {
   })
 
   it('offers the modes to build in as the mode menu names them, then Keep planning', () => {
+    // For a viewer in another language.
+    const keys = (mode: string) => ({
+      nameTemplate: { key: `claude.mode.${mode}.name` },
+      descriptionTemplate: { key: `claude.mode.${mode}.description` },
+    })
     expect(planOptions(modes, 'acceptEdits')).toEqual([
       {
         id: OPTION.exitPlanAuto,
         name: 'Auto',
         description: 'Claude handles permission decisions',
         kind: 'allow_always',
+        ...keys('auto'),
       },
       {
         id: OPTION.exitPlanAcceptEdits,
@@ -359,14 +365,22 @@ describe("a plan's approval", () => {
         description: 'Edits files freely; still asks before commands',
         kind: 'allow_always',
         preferred: true,
+        ...keys('acceptEdits'),
       },
       {
         id: OPTION.exitPlanDefault,
         name: 'Ask before edits',
         description: 'Asks before it changes a file or runs a command',
         kind: 'allow_once',
+        ...keys('default'),
       },
-      { id: OPTION.reject, name: 'Keep planning', kind: 'reject_once', note: true },
+      {
+        id: OPTION.reject,
+        name: 'Keep planning',
+        nameTemplate: { key: 'permission.exitPlan.keepPlanning' },
+        kind: 'reject_once',
+        note: true,
+      },
     ])
   })
 

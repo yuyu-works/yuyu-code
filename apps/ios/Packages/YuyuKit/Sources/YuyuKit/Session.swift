@@ -292,10 +292,16 @@ public struct FromHandoff: Codable, Hashable, Sendable, Identifiable {
   public var result: String?
   public var tookMs: Double
   public var files: [FromHandoffFile]?
+  public var requestId: String?
+  public var deliverables: [BotDeliverable]?
+  public var replySuggestion: BotReplySuggestion?
+  public var reassignedFrom: BotReassignRef?
 
   public init(
     id: String, botId: String, name: String, avatar: BotAvatar? = nil, title: String,
-    status: Status, result: String? = nil, tookMs: Double = 0, files: [FromHandoffFile]? = nil
+    status: Status, result: String? = nil, tookMs: Double = 0, files: [FromHandoffFile]? = nil,
+    requestId: String? = nil, deliverables: [BotDeliverable]? = nil,
+    replySuggestion: BotReplySuggestion? = nil, reassignedFrom: BotReassignRef? = nil
   ) {
     self.id = id
     self.botId = botId
@@ -306,10 +312,15 @@ public struct FromHandoff: Codable, Hashable, Sendable, Identifiable {
     self.result = result
     self.tookMs = tookMs
     self.files = files
+    self.requestId = requestId
+    self.deliverables = deliverables
+    self.replySuggestion = replySuggestion
+    self.reassignedFrom = reassignedFrom
   }
 
   private enum CodingKeys: String, CodingKey {
     case id, botId, name, avatar, title, status, result, tookMs, files
+    case requestId, deliverables, replySuggestion, reassignedFrom
   }
 
   public init(from decoder: any Decoder) throws {
@@ -323,6 +334,10 @@ public struct FromHandoff: Codable, Hashable, Sendable, Identifiable {
     result = try c.decodeIfPresent(String.self, forKey: .result)
     tookMs = try c.decodeIfPresent(Double.self, forKey: .tookMs) ?? 0
     files = try c.decodeIfPresent([FromHandoffFile].self, forKey: .files)
+    requestId = try c.decodeIfPresent(String.self, forKey: .requestId)
+    deliverables = BotDeliverable.decodeLenientArray(from: c, forKey: .deliverables)
+    replySuggestion = try? c.decodeIfPresent(BotReplySuggestion.self, forKey: .replySuggestion)
+    reassignedFrom = try? c.decodeIfPresent(BotReassignRef.self, forKey: .reassignedFrom)
   }
 }
 
@@ -645,6 +660,9 @@ public struct ConfigOption: Codable, Hashable, Sendable, Identifiable {
     public var group: String?
     /// The canonical model identifier this choice represents, when reported by the host.
     public var modelId: String?
+    /// What Kettu wrote, for `shownName` and `shownDescription` to say; an agent's own words have none.
+    public var nameTemplate: HostMessage?
+    public var descriptionTemplate: HostMessage?
 
     public init(
       value: String,

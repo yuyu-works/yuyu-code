@@ -84,6 +84,12 @@ class OwnRelayDiscoveryStore(
         val entries: List<StoredIndexEntry> = emptyList(),
     )
 
+    private sealed class ReadOutcome<out T> {
+        data class Value<T>(val value: T) : ReadOutcome<T>()
+        data object Missing : ReadOutcome<Nothing>()
+        data object Failed : ReadOutcome<Nothing>()
+    }
+
     private val lock = Any()
     private val json = Json { ignoreUnknownKeys = true; isLenient = false }
 
@@ -138,7 +144,13 @@ class OwnRelayDiscoveryStore(
         }
 
         migrateLegacyIfNeededLocked()
-        val currentIndex = readIndexLocked().toMutableList()
+        val currentIndex = when (val existing = readIndexOutcomeLocked()) {
+            is ReadOutcome.Value -> existing.value.toMutableList()
+            ReadOutcome.Missing -> mutableListOf()
+            // Never overwrite the saved relay index when reading it transiently fails.
+            ReadOutcome.Failed ->
+                return@synchronized SaveOwnRelayDiscoveryResult.Failed(OwnRelayDiscoveryInputError.STORAGE_FAILED)
+        }
         val entryId = entryIdFor(parsed.url)
         val existingIdx = currentIndex.indexOfFirst { it.id == entryId || it.url == parsed.url }
         if (existingIdx < 0 && currentIndex.size >= MAX_SAVED_RELAYS) {
@@ -172,13 +184,23 @@ class OwnRelayDiscoveryStore(
     }
 
     /** Decrypts and returns all saved self-hosted relay discovery links (each read from its isolated key). */
-    fun readAll(): List<OwnRelay.Link> = synchronized(lock) {
+    fun readAll(): List<OwnRelay.Link> = readAllOrNull() ?: emptyList()
+
+    /**
+     * Decrypts and returns all saved self-hosted relay discovery links, or returns `null` when
+     * reading the relay index transiently failed (distinguishing storage errors from an empty list).
+     */
+    fun readAllOrNull(): List<OwnRelay.Link>? = synchronized(lock) {
         migrateLegacyIfNeededLocked()
-        val entries = readIndexLocked()
+        val entries = when (val idx = readIndexOutcomeLocked()) {
+            is ReadOutcome.Value -> idx.value
+            ReadOutcome.Missing -> return@synchronized emptyList()
+            ReadOutcome.Failed -> return@synchronized null
+        }
         val out = ArrayList<OwnRelay.Link>(entries.size)
         val seenOrigins = HashSet<String>()
         for (meta in entries) {
-            val link = readSingleEntryLocked(meta.id) ?: continue
+            val link = (readSingleEntryOutcomeLocked(meta.id) as? ReadOutcome.Value)?.value ?: continue
             if (seenOrigins.add(link.url)) {
                 out.add(link)
             }
@@ -187,14 +209,43 @@ class OwnRelayDiscoveryStore(
     }
 
     /** Returns non-sensitive UI summaries for all saved self-hosted discovery relays. */
-    fun summaries(): List<OwnRelayDiscoverySummary> = synchronized(lock) {
+    fun summaries(): List<OwnRelayDiscoverySummary> = summariesOrNull() ?: emptyList()
+
+    /**
+     * Returns non-sensitive UI summaries for all saved self-hosted discovery relays, or `null` if
+     * reading the index failed transiently (so callers keep existing in-memory UI state instead of
+     * wiping it). If an individual entry fails transiently to decrypt, falls back to its validated
+     * non-sensitive index metadata so saved relays do not vanish from the UI.
+     */
+    fun summariesOrNull(): List<OwnRelayDiscoverySummary>? = synchronized(lock) {
         migrateLegacyIfNeededLocked()
-        val entries = readIndexLocked()
+        val entries = when (val idx = readIndexOutcomeLocked()) {
+            is ReadOutcome.Value -> idx.value
+            ReadOutcome.Missing -> return@synchronized emptyList()
+            ReadOutcome.Failed -> return@synchronized null
+        }
         val out = ArrayList<OwnRelayDiscoverySummary>(entries.size)
         for (meta in entries) {
-            val link = readSingleEntryLocked(meta.id) ?: continue
-            val key = link.key ?: continue
-            out.add(toSummary(link.url, link.pin, key, meta.id))
+            when (val entry = readSingleEntryOutcomeLocked(meta.id)) {
+                is ReadOutcome.Value -> {
+                    val key = entry.value.key ?: continue
+                    out.add(toSummary(entry.value.url, entry.value.pin, key, meta.id))
+                }
+                ReadOutcome.Failed -> {
+                    val origin = Relay.origin(meta.url)
+                    if (origin != null && OwnRelay.problem(origin) == null) {
+                        out.add(
+                            OwnRelayDiscoverySummary(
+                                url = origin,
+                                pinned = meta.pinned,
+                                keyEnd = meta.keyEnd,
+                                id = meta.id,
+                            ),
+                        )
+                    }
+                }
+                ReadOutcome.Missing -> continue
+            }
         }
         out
     }
@@ -209,7 +260,10 @@ class OwnRelayDiscoveryStore(
     fun remove(idOrUrl: String): Boolean = synchronized(lock) {
         migrateLegacyIfNeededLocked()
         val normalizedUrl = Relay.origin(idOrUrl)
-        val current = readIndexLocked().toMutableList()
+        val current = when (val idx = readIndexOutcomeLocked()) {
+            is ReadOutcome.Value -> idx.value.toMutableList()
+            ReadOutcome.Missing, ReadOutcome.Failed -> return@synchronized false
+        }
         val idx = current.indexOfFirst { entry ->
             entry.id == idOrUrl || (normalizedUrl != null && entry.url == normalizedUrl)
         }
@@ -226,7 +280,7 @@ class OwnRelayDiscoveryStore(
 
     /** Clears all saved self-hosted discovery relays, deleting every isolated secret key and the index. */
     fun clear() = synchronized(lock) {
-        val current = readIndexLocked()
+        val current = (readIndexOutcomeLocked() as? ReadOutcome.Value)?.value.orEmpty()
         for (entry in current) {
             runCatching { secrets.delete(entryAccountKey(entry.id)) }
         }
@@ -236,9 +290,18 @@ class OwnRelayDiscoveryStore(
     }
 
     private fun migrateLegacyIfNeededLocked() {
-        val existingIndex = runCatching { secrets.read(INDEX_ACCOUNT) }.getOrNull()
+        val existingIndex = try {
+            secrets.read(INDEX_ACCOUNT)
+        } catch (_: Throwable) {
+            // Never treat a transient KeyStore read failure as an absent index.
+            return
+        }
         if (existingIndex != null) return
-        val legacyBytes = runCatching { secrets.read(SECRET_ACCOUNT) }.getOrNull() ?: return
+        val legacyBytes = try {
+            secrets.read(SECRET_ACCOUNT)
+        } catch (_: Throwable) {
+            return
+        } ?: return
         val legacy = decodeValidatedConfig(legacyBytes)
         if (legacy == null) {
             runCatching { secrets.delete(SECRET_ACCOUNT) }
@@ -262,12 +325,16 @@ class OwnRelayDiscoveryStore(
         }
     }
 
-    private fun readIndexLocked(): List<StoredIndexEntry> {
-        val raw = runCatching { secrets.read(INDEX_ACCOUNT) }.getOrNull() ?: return emptyList()
+    private fun readIndexOutcomeLocked(): ReadOutcome<List<StoredIndexEntry>> {
+        val raw = try {
+            secrets.read(INDEX_ACCOUNT)
+        } catch (_: Throwable) {
+            return ReadOutcome.Failed
+        } ?: return ReadOutcome.Missing
         val parsed = runCatching {
             json.decodeFromString(StoredIndex.serializer(), raw.toString(Charsets.UTF_8))
-        }.getOrNull() ?: return emptyList()
-        return parsed.entries
+        }.getOrNull() ?: return ReadOutcome.Missing
+        return ReadOutcome.Value(parsed.entries)
     }
 
     private fun writeIndexLocked(entries: List<StoredIndexEntry>) {
@@ -276,9 +343,14 @@ class OwnRelayDiscoveryStore(
         secrets.write(encoded, INDEX_ACCOUNT)
     }
 
-    private fun readSingleEntryLocked(entryId: String): OwnRelay.Link? {
-        val raw = runCatching { secrets.read(entryAccountKey(entryId)) }.getOrNull() ?: return null
-        return decodeValidatedConfig(raw)
+    private fun readSingleEntryOutcomeLocked(entryId: String): ReadOutcome<OwnRelay.Link> {
+        val raw = try {
+            secrets.read(entryAccountKey(entryId))
+        } catch (_: Throwable) {
+            return ReadOutcome.Failed
+        } ?: return ReadOutcome.Missing
+        val decoded = decodeValidatedConfig(raw) ?: return ReadOutcome.Missing
+        return ReadOutcome.Value(decoded)
     }
 
     private fun decodeValidatedConfig(rawBytes: ByteArray): OwnRelay.Link? {

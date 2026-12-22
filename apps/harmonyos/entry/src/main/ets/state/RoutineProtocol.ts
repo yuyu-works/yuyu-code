@@ -283,6 +283,100 @@ function parseRoutineUnseen(value: unknown): RoutineUnseen {
   };
 }
 
+export function hasRoutineFullAccess(rt: Routine): boolean {
+  return (rt.botId ?? '').trim().length > 0 && rt.scope.level === 'commands' && rt.botFullAccess === true;
+}
+
+export function supportsRoutineFullAccess(rt: Routine, features: string[]): boolean {
+  return (rt.botId ?? '').trim().length > 0 && features.includes('bot-routine-full-access');
+}
+
+export function shouldShowRoutineFullAccess(
+  rt: Routine,
+  hostOnline: boolean,
+  features: string[],
+): boolean {
+  if (rt.scope.level !== 'commands') return false;
+  if (hostOnline) return supportsRoutineFullAccess(rt, features);
+  return hasRoutineFullAccess(rt);
+}
+
+export function matchesRoutineGrantTarget(target: Routine, current: Routine | undefined): boolean {
+  if (current === undefined) return false;
+  return current.id === target.id &&
+    current.hostId === target.hostId &&
+    current.botId === target.botId &&
+    current.updatedAt === target.updatedAt &&
+    current.prompt === target.prompt &&
+    current.projectPath === target.projectPath &&
+    current.agentId === target.agentId &&
+    current.scope.level === target.scope.level &&
+    current.scope.web === target.scope.web &&
+    current.scope.level === 'commands' &&
+    current.botFullAccess !== true;
+}
+
+export function canGrantRoutineAccess(
+  target: Routine,
+  current: Routine | undefined,
+  features: string[],
+): boolean {
+  return matchesRoutineGrantTarget(target, current) &&
+    current !== undefined &&
+    supportsRoutineFullAccess(current, features);
+}
+
+export type RoutineFullAccessGrantOutcome = 'submitted' | 'target_changed' | 'aborted';
+
+export interface RoutineFullAccessGrantDeps {
+  isReady: () => boolean;
+  currentRoutine: () => Routine | undefined;
+  features: () => string[];
+  verify: () => Promise<boolean>;
+  fetchFresh: () => Promise<Routine | undefined>;
+  submit: (patch: RoutineUpdatePatch) => Promise<void>;
+}
+
+export async function executeRoutineFullAccessGrant(
+  target: Routine,
+  deps: RoutineFullAccessGrantDeps,
+): Promise<RoutineFullAccessGrantOutcome> {
+  if (!deps.isReady() || target.scope.level !== 'commands') return 'aborted';
+  const initial = deps.currentRoutine();
+  if (initial === undefined || !supportsRoutineFullAccess(initial, deps.features()) || initial.botFullAccess === true) {
+    return 'aborted';
+  }
+  if (!matchesRoutineGrantTarget(target, initial)) return 'target_changed';
+
+  if (!await deps.verify()) return 'aborted';
+  if (!deps.isReady()) return 'aborted';
+
+  const afterVerify = deps.currentRoutine();
+  if (
+    afterVerify === undefined ||
+    !supportsRoutineFullAccess(afterVerify, deps.features()) ||
+    afterVerify.botFullAccess === true
+  ) {
+    return 'aborted';
+  }
+  if (!matchesRoutineGrantTarget(target, afterVerify)) return 'target_changed';
+
+  let fresh: Routine | undefined;
+  try {
+    fresh = await deps.fetchFresh();
+  } catch {
+    return 'aborted';
+  }
+  if (!deps.isReady() || fresh === undefined) return 'aborted';
+  if (!supportsRoutineFullAccess(fresh, deps.features()) || fresh.botFullAccess === true) {
+    return 'aborted';
+  }
+  if (!matchesRoutineGrantTarget(target, fresh)) return 'target_changed';
+
+  await deps.submit({ scope: { level: fresh.scope.level, web: fresh.scope.web }, botFullAccess: true });
+  return 'submitted';
+}
+
 export function parseRoutine(value: unknown, hostId: string): Routine | undefined {
   const raw = asObj(value);
   if (raw === undefined) return undefined;
@@ -314,6 +408,7 @@ export function parseRoutine(value: unknown, hostId: string): Routine | undefine
   const lastRun = parseRoutineRun(raw.lastRun);
   if (projectPath !== undefined) routine.projectPath = projectPath;
   if (botId !== undefined) routine.botId = botId;
+  if (typeof raw.botFullAccess === 'boolean') routine.botFullAccess = raw.botFullAccess;
   if (nextRunAt !== undefined) routine.nextRunAt = nextRunAt;
   if (pause !== undefined) routine.pause = pause;
   if (activeRun !== undefined) routine.activeRun = activeRun;
@@ -353,7 +448,7 @@ export function parseRoutineRunPage(value: unknown): RoutineRunPage {
 }
 
 export function buildRoutineRunsParams(routineId: string, before?: number): Object {
-  const out: WireObj = { id: routineId };
+  const out: WireObj = { routineId };
   if (before !== undefined && Number.isFinite(before)) {
     out.before = Math.trunc(before);
   }
@@ -396,6 +491,9 @@ export function encodeRoutineUpdateChanges(patch: RoutineUpdatePatch): WireObj {
   }
   if (patch.scope !== undefined) {
     changes.scope = { level: patch.scope.level, web: patch.scope.web };
+    if (patch.botFullAccess !== undefined) {
+      changes.botFullAccess = patch.botFullAccess && patch.scope.level === 'commands';
+    }
   }
   if (patch.timeLimitMinutes !== undefined) changes.timeLimitMinutes = patch.timeLimitMinutes;
   if (patch.enabled !== undefined) changes.enabled = patch.enabled;

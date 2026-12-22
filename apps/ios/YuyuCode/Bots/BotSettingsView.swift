@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Single-page scrollable Bot settings (Desktop 12-08 hi-fi):
 /// - Top identity card (avatar w/ edit badge, name, `@handle · on <Computer>`, chevron -> identity editor);
@@ -86,6 +86,10 @@ struct BotSettingsView: View {
             Form {
               // Top Identity Card
               identityCardSection(bot)
+
+              if host.supportsPersonalAgent {
+                personalAssistantSection(bot)
+              }
 
               // 1. Role
               BotRoleSettingsSection(host: host, bot: bot, onSave: saveChanges)
@@ -202,7 +206,9 @@ struct BotSettingsView: View {
             host: host,
             botId: bot.id
           ) { picked in
-            saveChanges(BotChanges(avatar: picked))
+            if picked != bot.avatar {
+              saveChanges(BotChanges(avatar: picked))
+            }
           }
         }
         .sheet(isPresented: $addResourceOpen) {
@@ -337,10 +343,15 @@ struct BotSettingsView: View {
         } label: {
           HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2.5) {
-              Text(verbatim: bot.name)
-                .font(Typography.scaled(16.5, .semibold, relativeTo: .headline))
-                .foregroundStyle(Palette.ink)
-                .lineLimit(1)
+              HStack(spacing: 6) {
+                Text(verbatim: bot.name)
+                  .font(Typography.scaled(16.5, .semibold, relativeTo: .headline))
+                  .foregroundStyle(Palette.ink)
+                  .lineLimit(1)
+                if host.isPersonalBot(bot.id) {
+                  PersonalAgentBadgePill(compact: true)
+                }
+              }
               Text(
                 verbatim: bot.handle.isEmpty
                   ? String(localized: "on \(host.displayName)")
@@ -367,6 +378,73 @@ struct BotSettingsView: View {
         .disabled(!online)
       }
       .padding(.vertical, 3)
+    }
+  }
+
+  private func personalAssistantSection(_ bot: BotView) -> some View {
+    let isPersonal = host.isPersonalBot(bot.id)
+    return Section {
+      Toggle(
+        isOn: Binding(
+          get: { isPersonal },
+          set: { next in
+            Task {
+              do {
+                _ = try await host.setPersonalBot(next ? bot.id : nil)
+              } catch {
+                failure = host.words(for: error)
+              }
+            }
+          }
+        )
+      ) {
+        Text("Set as Personal Assistant", tableName: "Yuyu")
+      }
+      .disabled(!online)
+
+      if isPersonal {
+        Picker(
+          selection: Binding(
+            get: { host.botRoutingMode },
+            set: { nextMode in
+              Task {
+                do {
+                  _ = try await host.setPersonalBot(bot.id, routingMode: nextMode)
+                } catch {
+                  failure = host.words(for: error)
+                }
+              }
+            }
+          )
+        ) {
+          Text("Hand off automatically", tableName: "Yuyu").tag(BotRoutingMode.auto)
+          Text("Ask before handing off", tableName: "Yuyu").tag(BotRoutingMode.confirm)
+        } label: {
+          Text("Dispatch style", tableName: "Yuyu")
+        }
+        .disabled(!online)
+      }
+    } header: {
+      Text("Personal Assistant", tableName: "Yuyu")
+    } footer: {
+      if isPersonal {
+        if host.botRoutingMode == .auto {
+          Text(
+            "When confident, your Personal Assistant dispatches right away and shows a card you can reassign.",
+            tableName: "Yuyu"
+          )
+        } else {
+          Text(
+            "Your Personal Assistant always confirms who should take the job before starting.",
+            tableName: "Yuyu"
+          )
+        }
+      } else {
+        Text(
+          "Your Personal Assistant appears first in Bots and the iPhone Share Sheet, and can hand tasks off to your other Bots.",
+          tableName: "Yuyu"
+        )
+      }
     }
   }
 

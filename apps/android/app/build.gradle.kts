@@ -99,6 +99,11 @@ baselineProfile {
 }
 
 abstract class WriteThirdPartyNotices : DefaultTask() {
+    // Names the project this app is based on (AGPL section 5), so it comes before the others.
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val licenseNotice: RegularFileProperty
+
     @get:InputFiles
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val notices: ConfigurableFileCollection
@@ -110,7 +115,7 @@ abstract class WriteThirdPartyNotices : DefaultTask() {
     fun writeNotices() {
         outputDir.file("THIRD_PARTY_NOTICES.txt").get().asFile.bufferedWriter().use { writer ->
             writer.write("Yuyu Code - Third-party notices\n")
-            for (file in notices.files.sortedBy { it.name }) {
+            for (file in listOf(licenseNotice.get().asFile) + notices.files.sortedBy { it.name }) {
                 writer.write("\n===== ${file.name} =====\n\n")
                 writer.write(file.readText())
             }
@@ -119,6 +124,7 @@ abstract class WriteThirdPartyNotices : DefaultTask() {
 }
 
 val writeThirdPartyNotices = tasks.register<WriteThirdPartyNotices>("writeThirdPartyNotices") {
+    licenseNotice.set(layout.projectDirectory.file("../../../LICENSE-EXCEPTION"))
     notices.from(
         "src/main/kotlin/com/anzhiyu/yuyucode/android/theme/Hugeicons-LICENSE.txt",
         "src/main/assets/licenses/JetBrainsMono-OFL.txt",

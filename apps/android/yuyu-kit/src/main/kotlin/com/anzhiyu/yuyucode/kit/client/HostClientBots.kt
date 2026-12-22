@@ -37,7 +37,11 @@ import com.anzhiyu.yuyucode.kit.model.BotList
 import com.anzhiyu.yuyucode.kit.model.BotMemoryProposal
 import com.anzhiyu.yuyucode.kit.model.BotNewChatResult
 import com.anzhiyu.yuyucode.kit.model.BotPairingCode
+import com.anzhiyu.yuyucode.kit.model.BotPersonalState
+import com.anzhiyu.yuyucode.kit.model.BotReassignParams
+import com.anzhiyu.yuyucode.kit.model.BotReassignResult
 import com.anzhiyu.yuyucode.kit.model.BotRequest
+import com.anzhiyu.yuyucode.kit.model.BotRoutingMode
 import com.anzhiyu.yuyucode.kit.model.BotSendMainResult
 import com.anzhiyu.yuyucode.kit.model.BotSpaceList
 import com.anzhiyu.yuyucode.kit.model.BotView
@@ -169,6 +173,42 @@ suspend fun HostClient.setBotPaused(botId: String, paused: Boolean): BotView = c
         put("botId", botId)
         put("paused", paused)
     },
+)
+
+/** Sets or clears the default Personal Agent Bot and optional routing mode (`bots.setPersonal`). */
+suspend fun HostClient.setPersonalBot(
+    botId: String?,
+    routingMode: BotRoutingMode? = null,
+): BotPersonalState = call(
+    "bots.setPersonal",
+    buildJsonObject {
+        if (botId == null) put("botId", JsonNull) else put("botId", botId)
+        if (routingMode != null) put("routingMode", routingMode.rawValue)
+    },
+)
+
+/**
+ * Puts the host's Bots in the user's order and returns the one it keeps now (`bots.setOrder`), null
+ * on a host from before it kept one. [ifUnset] hands over the order this device kept itself, which
+ * never replaces one the host has.
+ */
+suspend fun HostClient.setBotOrder(botIds: List<String>, ifUnset: Boolean = false): List<String>? = try {
+    val answer = call<JsonObject>(
+        "bots.setOrder",
+        buildJsonObject {
+            put("order", ModelJson.encodeToJsonElement(botIds))
+            if (ifUnset) put("ifUnset", true)
+        },
+    )
+    ModelJson.decodeFromJsonElement<List<String>>(answer["order"] ?: JsonNull)
+} catch (e: HostRpcException) {
+    if (e.isMethodUnavailable) null else throw e
+}
+
+/** Reassigns a Bot work request or handoff to another Bot or to self work (`bots.reassign`). */
+suspend fun HostClient.reassignBotWork(params: BotReassignParams): BotReassignResult = call(
+    "bots.reassign",
+    params.toJsonObject(),
 )
 
 /** Resets a Bot's main conversation thread to a fresh context (`bots.resetMain`). */

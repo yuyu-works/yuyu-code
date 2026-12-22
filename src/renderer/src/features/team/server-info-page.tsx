@@ -17,6 +17,7 @@ import {
   signOutInstance,
   useInstancesStore,
 } from '@renderer/stores/instances'
+import { useTeamsStore } from '@renderer/stores/teams'
 import { goBack, openNewSession, useViewStore } from '@renderer/stores/view'
 import {
   Button,
@@ -46,9 +47,11 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
   const instance = snapshot?.instances.find((item) => item.id === instanceId) ?? null
   const session = instance ? (snapshot?.accounts[instance.id] ?? null) : null
   const policy = snapshot?.effectivePolicy ?? null
+  const teamsSnap = useTeamsStore((s) => s.snapshot)
   const [confirmRemove, setConfirmRemove] = useState(false)
   const [removing, setRemoving] = useState(false)
   const [copiedFp, setCopiedFp] = useState(false)
+  const [copiedId, setCopiedId] = useState(false)
 
   const leave = useCallback(() => {
     if (useViewStore.getState().history.back.length > 0) {
@@ -93,6 +96,19 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
   const accountName = companyAccountDisplayName(session, t('teamInstances.account.companyAccount'))
   const oidc = instance.identityProviders.find((p) => p.type === 'oidc')
   const loginHost = oidc ? (URL.parse(oidc.issuer)?.host ?? oidc.issuer) : null
+  // Removing the server deletes them, and an owner may have no other way back into the team.
+  const ownTeams = teamsSnap?.teams.filter(
+    (team) => team.instanceId === instance.id && team.myRole === 'owner',
+  )
+  const removeKeysText = ownTeams?.length
+    ? t('teamInstances.info.removeKeysOwner', {
+        teams: new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(
+          ownTeams.map((team) => team.name),
+        ),
+      })
+    : ownTeams && session?.account
+      ? t('teamInstances.info.removeKeys')
+      : t('teamInstances.info.removeKeysUnknown')
 
   const handleCopyFp = async () => {
     if (!instance.certificate?.sha256) return
@@ -100,6 +116,16 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
       await navigator.clipboard.writeText(instance.certificate.sha256)
       setCopiedFp(true)
       window.setTimeout(() => setCopiedFp(false), 1800)
+    } catch {
+      // Ignore clipboard failures.
+    }
+  }
+
+  const handleCopyId = async (id: string) => {
+    try {
+      await navigator.clipboard.writeText(id)
+      setCopiedId(true)
+      window.setTimeout(() => setCopiedId(false), 1800)
     } catch {
       // Ignore clipboard failures.
     }
@@ -205,6 +231,24 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
             </span>
           )}
         </TeamLine>
+        {signedIn && session.account?.id && (
+          <TeamLine
+            title={t('teamInstances.info.accountId')}
+            note={t('teamInstances.info.accountIdNote')}
+          >
+            <span className="yy-team-val">
+              <TeamMono>{session.account.id}</TeamMono>
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<TeamIcon icon={copiedId ? Tick02Icon : Copy01Icon} size={14} />}
+                onClick={() => void handleCopyId(session.account!.id)}
+              >
+                {copiedId ? t('teamInstances.common.copied') : t('teamInstances.common.copy')}
+              </Button>
+            </span>
+          </TeamLine>
+        )}
       </TeamCard>
 
       <TeamCard className="mt-4">
@@ -276,6 +320,7 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
                   {t('teamInstances.info.removeTitle', { server: instance.name })}
                 </b>
                 <p>{t('teamInstances.info.removeBody')}</p>
+                {!isWeb && <p className="yy-team-remove-box__keys">{removeKeysText}</p>}
                 <div className="yy-team-buttons">
                   <Button
                     size="md"

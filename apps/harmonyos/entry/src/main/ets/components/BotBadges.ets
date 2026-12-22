@@ -7,6 +7,7 @@ import {
   botTargetDisplayName,
   isBotRequestWorking,
   standardBotLimits,
+  wordedText,
 } from '@yuyu/kit';
 import type {
   BotAvatar,
@@ -180,7 +181,7 @@ export function botContactSubtitle(bot: BotView, requests: BotRequest[], lang: A
       return { prefix: null, text: latest.summary, attention: false };
     }
     if (latest.status === 'failed' && latest.error !== undefined && latest.error.length > 0) {
-      return { prefix: s.failed, text: latest.error, attention: true };
+      return { prefix: s.failed, text: wordedText(latest.errorMessage, latest.error, lang), attention: true };
     }
     if (latest.title.length > 0) {
       return { prefix: null, text: latest.title, attention: false };
@@ -324,6 +325,8 @@ export struct BotSourceBadge {
   @Prop kind: BotRequestSourceKind;
   @Prop label: string = '';
   @Prop compact: boolean = false;
+  /** A longer name is cut off here, so it cannot widen the card it is on. */
+  @Prop widest: number = 180;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
@@ -357,10 +360,11 @@ export struct BotSourceBadge {
       .fontWeight(FontWeight.Bold)
       .fontColor(this.tone().ink)
       .padding({ left: this.compact ? 5 : 5.5, right: this.compact ? 5 : 5.5 })
-      .constraintSize({ minHeight: this.compact ? 18 : 20 })
+      .constraintSize({ minHeight: this.compact ? 18 : 20, maxWidth: this.widest })
       .backgroundColor(this.tone().tint)
       .borderRadius(4.5)
-      .maxLines(1);
+      .maxLines(1)
+      .textOverflow({ overflow: TextOverflow.Ellipsis });
   }
 }
 
@@ -382,7 +386,9 @@ export struct BotChannelMicroTag {
         .fontSize(scaledFont(10, this.textSizeIndex))
         .fontWeight(FontWeight.Medium)
         .fontColor(this.palette.ink2)
-        .maxLines(1);
+        .constraintSize({ maxWidth: 120 })
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis });
     }
     .padding({ left: 5.5, right: 5.5 })
     .height(18)
@@ -403,7 +409,9 @@ export struct BotMiniTag {
       .fontSize(scaledFont(10, this.textSizeIndex))
       .fontWeight(FontWeight.Medium)
       .fontColor(this.palette.ink2)
+      .constraintSize({ maxWidth: 180 })
       .maxLines(1)
+      .textOverflow({ overflow: TextOverflow.Ellipsis })
       .padding({ left: 5.5, right: 5.5 })
       .height(18)
       .backgroundColor(this.palette.subtle)

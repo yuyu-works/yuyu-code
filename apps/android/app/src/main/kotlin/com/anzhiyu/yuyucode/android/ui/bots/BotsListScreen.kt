@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -39,7 +40,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -97,14 +100,15 @@ internal data class ScopedBotItem(
     val channels: List<BotChannelView>,
     val lastConversationAt: Double? = null,
     val isPinned: Boolean = false,
+    val isPersonalAgent: Boolean = false,
 ) {
     val stableKey: String get() = botPinKey(host.id, bot.id)
     val displayTimestamp: Double get() = lastConversationAt ?: bot.sortTimestamp
 }
 
 /**
- * Collects Bots across scoped hosts and sorts them with pinned Bots fixed at the top,
- * using resolved main/work session and dispatch timestamps for deterministic ordering.
+ * Collects Bots across scoped hosts and sorts them with the Personal Agent and pinned Bots
+ * fixed at the top, using resolved main/work session and dispatch timestamps for deterministic ordering.
  */
 internal fun buildOrderedScopedBots(
     scopedHostPairs: List<Pair<HostModel, HostUiState>>,
@@ -119,10 +123,12 @@ internal fun buildOrderedScopedBots(
                 requests = st.botRequests,
             )
             val pinned = isBotPinned(pinnedBots, host.id, bot.id)
+            val isPersonal = st.isPersonalBot(bot.id)
             BotSortEntry(
                 hostId = host.id,
                 bot = bot,
                 lastConversationAt = lastConversationAt,
+                isPersonalAgent = isPersonal,
                 payload = ScopedBotItem(
                     host = host,
                     hostState = st,
@@ -130,6 +136,7 @@ internal fun buildOrderedScopedBots(
                     channels = st.botChannels,
                     lastConversationAt = lastConversationAt,
                     isPinned = pinned,
+                    isPersonalAgent = isPersonal,
                 ),
             )
         }
@@ -154,6 +161,7 @@ fun BotsListScreen(
     val appState by app.state.collectAsState()
     val colors = Palette.colors
     val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
 
     val allHostPairs = collectKeyedHostStates(appState.hosts)
     val scopedHostPairs = remember(allHostPairs, appState.hostFilter, isTabRoot) {
@@ -388,6 +396,28 @@ fun BotsListScreen(
             item = liveItem,
             onDismiss = { actionSheetTarget = null },
             onTogglePin = { app.togglePinBot(liveItem.host.id, liveItem.bot.id) },
+            onTogglePersonalAgent = if (liveItem.hostState.supportsPersonalAgent) {
+                {
+                    val makePersonal = !liveItem.isPersonalAgent
+                    scope.launch {
+                        liveItem.host.setPersonalBot(if (makePersonal) liveItem.bot.id else null)
+                            .onSuccess {
+                                app.showToast(
+                                    if (makePersonal) {
+                                        YuyuStrings.t("Set as your Personal Assistant")
+                                    } else {
+                                        YuyuStrings.t("Removed Personal Assistant role")
+                                    },
+                                )
+                            }
+                            .onFailure { err ->
+                                app.showToast(err.message ?: YuyuStrings.t("Action failed"))
+                            }
+                    }
+                }
+            } else {
+                null
+            },
             onOpenChat = { onNavigate(AppRoute.BotPage(liveItem.host.id, liveItem.bot.id)) },
             onOpenChannels = {
                 onNavigate(AppRoute.BotSettings(liveItem.host.id, liveItem.bot.id, BotSettingsTab.Triggers))
@@ -489,20 +519,39 @@ private fun BotDirectoryCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
-                        text = bot.name,
-                        style = YuyuType.rowTitle.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
+                    val name: @Composable RowScope.() -> Unit = {
+                        Text(
+                            text = bot.name,
+                            style = YuyuType.rowTitle.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                    // The handle gives way first beside a badge, so the name stays readable.
+                    val handleGivesWay = item.hostState.supportsPersonalAgent
+                    if (handleGivesWay) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            name()
+                            if (item.isPersonalAgent) {
+                                PersonalAgentBadgePill()
+                            }
+                        }
+                    } else {
+                        name()
+                    }
                     if (bot.handle.isNotBlank()) {
                         Text(
                             text = "@${bot.handle}",
                             style = YuyuType.tag.copy(fontFamily = YuyuMonoFont),
                             color = colors.ink3,
                             maxLines = 1,
+                            overflow = if (handleGivesWay) TextOverflow.Ellipsis else TextOverflow.Clip,
+                            modifier = if (handleGivesWay) Modifier.weight(1f, fill = false) else Modifier,
                         )
                     }
                 }

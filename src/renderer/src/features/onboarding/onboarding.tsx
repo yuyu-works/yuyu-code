@@ -23,6 +23,7 @@ import {
   InformationCircleIcon,
   Link01Icon,
   Notification01Icon,
+  RefreshIcon,
   SecurityCheckIcon,
   SquareLock02Icon,
   UserCircleIcon,
@@ -32,7 +33,6 @@ import type { AgentStatus } from '@shared/agent-host'
 import type { AccountStatus } from '@shared/account'
 import type { OnboardingStep } from '@shared/settings'
 import { canShare, HOSTED_WEB_APP } from '@shared/yuyu/features'
-import { retryHostState } from '@renderer/app/bootstrap'
 import sceneAccountDay from '@renderer/assets/onboarding/scene-account-day.webp'
 import sceneAccountNight from '@renderer/assets/onboarding/scene-account-night.webp'
 import sceneSelfHostedDay from '@renderer/assets/onboarding/scene-self-hosted-day.webp'
@@ -52,11 +52,18 @@ import { Language } from '@renderer/features/settings/sections'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
 import { errorMessage } from '@renderer/lib/host'
 import { hasBand } from '@renderer/lib/platform'
+import { resolveAgentSourceStatus } from '@shared/agent-availability'
 import { cancelSignIn, signIn, useAccountStore } from '@renderer/stores/account'
 import { OnboardingStar } from '@renderer/features/github-star/star-prompts'
-import { menuAgents, useAgentsStore } from '@renderer/stores/agents'
+import { useHostModelProviders } from '@renderer/stores/agent-providers'
+import { useAgentsStore } from '@renderer/stores/agents'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
 import { useSharingStore } from '@renderer/stores/sharing'
+import {
+  loadOnboardingAgents,
+  resolveOnboardingAgentsStep,
+  selectOnboardingAgents,
+} from './agents-step'
 import { AgentsStage, BrowserStage, CloudDiagram, FoxStage, NoAgentsStage } from './stage'
 
 type Choice = 'account' | 'self-hosted'
@@ -589,75 +596,81 @@ function Agents({
 }) {
   const { t } = useTranslation('onboarding')
   const { t: own } = useTranslation('yuyu')
-  const agents = useAgentsStore(
-    useShallow((s) =>
-      s.loaded ? menuAgents(s.order, s.byId).filter((a) => a.id !== 'fake-agent') : null,
-    ),
+  const present = useIsPresent()
+  const { loaded, loadStatus, loadError } = useAgentsStore(
+    useShallow((s) => ({
+      loaded: s.loaded,
+      loadStatus: s.loadStatus,
+      loadError: s.loadError,
+    })),
   )
-  const failure = useAgentsStore((s) => (s.loaded ? null : s.loadError))
+  const visibleAgents = useAgentsStore(useShallow(selectOnboardingAgents))
+  const { phase, agents, error, canSkip, canStart } = resolveOnboardingAgentsStep(
+    loaded,
+    loadStatus,
+    loadError,
+    visibleAgents,
+  )
   const guide = useGuideStatuses()
-  const none = agents !== null && agents.length === 0
-  const looking = agents === null && failure === null
   const [slow, setSlow] = useState(false)
   useEffect(() => {
-    if (!looking) return
+    if (phase !== 'loading') return
     const timer = window.setTimeout(() => setSlow(true), PATIENCE_MS)
     return () => {
       window.clearTimeout(timer)
       setSlow(false)
     }
-  }, [looking])
+  }, [phase])
+
+  useEffect(() => {
+    if (!present) return
+    void loadOnboardingAgents(useAgentsStore)
+  }, [present])
+
+  const retry = () => {
+    void loadOnboardingAgents(useAgentsStore)
+  }
+
+  const title =
+    phase === 'loading'
+      ? own('onboarding.findTitle')
+      : phase === 'empty'
+        ? t('agents.noneTitle')
+        : phase === 'failed'
+          ? t('agents.failedTitle')
+          : t('agents.title')
+  const lead =
+    phase === 'loading'
+      ? own('onboarding.findLead')
+      : phase === 'empty'
+        ? t('agents.noneLead')
+        : phase === 'failed'
+          ? t('agents.failedLead')
+          : t('agents.lead')
 
   return (
     <Split
       head={<Steps at={at} count={count} />}
-      stage={none ? <NoAgentsStage /> : <AgentsStage agents={agents ?? []} />}
+      stage={phase === 'empty' ? <NoAgentsStage /> : <AgentsStage agents={agents} />}
       foot={
         <>
           <BackButton onClick={onBack} />
           <span className="grow" />
-          {(none || failure !== null || slow) && (
+          {(canSkip || slow) && (
             <Button variant="outline" size="lg" onClick={onFinish}>
               {t('agents.skip')}
             </Button>
           )}
-          <Button size="lg" disabled={!agents || none} onClick={onFinish}>
+          <Button size="lg" disabled={!canStart} onClick={onFinish}>
             {t('agents.start')}
             <Icon icon={ArrowRight01Icon} size={14} />
           </Button>
         </>
       }
     >
-      <h1 className="kob-title">
-        {agents === null
-          ? own('onboarding.findTitle')
-          : none
-            ? t('agents.noneTitle')
-            : t('agents.title')}
-      </h1>
-      <p className="kob-lead">
-        {agents === null
-          ? own('onboarding.findLead')
-          : none
-            ? t('agents.noneLead')
-            : t('agents.lead')}
-      </p>
-      {failure !== null ? (
-        <>
-          <div className="kob-notice" role="alert">
-            <Icon icon={Alert02Icon} size={16} />
-            <span>
-              <b>{own('onboarding.failed')}</b>
-              <p>{failure}</p>
-            </span>
-          </div>
-          <div className="kob-cta">
-            <Button size="lg" onClick={() => void retryHostState()}>
-              {t('signIn.retry')}
-            </Button>
-          </div>
-        </>
-      ) : agents === null ? (
+      <h1 className="kob-title">{title}</h1>
+      <p className="kob-lead">{lead}</p>
+      {phase === 'loading' ? (
         <div role="status">
           <p className="kob-fine">
             <RingSpinner />
@@ -670,7 +683,23 @@ function Agents({
             </p>
           )}
         </div>
-      ) : none ? (
+      ) : phase === 'failed' ? (
+        <>
+          <div className="kob-notice" role="alert">
+            <Icon icon={Alert02Icon} size={16} />
+            <span>
+              <b>{t('agents.failed')}</b>
+              <p>{error ?? t('agents.failedHint')}</p>
+            </span>
+          </div>
+          <div className="kob-cta">
+            <Button size="lg" onClick={retry}>
+              <Icon icon={RefreshIcon} size={14} />
+              {t('agents.retry')}
+            </Button>
+          </div>
+        </>
+      ) : phase === 'empty' ? (
         <div className="kob-guide">{guide && <AgentGuide statuses={guide} bare />}</div>
       ) : (
         <>
@@ -692,9 +721,13 @@ function Agents({
 
 function AgentRow({ status }: { status: AgentStatus }) {
   const { t } = useTranslation('onboarding')
-  const ready = agentNeed(status) === null
+  const localProviders = useHostModelProviders(null)
+  const need = agentNeed(status)
+  const ready =
+    (need === null || need === 'sign-in') &&
+    resolveAgentSourceStatus(status, localProviders) === 'ready'
   const view = useLimitView()
-  const line = agentLine(status, undefined, undefined, view)
+  const line = agentLine(status, undefined, undefined, view, localProviders)
   return (
     <li className="kob-agent">
       <span className="kob-agent__tile">

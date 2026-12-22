@@ -10,6 +10,8 @@ export interface ViewerRequest {
   /** The composer draft whose images follow the thread's. */
   draft: string | null
   item: ViewerItem
+  /** What it steps through when that is not a session's: the pictures of one batch. */
+  items?: ViewerItem[]
   /** The item's place, which the item grows from; focus returns to what had it before. */
   from: HTMLElement | null
   /** 'media' uses the dark lightbox scrim; 'canvas' uses a frameless theme-matched vector canvas. */

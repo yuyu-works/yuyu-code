@@ -115,6 +115,7 @@ import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Scale
+import com.anzhiyu.yuyucode.android.app.serverCacheDir
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -573,8 +574,9 @@ fun YuyuMarkdown(
         Modifier.onGloballyPositioned { if (offset == null) offset = it.positionInParent().y.roundToInt() }
     } else Modifier
     val colors = Palette.colors
-    // Match ReplyType: 16sp system body text with 1.65x line height (26.4sp).
+    // Match ReplyType: 16sp body text with 1.65x line height (26.4sp), following active reading/theme fonts.
     val proseStyle = YuyuType.body.copy(fontSize = 16.sp, lineHeight = 26.4.sp)
+    val headingFamily = YuyuType.navTitle.fontFamily ?: proseStyle.fontFamily
 
     SelectionContainer {
         Column(
@@ -598,6 +600,7 @@ fun YuyuMarkdown(
                             text = block.text,
                             modifier = blockModifier,
                             style = proseStyle.copy(
+                                fontFamily = headingFamily,
                                 fontSize = size,
                                 lineHeight = (size.value * 1.38f).sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -930,12 +933,14 @@ private fun InlineMarkdownText(
         }
     }
     val maxInlineWidthDp = (screenWidthDp - 48).coerceAtLeast(160).toFloat()
+    val codeFontFamily = YuyuType.code.fontFamily ?: YuyuMonoFont
 
     val (annotated, inlineContent) = remember(
         nodes,
         renderedMath,
         colors,
         style,
+        codeFontFamily,
         color,
         highlightQuery,
         maxInlineWidthDp,
@@ -961,7 +966,7 @@ private fun InlineMarkdownText(
                             pushStringAnnotation("INLINE_CODE", "1")
                             withStyle(
                                 SpanStyle(
-                                    fontFamily = YuyuMonoFont,
+                                    fontFamily = codeFontFamily,
                                     fontSize = (style.fontSize.value - 1.7f).coerceAtLeast(12f).sp,
                                     color = colors.codeInline,
                                 ),
@@ -2801,7 +2806,7 @@ private const val SHARED_IMAGE_KEPT_MS = 24L * 60 * 60 * 1000
 suspend fun shareImage(context: Context, bytes: ByteArray, mimeType: String?) {
     val type = mimeType?.takeIf { it.startsWith("image/") } ?: "image/png"
     val file = withContext(Dispatchers.IO) {
-        val root = File(context.cacheDir, "shared-images")
+        val root = File(context.serverCacheDir, "shared-images")
         val now = System.currentTimeMillis()
         root.listFiles()?.forEach { if (now - it.lastModified() > SHARED_IMAGE_KEPT_MS) it.deleteRecursively() }
         // A folder each, so an earlier share's address never shows this picture.

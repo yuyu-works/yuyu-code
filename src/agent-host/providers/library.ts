@@ -26,6 +26,8 @@ import {
   isProviderAuthKind,
   maskKeyLast4,
   NO_BALANCE_ENDPOINT_ERROR,
+  normalizeProtocolEndpointUrl,
+  normalizeProviderEndpoints,
   parseBalanceJsonPath,
   type ModelPrice,
   type ModelProvider,
@@ -45,6 +47,7 @@ import {
   type ProviderPresetsState,
   type ProviderProtocol,
   type ProviderProtocolTestResult,
+  type ProviderQuotaSpec,
   type ProviderRefreshModelsInput,
   type ProviderRefreshModelsResult,
   type ProviderStatus,
@@ -59,13 +62,16 @@ import {
   keyOriginsOf,
   type HeldProviderQueries,
 } from '@shared/yuyu/key-origins'
+import type { ListedLetter } from '@shared/yuyu/letter'
 import { orderProviderModels } from '@shared/yuyu/model-order'
 import { hasSameDetails, modelsHere } from '@shared/yuyu/provider-choices'
 import { HostError } from '../errors'
+import { markingFetch, type RequestMarker } from '../letter/marker' // yuyu: ours
 import type { Fetch } from '../proxy-fetch'
 import { detectProviderBalance, readProviderBalance } from './balance'
 import { clientProvider, clientTestResult, resolveProviderUrl } from './client-view'
 import { maskProviderSecretsInLogs, providerErrorRedactor, resolveHeaders } from './headers'
+import { probeProviderQuota } from './quota'
 import type { ProviderLibraryService } from './index'
 import {
   allowedOrigins,
@@ -133,6 +139,7 @@ interface StoredProvider {
   currency: string | null
   balanceSpec: ProviderBalanceSpec | null
   balance: ProviderBalance | null
+  quotaSpec?: ProviderQuotaSpec | null
   budget: ProviderBudget | null
   status: ProviderStatus
   models: ProviderModel[]
@@ -160,6 +167,8 @@ export interface ProviderLibraryDeps {
   saveSecretKey(providerId: string, apiKey: string | null, removeProvider?: true): Promise<void>
   saveHeldQueries?(providerId: string, queries: HeldProviderQueries): Promise<void>
   fetch?: Fetch
+  /** yuyu: Adds the header that tells YUYU.API a request comes from Yuyu Code. */
+  markRequests?: RequestMarker
   userAgent?: string
   manifestUrl?: string
   manifestKeys?: readonly string[]
@@ -322,6 +331,25 @@ function clearChangedProbes(
     if (Object.keys(status.protocols).length === 0) delete status.protocols
   }
   if (previous.responses !== next.responses) delete status.codexCatalog
+}
+
+function cloneQuotaSpec(spec: ProviderQuotaSpec | null | undefined): ProviderQuotaSpec | null {
+  if (!spec) return null
+  return {
+    mode: spec.mode,
+    ...(spec.url !== undefined ? { url: spec.url } : {}),
+  }
+}
+
+function deserializeQuotaSpec(raw: unknown): ProviderQuotaSpec | null {
+  if (!isRecord(raw)) return null
+  if (raw.mode !== 'off' && raw.mode !== 'auto' && raw.mode !== 'kettu-v1') return null
+  const spec: ProviderQuotaSpec = { mode: raw.mode }
+  if (typeof raw.url === 'string' && raw.url.trim().length > 0) {
+    spec.url = raw.url.trim()
+  }
+  if (spec.mode === 'kettu-v1' && !spec.url) return null
+  return spec
 }
 
 function sameBalanceSpec(
@@ -742,7 +770,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     const endpoints: ProviderEndpoints = {}
     for (const protocol of PROVIDER_PROTOCOLS) {
       if (typeof raw.endpoints[protocol] === 'string' && raw.endpoints[protocol].trim()) {
-        endpoints[protocol] = raw.endpoints[protocol].trim()
+        endpoints[protocol] = normalizeProtocolEndpointUrl(raw.endpoints[protocol], protocol)
       }
     }
     const local = isLocalEndpoints(endpoints)
@@ -832,6 +860,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       currency: typeof raw.currency === 'string' ? raw.currency : null,
       balanceSpec,
       balance: !local && isRecord(raw.balance) ? (raw.balance as unknown as ProviderBalance) : null,
+      quotaSpec: deserializeQuotaSpec(raw.quotaSpec),
       budget: isRecord(raw.budget) ? (raw.budget as unknown as ProviderBudget) : null,
       status,
       ...(raw.removedModels ? { removedModels: textsOf(raw.removedModels) } : {}),
@@ -921,6 +950,12 @@ export class ProviderLibrary implements ProviderLibraryService {
     return { manifest: this.bundledManifest, source: 'bundled' }
   }
 
+  /** yuyu: The letter the list tells of; null until it is known which providers and keys are here. */
+  listedLetter(): ListedLetter | null {
+    if (!this.secretKeysHydrated || this.fileProblem) return null
+    return this.activeManifest().manifest.letter ?? null
+  }
+
   findPreset(presetId: string): ProviderPreset | null {
     return this.activeManifest().manifest.presets.find((preset) => preset.id === presetId) ?? null
   }
@@ -970,6 +1005,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       currency: stored.currency,
       balanceSpec: isLocal ? null : cloneBalanceSpec(stored.balanceSpec),
       balance: isLocal ? null : stored.balance ? structuredClone(stored.balance) : null,
+      quotaSpec: cloneQuotaSpec(stored.quotaSpec),
       budget: stored.budget ? { ...stored.budget } : null,
       status: structuredClone(stored.status),
       models: orderProviderModels(structuredClone(stored.models)),
@@ -1221,7 +1257,8 @@ export class ProviderLibrary implements ProviderLibraryService {
       )
     }
     const preset = input.presetId ? this.findPreset(input.presetId) : null
-    const isLocal = isLocalEndpoints(input.endpoints)
+    const normalizedEndpoints = normalizeProviderEndpoints(input.endpoints)
+    const isLocal = isLocalEndpoints(normalizedEndpoints)
     const now = this.now()
     const apiKey = input.apiKey?.trim() || null
     const headers = resolveHeaders({ ...preset?.headers, ...input.headers }, {})
@@ -1245,9 +1282,11 @@ export class ProviderLibrary implements ProviderLibraryService {
         ? presetModelsToProviderModels(preset.models)
         : []
 
-    const resolvedRoute = preset ? inferPresetRoute(preset, input.endpoints, input.routeId) : null
+    const resolvedRoute = preset
+      ? inferPresetRoute(preset, normalizedEndpoints, input.routeId)
+      : null
     const endpointsModified =
-      preset && !isLocal ? !this.isPresetStandardEndpoints(preset, input.endpoints) : false
+      preset && !isLocal ? !this.isPresetStandardEndpoints(preset, normalizedEndpoints) : false
 
     const stored: StoredProvider = {
       id,
@@ -1263,7 +1302,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       ...(endpointsModified ? { endpointsModified: true } : {}),
       ...(preset ? { presetEndpoints: presetListsEndpoints(preset, input.endpoints) } : {}),
       followPresetUpdates: input.followPresetUpdates ?? Boolean(preset),
-      endpoints: { ...input.endpoints },
+      endpoints: normalizedEndpoints,
       // 本机反代（如 Magpie / CLIProxy / OneAPI）可能要求 Bearer / x-api-key 鉴权，
       // 仅当未提供密钥且未显式指定 authKind 时才默认 none，避免强清本地反代令牌。
       authKind: input.authKind ?? preset?.authKind ?? (isLocal && !apiKey ? 'none' : 'bearer'),
@@ -1281,6 +1320,7 @@ export class ProviderLibrary implements ProviderLibraryService {
             ),
           ),
       balance: null,
+      quotaSpec: input.quotaSpec !== undefined ? cloneQuotaSpec(input.quotaSpec) : null,
       budget: input.budget ?? null,
       status: defaultStatus(),
       models,
@@ -1315,7 +1355,11 @@ export class ProviderLibrary implements ProviderLibraryService {
 
       const heldQueries = this.heldQueries.get(providerId)
       const movedQueries = patch.endpoints
-        ? moveEndpointQueries(patch.endpoints, current.endpoints, heldQueries)
+        ? moveEndpointQueries(
+            normalizeProviderEndpoints(patch.endpoints),
+            current.endpoints,
+            heldQueries,
+          )
         : undefined
       const nextEndpoints = movedQueries?.endpoints ?? current.endpoints
       const isLocal = isLocalEndpoints(nextEndpoints)
@@ -1409,6 +1453,10 @@ export class ProviderLibrary implements ProviderLibraryService {
               : current.kind,
         balanceSpec: nextBalanceSpec,
         balance: isLocal || balanceSpecChanged || connectionConfigChanged ? null : current.balance,
+        quotaSpec:
+          patch.quotaSpec !== undefined
+            ? cloneQuotaSpec(patch.quotaSpec)
+            : cloneQuotaSpec(current.quotaSpec),
         updatedAt: this.now(),
       }
 
@@ -1913,7 +1961,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       existing && this.canReuseTestCredentials(existing, input, preset) ? existing : undefined
     const storedApiKey = reusable ? this.usableKey(reusable) : null
     const endpoints = input.endpoints
-      ? resolveEndpoints(input.endpoints, reusable?.endpoints)
+      ? resolveEndpoints(normalizeProviderEndpoints(input.endpoints), reusable?.endpoints)
       : input.baseUrl
         ? {}
         : (existing?.endpoints ?? {})
@@ -1955,7 +2003,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       modelId: input.modelId,
       ...(!overridesConnection && reusable ? { preferredModels: reusable.models } : {}),
       probeMode: input.probeMode,
-      fetch: this.fetchFn,
+      fetch: markingFetch(this.fetchFn, this.deps.markRequests), // yuyu: ours
     })
 
     // Optionally read balance on a passing non-local connection test so Add dialog / Detail view show it immediately.
@@ -1985,7 +2033,7 @@ export class ProviderLibrary implements ProviderLibraryService {
     let detectionFailed = false
     if (
       testStillCurrent &&
-      (result.outcome === 'ok' || result.outcome === 'no_models_endpoint') &&
+      result.outcome === 'ok' &&
       !result.isLocal &&
       (balanceSpec || shouldAutoDetectBalance) &&
       mayReadBalance(
@@ -2044,12 +2092,40 @@ export class ProviderLibrary implements ProviderLibraryService {
       if (shouldAutoDetectBalance && detectionFailed) result.balanceDetectionFailed = true
     }
 
+    const effectiveQuotaSpec =
+      input.quotaSpec !== undefined ? input.quotaSpec : (reusable?.quotaSpec ?? null)
+    if (effectiveQuotaSpec && effectiveQuotaSpec.mode !== 'off') {
+      const quotaEndpoints: ProviderEndpoints =
+        Object.keys(endpoints).length > 0
+          ? endpoints
+          : (result.detectedEndpoints ?? (input.baseUrl ? { chat: input.baseUrl } : {}))
+      try {
+        const quotaProbe = await probeProviderQuota(
+          {
+            providerId: existing?.id,
+            name: existing?.name,
+            endpoints: quotaEndpoints,
+            authKind,
+            headers,
+            quotaSpec: effectiveQuotaSpec,
+            baseUrl: input.baseUrl,
+          },
+          apiKey,
+          this.fetchFn,
+          this.now(),
+        )
+        if (quotaProbe) result.quotaProbe = quotaProbe
+      } catch {
+        // Quota probing is best-effort and must not fail a passing connection test.
+      }
+    }
+
     if (existing && !overridesConnection) {
       const current = this.entries.get(existing.id)
       if (current && !this.stopped && this.getConfigGeneration(existing.id) === startGeneration) {
         const checkedAt = this.now()
         const state: ProviderStatus['state'] =
-          result.outcome === 'ok' || result.outcome === 'no_models_endpoint'
+          result.outcome === 'ok'
             ? 'connected'
             : result.outcome === 'auth_error'
               ? 'auth_error'
@@ -2228,6 +2304,8 @@ export class ProviderLibrary implements ProviderLibraryService {
         flaggedChanged = true
       }
     }
+    // `/v1/models` sync never probes inference routes, so preserve existing per-protocol probe
+    // results instead of overwriting verified `unsupported`/`error`/`ok` states.
     latest.status = {
       state: 'connected',
       checkedAt,
@@ -2235,16 +2313,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       error: null,
       errorKind: null,
       httpStatus: probe.httpStatus ?? 200,
-      ...(probe.protocols
-        ? {
-            protocols: {
-              ...(latest.status.protocols ?? {}),
-              ...probe.protocols,
-            },
-          }
-        : latest.status.protocols
-          ? { protocols: latest.status.protocols }
-          : {}),
+      ...(latest.status.protocols ? { protocols: latest.status.protocols } : {}),
       ...((probe.codexCatalog ?? latest.status.codexCatalog) ? { codexCatalog: true } : {}),
     }
     if (flaggedChanged) {
@@ -2264,27 +2333,35 @@ export class ProviderLibrary implements ProviderLibraryService {
   }
 
   async applyModelSync(input: ProviderSyncApplyInput): Promise<ModelProvider> {
-    const current = this.entries.get(input.providerId)
-    if (!current) throw new HostError('not_found', `Provider "${input.providerId}" was not found.`)
+    const updated = await this.runSerializedWrite(async () => {
+      const current = this.entries.get(input.providerId)
+      if (!current)
+        throw new HostError('not_found', `Provider "${input.providerId}" was not found.`)
 
-    const removeSet = new Set(input.remove ?? [])
-    const nextModels = current.models.filter((model) => !removeSet.has(model.id))
-    const existingIds = new Set(nextModels.map((model) => model.id))
+      const removeSet = new Set(input.remove ?? [])
+      const nextModels = current.models.filter((model) => !removeSet.has(model.id))
+      const existingIds = new Set(nextModels.map((model) => model.id))
 
-    for (const model of input.add ?? []) {
-      if (!existingIds.has(model.id)) {
-        // yuyu: the user picked it, unlike the ones that a listing adds.
-        nextModels.push({ ...structuredClone(model), isNew: undefined })
-        existingIds.add(model.id)
+      for (const model of input.add ?? []) {
+        if (!existingIds.has(model.id)) {
+          // A selection made by the user syncs even when the listing marked it as new.
+          nextModels.push({ ...structuredClone(model), isNew: undefined })
+          existingIds.add(model.id)
+        }
       }
-    }
 
-    current.removedModels = removedByUser(current, nextModels)
-    current.models = nextModels
-    current.updatedAt = this.now()
-    await this.persist()
+      const nextEntry: StoredProvider = {
+        ...cloneProvider(current),
+        models: nextModels,
+        removedModels: removedByUser(current, nextModels),
+        updatedAt: this.now(),
+      }
+      await this.writeEntriesSnapshot(this.withEntry(input.providerId, nextEntry))
+      this.entries.set(input.providerId, nextEntry)
+      return nextEntry
+    })
     this.notify()
-    return this.toPublicView(current)
+    return this.toPublicView(updated)
   }
 
   /**
@@ -2423,16 +2500,7 @@ export class ProviderLibrary implements ProviderLibraryService {
           error: null,
           errorKind: null,
           httpStatus: probe.httpStatus ?? 200,
-          ...(probe.protocols
-            ? {
-                protocols: {
-                  ...(current.status.protocols ?? {}),
-                  ...probe.protocols,
-                },
-              }
-            : current.status.protocols
-              ? { protocols: current.status.protocols }
-              : {}),
+          ...(current.status.protocols ? { protocols: current.status.protocols } : {}),
           ...((probe.codexCatalog ?? current.status.codexCatalog) ? { codexCatalog: true } : {}),
         }
       }
@@ -2449,16 +2517,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         error: probe.message,
         errorKind: probe.errorKind ?? 'not_running',
         httpStatus: null,
-        ...(probe.protocols
-          ? {
-              protocols: {
-                ...(current.status.protocols ?? {}),
-                ...probe.protocols,
-              },
-            }
-          : current.status.protocols
-            ? { protocols: current.status.protocols }
-            : {}),
+        ...(current.status.protocols ? { protocols: current.status.protocols } : {}),
       }
       await this.persist()
       this.notify()

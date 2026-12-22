@@ -45,6 +45,11 @@ async function fixture(t, welcome = () => ({}), options = {}, peers) {
             channel = new EncryptedChannel(await handshake.split(), {
               write(bytes) { round.deliver(bytes); },
               message(message) {
+                // The ping a session begins with is no heartbeat, and here gets no answer.
+                if (message.value?.type === 'ping' && !round.began) {
+                  round.began = true;
+                  return;
+                }
                 round.wireMessages.push(message);
                 if (message.kind === 'json') {
                   round.messages.push(message.value);
@@ -613,18 +618,27 @@ test('a slow multi-frame event keeps the same connection alive while a request w
   const event = { type: 'event', event: { type: 'session.summary', text: 'x'.repeat(190 * 1024) } };
   await round.send(event);
   assert.equal(queued.length, 3);
+  // Runs the decoder's zero-delay yields without advancing the simulated network clock.
+  const settled = predicate => until(() => {
+    t.mock.timers.tick(0);
+    return predicate();
+  });
 
   // At 20 KiB/s a full frame takes 3.2s. The host's pongs queue behind the event.
+  // The clock moves only after the connection has written its ping or read the frame, since it times
+  // the next step from there.
+  const connection = f.link.connection;
   for (let i = 0; i < 3; i++) {
     t.mock.timers.tick(2000);
-    await until(() => round.closed || round.messages.filter(m => m.type === 'ping').length === i + 1);
+    await settled(() => round.closed || connection.isPingPending);
     assert.equal(round.closed, false);
+    assert.equal(round.messages.filter(m => m.type === 'ping').length, i + 1);
     t.mock.timers.tick(1200);
     assert.equal(f.received.length, 0);
     deliver(queued.shift());
-    await delay(1);
+    await settled(() => connection.lastRead === Date.now());
   }
-  await until(() => f.received.length === 1);
+  await settled(() => f.received.length === 1);
   assert.deepEqual(f.received[0], event);
   round.deliver = deliver;
   for (const frame of queued) deliver(frame);
@@ -665,20 +679,20 @@ test('late relay candidates receive a full connection window', async t => {
   const link = new HostLink({
     async dialRelay(url) {
       attempted.push(url);
-      if (url !== urls[5]) throw new Error('Unavailable');
-      return f.dialer.dialDirect();
+      return url === urls[5] ? f.dialer.dialDirect() : new Promise(() => {});
     },
   }, { appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'Test' } }, {
     onState() {}, onReceive() {}, onConnected() { connected = true; },
   });
   t.after(() => link.close());
   link.start({ ...f.host, addresses: [], relay: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls } }, f.key);
-  for (let index = 0; index < 5; index++) {
-    await delay(2);
+  // The first five stay silent, so the sixth is tried only after the 10s that a single relay gets.
+  for (let tried = 1; tried <= 5; tried++) {
+    await until(() => attempted.length === tried);
     t.mock.timers.tick(2000);
   }
   await until(() => connected);
-  assert.equal(attempted.includes(urls[5]), true);
+  assert.deepEqual(attempted, urls.slice(0, 6));
   assert.equal(link.signal, 'connected');
 });
 

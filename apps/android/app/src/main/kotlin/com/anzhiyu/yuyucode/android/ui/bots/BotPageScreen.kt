@@ -255,11 +255,12 @@ fun BotPageScreen(
         hostState.botRequests.filter { it.botId == botId }
     }
     val taskSections = remember(botRequests) { BotTaskSections.build(botRequests) }
+    val handedOff = remember(bot, hostState.botRequests) { handedOffJobs(bot, hostState.botRequests) }
     val waitingTasksCount = taskSections.needsYou.size +
+        handedOff.needsYou.size +
         (bot.grantAsks?.size ?: 0) +
         (bot.channelReplies?.size ?: 0)
-    val runningTasksCount = taskSections.running.size +
-        (bot.handoffs?.count { it.status == com.anzhiyu.yuyucode.kit.model.BotHandoffStatus.RUNNING } ?: 0)
+    val runningTasksCount = taskSections.running.size + handedOff.running.size
     val pendingMemoryProposals = hostState.botMemoryProposals[botId].orEmpty()
 
     val allChats = remember(bot.chats, bot.defaultChatId, bot.mainSessionId) { bot.allChats }
@@ -361,6 +362,8 @@ fun BotPageScreen(
                 bot = bot,
                 isOnline = isOnline,
                 hasMemoryProposals = pendingMemoryProposals.isNotEmpty(),
+                supportsPersonalAgent = hostState.supportsPersonalAgent,
+                isPersonalAgent = hostState.isPersonalBot(bot.id),
                 moreMenuOpen = moreMenuOpen,
                 onMoreMenuChange = { moreMenuOpen = it },
                 onBack = onBack,
@@ -368,6 +371,24 @@ fun BotPageScreen(
                 onNewChat = ::startNewChat,
                 onQuickDispatch = { showQuickDispatch = true },
                 onOpenWorkRecord = { onNavigate(AppRoute.BotWorkRecord(host.id, bot.id)) },
+                onTogglePersonalAgent = {
+                    scope.launch {
+                        val nextId = if (hostState.isPersonalBot(bot.id)) null else bot.id
+                        host.setPersonalBot(nextId)
+                            .onSuccess {
+                                app.showToast(
+                                    if (nextId != null) {
+                                        YuyuStrings.t("Set as your Personal Assistant")
+                                    } else {
+                                        YuyuStrings.t("Removed Personal Assistant role")
+                                    },
+                                )
+                            }
+                            .onFailure { err ->
+                                app.showToast(localizePersonalAgentError(err, YuyuStrings.t("Action failed")))
+                            }
+                    }
+                },
                 onTogglePause = { host.setBotPaused(bot.id, !bot.paused) },
             )
 
@@ -392,6 +413,7 @@ fun BotPageScreen(
                         online = isOnline,
                         waitingCount = waitingTasksCount,
                         activeCount = runningTasksCount + taskSections.queued.size,
+                        isPersonalAgent = hostState.isPersonalBot(bot.id),
                     )
                 }
 
@@ -452,6 +474,7 @@ fun BotPageScreen(
                             bot = bot,
                             selected = selectedSegment,
                             taskSections = taskSections,
+                            handedOff = handedOff,
                             memoryEntries = memoryEntries,
                             memoryProposals = pendingMemoryProposals,
                             memoryOverview = memoryOverview,
@@ -891,6 +914,8 @@ private fun BotPageTopBar(
     bot: BotView,
     isOnline: Boolean,
     hasMemoryProposals: Boolean,
+    supportsPersonalAgent: Boolean,
+    isPersonalAgent: Boolean,
     moreMenuOpen: Boolean,
     onMoreMenuChange: (Boolean) -> Unit,
     onBack: () -> Unit,
@@ -898,6 +923,7 @@ private fun BotPageTopBar(
     onNewChat: () -> Unit,
     onQuickDispatch: () -> Unit,
     onOpenWorkRecord: () -> Unit,
+    onTogglePersonalAgent: () -> Unit,
     onTogglePause: () -> Unit,
 ) {
     val colors = Palette.colors
@@ -958,6 +984,27 @@ private fun BotPageTopBar(
                             onOpenWorkRecord()
                         },
                     )
+                    if (supportsPersonalAgent) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (isPersonalAgent) {
+                                        YuyuStrings.t("Remove Personal Assistant role")
+                                    } else {
+                                        YuyuStrings.t("Set as Personal Assistant")
+                                    },
+                                    style = YuyuType.rowTitle.copy(fontSize = 14.5.sp),
+                                    color = colors.ink,
+                                )
+                            },
+                            leadingIcon = { YuyuIconView(icon = YuyuIcon.Sparkles, size = 16.dp, tint = colors.ink) },
+                            enabled = isOnline,
+                            onClick = {
+                                onMoreMenuChange(false)
+                                onTogglePersonalAgent()
+                            },
+                        )
+                    }
                     HorizontalDivider(thickness = 0.5.dp, color = colors.line)
                     DropdownMenuItem(
                         text = {

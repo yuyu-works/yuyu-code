@@ -6,9 +6,11 @@ import Testing
 
 // MARK: - In-Memory Multiplexer Helper
 
+/// Hands the peer what this side sends in the order it was sent, as the encrypted channel does.
 private final class LinkedMuxTransport: StreamMuxTransport {
   private let targetMux = Mutex<StreamMux?>(nil)
   private let sentMessages = Mutex<[DataLaneControlMessage]>([])
+  private let delivery = DispatchQueue(label: "LinkedMuxTransport")
 
   func attachPeer(_ mux: StreamMux) {
     targetMux.withLock { $0 = mux }
@@ -22,14 +24,14 @@ private final class LinkedMuxTransport: StreamMuxTransport {
     sentMessages.withLock { $0.append(message) }
     guard let peer = targetMux.withLock({ $0 }) else { throw TransportError.closed }
     let encoded = message.json
-    Task {
+    delivery.async {
       peer.handleJson(encoded)
     }
   }
 
   func sendBytes(stream: UInt32, data: Data) throws {
     guard let peer = targetMux.withLock({ $0 }) else { throw TransportError.closed }
-    Task {
+    delivery.async {
       peer.handleBytes(stream: stream, data: data)
     }
   }
@@ -541,9 +543,11 @@ private final class RDOfficialRelayTestSocket: RelaySocket {
             state.1 = NoiseChannel(ciphers: try hs.split())
             return resp
           }
-          if var channel = state.1, case .json(let value)? = try channel.open(frame),
-            value["type"]?.stringValue == "hello"
-          {
+          guard var channel = state.1 else { return nil }
+          // Each frame read moves the channel on, whatever it says.
+          let message = try channel.open(frame)
+          state.1 = channel
+          if case .json(let value)? = message, value["type"]?.stringValue == "hello" {
             let welcome: JSONValue = [
               "type": "welcome",
               "protocol": 4,

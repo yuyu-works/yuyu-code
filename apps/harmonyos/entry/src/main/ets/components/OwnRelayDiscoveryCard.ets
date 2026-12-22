@@ -14,6 +14,7 @@ import {
   OwnRelayEntryDiscoveryStatus,
 } from '../state/AccountComputers';
 import type { AppStore } from '../state/AppStore';
+import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import {
   emptyOwnRelayDiscoverySummary,
   OWN_RELAY_DISCOVERY_LIST_KEY,
@@ -110,7 +111,7 @@ export struct OwnRelayDiscoveryCard {
   private openGuide(): void {
     try {
       const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      void ctx.openLink(ownRelayGuideUrl(this.strings.language), { appLinkingOnly: false }).catch((): void => {});
+      openGuardedExternalLink(ctx, ownRelayGuideUrl(this.strings.language), this.strings.language, { appLinkingOnly: false });
     } catch {
     }
   }

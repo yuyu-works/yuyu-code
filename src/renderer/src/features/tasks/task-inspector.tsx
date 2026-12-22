@@ -64,6 +64,7 @@ import {
   outcomeTitle,
   pickedByText,
   pickLine,
+  pickReason,
   stepHostLabel,
   stepTitle,
   stepWord,
@@ -450,7 +451,7 @@ function StepDetailBody({
   const canOpenSession = Boolean(round?.sessionId && (session || round.hostId))
   const elapsed =
     round?.startedAt != null ? runningFor((round.endedAt ?? now) - round.startedAt) : null
-  const pickedReason = round?.reason ?? waiting?.pick?.reason ?? null
+  const pickedReason = pickReason(round) ?? pickReason(waiting?.pick)
   const pickedSource =
     step.by === 'you'
       ? t('flow.yourCall')

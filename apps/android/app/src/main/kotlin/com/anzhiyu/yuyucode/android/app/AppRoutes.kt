@@ -164,6 +164,14 @@ sealed interface AppRoute {
     @Serializable data class PhoneReport(val includeCrash: Boolean = false) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "Hosts")
     @Serializable data object Hosts : AppRoute
+    @SerialName(LEGACY_ROUTE_PREFIX + "CompanyServer")
+    @Serializable data object CompanyServer : AppRoute
+    @SerialName(LEGACY_ROUTE_PREFIX + "Servers")
+    @Serializable data object Servers : AppRoute
+    @SerialName(LEGACY_ROUTE_PREFIX + "AddServer")
+    @Serializable data class AddServer(val initialOrigin: String? = null) : AppRoute
+    @SerialName(LEGACY_ROUTE_PREFIX + "VerifyServerCertificate")
+    @Serializable data class VerifyServerCertificate(val instanceKey: String) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "AddComputer")
     @Serializable data object AddComputer : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "Pairing")
@@ -261,6 +269,11 @@ sealed interface AppRoute {
         val artifactId: String,
         val initialSheet: String? = null,
         val initialPlace: String? = null,
+        val sourceHostId: String? = null,
+        val sourceSessionId: String? = null,
+        val sourceBotId: String? = null,
+        val sourceTitle: String? = null,
+        val sourceArtifactType: String? = null,
     ) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "You")
     @Serializable data object You : AppRoute
@@ -280,6 +293,7 @@ sealed interface AppRoute {
         val botId: String,
         val chatId: String = "main",
         val draftQuote: String? = null,
+        val focusRequestId: String? = null,
     ) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "BotPanel")
     @Serializable data class BotPanel(

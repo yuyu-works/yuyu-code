@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Full Bot panel page (`Tasks` | `Memory` | `Files`) pushed from `BotPage` summary rows,
 /// `BotColumnSheet`, or embedded in the session sidebar.
@@ -51,16 +51,20 @@ struct BotPanelView: View {
     guard let bot else { return 0 }
     let rows = BotRequest.groupedAttempts(host.requests(forBot: botId)).rows.filter { $0.archivedAt == nil }
     let reqWait = rows.count {
-      $0.isAwaitingApproval || ($0.status == .delivered && $0.awaitsDeliveryAction)
+      ($0.isAwaitingApproval && $0.askingBot(in: host.bots) == nil)
+        || ($0.status == .delivered && $0.awaitsDeliveryAction)
     }
-    return max(bot.needsYouCount, reqWait) + (bot.channelReplies?.count ?? 0) + (bot.grantAsks?.count ?? 0)
+    // The computer's own count has all of these, and what else its chats ask.
+    let listed =
+      reqWait + host.handedOut(by: bot).needsYou.count + (bot.channelReplies?.count ?? 0) + (bot.grantAsks?.count ?? 0)
+    return max(bot.needsYouCount, listed)
   }
 
   private var activeTasksCount: Int {
     guard let bot else { return 0 }
     let rows = BotRequest.groupedAttempts(host.requests(forBot: botId)).rows.filter { $0.archivedAt == nil }
     let reqRun = rows.count { $0.status == .running || $0.status == .queued || $0.status == .received }
-    return max(bot.activeCount, reqRun)
+    return max(bot.activeCount, reqRun) + host.handedOut(by: bot).running.count
   }
 
   private var memoryProposalCount: Int {
@@ -118,7 +122,8 @@ struct BotPanelView: View {
                   host: host,
                   botId: bot.id,
                   fallbackName: bot.name,
-                  ground: Palette.desk
+                  ground: Palette.desk,
+                  surface: .hero
                 )
                 VStack(alignment: .leading, spacing: 0.5) {
                   Text(verbatim: bot.name)

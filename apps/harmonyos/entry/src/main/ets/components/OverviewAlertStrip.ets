@@ -233,13 +233,11 @@ export struct OverviewAlertStrip {
   }
 
   build() {
-    this.AlertContent(this.collectAlerts());
-  }
-
-  @Builder
-  private AlertContent(alerts: OverviewAlertItem[]) {
-    if (alerts.length > 0) {
-      this.AlertBanner(alerts[0]);
+    Column() {
+      // A builder keeps what it was first given, so each alert gets a banner of its own.
+      ForEach(this.collectAlerts().slice(0, 1), (alert: OverviewAlertItem) => {
+        this.AlertBanner(alert);
+      }, (alert: OverviewAlertItem): string => JSON.stringify(alert));
     }
   }
 

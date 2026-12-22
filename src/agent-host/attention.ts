@@ -8,6 +8,7 @@ import { diffHunkStats } from '@shared/diff-hunks'
 import type { NotificationSoundScenario } from '@shared/notification-sounds'
 import type { LiveQuickOptions } from '@shared/remote/push'
 import {
+  askedAccessOf,
   previewsCommand,
   type PendingPermission,
   type PendingQuestion,
@@ -53,14 +54,15 @@ export function requestMessage(tool: ToolEntry | undefined, projectPath: string)
 
 /**
  * The option a notification's Allow once gives: a request's one-time allowing, only where the
- * notification's line says all it allows. A question, a command of several steps or too long for
- * the line, and a plan, mode or other request want the session's card.
+ * notification's line says all it allows. A question, a command of several steps, too long for the
+ * line or in need of more access, and a plan, mode or other request want the session's card.
  */
 export function allowOnceOption(
   tool: ToolEntry | undefined,
   options: PendingPermission['options'],
 ): string | null {
   if (!tool || tool.question !== undefined) return null
+  if (askedAccessOf({ permission: { options }, content: tool.content }) !== null) return null
   switch (tool.toolKind) {
     case 'execute':
       if (previewsCommand(tool.rawInput ?? tool.title)) return null

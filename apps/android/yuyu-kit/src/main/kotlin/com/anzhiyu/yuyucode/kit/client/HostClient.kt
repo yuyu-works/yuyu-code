@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.kit.client
 
+import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -16,6 +17,7 @@ import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import com.anzhiyu.yuyucode.kit.core.HostChannel
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
+import com.anzhiyu.yuyucode.kit.core.bool
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.AgentOptions
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
@@ -45,6 +47,8 @@ import com.anzhiyu.yuyucode.kit.model.UserContent
 class HostClient(
     val channel: HostChannel,
     internal val cloudSharing: Boolean = YuyuBrand.CLOUD_SHARING,
+    /** Whether the policies in force let content go online from this phone. */
+    internal val maySharePublicly: () -> Boolean = { true },
 ) {
     /** Sends an RPC request and decodes the strongly typed result; throws if empty/null. */
     internal suspend inline fun <reified T> call(
@@ -53,7 +57,7 @@ class HostClient(
         binaryUploads: Map<String, ByteArray> = emptyMap(),
     ): T {
         val raw = if (binaryUploads.isEmpty()) {
-            channel.request(method, params)
+            request(method, params)
         } else {
             channel.request(method, params, binaryUploads)
         } ?: throw HostRpcException(
@@ -69,7 +73,7 @@ class HostClient(
         method: String,
         params: JsonObject = JsonObject(emptyMap()),
     ): T? {
-        val raw = channel.request(method, params)
+        val raw = request(method, params)
         if (raw == null || raw is JsonNull) return null
         return ModelJson.decodeFromJsonElement(raw)
     }
@@ -79,7 +83,17 @@ class HostClient(
         method: String,
         params: JsonObject = JsonObject(emptyMap()),
     ) {
-        channel.request(method, params)
+        request(method, params)
+    }
+
+    /**
+     * Asks for the Marketplace's words in the app's language. A request without params stays as it
+     * is, since an older host takes none with it.
+     */
+    internal suspend fun request(method: String, params: JsonObject): JsonElement? {
+        if (!method.startsWith("market.") || params.isEmpty()) return channel.request(method, params)
+        val locale = JsonPrimitive(if (HostMessage.showsChinese()) "zh-CN" else "en")
+        return channel.request(method, JsonObject(params + ("locale" to locale)))
     }
 
     // ------------------------------------------------------------------------
@@ -326,6 +340,20 @@ class HostClient(
         })
     }
 
+    /** Moves a queued prompt before [beforeItemId], or to the end when [beforeItemId] is null. */
+    suspend fun moveQueued(
+        sessionId: String,
+        itemId: String,
+        beforeItemId: String?,
+    ): MoveQueuedResult {
+        val result = channel.request("sessions.moveQueued", buildJsonObject {
+            put("sessionId", sessionId)
+            put("itemId", itemId)
+            put("beforeItemId", beforeItemId?.let { JsonPrimitive(it) } ?: JsonNull)
+        }) as? JsonObject
+        return MoveQueuedResult(moved = result?.bool("moved") ?: false)
+    }
+
     suspend fun resumeQueue(sessionId: String) {
         send("sessions.resumeQueue", buildJsonObject { put("sessionId", sessionId) })
     }
@@ -337,7 +365,9 @@ class HostClient(
     data class RetrySwitchAgent(
         val agentId: String,
         val options: Map<String, ConfigValue> = emptyMap(),
-        val provider: SessionProviderArg = SessionProviderArg.Official,
+        /** Null leaves it to the computer, which starts another agent on its default. */
+        val provider: SessionProviderArg? = SessionProviderArg.Official,
+        val summarize: Boolean = false,
     )
 
     suspend fun retry(sessionId: String, switchAgent: RetrySwitchAgent? = null) {
@@ -347,7 +377,8 @@ class HostClient(
                 put("switchAgent", buildJsonObject {
                     put("agentId", switchAgent.agentId)
                     put("options", JsonObject(switchAgent.options.mapValues { it.value.toJsonElement() }))
-                    put("provider", switchAgent.provider.toJsonElement())
+                    if (switchAgent.provider != null) put("provider", switchAgent.provider.toJsonElement())
+                    if (switchAgent.summarize) put("summarize", true)
                 })
             }
         })
@@ -526,6 +557,11 @@ class HostClient(
         })
     }
 }
+
+/** Result of `sessions.moveQueued`. */
+data class MoveQueuedResult(
+    val moved: Boolean,
+)
 
 /** `sessionsAndRunState` 返回结果。 */
 data class SessionsWithRunState(

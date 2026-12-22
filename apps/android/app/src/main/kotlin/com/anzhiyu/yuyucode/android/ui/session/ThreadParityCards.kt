@@ -46,6 +46,7 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.activeLocale
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
+import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
@@ -62,6 +63,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.composer.PlanLimitSingleRing
 import com.anzhiyu.yuyucode.android.ui.composer.planLimitBarName
+import com.anzhiyu.yuyucode.android.ui.home.formatLimitResetTime
 import com.anzhiyu.yuyucode.android.ui.requests.FileAccessRequestBody
 import com.anzhiyu.yuyucode.kit.model.CardWindow
 import com.anzhiyu.yuyucode.kit.model.DecisionAnswerKind
@@ -81,6 +83,7 @@ import com.anzhiyu.yuyucode.kit.model.UserEntry
 import com.anzhiyu.yuyucode.kit.model.describeFileAccessPath
 import com.anzhiyu.yuyucode.kit.model.inferFileAccessHomeDir
 import com.anzhiyu.yuyucode.kit.model.plainText
+import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 import java.text.DateFormat
 import java.util.Calendar
 import java.util.Date
@@ -891,17 +894,22 @@ internal fun RateLimitThreadCard(
     accountName: String?,
     continuesAtMs: Double?,
     onCancelContinue: (() -> Unit)?,
-    onSwitchAgent: () -> Unit,
+    /** Null while no other agent can take the session over. */
+    onSwitchAgent: (() -> Unit)?,
     onOpenUsage: () -> Unit,
+    /** A ready account that runs the same model, to retry the stopped turn with. */
+    backup: LimitBackupAccount?,
+    onRetryWithBackup: (LimitBackupAccount) -> Unit,
+    retrying: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
     val windowTitle = remember(window, YuyuStrings.currentLocale) { planLimitBarName(window.limit) }
-    val resetsText = remember(window.limit.resetsAt) {
-        window.limit.resetsAt?.takeIf { it > 0.0 }?.let { formatLimitTime(it) }
+    val resetsText = remember(window.limit.resetsAt, YuyuStrings.currentLocale) {
+        window.limit.resetsAt?.let { formatLimitResetTime(it) }
     }
-    val continuesText = remember(continuesAtMs) {
-        continuesAtMs?.takeIf { it > 0.0 }?.let { formatLimitTime(it) }
+    val continuesText = remember(continuesAtMs, YuyuStrings.currentLocale) {
+        continuesAtMs?.let { formatLimitResetTime(it) }
     }
 
     YuyuCard(
@@ -970,16 +978,35 @@ internal fun RateLimitThreadCard(
                 }
             }
 
+            Text(
+                text = limitCardNote(backup, canSwitchAgent = onSwitchAgent != null),
+                style = YuyuType.facts,
+                color = colors.ink2,
+            )
+            if (backup != null) {
+                YuyuButton(
+                    text = YuyuStrings.tf("Retry with %@", backup.name),
+                    style = YuyuButtonStyle.Primary,
+                    icon = YuyuIcon.Refresh,
+                    compact = true,
+                    loading = retrying,
+                    enabled = !retrying,
+                    onClick = { onRetryWithBackup(backup) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 YuyuButton(
                     text = YuyuStrings.t("Switch agent"),
-                    style = YuyuButtonStyle.Primary,
+                    style = if (backup != null) YuyuButtonStyle.Subtle else YuyuButtonStyle.Primary,
                     icon = YuyuIcon.Swap,
                     compact = true,
-                    onClick = onSwitchAgent,
+                    enabled = onSwitchAgent != null && !retrying,
+                    onClick = { onSwitchAgent?.invoke() },
                     modifier = Modifier.weight(1f),
                 )
                 YuyuButton(
@@ -995,10 +1022,6 @@ internal fun RateLimitThreadCard(
     }
 }
 
-private fun formatLimitTime(epochMs: Double): String = runCatching {
-    DateFormat.getTimeInstance(DateFormat.SHORT, YuyuStrings.activeLocale()).format(Date(epochMs.toLong()))
-}.getOrDefault("")
-
 // ============================================================================
 // 4. Workflow Step Check Card (NO colored left vertical bars — `g7-flow`)
 // ============================================================================
@@ -1009,6 +1032,7 @@ private val StepCheckJson = Json { ignoreUnknownKeys = true; isLenient = true }
 internal fun StepCheckCard(
     tool: ToolEntry,
     modifier: Modifier = Modifier,
+    showSpinner: Boolean = false,
 ) {
     val colors = Palette.colors
     var showFeedback by remember(tool.id) { mutableStateOf(false) }
@@ -1036,7 +1060,7 @@ internal fun StepCheckCard(
     }
     val running = tool.status == ToolEntry.Status.IN_PROGRESS || tool.status == ToolEntry.Status.PENDING
 
-    val checkLines = remember(structuredObj, outcome) {
+    val checkLines = remember(structuredObj, outcome, LocalLanguageVersion.current) {
         parseStepCheckLines(structuredObj, outcome)
     }
 
@@ -1066,13 +1090,17 @@ internal fun StepCheckCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (running) {
+                if (showSpinner) {
                     DotMatrix(size = 12.dp, color = colors.fox, animated = true)
                 } else {
                     YuyuIconView(
                         icon = if (callTool == "pick_step_agents") YuyuIcon.Users else YuyuIcon.Workflow,
                         size = 15.dp,
-                        tint = if (refused) colors.dangerStrong else colors.ok,
+                        tint = when {
+                            running -> colors.threadMuted
+                            refused -> colors.dangerStrong
+                            else -> colors.ok
+                        },
                     )
                 }
                 Text(
@@ -1190,7 +1218,11 @@ private fun parseStepCheckLines(structured: JsonObject?, outcome: String?): List
 private fun parseOneCheckLine(obj: JsonObject, outcome: String?): Pair<Boolean, String>? {
     val check = (obj["check"] as? JsonPrimitive)?.content ?: return null
     val ok = (obj["ok"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: true
-    val detail = (obj["detail"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+    val detail = HostMessage.worded(
+        text = (obj["detail"] as? JsonPrimitive)?.content,
+        code = (obj["errorCode"] as? JsonPrimitive)?.content,
+        params = obj["errorParams"] as? JsonObject,
+    )?.takeIf { it.isNotBlank() }
     if (ok && (check == "step_open" || check == "step")) return null
     if (!ok && detail != null) return false to detail
     val label = when (check) {

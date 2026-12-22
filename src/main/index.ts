@@ -1,4 +1,10 @@
-import { ACCOUNT_POINTS, canShare, CLOUD_SYNC, TEAM_INSTANCES } from '@shared/yuyu/features'
+import {
+  ACCOUNT_POINTS,
+  canShare,
+  CLOUD_SYNC,
+  PERSONAL_AGENT_V1,
+  TEAM_INSTANCES,
+} from '@shared/yuyu/features'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { mkdir, statfs } from 'node:fs/promises'
 import { homedir, hostname } from 'node:os'
@@ -36,6 +42,7 @@ import { IDLE_CONTROL } from '@shared/control'
 import { guardYuyuFetch } from '@shared/yuyu-hosts'
 import { createInstanceEgressFetch } from '@shared/instances'
 import { matchLocale, resolveLocale, type Locale } from '@shared/locale'
+import { alertText } from '@shared/template-text'
 import type { MarketAccount, MarketCall } from '@shared/market-publish'
 import {
   ARTIFACT_RECORDS,
@@ -52,6 +59,7 @@ import {
   normalizeHostDisplayName,
   type HostsStatus,
 } from '@shared/remote/hosts'
+import { PERSONAL_AGENT_V1_FEATURE } from '@shared/remote/protocol'
 import { PUSH_URL, PUSH_URL_ENV, pushUrlFrom } from '@shared/remote/push'
 import { RELAY_TOKENS_FEATURE, RELAY_URL, RELAY_URL_ENV, relayUrlFrom } from '@shared/remote/relay'
 import type { RemoteStatus } from '@shared/remote/status'
@@ -71,12 +79,14 @@ import type {
   PluginRemoteInboxStatus,
 } from '@shared/plugin-remote'
 import { parsePluginSyncBackendId } from '@shared/plugin-sync'
+import { PortRequestError } from '@shared/port-rpc'
 import { protocolBridgeFile } from '@shared/protocol-bridge'
 import type { ComputerHold } from '@shared/computer-use'
 import type { SettingFacts } from '@shared/host-control'
 import {
   DEFAULT_INBOX_DIR_NAME,
   DEFAULT_SETTINGS,
+  marketplaceCatalogEnabled,
   orderedEnabledOwnRelays,
   resolveEffectiveBrowserProxy,
   stepZoom,
@@ -86,6 +96,7 @@ import {
 import { AGENTS_FOLDER, YUYU_HOME_FOLDER } from '@shared/storage'
 import { Account, NotSignedIn } from './account'
 import { InstanceManager } from './instances'
+import { TeamManager } from './teams'
 import { ACCOUNT_URL, AccountApi, accountBaseUrl, clientInfo } from './account/service'
 import { accountFile, loadAccountDeviceId } from './account/store'
 import { AgentFolders } from './agent-folders'
@@ -156,7 +167,7 @@ import { bundledIslandHelperFile, spawnIslandHelper } from './island/helper'
 import { IslandHostPort } from './island/host-port'
 import { IslandSnapshotWriter, islandSnapshotPath } from './island/snapshot'
 import { ClientNativePluginHost, resolveRemoteDesktopDevBinary } from './native-plugins/host'
-import type { NativePluginFetcher } from './native-plugins/manifest'
+import { mirrorSourcesFromSignedList, type NativePluginFetcher } from './native-plugins/manifest'
 import { ensureProtocolBridge, registerProtocolBridge } from './native-plugins/protocol-bridge'
 import {
   RemoteDesktopHostService,
@@ -171,13 +182,20 @@ import {
   registerTrayIpc,
 } from './ipc'
 import { configurePageRecovery } from './page-recovery'
+import { hasPageRecoveryFlag } from '@shared/page-recovery'
 import { RELEASE_NOTES_CACHE_FILE } from './release-notes-cache'
 import { Reports } from './report'
+import { ResultFiles } from './result-files'
 import { createStorageCleanupService } from './storage-cleanup'
 import { MediaGrants, mediaScheme, serveMedia } from './media'
 import { createLogger } from './log'
 import { installMenu, syncAlwaysOnTopMenu } from './menu'
-import { isOpenedAtLogin, startMode, syncLoginItem } from './login-item'
+import {
+  applyLoginItemChange,
+  isOpenedAtLogin,
+  startMode,
+  syncLoginItemOnStartup,
+} from './login-item'
 import {
   configureThemeSoundResolver,
   notifyAttention,
@@ -189,7 +207,7 @@ import {
   RepeatedNotices,
 } from './notifications'
 import { notificationSoundPlayer } from './notification-sound'
-import { IdleSleepBlocker } from './power-save'
+import { createPowerSaveBackend, IdleSleepBlocker } from './power-save'
 import {
   BrowserProxySync,
   CustomProxyAuthHandler,
@@ -205,14 +223,12 @@ import { loadStoredDevices } from './remote-devices'
 import { RemoteHost } from './remote-host'
 import { RemoteOffers } from './remote-offer'
 import {
-  deleteAccessKeyFor,
-  loadAccessKeys,
   loadDeviceKey,
   loadIdentity,
   loadRelayKey,
   newIdentity,
   newRelayKey,
-  setAccessKeyFor,
+  OwnRelayAccessKeysStore,
 } from './remote-identity'
 import { watchPresence } from './presence'
 import { watchClockJump, type ClockJumpWatcher } from './clock-jump'
@@ -228,9 +244,11 @@ import { checkRelayHere, createPinnedRelayFetch } from '../remote-host/relay-net
 import { hasRelayRegionChoice, showSponsorNodes } from '@shared/remote/relay-ui-model'
 import { accessKeyEnd, relayComboInit } from '@shared/remote/own-relay'
 import { relayReport } from '@shared/remote/status'
-import { readJsonFile } from './json-file'
+import { EXIT_FLUSH_OPTIONS, flushBeforeExit, readJsonFile } from './json-file'
 import { canProtectSecrets, desktopCipher } from './secret-storage'
 import { PluginProfiles } from './plugin-profiles'
+import { PluginJobRunner } from './plugin-job-runner'
+import { SensitiveDumpGuard } from './sensitive-dumps'
 import { MarketKeys, marketKeysFile } from './market-keys'
 import { SshAuditLog, sshAuditFile } from './ssh-audit'
 import { SshSecretsStore, sshSecretsFile } from './ssh-secrets'
@@ -248,7 +266,7 @@ import {
 import { installDiscoveredMcp } from './mcp-install'
 import { MarketUnauthorized } from './market-api'
 import { guardedMarketCall } from './yuyu/market'
-import { computerModelForRun } from './system-model'
+import { computerModelForRun, readComputerModel as readSystemComputerModel } from './system-model'
 import { ComputerOverlay } from './computer-overlay'
 import { computerAppIcon, computerUseStatus, serveComputerCapture } from './computer-use'
 import { devicePlatformForRun, systemReleaseForRun } from './system-name'
@@ -256,7 +274,15 @@ import { rendererPage } from './renderer'
 import { SettingsStore } from './settings'
 import { answerSettingsCall } from './settings-call'
 import { answerThemeCall } from './theme-call'
-import { effectiveDirect, hostSettings, reachesHost, terminalSettings } from './settings-schema'
+import {
+  assertSafeScratchSettingsOnDisk,
+  effectiveDirect,
+  hostSettings,
+  mergeSettings,
+  reachesHost,
+  terminalSettings,
+  validateSettingsPatch,
+} from './settings-schema'
 import { hasPendingFrame, isRevoked, watchSubframes } from './subframes'
 import { DeviceHost } from './device-host'
 import { PluginHost } from './plugin-host'
@@ -305,6 +331,7 @@ import { writeReport } from '@shared/log/report-bundle'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import { hasPermission } from '@shared/plugins'
 import {
+  appFocused,
   applyAlwaysOnTop,
   applyTheme,
   applyWindowTheme,
@@ -316,10 +343,8 @@ import {
   createMainWindow,
   currentWindow,
   isAppHidden,
-  isDevToolsWindow,
-  isHiddenBrowserHostWindow,
+  isAuxiliaryWindow,
   isHiddenOnClose,
-  isOverlayWindow,
   reloadMainWindow,
   setBeforeShowWindow,
   setExternalLinkGuard,
@@ -475,8 +500,9 @@ async function start(): Promise<void> {
       themeFolder.installed.find((item) => item.id === id) ??
       pluginThemes.installed.find((item) => item.id === id) ??
       null,
+    false,
+    (id) => themeFolder.packageRoots?.get(id) ?? pluginThemes.packageRoots?.get(id) ?? null,
   )
-  syncLoginItem(settings.get().general.openAtLogin)
   const start = startMode(
     process.platform,
     isOpenedAtLogin(process.platform, process.argv, wasOpenedAtLogin),
@@ -488,12 +514,17 @@ async function start(): Promise<void> {
   const localeOf = (file: SettingsFile): Locale =>
     resolveLocale(file.general.language, systemLocale)
   setLocale(localeOf(settings.get()))
+  void syncLoginItemOnStartup(settings)
   initAppIcon(appWindows, {
     onWindowTaskbarChanged: applyBadgeTo,
     initialPinnedAppId: appState.get().windowsPinnedAppId,
+    initialMacSyncAppBundleIcon: settings.get().appearance.macSyncAppBundleIcon,
     onPinnedAppIdChanged: (windowsPinnedAppId) => appState.update({ windowsPinnedAppId }),
   })
-  applyAppIcon(settings.get().appearance.appIcon, { deferShortcutSync: true })
+  applyAppIcon(settings.get().appearance.appIcon, {
+    deferShortcutSync: true,
+    macSyncAppBundleIcon: settings.get().appearance.macSyncAppBundleIcon,
+  })
   applyTheme(settings.get().appearance.theme)
   applyZoom(settings.get().appearance.zoom)
   applyAlwaysOnTop(settings.get().appearance.alwaysOnTop)
@@ -540,6 +571,7 @@ async function start(): Promise<void> {
   let accountRef: Account | null = null
   let accountFetchRef: ((url: string, init?: RequestInit) => Promise<Response>) | null = null
   let onInstancePolicyChanged: (() => void) | null = null
+  let teams: TeamManager | null = null
   const instances = await InstanceManager.load({
     userDataPath,
     clientVersion: app.getVersion(),
@@ -554,6 +586,13 @@ async function start(): Promise<void> {
         return null
       }
     },
+    officialAccount: () => {
+      const status = accountRef?.status()
+      if (status?.state === 'signed-in') {
+        return { id: status.account.id, name: status.account.name ?? status.account.email }
+      }
+      return null
+    },
     officialFetch: (url, init) => {
       if (!accountFetchRef) return Promise.reject(new Error('Account transport is not ready'))
       return accountFetchRef(url, init)
@@ -565,10 +604,24 @@ async function start(): Promise<void> {
     },
     failureText: () => t('account.browserFailed'),
     registerSecret: addLogSecret,
-    changed: (snapshot) => broadcast('instances:changed', snapshot),
+    changed: (snapshot) => {
+      broadcast('instances:changed', snapshot)
+      teams?.accountsChanged()
+    },
     onPolicyOrInstanceChanged: () => onInstancePolicyChanged?.(),
     log: createLogger('instances'),
   })
+  if (TEAM_INSTANCES) {
+    teams = new TeamManager({
+      userDataPath,
+      cipher: desktopCipher(safeStorage),
+      resolveTransport: (instanceId) => instances.resolveTeamTransport(instanceId),
+      readReceiptKeys: (instanceId) => instances.readReceiptKeys(instanceId),
+      listAccounts: () => instances.teamAccounts(),
+      changed: (snapshot) => broadcast('teams:changed', snapshot),
+      log: createLogger('teams'),
+    })
+  }
   setExternalLinkGuard((url) => instances.isExternalLinkAllowed(url))
   const avatarsSession = session.fromPartition('kettu-avatars')
   let avatarsProxy = avatarsSession.setProxy(sessionProxy(settings.get().proxy))
@@ -590,16 +643,26 @@ async function start(): Promise<void> {
     cache: false,
   })
   let extensionUpdatesProxy = extensionUpdatesSession.setProxy(sessionProxy(settings.get().proxy))
+  // Tier 3 native component manifests and binaries (such as the protocol converter), honoring
+  // Kettu's proxy setting and OS system proxy without cookies or HTTP cache.
+  const nativePluginsSession = session.fromPartition('kettu-native-plugins', { cache: false })
+  let nativePluginsProxy = nativePluginsSession.setProxy(sessionProxy(settings.get().proxy))
   // Dedicated session pinned to OS system proxy mode so agent-host and plugins can query
   // Chromium's native Windows/macOS/Linux proxy stack (including PAC and bypass rules).
   const systemProxySession = session.fromPartition('kettu-system-proxy', { cache: false })
   const systemProxyReady = systemProxySession.setProxy({ mode: 'system' })
+  const resolveSystemProxy = async (url: string): Promise<string> => {
+    await systemProxyReady
+    return systemProxySession.resolveProxy(url)
+  }
   // Personal cloud services stay enabled on unmanaged machines even while viewing a company
   // server, unless the user turns off cloud in Settings or a managed policy disallows personal space.
   const personalCloudOn = (): boolean =>
     settings.get().cloud.enabled && instances.allowsPersonalSpace()
   // Official egress (marketplace, public updates, official relay probes) stops under internal servers.
   const cloudOn = (): boolean => settings.get().cloud.enabled && instances.allowsOfficialCloud()
+  const marketCatalogOn = (): boolean =>
+    marketplaceCatalogEnabled(settings.get().cloud) && instances.allowsOfficialMarketplace()
   // The Kettu account's requests and avatars, on a session of their own for the same reasons.
   const accountSession = session.fromPartition('kettu-account')
   let accountProxy = accountSession.setProxy(sessionProxy(settings.get().proxy))
@@ -615,6 +678,22 @@ async function start(): Promise<void> {
     () => instances.egressState(),
   )
   accountFetchRef = accountFetch
+  // Anonymous public Marketplace catalog reads stay isolated from `accountSession` so Local-mode
+  // catalog calls carry no account cookies, cache, or account-fetch access.
+  const marketPublicSession = session.fromPartition('kettu-marketplace-public', { cache: false })
+  let marketPublicProxy = marketPublicSession.setProxy(sessionProxy(settings.get().proxy))
+  const marketPublicFetch = createInstanceEgressFetch(
+    guardYuyuFetch(
+      async (url, init) => {
+        await marketPublicProxy
+        return marketPublicSession.fetch(url, init) as unknown as Promise<Response>
+      },
+      cloudOn,
+      [accountBase],
+      { publicMarketplace: marketCatalogOn },
+    ),
+    () => instances.egressState(),
+  )
   const accountAvatars = new Avatars(accountFetch, (url) =>
     instances.allowsExternalAvatars() ? accountAvatarRequestUrl(url, accountBase) : null,
   )
@@ -625,12 +704,13 @@ async function start(): Promise<void> {
       revokePublishing: () => accountRef?.clearMarketPublishing(),
       base: accountBase,
       fetch: accountFetch,
+      anonymousFetch: marketPublicFetch,
       withToken: (run) =>
-        accountRef && instances.allowsOfficialMarketplace()
+        cloudOn() && accountRef && instances.allowsOfficialMarketplace()
           ? accountRef.withAccessToken(run, (error) => error instanceof MarketUnauthorized)
           : Promise.reject(new NotSignedIn()),
       signedOut: (error) => error instanceof NotSignedIn,
-      allowAnonymous: () => cloudOn() && instances.allowsOfficialMarketplace(),
+      allowAnonymous: marketCatalogOn,
     })
   // Made once sharing and the updater are, before remote access starts and a device can ask.
   let hostAdmin: HostAdmin | null = null
@@ -690,8 +770,8 @@ async function start(): Promise<void> {
       pluginFile: pluginThemesFile,
       market: {
         call: callMarket,
-        cloudEnabled: cloudOn,
-        signedIn: () => accountRef?.status().state === 'signed-in',
+        cloudEnabled: marketCatalogOn,
+        signedIn: () => cloudOn() && accountRef?.status().state === 'signed-in',
       },
       select: (id) => settings.update({ appearance: { colorTheme: id } }),
       changed: (state, chosen) => {
@@ -777,9 +857,15 @@ async function start(): Promise<void> {
   applyWindowTheme(themes.chosenTheme())
   watchTheme()
   nativeTheme.on('updated', syncThemeDesktopIcons)
+  let pendingInitialPageRecovery = hasPageRecoveryFlag(process.argv)
   configureWindows({
     state: windowState,
     systemLocale,
+    consumeInitialPageRecovery: () => {
+      if (!pendingInitialPageRecovery) return false
+      pendingInitialPageRecovery = false
+      return true
+    },
     onThemeSafeShortcut: enterThemeSafeMode,
     onWindowThemeLoaded: () => scheduleThemeStabilityCheck(),
     onWindowThemeIncident: (kind) => {
@@ -941,9 +1027,15 @@ async function start(): Promise<void> {
     control: (sessionId) => browserTools?.control(sessionId) ?? IDLE_CONTROL,
     isInjecting: (tabId) => browserTools?.isInjecting(tabId) ?? false,
     overlayRequest: (sessionId, request) => {
-      if (request.type === 'take-over') browserTools?.takeOver(sessionId)
-      else if (request.type === 'hand-back') browserTools?.handBack(sessionId)
-      else if (request.type === 'answer') browserTools?.answerAsk(sessionId, request.outcome)
+      if (request.type === 'take-over') {
+        if (!browserTools?.takeOver(sessionId)) externalBrowser.resyncOverlay(sessionId)
+      } else if (request.type === 'hand-back') {
+        if (!browserTools?.handBack(sessionId)) externalBrowser.resyncOverlay(sessionId)
+      } else if (request.type === 'answer') {
+        if (!browserTools?.answerAsk(sessionId, request.outcome)) {
+          externalBrowser.resyncOverlay(sessionId)
+        }
+      }
     },
     settings: () => settings.get(),
     themes: () => themes.state(),
@@ -1009,9 +1101,11 @@ async function start(): Promise<void> {
     reattachedTarget: (tabId, target) => browserTools?.reattached(tabId, target),
     forgetTarget: (tabId) => browserTools?.forgetTab(tabId),
     dialogOpened: (tabId, type, accepted) => browserTools?.dialogOpened(tabId, type, accepted),
-    userTakeOver: (sessionId) => browserTools?.takeOver(sessionId),
-    userHandBack: (sessionId) => browserTools?.handBack(sessionId),
-    userAnswerAsk: (sessionId, outcome) => browserTools?.answerAsk(sessionId, outcome),
+    userTakeOver: (sessionId, tabId) => browserTools?.takeOver(sessionId, tabId),
+    revertUserTakeOver: (sessionId, tabId) => browserTools?.revertTakeOver(sessionId, tabId),
+    userHandBack: (sessionId, tabId) => browserTools?.handBack(sessionId, tabId),
+    userAnswerAsk: (sessionId, outcome, tabId) =>
+      browserTools?.answerAsk(sessionId, outcome, tabId),
     agentTabClosed: (sessionId) => browserTools?.agentTabClosed(sessionId),
     focusKettu: () => {
       const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed())
@@ -1137,6 +1231,12 @@ async function start(): Promise<void> {
   }
   const initialRemote = settings.get().remote
   const idleSleepBlocker = new IdleSleepBlocker({
+    backend: createPowerSaveBackend({
+      electronBackend: powerSaveBlocker,
+      ozonePlatform: app.commandLine.getSwitchValue('ozone-platform') || undefined,
+      ozonePlatformHint: app.commandLine.getSwitchValue('ozone-platform-hint') || undefined,
+      log: createLogger('power-save'),
+    }),
     onBattery: readOnBattery(),
     remoteEnabled: initialRemote.enabled,
     remotePreventSleep: initialRemote.preventSleep,
@@ -1150,9 +1250,11 @@ async function start(): Promise<void> {
   const deviceHost = new DeviceHost({
     allowDevices: () => true,
     onHandedBack: (sessionId, ms) => hostRef.current?.deviceHandedBack(sessionId, ms),
+    reconcileLeases: (sessionIds) =>
+      hostRef.current?.reconcileDeviceLeases(sessionIds) ?? Promise.resolve(null),
   })
   const pluginHost = new PluginHost({
-    handPort: (port) => hostRef.current?.pluginPort(port) ?? false,
+    handPort: (port, hungIn) => hostRef.current?.pluginPort(port, hungIn) ?? false,
   })
   // Set once the sharing service exists; the host reports ready only after that, at each start.
   let reconcileSharing: (() => void) | null = null
@@ -1164,7 +1266,12 @@ async function start(): Promise<void> {
         frame: string,
       ) => Promise<{ png: Buffer; width: number; height: number } | null>)
     | null = null
-  const identityCipher = desktopCipher(safeStorage)
+  let keyringLocked = false
+  const identityCipher = desktopCipher(safeStorage, process.platform, () => {
+    if (keyringLocked) return
+    keyringLocked = true
+    broadcast('keyring:changed', true)
+  })
   const marketKeys = await MarketKeys.load({
     file: marketKeysFile(userDataPath),
     cipher: identityCipher,
@@ -1217,17 +1324,26 @@ async function start(): Promise<void> {
   const islandLog = createLogger('island')
   const nativePluginsLog = createLogger('native-plugins')
   const nativePluginsFetch = createInstanceEgressFetch(
-    (url, init) => fetch(url, init),
+    async (url, init) => {
+      await nativePluginsProxy
+      return nativePluginsSession.fetch(url, init) as unknown as Promise<Response>
+    },
     () => instances.egressState(),
   )
   // 客户端原生插件（Tier 3）通用宿主：负责按 OS 过滤目录、受管目录装卸、验签与生命周期管理。
   const nativePlugins = new ClientNativePluginHost({
     baseDir: join(app.getPath('userData'), 'native-plugins'),
     appVersion: app.getVersion(),
-    route: () => ({
-      downloadSource: settings.get().updates.source,
-      cloudEnabled: cloudOn() && instances.allowsNativePluginDownloads(),
-    }),
+    route: () => {
+      const mirrors = mirrorSourcesFromSignedList(appState.get().updateSources)
+      return {
+        downloadSource: settings.get().updates.source,
+        cloudEnabled: cloudOn() && instances.allowsNativePluginDownloads(),
+        mirrorSources: mirrors.mirrorSources,
+        connectTimeoutMs: mirrors.connectTimeoutMs,
+        stallTimeoutMs: mirrors.stallTimeoutMs,
+      }
+    },
     allowDownloads: () => instances.allowsNativePluginDownloads(),
     fetcher: nativePluginsFetch as unknown as NativePluginFetcher,
     // A development run installs a bridge built by `pnpm build:bridge`; releases download it.
@@ -1263,8 +1379,9 @@ async function start(): Promise<void> {
       kind === 'update'
         ? settings.get().notifications.updates
         : settings.get().notifications[ATTENTION_SETTING[kind]],
-    windowFocused: () => BrowserWindow.getFocusedWindow() !== null,
+    windowFocused: appFocused,
     colorMode,
+    reduceMotion: () => settings.get().appearance.reduceMotion,
     style: () => settings.get().notifications.islandStyle,
     version: app.getVersion(),
     locale: () => currentLocale(),
@@ -1544,10 +1661,12 @@ async function start(): Promise<void> {
       }),
     )
   }
+  const sensitiveDumps = new SensitiveDumpGuard(join(userDataPath, 'sensitive-dump-windows.json'))
   const pluginProfiles = new PluginProfiles({
     dir: join(userDataPath, 'plugin-profiles'),
     host: () => loadAccountDeviceId(userDataPath),
     cipher: identityCipher,
+    sensitiveDumps,
     sync: {
       values: (id) => {
         if (marketKeys.isReadOnly()) throw new Error('Profiles unavailable')
@@ -1563,8 +1682,15 @@ async function start(): Promise<void> {
       return true
     },
   })
+  const pluginJobRunner = new PluginJobRunner({
+    profiles: pluginProfiles,
+    sensitiveDumps,
+    proxy: () => settings.get().proxy,
+    resolveSystemProxy,
+  })
   const agentHost = new AgentHost({
     profiles: pluginProfiles,
+    jobRunner: pluginJobRunner,
     settings: () => buildHostSettings(),
     // The menu bar panel's port takes only the events it draws, never sessions or requests.
     portEvents: (webContents) => (trayPanel?.owns(webContents) ? TRAY_HOST_EVENTS : undefined),
@@ -1586,6 +1712,10 @@ async function start(): Promise<void> {
       instances.isExternalLinkAllowed(url)
         ? shell.openExternal(url)
         : Promise.reject(new Error('Blocked external link in private instance mode')),
+    focusWindow: () => {
+      showMainWindow()
+      if (process.platform === 'darwin') app.focus({ steal: true })
+    },
     installMcp: (entries) => installDiscoveredMcp(settings, marketKeys, entries, log),
     mcpBackupKey: () =>
       marketKeys.ensureBackupKey().then(
@@ -1614,7 +1744,7 @@ async function start(): Promise<void> {
       ),
     onFirstStart: (harnesses) => settings.firstStart(harnesses),
     onPluginThemes: () =>
-      void themes.refresh().catch((error: unknown) => {
+      void themes.refresh({ rescan: true }).catch((error: unknown) => {
         log.error('Could not read the themes plugins bring', error)
       }),
     onPluginStateChanged: () => {
@@ -1721,6 +1851,7 @@ async function start(): Promise<void> {
     onReady: () => {
       reconcileSharing?.()
       island.localHostReady()
+      deviceHost.flushDeferredReconcile()
     },
     onDown: () => {
       island.localHostDown()
@@ -1787,6 +1918,16 @@ async function start(): Promise<void> {
         settings,
         desktop: true,
         facts: () => settingsFacts(),
+        beforeChange: async (patch, options) => {
+          const validated = validateSettingsPatch(patch)
+          const merged = mergeSettings(settings.get(), validated, options)
+          await assertSafeScratchSettingsOnDisk(merged, validated, {
+            userDataPath: settings.dataPath,
+          })
+          if (validated.general?.openAtLogin !== undefined) {
+            await applyLoginItemChange(validated.general.openAtLogin, settings)
+          }
+        },
         changed: (patch) => actionLog.info('settings.update', { patch, by: 'agent' }),
       }),
     themeCall: (call) =>
@@ -1794,10 +1935,7 @@ async function start(): Promise<void> {
         themes,
         chosenId: () => settings.get().appearance.colorTheme,
       }),
-    resolveSystemProxy: async (url) => {
-      await systemProxyReady
-      return systemProxySession.resolveProxy(url)
-    },
+    resolveSystemProxy,
     ensureProtocolBridge: async (onProgress) => {
       await nativePluginsReady
       return ensureProtocolBridge(nativePlugins, (progress) => onProgress(progress.percent))
@@ -1887,6 +2025,10 @@ async function start(): Promise<void> {
     deviceName: hostName,
     proxyWarning: () =>
       detectUnsupportedSocksProxyAuth(settings.get().proxy) ? 'socks-proxy-auth' : null,
+    initialSignedOutReason: appState.get().lastSignedOut?.reason ?? null,
+    onSignedOutReasonChanged: (reason) => {
+      appState.update({ lastSignedOut: reason ? { reason, at: Date.now() } : null })
+    },
     locale: currentLocale,
     openBrowser: (url) => shell.openExternal(url),
     bringToFront: () => {
@@ -1906,6 +2048,7 @@ async function start(): Promise<void> {
       sharingKettuChanged?.()
       accountChanged()
       agentHost.pushMarketAccount(marketAccount())
+      teams?.accountsChanged()
     },
     log: accountLog,
   })
@@ -1921,17 +2064,14 @@ async function start(): Promise<void> {
   // What the relay, push and the account's hosts go by: a sign-in with personal cloud allowed.
   const accountInUse = (): boolean => personalCloudOn() && signedIn()
   // Per-entry self-hosted relay access keys, kept encrypted under OS keychain/DPAPI/0600 file.
-  // Config sync must not take unreadable keys for deleted ones.
-  let ownRelayKeysUnreadable = false
-  let ownRelayKeys: Record<string, string> = await loadAccessKeys(
+  const ownRelayKeyStore = await OwnRelayAccessKeysStore.load(
     userDataPath,
     identityCipher,
-  ).catch((error: unknown) => {
-    log.error('The own relay access keys cannot be read', error)
-    ownRelayKeysUnreadable = true
-    return {}
-  })
-  ownRelayKeysRef = () => ownRelayKeys
+    (error: unknown) => {
+      log.error('The own relay access keys cannot be read', error)
+    },
+  )
+  ownRelayKeysRef = () => ownRelayKeyStore.current()
   accountSignedInRef = () => signedIn()
   void refreshOwnRelayCapabilities()
   const relayFeaturesFetch = createInstanceEgressFetch(
@@ -2000,7 +2140,7 @@ async function start(): Promise<void> {
         version: live?.version ?? null,
         rtt: live?.rtt ?? null,
         web: live?.web ?? false,
-        keyEnd: accessKeyEnd(ownRelayKeys[config.id] ?? null),
+        keyEnd: accessKeyEnd(ownRelayKeyStore.current()[config.id] ?? null),
         ...(live?.connection ? { connection: live.connection } : {}),
         ...(features ? { features } : {}),
       }
@@ -2049,10 +2189,12 @@ async function start(): Promise<void> {
     self: {
       name: hostName(),
       systemName: hostname(),
+      ...(remoteHost.hostId ? { hostId: remoteHost.hostId } : {}),
       ...(remoteHost.deviceId ? { deviceId: remoteHost.deviceId } : {}),
       platform: process.platform,
       version: app.getVersion(),
       model: computerModel,
+      features: PERSONAL_AGENT_V1 ? [PERSONAL_AGENT_V1_FEATURE] : [],
     },
     hosts: remoteHost.hosts,
     plainTextKey: remoteHost.plainTextDeviceKey,
@@ -2115,18 +2257,20 @@ async function start(): Promise<void> {
     browserCall: (hostId, call) => void remoteBrowser.call(hostId, call),
     originDecided: (hostId, event) => remoteBrowser.originDecided(hostId, event),
     browserEvent: (hostId, event) => remoteBrowser.browserEvent(hostId, event),
-    attention: (hostId, attention) => {
+    attention: (hostId, sent) => {
       const host = remoteHost.hosts?.find((known) => known.id === hostId)
-      if (!host || typeof attention !== 'object' || attention === null) return
-      if (repeatedNotices.repeated(attention as HostAttention)) return
+      if (!host || typeof sent !== 'object' || sent === null) return
+      if (repeatedNotices.repeated(sent as HostAttention)) return
+      // Another host writes in its own language.
+      const attention = alertText(sent as HostAttention, currentLocale())
       // While the island runs, it shows another host's too in place of a notification.
       island.remoteAttention(hostId, attention)
-      if (island.shows(attention as HostAttention)) {
-        playAttentionSound(attention as HostAttention, settings.get())
+      if (island.shows(attention)) {
+        playAttentionSound(attention, settings.get())
         return
       }
       notifyAttention(
-        attention as HostAttention,
+        attention,
         settings.get(),
         (sessionId, requestId, optionId) =>
           hostSessions.request(hostId, 'permissions.respond', { sessionId, requestId, optionId }),
@@ -2252,7 +2396,7 @@ async function start(): Promise<void> {
             url: entry.url,
             pin: entry.pin,
             enabled: entry.enabled,
-            key: ownRelayKeys[entry.id] ?? null,
+            key: ownRelayKeyStore.current()[entry.id] ?? null,
             features: featuresList[idx] ?? null,
           })),
           webhookRelayId: file.remote.webhookRelayId,
@@ -2305,7 +2449,9 @@ async function start(): Promise<void> {
   }
   /** An id a paired device names, which is this computer's alone: never another host's. */
   const ownArtifact = (id: unknown): unknown => {
-    if (typeof id !== 'string' || !ARTIFACT_ID.test(id)) throw new Error('Not an artifact id')
+    if (typeof id !== 'string' || !ARTIFACT_ID.test(id)) {
+      throw new PortRequestError({ code: 'invalid_params', message: 'Not an artifact id' })
+    }
     return id
   }
   let lastRemoteHostNames: Map<string, string> | null = null
@@ -2338,14 +2484,13 @@ async function start(): Promise<void> {
     relayToken.update()
     configSyncRef?.onOnlinePeersChanged()
   }
-  const readComputerModel = async (): Promise<string> => {
-    const model = await computerModelForRun()
-    if (model !== computerModel) {
-      computerModel = model
-      hostsChanged()
-    }
-    return model
-  }
+  const readComputerModel = (): Promise<string> =>
+    readSystemComputerModel(computerModelForRun, (model) => {
+      if (model !== computerModel) {
+        computerModel = model
+        hostsChanged()
+      }
+    })
   const remoteLog = createLogger('remote-devices')
   const notifyOwnRelaysChanged = (): void => {
     remoteHost.relayChanged()
@@ -2355,16 +2500,12 @@ async function start(): Promise<void> {
     void configSyncRef?.onAccountChanged()
   }
   const ownRelayDeps = () => ({
-    keyOf: (id: string) => ownRelayKeys[id] ?? null,
+    keyOf: (id: string) => ownRelayKeyStore.current()[id] ?? null,
     saveKeyFor: async (id: string, key: string) => {
-      await setAccessKeyFor(userDataPath, identityCipher, id, key)
-      ownRelayKeys = { ...ownRelayKeys, [id]: key }
+      await ownRelayKeyStore.set(id, key)
     },
     deleteKeyFor: async (id: string) => {
-      await deleteAccessKeyFor(userDataPath, identityCipher, id)
-      const next = { ...ownRelayKeys }
-      delete next[id]
-      ownRelayKeys = next
+      await ownRelayKeyStore.delete(id)
     },
     list: () => settings.get().remote.ownRelays,
     add: (entry: Parameters<typeof settings.addOwnRelay>[0]) => settings.addOwnRelay(entry),
@@ -2391,7 +2532,7 @@ async function start(): Promise<void> {
     relay: () => {
       const relayGroups = account.knownRelayGroups()
       return {
-        ...relayComboInit(settings.get().remote, cloudOn(), ownRelayKeys),
+        ...relayComboInit(settings.get().remote, cloudOn(), ownRelayKeyStore.current()),
         ...(relayGroups !== null ? { relayGroups } : {}),
         regions: settings.get().remote.relayRegions,
       }
@@ -2409,11 +2550,11 @@ async function start(): Promise<void> {
         return fallback?.id ?? 'default'
       }
       return useOwnRelay(input, {
-        key: () => ownRelayKeys[resolveTargetId()] ?? primaryOwnRelayKeyOf(settings.get()),
+        key: () =>
+          ownRelayKeyStore.current()[resolveTargetId()] ?? primaryOwnRelayKeyOf(settings.get()),
         saveKey: async (key) => {
           const targetId = resolveTargetId()
-          await setAccessKeyFor(userDataPath, identityCipher, targetId, key)
-          ownRelayKeys = { ...ownRelayKeys, [targetId]: key }
+          await ownRelayKeyStore.set(targetId, key)
         },
         current: () => settings.get().remote.ownRelay,
         apply: (own) => settings.useOwnRelay(own),
@@ -2471,7 +2612,7 @@ async function start(): Promise<void> {
     },
     hostName,
     devices: () => loadStoredDevices(userDataPath, (level, message) => remoteLog[level](message)),
-    direct: () => effectiveDirect(settings.get(), accountInUse(), ownRelayKeys),
+    direct: () => effectiveDirect(settings.get(), accountInUse(), ownRelayKeyStore.current()),
     // 已配对设备默认始终允许使用主机终端，握手继续向旧客户端回报 terminal: true
     terminal: () => true,
     allowUserForwards: () => settings.get().remote.allowUserForwards,
@@ -2622,7 +2763,7 @@ async function start(): Promise<void> {
   const ownRelaySyncConfigs = () =>
     resolveOwnRelaySyncConfigs({
       ownRelays: orderedEnabledOwnRelays(settings.get().remote),
-      accessKeys: ownRelayKeys,
+      accessKeys: ownRelayKeyStore.current(),
       featuresFor: (entry) => ownRelayCaps.peek(entry.url, entry.pin),
       createFetch: createPinnedRelayFetch,
     })
@@ -2659,25 +2800,29 @@ async function start(): Promise<void> {
       marketKeys,
       sshSecrets,
       ownRelayKeys: {
-        read: async () => {
-          if (ownRelayKeysUnreadable) throw new Error('The own relay access keys cannot be read')
-          return { ...ownRelayKeys }
-        },
+        read: () =>
+          ownRelayKeyStore.readForSync((reloaded) => {
+            if (Object.keys(reloaded).length > 0) {
+              remoteHost.relayChanged()
+              remoteHost.directChanged()
+              remoteChanged()
+              agentHost.pushSettings(buildHostSettings())
+              if (orderedEnabledOwnRelays(settings.get().remote).length > 0) {
+                void refreshOwnRelayCapabilities()
+              }
+            }
+          }),
         set: async (id, key) => {
           const normalized = key.trim()
           if (!normalized) return
-          await setAccessKeyFor(userDataPath, identityCipher, id, normalized)
-          ownRelayKeys = { ...ownRelayKeys, [id]: normalized }
+          await ownRelayKeyStore.set(id, normalized)
           notifyOwnRelaysChanged()
           if (orderedEnabledOwnRelays(settings.get().remote).length > 0) {
             void refreshOwnRelayCapabilities()
           }
         },
         delete: async (id) => {
-          await deleteAccessKeyFor(userDataPath, identityCipher, id)
-          const next = { ...ownRelayKeys }
-          delete next[id]
-          ownRelayKeys = next
+          await ownRelayKeyStore.delete(id)
           notifyOwnRelaysChanged()
         },
       },
@@ -2837,6 +2982,10 @@ async function start(): Promise<void> {
         : remoteArtifacts.exportVersion(hostId, id, version, format, sheet, results)
     },
   })
+  const resultFiles = new ResultFiles({
+    artifact: (id, version) => artifacts.sendable(id, version),
+    botFile: (botId, path) => agentHost.botFile(botId, path),
+  })
   await artifacts.install(session.defaultSession)
   renderArtifactFrame = (id, version, frame) => artifacts.renderFramePng(id, version, frame)
   const genUiFrames = new GenUiFrames()
@@ -2904,19 +3053,23 @@ async function start(): Promise<void> {
     requestRestart: (confirmed, resumeAfterUpdate = true, options) =>
       quit?.request('update', confirmed, resumeAfterUpdate, options) ?? false,
     clearUpdateResume: () => clearUpdateResume(userDataPath),
-    waitableSessions: async () => {
-      const result = await agentHost.queryBusy(2000)
+    waitableSessions: async (timeoutMs = 2000) => {
+      const result = await agentHost.queryBusy(timeoutMs)
       return result.ok ? result.items.filter(restartWaitsFor).length : null
     },
-    busyTerminals: async () => {
-      const result = await terminalHost.queryBusy(2000)
+    busyTerminals: async (timeoutMs = 2000) => {
+      const result = await terminalHost.queryBusy(timeoutMs)
       return result.ok ? result.items.length : null
     },
+    confirmationBusyWork: (timeoutMs = 2000) =>
+      quit?.confirmationBusySummary(timeoutMs) ?? Promise.resolve(null),
     requestMove: (options) => quit?.request('move', false, false, options),
     respondUpdateConfirmation: (requestId, action, by) =>
       quit?.respondUpdate(requestId, action, by) ?? false,
     cancelPendingUpdateConfirmation: (requestId, code) =>
       quit?.cancelPendingUpdate(requestId, code) ?? false,
+    clearPendingUpdateConfirmation: (requestId) => quit?.clearPendingUpdate(requestId) ?? false,
+    isInitiatorOnline: (deviceId) => remoteStatus().online.includes(deviceId),
     flushRemoteEvents: () => remoteHost.flushEvents(1500),
     userDataDir: userDataPath,
     beforeCacheCleanup: waitForRunningMarked,
@@ -2962,6 +3115,8 @@ async function start(): Promise<void> {
     settings: () => settings.get(),
     busySessions: (timeoutMs) => agentHost.busy(timeoutMs),
     busyTerminals: (timeoutMs) => terminalHost.busy(timeoutMs),
+    queryBusySessions: (timeoutMs) => agentHost.queryBusy(timeoutMs),
+    queryBusyTerminals: (timeoutMs) => terminalHost.queryBusy(timeoutMs),
     captureUpdateResume: async (timeoutMs) => {
       const sessions = await agentHost.updateResumeSessions(timeoutMs)
       await saveUpdateResume(userDataPath, {
@@ -2976,11 +3131,13 @@ async function start(): Promise<void> {
       clockJump?.stop()
       betaVerificationRef?.stop()
       configSync?.stop()
+      teams?.stop()
       instances.stop()
       account.stop()
       relayToken.stop()
       // Devices hear that Kettu is stopping before their sessions' agent host goes.
       await Promise.all([
+        account.flush(),
         remoteHost.stop().then(() => agentHost.stop()),
         terminalHost.stop(),
         deviceHost.stop(),
@@ -2990,19 +3147,22 @@ async function start(): Promise<void> {
         nativePlugins.dispose(),
       ])
       hostSessions.close()
-      await Promise.all([
-        settings.flush(),
-        windowState.flush(),
-        appState.flush(),
-        updater.flush(),
-        sharing.flush(),
-        marketKeys.flush(),
-        sshAudit.flush(),
-        browserOrigins.flush(),
-        signIns.store.flush(),
-        siteIcons.flush(),
-        flushAppIconSync(),
-      ])
+      await flushBeforeExit(
+        [
+          { name: 'settings', flush: () => settings.flush(EXIT_FLUSH_OPTIONS) },
+          { name: 'window-state', flush: () => windowState.flush(EXIT_FLUSH_OPTIONS) },
+          { name: 'app-state', flush: () => appState.flush(EXIT_FLUSH_OPTIONS) },
+          { name: 'updater', flush: () => updater.flush() },
+          { name: 'sharing', flush: () => sharing.flush(EXIT_FLUSH_OPTIONS) },
+          { name: 'market-keys', flush: () => marketKeys.flush() },
+          { name: 'ssh-audit', flush: () => sshAudit.flush() },
+          { name: 'browser-origins', flush: () => browserOrigins.flush(EXIT_FLUSH_OPTIONS) },
+          { name: 'sign-ins', flush: () => signIns.store.flush(EXIT_FLUSH_OPTIONS) },
+          { name: 'site-icons', flush: () => siteIcons.flush(EXIT_FLUSH_OPTIONS) },
+          { name: 'app-icon', flush: () => flushAppIconSync() },
+        ],
+        log,
+      )
     },
     onBeforeHideWindows: () => windowState.captureAll(),
     onExitCommitted: () => {
@@ -3036,9 +3196,10 @@ async function start(): Promise<void> {
   const quitFlow = quit
   isAppQuitting = () => quitFlow.quitting
   configurePageRecovery({
-    restart: () => quitFlow.restart(() => prepareRelaunch(isDebugRun())),
+    restart: () => quitFlow.restart(() => prepareRelaunch(isDebugRun(), { pageRecovery: true })),
     quit: () => app.quit(),
     quitting: () => quitFlow.quitting,
+    beforeReload: (target) => browserViews.hideWindow(target),
   })
   checkForUpdates = () => void updater.check()
   const agentFolders = new AgentFolders(
@@ -3063,6 +3224,7 @@ async function start(): Promise<void> {
             host: null,
             logDir: logsFolder(),
             crashDir: params.crashDir,
+            sensitiveDumpWindows: params.sensitiveDumpWindows,
             screenshot: params.screenshot
               ? new Uint8Array(Buffer.from(params.screenshot, 'base64'))
               : null,
@@ -3071,6 +3233,7 @@ async function start(): Promise<void> {
           reportsFolder,
         )
       },
+      sensitiveDumpWindows: () => sensitiveDumps.windows(),
       parent: () =>
         mainDiagnostics({ agentHost, terminalHost, launchToInteractiveMs: launchToInteractive() }),
       settings: () => settings.get(),
@@ -3159,6 +3322,7 @@ async function start(): Promise<void> {
       ])
     },
     rebuildSearchIndex: () => agentHost.rebuildSearchIndex(),
+    pruneArchivedBotWork: (options) => agentHost.pruneArchivedBotWork(options),
     log: createLogger('storage-cleanup'),
   })
 
@@ -3350,7 +3514,8 @@ async function start(): Promise<void> {
     island.settingsChanged()
     // The agent host reads `general.sessionTitles`, `general.lightModel`,
     // `general.localizeUpstreamTitles`, `general.sessionTitleConstraints`,
-    // `general.thinkingTranslationModel` and `general.scratchRoot`, which `reachesHost` cannot single out.
+    // `general.thinkingTranslationModel`, `general.scratchRoot`, and
+    // `general.scratchSessionSubdirs`, which `reachesHost` cannot single out.
     if (
       reachesHost(changed) ||
       localeChanged ||
@@ -3416,7 +3581,9 @@ async function start(): Promise<void> {
       computerOverlay.settingsChanged()
     }
     if (changed.has('appearance')) {
-      applyAppIcon(next.appearance.appIcon)
+      applyAppIcon(next.appearance.appIcon, {
+        macSyncAppBundleIcon: next.appearance.macSyncAppBundleIcon,
+      })
       tray.setAppearance(next.appearance)
       applyTheme(next.appearance.theme)
       applyZoom(next.appearance.zoom)
@@ -3427,7 +3594,6 @@ async function start(): Promise<void> {
     }
     if (changed.has('notifications')) setBadgeEnabled(next.notifications.badge)
     if (changed.has('general')) {
-      syncLoginItem(next.general.openAtLogin)
       tray.setVisible(next.general.trayIcon)
     }
     if (changed.has('proxy')) {
@@ -3446,7 +3612,9 @@ async function start(): Promise<void> {
       avatarsProxy = applySessionProxy(avatarsSession)
       releaseNotesProxy = applySessionProxy(releaseNotesSession)
       extensionUpdatesProxy = applySessionProxy(extensionUpdatesSession)
+      nativePluginsProxy = applySessionProxy(nativePluginsSession)
       accountProxy = applySessionProxy(accountSession)
+      marketPublicProxy = applySessionProxy(marketPublicSession)
       // 代理切换后清空旧失败/miss 缓存并中止挂起请求，待新代理生效后立即重试账号头像、登录态刷新与中继凭证。
       avatars.resetRetryState()
       accountAvatars.resetRetryState()
@@ -3491,12 +3659,16 @@ async function start(): Promise<void> {
       agentHost.pushSettings(buildHostSettings())
     }
   }
+  // Shows the teams saved here right away, then asks their servers.
+  teams?.accountsChanged()
 
   registerIpcHandlers({
     pluginProfiles,
+    resolveSystemProxy,
     settings,
     account,
     instances,
+    ...(teams ? { teams } : {}),
     accountBase,
     accountFetch,
     agentFolders,
@@ -3505,6 +3677,7 @@ async function start(): Promise<void> {
     enterThemeSafeMode,
     exitThemeSafeMode,
     powerState: readPowerState,
+    keyringLocked: () => keyringLocked,
     avatars,
     agentHost,
     terminalHost,
@@ -3517,6 +3690,7 @@ async function start(): Promise<void> {
       sender.once('destroyed', () => port1.close())
     },
     artifacts,
+    resultFiles,
     genUiFrames,
     browserViews,
     externalBrowser,
@@ -3656,13 +3830,9 @@ async function start(): Promise<void> {
   })
 
   app.on('browser-window-created', (_, window) => {
-    // 跳过离屏缩略图窗口、Computer use 悬浮覆盖层及后台内置浏览器隐藏宿主窗口
-    if (
-      window.webContents.isOffscreen() ||
-      isOverlayWindow(window) ||
-      isHiddenBrowserHostWindow(window) ||
-      isDevToolsWindow(window)
-    ) {
+    // Skip offscreen windows, the menu bar tray panel, computer-use overlays, hidden browser hosts,
+    // and detached DevTools windows.
+    if (isAuxiliaryWindow(window)) {
       return
     }
     // 真实主窗口打开后，将后台隐藏宿主窗口中存活的内置浏览器视图平滑迁回可见窗口
@@ -3788,6 +3958,7 @@ async function start(): Promise<void> {
     account.retryAvatar()
     relayToken.resume()
     remoteHost.resume()
+    externalBrowser.probeExtensionsOnResume()
   }
   clockJump = watchClockJump((jumpMs) => {
     log.info(`Wall clock jumped forward by ${Math.round(jumpMs / 1000)}s; resuming connections`)

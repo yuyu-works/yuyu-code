@@ -3,6 +3,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
@@ -36,8 +37,8 @@ import {
   NEW_SESSION_LISTS,
   NEW_SESSION_WORKSPACES,
   normalizeNewSessionWorkspace,
-  normalizeSessionTitleConstraints,
   RUNNING_SENDS,
+  SIDEBAR_BOTS_MODES,
   SIDEBAR_PINS_MODES,
   THOUGHT_EXPAND_MODES,
   ZOOM_LEVELS,
@@ -45,12 +46,14 @@ import {
   type CustomProxyUrlIssue,
   type LightModel,
   type SettingsFile,
+  type SidebarBotsMode,
   type SidebarPinsMode,
   type ThinkingTranslationModel,
   type ZoomStep,
 } from '@shared/settings'
 import type { AgentOptions, AgentStatus, LightAgent } from '@shared/agent-host'
-import type { ProxyTestResult } from '@shared/ipc'
+import { ProxyTestRow } from './proxy-test-row'
+import type { LoginItemStatus, ProxyTestResult } from '@shared/ipc'
 import type { AgentId } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -92,6 +95,7 @@ import { basename } from '@renderer/lib/format'
 import { formatShortcut, isMac, isWeb } from '@renderer/lib/platform'
 import { useAppInfo } from '@renderer/lib/use-app-info'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
+import { menuAgents as startMenuAgents } from '@renderer/features/session/new-session/start-options'
 import { agentKey, optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { agentName, menuAgents, usableAgents } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -121,7 +125,6 @@ import { browserDevice } from '@renderer/web/device-name'
 import { browserNotifications, notificationsProblem } from '@renderer/web/notifications'
 import { pushProblem } from '@renderer/web/push'
 import {
-  CONFIRM,
   ControlError,
   CopyAction,
   DangerButton,
@@ -139,13 +142,20 @@ import {
 } from './controls'
 import type { AllowedSite } from './allowed-sites'
 import { LanguageFlag } from './language-flag'
+import { resolveDefaultAgentSettingState } from '@shared/agent-availability'
 import { harnessOf } from '@shared/agents'
 import { supportsModelProviders, type AgentProvidersConfig } from '@shared/agent-providers'
 import type { ModelProvider } from '@shared/providers'
 import { useAgentProvidersStore, useHostModelProviders } from '@renderer/stores/agent-providers'
 import { modelGroups, modelName, pinnedValue } from './model-picker-options'
+import {
+  parseAutoFixMaxFailures,
+  resolveAutoFixMaxFailuresCommit,
+  resolveSessionTitleConstraintsCommit,
+} from '@shared/settings-draft-input'
 import { BlockLine, GroupNote, ItemLine, Notice, PendingItemRow, RowLine, Thing } from './rows'
 import { useApply } from './use-apply'
+import { useBlurCommitDraft } from './use-blur-commit-draft'
 
 /** The settings of the host the section shows, this computer's own keys among them. */
 const useSettings = () => useHostScope().useSettingsStore((s) => s.settings)
@@ -181,41 +191,76 @@ export function Language() {
   )
 }
 
-export function DefaultAgent() {
+export function DefaultAgent({ text }: { text: ReactNode }) {
   const { t } = useTranslation('settings')
   const { hostId, useAgentsStore: useScopedAgentsStore } = useHostScope()
-  const value = useSettings().general.defaultAgent
+  const settings = useSettings()
+  const value = settings.general.defaultAgent
+  const disabledAgents = settings.disabledAgents
+  const agentsLoaded = useScopedAgentsStore((s) => s.loaded)
   // The fake agent is a development tool, not a choice for everyday use.
-  const agents = useScopedAgentsStore(
+  const registeredAgents = useScopedAgentsStore(
     useShallow((s) => usableAgents(s.order, s.byId).filter((a) => a.id !== 'fake-agent')),
+  )
+  const startableAgents = useMemo(
+    () => startMenuAgents(registeredAgents).filter((a) => a.id !== 'fake-agent'),
+    [registeredAgents],
+  )
+  const state = useMemo(
+    () =>
+      resolveDefaultAgentSettingState({
+        defaultAgent: value,
+        disabledAgents,
+        registeredAgents,
+        startableAgents,
+      }),
+    [value, disabledAgents, registeredAgents, startableAgents],
   )
   const [apply, error] = useApply()
   const options = [
     { value: 'ask', label: t('general.defaultAgent.askEachTime') },
-    ...agents.map((agent) => {
-      const reason = harnessReason(agent)
-      const off = agent.disabled === true
-      return {
-        value: agent.id as string,
-        label: agent.name,
-        icon: <AgentMark agent={agent.id} hostId={hostId} className="size-4" />,
-        disabled: !!reason || off,
-        hint: reason ? shortLabel(reason) : off ? t('agents.turnedOff') : undefined,
-      }
-    }),
+    ...state.options.map((agent) => ({
+      value: agent.id as string,
+      label: agent.name,
+      icon: <AgentMark agent={agent.id} hostId={hostId} className="size-4" />,
+    })),
   ]
+  const configuredReason = state.configuredAgent ? harnessReason(state.configuredAgent) : null
+  const selected =
+    value !== null && (state.triggerKind === 'disabled' || state.triggerKind === 'unavailable')
+      ? {
+          label: state.configuredAgent?.name ?? agentName(value, hostId),
+          icon: <AgentMark agent={value} hostId={hostId} className="size-4" />,
+          meta:
+            state.triggerKind === 'disabled'
+              ? t('agents.turnedOff')
+              : configuredReason
+                ? shortLabel(configuredReason)
+                : undefined,
+        }
+      : undefined
+  const disabledNote =
+    state.triggerKind === 'disabled' && agentsLoaded
+      ? state.fallbackAgent
+        ? t('general.defaultAgent.disabledFallback', { fallback: state.fallbackAgent.name })
+        : t('general.defaultAgent.disabledNoFallback')
+      : null
   return (
     <>
-      <ControlError error={error} />
-      <SettingSelect
-        label={t('general.defaultAgent.name')}
-        value={value ?? 'ask'}
-        options={options}
-        onChange={(v) => {
-          apply({ general: { defaultAgent: v === 'ask' ? null : (v as AgentId) } })
-          if (hostId !== null) resetNewSessionDefaultAgent(hostId)
-        }}
-      />
+      <BlockLine text={text}>
+        <ControlError error={error} />
+        <SettingSelect
+          label={t('general.defaultAgent.name')}
+          value={value ?? 'ask'}
+          options={options}
+          selected={selected}
+          onChange={(v) => {
+            apply({ general: { defaultAgent: v === 'ask' ? null : (v as AgentId) } })
+            if (hostId !== null) resetNewSessionDefaultAgent(hostId)
+          }}
+        />
+      </BlockLine>
+      {disabledNote && <p className="k-block-note">{disabledNote}</p>}
     </>
   )
 }
@@ -603,47 +648,25 @@ export function SessionTitleConstraintsField({ text, label }: { text: ReactNode;
   const stored =
     useSettings().general.sessionTitleConstraints ??
     DEFAULT_SETTINGS.general.sessionTitleConstraints
-  const [draft, setDraft] = useState<string | null>(null)
-  const cancelled = useRef(false)
   const [apply, error] = useApply()
-  const commit = (): void => {
-    if (cancelled.current) {
-      cancelled.current = false
-      setDraft(null)
-      return
-    }
-    if (draft === null) return
-    const next = normalizeSessionTitleConstraints(draft)
-    setDraft(null)
-    if (next !== stored) apply({ general: { sessionTitleConstraints: next } })
-  }
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
-    if (isComposing(event)) return
-    if (event.key === 'Enter') event.currentTarget.blur()
-    else if (event.key === 'Escape') {
-      event.stopPropagation()
-      cancelled.current = true
-      setDraft(null)
-      event.currentTarget.blur()
-    }
-  }
+  const { inputProps } = useBlurCommitDraft({
+    value: stored,
+    onCommit: (currentDraft) => {
+      const resolved = resolveSessionTitleConstraintsCommit(currentDraft, stored)
+      if (resolved.changed) apply({ general: { sessionTitleConstraints: resolved.value } })
+      return resolved.outcome
+    },
+  })
   return (
     <>
       <BlockLine text={text}>{error && <ControlError error={error} />}</BlockLine>
       <SetInput
         aria-label={label}
-        value={draft ?? stored}
         placeholder={t('general.sessionTitleConstraints.placeholder')}
         maxLength={MAX_SESSION_TITLE_CONSTRAINTS_CHARS}
         autoComplete="off"
         className="k-input--full"
-        onFocus={() => {
-          cancelled.current = false
-          setDraft(stored)
-        }}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={commit}
-        onKeyDown={onKeyDown}
+        {...inputProps}
       />
     </>
   )
@@ -932,18 +955,55 @@ export function AutoCollapseAfterTurn({ label }: { label: string }) {
   )
 }
 
-export function OpenAtLogin({ label, disabled }: { label: string; disabled: boolean }) {
-  const checked = useSettings().general.openAtLogin
-  const [apply, error] = useApply()
+export function OpenAtLogin({
+  text,
+  label,
+  status,
+  onRefresh,
+}: {
+  text: ReactNode
+  label: string
+  status: LoginItemStatus | null
+  onRefresh: () => Promise<LoginItemStatus | null>
+}) {
+  const { useSettingsStore } = useHostScope()
+  const saved = useSettings().general.openAtLogin
+  const [error, setError] = useState<string | null>(null)
+  const [pending, setPending] = useState(false)
+
+  // Reflect the real operating-system state whenever it is readable.
+  const checked = status?.available && status.enabled !== null ? status.enabled : saved
+  const shownError = status?.error ?? error
+
+  const toggle = async (next: boolean) => {
+    setPending(true)
+    setError(null)
+    try {
+      await useSettingsStore.getState().update({ general: { openAtLogin: next } })
+      await onRefresh()
+    } catch (e: unknown) {
+      const refreshed = await onRefresh()
+      setError(refreshed?.error ? null : errorMessage(e))
+    } finally {
+      setPending(false)
+    }
+  }
+
   return (
     <>
-      <ControlError error={error} />
-      <SettingSwitch
-        label={label}
-        checked={checked}
-        disabled={disabled}
-        onChange={(v) => apply({ general: { openAtLogin: v } })}
-      />
+      <RowLine text={text}>
+        <SettingSwitch
+          label={label}
+          checked={checked}
+          disabled={!status?.available || pending}
+          onChange={(v) => void toggle(v)}
+        />
+      </RowLine>
+      {shownError && (
+        <p role="alert" className="k-row-note k-error" data-wrap="">
+          {shownError}
+        </p>
+      )}
     </>
   )
 }
@@ -1463,6 +1523,27 @@ export function AgentInstallLocation({ text }: { text: ReactNode }) {
   )
 }
 
+export function SidebarBots({ label }: { label: string }) {
+  const { t } = useTranslation('settings')
+  const value = useSettings().appearance.sidebarBots
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <Segmented<SidebarBotsMode>
+        label={label}
+        size="md"
+        value={value}
+        options={SIDEBAR_BOTS_MODES.map((mode) => ({
+          value: mode,
+          label: t(`appearance.sidebarBots.${mode}`),
+        }))}
+        onChange={(next) => apply({ appearance: { sidebarBots: next } })}
+      />
+    </>
+  )
+}
+
 // ---- Terminal
 
 export function ShellPicker() {
@@ -1716,43 +1797,21 @@ export function WorktreeLocation() {
   )
 }
 
-function parseAutoFixMaxFailures(text: string): number | null {
-  const trimmed = text.trim()
-  if (!/^\d+$/.test(trimmed)) return null
-  const value = Number(trimmed)
-  return Number.isInteger(value) && value >= AUTOFIX_FAILURES_MIN && value <= AUTOFIX_FAILURES_MAX
-    ? value
-    : null
-}
-
 /** Default consecutive PR AutoFix failure threshold before halting. */
 export function AutoFixMaxFailures() {
   const { t } = useTranslation('settings')
   const value = useSettings().git.autoFixMaxFailures
-  const [draft, setDraft] = useState<string | null>(null)
   const [apply, error] = useApply()
   const shown = String(value)
+  const { draft, inputProps } = useBlurCommitDraft({
+    value: shown,
+    onCommit: (currentDraft) => {
+      const resolved = resolveAutoFixMaxFailuresCommit(currentDraft, value)
+      if (resolved.changed) apply({ git: { autoFixMaxFailures: resolved.value } })
+      return resolved.outcome
+    },
+  })
   const invalid = draft !== null && draft.trim() !== '' && parseAutoFixMaxFailures(draft) === null
-
-  const commit = (): void => {
-    if (draft === null) return
-    const next = parseAutoFixMaxFailures(draft)
-    if (draft.trim() !== '' && next === null) return
-    setDraft(null)
-    if (next !== null && next !== value) {
-      apply({ git: { autoFixMaxFailures: next } })
-    }
-  }
-
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return
-    if (event.key === 'Enter') event.currentTarget.blur()
-    else if (event.key === 'Escape') {
-      event.stopPropagation()
-      setDraft(null)
-      event.currentTarget.blur()
-    }
-  }
 
   return (
     <>
@@ -1769,16 +1828,12 @@ export function AutoFixMaxFailures() {
       <SetInput
         aria-label={t('git.autoFixMaxFailures.name')}
         aria-invalid={invalid || undefined}
-        value={draft ?? shown}
         inputMode="numeric"
         maxLength={2}
         spellCheck={false}
         autoComplete="off"
         className="k-input--short"
-        onFocus={() => setDraft((current) => current ?? shown)}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={commit}
-        onKeyDown={onKeyDown}
+        {...inputProps}
       />
     </>
   )
@@ -2171,6 +2226,13 @@ export function Proxy({ label }: { label: ReactNode }) {
               />
             </div>
           )}
+          {!localDesktop && (
+            <ProxyTestRow
+              url={url}
+              disabled={!url.trim() || invalid}
+              resetKey={`custom:${url.trim()}`}
+            />
+          )}
           {/* Mounted while the fields show, so a screen reader hears each change of its text. */}
           <p id={noteId} role="status" className="k-subnote" data-invalid={invalid || undefined}>
             {note && t(note)}
@@ -2206,6 +2268,11 @@ export function Proxy({ label }: { label: ReactNode }) {
             />
           )}
         </p>
+      )}
+      {!custom && (
+        <div className="k-subrows">
+          <ProxyTestRow resetKey="environment" />
+        </div>
       )}
     </>
   )
@@ -2403,7 +2470,7 @@ export function ScratchRootLocation({ text }: { text: ReactNode }) {
 
   const reset = () => {
     setPickError(null)
-    apply({ general: { scratchRoot: null } })
+    apply({ general: { scratchRoot: null, scratchSessionSubdirs: true } })
   }
 
   const shownError = error ?? pickError
@@ -2428,6 +2495,38 @@ export function ScratchRootLocation({ text }: { text: ReactNode }) {
       {shownError && (
         <p role="alert" className="k-row-note k-error" data-wrap="">
           {shownError}
+        </p>
+      )}
+    </>
+  )
+}
+
+/**
+ * Toggle for whether new no-project sessions under a custom scratch root create isolated
+ * `scratch-*` subfolders or share the selected folder directly.
+ */
+export function ScratchSessionSubdirs({ text }: { text: ReactNode }) {
+  const { t } = useTranslation('settings')
+  const enabled = useSettings().general.scratchSessionSubdirs
+  const [apply, error] = useApply()
+
+  return (
+    <>
+      <RowLine text={text}>
+        <SettingSwitch
+          label={t('advanced.scratchSessionSubdirs.name')}
+          checked={enabled}
+          onChange={(value) => apply({ general: { scratchSessionSubdirs: value } })}
+        />
+      </RowLine>
+      {!enabled && (
+        <p role="note" className="k-row-note" data-wrap="">
+          {t('advanced.scratchSessionSubdirs.directWarning')}
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="k-row-note k-error" data-wrap="">
+          {error}
         </p>
       )}
     </>
@@ -2486,7 +2585,7 @@ export function ClearBrowsingData() {
         {t('browser.clearData.button')}
       </SetButton>
       <AlertDialog open={open} onOpenChange={setOpen}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('browser.clearData.dialogTitle')}</AlertDialogTitle>
             <AlertDialogDescription>
@@ -2680,7 +2779,7 @@ export function RemoveAll() {
         {t('advanced.removeSessions.button')}
       </DangerButton>
       <AlertDialog open={open} onOpenChange={setOpen}>
-        <AlertDialogContent className={CONFIRM}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {t('advanced.removeSessions.dialogTitle', { count: dialogCount })}
@@ -2698,7 +2797,7 @@ export function RemoveAll() {
                 setOpen(false)
               }}
             >
-              {t('advanced.removeSessions.confirm')}
+              {t('advanced.removeSessions.confirm', { count: dialogCount })}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

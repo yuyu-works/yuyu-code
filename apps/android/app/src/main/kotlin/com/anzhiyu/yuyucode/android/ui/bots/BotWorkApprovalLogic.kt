@@ -30,6 +30,8 @@ internal data class BotWorkApprovalItem(
     val sourceKind: BotRequestSourceKind? = null,
     val sourceLabel: String? = null,
     val summary: String? = null,
+    /** The work a restart interrupted, to resume by this id; it has no card left to answer. */
+    val interruptedRequestId: String? = null,
 )
 
 /**
@@ -48,6 +50,12 @@ internal fun isBotRequestAwaitingApproval(request: BotRequest): Boolean {
     if (request.archivedAt != null) return false
     if (request.status == BotRequestStatus.WaitingUser) return true
     return request.status == BotRequestStatus.ApprovalTimeout && !request.escalatedEntryId.isNullOrBlank()
+}
+
+/** Whether another Bot's chat asks for this job, as the assistant's does for what it hands out. It is answered there. */
+internal fun isAskedInAnotherBotsChat(request: BotRequest, bots: List<BotView>): Boolean {
+    val chat = request.escalatedSessionId?.takeIf { it.isNotBlank() } ?: return false
+    return bots.any { it.id != request.botId && it.chatForSessionId(chat) != null }
 }
 
 /**
@@ -259,7 +267,7 @@ internal fun resolveEscalatedWorkRequest(
     escalatedRequests: List<ThreadRequest.BotWorkRequest>,
     totalApprovalCount: Int = 1,
 ): ThreadRequest.BotWorkRequest? {
-    if (escalatedRequests.isEmpty()) return null
+    if (escalatedRequests.isEmpty() || item.interruptedRequestId != null) return null
     item.escalatedEntryId?.takeIf { it.isNotBlank() }?.let { entryId ->
         escalatedRequests.firstOrNull { it.entry.id == entryId }?.let { return it }
     }
@@ -294,6 +302,9 @@ internal sealed class BotWorkDockMode {
     data class RetryInMainChat(val error: String?) : BotWorkDockMode()
 
     data object Offline : BotWorkDockMode()
+
+    /** A restart interrupted the work, so there is nothing to answer: it goes on when the user resumes it. */
+    data class Interrupted(val requestId: String) : BotWorkDockMode()
 }
 
 /** 根据在线状态、当前所在对话与主对话升级请求同步状态，决策 `BotWorkApprovalDock` 的交互模式。 */
@@ -304,8 +315,10 @@ internal fun resolveBotWorkDockMode(
     matchedRequest: ThreadRequest.BotWorkRequest?,
     isLoading: Boolean,
     fetchError: String?,
+    interruptedRequestId: String? = null,
 ): BotWorkDockMode {
     if (!isOnline) return BotWorkDockMode.Offline
+    if (interruptedRequestId != null) return BotWorkDockMode.Interrupted(interruptedRequestId)
     val botMainSessionId = bot.mainSessionId?.takeIf { it.isNotBlank() }
     val mainChatId = resolveBotMainChatId(bot)
     if (matchedRequest != null && botMainSessionId != null) {
@@ -325,8 +338,10 @@ internal fun resolveBotWorkDockMode(
 internal fun syntheticBotWorkToolEntry(entry: BotWorkRequestEntry): ToolEntry = ToolEntry(
     id = entry.id,
     title = entry.toolTitle.ifBlank { entry.workSessionTitle },
+    titleTemplate = entry.toolTitleTemplate,
     toolKind = entry.toolKind,
     status = if (entry.waits) ToolEntry.Status.PENDING else ToolEntry.Status.COMPLETED,
+    content = entry.content,
     locations = entry.locations,
     rawInput = entry.rawInput,
     description = entry.reason,

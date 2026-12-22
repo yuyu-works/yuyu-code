@@ -320,6 +320,13 @@ struct HandoffResultCard: View {
     handoff.result?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
   }
 
+  /// The job, where it was cancelled or expired.
+  private var ended: BotRoutingReceiptCard.JobPresentation? {
+    guard failed else { return nil }
+    let job = BotRoutingReceiptCard.JobPresentation(result: handoff, model: model)
+    return job.endedEarly ? job : nil
+  }
+
   private var tookLabel: String? {
     guard handoff.tookMs >= 1000 else { return nil }
     return String(localized: "took \(Elapsed.text(handoff.tookMs / 1000))")
@@ -327,6 +334,10 @@ struct HandoffResultCard: View {
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+    let ended = ended
+    let words =
+      ended.map { BotDeliverableCard.words(handoff.result, failure: $0.failure) }
+      ?? (summary: resultText, failure: nil)
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 8) {
         BotAvatarView(
@@ -337,9 +348,15 @@ struct HandoffResultCard: View {
             Text(verbatim: handoff.name)
               .threadFont(13.5, .semibold, relativeTo: .footnote)
               .foregroundStyle(Palette.ink)
-            Text(failed ? "could not finish" : "handed back")
-              .threadFont(13, relativeTo: .footnote)
-              .foregroundStyle(failed ? Palette.dangerStrong : Palette.ink2)
+            if let state = ended?.stateWords {
+              Text(verbatim: state)
+                .threadFont(13, relativeTo: .footnote)
+                .foregroundStyle(Palette.ink3)
+            } else {
+              Text(failed ? "could not finish" : "handed back")
+                .threadFont(13, relativeTo: .footnote)
+                .foregroundStyle(failed ? Palette.dangerStrong : Palette.ink2)
+            }
             if let tookLabel {
               Text(verbatim: "· \(tookLabel)")
                 .threadFont(12, relativeTo: .caption)
@@ -356,11 +373,18 @@ struct HandoffResultCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
       }
 
-      if let resultText {
-        MarkdownText(markdown: resultText, font: .system(size: 14.5), projectPath: model.folder, selectsText: false)
+      if let reason = words.failure {
+        Text(verbatim: reason)
+          .threadFont(13, relativeTo: .footnote)
+          .foregroundStyle(Palette.ink2)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+
+      if let summary = words.summary {
+        MarkdownText(markdown: summary, font: .system(size: 14.5), projectPath: model.folder, selectsText: false)
           .foregroundStyle(Palette.prose)
           .fixedSize(horizontal: false, vertical: true)
-      } else {
+      } else if ended == nil {
         Text("It left no result.")
           .threadFont(13, relativeTo: .footnote)
           .foregroundStyle(Palette.ink3)
@@ -401,7 +425,10 @@ struct HandoffResultCard: View {
     .padding(12)
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(Palette.subtle, in: shape)
-    .overlay(shape.strokeBorder(failed ? Palette.dangerStrong.opacity(0.35) : Palette.lineSubtle, lineWidth: 0.5))
+    .overlay(
+      shape.strokeBorder(
+        failed && ended == nil ? Palette.dangerStrong.opacity(0.35) : Palette.lineSubtle, lineWidth: 0.5)
+    )
     .accessibilityElement(children: .contain)
   }
 }

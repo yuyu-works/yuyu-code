@@ -17,8 +17,10 @@ import {
   botAvatarDrawnSet,
   botAvatarTileBg,
   botAvatarTileFg,
+  botPackPicture,
   botStatusToFigureState,
   botTurnDotChaseOpacity,
+  isPictureAvatar,
   resolveBotAvatarPreset,
 } from '@yuyu/kit';
 import type {
@@ -739,6 +741,13 @@ export struct BotAvatarView {
     return this.avatar.palette ?? 'fox';
   }
 
+  /** The color behind it. A picture that fills its tile gets the plain one. */
+  private tilePalette(): BotAvatarPalette {
+    const plain = this.avatar.kind === 'image' ||
+      (this.avatar.kind === 'pack' && this.avatar.pack?.mode !== 'tinted');
+    return plain ? 'slate' : this.paletteKey();
+  }
+
   private initials(): string {
     const raw = (this.avatar.kind === 'monogram' ? (this.avatar.text ?? '') : '').trim();
     if (raw.length > 0) return raw.slice(0, 2).toUpperCase();
@@ -756,6 +765,10 @@ export struct BotAvatarView {
       return fb;
     }
     if (this.botHostId.trim().length > 0 && this.botId.trim().length > 0) {
+      if (this.avatar.kind === 'pack') {
+        return botAvatarImageStore.resolvePack(this.botHostId, this.botId,
+          botPackPicture(this.avatar, this.status), this.avatar.file ?? '', this.botUpdatedAt);
+      }
       return botAvatarImageStore.resolve(this.botHostId, this.botId, this.avatar.file ?? '', this.botUpdatedAt);
     }
     if (this.customImageUrl.trim().length > 0) {
@@ -766,13 +779,13 @@ export struct BotAvatarView {
   }
 
   private readyCustomImage(): image.PixelMap | undefined {
-    if (this.avatar.kind !== 'image') return undefined;
+    if (!isPictureAvatar(this.avatar)) return undefined;
     const display = this.resolvedCustomDisplay();
     return display.kind === 'ready' ? display.image : undefined;
   }
 
   private showCustomFallback(): boolean {
-    if (this.avatar.kind !== 'image') return false;
+    if (!isPictureAvatar(this.avatar)) return false;
     return this.resolvedCustomDisplay().kind === 'fallback';
   }
 
@@ -803,7 +816,7 @@ export struct BotAvatarView {
   build() {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Stack({ alignContent: Alignment.Center }) {
-        if (this.avatar.kind === 'image') {
+        if (isPictureAvatar(this.avatar)) {
           if (this.readyCustomImage() !== undefined) {
             Image(this.readyCustomImage()!)
               .syncLoad(true)
@@ -856,7 +869,7 @@ export struct BotAvatarView {
       .height(this.avatarSize)
       .borderRadius(this.radius())
       .clip(true)
-      .backgroundColor(botAvatarTileBg(this.avatar.kind === 'image' ? 'slate' : this.paletteKey(), this.isDark))
+      .backgroundColor(botAvatarTileBg(this.tilePalette(), this.isDark))
       .border({ width: 0.5, color: this.palette.line })
       // A paused character fades and sleeps on its own.
       .opacity(this.status === 'paused' && !this.isPreset() ? 0.55 : 1)

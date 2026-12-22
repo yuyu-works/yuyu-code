@@ -1,6 +1,8 @@
 import type {
   ArtifactSummary,
   BotGrantLevel,
+  BotWorkBackup,
+  BotWorkFailureState,
   BoundModelProvider,
   CarriedContentRef,
   ContentRefItem,
@@ -11,6 +13,7 @@ import type {
   HostSignal,
   HostSummary,
   MediaItem,
+  NoticeCardActions,
   OpenRequest,
   OutlineEntry,
   QuestionAnswer,
@@ -23,10 +26,17 @@ import type {
   SessionViewer,
   SwarmActivityCounts,
   SwarmPendingApproval,
+  SwitchAgentBasic,
+  SwitchAgentCandidate,
+  SwitchAgentChoices,
+  SwitchAgentStartOptions,
   ThreadEntry,
+  WorktreeGoneBarState,
 } from '@yuyu/kit';
 import {
   botChatForSessionId,
+  botJobEntryId,
+  botJobResultEntryId,
   buildMediaViewerList,
   canonicalMediaFileKey,
   classifyLocalFileLink,
@@ -39,14 +49,25 @@ import {
   extractMediaReferencesFromMarkdown,
   filterSessionDockRequests,
   findInLoadedEntries,
+  goneWorktreeHidesComposer,
+  hasRetryableFailureForSwitch,
   isBooleanOption,
   isBotWorkHostRestrictedRequest,
+  isRetryBlockedByLegacyPausedQueue,
+  isWorktreeGone,
   mediaBlobSourceKey,
   mediaCarriedSourceKey,
   mediaFileSourceKey,
   needsRewindConfirmation,
   rawSessionIdOf,
+  resolveBackupRetryExecution,
+  resolveBotWorkFailure,
+  resolveNoticeCardActionsMap,
+  resolvePlainRetryExecution,
   resolveSessionProviderModelLabel,
+  resolveSwitchAgentExecution,
+  resolveSwitchAgentTargets,
+  resolveWorktreeGoneBarState,
   sanitizeOutlineEntries,
   sessionContinuesAtOf,
   waitingOpenRequests,
@@ -56,9 +77,26 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import type { AttachmentSource } from '../state/AttachmentPicker';
 import { ATTACHMENT_COUNT } from '../state/AttachmentDraft';
 import type { AppStore } from '../state/AppStore';
+import { ThreadPlace } from '../state/ThreadPlace';
 import { usageLimitsBarName } from '../state/UsageLimitsFormat';
-import { usageLimitsForAgent, usageLimitsHolding, usageLimitsTightest } from '../state/UsageLimitsModel';
 import type { UsageLimitsCardWindow, UsageLimitsWindow } from '../state/UsageLimitsModel';
+import { resolveLimitBackupAccount } from '../state/LimitBackupAccount';
+import type { LimitBackupAccount } from '../state/LimitBackupAccount';
+import {
+  isBackupAccountAvailable,
+  resolveComposerTightestLimit,
+  resolveSessionLimitNotice,
+} from '../state/SessionLimitRecovery';
+import type { ResolvedSessionLimitNotice } from '../state/SessionLimitRecovery';
+import type { LiveAgent, LiveAgentStatus } from '../state/LiveSessions';
+import type { AgentStartOptions } from '../state/BotProtocol';
+import {
+  botWorkStartFailedTitleText,
+  legacyPausedQueueRetryBlockedText,
+  noticeContinuePromptText,
+  noticeRetryWithBackupText,
+  noticeSwitchAgentText,
+} from '../yuyu/YuyuSessionRecoveryText';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
@@ -77,10 +115,15 @@ import { ContextSheet } from '../components/ContextSheet';
 import { DecisionCompareSheet } from '../components/DecisionCards';
 import { EditFromHereSheet } from '../components/EditFromHereSheet';
 import { YuyuIcon } from '../components/YuyuIcon';
-import { agentAccountLabel, reachedPlanLimitForSession } from '../components/LimitReachedNotice';
+import { agentAccountLabel } from '../components/LimitReachedNotice';
+import { NoticeCard } from '../components/NoticeCard';
+import { SwitchAgentRetrySheet } from '../components/SwitchAgentRetrySheet';
+import { WorktreeGoneBar, WorktreeGoneNote } from '../components/WorktreeGoneBar';
 import { flattenPluginSources } from '../components/MentionList';
 import type { PluginMentionGroupResult } from '../components/MentionList';
 import { OutlineScrubber } from '../components/OutlineScrubber';
+import { BotJobSheet } from '../components/PersonalAgentSheets';
+import type { BotJobSheetRequest } from '../components/PersonalAgentSheets';
 import { TurnDots } from '../components/TurnDots';
 import { RoutineRunBanner } from './RoutinePage';
 import { ComposerMenuLayer } from '../components/NewSessionComposer';
@@ -141,7 +184,8 @@ type ActiveSheetKind =
   | 'branches'
   | 'export'
   | 'delegate'
-  | 'codexSignIn';
+  | 'codexSignIn'
+  | 'switchAgent';
 
 @Component
 export struct SessionDetailPage {
@@ -149,6 +193,8 @@ export struct SessionDetailPage {
   @ObjectLink store: AppStore;
   @Prop @Watch('resetScroll') sessionId: string;
   @Prop @Watch('searchChanged') searchEntryId: string = '';
+  /** The finished request whose result the chat was opened for, as from its notification. */
+  @Prop @Watch('revealJob') revealRequestId: string = '';
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop splitDetail: boolean = false;
@@ -197,6 +243,10 @@ export struct SessionDetailPage {
   @State viewingArtifactPlace: string = '';
   @State viewingArtifactInTrash: boolean = false;
   @State viewingArtifactOpenLatest: boolean = false;
+  @State jobSheet: BotJobSheetRequest | null = null;
+  @State jobSheetOpen: boolean = false;
+  /** The entry the chat was just scrolled to for the user, while its card is outlined. */
+  @State flashEntryId: string = '';
   @State toastMessage: string = '';
   @State seenChangesKey: string = '';
   @State seenArtifactsCount: number = -1;
@@ -215,12 +265,15 @@ export struct SessionDetailPage {
   @State compareDecision: DecisionEntry | null = null;
   @State compareInitialOptionId: string = '';
   @State continueCancelledLocally: boolean = false;
+  @State switchAgentSource: 'notice_card' | 'limit_card' | 'startup_card' = 'limit_card';
+  @State noticeActionBusy: boolean = false;
   @State private pendingRev: number = 0;
 
   private pending: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingRev++;
   });
   private scroller: Scroller = new Scroller();
+  private place: ThreadPlace = new ThreadPlace();
   private scrollTimer: number = -1;
   private searchTimer: number = -1;
   private findTimer: number = -1;
@@ -232,6 +285,11 @@ export struct SessionDetailPage {
   private searchDeadline: number = 0;
   private searchPages: number = 0;
   private searchBefore: number = Number.POSITIVE_INFINITY;
+  private revealEntryId: string = '';
+  private revealTimer: number = -1;
+  private revealDeadline: number = 0;
+  private receiptShown: boolean = false;
+  private flashTimer: number = -1;
   private contentHeight: number = 0;
   private watchedGitHost: string = '';
   private watchedGitFolder: string = '';
@@ -250,6 +308,8 @@ export struct SessionDetailPage {
   onOpenTaskDocument?: (hostId: string, artifactId: string, version: number, title: string) => void;
   onOpenMcpServer?: (hostId: string, serverId: string) => void;
   onManageMcp?: (hostId: string) => void;
+  onAskToRevise?: (prompt: string) => void;
+  onAskAssistantToRevise?: (hostId: string, botId: string, prompt: string) => void;
   onModeFooterAction: () => void = () => {};
   /** Integration hooks for H3 Workbench, Swarm panel, and Computer Use live panel. */
   onOpenWorkbench?: (panel?: SessionPanelKind) => void;
@@ -284,6 +344,7 @@ export struct SessionDetailPage {
 
   aboutToAppear(): void {
     this.resetScroll();
+    this.revealJob();
     this.store.ensureSessionLimits?.(this.sessionId);
     this.store.refreshSwarmMemberAsks(this.sessionId);
   }
@@ -297,12 +358,15 @@ export struct SessionDetailPage {
     this.findMatches = [];
     this.findIndex = 0;
     this.findTargetEntryId = '';
+    this.stopRevealing();
+    this.jobSheetOpen = false;
     this.sheetOpen = false;
     this.activeSheetKind = 'none';
     this.seenChangesKey = '';
     this.seenArtifactsCount = -1;
     this.suppressedDockSignature = '';
     this.hasNewBelow = false;
+    this.place = new ThreadPlace();
     this.outlineEntries = [];
     this.editFromTargetId = '';
     this.editFromFacts = null;
@@ -317,6 +381,8 @@ export struct SessionDetailPage {
     this.compareDecision = null;
     this.compareInitialOptionId = '';
     this.continueCancelledLocally = false;
+    this.switchAgentSource = 'limit_card';
+    this.noticeActionBusy = false;
     this.pending.reset();
     clearTimeout(this.findTimer);
     clearTimeout(this.mentionSearchTimer);
@@ -336,6 +402,7 @@ export struct SessionDetailPage {
 
   aboutToDisappear(): void {
     this.cancelSearch();
+    this.stopRevealing();
     clearTimeout(this.findTimer);
     clearTimeout(this.toastTimer);
     clearTimeout(this.mentionSearchTimer);
@@ -531,6 +598,7 @@ export struct SessionDetailPage {
         this.scroller.scrollTo({ xOffset: 0, yOffset: Math.max(0, offset - 16) });
         this.cancelSearch();
         this.followReplies = false;
+        if (targetId === this.revealEntryId) this.flash(targetId);
         return;
       }
     } else if (useCache) {
@@ -553,22 +621,103 @@ export struct SessionDetailPage {
     this.scheduleSearch();
   }
 
+  /** Scrolls to an entry's card and outlines it for a moment. */
+  private revealEntry(entryId: string): void {
+    this.revealEntryId = entryId;
+    this.jumpToOutlineEntry(entryId);
+  }
+
+  private flash(entryId: string): void {
+    clearTimeout(this.flashTimer);
+    this.revealEntryId = '';
+    this.flashEntryId = entryId;
+    this.flashTimer = setTimeout((): void => { this.flashEntryId = ''; }, this.store.reduceMotion ? 1000 : 600);
+  }
+
+  /** Shows the result the chat was opened for once it is there, and until then the job's receipt. */
+  revealJob(): void {
+    this.stopRevealing();
+    if (this.revealRequestId.length === 0) return;
+    this.receiptShown = false;
+    this.revealDeadline = Date.now() + 30000;
+    this.seekJob();
+  }
+
+  private stopRevealing(): void {
+    clearTimeout(this.revealTimer);
+    clearTimeout(this.flashTimer);
+    this.revealEntryId = '';
+    this.flashEntryId = '';
+  }
+
+  private seekJob(): void {
+    if (Date.now() >= this.revealDeadline) return;
+    if (this.store.activeSessionId === this.sessionId && this.store.activeThread.sessionId === this.sessionId) {
+      const entries = this.store.activeThread.entries;
+      const result = botJobResultEntryId(this.revealRequestId, '', this.store.botRequests, entries);
+      if (result !== undefined) {
+        this.revealEntry(result);
+        return;
+      }
+      const receipt = this.receiptShown
+        ? undefined : botJobEntryId(this.revealRequestId, '', this.store.botRequests, entries);
+      if (receipt !== undefined) {
+        this.receiptShown = true;
+        this.revealEntry(receipt);
+      }
+    }
+    this.revealTimer = setTimeout((): void => this.seekJob(), 500);
+  }
+
   private toBottom(): void {
     clearTimeout(this.scrollTimer);
     const generation = this.scrollGeneration;
     this.scrollTimer = setTimeout((): void => {
-      if (generation === this.scrollGeneration && this.followReplies && !this.searching) this.scroller.scrollEdge(Edge.Bottom);
+      if (generation !== this.scrollGeneration || !this.followReplies || this.searching) return;
+      // Not scrollEdge: it glides, which looks like a scroll by hand and stops the following.
+      this.scroller.scrollTo({ xOffset: 0, yOffset: this.contentHeight });
     }, 16);
   }
 
+  private toPlace(offset: number): void {
+    clearTimeout(this.scrollTimer);
+    const generation = this.scrollGeneration;
+    this.scrollTimer = setTimeout((): void => {
+      if (generation === this.scrollGeneration && !this.searching) this.scroller.scrollTo({ xOffset: 0, yOffset: offset });
+    }, 16);
+  }
+
+  private listLaidOut(): void {
+    // The keyboard makes the list lower, which leaves its end out of sight.
+    if (this.followReplies) this.toBottom();
+  }
+
+  private contentLaidOut(old: Area, next: Area): void {
+    const width = Number(next.width);
+    const height = Number(next.height);
+    // Text wrapped anew for another width is not a new reply.
+    const grew = width === Number(old.width) && height > this.contentHeight + 4;
+    this.contentHeight = height;
+    const back = this.place.laidOut(width, this.scroller.currentOffset().yOffset);
+    if (this.followReplies) {
+      this.toBottom();
+    } else if (back !== undefined) {
+      this.toPlace(back);
+    } else if (grew) {
+      this.hasNewBelow = true;
+    }
+  }
+
   private didScroll(y: number, state: ScrollState): void {
+    const atEnd = this.scroller.isAtEnd();
+    const moved = this.place.scrolled(y, state !== ScrollState.Idle, atEnd);
     if (this.searching) return;
     if (state !== ScrollState.Idle) {
       this.cancelSearch();
-      const atEnd = this.scroller.isAtEnd();
+      clearTimeout(this.revealTimer);
       this.followReplies = atEnd;
       if (atEnd) this.hasNewBelow = false;
-    } else if (y < 0) {
+    } else if (y < 0 && moved) {
       this.followReplies = false;
     }
   }
@@ -578,15 +727,334 @@ export struct SessionDetailPage {
     return status === 'running' || status === 'awaiting_permission';
   }
 
+  private resolvedLimitNotice(): ResolvedSessionLimitNotice | null {
+    return resolveSessionLimitNotice({
+      hosts: this.store.usageLimitHosts,
+      summary: this.store.activeSummary,
+      thread: this.store.activeThread,
+      online: this.store.isLive(this.sessionId),
+      hasPendingSwitch: this.store.activeDraft.switchAgentId.length > 0,
+      effectiveProvider: this.activeSessionProvider(),
+    });
+  }
+
   private reachedPlanLimit(): UsageLimitsWindow | null {
-    if (this.isThreadRunning() || !this.store.isLive(this.sessionId)) return null;
-    return reachedPlanLimitForSession(this.store.usageLimitHosts, this.store.activeSummary, this.store.activeThread);
+    const resolved = this.resolvedLimitNotice();
+    return resolved !== null ? resolved.limit : null;
   }
 
   private activeAccountLabel(): string {
+    const resolved = this.resolvedLimitNotice();
+    if (resolved !== null && resolved.account.length > 0) return resolved.account;
     const summary = this.store.activeSummary;
     if (summary === undefined) return '';
     return agentAccountLabel(this.store.usageLimitHosts, summary.hostId, summary.agentId);
+  }
+
+  private effectiveLimitContinuesAt(): number {
+    if (this.continueCancelledLocally) return 0;
+    const resolved = this.resolvedLimitNotice();
+    if (resolved !== null && resolved.continuesAt !== null) return resolved.continuesAt;
+    return sessionContinuesAtOf(this.sessionId) ?? 0;
+  }
+
+  private noticeActionsMap(): Record<string, NoticeCardActions> {
+    const summary = this.store.activeSummary;
+    const thread = this.store.activeThread;
+    return resolveNoticeCardActionsMap({
+      entries: thread.entries,
+      hasOlder: thread.older !== undefined,
+      status: thread.status ?? summary?.status,
+      origin: thread.origin ?? summary?.origin,
+      online: this.store.isLive(this.sessionId),
+      archived: summary?.archivedAt !== undefined,
+      heldOutside: thread.heldOutside === true,
+      hasPendingSwitch: this.store.activeDraft.switchAgentId.length > 0,
+      summary,
+      activeAgentId: this.resolvedAgentId(),
+    });
+  }
+
+  private noticeActionsFor(entryId: string): NoticeCardActions | undefined {
+    const map = this.noticeActionsMap();
+    return map[entryId];
+  }
+
+  private botWorkFailureState(): BotWorkFailureState | null {
+    const summary = this.store.activeSummary;
+    const thread = this.store.activeThread;
+    return resolveBotWorkFailure(
+      thread.entries,
+      thread.status ?? summary?.status,
+      thread.origin ?? summary?.origin,
+      summary,
+      this.resolvedAgentId(),
+      thread.heldOutside === true,
+      this.store.isLive(this.sessionId),
+    );
+  }
+
+  private worktreeGoneState(): WorktreeGoneBarState {
+    return resolveWorktreeGoneBarState(
+      this.store.activeSummary,
+      this.noticeActionsMap(),
+      this.botWorkFailureState(),
+    );
+  }
+
+  private switchAgentChoices(): SwitchAgentChoices {
+    const _rev = this.store.providersRevision;
+    void _rev;
+    const hId = this.resolvedHostId();
+    const rawAll: LiveAgentStatus[] = this.store.allAgentsByHost[hId] ?? [];
+    const allAgents: SwitchAgentCandidate[] = [];
+    for (let i = 0; i < rawAll.length; i++) {
+      const a = rawAll[i];
+      allAgents.push({
+        id: a.id,
+        name: a.name,
+        state: a.state,
+        registered: a.registered,
+        uninstalled: a.uninstalled,
+        disabled: a.disabled,
+        hidden: a.hidden,
+        signIn: a.signIn,
+        credentialExpired: a.credentialExpired,
+        cliTooOld: a.cliTooOld,
+        accountEmail: a.accountEmail,
+      });
+    }
+    const rawLive: LiveAgent[] = this.store.hostAgentsByHost[hId] ?? [];
+    const liveAgents: SwitchAgentBasic[] = [];
+    for (let i = 0; i < rawLive.length; i++) {
+      liveAgents.push({
+        id: rawLive[i].id,
+        name: rawLive[i].name,
+        accountEmail: rawLive[i].accountEmail,
+      });
+    }
+    const rawOpts: AgentStartOptions[] = this.store.agentOptionsByHost[hId] ?? [];
+    const agentOptions: SwitchAgentStartOptions[] = [];
+    for (let i = 0; i < rawOpts.length; i++) {
+      agentOptions.push({
+        agentId: rawOpts[i].agentId,
+        config: rawOpts[i].config,
+        remembered: rawOpts[i].remembered,
+      });
+    }
+    const choices = resolveSwitchAgentTargets({
+      summary: this.store.activeSummary,
+      currentAgentId: this.resolvedAgentId(),
+      allAgents,
+      liveAgents,
+      agentOptions,
+      providers: this.store.providersForHost(hId),
+      agentProviders: this.store.agentProvidersByHost[hId] ?? {},
+      language: this.strings.language,
+    });
+    if (choices.backup !== null && !isBackupAccountAvailable(
+      this.store.usageLimitHosts,
+      hId,
+      choices.backup,
+      rawOpts,
+      Date.now(),
+    )) {
+      return { targets: choices.targets, backup: null };
+    }
+    return choices;
+  }
+
+  private activeBackupName(): string {
+    return this.switchAgentChoices().backup?.name ?? '';
+  }
+
+  /**
+   * The account the limit card can run the stopped turn on right away. Not offered on a computer
+   * whose retry would also send the messages held in a paused queue.
+   */
+  private limitBackup(): LimitBackupAccount | null {
+    const summary = this.store.activeSummary;
+    const thread = this.store.activeThread;
+    const retryable = hasRetryableFailureForSwitch(
+      thread.entries,
+      thread.older !== undefined,
+      thread.status ?? summary?.status,
+      thread.origin ?? summary?.origin,
+      summary,
+      this.resolvedAgentId(),
+      thread.heldOutside === true,
+      this.store.isLive(this.sessionId),
+    );
+    if (!retryable || this.isLegacyPausedQueueBlocked()) return null;
+    const hId = this.resolvedHostId();
+    return resolveLimitBackupAccount({
+      hosts: this.store.usageLimitHosts,
+      hostId: hId,
+      currentAgentId: this.resolvedAgentId(),
+      config: thread.config,
+      summaryModel: summary?.model ?? '',
+      targets: this.switchAgentChoices().targets,
+      agentOptions: this.store.agentOptionsByHost[hId] ?? [],
+      now: Date.now(),
+    });
+  }
+
+  private switchSheetRetriesImmediately(): boolean {
+    return this.switchAgentSource !== 'limit_card';
+  }
+
+  private botWorkStartupNoticeEntry(): ThreadEntry {
+    const title = botWorkStartFailedTitleText(
+      this.strings.language,
+      this.store.activeThread.status === 'auth_required',
+    );
+    const desc = (this.store.activeThread.error ?? '').trim();
+    return {
+      id: `bot-work-start-failed-${this.sessionId}`,
+      kind: 'notice',
+      createdAt: Date.now(),
+      severity: 'error',
+      noticeTitle: title,
+      noticeDescription: desc.length > 0 ? desc : undefined,
+      text: desc.length > 0 ? `${title}\n${desc}` : title,
+    };
+  }
+
+  private botWorkStartupNoticeActions(): NoticeCardActions {
+    return {
+      primaryAction: 'retry',
+      showUsageAction: false,
+      showCopyDetails: true,
+      allowAgentSwitch: true,
+    };
+  }
+
+  private openSwitchAgentPicker(source: 'notice_card' | 'limit_card' | 'startup_card'): void {
+    const hId = this.resolvedHostId();
+    if (hId.length > 0) {
+      if ((this.store.allAgentsByHost[hId] ?? []).length === 0) {
+        void this.store.refreshHostAgents(hId);
+      }
+      if ((this.store.agentOptionsByHost[hId] ?? []).length === 0) {
+        void this.store.refreshAgentOptions(hId);
+      }
+    }
+    this.switchAgentSource = source;
+    this.openSheet('switchAgent');
+  }
+
+  private activeHostVersion(): string | undefined {
+    return this.store.activeHost?.version;
+  }
+
+  private isLegacyPausedQueueBlocked(): boolean {
+    const thread = this.store.activeThread;
+    return isRetryBlockedByLegacyPausedQueue(
+      thread.queuePaused,
+      thread.queuedMessages.length,
+      this.activeHostVersion(),
+    );
+  }
+
+  private notifyLegacyPausedQueueBlocked(): void {
+    this.store.showToast(
+      legacyPausedQueueRetryBlockedText(this.strings.language),
+      '',
+      undefined,
+      'alert-circle',
+      4.5,
+    );
+  }
+
+  private async handleRetryNotice(): Promise<void> {
+    if (this.noticeActionBusy) return;
+    const thread = this.store.activeThread;
+    const decision = resolvePlainRetryExecution({
+      queuePaused: thread.queuePaused,
+      queuedCount: thread.queuedMessages.length,
+      hostVersion: this.activeHostVersion(),
+    });
+    if (decision.kind === 'blocked_legacy_paused_queue') {
+      this.notifyLegacyPausedQueueBlocked();
+      return;
+    }
+    this.noticeActionBusy = true;
+    try {
+      await this.store.retrySessionTurn(this.sessionId);
+    } finally {
+      this.noticeActionBusy = false;
+    }
+  }
+
+  private async handleResumeNotice(): Promise<void> {
+    if (this.noticeActionBusy) return;
+    this.noticeActionBusy = true;
+    try {
+      await this.store.resumeCutTurn(this.sessionId, noticeContinuePromptText(this.strings.language));
+    } finally {
+      this.noticeActionBusy = false;
+    }
+  }
+
+  private async handleRetryWithBackup(
+    backup: BotWorkBackup | null = this.switchAgentChoices().backup,
+  ): Promise<void> {
+    if (this.noticeActionBusy) return;
+    const thread = this.store.activeThread;
+    const decision = resolveBackupRetryExecution({
+      backup,
+      language: this.strings.language,
+      queuePaused: thread.queuePaused,
+      queuedCount: thread.queuedMessages.length,
+      hostVersion: this.activeHostVersion(),
+    });
+    if (decision === null) return;
+    if (decision.kind === 'blocked_legacy_paused_queue') {
+      this.notifyLegacyPausedQueueBlocked();
+      return;
+    }
+    this.noticeActionBusy = true;
+    try {
+      await this.store.retrySessionTurn(this.sessionId, decision.target);
+    } finally {
+      this.noticeActionBusy = false;
+    }
+  }
+
+  private async handleSwitchAgentChosen(agentId: string): Promise<void> {
+    const choices = this.switchAgentChoices();
+    const thread = this.store.activeThread;
+    const execution = resolveSwitchAgentExecution({
+      source: this.switchAgentSource,
+      selectedAgentId: agentId,
+      choices,
+      queuePaused: thread.queuePaused,
+      queuedCount: thread.queuedMessages.length,
+      hostVersion: this.activeHostVersion(),
+    });
+    this.sheetOpen = false;
+    this.activeSheetKind = 'none';
+    if (execution === null) return;
+    if (execution.kind === 'blocked_legacy_paused_queue') {
+      this.notifyLegacyPausedQueueBlocked();
+      return;
+    }
+    if (execution.kind === 'retry') {
+      if (this.noticeActionBusy) return;
+      this.noticeActionBusy = true;
+      try {
+        await this.store.retrySessionTurn(this.sessionId, execution.target);
+      } finally {
+        this.noticeActionBusy = false;
+      }
+      return;
+    }
+    this.store.stageSessionSwitch(this.sessionId, execution.agentId);
+    try {
+      this.getUIContext().getFocusController().requestFocus('session-reply');
+    } catch {
+      // Ignore focus error when composer is not mounted.
+    }
   }
 
   private supportsSteeringNow(): boolean {
@@ -822,6 +1290,14 @@ export struct SessionDetailPage {
     this.sheetOpen = true;
   }
 
+  private openJobSheet(request: BotJobSheetRequest): void {
+    this.getUIContext().getFocusController().clearFocus();
+    this.barMenu = 'none';
+    this.card = 'none';
+    this.jobSheet = request;
+    this.jobSheetOpen = true;
+  }
+
   private openPanel(panel: SessionPanelKind): void {
     const hId = this.resolvedHostId();
     if (hId.length > 0) {
@@ -904,7 +1380,7 @@ export struct SessionDetailPage {
     const rev = this.store.swarmRevision;
     if (rev < 0) return [];
     const fallback = workbenchSwarmCopy(this.strings.language).swarmApprovalFallbackTitle;
-    return this.store.swarmApprovalsFor(this.sessionId, fallback);
+    return this.store.swarmApprovalsFor(this.sessionId, fallback, this.strings.language);
   }
 
   private swarmActivityCounts(): SwarmActivityCounts {
@@ -1260,6 +1736,7 @@ export struct SessionDetailPage {
 
   private shouldShowRequestDock(): boolean {
     if (this.hideComposer || this.isSubAgentSession()) return false;
+    if (goneWorktreeHidesComposer(this.store.activeSummary)) return false;
     if (this.store.activeThread.status === 'auth_required' || this.store.activeThread.heldOutside) return false;
     if (this.store.activeHost?.signal === 'offline') return false;
     if (this.pendingDockRequests().length === 0) return false;
@@ -1431,13 +1908,14 @@ export struct SessionDetailPage {
   }
 
   private tightestLimit(): UsageLimitsCardWindow | null {
-    const summary = this.store.activeSummary;
-    if (!summary || !this.store.isLive(this.sessionId)) return null;
-    const reading = usageLimitsForAgent(this.store.usageLimitHosts, summary.hostId, summary.agentId);
-    if (reading.limits.length === 0) return null;
-    const modelOption = (this.store.activeThread.config ?? []).find(
-      (option: SessionConfig): boolean => option.category === 'model' && !isBooleanOption(option));
-    return usageLimitsTightest(usageLimitsHolding(reading.limits, modelOption), Date.now());
+    return resolveComposerTightestLimit({
+      hosts: this.store.usageLimitHosts,
+      summary: this.store.activeSummary,
+      thread: this.store.activeThread,
+      online: this.store.isLive(this.sessionId),
+      hasPendingSwitch: this.store.activeDraft.switchAgentId.length > 0,
+      effectiveProvider: this.activeSessionProvider(),
+    });
   }
 
   private infoMetricsKey(): string {
@@ -1620,10 +2098,20 @@ export struct SessionDetailPage {
     this.sheetOpen = false;
   }
 
+  /** What a Bot handed back, which has a card of its own in a Bot's chat or when there is something to open. */
+  private isBotResult(entry: ThreadEntry): boolean {
+    const result = entry.fromHandoff;
+    const hostId = this.resolvedHostId();
+    if (result === undefined || !this.store.hostSupportsPersonalAgent(hostId)) return false;
+    return (result.deliverables?.length ?? 0) > 0 ||
+      this.store.botJobContext(hostId, this.sessionId).chatBotId.length > 0;
+  }
+
   private isStoreBackedRow(row: ConversationRow): boolean {
     const entry = row.entries[0];
     if (entry === undefined) return false;
     const kind = entry.kind;
+    if (kind === 'user') return this.isBotResult(entry);
     if (kind === 'question') return entry.question !== undefined;
     if (kind === 'tool') return entry.workflowSuggestionId !== undefined;
     if (kind === 'unsupported') {
@@ -1846,6 +2334,7 @@ export struct SessionDetailPage {
                     online: this.store.readySession === this.sessionId &&
                       this.store.activeHost?.connection !== 'offline',
                     isDark: this.isDark,
+                    highlightedEntryId: this.flashEntryId,
                     onResolvePermission: (requestId: string, optionId: string, note?: string): Promise<void> =>
                       this.store.resolvePermission(this.sessionId, requestId, optionId, note),
                     onSubmitQuestion: (requestId: string, answers: QuestionAnswer[]): Promise<void> =>
@@ -1858,6 +2347,17 @@ export struct SessionDetailPage {
                     onOpenTask: this.onOpenTask,
                     onOpenTaskDocument: this.onOpenTaskDocument,
                     onOpenArtifact: (art: ArtifactSummary): void => this.openArtifactViewer(art),
+                    onOpenBotChat: (hId: string, bId: string, chatId: string): void =>
+                      this.onOpenBotChat(hId, bId, chatId),
+                    onAskToRevise: (prompt: string): void => {
+                      if (this.onAskToRevise !== undefined) {
+                        this.onAskToRevise(prompt);
+                      } else {
+                        this.store.addToDraft(this.sessionId, prompt);
+                      }
+                    },
+                    onShowEntry: (entryId: string): void => this.revealEntry(entryId),
+                    onOpenJobSheet: (request: BotJobSheetRequest): void => this.openJobSheet(request),
                     onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
                     onOpenMedia: (item: MediaItem): void => this.openMediaItem(item),
                     onOpenMcpServer: this.onOpenMcpServer,
@@ -1879,6 +2379,17 @@ export struct SessionDetailPage {
                     canFork: this.canForkSession(),
                     blobUrls: this.store.sessionBlobsByKey,
                     blobsRevision: this.store.sessionBlobsRevision,
+                    noticeActions: row.entries[0]?.kind === 'notice'
+                      ? this.noticeActionsFor(row.entries[0].id)
+                      : undefined,
+                    noticeActionBusy: this.noticeActionBusy,
+                    noticeCanSwitchAgent: this.switchAgentChoices().targets.length > 0,
+                    noticeBackupName: this.switchAgentChoices().backup?.name ?? '',
+                    onRetryNotice: (): void => { void this.handleRetryNotice(); },
+                    onResumeNotice: (): void => { void this.handleResumeNotice(); },
+                    onSwitchAgentNotice: (): void => this.openSwitchAgentPicker('notice_card'),
+                    onRetryNoticeWithBackup: (): void => { void this.handleRetryWithBackup(); },
+                    onViewUsageNotice: (): void => this.onOpenUsage(this.resolvedHostId()),
                     onEnsureBlob: (hash: string): void => this.store.ensureSessionBlob(this.sessionId, hash),
                     canEdit: row.entries[0]?.kind === 'user' && this.editableEntryIdSet().has(row.entries[0].id),
                     takeoverAgentName: row.entries[0]?.takeover !== undefined
@@ -1924,6 +2435,7 @@ export struct SessionDetailPage {
                   status: this.store.activeThread.status, entries: this.store.activeThread.entries,
                   startedAt: this.store.activeThread.startedAt ?? 0, tokens: this.store.activeThread.tokensUsed ?? 0,
                   palette: this.palette, language: this.strings.language, textSizeIndex: this.store.textSizeIndex,
+                  reduceMotion: this.store.reduceMotion,
                 });
               }
               if (this.swarmThreadMemberApprovals().length > 0) {
@@ -1935,7 +2447,21 @@ export struct SessionDetailPage {
                   onOpenApproval: (approval: SwarmPendingApproval): void => this.openSwarmApproval(approval),
                 });
               }
-              if (this.store.activeThread.error) {
+              if (this.botWorkFailureState()?.kind === 'startup' && this.store.activeThread.status === 'failed') {
+                NoticeCard({
+                  entry: this.botWorkStartupNoticeEntry(),
+                  actions: this.botWorkStartupNoticeActions(),
+                  actionBusy: this.noticeActionBusy,
+                  canSwitchAgent: this.switchAgentChoices().targets.length > 0,
+                  backupName: this.switchAgentChoices().backup?.name ?? '',
+                  palette: this.palette,
+                  lang: this.strings.language,
+                  textSizeIndex: this.store.textSizeIndex,
+                  onRetry: (): void => { void this.handleRetryNotice(); },
+                  onSwitchAgent: (): void => this.openSwitchAgentPicker('startup_card'),
+                  onRetryWithBackup: (): void => { void this.handleRetryWithBackup(); },
+                });
+              } else if (this.store.activeThread.error) {
                 Text(this.store.activeThread.error).fontColor(this.palette.danger).fontSize(scaledFont(14, this.store.textSizeIndex))
                   .width('100%');
               }
@@ -1946,20 +2472,12 @@ export struct SessionDetailPage {
                 top: planStripVisible(this.store.activeThread.plan ?? [], this.isThreadRunning()) ? 52 : 16,
                 bottom: 18,
               })
-              .onAreaChange((_old: Area, next: Area): void => {
-                const nextHeight = Number(next.height);
-                const grew = nextHeight > this.contentHeight + 4;
-                this.contentHeight = nextHeight;
-                if (this.followReplies) {
-                  this.toBottom();
-                } else if (grew) {
-                  this.hasNewBelow = true;
-                }
-              });
+              .onAreaChange((old: Area, next: Area): void => this.contentLaidOut(old, next));
           }.id(`transcript:${encodeURIComponent(this.sessionId)}`).width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
             .onTouch((event: TouchEvent): void => {
               if (event.type === TouchType.Down) this.cancelSearch();
             })
+            .onAreaChange((_old: Area, _next: Area): void => this.listLaidOut())
             .onDidScroll((_x: number, y: number, state: ScrollState): void => this.didScroll(y, state));
           Column().width('100%').height(18)
             .linearGradient({ angle: 180, colors: [[this.palette.app, 0], ['#00' + this.palette.app.substring(1), 1]] })
@@ -2063,6 +2581,33 @@ export struct SessionDetailPage {
             onStop: (): Promise<boolean> => this.store.sessionAction(this.sessionId, 'cancel'),
             onOpenInfo: (): void => this.openSheet('info'),
           });
+        } else if (this.store.activeSummary !== undefined && this.store.activeSummary.archivedAt !== undefined) {
+          ArchivedBar({
+            online: this.store.isHostConnected(this.store.activeSummary.hostId),
+            busy: this.isPageActionSpinning('restoreArchived') || this.isPageActionSpinning('deleteArchived') ||
+              this.isPageActionPending('restoreArchived') || this.isPageActionPending('deleteArchived'),
+            palette: this.palette,
+            lang: this.strings.language,
+            textSizeIndex: this.store.textSizeIndex,
+            isDark: this.isDark,
+            reduceMotion: this.store.reduceMotion,
+            onRestore: (): void => this.handleRestoreArchived(),
+            onDelete: (): void => this.handleDeleteArchived(),
+          });
+        } else if (!this.hideComposer && this.worktreeGoneState().showBar) {
+          WorktreeGoneBar({
+            canRetryInNewWorktree: this.worktreeGoneState().canRetryInNewWorktree,
+            canArchive: this.worktreeGoneState().canArchive,
+            online: this.store.isHostConnected(this.resolvedHostId()),
+            palette: this.palette,
+            lang: this.strings.language,
+            textSizeIndex: this.store.textSizeIndex,
+            isDark: this.isDark,
+            onArchive: (): void => {
+              void this.store.archiveSession(this.sessionId);
+              this.onBack();
+            },
+          });
         } else if (this.store.activeSummary && this.store.activeThread.status === 'auth_required') {
           Column({ space: 8 }) {
             Text(sessionStrings(this.strings.language).signInTitle.replace('{agent}', this.store.activeSummary.agentName))
@@ -2085,22 +2630,49 @@ export struct SessionDetailPage {
                 .replace('{agent}', this.store.activeSummary.agentName))
                 .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink);
             }
+            if (this.botWorkFailureState()?.kind === 'startup' && this.switchAgentChoices().targets.length > 0) {
+              Flex({ wrap: FlexWrap.Wrap }) {
+                Button({ type: ButtonType.Normal }) {
+                  Row({ space: 5 }) {
+                    YuyuIcon({ icon: 'swap', iconSize: 13, tint: this.palette.ink });
+                    Text(noticeSwitchAgentText(this.strings.language))
+                      .fontSize(scaledFont(13, this.store.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.ink);
+                  }
+                }
+                .height(34)
+                .padding({ left: 11, right: 11 })
+                .margin({ right: 8, top: 4 })
+                .borderRadius(10)
+                .backgroundColor(this.palette.subtle)
+                .enabled(!this.noticeActionBusy)
+                .onClick((): void => this.openSwitchAgentPicker('startup_card'));
+
+                if (this.activeBackupName().length > 0) {
+                  Button({ type: ButtonType.Normal }) {
+                    Row({ space: 5 }) {
+                      YuyuIcon({ icon: 'refresh', iconSize: 13, tint: this.palette.primaryInk });
+                      Text(noticeRetryWithBackupText(this.strings.language, this.activeBackupName()))
+                        .fontSize(scaledFont(13, this.store.textSizeIndex))
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.palette.primaryInk);
+                    }
+                  }
+                  .height(34)
+                  .padding({ left: 11, right: 11 })
+                  .margin({ top: 4 })
+                  .borderRadius(10)
+                  .backgroundColor(this.palette.primaryBg)
+                  .enabled(!this.noticeActionBusy)
+                  .onClick((): void => { void this.handleRetryWithBackup(); });
+                }
+              }
+              .width('100%');
+            }
           }.width('100%').alignItems(HorizontalAlign.Start)
             .padding({ left: 16, right: 16, top: 16, bottom: 16 + this.bottomInset })
             .backgroundColor(this.palette.card);
-        } else if (this.store.activeSummary !== undefined && this.store.activeSummary.archivedAt !== undefined) {
-          ArchivedBar({
-            online: this.store.isHostConnected(this.store.activeSummary.hostId),
-            busy: this.isPageActionSpinning('restoreArchived') || this.isPageActionSpinning('deleteArchived') ||
-              this.isPageActionPending('restoreArchived') || this.isPageActionPending('deleteArchived'),
-            palette: this.palette,
-            lang: this.strings.language,
-            textSizeIndex: this.store.textSizeIndex,
-            isDark: this.isDark,
-            reduceMotion: this.store.reduceMotion,
-            onRestore: (): void => this.handleRestoreArchived(),
-            onDelete: (): void => this.handleDeleteArchived(),
-          });
         } else if (this.store.activeSummary && this.store.activeHost?.signal === 'offline') {
           Column() {
             AwayBar({
@@ -2210,13 +2782,28 @@ export struct SessionDetailPage {
                 agentName: this.resolvedAgentName(),
                 accountLabel: this.activeAccountLabel(),
                 limit: this.reachedPlanLimit()!,
-                continuesAt: this.continueCancelledLocally ? 0 : (sessionContinuesAtOf(this.sessionId) ?? 0),
+                continuesAt: this.effectiveLimitContinuesAt(),
+                canSwitchAgent: this.switchAgentChoices().targets.length > 0,
+                backup: this.limitBackup(),
+                retrying: this.noticeActionBusy,
                 palette: this.palette,
                 lang: this.strings.language,
                 textSizeIndex: this.store.textSizeIndex,
-                onSwitchAgent: (): void => this.toggleBarMenu('session'),
+                onSwitchAgent: (): void => this.openSwitchAgentPicker('limit_card'),
+                onRetryWithBackup: (backup: LimitBackupAccount): void => { void this.handleRetryWithBackup(backup); },
                 onViewUsage: (): void => this.onOpenUsage(this.resolvedHostId()),
                 onContinueCancelled: (): void => { this.continueCancelledLocally = true; },
+              });
+            }
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 4, bottom: 4 });
+          }
+          if (isWorktreeGone(this.store.activeSummary.worktree)) {
+            Column() {
+              WorktreeGoneNote({
+                palette: this.palette,
+                lang: this.strings.language,
+                textSizeIndex: this.store.textSizeIndex,
               });
             }
             .width('100%')
@@ -2392,7 +2979,7 @@ export struct SessionDetailPage {
             this.openSheet('pr');
           },
           onStop: (): void => this.runSessionAction('cancel'),
-          onRetry: (): void => this.runSessionAction('retry'),
+          onRetry: (): void => { void this.handleRetryNotice(); },
           onCopyResumeCommand: (cmd: string): void => {
             this.copyToClipboard(cmd, sessionStrings(this.strings.language).copiedResumeCommand);
           },
@@ -2531,11 +3118,24 @@ export struct SessionDetailPage {
         .height('100%')
         .hitTestBehavior(HitTestMode.None);
       }
+
+      Column()
+        .width(0)
+        .height(0)
+        .hitTestBehavior(HitTestMode.None)
+        .bindSheet($$this.jobSheetOpen, this.JobSheet, {
+          detents: [SheetSize.MEDIUM, SheetSize.LARGE],
+          dragBar: true,
+          showClose: false,
+          backgroundColor: this.palette.desk,
+          onDisappear: (): void => { this.jobSheetOpen = false; },
+        });
     }
     .width('100%')
     .height('100%')
     .bindSheet($$this.sheetOpen, this.ActiveSheet, {
       height: SheetSize.LARGE,
+      preferType: this.activeSheetKind === 'media' ? SheetType.CONTENT_COVER : undefined,
       dragBar: true,
       showClose: false,
       backgroundColor: this.palette.card,
@@ -2544,6 +3144,20 @@ export struct SessionDetailPage {
         this.activeSheetKind = 'none';
       },
     });
+  }
+
+  @Builder
+  private JobSheet() {
+    if (this.jobSheet !== null) {
+      BotJobSheet({
+        store: this.store,
+        request: this.jobSheet,
+        palette: this.palette,
+        lang: this.strings.language,
+        isDark: this.isDark,
+        onClose: (): void => { this.jobSheetOpen = false; },
+      });
+    }
   }
 
   @Builder
@@ -2635,6 +3249,7 @@ export struct SessionDetailPage {
         initialSourceKey: this.mediaViewerInitialKey,
         zh: this.strings.language === 'zh-CN',
         palette: this.palette,
+        topSafeInset: this.topInset,
         onClose: (): void => { this.sheetOpen = false; },
         onShowInFiles: (_path: string): void => {
           this.activePanel = 'files';
@@ -2768,10 +3383,27 @@ export struct SessionDetailPage {
           this.activeSheetKind = 'none';
         },
       });
+    } else if (this.activeSheetKind === 'switchAgent') {
+      SwitchAgentRetrySheet({
+        targets: this.switchAgentChoices().targets,
+        retriesImmediately: this.switchSheetRetriesImmediately(),
+        blockedByLegacyPausedQueue: this.switchSheetRetriesImmediately() && this.isLegacyPausedQueueBlocked(),
+        busy: this.noticeActionBusy,
+        palette: this.palette,
+        lang: this.strings.language,
+        textSizeIndex: this.store.textSizeIndex,
+        isDark: this.isDark,
+        onChoose: (agentId: string): void => { void this.handleSwitchAgentChosen(agentId); },
+        onDismiss: (): void => {
+          this.sheetOpen = false;
+          this.activeSheetKind = 'none';
+        },
+      });
     } else if (this.activeSheetKind === 'artifact' && this.viewingArtifact !== null) {
       ArtifactViewerPage({
         store: this.store,
         art: this.viewingArtifact,
+        associatedBotId: this.store.activeSummary?.bot?.botId ?? '',
         inTrash: this.viewingArtifactInTrash,
         palette: this.palette,
         language: this.strings.language,
@@ -2779,6 +3411,19 @@ export struct SessionDetailPage {
         initialPlace: this.viewingArtifactPlace,
         openLatest: this.viewingArtifactOpenLatest,
         onClose: (): void => { this.sheetOpen = false; },
+        onAskAssistantToRevise: (hId: string, bId: string, prompt: string): void => {
+          this.sheetOpen = false;
+          this.activeSheetKind = 'none';
+          if (this.onAskAssistantToRevise !== undefined) {
+            this.onAskAssistantToRevise(hId, bId, prompt);
+          } else if (this.resolvedHostId() === hId &&
+            this.store.botJobContext(hId, this.sessionId).chatBotId === bId) {
+            this.store.addToDraft(this.sessionId, prompt);
+          } else {
+            this.store.addRevisionToBotDraft(hId, bId, prompt);
+            this.onOpenBotChat(hId, bId, this.store.botDefaultChatId(hId, bId));
+          }
+        },
         onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
       });
     }

@@ -1,35 +1,79 @@
 package com.anzhiyu.yuyucode.android.system
 
+import com.anzhiyu.yuyucode.kit.instance.InstanceStorageLayout
+import com.anzhiyu.yuyucode.kit.instance.ServerInstance
 import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
-import javax.xml.xpath.XPathFactory
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.w3c.dom.Element
 
 class CredentialBackupTest {
     private val main = File("src/main")
     private val parser = DocumentBuilderFactory.newInstance().newDocumentBuilder()
     private val app = parser.parse(File(main, "AndroidManifest.xml")).getElementsByTagName("application").item(0)
-    private val vault = "${AndroidSecureStore.VAULT_NAME}.xml"
 
-    private fun checkExclusion(attribute: String, section: String) {
-        val reference = app.attributes.getNamedItem("android:$attribute")?.nodeValue.orEmpty()
-        assertTrue(reference.startsWith("@xml/"), "Missing $attribute")
-        val rules = parser.parse(File(main, "res/${reference.removePrefix("@")}.xml"))
-        val exclusion = "/$section/exclude[@domain='sharedpref' and @path='$vault']"
-        assertEquals("true", XPathFactory.newInstance().newXPath().evaluate("boolean($exclusion)", rules), section)
+    /** One set of the app's backup rules, read as Android reads them. */
+    private inner class Rules(attribute: String, section: String) {
+        private val rules: Element
+
+        init {
+            val reference = app.attributes.getNamedItem("android:$attribute")?.nodeValue.orEmpty()
+            assertTrue(reference.startsWith("@xml/"), "Missing $attribute")
+            val document = parser.parse(File(main, "res/${reference.removePrefix("@")}.xml"))
+            rules = document.getElementsByTagName(section).item(0) as Element
+        }
+
+        /** Without an include everything goes along, and with one only what is included. An exclude wins. */
+        fun takes(domain: String, file: String): Boolean {
+            val takesAll = rules.getElementsByTagName("include").length == 0
+            return (takesAll || paths("include", domain).any { it.covers(file) }) &&
+                paths("exclude", domain).none { it.covers(file) }
+        }
+
+        private fun paths(tag: String, domain: String): List<String> {
+            val nodes = rules.getElementsByTagName(tag)
+            return (0 until nodes.length).map { nodes.item(it) as Element }
+                .filter { it.getAttribute("domain") == domain }
+                .map { it.getAttribute("path") }
+        }
+
+        private fun String.covers(file: String) = this == "." || file == this || file.startsWith("$this/")
     }
 
+    private val transfer = Rules("dataExtractionRules", "device-transfer")
+
     @Test
-    fun excludesVaultFromCloudAndTransfer() {
+    fun keepsEveryVaultOnThisPhone() {
+        val company = ServerInstance.deriveCompanyKey("https://yuyu.corp.example", "inst-1")
+        val vaults = listOf(ServerInstance.OFFICIAL_KEY, company).map { key ->
+            InstanceStorageLayout.forInstance(File("files"), File("cache"), File("no_backup"), key).secureVaultName
+        }
+        assertEquals(AndroidSecureStore.VAULT_NAME, vaults.first())
+        val sets = listOf(
+            transfer,
+            Rules("dataExtractionRules", "cloud-backup"),
+            Rules("fullBackupContent", "full-backup-content"),
+        )
+        assertEquals(emptyList<String>(), vaults.filter { vault -> sets.any { it.takes("sharedpref", "$vault.xml") } })
         assertEquals("false", app.attributes.getNamedItem("android:allowBackup").nodeValue)
-        checkExclusion("dataExtractionRules", "data-extraction-rules/cloud-backup")
-        checkExclusion("dataExtractionRules", "data-extraction-rules/device-transfer")
     }
 
     @Test
-    fun excludesVaultFromLegacyBackups() {
-        checkExclusion("fullBackupContent", "full-backup-content")
+    fun takesEverySettingsFileToANewPhone() {
+        val opened = Regex("""getSharedPreferences\(\s*("?[\w-]+"?)""")
+        val sources = File(main, "kotlin").walkTopDown().filter { it.extension == "kt" }.map { it.readText() }
+        val settings = sources.flatMapTo(sortedSetOf<String>()) { source ->
+            opened.findAll(source).map { it.groupValues[1] }.map { name ->
+                // A constant is defined next to where it is used.
+                Regex("""\b$name = "([\w-]+)"""").find(source)?.groupValues?.get(1) ?: name.trim('"')
+            }
+        }
+        // The vaults, which stay.
+        assertTrue(settings.remove("vaultName"))
+        assertTrue("kettu_app_prefs" in settings, "Found only $settings")
+        assertEquals(emptyList<String>(), settings.filterNot { transfer.takes("sharedpref", "$it.xml") })
+        assertTrue(transfer.takes("file", "known_hosts.json"))
     }
 }

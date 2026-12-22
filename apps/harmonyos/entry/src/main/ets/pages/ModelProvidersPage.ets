@@ -28,7 +28,7 @@ import {
   createModelProvider,
   discoverConfigProviders,
   filterPresetsByCategory,
-  importDiscoveredProviders,
+  importDiscoveredProvider,
   listAgentProviderBindings,
   listModelProviders,
   listProviderPresets,
@@ -40,6 +40,8 @@ import {
   syncModelProviderModels,
   testModelProvider,
   updateModelProvider,
+  withModelContext,
+  withModelEnabled,
 } from '../state/ProvidersProtocol';
 import type { ThemePalette } from '../theme/Palette';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
@@ -87,6 +89,9 @@ export struct ModelProvidersPage {
   @State syncingModels: boolean = false;
   @State syncDiff: ProviderSyncModelsResult | null = null;
   @State syncSheetOpen: boolean = false;
+  // What Apply does: every new model unless turned off, and only the missing ones the user picks.
+  @State syncAdd: string[] = [];
+  @State syncRemove: string[] = [];
   @State addModelSheetOpen: boolean = false;
   @State newModelId: string = '';
   @State newModelName: string = '';
@@ -147,7 +152,7 @@ export struct ModelProvidersPage {
       const binds = await listAgentProviderBindings(r).catch((): AgentProviderBinding[] => []);
       this.providers = list;
       this.presets = pres;
-      this.discovered = disc.filter((d: DiscoveredConfigProvider): boolean => d.alreadyImported !== true);
+      this.discovered = disc.filter((d: DiscoveredConfigProvider): boolean => !d.alreadyImported);
       this.bindings = binds;
       const cur = this.selectedProvider();
       if (cur !== undefined) {
@@ -205,30 +210,16 @@ export struct ModelProvidersPage {
       this.wizardAnthropic = preset.endpoints.anthropic ?? '';
       this.wizardChat = preset.endpoints.openaiChat ?? '';
       this.wizardResponses = preset.endpoints.openaiResponses ?? '';
-      const cloned: ProviderModel[] = [];
-      for (let i = 0; i < preset.defaultModels.length; i++) {
-        const m = preset.defaultModels[i];
-        cloned.push({
-          id: m.id,
-          name: m.name,
-          enabled: m.enabled,
-          contextWindow: m.contextWindow,
-          maxOutput: m.maxOutput,
-          pricing: m.pricing,
-          capabilities: m.capabilities,
-          custom: m.custom,
-        });
-      }
-      this.wizardModels = cloned;
+      this.wizardModels = preset.defaultModels.slice();
     }
     this.wizardStep = 2;
   }
 
   private async importDiscovered(item: DiscoveredConfigProvider): Promise<void> {
     if (this.importingId.length > 0) return;
-    this.importingId = item.id;
+    this.importingId = `${item.agentId}:${item.id}`;
     try {
-      await importDiscoveredProviders(this.rpc(), [item.id]);
+      await importDiscoveredProvider(this.rpc(), item);
       this.store.showToast(providersThemesStrings(this.lang).providersImported, '', undefined, 'check');
       await this.reloadAll();
     } catch (err) {
@@ -255,15 +246,6 @@ export struct ModelProvidersPage {
       this.testResult = { ok: false, error: (err as Error).message };
     } finally {
       this.testingConnection = false;
-    }
-  }
-
-  private async toggleProviderEnabled(p: HostModelProvider, enabled: boolean): Promise<void> {
-    try {
-      await updateModelProvider(this.rpc(), p.id, { enabled });
-      await this.reloadAll();
-    } catch (err) {
-      this.store.showToast((err as Error).message, '', undefined, 'alert');
     }
   }
 
@@ -314,6 +296,7 @@ export struct ModelProvidersPage {
           anthropic: this.endpointAnthropic.trim().length > 0 ? this.endpointAnthropic.trim() : undefined,
           openaiChat: this.endpointChat.trim().length > 0 ? this.endpointChat.trim() : undefined,
           openaiResponses: this.endpointResponses.trim().length > 0 ? this.endpointResponses.trim() : undefined,
+          gemini: p.endpoints.gemini,
         },
       });
       this.store.showToast(providersThemesStrings(this.lang).save, '', undefined, 'check');
@@ -339,22 +322,8 @@ export struct ModelProvidersPage {
   }
 
   private async toggleModel(p: HostModelProvider, modelId: string, enabled: boolean): Promise<void> {
-    const nextModels: ProviderModel[] = [];
-    for (let i = 0; i < p.models.length; i++) {
-      const m = p.models[i];
-      nextModels.push({
-        id: m.id,
-        name: m.name,
-        enabled: m.id === modelId ? enabled : m.enabled,
-        contextWindow: m.contextWindow,
-        maxOutput: m.maxOutput,
-        pricing: m.pricing,
-        capabilities: m.capabilities,
-        custom: m.custom,
-      });
-    }
     try {
-      await updateModelProvider(this.rpc(), p.id, { models: nextModels });
+      await updateModelProvider(this.rpc(), p.id, { models: withModelEnabled(p.models, modelId, enabled) });
       await this.reloadAll();
     } catch (err) {
       this.store.showToast((err as Error).message, '', undefined, 'alert');
@@ -362,22 +331,8 @@ export struct ModelProvidersPage {
   }
 
   private async updateModelContext(p: HostModelProvider, modelId: string, contextWindow: number): Promise<void> {
-    const nextModels: ProviderModel[] = [];
-    for (let i = 0; i < p.models.length; i++) {
-      const m = p.models[i];
-      nextModels.push({
-        id: m.id,
-        name: m.name,
-        enabled: m.enabled,
-        contextWindow: m.id === modelId ? contextWindow : m.contextWindow,
-        maxOutput: m.maxOutput,
-        pricing: m.pricing,
-        capabilities: m.capabilities,
-        custom: m.custom,
-      });
-    }
     try {
-      await updateModelProvider(this.rpc(), p.id, { models: nextModels });
+      await updateModelProvider(this.rpc(), p.id, { models: withModelContext(p.models, modelId, contextWindow) });
       this.contextSheetOpen = false;
       await this.reloadAll();
     } catch (err) {
@@ -394,7 +349,6 @@ export struct ModelProvidersPage {
       name: this.newModelName.trim().length > 0 ? this.newModelName.trim() : undefined,
       enabled: true,
       contextWindow: this.newModelContext,
-      custom: true,
     });
     try {
       await updateModelProvider(this.rpc(), p.id, { models: nextModels });
@@ -412,7 +366,9 @@ export struct ModelProvidersPage {
     this.syncingModels = true;
     try {
       this.syncDiff = await syncModelProviderModels(this.rpc(), p.id);
-      if (this.syncDiff.added.length === 0 && this.syncDiff.removed.length === 0 && this.syncDiff.updated.length === 0) {
+      this.syncAdd = this.syncDiff.added.map((m: ProviderModel): string => m.id);
+      this.syncRemove = [];
+      if (this.syncDiff.added.length === 0 && this.syncDiff.missing.length === 0) {
         this.store.showToast(providersThemesStrings(this.lang).providersSyncNone, '', undefined, 'check');
       } else {
         this.syncSheetOpen = true;
@@ -426,12 +382,9 @@ export struct ModelProvidersPage {
 
   private async applySyncDiff(p: HostModelProvider): Promise<void> {
     if (this.syncDiff === null) return;
-    const addIds: string[] = [];
-    for (let i = 0; i < this.syncDiff.added.length; i++) {
-      addIds.push(this.syncDiff.added[i].id);
-    }
+    const add = this.syncDiff.added.filter((m: ProviderModel): boolean => this.syncAdd.includes(m.id));
     try {
-      await applyModelProviderSync(this.rpc(), p.id, addIds, this.syncDiff.removed);
+      await applyModelProviderSync(this.rpc(), p.id, add, this.syncRemove);
       this.syncSheetOpen = false;
       this.syncDiff = null;
       await this.reloadAll();
@@ -486,6 +439,32 @@ export struct ModelProvidersPage {
     return filterPresetsByCategory(this.presets, cat);
   }
 
+  private picked(ids: string[], id: string, on: boolean): string[] {
+    const rest = ids.filter((other: string): boolean => other !== id);
+    return on ? rest.concat([id]) : rest;
+  }
+
+  @Builder
+  private SyncRow(sign: string, label: string, tint: string, on: boolean, choose: (on: boolean) => void) {
+    Row({ space: 8 }) {
+      Text(sign)
+        .fontSize(scaledFont(13, this.textScaleIndex))
+        .fontWeight(FontWeight.Bold)
+        .fontColor(tint)
+      Text(label)
+        .fontSize(scaledFont(14, this.textScaleIndex))
+        .fontColor(this.palette.ink)
+        .layoutWeight(1)
+      Toggle({ type: ToggleType.Checkbox, isOn: on })
+        .selectedColor(this.palette.control)
+        .onChange((isOn: boolean): void => choose(isOn))
+    }
+    .width('100%')
+    .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+    .borderRadius(8)
+    .backgroundColor(this.palette.subtle)
+  }
+
   @Builder
   private SyncDiffSheet() {
     Column({ space: 14 }) {
@@ -499,37 +478,21 @@ export struct ModelProvidersPage {
         Scroll() {
           Column({ space: 10 }) {
             ForEach(this.syncDiff.added, (m: ProviderModel) => {
-              Row({ space: 8 }) {
-                Text('+')
-                  .fontSize(scaledFont(13, this.textScaleIndex))
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(this.palette.added)
-                Text(m.name ?? m.id)
-                  .fontSize(scaledFont(14, this.textScaleIndex))
-                  .fontColor(this.palette.ink)
-                  .layoutWeight(1)
-              }
-              .width('100%')
-              .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-              .borderRadius(8)
-              .backgroundColor(this.palette.diffAdd)
+              this.SyncRow('+', m.name ?? m.id, this.palette.added, this.syncAdd.includes(m.id), (on: boolean): void => {
+                this.syncAdd = this.picked(this.syncAdd, m.id, on);
+              })
             }, (m: ProviderModel) => `add-${m.id}`)
 
-            ForEach(this.syncDiff.removed, (id: string) => {
-              Row({ space: 8 }) {
-                Text('−')
-                  .fontSize(scaledFont(13, this.textScaleIndex))
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(this.palette.removed)
-                Text(id)
-                  .fontSize(scaledFont(14, this.textScaleIndex))
-                  .fontColor(this.palette.ink)
-                  .layoutWeight(1)
-              }
-              .width('100%')
-              .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-              .borderRadius(8)
-              .backgroundColor(this.palette.diffDel)
+            if (this.syncDiff.missing.length > 0) {
+              Text(yuyuUiCopy(this.lang).providerModelsMissing)
+                .fontSize(scaledFont(12.5, this.textScaleIndex))
+                .fontColor(this.palette.ink3)
+                .width('100%')
+            }
+            ForEach(this.syncDiff.missing, (id: string) => {
+              this.SyncRow('−', id, this.palette.removed, this.syncRemove.includes(id), (on: boolean): void => {
+                this.syncRemove = this.picked(this.syncRemove, id, on);
+              })
             }, (id: string) => `rem-${id}`)
           }
           .width('100%')
@@ -550,6 +513,7 @@ export struct ModelProvidersPage {
             .borderRadius(12)
             .fontColor('#FFFFFF')
             .backgroundColor(this.palette.control)
+            .enabled(this.syncAdd.length + this.syncRemove.length > 0)
             .onClick(() => {
               const p = this.selectedProvider();
               if (p !== undefined) void this.applySyncDiff(p);
@@ -725,7 +689,7 @@ export struct ModelProvidersPage {
                     .layoutWeight(1)
 
                     Button() {
-                      if (this.importingId === d.id) {
+                      if (this.importingId === `${d.agentId}:${d.id}`) {
                         TurnDots({ phase: 'fetch', color: '#FFFFFF', dotGridSize: 13 })
                       } else {
                         Text(providersThemesStrings(this.lang).providersImport)
@@ -742,7 +706,7 @@ export struct ModelProvidersPage {
                   }
                   .width('100%')
                   .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-                }, (d: DiscoveredConfigProvider) => d.id)
+                }, (d: DiscoveredConfigProvider) => `${d.agentId}:${d.id}`)
               }
               .width('100%')
               .borderRadius(16)
@@ -806,14 +770,6 @@ export struct ModelProvidersPage {
                         .fontSize(scaledFont(15.5, this.textScaleIndex))
                         .fontWeight(FontWeight.Medium)
                         .fontColor(this.palette.ink)
-                      if (!p.enabled) {
-                        Text(providersThemesStrings(this.lang).disabled)
-                          .fontSize(scaledFont(11, this.textScaleIndex))
-                          .fontColor(this.palette.ink3)
-                          .padding({ left: 7, right: 7, top: 2, bottom: 2 })
-                          .borderRadius(999)
-                          .backgroundColor(this.palette.subtle)
-                      }
                     }
 
                     Column({ space: 2 }) {
@@ -895,22 +851,8 @@ export struct ModelProvidersPage {
           .backgroundColor(this.testResult.ok ? this.palette.successTint : this.palette.dangerTint)
         }
 
-        // Enable + Follow preset updates
-        Column() {
-          Row() {
-            Text(providersThemesStrings(this.lang).enabled)
-              .fontSize(scaledFont(15, this.textScaleIndex))
-              .fontColor(this.palette.ink)
-              .layoutWeight(1)
-            Toggle({ type: ToggleType.Switch, isOn: p.enabled })
-              .selectedColor(this.palette.switchOn)
-              .onChange((isOn: boolean) => { void this.toggleProviderEnabled(p, isOn); })
-          }
-          .width('100%')
-          .padding({ left: 16, right: 16, top: 12, bottom: 12 })
-
-          if (p.presetId !== undefined) {
-            Divider().color(this.palette.lineSubtle).margin({ left: 16 })
+        if (p.presetId !== undefined) {
+          Column() {
             Row({ space: 12 }) {
               Column({ space: 2 }) {
                 Text(providersThemesStrings(this.lang).providersFollowPreset)
@@ -929,11 +871,11 @@ export struct ModelProvidersPage {
             .width('100%')
             .padding({ left: 16, right: 16, top: 12, bottom: 12 })
           }
+          .width('100%')
+          .borderRadius(16)
+          .backgroundColor(this.palette.card)
+          .border({ width: 0.5, color: this.palette.line })
         }
-        .width('100%')
-        .borderRadius(16)
-        .backgroundColor(this.palette.card)
-        .border({ width: 0.5, color: this.palette.line })
 
         // API Key section
         Column({ space: 10 }) {
@@ -1475,14 +1417,14 @@ export struct ModelProvidersPage {
                   const id = this.wizardCustomModelId.trim();
                   if (id.length === 0) return;
                   const next = this.wizardModels.slice();
-                  next.push({ id, enabled: true, custom: true });
+                  next.push({ id, enabled: true });
                   this.wizardModels = next;
                   this.wizardCustomModelId = '';
                 })
             }
             .width('100%')
 
-            ForEach(this.wizardModels, (m: ProviderModel, idx: number) => {
+            ForEach(this.wizardModels, (m: ProviderModel) => {
               Row() {
                 Text(m.name ?? m.id)
                   .fontSize(scaledFont(14.5, this.textScaleIndex))
@@ -1491,23 +1433,12 @@ export struct ModelProvidersPage {
                 Toggle({ type: ToggleType.Switch, isOn: m.enabled })
                   .selectedColor(this.palette.switchOn)
                   .onChange((isOn: boolean) => {
-                    const next = this.wizardModels.slice();
-                    next[idx] = {
-                      id: m.id,
-                      name: m.name,
-                      enabled: isOn,
-                      contextWindow: m.contextWindow,
-                      maxOutput: m.maxOutput,
-                      pricing: m.pricing,
-                      capabilities: m.capabilities,
-                      custom: m.custom,
-                    };
-                    this.wizardModels = next;
+                    this.wizardModels = withModelEnabled(this.wizardModels, m.id, isOn);
                   })
               }
               .width('100%')
               .padding({ top: 6, bottom: 6 })
-            }, (m: ProviderModel) => `wiz-${m.id}`)
+            }, (m: ProviderModel) => `wiz-${m.id}-${m.enabled}`)
 
             Row({ space: 10 }) {
               Button(providersThemesStrings(this.lang).providersBack)

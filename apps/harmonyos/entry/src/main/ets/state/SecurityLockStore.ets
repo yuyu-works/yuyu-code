@@ -221,6 +221,13 @@ class SecurityLockStore {
     return this.authenticate(promptTitle, true);
   }
 
+  async confirmRoutineFullAccess(promptTitle: string): Promise<boolean> {
+    if (!this.config.enabled) return true;
+    this.probeCapabilities();
+    if (!hasAnyEnrolledAuth(this.capability) || this.locked || this.authenticating) return false;
+    return (await this.authenticate(promptTitle, this.config.allowPinFallback)) === 'success';
+  }
+
   async setEnabled(next: boolean, promptTitle: string): Promise<AuthAttemptOutcome> {
     this.probeCapabilities();
     if (next === this.config.enabled) {

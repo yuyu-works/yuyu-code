@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 // Bot v2 路由标识符、面板/设置标签枚举，以及全模块复用的权限级别/状态中英文化文案与色板辅助。
 
@@ -11,6 +11,8 @@ struct BotChatRoute: Hashable, Codable {
   var chatId: String
   /// 若从只读工作会话点击「Tell <Bot>」跳转，携带预填引用文本。
   var draftQuote: String? = nil
+  /// Optional work request ID to scroll to and briefly highlight once the thread loads.
+  var revealRequestId: String? = nil
 }
 
 /// 指向某只 Bot 的三段式工作面板（Tasks / Memory / Space）。
@@ -201,7 +203,20 @@ enum BotV2Labels {
     }
   }
 
-  static func requestStatusLabel(_ status: BotRequestStatus) -> (text: String, ink: Color, tint: Color) {
+  /// What `status` reads as; `request` tells work a restart interrupted from work that asks something.
+  static func requestStatusLabel(
+    _ status: BotRequestStatus, of request: BotRequest?
+  ) -> (text: String, ink: Color, tint: Color) {
+    if status == .waitingUser, request?.isInterruptedWaiting == true {
+      return (String(localized: "Interrupted"), Palette.att, Palette.attTint)
+    }
+    return requestStatusLabel(status)
+  }
+
+  /// Beside "Interrupted": resuming does not start the work over.
+  static var interruptedNote: String { String(localized: "What it did so far is kept", table: "Yuyu") }
+
+  private static func requestStatusLabel(_ status: BotRequestStatus) -> (text: String, ink: Color, tint: Color) {
     switch status {
     case .waitingUser:
       (String(localized: "Needs you"), Palette.att, Palette.attTint)

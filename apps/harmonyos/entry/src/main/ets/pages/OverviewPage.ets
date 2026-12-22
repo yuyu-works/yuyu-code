@@ -24,7 +24,7 @@ import type {
   ArtifactSummary,
   BatchPermissionTarget,
   HostSummary,
-  OverviewDecisionGroups,
+  OverviewDecisionGroup,
   OverviewReviewFilter,
   OverviewTab,
 } from '@yuyu/kit';
@@ -43,7 +43,6 @@ import { OverviewResolvedView } from '../components/OverviewResolvedView';
 import {
   buildPanoramaLiveJobs,
   buildUnifiedReviewItems,
-  countReviewFilterBuckets,
   filterReviewItems,
   groupUnifiedReviewItems,
   reviewItemIsMonoTitle,
@@ -52,10 +51,7 @@ import {
   reviewItemTitle,
   reviewItemTone,
 } from '../components/OverviewReviewTypes';
-import type {
-  OverviewReviewCounts,
-  UnifiedReviewItem,
-} from '../components/OverviewReviewTypes';
+import type { UnifiedReviewItem } from '../components/OverviewReviewTypes';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { TurnDots } from '../components/TurnDots';
 import { OverviewDetailPage } from './OverviewDetailPage';
@@ -87,7 +83,7 @@ function glassBlurOptions(dark: boolean, fallback: string): BackgroundBlurStyleO
 @Component
 export struct OverviewPage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
-  @ObjectLink store: AppStore;
+  @ObjectLink @Watch('refreshReview') store: AppStore;
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop isDark: boolean = false;
@@ -108,6 +104,9 @@ export struct OverviewPage {
   onNewSession?: () => void;
   onOpenLink?: (url: string) => void;
 
+  /** What waits, and how many jobs run. A builder keeps what it is first given, so each reads these as it draws. */
+  @State review: UnifiedReviewItem[] = [];
+  @State runningCount: number = 0;
   @State activeTab: OverviewTab = 'review';
   @State userPickedTab: boolean = false;
   @State reviewFilter: OverviewReviewFilter = 'all';
@@ -115,16 +114,18 @@ export struct OverviewPage {
   @State selecting: boolean = false;
   @State selectedBatchKeys: string[] = [];
   @State batchBusy: boolean = false;
+  /** The computer whose items are listed, or null for all. */
+  private listedHostId: string | null = null;
 
   aboutToAppear(): void {
     this.store.refreshPendingAsks();
     this.store.ensureOverviewUsageLimits();
     void this.store.refreshAgentInbox(this.store.selectedHostId);
 
-    const initialReview = buildUnifiedReviewItems(this.store, this.store.selectedHostId, Date.now());
-    this.activeTab = resolveDefaultOverviewTab(initialReview.length);
-    if (this.isWide && initialReview.length > 0) {
-      this.selectedKey = initialReview[0].key;
+    this.refreshReview();
+    this.activeTab = resolveDefaultOverviewTab(this.review.length);
+    if (this.isWide && this.review.length > 0) {
+      this.selectedKey = this.review[0].key;
     }
 
     // Refresh recent session outputs for scoped hosts
@@ -137,6 +138,47 @@ export struct OverviewPage {
         void this.store.refreshSessionOutputs(s.hostId, s.id, s.updatedAt);
       }
     }
+  }
+
+  private refreshReview(): void {
+    const hostId = this.store.selectedHostId;
+    this.review = buildUnifiedReviewItems(this.store, hostId, Date.now());
+    this.runningCount = buildPanoramaLiveJobs(this.store, hostId, this.lang()).length;
+    if (hostId === this.listedHostId) return;
+    // Another computer was chosen, here or in the sidebar, so the item open beside the list makes way unless listed.
+    this.listedHostId = hostId;
+    if (!this.review.some((item: UnifiedReviewItem): boolean => item.key === this.selectedKey)) {
+      this.selectedKey = this.review.length > 0 ? this.review[0].key : '';
+    }
+  }
+
+  /** Compact filter capsules appear only when open review count > 3 */
+  private hasFilterBar(): boolean {
+    return this.review.length > 3;
+  }
+
+  /** What the filter leaves. Without its bar there is no filter, so that it cannot hide the last few. */
+  private visibleItems(): UnifiedReviewItem[] {
+    return filterReviewItems(this.review, this.hasFilterBar() ? this.reviewFilter : 'all');
+  }
+
+  private visibleIn(group: OverviewDecisionGroup): UnifiedReviewItem[] {
+    return this.visibleItems().filter((item: UnifiedReviewItem): boolean => item.group === group);
+  }
+
+  private hasBlocking(): boolean {
+    return this.review.some((item: UnifiedReviewItem): boolean => item.group === 'blocking');
+  }
+
+  /** Names all that a card shows of its item, since it is drawn anew only under another key. */
+  private cardKey(item: UnifiedReviewItem): string {
+    return [
+      item.key,
+      reviewItemTagLabel(item, this.lang()),
+      reviewItemTitle(item, this.lang()),
+      reviewItemSubtitle(item, true),
+      `${item.unread}:${item.deferred}:${item.batchEligible}:${item.askedAt}`,
+    ].join('\n');
   }
 
   private textStep(): number {
@@ -288,10 +330,10 @@ export struct OverviewPage {
     }
   }
 
-  private openMoreMenu(allReview: UnifiedReviewItem[]): void {
+  private openMoreMenu(): void {
     const s = overviewStrings(this.lang());
     const scope = this.store.selectedHostId;
-    const safeCount = this.safeBatchKeys(allReview).length;
+    const safeCount = this.safeBatchKeys(this.review).length;
     const unreadCount = this.store.unreadAgentInboxCount(scope);
     const reportsCount = this.store.archivableAgentInboxReportsCount(scope);
     const items: MenuElement[] = [];
@@ -301,7 +343,7 @@ export struct OverviewPage {
         value: s.menuBatchSelect,
         action: (): void => {
           this.selecting = true;
-          this.selectedBatchKeys = this.safeBatchKeys(allReview);
+          this.selectedBatchKeys = this.safeBatchKeys(this.review);
         },
       });
     }
@@ -369,7 +411,7 @@ export struct OverviewPage {
     });
   }
 
-  private titleBarMenu(allReview: UnifiedReviewItem[]): HdsNavigationMenuContentOptions | undefined {
+  private titleBarMenu(): HdsNavigationMenuContentOptions | undefined {
     if (this.selecting) return undefined;
     return {
       value: [{
@@ -377,7 +419,7 @@ export struct OverviewPage {
           icon: $r('sys.symbol.more'),
           label: overviewStrings(this.lang()).menuMore,
           componentId: 'ovMoreMenu',
-          action: (): void => this.openMoreMenu(allReview),
+          action: (): void => this.openMoreMenu(),
         },
       }],
     };
@@ -401,49 +443,20 @@ export struct OverviewPage {
     return parts.join(s.separator);
   }
 
-  private resolvedSelectedKey(items: UnifiedReviewItem[]): string {
-    if (items.length === 0) return '';
-    if (this.selectedKey.length > 0 && items.some((it: UnifiedReviewItem): boolean => it.key === this.selectedKey)) {
-      return this.selectedKey;
-    }
-    return items[0].key;
-  }
-
   build() {
-    this.PageBody(
-      buildUnifiedReviewItems(this.store, this.store.selectedHostId, Date.now()),
-      buildPanoramaLiveJobs(this.store, this.store.selectedHostId, this.lang()).length,
-    );
-  }
-
-  @Builder
-  private PageBody(allReview: UnifiedReviewItem[], runningCount: number) {
-    this.PageScaffold(
-      allReview,
-      groupUnifiedReviewItems(allReview),
-      runningCount,
-    );
-  }
-
-  @Builder
-  private PageScaffold(
-    allReview: UnifiedReviewItem[],
-    allGrouped: OverviewDecisionGroups<UnifiedReviewItem>,
-    runningCount: number,
-  ) {
     Column({ space: 0 }) {
       // 1. HdsNavigation Title Bar (`PageTitleBar`)
       Stack({ alignContent: Alignment.End }) {
         PageTitleBar({
           title: this.selecting
-            ? fmtOverviewCount(overviewStrings(this.lang()).queueBatchSelected, this.effectiveBatchKeys(allReview).length)
+            ? fmtOverviewCount(overviewStrings(this.lang()).queueBatchSelected, this.effectiveBatchKeys(this.review).length)
             : overviewStrings(this.lang()).title,
-          subtitle: this.selecting ? '' : this.subtitleSummary(allReview.length, runningCount),
+          subtitle: this.selecting ? '' : this.subtitleSummary(this.review.length, this.runningCount),
           backLabel: this.selecting ? overviewStrings(this.lang()).queueCancelBatch : this.strings.back,
           palette: this.palette,
           isDark: this.isDark,
           textStep: this.textStep(),
-          menu: this.titleBarMenu(allReview),
+          menu: this.titleBarMenu(),
           onBack: (): void => {
             if (this.selecting) {
               this.exitSelection();
@@ -469,7 +482,7 @@ export struct OverviewPage {
       .width('100%');
 
       // 2. Top 3-Segment Switcher (`Needs review` / `Panorama` / `Resolved`)
-      this.TopSegmentedBar(allGrouped);
+      this.TopSegmentedBar();
 
       // 3. On-Demand System Alert Strip (0vp when healthy)
       OverviewAlertStrip({
@@ -496,12 +509,12 @@ export struct OverviewPage {
 
       // 4. Active View Stage
       if (this.activeTab === 'review') {
-        this.ReviewStage(allReview, allGrouped, runningCount);
+        this.ReviewStage();
       } else if (this.activeTab === 'panorama') {
         OverviewPanoramaView({
           store: this.store,
           hostScope: this.store.selectedHostId,
-          reviewCounts: allGrouped.counts,
+          reviewCounts: groupUnifiedReviewItems(this.review).counts,
           isWide: this.isWide,
           bottomPadding: this.bottomInset + 24,
           palette: this.palette,
@@ -562,12 +575,12 @@ export struct OverviewPage {
   }
 
   @Builder
-  private TopSegmentedBar(allGrouped: OverviewDecisionGroups<UnifiedReviewItem>) {
+  private TopSegmentedBar() {
     Row() {
       Row({ space: 3 }) {
-        this.SegmentButton('review', overviewStrings(this.lang()).tabReview, allGrouped.counts.total, allGrouped.counts.blocking > 0);
-        this.SegmentButton('panorama', overviewStrings(this.lang()).tabPanorama, 0, false);
-        this.SegmentButton('done', overviewStrings(this.lang()).tabResolved, 0, false);
+        this.SegmentButton('review', overviewStrings(this.lang()).tabReview);
+        this.SegmentButton('panorama', overviewStrings(this.lang()).tabPanorama);
+        this.SegmentButton('done', overviewStrings(this.lang()).tabResolved);
       }
       .width('100%')
       .constraintSize({ maxWidth: this.isWide ? 420 : 9999 })
@@ -583,21 +596,21 @@ export struct OverviewPage {
   }
 
   @Builder
-  private SegmentButton(tab: OverviewTab, label: string, count: number, urgent: boolean) {
+  private SegmentButton(tab: OverviewTab, label: string) {
     Row({ space: 5 }) {
       Text(label)
         .fontSize(scaledFont(13.5, this.textStep()))
         .fontWeight(this.activeTab === tab ? FontWeight.Medium : FontWeight.Regular)
         .fontColor(this.activeTab === tab ? this.palette.ink : this.palette.ink3)
         .maxLines(1);
-      if (count > 0) {
-        Text(count > 99 ? '99+' : `${count}`)
+      if (tab === 'review' && this.review.length > 0) {
+        Text(this.review.length > 99 ? '99+' : `${this.review.length}`)
           .fontSize(scaledFont(11, this.textStep()))
           .fontWeight(FontWeight.Bold)
-          .fontColor(urgent ? '#FFFFFF' : this.palette.ink2)
+          .fontColor(this.hasBlocking() ? '#FFFFFF' : this.palette.ink2)
           .padding({ left: 5, right: 5, top: 1, bottom: 1 })
           .borderRadius(999)
-          .backgroundColor(urgent ? this.palette.attDot : this.palette.subtle);
+          .backgroundColor(this.hasBlocking() ? this.palette.attDot : this.palette.subtle);
       }
     }
     .layoutWeight(1)
@@ -617,15 +630,11 @@ export struct OverviewPage {
   // -------------------------------------------------------------------------
 
   @Builder
-  private ReviewStage(
-    allReview: UnifiedReviewItem[],
-    allGrouped: OverviewDecisionGroups<UnifiedReviewItem>,
-    runningCount: number,
-  ) {
+  private ReviewStage() {
     if (this.isWide) {
       Row({ space: 0 }) {
         Column() {
-          this.ReviewQueuePane(allReview, allGrouped, runningCount);
+          this.ReviewQueuePane();
         }
         .width(328)
         .height('100%')
@@ -639,7 +648,7 @@ export struct OverviewPage {
         Column() {
           OverviewDetailPage({
             store: this.store,
-            rowId: this.resolvedSelectedKey(allReview),
+            rowId: this.selectedKey,
             hostScope: this.store.selectedHostId,
             topInset: 0,
             bottomInset: this.bottomInset,
@@ -674,7 +683,7 @@ export struct OverviewPage {
       .layoutWeight(1);
     } else {
       Column() {
-        this.ReviewQueuePane(allReview, allGrouped, runningCount);
+        this.ReviewQueuePane();
       }
       .width('100%')
       .layoutWeight(1);
@@ -682,36 +691,16 @@ export struct OverviewPage {
   }
 
   @Builder
-  private ReviewQueuePane(
-    allReview: UnifiedReviewItem[],
-    allGrouped: OverviewDecisionGroups<UnifiedReviewItem>,
-    runningCount: number,
-  ) {
-    this.ReviewQueueContent(
-      allReview,
-      filterReviewItems(allReview, this.reviewFilter),
-      countReviewFilterBuckets(allReview),
-      runningCount,
-    );
-  }
-
-  @Builder
-  private ReviewQueueContent(
-    allReview: UnifiedReviewItem[],
-    visibleItems: UnifiedReviewItem[],
-    filterCounts: OverviewReviewCounts,
-    runningCount: number,
-  ) {
+  private ReviewQueuePane() {
     Stack({ alignContent: Alignment.Bottom }) {
       Column({ space: 0 }) {
-        // Compact filter capsules appear only when open review count > 3
-        if (allReview.length > 3) {
-          this.ReviewFilterBar(filterCounts);
+        if (this.hasFilterBar()) {
+          this.ReviewFilterBar();
         }
 
-        if (allReview.length === 0) {
-          this.ReviewCaughtUpEmpty(runningCount);
-        } else if (visibleItems.length === 0) {
+        if (this.review.length === 0) {
+          this.ReviewCaughtUpEmpty();
+        } else if (this.visibleItems().length === 0) {
           Column({ space: 8 }) {
             Text(overviewStrings(this.lang()).queueEmptyFiltered)
               .fontSize(scaledFont(13.5, this.textStep()))
@@ -722,7 +711,7 @@ export struct OverviewPage {
           .justifyContent(FlexAlign.Center)
           .alignItems(HorizontalAlign.Center);
         } else {
-          this.GroupedReviewList(visibleItems, groupUnifiedReviewItems(visibleItems));
+          this.GroupedReviewList();
         }
       }
       .width('100%')
@@ -730,9 +719,9 @@ export struct OverviewPage {
 
       // Bottom floating bar: batch approval bar when selecting, or liquid-glass running capsule
       if (this.selecting) {
-        this.BatchActionBar(visibleItems);
+        this.BatchActionBar();
       } else {
-        this.RunningGlassCapsule(runningCount);
+        this.RunningGlassCapsule();
       }
     }
     .width('100%')
@@ -740,22 +729,14 @@ export struct OverviewPage {
   }
 
   @Builder
-  private ReviewFilterBar(counts: OverviewReviewCounts) {
+  private ReviewFilterBar() {
     Scroll() {
       Row({ space: 6 }) {
-        this.FilterCapsule('all', overviewStrings(this.lang()).filterAll, counts.all);
-        if (counts.permission > 0) {
-          this.FilterCapsule('permission', overviewStrings(this.lang()).filterPermission, counts.permission);
-        }
-        if (counts.plan > 0) {
-          this.FilterCapsule('plan', overviewStrings(this.lang()).filterPlan, counts.plan);
-        }
-        if (counts.delivery > 0) {
-          this.FilterCapsule('delivery', overviewStrings(this.lang()).filterDelivery, counts.delivery);
-        }
-        if (counts.failure > 0) {
-          this.FilterCapsule('failure', overviewStrings(this.lang()).filterFailure, counts.failure);
-        }
+        this.FilterCapsule('all', overviewStrings(this.lang()).filterAll);
+        this.FilterCapsule('permission', overviewStrings(this.lang()).filterPermission);
+        this.FilterCapsule('plan', overviewStrings(this.lang()).filterPlan);
+        this.FilterCapsule('delivery', overviewStrings(this.lang()).filterDelivery);
+        this.FilterCapsule('failure', overviewStrings(this.lang()).filterFailure);
       }
       .padding({ left: 16, right: 16, top: 10, bottom: 4 });
     }
@@ -765,85 +746,67 @@ export struct OverviewPage {
   }
 
   @Builder
-  private FilterCapsule(kind: OverviewReviewFilter, label: string, count: number) {
-    Row({ space: 4 }) {
-      Text(label)
-        .fontSize(scaledFont(12.5, this.textStep()))
-        .fontWeight(this.reviewFilter === kind ? FontWeight.Medium : FontWeight.Regular)
-        .fontColor(this.reviewFilter === kind ? this.palette.onFill : this.palette.ink2);
-      Text(`${count}`)
-        .fontSize(scaledFont(11.5, this.textStep()))
-        .fontColor(this.reviewFilter === kind ? this.palette.onFill : this.palette.ink3)
-        .opacity(this.reviewFilter === kind ? 0.85 : 1);
+  private FilterCapsule(kind: OverviewReviewFilter, label: string) {
+    // The one that is on stays once nothing is left under it.
+    if (this.reviewFilter === kind || filterReviewItems(this.review, kind).length > 0) {
+      Row({ space: 4 }) {
+        Text(label)
+          .fontSize(scaledFont(12.5, this.textStep()))
+          .fontWeight(this.reviewFilter === kind ? FontWeight.Medium : FontWeight.Regular)
+          .fontColor(this.reviewFilter === kind ? this.palette.onFill : this.palette.ink2);
+        Text(`${filterReviewItems(this.review, kind).length}`)
+          .fontSize(scaledFont(11.5, this.textStep()))
+          .fontColor(this.reviewFilter === kind ? this.palette.onFill : this.palette.ink3)
+          .opacity(this.reviewFilter === kind ? 0.85 : 1);
+      }
+      .padding({ left: 11, right: 10, top: 5, bottom: 5 })
+      .borderRadius(999)
+      .backgroundColor(this.reviewFilter === kind ? this.palette.inkFill : this.palette.card)
+      .border({
+        width: this.reviewFilter === kind ? 0 : 0.5,
+        color: this.palette.line,
+      })
+      .onClick((): void => { this.reviewFilter = kind; });
     }
-    .padding({ left: 11, right: 10, top: 5, bottom: 5 })
-    .borderRadius(999)
-    .backgroundColor(this.reviewFilter === kind ? this.palette.inkFill : this.palette.card)
-    .border({
-      width: this.reviewFilter === kind ? 0 : 0.5,
-      color: this.palette.line,
-    })
-    .onClick((): void => { this.reviewFilter = kind; });
   }
 
   @Builder
-  private GroupedReviewList(
-    visibleItems: UnifiedReviewItem[],
-    grouped: OverviewDecisionGroups<UnifiedReviewItem>,
-  ) {
+  private GroupedReviewList() {
     Scroll() {
       Column({ space: 14 }) {
-        if (grouped.blocking.length > 0) {
+        if (this.visibleIn('blocking').length > 0) {
           Column({ space: 8 }) {
-            this.TierSectionHeader(
-              overviewStrings(this.lang()).groupBlocking,
-              grouped.blocking.length,
-              this.palette.attDot,
-              this.selecting && this.safeBatchKeys(visibleItems).length > 0,
-              visibleItems,
-            );
+            this.TierSectionHeader('blocking', overviewStrings(this.lang()).groupBlocking, this.palette.attDot);
             ForEach(
-              grouped.blocking,
+              this.visibleIn('blocking'),
               (item: UnifiedReviewItem) => { this.ReviewDecisionCard(item); },
-              (item: UnifiedReviewItem): string => `${item.key}:${item.deferred}:${this.selectedBatchKeys.includes(item.key)}:${this.selectedKey === item.key}`,
+              (item: UnifiedReviewItem): string => this.cardKey(item),
             );
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start);
         }
 
-        if (grouped.delivery.length > 0) {
+        if (this.visibleIn('delivery').length > 0) {
           Column({ space: 8 }) {
-            this.TierSectionHeader(
-              overviewStrings(this.lang()).groupDelivery,
-              grouped.delivery.length,
-              this.palette.info,
-              false,
-              visibleItems,
-            );
+            this.TierSectionHeader('delivery', overviewStrings(this.lang()).groupDelivery, this.palette.info);
             ForEach(
-              grouped.delivery,
+              this.visibleIn('delivery'),
               (item: UnifiedReviewItem) => { this.ReviewDecisionCard(item); },
-              (item: UnifiedReviewItem): string => `${item.key}:${item.unread}:${item.deferred}:${this.selectedKey === item.key}`,
+              (item: UnifiedReviewItem): string => this.cardKey(item),
             );
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start);
         }
 
-        if (grouped.failure.length > 0) {
+        if (this.visibleIn('failure').length > 0) {
           Column({ space: 8 }) {
-            this.TierSectionHeader(
-              overviewStrings(this.lang()).groupFailure,
-              grouped.failure.length,
-              this.palette.dangerStrong,
-              false,
-              visibleItems,
-            );
+            this.TierSectionHeader('failure', overviewStrings(this.lang()).groupFailure, this.palette.dangerStrong);
             ForEach(
-              grouped.failure,
+              this.visibleIn('failure'),
               (item: UnifiedReviewItem) => { this.ReviewDecisionCard(item); },
-              (item: UnifiedReviewItem): string => `${item.key}:${item.unread}:${item.deferred}:${this.selectedKey === item.key}`,
+              (item: UnifiedReviewItem): string => this.cardKey(item),
             );
           }
           .width('100%')
@@ -861,29 +824,23 @@ export struct OverviewPage {
   }
 
   @Builder
-  private TierSectionHeader(
-    title: string,
-    count: number,
-    dotColor: string,
-    showSelectAll: boolean,
-    visibleItems: UnifiedReviewItem[],
-  ) {
+  private TierSectionHeader(group: OverviewDecisionGroup, title: string, dotColor: string) {
     Row({ space: 6 }) {
       Column().width(7).height(7).borderRadius(3.5).backgroundColor(dotColor);
       Text(title)
         .fontSize(scaledFont(13, this.textStep()))
         .fontWeight(FontWeight.Medium)
         .fontColor(this.palette.ink3);
-      Text(`${count}`)
+      Text(`${this.visibleIn(group).length}`)
         .fontSize(scaledFont(12.5, this.textStep()))
         .fontColor(this.palette.faint);
       Blank();
-      if (showSelectAll) {
+      if (group === 'blocking' && this.selecting && this.safeBatchKeys(this.visibleItems()).length > 0) {
         Text(overviewStrings(this.lang()).queueSelectAllSafe)
           .fontSize(scaledFont(12.5, this.textStep()))
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.control)
-          .onClick((): void => this.toggleSelectAllSafe(visibleItems));
+          .onClick((): void => this.toggleSelectAllSafe(this.visibleItems()));
       }
     }
     .width('100%')
@@ -964,7 +921,8 @@ export struct OverviewPage {
           .fontWeight(FontWeight.Medium)
           .fontFamily(reviewItemIsMonoTitle(item, this.lang()) ? MONO_FONT_FAMILY : undefined)
           .fontColor(this.palette.ink)
-          .maxLines(2)
+          // A batch answers from here, so what it may allow is whole.
+          .maxLines(this.selecting && item.batchEligible ? 500 : 2)
           .textOverflow({ overflow: TextOverflow.Ellipsis });
 
         // Subtitle metadata
@@ -1070,7 +1028,7 @@ export struct OverviewPage {
   }
 
   @Builder
-  private ReviewCaughtUpEmpty(runningCount: number) {
+  private ReviewCaughtUpEmpty() {
     Column({ space: 12 }) {
       Stack({ alignContent: Alignment.Center }) {
         YuyuIcon({ icon: 'check-circle', iconSize: 24, tint: this.palette.ok });
@@ -1110,10 +1068,10 @@ export struct OverviewPage {
   }
 
   @Builder
-  private RunningGlassCapsule(runningCount: number) {
+  private RunningGlassCapsule() {
     Row() {
       Row({ space: 8 }) {
-        if (runningCount > 0) {
+        if (this.runningCount > 0) {
           TurnDots({
             phase: 'chase',
             color: this.palette.fox,
@@ -1124,8 +1082,8 @@ export struct OverviewPage {
           YuyuIcon({ icon: 'activity', iconSize: 14, tint: this.palette.ink2 });
         }
 
-        Text(runningCount > 0
-          ? fmtOverviewCount(overviewStrings(this.lang()).queueRunningFooter, runningCount)
+        Text(this.runningCount > 0
+          ? fmtOverviewCount(overviewStrings(this.lang()).queueRunningFooter, this.runningCount)
           : overviewStrings(this.lang()).queueQuietFooter)
           .fontSize(scaledFont(13.5, this.textStep()))
           .fontWeight(FontWeight.Medium)
@@ -1150,8 +1108,8 @@ export struct OverviewPage {
   }
 
   @Builder
-  private BatchActionBar(visibleItems: UnifiedReviewItem[]) {
-    if (this.effectiveBatchKeys(visibleItems).length > 0) {
+  private BatchActionBar() {
+    if (this.effectiveBatchKeys(this.visibleItems()).length > 0) {
       Row({ space: 10 }) {
         Text(overviewStrings(this.lang()).queueBatchDenyAll)
           .fontSize(scaledFont(13.5, this.textStep()))
@@ -1163,7 +1121,7 @@ export struct OverviewPage {
           .borderRadius(12)
           .backgroundColor(this.palette.dangerTint)
           .opacity(this.batchBusy ? 0.5 : 1)
-          .onClick((): void => { void this.runBatchAction('deny', visibleItems); });
+          .onClick((): void => { void this.runBatchAction('deny', this.visibleItems()); });
 
         Text(overviewStrings(this.lang()).queueBatchAllowAll)
           .fontSize(scaledFont(13.5, this.textStep()))
@@ -1175,7 +1133,7 @@ export struct OverviewPage {
           .borderRadius(12)
           .backgroundColor(this.palette.control)
           .opacity(this.batchBusy ? 0.5 : 1)
-          .onClick((): void => { void this.runBatchAction('allow_once', visibleItems); });
+          .onClick((): void => { void this.runBatchAction('allow_once', this.visibleItems()); });
       }
       .width('100%')
       .padding({ left: 14, right: 14, top: 10, bottom: 10 })

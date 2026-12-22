@@ -1,24 +1,24 @@
 // Request-to-row model, batch eligibility, and badge counting for the Overview Inbox.
 
-import { displayToolTitle } from '@shared/yuyu/tool-labels'
-import { currentLocale } from '@renderer/lib/i18n'
 import type { SessionSummary } from '@shared/agent-host'
 import {
   countBlockingHomeBadge,
   formatHomeBadgeCount,
   hasOwnBlockingTaskNeed,
 } from '@shared/home-inbox'
-import type {
-  AgentId,
-  PendingPermission,
-  ThreadEntry,
-  ThreadState,
-  ToolEntry,
-  ToolKind,
+import {
+  askedAccessOf,
+  type AgentId,
+  type PendingPermission,
+  type ThreadEntry,
+  type ThreadState,
+  type ToolEntry,
+  type ToolKind,
 } from '@shared/thread'
 import type { TaskSummary, WorkflowSuggestion } from '@shared/workflow'
 import { relativePath } from '@renderer/lib/format'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { toolTitle } from '@renderer/lib/host-words'
 import { replyLine, type OverviewRow, type OverviewRowsOptions } from './model'
 
 export type InboxRequestKind =
@@ -204,11 +204,11 @@ function plainSessionName(summary: SessionSummary): string {
 }
 
 function toolDisplayTitle(
-  entry: Pick<ToolEntry, 'toolKind' | 'title' | 'locations' | 'rawInput'>,
+  entry: Pick<ToolEntry, 'toolKind' | 'title' | 'titleTemplate' | 'locations' | 'rawInput'>,
   projectPath: string,
 ): { title: string; mono: boolean } {
   if (entry.toolKind === 'execute') {
-    const raw = entry.rawInput ?? entry.title.replace(/^run\s+/i, '')
+    const raw = entry.rawInput ?? toolTitle(entry).replace(/^run\s+/i, '')
     return { title: firstLine(raw) || entry.title, mono: true }
   }
   const location = entry.locations[0]?.path
@@ -225,7 +225,7 @@ function toolDisplayTitle(
     return { title: firstLine(entry.rawInput) || entry.title, mono: true }
   }
   return {
-    title: displayToolTitle(firstLine(entry.title) || entry.title, currentLocale()),
+    title: toolTitle({ ...entry, title: firstLine(entry.title) || entry.title }),
     mono: false,
   }
 }
@@ -319,7 +319,9 @@ export function entryToInboxItem(
       }
     }
     const risk = permissionRiskOf(entry.toolKind, permission)
-    const batchOptions = batchOptionsOf(entry.toolKind, permission, true)
+    // A row has no room for the access a request asks for, so only its card allows it.
+    const plain = askedAccessOf(entry) === null
+    const batchOptions = batchOptionsOf(entry.toolKind, permission, plain)
     const display = toolDisplayTitle(entry, summary.projectPath)
     return {
       source: 'entry',
@@ -423,11 +425,14 @@ export function entryToInboxItem(
       }
     }
     const risk = permissionRiskOf(entry.toolKind, permission)
-    const batchOptions = batchOptionsOf(entry.toolKind, permission, true)
+    // A row has no room for the access a request asks for, so only its card allows it.
+    const plain = askedAccessOf(entry) === null
+    const batchOptions = batchOptionsOf(entry.toolKind, permission, plain)
     const display = toolDisplayTitle(
       {
         toolKind: entry.toolKind,
         title: entry.toolTitle,
+        titleTemplate: entry.toolTitleTemplate,
         locations: entry.locations,
         rawInput: entry.rawInput,
       },

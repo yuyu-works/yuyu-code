@@ -11,7 +11,8 @@ import { programFailure, runProgram, type ProgramOptions, type ProgramRun } from
 import { codexBinary, npmCodexEnv } from './codex-binary'
 import { isDesktopAppBinary } from './desktop-app-binary'
 import { findCommand, findCommands, getEnv, needsShell, type Env } from './find-command'
-import { t } from './i18n'
+import { t, tYuyu } from './i18n'
+import { isTransientSpawnBusyFailure } from './spawn-retry'
 import { compareVersions } from './versions'
 import {
   resolveZCodeDesktopCli,
@@ -369,7 +370,10 @@ function hasCustomSet(lines: readonly string[]): boolean {
     const match = /^@?set\s+"?([A-Za-z_][A-Za-z0-9_]*)\s*=/i.exec(line)
     if (!match) continue
     const name = match[1]!.toUpperCase()
-    if (name !== 'DP0' && name !== '_PROG' && name !== 'PATHEXT') return true
+    if (name === 'DP0' || name === '_PROG' || name === 'PATHEXT' || name === 'ERRORLEVEL') continue
+    if (name.startsWith('_PNPM_')) continue
+    if (name === 'NODE_PATH' && /node_modules[\\/]\.pnpm[\\/]node_modules/i.test(line)) continue
+    return true
   }
   return false
 }
@@ -377,10 +381,12 @@ function hasCustomSet(lines: readonly string[]): boolean {
 /**
  * 解析 Windows `.cmd` / `.bat` shim 指向的目标文件：
  * 1. 优先识别 npm / pnpm 常见的 `%dp0%\...` 与 `%~dp0\...` 相对路径；
- * 2. 若未命中且不含自定义 SET 环境赋值，再识别 Yarn Classic / Scoop 等通过绝对路径透传 `%*` 的转发脚本。
+ * 2. 若未命中且不含自定义 SET 环境赋值，再识别 pnpm 12 跨盘绝对路径及 Yarn Classic / Scoop 等透传 `%*` 的转发脚本。
  */
 export function shimTarget(text: string, shim: string): string | null {
-  const quoted = [...text.matchAll(/"%~?dp0%?[\\/]*([^"%\\/][^"%]*)"/gi)].map(
+  // pnpm 12 batchless shims escape `!` / `^` in target paths using `%_PNPM_ESC%`.
+  const normalizedText = text.includes('_PNPM_ESC') ? text.replaceAll('%_PNPM_ESC%', '') : text
+  const quoted = [...normalizedText.matchAll(/"%~?dp0%?[\\/]*([^"%\\/][^"%]*)"/gi)].map(
     (match) => match[1] ?? '',
   )
   const relativeTarget = quoted
@@ -388,7 +394,7 @@ export function shimTarget(text: string, shim: string): string | null {
     .at(-1)
   if (relativeTarget) return path.win32.resolve(path.win32.dirname(shim), relativeTarget)
 
-  const lines = text.split(/\r?\n/)
+  const lines = normalizedText.split(/\r?\n/)
   if (hasCustomSet(lines)) return null
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]!.trim()
@@ -407,7 +413,7 @@ export function shimTarget(text: string, shim: string): string | null {
 async function startable(
   found: string,
   platform: Platform,
-  files: CliFiles,
+  files: Pick<CliFiles, 'isFile' | 'readText'>,
 ): Promise<string | null> {
   if (platform !== 'win32') return found
   let current = found
@@ -428,8 +434,55 @@ async function startable(
   return null
 }
 
+const SCRIPT_EXT_RE = /\.(?:cjs|mjs|js)$/i
+
+/** Whether `file` is a Node.js JavaScript entry point (`.cjs`, `.mjs`, or `.js`). */
+export function isNodeScriptFile(file: string): boolean {
+  return SCRIPT_EXT_RE.test(file)
+}
+
+/**
+ * Resolves a Node.js script entry point (`.cjs`, `.mjs`, `.js`) to a runnable `ResolvedCli`.
+ * On Windows, prefers `node.exe` beside the shim or script and falls back to the user's Node.js,
+ * returning `null` when no Node runner is available so Windows never spawns `.cjs`/`.js`/`.mjs`
+ * directly (`ENOEXEC`/`EINVAL`). On POSIX, runs through `node` when available so 0644 or
+ * shebang-less scripts still launch cleanly.
+ */
+export async function resolveNodeScriptCli(
+  file: string,
+  platform: Platform,
+  files: Pick<CliFiles, 'isFile'>,
+  node: string | null,
+  shimDir?: string,
+): Promise<ResolvedCli | null> {
+  if (!SCRIPT_EXT_RE.test(file)) return null
+  if (platform === 'win32') {
+    const scriptDir = path.win32.dirname(file)
+    const dirs =
+      shimDir && shimDir.toLowerCase() !== scriptDir.toLowerCase()
+        ? [shimDir, scriptDir]
+        : [scriptDir]
+    for (const dir of dirs) {
+      const beside = path.win32.join(dir, 'node.exe')
+      if (await files.isFile(beside)) return { path: file, env: {}, runner: beside }
+    }
+    return node ? { path: file, env: {}, runner: node } : null
+  }
+  return node ? { path: file, env: {}, runner: node } : { path: file, env: {} }
+}
+
 function isWindowsProgram(file: string): boolean {
   return /\.(?:exe|com)$/i.test(file)
+}
+
+/**
+ * yuyu: Where WinGet keeps a package's program. Without Developer Mode it links none and only adds
+ * the folder to PATH, which the app's own environment may be older than.
+ */
+function wingetProgram(env: Env, id: string, name: string): string[] {
+  const local = getEnv(env, 'LOCALAPPDATA', 'win32')
+  const folder = `${id}_Microsoft.Winget.Source_8wekyb3d8bbwe`
+  return local ? [path.win32.join(local, 'Microsoft', 'WinGet', 'Packages', folder, name)] : []
 }
 
 /** `~/.local/bin/<command>` off Windows, from the home folder the environment names. */
@@ -459,7 +512,10 @@ export const CLAUDE_CLI: AdapterCli = {
       ]
     }
     const profile = getEnv(env, 'USERPROFILE', platform)
-    return profile ? [path.win32.join(profile, '.local', 'bin', 'claude')] : []
+    return [
+      ...(profile ? [path.win32.join(profile, '.local', 'bin', 'claude')] : []),
+      ...wingetProgram(env, 'Anthropic.ClaudeCode', 'claude'),
+    ]
   },
   // The SDK spawns it as a program, so on Windows it must be one itself.
   resolve: async (found, platform, files) => {
@@ -492,6 +548,10 @@ export const CODEX_CLI: AdapterCli = {
         path.win32.join(standaloneBase, 'packages', 'standalone', 'current', 'bin', 'codex'),
         path.win32.join(standaloneBase, 'packages', 'standalone', 'current', 'codex'),
       )
+    }
+    // yuyu: Not linked, it keeps its archive's name: https://github.com/openai/codex/issues/28321
+    for (const arch of ['x86_64', 'aarch64']) {
+      paths.push(...wingetProgram(env, 'OpenAI.Codex', `codex-${arch}-pc-windows-msvc`))
     }
     return paths
   },
@@ -548,7 +608,12 @@ export const OPENCODE_CLI: AdapterCli = {
   command: 'opencode',
   pinsVersion: false,
   oldest: '2.0.32',
-  resolve: async (found) => ({ path: found, env: {} }),
+  resolve: async (found, platform, files, node) => {
+    if (SCRIPT_EXT_RE.test(found)) {
+      return resolveNodeScriptCli(found, platform, files, node)
+    }
+    return { path: found, env: {} }
+  },
   // 官方安装脚本默认将 opencode 安装到用户主目录下的 .opencode/bin，Windows 同样补充兜底探测。
   installedAt: (env, platform) => {
     if (platform === 'win32') {
@@ -588,17 +653,18 @@ export const ZCODE_CLI: AdapterCli = {
   bundledFromDesktop: zcodeBundledCliFromDesktopBinary,
   resolve: async (found, platform, files, node, env) => {
     // 直接传入的 JS/CJS/MJS 入口脚本（包括 Windows 上的 zcode.mjs / zcode.cjs）无需经 `.cmd` shim 展开。
-    const file = /\.(?:mjs|cjs|js)$/i.test(found) ? found : await startable(found, platform, files)
+    const file = SCRIPT_EXT_RE.test(found) ? found : await startable(found, platform, files)
     if (!file) return null
-    if (/\.(?:mjs|cjs|js)$/i.test(file)) {
+    if (SCRIPT_EXT_RE.test(file)) {
       const desktopCli = await resolveZCodeDesktopCli(file, platform, files, node, env)
       if (desktopCli) return desktopCli
-      if (platform === 'win32') {
-        const beside = path.win32.join(path.win32.dirname(found), 'node.exe')
-        const runner = (await files.isFile(beside)) ? beside : node
-        return runner ? { path: file, env: {}, runner } : null
-      }
-      return node ? { path: file, env: {}, runner: node } : { path: file, env: {} }
+      return resolveNodeScriptCli(
+        file,
+        platform,
+        files,
+        node,
+        platform === 'win32' ? path.win32.dirname(found) : undefined,
+      )
     }
     return platform !== 'win32' || isWindowsProgram(file) ? { path: file, env: {} } : null
   },
@@ -626,9 +692,19 @@ export function packageCli(command: string, installedAt: readonly string[] = [])
           if (scriptExists) return electron
         }
       }
-      const file = await startable(found, platform, files)
-      if (!file || platform !== 'win32' || isWindowsProgram(file)) {
-        return file ? { path: file, env: {} } : null
+      const file = SCRIPT_EXT_RE.test(found) ? found : await startable(found, platform, files)
+      if (!file) return null
+      if (SCRIPT_EXT_RE.test(file)) {
+        return resolveNodeScriptCli(
+          file,
+          platform,
+          files,
+          node,
+          platform === 'win32' ? path.win32.dirname(found) : undefined,
+        )
+      }
+      if (platform !== 'win32' || isWindowsProgram(file)) {
+        return { path: file, env: {} }
       }
       const beside = path.win32.join(path.win32.dirname(found), 'node.exe')
       const runner = (await files.isFile(beside)) ? beside : node
@@ -666,7 +742,11 @@ export type CliVersion =
        */
       customLauncher?: true
     }
-  | { error: string }
+  | {
+      error: string
+      /** yuyu: It timed out or its file was busy, so it may run all the same. */
+      inconclusive?: true
+    }
 /** Asks `<program> <words> --version`; `words` name the script a runner such as Node.js runs. */
 export type CliProbe = (
   program: string,
@@ -679,16 +759,23 @@ export type CliProbe = (
 // output on.
 const LINGER_MS = 1_000
 
-type TransientFailure = 'timeout' | 'start' | 'signal' | null
+type TransientFailure = 'timeout' | 'start' | 'busy' | 'signal' | null
 
 function transientOf(result: ProgramRun): TransientFailure {
-  return result.timedOut
-    ? 'timeout'
-    : result.error
-      ? 'start'
-      : result.signal || result.aborted
-        ? 'signal'
-        : null
+  if (result.timedOut) return 'timeout'
+  if (result.error) {
+    return isTransientSpawnBusyFailure(result.errorCode, result.error) ? 'busy' : 'start'
+  }
+  if (result.signal || result.aborted) return 'signal'
+  return null
+}
+
+/** yuyu: What was asked, marked when how it failed does not say that the program cannot run. */
+function told(asked: { answer: CliVersion; transient: TransientFailure }): CliVersion {
+  const { answer, transient } = asked
+  return 'error' in answer && (transient === 'timeout' || transient === 'busy')
+    ? { ...answer, inconclusive: true }
+    : answer
 }
 
 export interface CliVersionsOptions {
@@ -698,6 +785,7 @@ export interface CliVersionsOptions {
   stat?(file: string): Promise<{ size: number; mtimeMs: number } | null>
   /** Identifies desktop GUI app binaries without spawning them; defaults to static file checks. */
   isDesktopApp?(file: string): Promise<boolean>
+  files?: Pick<CliFiles, 'isFile' | 'readText'>
 }
 
 /**
@@ -742,21 +830,44 @@ export class CliVersions {
         if (words.length === 0 && (await checkDesktopApp(program))) {
           return { error: t('agent.program.desktopApp', { file: program }) }
         }
-        const askOnce = () =>
-          strategy === 'claude-code'
+        const askOnce = async () => {
+          const once = await (strategy === 'claude-code'
             ? this.askClaude(program, words, env)
-            : this.ask(program, words, env)
+            : this.ask(program, words, env))
+          return { ...once, answer: await this.named(once.answer, program) }
+        }
         const first = await askOnce()
         if (!first.transient) return first.answer
+        if (first.transient === 'busy' && !this.options.run) {
+          // `runProgram` already retried transient EBUSY/ETXTBSY with backoff; never cache a
+          // persistent busy lock permanently for this binary stat.
+          if (this.answers.get(key) === asked) this.answers.delete(key)
+          return told(first)
+        }
         const second = await askOnce()
-        const kept = !second.transient || second.transient === first.transient
+        const kept =
+          !second.transient || (second.transient !== 'busy' && second.transient === first.transient)
         if (!kept && this.answers.get(key) === asked) this.answers.delete(key)
-        return second.answer
+        return told(second)
       })
       answer = asked
       this.answers.set(key, answer)
     }
     return answer
+  }
+
+  /**
+   * yuyu: Windows takes the text that a skipped install script leaves in a program's place for a
+   * program of another Windows, so the file is looked at before its words are passed on.
+   */
+  private async named(answer: CliVersion, program: string): Promise<CliVersion> {
+    if (!('error' in answer) || this.options.platform !== 'win32') return answer
+    const files = this.options.files ?? CLI_FILES
+    const file = await startable(program, 'win32', files)
+    if (!file || path.win32.extname(file).toLowerCase() !== '.exe') return answer
+    const start = await files.readText(file, 2).catch(() => null)
+    if (start === null || start.startsWith('MZ')) return answer
+    return { error: tYuyu('agentInstall.notAProgram', { name: path.win32.basename(file) }) }
   }
 
   /** The answer, and how it failed when asking again might well answer otherwise. */
@@ -938,6 +1049,8 @@ export interface FoundCli {
    * harness's own CLI, so harness self-update commands must not be run against it.
    */
   customLauncher?: true
+  /** yuyu: The file on PATH that starts the program, when it is another one. */
+  launcher?: string
 }
 
 export interface FindCliContext {
@@ -959,7 +1072,8 @@ function answered(
   answer: CliVersion | null,
 ): InstalledCli {
   if (answer && 'error' in answer) {
-    return { ...found, version: null, problem: { kind: 'failed', reason: answer.error } }
+    const { error: reason, ...inconclusive } = answer
+    return { ...found, version: null, problem: { kind: 'failed', reason, ...inconclusive } }
   }
   return { ...found, version: answer?.version ?? null, problem: null }
 }
@@ -980,8 +1094,6 @@ function probeForCli(
   }
   return words ? ctx.probe(program, env, words) : ctx.probe(program, env)
 }
-
-const SCRIPT_EXT_RE = /\.(?:cjs|mjs|js)$/i
 
 /** 查找固定路径候选；对通过 runner 运行的 JS 脚本（如 0644 权限的 `zcode.cjs`）允许普通文件命中。 */
 async function findCandidateFile(file: string, ctx: FindCliContext): Promise<string | null> {
@@ -1047,6 +1159,17 @@ export async function findInstalledCli(
           ...(resolved.runner ? { runner: resolved.runner } : {}),
           ...(runnerArgs ? { runnerArgs } : {}),
           ...(isCustomLauncher(answer) ? { customLauncher: true as const } : {}),
+        }
+      }
+      if (ctx.platform === 'win32') {
+        return {
+          installed: {
+            path: named,
+            version: null,
+            variable: cli.variable,
+            problem: { kind: 'unsupported' },
+          },
+          env: {},
         }
       }
     }
@@ -1147,6 +1270,7 @@ async function askCli(
       ...(runner ? { runner } : {}),
       ...(runnerArgs ? { runnerArgs } : {}),
       ...(isCustomLauncher(answer) ? { customLauncher: true as const } : {}),
+      ...(found !== resolved.path ? { launcher: found } : {}),
     },
     desktopApp: false,
   }

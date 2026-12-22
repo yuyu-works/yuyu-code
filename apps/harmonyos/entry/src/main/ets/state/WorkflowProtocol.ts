@@ -52,7 +52,6 @@ import type {
   WorkflowLocale,
   WorkflowOrigin,
   WorkflowOutcome,
-  WorkflowPace,
   WorkflowProblem,
   WorkflowRefresh,
   WorkflowSettings,
@@ -62,6 +61,7 @@ import type {
   WorkflowStepBy,
   WorkflowStepLite,
 } from '../../../../../yuyu_kit/src/main/ets/index';
+import { hostMessage } from '../../../../../yuyu_kit/src/main/ets/index';
 
 type WireObj = Record<string, unknown>;
 
@@ -126,12 +126,6 @@ function parseNeedKind(value: unknown): TaskNeedKind {
     return s;
   }
   return 'unknown';
-}
-
-function parsePace(value: unknown): WorkflowPace {
-  const s = str(value);
-  if (s === 'quick' || s === 'thorough') return s;
-  return 'balanced';
 }
 
 function parseStepBy(value: unknown): WorkflowStepBy {
@@ -346,7 +340,7 @@ export function parseWorkflowEntry(value: unknown, hostId: string): WorkflowEntr
   for (const item of asArr(raw.problems)) {
     const p = asObj(item);
     if (p === undefined) continue;
-    problems.push({ at: str(p.at), message: str(p.message) });
+    problems.push({ at: str(p.at), message: str(p.message), hostMessage: hostMessage(p.code, p.params) });
   }
   const entry: WorkflowEntry = {
     id,
@@ -813,6 +807,7 @@ function parseTaskNeed(value: unknown): TaskNeedSummary | undefined {
     need.conflicts = strArray(raw.conflicts);
     const error = optStr(raw.error);
     if (error !== undefined) need.error = error;
+    need.errorMessage = hostMessage(raw.errorCode);
   }
   return need;
 }
@@ -877,7 +872,8 @@ export function parseTaskView(value: unknown, hostId: string, hostName: string):
     from,
   };
   if (typeof raw.text === 'string') view.text = raw.text;
-  if (raw.pace !== undefined) view.pace = parsePace(raw.pace);
+  // A computer that sends no pace, or one this app does not know, has none to show.
+  if (raw.pace === 'quick' || raw.pace === 'balanced' || raw.pace === 'thorough') view.pace = raw.pace;
   const paceReason = optStr(raw.paceReason);
   if (paceReason !== undefined) view.paceReason = paceReason;
   const workflowHash = optStr(raw.workflowHash);

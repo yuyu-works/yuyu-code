@@ -17,7 +17,7 @@ import type {
   RelayGroup, RelayRoutingMode, ResumeRequest,
 } from './ProtocolTypes';
 import { normalizeHostRelayRoute, parseHostRelayRoutePreference } from './ProtocolTypes';
-import { failurePenalty, PathTimes } from './PathTimes';
+import { failurePenalty, PathPings, PathTimes } from './PathTimes';
 import {
   hostOwnRelays, isOwnRelay, parseHostRelay, PRIORITY_TIER_STAGGER_MS, RELAY_STAGGER_MS, RELAY_URL,
   relayOriginsForHost, trustedRelay,
@@ -45,6 +45,8 @@ export const RELAY_WAITING_QUIET_MS = 3000;
 export const RELAY_WAITING_EARLY_COMPARE_MS = 2000;
 /** Relay waiting-for-request-answer answer timeout after ping before hard disconnect (+6s; 9s total). */
 export const RELAY_WAITING_ANSWER_MS = 6000;
+/** How long a host hears nothing from a device before it gives the connection up (15s, then 5s for an answer). */
+export const HOST_SILENCE_MS = 20000;
 
 export interface HostKeepaliveTimings {
   quietMs: number;
@@ -95,6 +97,8 @@ export interface PrepareRelayOptions {
   preferredOrigin?: string;
   /** Optional explicit allowlist of origins to probe (e.g. higher-priority tiers during failback). */
   onlyOrigins?: Set<string>;
+  /** Only relays that the last comparison left in doubt. */
+  onlyInDoubt?: boolean;
 }
 
 export interface PairedHost {
@@ -114,6 +118,23 @@ export interface PairedHost {
   lastRelayOwn?: boolean;
   /** Per-host relay route preference (`auto` | `own` | `official`), defaulting to `auto`. */
   relayPreference?: HostRelayRoutePreference;
+  /** The name this device alone uses for the computer, given while the computer could not be reached. */
+  localName?: string;
+}
+
+/** The name this device shows for a computer. */
+export function shownHostName(host: PairedHost): string {
+  return host.localName ?? host.name;
+}
+
+/** Pairing again with a computer keeps what was set for it on this device. */
+export function keepDeviceLocalState(host: PairedHost, previous: PairedHost | undefined): void {
+  if (previous === undefined || previous.hostKey !== host.hostKey) return;
+  if (host.localName === undefined && previous.localName !== undefined) host.localName = previous.localName;
+  if (host.relayPreference === undefined && previous.relayPreference !== undefined) {
+    host.relayPreference = previous.relayPreference;
+  }
+  if (host.relay === undefined && previous.relay !== undefined) host.relay = previous.relay;
 }
 
 export interface LiveHostOptions {
@@ -175,9 +196,12 @@ export interface LiveHostCallbacks {
   expectsResponse?: (id: number) => boolean;
   onDisconnect: (error: Error) => void;
   onVerificationCode: (code: string) => void;
+  /** Reports a round trip measured while no PathPings times the path, as on a standby. */
   onRoundTrip?: (ms: number) => void;
   /** Called once per waiting-request relay ping after relayWaitingEarlyCompareMs without dropping the socket. */
   onEarlyCompare?: () => void;
+  /** Whether this device left after `time`. How a dial begun before that ends says nothing of its relay. */
+  hasLeft?: (time: number) => boolean;
   /** Reports an unreachable relay dial attempt during staggered dialing. */
   onRelayDialUnreachable?: (origin: string, sendsToken: boolean) => void;
   /** Reports a handshake failure on an already-joined relay route before greeting. */
@@ -386,6 +410,9 @@ export function parseHostWelcome(raw: unknown, endpoint: PairedHost): PairedHost
   if (routePreference !== 'follow') {
     out.relayPreference = routePreference;
   }
+  if (endpoint.localName !== undefined) {
+    out.localName = endpoint.localName;
+  }
   return out;
 }
 
@@ -416,10 +443,14 @@ export class HostConnection {
   private waiting: boolean = false;
   private waitingSince: number = 0;
   private lastRead: number = 0;
+  /** When the host last answered here: its welcome, then each pong. Before that, when the dial began. */
+  answeredAt: number = Date.now();
   private pingAt: number = 0;
   private framePingAt: number = 0;
   private pingSending: boolean = false;
   private pingEarlyCompared: boolean = false;
+  /** Times the path by this connection's pings, once the session is here. */
+  private pings: PathPings | null = null;
   private protocol: number = 1;
   private received: number = 0;
   private unacked: number = 0;
@@ -569,11 +600,33 @@ export class HostConnection {
   get isDirect(): boolean { return this.online && this.routeKind === 'direct'; }
   get isOwnRelay(): boolean { return this.routeKind === 'relay' && this.routeSendsToken === false; }
   get isPingPending(): boolean { return this.pingAt !== 0 && !this.pingSending; }
+  /** Whether the host has been quiet for so long that this side takes the connection for given up. */
+  get isSilent(): boolean {
+    return this.online && this.protocol >= 3 && Date.now() - this.lastRead >= HOST_SILENCE_MS;
+  }
   get failure(): Error | null { return this.ended; }
+
+  /** Has `pings` time the path from now on, as the session begins here. */
+  timePath(pings: PathPings): void {
+    if (!this.online || this.protocol < 3) return;
+    this.pings = pings;
+    pings.begin();
+  }
+
+  /** Resolves once the path's last round trip is not being checked. */
+  async pathChecked(): Promise<void> {
+    await this.pings?.checked();
+  }
+
+  /** Sends a ping that only times the path: the heartbeat alone ends a silent connection. */
+  sendPing(): void {
+    void this.control({ type: 'ping' });
+  }
 
   /** Freeze the delivery cursor before a resume hello can move the host's outbox. */
   hold(): void {
     this.held = true;
+    this.pings?.stop();
     clearTimeout(this.heartbeat);
     this.heartbeat = undefined;
     clearTimeout(this.earlyCompareTimer);
@@ -606,6 +659,7 @@ export class HostConnection {
   cancelDownload(request: number): void { this.downloads.cancelRequest(request); }
 
   keepAsStandby(): void {
+    this.pings = null;
     this.aside = true;
     this.standing = false;
     this.uploads.clear();
@@ -644,7 +698,7 @@ export class HostConnection {
     if (this.foreground === foreground) return;
     this.foreground = foreground;
     if (!this.online) return;
-    if (foreground && this.protocol >= 3 && Date.now() - this.lastRead >= 20000) {
+    if (foreground && this.isSilent) {
       this.disconnect(new Error('Host connection became idle in the background'));
       return;
     }
@@ -755,6 +809,7 @@ export class HostConnection {
     if (this.ended !== null) return;
     this.ended = error;
     this.release();
+    this.pings?.stop();
     this.online = false;
     this.downloads.close();
     this.uploads.clear();
@@ -965,7 +1020,8 @@ export class HostConnection {
     const excluded = (origin: string): boolean =>
       origin === options.excluding ||
       (options.excludeOrigins !== undefined && options.excludeOrigins.has(origin)) ||
-      (options.onlyOrigins !== undefined && !options.onlyOrigins.has(origin));
+      (options.onlyOrigins !== undefined && !options.onlyOrigins.has(origin)) ||
+      (options.onlyInDoubt === true && this.pathTimes?.inDoubt(`relay ${origin}`) !== true);
     const isOfficialOrigin = (origin: string): boolean =>
       trustedRelay(origin, RELAY_URL) || (this.options.getRelayPin?.(origin) ?? null) !== null;
     const owns = hostOwnRelays(relay, RELAY_URL);
@@ -1208,13 +1264,7 @@ export class HostConnection {
             );
           },
           attempted: (origin: string, attempt: RelayAttempt, target: RelayEndpoint): void => {
-            const sendsTok = target.own === true ? false : target.sendsToken;
-            if (attempt === 'unreachable') {
-              this.callbacks.onRelayDialUnreachable?.(origin, sendsTok);
-            }
-            if (sendsTok) {
-              this.options.onRelayAttempted?.(origin, attempt);
-            }
+            this.relayAttempted(origin, attempt, target.own === true ? false : target.sendsToken);
           },
         });
 
@@ -1376,12 +1426,7 @@ export class HostConnection {
         return route.dial(attemptSignal, timeoutMs);
       },
       attempted: (origin: string, attempt: RelayAttempt, endpoint: RelayEndpoint): void => {
-        if (attempt === 'unreachable') {
-          this.callbacks.onRelayDialUnreachable?.(origin, endpoint.sendsToken);
-        }
-        if (endpoint.sendsToken) {
-          this.options.onRelayAttempted?.(origin, attempt);
-        }
+        this.relayAttempted(origin, attempt, endpoint.sendsToken);
       },
     });
     if (result.kind === 'joined') {
@@ -1393,6 +1438,17 @@ export class HostConnection {
     if (result.kind === 'unauthorized') throw new HostClosedError('unauthorized');
     if (result.kind === 'refused') throw new HostClosedError(result.reason);
     throw new Error('Relay unreachable');
+  }
+
+  /** A relay's try ended. One that did not reach it is its failure, unless this device left meanwhile. */
+  private relayAttempted(origin: string, attempt: RelayAttempt, sendsToken: boolean): void {
+    if (attempt === 'unreachable') {
+      if (this.callbacks.hasLeft?.(this.answeredAt) === true) return;
+      this.callbacks.onRelayDialUnreachable?.(origin, sendsToken);
+    }
+    if (sendsToken) {
+      this.options.onRelayAttempted?.(origin, attempt);
+    }
   }
 
   async connectPrepared(options: ConnectionOptions): Promise<PairedHost> {
@@ -1448,6 +1504,9 @@ export class HostConnection {
       }
       if (endpoint.relayPreference !== undefined && endpoint.relayPreference !== 'follow') {
         reached.relayPreference = endpoint.relayPreference;
+      }
+      if (endpoint.localName !== undefined) {
+        reached.localName = endpoint.localName;
       }
       this.endpoint = reached;
       const channel = new EncryptedChannel(await handshake.split(), {
@@ -1683,7 +1742,9 @@ export class HostConnection {
       return;
     }
     if (value.type === 'pong') {
-      if (this.framePingAt !== 0) this.callbacks.onRoundTrip?.(this.lastRead - this.framePingAt);
+      this.answeredAt = this.lastRead;
+      if (this.pings !== null) this.pings.pong(this.lastRead, this.framePingAt);
+      else if (this.framePingAt !== 0) this.callbacks.onRoundTrip?.(this.lastRead - this.framePingAt);
       return;
     }
     if (this.aside) {
@@ -1819,6 +1880,7 @@ export class HostConnection {
     if (this.lastRead === 0) {
       this.lastRead = Date.now();
     }
+    this.answeredAt = this.lastRead;
     if (this.holdAfterWelcome) this.hold();
     this.scheduleHeartbeat();
     this.resolveWelcome?.(this.welcome);

@@ -15,7 +15,7 @@ export interface WorktreeRequest {
   projectRoot?: string
   /** The host's chosen folder for worktrees, or null for the folder beside the project. */
   root: string | null
-  /** The ref to cut from, as the user or the caller named it; omitted cuts from the default branch. */
+  /** The ref to cut from, as the user or the caller named it; omitted follows the current branch (falling back to the default branch if detached). */
   base?: string
   /** A branch name the user wrote, used as it is once it passes the checks. */
   branch?: string
@@ -23,6 +23,8 @@ export interface WorktreeRequest {
   repositories?: string[]
   /** All Git repository roots belonging to the project (root, discovered, and added). */
   projectRepositories?: string[]
+  /** Relative repository paths explicitly ignored by the project. */
+  ignoreRepositories?: string[]
   /** Project default repository selection setting (`'all'` or explicit repository paths). */
   defaultRepositories?: 'all' | string[]
   template: string
@@ -150,7 +152,9 @@ export interface WorktreeGit {
   inspect(projectPath: string, record: WorktreeRecord): Promise<WorktreeInspection>
   /**
    * Removes the worktree, and its branch when asked and safe. Rejects with `conflict` when the
-   * worktree no longer matches `expected`, and never forces a dirty worktree away.
+   * worktree no longer matches `expected`, and never forces a dirty worktree away. Unless they are
+   * to be discarded, commits on no branch that a detached HEAD holds make it reject with
+   * `restricted`.
    */
   remove(
     projectPath: string,

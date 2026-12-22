@@ -110,6 +110,13 @@ function signalProcess(pid, group, signal) {
   }
 }
 
+// The signal that stopped a tool we did not kill ourselves, as on a timeout or a full buffer.
+// A JVM handles the signal and exits with 128 + its number instead.
+function stoppedBy({ killed, signalCode, exitCode }) {
+  if (killed) return undefined
+  return signals.find((name) => signalCode === name || exitCode === 128 + constants.signals[name])
+}
+
 async function waitForGroup(pid) {
   while (signalProcess(pid, true, 0)) {
     await new Promise((resolve) => setTimeout(resolve, 25))
@@ -165,6 +172,9 @@ async function withWorkspace(prefix, task, { processGroup = false } = {}) {
       checkInterrupted()
       if (code !== 0) throw new Error(command + ' stopped: ' + (signal ?? code))
     } catch (error) {
+      // Ctrl-C reaches every tool in our process group, and its exit can be seen before our own signal.
+      const signal = group ? undefined : stoppedBy(child)
+      if (signal && !interrupted) interrupt(signal)
       checkInterrupted()
       throw error
     } finally {

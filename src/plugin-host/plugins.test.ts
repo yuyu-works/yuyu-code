@@ -1,10 +1,18 @@
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { beforeAll, describe, expect, it } from 'vitest'
-import { PluginRequestError, type PluginScript, type PluginStatus } from '@shared/plugin-host'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
+import {
+  PLUGIN_LOG_LINE_CHARS,
+  PLUGIN_MESSAGE_LIMIT_CHARS,
+  PLUGIN_SYNC_MESSAGE_LIMIT_CHARS,
+  PluginRequestError,
+  type PluginScript,
+  type PluginStatus,
+} from '@shared/plugin-host'
+import { PLUGIN_SYNC_LIMITS, syncBackendTrigger } from '@shared/plugin-sync'
 import { PLUGIN_CRYPTO_MAX_BYTES } from '@shared/plugins'
 import { loadEngine, type Engine } from './engine'
-import type { EnvironmentLimits } from './environment'
+import { PluginEnvironment, type EnvironmentLimits, type EnvironmentOptions } from './environment'
 import {
   cryptoHmacSha256,
   cryptoSha256,
@@ -35,10 +43,13 @@ interface Setup {
   statuses: PluginStatus[][]
   forwarded: { pluginId: string; name: string; args: unknown[] }[]
   clock: { now: number }
-  wake(id: string, source: string): Promise<void>
+  wake(id: string, source: string, trigger?: string): Promise<void>
 }
 
-function setup(extraFunctions: HostFunctions = {}): Setup {
+function setup(
+  extraFunctions: HostFunctions = {},
+  extraLimits: Partial<EnvironmentLimits> = {},
+): Setup {
   const scripts = new Map<string, string>()
   const logs: Setup['logs'] = []
   const statuses: PluginStatus[][] = []
@@ -52,16 +63,20 @@ function setup(extraFunctions: HostFunctions = {}): Setup {
       if (name !== 'agent.double') throw new Error(`No host function "${name}"`)
       return (args[0] as number) * 2
     },
-    readScript: async (path) => scripts.get(path)!,
+    readScript: async (path) => {
+      const script = scripts.get(path)
+      if (script === undefined) throw new Error('It cannot be opened')
+      return script
+    },
     log: (pluginId, level, text) => logs.push({ pluginId, level, text }),
     onStatus: (plugins) => statuses.push(plugins),
     now: () => clock.now,
-    limits: LIMITS,
+    limits: { ...LIMITS, ...extraLimits },
   })
-  const plugin = (id: string): PluginScript => ({
+  const plugin = (id: string, trigger: string): PluginScript => ({
     id,
     scriptPath: `/${id}.js`,
-    activation: ['event:test'],
+    activation: [trigger],
   })
   return {
     manager,
@@ -69,9 +84,9 @@ function setup(extraFunctions: HostFunctions = {}): Setup {
     statuses,
     forwarded,
     clock,
-    wake: (id, source) => {
+    wake: (id, source, trigger = 'event:test') => {
       scripts.set(`/${id}.js`, source)
-      return manager.activate(plugin(id), 'event:test')
+      return manager.activate(plugin(id, trigger), trigger)
     },
   }
 }
@@ -87,6 +102,38 @@ async function code(run: Promise<unknown> | (() => unknown)): Promise<string> {
     throw error
   }
   return 'ok'
+}
+
+/** The most that `count` grows within one turn of the event loop, watched from here on. */
+function watchTurns(count: () => number): () => number {
+  let before = count()
+  let most = 0
+  const look = (): void => {
+    most = Math.max(most, count() - before)
+    before = count()
+    timer = setImmediate(look)
+  }
+  let timer = setImmediate(look)
+  return () => {
+    clearImmediate(timer)
+    return Math.max(most, count() - before)
+  }
+}
+
+/** One script on its own, with the length of the longest text the host has read out of its engine. */
+async function reading(
+  source: string,
+  options: Partial<EnvironmentOptions> = {},
+): Promise<{ env: PluginEnvironment; longest(): number }> {
+  const env = await PluginEnvironment.create(
+    { engine, callHost: () => null, log: () => {}, onCrash: () => {}, ...options },
+    source,
+  )
+  const read = vi.spyOn(env['vm']!, 'getString')
+  return {
+    env,
+    longest: () => Math.max(0, ...read.mock.results.map(({ value }) => String(value).length)),
+  }
 }
 
 const HELPERS = `
@@ -163,6 +210,156 @@ describe('what a plugin can reach', () => {
     )
     expect(state(manager, 'big')?.state).toBe('active')
   })
+
+  it('expands hostCall limit to 3 MiB only for syncBackend network.fetch calls (#7682)', async () => {
+    const scripts = new Map<string, string>()
+    const forwarded: { pluginId: string; name: string; args: unknown[] }[] = []
+    const manager = new PluginManager({
+      engine,
+      functions: HOST_FUNCTIONS,
+      forward: async (pluginId, name, args) => {
+        forwarded.push({ pluginId, name, args })
+        if (name === 'network.fetch') {
+          const [url, init] = args as [string, { body?: string } | undefined]
+          if (url.endsWith('/oversized-3mib')) {
+            return {
+              status: 200,
+              headers: {},
+              body: 'R'.repeat(PLUGIN_SYNC_MESSAGE_LIMIT_CHARS + 1),
+            }
+          }
+          if (url.endsWith('/oversized-1mib')) {
+            return { status: 200, headers: {}, body: 'R'.repeat(PLUGIN_MESSAGE_LIMIT_CHARS + 1) }
+          }
+          return { status: 200, headers: {}, body: init?.body ?? '' }
+        }
+        if (name === 'other.echo') {
+          const [mode] = args as [string]
+          if (mode === 'big-response') {
+            return 'R'.repeat(PLUGIN_MESSAGE_LIMIT_CHARS + 1)
+          }
+          return args[0] ?? null
+        }
+        throw new Error(`No host function "${name}"`)
+      },
+      readScript: async (path) => scripts.get(path)!,
+      log: () => {},
+      onStatus: () => {},
+      limits: { callMs: 2_000, answerMs: 5_000, memoryBytes: 64 * 1024 * 1024 },
+    })
+
+    const scriptSource = `
+      exports.fetchSize = async (size) => {
+        const res = await kettu.call('network.fetch', 'https://dav.example.com/item', {
+          method: 'PUT',
+          body: 'B'.repeat(size),
+        })
+        return res.body.length
+      }
+      exports.fetchErr = (size, path) =>
+        kettu.call('network.fetch', 'https://dav.example.com' + (path || '/item'), {
+          method: path ? 'GET' : 'PUT',
+          ...(path ? {} : { body: 'C'.repeat(size) }),
+        }).then(() => 'ok', (error) => error.message)
+      exports.otherErr = (arg) =>
+        kettu.call('other.echo', typeof arg === 'number' ? 'D'.repeat(arg) : arg)
+          .then(() => 'ok', (error) => error.message)
+      kettu.on('sync.putItem', async (req) => {
+        const envelope = JSON.stringify(req)
+        const res = await kettu.call('network.fetch', 'https://dav.example.com/item', {
+          method: 'PUT',
+          body: envelope,
+        })
+        return { uploadedBytes: res.body.length }
+      })
+    `
+    scripts.set('/sync.js', scriptSource)
+    scripts.set('/regular.js', scriptSource)
+    scripts.set('/invalid-sync.js', scriptSource)
+
+    await manager.activate(
+      { id: 'sync-plugin', scriptPath: '/sync.js', activation: [syncBackendTrigger('webdav')] },
+      syncBackendTrigger('webdav'),
+    )
+    await manager.activate(
+      { id: 'regular-plugin', scriptPath: '/regular.js', activation: ['event:test'] },
+      'event:test',
+    )
+    await manager.activate(
+      {
+        id: 'invalid-sync-plugin',
+        scriptPath: '/invalid-sync.js',
+        activation: ['syncBackend:INVALID_ID'],
+      },
+      'syncBackend:INVALID_ID',
+    )
+
+    const ciphertext2MiB = 'A'.repeat(PLUGIN_SYNC_LIMITS.maxCiphertextBase64Bytes)
+    const hookReply = await manager.hook(
+      'sync-plugin',
+      'sync.putItem',
+      {
+        domain: 'skills',
+        itemId: 'large-skill',
+        generation: 1,
+        expectedEtag: null,
+        schemaVersion: 1,
+        ciphertextBase64: ciphertext2MiB,
+      },
+      'call',
+    )
+    expect(hookReply.errors).toEqual([])
+    expect(hookReply.answers).toEqual([{ uploadedBytes: expect.any(Number) }])
+    expect((hookReply.answers[0] as { uploadedBytes: number }).uploadedBytes).toBeGreaterThan(
+      PLUGIN_SYNC_LIMITS.maxCiphertextBase64Bytes,
+    )
+
+    // Payloads above 1 MiB cross network.fetch for syncBackend plugins, both ways.
+    expect(
+      await manager.call(
+        'sync-plugin',
+        'fetchSize',
+        [PLUGIN_SYNC_LIMITS.maxCiphertextBase64Bytes],
+        'call',
+      ),
+    ).toBe(PLUGIN_SYNC_LIMITS.maxCiphertextBase64Bytes)
+
+    // Payloads exceeding PLUGIN_SYNC_MESSAGE_LIMIT_CHARS (3 MiB) are still rejected cleanly both ways.
+    expect(
+      await manager.call('sync-plugin', 'fetchErr', [PLUGIN_SYNC_MESSAGE_LIMIT_CHARS + 1], 'call'),
+    ).toContain('The arguments are too large')
+    expect(await manager.call('sync-plugin', 'fetchErr', [0, '/oversized-3mib'], 'call')).toContain(
+      'too large',
+    )
+
+    // Non-network.fetch host calls on a syncBackend plugin remain strictly capped at 1 MiB both ways.
+    expect(
+      await manager.call('sync-plugin', 'otherErr', [PLUGIN_MESSAGE_LIMIT_CHARS + 1], 'call'),
+    ).toContain('The arguments are too large')
+    expect(await manager.call('sync-plugin', 'otherErr', ['big-response'], 'call')).toContain(
+      'too large',
+    )
+
+    // Non-syncBackend plugins (and malformed syncBackend:* triggers) remain capped at 1 MiB on network.fetch.
+    expect(
+      await manager.call('regular-plugin', 'fetchErr', [PLUGIN_MESSAGE_LIMIT_CHARS + 1], 'call'),
+    ).toContain('The arguments are too large')
+    expect(
+      await manager.call('regular-plugin', 'fetchErr', [0, '/oversized-1mib'], 'call'),
+    ).toContain('too large')
+    expect(
+      await manager.call(
+        'invalid-sync-plugin',
+        'fetchErr',
+        [PLUGIN_MESSAGE_LIMIT_CHARS + 1],
+        'call',
+      ),
+    ).toContain('The arguments are too large')
+
+    expect(state(manager, 'sync-plugin')?.state).toBe('active')
+    expect(state(manager, 'regular-plugin')?.state).toBe('active')
+    manager.clear()
+  })
 })
 
 describe('activation', () => {
@@ -204,9 +401,9 @@ describe('calls and events', () => {
     expect(await manager.call('echo', 'unknown', [], 'call')).toBe(
       'No host function "nothing.here"',
     )
-    manager.event('echo', 'changed', { value: 1 })
-    manager.event('echo', 'changed', { value: 2 })
-    manager.event('echo', 'unheard', { value: 3 })
+    await manager.event('echo', 'changed', { value: 1 })
+    await manager.event('echo', 'changed', { value: 2 })
+    await manager.event('echo', 'unheard', { value: 3 })
     expect(await manager.call('echo', 'seen', [], 'call')).toEqual([1, 2])
     expect(await code(manager.call('echo', 'fails', [], 'call'))).toBe('failed')
     expect(await code(manager.call('echo', 'missing', [], 'call'))).toBe('failed')
@@ -332,6 +529,185 @@ describe('zero-permission crypto and encoding primitives', () => {
 })
 
 describe('limits', () => {
+  it('stops only the plugin that exceeds the host function name limit', async () => {
+    const { manager, wake, forwarded } = setup()
+    await wake('other', HELPERS)
+    for (let crashes = 1; crashes <= 3; crashes++) {
+      await wake('names', "exports.run = () => kettu.call('a'.repeat(257)).catch(() => 1)")
+      expect(await code(manager.call('names', 'run', [], 'call'))).toBe('crashed')
+      expect(state(manager, 'names')).toMatchObject({ crashes, reason: 'calls' })
+    }
+    expect(forwarded).toHaveLength(0)
+    expect(state(manager, 'names')?.state).toBe('disabled')
+    expect(await manager.call('other', 'ping', [1], 'call')).toEqual({ pong: 1 })
+  })
+
+  it('stops a script that passed the call limit and reads nothing more of it', async () => {
+    const logs: string[] = []
+    const { env, longest } = await reading(
+      `exports.run = () => {
+        kettu.call('a'.repeat(257))
+        kettu.call('echo', 'x'.repeat(50_000))
+        for (let i = 0; i < 1_000_000; i++) {}
+        console.log('ran on')
+      }`,
+      { log: (_, text) => logs.push(text) },
+    )
+    expect(await code(env.call('run', [], 'call'))).toBe('crashed')
+    expect(logs).toEqual([])
+    expect(longest()).toBeLessThan(1000)
+  })
+
+  it('charges unanswered arguments across reloads and releases them on either answer', async () => {
+    const held = Promise.withResolvers<number>()
+    const { manager, wake, forwarded } = setup({ hold: () => held.promise }, { pendingChars: 6 })
+    const source = `
+      exports.hold = () => { kettu.call('hold', 10); return true }
+      exports.run = () => kettu.call('agent.double', 100).catch((error) => error.code)
+      exports.fail = () => kettu.call('unknown', 100).catch((error) => error.code)
+    `
+    await wake('one', source)
+    await wake('two', source)
+    expect(await manager.call('one', 'hold', [], 'call')).toBe(true)
+    manager.deactivate('one')
+    await wake('one', source)
+    expect(await manager.call('one', 'run', [], 'call')).toBe('busy')
+    expect(state(manager, 'one')).toMatchObject({ state: 'active', crashes: 0 })
+    expect(forwarded).toHaveLength(0)
+    expect(await manager.call('two', 'run', [], 'call')).toBe(200)
+    held.resolve(1)
+    await vi.waitFor(async () => expect(await manager.call('one', 'run', [], 'call')).toBe(200))
+    expect(await manager.call('one', 'fail', [], 'call')).toBe('failed')
+    expect(await manager.call('one', 'run', [], 'call')).toBe(200)
+  })
+
+  it('counts the larger calls of a sync plugin against the same total', async () => {
+    const held = Promise.withResolvers<string>()
+    const { manager, wake } = setup(
+      { 'network.fetch': () => held.promise },
+      { callMs: 2_000, memoryBytes: 64 * 1024 * 1024 },
+    )
+    await wake(
+      'sync',
+      `const codes = []
+       exports.send = (size) => {
+         kettu.call('network.fetch', 'x'.repeat(size))
+           .then(() => codes.push('ok'), (error) => codes.push(error.code))
+       }
+       exports.codes = () => codes`,
+      syncBackendTrigger('webdav'),
+    )
+    const size = PLUGIN_SYNC_MESSAGE_LIMIT_CHARS - 4
+    await manager.call('sync', 'send', [size], 'call')
+    await manager.call('sync', 'send', [size], 'call')
+    expect(await manager.call('sync', 'codes', [], 'call')).toEqual(['busy'])
+    held.resolve('sent')
+    await vi.waitFor(async () =>
+      expect(await manager.call('sync', 'codes', [], 'call')).toEqual(['busy', 'ok']),
+    )
+  })
+
+  it('parses the arguments of a call only as it starts', async () => {
+    const order: string[] = []
+    const parse = JSON.parse
+    const spy = vi.spyOn(JSON, 'parse').mockImplementation((text, reviver) => {
+      if (text === '["args"]') order.push('parsed')
+      return parse(text, reviver)
+    })
+    try {
+      const { env } = await reading(
+        `exports.run = () => { kettu.call('echo', 'args'); console.log('ran') }`,
+        { log: (_, text) => order.push(text) },
+      )
+      await env.call('run', [], 'call')
+      await vi.waitFor(() => expect(order).toEqual(['ran', 'parsed']))
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('refuses answers past what may wait for a turn, either way', async () => {
+    const held = Promise.withResolvers<string>()
+    const { manager, wake } = setup({ hold: () => held.promise }, { waitingChars: 1000 })
+    await wake(
+      'many',
+      `const held = []
+       const codes = []
+       exports.hold = () => new Promise((resolve) => held.push(resolve))
+       exports.give = () => { for (const resolve of held.splice(0)) resolve('x'.repeat(600)) }
+       exports.ask = () => {
+         const ask = () => kettu.call('hold').then(() => codes.push('ok'), (error) => codes.push(error.code))
+         ask()
+         ask()
+       }
+       exports.codes = () => codes`,
+    )
+    const hold = () => code(manager.call('many', 'hold', [], 'call'))
+    for (let round = 0; round < 2; round++) {
+      const holds = [hold(), hold()]
+      await manager.call('many', 'give', [], 'call')
+      expect(await Promise.all(holds)).toEqual(['ok', 'too_large'])
+    }
+    await manager.call('many', 'ask', [], 'call')
+    held.resolve('x'.repeat(600))
+    await vi.waitFor(async () =>
+      expect(await manager.call('many', 'codes', [], 'call')).toEqual(['ok', 'busy']),
+    )
+  })
+
+  it('reads what a script answers only while the request waits', async () => {
+    const { env, longest } = await reading(`
+      exports.run = () => {
+        const { then } = Promise.prototype
+        Promise.prototype.then = function (give, fail) {
+          Promise.prototype.then = then
+          setTimeout(() => { for (let i = 0; i < 3; i++) give('x'.repeat(50_000)) }, 1)
+          return then.call(this, give, fail)
+        }
+        return 'first'
+      }
+      exports.later = () => new Promise((resolve) => setTimeout(resolve, 5, 'later'))`)
+    expect(await env.call('run', [], 'call')).toBe('first')
+    expect(await env.call('later', [], 'call')).toBe('later')
+    expect(longest()).toBeLessThan(1000)
+  })
+
+  it('copies no more of a long text than it uses', async () => {
+    const { env, longest } = await reading(`
+      const long = 'x'.repeat(1_100_000)
+      const throwLater = (error) => new Promise((resolve) => {
+        setTimeout(() => { throw error }, 1)
+        setTimeout(resolve, 2)
+      })
+      exports.log = () => console.log(long, [long])
+      exports.fail = () => { throw new Error(long) }
+      exports.ask = () => kettu.call('echo', long).catch(() => {})
+      exports.give = () => long
+      exports.text = () => throwLater(long)
+      exports.error = () => throwLater({ name: long, message: long })
+      kettu.on('go', () => { throw new Error(long) })`)
+    for (const name of ['log', 'fail', 'ask', 'give', 'text', 'error']) {
+      await env.call(name, [], 'call').catch(() => {})
+      expect(longest(), name).toBeLessThan(5 * PLUGIN_LOG_LINE_CHARS)
+    }
+    await env.event('go', null)
+    expect(longest(), 'event').toBeLessThan(5 * PLUGIN_LOG_LINE_CHARS)
+  })
+
+  it('releases the engine while a host answer is outstanding', async () => {
+    const held = Promise.withResolvers<number>()
+    const env = await PluginEnvironment.create(
+      { engine, callHost: () => held.promise, log: () => {}, onCrash: () => {} },
+      "kettu.call('hold')",
+    )
+    env.dispose()
+    env.dispose()
+    held.resolve(1)
+    for (const key of ['entry', 'vm', 'runtime'] as const) {
+      expect(env[key] === null, key).toBe(true)
+    }
+  })
+
   it('stops a busy loop at its deadline and counts a crash', async () => {
     const { manager, wake } = setup()
     await wake('busy', HELPERS)
@@ -370,8 +746,45 @@ describe('limits', () => {
     expect(state(manager, 'load')).toMatchObject({ state: 'idle', crashes: 1 })
   })
 
-  it('stops an allocation loop at the memory limit without touching another plugin', async () => {
+  it('stops promise jobs that keep queueing more at the deadline', async () => {
     const { manager, wake } = setup()
+    await wake(
+      'jobs',
+      `exports.run = () => new Promise(() => {
+        const end = Date.now() + 3000
+        const again = () => { if (Date.now() < end) Promise.resolve().then(again) }
+        for (let i = 0; i < 1000; i++) again()
+      })`,
+    )
+    const started = performance.now()
+    expect(await code(manager.call('jobs', 'run', [], 'call'))).toBe('crashed')
+    expect(performance.now() - started).toBeLessThan(2500)
+    expect(state(manager, 'jobs')).toMatchObject({ crashes: 1, reason: 'deadline' })
+  })
+
+  it('stops a script that only writes log lines at the deadline', async () => {
+    const { manager, wake } = setup()
+    await wake(
+      'lines',
+      `const line = 'pwd-'.repeat(4096)
+       exports.run = () => { const end = Date.now() + 1500; while (Date.now() < end) console.log(line) }`,
+    )
+    expect(await code(manager.call('lines', 'run', [], 'call'))).toBe('crashed')
+    expect(state(manager, 'lines')).toMatchObject({ crashes: 1, reason: 'deadline' })
+  })
+
+  it('keeps the few lines a script logs past its time', async () => {
+    const { manager, wake, logs } = setup({}, { callMs: 0 })
+    await wake('late', `exports.run = (n) => console.log('done', n)`)
+    const calls = Array.from({ length: 20 }, (_, n) => n)
+    for (const n of calls) await manager.call('late', 'run', [n], 'call')
+    expect(logs.map(({ text }) => text)).toEqual(
+      expect.arrayContaining(calls.map((n) => `done ${n}`)),
+    )
+  })
+
+  it('stops an allocation loop at the memory limit without touching another plugin', async () => {
+    const { manager, wake } = setup({}, { callMs: 5_000 })
     await wake('hog', HELPERS)
     await wake(
       'calm',
@@ -387,11 +800,602 @@ describe('limits', () => {
     expect(await manager.call('calm', 'fill', [], 'call')).toBe(100000)
   })
 
+  it('stops binary, object, async and hook allocations at the memory limit', async () => {
+    const { manager, wake } = setup({}, { callMs: 5_000 })
+    await wake('calm', HELPERS)
+    await wake(
+      'binary',
+      `exports.bytes = () => {
+        const kept = []
+        for (let i = 0; i < 40; i++) kept.push(new Uint8Array(1024 * 1024))
+        return kept.length
+      }`,
+    )
+    expect(await code(manager.call('binary', 'bytes', [], 'call'))).toBe('crashed')
+    expect(state(manager, 'binary')).toMatchObject({ state: 'idle', crashes: 1, reason: 'memory' })
+
+    await wake(
+      'objects',
+      `exports.objects = () => {
+        globalThis.kept = []
+        for (;;) globalThis.kept.push({ a: 1, b: 2 })
+      }`,
+    )
+    expect(await code(manager.call('objects', 'objects', [], 'call'))).toBe('crashed')
+    expect(state(manager, 'objects')).toMatchObject({ state: 'idle', crashes: 1, reason: 'memory' })
+
+    await wake(
+      'local-objects',
+      `exports.objects = () => {
+        const kept = []
+        for (;;) kept.push({ a: 1, b: 2 })
+      }`,
+    )
+    expect(await code(manager.call('local-objects', 'objects', [], 'call'))).toBe('crashed')
+    expect(state(manager, 'local-objects')).toMatchObject({
+      state: 'idle',
+      crashes: 1,
+      reason: 'memory',
+    })
+
+    await wake(
+      'async-hog',
+      `exports.run = async () => {
+        await Promise.resolve()
+        const kept = []
+        for (let i = 0; i < 40; i++) kept.push(new Uint8Array(1024 * 1024))
+        return kept.length
+      }`,
+    )
+    expect(await code(manager.call('async-hog', 'run', [], 'call'))).toBe('crashed')
+    expect(state(manager, 'async-hog')).toMatchObject({
+      state: 'idle',
+      crashes: 1,
+      reason: 'memory',
+    })
+
+    await wake(
+      'hook-hog',
+      `kettu.on('check', async () => {
+        await Promise.resolve()
+        const kept = []
+        for (let i = 0; i < 40; i++) kept.push(new Uint8Array(1024 * 1024))
+        return kept.length
+      })`,
+    )
+    expect(await code(manager.hook('hook-hog', 'check', null, 'call'))).toBe('crashed')
+    expect(state(manager, 'hook-hog')).toMatchObject({
+      state: 'idle',
+      crashes: 1,
+      reason: 'memory',
+    })
+
+    await wake(
+      'event-hog',
+      `kettu.on('boom', async () => {
+        await Promise.resolve()
+        const kept = []
+        for (let i = 0; i < 40; i++) kept.push(new Uint8Array(1024 * 1024))
+      })`,
+    )
+    expect(await code(() => manager.event('event-hog', 'boom', null))).toBe('crashed')
+    expect(state(manager, 'event-hog')).toMatchObject({
+      state: 'idle',
+      crashes: 1,
+      reason: 'memory',
+    })
+
+    expect(
+      await code(
+        wake('load-objects', `globalThis.kept = []; for (;;) globalThis.kept.push({ a: 1, b: 2 })`),
+      ),
+    ).toBe('crashed')
+    expect(state(manager, 'load-objects')).toMatchObject({
+      state: 'idle',
+      crashes: 1,
+      reason: 'memory',
+    })
+
+    await wake(
+      'async-timer-hog',
+      `exports.arm = () => {
+        setTimeout(async () => {
+          await Promise.resolve()
+          globalThis.kept = []
+          for (let i = 0; i < 40; i++) globalThis.kept.push(new Uint8Array(1024 * 1024))
+        }, 1)
+        return true
+      }`,
+    )
+    expect(await manager.call('async-timer-hog', 'arm', [], 'call')).toBe(true)
+    await vi.waitFor(
+      () => {
+        expect(state(manager, 'async-timer-hog')).toMatchObject({
+          state: 'idle',
+          crashes: 1,
+          reason: 'memory',
+        })
+      },
+      { timeout: 2_000, interval: 10 },
+    )
+
+    expect(await manager.call('calm', 'ping', ['still here'], 'call')).toEqual({
+      pong: 'still here',
+    })
+    expect(state(manager, 'calm')).toMatchObject({ state: 'active', crashes: 0 })
+  })
+
+  it('caps linear memory independently per engine instance', async () => {
+    const small = await engine.instantiate(16 * 1024 * 1024)
+    const larger = await engine.instantiate(32 * 1024 * 1024)
+    expect(small.getWasmMemory()).not.toBe(larger.getWasmMemory())
+    expect(small.getWasmMemory().buffer.byteLength).toBe(16 * 1024 * 1024)
+    expect(() => small.getWasmMemory().grow(1)).toThrow(RangeError)
+    expect(larger.getWasmMemory().buffer.byteLength).toBe(16 * 1024 * 1024)
+    expect(() => larger.getWasmMemory().grow(257)).toThrow(RangeError)
+  })
+
+  it('validates memoryBytes limits and disposes runtime on init failure', async () => {
+    const { manager, wake } = setup({}, { callMs: 5_000, memoryBytes: undefined })
+    await wake(
+      'default-cap',
+      `exports.ping = () => 'ok'
+       exports.over = () => {
+         const kept = []
+         for (let i = 0; i < 70; i++) kept.push(new Uint8Array(1024 * 1024))
+         return kept.length
+       }`,
+    )
+    expect(await manager.call('default-cap', 'ping', [], 'call')).toBe('ok')
+    expect(await code(manager.call('default-cap', 'over', [], 'call'))).toBe('crashed')
+    expect(state(manager, 'default-cap')).toMatchObject({
+      state: 'idle',
+      crashes: 1,
+      reason: 'memory',
+    })
+
+    for (const invalid of [
+      0,
+      -1,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      1024,
+      3 * 1024 * 1024 * 1024,
+    ]) {
+      const error = await PluginEnvironment.create(
+        {
+          engine,
+          callHost: () => null,
+          log: () => {},
+          onCrash: () => {},
+          limits: { memoryBytes: invalid },
+        },
+        'exports.ok = () => 1',
+      ).catch((err: unknown) => err)
+      expect(error).toBeInstanceOf(PluginRequestError)
+      expect((error as PluginRequestError).code).toBe('invalid')
+    }
+
+    const runtimeDispose = vi.fn()
+    const failingEngine: Engine = {
+      instantiate: async () =>
+        ({
+          newRuntime: () => ({
+            setMemoryLimit: vi.fn(),
+            setMaxStackSize: vi.fn(),
+            newContext: () => {
+              throw new Error('init boom')
+            },
+            dispose: runtimeDispose,
+          }),
+        }) as unknown as Awaited<ReturnType<Engine['instantiate']>>,
+    }
+    await expect(
+      PluginEnvironment.create(
+        {
+          engine: failingEngine,
+          callHost: () => null,
+          log: () => {},
+          onCrash: () => {},
+        },
+        'exports.ok = () => 1',
+      ),
+    ).rejects.toThrow('init boom')
+    expect(runtimeDispose).toHaveBeenCalledTimes(1)
+  })
+
+  it('cuts the text of what a script throws to a log line', async () => {
+    const { manager, wake, logs } = setup()
+    const long = `new Error('x'.repeat(100_000))`
+    const cut = `Error: ${'x'.repeat(PLUGIN_LOG_LINE_CHARS - 'Error: '.length)}...`
+
+    await expect(wake('load', `throw ${long}`)).rejects.toThrow(cut)
+    await wake('timer', `exports.go = () => { setTimeout(() => { throw ${long} }, 1) }`)
+    await manager.call('timer', 'go', [], 'call')
+    await vi.waitFor(() =>
+      expect(logs).toContainEqual({ pluginId: 'timer', level: 'error', text: cut }),
+    )
+    for (const { text } of logs) expect(text.length).toBeLessThan(PLUGIN_LOG_LINE_CHARS + 100)
+  })
+
+  it('masks a secret wherever a long error is cut', async () => {
+    const { manager, wake, logs } = setup()
+    await wake(
+      'long',
+      `const url = ' https://user:secret-password@example.test'
+       exports.fail = (before) => { throw new Error('x'.repeat(before) + url) }
+       exports.later = (before) => {
+         setTimeout(() => { throw { name: 'x'.repeat(before) + url, message: 'name' } }, 1)
+         setTimeout(() => { throw { name: '', message: 'x'.repeat(before) + url } }, 1)
+       }`,
+    )
+    const texts: string[] = []
+    for (let before = PLUGIN_LOG_LINE_CHARS - 50; before < PLUGIN_LOG_LINE_CHARS; before++) {
+      const error = await manager.call('long', 'fail', [before], 'call').catch((e: unknown) => e)
+      texts.push((error as Error).message)
+      await manager.call('long', 'later', [before], 'call')
+    }
+    await vi.waitFor(() =>
+      expect(logs.filter(({ level }) => level === 'error')).toHaveLength(2 * texts.length),
+    )
+    texts.push(...logs.map(({ text }) => text))
+    expect(texts.filter((text) => text.includes('user:<')).length).toBeGreaterThan(0)
+    expect(texts.filter((text) => text.includes('user:s')).length).toBe(0)
+  })
+
+  it('masks what a listener threw before it cuts the message', async () => {
+    const { manager, wake } = setup()
+    await wake(
+      'long',
+      `kettu.on('sync.getStatus', (text) => {
+         throw new Error(text + ' https://user:secret-password@example.test' + ' '.repeat(9999))
+       })`,
+    )
+    // The second kind gets so much shorter when it is masked that its end, cut at 1,524, is shown.
+    const long = `https://ann:${'x'.repeat(1200)}@example.test `
+    const texts: string[] = []
+    for (let i = 0; i < 60; i++) {
+      for (const before of ['x'.repeat(440 + i), long.padEnd(1440 + i, '. ')]) {
+        const { errors } = await manager.hook('long', 'sync.getStatus', before, 'call')
+        texts.push(...errors)
+      }
+    }
+    expect(texts).toHaveLength(120)
+    expect(texts.every((text) => text.length <= 503)).toBe(true)
+    expect(texts.filter((text) => text.includes('user:<')).length).toBeGreaterThan(0)
+    expect(texts.filter((text) => text.includes('user:s'))).toEqual([])
+  })
+
+  it('takes any answer that a script makes the engine give for its listeners', async () => {
+    const { manager, wake } = setup()
+    const answers = ['null', '7', '{"answers":1,"errors":2}', '{"answers":[3],"errors":[4,"five"]}']
+    for (const [i, answer] of answers.entries()) {
+      await wake(
+        `odd-${i}`,
+        `kettu.on('session.started', () => { JSON.stringify = () => ${JSON.stringify(answer)} })`,
+      )
+      expect(await manager.hook(`odd-${i}`, 'session.started', {}, 'call')).toEqual(
+        i === 3 ? { answers: [3], errors: ['five'] } : { answers: [], errors: [] },
+      )
+    }
+  })
+
+  it('says what kind of value a script threw without making it in the host', async () => {
+    const symbols = vi.spyOn(Symbol, 'for')
+    const logs: string[] = []
+    const { env } = await reading(
+      `exports.run = () => new Promise((resolve) => {
+        setTimeout(() => { throw Symbol.for('of the script') }, 1)
+        setTimeout(() => { throw 12n }, 1)
+        setTimeout(() => { throw 'a text' }, 1)
+        setTimeout(resolve, 2)
+      })`,
+      { log: (_, text) => logs.push(text) },
+    )
+    await env.call('run', [], 'call')
+    expect(logs).toEqual(['Symbol', '12', 'a text'])
+    expect(symbols).not.toHaveBeenCalledWith('of the script')
+    symbols.mockRestore()
+  })
+
+  it('starts none of the calls of a script that failed to load', async () => {
+    const started: string[] = []
+    const { wake } = setup({ start: () => started.push('call') })
+    expect(await code(wake('bad', `kettu.call('start'); throw new Error('no')`))).toBe('failed')
+    await wake('good', `kettu.call('start')`)
+    await vi.waitFor(() => expect(started).not.toHaveLength(0))
+    expect(started).toHaveLength(1)
+  })
+
+  it('counts failed loads once and disables only that plugin', async () => {
+    const { manager, wake } = setup()
+    expect(await code(wake('bad-load-empty', `throw { toJSON() { return '' } }`))).toBe('failed')
+    expect(state(manager, 'bad-load-empty')).toMatchObject({
+      state: 'idle',
+      crashes: 1,
+      reason: 'load',
+    })
+    for (let crashes = 1; crashes <= 3; crashes++) {
+      expect(await code(wake('bad-load-null', `throw { toJSON() { return null } }`))).toBe('failed')
+      expect(state(manager, 'bad-load-null')).toMatchObject({ crashes, reason: 'load' })
+    }
+    expect(await code(wake('bad-load-null', HELPERS))).toBe('disabled')
+    manager.enable('bad-load-null')
+    await wake('bad-load-null', HELPERS)
+    expect(state(manager, 'bad-load-null')).toMatchObject({ state: 'active', crashes: 0 })
+  })
+
+  it('counts neither a script that cannot be read nor a load that was given up', async () => {
+    const { manager, wake } = setup()
+    const gone = { id: 'gone', scriptPath: '/gone.js', activation: ['event:test'] }
+    for (let i = 0; i < 4; i++)
+      expect(await code(manager.activate(gone, 'event:test'))).toBe('failed')
+    expect(state(manager, 'gone')).toMatchObject({ state: 'idle', crashes: 0 })
+
+    const loading = code(wake('late', 'for (;;) {}'))
+    manager.deactivate('late')
+    expect(await loading).toBe('crashed')
+    expect(state(manager, 'late')).toMatchObject({ state: 'idle', crashes: 0 })
+  })
+
+  it('runs normal bounded workloads and non-memory throws without crashing', async () => {
+    const { manager, wake, logs } = setup({}, { callMs: 5_000 })
+    await wake(
+      'normal',
+      `exports.churn = () => {
+        let total = 0
+        for (let i = 0; i < 100; i++) total += new Uint8Array(256 * 1024).byteLength
+        return total
+      }
+      exports.ping = (value) => ({ pong: value })
+      exports.throwUndefined = () => { throw undefined }
+      exports.throwString = () => { throw '' }
+      exports.throwObject = () => { throw { toJSON() { return '' } } }
+      exports.throwNullJson = () => { throw { toJSON() { return null } } }
+      exports.throwGetter = () => {
+        const e = {}
+        Object.defineProperty(e, 'x', { enumerable: true, get() { throw new Error('boom') } })
+        throw e
+      }
+      exports.syncTimerNullJson = () => {
+        setTimeout(() => { throw { toJSON() { return null } } }, 1)
+        return true
+      }
+      exports.asyncTimerError = () => {
+        setTimeout(async () => {
+          await Promise.resolve()
+          throw new Error('timer boom')
+        }, 1)
+        return true
+      }`,
+    )
+    expect(await manager.call('normal', 'churn', [], 'call')).toBe(100 * 256 * 1024)
+    expect(await code(manager.call('normal', 'throwUndefined', [], 'call'))).toBe('failed')
+    expect(await code(manager.call('normal', 'throwString', [], 'call'))).toBe('failed')
+    expect(await code(manager.call('normal', 'throwObject', [], 'call'))).toBe('failed')
+    expect(await code(manager.call('normal', 'throwNullJson', [], 'call'))).toBe('failed')
+    expect(await code(manager.call('normal', 'throwGetter', [], 'call'))).toBe('failed')
+    expect(await manager.call('normal', 'syncTimerNullJson', [], 'call')).toBe(true)
+    expect(await manager.call('normal', 'asyncTimerError', [], 'call')).toBe(true)
+    await vi.waitFor(
+      () => {
+        expect(
+          logs.some(
+            (entry) =>
+              entry.pluginId === 'normal' && entry.level === 'error' && entry.text === 'Error: ',
+          ),
+        ).toBe(true)
+        expect(
+          logs.some(
+            (entry) =>
+              entry.pluginId === 'normal' &&
+              entry.level === 'error' &&
+              entry.text.includes('timer boom'),
+          ),
+        ).toBe(true)
+      },
+      { timeout: 2_000, interval: 10 },
+    )
+    expect(await manager.call('normal', 'ping', [1], 'call')).toEqual({ pong: 1 })
+    expect(state(manager, 'normal')).toMatchObject({ state: 'active', crashes: 0, reason: null })
+  })
+
   it('treats deep recursion as an error of the plugin, not a crash', async () => {
     const { manager, wake } = setup()
     await wake('deep', `exports.dive = function dive() { return dive() + 1 }; exports.ok = () => 1`)
     expect(await code(manager.call('deep', 'dive', [], 'call'))).toBe('failed')
     expect(await manager.call('deep', 'ok', [], 'call')).toBe(1)
+  })
+})
+
+describe('turns', () => {
+  // Longer than the share of the thread one plugin gets at a time.
+  const BUSY = `const busy = () => {
+    const end = Date.now() + 60
+    while (Date.now() < end) {}
+    console.log('ran')
+  }
+  `
+  const start = (manager: PluginManager): Promise<unknown> =>
+    manager.call('busy', 'start', [], 'call')
+  const four = (run: () => Promise<unknown>): Promise<unknown> =>
+    Promise.all(Array.from({ length: 4 }, run))
+
+  it.each<[string, string, (setup: Setup, release: () => void) => Promise<unknown>]>([
+    [
+      'timers',
+      `exports.start = () => { for (let i = 0; i < 4; i++) setTimeout(busy, 1) }`,
+      ({ manager }) => start(manager),
+    ],
+    [
+      'answers that come together',
+      `exports.start = () => { for (let i = 0; i < 4; i++) kettu.call('hold').then(busy) }`,
+      async ({ manager }, release) => {
+        await start(manager)
+        release()
+      },
+    ],
+    [
+      'answers given in the process',
+      `exports.start = async () => {
+        for (let i = 0; i < 4; i++) {
+          await kettu.call('crypto.sha256', { data: 'x' })
+          busy()
+        }
+      }`,
+      ({ manager }) => start(manager),
+    ],
+    ['requests', `exports.start = busy`, ({ manager }) => four(() => start(manager))],
+    [
+      'events',
+      `kettu.on('go', busy)`,
+      ({ manager }) => four(() => Promise.resolve(manager.event('busy', 'go', null))),
+    ],
+    [
+      'scripts that load together',
+      '',
+      ({ wake }) => Promise.all(['a', 'b', 'c', 'd'].map((id) => wake(id, `${BUSY} busy()`))),
+    ],
+  ])('lets the event loop turn between %s', async (_, source, run) => {
+    const held = Promise.withResolvers<null>()
+    const all = setup({ hold: () => held.promise }, { callMs: 5_000 })
+    await all.wake('busy', BUSY + source)
+    const runs = (): number => all.logs.filter(({ text }) => text === 'ran').length
+    const most = watchTurns(runs)
+    await run(all, () => held.resolve(null))
+    await vi.waitFor(() => expect(runs()).toBe(4), { timeout: 5_000 })
+    expect(most()).toBe(1)
+  })
+
+  it('passes on answers a script gives together one per turn', async () => {
+    const { manager, wake } = setup()
+    await wake(
+      'many',
+      `const held = []
+       exports.hold = () => new Promise((resolve) => held.push(resolve))
+       exports.give = () => { for (const resolve of held) resolve(1) }`,
+    )
+    let read = 0
+    const all = four(async () => {
+      await manager.call('many', 'hold', [], 'call')
+      read++
+    })
+    const most = watchTurns(() => read)
+    await manager.call('many', 'give', [], 'call')
+    await all
+    expect(most()).toBe(1)
+  })
+
+  it('gives every plugin its turn', async () => {
+    const { manager, wake, logs } = setup({}, { callMs: 5_000 })
+    await wake('busy', `${BUSY} kettu.on('go', busy)`)
+    await wake('calm', HELPERS)
+    const events = Promise.all(
+      Array.from({ length: 8 }, () => Promise.resolve(manager.event('busy', 'go', null))),
+    )
+    expect(await manager.call('calm', 'ping', [1], 'call')).toEqual({ pong: 1 })
+    expect(logs.filter(({ text }) => text === 'ran').length).toBeLessThan(4)
+    await events
+  })
+
+  it('counts a call until the script hears of its answer', async () => {
+    const { manager, wake } = setup({}, { callMs: 5_000, pending: 1 })
+    await wake(
+      'one',
+      `${BUSY}
+       const ask = () =>
+         kettu.call('crypto.sha256', { data: 'x' }).then(() => 'ok', (error) => error.code)
+       exports.first = () => { const answer = ask(); busy(); return answer }
+       exports.second = ask`,
+    )
+    const first = manager.call('one', 'first', [], 'call')
+    const second = manager.call('one', 'second', [], 'call')
+    expect(await Promise.all([first, second])).toEqual(['ok', 'busy'])
+  })
+
+  it('leaves out what still waits once the plugin is stopped', async () => {
+    const { manager, wake, logs } = setup()
+    await wake(
+      'late',
+      `exports.run = () => { for (let i = 0; i < 3; i++) setTimeout(() => { for (;;) {} }, 1) }`,
+    )
+    await manager.call('late', 'run', [], 'call')
+    await vi.waitFor(() => expect(state(manager, 'late')).toMatchObject({ crashes: 1 }))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(logs.filter(({ level }) => level === 'error')).toHaveLength(2)
+  })
+
+  it('leaves out a request that was given up on before its turn', async () => {
+    const { manager, wake, logs } = setup({}, { callMs: 5_000 })
+    await wake('late', `${BUSY} kettu.on('go', busy); kettu.on('ask', () => console.log('asked'))`)
+    const events = Promise.all([
+      manager.event('late', 'go', null),
+      manager.event('late', 'go', null),
+    ])
+    expect(await code(manager.hook('late', 'ask', null))).toBe('timeout')
+    await events
+    await manager.event('late', 'go', null)
+    expect(logs.map(({ text }) => text)).not.toContain('asked')
+  })
+})
+
+describe('calls made for a user action', () => {
+  it('carry its invocation across turns, and no other call does', async () => {
+    const calls: [string, string | undefined][] = []
+    const { env } = await reading(
+      `kettu.on('act', async (name) => {
+         setTimeout(() => kettu.call(name + ' timer'), 1)
+         await kettu.call(name + ' first')
+         await kettu.call(name + ' second')
+       })
+       kettu.on('look', async () => {
+         await kettu.call('look first')
+         await kettu.call('look second')
+       })`,
+      {
+        callHost: (name, _args, invocation) => {
+          calls.push([name, invocation])
+        },
+      },
+    )
+    await Promise.all([
+      env.hook('act', 'a', 'call', 'inv-a'),
+      env.hook('look', null, 'call'),
+      env.hook('act', 'b', 'call', 'inv-b'),
+    ])
+    await vi.waitFor(() => expect(calls).toHaveLength(8))
+    expect(Object.fromEntries(calls)).toEqual({
+      'a first': 'inv-a',
+      'a second': 'inv-a',
+      'a timer': undefined,
+      'b first': 'inv-b',
+      'b second': 'inv-b',
+      'b timer': undefined,
+      'look first': undefined,
+      'look second': undefined,
+    })
+  })
+
+  it('count toward the same limits, and none starts once the plugin is stopped', async () => {
+    const started: unknown[][] = []
+    const { env } = await reading(
+      `const submit = (text) =>
+         kettu.call('yuyu.jobs.submit', text).then(() => 'ok', (error) => error.code)
+       kettu.on('act', () => Promise.all([submit('x'.repeat(100)), submit('one'), submit('two')]))
+       kettu.on('loop', () => { submit('late'); for (;;) {} })`,
+      {
+        callHost: (_name, args, invocation) => {
+          started.push([args[0], invocation])
+        },
+        limits: { ...LIMITS, messageChars: 64, pending: 1 },
+      },
+    )
+    const { answers } = await env.hook('act', null, 'call', 'inv-a')
+    expect(answers).toEqual([['too_large', 'ok', 'busy']])
+    expect(await code(env.hook('loop', null, 'call', 'inv-b'))).toBe('crashed')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(started).toEqual([['one', 'inv-a']])
   })
 })
 
@@ -431,10 +1435,113 @@ describe('crashes', () => {
     expect(state(manager, 'rare')?.state).toBe('idle')
   })
 
+  it('disables a plugin its process hung in three times in an hour', () => {
+    const { manager, logs, clock } = setup()
+    const minutesAgo = (...minutes: number[]): number[] =>
+      minutes.map((ago) => clock.now - ago * 60_000)
+    manager.restore([], { id: 'rare', at: minutesAgo(61, 30, 0) })
+    manager.restore([], { id: 'often', at: minutesAgo(59, 30, 0) })
+    expect(state(manager, 'rare')).toMatchObject({ state: 'idle', reason: 'hang' })
+    expect(state(manager, 'often')).toMatchObject({ state: 'disabled', reason: 'hang' })
+    const what = 'It kept the plugin host from answering'
+    expect(logs.map(({ pluginId, text }) => [pluginId, text])).toEqual([
+      ['rare', `${what} and was stopped`],
+      ['often', `${what}; disabled after 3 crashes in an hour`],
+    ])
+  })
+
   it('keeps a restored plugin disabled', async () => {
     const { manager, wake } = setup()
     manager.restore([{ id: 'old', reason: 'memory' }])
     expect(await code(wake('old', HELPERS))).toBe('disabled')
     expect(state(manager, 'old')).toMatchObject({ state: 'disabled', reason: 'memory' })
+  })
+})
+
+describe('botChannel.send QuickJS hook contract (#7500)', () => {
+  it('returns structured delivery result, handles unsupported legacy plugins, and surfaces listener errors', async () => {
+    const { manager, wake } = setup()
+    await wake(
+      'chan-modern',
+      `kettu.on('botChannel.send', async (event) => {
+        if (event.chatId === 'dm-1') return { ok: true, messageId: 'tg-msg-42' }
+        return { ok: false, error: 'chat blocked' }
+      })`,
+    )
+    const sent = await manager.hook(
+      'chan-modern',
+      'botChannel.send',
+      {
+        channel: 'telegram',
+        botId: 'bot-1',
+        botName: 'Dev',
+        botHandle: 'dev',
+        chatId: 'dm-1',
+        threadId: null,
+        isDirect: true,
+        payload: { title: 'Notice', body: 'Upgrade complete' },
+      },
+      'call',
+    )
+    expect(sent).toEqual({ answers: [{ ok: true, messageId: 'tg-msg-42' }], errors: [] })
+
+    const failed = await manager.hook(
+      'chan-modern',
+      'botChannel.send',
+      {
+        channel: 'telegram',
+        botId: 'bot-1',
+        botName: 'Dev',
+        botHandle: 'dev',
+        chatId: 'dm-2',
+        threadId: null,
+        isDirect: true,
+        payload: { body: 'Blocked' },
+      },
+      'call',
+    )
+    expect(failed).toEqual({ answers: [{ ok: false, error: 'chat blocked' }], errors: [] })
+
+    // Existing channel plugin that only listens to botChannel.reply returns empty answers/errors.
+    await wake('chan-legacy', `kettu.on('botChannel.reply', () => {})`)
+    const unsupported = await manager.hook(
+      'chan-legacy',
+      'botChannel.send',
+      {
+        channel: 'telegram',
+        botId: 'bot-1',
+        botName: 'Dev',
+        botHandle: 'dev',
+        chatId: 'dm-1',
+        threadId: null,
+        isDirect: true,
+        payload: { body: 'Ping' },
+      },
+      'call',
+    )
+    expect(unsupported).toEqual({ answers: [], errors: [] })
+
+    // Throwing listener surfaces its error separately from unsupported plugins.
+    await wake(
+      'chan-broken',
+      `kettu.on('botChannel.send', async () => { throw new Error('upstream 502') })`,
+    )
+    const errored = await manager.hook(
+      'chan-broken',
+      'botChannel.send',
+      {
+        channel: 'telegram',
+        botId: 'bot-1',
+        botName: 'Dev',
+        botHandle: 'dev',
+        chatId: 'dm-1',
+        threadId: null,
+        isDirect: true,
+        payload: { body: 'Ping' },
+      },
+      'call',
+    )
+    expect(errored.answers).toEqual([])
+    expect(errored.errors).toEqual(['Error: upstream 502'])
   })
 })

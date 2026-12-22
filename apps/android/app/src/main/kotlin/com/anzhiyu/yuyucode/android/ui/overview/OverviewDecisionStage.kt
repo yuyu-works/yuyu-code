@@ -2,7 +2,6 @@ package com.anzhiyu.yuyucode.android.ui.overview
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -10,6 +9,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -47,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
@@ -77,9 +79,11 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 import com.anzhiyu.yuyucode.android.ui.hosts.HostBanner
+import com.anzhiyu.yuyucode.android.ui.requests.AskedAccessRows
 import com.anzhiyu.yuyucode.android.ui.requests.RequestInteractiveContent
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
 import com.anzhiyu.yuyucode.android.ui.requests.formatCompactRelativeMs
+import com.anzhiyu.yuyucode.android.ui.requests.localizedPermissionOptionLabel
 import com.anzhiyu.yuyucode.android.ui.session.buildLinkedText
 import com.anzhiyu.yuyucode.kit.client.retryStep
 import com.anzhiyu.yuyucode.kit.client.reviewRound
@@ -779,9 +783,7 @@ internal fun OverviewDecisionStage(
             url = url,
             onConfirm = {
                 pendingExternalUrl = null
-                runCatching {
-                    CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url))
-                }
+                openExternalUrl(context, url, inAppTab = true)
             },
             onDismiss = { pendingExternalUrl = null },
         )
@@ -1061,6 +1063,7 @@ private fun BlockingStageBody(
                     )
                 }
             }
+            AskedAccessRows(req.tool)
 
             val facts = buildList {
                 if (presentation.headline.isNotBlank()) {
@@ -1670,6 +1673,7 @@ private fun StageNoteInput(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PermissionStickyDock(
     request: ThreadRequest.Permission,
@@ -1683,7 +1687,7 @@ private fun PermissionStickyDock(
     val colors = Palette.colors
     val options = request.permission.options
     val allowOnceOpt = options.firstOrNull { it.kind == PermissionKind.ALLOW_ONCE } ?: options.firstOrNull { it.kind.allows }
-    val allowAlwaysOpt = options.firstOrNull { it.kind == PermissionKind.ALLOW_ALWAYS }
+    val allowAlwaysOpt = options.firstOrNull { it.kind == PermissionKind.ALLOW_ALWAYS && it != allowOnceOpt }
     val denyOpt = options.firstOrNull { it.kind == PermissionKind.REJECT_ONCE } ?: options.firstOrNull { !it.kind.allows }
 
     Column(
@@ -1704,10 +1708,11 @@ private fun PermissionStickyDock(
                 onValueChange = onNoteChange,
                 placeholder = YuyuStrings.t("Optional note or revision feedback…"),
             )
-            Row(
+            // An option may name what it covers, so a long one takes a line of its own and wraps.
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 YuyuButton(
                     text = YuyuStrings.t("Later (overview)"),
@@ -1716,9 +1721,10 @@ private fun PermissionStickyDock(
                     onClick = onLater,
                 )
                 YuyuButton(
-                    text = YuyuStrings.t("Deny"),
+                    text = denyOpt?.let(::localizedPermissionOptionLabel) ?: YuyuStrings.t("Deny"),
                     style = YuyuButtonStyle.Danger,
                     compact = true,
+                    maxLines = Int.MAX_VALUE,
                     enabled = connected && !busy,
                     onClick = {
                         val decision = denyOpt?.kind?.rawValue ?: "reject_once"
@@ -1727,31 +1733,35 @@ private fun PermissionStickyDock(
                     },
                 )
                 if (allowAlwaysOpt != null) {
+                    val label = localizedPermissionOptionLabel(allowAlwaysOpt)
                     YuyuButton(
-                        text = YuyuStrings.t("Always allow"),
+                        text = label,
                         style = YuyuButtonStyle.Subtle,
                         compact = true,
+                        maxLines = Int.MAX_VALUE,
                         enabled = connected && !busy,
                         onClick = {
                             onAnswerPermission(
                                 allowAlwaysOpt.kind.rawValue,
                                 mapOf("optionId" to allowAlwaysOpt.id),
-                                YuyuStrings.t("Always allow"),
+                                label,
                                 false,
                             )
                         },
                     )
                 }
                 Spacer(Modifier.weight(1f))
+                val allowLabel = allowOnceOpt?.let(::localizedPermissionOptionLabel) ?: YuyuStrings.t("Allow once")
                 YuyuButton(
-                    text = YuyuStrings.t("Allow once"),
+                    text = allowLabel,
                     style = YuyuButtonStyle.Primary,
                     compact = true,
+                    maxLines = Int.MAX_VALUE,
                     enabled = connected && !busy,
                     onClick = {
                         val decision = allowOnceOpt?.kind?.rawValue ?: "allow_once"
                         val payload = if (allowOnceOpt != null) mapOf<String, Any?>("optionId" to allowOnceOpt.id) else emptyMap()
-                        onAnswerPermission(decision, payload, YuyuStrings.t("Allow once"), false)
+                        onAnswerPermission(decision, payload, allowLabel, false)
                     },
                 )
             }

@@ -1383,6 +1383,8 @@ private var shortSessionTiming: RemoteChannel.Timing {
     let channel = setup.channel(timing: timing, connect: connect)
     let recorder = Recorder(channel.messages())
     try await recorder.until { $0.states.last == .connected }
+    // The ping that the connection begins with, which a silent host would not read.
+    try await waitFor { await setup.host.pings == 1 }
     await channel.setForeground(false)
     await setup.host.silence()
     try await Task.sleep(for: .milliseconds(80))
@@ -1396,8 +1398,9 @@ private var shortSessionTiming: RemoteChannel.Timing {
     try await waitFor { await setup.host.connections == 2 }
     #expect(try await channel.request("echo", "back") == "back")
     #expect(await setup.host.hellos.last?["resume"] == ["token": "token-1", "received": 0])
-    // No ping went on the dead connection first, and the screens saw no drop.
-    #expect(await setup.host.pings == 0)
+    // No ping went on the dead connection first, only the one that each connection begins with, and
+    // the screens saw no drop.
+    #expect(await setup.host.pings == 2)
     try await Task.sleep(for: .milliseconds(400))
     #expect(recorder.states == [.connecting, .connected])
     #expect(recorder.resumes == 0)
@@ -1466,6 +1469,56 @@ private var shortSessionTiming: RemoteChannel.Timing {
     #expect(recorder.reaches.last == .direct(pub))
     // 仅蜂窝模式下完全跳过了私网 IPv4 和 ULA IPv6，只尝试了公网直连地址
     #expect(dialed.withLock { $0 } == [pub])
+    await channel.stop()
+  }
+
+  @Test func aNetworkChangeWhileTheRouteIsReadDialsAgainAtOnceOnTheNewNetwork() async throws {
+    let lan = DirectAddress(host: "192.168.1.20", port: 47123)
+    let pub = DirectAddress(host: "203.0.113.7", port: 47123)
+    let setup = await Setup(addresses: [lan, pub])
+    var known = setup.known
+    known.relay = HostRelay(id: Relay.hostId(publicKey: Data(repeating: 7, count: 32)), urls: [Relay.main])
+    let regions = RelayRegionService(
+      main: Relay.main, file: nil, accessToken: { _ in nil }, exchange: { throw TransportError.closed })
+    let dialed = Mutex<[DirectAddress]>([])
+    let asked = Mutex(0)
+    // Only a round that starts at once connects in time.
+    var timing = fastTiming
+    timing.backoff = .seconds(60)
+    timing.maxBackoff = .seconds(60)
+    let (host, device) = (setup.host, setup.device)
+    let channel = RemoteChannel(
+      host: known, client: ClientInfo(version: "1.2.3", platform: "ios"), deviceKey: { device }, store: setup.store,
+      relay: RemoteChannel.RelayAccess(token: { _ in nil }, regions: regions, allowed: { false }),
+      account: {
+        asked.withLock { $0 += 1 }
+        return nil
+      },
+      timing: timing,
+      connect: { address in
+        dialed.withLock { $0.append(address) }
+        guard address == pub else { throw TransportError.closed }
+        return await host.connect()
+      })
+
+    // The regions answer nothing until the network has changed.
+    let changed = DispatchSemaphore(value: 0)
+    defer { changed.signal() }
+    let (busy, isBusy) = AsyncStream<Void>.makeStream()
+    let holding = Task { await regions.hold(until: changed) { isBusy.yield() } }
+    for await _ in busy { break }
+
+    let recorder = Recorder(channel.messages())
+    // The loop reads the account, then the hello does, right before the round asks for its route.
+    try await waitFor { asked.withLock { $0 } >= 2 }
+    await channel.networkChanged(cellularOnly: true)
+    #expect(dialed.withLock { $0 }.isEmpty)
+    changed.signal()
+    await holding.value
+
+    try await recorder.until { $0.states.last == .connected }
+    #expect(dialed.withLock { $0 } == [pub])
+    #expect(recorder.states == [.connecting, .connected])
     await channel.stop()
   }
 
@@ -1696,6 +1749,58 @@ private var shortSessionTiming: RemoteChannel.Timing {
     #expect(await setup.host.connections == 1)
     #expect(recorder.states == [.connecting, .connected, .unreachable])
     await channel.stop()
+  }
+
+  @Test(arguments: [ClosingReason.updateClient, .updateHost, .invalid, .otherAccount])
+  func retryDialsAHostThatEndedTheChannelAndStillKnowsThisDevice(reason: ClosingReason) async throws {
+    let setup = await Setup()
+    let channel = setup.channel()
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    try await setup.host.close(reason)
+    try await recorder.until { $0.states.last == .unreachable }
+
+    // Nothing was settled yet: the host says why again, and the channel waits for the next retry.
+    await setup.host.greet(.closing(reason))
+    await channel.retry()
+    try await recorder.until { $0.closings == [reason, reason] && $0.states.last == .unreachable }
+    try await Task.sleep(for: .milliseconds(150))
+    #expect(await setup.host.connections == 2)
+
+    await setup.host.greet(.welcome)
+    await channel.retry()
+    try await recorder.until { $0.states.last == .connected }
+    #expect(
+      recorder.states == [
+        .connecting, .connected, .unreachable, .connecting, .unreachable, .connecting, .connected,
+      ])
+    #expect(try await channel.request("echo", "back") == "back")
+    await channel.stop()
+  }
+
+  @Test(arguments: [ClosingReason.removed, .rejected])
+  func retryLeavesAHostThatForgotThisDeviceAlone(reason: ClosingReason) async throws {
+    let setup = await Setup()
+    let channel = setup.channel()
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    try await setup.host.close(reason)
+    try await recorder.until { $0.states.last == .unreachable }
+
+    await channel.retry()
+    try await Task.sleep(for: .milliseconds(150))
+    #expect(await setup.host.connections == 1)
+    #expect(recorder.states == [.connecting, .connected, .unreachable])
+    #expect(recorder.closings == [reason])
+    await channel.stop()
+  }
+}
+
+extension RelayRegionService {
+  /// Keeps the service busy, so whoever asks it anything waits, until `released` is signalled.
+  fileprivate func hold(until released: DispatchSemaphore, holding: @Sendable () -> Void) {
+    holding()
+    _ = released.wait(timeout: .now() + 10)
   }
 }
 

@@ -1,15 +1,19 @@
 import type { ReactNode } from 'react'
 import { agentColorVar, agentDotGeometry } from '@shared/agent-color'
+import { chosenAgentIcon, isAgentPicture, type ChosenAgentIcon } from '@shared/agent-icon'
 import type { AgentColor } from '@shared/settings'
 import { harnessOf, type AgentId } from '@shared/thread'
 import { cn } from '@renderer/lib/utils'
+import { useSettingsStore } from '@renderer/stores/settings'
+import { AgentPicture, PICTURE_VIEW_BOX } from './agent-picture'
 import { useAgentDot } from './use-agent-dot'
 import { AGENT_MARKS, type AgentMarkModule } from './marks'
+import { PRESET_MARKS } from './marks/presets'
 
 interface AgentMarkProps {
   agent: AgentId
   size?: number
-  /** Draw the mark in `currentColor` instead of its brand colors. */
+  /** Draw the mark in `currentColor` instead of its brand colors; a user's picture keeps its own. */
   mono?: boolean
   className?: string
   /** The host the agent is on, where the mark shows outside that host's scope, as a session's. */
@@ -97,9 +101,48 @@ function resolveAgentMark(agent: AgentId | null): AgentMarkModule | null {
   return Object.hasOwn(AGENT_MARKS, key) ? AGENT_MARKS[key] : null
 }
 
+/** An agent's mark as `icon` has it: the one a user picked, or with null its harness's own. */
+export function AgentIcon({
+  agent,
+  icon,
+  size,
+  mono = false,
+  className,
+}: {
+  agent: AgentId | null
+  icon: ChosenAgentIcon | null
+  size: number
+  mono?: boolean
+  className?: string
+}) {
+  const picture = isAgentPicture(icon)
+  const mark = icon === null || picture ? resolveAgentMark(agent) : PRESET_MARKS[icon]
+  const Body = mark?.Body
+  return (
+    <svg
+      width={size}
+      height={size}
+      aria-hidden
+      viewBox={picture ? PICTURE_VIEW_BOX : (mark?.viewBox ?? '0 0 24 24')}
+      className={cn('block shrink-0', className)}
+    >
+      {picture ? (
+        <AgentPicture src={icon} />
+      ) : Body ? (
+        <Body mono={mono} />
+      ) : (
+        <g fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinejoin="round">
+          <path d="m12 3 8 4.5v9L12 21l-8-4.5v-9Z" />
+          <path d="m4 7.5 8 4.5 8-4.5M12 12v9" />
+        </g>
+      )}
+    </svg>
+  )
+}
+
 /**
- * The mark of the agent's harness in its own colors, the only brand colors in the interface; the
- * agents of one harness share it, an added agent's with its dot.
+ * The mark of the agent's harness in its own colors, the only brand colors in the interface, or the
+ * icon the user picked for it; the agents of one harness share it, an added agent's with its dot.
  */
 export function AgentMark({
   agent,
@@ -110,27 +153,19 @@ export function AgentMark({
   dot,
 }: AgentMarkProps) {
   const id = resolveAgentId(agent)
-  const icon = resolveAgentMark(id)
+  const icon = useSettingsStore((s) =>
+    id === null ? null : chosenAgentIcon(s.settings.appearance, harnessOf(id)),
+  )
   const own = useAgentDot(id, hostId)
   const color = dot === undefined ? own : dot
-  const Body = icon?.Body
   const mark = (
-    <svg
-      width={size}
-      height={size}
-      aria-hidden
-      viewBox={icon?.viewBox ?? '0 0 24 24'}
-      className={cn('block shrink-0', !color && className)}
-    >
-      {Body ? (
-        <Body mono={mono} />
-      ) : (
-        <g fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinejoin="round">
-          <path d="m12 3 8 4.5v9L12 21l-8-4.5v-9Z" />
-          <path d="m4 7.5 8 4.5 8-4.5M12 12v9" />
-        </g>
-      )}
-    </svg>
+    <AgentIcon
+      agent={id}
+      icon={icon}
+      size={size}
+      mono={mono}
+      className={color ? undefined : className}
+    />
   )
   if (!color) return mark
   return (

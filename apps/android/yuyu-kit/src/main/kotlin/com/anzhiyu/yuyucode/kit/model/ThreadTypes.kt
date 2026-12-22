@@ -28,6 +28,7 @@ import com.anzhiyu.yuyucode.kit.core.int
 import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.jsonObjNullable
 import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 import kotlin.math.abs
 import kotlin.math.round
 import kotlin.math.roundToInt
@@ -131,7 +132,7 @@ abstract class ThreadEntry {
         is BotWorkRequest -> if (entry.waits) ThreadRequest.BotWorkRequest(entry) else null
         is BotDelivery -> {
             val resolved = liveDelivery?.invoke(entry.requestId) ?: entry.delivery
-            if (resolved.awaitsChoice || resolved.isUnfinished) {
+            if (!entry.isArtifactOnlyDelivery(resolved) && (resolved.awaitsChoice || resolved.isUnfinished)) {
                 ThreadRequest.BotDelivery(if (resolved === entry.delivery) entry else entry.copy(delivery = resolved))
             } else {
                 null
@@ -627,10 +628,12 @@ sealed class ToolContent {
     /**
      * Markdown tool output block.
      * [trailingNewline] preserves whether streaming output ended with `\n` before fencing.
+     * [permissionLines] says what a list of the access a request asks for has, for `askedAccess`.
      */
     data class Markdown(
         val markdown: String,
         val trailingNewline: Boolean? = null,
+        val permissionLines: List<HostMessage>? = null,
     ) : ToolContent()
 
     data class Diff(
@@ -743,6 +746,7 @@ private object ToolContentSerializer : KSerializer<ToolContent> {
                 put("type", "markdown")
                 put("markdown", value.markdown)
                 value.trailingNewline?.let { put("trailingNewline", it) }
+                value.permissionLines?.let { put("permissionLines", ModelJson.encodeToJsonElement(it)) }
             }
             is ToolContent.Diff -> buildJsonObject {
                 put("type", "diff")
@@ -799,6 +803,7 @@ private object ToolContentSerializer : KSerializer<ToolContent> {
             else -> ToolContent.Markdown(
                 markdown = obj.str("markdown") ?: "",
                 trailingNewline = obj.bool("trailingNewline"),
+                permissionLines = (obj["permissionLines"] as? JsonArray)?.let { ModelJson.decodeFromJsonElement(it) },
             )
         }
     }
@@ -823,6 +828,8 @@ data class ToolEntry(
     val planVersion: Int? = null,
     val structured: JsonElement? = null,
     val elicitation: AskedElicitation? = null,
+    /** What [title] says when Kettu wrote it; null again once the agent gave the call one of its own. */
+    val titleTemplate: HostMessage? = null,
 ) {
     @Serializable(with = ToolKindSerializer::class)
     enum class Kind(val rawValue: String) {
@@ -979,6 +986,11 @@ data class PendingPermission(
         val description: String? = null,
         val preferred: Boolean? = null,
         val note: Boolean? = null,
+        /** What an option that is remembered covers, for `wordedName` to say. */
+        val ruleMeta: JsonObject? = null,
+        /** What Kettu wrote, for `wordedName` and `shownDescription`; an agent's own words have none. */
+        val nameTemplate: HostMessage? = null,
+        val descriptionTemplate: HostMessage? = null,
     )
 
     @Serializable
@@ -1040,6 +1052,8 @@ sealed class PermissionResult {
         val note: String? = null,
         val device: FromDevice? = null,
         val fields: List<AnsweredField>? = null,
+        /** What [name] says when Kettu wrote it, for `shownName`. */
+        val nameTemplate: HostMessage? = null,
     )
 }
 
@@ -1056,6 +1070,7 @@ private object PermissionResultSerializer : KSerializer<PermissionResult> {
                     put("optionId", value.optionId)
                     put("kind", value.kind.rawValue)
                     value.details?.name?.let { put("name", it) }
+                    value.details?.nameTemplate?.let { put("nameTemplate", ModelJson.encodeToJsonElement(it)) }
                     value.details?.questions?.let { put("questions", ModelJson.encodeToJsonElement(it)) }
                     value.details?.note?.let { put("note", it) }
                     value.details?.device?.let { put("device", ModelJson.encodeToJsonElement(it)) }
@@ -1085,6 +1100,7 @@ private object PermissionResultSerializer : KSerializer<PermissionResult> {
                 ?.let { ModelJson.decodeFromJsonElement<FromDevice>(it) },
             fields = obj["fields"]?.takeIf { it !is JsonNull }
                 ?.let { ModelJson.decodeFromJsonElement<List<AnsweredField>>(it) },
+            nameTemplate = HostMessage.fromJson(obj["nameTemplate"]),
         )
         val hasDetails = details.name != null || details.questions != null || details.note != null ||
             details.device != null || details.fields != null
@@ -1122,6 +1138,15 @@ data class NoticeEntry(
     val title: String,
     val description: String? = null,
     val cause: String? = null,
+    /**
+     * What the title and description say, for `shownTitle` and `shownDescription`; none from an
+     * older host. A provider's failure adds another way to reach it, a page and its own words.
+     */
+    val titleTemplate: HostMessage? = null,
+    val descriptionTemplate: HostMessage? = null,
+    val routeTemplate: HostMessage? = null,
+    val link: String? = null,
+    val detail: String? = null,
 ) {
     @Serializable(with = NoticeSeveritySerializer::class)
     enum class Severity(val rawValue: String) {

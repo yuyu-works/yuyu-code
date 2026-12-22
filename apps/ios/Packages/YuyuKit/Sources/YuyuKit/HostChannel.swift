@@ -67,6 +67,8 @@ public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {
   public var message: String
   /// The host's `data.reason`, where it gives one.
   public var reason: String?
+  /// What the reason names, such as a Bot or a limit: the host's `data.params`.
+  public var params: [String: String]
   /// Optional localization/error key (`remoteDesktop.officialRelayRestricted`, `remoteDesktop.mainRelayRestricted`).
   public var key: String?
   /// True when an operation was blocked by the official relay restriction policy.
@@ -77,6 +79,8 @@ public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {
   public var dataLaneFailure: DataLaneFailure?
   /// Optional cooldown wait in milliseconds before the next automatic P2P attempt.
   public var retryAfterMs: Int?
+  /// Why the Marketplace refused, where the host passes that on: its `data.code`.
+  public var marketCode: String?
   /// What a check found, with the file it is in, where the host passes the Marketplace's on.
   public var problems: [MarketPublishEntry.Problem]
 
@@ -84,15 +88,18 @@ public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {
     code: String,
     message: String,
     reason: String? = nil,
+    params: [String: String] = [:],
     key: String? = nil,
     officialRelayRestricted: Bool = false,
     p2pReason: P2pFailureReason? = nil,
     retryAfterMs: Int? = nil,
+    marketCode: String? = nil,
     problems: [MarketPublishEntry.Problem] = []
   ) {
     self.code = code
     self.message = message
     self.reason = reason
+    self.params = params
     self.key = key
     self.officialRelayRestricted =
       officialRelayRestricted
@@ -100,16 +107,58 @@ public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {
       || key == "remoteDesktop.mainRelayRestricted"
     self.p2pReason = p2pReason
     self.retryAfterMs = retryAfterMs
+    self.marketCode = marketCode
     self.problems = problems
   }
 
-  public var errorDescription: String? { message }
+  /// In the shown language where the reason, or the Marketplace's code, names a text this app has,
+  /// else in the host's words.
+  public var errorDescription: String? {
+    reason.flatMap { HostMessage($0, params.mapValues(JSONValue.string)).text }
+      ?? HostMessage.worded(message, code: marketCode.map { "market.code.\($0)" })
+  }
 
   /// True when Remote Desktop was blocked over an official relay (primary or regional) or P2P failed closed.
   public var isOfficialRelayRestricted: Bool {
-    officialRelayRestricted || code == "restricted"
+    officialRelayRestricted
       || key == "remoteDesktop.officialRelayRestricted"
       || key == "remoteDesktop.mainRelayRestricted"
+  }
+
+  /// How a user-facing failure formatter should present this host error.
+  public enum FailureDisplay: Equatable, Sendable {
+    case offline
+    case hostRestarted
+    case timeout
+    case officialRelayRestricted
+    case unknownMethod
+    case busyEmpty
+    case notFoundEmpty
+    case hostMessage(String)
+  }
+
+  /// Classifies how user-facing error copy should display this error, keeping the host's own
+  /// `message` for generic `code == "restricted"` refusals outside Remote Desktop relay blocks.
+  public var failureDisplay: FailureDisplay {
+    switch code {
+    case "offline": .offline
+    case "host_restarted": .hostRestarted
+    case "timeout": .timeout
+    case "restricted" where isOfficialRelayRestricted: .officialRelayRestricted
+    case "unknown_method": .unknownMethod
+    case "busy" where message.isEmpty: .busyEmpty
+    case "not_found" where message.isEmpty: .notFoundEmpty
+    default: .hostMessage(message)
+    }
+  }
+
+  /// Marks a bare `code == "restricted"` error from a Remote Desktop RPC or Data Lane stream as
+  /// a relay restriction for hosts that omit `key`/`data` metadata.
+  public func markingRemoteDesktopRelayRestrictedIfNeeded() -> HostRequestError {
+    guard code == "restricted", !isOfficialRelayRestricted else { return self }
+    var copy = self
+    copy.officialRelayRestricted = true
+    return copy
   }
 
   /// A request answered first, here or on another device; its entry's update shows the answer.
@@ -131,17 +180,24 @@ public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {
     let data = error?["data"]
     let key = error?["key"]?.stringValue ?? data?["key"]?.stringValue
     let officialFlag =
-      data?["officialRelayRestricted"]?.boolValue ?? data?["mainRelayRestricted"]?.boolValue ?? false
+      data?["officialRelayRestricted"]?.boolValue == true
+      || data?["mainRelayRestricted"]?.boolValue == true
+      || error?["officialRelayRestricted"]?.boolValue == true
+      || error?["mainRelayRestricted"]?.boolValue == true
     let p2pReason = data?["p2pReason"]?.stringValue.flatMap(P2pFailureReason.init(rawValue:))
     let retryAfterMs = data?["retryAfterMs"]?.intValue
     return HostRequestError(
       code: code,
       message: message,
       reason: data?["reason"]?.stringValue,
+      params: (data?["params"]?.objectValue ?? [:]).compactMapValues {
+        $0.stringValue ?? $0.intValue.map(String.init)
+      },
       key: key,
       officialRelayRestricted: officialFlag,
       p2pReason: p2pReason,
       retryAfterMs: retryAfterMs,
+      marketCode: data?["code"]?.stringValue,
       problems: (try? (data?["problems"] ?? []).decode()) ?? []
     )
   }

@@ -11,6 +11,7 @@ import {
   RELAY_WAITING_ANSWER_MS,
   RELAY_WAITING_EARLY_COMPARE_MS,
   RELAY_WAITING_QUIET_MS,
+  type KeepaliveTimings,
 } from './keepalive'
 
 beforeEach(() => {
@@ -71,6 +72,7 @@ describe('two-tier waiting-request keepalive', () => {
       waitingQuietMs: 3_000,
       waitingAnswerMs: 6_000,
       waitingEarlyCompareMs: 2_000,
+      steady: true,
     })
 
     let pings = 0
@@ -217,5 +219,88 @@ describe('while something long comes in', () => {
     vi.advanceTimersByTime(HOST_KEEPALIVE.quietMs + HOST_KEEPALIVE.answerMs)
     expect(silents()).toBe(1)
     keepalive.stop()
+  })
+})
+
+describe('a device whose pings time its path', () => {
+  const PLAIN: KeepaliveTimings = { ...DEVICE_RELAY_KEEPALIVE, steady: false }
+
+  /** One side of a connection whose other side is 50 ms away and answers until it `hangs`. */
+  function side(timings: KeepaliveTimings) {
+    const began = Date.now()
+    const pinged: number[] = []
+    const seen = { hangs: false, silentAt: null as number | null, beats: 0 }
+    const keepalive: Keepalive = new Keepalive({
+      ...timings,
+      ping: () => {
+        pinged.push(Date.now() - began)
+        setTimeout(() => {
+          if (!seen.hangs) keepalive.heard()
+        }, 50)
+      },
+      beat: () => seen.beats++,
+      silent: () => (seen.silentAt = Date.now() - began),
+    })
+    return { keepalive, pinged, seen }
+  }
+
+  it.each([
+    ['DEVICE_KEEPALIVE', DEVICE_KEEPALIVE],
+    ['DEVICE_RELAY_KEEPALIVE', DEVICE_RELAY_KEEPALIVE],
+  ])('goes on pinging while the host keeps sending: %s', (_name, timings) => {
+    const { keepalive, pinged } = side(timings)
+    setInterval(() => keepalive.heard(), 100)
+    vi.advanceTimersByTime(61_000)
+    expect(pinged).toHaveLength(6)
+  })
+
+  it('goes on pinging while one request follows another', () => {
+    const { keepalive, pinged } = side(DEVICE_RELAY_KEEPALIVE)
+    setInterval(() => {
+      keepalive.setWaiting(true)
+      setTimeout(() => {
+        keepalive.heard()
+        keepalive.setWaiting(false)
+      }, 50)
+    }, 1_000)
+    vi.advanceTimersByTime(61_000)
+    expect(pinged).toHaveLength(6)
+  })
+
+  it('pings an idle host as often as one that only looks for a sign of life', () => {
+    const [device, plain] = [side(DEVICE_RELAY_KEEPALIVE), side(PLAIN)]
+    vi.advanceTimersByTime(10 * 60_000)
+    expect(plain.pinged).toHaveLength(59)
+    expect(device.pinged).toEqual(plain.pinged)
+  })
+
+  it('leaves it to the beats while something long comes in', () => {
+    const { keepalive, pinged, seen } = side(DEVICE_RELAY_KEEPALIVE)
+    setInterval(() => keepalive.coming(), 500)
+    vi.advanceTimersByTime(60_000)
+    expect(pinged).toEqual([])
+    expect(seen.beats).toBe(40)
+  })
+
+  it('waits as long for a host that stops while it sends', () => {
+    // Whenever that is between two pings.
+    for (let second = 0; second < 12; second++) {
+      for (const timings of [DEVICE_RELAY_KEEPALIVE, PLAIN]) {
+        const { keepalive, seen } = side(timings)
+        const sending = setInterval(() => keepalive.heard(), 500)
+        vi.advanceTimersByTime(60_000 + second * 1_000)
+        clearInterval(sending)
+        seen.hangs = true
+        vi.advanceTimersByTime(30_000)
+        expect(seen.silentAt).toBe(75_000 + second * 1_000)
+      }
+    }
+  })
+
+  it('has no host ping a device it hears', () => {
+    const { keepalive, pinged } = side(HOST_KEEPALIVE)
+    setInterval(() => keepalive.heard(), DEVICE_KEEPALIVE.quietMs)
+    vi.advanceTimersByTime(10 * 60_000)
+    expect(pinged).toEqual([])
   })
 })

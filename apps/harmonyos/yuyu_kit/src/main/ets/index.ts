@@ -1,9 +1,15 @@
 // Pure TypeScript / ArkTS barrel export for @yuyu/kit core modules.
 
 export * from './yuyu/YuyuBrand';
+export * from './yuyu/CertificateVerification';
+export * from './yuyu/InstanceModels';
+export * from './yuyu/InstanceProbe';
+export * from './yuyu/InstancePolicy';
 export * from './yuyu/YuyuMonsterData';
 export * from './yuyu/YuyuMonsters';
 export * from './yuyu/QueueReorder';
+export * from './yuyu/HostMessage';
+export * from './yuyu/AskedAccess';
 export * from './crypto/BaseEncoding';
 export * from './crypto/Primitives';
 export * from './crypto/Noise';
@@ -43,6 +49,12 @@ export type {
   TeamObjectContext,
   TeamScope,
 } from './crypto/TeamHpke';
+export * from './crypto/TeamSuite';
+export * from './crypto/TeamCommit';
+export * from './crypto/TeamChain';
+export * from './crypto/TeamIdentity';
+export * from './crypto/TeamObject';
+export * from './crypto/TeamLocal';
 export * from './protocol/ProtocolTypes';
 export * from './protocol/Relay';
 export * from './protocol/RelayDial';
@@ -73,6 +85,12 @@ export * from './model/PlanDiff';
 export * from './model/OpenRequests';
 export * from './model/BotModels';
 export * from './model/BotModelsV2';
+export * from './model/BotNoticeDisplay';
+export * from './model/MarkdownPlainText';
+export * from './model/PersonalAgentModels';
+export * from './model/SystemShareModels';
+export * from './model/BotShareQueue';
+export * from './model/PersonalAgentJobs';
 export * from './model/BotPrompt';
 export * from './model/BotScreens';
 export * from './model/BotTaskHelpers';
@@ -106,6 +124,7 @@ export * from './model/ConfigOptions';
 export * from './model/ModelFacts';
 export * from './model/ArtifactPaper';
 export * from './model/SessionMenuModel';
+export * from './model/SessionFailureRecovery';
 export * from './model/PairingRequestQueue';
 export * from './model/ConnectionUiModel';
 export * from './model/ProjectIcon';
@@ -125,6 +144,7 @@ export * from './model/HostAdminModels';
 export * from './model/CodexDeviceSignIn';
 export * from './model/AgentProviderModels';
 export * from './model/ThemePackage';
+export * from './model/NotificationSounds';
 export * from './model/RemoteFilesSyncModels';
 export * from './model/SiteIcon';
 export * from './model/LocalFileLink';

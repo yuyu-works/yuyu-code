@@ -11,12 +11,12 @@ import {
   INK,
   LIGHT,
   PAPER,
+  PLUSH_VIEW as VIEW,
   span,
   tint,
   viewBox,
   type FigureMood,
   type FigureState,
-  type View,
 } from './paint'
 import { PLUSH, type PlushShape } from './rig'
 
@@ -24,7 +24,6 @@ import { PLUSH, type PlushShape } from './rig'
 const PLUSH_COLOR = 'var(--ym-plush)'
 /** The sign takes the other side of the wheel: blue on warm bodies, orange on cool ones. */
 const BADGE = 'var(--ym-badge)'
-const VIEW: View = { x: 0, y: 0, s: 512 }
 /** The lower edge of an eye white, a shade under the paper. */
 const SHELL = 'color-mix(in srgb, var(--bot-figure-paper), var(--bot-figure-ink) 7%)'
 const BOX = viewBox(VIEW)
@@ -80,6 +79,10 @@ function Spiral({ x, y, r, fill }: { x: number; y: number; r: number; fill: stri
   )
 }
 
+/** Paused, yawning or asleep, the eyes are shut. */
+const shutEyes = (state: FigureState, mood: FigureMood | null) =>
+  mood ? mood === 'yawn' || mood === 'asleep' : state === 'paused'
+
 function Eyes({
   face: [cx, cy, gap],
   state,
@@ -128,7 +131,7 @@ function Eyes({
     return fixed(xs.map((x) => <Spiral key={x} x={x} y={cy} r={w * 1.1} fill={fill} />))
   }
   const done = !mood && (state === 'done' || state === 'unread')
-  if (!mood && state === 'paused') {
+  if (shutEyes(state, mood)) {
     return fixed(
       xs.map((x) => (
         <Pill key={x} x={x} y={cy + gap * 0.12} w={gap * 0.54} h={gap * 0.17} fill={fill} />
@@ -283,7 +286,7 @@ export function BlobFigure({
       <span className="ym-part ym-fig">
         <span
           className="ym-part ym-slump"
-          data-slump={(!mood && state === 'paused') || undefined}
+          data-slump={(mood ? mood === 'asleep' : state === 'paused') || undefined}
           style={{ transformOrigin: at(VIEW, 256, by + bh) }}
         >
           {felt ? (

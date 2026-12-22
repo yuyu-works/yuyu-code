@@ -3,7 +3,8 @@
 // senders between them, the push gateway's for APNs and Web Push's for browsers. Only a host with
 // its Ed25519 key has them, since every push is signed.
 
-import { template, type MessageTemplate } from '@shared/message-templates'
+import { BOT_NAME_CHARS, isBotId } from '@shared/bots'
+import { template, type MessageTemplate, type TemplateValue } from '@shared/message-templates'
 import { t } from '@shared/hosts-text'
 import type {
   HostActivityLimit,
@@ -26,6 +27,7 @@ import {
   type NotificationsState,
   type NotificationsUpdate,
   type PushActions,
+  type PushPrimaryDeliverable,
 } from '@shared/remote/push'
 import type { RelayKey } from '@shared/remote/relay'
 import { MAX_WITHDRAWN, type NotificationsWithdrawn } from '@shared/remote/web-push'
@@ -127,29 +129,35 @@ function parseQuickOptions(value: unknown): LiveQuickOptions | null {
   return { target: raw.target, total, questionCount, multiSelect, items }
 }
 
-function readTemplate(value: unknown): MessageTemplate | undefined {
-  if (!value || typeof value !== 'object') return
+const TEMPLATE_KEY =
+  /^(attention|joined|notice|planLimitNotice|planWindow|planWindowInText|routines|tasks|turnFailure)\.[a-zA-Z0-9._]{1,100}$/
+// A failed turn's line says what happened, with why, and why may name a reason of its own.
+const MAX_TEMPLATE_DEPTH = 3
+
+function readTemplate(value: unknown, depth = 0): MessageTemplate | undefined {
+  if (!value || typeof value !== 'object' || depth > MAX_TEMPLATE_DEPTH) return
   const { key, params } = value as Record<string, unknown>
-  if (
-    typeof key !== 'string' ||
-    !/^(attention|tasks|routines|notice|turnFailure)\.[a-zA-Z0-9._]{1,100}$/.test(key)
-  )
-    return
+  if (typeof key !== 'string' || !TEMPLATE_KEY.test(key)) return
   if (params === undefined) return template(key as MessageTemplate['key'])
   if (!params || typeof params !== 'object' || Array.isArray(params)) return
-  const entries = Object.entries(params)
+  const entries = Object.entries(params).map(
+    ([name, item]) => [name, readParam(item, depth)] as const,
+  )
   if (
     entries.length > 8 ||
-    entries.some(
-      ([name, item]) =>
-        !/^[a-zA-Z]{1,40}$/.test(name) ||
-        !(typeof item === 'number'
-          ? Number.isFinite(item)
-          : typeof item === 'string' && item.length <= MAX_TEXT),
-    )
+    entries.some(([name, item]) => !/^[a-zA-Z]{1,40}$/.test(name) || item === undefined)
   )
     return
-  return template(key as MessageTemplate['key'], Object.fromEntries(entries))
+  return template(
+    key as MessageTemplate['key'],
+    Object.fromEntries(entries) as Record<string, TemplateValue>,
+  )
+}
+
+function readParam(value: unknown, depth: number): TemplateValue | undefined {
+  if (typeof value === 'object') return readTemplate(value, depth + 1)
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined
+  return typeof value === 'string' && value.length <= MAX_TEXT ? value : undefined
 }
 
 /**
@@ -158,8 +166,23 @@ function readTemplate(value: unknown): MessageTemplate | undefined {
  */
 export function parseAttention(value: unknown): Attention | null {
   if (typeof value !== 'object' || value === null) return null
-  const { kind, sessionId, agentId, changedFiles, level, key, title, body, request, front } =
-    value as Record<string, unknown>
+  const {
+    kind,
+    sessionId,
+    agentId,
+    changedFiles,
+    botId,
+    botName,
+    requestId,
+    deliverableCount,
+    primaryDeliverable,
+    level,
+    key,
+    title,
+    body,
+    request,
+    front,
+  } = value as Record<string, unknown>
   if (typeof kind !== 'string' || !KINDS.includes(kind)) return null
   if (typeof title !== 'string' || typeof body !== 'string') return null
   if (title.length > MAX_TEXT || body.length > MAX_TEXT) return null
@@ -191,6 +214,23 @@ export function parseAttention(value: unknown): Attention | null {
       changedFiles <= 10_000
     ) {
       attention.changedFiles = changedFiles
+    }
+    if (kind === 'turn-ended') {
+      if (isBotId(botId)) attention.botId = botId
+      if (typeof botName === 'string' && botName.trim().length > 0) {
+        attention.botName = botName.trim().slice(0, BOT_NAME_CHARS)
+      }
+      if (isId(requestId)) attention.requestId = requestId
+      if (
+        typeof deliverableCount === 'number' &&
+        Number.isInteger(deliverableCount) &&
+        deliverableCount >= 0 &&
+        deliverableCount <= 1_000
+      ) {
+        attention.deliverableCount = deliverableCount
+      }
+      const parsedPrimary = parsePrimaryDeliverable(primaryDeliverable)
+      if (parsedPrimary) attention.primaryDeliverable = parsedPrimary
     }
   }
   if (kind === 'permission' && typeof request === 'object' && request !== null) {
@@ -228,6 +268,25 @@ export function parseAttention(value: unknown): Attention | null {
     }
   }
   return attention
+}
+
+function parsePrimaryDeliverable(value: unknown): PushPrimaryDeliverable | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const o = value as Record<string, unknown>
+  if (o.kind !== 'artifact' && o.kind !== 'file') return null
+  if (typeof o.title !== 'string' || o.title.trim().length === 0) return null
+  const title = o.title.trim().slice(0, 120)
+  const where = o.hostId === null || isId(o.hostId) ? { hostId: o.hostId } : {}
+  if (o.kind === 'artifact') {
+    if (o.artifactId !== undefined && !isId(o.artifactId)) return null
+    return {
+      kind: 'artifact',
+      title,
+      ...(typeof o.artifactId === 'string' ? { artifactId: o.artifactId } : {}),
+      ...where,
+    }
+  }
+  return { kind: 'file', title, ...where }
 }
 
 /** What waits for an answer by session, as the parent passes it on; null when it is not that. */
@@ -284,7 +343,9 @@ export function parseHostActivity(value: unknown): HostActivitySnapshot | null {
       title: r.title.slice(0, 200),
       turnStartedAt: r.turnStartedAt,
       ...(typeof r.project === 'string' && r.project ? { project: r.project.slice(0, 120) } : {}),
-      ...(typeof r.body === 'string' && r.body ? { body: r.body.slice(0, 300) } : {}),
+      ...(typeof r.body === 'string' && r.body
+        ? { body: r.body.slice(0, 300), bodyTemplate: readTemplate(r.bodyTemplate) }
+        : {}),
       ...(typeof r.phase === 'string' && r.phase ? { phase: r.phase.slice(0, 40) } : {}),
       ...(typeof r.activityKind === 'string' && r.activityKind
         ? { activityKind: r.activityKind.slice(0, 40) }
@@ -311,7 +372,9 @@ export function parseHostActivity(value: unknown): HostActivitySnapshot | null {
         agentId: r.agentId,
         title: r.title.slice(0, 200),
         endedAt: r.endedAt,
-        ...(typeof r.body === 'string' && r.body ? { body: r.body.slice(0, 300) } : {}),
+        ...(typeof r.body === 'string' && r.body
+          ? { body: r.body.slice(0, 300), bodyTemplate: readTemplate(r.bodyTemplate) }
+          : {}),
         ...(typeof r.project === 'string' && r.project ? { project: r.project.slice(0, 120) } : {}),
         ...(typeof r.workedMs === 'number' && Number.isFinite(r.workedMs) && r.workedMs >= 0
           ? { workedMs: r.workedMs }

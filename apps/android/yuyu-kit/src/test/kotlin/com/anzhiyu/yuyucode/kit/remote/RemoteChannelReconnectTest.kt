@@ -2,10 +2,12 @@ package com.anzhiyu.yuyucode.kit.remote
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -38,11 +40,13 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLHandshakeException
+import kotlin.coroutines.CoroutineContext
 
 /**
  * Regression suite covering Android reconnect bugs and failure diagnostics:
@@ -55,6 +59,7 @@ import javax.net.ssl.SSLHandshakeException
  * - Preserving fast relay verdict when a black-hole direct IP times out
  * - Interrupting stalled pre-handshake attempts on networkChanged()/retry()
  * - Recoverable manual retry after OTHER_ACCOUNT vs permanent block after REMOVED
+ * - A retry while the loop is ending, and a network change while a dial is starting
  * - Cancellable OkHttp calls and RelayRegionService concurrent refused token tracking
  */
 class RemoteChannelReconnectTest {
@@ -382,11 +387,14 @@ class RemoteChannelReconnectTest {
         }
     }
 
-    @Test
-    fun `AsideConnection promote keeps HandoffTransport open and preserves frame order`(): Unit = runBlocking {
+    /** A connection that the host has made the standby, and calls [onStanding] as it reads that. */
+    private suspend fun standby(
+        clientMem: MemoryTransport,
+        serverMem: MemoryTransport,
+        onStanding: () -> Unit = {},
+    ): Pair<AsideConnection, NoiseChannel> = coroutineScope {
         val hostKey = NoiseKeyPair.generate()
         val deviceKey = NoiseKeyPair.generate()
-        val (clientMem, serverMem) = MemoryTransport.pair()
         val handoff = HandoffTransport(clientMem)
 
         val serverDeferred = async(Dispatchers.Default) {
@@ -412,12 +420,40 @@ class RemoteChannelReconnectTest {
         ) { _, event ->
             if (event is AsideConnection.Event.StandingBy) {
                 standing.complete(Unit)
+                onStanding()
             }
         }
 
         sendJson(serverMem, serverChannel, jsonObj("type" to "standby"))
         withTimeout(15_000L) { standing.await() }
         assertTrue(aside.isStanding)
+        aside to serverChannel
+    }
+
+    @Test
+    fun `AsideConnection promote does not wait for the host while its reader is busy`(): Unit = runBlocking {
+        val (clientMem, serverMem) = MemoryTransport.pair()
+        val goOn = CountDownLatch(1)
+        val (aside, serverChannel) = standby(clientMem, serverMem) { goOn.await() }
+
+        // Undispatched, so it has let the reader go by the time the reader looks for the next message.
+        val promoting = async(start = CoroutineStart.UNDISPATCHED) { aside.promote(received = 3) }
+        goOn.countDown()
+        val (transport, channel) = withTimeout(5_000L) { promoting.await() }!!
+
+        // And the next message goes to whoever took the connection over.
+        sendJson(serverMem, serverChannel, welcomeJson(resumeToken = "resume_tok_2", resumedRequest = 0))
+        val message = channel.open(withTimeout(15_000L) { transport.receive() }) as NoiseChannel.Message.Json
+        assertEquals("welcome", message.value.str("type"))
+
+        transport.close()
+        serverMem.close()
+    }
+
+    @Test
+    fun `AsideConnection promote keeps HandoffTransport open and preserves frame order`(): Unit = runBlocking {
+        val (clientMem, serverMem) = MemoryTransport.pair()
+        val (aside, serverChannel) = standby(clientMem, serverMem)
 
         val promoted = aside.promote(received = 3)
         assertNotNull(promoted, "promote() must return the live HandoffTransport and NoiseChannel")
@@ -635,6 +671,7 @@ class RemoteChannelReconnectTest {
         val answerMs = 150L
         val connectionCount = AtomicInteger(0)
         val answerPings = AtomicBoolean(true)
+        val answeredOnFirst = AtomicInteger(0)
         val healthyProbeAnswered = CompletableDeferred<Unit>()
         val staleDozePingReceived = CompletableDeferred<Unit>()
         val briefPingReceived = CompletableDeferred<Unit>()
@@ -670,12 +707,14 @@ class RemoteChannelReconnectTest {
                                 "ping" -> {
                                     if (idx == 1 && answerPings.get()) {
                                         sendJson(sMem, ch, pongMessage())
-                                        healthyProbeAnswered.complete(Unit)
+                                        // The first ping only checks the handshake.
+                                        if (answeredOnFirst.incrementAndGet() == 2) healthyProbeAnswered.complete(Unit)
                                     } else if (idx == 1 && !answerPings.get()) {
                                         staleDozePingReceived.complete(Unit)
-                                    } else {
-                                        if (idx == 2) briefPingReceived.complete(Unit)
-                                        if (answerPings.get()) sendJson(sMem, ch, pongMessage())
+                                    } else if (answerPings.get()) {
+                                        sendJson(sMem, ch, pongMessage())
+                                    } else if (idx == 2) {
+                                        briefPingReceived.complete(Unit)
                                     }
                                 }
                                 "request" -> {
@@ -1173,6 +1212,76 @@ class RemoteChannelReconnectTest {
     }
 
     @Test
+    fun `a retry made while the loop is ending starts it again`(): Unit = runBlocking {
+        val hostKey = NoiseKeyPair.generate()
+        val deviceKey = NoiseKeyPair.generate()
+        val dials = AtomicInteger(0)
+        val channel = RemoteChannel(
+            host = testHost(hostKey = hostKey, addresses = listOf(DirectAddress("192.168.1.61", 42420))),
+            client = testClient,
+            deviceKey = { deviceKey },
+            connect = {
+                val turnsAway = dials.incrementAndGet() == 1
+                val (client, server) = MemoryTransport.pair()
+                launch(Dispatchers.Default) {
+                    runCatching {
+                        val noise = acceptHostHandshake(server, hostKey)
+                        noise.open(server.receive())
+                        val reply = if (turnsAway) {
+                            jsonObj("type" to "closing", "reason" to "other_account")
+                        } else {
+                            welcomeJson()
+                        }
+                        sendJson(server, noise, reply)
+                        while (true) server.receive()
+                    }
+                }
+                client
+            },
+        )
+        // Unconfined, so it retries from inside the call that reports the failure, before the loop can return.
+        val retrying = launch(Dispatchers.Unconfined) {
+            channel.connectionState.first { it is ConnectionState.Failed }
+            channel.retry()
+        }
+        try {
+            channel.start()
+            withTimeout(5_000L) { channel.connectionState.first { it is ConnectionState.Online } }
+            assertEquals(2, dials.get())
+        } finally {
+            retrying.cancel()
+            channel.stop()
+        }
+    }
+
+    @Test
+    fun `a network change while a dial is starting interrupts that dial`(): Unit = runBlocking {
+        val hostKey = NoiseKeyPair.generate()
+        val deviceKey = NoiseKeyPair.generate()
+        val dials = AtomicInteger(0)
+        val redialed = CompletableDeferred<Unit>()
+        lateinit var channel: RemoteChannel
+        channel = RemoteChannel(
+            host = testHost(hostKey = hostKey, addresses = listOf(DirectAddress("192.168.1.62", 42420))),
+            client = testClient,
+            deviceKey = { deviceKey },
+            // The first dial connects before the loop has recorded the attempt it belongs to.
+            dispatcher = InlineDispatcher,
+            connect = {
+                if (dials.incrementAndGet() == 1) channel.networkChanged() else redialed.complete(Unit)
+                awaitCancellation()
+            },
+        )
+        try {
+            channel.start()
+            // Uninterrupted, the first dial would hang for the 10 seconds an attempt may take.
+            withTimeout(5_000L) { redialed.await() }
+        } finally {
+            channel.stop()
+        }
+    }
+
+    @Test
     fun `executeCancellable aborts hung HTTP request immediately on coroutine cancellation`(): Unit = runBlocking {
         ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
             val accepted = CompletableDeferred<Unit>()
@@ -1356,9 +1465,10 @@ class RemoteChannelReconnectTest {
                             when (msg.value.str("type")) {
                                 "ping" -> {
                                     sendJson(sMem, ch, pongMessage())
-                                    if (idx == 1 && backgroundPingsOnFirst.incrementAndGet() >= 1) {
+                                    // The first ping of each connection only checks the handshake.
+                                    if (idx == 1 && backgroundPingsOnFirst.incrementAndGet() >= 2) {
                                         firstBgPingSeen.complete(Unit)
-                                    } else if (idx == 2 && backgroundPingsOnSecond.incrementAndGet() >= 1) {
+                                    } else if (idx == 2 && backgroundPingsOnSecond.incrementAndGet() >= 2) {
                                         secondBgPingSeen.complete(Unit)
                                     }
                                 }
@@ -1578,7 +1688,8 @@ class RemoteChannelReconnectTest {
                             val msg = ch.open(sMem.receive()) as NoiseChannel.Message.Json
                             when (msg.value.str("type")) {
                                 "ping" -> {
-                                    val n = pingCount.incrementAndGet()
+                                    // Not counting the one that only checks the handshake.
+                                    val n = pingCount.getAndIncrement()
                                     if (n == 1) {
                                         firstPingSeen.complete(Unit)
                                     }
@@ -1633,4 +1744,9 @@ class RemoteChannelReconnectTest {
             serverJobs.forEach { it.cancel() }
         }
     }
+}
+
+/** Runs a coroutine where it is started or resumed, so it gets as far as it can before its starter goes on. */
+internal object InlineDispatcher : CoroutineDispatcher() {
+    override fun dispatch(context: CoroutineContext, block: Runnable) = block.run()
 }

@@ -6,6 +6,7 @@ import {
   isPluginId,
   PLUGIN_CRASH_LIMIT,
   PLUGIN_CRASH_WINDOW_MS,
+  PLUGIN_HANG_WINDOW_MS,
   PLUGIN_SCRIPT_LIMIT_BYTES,
   PluginRequestError,
   type PluginCrashReason,
@@ -15,21 +16,34 @@ import {
   type PluginScript,
   type PluginStatus,
 } from '@shared/plugin-host'
+import { hasSyncBackendActivation } from '@shared/plugin-sync'
 import type { Engine } from './engine'
-import { PluginEnvironment, type EnvironmentLimits } from './environment'
+import { PluginEnvironment, PluginScriptError, type EnvironmentLimits } from './environment'
 import type { HostFunctions } from './host-functions'
+import { Turns } from './turns'
+
+/** `stop` is why the host stopped the plugin, which is told however much the plugin has written. */
+export type ManagerLogSource = PluginLogSource | 'stop'
 
 export interface PluginManagerOptions {
   engine: Engine
   /** The host functions answered here; any other name goes to `forward`. */
   functions: HostFunctions
   /** Asks the agent host to answer a host function. */
-  forward(pluginId: string, name: string, args: unknown[]): Promise<unknown>
+  forward(pluginId: string, name: string, args: unknown[], invocation?: string): Promise<unknown>
   /** The text of a plugin's script. */
   readScript(scriptPath: string): Promise<string>
-  log(pluginId: string, level: LogLevel, text: string, source?: PluginLogSource): void
+  log(
+    pluginId: string,
+    level: LogLevel,
+    text: string,
+    source?: ManagerLogSource,
+    context?: string,
+  ): void
   /** Called whenever a plugin's status changed. */
   onStatus?(plugins: PluginStatus[]): void
+  /** Called with the plugin whose script is about to run, and with null once none is. */
+  onRun?(pluginId: string | null): void
   now?(): number
   limits?: Partial<EnvironmentLimits>
 }
@@ -37,6 +51,7 @@ export interface PluginManagerOptions {
 interface Entry {
   environment: PluginEnvironment | null
   loading: Promise<PluginEnvironment> | null
+  hostCalls: { count: number; chars: number }
   /** Bumped by whatever unloads the plugin, so a load that was under way is dropped. */
   generation: number
   crashes: number[]
@@ -50,9 +65,11 @@ function failure(code: PluginRequestError['code'], message: string): PluginReque
 
 export class PluginManager {
   private readonly entries = new Map<string, Entry>()
+  private readonly turns: Turns
   private readonly now: () => number
 
   constructor(private readonly options: PluginManagerOptions) {
+    this.turns = new Turns((pluginId) => options.onRun?.(pluginId))
     this.now = options.now ?? Date.now
   }
 
@@ -65,9 +82,19 @@ export class PluginManager {
     if (entry.disabled) throw this.disabledError()
     if (entry.environment) return
     if (!entry.loading) {
-      const loading = this.load(plugin, entry).finally(() => {
-        if (entry.loading === loading) entry.loading = null
-      })
+      const generation = entry.generation
+      const loading = this.load(plugin, entry)
+        .catch((error: unknown) => {
+          // Only what the script did counts, not a file that could not be read. A limit it passed
+          // has already reported the crash.
+          if (error instanceof PluginScriptError && entry.generation === generation) {
+            this.crashed(plugin.id, entry, 'load')
+          }
+          throw error
+        })
+        .finally(() => {
+          if (entry.loading === loading) entry.loading = null
+        })
       entry.loading = loading
     }
     await entry.loading
@@ -82,8 +109,8 @@ export class PluginManager {
     return this.active(pluginId).call(name, args, deadline)
   }
 
-  event(pluginId: string, name: string, payload: unknown): void {
-    this.active(pluginId).event(name, payload)
+  async event(pluginId: string, name: string, payload: unknown): Promise<void> {
+    await this.active(pluginId).event(name, payload)
   }
 
   hook(
@@ -91,8 +118,9 @@ export class PluginManager {
     name: string,
     payload: unknown,
     deadline: PluginDeadline = 'before-send',
+    invocation?: string,
   ): Promise<PluginHookReply> {
-    return this.active(pluginId).hook(name, payload, deadline)
+    return this.active(pluginId).hook(name, payload, deadline, invocation)
   }
 
   /** Unloads the plugin; it stays known, with its crashes. */
@@ -113,14 +141,26 @@ export class PluginManager {
     this.changed()
   }
 
-  /** Marks plugins as disabled that were so before this process started. */
-  restore(disabled: { id: string; reason: PluginCrashReason | null }[]): void {
+  /**
+   * Marks plugins as disabled that were so before this process started, and counts a crash of
+   * `hung`, whose script the process before it hung in; `at` has the time of each hang, that one
+   * last.
+   */
+  restore(
+    disabled: { id: string; reason: PluginCrashReason | null }[],
+    hung?: { id: string; at: number[] },
+  ): void {
     for (const { id, reason } of disabled) {
       if (!isPluginId(id)) continue
       const entry = this.entry(id)
       this.unload(entry)
       entry.disabled = true
       entry.reason = reason
+    }
+    if (hung && isPluginId(hung.id)) {
+      const entry = this.entry(hung.id)
+      entry.crashes = hung.at.slice(0, -1)
+      this.crashed(hung.id, entry, 'hang')
     }
     this.changed()
   }
@@ -147,6 +187,7 @@ export class PluginManager {
       entry = {
         environment: null,
         loading: null,
+        hostCalls: { count: 0, chars: 0 },
         generation: 0,
         crashes: [],
         reason: null,
@@ -178,8 +219,12 @@ export class PluginManager {
   private async load(plugin: PluginScript, entry: Entry): Promise<PluginEnvironment> {
     const { id } = plugin
     const generation = entry.generation
-    const log = (level: LogLevel, text: string, source: PluginLogSource = 'plugin'): void =>
-      this.options.log(id, level, text, source)
+    const log = (
+      level: LogLevel,
+      text: string,
+      source: PluginLogSource = 'plugin',
+      context?: string,
+    ): void => this.options.log(id, level, text, source, context)
     let source: string
     try {
       source = await this.options.readScript(plugin.scriptPath)
@@ -194,19 +239,32 @@ export class PluginManager {
     try {
       environment = await PluginEnvironment.create(
         {
+          id,
           engine: this.options.engine,
-          callHost: (name, args) =>
+          hostCalls: entry.hostCalls,
+          turns: this.turns,
+          callHost: (name, args, invocation) =>
             Object.hasOwn(functions, name)
               ? functions[name]!({ pluginId: id, log }, args)
-              : this.options.forward(id, name, args),
+              : this.options.forward(id, name, args, invocation),
           log,
-          onCrash: (reason) => this.crashed(id, entry, reason),
+          onCrash: (reason) => {
+            if (entry.generation === generation) this.crashed(id, entry, reason)
+          },
+          syncBackend: hasSyncBackendActivation(plugin.activation),
           ...(this.options.limits ? { limits: this.options.limits } : {}),
         },
         source,
       )
     } catch (error) {
-      log('error', (error as Error).message, 'host')
+      const context = error instanceof PluginScriptError ? error.logContext : undefined
+      const message =
+        error instanceof PluginScriptError
+          ? error.message
+          : error instanceof Error
+            ? error.message
+            : String(error)
+      log('error', message, 'host', context)
       throw error
     }
     if (entry.generation !== generation || entry.disabled) {
@@ -221,22 +279,30 @@ export class PluginManager {
 
   private crashed(id: string, entry: Entry, reason: PluginCrashReason): void {
     const now = this.now()
+    const hang = reason === 'hang'
+    const since = now - (hang ? PLUGIN_HANG_WINDOW_MS : PLUGIN_CRASH_WINDOW_MS)
     entry.generation++
     entry.environment = null
     entry.reason = reason
-    entry.crashes = entry.crashes.filter((at) => at > now - PLUGIN_CRASH_WINDOW_MS)
+    entry.crashes = entry.crashes.filter((at) => at > since)
     entry.crashes.push(now)
-    const what = reason === 'deadline' ? 'ran past its time limit' : 'used too much memory'
+    const what = {
+      deadline: 'ran past its time limit',
+      memory: 'used too much memory',
+      calls: 'exceeded its host call limit',
+      load: 'failed to load',
+      hang: 'kept the plugin host from answering',
+    }[reason]
     if (entry.crashes.length >= PLUGIN_CRASH_LIMIT) {
       entry.disabled = true
       this.options.log(
         id,
         'error',
-        `It ${what}; disabled after ${entry.crashes.length} crashes in a minute`,
-        'host',
+        `It ${what}; disabled after ${entry.crashes.length} crashes in ${hang ? 'an hour' : 'a minute'}`,
+        'stop',
       )
     } else {
-      this.options.log(id, 'error', `It ${what} and was stopped`, 'host')
+      this.options.log(id, 'error', `It ${what} and was stopped`, 'stop')
     }
     this.changed()
   }

@@ -96,7 +96,12 @@ public struct LiveQuickOptions: Codable, Hashable, Sendable {
     else { return nil }
     let rawItems: [JSONValue] =
       if case .array(let list) = obj["items"] { list } else { [] }
-    let items = Array(rawItems.prefix(Self.maxItems).compactMap { LiveQuickOption(json: $0) })
+    var items = Array(rawItems.prefix(Self.maxItems).compactMap { LiveQuickOption(json: $0) })
+    if target == .permission {
+      for (index, item) in items.enumerated() {
+        items[index].label = PendingPermission.Option(id: item.id, name: item.label, kind: .allowOnce).shownName
+      }
+    }
     let total = max(obj["total"]?.intValue ?? items.count, items.count)
     let questionCount = max(1, obj["questionCount"]?.intValue ?? 1)
     let multiSelect: Bool =
@@ -147,7 +152,7 @@ public struct PushContent: Hashable, Sendable {
   public var at: Date
   /// The notification it replaces or withdraws, which is its APNs collapse id.
   public var tag: String
-  /// Present only while the device wants details.
+  /// Present only while the device wants details, and in its language where the host's templates say how.
   public var title: String?
   public var body: String?
   public var kind: Kind
@@ -179,8 +184,8 @@ public struct PushContent: Hashable, Sendable {
     self.hostName = hostName
     self.at = Date(timeIntervalSince1970: at / 1000)
     self.tag = tag
-    title = json["title"]?.stringValue
-    body = json["body"]?.stringValue
+    title = json["title"]?.stringValue.map { HostMessage(json: json["titleTemplate"])?.text ?? $0 }
+    body = json["body"]?.stringValue.map { HostMessage(json: json["bodyTemplate"])?.text ?? $0 }
     self.kind = kind
     facts = ActivityFacts(json: json)
   }
@@ -297,6 +302,14 @@ public struct ActivityFacts: Hashable, Sendable {
   public var dismissKey: String?
   /// Optional sound scenario override from the host (for example, `bot` or `subtask`).
   public var soundScenario: YuyuNotificationSoundScenario?
+  /// Bot identifier for Bot-originated completion pushes (`turn-ended`); nil on older hosts.
+  public var botId: String?
+  /// Display name of the Bot that completed or returned work; nil on older hosts.
+  public var botName: String?
+  /// Number of deliverables attached to a completed Bot work request; nil on older hosts.
+  public var deliverableCount: Int?
+  /// Primary deliverable summary for quick deep-linking from a completion notification.
+  public var primaryDeliverable: PushDeliverable?
 
   public init() {}
 
@@ -341,6 +354,12 @@ public struct ActivityFacts: Hashable, Sendable {
     activityKind = json["activityKind"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
     runningCount = json["runningCount"]?.intValue.flatMap { $0 > 0 ? $0 : nil }
     soundScenario = json["soundScenario"]?.stringValue.flatMap(YuyuNotificationSoundScenario.init(rawValue:))
+    botId = json["botId"]?.stringValue.flatMap { isPushId($0) ? $0 : nil }
+    botName = json["botName"]?.stringValue
+      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .flatMap { $0.isEmpty ? nil : $0 }
+    deliverableCount = json["deliverableCount"]?.intValue.flatMap { $0 >= 0 ? $0 : nil }
+    primaryDeliverable = PushDeliverable(json: json["primaryDeliverable"])
   }
 
   private static func date(_ json: JSONValue?) -> Date? {

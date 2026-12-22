@@ -34,6 +34,15 @@ export interface ExtExtensionUpdateInfo {
   releaseUrl: string
 }
 
+export interface ExtTabControlState {
+  tabId: number
+  sessionId: string
+  sessionTitle: string | null
+  agentName: string | null
+  controlKind: Exclude<ControlKind, 'idle'>
+  controlReason?: string | null
+}
+
 export interface ExtDesktopState {
   connected: boolean
   appVersion: string | null
@@ -45,6 +54,8 @@ export interface ExtDesktopState {
   activeTabId: number | null
   ownedTabIds: number[]
   sharedTabIds: number[]
+  /** Per-controlled-tab control states for this browser instance (omitted by older desktops). */
+  tabControls?: ExtTabControlState[]
   isolateTabs: boolean
   autoTakeOverOnInteract: boolean
   idleDetachMs: number | null
@@ -67,6 +78,7 @@ export const EMPTY_DESKTOP_STATE: ExtDesktopState = {
   activeTabId: null,
   ownedTabIds: [],
   sharedTabIds: [],
+  tabControls: [],
   isolateTabs: true,
   autoTakeOverOnInteract: true,
   idleDetachMs: 60_000,
@@ -147,16 +159,35 @@ export type ExtensionToHostMessage =
       type: 'debuggerDetached'
       tabId: number
       reason: string
+      /** Original browser detach reason when normalized (e.g. background_detach from canceled_by_user). */
+      rawReason?: string
+      targetId?: string
+      /** Whether the detached tab was still the active tab in its window when detach fired. */
+      tabActive?: boolean
+      /** Whether the detached tab's window held OS focus (with this tab active) at detach time. */
+      windowFocused?: boolean
+      /** Currently active tab ID in the relevant/focused browser window when known. */
+      activeTabId?: number | null
+      /** True when another debugger (such as Chrome DevTools) remained attached to this tab. */
+      devtoolsAttached?: boolean
+      /** True when this detach was initiated by the extension itself. */
+      selfInitiated?: boolean
     }
   | {
       type: 'tabUpdated'
       tab: ExtTabInfo
     }
   | {
+      type: 'tabActivated'
+      tabId: number
+      windowId: number
+    }
+  | {
       type: 'tabRemoved'
       tabId: number
     }
   | {
+      /** Legacy/deprecated wire type retained for backward compatibility; never emitted by v0.1.4+. */
       type: 'userInteract'
       tabId: number
     }

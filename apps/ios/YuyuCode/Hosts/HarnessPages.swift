@@ -32,9 +32,6 @@ extension AgentStatus {
   /// Reinstall and Uninstall wait while it installs, updates or starts.
   var isSettling: Bool { isInstalling || state == "starting" }
 
-  /// A package install that failed leaves the agent `failed` with its package still missing.
-  var packageInstallFailed: Bool { task == nil && state == "failed" && package?.installed == false }
-
   /// The maker whose documented ways Install shows, as the desktop names them.
   var vendor: String? {
     switch harnessKey {
@@ -142,7 +139,7 @@ struct VersionCapsule: View {
 struct HarnessesPage: View {
   let host: HostModel
   @Environment(AppModel.self) private var app
-  @State private var installing: AgentStatus?
+  @State private var confirm: Confirmation?
   @State private var failure: String?
   @State private var environment: EnvironmentInfo?
   @State private var reloading = false
@@ -197,7 +194,7 @@ struct HarnessesPage: View {
                 HarnessRow(host: host, agent: harness) {}
               }
             } else {
-              HarnessRow(host: host, agent: harness) { installing = harness }
+              HarnessRow(host: host, agent: harness) { askInstall(harness) }
             }
           }
         } header: {
@@ -228,14 +225,18 @@ struct HarnessesPage: View {
       }
     }
     .formPage(Text("Harnesses"), computer: host, density: .compact)
-    .installAlert($installing, host: host) { agent in
-      Task {
-        do { try await HarnessRow.install(agent, on: host) } catch { failure = error.localizedDescription }
-      }
-    }
+    .confirmation($confirm)
     .failureAlert($failure)
     .task(id: host.state.isConnected) { await readEnvironment() }
     .task { await followEnvironment() }
+  }
+
+  private func askInstall(_ harness: AgentStatus) {
+    confirm = HarnessRow.confirmation(harness, host: host) {
+      Task {
+        do { try await HarnessRow.install(harness, on: host) } catch { failure = error.localizedDescription }
+      }
+    }
   }
 
   /// "Checked 5 min ago · 2 updates".
@@ -372,6 +373,8 @@ private struct HarnessCard: View {
       .foregroundStyle(.secondary)
     } else if harness.state == "failed", let detail = harness.detail {
       Text(verbatim: detail).foregroundStyle(Palette.dangerStrong)
+    } else if harness.isBroken {
+      Text("Can’t run", tableName: "Yuyu").foregroundStyle(Palette.dangerStrong)
     }
   }
 }
@@ -406,30 +409,25 @@ struct HarnessRow: View {
         ? task.error ?? String(localized: "Install failed") : String(localized: "Installing on \(host.displayName)…")
     }
     if agent.installsPackage { return agent.progress?.last ?? String(localized: "Installing…") }
-    if AgentGuide.installKind(agent) == .package {
+    if agent.installKind == .package {
       return agent.package?.isSdk == true
         ? String(localized: "Installs on first use")
         : String(localized: "Not installed yet. Install puts its adapter in Kettu’s data folder.")
     }
-    if Self.method(agent) != nil {
+    if agent.installMethod != nil {
       return agent.vendor.map { String(localized: "Install shows the ways \($0) documents.") }
         ?? String(localized: "Install shows the ways its maker documents.")
     }
     // 已卸载项统一按普通“未安装”展示，避免旧版主机下发“已卸载”文案。
     if agent.uninstalled == true { return String(localized: "Not on \(host.displayName) yet") }
-    return agent.detail ?? String(localized: "Not on \(host.displayName) yet")
+    return agent.shownDetail ?? String(localized: "Not on \(host.displayName) yet")
   }
 
-  /// The way the computer would install it now: the first one whose tool it found.
-  static func method(_ agent: AgentStatus) -> AgentStatus.InstallMethod? {
-    agent.installMethods?.first { $0.available }
-  }
-
-  /// Install can do something from here: run a documented way, bring back an uninstalled
-  /// harness, or put Kettu's adapter in place.
+  /// Install can do something from here: run a documented way, install a program that does not run
+  /// again, bring back an uninstalled harness, or put Kettu's adapter in place.
   static func canInstall(_ agent: AgentStatus) -> Bool {
-    method(agent) != nil || agent.uninstalled == true
-      || (AgentGuide.installKind(agent) == .package && agent.package?.isSdk != true)
+    agent.installMethod != nil || agent.cli?.canReinstall == true || agent.uninstalled == true
+      || (agent.installKind == .package && agent.package?.isSdk != true)
   }
 
   /// Takes back an uninstalled harness, installs what it misses, by `method` or the first way
@@ -442,9 +440,8 @@ struct HarnessRow: View {
       status = try await host.client.checkAgents(agent.id).first { $0.id == agent.id } ?? agent
       if status.uninstalled == true || status.isInstalling { return }
     }
-    let kind = AgentGuide.installKind(status) ?? (status.packageInstallFailed ? .package : nil)
-    if let kind, kind != .setup {
-      try await host.client.installAgent(status.id, method: method ?? Self.method(status)?.id)
+    if let request = status.installRequest(method) {
+      try await host.client.installAgent(status.id, method: request.method)
       status = try await host.client.checkAgents(status.id).first { $0.id == status.id } ?? status
     }
     if status.registered == false && status.hasProgram && status.task == nil {
@@ -454,40 +451,34 @@ struct HarnessRow: View {
 
   /// Asks before installing, with the exact command the computer runs.
   static func confirmation(_ agent: AgentStatus, host: HostModel, run: @escaping () -> Void) -> Confirmation {
-    Confirmation(
-      title: String(localized: "Install \(agent.harnessName ?? agent.name)?"), message: message(agent, host: host),
-      action: String(localized: "Install"), destructive: false, run: run)
+    let name = agent.harnessName ?? agent.name
+    let again = agent.cli?.canReinstall == true
+    return Confirmation(
+      title: again ? String(localized: "Reinstall \(name)?", table: "Yuyu") : String(localized: "Install \(name)?"),
+      message: message(agent, host: host),
+      action: again ? String(localized: "Reinstall") : String(localized: "Install"), destructive: false, run: run)
   }
 
-  fileprivate static func message(_ agent: AgentStatus, host: HostModel) -> String {
-    if let command = method(agent)?.command { return String(localized: "\(host.displayName) runs:\n\(command)") }
-    if agent.uninstalled != true, AgentGuide.installKind(agent) == .package, let name = agent.package?.name {
+  private static func message(_ agent: AgentStatus, host: HostModel) -> String {
+    if agent.cli?.canReinstall == true {
+      return String(
+        localized:
+          "\(agent.harnessName ?? agent.name) on \(host.displayName) can’t run. Yuyu Code installs it again in the background, the way it was installed before, and detects it again when it is done.",
+        table: "Yuyu")
+    }
+    if let command = agent.installMethod?.command {
+      return String(localized: "\(host.displayName) runs:\n\(command)")
+    }
+    if agent.uninstalled != true, agent.installKind == .package, let name = agent.package?.name {
       return String(localized: "Kettu installs \(name) into its own data folder and runs it on your Node.js.")
     }
     return String(localized: "\(host.displayName) sets it up again.")
   }
 }
 
-extension View {
-  /// Asks before installing a harness, with the exact command the computer runs.
-  fileprivate func installAlert(_ agent: Binding<AgentStatus?>, host: HostModel, run: @escaping (AgentStatus) -> Void)
-    -> some View
-  {
-    alert(
-      "Install \(agent.wrappedValue?.harnessName ?? agent.wrappedValue?.name ?? "")?",
-      isPresented: Binding(get: { agent.wrappedValue != nil }, set: { if !$0 { agent.wrappedValue = nil } }),
-      presenting: agent.wrappedValue
-    ) { agent in
-      Button("Install") { run(agent) }
-      Button("Cancel", role: .cancel) {}
-    } message: { agent in
-      Text(verbatim: HarnessRow.message(agent, host: host))
-    }
-  }
-}
-
 /// A harness whose program is not on the computer yet: each of the vendor's ways to install it
-/// with the command to copy, and Install, which runs the first one the computer can on it.
+/// with the command to copy, and Install, which runs the first one the computer can on it. For a
+/// program that is there and does not run, why, and Reinstall where the computer offers it.
 struct HarnessInstallSection: View {
   let host: HostModel
   let agent: AgentStatus
@@ -495,7 +486,9 @@ struct HarnessInstallSection: View {
   let install: () -> Void
 
   var body: some View {
-    let methods = agent.installMethods ?? []
+    let again = agent.cli?.canReinstall == true
+    // Another way would leave the program that does not run in place, so none is listed with it.
+    let methods = again ? [] : agent.installMethods ?? []
     Section {
       if agent.task != nil || agent.installsPackage {
         NavigationLink {
@@ -511,6 +504,9 @@ struct HarnessInstallSection: View {
             }
           }
         }
+      }
+      if agent.isBroken, let detail = agent.shownDetail {
+        Text(verbatim: detail).font(Typography.facts).foregroundStyle(Palette.dangerStrong).textSelection(.enabled)
       }
       ForEach(methods, id: \.id) { method in
         VStack(alignment: .leading, spacing: 6) {
@@ -537,10 +533,10 @@ struct HarnessInstallSection: View {
         }
         .padding(.vertical, 2)
       }
-      if methods.isEmpty, AgentGuide.installKind(agent) == .package, let name = agent.package?.name {
+      if methods.isEmpty, agent.installKind == .package, let name = agent.package?.name {
         Text("Kettu installs \(name) into its own data folder and runs it on your Node.js.")
           .font(Typography.facts).foregroundStyle(Palette.ink3)
-      } else if methods.isEmpty, agent.uninstalled != true, let detail = agent.detail {
+      } else if methods.isEmpty, !agent.isBroken, agent.uninstalled != true, let detail = agent.shownDetail {
         // What it needs first, such as Node.js, in the host's words.
         Text(verbatim: detail).font(Typography.facts).foregroundStyle(Palette.ink3).textSelection(.enabled)
       }
@@ -549,17 +545,23 @@ struct HarnessInstallSection: View {
       }
       if agent.task == nil && !agent.isInstalling && HarnessRow.canInstall(agent) {
         Button(action: install) {
-          Label("Install on \(host.displayName)", image: .download)
+          Label {
+            again ? Text("Reinstall on \(host.displayName)", tableName: "Yuyu") : Text("Install on \(host.displayName)")
+          } icon: {
+            Image(icon: .download)
+          }
         }
         .disabled(busy)
       }
     } header: {
-      Text("Install")
+      again ? Text("Reinstall") : Text("Install")
     } footer: {
-      FormFootnoteMark {
-        Text(
-          "You can also run a command in your own terminal on \(host.displayName), then come back and tap Re-detect in New session."
-        )
+      if !again {
+        FormFootnoteMark {
+          Text(
+            "You can also run a command in your own terminal on \(host.displayName), then come back and tap Re-detect in New session."
+          )
+        }
       }
     }
   }
@@ -635,7 +637,7 @@ struct HarnessPage: View {
           .disabled(busy)
         }
       }
-      if harness.uninstalled == true || AgentGuide.installKind(harness) != nil || harness.installsPackage {
+      if harness.uninstalled == true || harness.installKind != nil || harness.installsPackage {
         HarnessInstallSection(host: host, agent: harness, busy: busy) { askInstall(harness) }
       } else if harness.task?.kind == "update" {
         Section {

@@ -217,7 +217,12 @@ describe('manual delegation with Pi permission modes opt-in (#5492)', () => {
     const piEntry = disabledResult.agents.find((a) => a.id === 'pi')
     const piWorkEntry = disabledResult.agents.find((a) => a.id === 'pi~work')
 
-    expect(claudeEntry?.inheritedMode).toEqual({ id: 'bypassPermissions', name: 'Full access' })
+    const claudeName = { key: 'claude.mode.bypassPermissions.name' }
+    expect(claudeEntry?.inheritedMode).toEqual({
+      id: 'bypassPermissions',
+      name: 'Full access',
+      nameTemplate: claudeName,
+    })
     expect(claudeEntry?.modes.length).toBeGreaterThan(0)
     expect(piEntry).toMatchObject({ modes: [], inheritedMode: null })
     expect(piWorkEntry).toMatchObject({ modes: [], inheritedMode: null })
@@ -227,7 +232,11 @@ describe('manual delegation with Pi permission modes opt-in (#5492)', () => {
     try {
       const chinese = await fx.sessions.delegateAgents(parent.id, statuses)
       const entry = chinese.agents.find((a) => a.id === 'claude-code')
-      expect(entry?.inheritedMode).toEqual({ id: 'bypassPermissions', name: '完全访问' })
+      expect(entry?.inheritedMode).toEqual({
+        id: 'bypassPermissions',
+        name: '完全访问',
+        nameTemplate: claudeName,
+      })
       expect(entry?.modes).toContainEqual(
         expect.objectContaining({ id: 'default', name: '编辑前询问' }),
       )
@@ -270,9 +279,14 @@ describe('manual delegation with Pi permission modes opt-in (#5492)', () => {
     const piEnabled = enabledResult.agents.find((a) => a.id === 'pi')
     const piWorkEnabled = enabledResult.agents.find((a) => a.id === 'pi~work')
 
-    expect(piEnabled?.inheritedMode).toEqual({ id: 'full-access', name: 'Full access' })
+    const piFullAccess = {
+      id: 'full-access',
+      name: 'Full access',
+      nameTemplate: { key: 'pi.mode.fullAccess.name' },
+    }
+    expect(piEnabled?.inheritedMode).toEqual(piFullAccess)
     expect(piEnabled?.modes.map((m) => m.id)).toContain('full-access')
-    expect(piWorkEnabled?.inheritedMode).toEqual({ id: 'full-access', name: 'Full access' })
+    expect(piWorkEnabled?.inheritedMode).toEqual(piFullAccess)
 
     const managedChild = await fx.sessions.delegate(
       {

@@ -95,13 +95,15 @@ import com.anzhiyu.yuyucode.kit.model.BotCollab
 import com.anzhiyu.yuyucode.kit.model.BotExportResult
 import com.anzhiyu.yuyucode.kit.model.BotGrant
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
-import com.anzhiyu.yuyucode.kit.model.BotHandoffStatus
+import com.anzhiyu.yuyucode.kit.model.BotHandoffEntry
 import com.anzhiyu.yuyucode.kit.model.BotNotify
+import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.BotSpaceList
 import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.BotWebhookSecretResult
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
+import com.anzhiyu.yuyucode.kit.model.isCutOff
 import com.anzhiyu.yuyucode.kit.model.ManagedSshServer
 import com.anzhiyu.yuyucode.kit.model.Routine
 import com.anzhiyu.yuyucode.kit.model.menuAgents
@@ -2245,6 +2247,21 @@ private fun BotWhoCanCallSettingsBlock(
         if (recentHandoffs.isNotEmpty()) {
             BotFormSectionCard(title = YuyuStrings.t("Recent handoffs")) {
                 recentHandoffs.take(10).forEachIndexed { idx, ho ->
+                    val linkedRequest = resolveLinkedHandoffRequest(hostState.botRequests, ho.id)
+                    val status = resolveEffectiveHandoffStatus(
+                        entryStatus = BotHandoffEntry.Status.SENT,
+                        liveHandoff = ho,
+                        linkedRequest = linkedRequest,
+                        result = ho.summary ?: ho.error,
+                    )
+                    val (statusFg, statusBg) = when {
+                        ho.reassignedTo != null -> colors.ink3 to colors.subtle
+                        status.waitsForUser -> colors.att to colors.attTint
+                        status == BotRequestStatus.Running -> colors.fox to colors.controlTint
+                        status == BotRequestStatus.Delivered -> colors.success to colors.successTint
+                        status == BotRequestStatus.Failed -> colors.dangerStrong to colors.dangerTint
+                        else -> colors.ink3 to colors.subtle
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2263,21 +2280,14 @@ private fun BotWhoCanCallSettingsBlock(
                             Text(text = BotV2Labels.formatRelativeTime(ho.createdAt), style = YuyuType.tag, color = colors.ink3)
                         }
                         BotMiniTag(
-                            text = when (ho.status) {
-                                BotHandoffStatus.RUNNING -> YuyuStrings.t("Running")
-                                BotHandoffStatus.COMPLETED -> YuyuStrings.t("Done")
-                                BotHandoffStatus.FAILED -> YuyuStrings.t("Failed")
+                            text = when {
+                                ho.reassignedTo != null -> YuyuStrings.t("Reassigned")
+                                status.waitsForUser && linkedRequest?.isCutOff == true -> YuyuStrings.t("Interrupted")
+                                status.waitsForUser -> YuyuStrings.t("Needs you")
+                                else -> BotV2Labels.requestStatusLabel(status)
                             },
-                            fg = when (ho.status) {
-                                BotHandoffStatus.RUNNING -> colors.fox
-                                BotHandoffStatus.COMPLETED -> colors.success
-                                BotHandoffStatus.FAILED -> colors.dangerStrong
-                            },
-                            bg = when (ho.status) {
-                                BotHandoffStatus.RUNNING -> colors.controlTint
-                                BotHandoffStatus.COMPLETED -> colors.successTint
-                                BotHandoffStatus.FAILED -> colors.dangerTint
-                            },
+                            fg = statusFg,
+                            bg = statusBg,
                         )
                     }
                     if (idx < minOf(recentHandoffs.lastIndex, 9)) {

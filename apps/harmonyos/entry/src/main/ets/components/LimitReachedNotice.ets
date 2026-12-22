@@ -1,19 +1,18 @@
 // LimitReachedNotice ported 1:1 from Kettu for iOS LimitReachedNotice.swift.
 // Displayed at the end of a session thread when the plan window holding back the active model is used up.
 
-import type { SessionConfig, SessionSummary, SessionThread } from '@yuyu/kit';
-import { isBooleanOption } from '@yuyu/kit';
+import type { SessionProviderView, SessionSummary, SessionThread } from '@yuyu/kit';
 import type {
   UsageLimitsAgent,
   UsageLimitsHost,
-  UsageLimitsModelOption,
-  UsageLimitsModelOptionChoice,
   UsageLimitsWindow,
 } from '../state/UsageLimitsModel';
-import { usageLimitsForAgent, usageLimitsHolding } from '../state/UsageLimitsModel';
+import { usageLimitsForAgent } from '../state/UsageLimitsModel';
+import { resolveSessionLimitNotice } from '../state/SessionLimitRecovery';
 import { usageLimitsResetTime, usageLimitsText } from '../state/UsageLimitsFormat';
 import type { ThemePalette } from '../theme/Palette';
 import { scaledFont } from '../theme/Typography';
+import { rateLimitWindowNameText } from '../yuyu/YuyuSessionRecoveryText';
 import { YuyuIcon } from './YuyuIcon';
 
 /** Returns the reached plan window holding back the active session's model, if any. */
@@ -22,29 +21,19 @@ export function reachedPlanLimitForSession(
   summary: SessionSummary | undefined,
   thread: SessionThread | undefined,
   now: number = Date.now(),
+  hasPendingSwitch: boolean = false,
+  effectiveProvider: SessionProviderView | null = null,
 ): UsageLimitsWindow | null {
-  if (summary === undefined) return null;
-  const reading = usageLimitsForAgent(hosts, summary.hostId, summary.agentId);
-  if (reading.limits.length === 0) return null;
-  const config = thread?.config ?? [];
-  const modelOpt = config.find((o: SessionConfig): boolean => o.category === 'model' && !isBooleanOption(o));
-  let fallbackOpt: UsageLimitsModelOption | undefined = modelOpt;
-  if (fallbackOpt === undefined && summary.model.length > 0) {
-    const choice: UsageLimitsModelOptionChoice = { value: summary.model, name: summary.model };
-    fallbackOpt = { value: summary.model, choices: [choice] };
-  }
-  const holding = usageLimitsHolding(reading.limits, fallbackOpt);
-  let best: UsageLimitsWindow | null = null;
-  for (const limit of holding) {
-    const stale = limit.resetsAt !== undefined && limit.resetsAt !== null && limit.resetsAt <= now;
-    const pct = limit.usedPercent !== undefined && limit.usedPercent !== null ? Math.round(limit.usedPercent) : 0;
-    const isReached = !stale && (limit.state === 'reached' || pct >= 100);
-    if (!isReached) continue;
-    if (best === null || (limit.resetsAt ?? Number.POSITIVE_INFINITY) > (best.resetsAt ?? Number.POSITIVE_INFINITY)) {
-      best = limit;
-    }
-  }
-  return best;
+  const resolved = resolveSessionLimitNotice({
+    hosts,
+    summary,
+    thread,
+    online: true,
+    hasPendingSwitch,
+    effectiveProvider,
+    now,
+  });
+  return resolved !== null ? resolved.limit : null;
 }
 
 @Component
@@ -59,13 +48,7 @@ export struct LimitReachedNotice {
   onViewUsage: () => void = () => {};
 
   private windowName(): string {
-    switch (this.limit.window) {
-      case 'five_hour': return usageLimitsText(this.language, '5-hour', '5 小时');
-      case 'seven_day':
-      case 'weekly': return usageLimitsText(this.language, 'weekly', '每周');
-      case 'monthly': return usageLimitsText(this.language, 'monthly', '每月');
-      default: return this.limit.label;
-    }
+    return rateLimitWindowNameText(this.language, this.limit.window, this.limit.label);
   }
 
   private detailText(): string {

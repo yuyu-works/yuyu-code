@@ -1,7 +1,7 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
+  botJobOfResult,
   canonicalMediaFileKey,
-  containsArtifactLink,
   decisionEntryOf,
   FILE_ACCESS_TOOL,
   isKettuDividerEvent,
@@ -9,7 +9,6 @@ import {
   isPlanApproval,
   kettuEventOf,
   mediaCarriedSourceKey,
-  parseMarkdown,
   stepCheckDataOf,
   stepTime,
   stripLegacyBotContext,
@@ -19,6 +18,7 @@ import {
 import type {
   ArtifactSummary,
   AttachmentRecord,
+  BotJob,
   ComputerAppChoice,
   ControlAskAnswer,
   ConversationRow,
@@ -27,12 +27,14 @@ import type {
   ElicitationFormValue,
   ExtensionChangeDecision,
   ExtensionChangeRpcOutcome,
+  FromHandoff,
   GenUiStateMap,
   ImageBlobRef,
   MarketPublishDecision,
   MarketPublishVisibility,
   McpChangeDecision,
   MediaItem,
+  NoticeCardActions,
   ProblemReportOutcome,
   ProjectHooksChoice,
   ProjectMcpChoice,
@@ -79,9 +81,11 @@ import { DecisionThreadCard } from './DecisionCards';
 import { ElicitationCard } from './ElicitationCards';
 import { ExtensionChangeCard } from './ExtensionChangeCards';
 import { MarkdownText } from './MarkdownText';
+import { NoticeCard } from './NoticeCard';
+import { PersonalAgentReceipts, PersonalAgentResultCard } from './PersonalAgentCards';
+import type { BotJobSheetRequest } from './PersonalAgentSheets';
 import { PlanApprovalCard } from './PlanApprovalCard';
 import { ProblemReportCard, PublishCard } from './PublishReportCards';
-import { formatNoticeEntryText } from '../yuyu/YuyuServerCopy';
 import { QuestionCard } from './QuestionCard';
 import { SshAccessCard, SshAlertCard, SshExecCard } from './SshSessionCards';
 import { ThreadSubagentCard } from './SubagentViews';
@@ -133,6 +137,10 @@ export struct ThreadEntryView {
   @Prop parentAgentName: string = '';
   @Prop blobUrls: Record<string, string> = {};
   @Prop blobsRevision: number = 0;
+  @Prop noticeActions: NoticeCardActions | undefined = undefined;
+  @Prop noticeActionBusy: boolean = false;
+  @Prop noticeCanSwitchAgent: boolean = false;
+  @Prop noticeBackupName: string = '';
   onEditFromHere: (entryId: string) => void = () => {};
   onForkFromEntry: (entryId: string) => void = () => {};
   onEnsureBlob: (hash: string) => void = () => {};
@@ -141,6 +149,11 @@ export struct ThreadEntryView {
   onOpenMedia?: (item: MediaItem) => void;
   onOpenSession?: (fullSessionId: string) => void;
   onOpenPullRequestUrl?: (url: string) => void;
+  onRetryNotice: () => void = () => {};
+  onResumeNotice: () => void = () => {};
+  onSwitchAgentNotice: () => void = () => {};
+  onRetryNoticeWithBackup: () => void = () => {};
+  onViewUsageNotice: () => void = () => {};
   @State expanded: boolean = false;
   @State canExpand: boolean = false;
 
@@ -181,18 +194,6 @@ export struct ThreadEntryView {
 
   revealSearchHit(): void {
     if (this.searchTarget) this.expanded = true;
-  }
-
-  private noticeEntryText(entry: ThreadEntry): string {
-    return formatNoticeEntryText(
-      entry.noticeTitle,
-      entry.noticeDescription,
-      entry.severity,
-      entry.noticeCause,
-      entry.noticeAfter,
-      entry.text,
-      this.strings.language,
-    );
   }
 
   private copyUserText(): void {
@@ -446,29 +447,25 @@ export struct ThreadEntryView {
               .fontColor(this.palette.threadMuted).fontSize(scaledFont(13, this.textSizeIndex));
           }.width('100%').alignItems(HorizontalAlign.Start).padding(10).borderRadius(10).backgroundColor(this.palette.subtle);
         }, (_result: QuestionResult, index: number): string => String(index));
-      } else if (this.row.entries[0].kind === 'notice') {
-        if (containsArtifactLink(this.noticeEntryText(this.row.entries[0]))) {
-          Column() {
-            MarkdownText({
-              blocks: parseMarkdown(this.noticeEntryText(this.row.entries[0])),
-              palette: this.palette,
-              language: this.strings.language,
-              textSizeIndex: this.textSizeIndex,
-              isDark: this.isDark,
-              onOpenLocalLink: this.onOpenLocalLink,
-              onOpenArtifactLink: this.onOpenArtifactLink,
-            });
-          }
-          .padding(10).width('100%').borderRadius(10).alignItems(HorizontalAlign.Start)
-          .backgroundColor(this.row.entries[0].severity === 'error' ? this.palette.dangerTint : this.palette.subtle);
-        } else {
-          Text(this.noticeEntryText(this.row.entries[0]))
-            .fontSize(scaledFont(13.5, this.textSizeIndex))
-            .fontColor(this.row.entries[0].severity === 'error' ? this.palette.danger :
-              this.row.entries[0].severity === 'warning' ? this.palette.warning : this.palette.ink2)
-            .padding(10).width('100%').borderRadius(10)
-            .backgroundColor(this.row.entries[0].severity === 'error' ? this.palette.dangerTint : this.palette.subtle);
-        }
+      } else if (this.row.entries[0].kind === 'notice' && this.row.entries[0].dismissed !== true) {
+        NoticeCard({
+          entry: this.row.entries[0],
+          actions: this.noticeActions,
+          actionBusy: this.noticeActionBusy,
+          canSwitchAgent: this.noticeCanSwitchAgent,
+          backupName: this.noticeBackupName,
+          palette: this.palette,
+          lang: this.strings.language,
+          textSizeIndex: this.textSizeIndex,
+          isDark: this.isDark,
+          onOpenLocalLink: this.onOpenLocalLink,
+          onOpenArtifactLink: this.onOpenArtifactLink,
+          onRetry: (): void => this.onRetryNotice(),
+          onResume: (): void => this.onResumeNotice(),
+          onSwitchAgent: (): void => this.onSwitchAgentNotice(),
+          onRetryWithBackup: (): void => this.onRetryNoticeWithBackup(),
+          onViewUsage: (): void => this.onViewUsageNotice(),
+        });
       } else if (this.row.entries[0].kind === 'unsupported' && swarmReceiptOf(this.row.entries[0]) === undefined) {
         UnknownEntryCard({
           hostName: this.hostName,
@@ -500,6 +497,8 @@ export struct StoreThreadEntryView {
   @Prop textSizeIndex: number = 2;
   @Prop online: boolean = true;
   @Prop isDark: boolean = false;
+  /** The entry the chat was just scrolled to. */
+  @Prop highlightedEntryId: string = '';
   onResolvePermission: (requestId: string, optionId: string, note?: string) => Promise<void> = async () => {};
   onSubmitQuestion: (requestId: string, answers: QuestionAnswer[]) => Promise<void> = async () => {};
   onOpenSession: (fullSessionId: string) => void = () => {};
@@ -510,6 +509,10 @@ export struct StoreThreadEntryView {
   onOpenTask?: (hostId: string, taskId: string) => void;
   onOpenTaskDocument?: (hostId: string, artifactId: string, version: number, title: string) => void;
   onOpenArtifact?: (artifact: ArtifactSummary) => void;
+  onOpenBotChat?: (hostId: string, botId: string, chatId: string) => void;
+  onAskToRevise?: (prompt: string) => void;
+  onShowEntry?: (entryId: string) => void;
+  onOpenJobSheet?: (request: BotJobSheetRequest) => void;
   onOpenArtifactLink?: (rawUrl: string) => void;
   onOpenMedia?: (item: MediaItem) => void;
   onOpenMcpServer?: (hostId: string, serverId: string) => void;
@@ -544,6 +547,25 @@ export struct StoreThreadEntryView {
       }
     }
     return false;
+  }
+
+  /** Work given to a Bot, in the chat of the Bot that gave it. */
+  private showsReceipts(): boolean {
+    const entry = this.row.entries[0];
+    if (entry.kind !== 'bot_receipt' && entry.kind !== 'bot_handoff') return false;
+    if (!this.store.hostSupportsPersonalAgent(this.hostId)) return false;
+    if (entry.kind === 'bot_receipt') return entry.botReceipt !== undefined;
+    return entry.botHandoff !== undefined && (entry.botHandoff.fromBot === true ||
+      this.store.botJobContext(this.hostId, this.sessionId).chatBotId.length > 0);
+  }
+
+  private resultJob(result: FromHandoff): BotJob {
+    return botJobOfResult(
+      result, this.store.activeThread.entries, this.store.botJobContext(this.hostId, this.sessionId));
+  }
+
+  private isHighlighted(): boolean {
+    return this.highlightedEntryId.length > 0 && this.highlightedEntryId === this.row.entries[0].id;
   }
 
   private sessionModeLabel(): string {
@@ -841,6 +863,49 @@ export struct StoreThreadEntryView {
           onOpenSession: (fid: string): void => this.onOpenSession(fid),
           onOpenArtifactLink: this.onOpenArtifactLink,
         });
+      } else if (this.row.entries[0].fromHandoff !== undefined) {
+        PersonalAgentResultCard({
+          store: this.store,
+          hostId: this.hostId,
+          result: this.row.entries[0].fromHandoff,
+          job: this.resultJob(this.row.entries[0].fromHandoff),
+          parentSessionId: this.sessionId,
+          highlighted: this.isHighlighted(),
+          palette: this.palette,
+          lang: this.strings.language,
+          isDark: this.isDark,
+          onOpenSession: (fid: string): void => this.onOpenSession(fid),
+          onOpenArtifact: (art: ArtifactSummary): void => {
+            if (this.onOpenArtifact !== undefined) this.onOpenArtifact(art);
+          },
+          onOpenArtifactLink: this.onOpenArtifactLink,
+          onAskToRevise: (prompt: string): void => {
+            if (this.onAskToRevise !== undefined) this.onAskToRevise(prompt);
+          },
+          onOpenSheet: this.onOpenJobSheet,
+        });
+      } else if (this.showsReceipts()) {
+        PersonalAgentReceipts({
+          store: this.store,
+          hostId: this.hostId,
+          sessionId: this.sessionId,
+          entry: this.row.entries[0],
+          highlighted: this.isHighlighted(),
+          palette: this.palette,
+          lang: this.strings.language,
+          isDark: this.isDark,
+          onOpenSession: (fid: string): void => this.onOpenSession(fid),
+          onOpenBotChat: (hId: string, bId: string, chatId: string): void => {
+            if (this.onOpenBotChat !== undefined) this.onOpenBotChat(hId, bId, chatId);
+          },
+          onOpenArtifact: (art: ArtifactSummary): void => {
+            if (this.onOpenArtifact !== undefined) this.onOpenArtifact(art);
+          },
+          onShowResult: (entryId: string): void => {
+            if (this.onShowEntry !== undefined) this.onShowEntry(entryId);
+          },
+          onOpenSheet: this.onOpenJobSheet,
+        });
       } else if (this.row.entries[0].kind === 'bot_handoff' && this.row.entries[0].botHandoff !== undefined) {
         BotHandoffRow({
           store: this.store,
@@ -879,12 +944,16 @@ export struct StoreThreadEntryView {
         BotDeliveryCard({
           store: this.store,
           hostId: this.hostId,
+          parentSessionId: this.sessionId,
           entry: this.row.entries[0].botDelivery,
           online: this.online,
+          highlighted: this.isHighlighted(),
           palette: this.palette,
           lang: this.strings.language,
           isDark: this.isDark,
           onOpenSession: (fid: string): void => this.onOpenSession(fid),
+          onOpenArtifact: this.onOpenArtifact,
+          onOpenSheet: this.onOpenJobSheet,
         });
       } else if (this.row.entries[0].kind === 'bot_notice' && this.row.entries[0].botNotice !== undefined) {
         BotNoticeCard({
@@ -963,9 +1032,11 @@ export struct StoreThreadEntryView {
         BotWorkRequestCard({
           store: this.store,
           hostId: this.hostId,
+          sessionId: this.sessionId,
           entry: this.row.entries[0].botWorkRequest,
           palette: this.palette,
           lang: this.strings.language,
+          isDark: this.isDark,
           onOpenSession: (fid: string): void => this.onOpenSession(fid),
         });
       } else if (this.row.entries[0].kind === 'routine_change' && this.row.entries[0].routineChange !== undefined) {

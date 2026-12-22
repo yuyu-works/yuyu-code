@@ -1,10 +1,12 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
-/// What a task's page can open: a step's session, a handed-in document, the picker for a step.
+/// What a task's page can open: a step's session, a handed-in document, the review of a round that
+/// handed in no document, the picker for a step.
 struct TaskActions {
   let openSession: (String) -> Void
   let openDocument: (String) -> Void
+  let openReview: (String) -> Void
   let pick: (String) -> Void
 }
 
@@ -21,6 +23,8 @@ struct TaskScreen: View {
   @State private var chart = true
   /// The dock is open over the Flowchart, rather than folded into its pill.
   @State private var docked = false
+  /// What the dock shows when several wait, by its key; nil for the first.
+  @State private var dockNeed: String?
   @State private var menu: TaskBarMenu?
   @State private var renaming = false
   @State private var cancelling = false
@@ -176,27 +180,44 @@ struct TaskScreen: View {
     return TaskActions(
       openSession: { stepOpened = StepOpened(id: $0) },
       openDocument: { app.openDocument(of: taskRef, roundId: $0) },
+      openReview: { openReview($0) },
       pick: { picking = PickTarget(stepId: $0) })
+  }
+
+  /// Opens the dock on this round's review, not on whatever else waits first.
+  private func openReview(_ roundId: String) {
+    let need = model.view.map(TaskDock.needs)?.first {
+      if case .review(_, let id) = $0 { id == roundId } else { false }
+    }
+    guard let need else { return }
+    withAnimation(.snappy(duration: 0.3)) {
+      dockNeed = TaskDockWords.key(need)
+      docked = true
+    }
   }
 
   @ViewBuilder private func page(_ view: TaskView) -> some View {
     let needs = TaskDock.needs(view)
     let open = docked && !needs.isEmpty
+    let focus = open ? needs[TaskDock.index(of: dockNeed, in: needs)].stepId : nil
     Group {
       if chart {
         TaskFlowchart(
-          view: view, host: host, actions: actions, focus: open ? needs.first?.stepId : nil, controls: !open
+          view: view, host: host, actions: actions, focus: focus, controls: !open
         ) {
           if let need = needs.first {
             TaskWaitPill(title: TaskDockWords.title(need, view: view, host: host)) {
-              withAnimation(.snappy(duration: 0.3)) { docked = true }
+              withAnimation(.snappy(duration: 0.3)) {
+                dockNeed = nil
+                docked = true
+              }
             }
           }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
           VStack(spacing: 0) {
             if open {
-              TaskDock(view: view, model: model, actions: actions) {
+              TaskDock(view: view, model: model, actions: actions, shown: $dockNeed) {
                 withAnimation(.snappy(duration: 0.3)) { docked = false }
               }
               .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -210,7 +231,7 @@ struct TaskScreen: View {
             KeyboardSafeBottomBar(observer: keyboard) {
               Group {
                 if !needs.isEmpty {
-                  TaskDock(view: view, model: model, actions: actions)
+                  TaskDock(view: view, model: model, actions: actions, shown: $dockNeed)
                 } else if view.status == .running {
                   TaskComposer(model: model, view: view)
                 } else {
@@ -221,7 +242,7 @@ struct TaskScreen: View {
           }
       }
     }
-    .ignoresSafeArea(.keyboard, edges: .bottom)
+    .ownKeyboardRoom()
     .background { KeyboardInsetAnchor(observer: keyboard).ignoresSafeArea() }
     .yuyuSafeAreaBar(edge: .top) {
       TaskViewSwitch(chart: $chart)

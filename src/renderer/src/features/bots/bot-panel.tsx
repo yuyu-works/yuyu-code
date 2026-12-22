@@ -1,5 +1,3 @@
-import { displayToolTitle } from '@shared/yuyu/tool-labels'
-import { currentLocale } from '@renderer/lib/i18n'
 import {
   memo,
   useCallback,
@@ -45,13 +43,19 @@ import {
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import type { BotDelivery, BotDeliveryAction } from '@shared/bot-delivery'
+import {
+  botDeliveryMerged,
+  botDeliveryPr,
+  type BotDelivery,
+  type BotDeliveryAction,
+} from '@shared/bot-delivery'
 import { effectiveBotRequestLevel } from '@shared/bot-grants'
 import { aggregateBotNeedsYou, type BotNeedsYouAggregation } from '@shared/bot-needs-you'
 import { resolveBotPanelStatus, resolveBotTasksEmptyState } from '@shared/bot-sidebar-state'
 import {
   BOT_SPACE_ADD_MAX_BYTES,
   BOT_TERMINAL_STATUSES,
+  botChatOfSession,
   botChats,
   botQueueKey,
   botRequestChatSession,
@@ -85,6 +89,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { formatBotModelDisplay } from '@renderer/lib/bot-ui-state'
 import { basename, clockTime, monthDay, shortAgo, shortDuration } from '@renderer/lib/format'
 import { botHost, errorMessage, host } from '@renderer/lib/host'
+import { hostWords, waitingWords } from '@renderer/lib/host-words'
 import { hostOfPath, onHost } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -106,7 +111,6 @@ import {
 import { requestsOfBot, useBotsStore, useBotWorkVisibility } from '@renderer/stores/bots'
 import { useResolvedHostLabel, useResolveHostLabel } from '@renderer/stores/hosts'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
-import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -126,6 +130,7 @@ import {
 import { refreshBotMemory } from './bot-memory-store'
 import { refreshSpace, useSpaceStore } from './bot-space-store'
 import {
+  useAskedHere,
   useBotOpenChatSummaries,
   useBotRunningWorkflowTasks,
   useBotTaskExtras,
@@ -154,7 +159,12 @@ import {
   type BotDeliveryOutcome,
 } from './bot-tasks'
 import { CopyWorkSessionDialog } from './copy-work-session-dialog'
+import { openBotChat } from './open-bot-chat'
+import { formatPersonalActionError, useIsPersonalBot } from './personal-agent'
 import { revealBotRequest } from './reveal-request'
+import { useBotMemoryAccess } from './use-bot-memory-access'
+import { useBotRequestSource } from './use-bot-request-source'
+import type { Scene } from './yuyu/cues'
 
 type T = TFunction<'bots'>
 
@@ -167,19 +177,40 @@ function focusPage(focus: BotTaskFocus | null): TasksPage | null {
     : { kind: 'workflow', id: focus.id }
 }
 
-function focusSpaceEntry(botId: string, focus: BotSpaceFileFocus | null): BotWorkspaceEntry | null {
+interface BotPreviewTarget {
+  entry: BotWorkspaceEntry
+  root?: string
+  sessionId?: string
+}
+
+function focusSpaceEntry(botId: string, focus: BotSpaceFileFocus | null): BotPreviewTarget | null {
   if (!focus) return null
+  if (focus.root) {
+    return {
+      entry: {
+        name: basename(focus.path) || focus.path,
+        path: focus.path,
+        kind: 'file',
+        size: 0,
+        updatedAt: 0,
+      },
+      root: focus.root,
+      ...(focus.sessionId && { sessionId: focus.sessionId }),
+    }
+  }
   const list = useSpaceStore.getState().lists[botId]
   const existing = list
     ? [...list.notes, ...list.inbox, ...list.temp].find((entry) => entry.path === focus.path)
     : undefined
-  if (existing && existing.kind === 'file') return existing
+  if (existing && existing.kind === 'file') return { entry: existing }
   return {
-    name: basename(focus.path) || focus.path,
-    path: focus.path,
-    kind: 'file',
-    size: 0,
-    updatedAt: 0,
+    entry: {
+      name: basename(focus.path) || focus.path,
+      path: focus.path,
+      kind: 'file',
+      size: 0,
+      updatedAt: 0,
+    },
   }
 }
 
@@ -208,6 +239,7 @@ function firstRoleSentence(role: string | null | undefined): string {
  */
 export const BotProfileColumn = memo(function BotProfileColumn({
   bot,
+  scene,
   hostName,
   offlineHost,
   floating,
@@ -215,6 +247,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   onClose,
 }: {
   bot: BotView
+  scene: Scene | null
   hostName: string
   offlineHost: string | null
   floating: boolean
@@ -246,21 +279,29 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   )
   const [spaceFolder, setSpaceFolder] = useState<string | null>(() => folderFocus?.path ?? null)
   const [spaceRefreshSeq, setSpaceRefreshSeq] = useState(0)
-  const [previewFile, setPreviewFile] = useState<BotWorkspaceEntry | null>(() =>
-    focusSpaceEntry(bot.id, fileFocus),
+  const [previewOwnerBotId, setPreviewOwnerBotId] = useState<string>(
+    () => fileFocus?.ownerBotId ?? bot.id,
+  )
+  const [previewFile, setPreviewFile] = useState<BotPreviewTarget | null>(() =>
+    focusSpaceEntry(fileFocus?.ownerBotId ?? bot.id, fileFocus),
   )
   const [seenFileFocus, setSeenFileFocus] = useState(fileFocus)
   const [seenFolderFocus, setSeenFolderFocus] = useState(folderFocus)
   if (fileFocus !== seenFileFocus) {
     setSeenFileFocus(fileFocus)
-    const next = focusSpaceEntry(bot.id, fileFocus)
-    if (next) setPreviewFile(next)
+    const ownerId = fileFocus?.ownerBotId ?? bot.id
+    const next = focusSpaceEntry(ownerId, fileFocus)
+    if (next) {
+      setPreviewOwnerBotId(ownerId)
+      setPreviewFile(next)
+    }
   }
   if (folderFocus !== seenFolderFocus) {
     setSeenFolderFocus(folderFocus)
     if (folderFocus) {
       setSpaceFolder(folderFocus.path)
       setPreviewFile(null)
+      setPreviewOwnerBotId(bot.id)
     }
   }
   useEffect(() => {
@@ -281,7 +322,9 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   const idRef = useRef<HTMLDivElement>(null)
   const scrollFrame = useRef(0)
 
-  const home = useBotsStore((s) => s.homes?.[bot.id] ?? null)
+  const byId = useBotsStore((s) => s.byId)
+  const memoryAccess = useBotMemoryAccess(bot.id, { offlineHint: Boolean(offlineHost) })
+  const home = memoryAccess.homeHostId
   const requests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
   const proposals = useBotsStore((s) => s.memoryProposals[bot.id])
   const addToSpace = useBotsStore((s) => s.addToSpace)
@@ -290,6 +333,8 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   const workflowTasks = useBotRunningWorkflowTasks(bot, requests)
   const now = useNow()
   const extras = useBotTaskExtras(bot)
+  const askedHere = useAskedHere(bot)
+  const isPersonal = useIsPersonalBot(bot.id)
   const lists = useMemo(() => botTaskLists(requests, now), [requests, now])
   const needsYou = useMemo(
     () =>
@@ -299,23 +344,38 @@ export const BotProfileColumn = memo(function BotProfileColumn({
         channels,
         sessionsById: chatSummaries,
         workflowTasks,
+        askedHere,
       }),
-    [bot, channels, chatSummaries, requests, workflowTasks],
+    [askedHere, bot, channels, chatSummaries, requests, workflowTasks],
   )
 
   useEffect(() => {
+    if (!memoryAccess.canAccessHost) return
     // 仅预热轻量记忆列表（命中同版本缓存时零 RPC）；记忆提案由 BotWorkbench 统一拉取，工作区文件清单延迟至切入「文件」Tab 后按需扫描。
     void refreshBotMemory(bot.id, { home }).catch(() => {})
-  }, [bot.id, home])
+  }, [bot.id, home, memoryAccess.canAccessHost])
 
   const actions = useTaskActions(bot, setCopy)
 
-  const waitingTasks = needsYou.total
+  const handoffNeedsYouCount = extras.filter(
+    (row) => row.group === 'you' && row.key.startsWith('handoff:'),
+  ).length
+  const waitingTasks = needsYou.total + handoffNeedsYouCount
   const waitingMemory = proposals?.length ?? 0
   const runningCount = lists.running.length + extras.filter((row) => row.group === 'running').length
   const workingSlots = requests.filter(holdsBotSlot).length
   const workingTotal = Math.max(runningCount, workingSlots)
   const totalWaiting = waitingTasks + waitingMemory
+  const dayStart = startOfDay(now)
+  const todayDoneExtras = extras.filter((row) => row.group === 'done' && row.at >= dayStart).length
+  // The jobs the assistant hands out are its own to follow, and it lists them.
+  const handedToday = isPersonal
+    ? (bot.handoffs ?? []).filter(
+        (item) => item.fromBotId === bot.id && !item.reassignedTo && item.createdAt >= dayStart,
+      ).length
+    : 0
+  const todayTotal = Math.max(bot.todayCount + handedToday, lists.today.length + todayDoneExtras)
+  const previewBot = previewFile ? (byId[previewOwnerBotId] ?? bot) : bot
   const isSubpage =
     (view === 'tasks' && tasksPage.kind !== 'list') || (view === 'space' && previewFile !== null)
 
@@ -364,6 +424,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
     if (next === 'tasks') setTasksPage({ kind: 'list' })
     if (next !== 'space') {
       setPreviewFile(null)
+      setPreviewOwnerBotId(bot.id)
       setSpaceFolder(null)
     }
     if (scrollRef.current) scrollRef.current.scrollTop = 0
@@ -484,7 +545,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   const tasksFoot = offlineHost ? null : (
     <div className="kbp-foot-v">
       <span className="truncate">
-        <span>{t('profile.footToday', { count: bot.todayCount })}</span>
+        <span>{t('profile.footToday', { count: todayTotal })}</span>
         <span className="kbp-sep-dot mx-1">·</span>
         <span>
           {workingTotal > 0
@@ -597,12 +658,20 @@ export const BotProfileColumn = memo(function BotProfileColumn({
       ) : view === 'space' && previewFile !== null ? (
         <div className="kbp-body">
           <BotSpacePreview
-            bot={bot}
-            entry={previewFile}
-            currentFolder={spaceFolder}
-            onBack={() => setPreviewFile(null)}
+            bot={previewBot}
+            entry={previewFile.entry}
+            root={previewFile.root}
+            sessionId={previewFile.sessionId}
+            currentFolder={previewBot.id === bot.id ? spaceFolder : null}
+            onBack={() => {
+              setPreviewFile(null)
+              setPreviewOwnerBotId(bot.id)
+            }}
           />
-          <BotSpaceFooter botId={bot.id} currentFolder={spaceFolder} />
+          <BotSpaceFooter
+            botId={previewBot.id}
+            currentFolder={previewBot.id === bot.id ? spaceFolder : null}
+          />
         </div>
       ) : (
         <div className="kbp-body" data-sheet={sheetOpen ? 'open' : 'closed'}>
@@ -631,8 +700,9 @@ export const BotProfileColumn = memo(function BotProfileColumn({
                   name={bot.name}
                   botId={bot.id}
                   size={64}
-                  status={bot.paused ? 'paused' : undefined}
+                  status={bot.paused ? 'paused' : offlineHost ? undefined : bot.status}
                   interactive
+                  scene={scene}
                 />
                 <div className="kbp-id__name">{bot.name}</div>
                 <div className="kbp-id__st">
@@ -693,14 +763,21 @@ export const BotProfileColumn = memo(function BotProfileColumn({
                     actions={actions}
                   />
                 ) : view === 'memory' ? (
-                  <BotMemorySection bot={bot} proposals={proposals ?? []} />
+                  <BotMemorySection
+                    bot={bot}
+                    proposals={proposals ?? []}
+                    offlineHost={offlineHost}
+                  />
                 ) : (
                   <BotSpaceSection
                     bot={bot}
                     currentFolder={spaceFolder}
                     refreshKey={spaceRefreshSeq}
                     onOpenFolder={setSpaceFolder}
-                    onSelectFile={setPreviewFile}
+                    onSelectFile={(entry) => {
+                      setPreviewOwnerBotId(bot.id)
+                      setPreviewFile({ entry })
+                    }}
                   />
                 )}
               </div>
@@ -812,7 +889,9 @@ function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): T
   const act = (id: string, run: () => Promise<unknown>) => {
     setBusy(id)
     run()
-      .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+      .catch((error: unknown) =>
+        toast(formatPersonalActionError(error), undefined, { tone: 'warning' }),
+      )
       .finally(() => setBusy(null))
   }
   const showDismissUndoToast = (ids: string[], kind: DismissUndoKind) => {
@@ -875,7 +954,13 @@ function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): T
     openChat: (request) => {
       const sessionId = request.escalatedSessionId ?? botRequestChatSession(bot, request)
       const chat = botChats(bot).find((item) => item.sessionId === sessionId)
-      if (!chat || !sessionId) return
+      if (!sessionId) return
+      if (!chat) {
+        if (request.escalatedSessionId) {
+          openBotChat(bot.id, sessionId, request.escalatedEntryId ?? null)
+        }
+        return
+      }
       void revealBotRequest(sessionId, request)
       showChat(bot.id, chat.id)
     },
@@ -963,8 +1048,12 @@ function TaskGroups({
     ...doneExtras.filter((row) => row.at >= dayStart),
   ].sort((a, b) => b.at - a.at)
 
+  const handoffYouExtras = extras.filter(
+    (row) => row.group === 'you' && row.key.startsWith('handoff:'),
+  )
+  const needsYouTotal = needsYou.total + handoffYouExtras.length
   const shownActive = activeGroups.filter((group) => group.items.length > 0)
-  const isIdle = needsYou.items.length === 0 && shownActive.length === 0
+  const isIdle = needsYouTotal === 0 && shownActive.length === 0
   const emptyState = resolveBotTasksEmptyState({
     isIdle,
     notDoneCount,
@@ -995,11 +1084,11 @@ function TaskGroups({
         <div className="kbp-none-v">{t('tasks.onlyNotDone', { count: notDoneCount })}</div>
       )}
 
-      {needsYou.items.length > 0 && (
+      {needsYouTotal > 0 && (
         <div className="kbp-grp-v" data-bot-needs-you="">
           <div className="kbp-grp-v__h" data-tone="fox">
             <span>{t('tasks.groups.you')}</span>
-            <em>{needsYou.total}</em>
+            <em>{needsYouTotal}</em>
           </div>
           {needsYou.items.map((item) => {
             switch (item.kind) {
@@ -1055,6 +1144,9 @@ function TaskGroups({
                 )
             }
           })}
+          {handoffYouExtras.map((item) => (
+            <div key={item.key}>{item.node}</div>
+          ))}
         </div>
       )}
 
@@ -1140,18 +1232,7 @@ function slotPlace(queued: readonly BotRequest[], request: BotRequest): number {
   return queued.filter((item) => !item.waitsFor).indexOf(request) + 1
 }
 
-function useHandoffSender(request: BotRequest): string | null {
-  const source = request.source
-  const fromBot = useSessionsStore((s) =>
-    source.kind === 'handoff' && source.sessionId ? s.byId[source.sessionId]?.bot?.botId : null,
-  )
-  const botName = useBotsStore((s) => (fromBot ? s.byId[fromBot]?.name : undefined))
-  if (source.kind !== 'handoff') return null
-  return botName ?? source.senderLabel ?? null
-}
-
 function TaskOrigin({ bot, request }: { bot: BotView; request: BotRequest }) {
-  const { t } = useTranslation('bots')
   const source = request.source
   const channelIcon = useBotsStore((s) => {
     if (source.kind !== 'channel' || !source.channelKey) return null
@@ -1159,15 +1240,8 @@ function TaskOrigin({ bot, request }: { bot: BotView; request: BotRequest }) {
     const list = home === null ? s.channels : (s.remoteChannels[home] ?? [])
     return list.find((channel) => channel.channelKey === source.channelKey)?.pluginIcon ?? null
   })
-  const fromBot = useSessionsStore((s) =>
-    source.kind === 'handoff' && source.sessionId ? s.byId[source.sessionId]?.bot?.botId : null,
-  )
-  const otherBot = useBotsStore((s) => (fromBot ? s.byId[fromBot] : undefined))
-  const routineName = useRoutinesStore((s) =>
-    source.kind === 'routine' && source.routineId ? s.byId[source.routineId]?.name : undefined,
-  )
-  if (source.kind === 'channel') {
-    const name = [source.channelTitle, source.senderLabel].filter(Boolean).join(' · ')
+  const resolved = useBotRequestSource(bot, request, 'detail')
+  if (resolved.kind === 'channel') {
     return (
       <span className="kbp-from kbp-shrink">
         {channelIcon ? (
@@ -1175,66 +1249,72 @@ function TaskOrigin({ bot, request }: { bot: BotView; request: BotRequest }) {
         ) : (
           <Glyph icon={BubbleChatIcon} size={12} />
         )}
-        <span className="truncate">{name || t('sourceShort.channel')}</span>
+        <span className="truncate">{resolved.label}</span>
       </span>
     )
   }
-  if (source.kind === 'handoff') {
+  if (resolved.kind === 'handoff') {
     return (
       <span className="kbp-from kbp-shrink">
-        {otherBot && (
-          <BotAvatar avatar={otherBot.avatar} name={otherBot.name} botId={otherBot.id} size={14} />
+        {resolved.fromBot && (
+          <BotAvatar
+            avatar={resolved.fromBot.avatar}
+            name={resolved.fromBot.name}
+            botId={resolved.fromBot.id}
+            size={14}
+          />
         )}
-        <span className="truncate">
-          {otherBot
-            ? t('tasks.from.handoff', { name: otherBot.name })
-            : source.senderLabel
-              ? t('tasks.from.handoffSession', { title: source.senderLabel })
-              : t('tasks.from.handoffAny')}
-        </span>
+        <span className="truncate">{resolved.label}</span>
       </span>
     )
   }
-  if (source.kind === 'routine') {
+  if (resolved.kind === 'routine') {
     return (
       <span className="kbp-from kbp-shrink">
         <Glyph icon={Clock01Icon} size={12} />
-        <span className="truncate">
-          {(routineName ?? source.senderLabel)
-            ? t('tasks.from.routineNamed', { name: routineName ?? source.senderLabel })
-            : t('tasks.from.routine')}
-        </span>
+        <span className="truncate">{resolved.label}</span>
       </span>
     )
   }
-  if (source.kind === 'webhook') {
+  if (resolved.kind === 'webhook') {
     return (
       <span className="kbp-from kbp-shrink">
         <Glyph icon={WebhookIcon} size={12} />
-        <span className="truncate">{t('sourceShort.webhook')}</span>
+        <span className="truncate">{resolved.label}</span>
       </span>
     )
   }
-  if (source.kind === 'mention') {
-    return (
-      <span className="kbp-from kbp-shrink">
-        <Glyph icon={BubbleChatIcon} size={12} />
-        <span className="truncate">{t('tasks.from.mention')}</span>
-      </span>
-    )
-  }
-  const sessionId = botRequestChatSession(bot, request)
-  const chat = botChats(bot).find((item) => item.sessionId === sessionId)
   return (
     <span className="kbp-from kbp-shrink">
       <Glyph icon={BubbleChatIcon} size={12} />
-      <span className="truncate">{chat ? chatName(chat, t) : t('chats.main')}</span>
+      <span className="truncate">{resolved.label}</span>
     </span>
   )
 }
 
 function Sep() {
   return <span className="kbp-sep-dot">·</span>
+}
+
+/** Where a job in a row came from, then `children`. A chat named after the job adds nothing. */
+function RowOrigin({
+  bot,
+  request,
+  children,
+}: {
+  bot: BotView
+  request: BotRequest
+  children: ReactNode
+}) {
+  const { kind, label } = useBotRequestSource(bot, request, 'detail')
+  const named = kind !== 'chat' || label !== request.title
+  return (
+    <>
+      {named && <TaskOrigin bot={bot} request={request} />}
+      {named && children && <Sep />}
+      {children}
+    </>
+  )
 }
 
 function SolidStopIcon({
@@ -1273,7 +1353,7 @@ function notDoneMetaLine(request: BotRequest, t: T): string {
   if (request.status === 'approval_timeout') {
     return `${t('tasks.timeout')} · ${t('tasks.timeoutNote')}`
   }
-  const err = botErrorOneLine(request.error)
+  const err = botErrorOneLine(request)
   if (request.status === 'expired') {
     return [t('tasks.expired'), err].filter(Boolean).join(' · ')
   }
@@ -1294,7 +1374,7 @@ function formatNotDoneSummary(requests: readonly BotRequest[], t: T): string | n
   const buckets = botNotDoneBuckets(requests, 3)
   if (buckets.length === 0) return null
   if (buckets.length === 1 && buckets[0]!.category === 'failed') {
-    const sample = requests.map((item) => botErrorOneLine(item.error)).find(Boolean)
+    const sample = requests.map((item) => botErrorOneLine(item)).find(Boolean)
     return sample ?? null
   }
   return buckets
@@ -1443,7 +1523,7 @@ function NotDoneDock({
         ? t('tasks.timeout')
         : request.status === 'expired'
           ? t('tasks.expired')
-          : (botErrorOneLine(request.error) ?? t('tasks.failed'))
+          : (botErrorOneLine(request) ?? t('tasks.failed'))
     const sub = `${t('tasks.groups.notDone')} · ${reason}`
 
     return (
@@ -1700,8 +1780,7 @@ function TaskRow({
       ? t('tasks.interruptedMeta')
       : choosing
         ? request.delivery?.summary || request.title
-        : displayToolTitle(request.waitingTitle ?? '', currentLocale()) ||
-          t('tasks.approvalWaitingHint')
+        : (waitingWords(request) ?? t('tasks.approvalWaitingHint'))
 
     return (
       <div
@@ -1854,13 +1933,9 @@ function TaskRow({
           </span>
           <span className="kbp-it__d">{t('tasks.hostOffline', { host: targetHostName })}</span>
           <span className="kbp-it__m">
-            <TaskOrigin bot={bot} request={request} />
-            {hours !== null && (
-              <>
-                <Sep />
-                <span>{t('tasks.hoursLeft', { count: hours })}</span>
-              </>
-            )}
+            <RowOrigin bot={bot} request={request}>
+              {hours !== null && <span>{t('tasks.hoursLeft', { count: hours })}</span>}
+            </RowOrigin>
           </span>
           <div className="kbp-ask__acts">
             {!offline && (
@@ -2050,13 +2125,11 @@ function TaskRow({
       : t('tasks.queuedAt', { position: position ?? 1 })
     endNode = <span>{waitText}</span>
     meta = (
-      <>
-        <TaskOrigin bot={bot} request={request} />
-        <Sep />
+      <RowOrigin bot={bot} request={request}>
         <span className="kbp-trow__tail" title={place}>
           {place}
         </span>
-      </>
+      </RowOrigin>
     )
     quickActs = (
       <>
@@ -2200,26 +2273,37 @@ function deliverySteps(delivery: BotDelivery, project: string, t: T): TimelineSt
   }
   const steps = delivery.steps.filter((step) => step.kind !== 'cleanup')
   const discarded = delivery.choice === 'discard'
+  const merged = botDeliveryMerged(delivery)
+  const passed = delivery.passedAt !== undefined && !discarded && !merged
+  const pr = botDeliveryPr(delivery)
   out.push({
     state: discarded
       ? 'bad'
-      : steps.some((step) => step.state === 'failed')
-        ? 'bad'
-        : steps.length > 0 && steps.every((step) => step.state === 'done')
-          ? 'done'
-          : steps.some((step) => step.state === 'running')
-            ? 'run'
-            : 'todo',
+      : passed
+        ? 'done'
+        : steps.some((step) => step.state === 'failed')
+          ? 'bad'
+          : steps.length > 0 && steps.every((step) => step.state === 'done')
+            ? 'done'
+            : steps.some((step) => step.state === 'running')
+              ? 'run'
+              : 'todo',
     title: t('tasks.steps.deliver'),
     detail: discarded
       ? t('delivery.outcome.discarded')
-      : delivery.choice === 'merge'
-        ? t('delivery.merge', { base: delivery.base ?? '' })
-        : delivery.choice === 'push_pr'
-          ? t('delivery.pushPr')
-          : delivery.rule !== null
-            ? delivery.rule
-            : t('delivery.noRule', { project }),
+      : passed
+        ? t('delivery.handledInChat')
+        : delivery.choice === 'merge'
+          ? t('delivery.merge', { base: delivery.base ?? '' })
+          : delivery.choice === 'push_pr'
+            ? t('delivery.pushPr')
+            : delivery.rule !== null
+              ? delivery.rule
+              : pr !== null
+                ? t('delivery.outcome.prOpen', { number: pr })
+                : steps.length > 0
+                  ? t('delivery.steps.push')
+                  : t('delivery.noRule', { project }),
   })
   const cleanup = delivery.steps.some((step) => step.kind === 'cleanup')
   if (cleanup || discarded || delivery.cleanedAt !== undefined) {
@@ -2250,6 +2334,7 @@ function TaskAlertCard({ request }: { request: BotRequest }) {
 
   const status = request.status
   const raw = request.error?.trim() ?? ''
+  const said = hostWords(raw, request.errorCode, request.errorParams)
   const interruptedWaiting = isInterruptedWaitingRequest(request)
   const sessionLost = isMissingSessionFailure(request)
 
@@ -2262,7 +2347,7 @@ function TaskAlertCard({ request }: { request: BotRequest }) {
     tone = 'warn'
     label = t('tasks.interruptedTitle')
     hint = t('tasks.interruptedHint')
-    code = raw
+    code = said
   } else if (status === 'waiting_user') {
     tone = 'warn'
     label = t('tasks.approvalWaitingTitle')
@@ -2270,20 +2355,20 @@ function TaskAlertCard({ request }: { request: BotRequest }) {
   } else if (status === 'approval_timeout') {
     tone = 'warn'
     label = t('tasks.timeout')
-    hint = raw || t('tasks.timeoutNote')
+    hint = said || t('tasks.timeoutNote')
   } else if (status === 'expired') {
     tone = 'muted'
     label = t('tasks.expired')
-    hint = raw || t('tasks.expiredHint')
+    hint = said || t('tasks.expiredHint')
   } else if (status === 'cancelled') {
     tone = 'muted'
     label = t('tasks.cancelled')
-    hint = raw || t('tasks.cancelledHint')
+    hint = said || t('tasks.cancelledHint')
   } else if (sessionLost) {
     tone = 'bad'
     label = t('tasks.sessionLostTitle')
     hint = t('tasks.sessionLostHint')
-    code = raw && !/^Work session no longer exists\.?$/i.test(raw) ? raw : ''
+    code = raw && !/^Work session no longer exists\.?$/i.test(raw) ? said : ''
   } else if (status === 'failed') {
     const category = botNotDoneCategory(request)
     const baseLabel =
@@ -2292,16 +2377,16 @@ function TaskAlertCard({ request }: { request: BotRequest }) {
       request.attempt && request.attempt > 1
         ? `${baseLabel} · ${t('work.attempt', { count: request.attempt })}`
         : baseLabel
-    code = raw
+    code = said
     if (!code) hint = t('tasks.failed')
   } else {
     return null
   }
 
   const handleCopy = () => {
-    if (!raw || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return
+    if (!said || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return
     void navigator.clipboard
-      .writeText(raw)
+      .writeText(said)
       .then(() => setCopied(true))
       .catch(() => {})
   }
@@ -2357,8 +2442,9 @@ function TaskDetail({
   const interruptedWaiting = isInterruptedWaitingRequest(request)
   const approvalWaiting = status === 'waiting_user' && !interruptedWaiting
   const sessionLost = isMissingSessionFailure(request)
-  const sessionId = botRequestChatSession(bot, request)
-  const chat = botChats(bot).find((item) => item.sessionId === sessionId)
+  const reportSessionId = botRequestChatSession(bot, request)
+  const reportChat = botChatOfSession(bot, reportSessionId)
+  const resolvedSource = useBotRequestSource(bot, request, 'detail')
   const level = levelLabel(request, t)
   const agent = agentName(request.agentId, request.targetHostId)
   const delivery = request.delivery
@@ -2372,7 +2458,7 @@ function TaskDetail({
     status === 'queued' && request.waitsFor ? s.requestsById[request.waitsFor] : undefined,
   )
   const handedIn = request.source.kind === 'handoff' && !request.parentRequestId
-  const sender = useHandoffSender(request)
+  const sender = request.source.kind === 'handoff' ? resolvedSource.name : null
   const targetHostId = hostOfPath(onHost(request.targetHostId, request.projectPath))
   const { providers: targetHostProviders } = useHostModelProviders(targetHostId)
   const requestModelLabel = formatBotModelDisplay(request.model, targetHostProviders)
@@ -2451,11 +2537,17 @@ function TaskDetail({
 
   const minutesLeft = approvalWaiting ? approvalMinutesLeft(request, now) : null
 
+  const receivedFrom = handedIn
+    ? (sender ?? t('sourceShort.handoff'))
+    : request.source.kind === 'main'
+      ? resolvedSource.label
+      : (resolvedSource.name ?? t(`sourceShort.${request.source.kind}`))
+
   const steps: (TimelineStep & { warn?: boolean })[] = [
     {
       state: 'done',
       title: t('tasks.steps.received'),
-      detail: `${handedIn ? (sender ?? t('sourceShort.handoff')) : chat ? chatName(chat, t) : t(`sourceShort.${request.source.kind}`)} · ${clockTime(request.createdAt)}`,
+      detail: `${receivedFrom} · ${clockTime(request.createdAt)}`,
     },
   ]
   const started = request.startedAt !== null
@@ -2479,7 +2571,7 @@ function TaskDetail({
   const workingDetail = interruptedWaiting
     ? t('tasks.stepInterrupted', { time: clockTime(request.updatedAt) })
     : approvalWaiting || released
-      ? displayToolTitle(request.waitingTitle ?? t('tasks.steps.waitingAnswer'), currentLocale())
+      ? (waitingWords(request) ?? t('tasks.steps.waitingAnswer'))
       : sessionLost
         ? t('tasks.stepSessionLost')
         : status === 'failed' || status === 'cancelled' || status === 'expired'
@@ -2510,7 +2602,9 @@ function TaskDetail({
               ? sender
                 ? t('tasks.steps.handBackTo', { name: sender })
                 : t('tasks.steps.handBack')
-              : t('tasks.steps.deliverTo', { chat: chat ? chatName(chat, t) : t('chats.main') }),
+              : t('tasks.steps.deliverTo', {
+                  chat: reportChat ? chatName(reportChat, t) : t('chats.main'),
+                }),
     })
   }
 

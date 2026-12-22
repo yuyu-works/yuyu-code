@@ -124,6 +124,64 @@ describe('createDeepLinkDispatcher', () => {
     expect(dispatcher.handle('yuyu://artifact/art_01M8YG41KWYR99RSENN8EMKZHW')).toBe(false)
     expect(commands).toEqual([])
   })
+
+  it('routes valid session and project navigation deep links without logging sensitive paths', () => {
+    const logs: Array<{ level: string; message: string; meta?: Record<string, unknown> }> = []
+    const commands: AppCommand[] = []
+    const dispatcher = createDeepLinkDispatcher({
+      isQuitting: () => false,
+      registerSecret: () => {},
+      sendCommand: (c) => commands.push(c),
+      log: {
+        info: (message, meta) => logs.push({ level: 'info', message, meta }),
+        warn: (message, meta) => logs.push({ level: 'warn', message, meta }),
+      },
+    })
+
+    const secretPath = '/Users/alice/private-customer-project'
+    expect(dispatcher.handle('yuyu://session/sess-42?host=0123456789abcdef0123456789abcdef')).toBe(
+      true,
+    )
+    expect(dispatcher.handle(`yuyu://project?path=${encodeURIComponent(secretPath)}`)).toBe(true)
+    expect(commands).toEqual([])
+
+    dispatcher.markReady()
+    expect(commands).toEqual([
+      {
+        kind: 'open-session',
+        sessionId: 'sess-42',
+        hostId: '0123456789abcdef0123456789abcdef',
+        fromDeepLink: true,
+      },
+      {
+        kind: 'open-project-target',
+        path: secretPath,
+      },
+    ])
+    expect(JSON.stringify(logs)).not.toContain(secretPath)
+    expect(JSON.stringify(logs)).not.toContain('0123456789abcdef0123456789abcdef')
+  })
+
+  it('rejects invalid or malicious navigation deep links safely without dispatching commands', () => {
+    const commands: AppCommand[] = []
+    const warnings: Array<{ message: string; meta?: Record<string, unknown> }> = []
+    const dispatcher = createDeepLinkDispatcher({
+      isQuitting: () => false,
+      registerSecret: () => {},
+      sendCommand: (c) => commands.push(c),
+      log: {
+        info: () => {},
+        warn: (message, meta) => warnings.push({ message, meta }),
+      },
+    })
+    dispatcher.markReady()
+
+    expect(dispatcher.handle('yuyu://session/sess-1?prompt=rm+-rf')).toBe(false)
+    expect(dispatcher.handle('yuyu://project?path=../../etc/passwd')).toBe(false)
+    expect(dispatcher.handle('yuyu://project?path=/repo&run=true')).toBe(false)
+    expect(commands).toEqual([])
+    expect(warnings).toHaveLength(3)
+  })
 })
 
 describe('registerDeepLinkArgvSecrets', () => {
@@ -216,5 +274,40 @@ describe('team deep links (S1, F1, F4)', () => {
     expect(commands).toEqual([])
     // Still redacts invite secret even when the feature flag is off.
     expect(secrets).toContain('hidden-token-123')
+  })
+
+  it('parses native 4-part yuyu://team/invite/<instanceId>#token.v.seq.hash and redacts token and secret v', () => {
+    const secrets: string[] = []
+    const logs: unknown[] = []
+    const commands: AppCommand[] = []
+    const dispatcher = createDeepLinkDispatcher({
+      isQuitting: () => false,
+      registerSecret: (s) => secrets.push(s),
+      sendCommand: (c) => commands.push(c),
+      log: {
+        info: (m, meta) => logs.push({ m, meta }),
+        warn: (m, meta) => logs.push({ m, meta }),
+      },
+      teamInstancesEnabled: true,
+    })
+    dispatcher.markReady()
+
+    const instanceId = '11111111-1111-4111-8111-111111111111'
+    const token = Buffer.alloc(32, 0x11).toString('base64url')
+    const secretV = Buffer.alloc(16, 0x22).toString('base64url')
+    const hash = Buffer.alloc(32, 0x33).toString('base64url')
+    const nativeLink = `yuyu://team/invite/${instanceId}#${token}.${secretV}.4.${hash}`
+
+    const argvSecrets: string[] = []
+    registerDeepLinkArgvSecrets(['YuyuCode', nativeLink], (s) => argvSecrets.push(s))
+    expect(argvSecrets).toContain(token)
+    expect(argvSecrets).toContain(secretV)
+
+    expect(dispatcher.handle(nativeLink)).toBe(true)
+    expect(secrets).toContain(token)
+    expect(secrets).toContain(secretV)
+    expect(JSON.stringify(logs)).not.toContain(token)
+    expect(JSON.stringify(logs)).not.toContain(secretV)
+    expect(commands).toEqual([{ kind: 'open-team-invite', initialLink: nativeLink }])
   })
 })

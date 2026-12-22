@@ -12,9 +12,9 @@ import type {
   QuestionAnswer,
   ToolEntry,
 } from '@shared/thread'
-import type { PermissionAnswer, SessionTarget } from '../connection'
+import { UnsupportedQuestionError, type PermissionAnswer, type SessionTarget } from '../connection'
 import { formFields } from '../elicitation'
-import { t } from '../i18n'
+import { t, titled } from '../i18n'
 import { toolEntryId as resolveToolEntryId, type MapperOutput } from '../session-updates'
 import { mapPermissionToolCall } from './mapper'
 
@@ -303,7 +303,7 @@ export function droidAskContent(
     }
     if (field.kind === 'choice') {
       const value = content[field.key]
-      if (value === undefined || value === '') {
+      if (value === undefined) {
         if (field.other === null) return null
         content[field.key] = 'other'
         content[field.other] = SKIPPED_ANSWER
@@ -423,6 +423,10 @@ export async function askDroidInCard(
       finish('cancelled')
       return { action: 'cancel' }
     }
+    if ('unsupported' in answer) {
+      finish('cancelled')
+      throw new UnsupportedQuestionError(answer.unsupported)
+    }
     let answers: readonly QuestionAnswer[]
     if ('answers' in answer) {
       answers = answer.answers
@@ -453,10 +457,11 @@ export async function askDroidInCard(
   const elicitation: PendingElicitation = { kind: 'form', server, message, fields }
   const id = options.fallbackToolCallId
   const toolEntryId = resolveToolEntryId(options.target.context(), id)
+  const title = message.split('\n')[0]
   const entry: ToolEntry = {
     kind: 'tool',
     id: toolEntryId,
-    title: message.split('\n')[0] || t('elicitation.formTitle', { server }),
+    ...(title ? { title } : titled('elicitation.formTitle', { server })),
     toolKind: 'other',
     status: 'pending',
     content: message ? [{ type: 'markdown', markdown: message }] : [],
@@ -490,7 +495,7 @@ export async function askDroidInCard(
     finish('cancelled')
     return { action: 'cancel' }
   }
-  if (answer === 'cancelled' || 'answers' in answer) {
+  if (answer === 'cancelled' || 'answers' in answer || 'unsupported' in answer) {
     finish('cancelled')
     return { action: 'cancel' }
   }

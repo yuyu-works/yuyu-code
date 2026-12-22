@@ -1,11 +1,13 @@
 import { useTranslation } from 'react-i18next'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { shortAgo } from '@renderer/lib/format'
-import { i18n } from '@renderer/lib/i18n'
+import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { AGENT_NAMES, agentName } from '@renderer/stores/agents'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { listingTitle } from '@renderer/features/marketplace/model'
-import { teamText } from '@renderer/features/team/team-i18n'
+import { languageText } from '@renderer/features/plugin-views/plugin-text'
+import { usePluginSurfacesStore } from '@renderer/stores/plugin-surfaces'
+import { teamText, teamWorkspaceText } from '@renderer/features/team/team-i18n'
 import { providerName, useProvidersStore } from '@renderer/stores/providers'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useRemoteStore } from '@renderer/stores/remote'
@@ -70,6 +72,18 @@ export function placeTitle(place: HistoryPlace): string {
       return teamText('teamInstances.addServer.serverCard')
     case 'team-invite':
       return teamText('teamInstances.invite.title')
+    case 'team-create':
+      return teamWorkspaceText('teamWorkspace.create.title')
+    case 'team-members':
+      return teamWorkspaceText('teamWorkspace.members.title')
+    case 'team-project':
+      return place.projectId === null
+        ? teamWorkspaceText('teamWorkspace.project.titleNew')
+        : teamWorkspaceText('teamWorkspace.project.titleFallback')
+    case 'team-resources':
+      return teamWorkspaceText('teamWorkspace.resources.title')
+    case 'team-devices':
+      return teamWorkspaceText('teamWorkspace.devices.title')
     case 'artifact': {
       const { list, deleted } = useArtifactsStore.getState()
       const found = [...(list ?? []), ...(deleted ?? [])].find((a) => a.id === place.id)
@@ -81,6 +95,12 @@ export function placeTitle(place: HistoryPlace): string {
       return item
         ? t('history.places.settingsItem', { section, item })
         : t('history.places.settings', { section })
+    }
+    case 'plugin-page': {
+      const surfaces = usePluginSurfacesStore.getState().byHost[place.hostId ?? '']?.pages ?? []
+      const surface = surfaces.find((s) => s.pluginId === place.pluginId)
+      const decl = surface?.pages.find((p) => p.id === place.pageId)
+      return (decl && languageText(decl.title, currentLocale())) || place.pageId
     }
     case 'launch':
       return ''
@@ -109,6 +129,9 @@ export function usePlaceTitle(place: HistoryPlace): string {
   const market = useMarketplaceScope(place.kind === 'marketplace' ? place.hostId : undefined)
   market.useMarketplaceStore((s) => (place.kind === 'marketplace' && place.item ? s.catalog : null))
   market.useMarketplaceStore((s) => (place.kind === 'marketplace' && place.item ? s.plugins : null))
+  usePluginSurfacesStore((s) =>
+    place.kind === 'plugin-page' ? (s.byHost[place.hostId ?? '']?.pages ?? null) : null,
+  )
   return placeTitle(place)
 }
 

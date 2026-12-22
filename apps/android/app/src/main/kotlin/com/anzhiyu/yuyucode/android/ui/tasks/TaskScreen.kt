@@ -1,7 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.tasks
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
-import android.content.Intent
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.net.Uri
@@ -805,7 +805,7 @@ fun TaskScreen(
             url = url,
             onConfirm = {
                 pendingExternalUrl = null
-                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                openExternalUrl(context, url)
             },
             onDismiss = { pendingExternalUrl = null },
         )
@@ -1302,7 +1302,7 @@ fun TaskDocumentScreen(
             url = url,
             onConfirm = {
                 pendingExternalUrl = null
-                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                openExternalUrl(context, url)
             },
             onDismiss = { pendingExternalUrl = null },
         )
@@ -2081,9 +2081,10 @@ private fun TaskStepCard(
                             }
                         }
 
-                        if (!round.reason.isNullOrBlank()) {
+                        val reason = round.shownReason
+                        if (!reason.isNullOrBlank()) {
                             Text(
-                                text = YuyuStrings.tf("Why: “%@”", round.reason!!.trim()),
+                                text = YuyuStrings.tf("Why: “%@”", reason.trim()),
                                 style = YuyuType.facts,
                                 color = colors.ink2,
                                 maxLines = 4,
@@ -2465,7 +2466,7 @@ private fun TaskNeedActionBox(
                 }
             }
             is TaskNeed.EndMerge -> {
-                val msg = need.error ?: if (need.conflicts.isNotEmpty()) {
+                val msg = need.shownError ?: if (need.conflicts.isNotEmpty()) {
                     YuyuStrings.tf("Merge conflicts in %lld files", need.conflicts.size)
                 } else {
                     YuyuStrings.t("Final merge needs attention.")

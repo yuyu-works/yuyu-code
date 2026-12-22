@@ -447,6 +447,22 @@
   display: flex;
   align-items: center;
 }
+.k-plug-where__status {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+}
+@media (max-width: 640px) {
+  .k-plug-where {
+    grid-template-columns: 16px minmax(0, 1fr);
+    align-items: start;
+  }
+  .k-plug-where__text,
+  .k-plug-where__end {
+    grid-column: 2;
+  }
+}
 .k-plug-go,
 .k-plug-select {
   display: inline-flex;

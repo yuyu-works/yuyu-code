@@ -18,6 +18,8 @@ export const HOSTED_WEB_APP: boolean = false
 export const CLOUD_SYNC: boolean = true
 
 /** Hosted services. Keep self-hosted alternatives available independently. */
+// The sharing service generates access codes until custom codes are supported.
+export const CUSTOM_SHARE_CODES: boolean = false
 export const CLOUD_SHARING: boolean = true
 export const PRO_RELAY: boolean = false
 /** Relay nodes other people run and share. Off hides them whole, and only official nodes are used. */
@@ -29,3 +31,10 @@ export const ACCOUNT_EXPORT: boolean = false
 
 /** Company servers, certificate verification, and team invites; kept off until backend release. */
 export const TEAM_INSTANCES: boolean = false
+
+/**
+ * Personal Agent Phase 1 (`personal-agent-v1`): single host/client dark-launch gate.
+ * Defaults to false across local AgentHost, RemoteServer welcome features, main's HostsStatus.self,
+ * and clients; flip this constant to enable Phase 1 uniformly.
+ */
+export const PERSONAL_AGENT_V1: boolean = false

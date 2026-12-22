@@ -1,8 +1,8 @@
 package com.anzhiyu.yuyucode.android.ui.requests
 
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import com.anzhiyu.yuyucode.android.ui.session.McpCall
-import android.content.Intent
-import android.net.Uri
+import com.anzhiyu.yuyucode.android.ui.session.displayTitle
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -68,7 +68,9 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import com.anzhiyu.yuyucode.android.app.HostModel
@@ -146,6 +148,8 @@ import com.anzhiyu.yuyucode.kit.model.WorkflowSuggestion
 import com.anzhiyu.yuyucode.kit.model.describeFileAccessPath
 import com.anzhiyu.yuyucode.kit.model.inferFileAccessHomeDir
 import com.anzhiyu.yuyucode.kit.model.resolvePermissionRisk
+import com.anzhiyu.yuyucode.kit.yuyu.shownDescription
+import com.anzhiyu.yuyucode.kit.yuyu.wordedName
 import kotlin.math.ceil
 
 // ============================================================================
@@ -253,7 +257,7 @@ fun RequestDock(
                         )
                     }
                     Text(
-                        text = formatRequestHeaderHeadline(requestHeadline(current, hostState?.name)),
+                        text = formatRequestHeaderHeadline(requestHeader(current, hostState?.name)),
                         style = YuyuType.rowTitle.copy(fontSize = 15.sp),
                         color = colors.ink,
                         maxLines = REQUEST_HEADER_MAX_LINES,
@@ -434,7 +438,7 @@ fun InlinePendingRequestCard(
                 modifier = Modifier.padding(top = 2.dp),
             )
             Text(
-                text = formatRequestHeaderHeadline(requestHeadline(request, hostState?.name)),
+                text = formatRequestHeaderHeadline(requestHeader(request, hostState?.name)),
                 style = YuyuType.buttonSmall,
                 color = colors.ink,
                 maxLines = REQUEST_HEADER_MAX_LINES,
@@ -696,6 +700,8 @@ private fun PermissionRequestBody(
             )
         }
 
+        AskedAccessRows(tool)
+
         // Tool reason or context description (selectable and expandable when long).
         val reasonText = presentation.reason ?: request.permission.reason?.trim()?.takeIf { it.isNotEmpty() }
         if (!reasonText.isNullOrBlank()) {
@@ -788,7 +794,7 @@ private fun PermissionRequestBody(
                         }
                         PermissionActionCardButton(
                             label = optLabel,
-                            description = opt.description,
+                            description = opt.shownDescription,
                             role = ordered.role,
                             iconOverride = optIcon,
                             onClick = {
@@ -1230,10 +1236,10 @@ private fun PlanApprovalRequestBody(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     buildModes.forEach { mode ->
-                        val (cleanLabel, labelRecommended) = splitRecommendedOptionLabel(mode.name)
+                        val (cleanLabel, labelRecommended) = splitRecommendedOptionLabel(mode.wordedName ?: mode.name)
                         SelectableOptionCard(
                             title = cleanLabel,
-                            description = mode.description,
+                            description = mode.shownDescription,
                             selected = mode.id == selectedModeId,
                             multiSelect = false,
                             recommended = labelRecommended || mode.preferred == true,
@@ -1588,10 +1594,9 @@ private fun ElicitationRequestBody(
                     )
                     YuyuButton(
                         text = YuyuStrings.t("Open in browser"),
-                        onClick = {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(elicitation.url)))
-                            }
+                        onClick = onClick@{
+                            // Answering says the user was sent there, so a page that never opened leaves it waiting.
+                            if (!openExternalUrl(context, elicitation.url)) return@onClick
                             val allowOpt = request.permission.options.firstOrNull { it.kind.allows }
                             onAnswer(
                                 allowOpt?.kind?.rawValue ?: "allow_once",
@@ -3036,12 +3041,14 @@ private fun RequestResourceRow(
     }
 }
 
+/** A command or path, folded to [maxLines]; opened, it scrolls past [openHeight] where one is given. */
 @Composable
-internal fun RequestCodePreviewBox(text: String, maxLines: Int = 4) {
+internal fun RequestCodePreviewBox(text: String, maxLines: Int = 4, openHeight: Dp = Dp.Unspecified) {
     val colors = Palette.colors
     val trimmed = remember(text) { text.trim() }
-    val expandable = remember(trimmed, maxLines) {
-        shouldOfferPreviewExpansion(trimmed, collapsedMaxLines = maxLines)
+    // The estimate alone misses a text that large type folds.
+    var folded by remember(trimmed, maxLines) {
+        mutableStateOf(shouldOfferPreviewExpansion(trimmed, collapsedMaxLines = maxLines))
     }
     var expanded by remember(trimmed) { mutableStateOf(false) }
 
@@ -3056,7 +3063,14 @@ internal fun RequestCodePreviewBox(text: String, maxLines: Int = 4) {
     ) {
         // Avoid nested verticalScroll inside RequestDock / RequestSheetPage so scrolling down to
         // approval actions is never intercepted by the expanded preview box.
-        Box(modifier = Modifier.fillMaxWidth()) {
+        val scrolls = expanded && openHeight.isSpecified
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (scrolls) Modifier.heightIn(max = openHeight).verticalScroll(rememberScrollState()) else Modifier,
+                ),
+        ) {
             SelectionContainer {
                 Text(
                     text = trimmed,
@@ -3065,11 +3079,12 @@ internal fun RequestCodePreviewBox(text: String, maxLines: Int = 4) {
                     softWrap = true,
                     maxLines = if (expanded) Int.MAX_VALUE else maxLines,
                     overflow = if (expanded) TextOverflow.Clip else TextOverflow.Ellipsis,
+                    onTextLayout = { if (it.hasVisualOverflow) folded = true },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
-        if (expandable) {
+        if (folded) {
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
@@ -3094,7 +3109,7 @@ internal fun RequestCodePreviewBox(text: String, maxLines: Int = 4) {
 }
 
 @Composable
-private fun RequestReasonQuote(reason: String) {
+internal fun RequestReasonQuote(reason: String) {
     val colors = Palette.colors
     val trimmed = remember(reason) { reason.trim() }
     val collapsedLines = 4
@@ -3514,7 +3529,11 @@ internal fun requestIcon(request: ThreadRequest): YuyuIcon = when (request) {
     is ThreadRequest.BotTargetAccess -> YuyuIcon.FolderOpen
     is ThreadRequest.BotSshAccess -> YuyuIcon.Terminal
     is ThreadRequest.BotChannelReply -> YuyuIcon.Send
-    is ThreadRequest.BotWorkRequest -> toolKindIcon(request.entry.toolKind)
+    is ThreadRequest.BotWorkRequest -> if (request.entry.permission?.questions.isNullOrEmpty()) {
+        toolKindIcon(request.entry.toolKind)
+    } else {
+        YuyuIcon.ChatQuestion
+    }
     is ThreadRequest.BotDelivery -> YuyuIcon.Bot
     is ThreadRequest.RoutineChange -> YuyuIcon.Routines
     is ThreadRequest.McpChange -> YuyuIcon.Mcp
@@ -3561,7 +3580,7 @@ private fun setupStepLabel(step: HostRequestEntry.SetupStep): String = when (ste
 
 internal fun requestHeadline(request: ThreadRequest, computerName: String? = null): String = when (request) {
     is ThreadRequest.Permission -> request.tool.label?.let { McpCall.displayTitle(it) }?.trim()?.takeIf { it.isNotEmpty() }
-        ?: McpCall.displayTitle(request.tool.title).trim().takeIf { it.isNotEmpty() }
+        ?: request.tool.displayTitle.trim().takeIf { it.isNotEmpty() }
         ?: YuyuStrings.t(permissionActionTagKey(request.tool.toolKind))
     is ThreadRequest.Questions -> request.questions.firstOrNull()?.header?.takeIf { it.isNotBlank() }
         ?: YuyuStrings.t("Questions")
@@ -3641,8 +3660,11 @@ internal fun requestHeadline(request: ThreadRequest, computerName: String? = nul
     }
     is ThreadRequest.BotChannelReply -> request.entry.chatTitle?.takeIf { it.isNotBlank() }
         ?: request.entry.channelTitle.ifBlank { YuyuStrings.t("Channel reply") }
-    is ThreadRequest.BotWorkRequest -> McpCall.displayTitle(request.entry.toolTitle).ifBlank {
-        request.entry.workSessionTitle.ifBlank { YuyuStrings.t("Work approval") }
+    is ThreadRequest.BotWorkRequest -> {
+        val title = request.entry.displayTitle.ifBlank {
+            request.entry.workSessionTitle.ifBlank { YuyuStrings.t("Work approval") }
+        }
+        request.entry.askedBy?.let { YuyuStrings.tf("%@ asks you: %@", it.botName, title) } ?: title
     }
     is ThreadRequest.BotDelivery -> request.entry.title.ifBlank {
         request.entry.projectName.ifBlank { YuyuStrings.t("Code delivery") }
@@ -3658,6 +3680,11 @@ internal fun requestHeadline(request: ThreadRequest, computerName: String? = nul
     is ThreadRequest.FileAccess -> YuyuStrings.t("Needs macOS file access")
 }
 
+/** The header over a request's own body: another Bot's question names the Bot, as the body says what it asks. */
+internal fun requestHeader(request: ThreadRequest, computerName: String?): String =
+    (request as? ThreadRequest.BotWorkRequest)?.entry?.askedBy?.let { YuyuStrings.tf("%@ asks you", it.botName) }
+        ?: requestHeadline(request, computerName)
+
 /** Keeps one button for options that would show the same label and mean the same answer. */
 internal fun distinctPermissionOptionsByLabel(
     options: List<OrderedPermissionOption>,
@@ -3670,6 +3697,7 @@ private fun localizedPermissionFallback(key: String, zhFallback: String): String
 }
 
 internal fun localizedPermissionOptionLabel(option: PendingPermission.Option): String {
+    option.wordedName?.let { return it }
     val trimmed = option.name.trim()
     val lowered = trimmed.lowercase(java.util.Locale.US)
     when (option.id) {

@@ -3,13 +3,12 @@
 // every word in the current language. The helper sorts, counts and words nothing itself.
 
 import { basename, isAbsolute, relative } from 'node:path'
-import {
-  isActivelyRunning,
-  type AgentOptions,
-  type AgentStatus,
-  type PlanProgress,
-  type SessionActivity,
-  type SessionSummary,
+import type {
+  AgentOptions,
+  AgentStatus,
+  PlanProgress,
+  SessionActivity,
+  SessionSummary,
 } from '@shared/agent-host'
 import { botSessionTitle } from '@shared/bots'
 import type { BrowserOriginDecision } from '@shared/browser'
@@ -18,17 +17,21 @@ import type { PendingRequest, PendingTool } from '@shared/pending-requests'
 import type { LimitView } from '@shared/plan-limits'
 import { endingWindow, expiryOf, knownExpiry } from '@shared/prompt-cache'
 import {
+  activeSubagentCount,
   groupSessions,
+  isGroupRunning,
   listed,
   needsYou,
   reachedLimit,
-  runningSubagents,
+  runningSubagentCounts,
   sessionModel,
 } from '@shared/session-groups'
-import type { AgentId, PermissionKind, ToolKind } from '@shared/thread'
+import { askedAccessOf, type AgentId, type PermissionKind, type ToolKind } from '@shared/thread'
 import type { TurnPhase } from '@shared/turn-phase'
 import type { StepState } from '@shared/workflow'
 import { KETTU_SERVER, mcpCallOf } from '@shared/mcp-call'
+import type { MessageTemplate } from '@shared/message-templates'
+import { templateText } from '@shared/template-text'
 import { displayToolTitle } from '@shared/yuyu/tool-labels'
 import type { UpdateStatus } from '@shared/updates'
 import { islandT, kettuToolT, locale } from '../i18n'
@@ -263,7 +266,16 @@ function pendingToolLine(tool: PendingTool, projectPath: string): string {
     tool.toolKind === 'execute'
       ? (tool.rawInput?.split('\n').find((l) => l.trim()) ?? null)
       : (tool.locations[0]?.path ?? null)
-  return toolLine({ toolKind: tool.toolKind, title: tool.title, detail }, projectPath)
+  return toolLine({ toolKind: tool.toolKind, title: titleOf(tool), detail }, projectPath)
+}
+
+/** `text` in the language shown here where its computer sent the words of what Kettu wrote. */
+function worded(text: string, template: MessageTemplate | null | undefined): string {
+  return templateText(template, locale()) ?? text
+}
+
+function titleOf(tool: PendingTool): string {
+  return worded(tool.title, tool.titleTemplate)
 }
 
 function activityLine(activity: SessionActivity, projectPath: string): string {
@@ -335,10 +347,14 @@ function buildRequest(
         })
         return make('question', islandT('request.question'), [clip(first.question)], false, options)
       }
-      // A plan's answers that go with a note are written in the window.
-      const choices = permission.plan
-        ? permission.options.filter((o) => !o.note)
-        : permissionChoices(permission.options)
+      // A plan's answers that go with a note are written in the window, and a request for access,
+      // which the island does not list, is answered there.
+      const forAccess = askedAccessOf({ permission, content: tool.content }) !== null
+      const choices = forAccess
+        ? []
+        : permission.plan
+          ? permission.options.filter((o) => !o.note)
+          : permissionChoices(permission.options)
       // Use short internal option keys (p0, p1, ...) so long provider-specific option IDs never
       // cross the helper boundary and always resolve back to the exact original optionId.
       const options = choices.map((option, i) => {
@@ -350,7 +366,8 @@ function buildRequest(
         const style: IslandOptionStyle =
           permission.plan && option.preferred ? 'recommended' : OPTION_STYLE[option.kind]
         const label = permission.plan ? null : answerLabel(style)
-        return { id: optionKey, label: label ?? clip(plain(option.name)), style }
+        const name = label ?? clip(plain(worded(option.name, option.nameTemplate)))
+        return { id: optionKey, label: name, style }
       })
       if (permission.plan) {
         const lines = permission.plan.markdown
@@ -359,6 +376,7 @@ function buildRequest(
           .filter(Boolean)
         return make('plan', islandT('request.plan'), lines, false, options)
       }
+      const kind = forAccess ? 'kettu' : 'permission'
       options.sort((a, b) => CARD_ORDER[a.style] - CARD_ORDER[b.style])
       const mcp = mcpName(tool.title)
       if (mcp) {
@@ -369,18 +387,18 @@ function buildRequest(
               .filter((l) => l.trim())
               .map(clip)
           : []
-        return make('permission', mcp, lines, command !== null, options)
+        return make(kind, mcp, lines, command !== null, options)
       }
       const title = islandT(`request.tool.${TOOL_KEY[tool.toolKind]}`)
       if (tool.toolKind === 'execute') {
-        const command = tool.rawInput ?? tool.title.replace(/^run\s+/i, '')
+        const command = tool.rawInput ?? titleOf(tool).replace(/^run\s+/i, '')
         const lines = command.split('\n').filter((l) => l.trim())
-        return make('permission', title, lines.map(clip), true, options)
+        return make(kind, title, lines.map(clip), true, options)
       }
       const files = FILE_KINDS.has(tool.toolKind)
         ? tool.locations.map((l) => shownPath(l.path, projectPath))
         : []
-      return make('permission', title, files.length ? files : [clip(tool.title)], false, options)
+      return make(kind, title, files.length ? files : [clip(titleOf(tool))], false, options)
     }
     case 'origin': {
       const options = ORIGIN_DECISIONS.map((decision) => {
@@ -558,6 +576,7 @@ function buildRow(
   now: number,
   requests: { requests: PendingRequest[]; askedAt: Record<string, number> } | undefined,
   hostsById: ReadonlyMap<string, HostState>,
+  runningSubagentCount: number,
 ): IslandRow {
   const agent = state.agents.get(summary.agentId)
   const options = state.options.get(summary.agentId)
@@ -565,7 +584,7 @@ function buildRow(
   const waiting = needsYou(summary)
   const status: IslandStatus = waiting
     ? 'waiting'
-    : isActivelyRunning(summary)
+    : isGroupRunning(summary, runningSubagentCount)
       ? 'running'
       : summary.status === 'starting'
         ? 'starting'
@@ -635,8 +654,6 @@ function buildRow(
     ? null
     : knownExpiry(expiryOf(summary.agentId, summary.cache, summary.model, agent?.account ?? null))
   const phase = turnRuns ? phaseOf(summary) : null
-  // Hidden for an offline host, as the sidebar's badge is: what it last said is stale.
-  const running = state.host?.offline ? 0 : runningSubagents(state.sessions.values(), summary.id)
   return {
     key: rowKey(state, summary.id),
     sessionId: summary.id,
@@ -671,7 +688,12 @@ function buildRow(
         }
       : null,
     subagents:
-      running > 0 ? { running, text: islandT('line.subagents', { count: running }) } : null,
+      runningSubagentCount > 0
+        ? {
+            running: runningSubagentCount,
+            text: islandT('line.subagents', { count: runningSubagentCount }),
+          }
+        : null,
     limit: limit ? { label: limitLabel(limit), resetsAt: limit.resetsAt } : null,
     phase,
     cache: expiry
@@ -741,12 +763,27 @@ export function buildView(
 ): BuiltView {
   const owners = new Map<SessionSummary, HostState>()
   const hostsById = new Map<string, HostState>()
+  const subagentCountsByHost = new Map<HostState, Map<string, number>>()
   for (const state of hosts) {
     if (state.host) hostsById.set(state.host.id, state)
+    // Hidden for an offline host, as the sidebar's badge is: what it last said is stale.
+    subagentCountsByHost.set(
+      state,
+      state.host?.offline ? new Map() : runningSubagentCounts(state.sessions.values()),
+    )
     for (const summary of state.sessions.values()) owners.set(summary, state)
   }
+  const subagentCountOf = (summary: SessionSummary): number => {
+    const state = owners.get(summary)
+    if (!state || state.host?.offline) return 0
+    return activeSubagentCount(summary, subagentCountsByHost.get(state)?.get(summary.id) ?? 0)
+  }
   const all = [...owners.keys()]
-  const groups = groupSessions(all, { finished: FINISHED_ROWS, recent: 0 })
+  const groups = groupSessions(all, {
+    finished: FINISHED_ROWS,
+    recent: 0,
+    subagentCount: subagentCountOf,
+  })
   const shown = [...groups.needsYou, ...groups.running, ...groups.finished]
   const taken = new Set(shown)
   const idle = all
@@ -772,6 +809,7 @@ export function buildView(
       now,
       waiting,
       hostsById,
+      subagentCountOf(summary),
     )
     rows.push(row)
     rowMap.set(row.key, { hostKey: state.key, sessionId: summary.id })
@@ -995,6 +1033,131 @@ function sameSummary(a: IslandSummary, b: IslandSummary): boolean {
       a.failed === b.failed &&
       a.today === b.today)
   )
+}
+
+function sameAgent(a: IslandRow['agent'], b: IslandRow['agent']): boolean {
+  return (
+    a === b ||
+    (a.id === b.id && a.name === b.name && a.harness === b.harness && a.color === b.color)
+  )
+}
+
+function sameLimit(a: IslandRow['limit'], b: IslandRow['limit']): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return a.label === b.label && a.resetsAt === b.resetsAt
+}
+
+function sameCollapsedPlan(a: IslandRow['plan'], b: IslandRow['plan']): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return a.done === b.done && a.step === b.step && a.total === b.total
+}
+
+function isStuckRow(row: IslandRow, now: number, stuckAfterMs: number): boolean {
+  return row.status === 'running' && row.toolSince !== null && now - row.toolSince > stuckAfterMs
+}
+
+function leadRunningKey(
+  rows: readonly IslandRow[],
+  now: number,
+  stuckAfterMs: number,
+): string | null {
+  for (const row of rows) {
+    if (
+      (row.status === 'running' || row.status === 'starting') &&
+      !isStuckRow(row, now, stuckAfterMs)
+    ) {
+      return row.key
+    }
+  }
+  return null
+}
+
+/**
+ * Whether `after` changes anything visible while the island is collapsed at `now`.
+ * Expanded-only fields (`line`, `toolKind`, `turnStartedAt`, `subagents`, `plan.current`, `cache`,
+ * `model`, `project`, `parent`, `notices`, idle rows, and non-lead running `phase`/`plan`) are
+ * ignored until the island opens; running `toolSince` updates are deferred until stuck state
+ * changes or `nextCollapsedStuckSyncAt` is reached.
+ */
+export function collapsedViewChanged(
+  before: IslandView,
+  after: IslandView,
+  now: number,
+  stuckAfterMs: number,
+): boolean {
+  if (!sameSummary(before.summary, after.summary)) return true
+  if (!sameOrder(before.requests, after.requests)) return true
+  for (let i = 0; i < before.requests.length; i++) {
+    if (!sameRequest(before.requests[i]!, after.requests[i]!)) return true
+  }
+  const requestRows = new Set<string>()
+  for (const request of before.requests) {
+    if (request.row !== null) requestRows.add(request.row)
+  }
+  for (const request of after.requests) {
+    if (request.row !== null) requestRows.add(request.row)
+  }
+  const beforeActive = before.rows.filter(
+    (row) => row.status !== 'idle' || requestRows.has(row.key),
+  )
+  const afterActive = after.rows.filter((row) => row.status !== 'idle' || requestRows.has(row.key))
+  if (beforeActive.length !== afterActive.length) return true
+  const beforeLead = leadRunningKey(beforeActive, now, stuckAfterMs)
+  const afterLead = leadRunningKey(afterActive, now, stuckAfterMs)
+  if (beforeLead !== afterLead) return true
+  for (let i = 0; i < beforeActive.length; i++) {
+    const a = beforeActive[i]!
+    const b = afterActive[i]!
+    if (a.key !== b.key || a.status !== b.status || a.title !== b.title) return true
+    if (!sameAgent(a.agent, b.agent)) return true
+    const aStuck = isStuckRow(a, now, stuckAfterMs)
+    const bStuck = isStuckRow(b, now, stuckAfterMs)
+    if (aStuck !== bStuck) return true
+    if (aStuck && a.toolSince !== b.toolSince) return true
+    if ((a.status === 'failed' || a.status === 'unread') && a.since !== b.since) return true
+    if (a.status === 'limited') {
+      if (!sameLimit(a.limit, b.limit)) return true
+      if (!a.limit && a.since !== b.since) return true
+    }
+    if (a.key === afterLead) {
+      if (a.phase !== b.phase) return true
+      if (!sameCollapsedPlan(a.plan, b.plan)) return true
+    }
+  }
+  return false
+}
+
+/**
+ * Earliest timestamp (ms) at which a collapsed view must flush a deferred running `toolSince`
+ * change so stuck detection neither triggers early on a stale `before.toolSince` nor misses a
+ * genuine stuck transition on `after.toolSince`. Returns null when no running `toolSince` diverges.
+ */
+export function nextCollapsedStuckSyncAt(
+  before: IslandView,
+  after: IslandView,
+  stuckAfterMs: number,
+  leadMarginMs = 2_000,
+): number | null {
+  const beforeRows = keyed(before.rows)
+  let earliest: number | null = null
+  const consider = (at: number): void => {
+    if (earliest === null || at < earliest) earliest = at
+  }
+  for (const row of after.rows) {
+    if (row.status !== 'running') continue
+    const prev = beforeRows.get(row.key)
+    if (!prev || prev.status !== 'running') continue
+    if (prev.toolSince === row.toolSince) continue
+    if (prev.toolSince !== null) {
+      consider(prev.toolSince + stuckAfterMs - leadMarginMs)
+    }
+    if (row.toolSince !== null) {
+      consider(row.toolSince + stuckAfterMs - leadMarginMs)
+    }
+  }
+  return earliest
 }
 
 /** What changed from `before` to `after`; null when nothing did. */

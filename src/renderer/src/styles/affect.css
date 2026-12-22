@@ -2,11 +2,14 @@
    theme's tokens, so they follow the chosen theme and color mode. The doubled class outranks the
    component's own rules, which it injects after this sheet. */
 
-/* The button's primary is the theme's primary button, the same as the shadcn one's. */
+/* The button's primary and destructive fills share tokens with the shadcn button. */
 .ui-buttonc.ui-buttonc {
   --ui-btnc-solid: var(--primary-from);
   --ui-btnc-solid-hover: var(--primary-hover-from);
   --ui-btnc-on-solid: var(--primary-foreground);
+  --ui-btnc-danger: var(--button-danger-fg);
+  --ui-btnc-danger-bg: var(--button-danger-bg);
+  --ui-btnc-danger-bg-hover: var(--button-danger-hover-bg);
 }
 /* The button stops its motion under the system's reduced motion only; the app's own Reduce motion
    setting stops it too. */
@@ -721,7 +724,7 @@
   color: var(--sidebar-item-fg);
 }
 /* Overview sidebar badge: solid attention pill when requests wait, dot on the collapsed rail. */
-.ui-as .kettu-overview-badge__pill {
+.kettu-overview-badge__pill {
   display: inline-grid;
   flex: none;
   place-items: center;
@@ -737,7 +740,7 @@
   color: var(--on-fill);
   font-variant-numeric: tabular-nums;
 }
-.ui-as .kettu-overview-badge__dot {
+.kettu-overview-badge__dot {
   display: none;
 }
 .ui-as-app > .ui-as-side[data-rail] .kettu-overview-badge__pill {
@@ -754,24 +757,34 @@
   background: var(--status-dot-waiting);
   box-shadow: 0 0 0 var(--border-width-strong) var(--bg-sidebar);
 }
-/* Marketplace sidebar update dot: single quiet 7px blue dot when routine updates are ready. */
-.ui-as .kettu-market-signal__dot {
-  display: inline-block;
+/* Marketplace sidebar update dot: single quiet 7px blue dot centered in the 16px trailing status
+   slot so it aligns with Routines and session indicators. */
+.kettu-market-signal__slot {
+  display: inline-grid;
   flex: none;
-  width: 7px;
-  height: 7px;
+  place-items: center;
+  width: 16px;
+  height: 16px;
   margin-left: auto;
-  border-radius: 999px;
-  background: var(--accent);
 }
-.ui-as-app > .ui-as-side[data-rail] .kettu-market-signal__dot {
+.kettu-market-signal__dot {
+  display: block;
+  width: calc(var(--status-dot-size) + 1px);
+  height: calc(var(--status-dot-size) + 1px);
+  border-radius: var(--status-dot-radius);
+  background: var(--shell-accent);
+}
+.ui-as-app > .ui-as-side[data-rail] .kettu-market-signal__slot {
   position: absolute;
   top: 4px;
   right: 4px;
   width: var(--status-dot-size);
   height: var(--status-dot-size);
   margin-left: 0;
-  border-radius: var(--status-dot-radius);
+}
+.ui-as-app > .ui-as-side[data-rail] .kettu-market-signal__dot {
+  width: 100%;
+  height: 100%;
   box-shadow: 0 0 0 var(--border-width-strong) var(--bg-sidebar);
 }
 /* 侧边栏「定时任务」条目右侧实时运行圆点 + 计数，窄轨态收拢为右上角 6px 圆点。 */
@@ -1026,6 +1039,12 @@
 .ui-as-chat-folder-row {
   contain: layout style;
 }
+/* Keep row content strictly clipped horizontally to the body's bounds so trailing badges and
+   status pills can never bleed into the hover/touch tool bar on narrow sidebars. */
+.ui-as-chat-row .kettu-row-body {
+  overflow-x: clip;
+  overflow-y: visible;
+}
 /* While a project folder shows all rows, stick its header to the top of the sidebar scroller with
    an opaque sidebar ground, a bottom hairline only while stuck, and a compact Show less button
    before the hover tools without shifting layout or dodging the pointer. */
@@ -1098,8 +1117,9 @@
     display: none;
   }
   /* Archive moves into More with the pin, so a session row keeps room for More alone; App Shell
-     counts it among the visible tools otherwise. */
-  .ui-as-chat-row__archive {
+     counts it among the visible tools otherwise. Doubled `.ui-as` outranks App Shell's
+     `.ui-as-chat-row__tool { display: grid }`, which is injected after this sheet. */
+  .ui-as.ui-as .ui-as-chat-row__archive {
     display: none;
   }
   .ui-as.ui-as
@@ -1108,14 +1128,14 @@
     padding-right: 34px;
   }
 }
-@media (hover: hover) and (pointer: fine) and (min-width: 720px) {
+@media (hover: hover) and (pointer: fine) and (width > 719px) {
   .ui-as.ui-as .ui-as-chat-row:is(:hover, :has(:focus-visible), [data-menu]) .ui-as-chat-row__link,
   .ui-as.ui-as
     .ui-as-chat-folder-row:is(:hover, :has(:focus-visible), [data-menu])
     > .ui-as-chat-folder {
     padding-right: 6px;
   }
-  .ui-as-chat-row:not([data-has-badges]) .kettu-row-end[data-empty] {
+  .ui-as-chat-row .kettu-row-end[data-empty] {
     display: none;
   }
   .ui-as-chat-folder-row[data-has-tools] .kettu-row-end {
@@ -1135,84 +1155,68 @@
     > .ui-as-chat-row__tools {
     pointer-events: auto;
   }
-  /* Badged rows stay flush right while idle, then swap the end slot to 42 px (+ 8 px gap + 6 px
-     padding = 56 px) for two tools, 68 px for three or 16 px (+ 8 px + 6 px = 30 px) for a single
-     More button without animating layout properties so badges clear the tools without per-frame
-     reflows. */
+  /* Trailing tool-bar reservation inside the 6 px row padding: 1 tool (28 px) -> 26 px,
+     2 tools (54 px) -> 52 px, 3 tools (80 px) -> 78 px, leaving 4 px clearance before More. */
+  .ui-as-chat-row[data-has-tools] {
+    --kettu-row-tools-reserve: 52px;
+  }
+  .ui-as-chat-row[data-has-tools='1'] {
+    --kettu-row-tools-reserve: 26px;
+  }
+  .ui-as-chat-row[data-has-tools='3'] {
+    --kettu-row-tools-reserve: 78px;
+  }
+  /* Badged rows stay flush right while idle, then reserve the exact tool-bar width via margin-right
+     on the clipped row body and collapse the trailing status slot so badges (e.g. AI N + spinner)
+     never collide with 1, 2, or 3 hover action buttons even on narrow sidebars. */
   .ui-as-chat-row[data-has-badges] {
     .kettu-row-end {
       min-width: 16px;
       margin-left: 0;
       transition: opacity var(--duration-fast) ease;
     }
-    .kettu-row-end[data-empty] {
-      width: 0;
-      min-width: 0;
-      margin-left: -8px;
-      overflow: hidden;
-    }
     &[data-has-tools]:is(:hover, :has(:focus-visible), [data-menu], [data-badge-open]) {
+      .kettu-row-body {
+        margin-right: var(--kettu-row-tools-reserve);
+      }
       .kettu-row-end {
-        min-width: 42px;
+        display: none;
       }
-      .kettu-row-end[data-empty] {
-        width: 42px;
-        margin-left: 0;
-      }
-    }
-    &[data-has-tools='1']:is(:hover, :has(:focus-visible), [data-menu], [data-badge-open]) {
-      .kettu-row-end {
-        min-width: 16px;
-      }
-      .kettu-row-end[data-empty] {
-        width: 16px;
-        margin-left: 0;
-      }
-    }
-    &[data-has-tools='3']:is(:hover, :has(:focus-visible), [data-menu], [data-badge-open]) {
-      .kettu-row-end {
-        min-width: 68px;
-      }
-      .kettu-row-end[data-empty] {
-        width: 68px;
-        margin-left: 0;
-      }
-    }
-    &[data-has-tools]:is(:hover, :has(:focus-visible), [data-menu]) .kettu-row-end {
-      opacity: 0;
-      transition: none;
     }
   }
-  /* Plain rows mask their trailing end under the hover tools statically without per-frame
-     custom-property gradient interpolation. Single-action rows narrow the fade by 26 px, rows with
-     three tools widen it by 26 px. */
+  /* Plain rows mask their trailing end statically before the hover tools without per-frame
+     gradient interpolation, and hide all trailing end pills/indicators at once. */
   .ui-as-chat-row[data-has-tools]:not([data-has-badges]):is(
       :hover,
       :has(:focus-visible),
       [data-menu]
     )
     .kettu-row-body {
-    mask-image: linear-gradient(to right, black calc(100% - 66px), transparent calc(100% - 50px));
+    mask-image: linear-gradient(
+      to right,
+      black calc(100% - var(--kettu-row-tools-reserve) - 16px),
+      transparent calc(100% - var(--kettu-row-tools-reserve))
+    );
   }
-  .ui-as-chat-row[data-has-tools='1']:not([data-has-badges]):is(
+  .ui-as-chat-row[data-has-tools]:not([data-has-badges]):is(
       :hover,
       :has(:focus-visible),
       [data-menu]
     )
-    .kettu-row-body {
-    mask-image: linear-gradient(to right, black calc(100% - 40px), transparent calc(100% - 24px));
+    .kettu-row-end {
+    opacity: 0;
+    pointer-events: none;
+    transition: none;
   }
-  .ui-as-chat-row[data-has-tools='3']:not([data-has-badges]):is(
-      :hover,
-      :has(:focus-visible),
-      [data-menu]
-    )
-    .kettu-row-body {
-    mask-image: linear-gradient(to right, black calc(100% - 92px), transparent calc(100% - 76px));
-  }
-  /* Under the hover tools the host pill, draft tag, pin mark and time hide at once, not half-cut by the 50 px fade. */
+  /* Under the hover tools the host pill, project chip, draft tag, pin mark and time hide at once, not half-cut by the fade. */
   .ui-as-chat-row[data-has-tools]:is(:hover, :has(:focus-visible), [data-menu])
-    :is(.kettu-host-pill, .kettu-draft-tag, .kettu-project-pin-mark, .kettu-row-time) {
+    :is(
+      .kettu-host-pill,
+      .kettu-project-chip,
+      .kettu-draft-tag,
+      .kettu-project-pin-mark,
+      .kettu-row-time
+    ) {
     opacity: 0;
     pointer-events: none;
     transition: none;
@@ -1245,6 +1249,55 @@
 .kettu-draft-tag--interactive {
   cursor: pointer;
 }
+/* Compact project chip rendered before the remote-host pill on rows in Pinned. */
+.kettu-project-chip {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: calc(3px * var(--spacing-scale));
+  height: 17px;
+  min-width: 22px;
+  max-width: 72px;
+  overflow: hidden;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  font-size: var(--text-caption);
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  transition: opacity var(--duration-fast) ease;
+}
+.kettu-project-chip--away {
+  opacity: 0.62;
+}
+.kettu-project-chip__icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+}
+.kettu-project-chip__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* When both project chip and remote-host pill share a row (multi-host global Pinned), keep the
+   title readable and let both pills compress gracefully instead of clipping on narrow sidebars. */
+.ui-as-chat-row__link:has(.kettu-project-chip):has(.kettu-host-pill) .ui-as-side__text {
+  min-width: 44px;
+}
+.kettu-row-end:has(.kettu-project-chip):has(.kettu-host-pill) {
+  flex-shrink: 1;
+  min-width: 0;
+}
+.kettu-row-end:has(.kettu-project-chip):has(.kettu-host-pill) .kettu-host-pill {
+  flex: 0 1 auto;
+  min-width: 22px;
+  overflow: hidden;
+}
 .kettu-project-pin-mark {
   color: var(--faint);
   transition: opacity var(--duration-fast) ease;
@@ -1268,17 +1321,23 @@
   .ui-as-chat-folder-row .ui-as-chat-row__tool,
   .ui-as-chat-folder__arrow,
   .kettu-host-pill,
+  .kettu-project-chip,
   .kettu-draft-tag,
   .kettu-bot-section-running,
   .kettu-bot-size-tool,
   .kettu-bot-row__top-end,
   .kettu-folder-show-less,
-  .kettu-projects-sort,
+  .kettu-projects-view,
   .kettu-projects-toggle-all,
+  .kettu-view-popover__radio,
+  .kettu-view-popover__switch-row,
+  .kettu-view-chip,
+  .kettu-filter-bar__clear,
   .kettu-host-label__state,
   .kettu-project-pin-mark,
   .kettu-row-time,
   .kettu-side-label__arrow,
+  .kettu-side-settled__arrow,
   .kettu-pg-head,
   .kettu-pg-head__arrow,
   .kettu-pg-head__status,
@@ -1297,17 +1356,23 @@
     .ui-as-chat-folder-row .ui-as-chat-row__tool,
     .ui-as-chat-folder__arrow,
     .kettu-host-pill,
+    .kettu-project-chip,
     .kettu-draft-tag,
     .kettu-bot-section-running,
     .kettu-bot-size-tool,
     .kettu-bot-row__top-end,
     .kettu-folder-show-less,
-    .kettu-projects-sort,
+    .kettu-projects-view,
     .kettu-projects-toggle-all,
+    .kettu-view-popover__radio,
+    .kettu-view-popover__switch-row,
+    .kettu-view-chip,
+    .kettu-filter-bar__clear,
     .kettu-host-label__state,
     .kettu-project-pin-mark,
     .kettu-row-time,
     .kettu-side-label__arrow,
+    .kettu-side-settled__arrow,
     .kettu-pg-head,
     .kettu-pg-head__arrow,
     .kettu-pg-head__status,
@@ -1362,6 +1427,34 @@ li[data-row-exit='dust'] > * {
 .ui-as.ui-as .ui-as-side__item.kettu-side-more:hover {
   color: var(--ink);
 }
+.ui-as.ui-as .ui-as-side__item.kettu-side-settled {
+  padding-left: 30px;
+  color: var(--text-tertiary);
+}
+.ui-as.ui-as .ui-as-side__item.kettu-side-settled:hover {
+  color: var(--ink);
+}
+.kettu-side-settled > .ui-as-side__text {
+  flex: 0 1 auto;
+}
+.kettu-side-settled__arrow {
+  display: grid;
+  flex: none;
+  place-items: center;
+  margin-left: -4px;
+  color: currentColor;
+  transition: transform var(--duration-base) var(--ease-standard);
+}
+.kettu-side-settled[aria-expanded='true'] .kettu-side-settled__arrow {
+  transform: rotate(90deg);
+}
+.ui-as.ui-as .ui-as-side__item.ui-as-chat-row__link[data-settled] {
+  color: var(--text-secondary);
+}
+.ui-as.ui-as .ui-as-side__item.ui-as-chat-row__link[data-settled]:hover,
+.ui-as.ui-as .ui-as-side__item.ui-as-chat-row__link[data-settled][aria-current='page'] {
+  color: var(--sidebar-item-active-fg);
+}
 .kettu-side-list {
   --kettu-side-row-gap: calc(2px * var(--spacing-scale));
   display: flex;
@@ -1404,6 +1497,7 @@ li[data-row-exit='dust'] > * {
 }
 .kettu-side-list li > .ui-as-chat-row + ul,
 .kettu-side-list .ui-as-chat-folder-row + .ui-as-chat-folder__chats,
+.kettu-side-list .kettu-side-settled + ul:not(:empty),
 .kettu-side-list .ui-as-chat-pinned > :not(.kettu-pinned-head) + ul:not(:empty),
 .kettu-side-list .kettu-host-pins > * + ul:not(:empty),
 .kettu-side-list :not(.kettu-bot-rows) > .kettu-side-sortable + .kettu-side-sortable,
@@ -1421,11 +1515,17 @@ li[data-row-exit='dust'] > * {
   background: var(--glide-fill-bg, var(--sidebar-item-hover-bg));
   opacity: 0;
   pointer-events: none;
+  /* Appended after rows in DOM order, so inheriting drag would erase a hovered row's no-drag cutout. */
+  -webkit-app-region: no-drag;
   transition:
     transform var(--duration-base) var(--ease-out-expo),
     width var(--duration-base) var(--ease-out-expo),
     height var(--duration-base) var(--ease-out-expo),
     opacity var(--duration-md) ease-out;
+}
+/* Floating affectUI popovers and menus are interactive surfaces, never Electron window drag handles. */
+.ui-as-popover {
+  -webkit-app-region: no-drag;
 }
 .kettu-glide-fill[data-glide='false'] {
   transition: opacity var(--duration-md) ease-out;
@@ -1473,7 +1573,8 @@ li[data-row-exit='dust'] > * {
   background: color-mix(in srgb, var(--ink) 5.5%, transparent);
   color: var(--muted);
 }
-.ui-as-chat-row__link[aria-current='page'] .kettu-host-pill--remote {
+.ui-as-chat-row__link[aria-current='page'] .kettu-host-pill--remote,
+.kettu-bot-row__item[aria-current='page'] .kettu-host-pill--remote {
   background: color-mix(in srgb, var(--ink) 8%, transparent);
 }
 .kettu-host-pill--away {
@@ -1545,7 +1646,7 @@ li[data-row-exit='dust'] > * {
   align-items: center;
   gap: calc(2px * var(--spacing-scale));
 }
-.kettu-projects-sort {
+.kettu-projects-view {
   flex: none;
   margin: -4px 0;
   opacity: 0;
@@ -1554,17 +1655,188 @@ li[data-row-exit='dust'] > * {
     background-color var(--duration-fast) ease,
     color var(--duration-fast) ease;
 }
-.kettu-projects-label:is(:hover, :has(:focus-visible), [data-menu]) .kettu-projects-sort,
-.kettu-projects-sort[data-active] {
+.kettu-projects-label:is(:hover, :has(:focus-visible), [data-menu]) .kettu-projects-view,
+.kettu-projects-view[data-active] {
   opacity: 1;
 }
-.kettu-projects-sort[data-active] {
-  color: var(--shell-accent);
+.kettu-projects-view[data-active] {
+  background: var(--control-on-tint);
+  color: var(--control-on);
 }
-.kettu-projects-sort[data-active]:hover,
-.kettu-projects-sort[data-active][aria-expanded='true'] {
-  background: var(--shell-accent-soft);
-  color: var(--shell-accent);
+.kettu-projects-view[data-active]:hover,
+.kettu-projects-view[data-active][aria-expanded='true'] {
+  background: color-mix(in srgb, var(--control-on) 14%, transparent);
+  color: var(--control-on);
+}
+/* Sidebar View panel popover (~236px, standard menu surface) with sort, active-first switch, and status chips. */
+.kettu-view-popover {
+  width: 236px;
+  gap: 0;
+  padding: 5px;
+}
+.kettu-view-popover__section {
+  display: flex;
+  flex-direction: column;
+}
+.kettu-view-popover__label {
+  display: flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 8px;
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+  user-select: none;
+}
+.kettu-view-popover__radio {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--row-height);
+  padding: 4px 8px;
+  border-radius: 8px;
+  font-size: var(--text-menu);
+  line-height: 18px;
+  color: var(--text-primary);
+  cursor: default;
+  outline: none;
+  user-select: none;
+  transition: background-color var(--duration-fast) ease;
+}
+.kettu-view-popover__radio:hover,
+.kettu-view-popover__radio:focus-visible {
+  background: var(--bg-hover);
+}
+.kettu-view-popover__check {
+  display: grid;
+  flex: none;
+  place-items: center;
+  color: var(--text-primary);
+}
+.kettu-view-popover__sep {
+  margin: 5px 3px;
+  height: var(--hairline);
+  background: var(--border-soft);
+}
+.kettu-view-popover__switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: var(--row-height);
+  padding: 5px 8px;
+  border-radius: 8px;
+  cursor: default;
+  transition: background-color var(--duration-fast) ease;
+}
+.kettu-view-popover__switch-row:hover {
+  background: var(--bg-hover);
+}
+.kettu-view-popover__switch-label {
+  min-width: 0;
+  flex: 1;
+  font-size: var(--text-menu);
+  line-height: 1.3;
+  color: var(--text-primary);
+  user-select: none;
+}
+.kettu-view-popover__chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px 6px;
+}
+.kettu-view-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 7px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: default;
+  outline: none;
+  user-select: none;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kettu-view-chip:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.kettu-view-chip:focus-visible {
+  box-shadow: 0 0 0 1.5px var(--control-on);
+}
+.kettu-view-chip[data-active] {
+  background: var(--control-on-tint);
+  color: var(--control-on);
+}
+.kettu-view-chip[data-active]:hover {
+  background: color-mix(in srgb, var(--control-on) 14%, transparent);
+  color: var(--control-on);
+}
+/* 26px active status filter bar rendered under the Projects header while any status filter is on. */
+.kettu-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 26px;
+  margin: 2px 0 4px;
+  padding: 0 8px;
+  border-radius: 7px;
+  background: var(--control-on-tint);
+  color: var(--control-on);
+  font-size: var(--text-small);
+  line-height: 1;
+}
+.kettu-filter-bar--multi {
+  margin: 4px 0 6px;
+}
+.kettu-filter-bar--activity {
+  flex: 0 0 auto;
+  margin: 2px 2px 4px;
+}
+.kettu-filter-bar__icon {
+  flex: none;
+  color: var(--control-on);
+}
+.kettu-filter-bar__text {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: var(--weight-medium);
+  /* yuyu: at the bar's line height of 1, the tails of g and y are cut off. */
+  line-height: 1.4;
+}
+.kettu-filter-bar__clear {
+  flex: none;
+  margin-right: -4px;
+  padding: 3px 5px;
+  border-radius: 5px;
+  color: var(--control-on);
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: default;
+  outline: none;
+  transition: background-color var(--duration-fast) ease;
+}
+.kettu-filter-bar__clear:hover {
+  background: color-mix(in srgb, var(--control-on) 14%, transparent);
+}
+.kettu-filter-bar__clear:focus-visible {
+  box-shadow: 0 0 0 1.5px var(--control-on);
 }
 .kettu-projects-toggle-all {
   flex: none;
@@ -1646,7 +1918,7 @@ li[data-row-exit='dust'] > * {
   flex-direction: column;
 }
 @media (hover: none), (pointer: coarse), (max-width: 719px) {
-  .kettu-projects-sort,
+  .kettu-projects-view,
   .kettu-projects-toggle-all {
     opacity: 1;
     pointer-events: auto;
@@ -1735,9 +2007,11 @@ li[data-row-exit='dust'] > * {
 /* 折叠侧边栏窄轨下隐藏标题行附加操作与展开子列表。 */
 .ui-as-app[data-collapsed] .kettu-add-project,
 .ui-as-app[data-collapsed] .kettu-locate-session,
-.ui-as-app[data-collapsed] .kettu-projects-sort,
+.ui-as-app[data-collapsed] .kettu-projects-view,
+.ui-as-app[data-collapsed] .kettu-filter-bar,
 .ui-as-app[data-collapsed] .kettu-projects-toggle-all,
 .ui-as-app[data-collapsed] .kettu-folder-show-less,
+.ui-as-app[data-collapsed] .kettu-project-chip,
 .ui-as-app[data-collapsed] .kettu-draft-tag,
 .ui-as-app[data-collapsed] .kettu-bot-size-tool,
 .ui-as-app[data-collapsed] .kettu-bot-section-running,
@@ -2373,6 +2647,15 @@ li[data-row-exit='dust'] > * {
   font-weight: var(--weight-normal);
   color: var(--faint);
 }
+/* In a team or on a company server the name says where the user is: the note takes what it leaves. */
+.kettu-host-switcher[data-team] .kettu-host-switcher__note {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-align: start;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 /* 侧边栏折叠为窄轨时隐藏状态短注，仅保留紧凑主机图标对齐。 */
 .ui-as-app > .ui-as-side[data-rail] .kettu-host-switcher__note {
   display: none;
@@ -2402,6 +2685,13 @@ li[data-row-exit='dust'] > * {
   width: 13px;
   height: 13px;
   color: var(--shell-ink);
+}
+.ui-as-side__logo.kettu-host-tile[data-workspace] {
+  background: var(--control-on-tint);
+  color: var(--control-on);
+}
+.ui-as .kettu-host-tile[data-workspace] > svg {
+  color: var(--control-on);
 }
 .ui-as .kettu-host-tile[data-logo='apple'] > svg {
   transform: translateY(-0.5px);
@@ -2619,6 +2909,38 @@ li[data-row-exit='dust'] > * {
 .kettu-plan-pop__row:is(:hover, :focus-visible) {
   background: var(--bg-selected);
 }
+.kettu-plan-pop__switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 24px;
+  height: 14px;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--switch-off);
+  cursor: pointer;
+  transition: background-color var(--duration-sm) ease;
+}
+.kettu-plan-pop__switch::after {
+  content: '';
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--switch-thumb);
+  box-shadow: var(--switch-thumb-shadow);
+  transform: translateX(0);
+  transition: transform var(--duration-sm) ease;
+}
+.kettu-plan-pop__switch[aria-checked='true'] {
+  background: var(--switch-on);
+}
+.kettu-plan-pop__switch[aria-checked='true']::after {
+  transform: translateX(10px);
+}
+.kettu-plan-pop__switch:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
+}
 .ui-as-user-action__dot.kettu-remote-dot {
   top: auto;
   bottom: 5px;
@@ -2815,6 +3137,45 @@ li[data-row-exit='dust'] > * {
   font-size: var(--ui-size);
   font-weight: var(--weight-medium);
   color: var(--ui-cmc-ink);
+}
+.kettu-search-empty__failure {
+  display: grid;
+  gap: calc(2px * var(--spacing-scale));
+}
+.kettu-search-alerts {
+  display: grid;
+  gap: var(--space-1);
+  padding: 8px 12px;
+  border-top: 0.5px solid var(--ui-cmc-line);
+  background: var(--danger-tint);
+}
+.kettu-search-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: var(--text-small);
+  line-height: 16px;
+  color: var(--ui-cmc-muted);
+}
+.kettu-search-alert__text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
+  min-width: 0;
+}
+.kettu-search-alert__text b {
+  font-weight: var(--weight-medium);
+  color: var(--danger);
+}
+.kettu-search-alert__detail {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 @media (prefers-reduced-motion: reduce) {
   .kettu-search-scrim,
@@ -4417,6 +4778,58 @@ li[data-row-exit='dust'] > * {
 .kp-addr[data-invalid] {
   box-shadow: inset 0 0 0 1px var(--danger);
 }
+.kp-addr[data-cert-warning] {
+  box-shadow: inset 0 0 0 var(--hairline) var(--tone-amber-edge);
+}
+.kp-addr__warn {
+  color: var(--warning);
+}
+.kp-cert-chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: calc(var(--radius) * 0.85);
+  background: var(--tone-amber-fill);
+  box-shadow: inset 0 0 0 var(--hairline) var(--tone-amber-edge);
+  font-size: 11px;
+  font-weight: var(--weight-medium);
+  color: var(--warning);
+  white-space: nowrap;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+.kp-cert-chip:last-child {
+  margin-right: -5px;
+}
+.kp-cert-chip:not([data-readonly]) {
+  cursor: pointer;
+}
+.kp-cert-chip:not([data-readonly]):hover {
+  background: var(--settings-warn-bg);
+}
+.kp-cert-chip__revoke {
+  opacity: 0.72;
+}
+.kp-cert-chip:not([data-readonly]):hover .kp-cert-chip__revoke {
+  opacity: 1;
+}
+.kp-addr:has(> .kp-cert-chip) {
+  container: kp-cert-addr / inline-size;
+}
+.kp-addr:has(> .kp-cert-chip):has(> .ksi-addr-chip) {
+  container-name: kp-cert-addr ksi-addr;
+}
+@container kp-cert-addr (inline-size < 340px) {
+  .kp-cert-chip > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
 .kp-addr input {
   flex: 1;
   min-width: 0;
@@ -4543,6 +4956,180 @@ li[data-row-exit='dust'] > * {
   text-decoration: underline;
   text-decoration-color: var(--border-strong);
   text-underline-offset: 3px;
+}
+.kp-notice__acts {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(10px * var(--spacing-scale));
+  margin-left: auto;
+}
+.kp-notice__acts .kp-link {
+  margin-left: 0;
+}
+.kp-cert-bar {
+  flex-direction: column;
+  align-items: stretch;
+  gap: calc(8px * var(--spacing-scale));
+  margin: 0 8px 6px;
+  background: var(--warning-tint);
+  box-shadow:
+    0 0 0 var(--hairline) var(--tone-amber-edge),
+    var(--elevation-control);
+  color: var(--text-secondary);
+}
+.kp-cert-bar__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+}
+.kp-cert-bar__icon {
+  flex: none;
+  color: var(--warning);
+}
+.kp-cert-bar__title {
+  min-width: 0;
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.kp-cert-bar__code {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: calc(var(--radius) * 0.75);
+  background: var(--tone-amber-fill);
+  box-shadow: inset 0 0 0 var(--hairline) var(--tone-amber-edge);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--warning);
+}
+.kp-cert-bar__desc {
+  margin: 0;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+.kp-cert-bar__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(8px * var(--spacing-scale));
+}
+.kp-cert-bar__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0;
+  color: var(--text-secondary);
+  font-size: calc(12px * var(--type-scale-small));
+  font-weight: var(--weight-medium);
+}
+.kp-cert-bar__toggle:hover {
+  color: var(--text-primary);
+}
+.kp-cert-bar__acts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  margin-left: auto;
+}
+.kp-cert-bar__proceed {
+  background: var(--tone-amber-fill);
+  box-shadow: inset 0 0 0 var(--hairline) var(--tone-amber-edge);
+  color: var(--warning);
+  font-weight: var(--weight-medium);
+}
+.kp-cert-bar__proceed:hover {
+  background: var(--settings-warn-bg);
+}
+.kp-cert-bar__details {
+  display: grid;
+  gap: calc(5px * var(--spacing-scale));
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: calc(var(--radius) * 7 / 6);
+  background: var(--bg-surface);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-subtle);
+  font-size: calc(11.5px * var(--type-scale-small));
+  line-height: 1.45;
+}
+.kp-cert-bar__row {
+  display: grid;
+  grid-template-columns: minmax(84px, auto) minmax(0, 1fr);
+  gap: calc(8px * var(--spacing-scale));
+  align-items: baseline;
+}
+.kp-cert-bar__row dt {
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.kp-cert-bar__row dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.kp-cert-bar__mono {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  word-break: break-all;
+}
+.kp-jsdialog {
+  flex-direction: column;
+  align-items: stretch;
+  gap: calc(8px * var(--spacing-scale));
+  margin: 0 8px 6px;
+}
+.kp-jsdialog__head {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.kp-jsdialog__title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+}
+.kp-jsdialog__message {
+  margin: 0;
+  max-height: 120px;
+  overflow-y: auto;
+  color: var(--text-secondary);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.kp-jsdialog__input {
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: calc(var(--radius) * 7 / 6);
+  background: var(--bg-app);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
+  font: inherit;
+  font-size: calc(12.5px * var(--type-scale-small));
+  color: var(--text-primary);
+  outline: none;
+}
+.kp-jsdialog__input::placeholder {
+  color: var(--text-disabled);
+}
+.kp-jsdialog__input:focus-visible {
+  box-shadow:
+    inset 0 0 0 1px var(--focus),
+    0 0 0 2px var(--bg-hover);
+}
+.kp-jsdialog__acts {
+  align-items: center;
 }
 /* The page itself is a view main draws over this frame, so the frame's ring and the glow of an
    agent driving it sit outside it. */
@@ -4977,6 +5564,21 @@ li[data-row-exit='dust'] > * {
 .kp-devrow > svg {
   color: var(--pane-muted);
 }
+.kp-devrow__holder {
+  display: flex;
+  align-items: center;
+  gap: calc(4px * var(--spacing-scale));
+  min-width: 0;
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
+.kp-devrow__id {
+  flex: 0 1 auto;
+  min-width: 8ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /* A device's state after its name: in its tab, at the end of its row, and the recording's time. */
 .kp-device-state > span[aria-hidden] {
   width: 6px;
@@ -5129,6 +5731,67 @@ li[data-row-exit='dust'] > * {
   font-size: calc(11.5px * var(--type-scale-caption));
   color: var(--text-tertiary);
 }
+.kp-tree__truncated {
+  flex: none;
+  border-bottom: var(--hairline) solid var(--border-subtle);
+  background: var(--warning-tint);
+}
+.kp-tree__truncated-toggle {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  width: 100%;
+  padding: 6px 8px;
+  font-size: calc(11.5px * var(--type-scale-caption));
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--warning);
+  text-align: left;
+  outline: none;
+}
+.kp-tree__truncated-toggle:hover {
+  background: color-mix(in srgb, var(--warning) 8%, transparent);
+}
+.kp-tree__truncated-toggle:focus-visible {
+  box-shadow: inset 0 0 0 1.5px var(--focus-ring-color);
+}
+.kp-tree__truncated-chev {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 12px;
+  color: var(--warning);
+  opacity: 0.75;
+  transition: rotate var(--duration-md) ease;
+}
+.kp-tree__truncated-toggle[aria-expanded='true'] .kp-tree__truncated-chev {
+  rotate: 90deg;
+}
+@media (prefers-reduced-motion: reduce) {
+  .kp-tree__truncated-chev {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] .kp-tree__truncated-chev {
+  transition: none;
+}
+.kp-tree__truncated-body {
+  display: flex;
+  flex-direction: column;
+  gap: calc(4px * var(--spacing-scale));
+  padding: 0 8px 8px 26px;
+  font-size: calc(11.5px * var(--type-scale-caption));
+  line-height: 16px;
+  color: var(--text-secondary);
+}
+.kp-tree__truncated-desc {
+  margin: 0;
+}
+.kp-tree__truncated-roots {
+  margin: 0;
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+}
 .kp-tree__external {
   flex: none;
   border-top: var(--hairline) solid var(--border-subtle);
@@ -5241,6 +5904,7 @@ li[data-row-exit='dust'] > * {
   width: 100%;
   height: 28px;
   padding: 0 6px 0 8px;
+  overflow: hidden;
   border-radius: calc(var(--radius) * 7 / 6);
   font-size: calc(12.5px * var(--type-scale-small));
   color: var(--text-tertiary);
@@ -5274,6 +5938,8 @@ li[data-row-exit='dust'] > * {
 }
 .kp-tree__rows {
   flex: 1;
+  scrollbar-gutter: stable;
+  overflow-anchor: none;
 }
 .kp-node--edit {
   position: relative;
@@ -6824,6 +7490,65 @@ li[data-row-exit='dust'] > * {
   min-height: 48px;
 }
 
+/* Settings › Agents: hover/focus-revealed grip handle and spec-aligned lifted drag card. */
+:is(.kettu-settings, .kettu-sd)
+  .k-sort-row.k-agent-sort-row:is([data-dragging], [data-dnd-dragging]) {
+  border-radius: var(--radius-code);
+  background: var(--bg-surface);
+  box-shadow: var(--elevation-float);
+}
+:is(.kettu-settings, .kettu-sd)
+  .k-sort-row.k-agent-sort-row:is([data-dragging], [data-dnd-dragging])
+  > .k-row {
+  box-shadow: none;
+}
+:is(.kettu-settings, .kettu-sd) .k-agent-sort-row .k-item--sortable {
+  padding-left: var(--space-2);
+}
+:is(.kettu-settings, .kettu-sd) .k-agent-sort-lead {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--space-5);
+  height: var(--space-6);
+  margin-right: calc(var(--space-1) - var(--space-3));
+}
+:is(.kettu-settings, .kettu-sd) .k-agent-sort-handle {
+  display: grid;
+  place-items: center;
+  width: var(--space-5);
+  height: var(--space-6);
+  border-radius: var(--radius-md);
+  color: var(--text-tertiary);
+  opacity: 0;
+  cursor: grab;
+  touch-action: none;
+  transition:
+    opacity var(--duration-fast) ease,
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+:is(.kettu-settings, .kettu-sd)
+  .k-agent-sort-row:is(:hover, :focus-within, [data-dragging], [data-dnd-dragging])
+  .k-agent-sort-handle,
+:is(.kettu-settings, .kettu-sd) .k-agent-sort-handle:focus-visible {
+  opacity: 1;
+}
+@media (hover: none), (pointer: coarse) {
+  :is(.kettu-settings, .kettu-sd) .k-agent-sort-handle {
+    opacity: 1;
+  }
+}
+:is(.kettu-settings, .kettu-sd) .k-agent-sort-handle:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+:is(.kettu-settings, .kettu-sd)
+  .k-agent-sort-row:is([data-dragging], [data-dnd-dragging])
+  .k-agent-sort-handle {
+  cursor: grabbing;
+}
+
 /* Settings > Appearance > Toolbar: live preview, Left/Right zone dividers, fixed rows. */
 :is(.kettu-settings, .kettu-sd) .k-tb-preview-row {
   justify-content: flex-start;
@@ -7186,7 +7911,10 @@ li[data-row-exit='dust'] > * {
 }
 /* A line that says what to do, such as on another computer, wraps rather than cut it off */
 :is(.kettu-settings, .kettu-sd) .k-lines > small[data-wrap] {
+  overflow: visible;
   white-space: normal;
+  text-overflow: clip;
+  overflow-wrap: break-word;
   text-wrap: pretty;
 }
 :is(.kettu-settings, .kettu-sd) .k-end {
@@ -7199,6 +7927,15 @@ li[data-row-exit='dust'] > * {
 /* A row that opens a page of its own: the whole row is a button laid under its content */
 :is(.kettu-settings, .kettu-sd) .k-item {
   position: relative;
+}
+/* Narrow containers stack .ui-sg-row into a column for wide controls or status meters, but item
+   rows that only carry a trailing chevron keep their horizontal layout with a centered chevron. */
+@container ui-as-main (max-width: 600px) {
+  :is(.kettu-settings, .kettu-sd) .k-item:has(> .k-end > .k-chevron:only-child) {
+    flex-direction: row;
+    align-items: center;
+    gap: var(--space-3);
+  }
 }
 :is(.kettu-settings, .kettu-sd) .k-item > .k-hit {
   position: absolute;
@@ -7345,11 +8082,11 @@ li[data-row-exit='dust'] > * {
   font-weight: var(--weight-medium);
   color: var(--ink);
 }
-:is(.kettu-settings, .kettu-sd) .ui-sg-row .ui-as-menu {
+:is(.kettu-settings, .kettu-sd) :is(.ui-sg-row, .k-block) .ui-as-menu {
   min-width: 210px;
 }
 /* A choice that removes a safeguard keeps the select's red, focused too, as the menu opens on it. */
-:is(.kettu-settings, .kettu-sd) .ui-sg-row .ui-as-menu__item[data-danger] {
+:is(.kettu-settings, .kettu-sd) :is(.ui-sg-row, .k-block) .ui-as-menu__item[data-danger] {
   color: var(--danger);
 }
 :is(.kettu-settings, .kettu-sd) .k-input.ui-sg-input {
@@ -7959,6 +8696,16 @@ li[data-row-exit='dust'] > * {
   background: var(--onboarding-snow-tint);
   box-shadow: inset 0 0 0 0.5px var(--onboarding-snow-line);
 }
+.k-catalog-mark {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: var(--segment-track);
+  color: var(--text-secondary);
+}
 /* The hosted web client adds a third button, which wraps on a narrow page instead of overflowing. */
 :is(.kettu-settings, .kettu-sd) .k-account > .ui-sg-control {
   flex: 0 1 auto;
@@ -8476,6 +9223,92 @@ li[data-row-exit='dust'] > * {
   display: inline-grid;
   flex: none;
   color: var(--control-on);
+}
+
+/* Appearance: the pets for New session's composer, each at its real size. The picture has room for
+   bubbles and hats round the body, which hangs over the tile's edges. */
+:is(.kettu-settings, .kettu-sd) .k-pets {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(54px, 1fr));
+  gap: calc(6px * var(--spacing-scale));
+  margin: 0 4px 6px 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-pet {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: 5px 0 6px;
+  border-radius: calc(var(--radius) * 5 / 3);
+  cursor: pointer;
+}
+:is(.kettu-settings, .kettu-sd) button.k-pet:hover {
+  background: var(--hover);
+}
+:is(.kettu-settings, .kettu-sd) .k-pet[aria-pressed='true'] {
+  box-shadow: 0 0 0 2px var(--control-on);
+}
+:is(.kettu-settings, .kettu-sd) .k-pet__stage {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+}
+:is(.kettu-settings, .kettu-sd) .k-pet__stage[data-some] {
+  grid-template: 24px 24px / 24px 24px;
+}
+:is(.kettu-settings, .kettu-sd) .k-pet__stage > i {
+  margin: calc(-7 * var(--cell)) calc(-3 * var(--cell)) calc(-1 * var(--cell));
+  pointer-events: none;
+}
+:is(.kettu-settings, .kettu-sd) .k-pet > b {
+  font-size: calc(12px * var(--type-scale-small));
+  line-height: 16px;
+  font-weight: var(--weight-medium);
+  color: var(--muted);
+  white-space: nowrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-pet[aria-pressed='true'] > b {
+  color: var(--ink);
+}
+
+/* An agent's page: the icons to pick for it, and the tile that takes a picture */
+:is(.kettu-settings, .kettu-sd) .k-agent-icons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(6px * var(--spacing-scale));
+}
+:is(.kettu-settings, .kettu-sd) .k-agent-icon {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-1);
+  min-width: 76px;
+  padding: 8px 10px 6px;
+  border-radius: calc(var(--radius) * 5 / 3);
+  cursor: pointer;
+}
+:is(.kettu-settings, .kettu-sd) button.k-agent-icon:hover {
+  background: var(--hover);
+}
+:is(.kettu-settings, .kettu-sd) .k-agent-icon[aria-pressed='true'] {
+  box-shadow: 0 0 0 2px var(--control-on);
+}
+:is(.kettu-settings, .kettu-sd) .k-agent-icon__mark {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  color: var(--ink);
+}
+:is(.kettu-settings, .kettu-sd) .k-agent-icon > b {
+  font-size: calc(12px * var(--type-scale-small));
+  line-height: 16px;
+  font-weight: var(--weight-medium);
+  color: var(--muted);
+  white-space: nowrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-agent-icon[aria-pressed='true'] > b {
+  color: var(--ink);
 }
 
 /* Appearance: customizable tray / menu bar icon preview, 3x2 style tiles and tint picker */
@@ -11612,6 +12445,15 @@ body[data-composer-menu-open] .kettu-toasts {
 .ui-as-tray-link[data-tone='warn'] {
   color: var(--warning);
 }
+.ui-as-tray-link[data-existing-worktree] {
+  background: var(--control-on-tint);
+  color: var(--control-on);
+  font-weight: var(--weight-medium);
+}
+.ui-as-tray-link[data-existing-worktree]:is(:hover, [data-popup-open], [aria-expanded='true']) {
+  background: var(--control-on-tint);
+  color: var(--control-on);
+}
 .ui-as-tray-link[data-pending] {
   color: var(--composer-muted);
 }
@@ -13463,16 +14305,52 @@ button.kettu-ctx__part-row:focus-visible {
 .kettu-model-picker .ui-mdpc__pop {
   width: min(360px, calc(100vw - 32px));
 }
-/* On the Model Picker's button the leaving name gives way at once, so the button never widens to
-   hold both names and the name always matches the mark beside it. */
-.kettu-model-picker .ui-mdpc__trigger .ui-mdpc__swap-item[data-out] {
+/* Outgoing swap items yield at once on both the trigger and footer caption so the trigger never
+   widens to hold two labels and the footer never shows overlapping old/new caption text. */
+.kettu-model-picker .ui-mdpc__trigger .ui-mdpc__swap-item[data-out],
+.kettu-model-picker .ui-mdpc__caption .ui-mdpc__swap-item[data-out] {
   display: none;
+  opacity: 0;
+  pointer-events: none;
 }
-/* The Model Picker's last row keeps one line, ending in an ellipsis, so the menu never changes height. */
+/* Keep the footer caption constrained to one truncated line while keeping key hints separate. */
+.kettu-model-picker .ui-mdpc__foot {
+  min-width: 0;
+}
+.kettu-model-picker .ui-mdpc__caption {
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
+}
+.kettu-model-picker .ui-mdpc__caption .ui-mdpc__swap {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  overflow: hidden;
+}
 .kettu-model-picker .ui-mdpc__caption .ui-mdpc__swap-item {
   display: block;
+  min-width: 0;
+  overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.kettu-model-picker .ui-mdpc__keys {
+  flex: 0 0 auto;
+  flex-shrink: 0;
+}
+/* Safe static fallback for any outgoing swap item when reduced motion disables CSS animations. */
+@media (prefers-reduced-motion: reduce) {
+  .ui-mdpc.ui-mdpc .ui-mdpc__swap-item[data-out] {
+    display: none;
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+:root[data-reduce-motion='always'] .ui-mdpc.ui-mdpc .ui-mdpc__swap-item[data-out],
+:root[data-motion-none] .ui-mdpc.ui-mdpc .ui-mdpc__swap-item[data-out] {
+  display: none;
+  opacity: 0;
+  pointer-events: none;
 }
 /* The Model Picker's effort as one track with a sliding thumb, as the composer's segmented
    controls draw it. */
@@ -14156,9 +15034,9 @@ button.kettu-ctx__part-row:focus-visible {
   --ui-btnc-shadow: 0 0 0 0.5px var(--border-subtle), var(--elevation-card);
   --ui-btnc-shadow-hover: 0 0 0 0.5px var(--border-default), var(--elevation-card);
   --ui-btnc-wash: var(--bg-hover);
-  --ui-btnc-danger: var(--danger);
-  --ui-btnc-danger-bg: color-mix(in srgb, var(--danger) 8%, transparent);
-  --ui-btnc-danger-bg-hover: color-mix(in srgb, var(--danger) 12%, transparent);
+  --ui-btnc-danger: var(--button-danger-fg);
+  --ui-btnc-danger-bg: var(--button-danger-bg);
+  --ui-btnc-danger-bg-hover: var(--button-danger-hover-bg);
   --ui-btnc-focus: var(--focus-ring-color);
 }
 [data-installed-theme] .ui-ccc {
@@ -15220,6 +16098,13 @@ body[data-sidebar-sorting] .ui-as-chat-row .kettu-row-body,
 body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-row__sub) {
   mask-image: none !important;
 }
+body[data-sidebar-sorting] .ui-as-chat-row .kettu-row-body {
+  margin-right: 0 !important;
+}
+body[data-sidebar-sorting] .ui-as-chat-row .kettu-row-end:not([data-empty]) {
+  display: flex !important;
+  opacity: 1 !important;
+}
 body[data-sidebar-sorting] .kettu-glide-fill {
   opacity: 0 !important;
 }
@@ -15375,10 +16260,11 @@ body[data-sidebar-sorting]
 .kettu-pg-empty {
   display: flex;
   align-items: center;
-  height: 28px;
-  padding: 0 8px;
+  min-height: 28px;
+  padding: 5px 8px;
   border-radius: var(--radius-sm);
   font-size: var(--text-small);
+  line-height: 1.45;
   color: var(--faint);
 }
 .kettu-pg-empty[data-drop='into'] {
@@ -15546,6 +16432,88 @@ body[data-sidebar-sorting]
 /* This computer opens nothing, so its columns keep the room of the other rows' arrow. */
 :is(.kettu-settings, .kettu-sd) .k-load-self {
   padding-right: 22px;
+}
+
+/* Saved multi-host workspaces card in Settings > Computers. */
+:is(.kettu-settings, .kettu-sd) .k-ws-list {
+  display: flex;
+  flex-direction: column;
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-item + .k-ws-item {
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-tile {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius);
+  background: var(--control-on-tint);
+  color: var(--control-on);
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-members-toggle .ui-buttonc__label {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(4px * var(--spacing-scale));
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-members-toggle svg {
+  flex-shrink: 0;
+  transition: transform var(--duration-fast) var(--ease-standard);
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-members-toggle[data-open] svg {
+  transform: rotate(180deg);
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-members {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--spacing-scale));
+  padding: 2px 16px 12px 48px;
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-checklist {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2px * var(--spacing-scale));
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: var(--radius-card);
+  background: var(--bg-surface);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-default);
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-check-row {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+  min-height: 30px;
+  padding: 4px 8px;
+  border-radius: var(--radius);
+  font-size: var(--text-control);
+  color: var(--ink);
+  cursor: pointer;
+  user-select: none;
+  transition: background-color var(--duration-fast) ease;
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-check-row:hover {
+  background: var(--hover);
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-check-row[data-away] .k-ws-check-row__icon,
+:is(.kettu-settings, .kettu-sd) .k-ws-check-row[data-away] .k-ws-check-row__name {
+  opacity: 0.6;
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-check-row__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-ws-check-row__name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* A computer's page: the Load group's four tiles, and its battery beside Live. */
@@ -15973,6 +16941,25 @@ body[data-sidebar-sorting]
   padding: 8px 10px;
   font-size: calc(12.5px * var(--type-scale-small));
   color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-ar-proj__more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: 2px;
+  padding: 8px 10px;
+  border-top: var(--border-width) solid var(--border-subtle);
+  font-size: calc(12.5px * var(--type-scale-small));
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-ar-proj__more-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
 }
 
 :is(.kettu-settings, .kettu-sd) .k-ar-tb {
@@ -19601,4 +20588,321 @@ button.kettu-wf-node.is-selected {
 :root[data-reduce-motion='always'] .ui-atrc .ui-atrc__status {
   background: none;
   color: var(--ui-atrc-accent);
+}
+
+/* Inline @ agent & model assignment picker: permission mode row, side-docked mode menu, and confirm button. */
+.ui-mdpc .kettu-assign-mode-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: calc(var(--aui-radius-sm, 5px) + 1px);
+  color: var(--ui-mdpc-ink);
+  transition:
+    background-color 90ms ease-out,
+    color 150ms ease;
+}
+.kettu-agent-picker .kettu-assign-mode-row {
+  height: 30px;
+}
+.ui-mdpc .kettu-assign-mode-row:hover,
+.ui-mdpc .kettu-assign-mode-row[data-open],
+.ui-mdpc .kettu-assign-mode-row[aria-expanded='true'] {
+  background: var(--ui-mdpc-fill);
+}
+.ui-mdpc .kettu-assign-mode-row__icon {
+  color: var(--ui-mdpc-icon);
+  transition: color 150ms ease;
+}
+.ui-mdpc .kettu-assign-mode-row:hover .kettu-assign-mode-row__icon,
+.ui-mdpc .kettu-assign-mode-row[data-open] .kettu-assign-mode-row__icon {
+  color: var(--ui-mdpc-ink);
+}
+.ui-mdpc .kettu-assign-mode-row__icon--alert,
+.ui-mdpc .kettu-assign-mode-row:hover .kettu-assign-mode-row__icon--alert,
+.ui-mdpc .kettu-assign-mode-row[data-open] .kettu-assign-mode-row__icon--alert {
+  color: var(--danger);
+}
+.ui-mdpc .kettu-assign-mode-value {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 120px;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--ui-mdpc-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color 150ms ease;
+}
+.ui-mdpc .kettu-assign-mode-row:hover .kettu-assign-mode-value,
+.ui-mdpc .kettu-assign-mode-row[data-open] .kettu-assign-mode-value {
+  color: var(--ui-mdpc-ink);
+}
+.ui-mdpc .kettu-assign-mode-value[data-tone='alert'],
+.ui-mdpc .kettu-assign-mode-row:hover .kettu-assign-mode-value[data-tone='alert'],
+.ui-mdpc .kettu-assign-mode-row[data-open] .kettu-assign-mode-value[data-tone='alert'] {
+  color: var(--danger);
+}
+.ui-mdpc .kettu-assign-mode-chev {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  margin-left: -4px;
+  color: var(--ui-mdpc-icon);
+  transition:
+    color 150ms ease,
+    transform 150ms ease;
+}
+.ui-mdpc .kettu-assign-mode-row:hover .kettu-assign-mode-chev,
+.ui-mdpc .kettu-assign-mode-row[data-open] .kettu-assign-mode-chev {
+  color: var(--ui-mdpc-ink);
+}
+.ui-mdpc .kettu-assign-mode-row[data-side='left'] .kettu-assign-mode-chev {
+  transform: rotate(180deg);
+}
+.ui-mdpc .kettu-assign-confirm {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 6px;
+  background: var(--control-on-tint);
+  color: var(--control-on);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-fast) ease,
+    opacity var(--duration-fast) ease;
+}
+.ui-mdpc .kettu-assign-confirm:hover {
+  background: color-mix(in srgb, var(--control-on) 18%, transparent);
+}
+.kettu-assign-mode-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 224px;
+  width: max-content;
+  max-width: min(320px, calc(100vw - 32px));
+  padding: 4px;
+  border-radius: var(--aui-radius-lg, 10px);
+  background: var(--aui-overlay, var(--ui-mdpc-card, var(--bg-raised)));
+  color: var(--ui-mdpc-ink, var(--text-primary));
+  font-size: var(--text-menu, 13px);
+  line-height: var(--text-menu--line-height, 20px);
+  box-shadow: var(
+    --ui-mdpc-shadow-pop,
+    0 0 0 0.5px var(--border-default),
+    var(--elevation-popover)
+  );
+  -webkit-font-smoothing: antialiased;
+}
+.kettu-assign-mode-panel__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 8px 4px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ui-mdpc-muted, var(--text-tertiary));
+  white-space: nowrap;
+}
+.kettu-assign-mode-panel__title {
+  flex: none;
+}
+.kettu-assign-mode-panel__keys {
+  flex: none;
+  font-size: var(--text-caption, 11px);
+  color: var(--ui-mdpc-faint, var(--text-disabled));
+}
+.kettu-assign-mode-panel__list {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+.kettu-assign-mode-panel__fill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 0;
+  border-radius: calc(var(--aui-radius-sm, 5px) + 1px);
+  background: var(--ui-mdpc-fill, var(--bg-selected));
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform 190ms cubic-bezier(0.25, 1, 0.3, 1),
+    height 190ms cubic-bezier(0.25, 1, 0.3, 1),
+    opacity 160ms ease-out;
+}
+.kettu-assign-mode-panel__fill[data-glide='false'] {
+  transition: opacity 160ms ease-out;
+}
+.kettu-assign-mode-panel__item {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: calc(var(--spacing, 4px) * 2);
+  width: 100%;
+  min-height: var(--row-height, 32px);
+  padding: 4px 8px;
+  border: 0;
+  border-radius: calc(var(--aui-radius-sm, 5px) + 1px);
+  background: transparent;
+  font: inherit;
+  color: var(--ui-mdpc-ink, var(--text-primary));
+  text-align: left;
+  cursor: pointer;
+}
+.kettu-assign-mode-panel__item[data-checked] {
+  background: var(--ui-mdpc-wash, var(--bg-hover));
+}
+.kettu-assign-mode-panel__item[data-checked] .kettu-assign-mode-panel__name {
+  font-weight: var(--weight-medium, 500);
+  color: var(--ui-mdpc-strong, var(--text-primary));
+}
+.kettu-assign-mode-panel__item[data-checked] .kettu-assign-mode-panel__kbd,
+.kettu-assign-mode-panel__item:not([data-checked]) .kettu-assign-mode-panel__check {
+  display: none;
+}
+.kettu-assign-mode-panel__item:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+.kettu-assign-mode-panel__item[data-tone='alert']:not(:first-child) {
+  margin-block-start: calc(var(--spacing, 4px) * 2);
+}
+.kettu-assign-mode-panel__item[data-tone='alert']:not(:first-child)::before {
+  position: absolute;
+  inset: calc(var(--spacing, 4px) * -1) 4px auto;
+  height: var(--hairline, 0.5px);
+  background: var(--ui-mdpc-line, var(--border-subtle));
+  content: '';
+  pointer-events: none;
+}
+.kettu-assign-mode-panel__icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--ui-mdpc-icon, var(--icon-default));
+  transition: color 150ms ease;
+}
+.kettu-assign-mode-panel__item[data-active]:not([data-tone='alert']) .kettu-assign-mode-panel__icon,
+.kettu-assign-mode-panel__item[data-checked]:not([data-tone='alert'])
+  .kettu-assign-mode-panel__icon {
+  color: var(--ui-mdpc-ink, var(--text-primary));
+}
+.kettu-assign-mode-panel__text {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: baseline;
+  gap: calc(var(--spacing, 4px) * 1.5);
+  min-width: 0;
+}
+.kettu-assign-mode-panel__name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-menu, 13px);
+  font-weight: 400;
+  line-height: var(--text-menu--line-height, 20px);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.kettu-assign-mode-panel__note {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-small, 12px);
+  line-height: 16px;
+  color: var(--ui-mdpc-muted, var(--text-tertiary));
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.kettu-assign-mode-panel__item[data-tone='alert']
+  :is(.kettu-assign-mode-panel__icon, .kettu-assign-mode-panel__name) {
+  color: var(--danger);
+}
+.kettu-assign-mode-panel__kbd {
+  flex: none;
+  min-width: 16px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 11px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  color: var(--ui-mdpc-faint, var(--text-disabled));
+}
+.kettu-assign-mode-panel__check {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--ui-mdpc-ink, var(--text-primary));
+}
+.kettu-assign-mode-panel__foot {
+  width: 0;
+  min-width: 100%;
+  margin-top: 2px;
+  padding: 5px 8px 4px;
+  border-top: var(--hairline, 0.5px) solid var(--ui-mdpc-line, var(--border-subtle));
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ui-mdpc-muted, var(--text-tertiary));
+}
+.ui-mdpc .kettu-assign-mode-side {
+  position: absolute;
+  bottom: 0;
+  left: calc(100% + 6px);
+  z-index: 10;
+  animation: ui-mdpc-fly-in 200ms var(--ui-mdpc-ease) both;
+}
+.ui-mdpc .kettu-assign-mode-side[data-side='left'] {
+  left: auto;
+  right: calc(100% + 6px);
+  animation-name: ui-mdpc-fly-in-left;
+}
+.ui-mdpc .kettu-assign-mode-side::before {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -8px;
+  width: 8px;
+  content: '';
+}
+.ui-mdpc .kettu-assign-mode-side[data-side='left']::before {
+  right: -8px;
+  left: auto;
+}
+@media (pointer: coarse) {
+  .ui-mdpc .kettu-assign-mode-row {
+    height: 40px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kettu-assign-mode-panel__fill {
+    transition: opacity 120ms ease-out !important;
+  }
+  .ui-mdpc .kettu-assign-mode-side {
+    animation: none !important;
+  }
+}
+:root[data-reduce-motion='always'] .kettu-assign-mode-panel__fill {
+  transition: opacity 120ms ease-out !important;
+}
+:root[data-reduce-motion='always'] .ui-mdpc .kettu-assign-mode-side {
+  animation: none !important;
 }

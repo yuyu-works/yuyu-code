@@ -6,6 +6,7 @@ export type ProtectedSurfaceKind =
   | 'install'
   | 'publish'
   | 'plugin-consent'
+  | 'plugin-cost-consent'
   | 'confirm'
   | 'sign-in'
   | 'secret-entry'
@@ -57,6 +58,23 @@ export interface ClippedSlotGeometry {
   height: number
   clipPath: string
   visible: boolean
+}
+
+export interface ElevatedSlotSyncInput {
+  slotRect: RectBox
+  measuredHeight: number
+  lastSpacerHeight: string
+  /** Applies the updated CSS height to the flow spacer and returns the refreshed slot rect. */
+  applySpacerHeight: (heightPx: string) => RectBox
+  clips: readonly RectBox[]
+  viewport: { width: number; height: number }
+  occlusions?: readonly RectBox[]
+}
+
+export interface ElevatedSlotSyncResult {
+  spacerHeight: string
+  visibleRect: RectBox | null
+  geometry: ClippedSlotGeometry
 }
 
 function normalizedDirPrefix(pathname: string): string {
@@ -519,6 +537,62 @@ export function computeClippedViewportRect(
   }
 }
 
+/**
+ * Reconciles an elevated inline surface's flow spacer and clipped viewport geometry.
+ * Always writes measured spacer height changes before checking visibility and re-reads the slot
+ * rect afterward so shrinking a tall card while scrolled to the bottom clamps the scroller and
+ * brings the slot back into view instead of deadlocking on a stale off-screen rect with an
+ * oversized blank spacer.
+ */
+export function reconcileElevatedSlotGeometry({
+  slotRect,
+  measuredHeight,
+  lastSpacerHeight,
+  applySpacerHeight,
+  clips,
+  viewport,
+  occlusions = [],
+}: ElevatedSlotSyncInput): ElevatedSlotSyncResult {
+  let effectiveRect = slotRect
+  let spacerHeight = lastSpacerHeight
+  if (measuredHeight > 0) {
+    const nextSpacerHeight = `${measuredHeight}px`
+    if (lastSpacerHeight !== nextSpacerHeight) {
+      spacerHeight = nextSpacerHeight
+      effectiveRect = applySpacerHeight(nextSpacerHeight)
+    }
+  }
+  if (effectiveRect.width <= 0) {
+    return {
+      spacerHeight,
+      visibleRect: null,
+      geometry: {
+        left: effectiveRect.left,
+        top: effectiveRect.top,
+        width: effectiveRect.width,
+        height: effectiveRect.height,
+        clipPath: 'inset(100%)',
+        visible: false,
+      },
+    }
+  }
+  const height = measuredHeight > 0 ? measuredHeight : effectiveRect.height
+  const nextRect: RectBox =
+    height !== effectiveRect.height
+      ? {
+          left: effectiveRect.left,
+          top: effectiveRect.top,
+          right: effectiveRect.right,
+          bottom: effectiveRect.top + height,
+          width: effectiveRect.width,
+          height,
+        }
+      : effectiveRect
+  const visibleRect = resolveClippedVisibleRect(nextRect, clips, viewport, occlusions)
+  const geometry = computeClippedViewportRect(nextRect, clips, viewport, occlusions)
+  return { spacerHeight, visibleRect, geometry }
+}
+
 // Controlled Top Layer tiers enforce: Protected Modal > Modal > Toaster > Popover/Menu > ElevatedInlineSurface.
 export type TopLayerTier = 'elevated-inline' | 'popover' | 'toast' | 'modal' | 'protected-modal'
 
@@ -536,6 +610,19 @@ export interface TopLayerEntrySpec<T = unknown> {
   tier: TopLayerTier
   /** Owning modal entry id when an inline surface or popover belongs inside a modal dialog. */
   ownerId?: string | null
+  /** Moves an already-active entry to the front of its tier (e.g. reopen or replacement request). */
+  bringToFront?: boolean
+}
+
+export function shouldBringModalToFront(
+  open: boolean,
+  wasOpen: boolean,
+  activationKey: string | number | null | undefined,
+  prevActivationKey: string | number | null | undefined,
+): boolean {
+  if (!open) return false
+  if (!wasOpen) return true
+  return activationKey != null && activationKey !== prevActivationKey
 }
 
 interface ActiveTopLayerEntry<T> {
@@ -689,7 +776,8 @@ export function createTopLayerCoordinator<T>(adapter: TopLayerAdapter<T>): TopLa
           existing.handle !== spec.handle ||
           existing.tier !== spec.tier ||
           existing.ownerId !== ownerId
-        if (changed) {
+        const promoted = Boolean(spec.bringToFront) && existing.order !== nextOrder - 1
+        if (changed || promoted) {
           if (existing.handle !== spec.handle && adapter.isOpen(existing.handle)) {
             adapter.hide(existing.handle)
           }
@@ -699,7 +787,7 @@ export function createTopLayerCoordinator<T>(adapter: TopLayerAdapter<T>): TopLa
           existing.order = nextOrder++
         }
         reconcile()
-        if (changed) notify()
+        if (changed || promoted) notify()
         return
       }
       entries.set(spec.id, {

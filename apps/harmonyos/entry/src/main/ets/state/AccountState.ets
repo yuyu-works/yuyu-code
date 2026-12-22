@@ -9,6 +9,7 @@ import {
   AccountTransport, AccountViewState, ClientInfo, currentCryptoPrimitives,
   encodeBase64Url, utf8Encode, YUYU_CONTACT_EMAIL, YUYU_HOST, yuyuShownName, yuyuSiteUrl,
 } from '@yuyu/kit';
+import type { AccountInstanceConfig } from '@yuyu/kit';
 import { SecureAccountVault } from './AccountVault';
 import { loadAppearancePrefs } from './AppearancePrefs';
 import { getAppVersionName } from './AppVersion';
@@ -23,8 +24,47 @@ const ACCOUNT_LOG_TAG: string = 'YuyuAccount';
 export const SIGN_OUT_CANCEL_COLOR: string = '#666666';
 export const SIGN_OUT_CONFIRM_COLOR: string = '#D92D20';
 
+export type AccountOutboundContext = 'account_api' | 'account_revoke' | 'oidc_browser' | 'external_link';
+
+export interface AccountInstanceBinding {
+  scopeKey: string;
+  filesDir?: string;
+  config: AccountInstanceConfig;
+  isOutboundAllowed: (url: string, context: AccountOutboundContext) => boolean;
+  pinnedRequest?: (
+    path: string,
+    method: string,
+    headers: Record<string, string>,
+    body: string,
+  ) => Promise<AccountResponse>;
+}
+
+let activeAccountBinding: AccountInstanceBinding | null = null;
+let initializedAccountFilesDir: string = '';
+
 class HarmonyAccountTransport implements AccountTransport {
+  private readonly boundBinding: AccountInstanceBinding | null;
+
+  constructor(binding: AccountInstanceBinding | null = null) {
+    this.boundBinding = binding;
+  }
+
   async request(path: string, method: string, headers: Record<string, string>, body: string): Promise<AccountResponse> {
+    // Without a server of its own, a transport speaks to the official service only, if the active server lets it.
+    const binding = this.boundBinding;
+    const gate = binding !== null ? binding : activeAccountBinding;
+    const origin = binding !== null ? binding.config.origin : ACCOUNT_ORIGIN;
+    const context: AccountOutboundContext =
+      binding !== null && path === binding.config.revokePath ? 'account_revoke' : 'account_api';
+    if (gate !== null && !gate.isOutboundAllowed(origin + path, context)) {
+      throw new AccountError('policy_blocked');
+    }
+    if (binding !== null && binding.config.mode === 'self-hosted') {
+      if (binding.pinnedRequest === undefined) {
+        throw new AccountError('certificate_changed');
+      }
+      return await binding.pinnedRequest(path, method, headers, body);
+    }
     const request = http.createHttp();
     const options: http.HttpRequestOptions = {
       method: method === 'POST' ? http.RequestMethod.POST :
@@ -43,7 +83,7 @@ class HarmonyAccountTransport implements AccountTransport {
       options.extraData = body;
     }
     try {
-      const response = await request.request(ACCOUNT_ORIGIN + path, options);
+      const response = await request.request(origin + path, options);
       return { status: response.responseCode, body: response.result as string };
     } finally {
       request.destroy();
@@ -89,8 +129,58 @@ export const daemonRequests: DaemonRequests = new DaemonRequests(
   daemonRequestStore, new HarmonyAccountCrypto(), ACCOUNT_ORIGIN,
 );
 
+export function applyAccountInstanceBinding(binding: AccountInstanceBinding): void {
+  activeAccountBinding = binding;
+  if (initializedAccountFilesDir.length === 0 && binding.filesDir !== undefined && binding.filesDir.length > 0) {
+    initializedAccountFilesDir = binding.filesDir;
+  }
+  const scopedVault = new SecureAccountVault();
+  if (initializedAccountFilesDir.length > 0) {
+    scopedVault.initialize(initializedAccountFilesDir, binding.scopeKey);
+  }
+  const service = new AccountService(
+    new HarmonyAccountTransport(binding),
+    (): number => Date.now(),
+    binding.config,
+  );
+  accountSession.setLanguage(accountLanguage());
+  accountSession.reconfigure(service, scopedVault);
+}
+
+export function isActiveAccountSelfHosted(): boolean {
+  return activeAccountBinding !== null && activeAccountBinding.config.mode === 'self-hosted';
+}
+
+/**
+ * Revokes and expires an active self-hosted company session before switching to another server.
+ * Never alters official hosted sign-in state or vault.
+ */
+export function leaveActiveSelfHostedAccount(): void {
+  if (!isActiveAccountSelfHosted()) {
+    return;
+  }
+  void accountSession.expireAndRevokeSelfHostedOnLeave().catch((): void => {});
+}
+
 export function initializeAccount(filesDir: string): void {
+  const alreadyBoundSameDir = initializedAccountFilesDir === filesDir && activeAccountBinding !== null;
+  initializedAccountFilesDir = filesDir;
   daemonRequestStore.initialize(filesDir);
+  if (activeAccountBinding !== null) {
+    if (alreadyBoundSameDir) {
+      return;
+    }
+    const scopedVault = new SecureAccountVault();
+    scopedVault.initialize(filesDir, activeAccountBinding.scopeKey);
+    const service = new AccountService(
+      new HarmonyAccountTransport(activeAccountBinding),
+      (): number => Date.now(),
+      activeAccountBinding.config,
+    );
+    accountSession.setLanguage(accountLanguage());
+    accountSession.reconfigure(service, scopedVault);
+    return;
+  }
   accountVault.initialize(filesDir);
   accountSession.setLanguage(accountLanguage());
   accountSession.initialize();
@@ -103,6 +193,12 @@ function accountLanguage(): string {
 }
 
 export async function refreshAccount(language: string = accountLanguage()): Promise<void> {
+  if (activeAccountBinding !== null) {
+    const url = activeAccountBinding.config.origin + activeAccountBinding.config.mePath;
+    if (!activeAccountBinding.isOutboundAllowed(url, 'account_api')) {
+      return;
+    }
+  }
   accountSession.setLanguage(language);
   await accountSession.check();
 }
@@ -115,6 +211,9 @@ export async function signInAccount(context: common.Context | undefined, languag
     version: getAppVersionName(),
   };
   await accountSession.signIn(client, async (url: string): Promise<void> => {
+    if (activeAccountBinding !== null && !activeAccountBinding.isOutboundAllowed(url, 'oidc_browser')) {
+      throw new AccountError('policy_blocked');
+    }
     if (context === undefined) {
       throw new AccountError('browser');
     }
@@ -198,9 +297,15 @@ export async function confirmAccountSignOut(
   cancelColor: string = SIGN_OUT_CANCEL_COLOR,
   confirmColor: string = SIGN_OUT_CONFIRM_COLOR,
 ): Promise<boolean> {
-  const title = zh ? '退出鱼鱼 Code 登录？' : 'Sign out of Yuyu Code?';
-  const message = zh ? '通过中继连接的电脑会保留，重新登录后可再次连接。' :
-    'Computers reached through the relay stay on this device and connect again once you sign in.';
+  const selfHosted = isActiveAccountSelfHosted();
+  const title = selfHosted
+    ? (zh ? '退出公司服务器登录？' : 'Sign out of company server?')
+    : (zh ? '退出鱼鱼 Code 登录？' : 'Sign out of Yuyu Code?');
+  const message = selfHosted
+    ? (zh ? '本机登录状态会被清除，已配对的电脑会保留，重新登录后可再次连接。'
+      : 'Your local sign-in will be cleared. Paired computers stay saved and reconnect once you sign in again.')
+    : (zh ? '通过中继连接的电脑会保留，重新登录后可再次连接。'
+      : 'Computers reached through the relay stay on this device and connect again once you sign in.');
   const cancelText = zh ? '取消' : 'Cancel';
   const confirmText = zh ? '退出登录' : 'Sign out';
   const resolvedCancelColor = normalizeDialogColor(cancelColor, SIGN_OUT_CANCEL_COLOR);
@@ -241,22 +346,29 @@ export async function confirmAccountSignOut(
   });
 }
 
-export async function openAccountDevices(context: common.Context | undefined, zh: boolean): Promise<void> {
+/** Opens a page of the official account, unless the server in use, or the lack of one, rules that out. */
+async function openOfficialAccountPage(context: common.Context | undefined, url: string): Promise<void> {
+  if (isActiveAccountSelfHosted() ||
+    (activeAccountBinding !== null && !activeAccountBinding.isOutboundAllowed(url, 'external_link'))) {
+    throw new AccountError('policy_blocked');
+  }
   if (context === undefined) {
     throw new AccountError('browser');
   }
-  await (context as common.UIAbilityContext).openLink(yuyuSiteUrl('/account/devices/', zh));
+  await (context as common.UIAbilityContext).openLink(url);
+}
+
+export async function openAccountDevices(context: common.Context | undefined, zh: boolean): Promise<void> {
+  await openOfficialAccountPage(context, yuyuSiteUrl('/account/devices/', zh));
 }
 
 export async function openAccountManage(context: common.Context | undefined, zh: boolean): Promise<void> {
-  if (context === undefined) {
-    throw new AccountError('browser');
-  }
-  await (context as common.UIAbilityContext).openLink(yuyuSiteUrl('/account/', zh));
+  await openOfficialAccountPage(context, yuyuSiteUrl('/account/', zh));
 }
 
 export function accountMessage(state: AccountViewState, zh: boolean): string {
   const brand = yuyuShownName(zh);
+  const selfHosted = state.mode === 'self-hosted' || isActiveAccountSelfHosted();
   switch (state.error) {
     case 'storage':
       return zh ? '无法安全保存登录信息。请重试或清除本机登录信息。' : 'Could not save sign-in securely. Retry or clear saved sign-in.';
@@ -264,22 +376,49 @@ export function accountMessage(state: AccountViewState, zh: boolean): string {
       return zh ? '无法连接账号服务，请检查网络后重试。' : 'Could not reach the account service. Check your connection and retry.';
     case 'browser':
       return zh ? '无法打开登录网页，请重试。' : 'Could not open the sign-in page. Please retry.';
+    case 'client_upgrade_required':
+      return zh ? '当前应用版本过低，请更新到服务器要求的版本后再登录。'
+        : 'This app version is too old for this server. Update to the required version first.';
+    case 'certificate_changed':
+      return zh ? '服务器证书已变化，已暂停请求。请先重新核对证书。'
+        : 'The server certificate changed. Requests are paused until you verify the new certificate.';
+    case 'policy_blocked':
+      return zh ? '公司设置限制了这项操作。' : 'This action is restricted by your company’s settings.';
+    case 'instance_mismatch':
+      return zh ? '这个地址对应的服务器变了，已取消本次登录。'
+        : 'This address now points to a different server. Sign-in was cancelled.';
     case 'device_limit':
+      if (selfHosted) {
+        return zh ? '已达到设备数量上限，请联系公司 IT 管理员。' : 'Device limit reached. Contact your IT administrator.';
+      }
       return zh ? `已达到设备数量上限，请在 ${YUYU_HOST} 账号页面移除旧设备。` : `Device limit reached. Remove an old device on your ${YUYU_HOST} account page.`;
+    case 'group_not_allowed':
+      return zh ? '你的公司账号还没开通访问权限，请联系公司 IT。'
+        : 'Your company account does not have access yet. Contact your IT administrator.';
+    case 'provider_failed':
+      return zh ? '公司登录服务未能完成验证，请稍后重试或联系公司 IT。'
+        : 'Your company sign-in service could not complete sign-in. Retry later or contact IT.';
     case 'account_disabled':
+      if (selfHosted) {
+        return zh ? '此公司账号已停用，请联系公司 IT 管理员。' : 'This company account has been disabled. Contact your IT administrator.';
+      }
       return zh ? `此账号已停用，请联系 ${YUYU_CONTACT_EMAIL}。` : `This account has been disabled. Contact ${YUYU_CONTACT_EMAIL}.`;
     case 'expired':
     case 'invalid_token':
       return zh ? '登录已失效，请重新登录。' : 'Your sign-in has ended. Please sign in again.';
     case 'invalid_grant':
-      if (state.reason === 'signed_out_from_account_page') {
+      if (!selfHosted && state.reason === 'signed_out_from_account_page') {
         return zh ? `此设备已在${brand} 网站上退出登录。` : `This device was signed out on the ${brand} website.`;
       }
-      if (state.reason === 'signed_out_by_admin') {
+      if (!selfHosted && state.reason === 'signed_out_by_admin') {
         return zh ? `${brand} 支持团队已结束此设备的登录。` : `The ${brand} support team ended the sign-in on this device.`;
       }
       return zh ? '登录已失效，请重新登录。' : 'Your sign-in has ended. Please sign in again.';
     case 'revocation':
+      if (selfHosted) {
+        return zh ? '本机已退出。服务端撤销失败，请联系公司 IT 或稍后重试。'
+          : 'Signed out locally. Remote revocation failed. Contact your IT administrator or retry later.';
+      }
       return zh ? `本机已退出。服务端撤销失败，可在 ${YUYU_HOST} 设备页面移除此设备。` : `Signed out locally. Remote revocation failed. Remove this device on ${YUYU_HOST}.`;
     case 'service':
       return zh ? '账号服务未能完成请求，请重试。' : 'The account service could not complete the request. Please retry.';

@@ -3,6 +3,8 @@ export interface ContextBreakdown {
   model: string | null
   used: number
   size: number
+  /** Auto-compact threshold in tokens when configured strictly below `size`. */
+  autoCompactWindow?: number
   /** In the report's order, free space and the autocompact buffer included. */
   categories: { name: string; tokens: number; share: number | null }[]
   lists: ContextList[]
@@ -24,7 +26,11 @@ export interface ContextEstimates {
   mcpServers: ContextDefinitionEstimate[] | null
 }
 
-/** The last successful snapshot and the state of its refresh, shared with every viewer. */
+/**
+ * The last successful snapshot and the state of its refresh, shared with every viewer. It is sent
+ * when it changes: its breakdown's `observedAt` is that of the read that first found it, and the
+ * reads a running turn is followed with do not set `loading`.
+ */
 export interface ContextReport {
   key: string
   breakdown: ContextBreakdown | null

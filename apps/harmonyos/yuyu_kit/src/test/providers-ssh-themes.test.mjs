@@ -37,8 +37,6 @@ import {
   sshServerEndpoint,
   supportsModelProviders,
   trustableSshHostKeyEntries,
-  SYNC_CORE_DOMAIN_KEYS,
-  SYNC_OPTIONAL_DOMAIN_KEYS,
   syncActiveHandoff,
   syncFullCommandLine,
   syncPendingApprovals,
@@ -96,7 +94,6 @@ import {
 import {
   isSyncRpcRestrictedError,
   parseHostConfigSyncState,
-  resolveCloudSyncGateItems,
 } from '../../../entry/src/main/ets/state/RemoteFilesSyncProtocol.ts';
 
 test('Model Providers parsers, formatters, RPC wrappers, and one-way agent reverse lookup', async () => {
@@ -106,27 +103,29 @@ test('Model Providers parsers, formatters, RPC wrappers, and one-way agent rever
         id: 'prov-1',
         name: 'Anthropic Direct',
         presetId: 'anthropic',
-        category: 'builtin',
-        enabled: true,
-        apiKeySet: true,
-        keyHint: 'sk-ant-•••9a',
+        kind: 'preset',
+        isLocal: false,
+        key: { set: true, last4: '789a' },
         endpoints: {
           anthropic: 'https://api.anthropic.com',
-          openai_responses: 'https://api.example.com/v1/responses',
+          responses: 'https://api.example.com/v1/responses',
         },
-        balance: { remaining: 24.5, currency: 'USD' },
+        balance: { total: 24.5, limit: 100, currency: 'USD', fetchedAt: 1700000000000, error: null },
         models: [
           {
             id: 'claude-sonnet-4-6',
             name: 'Claude Sonnet 4.6',
             enabled: true,
             contextWindow: 200000,
-            pricing: { input: 3, output: 15, currency: 'USD' },
+            price: { currency: 'USD', input: 3, output: 15 },
+            source: 'preset',
           },
           {
             id: 'claude-haiku-4-5',
             enabled: false,
             contextWindow: 1000000,
+            price: null,
+            source: 'custom',
           },
         ],
       },
@@ -135,6 +134,8 @@ test('Model Providers parsers, formatters, RPC wrappers, and one-way agent rever
 
   assert.equal(providers.length, 1);
   assert.equal(providers[0].hasKey, true);
+  assert.equal(providers[0].keyHint, '••••789a');
+  assert.equal(providers[0].balance?.updatedAt, 1700000000000);
   assert.equal(providers[0].endpoints.anthropic, 'https://api.anthropic.com');
   assert.equal(providers[0].endpoints.openaiResponses, 'https://api.example.com/v1/responses');
   assert.equal(providerEnabledModelCount(providers[0]), 1);
@@ -152,32 +153,41 @@ test('Model Providers parsers, formatters, RPC wrappers, and one-way agent rever
   });
   assert.equal(presets[0].endpoints.openaiChat, 'https://openrouter.ai/api/v1');
 
+  const found = {
+    id: 'disc-1', agentId: 'codex', harnessId: 'codex', sourceFile: '~/.codex/config.toml', sourceFileName: 'config.toml',
+    protocol: 'responses', baseUrl: 'https://relay.example.com/v1', hostLabel: 'relay.example.com', keyFound: true,
+    keyLast4: 'wxyz', model: null, matchedPresetId: null, matchedPresetName: null, matchedProviderId: null, matchedProviderName: null,
+  };
   const discovered = parseDiscoveredConfigProviders([
-    { id: 'disc-1', name: 'DeepSeek', source: '~/.codex/config.toml', hasKey: true, models: ['deepseek-reasoner'] },
+    found,
+    { ...found, agentId: 'opencode', matchedPresetName: 'DeepSeek', matchedProviderId: 'prov-1' },
   ]);
-  assert.equal(discovered.length, 1);
-  assert.equal(discovered[0].source, '~/.codex/config.toml');
+  assert.deepEqual(discovered.map((d) => [d.agentId, d.name, d.source, d.hasKey, d.keyHint, d.alreadyImported]), [
+    ['codex', 'relay.example.com', '~/.codex/config.toml', true, '••••wxyz', false],
+    ['opencode', 'DeepSeek', '~/.codex/config.toml', true, '••••wxyz', true],
+  ]);
 
-  const testRes = parseProviderTestResult({ ok: true, latencyMs: 128, model: 'claude-sonnet-4-6' });
-  assert.equal(testRes.ok, true);
-  assert.equal(testRes.latencyMs, 128);
+  const testRes = parseProviderTestResult({ outcome: 'auth_error', latencyMs: 128, message: 'The key was refused.', httpStatus: 401 });
+  assert.deepEqual(testRes, { ok: false, latencyMs: 128, error: 'The key was refused.', statusCode: 401 });
 
   const syncRes = parseProviderSyncModelsResult({
-    added: [{ id: 'gpt-5.2', enabled: true }],
-    removed: ['gpt-4-legacy'],
-    unchangedCount: 4,
+    providerId: 'prov-1',
+    upstreamCount: 5,
+    added: [{ id: 'gpt-5.2' }],
+    missing: ['gpt-4-legacy'],
+    unchanged: ['a', 'b', 'c', 'd'],
   });
   assert.equal(syncRes.added.length, 1);
-  assert.deepEqual(syncRes.removed, ['gpt-4-legacy']);
+  assert.deepEqual(syncRes.missing, ['gpt-4-legacy']);
   assert.equal(syncRes.unchangedCount, 4);
 
   const calls = [];
   const rpc = async (method, params) => {
     calls.push({ method, params });
-    if (method === 'providers.list') return { providers: [{ id: 'p1', name: 'P1', enabled: true, models: [] }] };
-    if (method === 'providers.create') return { provider: { id: 'p2', name: 'Custom', enabled: true, models: [] } };
-    if (method === 'providers.test') return { ok: true, latencyMs: 85 };
-    if (method === 'providers.applyModelSync') return { provider: { id: 'p1', name: 'P1', enabled: true, models: [{ id: 'm1', enabled: true }] } };
+    if (method === 'providers.list') return { providers: [{ id: 'p1', name: 'P1', models: [] }] };
+    if (method === 'providers.create') return { provider: { id: 'p2', name: 'Custom', models: [] } };
+    if (method === 'providers.test') return { outcome: 'ok', latencyMs: 85, message: null, httpStatus: 200 };
+    if (method === 'providers.applyModelSync') return { provider: { id: 'p1', name: 'P1', models: [{ id: 'm1', enabled: true }] } };
     if (method === 'agentProviders.listAll') {
       return {
         agents: {
@@ -197,9 +207,11 @@ test('Model Providers parsers, formatters, RPC wrappers, and one-way agent rever
     models: [{ id: 'm1', enabled: true }],
   });
   assert.equal(created?.id, 'p2');
+  assert.deepEqual(calls.at(-1).params.endpoints, { responses: 'https://api.custom.dev/v1/responses' });
   const tested = await testModelProvider(rpc, 'p1', 'm1');
+  assert.deepEqual(calls.at(-1).params, { providerId: 'p1', modelId: 'm1' });
   assert.equal(tested.ok, true);
-  await applyModelProviderSync(rpc, 'p1', ['m1'], ['old-m']);
+  await applyModelProviderSync(rpc, 'p1', [{ id: 'm1', enabled: true }], ['old-m']);
 
   const bindings = await listAgentProviderBindings(rpc);
   const used = agentsUsingProvider('prov-1', bindings);
@@ -497,62 +509,25 @@ test('Dynamic Themes CSS color parser (#hex, rgb, hsl, oklch, oklab), fallback i
   assert.equal(added.ok, true);
 });
 
-test('Cloud Sync dual-format sync.status parsing (13 domains including Memory, SAS handoff, executable gate)', async () => {
-  assert.equal(SYNC_CORE_DOMAIN_KEYS.length, 10);
-  assert.equal(SYNC_OPTIONAL_DOMAIN_KEYS.length, 3);
-  assert.ok(SYNC_CORE_DOMAIN_KEYS.includes('memory'));
-
+test('Cloud Sync counts what waits for the user and shows the command an approval would run', () => {
+  const approval = {
+    id: 'g1', domain: 'mcp', itemId: 'server:github', summary: 'Local stdio MCP "github"', status: 'pending',
+    command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'], sourceDevice: 'MacBook Pro',
+  };
+  const handoff = { requestId: 'h1', direction: 'incoming', peerDeviceName: 'Studio Mac', sasCode: '482 910', status: 'pending' };
   const state = parseHostConfigSyncState({
-    status: 'synced',
-    enabled: true,
-    keyInitialized: true,
-    keyFingerprint: 'kt-9a8b7c6d',
-    backendId: 'kettu-cloud',
-    lastSyncAt: 1700001000000,
-    usedBytes: 512000,
-    quotaBytes: 52428800,
-    vaultGeneration: 14,
-    objectCount: 88,
-    coreDomains: [
-      { key: 'settings', enabled: true },
-      { key: 'memory', enabled: true },
-    ],
-    optionalDomains: [
-      { key: 'sshVault', enabled: true },
-    ],
-    pendingGateItems: [
-      { id: 'g1', domain: 'mcp', name: 'github-mcp', command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'], sourceDevice: 'MacBook Pro' },
-    ],
-    conflicts: [
-      { id: 'cf1', domain: 'settings', path: 'settings.json' },
-    ],
-    pendingHandoff: {
-      id: 'h1',
-      fromDeviceId: 'dev-2',
-      fromDeviceName: 'Studio Mac',
-      sasCode: '482910',
-      requestedAt: 1700001100000,
-      status: 'pending',
-    },
+    pendingApprovals: [approval, { ...approval, id: 'g2', status: 'approved' }],
+    conflicts: [{ id: 'cf1', domain: 'settings', itemId: 'general', title: 'general' }],
+    handoff,
   });
-
-  assert.equal(state.hasKey, true);
-  assert.equal(state.backend, 'kettu-cloud');
-  assert.ok(state.domains.includes('memory'));
-  assert.ok(state.domains.includes('sshVault'));
-  assert.equal(syncPendingApprovals(state).length, 1);
-  assert.equal(syncFullCommandLine(syncPendingApprovals(state)[0]), 'npx -y @modelcontextprotocol/server-github');
-  assert.equal(syncActiveHandoff(state)?.sasCode, '482910');
   assert.equal(syncPendingAttentionCount(state), 3);
+  assert.equal(syncFullCommandLine(syncPendingApprovals(state)[0]), 'npx -y @modelcontextprotocol/server-github');
+  assert.equal(syncActiveHandoff(state)?.sasCode, '482 910');
+  const answered = parseHostConfigSyncState({ handoff: { ...handoff, status: 'completed' } });
+  assert.equal(syncPendingAttentionCount(answered), 0);
+
   assert.equal(isSyncRpcRestrictedError('Method not supported: local only'), true);
   assert.equal(isSyncRpcRestrictedError('network timeout'), false);
-
-  let calledMethod = '';
-  await resolveCloudSyncGateItems(async (method) => {
-    calledMethod = method;
-    return { status: 'synced', enabled: true, keyInitialized: true };
-  }, ['g1'], []);
-  assert.equal(calledMethod, 'sync.resolveGateItems');
 });
 
 test('Owner-editable Remote Access D2 disconnect guard, HostSettings round-trip, and HostLoad 5m/15m/1h windows', () => {
@@ -588,20 +563,23 @@ test('Owner-editable Remote Access D2 disconnect guard, HostSettings round-trip,
   // Owner-editable HostSettings parse & encode
   const parsedSettings = parseHostSettings({
     general: { defaultAgent: 'claude', sessionTitles: false },
-    remote: { enabled: true, relay: true, direct: true, directPort: 9443, terminal: false, preventSleep: true, discoverable: false },
+    remote: {
+      enabled: true, relay: true, direct: { enabled: true, web: false, port: 9443, addresses: [] },
+      terminal: false, preventSleep: 'always', discoverable: false,
+    },
   });
   assert.equal(parsedSettings?.general.sessionTitles, false);
   assert.equal(parsedSettings?.remote.terminal, false);
-  assert.equal(parsedSettings?.remote.preventSleep, true);
+  assert.equal(parsedSettings?.remote.preventSleep, 'always');
   assert.equal(parsedSettings?.remote.directPort, 9443);
 
   const patch = encodeHostSettingsPatch({
     general: { sessionTitles: true, defaultAgent: 'codex' },
-    remote: { terminal: true, preventSleep: false, directPort: 8888, discoverable: true },
+    remote: { terminal: true, directPort: 8888, discoverable: true },
   });
   assert.deepEqual(patch, {
     general: { defaultAgent: 'codex', sessionTitles: true },
-    remote: { terminal: true, preventSleep: false, discoverable: true, directPort: 8888 },
+    remote: { terminal: true, discoverable: true, direct: { port: 8888 } },
   });
 
   // HostLoad 5m / 15m / 1h rolling window filtering
@@ -730,8 +708,7 @@ test('Agent provider routing, defaultProviderViewFor fallback, and officialDisab
     {
       id: 'prov-anthropic',
       name: 'Anthropic Direct',
-      enabled: true,
-      hasKey: true,
+      key: { set: true, last4: '789a' },
       endpoints: { anthropic: 'https://api.anthropic.com' },
       models: [
         { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', enabled: true },
@@ -741,18 +718,9 @@ test('Agent provider routing, defaultProviderViewFor fallback, and officialDisab
     {
       id: 'prov-chat-only',
       name: 'Chat Gateway',
-      enabled: true,
-      hasKey: true,
+      key: { set: true, last4: '789a' },
       endpoints: { chat: 'https://gateway.example.com/v1' },
       models: [{ id: 'deepseek-r2', name: 'DeepSeek R2', enabled: true }],
-    },
-    {
-      id: 'prov-disabled',
-      name: 'Disabled Provider',
-      enabled: false,
-      hasKey: true,
-      endpoints: { anthropic: 'https://disabled.example.com' },
-      models: [{ id: 'claude-haiku-4-5', enabled: true }],
     },
   ]);
 
@@ -782,10 +750,10 @@ test('Agent provider routing, defaultProviderViewFor fallback, and officialDisab
   });
   assert.equal(decodeProviderModelChoice('claude-sonnet-4-6'), null);
 
-  // boundProvidersFor skips disabled providers and unroutable bindings.
+  // boundProvidersFor skips removed providers and unroutable bindings.
   const cfgOfficialDisabled = {
     bindings: [
-      { providerId: 'prov-disabled', mainModel: 'claude-haiku-4-5' },
+      { providerId: 'prov-removed', mainModel: 'claude-haiku-4-5' },
       { providerId: 'prov-chat-only', convert: false },
       { providerId: 'prov-anthropic' },
     ],
@@ -818,7 +786,7 @@ test('Agent provider routing, defaultProviderViewFor fallback, and officialDisab
   // When officialDisabled is true and no usable bound providers exist, returns null (empty sources state).
   const noUsable = defaultProviderViewFor(
     'claude-code',
-    { bindings: [{ providerId: 'prov-disabled' }], officialDisabled: true },
+    { bindings: [{ providerId: 'prov-removed' }], officialDisabled: true },
     providers,
   );
   assert.equal(noUsable, null);
@@ -1072,7 +1040,6 @@ test('Model provider preset picker keeps category = local presets separate from 
       kind: 'preset',
       presetId: 'ollama',
       isLocal: true,
-      enabled: true,
       endpoints: { chat: 'http://127.0.0.1:11434/v1' },
       models: [],
     },

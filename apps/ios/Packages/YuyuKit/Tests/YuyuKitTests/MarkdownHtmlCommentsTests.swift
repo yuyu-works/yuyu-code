@@ -200,17 +200,38 @@ struct MarkdownHtmlCommentsTests {
   }
 
   @Test func stripsPathologicalUnclosedDelimitersInLinearTime() {
-    let unclosedBlocks = String(repeating: "<!-- unclosed\n", count: 8_000)
-    let alternating = String(repeating: "line\n<!-- x -->\n", count: 5_000)
-    let badTicks = String(repeating: "` `` ``` ", count: 5_000) + "<!-- hidden -->"
+    let unclosedBlocks = { (count: Int) in String(repeating: "<!-- unclosed\n", count: count) }
+    let alternating = { (count: Int) in String(repeating: "line\n<!-- x -->\n", count: count) }
+    let badTicks = { (count: Int) in String(repeating: "` `` ``` ", count: count) + "<!-- hidden -->" }
 
-    let start = CFAbsoluteTimeGetCurrent()
-    #expect(MarkdownHtmlComments.strip(unclosedBlocks) == unclosedBlocks)
-    let strippedAlt = MarkdownHtmlComments.strip(alternating)
-    #expect(!strippedAlt.contains("<!--"))
-    let strippedTicks = MarkdownHtmlComments.strip(badTicks)
-    #expect(!strippedTicks.contains("<!-- hidden -->"))
-    let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000
-    #expect(elapsedMs < 200)
+    #expect(MarkdownHtmlComments.strip(unclosedBlocks(2_000)) == unclosedBlocks(2_000))
+    #expect(!MarkdownHtmlComments.strip(alternating(2_000)).contains("<!--"))
+    #expect(!MarkdownHtmlComments.strip(badTicks(2_000)).contains("<!-- hidden -->"))
+
+    #expect(Self.growth(of: unclosedBlocks) < 3)
+    #expect(Self.growth(of: alternating) < 3)
+    #expect(Self.growth(of: badTicks) < 3)
+  }
+
+  /// What one long text costs against eight an eighth as long: about 1 when the time grows with the length, and
+  /// about 8 when it grows with its square. Each side is its CPU time in the quickest of five runs, so other work
+  /// on the machine does not count.
+  private static func growth(of sample: (Int) -> String) -> Double {
+    func cost(_ texts: [String]) -> UInt64 {
+      let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+      for text in texts {
+        _ = MarkdownHtmlComments.strip(text)
+      }
+      return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start
+    }
+    let whole = [sample(2_000)]
+    let parts = Array(repeating: sample(250), count: 8)
+    var wholeCost = UInt64.max
+    var partsCost = UInt64.max
+    for _ in 0..<5 {
+      wholeCost = min(wholeCost, cost(whole))
+      partsCost = min(partsCost, cost(parts))
+    }
+    return Double(wholeCost) / Double(partsCost)
   }
 }

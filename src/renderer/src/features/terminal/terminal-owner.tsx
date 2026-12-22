@@ -138,7 +138,7 @@ export function TerminalControl({
   const bubble = useHeldBubble()
   const { held, clear: clearBubble } = bubble
   const holds = control?.kind === 'agent'
-  const blocksInput = holds || readOnly
+  const blocksInput = (holds && terminal.waiting !== 'password') || readOnly
 
   useEffect(() => {
     if (!blocksInput) clearBubble()
@@ -181,7 +181,7 @@ export function TerminalControl({
             <SurfacePill
               key="pill"
               control={control}
-              agent={agent}
+              mark={agent && <AgentMark agent={agent.id} size={14} dot={agent.dot} />}
               agentName={agentName}
               scope={t('scope.terminal')}
               nudge={bubble.nudge}

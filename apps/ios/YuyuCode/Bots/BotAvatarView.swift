@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import YuyuKit
 
-/// A vector preset, monogram or uploaded photo, with status and privacy badges.
+/// A vector preset, monogram, uploaded photo or avatar pack picture, with status and privacy badges.
 struct BotAvatarView: View {
   let avatar: BotAvatar
   var size: CGFloat = 44
@@ -21,8 +21,22 @@ struct BotAvatarView: View {
   var showStatusDot: Bool = true
   /// 安静模式（如头像选择宫格中仅静态展示，不循环播放动画）。
   var quiet: Bool = false
+  /// Surface governing motion restraint: list rows play one quiet cycle per state change with no
+  /// ambient fidgets or bursts; hero headers play full loops, ambient fidgets, and bursts.
+  var surface: BotFigureSurface = .list
+  /// Enables tap, triple-tap, and hold reactions on standalone hero avatars with no conflicting tap action.
+  var interactive: Bool = false
+  /// Incrementing trigger forwarded from an enclosing header's VoiceOver "Poke" action.
+  var pokeTrigger: Int = 0
+  /// Keeps decorative avatars hidden from VoiceOver; standalone preview surfaces opt out to attach
+  /// their own labeled accessibility element and custom actions.
+  var accessibilityHidden: Bool = true
 
   @Environment(\.displayScale) private var displayScale
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.scenePhase) private var scenePhase
+  @State private var particleStore = BotFigureParticleStore()
+  @State private var isInViewport = true
 
   private var cornerRadius: CGFloat { size * 0.265 }
 
@@ -38,6 +52,15 @@ struct BotAvatarView: View {
           shape.strokeBorder(Palette.line, lineWidth: 0.5)
         }
     }
+    .overlay {
+      if !reduceMotion, scenePhase == .active, isInViewport, !particleStore.particles.isEmpty {
+        BotFigureParticlesView(
+          particles: particleStore.particles,
+          size: size,
+          paused: reduceMotion || scenePhase != .active || !isInViewport
+        )
+      }
+    }
     .overlay(alignment: .bottomTrailing) {
       if showStatusDot {
         statusOverlay
@@ -48,11 +71,24 @@ struct BotAvatarView: View {
         privateLockBadge
       }
     }
-    .accessibilityHidden(true)
+    .onChange(of: reduceMotion) { _, reduced in
+      if reduced { particleStore.clear() }
+    }
+    .onChange(of: scenePhase) { _, phase in
+      if phase != .active { particleStore.clear() }
+    }
+    .onScrollVisibilityChange(threshold: 0.01) { visible in
+      isInViewport = visible
+      if !visible { particleStore.clear() }
+    }
+    .onDisappear {
+      particleStore.clear()
+    }
+    .accessibilityHidden(accessibilityHidden)
   }
 
-  private var imageKey: AvatarKey? {
-    guard case .image(let file, _) = avatar, let host, let botId, !file.isEmpty else { return nil }
+  private func assetKey(_ file: String?) -> AvatarKey? {
+    guard let host, let botId, let file, !file.isEmpty else { return nil }
     let version = AvatarKey.botVersion(updatedAt: host.bot(botId)?.updatedAt)
     return .bot(hostId: host.id, botId: botId, file: file, version: version)
   }
@@ -70,7 +106,17 @@ struct BotAvatarView: View {
           size: size,
           status: offline ? nil : status,
           unread: unread,
-          quiet: quiet || offline
+          botId: botId,
+          surface: offline || quiet ? .still : surface,
+          interactive: interactive && !offline && !quiet,
+          quiet: quiet || offline,
+          pokeTrigger: pokeTrigger,
+          onEmitParticles: { kind in
+            particleStore.emit(kind, size: size)
+          },
+          onClearParticles: {
+            particleStore.clear()
+          }
         )
       }
     case .monogram(let text, let palette):
@@ -81,7 +127,7 @@ struct BotAvatarView: View {
         displayPoints: size, displayScale: displayScale, cropScale: cropScale)
       let isConnecting = host?.state == .connecting || host?.state == .reconnecting
       AvatarPicture(
-        key: imageKey,
+        key: assetKey(avatar.primaryAssetFile),
         pending: isConnecting,
         canLoad: host?.state.isConnected ?? false,
         maxPixelSize: maxPixelSize,
@@ -99,12 +145,61 @@ struct BotAvatarView: View {
       } fallback: {
         monogramTile(text: fallbackInitials, palette: .slate)
       }
+    case .pack(let pack):
+      packPicture(pack, shape: shape)
     }
   }
 
-  private func botLoader() -> (@Sendable () async -> AvatarFetchResult)? {
+  /// The pack's picture for what the Bot is doing. While that one loads, or when the pack has none,
+  /// its main picture stays, so a change of state never blinks.
+  private func packPicture(_ pack: BotAvatar.Pack, shape: RoundedRectangle) -> some View {
+    let still = offline || quiet
+    let stateFile = pack.assetFile(for: still ? nil : status, unread: still ? false : unread)
+    let stateKey = assetKey(stateFile)
+    let hasState = stateKey.map { AvatarImageStore.shared.hasImage(for: $0) } ?? false
+    let shownFile = hasState ? stateFile : pack.primaryFile
+    let connected = host?.state.isConnected ?? false
+    let maxPixelSize = AvatarImageDecoder.targetPixelSize(
+      displayPoints: size, displayScale: displayScale, cropScale: 1)
+    return ZStack {
+      pack.tilePalette.tileBackground
+      AvatarPicture(
+        key: assetKey(shownFile),
+        pending: host?.state == .connecting || host?.state == .reconnecting,
+        canLoad: connected,
+        maxPixelSize: maxPixelSize,
+        shape: shape,
+        loader: botLoader(packFile: shownFile)
+      ) { uiImage in
+        Image(uiImage: uiImage)
+          .resizable()
+          .interpolation(.high)
+          .scaledToFill()
+      } fallback: {
+        monogramTile(text: fallbackInitials, palette: pack.tilePalette)
+      }
+    }
+    .task(
+      id: PackLoad(
+        key: stateKey, canLoad: connected, maxPixelSize: maxPixelSize,
+        reloadToken: stateKey.map { AvatarImageStore.shared.reloadToken(for: $0) } ?? 0)
+    ) {
+      guard let stateKey, stateFile != pack.primaryFile else { return }
+      await AvatarImageStore.shared.loadCustom(
+        for: stateKey, maxPixelSize: maxPixelSize, canFetch: connected, fetch: botLoader(packFile: stateFile))
+    }
+  }
+
+  private struct PackLoad: Equatable {
+    let key: AvatarKey?
+    let canLoad: Bool
+    let maxPixelSize: Int
+    let reloadToken: Int
+  }
+
+  private func botLoader(packFile: String? = nil) -> (@Sendable () async -> AvatarFetchResult)? {
     guard let host, let botId else { return nil }
-    return { await host.readBotAvatarResult(botId) }
+    return { await host.readBotAvatarResult(botId, packFile: packFile) }
   }
 
   private func monogramTile(text: String, palette: BotAvatarPalette) -> some View {
@@ -174,6 +269,23 @@ struct BotAvatarView: View {
     }
     .frame(width: badgeSize, height: badgeSize)
     .offset(x: offset, y: -offset)
+  }
+}
+
+/// Attaches a localized VoiceOver "Poke" action to an enclosing header element without adding a
+/// separate focus stop for the decorative avatar itself.
+struct BotPokeAccessibilityActionModifier: ViewModifier {
+  let enabled: Bool
+  let onPoke: () -> Void
+
+  func body(content: Content) -> some View {
+    if enabled {
+      let label = ShownLanguage.resources(of: .main).localizedString(
+        forKey: "Poke", value: nil, table: "Yuyu")
+      content.accessibilityAction(named: Text(verbatim: label), onPoke)
+    } else {
+      content
+    }
   }
 }
 

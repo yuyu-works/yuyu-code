@@ -15,7 +15,9 @@ import {
   botDeliveryAwaitsChoice,
   botDeliveryIsUnfinished,
   botGrantLevelsUpTo,
+  botJobEnding,
   botTargetAccessRequestedLevel,
+  botWorkRequestTitle,
   botWorkRequestWaits,
   defaultBotChat,
   findBotWorkRequest,
@@ -24,10 +26,15 @@ import {
   KETTU_ALLOW_SESSION_OPTION_ID,
   permissionAllows,
   permissionRiskOf,
+  previewableDeliverables,
   resolveBotWorkExecutionLevel,
+  resolveEffectiveDeliverables,
+  botNoticeDisplay,
 } from '@yuyu/kit';
 import type {
+  ArtifactSummary,
   BotChannelReplyEntry,
+  BotDeliverable,
   BotDelivery,
   BotDeliveryAction,
   BotDeliveryEntry,
@@ -46,12 +53,18 @@ import type {
   BotTargetAccessEntry,
   BotView,
   BotWorkRequestEntry,
+  ElicitationFormValue,
   PermissionOption,
+  PermissionRequest,
+  QuestionAnswer,
+  QuestionResult,
   SessionSummary,
   SessionThread,
+  BotNoticeDisplay,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
+import { stringsFor } from '../theme/Strings';
 import type { AppLanguage } from '../theme/Strings';
 import {
   botV2Strings,
@@ -64,19 +77,28 @@ import {
 import { requestStrings } from '../theme/RequestStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { agentMarkMedia } from './AgentMark';
+import { AskedAccessRows, showsAskedAccess } from './AskedAccessRows';
 import { BotAvatarView } from './BotAvatarView';
 import { BotMiniTag, BotSourceBadge } from './BotBadges';
+import { BotDeliverableList } from './BotDeliverableList';
 import {
   BotDeliveryDetailBlock,
   BotGrantLevelPill,
   BotSshLevelPill,
 } from './BotV2Parts';
+import { ElicitationCard } from './ElicitationCards';
+import { JobAvatar } from './PersonalAgentCards';
+import type { BotJobSheetRequest } from './PersonalAgentSheets';
+import { PlanApprovalCard } from './PlanApprovalCard';
+import { QuestionCard } from './QuestionCard';
+import { permissionOptionLabel, RequestSubject } from './RequestCardParts';
 import { YuyuIcon } from './YuyuIcon';
 import { showAppToast } from './ToastOverlay';
 import { TurnDots } from './TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
+import { botAsksText, personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 
 // MARK: 1. BotReceiptCard (bot_receipt)
 
@@ -209,8 +231,10 @@ export struct BotReceiptCard {
 export struct BotDeliveryCard {
   @ObjectLink store: AppStore;
   @Prop hostId: string;
+  @Prop parentSessionId: string = '';
   @Prop entry: BotDeliveryEntry;
   @Prop online: boolean = true;
+  @Prop highlighted: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
@@ -221,6 +245,9 @@ export struct BotDeliveryCard {
   });
   onOpenSession: (fullSessionId: string) => void = () => {};
   onAnswered: () => void = () => {};
+  /** Without it the card shows no files. */
+  onOpenArtifact?: (art: ArtifactSummary) => void;
+  onOpenSheet?: (request: BotJobSheetRequest) => void;
 
   aboutToDisappear(): void {
     this.pendingActions.dispose();
@@ -240,10 +267,36 @@ export struct BotDeliveryCard {
     return key.startsWith('del:') ? key.substring(4) : '';
   }
 
-  private liveDelivery(): BotDelivery {
-    const live = this.store.botRequests.find((r: BotRequest): boolean =>
+  private liveReq(): BotRequest | undefined {
+    return this.store.botRequests.find((r: BotRequest): boolean =>
       r.hostId === this.hostId && r.id === this.entry.requestId);
-    return live?.delivery ?? this.entry.delivery;
+  }
+
+  private liveDelivery(): BotDelivery {
+    return this.liveReq()?.delivery ?? this.entry.delivery;
+  }
+
+  /** What came back besides the code change, which the card itself is about. */
+  private files(): BotDeliverable[] {
+    if (this.onOpenArtifact === undefined || !this.store.hostSupportsPersonalAgent(this.hostId)) return [];
+    return previewableDeliverables(
+      resolveEffectiveDeliverables(this.liveReq()?.deliverables, this.entry.deliverables));
+  }
+
+  private sendBack(): void {
+    if (this.onOpenSheet === undefined) return;
+    const said = this.liveDelivery().summary;
+    this.onOpenSheet({
+      kind: 'send_back',
+      content: {
+        hostId: this.hostId,
+        botId: this.entry.botId,
+        title: this.entry.title,
+        summary: botJobEnding(said) === undefined ? said : '',
+        deliverables: this.files(),
+        parentSessionId: this.parentSessionId,
+      },
+    });
   }
 
   private needsAttention(): boolean {
@@ -330,6 +383,36 @@ export struct BotDeliveryCard {
         reduceMotion: this.store.reduceMotion,
         onAction: (action: BotDeliveryAction): void => { void this.runAction(action); },
       });
+
+      if (this.files().length > 0) {
+        BotDeliverableList({
+          store: this.store,
+          hostId: this.hostId,
+          ownerBotId: this.entry.botId,
+          parentSessionId: this.parentSessionId,
+          items: this.files(),
+          palette: this.palette,
+          lang: this.lang,
+          onOpenArtifact: (art: ArtifactSummary): void => {
+            if (this.onOpenArtifact !== undefined) this.onOpenArtifact(art);
+          },
+          onOpenSession: (fullSessionId: string): void => this.onOpenSession(fullSessionId),
+        });
+        if (this.onOpenSheet !== undefined) {
+          Row() {
+            Text(personalAgentCopy(this.lang).resultSendBack)
+              .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.control)
+              .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+              .borderRadius(9)
+              .backgroundColor(this.palette.controlTint)
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .onClick((): void => this.sendBack());
+          }
+          .width('100%');
+        }
+      }
     }
     .width('100%')
     .padding(13)
@@ -338,7 +421,8 @@ export struct BotDeliveryCard {
     .border({
       width: this.needsAttention() ? 0.8 : 0.5,
       color: this.needsAttention() ? this.palette.attRing : this.palette.line,
-    });
+    })
+    .outline({ width: this.highlighted ? 2 : 0, color: this.palette.control, radius: 16 });
   }
 }
 
@@ -353,6 +437,10 @@ export struct BotNoticeCard {
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
   onOpenSession: (fullSessionId: string) => void = () => {};
+
+  private shown(): BotNoticeDisplay {
+    return botNoticeDisplay(this.entry, botV2Strings(this.lang).sourceRoutine);
+  }
 
   private liveReq(): BotRequest | undefined {
     return this.store.botRequests.find((r: BotRequest): boolean =>
@@ -373,15 +461,16 @@ export struct BotNoticeCard {
       Row({ space: 6 }) {
         BotSourceBadge({
           kind: this.entry.sourceKind,
-          label: this.entry.sourceLabel,
+          label: this.shown().badge,
           compact: true,
+          widest: this.shown().sender.length > 0 ? 120 : 180,
           palette: this.palette,
           lang: this.lang,
           isDark: this.isDark,
           textSizeIndex: this.store.textSizeIndex,
         });
-        if (this.entry.senderLabel !== undefined && this.entry.senderLabel.length > 0) {
-          Text(this.entry.senderLabel)
+        if (this.shown().sender.length > 0) {
+          Text(this.shown().sender)
             .fontSize(scaledFont(12.5, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink2)
@@ -392,13 +481,15 @@ export struct BotNoticeCard {
         Blank();
         Text(botV2Strings(this.lang).visibleOnlyToYou)
           .fontSize(scaledFont(11, this.store.textSizeIndex))
-          .fontColor(this.palette.ink3);
+          .fontColor(this.palette.ink3)
+          .maxLines(1)
+          .flexShrink(0);
       }
       .width('100%')
       .alignItems(VerticalAlign.Center);
 
-      if (this.entry.asked.length > 0) {
-        Text(this.entry.asked)
+      if (this.shown().asked.length > 0) {
+        Text(this.shown().asked)
           .fontSize(scaledFont(13.5, this.store.textSizeIndex))
           .fontColor(this.palette.ink)
           .maxLines(3)
@@ -417,7 +508,7 @@ export struct BotNoticeCard {
         } else {
           YuyuIcon({ icon: 'task-daily', iconSize: 13, tint: this.palette.ink2 });
         }
-        Text(this.entry.job.title.length > 0 ? this.entry.job.title : this.entry.job.projectName)
+        Text(this.shown().jobTitle)
           .fontSize(scaledFont(13, this.store.textSizeIndex))
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.ink)
@@ -1342,9 +1433,12 @@ export struct BotChannelReplyCard {
 export struct BotWorkRequestCard {
   @ObjectLink store: AppStore;
   @Prop hostId: string;
+  /** The chat that asks. Its computer takes the answer to the work, wherever that runs. */
+  @Prop sessionId: string;
   @Prop entry: BotWorkRequestEntry;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
+  @Prop isDark: boolean = false;
   @State private pendingTick: number = 0;
   @State actionError: string = '';
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
@@ -1385,7 +1479,7 @@ export struct BotWorkRequestCard {
     const rs = requestStrings(this.lang);
     if (opt.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID) return rs.alwaysAllowForBot;
     if (opt.optionId === KETTU_ALLOW_SESSION_OPTION_ID) return rs.allowForSession;
-    return opt.label;
+    return permissionOptionLabel(opt, this.lang);
   }
 
   private visibleWorkOptions(): PermissionOption[] {
@@ -1413,9 +1507,49 @@ export struct BotWorkRequestCard {
     return `${this.workHostId()}/${this.entry.workSessionId}`;
   }
 
+  /** The one question another Bot asked, once answered. */
+  private answeredQuestion(): QuestionResult | undefined {
+    const results = this.entry.step?.question?.answeredQuestions ?? [];
+    return this.entry.askedBy !== undefined && results.length === 1 ? results[0] : undefined;
+  }
+
+  private answerText(): string {
+    const result = this.answeredQuestion();
+    if (result === undefined) return '';
+    if (!result.answered) return personalAgentCopy(this.lang).youSkipped;
+    const answer = result.answer ?? '';
+    if (answer.length === 0) return requestStrings(this.lang).answered;
+    return personalAgentCopy(this.lang).youAnswered.replace('{answer}', (): string => answer);
+  }
+
+  /** The plan or the form that waits, each a card of its own. */
+  private planOrForm(): PermissionRequest | undefined {
+    const step = this.entry.step;
+    if (step === undefined || !botWorkRequestWaits(this.entry)) return undefined;
+    return step.permission?.plan !== undefined || step.kind === 'elicitation' ? step.permission : undefined;
+  }
+
+  /** Whether the request stands below in its own words, so that the title need not tell them. */
+  private asksInFull(): boolean {
+    return this.entry.step?.question !== undefined || this.planOrForm() !== undefined;
+  }
+
+  /** Whether another Bot waits for the answer. */
+  private otherBotAsks(): boolean {
+    return this.entry.askedBy !== undefined && botWorkRequestWaits(this.entry);
+  }
+
+  private titleText(): string {
+    if (this.otherBotAsks() && this.asksInFull()) return '';
+    const job = this.asksInFull() ? this.entry.workSessionTitle : '';
+    const title = job.length > 0 ? job : botWorkRequestTitle(this.entry, this.lang);
+    return this.entry.askedBy === undefined || this.otherBotAsks() ? title : `${this.entry.askedBy.botName} · ${title}`;
+  }
+
   private subtitleText(): string {
+    if (this.otherBotAsks()) return '';
     const parts: string[] = [];
-    if (this.entry.workSessionTitle.length > 0) parts.push(this.entry.workSessionTitle);
+    if (this.entry.workSessionTitle.length > 0 && !this.asksInFull()) parts.push(this.entry.workSessionTitle);
     if (this.entry.workHostName !== undefined && this.entry.workHostName.length > 0) {
       parts.push(this.entry.workHostName);
     }
@@ -1435,14 +1569,11 @@ export struct BotWorkRequestCard {
   }
 
   private async respond(requestId: string, optionId: string): Promise<void> {
-    if (!this.store.isHostConnected(this.workHostId())) return;
+    if (!this.store.isHostConnected(this.hostId)) return;
     this.actionError = '';
     await this.pendingActions.run(
       `opt:${optionId}`,
-      async (): Promise<void> => {
-        await this.store.resolvePermission(this.fullWorkSessionId(), requestId, optionId);
-        this.onAnswered();
-      },
+      (): Promise<void> => this.choose(requestId, optionId),
       {
         groupKey: 'work_req',
         onError: (err: Error, timedOut: boolean): void => {
@@ -1454,21 +1585,88 @@ export struct BotWorkRequestCard {
     );
   }
 
+  private async choose(requestId: string, optionId: string, note?: string): Promise<void> {
+    await this.store.resolvePermission(this.sessionId, requestId, optionId, note);
+    this.onAnswered();
+  }
+
   build() {
+    if (this.answeredQuestion() !== undefined) {
+      this.AnsweredQuestion();
+    } else {
+      this.Request();
+    }
+  }
+
+  @Builder
+  private Asker(avatarSize: number) {
+    JobAvatar({
+      store: this.store,
+      hostId: this.hostId,
+      botId: this.entry.askedBy?.botId ?? '',
+      botName: this.entry.askedBy?.botName ?? '',
+      avatarSize: avatarSize,
+      palette: this.palette,
+      isDark: this.isDark,
+    });
+  }
+
+  @Builder
+  private AnsweredQuestion() {
+    Row({ space: 8 }) {
+      this.Asker(18);
+      Column({ space: 2 }) {
+        Text(personalAgentCopy(this.lang).askedQuestion
+          .replace('{name}', (): string => this.entry.askedBy?.botName ?? '')
+          .replace('{question}', (): string => this.answeredQuestion()?.question ?? ''))
+          .fontSize(scaledFont(12, this.store.textSizeIndex))
+          .fontColor(this.palette.ink3)
+          .width('100%');
+        Text(this.answerText())
+          .fontSize(scaledFont(13, this.store.textSizeIndex))
+          .fontColor(this.palette.ink2)
+          .width('100%');
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start);
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Top)
+    .padding({ left: 11, right: 11, top: 8, bottom: 8 })
+    .backgroundColor(this.palette.subtle)
+    .borderRadius(11)
+    .border({ width: 0.5, color: this.palette.lineSubtle });
+  }
+
+  @Builder
+  private Request() {
     Column({ space: 9 }) {
       Row({ space: 7 }) {
-        YuyuIcon({
-          icon: botWorkRequestWaits(this.entry) ? 'alert' : 'check-circle',
-          iconSize: 15,
-          tint: botWorkRequestWaits(this.entry) ? this.palette.att : this.palette.ink3,
-        });
+        if (this.entry.askedBy !== undefined) {
+          this.Asker(24);
+        } else {
+          YuyuIcon({
+            icon: botWorkRequestWaits(this.entry) ? 'alert' : 'check-circle',
+            iconSize: 15,
+            tint: botWorkRequestWaits(this.entry) ? this.palette.att : this.palette.ink3,
+          });
+        }
         Column({ space: 1 }) {
-          Text(this.entry.toolTitle.length > 0 ? this.entry.toolTitle : this.entry.workSessionTitle)
-            .fontSize(scaledFont(14.5, this.store.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.ink)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis });
+          if (this.otherBotAsks()) {
+            Text(botAsksText(this.entry.askedBy, this.entry.workSessionTitle, this.lang))
+              .fontSize(scaledFont(13, this.store.textSizeIndex))
+              .fontColor(this.palette.ink2)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis });
+          }
+          if (this.titleText().length > 0) {
+            Text(this.titleText())
+              .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis });
+          }
           if (this.subtitleText().length > 0) {
             Text(this.subtitleText())
               .fontSize(scaledFont(12, this.store.textSizeIndex))
@@ -1500,17 +1698,26 @@ export struct BotWorkRequestCard {
       .width('100%')
       .alignItems(VerticalAlign.Center);
 
-      if (this.entry.rawInput !== undefined && this.entry.rawInput.length > 0) {
-        Text(this.entry.rawInput)
-          .fontSize(scaledFont(12, this.store.textSizeIndex))
-          .fontFamily(MONO_FONT_FAMILY)
-          .fontColor(this.palette.ink2)
-          .maxLines(3)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      if (!this.asksInFull() && this.entry.rawInput !== undefined && this.entry.rawInput.length > 0) {
+        RequestSubject({
+          subject: this.entry.rawInput,
+          palette: this.palette,
+          baseSize: 12,
+          textSizeIndex: this.store.textSizeIndex,
+        })
           .width('100%')
           .padding(9)
           .borderRadius(9)
           .backgroundColor(this.palette.codeBlock);
+      }
+
+      if (this.entry.permission !== undefined && showsAskedAccess(this.entry.permission, this.lang)) {
+        AskedAccessRows({
+          permission: this.entry.permission,
+          palette: this.palette,
+          lang: this.lang,
+          textSizeIndex: this.store.textSizeIndex,
+        });
       }
 
       if (this.actionError.length > 0) {
@@ -1520,7 +1727,45 @@ export struct BotWorkRequestCard {
           .width('100%');
       }
 
-      if (botWorkRequestWaits(this.entry) && this.entry.permission !== undefined) {
+      if (this.entry.step?.question !== undefined) {
+        QuestionCard({
+          question: this.entry.step!.question!,
+          palette: this.palette,
+          strings: stringsFor(this.lang),
+          textSizeIndex: this.store.textSizeIndex,
+          online: this.store.isHostConnected(this.hostId),
+          isDark: this.isDark,
+          nested: true,
+          onSubmit: async (requestId: string, answers: QuestionAnswer[]): Promise<void> => {
+            await this.store.submitQuestion(this.sessionId, requestId, answers);
+            this.onAnswered();
+          },
+        });
+      } else if (this.planOrForm()?.plan !== undefined) {
+        PlanApprovalCard({
+          request: this.planOrForm()!,
+          palette: this.palette,
+          strings: stringsFor(this.lang),
+          textSizeIndex: this.store.textSizeIndex,
+          online: this.store.isHostConnected(this.hostId),
+          onRespond: (requestId: string, optionId: string, note?: string): Promise<void> =>
+            this.choose(requestId, optionId, note),
+        });
+      } else if (this.planOrForm() !== undefined) {
+        ElicitationCard({
+          request: this.planOrForm()!,
+          palette: this.palette,
+          lang: this.lang,
+          textSizeIndex: this.store.textSizeIndex,
+          online: this.store.isHostConnected(this.hostId),
+          isDark: this.isDark,
+          onSubmitForm: async (requestId: string, values: Record<string, ElicitationFormValue>): Promise<void> => {
+            await this.store.submitElicitationForm(this.sessionId, requestId, values);
+            this.onAnswered();
+          },
+          onRespondOption: (requestId: string, optionId: string): Promise<void> => this.choose(requestId, optionId),
+        });
+      } else if (botWorkRequestWaits(this.entry) && this.entry.permission !== undefined) {
         Column({ space: 7 }) {
           Row({ space: 8 }) {
             ForEach(this.visibleWorkOptions(), (opt: PermissionOption) => {
@@ -1549,7 +1794,7 @@ export struct BotWorkRequestCard {
                     },
                   })
                   .borderRadius(10)
-                  .enabled(!this.isBusy() && this.store.isHostConnected(this.workHostId()))
+                  .enabled(!this.isBusy() && this.store.isHostConnected(this.hostId))
                   .onClick((): void => {
                     if (this.entry.permission !== undefined) {
                       void this.respond(this.entry.permission.requestId, opt.optionId);
@@ -1576,7 +1821,7 @@ export struct BotWorkRequestCard {
                   .height(36)
                   .backgroundColor(opt.tone === 'primary' ? this.palette.primaryBg : (opt.tone === 'danger' ? this.palette.dangerTint : this.palette.subtle))
                   .borderRadius(10)
-                  .enabled(!this.isBusy() && this.store.isHostConnected(this.workHostId()))
+                  .enabled(!this.isBusy() && this.store.isHostConnected(this.hostId))
                   .onClick((): void => {
                     if (this.entry.permission !== undefined) {
                       void this.respond(this.entry.permission.requestId, opt.optionId);
@@ -1606,7 +1851,7 @@ export struct BotWorkRequestCard {
             .backgroundColor(this.palette.controlTint)
             .border({ width: 0.5, color: this.palette.control })
             .borderRadius(10)
-            .enabled(!this.isBusy() && this.store.isHostConnected(this.workHostId()))
+            .enabled(!this.isBusy() && this.store.isHostConnected(this.hostId))
             .onClick((): void => {
               const mcpOpt = this.botMcpWorkOption();
               if (this.entry.permission !== undefined && mcpOpt !== undefined) {
@@ -1624,11 +1869,11 @@ export struct BotWorkRequestCard {
       }
     }
     .width('100%')
-    .padding(13)
-    .backgroundColor(this.palette.card)
-    .borderRadius(16)
+    .padding(this.planOrForm() !== undefined ? 0 : 13)
+    .backgroundColor(this.planOrForm() !== undefined ? Color.Transparent : this.palette.card)
+    .borderRadius(this.planOrForm() !== undefined ? 0 : 16)
     .border({
-      width: botWorkRequestWaits(this.entry) ? 0.8 : 0.5,
+      width: this.planOrForm() !== undefined ? 0 : (botWorkRequestWaits(this.entry) ? 0.8 : 0.5),
       color: botWorkRequestWaits(this.entry) ? this.palette.attRing : this.palette.line,
     });
   }

@@ -1,10 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.marketplace
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
-import android.content.Context
-import android.content.Intent
 import android.graphics.BitmapFactory
-import android.net.Uri
 import android.util.Base64
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -941,12 +938,6 @@ internal fun formatRelativeMillis(epochMs: Double, nowMs: Double = System.curren
         diffSec < 3600L -> if (isZh) "${diffSec / 60L} 分钟前" else "${diffSec / 60L}m ago"
         diffSec < 86_400L -> if (isZh) "${diffSec / 3600L} 小时前" else "${diffSec / 3600L}h ago"
         else -> if (isZh) "${diffSec / 86_400L} 天前" else "${diffSec / 86_400L}d ago"
-    }
-}
-
-internal fun openMarketExternalUrl(context: Context, url: String) {
-    runCatching {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     }
 }
 

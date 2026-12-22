@@ -104,6 +104,82 @@ private let deepseek: JSONValue = [
     #expect(status.balances?.first?.amount == 4.5)
   }
 
+  /// OpenCode as a computer sends it when its program is there and does not run.
+  private func openCode(_ changes: JSONObject = [:], cli: JSONObject = [:]) throws -> AgentStatus {
+    let program: JSONObject = [
+      "command": "opencode", "method": "npm", "update": nil, "checkable": true, "newerVersion": nil,
+      "installed": [
+        "path": "/usr/local/lib/node_modules/opencode-ai/bin/opencode", "version": nil, "variable": nil,
+        "problem": ["kind": "failed", "reason": "spawn ENOEXEC"],
+      ],
+    ]
+    let status: JSONObject = [
+      "id": "opencode", "name": "OpenCode", "state": "not-installed", "limits": [], "task": nil,
+      "detail": "OpenCode could not read the version of its program: spawn ENOEXEC",
+      "installMethods": [
+        [
+          "id": "script", "label": "Install script", "command": "curl -fsSL https://opencode.ai/install | bash",
+          "available": true,
+        ],
+        ["id": "npm", "label": "npm", "command": "npm install -g opencode-ai@latest", "available": true],
+      ],
+      "cli": .object(program.merging(cli) { $1 }),
+    ]
+    return try JSONValue.object(status.merging(changes) { $1 }).decode()
+  }
+
+  /// #816
+  @Test func installsABrokenProgramAgainTheWayItWas() throws {
+    let broken = try openCode(cli: ["canReinstall": true])
+    #expect(broken.isBroken)
+    // The computer knows the way: neither the first one it documents nor the one a failed try took.
+    #expect(broken.installRequest() == .init(method: nil))
+    #expect(broken.installRequest("npm") == .init(method: nil))
+  }
+
+  /// #816
+  @Test func installsABrokenProgramByTheWayItNamesOnAComputerThatCannotReinstall() throws {
+    let broken = try openCode()
+    #expect(broken.isBroken)
+    #expect(broken.installRequest()?.method == broken.installMethod?.id && broken.installMethod?.id == "script")
+    // Without a way there is nothing to ask for, only the reason to show.
+    let stuck = try openCode(["installMethods": []])
+    #expect(stuck.isBroken && stuck.installRequest() == nil)
+    #expect(stuck.shownDetail == "OpenCode could not read the version of its program: spawn ENOEXEC")
+  }
+
+  /// A reinstall that removed the program and then failed is tried again the way it ran.
+  @Test func triesAReinstallThatRemovedTheProgramAgainTheSameWay() throws {
+    let removed = try openCode(
+      ["task": ["kind": "install", "state": "failed", "command": "pnpm add -g opencode-ai", "method": "pnpm"]],
+      cli: ["installed": nil, "method": nil])
+    #expect(!removed.isBroken)
+    #expect(removed.installRequest("pnpm")?.method == "pnpm")
+    let without = try openCode(["installMethods": []], cli: ["installed": nil])
+    #expect(without.installRequest("pnpm")?.method == "pnpm")
+  }
+
+  @Test func asksForWhatElseAHarnessMissesAsBefore() throws {
+    // The program is missing: the first way whose tool is there.
+    let missing = try openCode(cli: ["installed": nil])
+    #expect(missing.installKind == .program && missing.installRequest()?.method == "script")
+    // Kettu's package, which takes no way, also after its install failed.
+    let package: JSONValue = ["installed": false, "name": "@kettu/pi-acp", "version": "1.0.0"]
+    let waiting = try openCode(
+      ["state": "available", "package": package, "installMethods": []], cli: ["installed": nil])
+    #expect(waiting.installKind == .package && waiting.installRequest() == .init(method: nil))
+    let failed = try openCode(["state": "failed", "package": package, "installMethods": []], cli: ["installed": nil])
+    #expect(failed.installKind == nil && failed.installRequest() == .init(method: nil))
+    // Node.js comes first, and a program that runs needs nothing.
+    #expect(try openCode(["state": "node-missing", "installMethods": []]).installRequest() == nil)
+    let ready = try openCode(["state": "ready"], cli: ["installed": ["path": "/usr/local/bin/opencode"]])
+    #expect(ready.installRequest() == nil && !ready.isBroken)
+    // One that is too old is updated, and an uninstalled harness is not installed, whatever is left.
+    #expect(try !openCode(["uninstalled": true]).isBroken)
+    let old = try openCode(cli: ["installed": ["path": "/x", "version": "0.1.0", "problem": ["kind": "too-old"]]])
+    #expect(!old.isBroken)
+  }
+
   @Test func readsProvidersAndABalanceOfItsOwn() throws {
     #expect(try pi.decode(as: AgentStatus.self).modelProviders?.map(\.models) == [9, 120])
     #expect(try deepseek.decode(as: AgentStatus.self).balance?.balances.first?.currency == "CNY")
@@ -309,7 +385,8 @@ private let deepseek: JSONValue = [
     let flow = try await client.communityWorkflow("lst_1")
     #expect(flow.workflow == nil && flow.problem != nil)
     let repository = try await client.skillRepository("anthropics/skills", refresh: true)
-    #expect(channel.last?.params == ["id": "anthropics/skills", "refresh": true])
+    #expect(channel.last?.params["id"] == "anthropics/skills")
+    #expect(channel.last?.params["refresh"] == true)
     #expect(repository.repository.trust == "official" && repository.skills.count == 1)
   }
 }

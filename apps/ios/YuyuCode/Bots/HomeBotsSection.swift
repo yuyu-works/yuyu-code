@@ -9,6 +9,9 @@ struct HostBot: Identifiable, Equatable {
 
   var id: String { "\(host.id)/\(bot.id)" }
 
+  /// True when this Bot is designated as its host's Personal Agent and `personal-agent-v1` is supported.
+  @MainActor var isPersonal: Bool { host.isPersonalBot(bot.id) }
+
   static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.host === rhs.host && lhs.bot == rhs.bot
   }
@@ -25,29 +28,92 @@ struct HostBot: Identifiable, Equatable {
   }
 }
 
-/// Where each Bot sits in Home's row, kept on this iPhone: the Bots the user moved in that order,
-/// then the others, the oldest first. Saved as one `hostId/botId` a line.
+/// Where each Bot sits in Home's row: each computer's in the order it keeps for every device, mixed
+/// with the other computers' as the user moved them on this iPhone, then those in no order, the
+/// oldest first. Saved as one `hostId/botId` a line, which is also all the order there is for a
+/// computer from before it kept one.
 enum HomeBotOrder {
   static let key = "homeBotOrder"
+  /// The computers that have not taken the last move made here, by ID.
+  private static let unsentKey = "homeBotOrderUnsent"
 
-  static func ordered(_ bots: [HostBot], saved: String) -> [HostBot] {
-    BotOrder.ordered(bots, id: \.id, createdAt: \.bot.createdAt, saved: saved)
+  static func isUnsent(for hostId: String) -> Bool {
+    (UserDefaults.standard.stringArray(forKey: unsentKey) ?? []).contains(hostId)
+  }
+
+  static func setUnsent(_ unsent: Bool, for hostId: String) {
+    let others = (UserDefaults.standard.stringArray(forKey: unsentKey) ?? []).filter { $0 != hostId }
+    UserDefaults.standard.set(unsent ? others + [hostId] : others, forKey: unsentKey)
+  }
+
+  @MainActor static func personalIds(in bots: [HostBot]) -> Set<String> {
+    Set(bots.filter(\.isPersonal).map(\.id))
+  }
+
+  @MainActor static func ordered(_ bots: [HostBot], saved: String) -> [HostBot] {
+    var kept: [String: [String]] = [:]
+    for host in bots.map(\.host) where kept[host.id] == nil {
+      kept[host.id] = (host.botOrder ?? []).map { "\(host.id)/\($0)" }
+    }
+    let base = BotOrder.ordered(
+      bots, id: \.id, createdAt: \.bot.createdAt, saved: saved, hostId: \.host.id, kept: kept)
+    return PersonalAgentHelpers.orderedFirst(base, id: \.id, personalIds: personalIds(in: base))
+  }
+
+  /// A computer's Bots in the order Home shows them.
+  @MainActor static func bots(
+    on host: HostModel, saved: String = UserDefaults.standard.string(forKey: key) ?? ""
+  ) -> [BotView] {
+    ordered(host.bots.map { HostBot(host: host, bot: $0) }, saved: saved).map(\.bot)
+  }
+
+  /// A computer's Bots by ID in this iPhone's own order.
+  @MainActor static func own(
+    _ host: HostModel, saved: String = UserDefaults.standard.string(forKey: key) ?? ""
+  ) -> [String] {
+    let bots = host.bots.map { HostBot(host: host, bot: $0) }
+    let base = BotOrder.ordered(bots, id: \.id, createdAt: \.bot.createdAt, saved: saved)
+    let personal = personalIds(in: base)
+    return PersonalAgentHelpers.orderedFirst(base, id: \.id, personalIds: personal).map(\.bot.id)
+  }
+
+  /// Tells the computer whose Bots `saved` puts in another order than the one `shown`.
+  @MainActor static func send(_ saved: String, shown: [HostBot]) {
+    for (_, bots) in Dictionary(grouping: shown, by: \.host.id) {
+      guard let host = bots.first?.host else { continue }
+      let ids = own(host, saved: saved)
+      if ids != bots.map(\.bot.id) { host.setBotOrder(ids) }
+    }
   }
 
   /// What to save once `moving` takes `target`'s place among those `shown`: the Bots of other
-  /// computers, not shown while one is chosen, keep their places.
-  static func move(_ moving: String, to target: String, shown: [HostBot], saved: String) -> String? {
-    BotOrder.move(moving, to: target, shownIds: shown.map(\.id), saved: saved)
+  /// computers, not shown while one is chosen, keep their places, and Personal Agents stay first.
+  @MainActor static func move(_ moving: String, to target: String, shown: [HostBot], saved: String) -> String? {
+    let personal = personalIds(in: shown)
+    if personal.isEmpty {
+      return BotOrder.move(moving, to: target, shownIds: shown.map(\.id), saved: saved)
+    }
+    return PersonalAgentHelpers.moveKeepingPersonalFirst(
+      moving, to: target, shownIds: shown.map(\.id), personalIds: personal, saved: saved)
   }
 
   /// What to save once the Bot at `sourceIndex` moves to `destinationIndex` among those `shown`.
-  static func move(from sourceIndex: Int, to destinationIndex: Int, shown: [HostBot], saved: String) -> String? {
-    BotOrder.move(from: sourceIndex, to: destinationIndex, shownIds: shown.map(\.id), saved: saved)
+  @MainActor static func move(from sourceIndex: Int, to destinationIndex: Int, shown: [HostBot], saved: String) -> String? {
+    let personal = personalIds(in: shown)
+    if personal.isEmpty {
+      return BotOrder.move(from: sourceIndex, to: destinationIndex, shownIds: shown.map(\.id), saved: saved)
+    }
+    return PersonalAgentHelpers.moveKeepingPersonalFirst(
+      from: sourceIndex, to: destinationIndex, shownIds: shown.map(\.id), personalIds: personal, saved: saved)
   }
 
   /// What to save once `botId` shifts by `delta` (`-1` previous, `+1` next) among those `shown`.
-  static func shift(_ botId: String, by delta: Int, shown: [HostBot], saved: String) -> String? {
-    BotOrder.shift(botId, by: delta, shownIds: shown.map(\.id), saved: saved)
+  @MainActor static func shift(_ botId: String, by delta: Int, shown: [HostBot], saved: String) -> String? {
+    let shownIds = shown.map(\.id)
+    guard let from = shownIds.firstIndex(of: botId) else { return nil }
+    let to = from + delta
+    guard shownIds.indices.contains(to) else { return nil }
+    return move(from: from, to: to, shown: shown, saved: saved)
   }
 }
 
@@ -306,6 +372,23 @@ struct HomeBotsSection: View {
       }
     }
     Section {
+      if item.host.supportsPersonalAgent {
+        let isPersonal = item.isPersonal
+        Button {
+          togglePersonal(item)
+        } label: {
+          Label {
+            if isPersonal {
+              Text("Remove Personal Assistant role", tableName: "Yuyu")
+            } else {
+              Text("Set as Personal Assistant", tableName: "Yuyu")
+            }
+          } icon: {
+            Image(icon: isPersonal ? .star : .starFill)
+          }
+        }
+        .disabled(!live)
+      }
       Button {
         item.host.setBotPaused(item.bot.id, paused: !item.bot.paused)
       } label: {
@@ -336,6 +419,23 @@ struct HomeBotsSection: View {
         app.open(.botChat(BotChatRoute(hostId: item.host.id, botId: item.bot.id, chatId: result.chatId)))
       } else {
         app.open(BotRef(hostId: item.host.id, botId: item.bot.id))
+      }
+    }
+  }
+
+  private func togglePersonal(_ item: HostBot) {
+    let removing = item.isPersonal
+    Task {
+      do {
+        _ = try await item.host.setPersonalBot(removing ? nil : item.bot.id)
+        app.toast = Toast(
+          message: removing
+            ? String(localized: "Personal Assistant role removed", table: "Yuyu")
+            : String(localized: "\(item.bot.name) is now your Personal Assistant", table: "Yuyu"),
+          action: String(localized: "OK")
+        ) {}
+      } catch {
+        item.host.actionError = item.host.words(for: error)
       }
     }
   }
@@ -635,9 +735,8 @@ struct BotCompactRow: View {
   @Environment(AppModel.self) private var app
 
   var body: some View {
-    let requests = host.requests(forBot: bot.id)
     let channels = BotDisplay.activeChannels(for: bot, allChannels: host.botChannels)
-    let subtitle = rowSubtitle(requests: requests)
+    let subtitle = rowSubtitle
     let needsCount = max(bot.needsYouCount, host.waitingBotWorkCount(for: bot.id))
     let isWorking = bot.activeCount > 0 || bot.status == .running
     let scope = BotDisplay.managedProjectsSummary(for: bot, host: host)
@@ -697,6 +796,10 @@ struct BotCompactRow: View {
               .foregroundStyle(Palette.ink)
               .lineLimit(1)
 
+            if host.isPersonalBot(bot.id) {
+              PersonalAgentBadgePill(compact: true)
+            }
+
             if isPinned {
               Image(icon: .pin)
                 .font(Typography.icon(11.5))
@@ -752,6 +855,35 @@ struct BotCompactRow: View {
     }
     .buttonStyle(RowPressStyle())
     .contextMenu {
+      if host.supportsPersonalAgent {
+        let isPersonal = host.isPersonalBot(bot.id)
+        Button {
+          Task {
+            do {
+              _ = try await host.setPersonalBot(isPersonal ? nil : bot.id)
+              app.toast = Toast(
+                message: isPersonal
+                  ? String(localized: "Personal Assistant role removed", table: "Yuyu")
+                  : String(localized: "\(bot.name) is now your Personal Assistant", table: "Yuyu"),
+                action: String(localized: "OK")
+              ) {}
+            } catch {
+              host.actionError = host.words(for: error)
+            }
+          }
+        } label: {
+          Label {
+            if isPersonal {
+              Text("Remove Personal Assistant role", tableName: "Yuyu")
+            } else {
+              Text("Set as Personal Assistant", tableName: "Yuyu")
+            }
+          } icon: {
+            Image(icon: isPersonal ? .star : .starFill)
+          }
+        }
+        .disabled(!host.state.isConnected)
+      }
       if let onTogglePin {
         Button(action: onTogglePin) {
           Label(isPinned ? "Unpin" : "Pin", image: isPinned ? .unpin : .pin)
@@ -786,7 +918,7 @@ struct BotCompactRow: View {
       .offset(x: 4, y: 4)
   }
 
-  private func rowSubtitle(requests: [BotRequest]) -> (lead: String?, leadColor: Color, detail: String) {
+  private var rowSubtitle: (lead: String?, leadColor: Color, detail: String) {
     if host.isOffline {
       if bot.pendingHostCount > 0 {
         return (
@@ -805,7 +937,7 @@ struct BotCompactRow: View {
       }
       return (nil, Palette.ink3, String(localized: "Paused"))
     }
-    let base = BotDisplay.contactSubtitle(for: bot, requests: requests)
+    let base = BotDisplay.contactSubtitle(for: bot, requests: host.botRequests, bots: host.bots)
     if let prefix = base.prefix {
       let color: Color =
         if base.attention {

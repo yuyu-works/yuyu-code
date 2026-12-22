@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { AgentOptions, AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
 import type { LimitView } from '@shared/plan-limits'
 import type { HostAttention } from '@shared/remote/host-admin'
+import { alertText } from '@shared/template-text'
 import { LimitNotices, limitNoticeText } from '../agent-host/limit-notices'
 import { setLocale } from './i18n'
 import { IslandBridge, type HelperProcess } from './island/bridge'
@@ -289,6 +290,46 @@ describe('Dynamic Island limit notices for Antigravity model pools', () => {
     expect(revoked[0]?.level).toBe('reached')
   })
 
+  it('keeps LimitNotices isolated across distinct unidentified email-less agents (#8060)', () => {
+    const tracker = new LimitNotices()
+    const makeTokenAgent = (id: 'claude-code~a' | 'claude-code~b', usedPercent: number) =>
+      makeAgent({
+        id,
+        harnessId: 'claude-code',
+        name: id === 'claude-code~a' ? 'Claude A' : 'Claude B',
+        account: { kind: 'account', label: 'Claude', email: null },
+        limits: [
+          makeLimit({
+            window: 'seven_day',
+            label: 'Weekly',
+            usedPercent,
+            resetsAt: NOW + 4 * DAY,
+            state: usedPercent >= 100 ? 'reached' : 'ok',
+          }),
+        ],
+      })
+
+    // Seed both unidentified token agents in ok state.
+    expect(tracker.observe(makeTokenAgent('claude-code~a', 50), NOW)).toEqual([])
+    expect(tracker.observe(makeTokenAgent('claude-code~b', 19), NOW)).toEqual([])
+
+    // Agent A hits 100% -> fires reached for A.
+    const reachedA = tracker.observe(makeTokenAgent('claude-code~a', 100), NOW + 1_000)
+    expect(reachedA).toHaveLength(1)
+    expect(reachedA[0]?.level).toBe('reached')
+    expect(reachedA[0]?.agentId).toBe('claude-code~a')
+
+    // Agent B reporting 19% must NOT collide with A or fire a bogus reset alert.
+    expect(tracker.observe(makeTokenAgent('claude-code~b', 19), NOW + 2_000)).toEqual([])
+
+    // Agent B independently hitting 100% emits its own reached notice with a distinct key.
+    const reachedB = tracker.observe(makeTokenAgent('claude-code~b', 100), NOW + 3_000)
+    expect(reachedB).toHaveLength(1)
+    expect(reachedB[0]?.level).toBe('reached')
+    expect(reachedB[0]?.agentId).toBe('claude-code~b')
+    expect(reachedB[0]?.key).not.toBe(reachedA[0]?.key)
+  })
+
   it('reports Used up when Gemini primary itself is exhausted', () => {
     setLocale('zh-CN')
     const geminiExhausted = makeAgent({
@@ -514,6 +555,29 @@ describe('Dynamic Island quota alerts in remaining mode', () => {
     setLocale('zh-CN')
     expect(limitNoticeText(notice, null, NOW, 'used').title).toBe('5 小时限额已用 94%')
     expect(limitNoticeText(notice, null, NOW, 'left').title).toBe('5 小时限额剩余 6%')
+  })
+
+  it('words a limit notice from a computer in the other language', () => {
+    const now = Date.now()
+    for (const level of ['near', 'reached', 'reset'] as const) {
+      for (const [sessionTitle, resetsAt, limitView] of [
+        [null, now + HOUR, 'used'],
+        [null, now + HOUR, 'left'],
+        [null, null, 'used'],
+        ['Fix login', now + HOUR, 'used'],
+        ['Fix login', null, 'used'],
+      ] as const) {
+        const limit = { ...claudeNear.limits[0]!, resetsAt }
+        const notice = { agentId: 'claude-code' as const, key: 'k', account: 'Claude Max' }
+        const [en, zh] = (['en', 'zh-CN'] as const).map((locale) => {
+          setLocale(locale)
+          return limitNoticeText({ ...notice, level, limit }, sessionTitle, now, limitView)
+        })
+        const { title, body } = zh!
+        expect(alertText(en!, 'zh-CN')).toMatchObject({ title, body })
+        expect(alertText(zh!, 'en')).toMatchObject({ title: en!.title, body: en!.body })
+      }
+    }
   })
 
   it('converts plan-limit pop percent and title in IslandBridge when switched to remaining mode', async () => {

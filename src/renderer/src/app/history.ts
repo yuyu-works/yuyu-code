@@ -1,12 +1,15 @@
 import { create } from 'zustand'
 import { hostOfBotKey } from '@renderer/lib/host'
 import { isMac } from '@renderer/lib/platform'
+import { hasPublishFlow } from '@renderer/features/marketplace/publish-flow'
+import { publishIdOf } from '@renderer/features/marketplace/published-keys'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useBotsStore } from '@renderer/stores/bots'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
+import { windowHosts } from '@renderer/stores/window-host'
 import {
   goBack,
   goForward,
@@ -41,6 +44,8 @@ export function historyKey(platform: string): 'y' | 'h' {
  * not deleted for good.
  */
 export function canShow(view: HistoryView): boolean {
+  if (view.kind === 'plugin-page')
+    return view.hostId === null && windowHosts().includes(view.hostId)
   if (view.kind === 'session') return listed(view.sessionId)
   if (view.kind === 'new') return !view.parentId || listed(view.parentId)
   if (view.kind === 'routine') {
@@ -63,7 +68,7 @@ export function canShow(view: HistoryView): boolean {
       }
       return true
     }
-    const { byId, loaded, syncedAt } = useBotsStore.getState()
+    const { byId, loaded, loadedHosts } = useBotsStore.getState()
     if (botId in byId) return true
     const home = hostOfBotKey(botId)
     if (home !== null) {
@@ -71,7 +76,7 @@ export function canShow(view: HistoryView): boolean {
       if (state.status !== null && !otherHosts(state).some((host) => host.id === home)) {
         return false
       }
-      return !(home in syncedAt)
+      return !(home in loadedHosts)
     }
     return !loaded
   }
@@ -81,10 +86,14 @@ export function canShow(view: HistoryView): boolean {
     if (!list || !deleted) return true
     return [...list, ...deleted].some((artifact) => artifact.id === view.id)
   }
-  if (view.kind === 'marketplace' && view.hostId) {
-    const state = useHostsStore.getState()
-    if (state.status !== null && !otherHosts(state).some((host) => host.id === view.hostId)) {
-      return false
+  if (view.kind === 'marketplace') {
+    const publishId = view.item ? publishIdOf(view.item) : null
+    if (publishId !== null && !hasPublishFlow(publishId)) return false
+    if (view.hostId) {
+      const state = useHostsStore.getState()
+      if (state.status !== null && !otherHosts(state).some((host) => host.id === view.hostId)) {
+        return false
+      }
     }
   }
   return true

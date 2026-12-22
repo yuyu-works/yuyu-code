@@ -516,6 +516,9 @@ sealed class PairingException(val code: String, message: String) : Exception(mes
     /** Account device quota reached; cannot attach another daemon. */
     class DeviceLimit(val devices: Int? = null, val maxDevices: Int? = null) :
         PairingException("device_limit", "Account device limit reached")
+
+    /** The settings in force allow no connection at all, so nothing was sent. */
+    class NotAllowed : PairingException("not_allowed", "Connecting is not allowed under the current settings")
 }
 
 /**
@@ -1436,7 +1439,7 @@ class AccountPairing(
                 .take(Relay.MAX_REGIONS)
             HostRelay(id = host.relayId, urls = fallbackUrls)
         }
-        val known = KnownHost(
+        val incoming = KnownHost(
             name = welcome.name,
             publicKey = host.publicKey,
             addresses = welcome.addresses,
@@ -1447,6 +1450,16 @@ class AccountPairing(
             lastRelay = origin,
             accountId = if (own != null) null else accountId,
         )
+        val existing = store?.find(incoming.id)
+        val known = if (existing != null) {
+            incoming.preservingLocalStateFrom(
+                existing = existing,
+                preserveExistingOwnRelays = welcome.relay == null,
+                mainOrigin = main,
+            )
+        } else {
+            incoming
+        }
         try {
             store?.save(known)
         } catch (_: Throwable) {

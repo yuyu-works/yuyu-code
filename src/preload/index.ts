@@ -248,6 +248,7 @@ const onSettingsChanged = subscribe('settings:changed')
 const onGlobalShortcutStatusChanged = subscribe('shortcuts:global-status-changed')
 const onThemesChanged = subscribe('themes:changed')
 const onPowerChanged = subscribe('power:changed')
+const onKeyringChanged = subscribe('keyring:changed')
 
 function systemLocale(): Locale {
   const prefix = '--kettu-system-locale='
@@ -269,6 +270,7 @@ const onArtifactSelected = subscribe('artifact:selected')
 const onArtifactPageError = subscribe('artifact:page-error')
 const onAccountChanged = subscribe('account:changed')
 const onInstancesChanged = subscribe('instances:changed')
+const onTeamsChanged = subscribe('teams:changed')
 const onSharingChanged = subscribe('sharing:changed')
 const onSshVaultChanged = subscribe('ssh-vault:changed')
 const onRemoteChanged = subscribe('remote:changed')
@@ -322,12 +324,15 @@ async function fromFiles(files: File[]): Promise<(GrantedAttachment | null)[]> {
 
 const api: YuyuApi = {
   platform: process.platform,
+  ...(process.platform === 'darwin' && { macVersion: process.getSystemVersion() }),
   client: 'desktop',
   hostPlatform: () => process.platform,
   systemLocale: systemLocale(),
   app: {
     getInfo: () => invoke('app:get-info'),
     defaultBrowser: () => invoke('app:default-browser'),
+    dockIconStatus: () => invoke('app:dock-icon-status'),
+    bundleIconStatus: () => invoke('app:bundle-icon-status'),
     captureRect: (rect) => invoke('app:capture-rect', rect),
     respondQuit: (id, answer) => invoke('app:respond-quit', id, answer),
     onConfirmQuit: (listener) => {
@@ -390,6 +395,11 @@ const api: YuyuApi = {
     onStopped: onArtifactStopped,
     onFrameFailed: onArtifactFrameFailed,
     onNavigated: onArtifactNavigated,
+  },
+  results: {
+    copyFiles: (files) => invoke('result:copy-files', files),
+    readyDrag: (file) => invoke('result:ready-drag', file),
+    drag: () => invoke('result:drag'),
   },
   genui: {
     openFrame: (html) => invoke('genui:open-frame', html),
@@ -528,6 +538,13 @@ const api: YuyuApi = {
     changeSsh: (id, address) => invoke('hosts:change-ssh', id, address),
     reconnect: (id) => invoke('hosts:reconnect', id),
     uninstall: (id, data) => invoke('hosts:uninstall', id, data),
+    wslDistros: () => invoke('hosts:wsl-distros'),
+    addWsl: (distro, startup) => invoke('hosts:add-wsl', distro, startup ?? 'on_launch'),
+    updateWsl: (id) => invoke('hosts:update-wsl', id),
+    wakeWsl: (id) => invoke('hosts:wake-wsl', id),
+    disconnectWsl: (id) => invoke('hosts:disconnect-wsl', id),
+    setWslStartup: (id, startup) => invoke('hosts:set-wsl-startup', id, startup),
+    uninstallWsl: (id, data) => invoke('hosts:uninstall-wsl', id, data),
     onChanged: onHostsChanged,
     onPairing: onHostPairing,
     request: (hostId, method, params) => otherHosts.request(hostId, method, params),
@@ -559,6 +576,62 @@ const api: YuyuApi = {
           declineInvite: (rawLink: string) => invoke('instances:invite-decline', rawLink),
           onChanged: onInstancesChanged,
         },
+        teams: {
+          snapshot: () => invoke('teams:snapshot'),
+          syncAll: () => invoke('teams:sync-all'),
+          syncTeam: (instanceId, teamId) => invoke('teams:sync-team', instanceId, teamId),
+          setActiveTeam: (teamId) => invoke('teams:set-active', teamId),
+          prepareRecoveryCode: (kind) => invoke('teams:prepare-recovery-code', kind),
+          cancelRecoveryDraft: (draftToken) => invoke('teams:cancel-recovery-draft', draftToken),
+          createTeam: (input) => invoke('teams:create', input),
+          createInvite: (input) => invoke('teams:invite-create', input),
+          revokeInvite: (teamId, inviteId) => invoke('teams:invite-revoke', teamId, inviteId),
+          previewInviteWithChain: (rawInput, explicitInstanceId) =>
+            invoke('teams:invite-preview-chain', rawInput, explicitInstanceId),
+          joinAndEnrollFromInvite: (rawInput, explicitInstanceId) =>
+            invoke('teams:invite-join-enroll', rawInput, explicitInstanceId),
+          startOwnDeviceEnrollment: (teamId, explicitInstanceId) =>
+            invoke('teams:device-enroll-own', teamId, explicitInstanceId),
+          startSasChallenge: (teamId, requestId) =>
+            invoke('teams:device-sas-challenge', teamId, requestId),
+          lockAndRevealSas: (teamId, approverDeviceId) =>
+            invoke('teams:device-sas-reveal', teamId, approverDeviceId),
+          approveDeviceRequest: (params) => invoke('teams:device-approve', params),
+          confirmMethod4Join: (teamId, accept) => invoke('teams:confirm-method4', teamId, accept),
+          changeMemberRole: (teamId, accountId, newRole) =>
+            invoke('teams:member-role', teamId, accountId, newRole),
+          removeOrSuspendMember: (params) => invoke('teams:member-remove-suspend', params),
+          togglePostRemovalExternalItem: (teamId, memberAccountId, itemId) =>
+            invoke('teams:post-removal-toggle', teamId, memberAccountId, itemId),
+          revokeDevice: (teamId, deviceId) => invoke('teams:device-revoke', teamId, deviceId),
+          rotateScopeKeys: (teamId, projectId) => invoke('teams:rotate-keys', teamId, projectId),
+          recoverTeamWithCode: (params) => invoke('teams:recover-team', params),
+          rotateTeamRecoveryCode: (params) => invoke('teams:rotate-team-recovery', params),
+          recoverEmptyProjectWithCode: (params) => invoke('teams:recover-project', params),
+          prepareTransferAccept: (params) => invoke('teams:transfer-accept', params),
+          revokeTransferAccept: (teamId) => invoke('teams:transfer-accept-revoke', teamId),
+          executeOwnerTransfer: (params) => invoke('teams:transfer-execute', params),
+          replayRestoreHistory: (teamId, projectId) =>
+            invoke('teams:replay-restore', teamId, projectId),
+          createProject: (input) => invoke('teams:project-create', input),
+          setProjectMemberRole: (params) => invoke('teams:project-member-role', params),
+          removeProjectMember: (teamId, projectId, accountId) =>
+            invoke('teams:project-member-remove', teamId, projectId, accountId),
+          rotateProjectRecoveryCode: (params) => invoke('teams:project-recovery-rotate', params),
+          registerProjectRepo: (input) => invoke('teams:repo-register', input),
+          inspectLocalRepoFolder: (teamId, projectId, folderPath) =>
+            invoke('teams:repo-inspect', teamId, projectId, folderPath),
+          bindLocalRepoFolder: (teamId, projectId, folderPath) =>
+            invoke('teams:repo-bind', teamId, projectId, folderPath),
+          unbindLocalRepoFolder: (teamId, projectId) =>
+            invoke('teams:repo-unbind', teamId, projectId),
+          publishResourceVersion: (input) => invoke('teams:resource-publish', input),
+          activateProjectResources: (params) => invoke('teams:resource-activate', params),
+          withdrawResourceVersion: (input) => invoke('teams:resource-withdraw', input),
+          resyncScope: (teamId, projectId) => invoke('teams:resync-scope', teamId, projectId),
+          dismissRemovedTeam: (teamId) => invoke('teams:dismiss-removed', teamId),
+          onChanged: onTeamsChanged,
+        },
       }
     : {}),
   sharing: {
@@ -566,10 +639,11 @@ const api: YuyuApi = {
     refresh: () => invoke('sharing:refresh'),
     connect: (token, accountId) => invoke('sharing:connect', token, accountId),
     remove: () => invoke('sharing:remove'),
-    publish: (id, version, target, access) =>
-      invoke('sharing:publish', id, version, target, access),
+    publish: (id, version, target, access, code) =>
+      invoke('sharing:publish', id, version, target, access, code ?? null),
     update: (id, version) => invoke('sharing:update', id, version),
-    setAccess: (id, access) => invoke('sharing:set-access', id, access),
+    setAccess: (id, access, code) => invoke('sharing:set-access', id, access, code ?? null),
+    setCode: (id, code) => invoke('sharing:set-code', id, code),
     newCode: (id) => invoke('sharing:new-code', id),
     openLink: (id) => invoke('sharing:open-link', id),
     visitors: (id) => invoke('sharing:visitors', id),
@@ -619,7 +693,7 @@ const api: YuyuApi = {
     onGlobalStatusChanged: onGlobalShortcutStatusChanged,
   },
   themes: {
-    get: () => invoke('themes:get'),
+    get: (options) => (options?.force ? invoke('themes:refresh') : invoke('themes:get')),
     install: () => invoke('themes:install'),
     installFolder: () => invoke('themes:install-folder'),
     replace: (token) => invoke('themes:replace', token),
@@ -643,6 +717,10 @@ const api: YuyuApi = {
   power: {
     get: () => invoke('power:get'),
     onChanged: onPowerChanged,
+  },
+  keyring: {
+    locked: () => invoke('keyring:locked'),
+    onChanged: onKeyringChanged,
   },
   avatars: {
     load: (url) => invoke('avatars:load', url),
@@ -696,8 +774,8 @@ const api: YuyuApi = {
   },
   shell: {
     showDataFolder: () => invoke('shell:show-data-folder'),
-    showItem: (path) => invoke('shell:show-item', path),
-    openFile: (path) => invoke('shell:open-file', path),
+    showItem: (path, withinRoot) => invoke('shell:show-item', path, withinRoot),
+    openFile: (path, withinRoot) => invoke('shell:open-file', path, withinRoot),
   },
   editors: {
     list: () => invoke('editors:list'),
@@ -724,6 +802,7 @@ const api: YuyuApi = {
   pluginProfiles: {
     read: (id) => invoke('plugin-profiles:read', id),
     save: (id, version, change) => invoke('plugin-profiles:save', id, version, change),
+    checkAddress: (address) => invoke('plugin-profiles:check-address', address),
     onManage: (listener) =>
       subscribe('plugin-profiles:manage')((event) => {
         const opened = listener(event)
@@ -789,6 +868,10 @@ const api: YuyuApi = {
     answerAsk: (id, outcome) => invoke('browser:answer-ask', id, outcome),
     answerOrigin: (id, requestId, decision) =>
       invoke('browser:answer-origin', id, requestId, decision),
+    answerDialog: (id, dialogId, accept, promptText = null) =>
+      invoke('browser:answer-dialog', id, dialogId, accept, promptText),
+    acceptCertError: (id, certErrorId) => invoke('browser:accept-cert-error', id, certErrorId),
+    revokeCertException: (id, origin) => invoke('browser:revoke-cert-exception', id, origin),
     allowedSites: () => invoke('browser:allowed-sites'),
     removeAllowedSite: (projectPath, origin) =>
       invoke('browser:remove-allowed-site', projectPath, origin),

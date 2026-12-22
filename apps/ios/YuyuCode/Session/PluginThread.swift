@@ -179,6 +179,7 @@ struct PluginLinkSheet: View {
     .presentationBackground(Palette.card)
     .presentationCornerRadius(26)
     .task { await load() }
+    .linkConfirmation()
     .alert("Open this link?", isPresented: $confirming) {
       Button("Open") { if let url = URL(string: target.url) { openURL(url) } }
       Button("Cancel", role: .cancel) {}

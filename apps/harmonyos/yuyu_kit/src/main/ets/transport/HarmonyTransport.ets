@@ -10,7 +10,17 @@ import { HostClosedError } from '../protocol/RelayDial';
 import type { RdGrant } from '../protocol/RdCatalog';
 import { sameRdRoute, validRdGrant } from '../protocol/RdCatalog';
 import { connectMessage, connectSocketPath, isRelayDrainMessage, isRelayHostId, MAX_RELAY_MESSAGE, parseRelayInfo, RELAY_URL, relayInfoPath, relayRefusal, relaySocketUrl, trustedRelay } from '../protocol/Relay';
-import { buildPinnedGetRequest, certificateMatchesPin, decodeChunkedBody, isValidPin, isWebSocketUpgrade, literalAddress, parsePinnedHttpHead, parsePinnedHttpResponseHead, pinnedTarget, PinnedTarget } from '../protocol/RelayPin';
+import { buildPinnedGetRequest, buildPinnedHttpRequest, certificateMatchesPin, decodeChunkedBody, isValidPin, isWebSocketUpgrade, literalAddress, parsePinnedHttpHead, parsePinnedHttpResponseHead, pinnedTarget, PinnedTarget } from '../protocol/RelayPin';
+import { inspectCertificateDer, verifyObservedCertificateAgainstTrust } from '../yuyu/CertificateVerification';
+import type { CertificateRuntimeMatchFail, ParsedCertificate, TrustedCertificateRecord } from '../yuyu/CertificateVerification';
+import { executeSingleConnectionInstanceProbe } from '../yuyu/InstanceProbe';
+import type {
+  InstanceProbeConnector,
+  InstanceProbeError,
+  InstanceProbeResult,
+  SingleConnectionHttpAnswer,
+  SingleConnectionTlsSession,
+} from '../yuyu/InstanceProbe';
 import { concatBytes, utf8Decode, utf8Encode } from '../crypto/BaseEncoding';
 import { currentCryptoPrimitives } from '../crypto/Primitives';
 import type { CancelSignal, DirectDialOptions, FrameTransport, RdDialOptions, RdTransport, RelayDialOptions, TransportDialer } from './Transport';
@@ -174,6 +184,49 @@ class PinnedSocket {
     }
   }
 
+  /**
+   * Connects over TLS without sending HTTP payload and returns the peer leaf DER certificate.
+   * When `skipRemoteValidation` is false, HarmonyOS validates the certificate chain against the
+   * system CA store on this same TLS socket.
+   */
+  async connectForInspection(
+    target: PinnedTarget,
+    timeoutMs: number,
+    skipRemoteValidation: boolean = true,
+  ): Promise<Uint8Array> {
+    const tls = this.tls;
+    const address = await socketAddress(target.host, target.port);
+    if (this.closed) throw new Error('pinned TLS closed');
+    const ipv6 = address.family === 2;
+    await tls.bind({ address: ipv6 ? '::' : '0.0.0.0', family: ipv6 ? 2 : 1, port: 0 });
+    if (this.closed) throw new Error('pinned TLS closed');
+    this.listenersAttached = true;
+    tls.on('message', (info: socket.SocketMessageInfo): void => {
+      if (info?.message !== undefined) {
+        this.push(new Uint8Array(info.message));
+      }
+    });
+    tls.on('close', (): void => {
+      this.die(null);
+    });
+    tls.on('error', (err: BusinessError): void => {
+      hilog.warn(0x0000, 'YuyuCode', 'instance TLS error %{public}d %{public}s', err?.code ?? -1, err?.message ?? '');
+      this.die(new Error('instance TLS failed'));
+    });
+    const connectOptions: socket.TLSConnectOptions = {
+      address,
+      secureOptions: { protocols: [socket.Protocol.TLSv12, socket.Protocol.TLSv13] },
+      ALPNProtocols: ['http/1.1'],
+      skipRemoteValidation,
+      timeout: timeoutMs,
+    };
+    await tls.connect(connectOptions);
+    if (this.closed) throw new Error('pinned TLS closed');
+    const raw = await tls.getRemoteCertificate();
+    if (this.closed) throw new Error('pinned TLS closed');
+    return raw.data.slice();
+  }
+
   private push(chunk: Uint8Array): void {
     if (this.readers.length > 0) {
       const reader = this.readers.shift() as (chunk: Uint8Array) => void;
@@ -310,6 +363,214 @@ export interface PinnedHttpResponse {
   status: number;
   body: string;
   headers: Record<string, string>;
+}
+
+export type PinnedCertificateFailureReason =
+  | 'invalid_certificate'
+  | 'hostname_mismatch'
+  | 'expired'
+  | 'not_yet_valid'
+  | 'certificate_changed';
+
+export class PinnedCertificateError extends Error {
+  readonly reason: PinnedCertificateFailureReason;
+  readonly observed: ParsedCertificate | null;
+
+  constructor(reason: PinnedCertificateFailureReason, observed: ParsedCertificate | null) {
+    super('Pinned certificate verification failed');
+    this.reason = reason;
+    this.observed = observed;
+  }
+}
+
+async function readHttpResponseFromStream(stream: PinnedSocket): Promise<PinnedHttpResponse> {
+  let buffer = new Uint8Array(0);
+  for (;;) {
+    const head = parsePinnedHttpResponseHead(buffer);
+    if (head !== null) {
+      if (head.bodyStart > 16 * 1024) {
+        throw new Error('pinned relay header too large');
+      }
+      if (head.chunked) {
+        for (;;) {
+          const bodyBytes = decodeChunkedBody(buffer.subarray(head.bodyStart), 64 * 1024);
+          if (bodyBytes !== null) {
+            return { status: head.status, body: utf8Decode(bodyBytes), headers: head.headers };
+          }
+          if (buffer.length - head.bodyStart > 128 * 1024) {
+            throw new Error('pinned relay chunked body too large');
+          }
+          const more = await stream.read();
+          if (more.length === 0) {
+            throw new Error('pinned relay closed mid-chunked-response');
+          }
+          buffer = concatBytes([buffer, more]);
+        }
+      }
+      if (head.contentLength !== null) {
+        if (head.contentLength > 64 * 1024) {
+          throw new Error('pinned relay answer too large');
+        }
+        while (buffer.length < head.bodyStart + head.contentLength) {
+          const more = await stream.read();
+          if (more.length === 0) {
+            throw new Error('pinned relay closed mid-response');
+          }
+          buffer = concatBytes([buffer, more]);
+        }
+        const bodyBytes = buffer.subarray(head.bodyStart, head.bodyStart + head.contentLength);
+        return { status: head.status, body: utf8Decode(bodyBytes), headers: head.headers };
+      }
+      for (;;) {
+        if (buffer.length - head.bodyStart > 64 * 1024) {
+          throw new Error('pinned relay answer too large');
+        }
+        const more = await stream.read();
+        if (more.length === 0) {
+          return { status: head.status, body: utf8Decode(buffer.subarray(head.bodyStart)), headers: head.headers };
+        }
+        buffer = concatBytes([buffer, more]);
+      }
+    }
+    if (buffer.length > 16 * 1024) {
+      throw new Error('pinned relay answer unreadable');
+    }
+    const more = await stream.read();
+    if (more.length === 0) {
+      throw new Error('pinned relay closed before headers');
+    }
+    buffer = concatBytes([buffer, more]);
+  }
+}
+
+function createSingleConnectionSession(
+  stream: PinnedSocket,
+  target: PinnedTarget,
+  leafCertificateDer: Uint8Array,
+  verifiedBySystemCa: boolean,
+  timeoutMs: number,
+): SingleConnectionTlsSession {
+  return {
+    leafCertificateDer,
+    verifiedBySystemCa,
+    sendGet: async (path: string, headers: Record<string, string>): Promise<SingleConnectionHttpAnswer> => {
+      return await stream.withDeadline(timeoutMs, async (): Promise<SingleConnectionHttpAnswer> => {
+        const reqBytes = buildPinnedHttpRequest(target, 'GET', path, headers);
+        await stream.write(reqBytes);
+        const resp = await readHttpResponseFromStream(stream);
+        return { status: resp.status, body: resp.body };
+      });
+    },
+    close: (): void => {
+      stream.close();
+    },
+  };
+}
+
+class HarmonyInstanceProbeConnector implements InstanceProbeConnector {
+  async connectSystemVerified(
+    target: PinnedTarget,
+    timeoutMs: number,
+  ): Promise<SingleConnectionTlsSession | null> {
+    const stream = new PinnedSocket();
+    try {
+      const der = await stream.withDeadline(
+        timeoutMs,
+        (): Promise<Uint8Array> => stream.connectForInspection(target, timeoutMs, false),
+      );
+      return createSingleConnectionSession(stream, target, der, true, timeoutMs);
+    } catch (err) {
+      stream.close();
+      const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+      if (msg.includes('timed out') || msg.includes('timeout')) {
+        throw err as Error;
+      }
+      // System CA validation failed (e.g. self-signed or private internal CA); fall back to manual inspection.
+      return null;
+    }
+  }
+
+  async connectUnverified(target: PinnedTarget, timeoutMs: number): Promise<SingleConnectionTlsSession> {
+    const stream = new PinnedSocket();
+    try {
+      const der = await stream.withDeadline(
+        timeoutMs,
+        (): Promise<Uint8Array> => stream.connectForInspection(target, timeoutMs, true),
+      );
+      return createSingleConnectionSession(stream, target, der, false, timeoutMs);
+    } catch (err) {
+      stream.close();
+      throw err as Error;
+    }
+  }
+}
+
+/**
+ * Unauthenticated single-connection company server probe:
+ * - Binds system CA validation, peer leaf X.509 certificate, and GET /api/v1/instance discovery
+ *   strictly to ONE TLS connection (never splitting trust and discovery across two connections).
+ * - Hard-rejects invalid DER, hostname mismatch, expired, or not-yet-valid certificates before
+ *   sending any HTTP bytes, and never sends credentials or follows redirects.
+ */
+export async function probeInstanceServer(
+  origin: string,
+  timeoutMs: number = 12000,
+): Promise<InstanceProbeResult> {
+  return await executeSingleConnectionInstanceProbe(
+    origin,
+    new HarmonyInstanceProbeConnector(),
+    timeoutMs,
+    Date.now(),
+  );
+}
+
+/**
+ * Executes an HTTPS request (GET/POST/DELETE) to a verified company server:
+ * verifies leaf SHA-256 fingerprint, SPKI pin, hostname, and validity on the TLS connection
+ * BEFORE writing a single byte of headers or credentials. Throws PinnedCertificateError on any
+ * certificate change, hostname mismatch, or expiry. Never follows redirects.
+ */
+export async function pinnedInstanceHttpRequest(
+  origin: string,
+  trusted: TrustedCertificateRecord,
+  method: string,
+  path: string,
+  headers: Record<string, string>,
+  body: string = '',
+  timeoutMs: number = 15000,
+  lockedCertificateSha256: string | null = null,
+): Promise<PinnedHttpResponse> {
+  const target = pinnedTarget(origin);
+  if (target === null) {
+    throw new Error('invalid pinned instance origin');
+  }
+  const bodyBytes = body.length > 0 ? utf8Encode(body) : new Uint8Array(0);
+  const requestBytes = buildPinnedHttpRequest(target, method, path, headers, bodyBytes);
+  const stream = new PinnedSocket();
+  try {
+    return await stream.withDeadline(timeoutMs, async (): Promise<PinnedHttpResponse> => {
+      const der = await stream.connectForInspection(target, timeoutMs);
+      const observed = await inspectCertificateDer(der);
+      if (observed === null) {
+        throw new PinnedCertificateError('invalid_certificate', null);
+      }
+      const check = verifyObservedCertificateAgainstTrust(
+        observed,
+        trusted,
+        target.host,
+        Date.now(),
+        lockedCertificateSha256,
+      );
+      if (check.ok === false) {
+        const fail = check as CertificateRuntimeMatchFail;
+        throw new PinnedCertificateError(fail.reason, observed);
+      }
+      await stream.write(requestBytes);
+      return await readHttpResponseFromStream(stream);
+    });
+  } finally {
+    stream.close();
+  }
 }
 
 /**

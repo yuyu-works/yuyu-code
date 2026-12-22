@@ -10,6 +10,7 @@ import com.anzhiyu.yuyucode.kit.core.int
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.primOrNull
 import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.model.PushPrimaryDeliverable
 import com.anzhiyu.yuyucode.kit.remote.Relay
 
 /** 通知快捷按钮提供的一次性授权选项（按 Agent 自身选项 ID 与展示文案）。 */
@@ -129,8 +130,15 @@ data class PushContent(
             val actions: PushActions?,
         ) : Kind()
 
-        /** 一轮对话结束。 */
-        data class TurnEnded(val sessionId: String) : Kind()
+        /** A conversation turn ended (may include Personal Agent delivery summary and deep-link metadata; legacy hosts omit these). */
+        data class TurnEnded(
+            val sessionId: String,
+            val botId: String? = null,
+            val botName: String? = null,
+            val requestId: String? = null,
+            val deliverableCount: Int? = null,
+            val primaryDeliverable: PushPrimaryDeliverable? = null,
+        ) : Kind()
 
         /** 回合失败、会话启动失败或 Routine 运行出错。 */
         data class Error(val sessionId: String) : Kind()
@@ -231,7 +239,25 @@ data class PushContent(
                     val actions = if (requestId != null) PushActions.fromJson(obj.obj("actions")) else null
                     Kind.Permission(sessionId = sid, requestId = requestId, actions = actions)
                 }
-                "turn-ended" -> sessionId?.let { Kind.TurnEnded(it) }
+                "turn-ended" -> sessionId?.let { sid ->
+                    val botId = obj.str("botId")?.takeIf { isPushId(it) }
+                    val botName = obj.str("botName")?.trim()?.takeIf { it.isNotEmpty() }
+                    val requestId = obj.str("requestId")?.takeIf { isPushId(it) }
+                    val deliverableCount = obj["deliverableCount"]
+                        ?.primOrNull()
+                        ?.takeIf { !it.isString }
+                        ?.intOrNull
+                        ?.takeIf { it >= 0 }
+                    val primaryDeliverable = PushPrimaryDeliverable.fromJson(obj.obj("primaryDeliverable"))
+                    Kind.TurnEnded(
+                        sessionId = sid,
+                        botId = botId,
+                        botName = botName,
+                        requestId = requestId,
+                        deliverableCount = deliverableCount,
+                        primaryDeliverable = primaryDeliverable,
+                    )
+                }
                 "error" -> sessionId?.let { Kind.Error(it) }
                 "routine-ended" -> sessionId?.let { Kind.RoutineEnded(it) }
                 "routine-paused" -> agentId?.let { Kind.RoutinePaused(it) }

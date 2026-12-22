@@ -14,6 +14,7 @@ import {
 } from '@shared/remote/discovery'
 import type { HostPairingFailure, HostStatus } from '@shared/remote/hosts'
 import type { Adding, Approval, PairProgress } from '@shared/yuyu/pair-approvals'
+import { pairFailure, type PairFailure } from '@shared/yuyu/pair-link'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
 import { Dialog } from '@renderer/components/ui/dialog'
@@ -276,17 +277,13 @@ function ConnectHostDialog() {
 }
 
 /** Why pairing with one of the account's hosts added nothing. */
-type AccountPairFailure = Exclude<HostPairingFailure, `ssh_${string}`> | 'unavailable'
+type AccountPairFailure = PairFailure | 'unavailable'
 
 type AccountPairStep =
   | { kind: 'connecting' }
   | { kind: 'compare'; code: string; matched: boolean }
   | { kind: 'added'; host: HostStatus; updated?: true; discoveredAccount?: string }
   | { kind: 'failed'; reason: AccountPairFailure }
-
-const accountFailure = (reason: HostPairingFailure): AccountPairFailure =>
-  // Only adding over SSH fails for ssh.
-  reason.startsWith('ssh_') ? 'unreachable' : (reason as AccountPairFailure)
 
 /** Failures worth trying again at once, rather than after something changes. */
 const RETRY: ReadonlySet<AccountPairFailure> = new Set([
@@ -339,7 +336,7 @@ export function AccountPairFlow({
         discoveredAccount: state.discoveredAccount,
       })
     } else if (state.state === 'failed') {
-      setStep({ kind: 'failed', reason: accountFailure(state.reason) })
+      setStep({ kind: 'failed', reason: pairFailure(state.reason) })
     } else if (state.state === 'confirm') {
       setStep((now) => (now.kind === 'compare' ? { ...now, matched: true } : now))
     }
@@ -585,7 +582,7 @@ export function AccountPairAllFlow({
           }
         }
         if (state.state === 'failed') {
-          const reason = accountFailure(state.reason)
+          const reason = pairFailure(state.reason)
           return { ...entry, pairId: null, step: { kind: 'failed', reason } }
         }
         if (state.state === 'confirm' && entry.step.kind === 'compare') {

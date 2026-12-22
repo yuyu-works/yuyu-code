@@ -39,6 +39,9 @@ export function systemScaleStepIndex(scale: number = systemFontScale): number {
 // Bundled fonts (SIL OFL 1.1) registered in Index.aboutToAppear from rawfile/fonts.
 export const SERIF_FONT_FAMILY: string = 'Frost UI Serif';
 export const MONO_FONT_FAMILY: string = 'JetBrains Mono';
+/** The serif for reading. The bundled one has no Chinese, so those characters go to a serif that does. */
+export const READING_SERIF_FAMILIES: string =
+  `${SERIF_FONT_FAMILY}, Noto Serif CJK SC, Source Han Serif SC, Noto Serif SC, serif`;
 
 export type ReadingFontChoice = 'system' | 'serif' | 'mono';
 
@@ -87,7 +90,7 @@ export function activeReadingFont(): ReadingFontChoice {
 
 export function readingFontFamily(choice?: ReadingFontChoice): string {
   const effective = choice !== undefined ? choice : currentReadingFont;
-  if (effective === 'serif') return SERIF_FONT_FAMILY;
+  if (effective === 'serif') return READING_SERIF_FAMILIES;
   if (effective === 'mono') return MONO_FONT_FAMILY;
   return '';
 }
@@ -103,10 +106,10 @@ export function themeHeadingFontFamily(): string {
   return themeUiFont;
 }
 
-/** Active prose font family: theme prose font when set, otherwise user's reading font preference. */
+/** Active prose font family: the reading font the user picked, otherwise the theme's prose font. */
 export function themeProseFontFamily(choice?: ReadingFontChoice): string {
-  if (themeProseFont.length > 0) return themeProseFont;
-  return readingFontFamily(choice);
+  const picked = readingFontFamily(choice);
+  return picked.length > 0 ? picked : themeProseFont;
 }
 
 /** Active monospace code font family: theme code font when set, otherwise bundled JetBrains Mono. */

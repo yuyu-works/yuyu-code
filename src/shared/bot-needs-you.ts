@@ -103,6 +103,8 @@ export interface AggregateBotNeedsYouInput {
   channels?: readonly BotChannelView[]
   sessionsById?: Readonly<Record<string, SessionSummary | undefined>>
   workflowTasks?: readonly TaskSummary[]
+  /** Other Bots' requests, handed out by this Bot, whose questions wait in its chats. */
+  askedHere?: readonly BotRequest[]
 }
 
 export interface BotNeedsYouAggregation {
@@ -114,10 +116,18 @@ export interface BotNeedsYouAggregation {
 
 /**
  * Aggregates every active source that requires user input or decision for a Bot (matching
- * `BotManager.toView().needsYouCount`, plus Bot-owned workflows waiting for user input).
+ * `BotManager.toView().needsYouCount`, plus Bot-owned workflows waiting for user input). A job
+ * whose question waits in the assistant's chat is still listed for the Bot doing it.
  */
 export function aggregateBotNeedsYou(input: AggregateBotNeedsYouInput): BotNeedsYouAggregation {
-  const { bot, requests, channels = [], sessionsById = {}, workflowTasks = [] } = input
+  const {
+    bot,
+    requests,
+    channels = [],
+    sessionsById = {},
+    workflowTasks = [],
+    askedHere = [],
+  } = input
 
   const items: BotNeedsYouItem[] = []
 
@@ -128,6 +138,9 @@ export function aggregateBotNeedsYou(input: AggregateBotNeedsYouInput): BotNeeds
     if (!sessionId) return
     itemizedChatWaits.set(sessionId, (itemizedChatWaits.get(sessionId) ?? 0) + 1)
   }
+
+  // The hand-off's own row lists the job, so its card is no second item of the chat.
+  for (const req of askedHere) noteChatItem(req.escalatedSessionId)
 
   const requestBySessionId = new Map<string, BotRequest>()
   for (const req of requests) {
