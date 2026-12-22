@@ -1,7 +1,6 @@
 // The `item` keys of the Marketplace pages Published adds, and their names for the history.
 
 import type { MarketPublished } from '@shared/market-publish'
-import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
 const PUBLISHED_PREFIX = 'published:'
 const PREVIEW_PREFIX = 'preview:'
@@ -52,12 +51,6 @@ export function publishedTitle(
   published: MarketPublished | null,
   item: string,
 ): string | null | undefined {
-<<<<<<< HEAD
-  if (item === KETTU_ITEM) return PRODUCT_NAME
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  if (item === KETTU_ITEM) return 'Kettu'
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   const handle = publisherHandleOf(item)
   if (handle !== null) return `@${handle}`
   const id = publishedIdOf(item) ?? previewIdOf(item)

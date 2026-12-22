@@ -19,12 +19,8 @@ import {
   DEFAULT_SETTINGS,
   isConversationWidth,
   isEffortStyle,
-<<<<<<< HEAD
   isPetChoice,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
   isTerminalFontSize,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   isTokenUnit,
   migrateCodeSize,
   normalizeAppIcon,

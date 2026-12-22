@@ -38,21 +38,10 @@ import {
   applyProviderModelsBatchSet,
 } from '@shared/provider-mutation-queue'
 import {
-<<<<<<< HEAD
-  testSavedProvider,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import type {
-  ModelProvider,
-  ProviderImportInput,
-  ProviderImportResult,
-  ProviderModel,
-  ProviderProtocol,
-  ProviderSyncModelsResult,
-=======
   freeProviderName,
   offeredProviderModels,
   providerModelsCleared,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  testSavedProvider,
   type ModelProvider,
   type ProviderImportInput,
   type ProviderImportResult,

@@ -116,10 +116,6 @@ import { environmentText } from './environment-text'
 import { entryText } from './model'
 import { useApply } from './use-apply'
 
-<<<<<<< HEAD
-/** A check the user started counts as just done for this long, then it reads as "checked ago". */
-const JUST_CHECKED_MS = 60_000
-
 const HARNESS_ABOUT: Partial<
   Record<HarnessId, 'yuyu:harnesses.about.doubao' | 'yuyu:harnesses.about.trae'>
 > = {
@@ -127,12 +123,6 @@ const HARNESS_ABOUT: Partial<
   trae: 'yuyu:harnesses.about.trae',
 }
 
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-/** A check the user started counts as just done for this long, then it reads as "checked ago". */
-const JUST_CHECKED_MS = 60_000
-
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 type SettingsT = ReturnType<typeof useTranslation<'settings'>>['t']
 
 function cancelTask(agents: AgentsStoreHook, harness: HarnessId): void {

@@ -1,17 +1,7 @@
-<<<<<<< HEAD
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
-// Appearance > Themes gallery: three-wide cards with 150px preview images when supplied (falling
-// back to mini-window previews split diagonally on light/dark), publisher-zero meta, mode filter
-// chips, and the dashed "Make your own" card at the end.
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-// Appearance > Themes gallery: three-wide cards with 150px preview images when supplied (falling
-// back to mini-window previews split diagonally on light/dark), publisher-zero meta, mode filter
-// chips, and the dashed "Make your own" card at the end.
-=======
 // Appearance > Themes gallery: two columns of large cards, each previewing the theme in the app's
 // current color mode (the package's image for that mode, else the interface drawn in its colors),
 // publisher-zero meta, mode filter chips, and the dashed "Make your own" card at the end.
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 
 import { useMemo, useRef, type KeyboardEvent } from 'react'
 import { AiMagicIcon, Tick02Icon } from '@hugeicons/core-free-icons'

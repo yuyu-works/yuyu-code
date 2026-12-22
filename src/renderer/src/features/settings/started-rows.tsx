@@ -3,17 +3,10 @@
 import { STARTED_LIMIT_NUMBER_FIELDS } from '@shared/number-field'
 import type { StartedLimitKey } from '@shared/started-sessions'
 import { useHostScope } from '@renderer/stores/host-scope'
-<<<<<<< HEAD
-import { ControlError, SetInput, SettingSwitch } from './controls'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { ControlError, SetInput } from './controls'
-=======
-import { ControlError } from './controls'
+import { ControlError, SettingSwitch } from './controls'
 import { NumberField } from './number-field'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { useApply } from './use-apply'
 
-<<<<<<< HEAD
 /** Whether the sessions agents start from now on show at the top level. */
 export function TopLevelSwitch({ label }: { label: string }) {
   const { useSettingsStore } = useHostScope()
@@ -31,12 +24,7 @@ export function TopLevelSwitch({ label }: { label: string }) {
   )
 }
 
-/** One optional limit as a number field (empty = unlimited): applies on Enter or blur, Esc reverts. */
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-/** One optional limit as a number field (empty = unlimited): applies on Enter or blur, Esc reverts. */
-=======
 /** One optional limit as a select-or-type number field (empty / No limit = unlimited). */
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 export function LimitField({ limit, label }: { limit: StartedLimitKey; label: string }) {
   const { useSettingsStore } = useHostScope()
   const value = useSettingsStore((s) => s.settings.startedSessions[limit])

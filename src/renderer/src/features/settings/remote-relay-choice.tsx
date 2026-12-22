@@ -134,8 +134,10 @@ function OutgoingRelayRows({ showSubhead }: { showSubhead: boolean }) {
   const measureWebRelays = useWebHostStore((s) => s.measureRelays)
 
   const isLocalDesktop = !isWeb && hostId === null
-  const showDesktopNodes = isLocalDesktop && !cloudOff && (desktopNodes?.official.length ?? 0) > 0
-  const showWebNodes = isWeb && isHosted && webNodes !== null && webNodes.official.length > 0
+  const showDesktopNodes =
+    isLocalDesktop && !cloudOff && hasRelayRegionChoice(desktopNodes?.official ?? [])
+  const showWebNodes =
+    isWeb && isHosted && webNodes !== null && hasRelayRegionChoice(webNodes.official)
   if (!isLocalDesktop && !showWebNodes) return null
 
   return (
@@ -220,16 +222,8 @@ export function RelayCard({
 }
 
 /** Unified sortable multi-relay combination & failover card. */
-<<<<<<< HEAD
-function MultiRelayCard() {
-  const { t, i18n } = useTranslation(['settings', 'common', 'yuyu'])
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-function MultiRelayCard() {
-  const { t } = useTranslation(['settings', 'common'])
-=======
 function MultiRelayCard({ extras }: { extras?: ReactNode }) {
-  const { t } = useTranslation(['settings', 'common'])
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  const { t, i18n } = useTranslation(['settings', 'common', 'yuyu'])
   const { api, hostId, useSettingsStore, useRemoteStore } = useHostScope()
   const webRemoteAdmin = useWebRemoteAdmin()
   const remoteSwitch = useHostHas('remoteSwitch')

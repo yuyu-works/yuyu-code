@@ -518,102 +518,6 @@ export function ThemeListingPage({
           </Alert>
         )}
 
-<<<<<<< HEAD
-          {resolvedAbout && (
-            <section className="mx-theme-section">
-              <div className="mx-about-head">
-                <h2>{t('marketplace:redesign.item.about')}</h2>
-                {resolvedAbout.englishFallback && (
-                  <span
-                    className="mx-pill"
-                    title={t('marketplace:redesign.item.originalLanguageHint')}
-                  >
-                    {t('marketplace:redesign.item.originalEnglish')}
-                  </span>
-                )}
-              </div>
-              <p
-                className="mx-prose mx-prose--pre"
-                lang={resolvedAbout.englishFallback ? 'en' : undefined}
-              >
-                {cleanItemCopy(resolvedAbout.text)}
-              </p>
-            </section>
-          )}
-        </div>
-
-        <aside className="mx-side">
-          <BeforeYouInstallBox items={needs} />
-          <PublisherBox
-            name={publisherName}
-            verified={listing.official}
-            avatar={
-              listing.official && isOwnHandle(listing.handle) ? (
-                <BrandIcon icon="kettu" size={32} />
-              ) : undefined
-            }
-            subtitle={
-              listing.official
-                ? `@${listing.handle} · ${t('marketplace:itemPage.verifiedPublisher')}`
-                : `@${listing.handle}`
-            }
-            onOpenPublisher={() =>
-              openMarketplace({
-                item: publisherItem(listing.handle),
-                tab,
-              })
-            }
-            onReport={preview || !listing.mine ? () => setReporting(true) : undefined}
-            reportDisabled={preview}
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-          {resolvedAbout && (
-            <section className="mx-theme-section">
-              <div className="mx-about-head">
-                <h2>{t('marketplace:redesign.item.about')}</h2>
-                {resolvedAbout.englishFallback && (
-                  <span
-                    className="mx-pill"
-                    title={t('marketplace:redesign.item.originalLanguageHint')}
-                  >
-                    {t('marketplace:redesign.item.originalEnglish')}
-                  </span>
-                )}
-              </div>
-              <p
-                className="mx-prose mx-prose--pre"
-                lang={resolvedAbout.englishFallback ? 'en' : undefined}
-              >
-                {cleanItemCopy(resolvedAbout.text)}
-              </p>
-            </section>
-          )}
-        </div>
-
-        <aside className="mx-side">
-          <BeforeYouInstallBox items={needs} />
-          <PublisherBox
-            name={publisherName}
-            verified={listing.official}
-            avatar={
-              listing.official &&
-              (listing.handle === 'kettu-labs' || listing.handle === 'kettu') ? (
-                <BrandIcon icon="kettu" size={32} />
-              ) : undefined
-            }
-            subtitle={
-              listing.official
-                ? `@${listing.handle} · ${t('marketplace:itemPage.verifiedPublisher')}`
-                : `@${listing.handle}`
-            }
-            onOpenPublisher={() =>
-              openMarketplace({
-                item: publisherItem(listing.handle),
-                tab,
-              })
-            }
-            onReport={preview || !listing.mine ? () => setReporting(true) : undefined}
-            reportDisabled={preview}
-=======
         {screenshots.length > 0 && (
           <ScreenshotsSection
             images={screenshots.map((src, index) => ({
@@ -623,7 +527,6 @@ export function ThemeListingPage({
                 count: index + 1,
               }),
             }))}
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
           />
         )}
 

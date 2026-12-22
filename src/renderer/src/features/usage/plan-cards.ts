@@ -4,13 +4,9 @@ import type { AgentId, HarnessId } from '@shared/thread'
 import {
   collectAccountPlaces,
   mergedAccountTitle,
-<<<<<<< HEAD
   paysPerRequest,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
   planAccountKeys,
   type PlanAccountKeys,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   type PlanAccountPlace,
 } from '@shared/plan-accounts'
 import { windowParts } from '@shared/plan-limits'

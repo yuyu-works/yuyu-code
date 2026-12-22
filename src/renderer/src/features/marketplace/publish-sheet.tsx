@@ -1,15 +1,7 @@
-<<<<<<< HEAD
 import { siteUrl } from '@shared/yuyu/brand'
-// The Publish sheet: pick what to publish by clicking its card, from this computer, a folder or
-// archive, a GitHub repo, or an agent. Kettu checks it, and the review page opens with the result.
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-// The Publish sheet: pick what to publish by clicking its card, from this computer, a folder or
-// archive, a GitHub repo, or an agent. Kettu checks it, and the review page opens with the result.
-=======
 // Publish something new: pick what to publish from this computer, a folder or an archive, or an
 // agent; a second tab holds a GitHub repository. Kettu checks it, and the publish page opens with
 // the result.
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {

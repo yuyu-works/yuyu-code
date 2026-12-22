@@ -308,30 +308,8 @@ export function useInstalledSearchMatches(query: string): InstalledSearchMatches
       })
     }
 
-<<<<<<< HEAD
-    // Installed themes (never a switch — In use / Use)
-    const applyTheme = (id: string) => {
-      void useSettingsStore
-        .getState()
-        .update({ appearance: { colorTheme: id } })
-        .catch((err) => toast(errorMessage(err), undefined, { tone: 'warning' }))
-    }
-
-    if (scope.hostId === null && matchesText([PRODUCT_NAME, 'default'], q)) {
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    // Installed themes (never a switch — In use / Use)
-    const applyTheme = (id: string) => {
-      void useSettingsStore
-        .getState()
-        .update({ appearance: { colorTheme: id } })
-        .catch((err) => toast(errorMessage(err), undefined, { tone: 'warning' }))
-    }
-
-    if (scope.hostId === null && matchesText(['Kettu', 'default'], q)) {
-=======
     // Installed themes
-    if (scope.hostId === null && matchesText(['Kettu', 'default'], q)) {
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+    if (scope.hostId === null && matchesText([PRODUCT_NAME, 'default'], q)) {
       const active = chosenThemeId === BUILTIN_THEME_ID
       items.push({
         key: `theme:${BUILTIN_THEME_ID}`,
@@ -345,30 +323,6 @@ export function useInstalledSearchMatches(query: string): InstalledSearchMatches
             {active ? ` · ${t('themes.inUse')}` : ''}
           </span>
         ),
-<<<<<<< HEAD
-        end: active ? (
-          <span className="mk4-inuse">{t('themes.inUse')}</span>
-        ) : (
-          <GetPill
-            state="use"
-            label={t('themes.use')}
-            ariaLabel={t('row.action', { action: t('themes.use'), name: PRODUCT_NAME })}
-            onClick={() => applyTheme(BUILTIN_THEME_ID)}
-          />
-        ),
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-        end: active ? (
-          <span className="mk4-inuse">{t('themes.inUse')}</span>
-        ) : (
-          <GetPill
-            state="use"
-            label={t('themes.use')}
-            ariaLabel={t('row.action', { action: t('themes.use'), name: 'Kettu' })}
-            onClick={() => applyTheme(BUILTIN_THEME_ID)}
-          />
-        ),
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         onOpen: () =>
           openMarketplace({
             item: itemKey({ kind: 'theme', id: BUILTIN_THEME_ID }),

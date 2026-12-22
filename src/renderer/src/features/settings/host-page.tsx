@@ -15,14 +15,6 @@ import {
   hostDisplayName,
   hostOriginalName,
   MAX_HOST_ADDRESSES,
-<<<<<<< HEAD
-  type HostRelayRoute,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  type HostPairingState,
-  type HostRelayRoute,
-=======
-  type HostPairingState,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   type HostStatus,
   type SshAddress,
   type SshRoute,
@@ -59,32 +51,8 @@ import { RemoteDesktopHostRow } from '@renderer/features/remote-desktop/remote-d
 import { PairedHostYuyuRow } from '@renderer/features/updates/remote-host-update'
 import { uploadHostFiles } from '@renderer/stores/transfers'
 import { DialogLedger } from '@renderer/components/ui/dialog-parts'
-<<<<<<< HEAD
-import {
-  ControlError,
-  DangerButton,
-  IconAction,
-  Pill,
-  Segmented,
-  SetButton,
-  SetInput,
-} from './controls'
-import { AddHostBody, AddHostDialog } from './host-add'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import {
-  ControlError,
-  DangerButton,
-  IconAction,
-  Pill,
-  Segmented,
-  SetButton,
-  SetInput,
-} from './controls'
-import { AddHostBody, AddHostDialog, type AddHostStep } from './host-add'
-=======
 import { ControlError, DangerButton, IconAction, Pill, SetButton, SetInput } from './controls'
-import { AddHostBody, AddHostDialog, type AddHostStep } from './host-add'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+import { AddHostBody, AddHostDialog } from './host-add'
 import {
   ChangeSshAddress,
   YuyuRow,
@@ -111,29 +79,13 @@ import {
   routeName,
   routeText,
 } from './host-text'
-<<<<<<< HEAD
 import { closeGuarded, UNGUARDED, useLinkAdding, type PairGuard } from './link-adding'
 import { LinkAddingStep } from './pair-steps'
-import { relayLatencyTier } from './relay-latency'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { relayLatencyTier } from './relay-latency'
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import {
   buildHostRelayChain,
   classifyHostActiveRoute,
   hostRemoteDesktopPath,
-<<<<<<< HEAD
   officialRegionLabel,
-  parseHostRelayRouteUi,
-  relayHostLabel,
-  type HostRelayPreferenceMode,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  parseHostRelayRouteUi,
-  relayHostLabel,
-  type HostRelayPreferenceMode,
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 } from './relay-ui-model'
 import { HostLoadGroup } from './host-load'
 import { HostRoutePill, HostState, InlineHostName } from './hosts-section'
@@ -773,7 +725,6 @@ function UpdateHostRelay({ host }: { host: HostStatus }) {
       <SetButton ref={trigger} onClick={() => onOpenChange(true)}>
         {t('hosts.page.updateRelay.button')}
       </SetButton>
-<<<<<<< HEAD
       <Dialog
         protected
         surface="sign-in"
@@ -783,11 +734,6 @@ function UpdateHostRelay({ host }: { host: HostStatus }) {
           else closeGuarded(guard.current, details.reason, () => onOpenChange(false))
         }}
       >
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      <Dialog open={open} onOpenChange={onOpenChange}>
-=======
-      <Dialog protected surface="sign-in" open={open} onOpenChange={onOpenChange}>
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         <SettingsDialogContent finalFocus={trigger}>
           <UpdateHostRelayFlow
             key={round}

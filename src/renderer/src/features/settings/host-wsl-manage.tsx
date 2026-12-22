@@ -21,12 +21,8 @@ import {
   type WslRoute,
   type WslStartupMode,
 } from '@shared/remote/hosts'
-<<<<<<< HEAD
 import { CLI_NAME, DAEMON_XDG_FOLDER } from '@shared/yuyu/brand'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
 import { Icon } from '@renderer/components/affect/app-shell'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import {
   AlertDialog,
   AlertDialogAction,

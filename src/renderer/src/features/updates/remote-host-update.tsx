@@ -5,16 +5,7 @@ import { useEffect, type ReactNode } from 'react'
 import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
-<<<<<<< HEAD
-  canAnswerUpdateConfirmation,
-  DAEMON_UPDATE_COMMAND,
-  containerManualUpdateCommand,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  canAnswerUpdateConfirmation,
-  containerManualUpdateCommand,
-=======
   isActionableManualSkipReason,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   isManualDaemonSkipReason,
   needsRemoteUpdateCheck,
   type FleetNodeSnapshot,
@@ -65,42 +56,6 @@ export function PairedHostYuyuRow({ host }: { host: HostStatus }) {
   const phase = node?.phase ?? (online ? 'unknown' : 'skipped')
   const skipReason = node?.skipReason ?? null
   const isManualDaemon = isManualDaemonSkipReason(skipReason)
-<<<<<<< HEAD
-  const isForeground = phase === 'failed' && node?.error === 'update_foreground'
-  const inlineCommand =
-    isManualDaemon || isForeground
-      ? (node?.manualCommand ??
-        (skipReason === 'container'
-          ? containerManualUpdateCommand(targetVersion)
-          : DAEMON_UPDATE_COMMAND))
-      : null
-  const canCheckRemote =
-    online &&
-    !isDownloading &&
-    !isRestarting &&
-    !isWaitingIdle &&
-    !isManualDaemon &&
-    skipReason !== 'development' &&
-    skipReason !== 'package_manager'
-
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  const isForeground = phase === 'failed' && node?.error === 'update_foreground'
-  const inlineCommand =
-    isManualDaemon || isForeground
-      ? (node?.manualCommand ??
-        (skipReason === 'container' ? containerManualUpdateCommand(targetVersion) : 'kettu update'))
-      : null
-  const canCheckRemote =
-    online &&
-    !isDownloading &&
-    !isRestarting &&
-    !isWaitingIdle &&
-    !isManualDaemon &&
-    skipReason !== 'development' &&
-    skipReason !== 'package_manager'
-
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   const checkedAt = remoteStatus?.state.kind === 'idle' ? remoteStatus.state.checkedAt : null
   const hostName = hostDisplayName(host)
 

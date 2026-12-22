@@ -5,13 +5,7 @@ import { create } from 'zustand'
 import type { ProviderImportLink } from '@shared/provider-links'
 import { applyProviderPatchOptimistic } from '@shared/provider-mutation-queue'
 import {
-<<<<<<< HEAD
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  presetIconSvgDataUrl,
-=======
-  presetIconSvgDataUrl,
   withProviderModels,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   type ModelProvider,
   type ProviderBalance,
   type ProviderCreateInput,

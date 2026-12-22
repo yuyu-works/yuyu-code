@@ -19,6 +19,7 @@ import {
 } from '@shared/avatar-packs'
 import { collectAvatarRigAssets } from '@shared/avatar-rig'
 import type { BotAvatarPalette } from '@shared/bots'
+import { isOwnHandle } from '@shared/yuyu/brand'
 import { communityDescription, communityName, type CommunityItem } from '@shared/market-community'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -33,15 +34,7 @@ import {
 } from '@renderer/components/ui/dialog'
 import { DialogNote } from '@renderer/components/ui/dialog-parts'
 import { toast } from '@renderer/components/ui/toast'
-<<<<<<< HEAD
-import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { Mark as BotFigureMark } from '@renderer/features/bots/yuyu/monster'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { BotAvatar } from '@renderer/features/bots/bot-avatar'
-import { BotFigureMark } from '@renderer/features/bots/bot-figure'
-=======
-import { BotFigureMark } from '@renderer/features/bots/bot-figure'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { BotRig } from '@renderer/features/bots/bot-rig'
 import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { errorMessage } from '@renderer/lib/host'
@@ -301,7 +294,7 @@ export function InstalledAvatarPackCard({
   const sample = pack.avatars.slice(0, 4)
   const localized = resolveAvatarPackLocaleText(pack, i18n.language)
   // Packs keep their publisher's handle only; Kettu's own publisher is the verified one.
-  const official = pack.source.kind === 'marketplace' && pack.source.handle === 'kettu-labs'
+  const official = pack.source.kind === 'marketplace' && isOwnHandle(pack.source.handle)
   const author =
     pack.source.kind === 'marketplace' && pack.source.handle
       ? formatPublisherLabel(pack.source.handle, official)

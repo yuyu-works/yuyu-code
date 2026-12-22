@@ -33,7 +33,7 @@ import { DevicesCliGuide } from './remote-cli-guide'
 import { ExpandTopology, TopologyCard } from '../topology/topology-card'
 import { useWebRemoteAdmin } from './remote-web-admin'
 import { PRO_RELAY } from '@shared/yuyu/features'
-import { showRelayRegions } from '@shared/remote/relay-ui-model'
+import { hasRelayRegionChoice, showRelayRegions } from '@shared/remote/relay-ui-model'
 import { RelayCard, RelayNote } from './remote-relay-choice'
 import { relayInUse } from './relay-text'
 import {
@@ -104,11 +104,11 @@ export function useRemoteSection(): SectionDef {
     if (!active || !isLocalDesktop) return
     void loadHosts()
   }, [active, isLocalDesktop])
-  const desktopHasOfficialNodes = useHostsStore(
-    (s) => (s.status?.relayNodes?.official.length ?? 0) > 0,
+  const desktopHasOfficialNodes = useHostsStore((s) =>
+    hasRelayRegionChoice(s.status?.relayNodes?.official ?? []),
   )
   const webHasOfficialNodes = useWebHostStore(
-    (s) => isHosted && (s.relayNodes?.official.length ?? 0) > 0,
+    (s) => isHosted && hasRelayRegionChoice(s.relayNodes?.official ?? []),
   )
   const webHasConfigSync = useWebHostStore((s) => s.info?.configSync !== false)
   const showSync = !isWeb || webHasConfigSync

@@ -1036,14 +1036,8 @@ function Problems({
     const found = step && workflow?.steps[Number(step[1])]
     return found ? `${at} · ${stepName(workflow!, found.id, i18n.language)}` : at
   }
-<<<<<<< HEAD
-  const title = entry.workflow
-    ? t('workflow.problems.title', { count: entry.problems.length })
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
   const title = workflow
     ? t('workflow.problems.title', { count: problems.length })
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     : t('workflow.problems.unreadable')
   return (
     <div className="k-workflow-problems" role="group" aria-label={title}>

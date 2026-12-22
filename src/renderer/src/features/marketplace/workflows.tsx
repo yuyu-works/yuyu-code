@@ -1,11 +1,5 @@
-<<<<<<< HEAD
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
-// Workflows in the Marketplace's directory: their rows, risk-aware Update button, and adding one
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-// Workflows in the Marketplace's directory: their rows, risk-aware Update button, and adding one
-=======
 // Workflows in the Marketplace's directory: their rows, Approve new version, and adding one
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 // from a GitHub file or a .yaml file.
 
 import { useId, useState, type FormEvent } from 'react'

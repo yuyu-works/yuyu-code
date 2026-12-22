@@ -670,16 +670,8 @@ function Agents({
         <>
           <BackButton onClick={onBack} />
           <span className="grow" />
-<<<<<<< HEAD
           {(canSkip || slow) && (
-            <Button variant="outline" size="lg" onClick={onFinish}>
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-          {canSkip && (
-            <Button variant="outline" size="lg" onClick={onFinish}>
-=======
-          {canSkip && (
             <Button variant="outline" size="lg" onClick={onFinish} data-testid="onboarding-skip">
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
               {t('agents.skip')}
             </Button>
           )}

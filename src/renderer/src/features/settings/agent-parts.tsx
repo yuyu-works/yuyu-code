@@ -330,16 +330,8 @@ export function SignInNotice({
       </Notice>
     )
   }
-<<<<<<< HEAD
-  const inTerminal = status.authMethods.filter((m) => m.type === 'terminal' && m.command)
-  const first = codex ? undefined : inTerminal[0]
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  const inTerminal = status.authMethods.filter((m) => m.type === 'terminal' && m.command)
-  const first = inTerminal[0]
-=======
   const inTerminal = methods.filter((m) => m.type === 'terminal' && m.command)
-  const first = inTerminal[0]
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  const first = codex ? undefined : inTerminal[0]
   // A method that opens a browser where the agent runs cannot be finished from here.
   const elsewhere = methods.find((m) => remote && m.type === 'agent' && !m.delegated)
   // An `env` method is filled in on the agent's page; the agent has nothing to authenticate.

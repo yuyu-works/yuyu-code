@@ -45,12 +45,6 @@ export interface SmartAddDialogProps {
   onOpenChange: (open: boolean) => void
   onInstallGithubItems: (items: MarketInspectItem[], canonicalUrl: string) => void
   onInstallLocalItems: (items: MarketInspectItem[]) => void
-<<<<<<< HEAD
-  onSwitchToPublishGithub?: (url: string) => void
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  onSwitchToPublishGithub: (url: string) => void
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   onOpenMcpPaste: (initialText: string) => void
   onPickWebTheme?: () => void
   onPickWebWorkflow?: () => void
@@ -489,44 +483,6 @@ function SmartAddBody({
                 </div>
               </>
             )}
-<<<<<<< HEAD
-
-            {onSwitchToPublishGithub && (
-              <div className="mx-quiet-banner">
-                <span>{t('marketplace:redesign.smartAdd.authorBanner')}</span>
-                <SetButton
-                  size="sm"
-                  variant="ghost"
-                  className="mx-quiet-banner__link"
-                  onClick={() => {
-                    const url = githubResult?.canonicalUrl || githubInput.trim()
-                    close()
-                    onSwitchToPublishGithub(url)
-                  }}
-                >
-                  {t('marketplace:redesign.smartAdd.switchToPublish')}
-                </SetButton>
-              </div>
-            )}
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-
-            <div className="mx-quiet-banner">
-              <span>{t('marketplace:redesign.smartAdd.authorBanner')}</span>
-              <SetButton
-                size="sm"
-                variant="ghost"
-                className="mx-quiet-banner__link"
-                onClick={() => {
-                  const url = githubResult?.canonicalUrl || githubInput.trim()
-                  close()
-                  onSwitchToPublishGithub(url)
-                }}
-              >
-                {t('marketplace:redesign.smartAdd.switchToPublish')}
-              </SetButton>
-            </div>
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
           </div>
         )}
 

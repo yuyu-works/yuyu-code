@@ -475,35 +475,13 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         ...(agents.footer ? { footer: agents.footer } : {}),
       },
       [
-<<<<<<< HEAD
-        ...agentRows.flatMap((row) =>
-          row.id === 'started-unarchived' && started
-            ? [row, ...under(started, take(conversation, ['auto-archive-finished-sessions']))]
-            : [row],
-        ),
-        ...under(limits, take(agents, ['continue-after-limit'])),
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-        ...agentRows.flatMap((row) =>
-          row.id === 'started-unarchived' && started
-            ? [row, ...under(started, take(conversation, ['auto-archive-finished-sessions']))]
-            : [row],
-        ),
-        ...under(limits, [
-          ...take(agents, ['continue-after-limit']),
-          ...take(conversation, ['auto-switch-account-on-limit']),
-        ]),
-=======
         ...agentListRows,
         ...under(defaultGroup, take(agents, ['default-agent', 'light-model'])),
         ...startedRows,
         ...(started ? under(started, take(conversation, ['auto-archive-finished-sessions'])) : []),
-        ...under(limits, [
-          ...take(agents, ['continue-after-limit']),
-          ...take(conversation, ['auto-switch-account-on-limit']),
-        ]),
+        ...under(limits, take(agents, ['continue-after-limit'])),
         ...idleRows,
         ...userCommandsRows,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       ],
       [agents],
     )

@@ -985,16 +985,10 @@ export function createMarketplaceStore(
       const { communityGeneration, communityListings } = get()
       const known = communityListings[id]
       if (known && !refresh && (known.listing || !known.error)) return
-<<<<<<< HEAD
-      const put = (state: CommunityListingState) => {
-        if (get().communityGeneration !== communityGeneration) return
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      const put = (state: CommunityListingState) =>
-=======
       const read = (listingReads.get(id) ?? 0) + 1
       listingReads.set(id, read)
-      const put = (state: CommunityListingState) =>
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+      const put = (state: CommunityListingState) => {
+        if (get().communityGeneration !== communityGeneration) return
         set((s) => ({ communityListings: { ...s.communityListings, [id]: state } }))
       }
       if (!known?.listing) put({ listing: null, error: null })

@@ -150,15 +150,9 @@ import {
 } from './hosts-section'
 import { hasRelayRegionChoice } from '@shared/remote/relay-ui-model'
 import { AddWorkspaceButton, HostWorkspacesCard } from './host-workspaces'
-<<<<<<< HEAD
-import { ClientRelayNodesSummary, ClientRelayNodesSummaryFromStore } from './client-relay-nodes'
 import { OfficialNodesOnlySwitch, PlanDetails } from './yuyu-nodes' // yuyu
 import { useSponsorNodes } from './use-sponsor-nodes'
 import { i18n } from '@renderer/lib/i18n'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { ClientRelayNodesSummary, ClientRelayNodesSummaryFromStore } from './client-relay-nodes'
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import {
   AutoPublishSwitch,
   YuyuSharingAccount,
@@ -912,7 +906,6 @@ export function useAppearanceSection(): SectionDef {
         group: sidebar,
         render: () => null,
       })),
-<<<<<<< HEAD
       {
         id: 'show-pet',
         setting: 'appearance.show-pet',
@@ -928,21 +921,6 @@ export function useAppearanceSection(): SectionDef {
         open: () => openSettingsRow('appearance', null, 'show-pet'),
         render: () => null,
       },
-      {
-        id: 'reduce-motion',
-        setting: 'appearance.reduce-motion',
-        group: group('motion', t('appearance.groups.motion')),
-        render: () => <ReduceMotion />,
-      },
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      {
-        id: 'reduce-motion',
-        setting: 'appearance.reduce-motion',
-        group: group('motion', t('appearance.groups.motion')),
-        render: () => <ReduceMotion />,
-      },
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     ],
   }
 }
@@ -1996,23 +1974,6 @@ function useWebHostsSection(): SectionDef {
   const host = useWebHostStore((s) => s.host)
   const name = host?.name ?? ''
   const online = host?.connection.state === 'online'
-<<<<<<< HEAD
-  const showRelayNodes =
-    isHosted && relayNodes !== null && hasRelayRegionChoice(relayNodes.official)
-  const relayNodesGroup = showRelayNodes
-    ? group('relay-nodes', t('hosts.relayNodes.groupWeb'), {
-        note: <GroupNote>{t('hosts.relayNodes.note')}</GroupNote>,
-      })
-    : null
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  const showRelayNodes = isHosted && relayNodes !== null && relayNodes.official.length > 0
-  const relayNodesGroup = showRelayNodes
-    ? group('relay-nodes', t('hosts.relayNodes.groupWeb'), {
-        note: <GroupNote>{t('hosts.relayNodes.note')}</GroupNote>,
-      })
-    : null
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   return {
     id: 'hosts',
     title: t('sections.hosts'),
@@ -2100,12 +2061,6 @@ function useDesktopHostsSection(): SectionDef {
       st.self.systemName ?? '',
       st.self.version ?? '',
       String(st.otherAccount ?? 0),
-<<<<<<< HEAD
-      st.relayNodes && hasRelayRegionChoice(st.relayNodes.official) ? '1' : '0',
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      st.relayNodes && st.relayNodes.official.length > 0 ? '1' : '0',
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       hostsPart,
     ].join('\0')
   })
@@ -2269,17 +2224,6 @@ function useDesktopHostsSection(): SectionDef {
         })),
       )
     }
-<<<<<<< HEAD
-    if (!cloudOff && hasOfficialRelayNodes) {
-      const relayNodesGroup = group('relay-nodes', t('hosts.relayNodes.group'))
-      rows.push({
-        id: 'relay-nodes',
-        setting: 'hosts.relay-nodes',
-        group: relayNodesGroup,
-        layout: 'custom',
-        render: () => <ClientRelayNodesSummaryFromStore />,
-      })
-    }
     if (!cloudOff && sponsorNodes) {
       rows.push({
         id: 'official-nodes-only',
@@ -2288,24 +2232,11 @@ function useDesktopHostsSection(): SectionDef {
         render: () => <OfficialNodesOnlySwitch label={i18n.t('yuyu:nodes.officialOnly.name')} />,
       })
     }
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    if (!cloudOff && hasOfficialRelayNodes) {
-      const relayNodesGroup = group('relay-nodes', t('hosts.relayNodes.group'))
-      rows.push({
-        id: 'relay-nodes',
-        setting: 'hosts.relay-nodes',
-        group: relayNodesGroup,
-        layout: 'custom',
-        render: () => <ClientRelayNodesSummaryFromStore />,
-      })
-    }
-=======
     const workspacesGroup = group('workspaces', t('hosts.workspaces.group'), {
       count: workspaceCount > 0 ? workspaceCount : undefined,
       actions: <AddWorkspaceButton />,
       note: <GroupNote>{t('hosts.workspaces.note')}</GroupNote>,
     })
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     rows.push({
       id: 'workspaces',
       setting: 'hosts.workspaces',
