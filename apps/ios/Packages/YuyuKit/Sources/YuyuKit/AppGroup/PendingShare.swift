@@ -244,12 +244,44 @@ public struct PendingShareStore: Sendable {
     }
   }
 
+  /// Returns true when `shareId`'s directory still exists on disk in this store.
+  public func contains(_ shareId: UUID) -> Bool {
+    FileManager.default.fileExists(atPath: folder.appending(path: shareId.uuidString).path)
+  }
+
+  /// Atomically rewrites `share`'s metadata record in place only if its folder still exists,
+  /// ensuring a cancelled or completed share is never resurrected on disk.
+  @discardableResult
+  public func updateIfPresent(_ share: PendingShare) -> Bool {
+    let base = folder.appending(path: share.id.uuidString)
+    guard FileManager.default.fileExists(atPath: base.path) else { return false }
+    let recordURL = base.appending(path: Self.record)
+    guard let data = try? JSONEncoder().encode(share) else { return false }
+    do {
+      try data.write(to: recordURL, options: [.atomic, .completeFileProtectionUnlessOpen])
+      return true
+    } catch {
+      return false
+    }
+  }
+
   /// Atomically rewrites `share`'s metadata record in place while keeping its copied files intact.
   public func update(_ share: PendingShare) throws {
     let base = folder.appending(path: share.id.uuidString)
     let recordURL = base.appending(path: Self.record)
     let data = try JSONEncoder().encode(share)
     try data.write(to: recordURL, options: [.atomic, .completeFileProtectionUnlessOpen])
+  }
+
+  /// Cancels and removes `shareId` only when it is NOT actively in flight (`inFlightIds`) and not
+  /// persisted in `.sending` state, preventing disk-delete races with active attachment reads.
+  @discardableResult
+  public func cancelIfNotInFlight(_ shareId: UUID, inFlightIds: Set<UUID>) -> Bool {
+    guard !inFlightIds.contains(shareId) else { return false }
+    guard let match = pending().first(where: { $0.id == shareId }) else { return false }
+    guard !match.isSending else { return false }
+    remove(match)
+    return true
   }
 
   /// Converts any share persisted in `.sending` state that is NOT actively in flight (e.g. left
@@ -270,7 +302,7 @@ public struct PendingShareStore: Sendable {
       recovered.queuedOffline = true
       recovered.deliveryStatus = .failed
       recovered.lastError = uncertainMessage
-      try? update(recovered)
+      _ = updateIfPresent(recovered)
       return recovered
     }
   }
@@ -278,5 +310,30 @@ public struct PendingShareStore: Sendable {
   /// Removes a share and its files, as when its host is gone.
   public func remove(_ share: PendingShare) {
     try? FileManager.default.removeItem(at: folder.appending(path: share.id.uuidString))
+  }
+}
+
+/// Serializes offline Bot share deliveries per host ID in FIFO order so multiple queued items
+/// for the same computer never race each other on reconnect.
+public final class PendingShareHostSerialQueue: @unchecked Sendable {
+  private let lock = NSLock()
+  private var tails: [String: Task<Void, Never>] = [:]
+
+  public init() {}
+
+  @discardableResult
+  public func enqueue(
+    hostId: String,
+    operation: @escaping @Sendable () async -> Void
+  ) -> Task<Void, Never> {
+    lock.lock()
+    let previous = tails[hostId]
+    let next = Task {
+      if let previous { _ = await previous.value }
+      await operation()
+    }
+    tails[hostId] = next
+    lock.unlock()
+    return next
   }
 }

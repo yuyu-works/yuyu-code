@@ -69,17 +69,23 @@ extension AppModel {
       }
       if case .bot(let hostId, let botId, let botName) = share.destination {
         if share.effectiveAction == .sendNow {
-          if share.isFailed || share.isSending || inFlightBotShareIds.contains(share.id) {
-            remainingOffline.append(share)
+          if cancelledBotShareIds.contains(share.id) {
+            continue
+          }
+          if share.isFailed || share.isSending || inFlightBotShareIds.contains(share.id)
+            || scheduledBotShareIds.contains(share.id)
+          {
+            let existing = pendingOfflineBotShares.first(where: { $0.id == share.id }) ?? share
+            remainingOffline.append(existing)
             continue
           }
           if host.state.isConnected {
             let wasAlreadyQueued = pendingOfflineBotShares.contains { $0.id == share.id }
-            var sending = share
-            sending.queuedOffline = true
-            sending.deliveryStatus = .sending
-            sending.lastError = nil
-            remainingOffline.append(sending)
+            var pendingSend = share
+            pendingSend.queuedOffline = true
+            pendingSend.deliveryStatus = .queued
+            pendingSend.lastError = nil
+            remainingOffline.append(pendingSend)
             sendBotShareNow(share, host: host, botId: botId, botName: botName, openChat: !wasAlreadyQueued)
           } else {
             var queued = share
@@ -88,7 +94,7 @@ extension AppModel {
               queued.queuedOffline = true
               queued.deliveryStatus = .queued
               queued.lastError = nil
-              try? store.update(queued)
+              _ = store.updateIfPresent(queued)
             }
             remainingOffline.append(queued)
             if newlyQueued {
@@ -163,6 +169,12 @@ extension AppModel {
       }
     }
 
+    // Keep any actively in-flight share visible even if foreground refresh raced its store update.
+    for existing in pendingOfflineBotShares where inFlightBotShareIds.contains(existing.id) {
+      if !remainingOffline.contains(where: { $0.id == existing.id }) {
+        remainingOffline.append(existing)
+      }
+    }
     pendingOfflineBotShares = remainingOffline
   }
 
@@ -182,7 +194,11 @@ extension AppModel {
     let queued = recovered.filter { share in
       guard case .bot(let destHostId, _, _) = share.destination else { return false }
       guard destHostId == hostId, share.effectiveAction == .sendNow else { return false }
-      if share.isSending || inFlightBotShareIds.contains(share.id) { return false }
+      guard !cancelledBotShareIds.contains(share.id),
+        !share.isSending,
+        !inFlightBotShareIds.contains(share.id),
+        !scheduledBotShareIds.contains(share.id)
+      else { return false }
       return includeFailed ? (share.isAutoRetryable || share.isFailed) : share.isAutoRetryable
     }
     for share in queued {
@@ -191,13 +207,23 @@ extension AppModel {
     }
   }
 
-  /// Cancels and removes a locally queued offline Bot share from the pending store.
-  func cancelOfflineBotShare(_ shareId: UUID) {
-    guard let store = PendingShareStore.appGroup else { return }
-    if let match = store.pending().first(where: { $0.id == shareId }) {
-      store.remove(match)
+  /// Cancels and removes a locally queued offline Bot share when it is not actively sending.
+  /// In-flight shares are refused to avoid racing disk reads with active attachment uploads.
+  @discardableResult
+  func cancelOfflineBotShare(_ shareId: UUID) -> Bool {
+    guard !inFlightBotShareIds.contains(shareId) else { return false }
+    if pendingOfflineBotShares.first(where: { $0.id == shareId })?.isSending == true {
+      return false
+    }
+    cancelledBotShareIds.insert(shareId)
+    if let store = PendingShareStore.appGroup {
+      guard store.cancelIfNotInFlight(shareId, inFlightIds: inFlightBotShareIds) || !store.contains(shareId) else {
+        cancelledBotShareIds.remove(shareId)
+        return false
+      }
     }
     pendingOfflineBotShares.removeAll { $0.id == shareId }
+    return true
   }
 
   /// Takes any pending shared files waiting for an empty Bot chat composer.
@@ -212,8 +238,33 @@ extension AppModel {
     botName: String?,
     openChat: Bool
   ) {
+    guard !cancelledBotShareIds.contains(share.id) else { return }
+    guard scheduledBotShareIds.insert(share.id).inserted else { return }
+    let hostId = host.id
+    botShareSerialQueue.enqueue(hostId: hostId) { [weak self] in
+      await self?.performBotShareSend(share, host: host, botId: botId, botName: botName, openChat: openChat)
+    }
+  }
+
+  private func performBotShareSend(
+    _ share: PendingShare,
+    host: HostModel,
+    botId: String,
+    botName: String?,
+    openChat: Bool
+  ) async {
+    defer {
+      scheduledBotShareIds.remove(share.id)
+      inFlightBotShareIds.remove(share.id)
+    }
     guard let store = PendingShareStore.appGroup else { return }
+    guard !cancelledBotShareIds.contains(share.id), store.contains(share.id) else {
+      pendingOfflineBotShares.removeAll { $0.id == share.id }
+      return
+    }
+    guard !host.wasRemoved, host.state.isConnected else { return }
     guard inFlightBotShareIds.insert(share.id).inserted else { return }
+
     let fileURLs = store.fileURLs(for: share)
     let fileMeta = share.files
     let hostId = host.id
@@ -221,98 +272,108 @@ extension AppModel {
     sendingShare.queuedOffline = true
     sendingShare.deliveryStatus = .sending
     sendingShare.lastError = nil
-    try? store.update(sendingShare)
+    guard store.updateIfPresent(sendingShare) else {
+      pendingOfflineBotShares.removeAll { $0.id == share.id }
+      return
+    }
     upsertOfflineBotShare(sendingShare)
 
-    Task { @MainActor [weak self] in
-      defer { self?.inFlightBotShareIds.remove(share.id) }
-      guard let self else { return }
-      var sendDispatched = false
-      do {
-        var contentBlocks: [UserContent] = []
-        let trimmedText = share.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !fileURLs.isEmpty {
-          guard host.carriesBytes else {
-            if trimmedText.isEmpty {
-              store.remove(share)
-              self.pendingOfflineBotShares.removeAll { $0.id == share.id }
-              self.toast = Toast(
-                message: String(localized: "Couldn’t send shared files to \(host.displayName)", table: "Yuyu"),
-                action: String(localized: "OK")
-              ) {}
-              return
-            }
-            throw HostRequestError(code: "unsupported", message: "Host does not support file attachments")
+    var sendDispatched = false
+    do {
+      var contentBlocks: [UserContent] = []
+      let trimmedText = share.text.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !fileURLs.isEmpty {
+        guard host.carriesBytes else {
+          if trimmedText.isEmpty {
+            store.remove(share)
+            pendingOfflineBotShares.removeAll { $0.id == share.id }
+            toast = Toast(
+              message: String(localized: "Couldn’t send shared files to \(host.displayName)", table: "Yuyu"),
+              action: String(localized: "OK")
+            ) {}
+            return
           }
-          for (url, meta) in zip(fileURLs, fileMeta) {
-            let data = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: url) }.value
-            let ext = url.pathExtension
-            let fallbackMime = meta.kind == .image ? "image/jpeg" : "application/octet-stream"
-            let mime = UTType(filenameExtension: ext)?.preferredMIMEType ?? fallbackMime
-            let record = try await host.client.addAttachment(
-              bytes: data, mimeType: mime, name: meta.name, thumb: nil)
-            contentBlocks.append(.ref(.attachment(record)))
-          }
+          throw HostRequestError(code: "unsupported", message: "Host does not support file attachments")
         }
-        let sendText = trimmedText.isEmpty ? fileMeta.map(\.name).joined(separator: ", ") : trimmedText
-        if !trimmedText.isEmpty {
-          contentBlocks.append(.text(trimmedText))
+        for (url, meta) in zip(fileURLs, fileMeta) {
+          let data = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: url) }.value
+          let ext = url.pathExtension
+          let fallbackMime = meta.kind == .image ? "image/jpeg" : "application/octet-stream"
+          let mime = UTType(filenameExtension: ext)?.preferredMIMEType ?? fallbackMime
+          let record = try await host.client.addAttachment(
+            bytes: data, mimeType: mime, name: meta.name, thumb: nil)
+          contentBlocks.append(.ref(.attachment(record)))
         }
-        let contentArg: [UserContent]? = contentBlocks.isEmpty ? nil : contentBlocks
-        let defaultChat = host.bot(botId)?.defaultChat
-        let result: BotSendMainResult
-        sendDispatched = true
-        if let defaultChat {
-          result = try await host.sendBotChat(
-            botId: botId, chatId: defaultChat.id, text: sendText, content: contentArg)
-        } else {
-          result = try await host.sendBotMain(botId: botId, text: sendText, content: contentArg)
+      }
+      let sendText = trimmedText.isEmpty ? fileMeta.map(\.name).joined(separator: ", ") : trimmedText
+      if !trimmedText.isEmpty {
+        contentBlocks.append(.text(trimmedText))
+      }
+      let contentArg: [UserContent]? = contentBlocks.isEmpty ? nil : contentBlocks
+      let defaultChat = host.bot(botId)?.defaultChat
+      let result: BotSendMainResult
+      sendDispatched = true
+      if let defaultChat {
+        result = try await host.sendBotChat(
+          botId: botId, chatId: defaultChat.id, text: sendText, content: contentArg)
+      } else {
+        result = try await host.sendBotMain(botId: botId, text: sendText, content: contentArg)
+      }
+      store.remove(share)
+      pendingOfflineBotShares.removeAll { $0.id == share.id }
+      let resolvedChatId = result.bot.chat(forSessionId: result.sessionId)?.id ?? defaultChat?.id ?? "main"
+      let resolvedName = result.bot.name.isEmpty ? (botName ?? String(localized: "Assistant", table: "Yuyu")) : result.bot.name
+      if openChat {
+        open(.botChat(BotChatRoute(hostId: hostId, botId: botId, chatId: resolvedChatId)))
+        toast = Toast(
+          message: String(localized: "Handed off to \(resolvedName)", table: "Yuyu"),
+          action: String(localized: "OK")
+        ) {}
+      } else {
+        toast = Toast(
+          message: String(localized: "Sent queued item to \(resolvedName)", table: "Yuyu"),
+          action: String(localized: "Open")
+        ) { [weak self] in
+          self?.open(.botChat(BotChatRoute(hostId: hostId, botId: botId, chatId: resolvedChatId)))
         }
+      }
+    } catch {
+      Logger.appGroup.error("Could not hand off shared Bot item: \(error.localizedDescription)")
+      // Never resurrect a share that was already cancelled or pruned while this attempt ran.
+      guard !cancelledBotShareIds.contains(share.id), store.contains(share.id) else {
+        pendingOfflineBotShares.removeAll { $0.id == share.id }
+        return
+      }
+      switch PendingShare.classifyDeliveryError(error, sendDispatched: sendDispatched) {
+      case .dropPermanent:
         store.remove(share)
-        self.pendingOfflineBotShares.removeAll { $0.id == share.id }
-        let resolvedChatId = result.bot.chat(forSessionId: result.sessionId)?.id ?? defaultChat?.id ?? "main"
-        let resolvedName = result.bot.name.isEmpty ? (botName ?? String(localized: "Assistant", table: "Yuyu")) : result.bot.name
-        if openChat {
-          self.open(.botChat(BotChatRoute(hostId: hostId, botId: botId, chatId: resolvedChatId)))
-          self.toast = Toast(
-            message: String(localized: "Handed off to \(resolvedName)", table: "Yuyu"),
-            action: String(localized: "OK")
-          ) {}
+        pendingOfflineBotShares.removeAll { $0.id == share.id }
+        let detail = host.words(for: error) ?? error.localizedDescription
+        toast = Toast(message: detail, action: String(localized: "OK")) {}
+      case .markFailed(let uncertainDelivery):
+        var failed = share
+        failed.queuedOffline = true
+        failed.deliveryStatus = .failed
+        let detail =
+          uncertainDelivery
+          ? Self.uncertainDeliveryMessage
+          : (host.words(for: error) ?? error.localizedDescription)
+        failed.lastError = detail
+        if store.updateIfPresent(failed) {
+          upsertOfflineBotShare(failed)
         } else {
-          self.toast = Toast(
-            message: String(localized: "Sent queued item to \(resolvedName)", table: "Yuyu"),
-            action: String(localized: "Open")
-          ) { [weak self] in
-            self?.open(.botChat(BotChatRoute(hostId: hostId, botId: botId, chatId: resolvedChatId)))
-          }
+          pendingOfflineBotShares.removeAll { $0.id == share.id }
         }
-      } catch {
-        Logger.appGroup.error("Could not hand off shared Bot item: \(error.localizedDescription)")
-        switch PendingShare.classifyDeliveryError(error, sendDispatched: sendDispatched) {
-        case .dropPermanent:
-          store.remove(share)
-          self.pendingOfflineBotShares.removeAll { $0.id == share.id }
-          let detail = host.words(for: error) ?? error.localizedDescription
-          self.toast = Toast(message: detail, action: String(localized: "OK")) {}
-        case .markFailed(let uncertainDelivery):
-          var failed = share
-          failed.queuedOffline = true
-          failed.deliveryStatus = .failed
-          let detail =
-            uncertainDelivery
-            ? Self.uncertainDeliveryMessage
-            : (host.words(for: error) ?? error.localizedDescription)
-          failed.lastError = detail
-          try? store.update(failed)
-          self.upsertOfflineBotShare(failed)
-          self.toast = Toast(message: detail, action: String(localized: "OK")) {}
-        case .retryWhenOnline:
-          var queued = share
-          queued.queuedOffline = true
-          queued.deliveryStatus = .queued
-          queued.lastError = nil
-          try? store.update(queued)
-          self.upsertOfflineBotShare(queued)
+        toast = Toast(message: detail, action: String(localized: "OK")) {}
+      case .retryWhenOnline:
+        var queued = share
+        queued.queuedOffline = true
+        queued.deliveryStatus = .queued
+        queued.lastError = nil
+        if store.updateIfPresent(queued) {
+          upsertOfflineBotShare(queued)
+        } else {
+          pendingOfflineBotShares.removeAll { $0.id == share.id }
         }
       }
     }

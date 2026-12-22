@@ -183,8 +183,14 @@ final class AppModel {
   var pendingOfflineBotShares: [PendingShare] = []
   /// Shared files staged for an empty Bot chat composer until `BotChatView` takes ownership.
   @ObservationIgnored var pendingSharedBotFiles: [String: [SharedFile]] = [:]
-  /// Guards against duplicate auto-sends when foreground and reconnect trigger together.
+  /// Bot shares actively reading attachments or calling `bots.sendMain`/`bots.sendChat`.
   @ObservationIgnored var inFlightBotShareIds: Set<UUID> = []
+  /// Bot shares currently queued in the per-host serial sender (waiting or in-flight).
+  @ObservationIgnored var scheduledBotShareIds: Set<UUID> = []
+  /// Share IDs explicitly cancelled by the user so late callbacks never resurrect them.
+  @ObservationIgnored var cancelledBotShareIds: Set<UUID> = []
+  /// Per-host FIFO queue serializing offline Bot share deliveries.
+  @ObservationIgnored let botShareSerialQueue = PendingShareHostSerialQueue()
 
   /// The explanation before the first direct connection, which comes before the system's own
   /// local network prompt.

@@ -99,6 +99,45 @@ struct OfflineBotSharesBanner: View {
           .frame(maxWidth: .infinity, alignment: .leading)
         }
 
+        if shares.count > 1 {
+          VStack(spacing: 6) {
+            ForEach(shares) { share in
+              HStack(spacing: 8) {
+                if share.isSending {
+                  ProgressView().controlSize(.mini)
+                } else if share.isFailed {
+                  Image(icon: .alertCircle)
+                    .font(Typography.icon(12, .medium))
+                    .foregroundStyle(Palette.danger)
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                  Text(verbatim: previewLabel(for: share))
+                    .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
+                    .foregroundStyle(Palette.ink)
+                    .lineLimit(1)
+                  if let err = share.lastError?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+                    share.isFailed
+                  {
+                    Text(verbatim: err)
+                      .font(Typography.scaled(11.5, relativeTo: .caption2))
+                      .foregroundStyle(Palette.danger)
+                      .lineLimit(1)
+                  }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if !share.isSending {
+                  Button(role: .destructive) {
+                    onCancel(share.id)
+                  } label: {
+                    Text("Cancel")
+                  }
+                  .buttonStyle(.quiet(.small))
+                }
+              }
+            }
+          }
+        }
+
         HStack(spacing: 8) {
           if retryEnabled {
             Button {
@@ -112,9 +151,9 @@ struct OfflineBotSharesBanner: View {
             }
             .buttonStyle(.primary(.small))
           }
-          if let cancellable = shares.first(where: { !$0.isSending }) {
+          if shares.count == 1, let only = shares.first, !only.isSending {
             Button(role: .destructive) {
-              onCancel(cancellable.id)
+              onCancel(only.id)
             } label: {
               Text("Cancel")
             }
@@ -134,6 +173,19 @@ struct OfflineBotSharesBanner: View {
           .strokeBorder((anyFailed ? Palette.danger : Palette.warning).opacity(0.35), lineWidth: 0.7)
       }
     }
+  }
+
+  private func previewLabel(for share: PendingShare) -> String {
+    if let text = share.text.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
+      return text
+    }
+    if let firstFile = share.files.first?.name.nilIfEmpty {
+      return firstFile
+    }
+    if case .bot(_, _, let botName) = share.destination, let botName = botName?.nilIfEmpty {
+      return botName
+    }
+    return String(localized: "Assistant", table: "Yuyu")
   }
 }
 

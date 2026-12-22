@@ -854,4 +854,71 @@ struct PersonalAgentTests {
     #expect(reloaded.first?.effectiveDeliveryStatus == .failed)
     #expect(reloaded.first?.lastError == uncertain)
   }
+
+  @Test func inFlightOfflineShareCannotBeDeletedAndCancelledShareNeverResurrects() async throws {
+    let tempDir = FileManager.default.temporaryDirectory
+      .appending(path: "YuyuShareCancel-\(UUID().uuidString)", directoryHint: .isDirectory)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let store = PendingShareStore(folder: tempDir)
+
+    let srcFile = tempDir.appending(path: "note.txt")
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    try Data("hello".utf8).write(to: srcFile)
+
+    let sendingShare = PendingShare(
+      destination: .bot(hostId: "h1", botId: "bot-me", botName: "Yuyu"),
+      text: "First",
+      files: [PendingShare.File(name: "note.txt", kind: .file)],
+      action: .sendNow,
+      queuedOffline: true,
+      deliveryStatus: .sending
+    )
+    let queuedShare = PendingShare(
+      destination: .bot(hostId: "h1", botId: "bot-me", botName: "Yuyu"),
+      text: "Second",
+      files: [],
+      action: .sendNow,
+      queuedOffline: true,
+      deliveryStatus: .queued
+    )
+    try store.add(sendingShare, copying: [srcFile])
+    try store.add(queuedShare, copying: [])
+
+    // Cancelling an in-flight / sending share must be refused and keep its files intact on disk.
+    let cancelledSending = store.cancelIfNotInFlight(sendingShare.id, inFlightIds: [sendingShare.id])
+    #expect(cancelledSending == false)
+    #expect(store.contains(sendingShare.id) == true)
+    #expect(FileManager.default.fileExists(atPath: store.fileURLs(for: sendingShare)[0].path) == true)
+
+    // Cancelling a non-in-flight queued share removes it cleanly.
+    let cancelledQueued = store.cancelIfNotInFlight(queuedShare.id, inFlightIds: [sendingShare.id])
+    #expect(cancelledQueued == true)
+    #expect(store.contains(queuedShare.id) == false)
+
+    // Updating a removed share must NOT resurrect its directory or metadata.
+    var resurrected = queuedShare
+    resurrected.deliveryStatus = .failed
+    #expect(store.updateIfPresent(resurrected) == false)
+    #expect(store.contains(queuedShare.id) == false)
+
+    // Per-host serial executor must run shares for the same host strictly in FIFO order.
+    let serial = PendingShareHostSerialQueue()
+    actor OrderLog {
+      var events: [String] = []
+      func add(_ e: String) { events.append(e) }
+    }
+    let log = OrderLog()
+    let t1 = serial.enqueue(hostId: "h1") {
+      await log.add("start-1")
+      try? await Task.sleep(for: .milliseconds(30))
+      await log.add("end-1")
+    }
+    let t2 = serial.enqueue(hostId: "h1") {
+      await log.add("start-2")
+      await log.add("end-2")
+    }
+    _ = await (t1.value, t2.value)
+    let events = await log.events
+    #expect(events == ["start-1", "end-1", "start-2", "end-2"])
+  }
 }
