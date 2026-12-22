@@ -12,6 +12,7 @@ import type {
 } from '@yuyu/kit';
 import {
   formatDiskBytes,
+  SYNC_APPROVALS_FEATURE,
   SYNC_CORE_DOMAIN_KEYS,
   SYNC_OPTIONAL_DOMAIN_KEYS,
   syncActiveHandoff,
@@ -20,6 +21,7 @@ import {
   syncPendingAttentionCount,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from '../state/InstanceStore';
 import {
   answerCloudSyncKeyHandoff,
   fetchCloudSyncStatus,
@@ -37,6 +39,7 @@ import { HostIcon } from '../components/HostIcon';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY, TOP_INSET_KEY } from '../entryability/EntryAbility';
+import { yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 @Component
@@ -44,6 +47,7 @@ export struct CloudSyncPage {
   @StorageProp(TOP_INSET_KEY) topInset: number = 0;
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
 
+  @StorageLink(INSTANCE_STATE_KEY) instanceState: InstanceViewSnapshot = emptyInstanceSnapshot();
   @ObjectLink store: AppStore;
   @Prop hostId: string;
   @Prop palette: ThemePalette;
@@ -79,6 +83,11 @@ export struct CloudSyncPage {
 
   private isOnline(): boolean {
     return this.store.isHostConnected(this.hostId);
+  }
+
+  /** Whether this computer takes approvals from a phone. Without it they are confirmed on the computer. */
+  private canApprove(): boolean {
+    return this.store.hostWelcomeFeatures(this.hostId).includes(SYNC_APPROVALS_FEATURE);
   }
 
   private rpc(): SyncRpcCaller {
@@ -118,7 +127,7 @@ export struct CloudSyncPage {
       const handoff = await requestCloudSyncHandoff(this.rpc());
       await this.reload();
       if (handoff !== undefined) {
-        this.sasSheetOpen = true;
+        this.openKeyTransfer();
       }
     } catch (err) {
       const msg = (err as Error).message;
@@ -152,8 +161,12 @@ export struct CloudSyncPage {
     }
   }
 
+  private openKeyTransfer(): void {
+    if (this.canApprove()) this.sasSheetOpen = true;
+  }
+
   private openExecutableReview(): void {
-    if (this.syncState === null) return;
+    if (this.syncState === null || !this.canApprove()) return;
     const items = syncPendingApprovals(this.syncState);
     const ids: string[] = [];
     for (let i = 0; i < items.length; i++) ids.push(items[i].id);
@@ -474,8 +487,12 @@ export struct CloudSyncPage {
 
       Scroll() {
         Column({ space: 14 }) {
-          if (!this.isOnline()) {
-            Text(providersThemesStrings(this.lang).offlineHint)
+          if (!this.instanceState.policy.allowCloudSync || !this.isOnline()) {
+            Text(
+              this.instanceState.policy.allowCloudSync
+                ? providersThemesStrings(this.lang).offlineHint
+                : yuyuInstanceCopy(this.lang).managedCloudSyncOff,
+            )
               .fontSize(scaledFont(14, this.textScaleIndex))
               .fontColor(this.palette.ink2)
               .width('100%')
@@ -603,7 +620,7 @@ export struct CloudSyncPage {
                   .padding(14)
                   .borderRadius(14)
                   .backgroundColor(this.palette.primaryBg)
-                  .onClick(() => { this.sasSheetOpen = true; })
+                  .onClick(() => this.openKeyTransfer())
                 }
 
                 if (syncPendingApprovals(this.syncState).length > 0) {
@@ -621,13 +638,23 @@ export struct CloudSyncPage {
                     }
                     .alignItems(HorizontalAlign.Start)
                     .layoutWeight(1)
-                    YuyuIcon({ icon: 'chevron-right', iconSize: 15, tint: this.palette.ink3 })
+                    if (this.canApprove()) {
+                      YuyuIcon({ icon: 'chevron-right', iconSize: 15, tint: this.palette.ink3 })
+                    }
                   }
                   .width('100%')
                   .padding(14)
                   .borderRadius(14)
                   .backgroundColor(this.palette.attTint)
                   .onClick(() => this.openExecutableReview())
+                }
+
+                if (!this.canApprove() &&
+                  (syncActiveHandoff(this.syncState) !== undefined || syncPendingApprovals(this.syncState).length > 0)) {
+                  Text(providersThemesStrings(this.lang).syncLocalOnlyHint)
+                    .fontSize(scaledFont(12.5, this.textScaleIndex))
+                    .fontColor(this.palette.ink2)
+                    .padding({ left: 4 })
                 }
 
                 if (this.syncState.conflicts !== undefined && this.syncState.conflicts.length > 0) {

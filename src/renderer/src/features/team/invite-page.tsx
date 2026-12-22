@@ -2,13 +2,16 @@
 // Paste link -> 3-step guide (Check server -> Sign in -> Review invite) -> Preview & Join/Decline.
 
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import {
-  Alert02Icon,
-  CheckmarkCircle02Icon,
-  Tick02Icon,
-  UserGroupIcon,
-} from '@hugeicons/core-free-icons'
+import { useTranslation } from 'react-i18next'
+import { CheckmarkCircle02Icon, Tick02Icon, UserGroupIcon } from '@hugeicons/core-free-icons'
 import { formatTeamError, useTeamText, useTeamWorkspaceText, type TeamTranslate } from './team-i18n'
+import {
+  companyLoginHost,
+  companySignInProblem,
+  isSignInOpen,
+  ownSignInProblem,
+} from './server-sign-in'
+import { openServer } from './team-landing'
 import { keyringHelpText } from './team-status-format'
 import {
   OFFICIAL_INSTANCE_ID,
@@ -23,11 +26,12 @@ import { selectActiveTeam, syncAllTeams } from '@renderer/stores/teams'
 import {
   goBack,
   openNewSession,
+  openSettings,
   openTeamDevices,
   openTeamServerAdd,
   useViewStore,
 } from '@renderer/stores/view'
-import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { productName } from '@shared/yuyu/brand-text'
 import { canShow } from '@renderer/app/history'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { ProjectFolderMark } from '@renderer/features/shell/project-icon'
@@ -42,7 +46,6 @@ import {
   cancelInstanceSignIn,
   signInInstance,
   signOutInstance,
-  switchActiveInstance,
   useInstancesStore,
 } from '@renderer/stores/instances'
 import {
@@ -51,6 +54,7 @@ import {
   Head,
   Pill,
   SettingSelect,
+  StopCard,
   TeamCard,
   TeamCardSkeleton,
   TeamFace,
@@ -75,7 +79,8 @@ type InviteFlowState =
       chainVerified?: boolean
       requiresMethod4Confirm?: boolean
     }
-  | { kind: 'needs-server'; origin: string }
+  /** `origin` is null when the invite gives only the ID of a server that is not saved here. */
+  | { kind: 'needs-server'; origin: string | null }
   | { kind: 'needs-sign-in'; instanceId: string; instanceName: string; origin: string }
   | {
       kind: 'claimed'
@@ -120,9 +125,73 @@ function mapTeamErrorToInviteError(code: TeamErrorCode): {
   return { code: 'service', teamErrorCode: code }
 }
 
-export default function InvitePage({ initialLink }: InvitePageProps) {
-  const { t } = useTeamText()
+function isBare4PartCode(raw: string): boolean {
+  const trimmed = raw.trim()
+  return (
+    !/^https?:\/\//i.test(trimmed) &&
+    !/^yuyu:\/\//i.test(trimmed) &&
+    trimmed.split('.').length === 4
+  )
+}
+
+/** Signing in to the user's own account, which the page names itself. */
+const OFFICIAL_SIGN_IN: InviteFlowState = {
+  kind: 'needs-sign-in',
+  instanceId: OFFICIAL_INSTANCE_ID,
+  instanceName: '',
+  origin: '',
+}
+
+/** The web form of an invite. An in-app link and a code start with the same token. */
+function webInviteLink(raw: string, origin: string): string {
+  if (parseTeamInviteLink(raw)) return raw
+  const token = parseNativeTeamInviteDeepLink(raw)?.token ?? raw.split('.')[0]
+  return `${origin}/team/invite#${token}`
+}
+
+/**
+ * What stands before an invite that does not give its server's address: adding that server, or
+ * signing in to it. Null when something else stopped the invite.
+ */
+async function stepBeforeInvite(
+  serverId: string,
+  code: TeamErrorCode,
+): Promise<InviteFlowState | null> {
+  if (code !== 'needs_server' && code !== 'unauthorized') return null
+  if (serverId === OFFICIAL_INSTANCE_ID) {
+    const state = useAccountStore.getState().status?.state
+    return state === 'signed-out' || state === 'signing-in' ? OFFICIAL_SIGN_IN : null
+  }
+  // A link can open the app, and then the servers may not have been read yet.
+  const saved = useInstancesStore.getState().snapshot ?? (await window.kettu?.instances?.snapshot())
+  if (!saved) return null
+  const server = saved.instances.find((item) => item.id === serverId)
+  if (!server) {
+    return saved.effectivePolicy.managedLocked && saved.instances.length > 0
+      ? { kind: 'error', code: 'policy-blocked' }
+      : { kind: 'needs-server', origin: null }
+  }
+  if (saved.accounts[serverId]?.state === 'signed-in') return null
+  return {
+    kind: 'needs-sign-in',
+    instanceId: serverId,
+    instanceName: server.name,
+    origin: server.origin,
+  }
+}
+
+/** Starts over each time it is opened, also from the sidebar while an earlier invite shows. */
+export default function InvitePage(props: InvitePageProps) {
+  const main = useViewStore((s) => s.main)
+  const [opened, setOpened] = useState({ main, times: 0 })
+  if (opened.main !== main) setOpened({ main, times: opened.times + 1 })
+  return <InviteFlow key={opened.times} {...props} />
+}
+
+function InviteFlow({ initialLink }: InvitePageProps) {
+  const { t, i18n } = useTeamText()
   const { t: tw } = useTeamWorkspaceText()
+  const { t: ts } = useTranslation('settings')
   const [link, setLink] = useState(initialLink ?? '')
   const [explicitServerId, setExplicitServerId] = useState<string>('')
   const [flow, setFlow] = useState<InviteFlowState>({ kind: 'empty' })
@@ -132,15 +201,8 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
   const linkInputRef = useRef<HTMLInputElement | null>(null)
   const autoPreviewedRef = useRef(false)
   const awaitingSignInIdRef = useRef<string | null>(null)
-
-  const isBare4PartCode = (raw: string): boolean => {
-    const trimmed = raw.trim()
-    return (
-      !/^https?:\/\//i.test(trimmed) &&
-      !/^yuyu:\/\//i.test(trimmed) &&
-      trimmed.split('.').length === 4
-    )
-  }
+  // A code names no server, so it goes to the one the page shows and to no other.
+  const codeServerId = explicitServerId || snapshot?.activeInstanceId || OFFICIAL_INSTANCE_ID
 
   const leave = useCallback(() => {
     if (useViewStore.getState().history.back.length > 0) {
@@ -173,21 +235,21 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
         setFlow({ kind: 'empty' })
         return
       }
-      const isHttps = Boolean(parseTeamInviteLink(target))
-      const isNative = Boolean(parseNativeTeamInviteDeepLink(target))
+      const web = parseTeamInviteLink(target)
+      const native = parseNativeTeamInviteDeepLink(target)
       const isBare = isBare4PartCode(target)
-      if (!isHttps && !isNative && !isBare) {
+      if (!web && !native && !isBare) {
         setFlow({ kind: 'error', code: 'invalid-link' })
         return
       }
       const teamsApi = window.kettu?.teams
       const instancesApi = window.kettu?.instances
+      // Signing in and joining stay with this server, whatever becomes the current one meanwhile.
+      if (isBare) setExplicitServerId(codeServerId)
       setFlow({ kind: 'loading' })
       try {
         if (teamsApi && !isWeb) {
-          const chosenInstance = isBare
-            ? explicitServerId || snapshot?.activeInstanceId || OFFICIAL_INSTANCE_ID
-            : undefined
+          const chosenInstance = isBare ? codeServerId : undefined
           const chainRes = await teamsApi.previewInviteWithChain(target, chosenInstance)
           if (chainRes.ok && chainRes.data) {
             awaitingSignInIdRef.current = null
@@ -218,20 +280,33 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
           }
           // Only fall through to instancesApi.previewInvite for HTTPS server/sign-in onboarding.
           const needsOnboarding =
-            isHttps &&
+            web &&
             !chainRes.ok &&
             (chainRes.code === 'needs_server' || chainRes.code === 'needs_sign_in')
           if (!needsOnboarding) {
+            const before =
+              web || chainRes.ok
+                ? null
+                : await stepBeforeInvite(native?.instanceId ?? codeServerId, chainRes.code)
+            if (before) {
+              setFlow(before)
+              return
+            }
             const mapped = mapTeamErrorToInviteError(chainRes.ok ? 'service' : chainRes.code)
+            const server = snapshot?.instances.find((item) =>
+              web ? item.origin === web.origin : item.id === (native?.instanceId ?? codeServerId),
+            )
             setFlow({
               kind: 'error',
               code: mapped.code,
               teamErrorCode: mapped.teamErrorCode,
+              origin: server?.origin,
+              instanceId: server?.id,
             })
             return
           }
         }
-        if (!instancesApi || !isHttps) {
+        if (!instancesApi || !web) {
           setFlow({ kind: 'error', code: 'invalid-link' })
           return
         }
@@ -265,33 +340,33 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
         setFlow({ kind: 'error', code: 'network' })
       }
     },
-    [explicitServerId, link, snapshot],
+    [codeServerId, link, snapshot],
   )
 
   useEffect(() => {
-    if (initialLink && !autoPreviewedRef.current) {
+    // A code waits for the user to see which server it goes to.
+    if (initialLink && !isBare4PartCode(initialLink) && !autoPreviewedRef.current) {
       autoPreviewedRef.current = true
       void loadPreview(initialLink)
     }
   }, [initialLink, loadPreview])
 
   // Auto-resume invite preview once sign-in finishes for the target server.
+  const signInId = flow.kind === 'needs-sign-in' ? flow.instanceId : null
+  const signInState =
+    signInId === OFFICIAL_INSTANCE_ID
+      ? officialStatus?.state
+      : signInId && snapshot?.accounts[signInId]?.state
   useEffect(() => {
-    const waitingId = awaitingSignInIdRef.current
-    if (!waitingId || flow.kind !== 'needs-sign-in') return
-    if (waitingId === OFFICIAL_INSTANCE_ID && officialStatus?.state === 'signed-in') {
-      awaitingSignInIdRef.current = null
-      void loadPreview()
-      return
-    }
-    if (
-      waitingId !== OFFICIAL_INSTANCE_ID &&
-      snapshot?.accounts[waitingId]?.state === 'signed-in'
-    ) {
+    if (!signInId) return
+    if (signInState === 'signing-in') {
+      // It may have begun before this page was opened again.
+      awaitingSignInIdRef.current = signInId
+    } else if (signInState === 'signed-in' && awaitingSignInIdRef.current === signInId) {
       awaitingSignInIdRef.current = null
       void loadPreview()
     }
-  }, [flow.kind, loadPreview, officialStatus?.state, snapshot])
+  }, [loadPreview, signInId, signInState])
 
   const onLinkKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
@@ -313,7 +388,8 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
   const handleCancelSignIn = (instanceId: string) => {
     awaitingSignInIdRef.current = null
     if (instanceId === OFFICIAL_INSTANCE_ID) {
-      void cancelSignIn()
+      // An invite whose server is not known may still need one added instead.
+      void cancelSignIn().then(() => loadPreview())
     } else {
       void cancelInstanceSignIn(instanceId)
     }
@@ -326,9 +402,7 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
     setSubmitting('claim')
     try {
       if (teamsApi) {
-        const chosenInstance = isBare4PartCode(link)
-          ? explicitServerId || snapshot?.activeInstanceId || OFFICIAL_INSTANCE_ID
-          : undefined
+        const chosenInstance = isBare4PartCode(link) ? codeServerId : undefined
         const joined = await teamsApi.joinAndEnrollFromInvite(link.trim(), chosenInstance)
         if (joined.ok && joined.data) {
           await syncAllTeams()
@@ -379,7 +453,7 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
     if (!api) return
     setSubmitting('decline')
     try {
-      const result = await api.declineInvite(link.trim())
+      const result = await api.declineInvite(webInviteLink(link.trim(), flow.preview.origin))
       if (result.ok) {
         setFlow({ kind: 'declined', teamName: flow.preview.teamName })
       } else {
@@ -392,17 +466,19 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
     }
   }
 
+  const officialName = productName(i18n.language)
+  const policy = snapshot?.effectivePolicy
+  const canUseOfficial =
+    officialStatus?.state === 'signed-out' &&
+    (policy?.allowPersonalSpace ?? true) &&
+    (policy?.allowPublicEgress ?? true)
+  const signsInToOfficial =
+    flow.kind === 'needs-sign-in' && flow.instanceId === OFFICIAL_INSTANCE_ID
   const targetInstance =
     flow.kind === 'needs-sign-in' && flow.instanceId !== OFFICIAL_INSTANCE_ID
       ? (snapshot?.instances.find((item) => item.id === flow.instanceId) ?? null)
       : null
-  const targetOidc = targetInstance?.identityProviders.find((p) => p.type === 'oidc')
-  const targetLoginHost =
-    flow.kind === 'needs-sign-in'
-      ? ((targetOidc ? URL.parse(targetOidc.issuer)?.host : null) ??
-        URL.parse(flow.origin)?.host ??
-        flow.origin)
-      : ''
+  const targetLoginHost = targetInstance ? companyLoginHost(targetInstance) : officialName
   const targetSession =
     flow.kind === 'needs-sign-in' && flow.instanceId !== OFFICIAL_INSTANCE_ID
       ? snapshot?.accounts[flow.instanceId]
@@ -411,7 +487,23 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
     flow.kind === 'needs-sign-in' &&
     (flow.instanceId === OFFICIAL_INSTANCE_ID
       ? officialStatus?.state === 'signing-in'
-      : targetSession?.state === 'signing-in')
+      : isSignInOpen(targetSession))
+  const signInProblem =
+    flow.kind !== 'needs-sign-in'
+      ? null
+      : signsInToOfficial
+        ? ownSignInProblem(t, ts, officialStatus)
+        : companySignInProblem(
+            t,
+            { id: flow.instanceId, name: flow.instanceName, origin: flow.origin },
+            targetSession,
+            snapshot?.clientVersion ?? '',
+            link.trim(),
+          )
+  const serverChanged =
+    targetSession?.failure === 'certificate-changed' ||
+    targetSession?.failure === 'instance-mismatch'
+  const serverChecked = flow.kind === 'needs-sign-in' && !serverChanged
 
   const headerState = (() => {
     switch (flow.kind) {
@@ -422,7 +514,12 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
       case 'needs-server':
         return { text: t('teamInstances.invite.stateTwoSteps'), tone: undefined }
       case 'needs-sign-in':
-        return { text: t('teamInstances.invite.stateOneStep'), tone: undefined }
+        return {
+          text: serverChecked
+            ? t('teamInstances.invite.stateOneStep')
+            : t('teamInstances.invite.stateTwoSteps'),
+          tone: undefined,
+        }
       case 'claimed':
         return {
           text:
@@ -436,12 +533,16 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
       case 'error':
         return { text: t('teamInstances.invite.stateError'), tone: 'fail' as const }
       default:
-        return { text: t('teamInstances.invite.stateEmpty'), tone: undefined }
+        return {
+          text: link.trim() ? '' : t('teamInstances.invite.stateEmpty'),
+          tone: undefined,
+        }
     }
   })()
 
   const dock = (() => {
     if (flow.kind === 'needs-server') {
+      const { origin } = flow
       return (
         <>
           <span className="yy-team-dock-note">{t('teamInstances.invite.stepsDockNote')}</span>
@@ -449,19 +550,40 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
             <Button size="md" variant="secondary" onClick={leave}>
               {t('teamInstances.common.cancel')}
             </Button>
+            {origin === null && canUseOfficial && (
+              <Button
+                size="md"
+                variant="secondary"
+                onClick={() => {
+                  setFlow(OFFICIAL_SIGN_IN)
+                  handleStartSignIn(OFFICIAL_INSTANCE_ID)
+                }}
+              >
+                {tw('teamWorkspace.create.noServerSignIn')}
+              </Button>
+            )}
             <Button
               size="md"
               onClick={() =>
-                openTeamServerAdd({ initialUrl: flow.origin, returnToInvite: link.trim() })
+                openTeamServerAdd({
+                  initialUrl: origin ?? undefined,
+                  returnToInvite: link.trim(),
+                })
               }
             >
-              {t('teamInstances.invite.checkServerAction')}
+              {origin === null
+                ? t('teamInstances.addServer.title')
+                : t('teamInstances.invite.checkServerAction')}
             </Button>
           </span>
         </>
       )
     }
     if (flow.kind === 'needs-sign-in' && !isSigningInTarget) {
+      const next = signInProblem?.fix ?? {
+        text: t('teamInstances.common.signIn'),
+        run: () => handleStartSignIn(flow.instanceId),
+      }
       return (
         <>
           <span className="yy-team-dock-note">{t('teamInstances.invite.stepsDockNote')}</span>
@@ -470,8 +592,8 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
               {t('teamInstances.common.cancel')}
             </Button>
             {(!isWeb || flow.instanceId === OFFICIAL_INSTANCE_ID) && (
-              <Button size="md" onClick={() => handleStartSignIn(flow.instanceId)}>
-                {t('teamInstances.common.signIn')}
+              <Button size="md" onClick={next.run}>
+                {next.text}
               </Button>
             )}
           </span>
@@ -519,8 +641,22 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
     return undefined
   })()
 
+  const pasteAgain = (
+    <Button
+      size="md"
+      onClick={() => {
+        setFlow({ kind: 'empty' })
+        window.setTimeout(() => linkInputRef.current?.focus(), 0)
+      }}
+    >
+      {t('teamInstances.invite.pasteAgain')}
+    </Button>
+  )
+
   const renderErrorHero = (err: Extract<InviteFlowState, { kind: 'error' }>) => {
-    const host = err.origin ? (URL.parse(err.origin)?.host ?? err.origin) : ''
+    const server =
+      snapshot?.instances.find((item) => item.id === err.instanceId)?.name ??
+      (err.origin ? (URL.parse(err.origin)?.host ?? err.origin) : '')
     if (err.teamErrorCode === 'anchor_mismatch') {
       return {
         title: tw('teamWorkspace.inviteExtra.errAnchorMismatchTitle'),
@@ -558,17 +694,7 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
       return {
         title: tw('teamWorkspace.inviteExtra.errInvalidCodeTitle'),
         body: tw('teamWorkspace.inviteExtra.errInvalidCodeBody'),
-        primary: (
-          <Button
-            size="md"
-            onClick={() => {
-              setFlow({ kind: 'empty' })
-              window.setTimeout(() => linkInputRef.current?.focus(), 0)
-            }}
-          >
-            {t('teamInstances.invite.pasteAgain')}
-          </Button>
-        ),
+        primary: pasteAgain,
       }
     }
     if (err.teamErrorCode && err.code === 'service') {
@@ -582,22 +708,26 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
         ),
       }
     }
+    if (err.teamErrorCode === 'not_found' && isBare4PartCode(link)) {
+      return {
+        title: t('teamInstances.invite.errCodeNotFoundTitle'),
+        body: t('teamInstances.invite.errCodeNotFoundBody'),
+        primary: pasteAgain,
+      }
+    }
     switch (err.code) {
       case 'invalid-link':
+        if (isWeb && (isBare4PartCode(link) || parseNativeTeamInviteDeepLink(link))) {
+          return {
+            title: t('teamInstances.invite.errWebTitle'),
+            body: tw('teamWorkspace.inviteExtra.webJoinBlocked'),
+            primary: pasteAgain,
+          }
+        }
         return {
           title: t('teamInstances.invite.errIncompleteTitle'),
           body: t('teamInstances.invite.errIncompleteBody'),
-          primary: (
-            <Button
-              size="md"
-              onClick={() => {
-                setFlow({ kind: 'empty' })
-                window.setTimeout(() => linkInputRef.current?.focus(), 0)
-              }}
-            >
-              {t('teamInstances.invite.pasteAgain')}
-            </Button>
-          ),
+          primary: pasteAgain,
         }
       case 'revoked':
         return {
@@ -633,12 +763,7 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
                 if (targetId === OFFICIAL_INSTANCE_ID) {
                   await signOutOfficial()
                   awaitingSignInIdRef.current = OFFICIAL_INSTANCE_ID
-                  setFlow({
-                    kind: 'needs-sign-in',
-                    instanceId: OFFICIAL_INSTANCE_ID,
-                    instanceName: PRODUCT_NAME,
-                    origin: err.origin ?? '',
-                  })
+                  setFlow(OFFICIAL_SIGN_IN)
                   await signInOfficial()
                 } else {
                   const saved = snapshot?.instances.find((item) => item.id === targetId) ?? null
@@ -647,7 +772,7 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
                   setFlow({
                     kind: 'needs-sign-in',
                     instanceId: targetId,
-                    instanceName: saved?.name ?? host,
+                    instanceName: server,
                     origin: saved?.origin ?? err.origin ?? '',
                   })
                   await signInInstance(targetId)
@@ -674,7 +799,7 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
         }
       case 'certificate-changed':
         return {
-          title: t('teamInstances.home.certChangedTitle', { server: host }),
+          title: t('teamInstances.home.certChangedTitle', { server }),
           body: t('teamInstances.home.certChangedBody'),
           primary: err.origin ? (
             <Button
@@ -695,20 +820,30 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
         return {
           title: t('teamInstances.home.upgradeTitle'),
           body: t('teamInstances.home.upgradeBody', {
-            server: host,
+            server,
             minimum: err.minimumClientVersion ?? '',
             current: snapshot?.clientVersion ?? '',
           }),
+          primary: (
+            <Button size="md" onClick={() => openSettings('about')}>
+              {t('teamInstances.common.checkForUpdates')}
+            </Button>
+          ),
+        }
+      case 'disabled':
+        return {
+          title: t('teamInstances.home.disabledTitle', { server }),
+          body: t('teamInstances.home.disabledBody'),
           primary: (
             <Button size="md" onClick={leave}>
               {t('teamInstances.common.close')}
             </Button>
           ),
         }
-      case 'disabled':
+      case 'policy-blocked':
         return {
-          title: t('teamInstances.home.disabledTitle', { server: host }),
-          body: t('teamInstances.home.disabledBody'),
+          title: t('teamInstances.invite.errPolicyTitle'),
+          body: t('teamInstances.invite.errPolicyBody'),
           primary: (
             <Button size="md" onClick={leave}>
               {t('teamInstances.common.close')}
@@ -762,7 +897,7 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
         <TeamCard>
           <TeamLine
             title={t('teamInstances.invite.emptyTitle')}
-            note={tw('teamWorkspace.inviteExtra.nativeCodeHint')}
+            note={isWeb ? undefined : tw('teamWorkspace.inviteExtra.nativeCodeHint')}
           />
           <div className="pr-3 pb-4 pl-4">
             <div className="yy-team-input-row">
@@ -783,20 +918,33 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
               </Button>
             </div>
           </div>
-          {isBare4PartCode(link) && (snapshot?.instances.length ?? 0) > 0 && (
+          {!isWeb && isBare4PartCode(link) && (
             <TeamLine title={tw('teamWorkspace.inviteExtra.serverSelectLabel')}>
-              <SettingSelect
-                label={tw('teamWorkspace.inviteExtra.serverSelectLabel')}
-                value={explicitServerId || snapshot?.activeInstanceId || OFFICIAL_INSTANCE_ID}
-                options={[
-                  { value: OFFICIAL_INSTANCE_ID, label: PRODUCT_NAME },
-                  ...(snapshot?.instances ?? []).map((inst) => ({
-                    value: inst.id,
-                    label: inst.name,
-                  })),
-                ]}
-                onChange={setExplicitServerId}
-              />
+              {(snapshot?.instances.length ?? 0) > 0 ? (
+                <SettingSelect
+                  label={tw('teamWorkspace.inviteExtra.serverSelectLabel')}
+                  value={codeServerId}
+                  options={[
+                    { value: OFFICIAL_INSTANCE_ID, label: officialName },
+                    ...(snapshot?.instances ?? []).map((inst) => ({
+                      value: inst.id,
+                      label: inst.name,
+                    })),
+                  ]}
+                  onChange={setExplicitServerId}
+                />
+              ) : (
+                <>
+                  <span className="yy-team-val">{officialName}</span>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => openTeamServerAdd({ returnToInvite: link.trim() })}
+                  >
+                    {t('teamInstances.addServer.title')}
+                  </Button>
+                </>
+              )}
             </TeamLine>
           )}
           <TeamQuiet text={t('teamInstances.invite.emptyBody')} />
@@ -814,36 +962,54 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
         <>
           <header className="k-page-head yy-team-page-head">
             <h1 className="ui-as-page-title">
-              {t('teamInstances.invite.fromHostHeading', {
-                host: URL.parse(flow.origin)?.host ?? flow.origin,
-              })}
+              {flow.origin === null
+                ? t('teamInstances.invite.fromUnknownHeading')
+                : signsInToOfficial
+                  ? t('teamInstances.invite.fromOfficialHeading')
+                  : t('teamInstances.invite.fromHostHeading', {
+                      host: URL.parse(flow.origin)?.host ?? flow.origin,
+                    })}
             </h1>
-            <p className="ui-as-page-sub k-page-sub">
-              {flow.kind === 'needs-server'
-                ? t('teamInstances.invite.fromHostSub')
-                : t('teamInstances.invite.fromHostSignInSub')}
-            </p>
+            {!serverChanged && (
+              <p className="ui-as-page-sub k-page-sub">
+                {flow.origin === null
+                  ? canUseOfficial
+                    ? t('teamInstances.invite.fromUnknownSubOrOfficial')
+                    : t('teamInstances.invite.fromUnknownSub')
+                  : signsInToOfficial
+                    ? t('teamInstances.invite.fromOfficialSub')
+                    : flow.kind === 'needs-server'
+                      ? t('teamInstances.invite.fromHostSub')
+                      : t('teamInstances.invite.fromHostSignInSub')}
+              </p>
+            )}
           </header>
           <TeamCard>
             <ol className="yy-team-steps">
-              <li
-                data-done={flow.kind === 'needs-sign-in' ? 'true' : undefined}
-                data-current={flow.kind === 'needs-server' ? 'true' : undefined}
-              >
+              {!signsInToOfficial && (
+                <li
+                  data-done={serverChecked ? 'true' : undefined}
+                  data-current={serverChecked ? undefined : 'true'}
+                >
+                  <span className="yy-team-steps__num" aria-hidden="true">
+                    {serverChecked ? <TeamIcon icon={Tick02Icon} size={12} /> : '1'}
+                  </span>
+                  <span>{t('teamInstances.invite.stepCheckServer')}</span>
+                </li>
+              )}
+              <li data-current={serverChecked ? 'true' : undefined}>
                 <span className="yy-team-steps__num" aria-hidden="true">
-                  {flow.kind === 'needs-sign-in' ? <TeamIcon icon={Tick02Icon} size={12} /> : '1'}
+                  {signsInToOfficial ? '1' : '2'}
                 </span>
-                <span>{t('teamInstances.invite.stepCheckServer')}</span>
-              </li>
-              <li data-current={flow.kind === 'needs-sign-in' ? 'true' : undefined}>
-                <span className="yy-team-steps__num" aria-hidden="true">
-                  2
+                <span>
+                  {signsInToOfficial
+                    ? tw('teamWorkspace.create.noServerSignIn')
+                    : t('teamInstances.invite.stepSignIn')}
                 </span>
-                <span>{t('teamInstances.invite.stepSignIn')}</span>
               </li>
               <li>
                 <span className="yy-team-steps__num" aria-hidden="true">
-                  3
+                  {signsInToOfficial ? '2' : '3'}
                 </span>
                 <span>{t('teamInstances.invite.stepReview')}</span>
               </li>
@@ -856,9 +1022,16 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
             </p>
           )}
 
+          {signInProblem && (
+            <div className="mt-4">
+              <StopCard tone="warn" title={signInProblem.title} body={signInProblem.body} />
+            </div>
+          )}
+
           {flow.kind === 'needs-sign-in' && isSigningInTarget && (
             <div className="mt-4">
               <BrowserSignInCard
+                official={signsInToOfficial}
                 loginHost={targetLoginHost}
                 certificate={targetInstance?.certificate}
                 signInUrl={targetSession?.signInUrl}
@@ -882,16 +1055,9 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
         (() => {
           const hero = renderErrorHero(flow)
           return (
-            <TeamCard>
-              <div className="yy-team-status-hero">
-                <div className="yy-team-status-hero__head" data-tone="bad">
-                  <TeamIcon icon={Alert02Icon} size={18} />
-                  <h1>{hero.title}</h1>
-                </div>
-                <p className="yy-team-status-hero__body">{hero.body}</p>
-                <div className="yy-team-buttons">{hero.primary}</div>
-              </div>
-            </TeamCard>
+            <StopCard tone="bad" title={hero.title} body={hero.body}>
+              {hero.primary}
+            </StopCard>
           )
         })()}
 
@@ -1009,13 +1175,7 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
             </p>
             <div className="yy-team-buttons">
               {flow.status === 'active' && flow.instanceId !== OFFICIAL_INSTANCE_ID ? (
-                <Button
-                  size="md"
-                  onClick={async () => {
-                    await switchActiveInstance(flow.instanceId)
-                    openNewSession(null, null)
-                  }}
-                >
+                <Button size="md" onClick={() => void openServer(flow.instanceId)}>
                   {t('teamInstances.invite.openTeam', { team: flow.teamName })}
                 </Button>
               ) : (

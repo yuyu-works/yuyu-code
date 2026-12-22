@@ -381,13 +381,19 @@
     "simulator": "{{name}} simulator",
     "simulatorNote": "This shuts it down. Its apps and data stay."
   },
+  "agentInstall": {
+    "scriptsOff": "{{tool}} is set to skip install scripts (ignore-scripts), and {{agent}} needs its own, so nothing was changed. To let them run this once, run this in a terminal: {{command}}",
+    "putBack": "The program did not run after the update, so {{version}} was put back. Reason: {{reason}}",
+    "notPutBack": "The program did not run after the update, and {{version}} could not be put back. Reason: {{reason}} To put it back yourself, run this in a terminal: {{command}}",
+    "notAProgram": "{{name}} is not a program this computer can run, so its install may be incomplete."
+  },
   "detect": {
     "failed": "Could not look for {{agent}} on this computer: {{reason}}",
     "slow": "no answer after {{seconds}} s. It is still being looked for and shows up here once it is found.",
     "doubaoInstallNotice": "Requires Node.js 18 or later on macOS (Apple Silicon), Windows (x64), or Linux (x64). Run `doubao login` in your terminal to sign in with your Doubao account.",
     "traeInstallNotice": "TRAE CLI is ByteDance’s official coding CLI. On TRAE CN it works with Doubao accounts and Doubao (Seed) models.",
     "hint": {
-      "doubao": "Install Doubao CLI with `npm install -g @bytedance/doubao-cli`, then run `doubao login` in your terminal to sign in."
+      "doubao": "Install Doubao CLI with `npm install -g --allow-scripts=@bytedance/doubao-cli @bytedance/doubao-cli`, then run `doubao login` in your terminal to sign in."
     }
   },
   "doubao": {
@@ -628,7 +634,8 @@
       "backToMyComputer": "Back to my computer",
       "checkForUpdates": "Check for updates",
       "reload": "Reload",
-      "notNow": "Not now"
+      "notNow": "Not now",
+      "notSaved": "The change wasn’t saved. Check that the disk isn’t full, then try again."
     },
     "switcher": {
       "teamsTitle": "Teams",
@@ -657,7 +664,8 @@
       "managedComputerDesc": "Managed by your company · {{server}} only",
       "managedComputerFallback": "Managed by your company · Company server only",
       "managedAddServerDesc": "This computer can only use {{server}}",
-      "managedAddHostDesc": "Your company doesn’t allow adding computers here"
+      "managedAddHostDesc": "Your company doesn’t allow adding computers here",
+      "switchFailed": "Couldn’t switch"
     },
     "account": {
       "companyAccount": "Company account",
@@ -839,7 +847,8 @@
       "removeButton": "Remove this server…",
       "removeTitle": "Remove {{server}}?",
       "removeBody": "This computer forgets its certificate and your sign-in there. Nothing on the server is deleted. To use it again, you’ll add, check and sign in again.",
-      "removeConfirm": "Remove"
+      "removeConfirm": "Remove",
+      "removeFailed": "Couldn’t remove the server"
     },
     "invite": {
       "title": "Team invite",
@@ -859,6 +868,11 @@
       "fromHostHeading": "This invite is from {{host}}",
       "fromHostSub": "You haven’t used this server before. Check it, then sign in with your company account to see the invite.",
       "fromHostSignInSub": "Server checked. Sign in with your company account to see the invite.",
+      "fromUnknownHeading": "You’re not connected to this invite’s server yet",
+      "fromUnknownSub": "Ask whoever invited you for your company server’s address. You’ll come back here once it’s added.",
+      "fromUnknownSubOrOfficial": "For a company team, ask whoever invited you for the server’s address. For any other team, sign in to Yuyu Code.",
+      "fromOfficialHeading": "Sign in to Yuyu Code first",
+      "fromOfficialSub": "Then you’ll see the invite.",
       "stepCheckServer": "Check the server",
       "stepSignIn": "Sign in",
       "stepReview": "Review the invite",
@@ -896,9 +910,12 @@
       "declinedBody": "Nothing changed on this computer.",
       "errIncompleteTitle": "This link is incomplete",
       "errIncompleteBody": "Copy the whole link, including the part after #.",
+      "errWebTitle": "This kind of invite doesn’t open on the web",
       "pasteAgain": "Paste again",
-      "errExpiredTitle": "This invite has expired",
-      "errExpiredBody": "Invites last 48 hours. Ask whoever invited you for a new one.",
+      "errExpiredTitle": "This invite doesn’t work anymore",
+      "errExpiredBody": "It may have expired, been withdrawn or used, or be for another account. Ask whoever invited you for a new one.",
+      "errCodeNotFoundTitle": "Can’t find this invite",
+      "errCodeNotFoundBody": "Check that you chose the right server. If you did, ask whoever invited you for a new one.",
       "errRevokedTitle": "This invite was withdrawn",
       "errRevokedBody": "Ask whoever invited you for a new one.",
       "errUsedTitle": "This invite has already been used",
@@ -908,6 +925,8 @@
       "switchAccountAction": "Sign in with another account",
       "errAlreadyMemberTitle": "You’re already in this team",
       "errAlreadyMemberBody": "You don’t need to join again.",
+      "errPolicyTitle": "Your company’s settings don’t allow this invite",
+      "errPolicyBody": "Ask your company’s IT.",
       "errNetworkTitle": "Can’t reach the server",
       "errNetworkBody": "Check your connection and try again. The invite link is still valid.",
       "errServiceTitle": "Something went wrong on the server",

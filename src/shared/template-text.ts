@@ -300,11 +300,17 @@ function filled(template: unknown, more: Record<string, unknown>): unknown {
   return { key, params: { ...more, ...params } }
 }
 
-/** Templates as the host lists them, a line for each; null with none, or one not known here. */
+/**
+ * Templates as the host lists them, as Markdown with a line for each; null with none, or one not
+ * known here. Each line shows as it is, whatever marks a path in it has.
+ */
 export function listText(templates: unknown, locale: Locale): string | null {
   if (!Array.isArray(templates) || templates.length === 0) return null
   const lines = templates.map((template) => templateText(template, locale))
-  return lines.includes(null) ? null : lines.map((line) => `- ${line}`).join('\n')
+  if (lines.includes(null)) return null
+  const plain = (text: string): string =>
+    text.replace(/[\\`*_~[\]<>&$|\r\n]/g, (mark) => `&#${mark.charCodeAt(0)};`)
+  return lines.map((line) => `- ${plain(line!)}`).join('\n')
 }
 
 /** An alert in `locale`. One whose text the host held back has no title or no body, and gets none. */

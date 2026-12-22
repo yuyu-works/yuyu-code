@@ -22,6 +22,7 @@ import com.anzhiyu.yuyucode.android.app.YuyuApplication
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.MainActivity
 import com.anzhiyu.yuyucode.android.theme.ThemeSoundManager
+import com.anzhiyu.yuyucode.kit.model.PushPrimaryDeliverable
 import com.anzhiyu.yuyucode.kit.model.YuyuNotificationSoundScenario
 import com.anzhiyu.yuyucode.kit.model.QuestionAnswer
 import com.anzhiyu.yuyucode.kit.model.SessionAttention
@@ -54,6 +55,10 @@ class YuyuNotificationManager(
         const val EXTRA_HOST_ID = "host_id"
         const val EXTRA_SESSION_ID = "session_id"
         const val EXTRA_REQUEST_ID = "request_id"
+        const val EXTRA_BOT_ID = "bot_id"
+        const val EXTRA_DELIVERABLE_ARTIFACT_ID = "deliverable_artifact_id"
+        const val EXTRA_DELIVERABLE_HOST_ID = "deliverable_host_id"
+        const val EXTRA_OPEN_DELIVERABLE_ARTIFACT = "open_deliverable_artifact"
         const val EXTRA_OPTION_ID = "option_id"
         const val EXTRA_CHOICE_INDEX = "choice_index"
         const val EXTRA_NOTIFICATION_ID = "notification_id"
@@ -109,6 +114,65 @@ class YuyuNotificationManager(
                 putExtra(EXTRA_HOST_ID, hostId)
                 putExtra(EXTRA_SESSION_ID, sessionId)
             }
+
+        /** Opens a Personal Agent delivery card (or directly its primary artifact when requested). */
+        fun botDeliveryIntent(
+            context: Context,
+            hostId: String,
+            sessionId: String?,
+            botId: String?,
+            requestId: String?,
+            artifactId: String? = null,
+            deliverableHostId: String? = null,
+            openArtifactDirectly: Boolean = false,
+        ): Intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_HOST_ID, hostId)
+            if (!sessionId.isNullOrBlank()) putExtra(EXTRA_SESSION_ID, sessionId)
+            if (!botId.isNullOrBlank()) putExtra(EXTRA_BOT_ID, botId)
+            if (!requestId.isNullOrBlank()) putExtra(EXTRA_REQUEST_ID, requestId)
+            if (!artifactId.isNullOrBlank()) putExtra(EXTRA_DELIVERABLE_ARTIFACT_ID, artifactId)
+            if (!deliverableHostId.isNullOrBlank()) putExtra(EXTRA_DELIVERABLE_HOST_ID, deliverableHostId)
+            if (openArtifactDirectly) putExtra(EXTRA_OPEN_DELIVERABLE_ARTIFACT, true)
+        }
+
+        /** Formats human-friendly delivery completion notification copy without exposing internal jargon. */
+        internal fun formatBotDeliveryNotificationCopy(
+            botName: String?,
+            hostName: String,
+            title: String,
+            body: String,
+            deliverableCount: Int?,
+            primaryDeliverable: PushPrimaryDeliverable?,
+        ): Pair<String, String> {
+            val cleanBot = botName?.trim()?.takeIf { it.isNotEmpty() }
+            val resolvedTitle = title.trim().takeIf { it.isNotEmpty() }
+                ?: if (cleanBot != null) {
+                    YuyuStrings.tf("%@ delivered", cleanBot)
+                } else {
+                    hostName
+                }
+            val cleanBody = body.trim()
+            if (cleanBody.isNotEmpty()) return resolvedTitle to cleanBody
+            val count = deliverableCount?.takeIf { it > 0 } ?: if (primaryDeliverable != null) 1 else 0
+            val synthesizedBody = when {
+                primaryDeliverable != null && count > 1 -> YuyuStrings.tf(
+                    "%@ and %lld more deliverables · Tap to view",
+                    primaryDeliverable.title,
+                    (count - 1).toLong(),
+                )
+                primaryDeliverable != null -> YuyuStrings.tf(
+                    "%@ · Tap to view",
+                    primaryDeliverable.title,
+                )
+                count > 0 -> YuyuStrings.tf(
+                    "%lld deliverables ready · Tap to view",
+                    count.toLong(),
+                )
+                else -> YuyuStrings.t("Tap to view the result")
+            }
+            return resolvedTitle to synthesizedBody
+        }
 
         /** Opens Kettu and prioritizes the pending discovery pairing sheet for [hostId]. */
         fun discoveryIntent(context: Context, hostId: String, requestId: Int? = null): Intent =
@@ -581,6 +645,98 @@ class YuyuNotificationManager(
             .apply { if (!subText.isNullOrBlank()) setSubText(subText) }
             .build()
         post(hostId, sessionId, kind, notif)
+    }
+
+    /**
+     * Posts a Bot / Personal Agent delivery completion notification that deep-links directly to
+     * the delivery card (with an optional quick action to open its primary artifact).
+     * Lock-screen privacy rules strip Bot names, titles, and quick actions when details are hidden.
+     */
+    fun showBotDeliveryNotification(
+        hostId: String,
+        hostName: String,
+        sessionId: String,
+        title: String,
+        body: String,
+        botId: String?,
+        botName: String?,
+        requestId: String?,
+        deliverableCount: Int?,
+        primaryDeliverable: PushPrimaryDeliverable?,
+        details: Boolean = true,
+        agentName: String? = null,
+        soundScenario: YuyuNotificationSoundScenario = YuyuNotificationSoundScenario.BOT,
+    ) {
+        if (!enabled || !hasPermission()) return
+        ensureChannels()
+        val notifId = notificationId(hostId, sessionId)
+        val openCardIntent = botDeliveryIntent(
+            context = context,
+            hostId = hostId,
+            sessionId = sessionId,
+            botId = botId,
+            requestId = requestId,
+            artifactId = primaryDeliverable?.artifactId,
+            deliverableHostId = primaryDeliverable?.hostId,
+            openArtifactDirectly = false,
+        )
+        val contentPi = PendingIntent.getActivity(
+            context,
+            notifId,
+            openCardIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val showsDetails = details && showLockScreenDetails
+        val activity = YuyuStrings.t("Activity on your computer")
+        val (resolvedTitle, resolvedBody) = formatBotDeliveryNotificationCopy(
+            botName = botName,
+            hostName = hostName,
+            title = title,
+            body = body,
+            deliverableCount = deliverableCount,
+            primaryDeliverable = primaryDeliverable,
+        )
+        val finalTitle = if (showsDetails) resolvedTitle else hostName
+        val finalBody = if (showsDetails) resolvedBody else activity
+        val subText = if (showsDetails) buildHeaderSubText(botName ?: agentName, hostName) else null
+        val updatesChannelId = resolveChannelForScenario(
+            defaultChannelId = CHANNEL_UPDATES,
+            channelTitle = YuyuStrings.t("Session updates"),
+            channelDescription = YuyuStrings.t("Finished turns and errors"),
+            importance = NotificationManager.IMPORTANCE_DEFAULT,
+            scenario = soundScenario,
+        )
+        val builder = NotificationCompat.Builder(context, updatesChannelId)
+            .setSmallIcon(R.drawable.ic_notification_icon)
+            .setContentTitle(finalTitle)
+            .setContentText(finalBody)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(finalBody))
+            .setAutoCancel(true)
+            .setContentIntent(contentPi)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(lockScreenVersion(updatesChannelId, hostName, activity, contentPi))
+            .apply { if (!subText.isNullOrBlank()) setSubText(subText) }
+
+        val artifactId = primaryDeliverable?.takeIf { it.isArtifact }?.artifactId
+        if (showsDetails && artifactId != null) {
+            val viewArtifactPi = PendingIntent.getActivity(
+                context,
+                notifId * 31 + 7,
+                botDeliveryIntent(
+                    context = context,
+                    hostId = hostId,
+                    sessionId = sessionId,
+                    botId = botId,
+                    requestId = requestId,
+                    artifactId = artifactId,
+                    deliverableHostId = primaryDeliverable.hostId,
+                    openArtifactDirectly = true,
+                ),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            builder.addAction(0, YuyuStrings.t("View deliverable"), viewArtifactPi)
+        }
+        post(hostId, sessionId, HostAttention.Kind.TURN_ENDED, builder.build())
     }
 
     /**

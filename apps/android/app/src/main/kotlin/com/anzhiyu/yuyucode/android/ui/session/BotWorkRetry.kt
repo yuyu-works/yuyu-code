@@ -4,6 +4,7 @@ import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.seedPendingSwitchOptions
 import com.anzhiyu.yuyucode.kit.client.HostClient.RetrySwitchAgent
+import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.BotWorkBackup
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.LastTurn
@@ -42,6 +43,16 @@ internal fun supportsBotWorkRetry(summary: SessionSummary?, session: SessionView
         session.agentId == summary.agentId && summary.endedReason != LastTurn.Reason.CANCELLED &&
         summary.archivedAt == null
 
+/** The agents besides [currentAgentId] that could take a stopped turn over right now. */
+internal fun HostUiState.takeoverAgents(currentAgentId: String): List<AgentStatus> = agents.menuAgents().filter {
+    it.id != currentAgentId && it.uninstalled != true && it.cli?.installed?.problem?.kind != "too-old" &&
+        (it.state == "ready" || it.state == "available")
+}
+
+/** Whether [agent] runs on its own sign-in, without a model provider. */
+internal fun HostUiState.runsOnOwnSignIn(agent: AgentStatus): Boolean =
+    !isOfficialDisabled(agent.id) && agent.signIn != "required" && agent.credentialExpired != true
+
 internal data class BotWorkRetryChoices(
     val targets: Map<String, RetrySwitchAgent>,
     val backup: BotWorkBackup?,
@@ -51,11 +62,8 @@ internal data class BotWorkRetryChoices(
 internal fun HostUiState.botWorkRetryChoices(summary: SessionSummary, now: Double): BotWorkRetryChoices {
     val targets = mutableMapOf<String, RetrySwitchAgent>()
     var backup: BotWorkBackup? = null
-    for (agent in agents.menuAgents()) {
-        if (agent.id == summary.agentId || agent.uninstalled == true || agent.cli?.installed?.problem?.kind == "too-old" ||
-            (agent.state != "ready" && agent.state != "available")
-        ) continue
-        val official = !isOfficialDisabled(agent.id) && agent.signIn != "required" && agent.credentialExpired != true
+    for (agent in takeoverAgents(summary.agentId)) {
+        val official = runsOnOwnSignIn(agent)
         val provider = defaultProviderView(agent.id)
         if (!official && provider == null) continue
         targets[agent.id] = RetrySwitchAgent(

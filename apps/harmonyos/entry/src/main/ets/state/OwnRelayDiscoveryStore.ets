@@ -79,8 +79,25 @@ export function emptyOwnRelayDiscoverySummary(): OwnRelayDiscoverySummary {
   };
 }
 
-function aliasForEntry(id: string): string {
-  return id === 'default' ? ASSET_ALIAS : `${ASSET_ALIAS_PREFIX}${id}`;
+function normalizeDiscoveryScope(scopeKey: string): string {
+  const clean = scopeKey.trim();
+  if (clean.length === 0 || clean === 'official') {
+    return 'official';
+  }
+  return clean.replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
+function prefsNameForScope(scopeKey: string): string {
+  const normalized = normalizeDiscoveryScope(scopeKey);
+  return normalized === 'official' ? PREFS_NAME : `yuyu-own-relay-${normalized}`;
+}
+
+function aliasForEntry(id: string, scopeKey: string = 'official'): string {
+  const normalized = normalizeDiscoveryScope(scopeKey);
+  if (normalized === 'official') {
+    return id === 'default' ? ASSET_ALIAS : `${ASSET_ALIAS_PREFIX}${id}`;
+  }
+  return `yuyu.inst.${normalized}.own-relay.${id}`;
 }
 
 function makeDiscoveryId(origin: string, existingIds: Set<string>): string {
@@ -178,15 +195,25 @@ function copySummary(source: OwnRelayDiscoverySummary): OwnRelayDiscoverySummary
 }
 
 export class OwnRelayDiscoveryStore {
+  private hostContext: common.Context | undefined = undefined;
+  private scopeKey: string = 'official';
   private storage: preferences.Preferences | undefined = undefined;
   private entries: OwnRelayDiscoveryEntry[] = [];
   private summary: OwnRelayDiscoverySummary = emptyOwnRelayDiscoverySummary();
 
-  initialize(context: common.Context): void {
-    try {
-      this.storage = preferences.getPreferencesSync(context, { name: PREFS_NAME });
-    } catch {
-      this.storage = undefined;
+  initialize(context: common.Context, scopeKey: string = 'official'): void {
+    this.hostContext = context;
+    this.switchScope(scopeKey);
+  }
+
+  switchScope(scopeKey: string): void {
+    this.scopeKey = normalizeDiscoveryScope(scopeKey);
+    if (this.hostContext !== undefined) {
+      try {
+        this.storage = preferences.getPreferencesSync(this.hostContext, { name: prefsNameForScope(this.scopeKey) });
+      } catch {
+        this.storage = undefined;
+      }
     }
     const loaded: OwnRelayDiscoveryEntry[] = [];
     const seenUrls = new Set<string>();
@@ -219,7 +246,7 @@ export class OwnRelayDiscoveryStore {
         // Corrupt multi-entry JSON falls back to legacy single-link migration below.
       }
     }
-    if (loaded.length === 0) {
+    if (loaded.length === 0 && this.scopeKey === 'official') {
       const legacyUrl = this.readString(KEY_URL);
       const legacyPin = this.readString(KEY_PIN);
       const legacyTail = this.readString(KEY_TAIL);
@@ -233,6 +260,41 @@ export class OwnRelayDiscoveryStore {
     this.entries = loaded;
     this.summary = summaryFromEntries(loaded);
     this.publish();
+  }
+
+  async purgeScope(scopeKey: string): Promise<void> {
+    const normalized = normalizeDiscoveryScope(scopeKey);
+    if (normalized === 'official' || this.hostContext === undefined) {
+      return;
+    }
+    try {
+      const targetPrefs = preferences.getPreferencesSync(this.hostContext, { name: prefsNameForScope(normalized) });
+      const raw = targetPrefs.getSync(KEY_ENTRIES, '');
+      const ids: string[] = ['default'];
+      if (typeof raw === 'string' && raw.length > 0) {
+        try {
+          const parsed = JSON.parse(raw) as StoredDiscoveryRecord[];
+          if (Array.isArray(parsed)) {
+            for (let i = 0; i < parsed.length; i++) {
+              const id = parsed[i]?.id;
+              if (typeof id === 'string' && id.length > 0 && !ids.includes(id)) {
+                ids.push(id);
+              }
+            }
+          }
+        } catch {}
+      }
+      for (let i = 0; i < ids.length; i++) {
+        await this.removeAssetSecret(aliasForEntry(ids[i], normalized));
+      }
+      targetPrefs.putSync(KEY_ENTRIES, '');
+      targetPrefs.putSync(KEY_URL, '');
+      targetPrefs.putSync(KEY_PIN, '');
+      targetPrefs.putSync(KEY_TAIL, '');
+      await targetPrefs.flush();
+    } catch {
+      // Best-effort cleanup when removing a company server.
+    }
   }
 
   getSummary(): OwnRelayDiscoverySummary {
@@ -275,7 +337,7 @@ export class OwnRelayDiscoveryStore {
       return { ok: false, error: 'invalid_link' };
     }
 
-    const wrote = await this.writeAssetSecret(aliasForEntry(id), parsed.accessKey);
+    const wrote = await this.writeAssetSecret(aliasForEntry(id, this.scopeKey), parsed.accessKey);
     if (!wrote) {
       return { ok: false, error: 'storage' };
     }
@@ -312,12 +374,12 @@ export class OwnRelayDiscoveryStore {
       if (nextEntry === null) {
         return { ok: false, error: 'invalid_link' };
       }
-      const wrote = await this.writeAssetSecret(ASSET_ALIAS, parsed.accessKey);
+      const wrote = await this.writeAssetSecret(aliasForEntry('default', this.scopeKey), parsed.accessKey);
       if (!wrote) {
         return { ok: false, error: 'storage' };
       }
       if (this.entries.length === 1 && this.entries[0].id !== 'default') {
-        await this.removeAssetSecret(aliasForEntry(this.entries[0].id));
+        await this.removeAssetSecret(aliasForEntry(this.entries[0].id, this.scopeKey));
       }
       this.entries = [nextEntry];
       this.summary = summaryFromEntries(this.entries);
@@ -334,11 +396,11 @@ export class OwnRelayDiscoveryStore {
     if (matched === undefined) {
       return null;
     }
-    const key = await this.readAssetSecret(aliasForEntry(id));
+    const key = await this.readAssetSecret(aliasForEntry(id, this.scopeKey));
     if (key !== null) {
       return key;
     }
-    if (id === 'default') {
+    if (id === 'default' && this.scopeKey === 'official') {
       return this.readAssetSecret(ASSET_ALIAS);
     }
     return null;
@@ -357,8 +419,8 @@ export class OwnRelayDiscoveryStore {
     if (matched === undefined) {
       return;
     }
-    await this.removeAssetSecret(aliasForEntry(id));
-    if (id === 'default') {
+    await this.removeAssetSecret(aliasForEntry(id, this.scopeKey));
+    if (id === 'default' && this.scopeKey === 'official') {
       await this.removeAssetSecret(ASSET_ALIAS);
     }
     const next: OwnRelayDiscoveryEntry[] = [];
@@ -375,9 +437,13 @@ export class OwnRelayDiscoveryStore {
 
   async clearLink(): Promise<void> {
     const aliases = new Set<string>();
-    aliases.add(ASSET_ALIAS);
+    if (this.scopeKey === 'official') {
+      aliases.add(ASSET_ALIAS);
+    } else {
+      aliases.add(aliasForEntry('default', this.scopeKey));
+    }
     for (let i = 0; i < this.entries.length; i++) {
-      aliases.add(aliasForEntry(this.entries[i].id));
+      aliases.add(aliasForEntry(this.entries[i].id, this.scopeKey));
     }
     const list = Array.from(aliases);
     for (let i = 0; i < list.length; i++) {
@@ -487,6 +553,6 @@ export class OwnRelayDiscoveryStore {
 
 export const ownRelayDiscoveryStore: OwnRelayDiscoveryStore = new OwnRelayDiscoveryStore();
 
-export function initializeOwnRelayDiscovery(context: common.Context): void {
-  ownRelayDiscoveryStore.initialize(context);
+export function initializeOwnRelayDiscovery(context: common.Context, scopeKey: string = 'official'): void {
+  ownRelayDiscoveryStore.initialize(context, scopeKey);
 }

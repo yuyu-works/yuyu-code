@@ -476,7 +476,7 @@ test('Self-hosted relay discovery and connection settings link to the localized 
   const card = readEts('components/OwnRelayDiscoveryCard.ets');
   assert.match(card, /import\s*\{[^}]*ownRelayGuideLabelText[^}]*ownRelayGuideUrl[^}]*\}\s*from\s*'\.\.\/yuyu\/YuyuOwnRelayText'/);
   assert.match(card, /!this\.summary\.configured\s*&&\s*this\.displayEntries\(\)\.length\s*===\s*0/);
-  assert.match(card, /openLink\(ownRelayGuideUrl\(this\.strings\.language\)/);
+  assert.match(card, /openGuardedExternalLink\(ctx,\s*ownRelayGuideUrl\(this\.strings\.language\)/);
 
   const conn = readEts('pages/ConnectionSettings.ets');
   assert.match(conn, /OwnRelayDiscoveryCard\(\{[\s\S]*?compact:\s*false/);

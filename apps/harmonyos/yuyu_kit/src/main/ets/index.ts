@@ -1,10 +1,15 @@
 // Pure TypeScript / ArkTS barrel export for @yuyu/kit core modules.
 
 export * from './yuyu/YuyuBrand';
+export * from './yuyu/CertificateVerification';
+export * from './yuyu/InstanceModels';
+export * from './yuyu/InstanceProbe';
+export * from './yuyu/InstancePolicy';
 export * from './yuyu/YuyuMonsterData';
 export * from './yuyu/YuyuMonsters';
 export * from './yuyu/QueueReorder';
 export * from './yuyu/HostMessage';
+export * from './yuyu/AskedAccess';
 export * from './crypto/BaseEncoding';
 export * from './crypto/Primitives';
 export * from './crypto/Noise';
@@ -80,6 +85,11 @@ export * from './model/PlanDiff';
 export * from './model/OpenRequests';
 export * from './model/BotModels';
 export * from './model/BotModelsV2';
+export * from './model/MarkdownPlainText';
+export * from './model/PersonalAgentModels';
+export * from './model/SystemShareModels';
+export * from './model/BotShareQueue';
+export * from './model/PersonalAgentJobs';
 export * from './model/BotPrompt';
 export * from './model/BotScreens';
 export * from './model/BotTaskHelpers';

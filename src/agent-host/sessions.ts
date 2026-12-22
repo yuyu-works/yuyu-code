@@ -334,6 +334,7 @@ import type {
 } from './decision/tools'
 import {
   applyPatchInPlace,
+  askedAccessOf,
   backgroundTaskOutputReadable,
   backgroundTaskStopCapability,
   coalescePatches,
@@ -1419,6 +1420,8 @@ export interface BotWorkPermissionSnapshot {
   projectPath: string
   locations: ToolEntry['locations']
   rawInput?: string
+  /** The lists of the access it asks for. */
+  content?: ToolEntry['content']
   permission: NonNullable<ToolEntry['permission']>
   reason: BotWorkPermissionReason
   /** True when the request requires explicit user approval and the Bot must not self-approve it. */
@@ -12877,7 +12880,7 @@ export class SessionManager {
             toolKind: draft.toolKind,
             status: 'pending',
             locations: draft.locations,
-            content: [],
+            content: draft.content ?? [],
             ...(draft.rawInput !== undefined ? { rawInput: draft.rawInput } : {}),
             permission,
             permissionResult: null,
@@ -43928,6 +43931,7 @@ export class SessionManager {
   ): string | null {
     // A plan, user question and an MCP server's request are the user's to answer, whatever the scope.
     if (request.plan !== undefined || request.elicitation || request.questions) return null
+    if (request.unlisted) return null
     const entry = live.thread.byId[request.toolEntryId]
     if (entry?.kind !== 'tool') return null
     if (live.record.origin === 'bot_work' && request.risk === 'destructive') {
@@ -44036,6 +44040,7 @@ export class SessionManager {
     const decision =
       live.permissions.get(requestId)?.workDecision ??
       this.classifyBotWorkPermission(live, tool, permission)
+    const access = askedAccessOf(tool?.content)
     return {
       workSessionId: live.id,
       botId: bot.botId,
@@ -44050,6 +44055,7 @@ export class SessionManager {
       projectPath: live.record.projectPath,
       locations: tool?.locations ?? [],
       ...(tool?.rawInput !== undefined ? { rawInput: tool.rawInput } : {}),
+      ...(access.length > 0 ? { content: access } : {}),
       permission,
       ...decision,
       ...(mcpTool ? { mcpTool } : {}),
@@ -44503,6 +44509,7 @@ export class SessionManager {
       request.plan === undefined &&
       !request.elicitation &&
       !request.questions &&
+      !request.unlisted &&
       request.risk !== 'destructive'
     ) {
       const entry = live.thread.byId[request.toolEntryId]
@@ -44743,6 +44750,7 @@ export class SessionManager {
       plan === null &&
       !elicitation &&
       !request.nonBlocking &&
+      !request.unlisted &&
       !(asked?.kind === 'tool' && asked.question !== undefined)
     const sessionAllowAction = blockedByStepPaths
       ? null

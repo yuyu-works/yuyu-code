@@ -211,6 +211,7 @@ describe('WebInstanceManager: storage isolation, policy enforcement, and egress 
       ['https://yuyu.corp.example/login', 'has-path'],
       ['http://yuyu.corp.example', 'http-not-allowed'],
       ['ftp://yuyu.corp.example', 'invalid-url'],
+      ['{"origin":', 'invalid-config'],
       [ACCOUNT_URL, 'official-service'],
     ] as const
     for (const [address, errorCode] of refused) {

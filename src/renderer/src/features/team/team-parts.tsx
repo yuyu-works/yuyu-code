@@ -18,6 +18,7 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
+import { closeUpProductName } from '@shared/yuyu/brand-text'
 import { useTeamText } from './team-i18n'
 import {
   fingerprintsMatch,
@@ -522,8 +523,35 @@ export function ServerAsideCards({
   )
 }
 
+/** Why something stopped, with what to do next. */
+export function StopCard({
+  tone,
+  title,
+  body,
+  children,
+}: {
+  tone: 'warn' | 'bad'
+  title: string
+  body: string
+  children?: ReactNode
+}) {
+  return (
+    <TeamCard>
+      <div className="yy-team-status-hero">
+        <div className="yy-team-status-hero__head" data-tone={tone}>
+          <TeamIcon icon={Alert02Icon} size={18} />
+          <h1>{title}</h1>
+        </div>
+        <p className="yy-team-status-hero__body">{body}</p>
+        {children && <div className="yy-team-buttons">{children}</div>}
+      </div>
+    </TeamCard>
+  )
+}
+
 /** Browser sign-in waiting view (Section 4): uses TurnDots, no primary CTA, 60s trouble helper. */
 export function BrowserSignInCard({
+  official = false,
   loginHost,
   certificate,
   signInUrl,
@@ -532,6 +560,8 @@ export function BrowserSignInCard({
   onOpenAgain,
   onCancel,
 }: {
+  /** For the user's own account rather than a company's. */
+  official?: boolean
   loginHost: string
   /** How this computer trusts the server. A browser may warn unless the system trusts it too. */
   certificate?: CertificateTrustRecord | null
@@ -604,10 +634,14 @@ export function BrowserSignInCard({
       <div className="yy-team-status-hero">
         <div className="yy-team-status-hero__head">
           <TurnDots phase="working" className="text-(--accent)" />
-          <h1>{t('teamInstances.browserSignIn.title')}</h1>
+          <h1>
+            {official
+              ? t('teamInstances.account.signingIn')
+              : t('teamInstances.browserSignIn.title')}
+          </h1>
         </div>
         <p className="yy-team-status-hero__body">
-          {t('teamInstances.browserSignIn.body', { login: loginHost })}
+          {closeUpProductName(t('teamInstances.browserSignIn.body', { login: loginHost }))}
         </p>
         <div className="yy-team-buttons">
           <Button
@@ -622,7 +656,7 @@ export function BrowserSignInCard({
             {t('teamInstances.common.cancel')}
           </Button>
         </div>
-        {showTrouble && (
+        {showTrouble && !official && (
           <details className="yy-team-details yy-team-details--inline">
             <summary>{t('teamInstances.browserSignIn.troubleSummary')}</summary>
             {certificate && certificate.trustedBy !== 'system' && (

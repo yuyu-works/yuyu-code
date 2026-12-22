@@ -378,13 +378,19 @@
     "simulator": "模拟器 {{name}}",
     "simulatorNote": "相当于把它关机，装在里面的应用和数据都还在。"
   },
+  "agentInstall": {
+    "scriptsOff": "你的 {{tool}} 设置了不运行安装脚本（ignore-scripts），而 {{agent}} 需要运行自己的安装脚本，所以这次什么都没动。想只放开这一次，在终端运行：{{command}}",
+    "putBack": "更新后程序无法运行，已换回原来的 {{version}}。原因：{{reason}}",
+    "notPutBack": "更新后程序无法运行，也没能换回原来的 {{version}}。原因：{{reason}} 可以在终端运行这条命令换回：{{command}}",
+    "notAProgram": "{{name}} 不是这台电脑能运行的程序，可能没有装完整。"
+  },
   "detect": {
     "failed": "没能在这台电脑上查找 {{agent}}：{{reason}}",
     "slow": "{{seconds}} 秒还没有结果。仍在查找，找到后会显示在这里。",
     "doubaoInstallNotice": "在 macOS（Apple 芯片）、Windows（x64）或 Linux（x64）上需要 Node.js 18 或更高版本。请在终端中运行 `doubao login` 登录你的豆包账号。",
     "traeInstallNotice": "TRAE CLI 是字节跳动官方编程命令行，国内版可用豆包账号和豆包大模型。",
     "hint": {
-      "doubao": "请用 `npm install -g @bytedance/doubao-cli` 安装 Doubao CLI，然后在终端中运行 `doubao login` 完成登录。"
+      "doubao": "请用 `npm install -g --allow-scripts=@bytedance/doubao-cli @bytedance/doubao-cli` 安装 Doubao CLI，然后在终端中运行 `doubao login` 完成登录。"
     }
   },
   "doubao": {
@@ -624,7 +630,8 @@
       "backToMyComputer": "回到我的电脑",
       "checkForUpdates": "检查更新",
       "reload": "刷新",
-      "notNow": "先不连"
+      "notNow": "先不连",
+      "notSaved": "没存下来。看看磁盘是不是满了，再试一次。"
     },
     "switcher": {
       "teamsTitle": "团队",
@@ -653,7 +660,8 @@
       "managedComputerDesc": "公司管理的电脑，只能用{{server}}",
       "managedComputerFallback": "公司管理的电脑，只能用公司服务器",
       "managedAddServerDesc": "这台电脑只能用{{server}}",
-      "managedAddHostDesc": "公司管理的电脑不能添加别的电脑"
+      "managedAddHostDesc": "公司管理的电脑不能添加别的电脑",
+      "switchFailed": "没切换成功"
     },
     "account": {
       "companyAccount": "公司账号",
@@ -769,7 +777,7 @@
       "timeoutTitle": "登录没完成",
       "timeoutBody": "等了 10 分钟，没等到浏览器回来。",
       "rejectedTitle": "登录没完成",
-      "rejectedBody": "{{server}} 没收下这次登录。再试一次，还不行就找 IT。",
+      "rejectedBody": "{{server}}没收下这次登录。再试一次，还不行就找 IT。",
       "cantOpenTitle": "打不开浏览器",
       "cantOpenBody": "把这个地址复制到浏览器里打开。",
       "notProvisionedTitle": "你的公司账号还没开通鱼鱼 Code",
@@ -816,7 +824,7 @@
       "managedUnreadableBody": "为了安全，先只开{{server}}，不连公网。找 IT 检查这台电脑。",
       "serverErrorTitle": "{{server}}出了点问题",
       "serverErrorBody": "不是你这边的事。过一会儿再试；一直这样就找 IT。",
-      "differentServerTitle": "{{host}}上换了一台服务器",
+      "differentServerTitle": "{{host}} 上换了一台服务器",
       "differentServerBody": "和你信任的那台不是同一台，已经停下，什么都没发送。找 IT 确认后，移除再重新添加。",
       "reasonCodeLabel": "原因代码",
       "marketBlocked": "公司服务器不连公网，这里用不了市场。要装插件或技能，找公司 IT。",
@@ -835,7 +843,8 @@
       "removeButton": "移除这台服务器…",
       "removeTitle": "移除{{server}}？",
       "removeBody": "这台电脑会忘掉它的证书和你在那里的登录。服务器上的东西不会删。以后要用，得重新添加、核对、登录。",
-      "removeConfirm": "移除"
+      "removeConfirm": "移除",
+      "removeFailed": "没移除成功"
     },
     "invite": {
       "title": "团队邀请",
@@ -855,6 +864,11 @@
       "fromHostHeading": "这条邀请来自 {{host}}",
       "fromHostSub": "你还没用过这台服务器。先核对它，再用公司账号登录，就能看到邀请。",
       "fromHostSignInSub": "已经核对过这台服务器。用公司账号登录后，就能看到邀请。",
+      "fromUnknownHeading": "还没连上这条邀请的服务器",
+      "fromUnknownSub": "问邀请你的人要公司服务器的地址，添加好会自动回到这里。",
+      "fromUnknownSubOrOfficial": "公司的团队，问邀请你的人要服务器地址。别的团队，登录鱼鱼 Code 账号就能看到。",
+      "fromOfficialHeading": "先登录鱼鱼 Code 账号",
+      "fromOfficialSub": "登录以后，就能看到邀请。",
       "stepCheckServer": "核对服务器",
       "stepSignIn": "登录公司账号",
       "stepReview": "看邀请，决定加不加入",
@@ -892,9 +906,12 @@
       "declinedBody": "这台电脑什么都没改。",
       "errIncompleteTitle": "这个链接不完整",
       "errIncompleteBody": "把整条链接复制过来，包括 # 后面的部分。",
+      "errWebTitle": "网页上打不开这种邀请",
       "pasteAgain": "重新粘贴",
-      "errExpiredTitle": "这条邀请过期了",
-      "errExpiredBody": "邀请 48 小时内有效。请邀请你的人再发一条。",
+      "errExpiredTitle": "这条邀请用不了了",
+      "errExpiredBody": "可能过期、被撤回或者用过了，也可能是发给别的账号的。请邀请你的人再发一条。",
+      "errCodeNotFoundTitle": "找不到这条邀请",
+      "errCodeNotFoundBody": "看看服务器选对没有。选对了，就请邀请你的人再发一条。",
       "errRevokedTitle": "这条邀请被撤回了",
       "errRevokedBody": "请邀请你的人再发一条。",
       "errUsedTitle": "这条邀请已经用过了",
@@ -904,6 +921,8 @@
       "switchAccountAction": "换个账号登录",
       "errAlreadyMemberTitle": "你已经在团队里了",
       "errAlreadyMemberBody": "不用重复加入。",
+      "errPolicyTitle": "公司的设置不让打开这条邀请",
+      "errPolicyBody": "找公司 IT 问一下。",
       "errNetworkTitle": "连不上服务器",
       "errNetworkBody": "网络暂时连不上，链接本身没失效。检查网络后再试。",
       "errServiceTitle": "服务器出了点问题",

@@ -64,6 +64,11 @@ export interface PermissionRequest {
    * the user answers it or the session closes.
    */
   nonBlocking?: true
+  /**
+   * The card cannot list all that allowing gives, so nothing but its own Allow lets it through:
+   * no scope does, and no option of Kettu's that would last.
+   */
+  unlisted?: true
   /** True when the adapter already passed this request through `checkPermissionPlugin`. */
   pluginChecked?: true
   /** A TRAE edit failed the live access check. Do not use a cached tier to answer it. */

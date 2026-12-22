@@ -79,3 +79,33 @@ export async function scanPairingQr(context: common.Context | undefined): Promis
   }
   return null;
 }
+
+/** Generic QR scanner returning raw scanned text (used by company server setup QR codes). */
+export async function scanRawQrDetailed(context: common.Context | undefined): Promise<ScanQrOutcome> {
+  if (context === undefined || !canScanQr()) {
+    return { status: 'unavailable', rawValue: '' };
+  }
+  try {
+    const options: scanBarcode.ScanOptions = {
+      scanTypes: [scanCore.ScanType.QR_CODE],
+      enableMultiMode: false,
+      enableAlbum: true,
+    };
+    const result = await scanBarcode.startScanForResult(context, options);
+    const value = (result.originalValue ?? '').trim();
+    if (value.length === 0) {
+      return { status: 'cancelled', rawValue: '' };
+    }
+    return { status: 'ok', rawValue: value };
+  } catch (err) {
+    const biz = err as BusinessError;
+    const code = typeof biz?.code === 'number' ? biz.code : 0;
+    if (code === ERR_SCAN_CANCELLED) {
+      return { status: 'cancelled', rawValue: '', errorCode: code };
+    }
+    if (code === ERR_PERMISSION_DENIED_LEGACY || code === ERR_CAMERA_PERMISSION) {
+      return { status: 'permission_denied', rawValue: '', errorCode: code };
+    }
+    return { status: 'error', rawValue: '', errorCode: code };
+  }
+}

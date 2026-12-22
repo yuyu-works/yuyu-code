@@ -6860,7 +6860,7 @@ describe('Windows NVM for Windows 2.0 proxy install-source detection (#7858)', (
       await vi.waitFor(() => {
         expect(agents.status('opencode').cli?.update).toEqual({
           version: '2.6.5',
-          command: `npm install -g --prefix '${v24}' '@opencode/cli@latest'`,
+          command: `npm install -g --prefix '${v24}' '--allow-scripts=@opencode/cli' '@opencode/cli@latest'`,
         })
         expect(agents.status('gemini').cli?.update).toEqual({
           version: '0.2.0',
@@ -6869,13 +6869,15 @@ describe('Windows NVM for Windows 2.0 proxy install-source detection (#7858)', (
       })
 
       await agents.updateCli('opencode')
-      expect(runs).toHaveLength(1)
-      expect(runs[0]?.program).toBe(npmProxy)
-      expect(runs[0]?.args.slice(0, 5)).toEqual([
+      expect(runs).toHaveLength(2)
+      expect(runs[0]).toEqual({ program: npmProxy, args: ['config', 'get', 'ignore-scripts'] })
+      expect(runs[1]?.program).toBe(npmProxy)
+      expect(runs[1]?.args.slice(0, 6)).toEqual([
         'install',
         '-g',
         '--prefix',
         v24,
+        '--allow-scripts=@opencode/cli',
         '@opencode/cli@latest',
       ])
       expect(agents.status('opencode').cli?.update).toBeNull()
@@ -8018,13 +8020,15 @@ describe('pnpm 12 global install detection (#7053)', () => {
       })
     }
 
-    const expectedOpencodeCmd = formatCommand(
-      {
-        command: 'pnpm',
-        args: ['add', '-g', '--global-dir', pnpmGlobalDir, '@opencode/cli@latest'],
-      },
-      'linux',
-    )
+    const opencodeArgs = [
+      'add',
+      '-g',
+      '--global-dir',
+      pnpmGlobalDir,
+      '--allow-build=@opencode/cli',
+      '@opencode/cli@latest',
+    ]
+    const expectedOpencodeCmd = formatCommand({ command: 'pnpm', args: opencodeArgs }, 'linux')
     const expectedCodexCmd = formatCommand(
       {
         command: 'pnpm',
@@ -8071,10 +8075,8 @@ describe('pnpm 12 global install detection (#7053)', () => {
 
       await runnableAgents.updateCli('opencode')
       expect(ranPrograms).toEqual([
-        {
-          program: pnpmExe,
-          args: ['add', '-g', '--global-dir', pnpmGlobalDir, '@opencode/cli@latest'],
-        },
+        { program: pnpmExe, args: ['config', 'get', 'ignore-scripts'] },
+        { program: pnpmExe, args: opencodeArgs },
       ])
       expect(runnableAgents.status('opencode').cli?.update).toBeNull()
     } finally {
@@ -8205,7 +8207,14 @@ describe('pnpm 12 global install detection (#7053)', () => {
           const expectedCmd = formatCommand(
             {
               command: 'pnpm',
-              args: ['add', '-g', '--global-dir', expectedGlobalDir, '@opencode/cli@latest'],
+              args: [
+                'add',
+                '-g',
+                '--global-dir',
+                expectedGlobalDir,
+                '--allow-build=@opencode/cli',
+                '@opencode/cli@latest',
+              ],
             },
             'darwin',
           )
@@ -8635,5 +8644,155 @@ describe('a harness that cannot be looked for', () => {
     } finally {
       await agents.stopAll()
     }
+  })
+})
+
+describe('a package whose program its install script puts in place (#687)', () => {
+  const NOT_RUN = 'opencode could not be started: spawn ENOEXEC'
+
+  /** OpenCode from npm, or none yet, and an npm that leaves what `after` says of each install. */
+  async function openCodeFromNpm(options: {
+    installed?: string
+    after(spec: string): CliVersion
+    skipsScripts?: boolean
+  }) {
+    const root = await realpath(await tempFolder('yuyu-npm-scripts-'))
+    const file = path.join(root, 'lib/node_modules/@opencode/cli/bin/opencode.exe')
+    const program = path.join(root, 'bin/opencode')
+    let answer: CliVersion = { error: 'never installed' }
+    const put = async (says: CliVersion) => {
+      if (!(await isExecutableFile(program, 'linux'))) {
+        await mkdir(path.dirname(file), { recursive: true })
+        await mkdir(path.dirname(program), { recursive: true })
+        await writeFile(file, '', { mode: 0o755 })
+        await symlink(file, program)
+      }
+      answer = says
+    }
+    if (options.installed) await put({ version: options.installed })
+    const installs: string[] = []
+    const nodeRuntime = { command: process.execPath, env: {} }
+    const agents = new AgentManager({
+      catalog: [OPENCODE],
+      platform: 'linux',
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env: new EnvironmentService({
+        platform: 'linux',
+        nodeRuntime,
+        baseEnv: { PATH: path.dirname(program), HOME: root },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({
+          nodeVersion: process.version,
+          npmPath: '/usr/bin/npm',
+          nodePath: process.execPath,
+        }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('not launched in this test')
+        },
+      },
+      settings: () => makeSettings({ agents: { opencode: { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: path.join(root, 'harnesses'),
+      probeCli: async () => answer,
+      fetchLatest: async () => ({ adapterVersion: '2.6.7', cliVersion: null }),
+      runProgram: async ({ args }) => {
+        let stdout = ''
+        if (args[0] === 'config') stdout = `${options.skipsScripts ?? false}\n`
+        else if (args[0] === 'prefix') stdout = `${root}\n`
+        else {
+          const spec = args.find((arg) => arg.startsWith('@opencode/cli'))!
+          installs.push(args.slice(0, args.indexOf(spec) + 1).join(' '))
+          await put(options.after(spec))
+        }
+        const output = new TextRing(1024)
+        return { code: 0, signal: null, output, stdout, timedOut: false, aborted: false }
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+    onTestFinished(() => agents.stopAll())
+    await agents.list()
+    if (options.installed) {
+      await agents.checkUpdates()
+      expect(agents.status('opencode').cli?.newerVersion).toBe('2.6.7')
+    }
+    const command = (version: string) =>
+      `install -g --prefix ${root} --allow-scripts=@opencode/cli @opencode/cli@${version}`
+    return { agents, installs, program, command }
+  }
+
+  it('puts the earlier version back when an update leaves a program that does not run', async () => {
+    const { agents, installs, command } = await openCodeFromNpm({
+      installed: '2.6.6',
+      after: (spec) => (spec.endsWith('@2.6.6') ? { version: '2.6.6' } : { error: NOT_RUN }),
+    })
+    await expect(agents.updateCli('opencode')).rejects.toThrow(
+      `The program did not run after the update, so 2.6.6 was put back. Reason: ${NOT_RUN}`,
+    )
+    expect(installs).toEqual([command('latest'), command('2.6.6')])
+    const status = agents.status('opencode')
+    expect(status.state).toBe('available')
+    expect(status.cli?.installed?.version).toBe('2.6.6')
+  })
+
+  it('gives the command that puts it back when that did not work either', async () => {
+    const { agents, installs, command } = await openCodeFromNpm({
+      installed: '2.6.6',
+      after: () => ({ error: NOT_RUN }),
+    })
+    await expect(agents.updateCli('opencode')).rejects.toThrow(
+      `2.6.6 could not be put back. Reason: ${NOT_RUN} To put it back yourself, run this in a terminal: npm ${command('2.6.6')}`,
+    )
+    expect(installs).toHaveLength(2)
+    expect(agents.status('opencode').state).toBe('not-installed')
+
+    // Trying again has no version to put back, and is no success while the program does not run.
+    await expect(agents.updateCli('opencode')).rejects.toThrow(`but it does not work: ${NOT_RUN}`)
+    expect(installs).toHaveLength(3)
+  })
+
+  it('leaves a new version alone when its version check was not answered in time', async () => {
+    const { agents, installs, command } = await openCodeFromNpm({
+      installed: '2.6.6',
+      after: () => ({ error: 'opencode did not finish within 10 s.', inconclusive: true }),
+    })
+    await expect(agents.updateCli('opencode')).rejects.toThrow('did not finish within 10 s.')
+    expect(installs).toEqual([command('latest')])
+  })
+
+  it('changes nothing while npm is told to skip install scripts', async () => {
+    const { agents, installs, command } = await openCodeFromNpm({
+      installed: '2.6.6',
+      after: () => ({ error: NOT_RUN }),
+      skipsScripts: true,
+    })
+    await expect(agents.updateCli('opencode')).rejects.toThrow(
+      `so nothing was changed. To let them run this once, run this in a terminal: npm ${command('latest')} --ignore-scripts=false`,
+    )
+    expect(installs).toEqual([])
+    expect(agents.status('opencode').cli?.installed?.version).toBe('2.6.6')
+  })
+
+  it('says why a program just installed does not run, not that PATH lacks it', async () => {
+    const { agents, installs, program } = await openCodeFromNpm({
+      after: () => ({ error: NOT_RUN }),
+    })
+    const failure = await agents.install('opencode', 'npm').catch((error: Error) => error)
+    expect(failure).toBeInstanceOf(Error)
+    expect((failure as Error).message).toBe(
+      `OpenCode could not be installed. OpenCode found ${program}, but it does not work: ${NOT_RUN}`,
+    )
+    expect(installs).toEqual(['install -g --allow-scripts=@opencode/cli @opencode/cli'])
   })
 })

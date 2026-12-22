@@ -39,6 +39,7 @@ import {
   type RemoteDesktopHostToPluginControl,
   type RemoteDesktopHostToViewerControl,
   type RemoteDesktopIndicatorState,
+  type RemoteDesktopOpenParams,
   type RemoteDesktopPluginToHostControl,
   type RemoteDesktopSettings,
   type RemoteDesktopVideoPacket,
@@ -276,6 +277,12 @@ function createMemoryPortPair(): {
 
   return { client, host, clientEvents, rpc }
 }
+
+/** The modifier maps sent to the plugin after a viewer started. */
+const modifierMaps = (viewer: MockViewerHandle): boolean[] =>
+  viewer.sentControls.flatMap((msg) =>
+    msg.type === 'session.setModifierMap' ? [msg.mapPrimaryModifier] : [],
+  )
 
 describe('Computer window input gate', () => {
   function setupInput() {
@@ -812,6 +819,37 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
 
     await service.dispose()
     expect(indicators.at(-1)).toBeNull()
+  })
+
+  it('keeps the modifier map a viewer asked for when settings change, and updates the others', async () => {
+    const bridge = new MockPluginBridge()
+    const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      getInstalledBinary: () => ({ installed: true, enabled: true, binaryPath: '/fake/bin' }),
+      bridge,
+    })
+    const open = async (deviceId: string, params: RemoteDesktopOpenParams) => {
+      const port = createMemoryPortPair()
+      service.connectRemotePort({ deviceId, deviceName: 'Viewer', via: 'direct' }, port.host)
+      const { viewerId } = (await port.rpc('remoteDesktop.open', params)) as { viewerId: string }
+      return bridge.viewerHandles.get(viewerId)!
+    }
+    const phone = await open('1'.repeat(32), { mode: 'control', mapPrimaryModifier: false })
+    const computer = await open('2'.repeat(32), { mode: 'view' })
+
+    // A change to any setting reaches every viewer.
+    service.onSettingsChanged({ ...settings, autoLockOnDisconnect: false })
+    expect(modifierMaps(phone)).toEqual([])
+    expect(modifierMaps(computer)).toEqual([])
+
+    service.onSettingsChanged({ ...settings, smartModifierMap: false })
+    service.onSettingsChanged({ ...settings, smartModifierMap: true })
+    expect(modifierMaps(phone)).toEqual([])
+    expect(modifierMaps(computer)).toEqual([false, true])
+    await service.dispose()
   })
 
   it('never drops encoded delta frames mid-stream on RPC, forwards rich video.ack metrics, and recovers cleanly on runaway backlog', async () => {
@@ -3068,6 +3106,19 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
       h.setComputerHold(pausedWindow)
       expect((await click()).structuredContent?.code).toBe('busy')
       expect(viewer.sentControls.filter((event) => event.type === 'input')).toHaveLength(1)
+    } finally {
+      await h.service.dispose()
+    }
+  })
+
+  it('keeps the modifier map of an agent off when settings change', async () => {
+    const h = createAgentHarness()
+    try {
+      const click = { action: 'click', x: 0.4, y: 0.6 }
+      await h.service.handleAgentCall('local', AGENT_CALLER, 'computer_screen_act', click)
+      const [viewer] = h.bridge.viewerHandles.values()
+      h.service.onSettingsChanged({ ...h.settings, autoLockOnDisconnect: false })
+      expect(modifierMaps(viewer!)).toEqual([])
     } finally {
       await h.service.dispose()
     }
