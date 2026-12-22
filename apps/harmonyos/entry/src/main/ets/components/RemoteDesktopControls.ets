@@ -2,7 +2,7 @@ import { LengthMetricsUnit } from '@kit.ArkUI';
 import { vibrator } from '@kit.SensorServiceKit';
 import type { RemoteDesktopMouseButton } from '@yuyu/kit';
 import {
-  DESKTOP_DISC, DESKTOP_WHEEL_THUMB, DESKTOP_WHEEL_WIDTH, overlaps,
+  DESKTOP_DISC, DESKTOP_WHEEL_THUMB, DESKTOP_WHEEL_WIDTH, overlaps, within,
 } from '../state/RemoteDesktopLayout';
 import type { DesktopLayout, DesktopRect } from '../state/RemoteDesktopLayout';
 import type { ToolbarView } from '../state/RemoteDesktopToolbarInput';
@@ -207,6 +207,9 @@ export struct RemoteDesktopControls {
   // The keys that need the computer say why they do nothing without it.
   @Prop ready: boolean;
   @Prop buttons: boolean;
+  @Prop zoomed: boolean;
+  // The picture reaches under the toolbar.
+  @Prop shaded: boolean;
   @Prop panelOpen: boolean;
   @Prop motion: number;
   onView: (view: ToolbarView) => void = () => {};
@@ -222,7 +225,7 @@ export struct RemoteDesktopControls {
   }
 
   private floats(spot: DesktopRect): boolean {
-    return overlaps(spot, this.plan.picture);
+    return this.zoomed || within(spot, this.plan.picture);
   }
 
   @Builder
@@ -262,10 +265,10 @@ export struct RemoteDesktopControls {
       if (this.buttons) {
         this.MouseKeys();
       }
-      if (this.plan.shaded) {
+      if (this.shaded) {
         Column().width(this.plan.sideways ? this.plan.bar.width : '100%').height('100%')
           .position({ x: this.plan.sideways ? this.plan.bar.x : 0, y: this.plan.bar.y })
-          .backgroundColor('#99000000').hitTestBehavior(HitTestMode.None);
+          .backgroundColor('#B3000000').hitTestBehavior(HitTestMode.None);
       }
       DesktopBarCell({
         palette: this.palette, spot: this.plan.cells[0], icon: 'all-windows', label: this.copy().windows,

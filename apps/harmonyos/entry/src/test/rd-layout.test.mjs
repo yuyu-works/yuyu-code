@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  DESKTOP_KEY_ROW, desktopHeight, desktopLayout, desktopLift, desktopPicture, desktopTileWidth, overlaps,
+  DESKTOP_KEY_ROW, desktopHeight, desktopLayout, desktopLift, desktopPicture, desktopTileWidth, overlaps, within,
 } from '../main/ets/state/RemoteDesktopLayout.ts';
 
 const PHONES = [[320, 640], [360, 640], [360, 780], [390, 844], [430, 932]];
@@ -14,7 +14,7 @@ function spaces(sizes) {
   for (const [w, h] of sizes) {
     for (const [width, height, side] of [[w, h, 0], [h, w, 0], [h, w, 38]]) {
       for (const aspect of ASPECTS) {
-        for (const bottom of [0, 28]) list.push({ width, height, bottom, side, aspect });
+        for (const bottom of [0, 28]) list.push({ width, height, top: 38, bottom, side, aspect });
       }
     }
   }
@@ -37,17 +37,31 @@ test('every target on the screen is at least 48 by 48, stays inside and overlaps
   }
 });
 
-test('the picture is centered in the whole screen, whatever stands around it', () => {
+test('the picture is whole and in the middle of the screen, and moves only out from under the toolbar', () => {
   for (const space of spaces([...PHONES, ...TABLETS])) {
-    const { picture } = desktopLayout(space);
-    assert.ok(Math.abs(picture.x * 2 + picture.width - space.width) < 0.001);
-    assert.ok(Math.abs(picture.y * 2 + picture.height - space.height) < 0.001);
+    const { picture, free, bar, sideways } = desktopLayout(space);
+    const where = JSON.stringify(space) + ' ' + JSON.stringify(picture);
+    const middle = desktopPicture(space.width, space.height, space.aspect);
+    assert.ok(within(picture, { x: 0, y: 0, width: space.width + 0.001, height: space.height + 0.001 }), where);
+    assert.deepEqual([picture.width, picture.height], [middle.width, middle.height], where);
+    if (within(middle, free)) assert.ok(Math.hypot(picture.x - middle.x, picture.y - middle.y) < 0.001, where);
+    // Under the toolbar only with nowhere left to go.
+    if (overlaps(picture, bar)) assert.equal(sideways ? picture.x : picture.y, 0, where);
   }
   assert.deepEqual(desktopPicture(360, 780, 16 / 9), { x: 0, y: 288.75, width: 360, height: 202.5 });
 });
 
+test('a picture that the toolbar would cover moves just as far as the bar on its other side allows', () => {
+  // A small phone on its side, with the camera next to the toolbar.
+  const aside = desktopLayout({ width: 780, height: 360, top: 38, bottom: 0, side: 38, aspect: 16 / 9 });
+  assert.deepEqual([aside.bar.x, aside.picture.x, aside.picture.width], [678, 38, 640]);
+  // A display that stands on its side.
+  const tall = desktopLayout({ width: 390, height: 844, top: 38, bottom: 28, side: 0, aspect: 9 / 16 });
+  assert.ok(Math.abs(tall.picture.y + tall.picture.height - tall.bar.y) < 0.001 && tall.picture.y > 38);
+});
+
 test('an upright phone has the toolbar at the bottom and the mouse buttons on the bar below the picture', () => {
-  const l = desktopLayout({ width: 390, height: 844, bottom: 28, side: 0, aspect: 16 / 9 });
+  const l = desktopLayout({ width: 390, height: 844, top: 38, bottom: 28, side: 0, aspect: 16 / 9 });
   assert.deepEqual(l.bar, { x: 0, y: 752, width: 390, height: 64 });
   assert.deepEqual(l.cells.map(c => c.x), [0, 97.5, 195, 292.5]);
   assert.deepEqual([l.left.x + 32, l.left.y + 32], [147, 692]);
@@ -58,21 +72,20 @@ test('an upright phone has the toolbar at the bottom and the mouse buttons on th
   assert.equal(l.wheel.y - end, 12);
   assert.equal(390 - l.middle.x - 32, 88);
   assert.equal(390 - l.wheel.x - 24, 32);
-  assert.equal(l.shaded, false);
+  assert.deepEqual(l.free, { x: 0, y: 38, width: 390, height: 714 });
   assert.equal(l.aside, false);
   assert.ok(l.panel.height <= 844 * 0.45 && l.panel.y + l.panel.height === l.bar.y);
 });
 
 test('without room below the picture the mouse buttons float on it above the toolbar', () => {
-  const l = desktopLayout({ width: 360, height: 780, bottom: 28, side: 0, aspect: 9 / 16 });
-  assert.equal(l.shaded, true);
-  assert.ok(overlaps(l.picture, l.middle));
+  const l = desktopLayout({ width: 360, height: 780, top: 38, bottom: 28, side: 0, aspect: 9 / 16 });
+  assert.ok(within(l.middle, l.picture));
   assert.equal(l.middle.y + 64, l.left.y);
   assert.equal(l.wheel.y, l.middle.y + 6);
 });
 
 test('a phone on its side has the toolbar at the right in the opposite order', () => {
-  const l = desktopLayout({ width: 844, height: 390, bottom: 20, side: 38, aspect: 4 / 3 });
+  const l = desktopLayout({ width: 844, height: 390, top: 38, bottom: 20, side: 38, aspect: 4 / 3 });
   assert.deepEqual(l.bar, { x: 730, y: 0, width: 114, height: 390 });
   assert.deepEqual(l.cells.map(c => c.y), [277.5, 185, 92.5, 0]);
   assert.equal(l.cells[0].width, 76);
@@ -80,24 +93,24 @@ test('a phone on its side has the toolbar at the right in the opposite order', (
   assert.deepEqual([l.middle.x + 32, l.middle.y + 32], [642, 195]);
   assert.deepEqual([l.wheel.x + 48, l.wheel.y + 56], [730, 195]);
   assert.deepEqual(l.panel, { x: 400, y: 0, width: 330, height: 390 });
-  assert.equal(l.shaded, false);
+  assert.deepEqual(l.free, { x: 38, y: 0, width: 692, height: 370 });
 });
 
-test('a toolbar at the side gets narrower before it goes over the picture', () => {
+test('a toolbar at the side gets narrower, then the picture moves, before one goes over the other', () => {
   const bar = (aspect, side) => {
-    const { bar, cells, shaded } = desktopLayout({ width: 844, height: 390, bottom: 0, side, aspect });
-    return [cells[0].width, bar.width, shaded];
+    const { bar, cells, picture } = desktopLayout({ width: 844, height: 390, top: 38, bottom: 0, side, aspect });
+    return [cells[0].width, bar.width, picture.x, overlaps(picture, bar)];
   };
   // 16:10 leaves 110 beside the picture.
-  assert.deepEqual(bar(1.6, 0), [76, 76, false]);
-  assert.deepEqual(bar(1.6, 40), [70, 110, false]);
-  assert.deepEqual(bar(1.6, 60), [64, 124, true]);
-  assert.deepEqual(bar(21 / 9, 0), [64, 64, true]);
+  assert.deepEqual(bar(1.6, 0), [76, 76, 110, false]);
+  assert.deepEqual(bar(1.6, 40), [70, 110, 110, false]);
+  assert.deepEqual(bar(1.6, 60), [64, 124, 96, false]);
+  assert.deepEqual(bar(21 / 9, 0), [64, 64, 0, true]);
 });
 
 test('a tablet keeps a narrow toolbar in the middle and takes the panel from the right', () => {
   for (const [width, height] of [[1280, 800], [800, 1280]]) {
-    const l = desktopLayout({ width, height, bottom: 20, side: 0, aspect: 16 / 10 });
+    const l = desktopLayout({ width, height, top: 38, bottom: 20, side: 0, aspect: 16 / 10 });
     assert.equal(l.sideways, false);
     assert.equal(l.bar.width, 480);
     assert.equal(l.bar.x * 2 + 480, width);

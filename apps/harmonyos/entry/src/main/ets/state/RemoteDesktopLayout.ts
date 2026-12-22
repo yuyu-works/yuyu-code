@@ -9,6 +9,7 @@ export interface DesktopRect {
 export interface DesktopSpace {
   width: number;
   height: number;
+  top: number;
   bottom: number;
   side: number;
   aspect: number;
@@ -17,12 +18,12 @@ export interface DesktopSpace {
 export interface DesktopLayout {
   // A phone on its side has the toolbar at the right instead of the bottom.
   sideways: boolean;
+  // What neither the toolbar nor the system covers.
+  free: DesktopRect;
   picture: DesktopRect;
   bar: DesktopRect;
   // All windows, Desktop, Keyboard, Controls.
   cells: DesktopRect[];
-  // The picture reaches under the toolbar.
-  shaded: boolean;
   left: DesktopRect;
   right: DesktopRect;
   middle: DesktopRect;
@@ -70,11 +71,26 @@ export function overlaps(a: DesktopRect, b: DesktopRect): boolean {
     a.y + a.height > b.y + gap && b.y + b.height > a.y + gap;
 }
 
-export function desktopPicture(width: number, height: number, aspect: number): DesktopRect {
+export function within(inner: DesktopRect, outer: DesktopRect): boolean {
+  return inner.x >= outer.x && inner.x + inner.width <= outer.x + outer.width &&
+    inner.y >= outer.y && inner.y + inner.height <= outer.y + outer.height;
+}
+
+// As near the middle as the free part lets it. What is too large for that part is shown whole,
+// under what covers the screen if need be.
+function place(length: number, screen: number, start: number, end: number): number {
+  const middle = (screen - length) / 2;
+  if (length <= end - start) return clamp(middle, start, end - length);
+  return Math.max(0, Math.min(middle, end - length));
+}
+
+export function desktopPicture(
+  width: number, height: number, aspect: number, free: DesktopRect = rect(0, 0, width, height),
+): DesktopRect {
   const ratio = Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9;
   const w = Math.min(width, height * ratio);
   const h = Math.min(height, width / ratio);
-  return rect((width - w) / 2, (height - h) / 2, w, h);
+  return rect(place(w, width, free.x, free.x + free.width), place(h, height, free.y, free.y + free.height), w, h);
 }
 
 // The window shrinks for the system keyboard. The desktop keeps the height it has without it.
@@ -85,19 +101,22 @@ export function desktopHeight(area: number, windowHeight: number): number {
 export function desktopLayout(space: DesktopSpace): DesktopLayout {
   const width = Math.max(1, space.width);
   const height = Math.max(1, space.height);
-  const picture = desktopPicture(width, height, space.aspect);
-  const pictureEnd = picture.y + picture.height;
   const phone = Math.min(width, height) < 600;
   const sideways = phone && width > height;
   const cells: DesktopRect[] = [];
+  let free: DesktopRect;
+  let picture: DesktopRect;
   let bar: DesktopRect;
   let left: DesktopRect;
   let middle: DesktopRect;
   let wheel: DesktopRect;
   if (sideways) {
-    // Narrower rather than over the picture.
-    const barWidth = clamp(width - picture.x - picture.width - space.side, BAR_NARROW, BAR_WIDTH);
+    // It gets narrower before the picture has to move for it.
+    const barWidth = clamp(desktopPicture(width, height, space.aspect).x - space.side, BAR_NARROW, BAR_WIDTH);
     bar = rect(width - barWidth - space.side, 0, barWidth + space.side, height);
+    // The status bar is hidden, and the camera is at one of the sides.
+    free = rect(space.side, 0, bar.x - space.side, height - space.bottom);
+    picture = desktopPicture(width, height, space.aspect, free);
     const cell = (height - space.bottom) / 4;
     // Turning the phone puts what was at the right end at the top.
     for (let i = 3; i >= 0; i--) cells.push(rect(bar.x, cell * i, barWidth, cell));
@@ -107,11 +126,13 @@ export function desktopLayout(space: DesktopSpace): DesktopLayout {
   } else {
     const barWidth = Math.min(width, BAR_MAX);
     bar = rect((width - barWidth) / 2, height - space.bottom - BAR_HEIGHT, barWidth, BAR_HEIGHT);
+    free = rect(space.side, space.top, width - 2 * space.side, bar.y - space.top);
+    picture = desktopPicture(width, height, space.aspect, free);
     for (let i = 0; i < 4; i++) cells.push(rect(bar.x + barWidth / 4 * i, bar.y, barWidth / 4, BAR_HEIGHT));
     left = around(width / 2 - 48, bar.y - 60, TARGET, TARGET);
     // Below the picture. Without room there, they float on it, above the left and right buttons.
     const inset = (TARGET - DESKTOP_DISC) / 2;
-    const row = Math.min(pictureEnd + PICTURE_GAP - inset, left.y - TARGET);
+    const row = Math.min(picture.y + picture.height + PICTURE_GAP - inset, left.y - TARGET);
     middle = rect(width - 88 - TARGET / 2, row, TARGET, TARGET);
     wheel = rect(width - 32 - WHEEL_WIDTH / 2, Math.min(row + inset, bar.y - WHEEL_HEIGHT - PICTURE_GAP),
       WHEEL_WIDTH, WHEEL_HEIGHT);
@@ -128,8 +149,7 @@ export function desktopLayout(space: DesktopSpace): DesktopLayout {
     panel = rect(0, bar.y - panelHeight, width, panelHeight);
   }
   return {
-    sideways, picture, bar, cells, shaded: overlaps(picture, bar), left, right, middle, wheel, panel,
-    aside: !phone || sideways,
+    sideways, free, picture, bar, cells, left, right, middle, wheel, panel, aside: !phone || sideways,
   };
 }
 

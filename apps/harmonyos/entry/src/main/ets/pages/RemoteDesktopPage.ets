@@ -21,8 +21,8 @@ import {
 } from '../state/AppearancePrefs';
 import type { AppStore } from '../state/AppStore';
 import type { RemoteDesktopGestures } from '../state/RemoteDesktopGestures';
-import { desktopHeight, desktopLayout } from '../state/RemoteDesktopLayout';
-import type { DesktopLayout } from '../state/RemoteDesktopLayout';
+import { desktopHeight, desktopLayout, overlaps } from '../state/RemoteDesktopLayout';
+import type { DesktopLayout, DesktopRect } from '../state/RemoteDesktopLayout';
 import { RemoteDesktopOrientation, RemoteDesktopStatusBar } from '../state/RemoteDesktopOrientation';
 import { toolbarIsMac, toolbarView } from '../state/RemoteDesktopToolbarInput';
 import type { ToolbarView } from '../state/RemoteDesktopToolbarInput';
@@ -149,7 +149,7 @@ struct DesktopStage {
   onBack: () => void = () => {};
   onRotate: () => void = () => {};
   onRetry: (quality: RemoteDesktopQuality, jpeg: boolean) => void = () => {};
-  @StorageProp(TOP_INSET_KEY) top: number = 0;
+  @StorageProp(TOP_INSET_KEY) @Watch('arrange') top: number = 0;
   @StorageProp(BOTTOM_INSET_KEY) @Watch('arrange') bottom: number = 0;
   @StorageProp(SIDE_INSET_KEY) @Watch('arrange') side: number = 0;
   @StorageProp(WINDOW_WIDTH_KEY) @Watch('arrange') windowWidth: number = 390;
@@ -166,10 +166,13 @@ struct DesktopStage {
   @State private areaWidth: number = 0;
   @State private areaHeight: number = 0;
   @State private fullHeight: number = 0;
-  @State private plan: DesktopLayout = desktopLayout({ width: 390, height: 840, bottom: 0, side: 0, aspect: 0 });
+  @State private plan: DesktopLayout =
+    desktopLayout({ width: 390, height: 840, top: 0, bottom: 0, side: 0, aspect: 0 });
   @State private stickyRevision: number = 0;
   @State private resetId: number = 0;
   @State private zoom: number = 1;
+  @State private zoomed: boolean = false;
+  @State private shaded: boolean = false;
   @State private videoWidth: number = 0;
   @State private videoHeight: number = 0;
   @State private cursorX: number = -1;
@@ -275,7 +278,7 @@ struct DesktopStage {
     this.fullHeight = Math.abs(this.windowWidth - this.areaWidth) < 2 ?
       desktopHeight(this.areaHeight, this.windowHeight) : this.areaHeight;
     this.plan = desktopLayout({
-      width: this.areaWidth, height: this.fullHeight, bottom: this.bottom, side: this.side,
+      width: this.areaWidth, height: this.fullHeight, top: this.top, bottom: this.bottom, side: this.side,
       aspect: this.videoHeight > 0 ? this.videoWidth / this.videoHeight : 0,
     });
   }
@@ -595,7 +598,7 @@ struct DesktopStage {
       computer: this.store.hostById(this.hostId)?.name ?? this.copy().title,
       connection: this.connection(), facts: this.facts(), live: this.info.phase === 'live', holder: this.holder(),
       control: this.info.control, pointer: this.trackpad, buttons: this.buttons, quality: this.info.quality,
-      zoomed: this.zoom > 1, canRotate: this.phone, canSwitch: this.info.screens.length > 1,
+      zoomed: this.zoomed, canRotate: this.phone, canSwitch: this.info.screens.length > 1,
       onInput: (event: RemoteDesktopInputEvent): void => this.input(event, false),
       onLeave: (): void => this.leave(),
       onRotate: (): void => {
@@ -628,7 +631,8 @@ struct DesktopStage {
     } else {
       RemoteDesktopControls({
         palette: this.dark, language: this.language, plan: this.plan, ready: this.ready(),
-        buttons: this.buttons && this.info.control, panelOpen: this.panel, motion: this.motion(),
+        buttons: this.buttons && this.info.control, zoomed: this.zoomed, shaded: this.shaded,
+        panelOpen: this.panel, motion: this.motion(),
         onView: (view: ToolbarView): void => {
           if (!this.blocked()) this.input(toolbarView(this.platform(), view), false);
         },
@@ -664,7 +668,8 @@ struct DesktopStage {
         this.StatusPanel();
       } else {
         RemoteDesktopCanvas({
-          controller: this.video, videoWidth: this.videoWidth, videoHeight: this.videoHeight, trackpad: this.trackpad,
+          controller: this.video, videoWidth: this.videoWidth, videoHeight: this.videoHeight, free: this.plan.free,
+          trackpad: this.trackpad,
           canControl: this.canSendInput(), imeOpen: this.ime, buttons: this.buttons, mac: toolbarIsMac(this.platform()),
           cursorX: this.cursorX, cursorY: this.cursorY, controlling: this.info.control,
           cursorIncluded: this.info.cursorIncluded, cursorVisible: this.cursorVisible, resetId: this.resetId,
@@ -672,7 +677,11 @@ struct DesktopStage {
           onInput: (event: RemoteDesktopInputEvent): void => this.input(event, true),
           onRelease: (): void => this.release(),
           onToggleChrome: (): void => this.toggleChrome(),
-          onZoom: (value: number): void => { this.zoom = value; },
+          onView: (zoom: number, picture: DesktopRect): void => {
+            this.zoom = zoom;
+            this.zoomed = zoom > 1;
+            this.shaded = overlaps(picture, this.plan.bar);
+          },
           onGestures: (gestures: RemoteDesktopGestures): void => { this.gestures = gestures; },
         });
         this.Notices();

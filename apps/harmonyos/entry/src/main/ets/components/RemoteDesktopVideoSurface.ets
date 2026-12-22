@@ -2,6 +2,7 @@ import { image } from '@kit.ImageKit';
 import { REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES, TrackpadViewport } from '@yuyu/kit';
 import type { RemoteDesktopVideoPacket } from '@yuyu/kit';
 import { createDecoder, VideoDecoder, DecoderStatus } from 'libyuyu_rd_native.so';
+import type { DesktopRect } from '../state/RemoteDesktopLayout';
 
 type PresentVideo = (width: number, height: number, pixels?: image.PixelMap) => void;
 
@@ -279,14 +280,12 @@ export class RemoteDesktopVideoController extends XComponentController {
 @Component
 export struct RemoteDesktopVideoSurface {
   controller: RemoteDesktopVideoController = new RemoteDesktopVideoController();
+  // Where the video is without zoom.
+  @Prop picture: DesktopRect;
   @Prop viewport: TrackpadViewport = new TrackpadViewport();
-  @State private areaWidth: number = 1;
-  @State private areaHeight: number = 1;
-  @State private aspect: number = 16 / 9;
   @State private pixels: image.PixelMap | undefined = undefined;
 
-  private present: PresentVideo = (width: number, height: number, pixels?: image.PixelMap): void => {
-    this.aspect = width / height;
+  private present: PresentVideo = (_width: number, _height: number, pixels?: image.PixelMap): void => {
     this.pixels = pixels;
   };
 
@@ -298,37 +297,23 @@ export struct RemoteDesktopVideoSurface {
     this.controller.unbindOutput(this.present);
   }
 
-  private videoWidth(): number {
-    return Math.min(this.areaWidth, this.areaHeight * this.aspect);
-  }
-
-  private videoHeight(): number {
-    return Math.min(this.areaHeight, this.areaWidth / this.aspect);
-  }
-
   build() {
-    Stack({ alignContent: Alignment.Center }) {
+    Stack({ alignContent: Alignment.TopStart }) {
       Stack() {
-        Stack() {
-          XComponent({ type: XComponentType.SURFACE, controller: this.controller })
-            .width('100%').height('100%').backgroundColor(Color.Black)
-          if (this.pixels !== undefined) {
-            Image(this.pixels).width('100%').height('100%').objectFit(ImageFit.Fill)
-          }
+        XComponent({ type: XComponentType.SURFACE, controller: this.controller })
+          .width('100%').height('100%').backgroundColor(Color.Black)
+        if (this.pixels !== undefined) {
+          Image(this.pixels).width('100%').height('100%').objectFit(ImageFit.Fill)
         }
-        .width('100%').height('100%')
-        .scale({ x: this.viewport.zoom, y: this.viewport.zoom })
-        .translate({
-          x: (0.5 - this.viewport.panX) * this.videoWidth() * this.viewport.zoom,
-          y: (0.5 - this.viewport.panY) * this.videoHeight() * this.viewport.zoom,
-        })
       }
-      .width(this.videoWidth()).height(this.videoHeight()).clip(true)
+      .width(this.picture.width).height(this.picture.height)
+      .position({ x: this.picture.x, y: this.picture.y })
+      .scale({ x: this.viewport.zoom, y: this.viewport.zoom })
+      .translate({
+        x: (0.5 - this.viewport.panX) * this.picture.width * this.viewport.zoom,
+        y: (0.5 - this.viewport.panY) * this.picture.height * this.viewport.zoom,
+      })
     }
     .width('100%').height('100%').clip(true).backgroundColor(Color.Black)
-    .onAreaChange((_old: Area, next: Area): void => {
-      this.areaWidth = Math.max(1, Number(next.width));
-      this.areaHeight = Math.max(1, Number(next.height));
-    })
   }
 }
