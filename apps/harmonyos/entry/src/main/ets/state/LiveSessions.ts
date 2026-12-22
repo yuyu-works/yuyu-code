@@ -46,7 +46,7 @@ import {
   parsePermissionRuleMeta, parseProjectIcon,
   parseSessionBrowserTabs, parseSessionComputerUseState, parseSshBuiltInTool, registerDecisionEntry, registerKettuEvent, registerSessionContinuesAt,
   registerSessionSwarm, registerStepCheckData, registerSwarmReceiptEntry, registerUnknownEntryKind,
-  sanitizeOutlineEntries, sessionSwarmOf, stepCheckKindOfTitle, unknownEntryMarker,
+  sanitizeOutlineEntries, sessionSwarmOf, shownLanguage, stepCheckKindOfTitle, unknownEntryMarker,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import {
   MAX_DISCOVERY_DEVICE_NAME_LENGTH,
@@ -2375,11 +2375,15 @@ export class LiveSessions {
   }
 
   request(method: string, params: Object | null = {}): LiveSessionRequest {
+    const wire = params as WireObject | null;
     const request: LiveSessionRequest = {
       type: 'request',
       id: this.nextId++,
       method,
-      params: params === null ? null : params as WireObject,
+      // The Marketplace answers in the language it is asked for. An older host takes no params with
+      // a request that needs none.
+      params: wire !== null && method.startsWith('market.') && Object.keys(wire).length > 0
+        ? { ...wire, locale: shownLanguage() } : wire,
     };
     this.pending.set(request.id, { request, listEvents: [], removed: false, listSyncEpoch: this.sessionsSyncEpoch });
     return request;

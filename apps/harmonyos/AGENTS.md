@@ -10,7 +10,7 @@ Yuyu Code for HarmonyOS is the native ArkTS + ArkUI companion for [Yuyu Code](..
 - **ArkTS strict rules**: Never use `any`, `unknown`, `obj[key]` dynamic indexing on plain objects, object spread `{ ...x }`, destructuring parameters, or untyped object literals. Always use explicit interfaces/classes and `Map<K, V>`.
 - **Build & test**: See [docs/development.md](./docs/development.md) for setup, commands, and offline demo mode.
 - **Verification**: Run `npm test --prefix yuyu_kit`, `node ../../tools/yuyu/harmonyos-strings.mjs --check`, `node ../../tools/yuyu/bot-monsters.mjs --check`, and `node ../../tools/yuyu/check-leaks.mjs` on Node.js. When DevEco Studio is available, also run `ohpm install --all` and `hvigorw assembleHap --mode module -p product=default -p buildMode=debug --no-daemon`.
-- **Generated & branded files**: Bilingual strings (`../../tools/yuyu/harmonyos-strings.mjs`), Bot avatar names (`../../tools/yuyu/bot-monsters.mjs`), Bot avatar figures and felt (`../../tools/yuyu/bot-figures.mjs`, `../../tools/yuyu/bot-felt.mjs`), and app icons (`../../tools/yuyu/brand/build.mjs --only=harmonyos`) write files under `apps/harmonyos/`. Re-run the generators rather than hand-editing generated tables.
+- **Generated & branded files**: Bilingual strings (`../../tools/yuyu/harmonyos-strings.mjs`), the messages a computer sends (`../../tools/yuyu/host-messages.mjs`), Bot avatar names (`../../tools/yuyu/bot-monsters.mjs`), Bot avatar figures and felt (`../../tools/yuyu/bot-figures.mjs`, `../../tools/yuyu/bot-felt.mjs`), and app icons (`../../tools/yuyu/brand/build.mjs --only=harmonyos`) write files under `apps/harmonyos/`. Re-run the generators rather than hand-editing generated tables.
 
 ## Conventions
 

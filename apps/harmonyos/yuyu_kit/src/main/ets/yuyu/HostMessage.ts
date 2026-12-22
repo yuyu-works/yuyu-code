@@ -1,6 +1,8 @@
 // Words what a computer sends beside its own text: the key of a text that both know, and what fills
 // it in. It is worded when it is shown, so it is in the app's language and follows a switch of it.
 
+import { HOST_MESSAGES } from './HostMessageTable';
+
 /** Plain data, since the device cache keeps it as JSON. */
 export interface HostMessage {
   key: string;
@@ -61,13 +63,51 @@ export function parseHostMessage(value: unknown): HostMessage | undefined {
  * The message in the language given. Undefined for one this version does not know, or that lacks
  * something to fill it in with: the computer's own words are shown then.
  */
-export function hostMessageText(_message: HostMessage | undefined, _shown: string): string | undefined {
-  return undefined;
+export function hostMessageText(message: HostMessage | undefined, shown: string): string | undefined {
+  // A pause names its plan window by id, for which this app has no names as it shows no pause.
+  if (message === undefined || (message.key.startsWith('routines.paused') && 'limit' in message.params)) {
+    return undefined;
+  }
+  const words = wordsOf(message, isChinese(shown));
+  if (words === undefined) return undefined;
+  let complete = true;
+  const text = words.replace(/\{\{(\w+)\}\}/g, (_slot: string, name: string): string => {
+    const value = valueOf(message, name, shown);
+    if (value === undefined) complete = false;
+    return value ?? '';
+  });
+  return complete ? text : undefined;
 }
 
 /** A text the computer sends, in the language given where this version knows the message beside it. */
 export function wordedText(message: HostMessage | undefined, raw: string, shown: string): string {
   return hostMessageText(message, shown) ?? raw;
+}
+
+function isChinese(shown: string): boolean {
+  return shown.toLowerCase().startsWith('zh');
+}
+
+/** A counted message has a form for one in English, and only the other form in Chinese. */
+function wordsOf(message: HostMessage, chinese: boolean): string | undefined {
+  const find = (key: string): string | undefined => {
+    const words = HOST_MESSAGES.get(key);
+    return chinese ? words?.zh : words?.en;
+  };
+  return find(message.key) ??
+    (message.params.count === 1 ? find(`${message.key}_one`) : undefined) ??
+    find(`${message.key}_other`);
+}
+
+function valueOf(message: HostMessage, name: string, shown: string): string | undefined {
+  const value = message.params[name];
+  // The status of a busy session is an id too.
+  if (message.key === 'session.busy' && name === 'status') {
+    return hostMessageText({ key: `session.status.${value}`, params: {} }, shown);
+  }
+  if (typeof value !== 'number') return value;
+  // Only a count is grouped, "1,234 files"; an exit code or a status is not.
+  return name === 'count' ? value.toLocaleString(isChinese(shown) ? 'zh-CN' : 'en-US') : `${value}`;
 }
 
 /** The messages of a notice from a computer that sends them. */
