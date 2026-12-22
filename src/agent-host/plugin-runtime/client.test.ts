@@ -7,6 +7,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { createRedactor, REDACTED } from '@shared/log/redact'
 import {
   PLUGIN_LOG_BUFFER_LIMIT,
+  PLUGIN_LOG_LINE_CHARS,
   PLUGIN_MESSAGE_LIMIT_CHARS,
   PLUGIN_PENDING_LIMIT,
   PluginCallError,
@@ -1375,6 +1376,29 @@ describe('plugin runtime log ring buffer and secret redaction', () => {
     expect(joined).not.toContain('/Users/alice')
     expect(joined).toContain(REDACTED)
     expect(joined).toContain('~/work')
+  })
+
+  it('cuts a long line before masking it, and masks a secret across the cut whole', () => {
+    const redactor = createRedactor()
+    const read: number[] = []
+    const { client } = setup(
+      {},
+      {
+        redact: (_id, text) => {
+          read.push(text.length)
+          return redactor(text)
+        },
+      },
+    )
+    const url = 'https://bob:topsecretpass@s3.example.com/bucket'
+    const before = '.'.repeat(PLUGIN_LOG_LINE_CHARS - 'https://bob:topsec'.length)
+    client.recordLog('long', 'error', before + url + ' '.repeat(1024 * 1024))
+
+    const [entry] = client.logs('long')
+    expect(entry!.text).toHaveLength(PLUGIN_LOG_LINE_CHARS + '...'.length)
+    expect(entry!.text).toContain('https://bob:<')
+    expect(entry!.text).not.toContain('topsec')
+    expect(read[0]).toBeLessThanOrEqual(2 * PLUGIN_LOG_LINE_CHARS)
   })
 
   it('records crash and circuit breaker disable events and retains them across host idle stop', async () => {

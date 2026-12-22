@@ -313,6 +313,11 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** Text from the script, cut to the longest line the log keeps. */
+function logLine(text: string): string {
+  return text.length > PLUGIN_LOG_LINE_CHARS ? `${text.slice(0, PLUGIN_LOG_LINE_CHARS)}...` : text
+}
+
 /** A failed host call as the script's side of the engine reads it. */
 function refusal(error: unknown): string {
   const coded = error instanceof PluginCallError || error instanceof PluginRequestError
@@ -612,7 +617,7 @@ export class PluginEnvironment {
       error.dispose()
     }
     if (text === OUT_OF_MEMORY) this.outOfMemory = true
-    return text
+    return logLine(text)
   }
 
   private memoryExhausted(): boolean {
@@ -712,7 +717,7 @@ export class PluginEnvironment {
   private guestLog(level: string, text: string): void {
     this.options.log(
       LOG_LEVELS.includes(level) ? (level as LogLevel) : 'info',
-      text.length > PLUGIN_LOG_LINE_CHARS ? `${text.slice(0, PLUGIN_LOG_LINE_CHARS)}...` : text,
+      logLine(text),
       'plugin',
     )
   }
