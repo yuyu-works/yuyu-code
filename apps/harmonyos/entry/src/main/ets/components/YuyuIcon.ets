@@ -6,6 +6,7 @@ import { LengthMetricsUnit } from '@kit.ArkUI';
 import { IconPathData, YUYU_ICON_PATHS } from '../theme/YuyuIconData';
 import { SESSION_ICON_PATHS } from '../theme/SessionIconData';
 import { PROJECT_ICON_PATHS } from '../theme/ProjectIconData';
+import { DESKTOP_ICON_PATHS } from '../theme/DesktopIconData';
 
 @Component
 export struct YuyuIcon {
@@ -30,7 +31,8 @@ export struct YuyuIcon {
     ctx.lineJoin = 'round';
     const paths: IconPathData[] = YUYU_ICON_PATHS.get(this.icon) ??
       SESSION_ICON_PATHS.get(this.icon) ??
-      PROJECT_ICON_PATHS.get(this.icon) ?? [];
+      PROJECT_ICON_PATHS.get(this.icon) ??
+      DESKTOP_ICON_PATHS.get(this.icon) ?? [];
     for (let i = 0; i < paths.length; i++) {
       const p = new Path2D(paths[i].d);
       if (paths[i].filled) {
