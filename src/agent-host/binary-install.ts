@@ -151,6 +151,20 @@ function allowScripts(installs: BinaryInstalls): string[] {
 
 // yuyu: The first pnpm that skips install scripts. It knows --allow-build only since 10.4.
 const PNPM_SKIPS_SCRIPTS = '10.0.0'
+// yuyu: The first pnpm that leaves a version out until it is a day old, unless set otherwise.
+const PNPM_WAITS = '11.0.0'
+const PNPM_WAIT_MINUTES = 24 * 60
+
+/**
+ * yuyu: The minutes a version must have been out before pnpm installs it, from what `pnpm config get
+ * minimumReleaseAge` printed; null when neither that nor the version tells.
+ */
+export function pnpmWait(printed: string, version: string | null): number | null {
+  const set = printed.trim()
+  if (/^\d+(?:\.\d+)?$/.test(set)) return Number(set)
+  if (!version || (set !== '' && set !== 'undefined')) return null
+  return compareVersions(version, PNPM_WAITS) < 0 ? 0 : PNPM_WAIT_MINUTES
+}
 
 /** The registry's key for a platform and architecture, such as `darwin-aarch64`. */
 export function archiveKey(platform: Platform, arch: string): string {

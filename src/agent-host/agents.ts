@@ -195,6 +195,7 @@ import {
   fetchBrewLatest,
   fetchLatest,
   fetchProgramLatest,
+  fetchReleaseTime,
   type LatestFound,
   type LatestOptions,
   type ProgramLatestOptions,
@@ -288,6 +289,7 @@ import {
   isAppManagedBinaryPath,
   packageGlobalInstallOf,
   pnpmNativeShimSidecars,
+  pnpmWait,
   selfUpdatePlan,
   shellShimTarget,
   uninstallPlan,
@@ -821,6 +823,8 @@ class Harness {
   skipped: AgentUpdate | null = null
   /** The version of the user's own CLI whose notice the user dismissed. */
   cliSkipped: string | null = null
+  /** yuyu: Until when pnpm leaves `cliSkipped` out for being too new; null for any other skip. */
+  cliSkippedUntil: number | null = null
   /** When a check last ran for this harness, found or failed; the daily check waits from it. */
   attemptedAt: number | null = null
   rememberedUpdate = 'null'
@@ -1531,6 +1535,7 @@ function updateEntry(h: Harness): AgentUpdatesFile['agents'][AgentId] {
     ...(h.cliLatest ? { cli: h.cliLatest } : {}),
     ...(h.skipped ? { skipped: h.skipped } : {}),
     ...(h.cliSkipped ? { skippedCli: h.cliSkipped } : {}),
+    ...(h.cliSkipped && h.cliSkippedUntil !== null ? { skippedCliUntil: h.cliSkippedUntil } : {}),
     ...runs,
   }
 }
@@ -4234,6 +4239,7 @@ export class AgentManager {
         h.attemptedAt = entry.attemptedAt
         h.skipped = entry.skipped ?? null
         h.cliSkipped = entry.skippedCli ?? null
+        h.cliSkippedUntil = entry.skippedCliUntil ?? null
       }
       h.rememberedUpdate = updateJson(h)
       this.emit(this.home(h))
@@ -4868,6 +4874,11 @@ export class AgentManager {
       }
       if (cli) h.cliLatest = cli
       h.checkedAt = Date.now()
+      // yuyu: pnpm installs by now what it left out, so that is on offer again.
+      if (h.cliSkippedUntil !== null && h.cliSkippedUntil <= h.checkedAt) {
+        h.cliSkipped = null
+        h.cliSkippedUntil = null
+      }
       h.attemptedAt = h.checkedAt
       const found = [
         latest
@@ -5181,27 +5192,36 @@ export class AgentManager {
         )
       }
     }
-    const settleCliUpdate = (): void => {
+    // yuyu: Resolves with what to tell the user when the version on offer is not the one there now.
+    const settleCliUpdate = async (signal: AbortSignal): Promise<string | null> => {
       const versionAfter = this.userProgram(h)?.version ?? null
       const remaining = this.cliUpdateVersion(h)
+      const held = remaining ? await this.heldByPnpm(h, remaining, signal) : null
       // When the update command succeeds (exit 0) but the detected CLI version did not advance
       // (for example, the CLI's own update channel is already up to date behind a newer dist-tag),
       // skip this offered version so the update banner converges instead of looping endlessly.
+      // yuyu: pnpm may also have gone part of the way, to the newest version it installs today.
       if (
         remaining &&
         versionBefore &&
         versionAfter &&
-        compareVersions(versionAfter, versionBefore) <= 0
+        (held || compareVersions(versionAfter, versionBefore) <= 0)
       ) {
         h.cliSkipped = remaining
+        h.cliSkippedUntil = held?.until ?? null
         diagnostics.event(
           h.def.id,
           'update unchanged',
           `${versionAfter} (skipping offered ${remaining})`,
         )
-        return
+        const said = { version: versionAfter, next: remaining }
+        return held
+          ? tYuyu('agentInstall.heldBack', { ...said, hours: held.hours })
+          : tYuyu('agentInstall.unchanged', said)
       }
       h.cliSkipped = null
+      h.cliSkippedUntil = null
+      return null
     }
     if (plan.manifest) {
       const { spec, targetPath } = plan.manifest
@@ -5228,7 +5248,8 @@ export class AgentManager {
           })
           await this.refreshHarnesses([h], true)
           verifyAfterUpdate()
-          settleCliUpdate()
+          const unchanged = await settleCliUpdate(signal)
+          if (unchanged) throw new Error(unchanged)
         },
         (message) => t('agent.updateFailed', { agent: h.def.name, message }),
         h.cliMethod,
@@ -5268,10 +5289,15 @@ export class AgentManager {
         if (failure && signal.aborted) throw new Error(failure)
         await this.refreshHarnesses([h], true)
         const broken = this.brokenProgram(h)
-        if (broken && undo?.run) {
+        // yuyu: pnpm takes an older version when it finds this one too new as well.
+        const now = this.userProgram(h)?.version
+        const older = !!now && !!versionBefore && compareVersions(now, versionBefore) < 0
+        if ((broken || older) && undo?.run) {
           diagnostics.event(h.def.id, 'undo update', undo.command)
           await attempt(undo.run)
           await this.refreshHarnesses([h], true)
+        }
+        if (broken && undo?.run) {
           const said = { version: versionBefore!, reason: failure ?? broken }
           throw new Error(
             this.brokenProgram(h)
@@ -5281,11 +5307,12 @@ export class AgentManager {
         }
         if (failure) throw new Error(failure)
         verifyAfterUpdate()
-        settleCliUpdate()
+        const unchanged = await settleCliUpdate(signal)
         const update = this.updateOf(h)
         if (update && h.def.cli && !this.stopped && !this.targeted(h)) {
           await this.installUpdate(h, update, signal, onOutput, root)
         }
+        if (unchanged) throw new Error(unchanged)
       },
       (message) => t('agent.updateFailed', { agent: h.def.name, message }),
       h.cliMethod,
@@ -5372,6 +5399,55 @@ export class AgentManager {
         command: `${command} --ignore-scripts=false`,
       }),
     )
+  }
+
+  /**
+   * yuyu: Whether pnpm leaves `version` of the program out because it is too new, which pnpm does
+   * without a word: the hours it waits, and when they are over. Null when it does not, or when that
+   * cannot be told.
+   */
+  private async heldByPnpm(
+    h: Harness,
+    version: string,
+    signal: AbortSignal,
+  ): Promise<{ hours: string; until: number } | null> {
+    const npmPackage = this.programPackage(h)
+    const npm = this.deps.env.nodeProbe().npmPath
+    if (h.cliMethod !== 'pnpm' || !npmPackage || !npm) return null
+    const { platform } = this.deps
+    const env = this.deps.env.agentEnv()
+    const run = this.deps.runProgram ?? runProgram
+    const shared = {
+      cwd: os.homedir(),
+      env,
+      platform,
+      timeoutMs: this.timings.updateViewMs,
+      signal,
+    }
+    const isExecutable = (file: string) => isExecutableFile(file, platform)
+    const pnpm = await findCommand('pnpm', { platform, env, isExecutable })
+    if (!pnpm) return null
+    const [asked, said] = await Promise.all([
+      run({ ...shared, program: pnpm, args: ['config', 'get', 'minimumReleaseAge'] }),
+      this.askVersion(pnpm, env),
+    ])
+    if (asked.code !== 0) return null
+    const minutes = pnpmWait(asked.stdout, 'version' in said ? said.version : null)
+    if (!minutes) return null
+    const released = await fetchReleaseTime(
+      {
+        ...shared,
+        npm,
+        package: npmPackage,
+        cli: null,
+        run: ({ npm: program, ...rest }) => run({ ...rest, program }),
+      },
+      version,
+    ).catch(() => null)
+    if (released === null) return null
+    const until = released + minutes * 60_000
+    if (until <= Date.now()) return null
+    return { hours: String(Math.max(1, Math.round(minutes / 6)) / 10), until }
   }
 
   /**
@@ -5489,6 +5565,7 @@ export class AgentManager {
     if (!update && !cli) return
     if (update) h.skipped = update
     if (cli) h.cliSkipped = cli
+    h.cliSkippedUntil = null
     this.emit(this.home(h))
   }
 

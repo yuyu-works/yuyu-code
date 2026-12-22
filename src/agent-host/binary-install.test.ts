@@ -811,6 +811,18 @@ describe('CODEX Windows install plans, hoisted packages, and app-managed bundles
     ).toBeNull()
   })
 
+  it('tells a Claude Code that bun installed, whose link skips the main package (#774)', () => {
+    const installs = CLAUDE_CODE.installs!
+    for (const [platform, home, build] of [
+      ['darwin', '/Users/alice', 'darwin-arm64'],
+      ['linux', '/home/alice', 'linux-x64'],
+      ['linux', '/home/alice', 'linux-arm64-musl'],
+    ] as const) {
+      const file = `${home}/.bun/install/global/node_modules/@anthropic-ai/claude-code-${build}/claude`
+      expect(installMethodOf(installs, file, { platform, home }), file).toBe('bun')
+    }
+  })
+
   it('distinguishes app-managed store/bundle binaries from standalone CLI paths', () => {
     expect(
       isAppManagedBinaryPath(
