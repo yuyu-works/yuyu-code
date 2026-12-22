@@ -534,7 +534,7 @@ export function serviceInstructions(
       ? `${rules} ${GUIDE_TOOL} explains each part by topic; read the topic before you first use a part.`
       : rules,
     ...fileAccess,
-    "Kettu's cards ask even in Full access for: publishing or removing a listing, deleting a Bot or " +
+    'Even in Full access Kettu asks before: publishing or removing a listing, deleting a Bot or ' +
       'Routine, sensitive settings, approving a workflow, repo MCP/hooks, production or risky SSH.',
     ...(artifactsOn
       ? [
@@ -583,12 +583,12 @@ export function serviceInstructions(
       ? [
           (flags.extensions && flags.market
             ? 'Marketplace: search_marketplace and list_extensions browse/list plugins, skills and themes; ' +
-              'install_extension and switch_extension act only when asked (sensitive plugins/external sources ' +
-              'ask outside owner-direct Full access); marketplace_* publishes only when asked.'
+              'install_extension and switch_extension act only when asked (below Full access, sensitive ' +
+              'plugins/external sources ask); marketplace_* publishes only when asked.'
             : flags.extensions
               ? 'Marketplace: search_marketplace and list_extensions browse/list plugins, skills and themes; ' +
-                'install_extension and switch_extension act only when asked (sensitive plugins/external sources ' +
-                'ask outside owner-direct Full access).'
+                'install_extension and switch_extension act only when asked (below Full access, sensitive ' +
+                'plugins/external sources ask).'
               : "Marketplace: marketplace_* publishes the user's skills, workflows and MCP servers to the Kettu " +
                 'Marketplace only when asked, always waiting for a card.') +
             topicSuffix('marketplace'),
@@ -597,26 +597,25 @@ export function serviceInstructions(
     ...(isGuideGroupEnabled('settings', flags)
       ? [
           "Settings: find_settings, open_settings and change_settings inspect or change Kettu's settings " +
-            `only when asked (sensitive changes require confirmation even in Full access).${topicSuffix('settings')}`,
+            `only when asked.${topicSuffix('settings')}`,
         ]
       : []),
     ...(isGuideGroupEnabled('routines', flags)
       ? [
           'Routines: list_routines lists scheduled Routines; create_routine, update_routine, ' +
-            `delete_routine and run_routine act only when asked (deletion always requires confirmation).${topicSuffix('routines')}`,
+            `delete_routine and run_routine act only when asked.${topicSuffix('routines')}`,
         ]
       : []),
     ...(isGuideGroupEnabled('mcp', flags)
       ? [
           "MCP servers: list_mcp_servers, read_mcp_server and check_mcp_server read Kettu's MCP library; " +
-            `add_mcp_server asks outside owner-direct Full access and switch_mcp_servers acts only when asked.${topicSuffix('mcp')}`,
+            `add_mcp_server and switch_mcp_servers act only when asked (below Full access, adding asks).${topicSuffix('mcp')}`,
         ]
       : []),
     ...(isGuideGroupEnabled('bots', flags)
       ? [
           'Bots: list_bots, get_bot, read_bot_work, request_bot_target_access and handoff_to_bot coordinate ' +
-            'cross-computer Bots; create_bot, update_bot and delete_bot act only when asked ' +
-            `(deletion always requires confirmation).${topicSuffix('bots')}`,
+            `cross-computer Bots; create_bot, update_bot and delete_bot act only when asked.${topicSuffix('bots')}`,
         ]
       : []),
     ...reach,
@@ -646,7 +645,7 @@ const GUIDE_TOPIC_DESC: ReadonlyArray<readonly [GuideTopic, string]> = [
   ['terminals', 'terminals'],
   ['computer', 'computer (the user’s desktop apps)'],
   ['marketplace', 'marketplace (extensions and publishing)'],
-  ['settings', "settings (Kettu's settings)"],
+  ['settings', 'settings'],
   ['routines', 'routines (scheduled prompts)'],
   ['mcp', 'mcp (MCP servers)'],
   ['bots', 'bots (long-lived coordinators)'],
