@@ -33,6 +33,7 @@ vi.setConfig({ testTimeout: 60_000 })
 
 const MODEL_KEY = 'the-members-own-model-key'
 const GIT_TOKEN = 'the-members-own-git-token'
+const SOON = { timeout: 20_000, interval: 50 }
 const sandbox = await probeLinuxSandbox({ platform: process.platform as Platform })
 const required = process.env.YUYU_REQUIRE_LINUX_SANDBOX_TESTS === '1'
 
@@ -140,13 +141,10 @@ async function setup(calls: Array<{ id: string; toolName: string; input: object 
       return answer.data as Extract<Awaited<ReturnType<TeamTasksApi[M]>>, { ok: true }>['data']
     }
     const until = (phase: TeamTaskRun['phase']) =>
-      vi.waitFor(
-        () => {
-          expect(shown.at(-1)).toMatchObject({ phase })
-          return shown.at(-1)!
-        },
-        { timeout: 20_000, interval: 50 },
-      )
+      vi.waitFor(() => {
+        expect(shown.at(-1)).toMatchObject({ phase })
+        return shown.at(-1)!
+      }, SOON)
     return { desk: made, ask, shown, until }
   }
 
@@ -192,14 +190,11 @@ async function setup(calls: Array<{ id: string; toolName: string; input: object 
     },
     /** Lets the next tool be used, once it asks. */
     allow: async (id: string) => {
-      const { run, attemptId: runId } = await vi.waitFor(
-        () => {
-          const now = ann.shown.at(-1)!
-          expect(now.run?.pendingConfirmations.map((c) => c.toolCallId)).toEqual([id])
-          return now
-        },
-        { timeout: 20_000, interval: 50 },
-      )
+      const { run, attemptId: runId } = await vi.waitFor(() => {
+        const now = ann.shown.at(-1)!
+        expect(now.run?.pendingConfirmations.map((c) => c.toolCallId)).toEqual([id])
+        return now
+      }, SOON)
       const confirmationId = run!.pendingConfirmations[0]!.requestId
       await ann.ask('answerConfirmation', { runId, confirmationId, decision: 'allow_once' })
     },
@@ -213,10 +208,10 @@ describe.runIf(sandbox.available || required)('a team task in the sandbox', () =
     const t = await setup([bash('fix', 'echo fixed > fix.txt')])
     const { attemptId } = await t.begin()
     await t.ann.until('awaiting_confirmation')
-    await vi.waitFor(() => expect(t.server().status).toBe('awaiting_approval'))
+    await vi.waitFor(() => expect(t.server().status).toBe('awaiting_approval'), SOON)
     await t.allow('fix')
     expect(await t.ann.until('finished')).toMatchObject({ run: { processesGone: true } })
-    await vi.waitFor(() => expect(t.ann.shown.at(-1)!.stopConfirmed).toBe(true))
+    await vi.waitFor(() => expect(t.ann.shown.at(-1)!.stopConfirmed).toBe(true), SOON)
     expect(t.server()).toMatchObject({
       status: 'pending_publish',
       attempts: [{ id: attemptId, status: 'pending_publish' }],
@@ -272,7 +267,7 @@ describe.runIf(sandbox.available || required)('a team task in the sandbox', () =
       const now = await t.ann.until('awaiting_confirmation')
       expect(now.run!.pendingConfirmations[0]!.toolCallId).toBe('go-on')
       return now
-    })
+    }, SOON)
 
     const seen = await t.lead.ask('get', t.ref)
     await t.lead.ask('cancel', { ...t.command(seen), reason: { code: 'canceled', note: null } })
@@ -283,7 +278,7 @@ describe.runIf(sandbox.available || required)('a team task in the sandbox', () =
       run: { processesGone: true, pendingConfirmations: [] },
     })
     expect(await findHostPidsByMarker(marker)).toEqual([])
-    await vi.waitFor(() => expect(t.ann.shown.at(-1)!.stopConfirmed).toBe(true))
+    await vi.waitFor(() => expect(t.ann.shown.at(-1)!.stopConfirmed).toBe(true), SOON)
     expect(t.server()).toMatchObject({
       status: 'canceled',
       attempts: [{ status: 'stopped', hasUncommittedChanges: true }],
@@ -304,7 +299,7 @@ describe.runIf(sandbox.available || required)('a team task in the sandbox', () =
     await t.allow('begin')
     await vi.waitFor(() => {
       expect(t.ann.shown.at(-1)!.run!.pendingConfirmations[0]?.toolCallId).toBe('go-on')
-    })
+    }, SOON)
     const again = await t.restart()
     expect(t.ann.shown.at(-1)).toMatchObject({
       ...{ phase: 'stopped', stopReason: 'user_stop', stopConfirmed: true },

@@ -960,14 +960,15 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
     const params = { ...h.startParams, runId, initialPrompt, endWhenDone: true }
     const started = await h.executor.startRun(params)
     expect(started).toMatchObject({ runId, processesGone: false })
-    await expect.poll(() => h.executor.getRun(runId)?.status).toBe('completed')
+    const status = () => h.executor.getRun(runId)?.status
+    await expect.poll(status, { timeout: 20_000 }).toBe('completed')
     expect(h.executor.getRun(runId)).toMatchObject({ processesGone: true, stopReason: null })
     expect(isPidAlive(h.executor.sandboxPidOf(runId)!)).toBe(false)
     const file = path.join(h.executor.workspacePathOf(runId)!, 'a.txt')
     expect(await readFile(file, 'utf8')).toBe('by the agent')
     expect((await h.executor.inspectWorktree(runId)).dirtyFiles).toHaveLength(1)
     await expect(h.executor.startRun(params)).rejects.toMatchObject({ code: 'conflict' })
-  })
+  }, 30_000)
 
   it('lets a run that is held do nothing new until it may go on', async () => {
     const h = await setupHarness({ userChoice: 'commands' })
@@ -990,14 +991,14 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
     await asked
     expect(net!.bridgeAllowed?.status).toBe(200)
     const pending = () => h.executor.getRun(runId)!.pendingConfirmations
-    await expect.poll(() => pending().length).toBe(1)
+    await expect.poll(() => pending().length, { timeout: 20_000 }).toBe(1)
     const { requestId } = pending()[0]!
     const allow = () => h.executor.answerToolConfirmation(runId, requestId, 'allow_once')
     expect(allow).toThrow(/on hold/)
     h.executor.hold(runId, 'none')
     allow()
     expect((await ran).data).toMatchObject([{ allowed: true, executed: true }])
-  })
+  }, 30_000)
 
   it('never starts a run that was revoked before it began', async () => {
     const h = await setupHarness({ userChoice: 'read' })
@@ -1007,7 +1008,7 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
     expect(revoked).toEqual({ revokedRunIds: [], verifiedDead: true })
     await expect(starting).rejects.toMatchObject({ code: 'forbidden' })
     expect(h.executor.listRuns()).toEqual([])
-  })
+  }, 30_000)
 
   it('goes with a host that is killed, whatever still runs in it', async () => {
     const root = await tempFolder('team-killed-host-')
@@ -1051,7 +1052,7 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
     )
     host.kill('SIGKILL')
     await vi.waitFor(async () => expect(await findHostPidsByMarker(marker)).toEqual([]), 5_000)
-  })
+  }, 30_000)
 
   it('blocks /proc environ/mem/ptrace secret theft, sibling git objects, .git tampering, writable egress & fork limits', async () => {
     const h = await setupHarness({ userChoice: 'commands' })

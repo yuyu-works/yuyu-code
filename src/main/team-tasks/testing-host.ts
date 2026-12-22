@@ -131,7 +131,8 @@ export class FakeHost {
         this.revoked.add(target.runId)
         const run = this.runs.get(target.runId)
         const processesGone = run?.processesGone || this.dies
-        if (run) this.change(run, { status: 'revoked', processesGone, pendingConfirmations: [] })
+        const ended = { processesGone, endedAt: 1, pendingConfirmations: [] }
+        if (run) this.change(run, { status: 'revoked', ...ended })
         return { revokedRunIds: run ? [target.runId] : [], verifiedDead: processesGone }
       }
       case 'inspectWorktree': {

@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -59,7 +60,9 @@ afterEach(async () => {
     await world.clock.during(runner.quit())
     tasks.stop()
   }
-  for (const dir of dirs) rmSync(dir, { recursive: true, force: true })
+  for (const dir of dirs) {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
 })
 
 /** Somebody's desktop with a folder for the project. `dir` lets it be started again. */
@@ -843,15 +846,15 @@ describe('somebody who was taken out', () => {
   it('has their run ended at once, and what it left locked for good', async () => {
     const ann = desk()
     const { attemptId } = await begun(ann, await given())
-    const { teamId, projectId } = world
-    await ann.runner.left(teamId, generateUuidV4())
+    const { teamId, projectId, clock } = world
+    await clock.during(ann.runner.left(teamId, generateUuidV4()))
     expect(last(ann).phase).toBe('running')
-    await ann.runner.left(teamId, projectId)
+    await clock.during(ann.runner.left(teamId, projectId))
     expect(last(ann)).toMatchObject({ phase: 'stopped', stopReason: 'member_revoked' })
     expect(ann.host.did('lockWorktree')).toEqual([{ runId: attemptId }])
-    await ann.runner.left(teamId)
+    await clock.during(ann.runner.left(teamId))
     const later = desk('ann', ann.dir)
-    await later.runner.left(teamId)
+    await clock.during(later.runner.left(teamId))
     expect([...ann.host.did('lockWorktree'), ...later.host.did('lockWorktree')]).toHaveLength(1)
   })
 
