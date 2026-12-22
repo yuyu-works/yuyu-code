@@ -808,6 +808,77 @@ describe('Account refresh locking, retry, persistence, and error handling', () =
     expect(await readAccount(file, () => {})).toBeNull()
   })
 
+  describe('signing out while the account service fails', () => {
+    /** Signs out, with one of `answers` per request, until it is done or waits to ask again. */
+    async function leave(...answers: (number | 'offline')[]) {
+      vi.useFakeTimers()
+      const asked: string[] = []
+      const cloud = { on: true }
+      const warn = vi.fn()
+      const account = await loadAccount(
+        async (url, init) => {
+          const token = new URLSearchParams(String(init.body)).get('token')
+          const answer = answers[asked.push(`${new URL(url).pathname} ${token}`) - 1]
+          if (typeof answer !== 'number') throw new TypeError('fetch failed')
+          return new Response(null, { status: answer })
+        },
+        { cloud: () => cloud.on, log: { ...silent, warn } },
+      )
+      let done = false
+      const leaving = account.signOut().finally(() => (done = true))
+      while (!done && vi.getTimerCount() === 0) await readAccount(file, () => {})
+      return { account, asked, cloud, warn, leaving, waits: !done }
+    }
+
+    it.each([500, 503, 'offline'] as const)(
+      'signs out here at once and asks once more after %s',
+      async (failure) => {
+        const { account, asked, leaving, waits } = await leave(failure, 200)
+        expect(waits).toBe(true)
+        expect(account.status().state).toBe('signed-out')
+        expect(await readAccount(file, () => {})).toBeNull()
+
+        await vi.advanceTimersByTimeAsync(999)
+        expect(asked).toEqual(['/api/oauth/revoke refresh-1'])
+        await vi.advanceTimersByTimeAsync(1_001)
+        expect((await leaving).state).toBe('signed-out')
+        expect(asked).toEqual(['/api/oauth/revoke refresh-1', '/api/oauth/revoke refresh-1'])
+      },
+    )
+
+    it('stays signed out and logs that the sign-in was not ended after a second failure', async () => {
+      const { asked, warn, leaving } = await leave(500, 502, 200)
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect((await leaving).state).toBe('signed-out')
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(asked).toHaveLength(2)
+      expect(await readAccount(file, () => {})).toBeNull()
+      expect(warn).toHaveBeenLastCalledWith(
+        expect.stringMatching(/could not sign out at the account service: .*502$/),
+      )
+    })
+
+    it.each([400, 401, 408, 429])('does not ask again after %i', async (status) => {
+      const { asked, warn, leaving, waits } = await leave(status, 200)
+      expect(waits).toBe(false)
+      expect((await leaving).state).toBe('signed-out')
+      expect(asked).toHaveLength(1)
+      expect(warn).toHaveBeenCalledOnce()
+    })
+
+    it.each(['the app quits', 'cloud services are turned off'])(
+      'does not ask again once %s',
+      async (what) => {
+        const { account, asked, cloud, leaving } = await leave(500, 200)
+        if (what === 'the app quits') account.stop()
+        else cloud.on = false
+        await vi.advanceTimersByTimeAsync(2_000)
+        await leaving
+        expect(asked).toHaveLength(1)
+      },
+    )
+  })
+
   it('does not overwrite a newly rotated refresh token when a profile update persists concurrently', async () => {
     const meGate = deferred<Response>()
     let meRequested = false
