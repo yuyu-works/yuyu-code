@@ -349,6 +349,7 @@ final class AppModel {
         let id = status.account?.profile.id
         if status != .signingIn && id != accountId {
           accountId = id
+          prunePendingSharesForAccountChange(activeAccountId: id)
           allHosts.forEach { host in Task { await host.remote?.accountChanged() } }
         }
         if now {
@@ -1519,6 +1520,7 @@ final class AppModel {
       host.stop()
     }
     host.deleteCache()
+    prunePendingShares(forHost: host.id)
     agentInbox.removeHost(host.id)
     allHosts.removeAll { $0.id == host.id }
     let removedId = host.id

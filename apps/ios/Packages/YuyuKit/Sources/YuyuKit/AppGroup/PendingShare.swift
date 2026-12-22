@@ -80,6 +80,8 @@ public struct PendingShare: Codable, Hashable, Sendable, Identifiable {
   public var deliveryStatus: DeliveryStatus?
   /// Human-readable error shown when `deliveryStatus == .failed`.
   public var lastError: String?
+  /// Signed-in account ID when the share was created; nil in local-only mode or legacy shares.
+  public var accountId: String?
 
   /// Effective delivery action, defaulting to `.draft` for legacy shares.
   public var effectiveAction: Action { action ?? .draft }
@@ -108,7 +110,8 @@ public struct PendingShare: Codable, Hashable, Sendable, Identifiable {
     action: Action? = nil,
     queuedOffline: Bool? = nil,
     deliveryStatus: DeliveryStatus? = nil,
-    lastError: String? = nil
+    lastError: String? = nil,
+    accountId: String? = nil
   ) {
     self.id = id
     self.sharedAt = sharedAt
@@ -119,6 +122,7 @@ public struct PendingShare: Codable, Hashable, Sendable, Identifiable {
     self.queuedOffline = queuedOffline
     self.deliveryStatus = deliveryStatus
     self.lastError = lastError
+    self.accountId = accountId
   }
 
   /// Classifies a Bot share delivery error. Once `bots.sendMain` / `bots.sendChat` has been
@@ -305,6 +309,53 @@ public struct PendingShareStore: Sendable {
       _ = updateIfPresent(recovered)
       return recovered
     }
+  }
+
+  /// Removes every pending share belonging to another account on account switch, or clears all
+  /// pending shares on sign-out (`activeAccountId == nil`).
+  @discardableResult
+  public func pruneForAccountChange(activeAccountId: String?, now: Date = .now) -> [PendingShare] {
+    prune(now: now) { share in
+      guard let activeAccountId, !activeAccountId.isEmpty else { return true }
+      return share.accountId != activeAccountId
+    }
+  }
+
+  /// Removes every pending share targeting `hostId`.
+  @discardableResult
+  public func pruneForHost(_ hostId: String, now: Date = .now) -> [PendingShare] {
+    prune(now: now) { $0.destination.hostId == hostId }
+  }
+
+  /// Removes every pending Bot share targeting `(hostId, botId)`.
+  @discardableResult
+  public func pruneForBot(hostId: String, botId: String, now: Date = .now) -> [PendingShare] {
+    prune(now: now) { share in
+      guard case .bot(let destHostId, let destBotId, _) = share.destination else { return false }
+      return destHostId == hostId && destBotId == botId
+    }
+  }
+
+  /// Removes pending Bot shares on `hostId` whose Bot ID is absent from `validBotIds`.
+  @discardableResult
+  public func pruneMissingBots(
+    hostId: String,
+    validBotIds: Set<String>,
+    now: Date = .now
+  ) -> [PendingShare] {
+    prune(now: now) { share in
+      guard case .bot(let destHostId, let destBotId, _) = share.destination else { return false }
+      return destHostId == hostId && !validBotIds.contains(destBotId)
+    }
+  }
+
+  private func prune(now: Date, where shouldRemove: (PendingShare) -> Bool) -> [PendingShare] {
+    var removed: [PendingShare] = []
+    for share in pending(now: now) where shouldRemove(share) {
+      remove(share)
+      removed.append(share)
+    }
+    return removed
   }
 
   /// Removes a share and its files, as when its host is gone.

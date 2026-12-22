@@ -174,7 +174,8 @@ final class ShareModel {
       text: PendingShare.draft(note: note, shared: texts),
       files: files,
       action: action,
-      queuedOffline: queuedOffline
+      queuedOffline: queuedOffline,
+      accountId: choices.accountId
     )
     do {
       try await Task.detached(priority: .userInitiated) { try store.add(share, copying: sources) }.value

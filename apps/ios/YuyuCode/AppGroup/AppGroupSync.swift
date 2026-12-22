@@ -58,7 +58,11 @@ extension AppModel {
   private func keepShareChoices(_ file: AppGroupFile<ShareChoices>) async {
     var written = await Self.readFile(file)
     while !Task.isCancelled {
-      let choices = ShareChoices(hosts: shareLists, previous: written)
+      let choices = ShareChoices(
+        hosts: shareLists,
+        previous: written,
+        accountId: account.signedInId.value
+      )
       if choices != written {
         do {
           try await Self.writeFile(choices, to: file)
@@ -69,6 +73,7 @@ extension AppModel {
       }
       await nextChange {
         _ = shareLists
+        _ = account.status
         for host in hosts {
           _ = host.bots
           _ = host.personalBotId

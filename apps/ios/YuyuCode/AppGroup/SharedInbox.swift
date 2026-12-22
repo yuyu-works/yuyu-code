@@ -61,9 +61,27 @@ extension AppModel {
     let newSession = pending.last { if case .newSession = $0.destination { true } else { false } }
     var remainingOffline: [PendingShare] = []
 
+    let activeAccountId = account.signedInId.value
+    let awaitingCloudHosts = account.isSignedIn || account.status == .signingIn
+
     for share in pending {
-      guard let host = host(share.destination.hostId), !host.wasRemoved else {
-        Logger.appGroup.notice("Dropped a share for a host this device no longer has")
+      if let shareAccountId = share.accountId, !shareAccountId.isEmpty, shareAccountId != activeAccountId {
+        Logger.appGroup.notice("Dropped a share belonging to a different account")
+        cancelledBotShareIds.insert(share.id)
+        store.remove(share)
+        continue
+      }
+      guard let host = host(share.destination.hostId) else {
+        if !awaitingCloudHosts {
+          Logger.appGroup.notice("Dropped a share for a host this device no longer has")
+          cancelledBotShareIds.insert(share.id)
+          store.remove(share)
+        }
+        continue
+      }
+      guard !host.wasRemoved else {
+        Logger.appGroup.notice("Dropped a share for a removed host")
+        cancelledBotShareIds.insert(share.id)
         store.remove(share)
         continue
       }
@@ -191,7 +209,14 @@ extension AppModel {
       inFlightIds: inFlightBotShareIds,
       uncertainMessage: Self.uncertainDeliveryMessage
     )
+    let activeAccountId = account.signedInId.value
     let queued = recovered.filter { share in
+      if let shareAccountId = share.accountId, !shareAccountId.isEmpty, shareAccountId != activeAccountId {
+        cancelledBotShareIds.insert(share.id)
+        store.remove(share)
+        pendingOfflineBotShares.removeAll { $0.id == share.id }
+        return false
+      }
       guard case .bot(let destHostId, _, _) = share.destination else { return false }
       guard destHostId == hostId, share.effectiveAction == .sendNow else { return false }
       guard !cancelledBotShareIds.contains(share.id),
@@ -231,6 +256,75 @@ extension AppModel {
     pendingSharedBotFiles.removeValue(forKey: "\(hostId)/\(botId)") ?? []
   }
 
+  /// Prunes pending shares and staged Bot draft files on sign-out or account switch.
+  func prunePendingSharesForAccountChange(activeAccountId: String?) {
+    if let store = PendingShareStore.appGroup {
+      let removed = store.pruneForAccountChange(activeAccountId: activeAccountId)
+      for item in removed { cancelledBotShareIds.insert(item.id) }
+    }
+    pendingOfflineBotShares.removeAll { share in
+      guard let activeAccountId, !activeAccountId.isEmpty else { return true }
+      return share.accountId != activeAccountId
+    }
+    discardPendingSharedBotFiles { _ in true }
+  }
+
+  /// Prunes pending shares and staged Bot draft files for a removed or forgotten host.
+  func prunePendingShares(forHost hostId: String) {
+    if let store = PendingShareStore.appGroup {
+      let removed = store.pruneForHost(hostId)
+      for item in removed { cancelledBotShareIds.insert(item.id) }
+    }
+    pendingOfflineBotShares.removeAll { $0.destination.hostId == hostId }
+    let prefix = "\(hostId)/"
+    discardPendingSharedBotFiles { $0.hasPrefix(prefix) }
+  }
+
+  /// Prunes pending shares and staged Bot draft files for a deleted Bot.
+  func prunePendingShares(forHost hostId: String, botId: String) {
+    if let store = PendingShareStore.appGroup {
+      let removed = store.pruneForBot(hostId: hostId, botId: botId)
+      for item in removed { cancelledBotShareIds.insert(item.id) }
+    }
+    pendingOfflineBotShares.removeAll { share in
+      guard case .bot(let destHostId, let destBotId, _) = share.destination else { return false }
+      return destHostId == hostId && destBotId == botId
+    }
+    let key = "\(hostId)/\(botId)"
+    discardPendingSharedBotFiles { $0 == key }
+  }
+
+  /// Prunes pending Bot shares on `hostId` whose Bot no longer exists after a live Bot list sync.
+  func prunePendingSharesForMissingBots(hostId: String, validBotIds: Set<String>) {
+    if let store = PendingShareStore.appGroup {
+      let removed = store.pruneMissingBots(hostId: hostId, validBotIds: validBotIds)
+      for item in removed { cancelledBotShareIds.insert(item.id) }
+    }
+    pendingOfflineBotShares.removeAll { share in
+      guard case .bot(let destHostId, let destBotId, _) = share.destination else { return false }
+      return destHostId == hostId && !validBotIds.contains(destBotId)
+    }
+    let prefix = "\(hostId)/"
+    discardPendingSharedBotFiles { key in
+      guard key.hasPrefix(prefix) else { return false }
+      let botId = String(key.dropFirst(prefix.count))
+      return !validBotIds.contains(botId)
+    }
+  }
+
+  private func discardPendingSharedBotFiles(matching shouldRemove: (String) -> Bool) {
+    let keys = pendingSharedBotFiles.keys.filter(shouldRemove)
+    for key in keys {
+      guard let files = pendingSharedBotFiles.removeValue(forKey: key) else { continue }
+      for file in files {
+        try? FileManager.default.removeItem(at: file.url)
+      }
+    }
+    if case .bot(let staged) = shared, shouldRemove("\(staged.hostId)/\(staged.botId)") {
+      shared = nil
+    }
+  }
+
   private func sendBotShareNow(
     _ share: PendingShare,
     host: HostModel,
@@ -262,7 +356,22 @@ extension AppModel {
       pendingOfflineBotShares.removeAll { $0.id == share.id }
       return
     }
+    if let shareAccountId = share.accountId, !shareAccountId.isEmpty, shareAccountId != account.signedInId.value {
+      cancelledBotShareIds.insert(share.id)
+      store.remove(share)
+      pendingOfflineBotShares.removeAll { $0.id == share.id }
+      return
+    }
     guard !host.wasRemoved, host.state.isConnected else { return }
+    // Verify the target Bot still exists on a live-synced host BEFORE uploading any attachments.
+    if host.loaded && host.cachedAt == nil && host.bot(botId) == nil {
+      prunePendingShares(forHost: host.id, botId: botId)
+      toast = Toast(
+        message: String(localized: "Bot not found", table: "Yuyu"),
+        action: String(localized: "OK")
+      ) {}
+      return
+    }
     guard inFlightBotShareIds.insert(share.id).inserted else { return }
 
     let fileURLs = store.fileURLs(for: share)

@@ -1637,6 +1637,7 @@ final class HostModel: Identifiable {
     try await client.deleteBot(botId, keepSessions: keepSessions)
     cache.apply(.botRemoved(botId: botId))
     AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
+    app?.prunePendingShares(forHost: id, botId: botId)
     saveLists()
   }
 
@@ -2046,6 +2047,7 @@ final class HostModel: Identifiable {
       if reason == .otherAccount {
         cache.resetSessionsRevision()
         hasLiveSessionSync = false
+        app?.prunePendingShares(forHost: id)
       }
       if reason.forgetsDevice {
         browserTabs.clear()
@@ -2055,6 +2057,7 @@ final class HostModel: Identifiable {
         sessionModels = [:]
         cachedAt = nil
         deleteCache()
+        app?.prunePendingShares(forHost: id)
       }
     case .deviceName(let name):
       deviceName = name
@@ -2149,6 +2152,7 @@ final class HostModel: Identifiable {
           MediaLoading.forgetSession(hostId: id, sessionId: sessionId)
         case .botRemoved(let botId):
           AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
+          app?.prunePendingShares(forHost: id, botId: botId)
         case .botTargetsChanged:
           Task { await self.refreshBotTargets() }
         default: break
@@ -2362,6 +2366,7 @@ final class HostModel: Identifiable {
       if let bots {
         cache.load(bots: bots, startedAtEpoch: botsStartedAtEpoch)
         clearUnreadForVisibleBots()
+        app?.prunePendingSharesForMissingBots(hostId: id, validBotIds: Set(bots.map(\.id)))
       }
       if let targets { botTargets = targets }
       if let cloud { setCloudEnabled(cloud) }

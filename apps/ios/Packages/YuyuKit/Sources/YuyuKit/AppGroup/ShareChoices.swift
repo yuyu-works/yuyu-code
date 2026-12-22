@@ -130,10 +130,12 @@ public struct ShareChoices: Codable, Hashable, Sendable {
   /// Bots available as share targets on hosts advertising `personal-agent-v1`; nil when none or
   /// in files written by older app versions.
   public var bots: [Bot]?
+  /// Signed-in account ID when these choices were written; nil when signed out or legacy.
+  public var accountId: String?
 
   public static let recent = 10
 
-  public init(hosts: [Host], sessions: [Session], bots: [Bot]? = nil) {
+  public init(hosts: [Host], sessions: [Session], bots: [Bot]? = nil, accountId: String? = nil) {
     self.hosts = hosts
     self.sessions = Array(sessions.sorted { $0.updatedAt > $1.updatedAt }.prefix(Self.recent))
     if let bots, !bots.isEmpty {
@@ -141,6 +143,7 @@ public struct ShareChoices: Codable, Hashable, Sendable {
     } else {
       self.bots = nil
     }
+    self.accountId = accountId
   }
 
   /// The choices on `hosts`, in their order, each given with its lists, or with nil while they are
@@ -148,13 +151,15 @@ public struct ShareChoices: Codable, Hashable, Sendable {
   /// heard.
   public init(
     hosts: [(info: HostInfo, lists: (projects: [Project], sessions: [Session], agents: [Agent])?, offline: Bool)],
-    previous: ShareChoices?
+    previous: ShareChoices?,
+    accountId: String? = nil
   ) {
     self.init(
       hosts: hosts.map {
         (info: $0.info, lists: $0.lists.map { ($0.projects, $0.sessions, $0.agents, nil) }, offline: $0.offline)
       },
-      previous: previous
+      previous: previous,
+      accountId: accountId
     )
   }
 
@@ -169,8 +174,10 @@ public struct ShareChoices: Codable, Hashable, Sendable {
       lists: (projects: [Project], sessions: [Session], agents: [Agent], bots: [Bot]?)?,
       offline: Bool
     )],
-    previous: ShareChoices?
+    previous: ShareChoices?,
+    accountId: String? = nil
   ) {
+    let retainedPrevious = (previous?.accountId == accountId) ? previous : nil
     var listed: [Host] = []
     var sessions: [Session] = []
     var bots: [Bot] = []
@@ -186,7 +193,7 @@ public struct ShareChoices: Codable, Hashable, Sendable {
             return copy
           }
         } else {
-          bots += (previous?.bots ?? []).filter { $0.hostId == info.id }.map { bot in
+          bots += (retainedPrevious?.bots ?? []).filter { $0.hostId == info.id }.map { bot in
             var copy = bot
             copy.offline = offline
             copy.hostName = info.name
@@ -194,12 +201,12 @@ public struct ShareChoices: Codable, Hashable, Sendable {
           }
         }
       } else {
-        let kept = previous?.host(info.id)
+        let kept = retainedPrevious?.host(info.id)
         var host = Host(info: info, projects: [], agents: kept?.agents, offline: offline)
         host.projects = kept?.projects ?? []
         listed.append(host)
-        sessions += previous?.sessions.filter { $0.hostId == info.id } ?? []
-        bots += (previous?.bots ?? []).filter { $0.hostId == info.id }.map { bot in
+        sessions += retainedPrevious?.sessions.filter { $0.hostId == info.id } ?? []
+        bots += (retainedPrevious?.bots ?? []).filter { $0.hostId == info.id }.map { bot in
           var copy = bot
           copy.offline = offline
           copy.hostName = info.name
@@ -207,7 +214,7 @@ public struct ShareChoices: Codable, Hashable, Sendable {
         }
       }
     }
-    self.init(hosts: listed, sessions: sessions, bots: bots.isEmpty ? nil : bots)
+    self.init(hosts: listed, sessions: sessions, bots: bots.isEmpty ? nil : bots, accountId: accountId)
   }
 
   public func host(_ id: String) -> Host? { hosts.first { $0.id == id } }

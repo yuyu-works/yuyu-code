@@ -921,4 +921,79 @@ struct PersonalAgentTests {
     let events = await log.events
     #expect(events == ["start-1", "end-1", "start-2", "end-2"])
   }
+
+  @Test func pendingShareStorePrunesOnAccountSwitchSignOutHostRemovalAndBotDeletion() throws {
+    let tempDir = FileManager.default.temporaryDirectory
+      .appending(path: "YuyuSharePrune-\(UUID().uuidString)", directoryHint: .isDirectory)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let store = PendingShareStore(folder: tempDir)
+
+    let shareA1 = PendingShare(
+      destination: .bot(hostId: "h1", botId: "bot-1", botName: "Bot 1"),
+      text: "A1",
+      files: [],
+      action: .sendNow,
+      queuedOffline: true,
+      accountId: "acct-a"
+    )
+    let shareA2 = PendingShare(
+      destination: .bot(hostId: "h1", botId: "bot-2", botName: "Bot 2"),
+      text: "A2",
+      files: [],
+      action: .sendNow,
+      queuedOffline: true,
+      accountId: "acct-a"
+    )
+    let shareB1 = PendingShare(
+      destination: .bot(hostId: "h1", botId: "bot-3", botName: "Bot 3"),
+      text: "B1",
+      files: [],
+      action: .sendNow,
+      queuedOffline: true,
+      accountId: "acct-b"
+    )
+    let shareH2 = PendingShare(
+      destination: .bot(hostId: "h2", botId: "bot-9", botName: "Bot 9"),
+      text: "H2",
+      files: [],
+      action: .sendNow,
+      queuedOffline: true,
+      accountId: "acct-a"
+    )
+    for s in [shareA1, shareA2, shareB1, shareH2] {
+      try store.add(s, copying: [])
+    }
+
+    // Deleting a single Bot prunes only its pending shares.
+    let removedBot = store.pruneForBot(hostId: "h1", botId: "bot-1")
+    #expect(removedBot.map(\.id) == [shareA1.id])
+    #expect(store.contains(shareA1.id) == false)
+    #expect(store.pending().count == 3)
+
+    // Syncing valid Bot IDs on h1 prunes shares for Bots no longer present.
+    let removedMissing = store.pruneMissingBots(hostId: "h1", validBotIds: ["bot-3"])
+    #expect(removedMissing.map(\.id) == [shareA2.id])
+    #expect(store.pending().map(\.id) == [shareB1.id, shareH2.id])
+
+    // Switching to acct-b clears acct-a shares across all hosts, keeping acct-b.
+    let removedSwitch = store.pruneForAccountChange(activeAccountId: "acct-b")
+    #expect(removedSwitch.map(\.id) == [shareH2.id])
+    #expect(store.pending().map(\.id) == [shareB1.id])
+
+    // Removing host h1 clears its remaining shares.
+    let removedHost = store.pruneForHost("h1")
+    #expect(removedHost.map(\.id) == [shareB1.id])
+    #expect(store.pending().isEmpty)
+
+    // Signing out (activeAccountId == nil) clears all pending shares.
+    try store.add(shareB1, copying: [])
+    let removedSignOut = store.pruneForAccountChange(activeAccountId: nil)
+    #expect(removedSignOut.map(\.id) == [shareB1.id])
+    #expect(store.pending().isEmpty)
+
+    // ShareChoices carries accountId cleanly across encode/decode.
+    let choices = ShareChoices(hosts: [], sessions: [], bots: nil, accountId: "acct-a")
+    let decodedChoices = try JSONDecoder().decode(ShareChoices.self, from: try JSONEncoder().encode(choices))
+    #expect(decodedChoices.accountId == "acct-a")
+  }
 }

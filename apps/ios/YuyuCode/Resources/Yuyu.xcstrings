@@ -389,6 +389,22 @@
         }
       }
     },
+    "Bot not found" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bot not found"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "找不到该 Bot"
+          }
+        }
+      }
+    },
     "Both devices must be signed in and allow sponsored nodes." : {
       "extractionState" : "manual",
       "localizations" : {
