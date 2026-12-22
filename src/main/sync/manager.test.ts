@@ -4961,6 +4961,39 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
     expect(result.conflicts.map((c) => c.itemId)).toEqual([PROVIDER])
   })
 
+  it('asks before a deleted MCP server takes values along that were never synced', async () => {
+    const { device } = setup()
+    const a = await device('dev_a', ['mcp'])
+    const b = await device('dev_b', ['mcp'])
+    const values = { docs: { TOKEN: 'token-b-000000000001' } }
+    a.adapter.mcpServers.set('server:docs', {
+      id: 'docs',
+      name: 'docs',
+      title: 'Docs',
+      source: 'manual',
+      version: null,
+      spec: {
+        type: 'http',
+        transport: 'streamable-http',
+        url: 'https://docs.example.com/mcp',
+        headers: [],
+      },
+      agents: 'all',
+      on: true,
+    })
+    await a.sync()
+    await b.sync()
+    b.adapter.secretsVault = { mcpValues: values }
+    await b.sync()
+
+    a.adapter.mcpServers.clear()
+    await a.sync()
+    const result = await b.sync()
+    expect(b.adapter.mcpServers.has('server:docs')).toBe(true)
+    expect(b.adapter.secretsVault?.mcpValues).toEqual(values)
+    expect(result.conflicts.map((c) => c.itemId)).toEqual(['server:docs'])
+  })
+
   it('asks instead of overwriting a different local item on the first sync', async () => {
     const { vault, device } = setup()
     const a = await device('dev_a')
