@@ -390,8 +390,11 @@ public actor RemoteChannel: HostChannel {
   private var activeAttempt: Task<Attempt, any Error>?
   /// 是否处于仅蜂窝网络（无 Wi-Fi/有线且无 VPN）；开启时跳过局域网私有 IPv4 与 ULA IPv6 直连地址。
   private var cellularOnly = false
-  /// When this device last changed its network.
-  private var networkChangedAt: ContinuousClock.Instant?
+  /// When this device last changed its network, or came back to the foreground after the host gave
+  /// its connections up.
+  private var leftAt: ContinuousClock.Instant?
+  /// Since when the app is in the background; nil in the foreground.
+  private var awaySince: ContinuousClock.Instant?
   /// When the connection last carried anything from the host.
   private var heardAt = ContinuousClock.now
   /// When this side last sent anything on the connection, which the host last heard from it.
@@ -659,11 +662,14 @@ public actor RemoteChannel: HostChannel {
     guard self.foreground != foreground else { return }
     self.foreground = foreground
     guard foreground else {
+      awaySince = .now
       releaseWindows()
       closeP2pConnections()
       return sendPace()
     }
     cameForwardAt = .now
+    if isGivenUp { leftAt = .now }
+    awaySince = nil
     failures = 0
     p2pBackoff.reset()
     if let session, session.version >= keepaliveVersion, ContinuousClock.now - sentAt >= timing.hostSilence {
@@ -690,7 +696,7 @@ public actor RemoteChannel: HostChannel {
   public func networkChanged(cellularOnly: Bool? = nil) async {
     if let cellularOnly { self.cellularOnly = cellularOnly }
     guard !stopped, !ended else { return }
-    networkChangedAt = .now
+    leftAt = .now
     times.clearFailures()
     await relay?.regions?.clearFailures()
     checkPaths()
@@ -2008,28 +2014,33 @@ public actor RemoteChannel: HostChannel {
     }
   }
 
-  /// Whether this device left the network it was on at `time`. What last worked then, or was dialed
-  /// then, ended with that network, which says nothing of its path.
-  private func leftNetwork(of time: ContinuousClock.Instant) -> Bool {
-    networkChangedAt.map { time < $0 } ?? false
+  /// Whether the app has been in the background for as long as a host waits to hear from this device
+  /// before it gives a connection up.
+  private var isGivenUp: Bool { awaySince.map { ContinuousClock.now - $0 >= timing.hostSilence } ?? false }
+
+  /// Whether this device left after `time`, for another network or for the background until the host
+  /// gave its connections up. What last worked then, or was dialed then, ended with that, which says
+  /// nothing of its path.
+  private func left(since time: ContinuousClock.Instant) -> Bool {
+    isGivenUp || leftAt.map { time < $0 } ?? false
   }
 
   /// Counts a failure of the path, which is tried after the others for a while, unless this device
-  /// left the network of `alive`, when its connection last answered or its dial began.
+  /// left since `alive`, when its connection last answered or its dial began.
   private func failed(_ reach: HostReach, since alive: ContinuousClock.Instant) async {
-    guard !leftNetwork(of: alive) else { return }
+    guard !left(since: alive) else { return }
     times.failed(reach.pathKey)
     if case .relay(let origin, _, _, _) = reach { await relay?.regions?.failed(origin: origin) }
   }
 
   /// A relay's try ended. One that did not reach it is a failure of its path, unless this device left
-  /// the network it was dialed on. The region service counts the tries of a cloud relay (including
-  /// bare-IP pinned regions) for the day and records its failure itself, never an owner-run relay's.
+  /// since it was dialed. The region service counts the tries of a cloud relay (including bare-IP
+  /// pinned regions) for the day and records its failure itself, never an owner-run relay's.
   private func relayDialed(
     _ origin: String, _ attempt: RelayAttempt, isOfficial: Bool, since began: ContinuousClock.Instant
   ) async {
     if attempt == .unreachable {
-      guard !leftNetwork(of: began) else { return }
+      guard !left(since: began) else { return }
       times.failed("relay \(origin)")
       if !isOfficial { await relay?.regions?.failed(origin: origin) }
     }
