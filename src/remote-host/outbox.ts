@@ -889,6 +889,7 @@ function batchOf(value: unknown): Batch | null {
 const WHOLE_STATES: ReadonlySet<string> = new Set([
   'projects.changed',
   'environment.changed',
+  'proxy.healthChanged',
   'git.tools',
   'star.changed',
   'usage.changed',

@@ -45,13 +45,19 @@ import {
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import type { BotDelivery, BotDeliveryAction } from '@shared/bot-delivery'
+import {
+  botDeliveryMerged,
+  botDeliveryPr,
+  type BotDelivery,
+  type BotDeliveryAction,
+} from '@shared/bot-delivery'
 import { effectiveBotRequestLevel } from '@shared/bot-grants'
 import { aggregateBotNeedsYou, type BotNeedsYouAggregation } from '@shared/bot-needs-you'
 import { resolveBotPanelStatus, resolveBotTasksEmptyState } from '@shared/bot-sidebar-state'
 import {
   BOT_SPACE_ADD_MAX_BYTES,
   BOT_TERMINAL_STATUSES,
+  botChatOfSession,
   botChats,
   botQueueKey,
   botRequestChatSession,
@@ -106,7 +112,6 @@ import {
 import { requestsOfBot, useBotsStore, useBotWorkVisibility } from '@renderer/stores/bots'
 import { useResolvedHostLabel, useResolveHostLabel } from '@renderer/stores/hosts'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
-import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -156,6 +161,8 @@ import {
 import { CopyWorkSessionDialog } from './copy-work-session-dialog'
 import { formatPersonalActionError } from './personal-agent'
 import { revealBotRequest } from './reveal-request'
+import { useBotMemoryAccess } from './use-bot-memory-access'
+import { useBotRequestSource } from './use-bot-request-source'
 import type { Scene } from './yuyu/cues'
 
 type T = TFunction<'bots'>
@@ -169,19 +176,40 @@ function focusPage(focus: BotTaskFocus | null): TasksPage | null {
     : { kind: 'workflow', id: focus.id }
 }
 
-function focusSpaceEntry(botId: string, focus: BotSpaceFileFocus | null): BotWorkspaceEntry | null {
+interface BotPreviewTarget {
+  entry: BotWorkspaceEntry
+  root?: string
+  sessionId?: string
+}
+
+function focusSpaceEntry(botId: string, focus: BotSpaceFileFocus | null): BotPreviewTarget | null {
   if (!focus) return null
+  if (focus.root) {
+    return {
+      entry: {
+        name: basename(focus.path) || focus.path,
+        path: focus.path,
+        kind: 'file',
+        size: 0,
+        updatedAt: 0,
+      },
+      root: focus.root,
+      ...(focus.sessionId && { sessionId: focus.sessionId }),
+    }
+  }
   const list = useSpaceStore.getState().lists[botId]
   const existing = list
     ? [...list.notes, ...list.inbox, ...list.temp].find((entry) => entry.path === focus.path)
     : undefined
-  if (existing && existing.kind === 'file') return existing
+  if (existing && existing.kind === 'file') return { entry: existing }
   return {
-    name: basename(focus.path) || focus.path,
-    path: focus.path,
-    kind: 'file',
-    size: 0,
-    updatedAt: 0,
+    entry: {
+      name: basename(focus.path) || focus.path,
+      path: focus.path,
+      kind: 'file',
+      size: 0,
+      updatedAt: 0,
+    },
   }
 }
 
@@ -253,7 +281,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   const [previewOwnerBotId, setPreviewOwnerBotId] = useState<string>(
     () => fileFocus?.ownerBotId ?? bot.id,
   )
-  const [previewFile, setPreviewFile] = useState<BotWorkspaceEntry | null>(() =>
+  const [previewFile, setPreviewFile] = useState<BotPreviewTarget | null>(() =>
     focusSpaceEntry(fileFocus?.ownerBotId ?? bot.id, fileFocus),
   )
   const [seenFileFocus, setSeenFileFocus] = useState(fileFocus)
@@ -294,7 +322,8 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   const scrollFrame = useRef(0)
 
   const byId = useBotsStore((s) => s.byId)
-  const home = useBotsStore((s) => s.homes?.[bot.id] ?? null)
+  const memoryAccess = useBotMemoryAccess(bot.id, { offlineHint: Boolean(offlineHost) })
+  const home = memoryAccess.homeHostId
   const requests = useBotsStore(useShallow((s) => requestsOfBot(s.requestsById, bot.id)))
   const proposals = useBotsStore((s) => s.memoryProposals[bot.id])
   const addToSpace = useBotsStore((s) => s.addToSpace)
@@ -317,9 +346,10 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   )
 
   useEffect(() => {
+    if (!memoryAccess.canAccessHost) return
     // 仅预热轻量记忆列表（命中同版本缓存时零 RPC）；记忆提案由 BotWorkbench 统一拉取，工作区文件清单延迟至切入「文件」Tab 后按需扫描。
     void refreshBotMemory(bot.id, { home }).catch(() => {})
-  }, [bot.id, home])
+  }, [bot.id, home, memoryAccess.canAccessHost])
 
   const actions = useTaskActions(bot, setCopy)
 
@@ -619,7 +649,9 @@ export const BotProfileColumn = memo(function BotProfileColumn({
         <div className="kbp-body">
           <BotSpacePreview
             bot={previewBot}
-            entry={previewFile}
+            entry={previewFile.entry}
+            root={previewFile.root}
+            sessionId={previewFile.sessionId}
             currentFolder={previewBot.id === bot.id ? spaceFolder : null}
             onBack={() => {
               setPreviewFile(null)
@@ -721,7 +753,11 @@ export const BotProfileColumn = memo(function BotProfileColumn({
                     actions={actions}
                   />
                 ) : view === 'memory' ? (
-                  <BotMemorySection bot={bot} proposals={proposals ?? []} />
+                  <BotMemorySection
+                    bot={bot}
+                    proposals={proposals ?? []}
+                    offlineHost={offlineHost}
+                  />
                 ) : (
                   <BotSpaceSection
                     bot={bot}
@@ -730,7 +766,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
                     onOpenFolder={setSpaceFolder}
                     onSelectFile={(entry) => {
                       setPreviewOwnerBotId(bot.id)
-                      setPreviewFile(entry)
+                      setPreviewFile({ entry })
                     }}
                   />
                 )}
@@ -1180,18 +1216,7 @@ function slotPlace(queued: readonly BotRequest[], request: BotRequest): number {
   return queued.filter((item) => !item.waitsFor).indexOf(request) + 1
 }
 
-function useHandoffSender(request: BotRequest): string | null {
-  const source = request.source
-  const fromBot = useSessionsStore((s) =>
-    source.kind === 'handoff' && source.sessionId ? s.byId[source.sessionId]?.bot?.botId : null,
-  )
-  const botName = useBotsStore((s) => (fromBot ? s.byId[fromBot]?.name : undefined))
-  if (source.kind !== 'handoff') return null
-  return botName ?? source.senderLabel ?? null
-}
-
 function TaskOrigin({ bot, request }: { bot: BotView; request: BotRequest }) {
-  const { t } = useTranslation('bots')
   const source = request.source
   const channelIcon = useBotsStore((s) => {
     if (source.kind !== 'channel' || !source.channelKey) return null
@@ -1199,15 +1224,8 @@ function TaskOrigin({ bot, request }: { bot: BotView; request: BotRequest }) {
     const list = home === null ? s.channels : (s.remoteChannels[home] ?? [])
     return list.find((channel) => channel.channelKey === source.channelKey)?.pluginIcon ?? null
   })
-  const fromBot = useSessionsStore((s) =>
-    source.kind === 'handoff' && source.sessionId ? s.byId[source.sessionId]?.bot?.botId : null,
-  )
-  const otherBot = useBotsStore((s) => (fromBot ? s.byId[fromBot] : undefined))
-  const routineName = useRoutinesStore((s) =>
-    source.kind === 'routine' && source.routineId ? s.byId[source.routineId]?.name : undefined,
-  )
-  if (source.kind === 'channel') {
-    const name = [source.channelTitle, source.senderLabel].filter(Boolean).join(' · ')
+  const resolved = useBotRequestSource(bot, request, 'detail')
+  if (resolved.kind === 'channel') {
     return (
       <span className="kbp-from kbp-shrink">
         {channelIcon ? (
@@ -1215,60 +1233,45 @@ function TaskOrigin({ bot, request }: { bot: BotView; request: BotRequest }) {
         ) : (
           <Glyph icon={BubbleChatIcon} size={12} />
         )}
-        <span className="truncate">{name || t('sourceShort.channel')}</span>
+        <span className="truncate">{resolved.label}</span>
       </span>
     )
   }
-  if (source.kind === 'handoff') {
+  if (resolved.kind === 'handoff') {
     return (
       <span className="kbp-from kbp-shrink">
-        {otherBot && (
-          <BotAvatar avatar={otherBot.avatar} name={otherBot.name} botId={otherBot.id} size={14} />
+        {resolved.fromBot && (
+          <BotAvatar
+            avatar={resolved.fromBot.avatar}
+            name={resolved.fromBot.name}
+            botId={resolved.fromBot.id}
+            size={14}
+          />
         )}
-        <span className="truncate">
-          {otherBot
-            ? t('tasks.from.handoff', { name: otherBot.name })
-            : source.senderLabel
-              ? t('tasks.from.handoffSession', { title: source.senderLabel })
-              : t('tasks.from.handoffAny')}
-        </span>
+        <span className="truncate">{resolved.label}</span>
       </span>
     )
   }
-  if (source.kind === 'routine') {
+  if (resolved.kind === 'routine') {
     return (
       <span className="kbp-from kbp-shrink">
         <Glyph icon={Clock01Icon} size={12} />
-        <span className="truncate">
-          {(routineName ?? source.senderLabel)
-            ? t('tasks.from.routineNamed', { name: routineName ?? source.senderLabel })
-            : t('tasks.from.routine')}
-        </span>
+        <span className="truncate">{resolved.label}</span>
       </span>
     )
   }
-  if (source.kind === 'webhook') {
+  if (resolved.kind === 'webhook') {
     return (
       <span className="kbp-from kbp-shrink">
         <Glyph icon={WebhookIcon} size={12} />
-        <span className="truncate">{t('sourceShort.webhook')}</span>
+        <span className="truncate">{resolved.label}</span>
       </span>
     )
   }
-  if (source.kind === 'mention') {
-    return (
-      <span className="kbp-from kbp-shrink">
-        <Glyph icon={BubbleChatIcon} size={12} />
-        <span className="truncate">{t('tasks.from.mention')}</span>
-      </span>
-    )
-  }
-  const sessionId = botRequestChatSession(bot, request)
-  const chat = botChats(bot).find((item) => item.sessionId === sessionId)
   return (
     <span className="kbp-from kbp-shrink">
       <Glyph icon={BubbleChatIcon} size={12} />
-      <span className="truncate">{chat ? chatName(chat, t) : t('chats.main')}</span>
+      <span className="truncate">{resolved.label}</span>
     </span>
   )
 }
@@ -2240,26 +2243,37 @@ function deliverySteps(delivery: BotDelivery, project: string, t: T): TimelineSt
   }
   const steps = delivery.steps.filter((step) => step.kind !== 'cleanup')
   const discarded = delivery.choice === 'discard'
+  const merged = botDeliveryMerged(delivery)
+  const passed = delivery.passedAt !== undefined && !discarded && !merged
+  const pr = botDeliveryPr(delivery)
   out.push({
     state: discarded
       ? 'bad'
-      : steps.some((step) => step.state === 'failed')
-        ? 'bad'
-        : steps.length > 0 && steps.every((step) => step.state === 'done')
-          ? 'done'
-          : steps.some((step) => step.state === 'running')
-            ? 'run'
-            : 'todo',
+      : passed
+        ? 'done'
+        : steps.some((step) => step.state === 'failed')
+          ? 'bad'
+          : steps.length > 0 && steps.every((step) => step.state === 'done')
+            ? 'done'
+            : steps.some((step) => step.state === 'running')
+              ? 'run'
+              : 'todo',
     title: t('tasks.steps.deliver'),
     detail: discarded
       ? t('delivery.outcome.discarded')
-      : delivery.choice === 'merge'
-        ? t('delivery.merge', { base: delivery.base ?? '' })
-        : delivery.choice === 'push_pr'
-          ? t('delivery.pushPr')
-          : delivery.rule !== null
-            ? delivery.rule
-            : t('delivery.noRule', { project }),
+      : passed
+        ? t('delivery.handledInChat')
+        : delivery.choice === 'merge'
+          ? t('delivery.merge', { base: delivery.base ?? '' })
+          : delivery.choice === 'push_pr'
+            ? t('delivery.pushPr')
+            : delivery.rule !== null
+              ? delivery.rule
+              : pr !== null
+                ? t('delivery.outcome.prOpen', { number: pr })
+                : steps.length > 0
+                  ? t('delivery.steps.push')
+                  : t('delivery.noRule', { project }),
   })
   const cleanup = delivery.steps.some((step) => step.kind === 'cleanup')
   if (cleanup || discarded || delivery.cleanedAt !== undefined) {
@@ -2397,8 +2411,9 @@ function TaskDetail({
   const interruptedWaiting = isInterruptedWaitingRequest(request)
   const approvalWaiting = status === 'waiting_user' && !interruptedWaiting
   const sessionLost = isMissingSessionFailure(request)
-  const sessionId = botRequestChatSession(bot, request)
-  const chat = botChats(bot).find((item) => item.sessionId === sessionId)
+  const reportSessionId = botRequestChatSession(bot, request)
+  const reportChat = botChatOfSession(bot, reportSessionId)
+  const resolvedSource = useBotRequestSource(bot, request, 'detail')
   const level = levelLabel(request, t)
   const agent = agentName(request.agentId, request.targetHostId)
   const delivery = request.delivery
@@ -2412,7 +2427,7 @@ function TaskDetail({
     status === 'queued' && request.waitsFor ? s.requestsById[request.waitsFor] : undefined,
   )
   const handedIn = request.source.kind === 'handoff' && !request.parentRequestId
-  const sender = useHandoffSender(request)
+  const sender = request.source.kind === 'handoff' ? resolvedSource.name : null
   const targetHostId = hostOfPath(onHost(request.targetHostId, request.projectPath))
   const { providers: targetHostProviders } = useHostModelProviders(targetHostId)
   const requestModelLabel = formatBotModelDisplay(request.model, targetHostProviders)
@@ -2491,11 +2506,17 @@ function TaskDetail({
 
   const minutesLeft = approvalWaiting ? approvalMinutesLeft(request, now) : null
 
+  const receivedFrom = handedIn
+    ? (sender ?? t('sourceShort.handoff'))
+    : request.source.kind === 'main'
+      ? resolvedSource.label
+      : (resolvedSource.name ?? t(`sourceShort.${request.source.kind}`))
+
   const steps: (TimelineStep & { warn?: boolean })[] = [
     {
       state: 'done',
       title: t('tasks.steps.received'),
-      detail: `${handedIn ? (sender ?? t('sourceShort.handoff')) : chat ? chatName(chat, t) : t(`sourceShort.${request.source.kind}`)} · ${clockTime(request.createdAt)}`,
+      detail: `${receivedFrom} · ${clockTime(request.createdAt)}`,
     },
   ]
   const started = request.startedAt !== null
@@ -2550,7 +2571,9 @@ function TaskDetail({
               ? sender
                 ? t('tasks.steps.handBackTo', { name: sender })
                 : t('tasks.steps.handBack')
-              : t('tasks.steps.deliverTo', { chat: chat ? chatName(chat, t) : t('chats.main') }),
+              : t('tasks.steps.deliverTo', {
+                  chat: reportChat ? chatName(reportChat, t) : t('chats.main'),
+                }),
     })
   }
 

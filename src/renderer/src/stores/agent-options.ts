@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import type { AgentOptions, SessionSummary } from '@shared/agent-host'
-import { modeOptionIdFor } from '@shared/permission-modes'
+import { CODEX_COLLABORATION_OPTION_ID, modeOptionIdFor } from '@shared/permission-modes'
 import type { AgentId } from '@shared/thread'
 import { host, hostAt } from '@renderer/lib/host'
 
@@ -78,19 +78,24 @@ export async function loadAgentOptions(): Promise<void> {
 const hostOptionReads = new Map<string, Promise<void>>()
 
 /** Reads another host's cached options, as when a connection to it opens. */
-export function readHostAgentOptions(hostId: string): Promise<void> {
+export function readHostAgentOptions(
+  hostId: string,
+  options?: { shouldApply?: () => boolean },
+): Promise<void> {
   const existing = hostOptionReads.get(hostId)
-  if (existing) return existing
+  if (existing && !options?.shouldApply) return existing
   const run = (async () => {
     let byId: OptionsById | null = null
     try {
       const list = await hostAt(hostId, 'agents.options', undefined)
       byId = Object.fromEntries(list.map((o) => [o.agentId, o]))
     } finally {
-      // A failed read still counts as read, so the menu shows each agent's own defaults.
-      useAgentOptionsStore.setState((s) => ({
-        hosts: { ...s.hosts, [hostId]: byId ?? s.hosts[hostId] ?? {} },
-      }))
+      if (!options?.shouldApply || options.shouldApply()) {
+        // A failed read still counts as read, so the menu shows each agent's own defaults.
+        useAgentOptionsStore.setState((s) => ({
+          hosts: { ...s.hosts, [hostId]: byId ?? s.hosts[hostId] ?? {} },
+        }))
+      }
     }
   })().finally(() => {
     if (hostOptionReads.get(hostId) === run) hostOptionReads.delete(hostId)
@@ -217,7 +222,7 @@ export function clearModePick(hostId: string | null, agentId: AgentId): void {
   useAgentOptionsStore.setState((s) => {
     const picks = s.picks[key]
     if (!picks) return s
-    const modeIds = new Set<string>(['__mode'])
+    const modeIds = new Set<string>(['__mode', CODEX_COLLABORATION_OPTION_ID])
     const canonical = modeOptionIdFor(agentId)
     if (canonical !== null) modeIds.add(canonical)
     for (const option of optionsOn(s, hostId)[agentId]?.config ?? []) {

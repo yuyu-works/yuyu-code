@@ -396,6 +396,11 @@
       "stability": "trial",
       "risk": "high"
     },
+    "providers.read": {
+      "since": "unreleased",
+      "stability": "trial",
+      "risk": "normal"
+    },
     "usage.read": {
       "since": "0.1.0",
       "stability": "trial",
@@ -408,6 +413,16 @@
     }
   },
   "calls": {
+    "providers.list": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "providers.read"
+    },
+    "quota.invalidate": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": null
+    },
     "api.version": {
       "since": "0.1.0",
       "stability": "stable",
@@ -756,6 +771,16 @@
       "stability": "stable",
       "permission": "bots.bridge"
     },
+    "botChannel.send": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "bots.bridge"
+    },
+    "quota.read": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": null
+    },
     "botChannel.test": {
       "since": "0.1.0",
       "stability": "stable",
@@ -1010,6 +1035,10 @@
       "syncBackend": {
         "since": "0.1.0",
         "stability": "stable"
+      },
+      "quotaSource": {
+        "since": "unreleased",
+        "stability": "trial"
       },
       "memoryBackend": {
         "since": "0.1.0",

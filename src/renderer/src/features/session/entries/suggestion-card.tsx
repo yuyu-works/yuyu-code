@@ -592,7 +592,7 @@ function Pending({ card, agent }: { card: WorkflowSuggestion; agent: string }) {
   useEffect(() => {
     if (!signs) return
     const store = scope.useMarketplaceStore.getState()
-    if (store.connections === null) void store.loadConnections()
+    if (!store.connectionsLoaded) void store.loadConnections()
   }, [signs, scope])
 
   const answerWith = async (
@@ -1966,7 +1966,7 @@ function FileDialog({
   }, [open, text, hostId, card.id])
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className="sm:max-w-2xl">
+      <DialogContent size="wide" showCloseButton>
         <DialogHeader>
           <DialogTitle>{nameOf(card.workflow, i18n.language)}</DialogTitle>
         </DialogHeader>

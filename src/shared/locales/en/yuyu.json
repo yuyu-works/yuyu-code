@@ -86,6 +86,12 @@
         "body": "Yuyu Code will reach it at this link’s addresses and relay. It stays paired. If you did not start this, choose Cancel.",
         "agree": "Update"
       },
+      "wsl": {
+        "title": "Add this WSL distribution?",
+        "body": "Yuyu Code will start this local distribution and install or update its daemon. If you did not start this, choose Cancel.",
+        "distro": "Distribution",
+        "agree": "Add"
+      },
       "ssh": {
         "title": "Add this computer over SSH?",
         "titleMany": "Add these {{count}} computers over SSH?",
@@ -686,6 +692,8 @@
       "connectingLine": "Connecting to {{host}}…",
       "slowLine": "{{host}} hasn’t answered yet…",
       "companyLabel": "Company",
+      "companyNoteFingerprint": "The server chose this name. It only counts once the fingerprints match.",
+      "companyNoteTrusted": "The server chose this name. Go by the address above.",
       "signInMethodLabel": "Sign-in",
       "signInMethodValue": "Company account, in your browser",
       "signInMethodNote": "Separate from your Yuyu Code account.",
@@ -698,6 +706,7 @@
       "fpMatched": "They match",
       "fpMismatched": "They don’t match",
       "fpMismatchHint": "Don’t go on. This may not be your company’s server. Check with IT.",
+      "fpFromPageHint": "That’s the fingerprint from this page. Use the one IT gave you.",
       "noFpSummary": "Don’t have a fingerprint?",
       "noFpBody": "Ask your company’s IT. Yuyu Code won’t trust a server you haven’t checked.",
       "certHostValidityLabel": "Address and validity",
@@ -746,6 +755,7 @@
       "errOriginMismatch": "The server reports a different address from the one you entered, so Yuyu Code stopped. Ask IT for the exact address.",
       "errBadConfig": "Yuyu Code can’t read this setup text. Paste all of it, exactly as IT sent it.",
       "errManagedMismatch": "This computer is managed by your company and can’t add another server.",
+      "errServerLimit": "You can add up to {{limit}} company servers. Remove one you don’t use, then try again.",
       "errTrustFailed": "Couldn’t save this server. Try again.",
       "webCertUntrustedTitle": "This browser doesn’t trust {{server}}’s certificate",
       "webCertUntrustedBody": "Ask IT to install your company’s certificate on this computer, then reload.",
@@ -755,6 +765,7 @@
       "title": "Sign in to your company account in your browser",
       "body": "Your browser opened {{login}}. You’ll come back here when you’re done.",
       "openAgain": "Open browser again",
+      "notPrivateNote": "If your browser says the site isn’t private, this device doesn’t have your company’s certificate yet. Don’t continue there. Ask IT to install it, then try again.",
       "troubleSummary": "Seeing an error in your browser?",
       "troubleBody": "Usually your company account isn’t set up for Yuyu Code yet, or it’s turned off. Ask IT, then try again.",
       "timeoutTitle": "Sign-in didn’t finish",

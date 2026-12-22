@@ -3,7 +3,7 @@
 
 import { chmod, mkdir, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SettingsStore } from '../settings'
 import { FakeSyncGateway } from './fake-gateway'
 import { DesktopLocalSyncAdapter } from './local-adapter'
@@ -454,6 +454,38 @@ describe('deletions', () => {
     await syncA.sync()
     expect(gateway.writes('acc')).toEqual([])
     expect(await a.names()).toEqual([])
+  })
+
+  it('retries a failed local deletion after restart and protects a later edit', async () => {
+    const gateway = new FakeSyncGateway()
+    const { a, b, syncA, syncB } = await pair(gateway)
+    await a.write('locked', 'original')
+    await a.write('edited', 'original')
+    await syncA.sync()
+    await syncB.sync()
+    await a.remove('locked')
+    await a.remove('edited')
+    await syncA.sync()
+    gateway.requests.length = 0
+    const apply = vi
+      .spyOn(b.adapter, 'applyRemoteChanges')
+      .mockImplementationOnce(async (batch) => ({
+        upserts: [],
+        deletes: batch.deletes.map((item) => ({ ...item, status: 'failed' as const })),
+      }))
+    await syncB.sync()
+    expect(apply).toHaveBeenCalledOnce()
+    apply.mockRestore()
+    expect(await b.read('locked')).toBe('original')
+    await syncB.dispose()
+    await b.write('edited', 'new work')
+    const resumed = manager(b, gateway, 'dev-b')
+    const result = await resumed.sync()
+    expect(await b.read('locked')).toBeNull()
+    expect(await b.read('edited')).toBe('new work')
+    expect(result.conflicts.map((conflict) => conflict.itemId)).toEqual(['command:edited'])
+    expect(gateway.writes('acc')).toEqual([])
+    await resumed.dispose()
   })
 
   it('lets a deleted item be created again on either computer', async () => {

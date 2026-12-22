@@ -1,7 +1,8 @@
-import { mkdtempSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { SavedInstanceRecord } from '@shared/instances'
 import {
   defaultManagedPolicyPath,
   instanceDataDir,
@@ -13,6 +14,35 @@ import {
   writeInstanceAccountMeta,
   writeInstanceRegistry,
 } from './storage'
+
+function baseRecord(id: string, origin: string): SavedInstanceRecord {
+  return {
+    id,
+    storageKey: instanceStorageKey(origin, id),
+    origin,
+    name: 'Corp',
+    mode: 'self-hosted',
+    egress: 'internal',
+    recovery: 'members-only',
+    minimumClientVersion: '0.2.0',
+    identityProviders: [
+      { type: 'oidc', issuer: 'https://sso.corp.example', start: '/api/auth/oidc/start' },
+    ],
+    endpoints: {
+      account: origin,
+      token: '/api/oauth/token',
+      revoke: '/api/oauth/revoke',
+      me: '/api/v1/me',
+    },
+    modules: ['account'],
+    certificate: null,
+    policy: null,
+    lastPolicyVersion: 0,
+    managedLocked: false,
+    addedAt: 1,
+    lastVerifiedAt: 1,
+  }
+}
 
 describe('instance storage security invariants', () => {
   let tmpDir: string
@@ -64,33 +94,6 @@ describe('instance storage security invariants', () => {
 
   it('S6: re-validates origin, endpoints, and identityProviders when reading registry.json', async () => {
     const validOrigin = 'https://yuyu.corp.example'
-    const baseRecord = (id: string, origin: string) => ({
-      id,
-      storageKey: instanceStorageKey(origin, id),
-      origin,
-      name: 'Corp',
-      mode: 'self-hosted',
-      egress: 'internal',
-      recovery: 'members-only',
-      minimumClientVersion: '0.2.0',
-      identityProviders: [
-        { type: 'oidc', issuer: 'https://sso.corp.example', start: '/api/auth/oidc/start' },
-      ],
-      endpoints: {
-        account: origin,
-        token: '/api/oauth/token',
-        revoke: '/api/oauth/revoke',
-        me: '/api/v1/me',
-      },
-      modules: ['account'],
-      certificate: null,
-      policy: null,
-      lastPolicyVersion: 0,
-      managedLocked: false,
-      addedAt: 1,
-      lastVerifiedAt: 1,
-    })
-
     // 1. Tampered oidc.start pointing to an external phishing site.
     const evilStart = baseRecord('11111111-1111-4111-8111-111111111111', validOrigin)
     evilStart.identityProviders = [
@@ -118,5 +121,38 @@ describe('instance storage security invariants', () => {
     const registry = await readInstanceRegistry(tmpDir, warn)
     expect(registry.instances.map((i) => i.id)).toEqual([clean.id])
     expect(warn).toHaveBeenCalled()
+  })
+
+  it('never keeps more than 31 company servers', async () => {
+    const servers = Array.from({ length: 33 }, (_, n) =>
+      baseRecord(
+        `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
+        `https://s${n}.corp.example`,
+      ),
+    )
+    const active = servers[32]!
+    const locked = servers[31]!
+    locked.managedLocked = true
+
+    await expect(
+      writeInstanceRegistry(tmpDir, {
+        version: 1,
+        activeInstanceId: active.id,
+        instances: servers,
+      }),
+    ).rejects.toThrow()
+    expect(existsSync(registryFilePath(tmpDir))).toBe(false)
+
+    // A file beyond the limit gives up neither the server in use nor the one the company locked.
+    mkdirSync(instancesRootDir(tmpDir), { recursive: true })
+    writeFileSync(
+      registryFilePath(tmpDir),
+      JSON.stringify({ version: 1, activeInstanceId: active.id, instances: servers }),
+    )
+    const registry = await readInstanceRegistry(tmpDir)
+    expect(registry.instances.map((item) => item.id)).toEqual(
+      [...servers.slice(0, 29), locked, active].map((item) => item.id),
+    )
+    await expect(writeInstanceRegistry(tmpDir, registry)).resolves.toBeUndefined()
   })
 })
