@@ -891,6 +891,19 @@ describe('dsh static model provider temporary --patch', () => {
       })
       proc.notify('session.event', {
         sessionId: opened.sessionId,
+        event: {
+          type: 'assistant/message',
+          seq: 1,
+          time: 1,
+          data: {
+            turn: 1,
+            step: 1,
+            message: { id: 'a-late-1', role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+          },
+        },
+      })
+      proc.notify('session.event', {
+        sessionId: opened.sessionId,
         event: { type: 'turn/end', data: { reason: { kind: 'completed' } } },
       })
       await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
