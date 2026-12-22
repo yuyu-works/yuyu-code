@@ -1,6 +1,8 @@
 // 普通会话与 Bot 主对话可用的会话工具（SESSION_TOOLS）：在最大深度为 1、受并发数与未归档子会话数限制的前提下，
 // 启动并协作本机项目、其他项目或已配对主机上的会话。
 
+import { PERSONAL_AGENT_V1_DISABLED_MESSAGE } from '@shared/remote/protocol'
+import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type {
   AgentOptions,
@@ -439,6 +441,8 @@ export interface SessionToolsDeps {
     /** Earlier work that must be done before this work starts. */
     after?: string
   }): Promise<BotDispatchBridgeResult>
+  /** Overrides the host's `PERSONAL_AGENT_V1` gate (defaults to `@shared/yuyu/features`). */
+  personalAgentV1?(): boolean
   now?(): number
 }
 
@@ -1405,14 +1409,32 @@ export function isSessionToolName(name: string): boolean {
   return TOOL_NAMES.has(name)
 }
 
+const START_WITHOUT_ROUTING_REASON: Tool = (() => {
+  const tool = SESSION_TOOLS.find((item) => item.name === 'start_session')!
+  const properties = Object.fromEntries(
+    Object.entries(tool.inputSchema.properties ?? {}).filter(([key]) => key !== 'routing_reason'),
+  )
+  return { ...tool, inputSchema: { ...tool.inputSchema, properties } }
+})()
+
 /** Filters exposed session tools according to the caller session's role and flags. */
 export function sessionToolsForRole(params: {
   origin: ToolSessionOrigin | null
   isDerived: boolean
   routineAllowSubsessions?: boolean
   isBotRoutine?: boolean
+  personalAgentV1?: boolean
 }): Tool[] {
   const { origin, isDerived, routineAllowSubsessions, isBotRoutine } = params
+  const personalAgentV1 = params.personalAgentV1 ?? PERSONAL_AGENT_V1
+  const maybeHideRoutingReason = (tools: Tool[]): Tool[] =>
+    personalAgentV1
+      ? tools
+      : tools.map((tool) =>
+          tool.name === 'start_session' && tool !== START_OUTSIDE_BOTS
+            ? START_WITHOUT_ROUTING_REASON
+            : tool,
+        )
   // Leaf derived sub-sessions only expose self-management tools to prevent nested spawning.
   if (isDerived && origin !== 'bot_work' && origin !== 'bot_main') {
     return SESSION_TOOLS.filter((tool) => CHILD_SESSION_TOOL_NAMES.has(tool.name))
@@ -1432,9 +1454,11 @@ export function sessionToolsForRole(params: {
     )
   }
   if (origin === 'bot_work' || botRoutineDispatch) {
-    return SESSION_TOOLS.filter((tool) => !BOT_MAIN_ONLY_TOOLS.has(tool.name))
+    return maybeHideRoutingReason(
+      SESSION_TOOLS.filter((tool) => !BOT_MAIN_ONLY_TOOLS.has(tool.name)),
+    )
   }
-  return SESSION_TOOLS
+  return maybeHideRoutingReason(SESSION_TOOLS)
 }
 
 /**
@@ -4505,6 +4529,9 @@ export class SessionTools {
     const retryOf = retryOfArg(o)
     const after = afterArg(o)
     const visibility = visibilityArg(o)
+    if (o.routing_reason !== undefined && !(this.deps.personalAgentV1?.() ?? PERSONAL_AGENT_V1)) {
+      throw new SessionToolError('not_allowed', PERSONAL_AGENT_V1_DISABLED_MESSAGE)
+    }
     const routingReason = routingReasonArg(o)
     const replaces = replacesArg(o)
 

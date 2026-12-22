@@ -87,10 +87,12 @@ import {
   DEVICE_LIST_WATCH_FEATURE,
   IMAGE_REFS_FEATURE,
   isClientId,
+  isPersonalAgentV1Rpc,
   LOAD_FEATURE,
   negotiate,
   parseHello,
   parsePromote,
+  PERSONAL_AGENT_V1_DISABLED_MESSAGE,
   PERSONAL_AGENT_V1_FEATURE,
   QUEUE_REORDER_FEATURE,
   RESPONSE_STREAM_FEATURE,
@@ -177,6 +179,7 @@ import { collectZipEntries, streamZipEntries, type ZipInputTarget } from './zip-
 import { HostForwards } from './forwards'
 import { ArtifactFrames, FRAME_PATH } from './frames'
 import type { DeviceNotifications } from './notifications'
+import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import { isReadMethod, logDeviceDelivery, logDeviceLiveUpdate } from '@shared/log/requests'
 import {
   CONTROL_SIGNAL_TYPES,
@@ -325,6 +328,8 @@ export interface RemoteServerOptions {
   dataLaneRouter?: DataLaneRouter
   /** 数据面连接零活跃流时的空闲回收超时（毫秒），默认 60 秒。 */
   dataLaneIdleMs?: number
+  /** Overrides the host's `PERSONAL_AGENT_V1` gate (defaults to `@shared/yuyu/features`). */
+  personalAgentV1?: boolean
   now?: () => number
 }
 
@@ -2259,6 +2264,10 @@ class DeviceSession {
     this.fromDevice(message.value)
   }
 
+  private personalAgentV1Enabled(): boolean {
+    return this.server.options.personalAgentV1 ?? PERSONAL_AGENT_V1
+  }
+
   /** The welcome, straight on the channel ahead of everything the outbox sends again. */
   private welcome(connection: DeviceConnection, resumed: Welcome['resumed'] | null): void {
     if (this.resumable) this.token = this.server.issueToken(this, this.token)
@@ -2288,7 +2297,7 @@ class DeviceSession {
         SESSION_SCOPE_FEATURE,
         QUEUE_REORDER_FEATURE,
         BOT_ROUTINE_FULL_ACCESS_FEATURE,
-        PERSONAL_AGENT_V1_FEATURE,
+        ...(this.personalAgentV1Enabled() ? [PERSONAL_AGENT_V1_FEATURE] : []),
         RESPONSE_STREAM_FEATURE,
         DATA_LANE_FEATURE,
         ...(this.livePortId && connection.supportsComputerLive ? [COMPUTER_LIVE_FEATURE] : []),
@@ -2529,6 +2538,24 @@ class DeviceSession {
           type: 'error',
           id,
           error: { code: 'forbidden', message: t('remote.deviceMayNotCall', { method }) },
+        })
+      }
+      return
+    }
+    if (
+      !this.personalAgentV1Enabled() &&
+      typeof method === 'string' &&
+      isPersonalAgentV1Rpc(method, params)
+    ) {
+      this.server.options.log(
+        'info',
+        `Device ${this.device.id} called ${method} while ${PERSONAL_AGENT_V1_FEATURE} is disabled`,
+      )
+      if (typeof id === 'number') {
+        this.send({
+          type: 'error',
+          id,
+          error: { code: 'unsupported', message: PERSONAL_AGENT_V1_DISABLED_MESSAGE },
         })
       }
       return

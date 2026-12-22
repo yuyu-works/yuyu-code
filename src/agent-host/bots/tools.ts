@@ -3,6 +3,8 @@
 //    a card for a grant the Bot lacks. Dispatching goes through the unified session tools.
 // 2. Bot management tools. Deletion and creation from child or derived sessions always ask.
 
+import { PERSONAL_AGENT_V1_DISABLED_MESSAGE } from '@shared/remote/protocol'
+import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type { AgentStatus, Project } from '@shared/agent-host'
 import { isAgentId, type AgentId } from '@shared/agents'
@@ -186,31 +188,47 @@ export function botToolsForRole(params: {
   isDerived: boolean
   isSubsession?: boolean
   hasWorktree?: boolean
+  personalAgentV1?: boolean
 }): Tool[] {
   const { origin, isDerived, isSubsession, hasWorktree } = params
+  const personalAgentV1 = params.personalAgentV1 ?? PERSONAL_AGENT_V1
+  const stripPersonalV1Args = (tools: Tool[]): Tool[] =>
+    personalAgentV1
+      ? tools
+      : tools.map((tool) => {
+          if (tool.name !== HANDOFF_TO_BOT || !tool.inputSchema.properties) return tool
+          const properties = Object.fromEntries(
+            Object.entries(tool.inputSchema.properties).filter(([key]) => key !== 'reason'),
+          )
+          return { ...tool, inputSchema: { ...tool.inputSchema, properties } }
+        })
   if (origin === null) {
     // Without a session, as on the Marketplace's tool list: the public tools.
-    return BOT_TOOLS.filter(
-      (tool) => USER_SESSION_BOT_TOOLS.has(tool.name) || tool.name === READ_BOT_WORK,
+    return stripPersonalV1Args(
+      BOT_TOOLS.filter(
+        (tool) => USER_SESSION_BOT_TOOLS.has(tool.name) || tool.name === READ_BOT_WORK,
+      ),
     )
   }
   if (origin === 'bot_main') {
-    return BOT_TOOLS.filter((tool) => BOT_MAIN_BOT_TOOLS.has(tool.name))
+    return stripPersonalV1Args(BOT_TOOLS.filter((tool) => BOT_MAIN_BOT_TOOLS.has(tool.name)))
   }
   if (origin === 'bot_work') {
-    return BOT_TOOLS.filter(
-      (tool) =>
-        BOT_WORK_BOT_TOOLS.has(tool.name) &&
-        (tool.name !== REPORT_DELIVERY || hasWorktree !== false),
+    return stripPersonalV1Args(
+      BOT_TOOLS.filter(
+        (tool) =>
+          BOT_WORK_BOT_TOOLS.has(tool.name) &&
+          (tool.name !== REPORT_DELIVERY || hasWorktree !== false),
+      ),
     )
   }
   if (origin === 'subagent' || origin === 'routine' || origin === 'task') {
     return []
   }
   if (isDerived || isSubsession) {
-    return BOT_TOOLS.filter((tool) => DERIVED_USER_BOT_TOOLS.has(tool.name))
+    return stripPersonalV1Args(BOT_TOOLS.filter((tool) => DERIVED_USER_BOT_TOOLS.has(tool.name)))
   }
-  return BOT_TOOLS.filter((tool) => USER_SESSION_BOT_TOOLS.has(tool.name))
+  return stripPersonalV1Args(BOT_TOOLS.filter((tool) => USER_SESSION_BOT_TOOLS.has(tool.name)))
 }
 
 /** Whether a session may call a Bot tool, checked again at tools/call. */
@@ -890,6 +908,8 @@ export type BotTargetAccessAnswer =
   | { decision: 'decline' | 'expired' | 'ended' }
 
 export interface BotToolsDeps {
+  /** Overrides the host's `PERSONAL_AGENT_V1` gate (defaults to `@shared/yuyu/features`). */
+  personalAgentV1?(): boolean
   list(): Promise<BotList>
   get(botId: string): Promise<BotView>
   findByHandle(handle: string): BotView | null | Promise<BotView | null>
@@ -2690,8 +2710,13 @@ export class BotTools {
     if (o.title !== undefined && typeof o.title !== 'string') {
       throw new Refusal('title must be a string.')
     }
-    if (o.reason !== undefined && typeof o.reason !== 'string') {
-      throw new Refusal('reason must be a string.')
+    if (o.reason !== undefined) {
+      if (!(this.deps.personalAgentV1?.() ?? PERSONAL_AGENT_V1)) {
+        throw new Refusal(PERSONAL_AGENT_V1_DISABLED_MESSAGE)
+      }
+      if (typeof o.reason !== 'string') {
+        throw new Refusal('reason must be a string.')
+      }
     }
     const routingReason = cleanBotRoutingReason(o.reason)
     const res = await this.deps.handoff({

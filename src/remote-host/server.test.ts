@@ -22,9 +22,11 @@ import { pair, type PairProgress } from '@shared/remote/pair'
 import { pairingCode, parsePairingLink, type PairingState } from '@shared/remote/pairing'
 import {
   BACKGROUND_PACE_MS,
+  PERSONAL_AGENT_V1_DISABLED_MESSAGE,
   PERSONAL_AGENT_V1_FEATURE,
   PROTOCOL_VERSION,
 } from '@shared/remote/protocol'
+import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import { encodeRelayBytes, importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
 import { writeFileAtomic, type JsonFileOptions } from '../agent-host/storage'
 import { startTestHost, type TestHost } from '../agent-host/testing/harness'
@@ -79,6 +81,8 @@ async function setup(
     withAgent?: boolean
     /** Wire a stub device-host port that records received requests and acknowledges them. */
     withDevices?: boolean
+    /** Overrides the host's `PERSONAL_AGENT_V1` gate for both RemoteServer and AgentHost. */
+    personalAgentV1?: boolean
   } = {},
 ) {
   const signedIn = { account: options.account ?? null, clientId: options.clientId ?? null }
@@ -86,7 +90,12 @@ async function setup(
   const ensureAgent = (): Promise<TestHost> => {
     if (agent) return Promise.resolve(agent)
     if (!agentStarting) {
-      agentStarting = startTestHost({ userDataPath: dir }).then((started) => {
+      agentStarting = startTestHost({
+        userDataPath: dir,
+        ...(options.personalAgentV1 !== undefined
+          ? { personalAgentV1: options.personalAgentV1 }
+          : {}),
+      }).then((started) => {
         agent = started
         return started
       })
@@ -162,6 +171,7 @@ async function setup(
       ...(options.systemName ? { systemName: options.systemName } : {}),
     },
     uploads: path.join(dir, 'remote', 'uploads'),
+    ...(options.personalAgentV1 !== undefined ? { personalAgentV1: options.personalAgentV1 } : {}),
     openAgentPort: async (device) => {
       if (options.agentDown) return null
       const [remoteEnd, agentEnd] = memoryPorts()
@@ -354,7 +364,6 @@ describe('a paired device', () => {
         'session-scope',
         'queue-reorder',
         'bot-routine-full-access',
-        'personal-agent-v1',
         'response-stream',
         'data-lane',
         'file-transfer',
@@ -620,7 +629,6 @@ describe("a device's notifications", () => {
         'session-scope',
         'queue-reorder',
         'bot-routine-full-access',
-        'personal-agent-v1',
         'response-stream',
         'data-lane',
         'file-transfer',
@@ -668,7 +676,6 @@ describe("a device's notifications", () => {
         'session-scope',
         'queue-reorder',
         'bot-routine-full-access',
-        'personal-agent-v1',
         'response-stream',
         'data-lane',
         'file-transfer',
@@ -693,7 +700,6 @@ describe("a device's notifications", () => {
         'session-scope',
         'queue-reorder',
         'bot-routine-full-access',
-        'personal-agent-v1',
         'response-stream',
         'data-lane',
         'file-transfer',
@@ -3261,12 +3267,115 @@ describe('device-list-watch negotiation and watch lifecycle', () => {
     await expect.poll(() => port.closed).toBe(true)
   })
 
-  it('advertises personal-agent-v1 in welcome.features without breaking older clients', async () => {
-    const t = await setup()
+  it('omits personal-agent-v1 and uniformly refuses v1 RPCs and parameters when disabled while preserving legacy Bot flows', async () => {
+    expect(PERSONAL_AGENT_V1).toBe(false)
+    const t = await setup({ withAgent: true })
+    await t.agent.host.projects.add(t.agent.project)
+
+    // Neither a legacy client nor a newer client receives personal-agent-v1 while disabled.
+    const legacy = await t.connect(undefined, { features: [] })
+    const legacyWelcome = (await legacy.first) as { features?: string[] }
+    expect(legacyWelcome.features).not.toContain(PERSONAL_AGENT_V1_FEATURE)
+
+    // Legacy Bot workflows succeed without requiring clients to echo any capability bit.
+    const listBefore = await legacy.port.request('bots.list', undefined)
+    expect('personalBotId' in listBefore).toBe(false)
+    expect('routingMode' in listBefore).toBe(false)
+    const worker = await legacy.port.request('bots.create', {
+      name: 'Remote Worker',
+      handle: 'remote-worker',
+      agentId: 'fake-agent',
+      grants: [{ kind: 'project', hostId: null, path: t.agent.project, level: 'commands' }],
+    })
+    const target = await legacy.port.request('bots.create', {
+      name: 'Remote Target',
+      handle: 'remote-target',
+      agentId: 'fake-agent',
+    })
+    const running = await legacy.port.request('bots.dispatch', {
+      botId: worker.id,
+      targetHostId: null,
+      projectPath: t.agent.project,
+      title: 'Remote Active Job',
+      prompt: '/cancel',
+    })
+    expect(running.status).toBe('running')
+
+    const expectMinimalDisabled = async (call: Promise<unknown>): Promise<void> => {
+      let caught: unknown
+      try {
+        await call
+      } catch (error) {
+        caught = error
+      }
+      expect(caught).toMatchObject({
+        code: 'unsupported',
+        message: PERSONAL_AGENT_V1_DISABLED_MESSAGE,
+      })
+      expect((caught as { data?: unknown }).data).toBeUndefined()
+    }
+
+    const rawRequest = legacy.port.request.bind(legacy.port) as (
+      method: string,
+      params: unknown,
+    ) => Promise<unknown>
+    await expectMinimalDisabled(
+      legacy.port.request('bots.setPersonal', { botId: worker.id, routingMode: 'auto' }),
+    )
+    await expectMinimalDisabled(
+      legacy.port.request('bots.reassign', {
+        requestId: running.id,
+        target: { kind: 'bot', botId: target.id },
+      }),
+    )
+    await expectMinimalDisabled(
+      legacy.port.request('bots.reassign', {
+        requestId: 'req-missing',
+        target: { kind: 'bot', botId: 'bot-aabbcc112233' },
+      }),
+    )
+    await expectMinimalDisabled(rawRequest('bots.reassign', { bad: true }))
+    await expectMinimalDisabled(
+      legacy.port.request('bots.create', {
+        name: 'Routed Remote',
+        handle: 'routed-remote',
+        agentId: 'fake-agent',
+        routing: { specialties: ['ops'] },
+      }),
+    )
+    await expectMinimalDisabled(
+      legacy.port.request('bots.update', {
+        botId: worker.id,
+        changes: { routing: null },
+      }),
+    )
+    await expectMinimalDisabled(
+      legacy.port.request('artifacts.read', {
+        id: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+        hostId: 'host-mac',
+      }),
+    )
+
+    // Original running Bot request remains completely intact.
+    const listAfter = await legacy.port.request('bots.list', undefined)
+    const stillRunning = listAfter.requests.find((item) => item.id === running.id)
+    expect(stillRunning?.status).toBe('running')
+    expect(stillRunning?.reassignedTo).toBeUndefined()
+    expect(listAfter.requests).toHaveLength(1)
+
+    await legacy.close()
+    await t.server.stop('stopping')
+  })
+
+  it('advertises personal-agent-v1 in welcome.features when enabled without breaking older clients', async () => {
+    const t = await setup({ withAgent: true, personalAgentV1: true })
     const legacy = await t.connect(undefined, { features: [] })
     const welcome = (await legacy.first) as { features?: string[] }
     expect(welcome.features).toContain(PERSONAL_AGENT_V1_FEATURE)
     expect(welcome.features).toContain('personal-agent-v1')
+    const listed = await legacy.port.request('bots.list', undefined)
+    expect(listed.personalBotId).toBeNull()
+    expect(listed.routingMode).toBe('auto')
     await legacy.close()
     await t.server.stop('stopping')
   })

@@ -282,7 +282,8 @@ import { startModeIn } from '../agent-options'
 import type { RenderedTurn } from '../carried-context'
 import type { BotWorkPermissionReason, BotWorkPermissionSnapshot } from '../sessions'
 import type { ToolDelivery } from '../session-tools'
-import { HostError, invalidParams, notFound } from '../errors'
+import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
+import { HostError, invalidParams, notFound, personalAgentV1DisabledError } from '../errors'
 import { t, tYuyu } from '../i18n'
 import { canonicalizePath, pathKey, samePath } from '../paths'
 import { routineAccessRevokedNotice } from '../routines/hooks'
@@ -1002,6 +1003,8 @@ export interface BotManagerDeps {
   emit(event: HostEvent): void
   log: LogFn
   now?(): number
+  /** Overrides the host's `PERSONAL_AGENT_V1` gate (defaults to `@shared/yuyu/features`). */
+  personalAgentV1?: boolean
   /** Configurable debounce window for tests (default 1500ms). */
   reportDebounceMs?: number
   /** Length of a minute for the work time limit; tests shorten it. */
@@ -1921,6 +1924,15 @@ export class BotManager {
 
   private now(): number {
     return this.deps.now?.() ?? Date.now()
+  }
+
+  private get personalAgentV1(): boolean {
+    return this.deps.personalAgentV1 ?? PERSONAL_AGENT_V1
+  }
+
+  private routingReasonOrThrow(value: unknown): string | undefined {
+    if (value !== undefined && !this.personalAgentV1) throw personalAgentV1DisabledError()
+    return cleanBotRoutingReason(value)
   }
 
   private globalSettings() {
@@ -4267,11 +4279,14 @@ export class BotManager {
     needsYouCount += grantAsks.filter(
       (ask) => !this.openChatSessions(currentBot).includes(ask.sessionId),
     ).length
-    const viewRouting = isBotPrivate(currentBot)
-      ? normalizeBotRoutingProfile(currentBot.routing, { private: true })
-      : currentBot.routing
+    const { routing: storedRouting, ...baseBot } = currentBot
+    const viewRouting = this.personalAgentV1
+      ? isBotPrivate(currentBot)
+        ? normalizeBotRoutingProfile(storedRouting, { private: true })
+        : storedRouting
+      : undefined
     return {
-      ...currentBot,
+      ...baseBot,
       ...(viewRouting ? { routing: viewRouting } : {}),
       channelReplies,
       grantAsks,
@@ -4608,8 +4623,12 @@ export class BotManager {
       bots,
       requests,
       channels: this.channels.listChannels(),
-      personalBotId,
-      routingMode: botRoutingMode(botSettings),
+      ...(this.personalAgentV1
+        ? {
+            personalBotId,
+            routingMode: botRoutingMode(botSettings),
+          }
+        : {}),
     }
   }
 
@@ -4709,6 +4728,9 @@ export class BotManager {
   }
 
   private validDraft(draft: BotDraft): { name: string; handle: string; grants: BotGrant[] } {
+    if (!this.personalAgentV1 && draft.routing !== undefined) {
+      throw personalAgentV1DisabledError()
+    }
     const name = draft.name?.trim() ?? ''
     if (!name || name.length > BOT_NAME_CHARS) {
       throw botChangeError(
@@ -4812,6 +4834,9 @@ export class BotManager {
   }
 
   private validChanges(current: Bot, changes: BotChanges): { grants: BotGrant[] | null } {
+    if (!this.personalAgentV1 && changes.routing !== undefined) {
+      throw personalAgentV1DisabledError()
+    }
     if (changes.name !== undefined) {
       const name = changes.name.trim()
       if (!name || name.length > BOT_NAME_CHARS) {
@@ -5095,6 +5120,7 @@ export class BotManager {
     botId: string | null
     routingMode?: BotRoutingMode
   }): Promise<BotPersonalState> {
+    if (!this.personalAgentV1) throw personalAgentV1DisabledError()
     await this.load()
     if (params.botId !== null) {
       if (!isBotId(params.botId)) throw invalidParams('botId must be null or a valid Bot ID.')
@@ -5140,6 +5166,7 @@ export class BotManager {
    * intact and retryable.
    */
   async reassign(params: BotReassignParams): Promise<BotReassignResult> {
+    if (!this.personalAgentV1) throw personalAgentV1DisabledError()
     await this.load()
     const hasRequest = params.requestId !== undefined
     const hasHandoff = params.handoffId !== undefined
@@ -10872,7 +10899,9 @@ export class BotManager {
       })(),
       `\n## Computers & projects\n${targetLines.join('\n') || '(none)'}`,
       `\n## Grants\n${describeGrants(bot.grants) || '(none)'}`,
-      !isBotOutsideChat(chat) && botPersonalBotId(this.deps.settings().bots) === bot.id
+      this.personalAgentV1 &&
+      !isBotOutsideChat(chat) &&
+      botPersonalBotId(this.deps.settings().bots) === bot.id
         ? this.buildPersonalRoutingPreambleSection(bot)
         : '',
       workLines.length > 0 ? `\n## Active & pending work\n${workLines.join('\n')}` : '',
@@ -10938,7 +10967,7 @@ export class BotManager {
     projectName: string
     workspace?: true
   } {
-    const defaultTarget = bot.routing?.defaultTarget
+    const defaultTarget = this.personalAgentV1 ? bot.routing?.defaultTarget : undefined
     if (defaultTarget && defaultTarget.projectPath.trim()) {
       const display = this.resolveTargetDisplay(defaultTarget.hostId, defaultTarget.projectPath)
       return {
@@ -11019,6 +11048,7 @@ export class BotManager {
     hostId?: string | null
     projectPath?: string | null
   }): Promise<PersonalRouteMatch | null> {
+    if (!this.personalAgentV1) return null
     await this.load()
     const personalId = botPersonalBotId(this.deps.settings().bots)
     if (!personalId || !this.bots.has(personalId)) return null
@@ -11256,7 +11286,7 @@ export class BotManager {
     // A chat this hand-off opens is named for the job, as its notices are.
     const botSessionId = await this.ensureMainSession(bot.id, title, { autoTitle: false })
     const handoffId = makeId('ho')
-    const routingReason = cleanBotRoutingReason(params.routingReason)
+    const routingReason = this.routingReasonOrThrow(params.routingReason)
     const targetInfo = this.resolveHandoffTarget(bot)
     const entryId =
       this.deps.sessions.addHandoffEntry(params.sessionId, {
@@ -11345,7 +11375,7 @@ export class BotManager {
     },
   ): Promise<BotHandoffStarted & { handoffId?: string }> {
     const handoffId = makeId('ho')
-    const routingReason = cleanBotRoutingReason(params.routingReason)
+    const routingReason = this.routingReasonOrThrow(params.routingReason)
     const targetInfo = this.resolveHandoffTarget(bot)
     const entryId =
       this.deps.sessions.addHandoffEntry(params.sessionId, {
@@ -12074,7 +12104,7 @@ export class BotManager {
       this.isRequestFromHandoff(parent) ||
       source?.kind === 'handoff'
     const trail = this.handoffTrailForRequest(activeSlot, parent)
-    const routingReason = cleanBotRoutingReason(params.routingReason)
+    const routingReason = this.routingReasonOrThrow(params.routingReason)
     const request: BotRequest = {
       id: makeId('req'),
       botId: bot.id,
@@ -12473,7 +12503,7 @@ export class BotManager {
           ...(served.origin === 'routine' ? { handoffOrigin: 'routine' as const } : {}),
         }
       : this.handoffTrailForRequest(activeSlot, undefined)
-    const routingReason = cleanBotRoutingReason(params.routingReason)
+    const routingReason = this.routingReasonOrThrow(params.routingReason)
     const request: BotRequest = {
       id: makeId('req'),
       botId: bot.id,
@@ -20289,6 +20319,7 @@ export class BotManager {
     artifactType: BotDeliverableArtifactType
     deliverable: Extract<BotDeliverable, { kind: 'artifact' }>
   } | null {
+    if (!this.personalAgentV1) return null
     let best: Extract<BotDeliverable, { kind: 'artifact' }> | null = null
     const consider = (list: readonly BotDeliverable[] | undefined): void => {
       if (!list) return
@@ -20371,6 +20402,7 @@ export class BotManager {
     results?: SheetResults
     sessionId?: string
   }): Promise<unknown> {
+    if (!this.personalAgentV1) throw personalAgentV1DisabledError()
     await this.load()
     const deliverable = this.findDeliverableArtifactOnHost(
       params.hostId,
