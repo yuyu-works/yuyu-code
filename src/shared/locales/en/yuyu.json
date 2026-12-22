@@ -888,5 +888,119 @@
       "errServiceTitle": "Something went wrong on the server",
       "errServiceBody": "Try again in a bit, and ask IT if it keeps happening."
     }
+  },
+  "pluginJobs": {
+    "consent": {
+      "title": "Confirm this request",
+      "titleWithPlugin": "{{plugin}} wants to send a request",
+      "loading": "Loading request details…",
+      "empty": "No pending request to confirm.",
+      "errorFallback": "Could not send your response. Try again.",
+      "fields": {
+        "plugin": "Plugin",
+        "target": "Destination",
+        "model": "Model",
+        "requests": "Requests",
+        "maxOutputs": "Max outputs",
+        "parameters": "Parameters",
+        "cost": "Estimated cost",
+        "prompt": "Prompt",
+        "refs": "Reference images"
+      },
+      "requestCount_one": "{{count}} request",
+      "requestCount_other": "{{count}} requests",
+      "outputCount": "Up to {{count}}",
+      "costUnknown": "May incur charges; pricing is determined by the provider",
+      "noPrompt": "No prompt text",
+      "noRefs": "None",
+      "refLabel": "Reference {{index}} ({{width}}×{{height}})",
+      "remoteMaskedNotice": "Started from another device. Prompt and reference images are hidden until you expand and review them.",
+      "revealContent": "Show prompt and reference images",
+      "hideContent": "Hide prompt and reference images",
+      "revealRequired": "Expand and review the prompt and reference images before confirming.",
+      "expires": "Expires in {{time}}",
+      "arming": "Review details before confirming…",
+      "decline": "Decline",
+      "confirmOnce": "Confirm once",
+      "submitting": "Confirming…",
+      "footerNote": "Applies to this single request only. No automatic approval."
+    },
+    "card": {
+      "loading": "Loading job status…",
+      "empty": "No job details available yet.",
+      "loadError": "Could not load the latest job status.",
+      "retryLoad": "Refresh status",
+      "sentMayBeCharged": "The request was already sent and may have incurred charges.",
+      "notSentSafe": "Not sent yet; no charges were incurred. You can regenerate.",
+      "unknownTitle": "Result unconfirmed",
+      "unknownExplain": "The app closed or lost connection while waiting for a response. Check the original job or your provider bill before regenerating.",
+      "failure": {
+        "address_restricted": {
+          "title": "Address restricted",
+          "body": "Direct public HTTPS only. Proxies and local network addresses are not supported."
+        },
+        "download_domain_blocked": {
+          "title": "Download domain not approved",
+          "body": "The service returned an image URL outside this plugin’s approved download domains, so it was not fetched."
+        },
+        "connection_failed": {
+          "title": "Connection failed",
+          "bodyNotSent": "Could not reach the service before sending the request. No charges were incurred.",
+          "bodySent": "The connection dropped after the request was sent. It may have already been charged."
+        },
+        "timeout": {
+          "title": "Request timed out",
+          "body": "The service did not respond in time."
+        },
+        "too_large": {
+          "title": "Response too large",
+          "body": "The service returned more data than allowed."
+        },
+        "service_error": {
+          "title": "Service error",
+          "body": "The service rejected or failed this request."
+        },
+        "parse_failed": {
+          "title": "Could not read service response",
+          "body": "The response format or image data could not be verified."
+        },
+        "quota_exceeded": {
+          "title": "Library space full",
+          "body": "Free up space in this plugin’s library before generating more."
+        },
+        "revoked": {
+          "title": "Access changed",
+          "body": "The plugin or service settings changed before this job finished."
+        },
+        "unavailable": {
+          "title": "Service unavailable",
+          "body": "Check your service configuration and key in settings."
+        },
+        "cancelled": {
+          "title": "Stopped",
+          "body": "This job was stopped."
+        },
+        "declined": {
+          "title": "Declined",
+          "body": "You declined this request. Nothing was sent."
+        },
+        "expired": {
+          "title": "Confirmation expired",
+          "body": "Nobody confirmed within 90 seconds. Nothing was sent."
+        }
+      },
+      "actions": {
+        "openSettings": "Change address in settings",
+        "switchService": "Switch service",
+        "cancel": "Cancel",
+        "stop": "Stop",
+        "retryDownload": "Retry download",
+        "retryItemDownload": "Retry #{{index}}",
+        "checkStatus": "Check original job",
+        "regenerate": "Regenerate",
+        "mayChargeAgain": "May incur new charges",
+        "actionFailed": "Could not complete that action. Try again."
+      }
+    }
   }
 }

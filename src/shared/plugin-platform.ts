@@ -6,10 +6,13 @@ export const PLUGIN_CAPABILITIES = [
   'yuyu.manifest@1',
   'yuyu.pages@1',
   'yuyu.profiles@1',
+  'yuyu.jobs@1',
 ] as const
 
 export function pluginCapabilities(profiles: boolean): string[] {
-  return PLUGIN_CAPABILITIES.filter((name) => profiles || name !== 'yuyu.profiles@1')
+  return PLUGIN_CAPABILITIES.filter(
+    (name) => profiles || (name !== 'yuyu.profiles@1' && name !== 'yuyu.jobs@1'),
+  )
 }
 export const PLATFORM_LIMITS = {
   pages: 8,
@@ -45,6 +48,15 @@ export interface PlatformSecret {
   access: 'read' | 'inject'
 }
 
+export interface PlatformOperationPoll {
+  method: 'GET'
+  path: string
+  idField: string
+  statusField?: string
+  doneValues?: string[]
+  failedValues?: string[]
+}
+
 export interface PlatformOperation {
   id: string
   method: 'POST'
@@ -56,8 +68,10 @@ export interface PlatformOperation {
     | {
         kind: 'json'
         each: string
+        skipIf?: string
         firstOf: { field: string; as: 'base64' | 'dataUrl' | 'url' | 'auto' }[]
       }
+  poll?: PlatformOperationPoll
 }
 
 export interface PlatformProfile {

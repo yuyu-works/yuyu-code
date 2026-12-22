@@ -34,6 +34,7 @@ describe('describing a permission', () => {
     for (const [permission, risk] of [
       ['yuyu.profiles.use', 'high'],
       ['yuyu.files.pick', 'caution'],
+      ['yuyu.jobs.submit', 'high'],
     ] as const) {
       expect(isPluginPermission(permission)).toBe(false)
       const info = describePermission(permission)
@@ -43,7 +44,7 @@ describe('describing a permission', () => {
         expect(text(catalog, info!.descriptionKey)).toBeTruthy()
       }
     }
-    expect(describePermission('yuyu.jobs.submit')).toBeNull()
+    expect(describePermission('yuyu.media.export')).toBeNull()
     expect(describePermission('yuyu.unknown')).toBeNull()
   })
 

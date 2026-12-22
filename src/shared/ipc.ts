@@ -431,6 +431,7 @@ export interface IpcInvokeContract {
     args: [pluginId: string, version: string, change: ProfileChange]
     result: ProfileView
   }
+  'plugin-profiles:check-address': { args: [address: string]; result: { restricted: boolean } }
   'app:get-info': { args: []; result: AppInfo }
   'app:default-browser': { args: []; result: DefaultBrowser }
   'app:capture-rect': { args: [rect: PageRect]; result: Uint8Array | null }
@@ -1336,6 +1337,7 @@ export interface YuyuApi {
   pluginProfiles: {
     read(pluginId: string): Promise<ProfileView>
     save(pluginId: string, version: string, change: ProfileChange): Promise<ProfileView>
+    checkAddress?(address: string): Promise<{ restricted: boolean }>
     onManage(listener: (event: ProfilePrompt) => boolean): () => void
   }
   /** The system of the device the page runs on, which picks the shortcuts' modifier. */

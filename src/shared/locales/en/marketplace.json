@@ -523,6 +523,10 @@
         "name": "Use selected images",
         "description": "Use only the images you select for this plugin. Other files and folders stay private."
       },
+      "jobsSubmit": {
+        "name": "Run background jobs",
+        "description": "Submit remote requests using your configured service profiles. Each billed request asks you to confirm before sending."
+      },
       "network": {
         "name": "Network",
         "description": "Connect to {{domain}} over https."

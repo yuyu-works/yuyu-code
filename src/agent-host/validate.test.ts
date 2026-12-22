@@ -5930,6 +5930,7 @@ describe('static model provider requests', () => {
         revision: 2,
         action: 'generate',
         values: { prompt: 'cat' },
+        actionId: 'act_0123456789abcdef',
       }),
     ).toEqual({
       pluginId,
@@ -5937,7 +5938,17 @@ describe('static model provider requests', () => {
       revision: 2,
       action: 'generate',
       values: { prompt: 'cat' },
+      actionId: 'act_0123456789abcdef',
     })
+    rejects(() =>
+      posix['plugins.pageAction']({
+        pluginId,
+        instance,
+        revision: 1,
+        action: 'go',
+        actionId: 'bad id!',
+      }),
+    )
     rejects(() =>
       posix['plugins.pageAction']({ pluginId, instance: 'bad', revision: 1, action: 'go' }),
     )
@@ -5951,6 +5962,53 @@ describe('static model provider requests', () => {
     rejects(() =>
       posix['plugins.pageMedia']({ pluginId, instance, ref: 'https://example.com/a.png' }),
     )
+
+    const job = 'job_0123456789abcdef'
+    expect(posix['plugins.pendingJobConsents'](undefined)).toBeUndefined()
+    rejects(() => posix['plugins.pendingJobConsents']({ extra: 1 }))
+    expect(
+      posix['plugins.answerJobConsent']({
+        job,
+        token: 'tok_0123456789abcdef',
+        allow: true,
+        revealConfirmed: true,
+        extra: 1,
+      }),
+    ).toEqual({
+      job,
+      token: 'tok_0123456789abcdef',
+      allow: true,
+      revealConfirmed: true,
+    })
+    rejects(() =>
+      posix['plugins.answerJobConsent']({ job: 'bad', token: 'tok_12345678', allow: true }),
+    )
+    rejects(() => posix['plugins.answerJobConsent']({ job, token: 'short', allow: true }))
+    rejects(() => posix['plugins.answerJobConsent']({ job, token: 'tok_12345678', allow: 'yes' }))
+    rejects(() =>
+      posix['plugins.answerJobConsent']({
+        job,
+        token: 'tok_12345678',
+        allow: true,
+        revealConfirmed: 'yes',
+      }),
+    )
+    expect(posix['plugins.jobGet']({ pluginId, job, extra: 1 })).toEqual({ pluginId, job })
+    rejects(() => posix['plugins.jobGet']({ pluginId, job: 'bad' }))
+    rejects(() => posix['plugins.jobGet']({ job }))
+    expect(posix['plugins.jobCancel']({ pluginId, job })).toEqual({ pluginId, job })
+    rejects(() => posix['plugins.jobCancel']({ pluginId, job: '' }))
+    expect(posix['plugins.jobRetryDownload']({ pluginId, job, index: 2 })).toEqual({
+      pluginId,
+      job,
+      index: 2,
+    })
+    expect(posix['plugins.jobRetryDownload']({ pluginId, job })).toEqual({ pluginId, job })
+    rejects(() => posix['plugins.jobRetryDownload']({ pluginId, job, index: -1 }))
+    rejects(() => posix['plugins.jobRetryDownload']({ pluginId, job, index: 4 }))
+    rejects(() => posix['plugins.jobRetryDownload']({ pluginId, job, index: 1.5 }))
+    expect(posix['plugins.jobCheckStatus']({ pluginId, job })).toEqual({ pluginId, job })
+    rejects(() => posix['plugins.jobCheckStatus']({ pluginId, job: '../x' }))
   })
 
   it('validates optional hostId and sessionId on read-only artifact proxy RPCs', () => {

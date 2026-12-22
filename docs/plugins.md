@@ -156,7 +156,9 @@ They do not create runtime pages, tools or network operations in this trial.
 - `profiles` declare `id`, `kind` (`endpoint`), `auth`, an inline `secret` or a reference
   (`secretKey`) to a static injected secret, exact `downloadDomains` and `operations`.
   Inline secrets require explicit `inject` access. An operation declares `id`, `method`,
-  relative `path`, `body`, `parameters` and `result`. Name `yuyu.profiles@1`. The limits are
+  relative `path`, `body`, `parameters`, `result` (supporting optional `skipIf` on JSON items),
+  and optional `poll` (`method: "GET"`, relative `{jobId}` path, `idField`, `statusField`,
+  `doneValues`, `failedValues`) for asynchronous providers. Name `yuyu.profiles@1`. The limits are
   eight templates and eight operations per template.
 - `tools` declare `name`, `description`, `input` and optional `intent` and `page`. Name
   `yuyu.tools@1` and request the original `tools` permission. Both tool lists share the
@@ -185,6 +187,39 @@ changed destinations need fresh credentials. Neither secret reader can read inje
 Changing a declaration to `read` invalidates the injected value. Restoring sync eligibility
 requires separate consent and a new value. On Windows and Linux, programs running with full
 access as the same system user may still be able to decrypt local data.
+
+### Managed background jobs (`yuyu.jobs@1`, permission `yuyu.jobs.submit`)
+
+Desktop hosts that provide `yuyu.profiles@1` also provide `yuyu.jobs@1` for billed or
+long-running remote operations backed by a profile's injected credential.
+
+- **Permissions and scope**: calling `yuyu.jobs.submit` requires `yuyu.jobs.submit` and
+  `yuyu.profiles.use`, plus `yuyu.library` whenever `collection` is specified. Submissions are
+  accepted only during a live originating user action (`yuyu.page.action` or a trusted tool
+  invocation); timers, `yuyu.page.data`, and background events are rejected.
+- **Per-request cost confirmation**: `yuyu.jobs.submit` freezes the validated request, pins any
+  referenced media items, reserves storage quota, and enters `awaitingConsent`. The host shows
+  a dedicated local cost confirmation dialog (never shared with session permissions, never
+  supporting Always Allow, and never answerable by plugins, Bots, routines, or paired devices)
+  before decrypting credentials or sending any network traffic.
+- **Direct public HTTPS and isolated workers**: the host injects credentials in a short-lived
+  worker, connects directly to public HTTPS destinations without proxies or redirects, streams
+  responses up to 96 MiB through an isolated zero-secret parser worker, downloads result URLs
+  without credentials only from exact declared `downloadDomains`, and decodes output images
+  sequentially in a sandbox before returning handles.
+- **Lifecycle calls and events**:
+  - `yuyu.jobs.submit` (`{ profile, revision, operation, request, refs?, collection? }`) -> `{ job, state }`
+  - `yuyu.jobs.get` (`{ job }`) -> `PluginJobSnapshot`
+  - `yuyu.jobs.list` (`{ cursor?, limit? }`) -> `{ jobs, next? }`
+  - `yuyu.jobs.cancel` (`{ job }`) -> `{ job, state, mayHaveBeenCharged? }`
+  - `yuyu.jobs.retryDownload` (`{ job, index }`) -> `{ job, state }` (re-downloads only the failed
+    item from its cached URL without re-submitting the upstream POST)
+  - Event `yuyu.job.changed` (`{ job, state, sequence }`) notifies the script whenever one of its
+    jobs advances state.
+- **Restart recovery**: jobs interrupted before receiving a server job ID become `unknown` on
+  restart rather than auto-retrying a potentially billed POST. Pollable operations with a saved
+  `poll` descriptor and server job ID resume polling; pending item downloads resume while their
+  cached URLs remain valid.
 
 ### Localized Settings Example
 
@@ -301,6 +336,7 @@ and send no requests. Apply the same checks to official packages.
 | ----------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | _(none)_                            | —       | `yuyu.api.info`, `api.version`, `app.locale`, `app.colorMode`, `settings.*`, `yuyu.settings.secret`, `storage.*`, `status.set`, `random.bytes`, `crypto.sha256`, `crypto.hmacSha256`, `encoding.base64Encode`, `encoding.base64Decode` |
 | `yuyu.profiles.use`                 | high    | `yuyu.profiles.list` and `yuyu.profiles.manage` for the current plugin (desktop, platform 2)                                                                                                                                           |
+| `yuyu.jobs.submit`                  | high    | `yuyu.jobs.submit`, `yuyu.jobs.get`, `yuyu.jobs.list`, `yuyu.jobs.cancel`, `yuyu.jobs.retryDownload`, and `yuyu.job.changed` (desktop, platform 2; requires per-request local cost confirmation)                                       |
 | `network:<domain>`, `network:*.<d>` | normal  | `network.fetch`, `network.download`, and `network.ws.*` to that domain or its subdomains (default-port HTTPS/WSS, public IPs only, no redirects)                                                                                       |
 | `network.custom`                    | high    | Extends `network.*` to origins explicitly saved by the user in `url` settings or Bot channel connection URL fields (may use `http://`, custom ports, or private/loopback addresses; still no redirects)                                |
 | `sessions.summary`                  | normal  | `sessions.list` and read-only session, workflow step, and AutoFix summary events (no message text)                                                                                                                                     |
@@ -588,6 +624,7 @@ the limits of this trial. Packing creates a local bundle and inventory and never
 | `yuyu.page.data`              | `pages`         | `yuyu.pages`       | A platform 2 page opened or refreshed; returns its tree | Trial     |
 | `yuyu.page.action`            | `pages`         | `yuyu.pages`       | An enabled action drawn by a platform 2 page ran        | Trial     |
 | `yuyu.page.closed`            | `pages`         | `yuyu.pages`       | A window closed or left a platform 2 page instance      | Trial     |
+| `yuyu.job.changed`            | —               | `yuyu.jobs.submit` | A managed job of this plugin changed state              | Trial     |
 | `action.run`                  | `actions`       | —                  | A Search action ran; may return what to show            | Stable    |
 | `mention.search`              | `mentions`      | `prompt.attach`    | The user typed after `@`; returns the items             | Stable    |
 | `mention.content`             | `mentions`      | `prompt.attach`    | A mentioned item is being sent; returns its text        | Stable    |
@@ -631,7 +668,7 @@ risk, type or default must stay compatible.
 | Stable    | Within API version 1 it is never removed, and an installed plugin keeps getting the same result from it |
 | Trial     | It may change. A change is announced at least one release ahead                                         |
 
-- **On trial**: the permissions `sessions.start`, `kettu.connector`, `remote.hosts`, `remote.stream`, `remote.forward`, `desktop.control`, `usage.read`, `projects.add`; the calls `yuyu.api.info`, `yuyu.profiles.list`, `yuyu.profiles.manage`, `yuyu.settings.secret`, `sessions.read`, `sessions.start`, `sessions.send`, `connector.session`, `remote.hosts.list`, `remote.forward.listPorts`, `remote.forward.open`, `remote.forward.close`, `remote.forward.list`, `remote.inbox.status`, `remote.inbox.send`, `remote.stream.send`, `usage.limits.list`, `projects.add`; the manifest fields `memoryBackend`, `native` and `app`; and the events marked so above.
+- **On trial**: the permissions `sessions.start`, `kettu.connector`, `remote.hosts`, `remote.stream`, `remote.forward`, `desktop.control`, `usage.read`, `projects.add`, `yuyu.pages`, `yuyu.profiles.use`, `yuyu.jobs.submit`; the calls `yuyu.api.info`, `yuyu.pages.invalidate`, `yuyu.profiles.list`, `yuyu.profiles.manage`, `yuyu.settings.secret`, `yuyu.jobs.submit`, `yuyu.jobs.get`, `yuyu.jobs.list`, `yuyu.jobs.cancel`, `yuyu.jobs.retryDownload`, `sessions.read`, `sessions.start`, `sessions.send`, `connector.session`, `remote.hosts.list`, `remote.forward.listPorts`, `remote.forward.open`, `remote.forward.close`, `remote.forward.list`, `remote.inbox.status`, `remote.inbox.send`, `remote.stream.send`, `usage.limits.list`, `projects.add`; the manifest fields `memoryBackend`, `native` and `app`; and the events marked so above.
 - **Limits** of stable parts may only loosen.
 - **Two exceptions**: a security problem may be closed at once, and a service of someone else's may end.
 - **A new API version** is opened only for what cannot be added under a new name. The version before it keeps working for at least 12 months, and for as long as a maintained plugin of the Marketplace uses it.

@@ -800,6 +800,32 @@ export class PluginsService {
     return record && runs(record) ? record.contents.platform : undefined
   }
 
+  jobOwner(id: string) {
+    const record = this.data?.plugins[id]
+    const platform = record?.contents.platform
+    if (!record || !runs(record) || !record.profileEpoch || platform?.platform !== 2) return null
+    const profiles =
+      typeof this.deps.appVersion !== 'string' && this.deps.appVersion.profiles === true
+    return {
+      pluginId: record.id,
+      title: record.contents.title,
+      source: record.source,
+      epoch: record.profileEpoch,
+      revision: `${record.dir}:${record.contents.script.entry}`,
+      platform,
+      permissions: [
+        ...record.contents.permissions,
+        ...(platform.permissions.filter(
+          (name) =>
+            name === 'yuyu.files.pick' ||
+            name === 'yuyu.pages' ||
+            name === 'yuyu.library' ||
+            (profiles && (name === 'yuyu.profiles.use' || name === 'yuyu.jobs.submit')),
+        ) ?? []),
+      ],
+    }
+  }
+
   /**
    * The scripts of the plugins that are on, each with its file on the host and the permissions
    * of the version in place. An update that waits for the user is not in place, so a script
@@ -855,13 +881,15 @@ export class PluginsService {
                   (name) =>
                     name === 'yuyu.files.pick' ||
                     name === 'yuyu.pages' ||
-                    (profiles && name === 'yuyu.profiles.use'),
+                    name === 'yuyu.library' ||
+                    (profiles && (name === 'yuyu.profiles.use' || name === 'yuyu.jobs.submit')),
                 ) ?? []),
               ],
               ...(record.contents.platform
                 ? {
                     optionalPermissions: record.contents.platform.optionalPermissions.filter(
-                      (name) => profiles || name !== 'yuyu.profiles.use',
+                      (name) =>
+                        profiles || (name !== 'yuyu.profiles.use' && name !== 'yuyu.jobs.submit'),
                     ),
                   }
                 : {}),

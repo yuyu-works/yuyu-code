@@ -522,6 +522,10 @@
         "name": "使用选中的图片",
         "description": "只能使用你为这个插件选中的图片，无法访问其他文件和文件夹。"
       },
+      "jobsSubmit": {
+        "name": "提交后台任务",
+        "description": "使用你配置好的服务发起远程请求，每次可能收费的请求在发出前都会请你确认。"
+      },
       "network": {
         "name": "网络",
         "description": "通过 https 连接 {{domain}}。"

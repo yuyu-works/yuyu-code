@@ -189,6 +189,7 @@ import type {
 } from '@shared/ssh-vault'
 import type { ToggleWindowShortcutStatus } from '@shared/shortcuts'
 import type { PluginProfiles } from './plugin-profiles'
+import { isUrlProxyRestricted } from './plugin-job-network'
 import type { MarketKeys } from './market-keys'
 import { computerAppIcon, computerUseStatus, requestComputerPermission } from './computer-use'
 import { fullDiskAccessStatus, openFullDiskAccessSettings, startYuyuAppDrag } from './file-access'
@@ -1443,6 +1444,38 @@ export function registerIpcHandlers({
   handle('plugin-profiles:save', 3, (caller, id, version, change) => {
     if (typeof id !== 'string' || typeof version !== 'string') throw new Error('Invalid plugin')
     return pluginProfiles.save(id, version, change, profileOwner(caller))
+  })
+  handle('plugin-profiles:check-address', 1, async (caller, address) => {
+    profileOwner(caller)
+    if (typeof address !== 'string' || address.length > 2048) return { restricted: true }
+    const proxy = settings.get().proxy
+    const env: Record<string, string> = {}
+    if (proxy.mode === 'custom' && proxy.url) {
+      env.HTTP_PROXY = proxy.url
+      env.HTTPS_PROXY = proxy.url
+      env.ALL_PROXY = proxy.url
+      if (proxy.noProxy) env.NO_PROXY = proxy.noProxy
+    } else if (proxy.mode !== 'off') {
+      for (const key of [
+        'HTTP_PROXY',
+        'HTTPS_PROXY',
+        'ALL_PROXY',
+        'NO_PROXY',
+        'http_proxy',
+        'https_proxy',
+        'all_proxy',
+        'no_proxy',
+      ]) {
+        if (process.env[key]) env[key] = process.env[key]!
+      }
+    }
+    const resolveSystemProxy =
+      proxy.mode === 'off'
+        ? undefined
+        : async (url: string) => (await session.defaultSession.resolveProxy(url)) || null
+    return {
+      restricted: await isUrlProxyRestricted(address, { env: () => env, resolveSystemProxy }),
+    }
   })
   registerNativePluginIpc(handle, nativePlugins)
 

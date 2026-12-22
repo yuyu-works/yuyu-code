@@ -6,6 +6,7 @@ export type ProtectedSurfaceKind =
   | 'install'
   | 'publish'
   | 'plugin-consent'
+  | 'plugin-cost-consent'
   | 'confirm'
   | 'sign-in'
   | 'secret-entry'

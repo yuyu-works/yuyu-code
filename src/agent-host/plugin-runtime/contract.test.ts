@@ -25,6 +25,7 @@ import {
   PLUGIN_STACK_LIMIT_BYTES,
   PLUGIN_SYNC_MESSAGE_LIMIT_CHARS,
 } from '@shared/plugin-host'
+import { PLUGIN_JOB_FAILURE_CODES, PLUGIN_JOB_LIMITS } from '@shared/plugin-jobs'
 import { PLUGIN_MEMORY_DEADLINES, PLUGIN_MEMORY_LIMITS } from '@shared/plugin-memory'
 import {
   PAGE_CELL_STATES,
@@ -192,6 +193,7 @@ describe('the plugin API contract', () => {
         'page.icon': PAGE_ICONS,
         'page.jobState': PAGE_JOB_STATES,
         'page.cellState': PAGE_CELL_STATES,
+        'job.failureCode': PLUGIN_JOB_FAILURE_CODES,
         'link.template': PLUGIN_LINK_CARD_TEMPLATES,
         'bot.replyMode': BOT_CHANNEL_REPLY_MODES,
         'network.method': METHODS,
@@ -215,6 +217,10 @@ describe('the plugin API contract', () => {
     expect(contract.capabilities['yuyu.profiles@1']).toMatchObject({
       platform: 2,
       type: 'PlatformProfile',
+    })
+    expect(contract.capabilities['yuyu.jobs@1']).toMatchObject({
+      platform: 2,
+      type: 'PluginJobSnapshot',
     })
     expect(sorted(Object.keys(contract.components))).toEqual(sorted(PLUGIN_PAGE_COMPONENTS))
     const info = yuyuCalls([], undefined, () => true)['yuyu.api.info']!.run(
@@ -262,6 +268,12 @@ describe('the plugin API contract', () => {
       optionalPermissions: { grant: 'firstUse', scope: 'script' },
       'yuyu.settings': { when: { inject: { sync: false } } },
       'yuyu.profiles.secret': { require: { access: 'inject', sync: false } },
+      'yuyu.jobs.submit': {
+        allOf: ['yuyu.profiles.use'],
+        when: { collection: ['yuyu.library'] },
+        confirmation: 'perRequest',
+        scope: 'originatingAction',
+      },
     })
   })
 
@@ -334,6 +346,7 @@ describe('the plugin API contract', () => {
       },
       views: PLUGIN_VIEW_LIMITS,
       pages: PLUGIN_PAGE_LIMITS,
+      jobs: PLUGIN_JOB_LIMITS,
       refs: {
         ...PLUGIN_REF_LIMITS,
         searchMs: PLUGIN_REF_DEADLINE_MS,

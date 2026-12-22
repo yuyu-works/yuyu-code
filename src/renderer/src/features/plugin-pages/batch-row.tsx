@@ -1,7 +1,11 @@
-// Generation batches (flow layout) and job progress cards (split layout), drawn with the app's
-// status colors, progress bar, placeholders and separated retry / regenerate actions.
+// Generation batches (flow layout) and job progress cards (split layout), hydrated from the
+// host-authoritative job runtime (`yuyu.jobs@1`) with distinct address-restricted / connection /
+// download-domain failure cards, loading / empty / error states, and separated safe recovery vs.
+// billed regenerate actions.
 
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import type { PluginJobCardView, PluginJobFailureCode, PluginJobItem } from '@shared/plugin-jobs'
 import type {
   PageBatchCell,
   PageBatchRow,
@@ -12,13 +16,26 @@ import type {
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
 import { Progress } from '@renderer/components/ui/progress'
+import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { toast } from '@renderer/components/ui/toast'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { longAgo } from '@renderer/lib/format'
+import { isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
+import {
+  cancelPluginJob,
+  checkPluginJobStatus,
+  loadPluginJob,
+  retryPluginJobDownload,
+  usePluginJobs,
+} from '@renderer/stores/plugin-jobs'
+import { openPluginProfiles } from '@renderer/stores/plugin-profiles'
 import { useActionState, usePage } from './page-context'
 import { PAGE_ICONS } from './page-icons'
 import { MediaThumb } from './page-media'
+
+const JOB_ID_RE = /^job_[A-Za-z0-9_-]{8,64}$/
 
 const JOB_TONE: Record<PageJobState, 'neutral' | 'info' | 'success' | 'warning' | 'error'> = {
   awaitingConsent: 'warning',
@@ -42,8 +59,21 @@ const ACTIVE_STATES: ReadonlySet<PageJobState> = new Set([
   'downloading',
 ])
 
+function useManagedJob(pluginId: string, jobId: string) {
+  const managed = !isWeb && JOB_ID_RE.test(jobId)
+  const liveJob = usePluginJobs((state) => (managed ? state.jobsById[jobId] : undefined))
+  const loading = usePluginJobs((state) => (managed ? Boolean(state.loadingByJob[jobId]) : false))
+  const loadError = usePluginJobs((state) => (managed ? (state.errorByJob[jobId] ?? null) : null))
+
+  useEffect(() => {
+    if (managed) void loadPluginJob(pluginId, jobId)
+  }, [managed, pluginId, jobId])
+
+  return { managed, liveJob, loading, loadError }
+}
+
 function JobAction({ button, job }: { button: PageButton; job: string }) {
-  const { t } = useTranslation('plugin-pages')
+  const { t } = useTranslation(['plugin-pages', 'yuyu'])
   const action = useActionState(button.action, button.disabled, job)
   const variant =
     button.variant === 'primary'
@@ -53,7 +83,9 @@ function JobAction({ button, job }: { button: PageButton; job: string }) {
         : button.variant === 'quiet'
           ? 'quiet'
           : 'outline'
-  const note = button.hint ?? (button.cost === 'maybe' ? t('summary.maybeCost') : undefined)
+  const note =
+    button.hint ??
+    (button.cost === 'maybe' ? t('yuyu:pluginJobs.card.actions.mayChargeAgain') : undefined)
   return (
     <span className="kpp-job-act">
       <Button size="xs" variant={variant} disabled={action.disabled} onClick={action.press}>
@@ -73,19 +105,271 @@ function JobAction({ button, job }: { button: PageButton; job: string }) {
   )
 }
 
-function BatchCellView({ cell, progress }: { cell: PageBatchCell; progress?: number }) {
-  const { t } = useTranslation('plugin-pages')
-  const state = cell.state ?? (cell.ref ? 'ready' : 'waiting')
-  if (cell.ref && state === 'ready') {
+function focusServicePicker(): boolean {
+  const picker = document.querySelector<HTMLElement>('.kpp-service')
+  if (!picker) return false
+  picker.focus()
+  picker.scrollIntoView({ block: 'nearest' })
+  return true
+}
+
+export interface JobFailureNoticeProps {
+  failureCode?: PluginJobFailureCode
+  state: PageJobState
+  sent: boolean
+  pluginId: string
+  profileLabel?: string
+  model?: string
+  busyAction?: string | null
+  canCheckStatus?: boolean
+  canRetryDownload?: boolean
+  onOpenSettings?: () => void
+  onSwitchService?: () => void
+  onCheckStatus?: () => void
+  onRetryDownload?: () => void
+}
+
+/**
+ * Host-controlled failure and status explanation card distinguishing address restriction,
+ * unapproved download domains, connection failure (sent vs. unsent), and unconfirmed results.
+ */
+export function JobFailureNotice({
+  failureCode,
+  state,
+  sent,
+  pluginId,
+  profileLabel,
+  model,
+  busyAction,
+  canCheckStatus,
+  canRetryDownload,
+  onOpenSettings,
+  onSwitchService,
+  onCheckStatus,
+  onRetryDownload,
+}: JobFailureNoticeProps) {
+  const { t } = useTranslation('yuyu')
+  const tone: 'danger' | 'warning' | 'neutral' =
+    state === 'unknown' || state === 'partial' || failureCode === 'download_domain_blocked'
+      ? 'warning'
+      : state === 'declined' || state === 'expired' || state === 'cancelled'
+        ? 'neutral'
+        : 'danger'
+
+  let title: string
+  let body: string
+  if (state === 'unknown' && !failureCode) {
+    title = t('pluginJobs.card.unknownTitle')
+    body = t('pluginJobs.card.unknownExplain')
+  } else if (failureCode === 'connection_failed') {
+    title = t('pluginJobs.card.failure.connection_failed.title')
+    body = sent
+      ? t('pluginJobs.card.failure.connection_failed.bodySent')
+      : t('pluginJobs.card.failure.connection_failed.bodyNotSent')
+  } else if (failureCode) {
+    title = t(`pluginJobs.card.failure.${failureCode}.title`)
+    body = t(`pluginJobs.card.failure.${failureCode}.body`)
+  } else {
+    return null
+  }
+
+  const handleOpenSettings = () => {
+    if (onOpenSettings) onOpenSettings()
+    else openPluginProfiles({ pluginId })
+  }
+
+  const handleSwitchService = () => {
+    if (onSwitchService) onSwitchService()
+    else if (!focusServicePicker()) openPluginProfiles({ pluginId })
+  }
+
+  const showAddressActions = failureCode === 'address_restricted'
+  const showChargeNote =
+    sent && state !== 'succeeded' && failureCode !== 'connection_failed' && state !== 'unknown'
+  const showNotSentNote =
+    !sent &&
+    state === 'failed' &&
+    failureCode !== 'address_restricted' &&
+    failureCode !== 'connection_failed' &&
+    failureCode !== 'declined' &&
+    failureCode !== 'expired'
+
+  return (
+    <div className="kpp-job-failure" data-tone={tone} role="status">
+      <span className="kpp-job-failure__icon" aria-hidden="true">
+        <Glyph
+          icon={failureCode === 'address_restricted' ? PAGE_ICONS.lock : PAGE_ICONS.alert}
+          size={15}
+        />
+      </span>
+      <div className="kpp-job-failure__body">
+        <div className="kpp-job-failure__head">
+          <b className="kpp-job-failure__title">{title}</b>
+          {profileLabel && (
+            <span className="kpp-job-failure__service">
+              <bdi>{profileLabel}</bdi>
+              {model ? ` · ${model}` : ''}
+            </span>
+          )}
+        </div>
+        <p className="kpp-job-failure__text">{body}</p>
+        {showChargeNote && (
+          <p className="kpp-job-failure__charge">{t('pluginJobs.card.sentMayBeCharged')}</p>
+        )}
+        {showNotSentNote && (
+          <p className="kpp-job-failure__safe">{t('pluginJobs.card.notSentSafe')}</p>
+        )}
+        {(showAddressActions || canCheckStatus || canRetryDownload) && (
+          <div className="kpp-job-failure__actions">
+            {showAddressActions && (
+              <>
+                <Button size="xs" variant="outline" onClick={handleOpenSettings}>
+                  <Glyph icon={PAGE_ICONS.settings} size={13} data-icon="inline-start" />
+                  {t('pluginJobs.card.actions.openSettings')}
+                </Button>
+                <Button size="xs" variant="quiet" onClick={handleSwitchService}>
+                  {t('pluginJobs.card.actions.switchService')}
+                </Button>
+              </>
+            )}
+            {canCheckStatus && onCheckStatus && (
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={busyAction !== null && busyAction !== undefined}
+                onClick={onCheckStatus}
+              >
+                {busyAction === 'check' ? (
+                  <Spinner className="size-3" />
+                ) : (
+                  <Glyph icon={PAGE_ICONS.reload} size={13} data-icon="inline-start" />
+                )}
+                {t('pluginJobs.card.actions.checkStatus')}
+              </Button>
+            )}
+            {canRetryDownload && onRetryDownload && (
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={busyAction !== null && busyAction !== undefined}
+                onClick={onRetryDownload}
+              >
+                {busyAction === 'retryDownload' ? (
+                  <Spinner className="size-3" />
+                ) : (
+                  <Glyph icon={PAGE_ICONS.reload} size={13} data-icon="inline-start" />
+                )}
+                {t('pluginJobs.card.actions.retryDownload')}
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function hasVisibleHostControls(liveJob?: PluginJobCardView): boolean {
+  if (!liveJob) return false
+  return Boolean(
+    liveJob.canCancel ||
+    liveJob.canStop ||
+    (liveJob.canCheckStatus && liveJob.state !== 'unknown') ||
+    (liveJob.canRetryDownload && !liveJob.failureCode),
+  )
+}
+
+function HostJobControls({
+  liveJob,
+  pluginId,
+  busyAction,
+  onCancel,
+  onCheckStatus,
+  onRetryDownload,
+}: {
+  liveJob: PluginJobCardView
+  pluginId: string
+  busyAction: string | null
+  onCancel: () => void
+  onCheckStatus: () => void
+  onRetryDownload: () => void
+}) {
+  const { t } = useTranslation('yuyu')
+  if (!hasVisibleHostControls(liveJob)) return null
+  return (
+    <span className="kpp-job-safe-acts" data-plugin={pluginId}>
+      {(liveJob.canCancel || liveJob.canStop) && (
+        <Button size="xs" variant="outline" disabled={busyAction !== null} onClick={onCancel}>
+          {busyAction === 'cancel' && <Spinner className="size-3" />}
+          {liveJob.canStop
+            ? t('pluginJobs.card.actions.stop')
+            : t('pluginJobs.card.actions.cancel')}
+        </Button>
+      )}
+      {liveJob.canCheckStatus && liveJob.state !== 'unknown' && (
+        <Button size="xs" variant="outline" disabled={busyAction !== null} onClick={onCheckStatus}>
+          {busyAction === 'check' && <Spinner className="size-3" />}
+          {t('pluginJobs.card.actions.checkStatus')}
+        </Button>
+      )}
+      {liveJob.canRetryDownload && !liveJob.failureCode && (
+        <Button
+          size="xs"
+          variant="outline"
+          disabled={busyAction !== null}
+          onClick={onRetryDownload}
+        >
+          {busyAction === 'retryDownload' && <Spinner className="size-3" />}
+          {t('pluginJobs.card.actions.retryDownload')}
+        </Button>
+      )}
+    </span>
+  )
+}
+
+function BatchCellView({
+  cell,
+  liveItem,
+  progress,
+  canRetryItem,
+  retrying,
+  onRetryItem,
+}: {
+  cell: PageBatchCell
+  liveItem?: PluginJobItem
+  progress?: number
+  canRetryItem?: boolean
+  retrying?: boolean
+  onRetryItem?: () => void
+}) {
+  const { t } = useTranslation(['plugin-pages', 'yuyu'])
+  const effectiveRef = liveItem?.ref ?? cell.ref
+  const state: PageBatchCell['state'] = liveItem
+    ? liveItem.state === 'pending'
+      ? 'queued'
+      : liveItem.state === 'downloading'
+        ? 'running'
+        : liveItem.state
+    : (cell.state ?? (effectiveRef ? 'ready' : 'waiting'))
+
+  if (effectiveRef && state === 'ready') {
     return (
       <div className="kpp-cell" data-state="ready">
-        <MediaThumb media={{ ref: cell.ref, width: cell.width, height: cell.height }} />
+        <MediaThumb
+          media={{
+            ref: effectiveRef,
+            width: liveItem?.width ?? cell.width,
+            height: liveItem?.height ?? cell.height,
+          }}
+        />
       </div>
     )
   }
   const label =
-    cell.label ??
-    (state === 'running' && progress !== undefined ? `${progress}%` : t(`cell.${state}`))
+    liveItem?.errorCode === 'download_domain_blocked'
+      ? t('yuyu:pluginJobs.card.failure.download_domain_blocked.title')
+      : (cell.label ??
+        (state === 'running' && progress !== undefined ? `${progress}%` : t(`cell.${state}`)))
   return (
     <div
       className="kpp-cell kpp-cell--placeholder"
@@ -99,22 +383,69 @@ function BatchCellView({ cell, progress }: { cell: PageBatchCell; progress?: num
         </span>
       )}
       {state !== 'running' && state !== 'queued' && (
-        <span className="kpp-cell__label">{label}</span>
+        <div className="kpp-cell__stack">
+          <span className="kpp-cell__label">{label}</span>
+          {canRetryItem && onRetryItem && (
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={retrying}
+              onClick={onRetryItem}
+              className="kpp-cell__retry"
+            >
+              {retrying && <Spinner className="size-3" />}
+              {t('yuyu:pluginJobs.card.actions.retryDownload')}
+            </Button>
+          )}
+        </div>
       )}
     </div>
   )
 }
 
+function splitActions(actions?: readonly PageButton[]) {
+  const safe: PageButton[] = []
+  const billed: PageButton[] = []
+  for (const button of actions ?? []) {
+    if (button.cost === 'maybe') billed.push(button)
+    else safe.push(button)
+  }
+  return { safe, billed }
+}
+
 export function BatchRow({ node }: { node: PageBatchRow }) {
-  const { t } = useTranslation('plugin-pages')
+  const { t } = useTranslation(['plugin-pages', 'yuyu'])
   const page = usePage()
   const now = useNow()
   const narrow = page.widthClass === 'narrow'
-  const active = ACTIVE_STATES.has(node.state)
+  const pluginId = page.surface.pluginId
+  const { managed, liveJob, loading, loadError } = useManagedJob(pluginId, node.job)
+  const [busyAction, setBusyAction] = useState<string | null>(null)
+
+  const state: PageJobState = liveJob?.state ?? node.state
+  const progress = liveJob?.progress ?? node.progress
+  const active = ACTIVE_STATES.has(state)
+  const showFailure = Boolean(
+    liveJob && (liveJob.failureCode || liveJob.state === 'unknown' || liveJob.state === 'partial'),
+  )
+  const { safe: safePluginActions, billed: billedPluginActions } = splitActions(node.actions)
+
+  const runHostAction = async (key: string, fn: () => Promise<void>) => {
+    if (busyAction !== null) return
+    setBusyAction(key)
+    try {
+      await fn()
+    } catch {
+      toast(t('yuyu:pluginJobs.card.actions.actionFailed'), undefined, { tone: 'warning' })
+    } finally {
+      setBusyAction(null)
+    }
+  }
+
   return (
     <article
       className="kpp-batch"
-      data-state={node.state}
+      data-state={state}
       data-narrow={narrow || undefined}
       data-kpp-focus={node.job}
     >
@@ -122,7 +453,10 @@ export function BatchRow({ node }: { node: PageBatchRow }) {
         <div className="kpp-batch__title-row">
           <p className="kpp-batch__prompt">{node.prompt}</p>
           <span className="kpp-batch__meta">
-            {[node.meta, node.time !== undefined ? longAgo(node.time, now) : null]
+            {[
+              node.meta ?? (liveJob ? `${liveJob.profileLabel} · ${liveJob.model}` : null),
+              node.time !== undefined ? longAgo(node.time, now) : null,
+            ]
               .filter(Boolean)
               .join(' · ')}
           </span>
@@ -138,65 +472,266 @@ export function BatchRow({ node }: { node: PageBatchRow }) {
           )}
         </div>
         <div className="kpp-batch__status">
-          <Badge variant={JOB_TONE[node.state]}>
+          <Badge variant={JOB_TONE[state]}>
             {active && <Spinner className="size-2.5" />}
-            {t(`job.${node.state}`)}
-            {node.state === 'running' && node.progress !== undefined ? ` ${node.progress}%` : ''}
+            {t(`job.${state}`)}
+            {state === 'running' && progress !== undefined ? ` ${progress}%` : ''}
           </Badge>
-          {node.reason && <span className="kpp-batch__reason">{node.reason}</span>}
-          {node.actions && node.actions.length > 0 && (
-            <span className="kpp-batch__actions">
-              {node.actions.map((button) => (
-                <JobAction key={button.action} button={button} job={node.job} />
-              ))}
-            </span>
-          )}
+          {!showFailure && node.reason && <span className="kpp-batch__reason">{node.reason}</span>}
+          <span className="kpp-batch__actions">
+            {liveJob && (
+              <HostJobControls
+                liveJob={liveJob}
+                pluginId={pluginId}
+                busyAction={busyAction}
+                onCancel={() =>
+                  void runHostAction('cancel', () => cancelPluginJob(pluginId, node.job))
+                }
+                onCheckStatus={() =>
+                  void runHostAction('check', () => checkPluginJobStatus(pluginId, node.job))
+                }
+                onRetryDownload={() =>
+                  void runHostAction('retryDownload', () =>
+                    retryPluginJobDownload(pluginId, node.job),
+                  )
+                }
+              />
+            )}
+            {safePluginActions.map((button) => (
+              <JobAction key={button.action} button={button} job={node.job} />
+            ))}
+            {billedPluginActions.length > 0 && (
+              <span
+                className="kpp-job-split"
+                data-separated={
+                  Boolean(hasVisibleHostControls(liveJob) || safePluginActions.length) || undefined
+                }
+              >
+                {billedPluginActions.map((button) => (
+                  <JobAction key={button.action} button={button} job={node.job} />
+                ))}
+              </span>
+            )}
+          </span>
         </div>
       </header>
-      {node.cells.length > 0 && (
-        <div className="kpp-batch__cells" data-count={node.cells.length}>
-          {node.cells.map((cell, i) => (
-            <BatchCellView key={cell.ref ?? i} cell={cell} progress={node.progress} />
-          ))}
+
+      {managed && loading && !liveJob && (
+        <div
+          className="kpp-job-skel"
+          aria-busy="true"
+          aria-label={t('yuyu:pluginJobs.card.loading')}
+        >
+          <Skeleton className="kpp-skel-line" />
+          <Skeleton className="kpp-skel-line" data-short="" />
         </div>
+      )}
+
+      {managed && loadError && !liveJob && (
+        <div className="kpp-job-load-err" role="alert">
+          <span>{t('yuyu:pluginJobs.card.loadError')}</span>
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => void loadPluginJob(pluginId, node.job, true)}
+          >
+            {t('yuyu:pluginJobs.card.retryLoad')}
+          </Button>
+        </div>
+      )}
+
+      {showFailure && liveJob && (
+        <JobFailureNotice
+          failureCode={liveJob.failureCode}
+          state={liveJob.state}
+          sent={liveJob.sent}
+          pluginId={pluginId}
+          profileLabel={liveJob.profileLabel}
+          model={liveJob.model}
+          busyAction={busyAction}
+          canCheckStatus={liveJob.canCheckStatus}
+          canRetryDownload={liveJob.canRetryDownload}
+          onCheckStatus={() =>
+            void runHostAction('check', () => checkPluginJobStatus(pluginId, node.job))
+          }
+          onRetryDownload={() =>
+            void runHostAction('retryDownload', () => retryPluginJobDownload(pluginId, node.job))
+          }
+        />
+      )}
+
+      {node.cells.length > 0 ? (
+        <div className="kpp-batch__cells" data-count={node.cells.length}>
+          {node.cells.map((cell, i) => {
+            const liveItem = liveJob?.items.find((item) => item.index === i)
+            const retryableError = liveJob?.errors.some(
+              (err) => err.index === i && err.retryableDownload,
+            )
+            return (
+              <BatchCellView
+                key={liveItem?.ref ?? cell.ref ?? i}
+                cell={cell}
+                liveItem={liveItem}
+                progress={progress}
+                canRetryItem={Boolean(retryableError && liveJob?.canRetryDownload)}
+                retrying={busyAction === `retryItem:${i}`}
+                onRetryItem={() =>
+                  void runHostAction(`retryItem:${i}`, () =>
+                    retryPluginJobDownload(pluginId, node.job, i),
+                  )
+                }
+              />
+            )
+          })}
+        </div>
+      ) : (
+        !active &&
+        !showFailure &&
+        !loading &&
+        !loadError && (
+          <div className="kpp-job-empty">
+            <span>{t('yuyu:pluginJobs.card.empty')}</span>
+          </div>
+        )
       )}
     </article>
   )
 }
 
 export function ProgressCard({ node }: { node: PageProgress }) {
-  const { t } = useTranslation('plugin-pages')
+  const { t } = useTranslation(['plugin-pages', 'yuyu'])
   const page = usePage()
-  const active = ACTIVE_STATES.has(node.state)
+  const pluginId = page.surface.pluginId
+  const { managed, liveJob, loading, loadError } = useManagedJob(pluginId, node.job)
+  const [busyAction, setBusyAction] = useState<string | null>(null)
+
+  const state: PageJobState = liveJob?.state ?? node.state
+  const progress = liveJob?.progress ?? node.progress
+  const active = ACTIVE_STATES.has(state)
+  const showFailure = Boolean(
+    liveJob && (liveJob.failureCode || liveJob.state === 'unknown' || liveJob.state === 'partial'),
+  )
+  const { safe: safePluginActions, billed: billedPluginActions } = splitActions(node.actions)
+
+  const runHostAction = async (key: string, fn: () => Promise<void>) => {
+    if (busyAction !== null) return
+    setBusyAction(key)
+    try {
+      await fn()
+    } catch {
+      toast(t('yuyu:pluginJobs.card.actions.actionFailed'), undefined, { tone: 'warning' })
+    } finally {
+      setBusyAction(null)
+    }
+  }
+
   return (
     <div
       className="kpp-progress"
-      data-state={node.state}
+      data-state={state}
       data-narrow={page.widthClass === 'narrow' || undefined}
       data-kpp-focus={node.job}
     >
       <div className="kpp-progress__top">
         <div className="kpp-progress__title">
-          {node.title && <b>{node.title}</b>}
-          <Badge variant={JOB_TONE[node.state]}>
+          {(node.title || liveJob?.profileLabel) && (
+            <b>{node.title ?? `${liveJob?.profileLabel} · ${liveJob?.model}`}</b>
+          )}
+          <Badge variant={JOB_TONE[state]}>
             {active && <Spinner className="size-2.5" />}
-            {t(`job.${node.state}`)}
+            {t(`job.${state}`)}
           </Badge>
         </div>
-        {node.reason && <p className="kpp-progress__reason">{node.reason}</p>}
+        {!showFailure && node.reason && <p className="kpp-progress__reason">{node.reason}</p>}
       </div>
+
+      {managed && loading && !liveJob && (
+        <div
+          className="kpp-job-skel"
+          aria-busy="true"
+          aria-label={t('yuyu:pluginJobs.card.loading')}
+        >
+          <Skeleton className="kpp-skel-line" />
+          <Skeleton className="kpp-skel-line" data-short="" />
+        </div>
+      )}
+
+      {managed && loadError && !liveJob && (
+        <div className="kpp-job-load-err" role="alert">
+          <span>{t('yuyu:pluginJobs.card.loadError')}</span>
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => void loadPluginJob(pluginId, node.job, true)}
+          >
+            {t('yuyu:pluginJobs.card.retryLoad')}
+          </Button>
+        </div>
+      )}
+
       {active && (
         <Progress
-          value={node.progress ?? null}
+          value={progress ?? null}
           className="kpp-progress__bar"
-          aria-label={t(`job.${node.state}`)}
+          aria-label={t(`job.${state}`)}
         />
       )}
-      {node.actions && node.actions.length > 0 && (
+
+      {showFailure && liveJob && (
+        <JobFailureNotice
+          failureCode={liveJob.failureCode}
+          state={liveJob.state}
+          sent={liveJob.sent}
+          pluginId={pluginId}
+          profileLabel={liveJob.profileLabel}
+          model={liveJob.model}
+          busyAction={busyAction}
+          canCheckStatus={liveJob.canCheckStatus}
+          canRetryDownload={liveJob.canRetryDownload}
+          onCheckStatus={() =>
+            void runHostAction('check', () => checkPluginJobStatus(pluginId, node.job))
+          }
+          onRetryDownload={() =>
+            void runHostAction('retryDownload', () => retryPluginJobDownload(pluginId, node.job))
+          }
+        />
+      )}
+
+      {(liveJob || (node.actions && node.actions.length > 0)) && (
         <div className="kpp-progress__actions">
-          {node.actions.map((button) => (
+          {liveJob && (
+            <HostJobControls
+              liveJob={liveJob}
+              pluginId={pluginId}
+              busyAction={busyAction}
+              onCancel={() =>
+                void runHostAction('cancel', () => cancelPluginJob(pluginId, node.job))
+              }
+              onCheckStatus={() =>
+                void runHostAction('check', () => checkPluginJobStatus(pluginId, node.job))
+              }
+              onRetryDownload={() =>
+                void runHostAction('retryDownload', () =>
+                  retryPluginJobDownload(pluginId, node.job),
+                )
+              }
+            />
+          )}
+          {safePluginActions.map((button) => (
             <JobAction key={button.action} button={button} job={node.job} />
           ))}
+          {billedPluginActions.length > 0 && (
+            <span
+              className="kpp-job-split"
+              data-separated={
+                Boolean(hasVisibleHostControls(liveJob) || safePluginActions.length) || undefined
+              }
+            >
+              {billedPluginActions.map((button) => (
+                <JobAction key={button.action} button={button} job={node.job} />
+              ))}
+            </span>
+          )}
         </div>
       )}
     </div>

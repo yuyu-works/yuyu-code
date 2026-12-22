@@ -51,11 +51,14 @@ export interface ReportDeps {
     parent: Record<string, unknown>
     settings: SettingsFile | null
     crashDir: string | null
+    sensitiveDumpWindows?: readonly { start: number; end: number | null }[]
     screenshot: string | null
   }): Promise<
     | { ok: true; file: string; files: ReportFileInfo[]; size: number }
     | { ok: false; reason: 'too_large' | 'failed'; message: string }
   >
+  /** Time windows when sensitive credentials or job requests ran, whose raw dumps stay excluded. */
+  sensitiveDumpWindows?(): Promise<readonly { start: number; end: number | null }[]>
   parent(): Record<string, unknown>
   settings(): SettingsFile
   /** Turns detailed records on until `until`, or off with null. */
@@ -117,11 +120,13 @@ export class Reports {
   /** The bundle for a device of the owner's: the zip itself, kept here for it to submit. */
   async forDevice(request: ReportRequest): Promise<DeviceReport> {
     await flushLog()
+    const sensitiveDumpWindows = (await this.deps.sensitiveDumpWindows?.().catch(() => [])) ?? []
     const built = await this.deps.build({
       request: { ...request, extras: request.extras.filter((extra) => extra !== 'screenshot') },
       parent: this.deps.parent(),
       settings: this.deps.settings(),
       crashDir: app.getPath('crashDumps'),
+      sensitiveDumpWindows,
       screenshot: null,
     })
     if (!built.ok) log.warn(`No problem report for a device: ${built.message}`)
@@ -277,11 +282,13 @@ export class Reports {
 
   private async build(request: ReportRequest, window: BrowserWindow | null) {
     await flushLog()
+    const sensitiveDumpWindows = (await this.deps.sensitiveDumpWindows?.().catch(() => [])) ?? []
     const result = await this.deps.build({
       request,
       parent: this.deps.parent(),
       settings: this.deps.settings(),
       crashDir: app.getPath('crashDumps'),
+      sensitiveDumpWindows,
       screenshot:
         window && request.extras.includes('screenshot')
           ? (this.shots.get(window.id)?.toPNG().toString('base64') ?? null)

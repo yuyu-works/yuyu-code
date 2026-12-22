@@ -4,6 +4,16 @@
 // Within version 1 calls are only added, never changed or removed.
 
 import type {
+  PluginJobCancelInput,
+  PluginJobCancelResult,
+  PluginJobChangedEvent,
+  PluginJobGetInput,
+  PluginJobListInput,
+  PluginJobListResult,
+  PluginJobRetryDownloadInput,
+  PluginJobSnapshot,
+  PluginJobSubmitInput,
+  PluginJobSubmitResult,
   PluginPageActionRequest,
   PluginPageActionResult,
   PluginPageClosedEvent,
@@ -971,6 +981,26 @@ export interface KettuCalls {
   'yuyu.profiles.manage': { args: [options: ProfileManageInput]; result: ProfilePending }
   /** Only a static, readable platform 2 secret. Null if missing, unavailable if locked. */
   'yuyu.settings.secret': { args: [options: ProfileSecretInput]; result: string | null }
+  /**
+   * Desktop trial (`yuyu.jobs@1`). Requires `yuyu.jobs.submit`, `yuyu.profiles.use`, and a live
+   * originating user action (plus `yuyu.library` when `collection` is set). Freezes the request
+   * and opens the host's dedicated cost confirmation card before sending any network traffic.
+   */
+  'yuyu.jobs.submit': { args: [options: PluginJobSubmitInput]; result: PluginJobSubmitResult }
+  /** Desktop trial (`yuyu.jobs@1`). Reads the latest host-authoritative snapshot of one job. */
+  'yuyu.jobs.get': { args: [options: PluginJobGetInput]; result: PluginJobSnapshot }
+  /** Desktop trial (`yuyu.jobs@1`). Lists this plugin's jobs, newest first. */
+  'yuyu.jobs.list': { args: [options?: PluginJobListInput]; result: PluginJobListResult }
+  /** Desktop trial (`yuyu.jobs@1`). Cancels a waiting, queued, or running job. */
+  'yuyu.jobs.cancel': { args: [options: PluginJobCancelInput]; result: PluginJobCancelResult }
+  /**
+   * Desktop trial (`yuyu.jobs@1`). Retries downloading a single failed output item from its
+   * cached approved URL without re-submitting the billed upstream POST request.
+   */
+  'yuyu.jobs.retryDownload': {
+    args: [options: PluginJobRetryDownloadInput]
+    result: PluginJobSubmitResult
+  }
 }
 
 export interface ProfileListInput {
@@ -1592,6 +1622,10 @@ export interface KettuEvents {
    * Needs `yuyu.pages`: a window closed or left a platform 2 page instance.
    */
   'yuyu.page.closed': PluginPageClosedEvent
+  /**
+   * Needs `yuyu.jobs.submit`: a managed job belonging to this plugin changed state.
+   */
+  'yuyu.job.changed': PluginJobChangedEvent
   /**
    * A hook that needs no permission: an action the manifest declares under `actions` was run from
    * Search. The first listener that returns decides what the window shows; one that returns

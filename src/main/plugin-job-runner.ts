@@ -1,0 +1,382 @@
+// Main-process coordinator for platform 2 managed plugin job execution.
+// Decrypts endpoint credentials one-shot inside SensitiveDumpGuard, dispatches direct public HTTPS
+// requests in an isolated request worker, parses untrusted responses in a separate zero-secret
+// parser worker, and verifies images sequentially via Step D's sandboxed media decoder.
+
+import { randomUUID } from 'node:crypto'
+import { mkdir, unlink } from 'node:fs/promises'
+import path from 'node:path'
+import { session, utilityProcess } from 'electron'
+import type { HostToMain, MainToHost } from '@shared/host-control'
+import type { PluginJobFailureCode } from '@shared/plugin-jobs'
+import type { ProcessedImage } from '@shared/plugin-media'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import type { ManagedDownloadResult, ManagedSendResult } from './plugin-job-network'
+import { parseJobResponseInWorker, verifyExtractedImageFile } from './plugin-job-parser'
+import requestWorkerPath from './plugin-job-request-worker?modulePath'
+import type { RequestWorkerMessage, RequestWorkerReply } from './plugin-job-request-worker'
+import { cancelPluginImage, parsePluginImage } from './plugin-media'
+import type { PluginProfiles } from './plugin-profiles'
+import type { SensitiveDumpGuard } from './sensitive-dumps'
+
+type ExecuteMsg = Extract<HostToMain, { type: 'host:plugin-job-execute' }>
+type PollMsg = Extract<HostToMain, { type: 'host:plugin-job-poll' }>
+type DownloadMsg = Extract<HostToMain, { type: 'host:plugin-job-download' }>
+type ExecuteResult = Extract<MainToHost, { type: 'plugin-job-execute-result' }>['result']
+type DownloadResult = Extract<MainToHost, { type: 'plugin-job-download-result' }>['result']
+
+export interface PluginJobRunnerDeps {
+  profiles: PluginProfiles
+  sensitiveDumps: SensitiveDumpGuard
+  proxyEnv(): Record<string, string>
+}
+
+async function resolveSystemProxyForUrl(rawUrl: string): Promise<string | null> {
+  try {
+    return (await session.defaultSession.resolveProxy(rawUrl)) || null
+  } catch {
+    return null
+  }
+}
+
+function runRequestWorker<T extends ManagedSendResult | ManagedDownloadResult>(
+  message: RequestWorkerMessage,
+  kind: 'send' | 'download',
+  timeoutMs: number,
+  signal: AbortSignal,
+): Promise<T> {
+  return new Promise((resolve) => {
+    let settled = false
+    let sent = false
+    const child = utilityProcess.fork(requestWorkerPath, [], {
+      serviceName: `${PRODUCT_NAME} Plugin Request`,
+      execArgv: ['--max-old-space-size=128'],
+      env: {},
+    })
+
+    const finish = (result: T) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      signal.removeEventListener('abort', onAbort)
+      try {
+        child.kill()
+      } catch {
+        // Worker already exited.
+      }
+      resolve(result)
+    }
+
+    const onAbort = () => {
+      try {
+        child.postMessage({ type: 'abort' } satisfies RequestWorkerMessage)
+      } catch {
+        // Worker port already closed.
+      }
+      finish(
+        (kind === 'send'
+          ? { ok: false, failureCode: 'cancelled', sent }
+          : { ok: false, failureCode: 'cancelled' }) as T,
+      )
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+
+    const timer = setTimeout(() => {
+      finish(
+        (kind === 'send'
+          ? { ok: false, failureCode: 'timeout', sent }
+          : { ok: false, failureCode: 'timeout' }) as T,
+      )
+    }, timeoutMs + 5_000)
+    timer.unref?.()
+
+    child.on('message', (data) => {
+      const reply = data as RequestWorkerReply
+      if (!reply || typeof reply !== 'object') return
+      if (reply.type === 'sent') {
+        sent = true
+        return
+      }
+      if (kind === 'send' && reply.type === 'send-result') {
+        finish(reply.result as T)
+        return
+      }
+      if (kind === 'download' && reply.type === 'download-result') {
+        finish(reply.result as T)
+      }
+    })
+
+    child.once('exit', () => {
+      finish(
+        (kind === 'send'
+          ? { ok: false, failureCode: 'connection_failed', sent }
+          : { ok: false, failureCode: 'connection_failed' }) as T,
+      )
+    })
+
+    child.postMessage(message)
+  })
+}
+
+export class PluginJobRunner {
+  private readonly active = new Map<string, AbortController>()
+
+  constructor(private readonly deps: PluginJobRunnerDeps) {}
+
+  prepare(msg: Extract<HostToMain, { type: 'host:plugin-job-prepare' }>) {
+    return this.deps.profiles.inspectForJob(
+      msg.pluginId,
+      msg.profileId,
+      msg.revision,
+      msg.operation,
+    )
+  }
+
+  abort(callId: string): void {
+    const controller = this.active.get(callId)
+    if (controller) {
+      this.active.delete(callId)
+      controller.abort()
+    }
+  }
+
+  async execute(msg: ExecuteMsg): Promise<ExecuteResult> {
+    const controller = new AbortController()
+    this.active.set(msg.callId, controller)
+    const responseFile = path.join(msg.outputDir, `response-${randomUUID()}.bin`)
+    try {
+      await mkdir(msg.outputDir, { recursive: true })
+      const redeemer = await this.deps.profiles.approve(
+        msg.pluginId,
+        msg.profileId,
+        msg.revision,
+        msg.operation,
+        msg.target,
+      )
+      const proxyEnv = this.deps.proxyEnv()
+      const systemProxy = await resolveSystemProxyForUrl(msg.target)
+
+      const sendBox: { value: ManagedSendResult } = {
+        value: { ok: false, failureCode: 'unavailable', sent: false },
+      }
+      await redeemer(async (target, auth, secret) => {
+        sendBox.value = await runRequestWorker<ManagedSendResult>(
+          {
+            type: 'send',
+            params: {
+              target,
+              auth,
+              secret,
+              bodySpec: msg.bodySpec,
+              inputs: msg.inputFiles,
+              responseFile,
+              timeoutMs: msg.timeoutMs,
+            },
+            proxyEnv,
+            systemProxy,
+          },
+          'send',
+          msg.timeoutMs,
+          controller.signal,
+        )
+      })
+
+      const finalSend = sendBox.value
+      if (!finalSend.ok) {
+        return {
+          ok: false,
+          sent: finalSend.sent,
+          failureCode: finalSend.failureCode,
+        }
+      }
+
+      return await this.parseAndVerifyResponse({
+        responseFile,
+        contentEncoding: finalSend.contentEncoding,
+        resultSpec: msg.resultSpec,
+        pollSpec: msg.pollSpec,
+        outputDir: msg.outputDir,
+        signal: controller.signal,
+      })
+    } catch {
+      return { ok: false, sent: false, failureCode: 'unavailable' }
+    } finally {
+      this.active.delete(msg.callId)
+      await unlink(responseFile).catch(() => {})
+    }
+  }
+
+  async poll(msg: PollMsg): Promise<ExecuteResult> {
+    const controller = new AbortController()
+    this.active.set(msg.callId, controller)
+    const responseFile = path.join(msg.outputDir, `poll-${randomUUID()}.bin`)
+    try {
+      await mkdir(msg.outputDir, { recursive: true })
+      const redeemer = await this.deps.profiles.approvePoll(
+        msg.pluginId,
+        msg.profileId,
+        msg.revision,
+        msg.operation,
+        msg.serverJobId,
+      )
+      const proxyEnv = this.deps.proxyEnv()
+
+      const pollBox: { value: ManagedSendResult } = {
+        value: { ok: false, failureCode: 'unavailable', sent: false },
+      }
+      await redeemer(async (pollTarget, auth, secret) => {
+        const systemProxy = await resolveSystemProxyForUrl(pollTarget)
+        pollBox.value = await runRequestWorker<ManagedSendResult>(
+          {
+            type: 'poll',
+            params: {
+              target: pollTarget,
+              auth,
+              secret,
+              responseFile,
+              timeoutMs: msg.timeoutMs,
+            },
+            proxyEnv,
+            systemProxy,
+          },
+          'send',
+          msg.timeoutMs,
+          controller.signal,
+        )
+      })
+
+      const finalPoll = pollBox.value
+      if (!finalPoll.ok) {
+        return { ok: false, sent: true, failureCode: finalPoll.failureCode }
+      }
+
+      return await this.parseAndVerifyResponse({
+        responseFile,
+        contentEncoding: finalPoll.contentEncoding,
+        resultSpec: msg.resultSpec,
+        outputDir: msg.outputDir,
+        signal: controller.signal,
+      })
+    } catch {
+      return { ok: false, sent: true, failureCode: 'unavailable' }
+    } finally {
+      this.active.delete(msg.callId)
+      await unlink(responseFile).catch(() => {})
+    }
+  }
+
+  async download(msg: DownloadMsg): Promise<DownloadResult> {
+    const controller = new AbortController()
+    this.active.set(msg.callId, controller)
+    const rawFile = path.join(msg.outputDir, `dl-${msg.index}-${randomUUID()}.bin`)
+    try {
+      await mkdir(msg.outputDir, { recursive: true })
+      const proxyEnv = this.deps.proxyEnv()
+      const systemProxy = await resolveSystemProxyForUrl(msg.url)
+      const dlResult = await this.deps.sensitiveDumps.withWindow(() =>
+        runRequestWorker<ManagedDownloadResult>(
+          {
+            type: 'download',
+            params: {
+              url: msg.url,
+              downloadDomains: msg.downloadDomains,
+              outputFile: rawFile,
+              timeoutMs: msg.timeoutMs,
+            },
+            proxyEnv,
+            systemProxy,
+          },
+          'download',
+          msg.timeoutMs,
+          controller.signal,
+        ),
+      )
+      if (!dlResult.ok) {
+        return { ok: false, errorCode: dlResult.failureCode }
+      }
+      const verified = await this.decodeImageFile(rawFile, controller.signal)
+      if (!verified.ok) return { ok: false, errorCode: verified.errorCode }
+      return { ok: true, image: verified.image }
+    } catch {
+      return { ok: false, errorCode: 'connection_failed' }
+    } finally {
+      this.active.delete(msg.callId)
+      await unlink(rawFile).catch(() => {})
+    }
+  }
+
+  private async parseAndVerifyResponse(params: {
+    responseFile: string
+    contentEncoding: string
+    resultSpec: ExecuteMsg['resultSpec']
+    pollSpec?: ExecuteMsg['pollSpec']
+    outputDir: string
+    signal: AbortSignal
+  }): Promise<ExecuteResult> {
+    const parsed = await parseJobResponseInWorker(
+      {
+        responseFile: params.responseFile,
+        contentEncoding: params.contentEncoding,
+        resultSpec: params.resultSpec,
+        pollIdField: params.pollSpec?.idField,
+        statusField: params.pollSpec?.statusField,
+        outputDir: params.outputDir,
+      },
+      params.signal,
+    )
+    if (!parsed.ok) {
+      return { ok: false, sent: true, failureCode: parsed.errorCode ?? 'parse_failed' }
+    }
+
+    let pollStatus: 'pending' | 'done' | 'failed' | undefined
+    if (params.pollSpec && parsed.pollStatus) {
+      if (params.pollSpec.failedValues?.includes(parsed.pollStatus)) pollStatus = 'failed'
+      else if (params.pollSpec.doneValues?.includes(parsed.pollStatus)) pollStatus = 'done'
+      else pollStatus = 'pending'
+    }
+
+    const outputs: NonNullable<ExecuteResult['outputs']> = []
+    for (const item of parsed.items) {
+      if (params.signal.aborted) {
+        return { ok: false, sent: true, failureCode: 'cancelled' }
+      }
+      if (item.kind === 'binary' && item.filePath) {
+        const verified = await this.decodeImageFile(item.filePath, params.signal)
+        if (verified.ok) {
+          outputs.push({ index: item.index, kind: 'image', image: verified.image })
+        } else {
+          outputs.push({ index: item.index, kind: 'error', errorCode: verified.errorCode })
+        }
+      } else if (item.kind === 'url' && item.url) {
+        outputs.push({ index: item.index, kind: 'url', url: item.url })
+      } else {
+        outputs.push({
+          index: item.index,
+          kind: 'error',
+          errorCode: item.errorCode ?? 'parse_failed',
+        })
+      }
+    }
+
+    return {
+      ok: true,
+      sent: true,
+      ...(parsed.pollId ? { serverJobId: parsed.pollId } : {}),
+      ...(pollStatus ? { pollStatus } : {}),
+      outputs,
+    }
+  }
+
+  private decodeImageFile(
+    filePath: string,
+    signal: AbortSignal,
+  ): Promise<{ ok: true; image: ProcessedImage } | { ok: false; errorCode: PluginJobFailureCode }> {
+    return verifyExtractedImageFile(filePath, (bytes) => {
+      if (signal.aborted) return Promise.resolve(null)
+      const id = randomUUID()
+      const onAbort = () => cancelPluginImage(id)
+      signal.addEventListener('abort', onAbort, { once: true })
+      return parsePluginImage(id, bytes).finally(() => signal.removeEventListener('abort', onAbort))
+    })
+  }
+}

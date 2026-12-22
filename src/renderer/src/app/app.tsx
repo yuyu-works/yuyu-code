@@ -63,6 +63,7 @@ import { useGitStore } from '@renderer/stores/git'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { usePluginProjectAddsStore } from '@renderer/stores/plugin-project-adds'
 import { usePluginPermissions } from '@renderer/stores/plugin-permissions'
+import { usePluginJobs } from '@renderer/stores/plugin-jobs'
 import { openPluginProfiles, usePluginProfiles } from '@renderer/stores/plugin-profiles'
 import { useReportStore } from '@renderer/stores/report'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
@@ -191,6 +192,11 @@ const PluginPermissionDialog = lazy(() =>
     default: m.PluginPermissionDialog,
   })),
 )
+const PluginJobConsentDialog = lazy(() =>
+  import('@renderer/features/plugin-pages/plugin-job-consent-dialog').then((m) => ({
+    default: m.PluginJobConsentDialog,
+  })),
+)
 const PluginProfilesDialog = lazy(() => import('@renderer/features/marketplace/plugin-profiles'))
 
 /** Latches true once active so lazy dialogs stay mounted through their close transitions. */
@@ -264,6 +270,7 @@ export function App() {
     usePluginProjectAddsStore((s) => s.asks.length > 0),
   )
   const pluginPermissionPending = usePluginPermissions((s) => s.pending.length > 0)
+  const pluginJobConsentPending = usePluginJobs((s) => s.consents.length > 0)
   const profilePrompt = usePluginProfiles((s) => s.prompt)
   useEffect(() => {
     if (!isWeb) return window.kettu.pluginProfiles?.onManage(openPluginProfiles)
@@ -379,6 +386,11 @@ export function App() {
         {!isWeb && pluginPermissionPending && (
           <Suspense fallback={null}>
             <PluginPermissionDialog />
+          </Suspense>
+        )}
+        {!isWeb && pluginJobConsentPending && (
+          <Suspense fallback={null}>
+            <PluginJobConsentDialog />
           </Suspense>
         )}
         {!isWeb && profilePrompt && (

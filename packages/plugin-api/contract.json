@@ -33,6 +33,13 @@
       "platform": 2,
       "type": "PlatformProfile",
       "host": "desktop"
+    },
+    "yuyu.jobs@1": {
+      "since": "unreleased",
+      "stability": "trial",
+      "platform": 2,
+      "type": "PluginJobSnapshot",
+      "host": "desktop"
     }
   },
   "components": {
@@ -269,6 +276,16 @@
       "scope": "installation",
       "require": { "access": "read" },
       "limit": "settings.secretBytes"
+    },
+    "yuyu.jobs.submit": {
+      "since": "unreleased",
+      "stability": "trial",
+      "allOf": ["yuyu.profiles.use"],
+      "when": {
+        "collection": ["yuyu.library"]
+      },
+      "confirmation": "perRequest",
+      "scope": "originatingAction"
     }
   },
   "permissions": {
@@ -638,6 +655,41 @@
       "permission": null,
       "args": "ProfileSecretInput",
       "result": "string | null"
+    },
+    "yuyu.jobs.submit": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "yuyu.jobs.submit",
+      "args": "PluginJobSubmitInput",
+      "result": "PluginJobSubmitResult"
+    },
+    "yuyu.jobs.get": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "yuyu.jobs.submit",
+      "args": "PluginJobGetInput",
+      "result": "PluginJobSnapshot"
+    },
+    "yuyu.jobs.list": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "yuyu.jobs.submit",
+      "args": "PluginJobListInput",
+      "result": "PluginJobListResult"
+    },
+    "yuyu.jobs.cancel": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "yuyu.jobs.submit",
+      "args": "PluginJobCancelInput",
+      "result": "PluginJobCancelResult"
+    },
+    "yuyu.jobs.retryDownload": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "yuyu.jobs.submit",
+      "args": "PluginJobRetryDownloadInput",
+      "result": "PluginJobSubmitResult"
     }
   },
   "events": {
@@ -865,6 +917,11 @@
       "since": "unreleased",
       "stability": "trial",
       "permission": "yuyu.pages"
+    },
+    "yuyu.job.changed": {
+      "since": "unreleased",
+      "stability": "trial",
+      "permission": "yuyu.jobs.submit"
     }
   },
   "fields": {
@@ -1202,6 +1259,10 @@
         "stability": "trial"
       },
       "result": {
+        "since": "unreleased",
+        "stability": "trial"
+      },
+      "poll": {
         "since": "unreleased",
         "stability": "trial"
       }
@@ -1660,6 +1721,21 @@
       "stopped": "unreleased",
       "missing": "unreleased",
       "unknown": "unreleased"
+    },
+    "job.failureCode": {
+      "address_restricted": "unreleased",
+      "download_domain_blocked": "unreleased",
+      "connection_failed": "unreleased",
+      "timeout": "unreleased",
+      "too_large": "unreleased",
+      "service_error": "unreleased",
+      "parse_failed": "unreleased",
+      "quota_exceeded": "unreleased",
+      "cancelled": "unreleased",
+      "declined": "unreleased",
+      "expired": "unreleased",
+      "revoked": "unreleased",
+      "unavailable": "unreleased"
     }
   },
   "limits": {
@@ -1950,6 +2026,34 @@
         "headerActions": 3,
         "invalidatesPerSecond": 2,
         "history": 4
+      }
+    },
+    "jobs": {
+      "since": "unreleased",
+      "stability": "trial",
+      "values": {
+        "runningPerPlugin": 2,
+        "queuedPerPlugin": 8,
+        "runningPerHost": 4,
+        "consentPerPlugin": 1,
+        "consentsPerTenMinutes": 10,
+        "consentTimeoutMs": 90000,
+        "consentArmMs": 500,
+        "approvedToSubmitMs": 300000,
+        "networkTimeoutMs": 300000,
+        "jobTimeoutMs": 900000,
+        "maxRequestBytes": 100663296,
+        "maxResponseBytes": 100663296,
+        "maxOutputs": 4,
+        "maxOutputFileBytes": 20971520,
+        "maxOutputTotalBytes": 67108864,
+        "maxUrlChars": 4096,
+        "listMax": 50,
+        "listDefault": 20,
+        "tempResultMs": 900000,
+        "pluginLibraryBytes": 1073741824,
+        "pluginLibraryItems": 2000,
+        "hostLibraryBytes": 4294967296
       }
     }
   },

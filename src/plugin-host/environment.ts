@@ -53,7 +53,7 @@ export const DEFAULT_LIMITS: EnvironmentLimits = {
 export interface EnvironmentOptions {
   engine: Engine
   /** Answers a host function the script calls; a rejection reaches the script as an error. */
-  callHost(name: string, args: unknown[]): unknown
+  callHost(name: string, args: unknown[], invocation?: string): unknown
   log(level: LogLevel, text: string, source?: PluginLogSource): void
   /** The script passed a limit; the environment is already disposed. */
   onCrash(reason: PluginCrashReason): void
@@ -280,6 +280,8 @@ export class PluginEnvironment {
   private interrupted = false
   private outOfMemory = false
   private disposed = false
+  /** Host-side opaque invocation id active only for the current synchronous/microtask turn. */
+  private activeInvocation: string | undefined = undefined
 
   private constructor(
     private readonly options: EnvironmentOptions,
@@ -352,8 +354,15 @@ export class PluginEnvironment {
     name: string,
     payload: unknown,
     deadline: PluginDeadline = 'before-send',
+    invocation?: string,
   ): Promise<PluginHookReply> {
-    return this.request('hook', name, payload ?? null, deadline) as Promise<PluginHookReply>
+    return this.request(
+      'hook',
+      name,
+      payload ?? null,
+      deadline,
+      invocation,
+    ) as Promise<PluginHookReply>
   }
 
   private request(
@@ -361,6 +370,7 @@ export class PluginEnvironment {
     name: string,
     value: unknown,
     deadline: PluginDeadline,
+    invocation?: string,
   ): Promise<unknown> {
     if (this.disposed) return Promise.reject(failure('crashed', 'The plugin has stopped'))
     // `sync.*` 同步后端钩子需支持传输最大 2 MiB 的密文 Base64 载荷，其他调用保持默认 1 MiB 限制。
@@ -388,12 +398,11 @@ export class PluginEnvironment {
         reject(failure('timeout', `The plugin did not answer within ${answerMs} ms`))
       }, answerMs)
       this.calls.set(id, { resolve, reject, timer, maxChars })
-      const failed = this.dispatch(quick ? this.limits.beforeSendMs : this.limits.callMs, [
-        kind,
-        id,
-        name,
-        text,
-      ])
+      const failed = this.dispatch(
+        quick ? this.limits.beforeSendMs : this.limits.callMs,
+        [kind, id, name, text],
+        invocation,
+      )
       if (failed !== null) this.finish(id)?.reject(failure('failed', failed))
     })
   }
@@ -442,17 +451,21 @@ export class PluginEnvironment {
     return text
   }
 
-  private dispatch(limitMs: number, args: (string | number)[]): string | null {
-    return this.enter(limitMs, () => {
-      const handles = args.map((arg) =>
-        typeof arg === 'string' ? this.vm.newString(arg) : this.vm.newNumber(arg),
-      )
-      try {
-        return this.vm.callFunction(this.entry, this.vm.undefined, ...handles)
-      } finally {
-        for (const handle of handles) handle.dispose()
-      }
-    })
+  private dispatch(limitMs: number, args: (string | number)[], invocation?: string): string | null {
+    return this.enter(
+      limitMs,
+      () => {
+        const handles = args.map((arg) =>
+          typeof arg === 'string' ? this.vm.newString(arg) : this.vm.newNumber(arg),
+        )
+        try {
+          return this.vm.callFunction(this.entry, this.vm.undefined, ...handles)
+        } finally {
+          for (const handle of handles) handle.dispose()
+        }
+      },
+      invocation,
+    )
   }
 
   /**
@@ -462,11 +475,14 @@ export class PluginEnvironment {
   private enter(
     limitMs: number,
     run: () => ReturnType<QuickJSContext['callFunction']>,
+    invocation?: string,
   ): string | null {
     if (this.disposed) return 'The plugin has stopped'
     let failed: string | null = null
     this.interrupted = false
     this.deadline = performance.now() + limitMs
+    const prevInvocation = this.activeInvocation
+    this.activeInvocation = invocation
     try {
       const result = run()
       if (result.error) failed = this.thrown(result.error)
@@ -480,6 +496,7 @@ export class PluginEnvironment {
       this.outOfMemory = true
       failed = errorText(error)
     } finally {
+      this.activeInvocation = prevInvocation
       this.deadline = Infinity
     }
     if (this.interrupted) {
@@ -540,14 +557,19 @@ export class PluginEnvironment {
       return refusal(new PluginCallError('invalid_params', 'The arguments must be a list'))
     }
     this.hostCalls++
+    const capturedInvocation = this.activeInvocation
     const answer = (ok: boolean, text: string): void => {
       this.hostCalls--
       if (this.disposed) return
-      const failed = this.dispatch(this.limits.callMs, ['result', id, ok ? 1 : 0, text])
+      const failed = this.dispatch(
+        this.limits.callMs,
+        ['result', id, ok ? 1 : 0, text],
+        capturedInvocation,
+      )
       if (failed !== null) this.options.log('error', failed, 'host')
     }
     Promise.resolve()
-      .then(() => this.options.callHost(name, args))
+      .then(() => this.options.callHost(name, args, capturedInvocation))
       .then((value) => this.encode(value ?? null))
       .then(
         (text) => answer(true, text),

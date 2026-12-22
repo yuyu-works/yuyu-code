@@ -20,6 +20,7 @@ import { PLUGIN_BOT_CHANNEL_EVENTS, PLUGIN_WS_EVENTS } from '@shared/plugin-bot-
 import { PLUGIN_REMOTE_MESSAGE_EVENT } from '@shared/plugin-remote'
 import { PLUGIN_SYNC_EVENTS } from '@shared/plugin-sync'
 import { PLUGIN_MEMORY_EVENTS } from '@shared/plugin-memory'
+import { PLUGIN_JOB_EVENTS } from '@shared/plugin-jobs'
 import { PLUGIN_PAGE_EVENTS } from '@shared/plugin-pages'
 import { PLUGIN_REF_EVENTS } from '@shared/plugin-refs'
 import { PLUGIN_CHANNEL_EVENT } from '@shared/plugin-channels'
@@ -898,7 +899,9 @@ describe('platform profile access from QuickJS', () => {
       capabilities: expect.arrayContaining(['yuyu.profiles@1']),
     })
     const { ask } = await script([permission], false)
-    expect(await ask('yuyu.api.info')).toMatchObject({ capabilities: ['yuyu.manifest@1'] })
+    expect(await ask('yuyu.api.info')).toMatchObject({
+      capabilities: ['yuyu.manifest@1', 'yuyu.pages@1'],
+    })
     expect(await ask(list, {})).toEqual({ error: 'unavailable' })
     expect(await ask(read, { key: 'token' })).toEqual({ error: 'unavailable' })
   })
@@ -1301,6 +1304,7 @@ describe('the sample plugin and the published types', () => {
         ...PLUGIN_EVENTS,
         ...PLUGIN_VIEW_EVENTS,
         ...PLUGIN_PAGE_EVENTS,
+        ...PLUGIN_JOB_EVENTS,
         ...PLUGIN_REF_EVENTS,
         PLUGIN_CHANNEL_EVENT,
         ...Object.values(PLUGIN_BOT_CHANNEL_EVENTS),

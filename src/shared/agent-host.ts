@@ -265,6 +265,7 @@ import type {
   PluginPageActionReply,
   PluginPageReply,
 } from './plugin-pages'
+import type { PluginJobCardView, PluginJobConsentAsk, PluginJobOutcome } from './plugin-jobs'
 import type {
   InstalledYuyuPlugin,
   PluginLogEntry,
@@ -2935,6 +2936,7 @@ export interface HostContract {
       instance: string
       revision: number
       action: string
+      actionId?: string
       values?: Record<string, unknown>
       item?: string
     }
@@ -2946,6 +2948,30 @@ export interface HostContract {
   'plugins.pageMedia': {
     params: { pluginId: string; instance: string; ref: string }
     result: { dataUrl: string } | null
+  }
+  // Pending dedicated cost confirmation cards for managed plugin jobs on this host.
+  'plugins.pendingJobConsents': { params: void; result: { asks: PluginJobConsentAsk[] } }
+  // Answers a dedicated plugin job cost confirmation card; local user windows only.
+  'plugins.answerJobConsent': {
+    params: { job: string; token: string; allow: boolean; revealConfirmed?: boolean }
+    result: { outcome: 'accepted' | 'declined' | 'expired' | 'stale' }
+  }
+  // Host-owned managed job status card snapshot for Progress and BatchRow components.
+  'plugins.jobGet': {
+    params: { pluginId: string; job: string }
+    result: { job: PluginJobCardView | null }
+  }
+  'plugins.jobCancel': {
+    params: { pluginId: string; job: string }
+    result: { job: PluginJobCardView | null }
+  }
+  'plugins.jobRetryDownload': {
+    params: { pluginId: string; job: string; index?: number }
+    result: { job: PluginJobCardView | null }
+  }
+  'plugins.jobCheckStatus': {
+    params: { pluginId: string; job: string }
+    result: { job: PluginJobCardView | null }
   }
   // What the plugins that are on declare for the composer's `@` menu and for links in replies.
   'plugins.refs': { params: void; result: { plugins: PluginRefSource[] } }
@@ -5025,6 +5051,12 @@ export const HOST_METHODS = [
   'plugins.pageAction',
   'plugins.pageClose',
   'plugins.pageMedia',
+  'plugins.pendingJobConsents',
+  'plugins.answerJobConsent',
+  'plugins.jobGet',
+  'plugins.jobCancel',
+  'plugins.jobRetryDownload',
+  'plugins.jobCheckStatus',
   'plugins.refs',
   'plugins.mentionSearch',
   'plugins.linkCard',
@@ -5381,6 +5413,9 @@ export type HostEvent =
   | { type: 'plugins.changed' } // an installed plugin changed; a page showing them reads again
   // To the windows showing a plugin's page: its script asked them to read it again.
   | { type: 'plugins.pageInvalidated'; pluginId: string; page: string }
+  | { type: 'plugins.jobConsentAsked'; ask: PluginJobConsentAsk }
+  | { type: 'plugins.jobConsentSettled'; job: string; outcome: PluginJobOutcome }
+  | { type: 'plugins.jobChanged'; pluginId: string; job: PluginJobCardView }
   | { type: 'plugins.permissionAsked'; ask: PluginPermissionAsk }
   | { type: 'plugins.permissionSettled'; requestId: string }
   | { type: 'plugins.projectAddAsked'; ask: PluginProjectAddAsk }

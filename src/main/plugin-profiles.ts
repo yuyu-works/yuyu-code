@@ -16,6 +16,7 @@ import {
   type Endpoint,
   type StorageOptions,
 } from './profile-storage'
+import type { SensitiveDumpGuard } from './sensitive-dumps'
 
 type Send = (target: string, auth: PlatformProfile['auth'], value: string) => void | Promise<void>
 type Active = () => boolean
@@ -168,7 +169,10 @@ export class PluginProfiles {
   private readonly declarations = new WeakMap<ProfileOwner, string>()
   private tail = Promise.resolve()
   constructor(
-    private readonly options: StorageOptions & { prompt(event: ProfilePrompt): boolean },
+    private readonly options: StorageOptions & {
+      prompt(event: ProfilePrompt): boolean
+      sensitiveDumps?: SensitiveDumpGuard
+    },
   ) {}
 
   activate(owners: ProfileOwner[]) {
@@ -286,6 +290,56 @@ export class PluginProfiles {
     })
   }
 
+  /**
+   * Main-process only: inspects an enabled profile for a job submission and returns the resolved
+   * endpoint target and binding digest without decrypting any credential.
+   */
+  async inspectForJob(
+    pluginId: string,
+    id: string,
+    revision: number,
+    operation: string,
+  ): Promise<
+    | {
+        ok: true
+        profileLabel: string
+        model: string
+        target: string
+        auth: PlatformProfile['auth']
+        templateId: string
+        downloadDomains: string[]
+        bindingDigest: string
+      }
+    | { ok: false; code: 'address_restricted' | 'unavailable' }
+  > {
+    try {
+      return await this.run(pluginId, async (s) => {
+        const row = s.data.rows.find((r) => r.id === id)
+        const t = s.owner.templates.find((item) => item.id === row?.template)
+        if (!row?.enabled || !row.sealed || row.revision !== revision || !t) {
+          return { ok: false as const, code: 'unavailable' as const }
+        }
+        const index = t.operations.findIndex((op) => op.id === operation)
+        if (index < 0) return { ok: false as const, code: 'unavailable' as const }
+        const targets = profileTargets(t, row.address, row.model)
+        const target = targets?.[index]
+        if (!target) return { ok: false as const, code: 'address_restricted' as const }
+        return {
+          ok: true as const,
+          profileLabel: row.label,
+          model: row.model,
+          target,
+          auth: t.auth,
+          templateId: t.id,
+          downloadDomains: [...t.downloadDomains],
+          bindingDigest: s.binding(row),
+        }
+      })
+    } catch {
+      return { ok: false, code: 'unavailable' }
+    }
+  }
+
   // Only trusted main-process code can turn a confirmed job into a one-shot sender.
   // There is deliberately no IPC method for creating or redeeming this closure.
   approve(pluginId: string, id: string, revision: number, operation: string, target: string) {
@@ -303,16 +357,81 @@ export class PluginProfiles {
       return async (send: Send): Promise<void> => {
         if (used) unavailable()
         used = true
-        await this.run(
-          pluginId,
-          async (s) => {
-            const { row, auth, sealed } = check(s)
-            const value = await s.open(s.binding(row), sealed)
-            if (!s.active()) unavailable()
-            await send(target, auth, value)
-          },
-          snapshot.active,
-        )
+        const openAndSend = async () => {
+          await this.run(
+            pluginId,
+            async (s) => {
+              const { row, auth, sealed } = check(s)
+              const value = await s.open(s.binding(row), sealed)
+              if (!s.active()) unavailable()
+              await send(target, auth, value)
+            },
+            snapshot.active,
+          )
+        }
+        if (this.options.sensitiveDumps) {
+          await this.options.sensitiveDumps.withWindow(openAndSend)
+        } else {
+          await openAndSend()
+        }
+      }
+    })
+  }
+
+  /**
+   * Main-process only: authorizes a read-only GET poll on an operation's declared poll path with
+   * a validated single-segment `{jobId}` under the profile's approved root URL.
+   */
+  approvePoll(
+    pluginId: string,
+    id: string,
+    revision: number,
+    operation: string,
+    serverJobId: string,
+  ) {
+    if (!/^[A-Za-z0-9._-]{1,128}$/.test(serverJobId)) unavailable()
+    const check = (s: ProfileStorage) => {
+      const row = s.data.rows.find((r) => r.id === id)
+      const t = s.owner.templates.find((item) => item.id === row?.template)
+      if (!row?.enabled || !row.sealed || row.revision !== revision || !t) unavailable()
+      const op = t.operations.find((item) => item.id === operation)
+      if (!op?.poll || !profileTargets(t, row.address, row.model)) unavailable()
+      const root = new URL(row.address.endsWith('/') ? row.address : row.address + '/')
+      const pollUrl = new URL(op.poll.path.replaceAll('{jobId}', serverJobId), root)
+      if (
+        pollUrl.origin !== root.origin ||
+        !pollUrl.pathname.startsWith(root.pathname) ||
+        pollUrl.search ||
+        pollUrl.hash
+      ) {
+        unavailable()
+      }
+      return { row, sealed: row.sealed, auth: t.auth, pollTarget: pollUrl.href }
+    }
+    return this.run(pluginId, async (snapshot) => {
+      const first = check(snapshot)
+      let used = false
+      return async (send: Send): Promise<void> => {
+        if (used) unavailable()
+        used = true
+        const openAndSend = async () => {
+          await this.run(
+            pluginId,
+            async (s) => {
+              const { row, auth, sealed, pollTarget } = check(s)
+              if (pollTarget !== first.pollTarget) unavailable()
+              const value = await s.open(s.binding(row), sealed)
+              if (!s.active()) unavailable()
+              await send(pollTarget, auth, value)
+            },
+            snapshot.active,
+          )
+        }
+        if (this.options.sensitiveDumps) {
+          await this.options.sensitiveDumps.withWindow(openAndSend)
+        } else {
+          await openAndSend()
+        }
       }
     })
   }

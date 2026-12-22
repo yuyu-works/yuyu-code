@@ -270,6 +270,7 @@ const PERMISSION_TEXT = {
 const DESKTOP_PERMISSION_TEXT = {
   'yuyu.profiles.use': 'profilesUse',
   'yuyu.files.pick': 'filesPick',
+  'yuyu.jobs.submit': 'jobsSubmit',
 } as const satisfies Partial<Record<keyof typeof PLATFORM_PERMISSION_RISK, string>>
 
 type DesktopPermission = keyof typeof DESKTOP_PERMISSION_TEXT
