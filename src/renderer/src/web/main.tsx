@@ -3,6 +3,7 @@
 // through the relay. The renderer's modules read `window.kettu` as they load, so it is set before
 // any of them is imported.
 
+import './plain-http'
 import '@shared/url-parse-polyfill'
 import './web.css'
 
