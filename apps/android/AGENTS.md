@@ -10,7 +10,7 @@ Yuyu Code for Android is the native Kotlin + Jetpack Compose + Material 3 mobile
 - **Build & test**: See [docs/development.md](./docs/development.md) for setup, commands, offline demo mode, and release signing, and [docs/performance.md](./docs/performance.md) for macrobenchmarks and Baseline Profiles.
 - **Verification**: Run `./gradlew :yuyu-kit:test :app:testDebugUnitTest :app:assembleDebug :app:lintDebug` before submitting changes.
 - **Test scope**: Keep tests focused on core boundaries only: Noise/encryption, relay/direct transport, pairing/discovery, push, account OAuth/storage, protocol wire decoding/thread state, WebView/GenUI sandbox, diagnostic redaction, and security guards. Do not add unit tests for Compose UI layout, animations, haptics, icons, copy formatting, or cosmetic presentation helpers.
-- **Generated assets**: Icons (`tools/icons/generate.mjs`), agent marks (`tools/agent-marks/generate.mjs`), bilingual strings (`../../tools/yuyu/android-strings.mjs`), and Bot avatar names (`../../tools/yuyu/bot-figures.mjs`) generate Kotlin sources under `app/src/main/kotlin/com/anzhiyu/yuyucode/android/`. Re-run the generators rather than hand-editing generated tables.
+- **Generated assets**: Icons (`tools/icons/generate.mjs`), agent marks (`tools/agent-marks/generate.mjs`), bilingual strings (`../../tools/yuyu/android-strings.mjs`), and Bot avatar names (`../../tools/yuyu/bot-figures.mjs`) generate Kotlin sources under `app/src/main/kotlin/com/anzhiyu/yuyucode/android/`. The words for what a computer sends (`HostMessages.json`, from `../../tools/yuyu/host-messages.mjs`) are copied from the iPhone kit when `yuyu-kit` is built. Re-run the generators rather than hand-editing generated tables.
 
 ## Conventions
 

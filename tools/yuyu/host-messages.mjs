@@ -2,7 +2,8 @@
 // Writes the text of the host's message templates (src/shared/message-templates.ts) for the phone
 // apps, in English and Chinese, so that each says what a computer sends it in its own language. The
 // text is the desktop catalogs' with Yuyu Code's name in it, as the desktop loads them. It has a
-// file of its own in each app, apart from the string files that a sync with Kettu resets.
+// file of its own, apart from the string files that a sync with Kettu resets; Android's build
+// takes the iPhone's.
 //
 //   node tools/yuyu/host-messages.mjs          # write them
 //   node tools/yuyu/host-messages.mjs --check  # exit 1 while they differ from the desktop's

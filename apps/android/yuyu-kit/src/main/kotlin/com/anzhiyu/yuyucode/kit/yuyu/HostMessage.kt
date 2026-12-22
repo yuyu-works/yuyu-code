@@ -1,5 +1,7 @@
 package com.anzhiyu.yuyucode.kit.yuyu
 
+import java.text.NumberFormat
+import java.util.Locale
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.descriptors.buildClassSerialDescriptor
@@ -8,13 +10,17 @@ import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import com.anzhiyu.yuyucode.kit.core.arr
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.objOrNull
+import com.anzhiyu.yuyucode.kit.core.primOrNull
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.core.strList
+import com.anzhiyu.yuyucode.kit.model.ModelJson
 import com.anzhiyu.yuyucode.kit.model.NoticeEntry
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 
@@ -30,12 +36,46 @@ data class HostMessage(val key: String, val params: JsonObject = JsonObject(empt
      * The message in the app's language. Null for one this version does not know, or that lacks
      * something to fill it in with: the computer's own words are shown then.
      */
-    val text: String? get() = null
+    val text: String?
+        get() {
+            // A pause names its plan window by id, for which Android has no names as it shows no pause.
+            if (key.startsWith("routines.paused") && "limit" in params) return null
+            val words = words() ?: return null
+            val values = SLOT.findAll(words).map { it.groupValues[1] }.toSet()
+                .associateWith { value(it) ?: return null }
+            return SLOT.replace(words) { values.getValue(it.groupValues[1]) }
+        }
+
+    /** A counted message has a form for one in English, and only the other form in Chinese. */
+    private fun words(): String? {
+        val language = if (showsChinese()) "zh" else "en"
+        val one = if (params["count"].primOrNull()?.longOrNull == 1L) table["${key}_one"]?.get(language) else null
+        return table[key]?.get(language) ?: one ?: table["${key}_other"]?.get(language)
+    }
+
+    private fun value(name: String): String? {
+        val param = params[name].primOrNull()?.takeIf { it !is JsonNull } ?: return null
+        // The status of a busy session is an id too.
+        if (key == "session.busy" && name == "status") return HostMessage("session.status.${param.content}").text
+        // Only a count is grouped, "1,234 files"; an exit code or a status is not.
+        val count = param.longOrNull.takeIf { name == "count" && !param.isString } ?: return param.content
+        val locale = if (showsChinese()) Locale.SIMPLIFIED_CHINESE else Locale.US
+        return NumberFormat.getIntegerInstance(locale).format(count)
+    }
 
     companion object {
         /** Whether the app shows Chinese now; the app sets it before it shows anything. */
         @Volatile
         var showsChinese: () -> Boolean = { false }
+
+        private val SLOT = Regex("""\{\{(\w+)\}\}""")
+
+        /** Written by tools/yuyu/host-messages.mjs from the desktop's text: the words by language, by key. */
+        private val table: Map<String, Map<String, String>> by lazy {
+            HostMessage::class.java.getResourceAsStream("/HostMessages.json")?.bufferedReader()?.use {
+                ModelJson.decodeFromString<Map<String, Map<String, String>>>(it.readText())
+            }.orEmpty()
+        }
 
         fun fromJson(json: JsonElement?): HostMessage? =
             json.str("key")?.let { HostMessage(it, json.obj("params") ?: JsonObject(emptyMap())) }
