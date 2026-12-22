@@ -2,7 +2,7 @@
 // and what came back (the result, its files and how long it took). Both are drawn as the same cards
 // as a chat's receipts and notices.
 
-import { lazy, Suspense, useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import {
   AlertCircleIcon,
   Clock01Icon,
@@ -16,14 +16,19 @@ import { botChatOfSession, type BotAvatar as BotAvatarSpec } from '@shared/bots'
 import type { BotHandoffEntry, FromHandoff, FromHandoffFile } from '@shared/thread'
 import { toast } from '@renderer/components/ui/toast'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
-import { expiredJobReason, useIsPersonalBot } from '@renderer/features/bots/personal-agent'
+import {
+  expiredJobReason,
+  lostPromptOf,
+  useIsPersonalBot,
+} from '@renderer/features/bots/personal-agent'
 import {
   matchHandoffResultToEntry,
   readHostEnding,
   resolveHandoffEffectiveState,
   resolveLiveDeliverables,
 } from '@renderer/features/bots/personal-deliverables'
-import type { PersonalReassignContext } from '@renderer/features/bots/personal-reassign-dialog'
+import { PersonalReassignMenu } from '@renderer/features/bots/personal-reassign-menu'
+import { useReassign, type PersonalReassignContext } from '@renderer/features/bots/use-reassign'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { bytes, runningFor } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
@@ -38,12 +43,6 @@ import { TurnDots } from '../turn-dots'
 import { PersonalDeliverablesList, PersonalResultFooter } from './personal-deliverables-card'
 import { PersonalHandoffTicket } from './personal-routing-ticket'
 import './bot-cards.css'
-
-const PersonalReassignDialog = lazy(() =>
-  import('@renderer/features/bots/personal-reassign-dialog').then((m) => ({
-    default: m.PersonalReassignDialog,
-  })),
-)
 
 const IMAGE = /\.(png|jpe?g|gif|webp|svg|heic|avif)$/i
 
@@ -159,7 +158,6 @@ export function HandoffResultCard({
   )
   const sender = senderBot?.name
   const senderIsPersonal = useIsPersonalBot(senderBot?.id)
-  const [reassignOpen, setReassignOpen] = useState(false)
   const home = useBotsStore((s) => s.homes?.[handoff.botId] ?? null)
   const revealWorkspace = useBotsStore((s) => s.revealWorkspace)
   const canReveal = !isWeb && home === null
@@ -226,11 +224,13 @@ export function HandoffResultCard({
           originBotId: senderBot.id,
           handoffId: handoff.id,
           title: handoff.title,
+          prompt: lostPromptOf(liveHandoff, liveHandoffEntry?.prompt),
           currentTargetBotId: handoff.botId,
           currentTargetKind: 'bot',
           isOriginalActive: false,
         }
       : null
+  const reassign = useReassign(reassignContext)
   const openHandoffFile = (file: FromHandoffFile) => {
     if (!canReveal) {
       openBot(handoff.botId)
@@ -244,111 +244,108 @@ export function HandoffResultCard({
       .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
   }
   return (
-    <>
-      <div className={cn('ks-botcard ks-botback', className)} data-selectable="">
-        <div className="ks-botback__head">
-          <BotAvatar
-            avatar={bot?.avatar ?? handoff.avatar ?? fallbackAvatar(name)}
-            name={name}
-            botId={handoff.botId}
-            size={22}
-          />
-          <span className="min-w-0 truncate">
-            <button
-              type="button"
-              className="ks-botback__name"
-              onClick={() => openBot(handoff.botId)}
-            >
-              {name}
-            </button>{' '}
-            {ended
-              ? `· ${t(`yuyu:personalAgent.ticket.status.${ended}`)}`
-              : failed
-                ? t('handoff.backFailed')
-                : t('handoff.back')}
-            <span className="ks-botback__job">
-              {t('handoff.ticketSep')}
-              {handoff.title}
-            </span>
+    <div
+      className={cn('ks-botcard ks-botback', className)}
+      data-selectable=""
+      data-personal-result={senderIsPersonal ? '' : undefined}
+    >
+      <div className="ks-botback__head">
+        <BotAvatar
+          avatar={bot?.avatar ?? handoff.avatar ?? fallbackAvatar(name)}
+          name={name}
+          botId={handoff.botId}
+          size={22}
+        />
+        <span className="min-w-0 truncate">
+          <button type="button" className="ks-botback__name" onClick={() => openBot(handoff.botId)}>
+            {name}
+          </button>{' '}
+          {ended
+            ? `· ${t(`yuyu:personalAgent.ticket.status.${ended}`)}`
+            : failed
+              ? t('handoff.backFailed')
+              : t('handoff.back')}
+          <span className="ks-botback__job">
+            {t('handoff.ticketSep')}
+            {handoff.title}
           </span>
-          {handoff.tookMs > 0 && (
-            <span className="ks-botback__took">
-              {t('handoff.took', { time: runningFor(handoff.tookMs) })}
-            </span>
-          )}
-        </div>
-        {displayResult ? (
-          <div className={cn('ks-botback__body', failed && !ended && 'ks-botback__body--failed')}>
-            <Markdown markdown={displayResult} />
-          </div>
-        ) : (
-          !ended && (
-            <p className="ks-botback__body ks-botback__body--none">{t('handoff.noResult')}</p>
-          )
-        )}
-        {senderIsPersonal && senderBot ? (
-          <>
-            {deliverables.length > 0 && (
-              <PersonalDeliverablesList
-                botId={senderBot.id}
-                ownerBotId={handoff.botId}
-                sessionId={sessionId}
-                items={deliverables}
-                variant="indent"
-              />
-            )}
-            {!nothingToHandOn && (
-              <PersonalResultFooter
-                botId={senderBot.id}
-                ownerBotId={handoff.botId}
-                sessionId={sessionId}
-                title={handoff.title}
-                summary={displayResult}
-                deliverables={deliverables}
-                failed={failed}
-                onReassign={reassignContext ? () => setReassignOpen(true) : undefined}
-              />
-            )}
-          </>
-        ) : (
-          <>
-            {handoff.files && handoff.files.length > 0 && (
-              <div className="ks-botback__files">
-                {handoff.files.map((file) => (
-                  <button
-                    key={file.path}
-                    type="button"
-                    className="ks-botfile"
-                    title={canReveal ? t('handoff.revealFile', { name: file.name }) : file.name}
-                    onClick={() => openHandoffFile(file)}
-                  >
-                    <span className="ks-botfile__ic" aria-hidden>
-                      <Glyph icon={IMAGE.test(file.name) ? Image01Icon : File02Icon} size={13} />
-                    </span>
-                    <span className="truncate">{file.name}</span>
-                    <small>{bytes(file.bytes)}</small>
-                  </button>
-                ))}
-              </div>
-            )}
-            <div className="ks-botback__foot">
-              <Glyph icon={SquareLock01Icon} size={11} />
-              {sender
-                ? t('handoff.privacy', { from: sender, name })
-                : t('handoff.privacySession', { name })}
-            </div>
-          </>
+        </span>
+        {handoff.tookMs > 0 && (
+          <span className="ks-botback__took">
+            {t('handoff.took', { time: runningFor(handoff.tookMs) })}
+          </span>
         )}
       </div>
-      {reassignOpen && reassignContext && (
-        <Suspense fallback={null}>
-          <PersonalReassignDialog
-            context={reassignContext}
-            open={reassignOpen}
-            onOpenChange={setReassignOpen}
-          />
-        </Suspense>
+      {displayResult ? (
+        <div className={cn('ks-botback__body', failed && !ended && 'ks-botback__body--failed')}>
+          <Markdown markdown={displayResult} />
+        </div>
+      ) : (
+        !ended && <p className="ks-botback__body ks-botback__body--none">{t('handoff.noResult')}</p>
       )}
-    </>
+      {senderIsPersonal && senderBot ? (
+        <>
+          {deliverables.length > 0 && (
+            <PersonalDeliverablesList
+              botId={senderBot.id}
+              ownerBotId={handoff.botId}
+              sessionId={sessionId}
+              items={deliverables}
+              variant="indent"
+            />
+          )}
+          {!nothingToHandOn && (
+            <PersonalResultFooter
+              botId={senderBot.id}
+              ownerBotId={handoff.botId}
+              sessionId={sessionId}
+              title={handoff.title}
+              summary={displayResult}
+              deliverables={deliverables}
+              failed={failed}
+              reassign={
+                reassignContext && (
+                  <PersonalReassignMenu
+                    context={reassignContext}
+                    reassign={reassign}
+                    label={t('yuyu:personalAgent.ticket.giveToOther')}
+                    variant="outline"
+                    size="dialog"
+                  />
+                )
+              }
+            />
+          )}
+        </>
+      ) : (
+        <>
+          {handoff.files && handoff.files.length > 0 && (
+            <div className="ks-botback__files">
+              {handoff.files.map((file) => (
+                <button
+                  key={file.path}
+                  type="button"
+                  className="ks-botfile"
+                  title={canReveal ? t('handoff.revealFile', { name: file.name }) : file.name}
+                  onClick={() => openHandoffFile(file)}
+                >
+                  <span className="ks-botfile__ic" aria-hidden>
+                    <Glyph icon={IMAGE.test(file.name) ? Image01Icon : File02Icon} size={13} />
+                  </span>
+                  <span className="truncate">{file.name}</span>
+                  <small>{bytes(file.bytes)}</small>
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="ks-botback__foot">
+            <Glyph icon={SquareLock01Icon} size={11} />
+            {sender
+              ? t('handoff.privacy', { from: sender, name })
+              : t('handoff.privacySession', { name })}
+          </div>
+        </>
+      )}
+    </div>
   )
 }

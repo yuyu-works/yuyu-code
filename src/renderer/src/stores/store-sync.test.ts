@@ -30244,11 +30244,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(evaluated.hasUncalculatedFormulas).toBe(true)
     })
 
-    it('keeps reassign dialog unselected & remember-rule opt-in, and aligns setup/settings copy with bots.json', async () => {
-      const personalMod = await import('@renderer/features/bots/personal-agent')
-      expect(personalMod.initialReassignSelection()).toBeNull()
-      expect(personalMod.DEFAULT_REASSIGN_REMEMBER_RULE).toBe(false)
-
+    it('aligns setup/settings copy with bots.json', async () => {
       const [enYuyu, zhYuyu, enBots, zhBots] = await Promise.all([
         import('@shared/locales/en/yuyu.json'),
         import('@shared/locales/zh-CN/yuyu.json'),

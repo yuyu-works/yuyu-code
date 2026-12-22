@@ -1,19 +1,49 @@
-import {
-  ArrowDataTransferHorizontalIcon,
-  Cancel01Icon,
-  CheckmarkCircle02Icon,
-  Clock01Icon,
-} from '@hugeicons/core-free-icons'
+import { Cancel01Icon, CheckmarkCircle02Icon, Clock01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { BotHandoffView, BotView } from '@shared/bots'
+import { displayToolTitle } from '@shared/yuyu/tool-labels'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { clockTime, monthDay, runningFor } from '@renderer/lib/format'
+import { currentLocale } from '@renderer/lib/i18n'
 import { useNow } from '@renderer/lib/use-now'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useResolvedHostLabel } from '@renderer/stores/hosts'
 import { openBot } from '@renderer/stores/view'
 import { BotAvatar } from './bot-avatar'
+import { isCutOffRequest } from './bot-tasks'
+import { useJobNote } from './job-state'
+import { useIsPersonalBot } from './personal-agent'
 import { resolveHandoffEffectiveState } from './personal-deliverables'
+import { JobState } from './personal-job-state'
+
+/** Where a job the assistant handed out stands, in its receipt's words. */
+function AssistantJobState({ handoff, ended }: { handoff: BotHandoffView; ended: string }) {
+  const { t } = useTranslation('yuyu')
+  const requestsById = useBotsStore((s) => s.requestsById)
+  const { tone, linkedRequest: request } = resolveHandoffEffectiveState({ handoff, requestsById })
+  const host = useResolvedHostLabel(request?.targetHostId, request?.targetHostName)
+  const note = useJobNote(tone, request, request?.startedAt ?? handoff.createdAt)
+  const over = tone === 'done' || tone === 'failed' || tone === 'expired' || tone === 'cancelled'
+  const asked = tone === 'needs_you' ? request?.waitingTitle : undefined
+  return (
+    <JobState
+      tone={tone}
+      words={
+        asked
+          ? t('personalAgent.ticket.asksYou', {
+              question: displayToolTitle(asked, currentLocale()),
+            })
+          : tone === 'waiting_host' && host
+            ? t('personalAgent.ticket.waitingFor', { host })
+            : request && isCutOffRequest(request)
+              ? t('personalAgent.ticket.cutOff')
+              : undefined
+      }
+      note={over ? ended : note}
+    />
+  )
+}
 
 /** A job handed to another Bot, listed in the Tasks section; opens the receiving Bot. */
 export function HandoffTaskRow({ bot, handoff }: { bot: BotView; handoff: BotHandoffView }) {
@@ -21,10 +51,10 @@ export function HandoffTaskRow({ bot, handoff }: { bot: BotView; handoff: BotHan
   const now = useNow()
   const byId = useBotsStore((s) => s.byId)
   const requestsById = useBotsStore((s) => s.requestsById)
+  const assistant = useIsPersonalBot(bot.id)
   const to = byId[handoff.toBotId]
   const from = handoff.fromBotId ? byId[handoff.fromBotId] : undefined
   const toName = to?.name ?? t('collab.goneBot')
-  const reassignedTo = handoff.reassignedTo
   const effective = resolveHandoffEffectiveState({ handoff, requestsById })
   const tone = effective.tone
   const isActive =
@@ -45,22 +75,21 @@ export function HandoffTaskRow({ bot, handoff }: { bot: BotView; handoff: BotHan
           to: toName,
         })
 
-  const tile = reassignedTo ? (
-    <Glyph icon={ArrowDataTransferHorizontalIcon} size={15} />
-  ) : isActive ? (
-    <BotAvatar
-      avatar={to?.avatar ?? { kind: 'monogram', text: '?', palette: 'slate' }}
-      name={toName}
-      botId={handoff.toBotId}
-      size={16}
-    />
-  ) : tone === 'done' ? (
-    <Glyph icon={CheckmarkCircle02Icon} size={16} />
-  ) : tone === 'expired' ? (
-    <Glyph icon={Clock01Icon} size={15} />
-  ) : (
-    <Glyph icon={Cancel01Icon} size={16} />
-  )
+  const tile =
+    assistant || isActive ? (
+      <BotAvatar
+        avatar={to?.avatar ?? { kind: 'monogram', text: '?', palette: 'slate' }}
+        name={toName}
+        botId={handoff.toBotId}
+        size={assistant ? 18 : 16}
+      />
+    ) : tone === 'done' ? (
+      <Glyph icon={CheckmarkCircle02Icon} size={16} />
+    ) : tone === 'expired' ? (
+      <Glyph icon={Clock01Icon} size={15} />
+    ) : (
+      <Glyph icon={Cancel01Icon} size={16} />
+    )
 
   return (
     <div
@@ -77,7 +106,7 @@ export function HandoffTaskRow({ bot, handoff }: { bot: BotView; handoff: BotHan
         }
       }}
     >
-      <span className="kbp-it__tile" data-tone={tone === 'done' ? 'done' : undefined}>
+      <span className="kbp-it__tile" data-tone={tone === 'done' && !assistant ? 'done' : undefined}>
         {tile}
       </span>
       <span className="kbp-it__main">
@@ -86,14 +115,8 @@ export function HandoffTaskRow({ bot, handoff }: { bot: BotView; handoff: BotHan
         </span>
         <span className="kbp-it__d">{desc}</span>
         <span className="kbp-it__m">
-          {reassignedTo ? (
-            <span>
-              {reassignedTo.kind === 'self'
-                ? t('yuyu:personalAgent.ticket.status.reassignedSelf')
-                : t('yuyu:personalAgent.ticket.status.reassignedTo', {
-                    name: byId[reassignedTo.botId]?.name ?? reassignedTo.botName ?? '',
-                  })}
-            </span>
+          {assistant ? (
+            <AssistantJobState handoff={handoff} ended={timeText} />
           ) : tone === 'needs_you' ? (
             <>
               <span className="kbp-fdot" aria-hidden />

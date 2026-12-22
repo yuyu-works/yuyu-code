@@ -5,9 +5,11 @@ import { useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import {
   BOT_HANDLE_RE,
+  BOT_REASSIGN_PROMPT_CHARS,
   isBotPrivate,
   normalizeBotCollab,
   slugifyBotHandle,
+  type BotHandoffView,
   type BotHostTarget,
   type BotReassignTarget,
   type BotRequest,
@@ -133,6 +135,15 @@ export function useIsPersonalBot(botId: string | null | undefined): boolean {
   const home = useBotsStore((s) => (botId ? (s.homes[botId] ?? null) : null))
   const personalId = usePersonalBotId(home)
   return Boolean(botId && personalId === botId)
+}
+
+/** How long a job has run, in the fewest words: "just now", "6 min", "2 h". */
+export function jobElapsed(ms: number): string {
+  const minutes = Math.floor(ms / 60_000)
+  if (minutes < 1) return i18n.t('common:time.justNow')
+  return minutes < 60
+    ? i18n.t('bots:tasks.minutes', { count: minutes })
+    : i18n.t('bots:tasks.hours', { count: Math.floor(minutes / 60) })
 }
 
 export type ReassignErrorKind = 'already_reassigned' | 'quota_or_limit' | 'conflict' | 'rejected'
@@ -346,7 +357,7 @@ function findExactReassignReceiptLead(
 }
 
 /**
- * Picks a sensible element to focus after confirming a reassignment (when the old receipt's
+ * Picks a sensible element to focus after a reassignment (when the old receipt's
  * Reassign button disappears): prefers the newly created receipt, then the message composer,
  * then the latest visible routing receipt.
  */
@@ -365,8 +376,8 @@ export function findPersonalReassignFocusTarget(
 }
 
 /**
- * Moves focus to the newly created receipt (or chat composer fallback) after a confirmed
- * reassignment closes its dialog so keyboard focus never drops to `document.body`.
+ * Moves focus to the newly created receipt (or chat composer fallback) once a job is reassigned, as
+ * the button that did it goes away, so keyboard focus never drops to `document.body`.
  */
 export function scheduleFocusAfterPersonalReassign(ids: {
   nextRequestId?: string
@@ -450,7 +461,8 @@ export interface ReassignBotCandidate {
 }
 
 /**
- * Lists same-host Bots visible to the Personal Agent in the Reassign dialog.
+ * Lists same-host Bots visible to the Personal Agent in the Reassign menu, in the order of `peers`
+ * with the ones that cannot take the job last.
  * Private Bots that did not whitelist `originBotId` are excluded entirely so private Bots stay hidden.
  */
 export function personalAgentReassignCandidates(params: {
@@ -480,9 +492,8 @@ export function personalAgentReassignCandidates(params: {
       disabledReason,
     })
   }
-  return out.sort(
-    (a, b) => Number(b.selectable) - Number(a.selectable) || a.bot.name.localeCompare(b.bot.name),
-  )
+  const blocked = ({ current, selectable }: ReassignBotCandidate) => !current && !selectable
+  return out.sort((a, b) => Number(blocked(a)) - Number(blocked(b)))
 }
 
 /** Generates a valid, non-colliding `@handle` for one-click Personal Agent creation on a host. */
@@ -684,14 +695,13 @@ export function shouldShowPersonalSetupRow(params: {
   return hostId in syncedAt
 }
 
-export type ReassignSelection = { kind: 'bot'; botId: string } | { kind: 'self' }
-
-/** Default "remember routing rule" checkbox state in the Reassign dialog (opt-in only). */
-export const DEFAULT_REASSIGN_REMEMBER_RULE = false
-
-/** Initial target selection when the Reassign dialog opens (explicit user choice required). */
-export function initialReassignSelection(): ReassignSelection | null {
-  return null
+/** The words of an ended job that a host lost in a restart, to go with its reassignment. */
+export function lostPromptOf(
+  handoff: BotHandoffView | undefined,
+  prompt: string | undefined,
+): string | undefined {
+  const fits = prompt !== undefined && prompt.length <= BOT_REASSIGN_PROMPT_CHARS
+  return handoff?.originalPromptUnavailable && fits ? prompt : undefined
 }
 
 /**
