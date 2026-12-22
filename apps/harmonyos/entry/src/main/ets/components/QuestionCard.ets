@@ -33,6 +33,8 @@ export struct QuestionCard {
   @Prop textSizeIndex: number = 2;
   @Prop online: boolean = true;
   @Prop isDark: boolean = false;
+  /** Inside a card that says who asks and has the frame. */
+  @Prop nested: boolean = false;
   @State answers: QuestionAnswer[] = [];
   @State currentIndex: number = 0;
   @State expandedSettled: boolean = false;
@@ -209,19 +211,21 @@ export struct QuestionCard {
     } else {
       Column({ space: 0 }) {
         Column({ space: 10 }) {
-          RequestAgentHeading({
-            agentId: this.agentId,
-            agentName: this.agentName,
-            title: this.headingText(),
-            badgeText: this.allPrompts().length > 1
-              ? requestStrings(this.strings.language).questionOf
-                  .replace('{index}', String(this.safeIndex() + 1))
-                  .replace('{total}', String(this.allPrompts().length))
-              : '',
-            palette: this.palette,
-            textSizeIndex: this.textSizeIndex,
-            isDark: this.isDark,
-          });
+          if (!this.nested) {
+            RequestAgentHeading({
+              agentId: this.agentId,
+              agentName: this.agentName,
+              title: this.headingText(),
+              badgeText: this.allPrompts().length > 1
+                ? requestStrings(this.strings.language).questionOf
+                    .replace('{index}', String(this.safeIndex() + 1))
+                    .replace('{total}', String(this.allPrompts().length))
+                : '',
+              palette: this.palette,
+              textSizeIndex: this.textSizeIndex,
+              isDark: this.isDark,
+            });
+          }
 
           // Multi-question step switcher pills using Flex Wrap (never horizontal Scroll)
           if (this.allPrompts().length > 1) {
@@ -352,9 +356,11 @@ export struct QuestionCard {
           .alignItems(HorizontalAlign.Start);
         }
         .width('100%')
-        .padding(12);
+        .padding(this.nested ? 0 : 12);
 
-        Divider().color(this.palette.line).strokeWidth(0.5);
+        if (!this.nested) {
+          Divider().color(this.palette.line).strokeWidth(0.5);
+        }
 
         // Footer actions: Skip | Back / Next / Submit
         Row({ space: 8 }) {
@@ -425,13 +431,18 @@ export struct QuestionCard {
           }
         }
         .width('100%')
-        .padding(10)
+        .padding({
+          left: this.nested ? 0 : 10,
+          right: this.nested ? 0 : 10,
+          top: 10,
+          bottom: this.nested ? 0 : 10,
+        })
         .alignItems(VerticalAlign.Center);
       }
       .width('100%')
-      .backgroundColor(this.palette.card)
-      .borderRadius(16)
-      .border({ width: 1, color: this.palette.attRing });
+      .backgroundColor(this.nested ? Color.Transparent : this.palette.card)
+      .borderRadius(this.nested ? 0 : 16)
+      .border({ width: this.nested ? 0 : 1, color: this.palette.attRing });
     }
   }
 }
