@@ -501,12 +501,12 @@ struct DesktopStage {
         Text(this.copy().rdAsk.replace('%s', () => this.info.approval))
           .fontSize(21).fontWeight(FontWeight.Bold).textAlign(TextAlign.Center).fontColor(this.palette.ink);
         Text(this.copy().rdPrivacy).fontSize(15).fontColor(this.palette.ink2).lineHeight(23);
-        Button(this.copy().rdAllow).height(46).width('100%')
+        Button(this.copy().rdAllow).height(48).width('100%')
           .backgroundColor(this.palette.primaryBg).fontColor(this.palette.primaryInk)
           .onClick((): void => {
             if (this.visible && this.foreground && !this.security.locked && !this.inactive) this.viewer?.answer(true);
           });
-        Button(this.copy().rdDecline).height(46).width('100%')
+        Button(this.copy().rdDecline).height(48).width('100%')
           .backgroundColor(this.palette.card).fontColor(this.palette.ink).onClick((): void => this.viewer?.answer(false));
       }.width('100%').constraintSize({ maxWidth: 460 }).padding(26);
     }.width('100%').height('100%').backgroundColor(this.palette.app);
@@ -537,9 +537,9 @@ struct DesktopStage {
         Text(this.statusText()).fontSize(15).fontColor(this.palette.ink2).lineHeight(23).textAlign(TextAlign.Center);
         Row({ space: 12 }) {
           Button(this.copy().leave).backgroundColor(this.palette.card).fontColor(this.palette.ink)
-            .height(46).layoutWeight(1).onClick((): void => this.leave());
+            .height(48).layoutWeight(1).onClick((): void => this.leave());
           Button(this.info.issue === 'resolution' ? this.copy().smooth : this.copy().retry)
-            .backgroundColor(this.palette.primaryBg).fontColor(this.palette.primaryInk).height(46).layoutWeight(1)
+            .backgroundColor(this.palette.primaryBg).fontColor(this.palette.primaryInk).height(48).layoutWeight(1)
             .onClick((): void => {
               this.onRetry(this.info.issue === 'resolution' ? 'smooth' : this.info.quality, this.jpeg);
             });
