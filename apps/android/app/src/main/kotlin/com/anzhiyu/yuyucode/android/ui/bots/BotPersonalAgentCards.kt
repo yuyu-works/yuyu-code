@@ -1180,7 +1180,8 @@ fun PersonalAgentDeliverablesCard(
     hostState: HostUiState,
     app: AppModel,
     currentBotId: String,
-    onOpenArtifact: (artifactId: String, sourceHostId: String?) -> Unit,
+    parentSessionId: String? = null,
+    onOpenArtifact: (BotDeliverable.Artifact) -> Unit,
     onAskForChanges: (title: String) -> Unit,
     onRequestReassign: (ReassignSheetRequest) -> Unit,
     onRetryRequest: (requestId: String) -> Unit,
@@ -1378,7 +1379,7 @@ fun PersonalAgentDeliverablesCard(
                                     DeliverableArtifactRow(
                                         artifact = item,
                                         sourceHostOffline = sourceHostOffline,
-                                        onClick = { onOpenArtifact(item.artifactId, item.hostId) },
+                                        onClick = { onOpenArtifact(item) },
                                     )
                                 }
                                 is BotDeliverable.File -> {
@@ -1556,6 +1557,7 @@ fun PersonalAgentDeliverablesCard(
         BotSendBackSheet(
             host = host,
             projectPath = entry.projectPath,
+            parentSessionId = parentSessionId,
             title = title,
             summaryText = summaryText,
             replyDraft = replyDraft,
@@ -1724,6 +1726,7 @@ private suspend fun downloadAndShareDeliverableFile(
 fun BotSendBackSheet(
     host: HostModel,
     projectPath: String,
+    parentSessionId: String? = null,
     title: String,
     summaryText: String?,
     replyDraft: String?,
@@ -1809,6 +1812,8 @@ fun BotSendBackSheet(
                                     kind = deliverableArtifactKind(primaryArtifact.artifactType),
                                     format = deliverablePrimaryExportFormat(primaryArtifact.artifactType),
                                     sourceHostId = primaryArtifact.hostId,
+                                    sourceSessionId = parentSessionId,
+                                    includeNullHostId = primaryArtifact.hostId.isNullOrBlank(),
                                 )
                             } else {
                                 downloadAndShareDeliverableFile(
@@ -1845,7 +1850,7 @@ fun BotSendBackSheet(
                 )
             }
 
-            if (primaryArtifact != null) {
+            if (primaryArtifact != null && primaryArtifact.hostId.isNullOrBlank()) {
                 SendBackOptionRow(
                     icon = YuyuIcon.Pdf,
                     title = YuyuStrings.t("Share PDF only"),
@@ -1865,6 +1870,8 @@ fun BotSendBackSheet(
                                 kind = deliverableArtifactKind(primaryArtifact.artifactType),
                                 format = ArtifactExportFormat.PDF,
                                 sourceHostId = primaryArtifact.hostId,
+                                sourceSessionId = parentSessionId,
+                                includeNullHostId = primaryArtifact.hostId.isNullOrBlank(),
                             )
                             busyKey = null
                             res
@@ -1973,8 +1980,9 @@ fun PersonalAgentHandoffCard(
     hostState: HostUiState,
     app: AppModel,
     currentBotId: String,
+    parentSessionId: String? = null,
     onOpenBot: () -> Unit,
-    onOpenArtifact: (artifactId: String, sourceHostId: String?) -> Unit,
+    onOpenArtifact: (BotDeliverable.Artifact) -> Unit,
     onRequestReassign: (ReassignSheetRequest) -> Unit,
     onAskForChanges: (title: String) -> Unit,
     modifier: Modifier = Modifier,
@@ -2002,6 +2010,7 @@ fun PersonalAgentHandoffCard(
             hostState = hostState,
             app = app,
             currentBotId = currentBotId,
+            parentSessionId = parentSessionId,
             onOpenArtifact = onOpenArtifact,
             onAskForChanges = onAskForChanges,
             onRequestReassign = onRequestReassign,

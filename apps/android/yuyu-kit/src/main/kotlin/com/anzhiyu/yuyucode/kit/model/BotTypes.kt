@@ -1061,6 +1061,9 @@ data class BotView(
     /** True when private mode is enabled (hidden from other Bots, direct chats only). */
     val isPrivate: Boolean get() = collab?.isPrivate == true
 
+    /** Effective auto-route eligibility: private Bots default to off unless explicitly enabled in [routing]. */
+    val effectiveAcceptAutoRoute: Boolean get() = routing?.acceptAutoRoute ?: !isPrivate
+
     /**
      * Effective unified resource grants. On legacy hosts that do not send `grants`, derives
      * equivalent grants from `authorizedHosts` and `scope`.

@@ -45,11 +45,19 @@ suspend fun HostClient.readArtifact(
     id: String,
     version: Int? = null,
     hostId: String? = null,
+    sessionId: String? = null,
+    includeNullHostId: Boolean = false,
 ): ArtifactContent =
     call("artifacts.read", buildJsonObject {
         put("id", id)
         if (version != null) put("version", version)
-        hostId?.takeIf { it.isNotBlank() }?.let { put("hostId", it) }
+        val cleanHostId = hostId?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanHostId != null) {
+            put("hostId", cleanHostId)
+        } else if (includeNullHostId) {
+            put("hostId", JsonNull)
+        }
+        sessionId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("sessionId", it) }
     })
 
 suspend fun HostClient.artifactFile(
@@ -57,6 +65,8 @@ suspend fun HostClient.artifactFile(
     version: Int,
     path: String,
     hostId: String? = null,
+    sessionId: String? = null,
+    includeNullHostId: Boolean = false,
 ): ByteArray {
     val result = channel.request(
         "artifacts.file",
@@ -64,7 +74,13 @@ suspend fun HostClient.artifactFile(
             put("id", id)
             put("version", version)
             put("path", path)
-            hostId?.takeIf { it.isNotBlank() }?.let { put("hostId", it) }
+            val cleanHostId = hostId?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleanHostId != null) {
+                put("hostId", cleanHostId)
+            } else if (includeNullHostId) {
+                put("hostId", JsonNull)
+            }
+            sessionId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("sessionId", it) }
         },
     ) as? JsonObject
     return result.bytes("bytes")
@@ -78,12 +94,20 @@ suspend fun HostClient.artifactFile(
 suspend fun HostClient.artifactVersions(
     id: String,
     hostId: String? = null,
+    sessionId: String? = null,
+    includeNullHostId: Boolean = false,
 ): List<VersionSummary> {
     val list = channel.request(
         "artifacts.versions",
         buildJsonObject {
             put("id", id)
-            hostId?.takeIf { it.isNotBlank() }?.let { put("hostId", it) }
+            val cleanHostId = hostId?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleanHostId != null) {
+                put("hostId", cleanHostId)
+            } else if (includeNullHostId) {
+                put("hostId", JsonNull)
+            }
+            sessionId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("sessionId", it) }
         },
     ) as? JsonArray ?: return emptyList()
     return list.mapNotNull { runCatching { ModelJson.decodeFromJsonElement<VersionSummary>(it) }.getOrNull() }
@@ -178,14 +202,12 @@ suspend fun HostClient.markSent(id: String, threadIds: List<String>, sessionId: 
 suspend fun HostClient.printArtifactPdf(
     id: String,
     version: Int,
-    hostId: String? = null,
 ): ByteArray {
     val raw = channel.request(
         "artifacts.printPdf",
         buildJsonObject {
             put("id", id)
             put("version", version)
-            hostId?.takeIf { it.isNotBlank() }?.let { put("hostId", it) }
         },
     )
     return raw.bytesVal()
@@ -201,6 +223,8 @@ suspend fun HostClient.exportArtifact(
     version: Int,
     format: String,
     hostId: String? = null,
+    sessionId: String? = null,
+    includeNullHostId: Boolean = false,
 ): ArtifactExportFiles {
     val result = channel.request(
         "artifacts.export",
@@ -208,7 +232,13 @@ suspend fun HostClient.exportArtifact(
             put("id", id)
             put("version", version)
             put("format", format)
-            hostId?.takeIf { it.isNotBlank() }?.let { put("hostId", it) }
+            val cleanHostId = hostId?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleanHostId != null) {
+                put("hostId", cleanHostId)
+            } else if (includeNullHostId) {
+                put("hostId", JsonNull)
+            }
+            sessionId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("sessionId", it) }
         },
     ) as? JsonObject ?: throw HostRpcException(
         "internal",

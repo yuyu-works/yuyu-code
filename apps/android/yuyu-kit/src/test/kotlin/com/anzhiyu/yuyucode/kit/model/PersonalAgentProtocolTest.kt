@@ -16,7 +16,6 @@ import com.anzhiyu.yuyucode.kit.client.artifactFile
 import com.anzhiyu.yuyucode.kit.client.artifactVersions
 import com.anzhiyu.yuyucode.kit.client.bots
 import com.anzhiyu.yuyucode.kit.client.exportArtifact
-import com.anzhiyu.yuyucode.kit.client.printArtifactPdf
 import com.anzhiyu.yuyucode.kit.client.readArtifact
 import com.anzhiyu.yuyucode.kit.client.reassignBotWork
 import com.anzhiyu.yuyucode.kit.client.setPersonalBot
@@ -399,7 +398,7 @@ class PersonalAgentProtocolTest {
     }
 
     @Test
-    fun `forwards optional hostId on artifact proxy RPCs and omits it when null`() = runTest {
+    fun `forwards optional hostId and sessionId on artifact proxy RPCs and omits them on legacy calls`() = runTest {
         val channel = FixtureChannel(features = setOf(PERSONAL_AGENT_V1_FEATURE))
         channel.respondJson(
             "artifacts.read",
@@ -414,31 +413,42 @@ class PersonalAgentProtocolTest {
             """[{"version":1,"at":1766300000000,"note":"Initial"}]""",
         )
         channel.respondJson(
-            "artifacts.printPdf",
-            """"${Base64.getEncoder().encodeToString("pdf".toByteArray())}"""",
-        )
-        channel.respondJson(
             "artifacts.export",
             """{"title":"Quote","files":[{"path":"Quote.xlsx","bytes":"${Base64.getEncoder().encodeToString("xlsx".toByteArray())}"}]}""",
         )
         val client = HostClient(channel)
 
-        client.readArtifact("art-1", version = 1, hostId = null)
+        // Legacy call omits both hostId and sessionId completely.
+        client.readArtifact("art-1", version = 1)
         assertFalse("hostId" in channel.lastRequest!!.params)
+        assertFalse("sessionId" in channel.lastRequest!!.params)
 
-        client.readArtifact("art-1", version = 1, hostId = "host-office")
-        assertEquals("host-office", channel.lastRequest!!.params.str("hostId"))
+        // Local deliverable proxy sends explicit hostId=null plus parent sessionId.
+        client.readArtifact("art-1", version = 1, hostId = null, sessionId = "sess-main", includeNullHostId = true)
+        assertEquals(JsonNull, channel.lastRequest!!.params["hostId"])
+        assertEquals("sess-main", channel.lastRequest!!.params.str("sessionId"))
 
-        client.artifactFile("art-1", version = 1, path = "index.html", hostId = "host-office")
+        // Remote deliverable proxy sends remote hostId plus parent sessionId across read/file/versions/export.
+        client.readArtifact("art-1", version = 1, hostId = "host-office", sessionId = "sess-main")
         assertEquals("host-office", channel.lastRequest!!.params.str("hostId"))
+        assertEquals("sess-main", channel.lastRequest!!.params.str("sessionId"))
 
-        client.artifactVersions("art-1", hostId = "host-office")
+        client.artifactFile("art-1", version = 1, path = "index.html", hostId = "host-office", sessionId = "sess-main")
         assertEquals("host-office", channel.lastRequest!!.params.str("hostId"))
+        assertEquals("sess-main", channel.lastRequest!!.params.str("sessionId"))
 
-        client.printArtifactPdf("art-1", version = 1, hostId = "host-office")
+        client.artifactVersions("art-1", hostId = "host-office", sessionId = "sess-main")
         assertEquals("host-office", channel.lastRequest!!.params.str("hostId"))
+        assertEquals("sess-main", channel.lastRequest!!.params.str("sessionId"))
 
-        client.exportArtifact("art-1", version = 1, format = "xlsx", hostId = "host-office")
+        client.exportArtifact("art-1", version = 1, format = "xlsx", hostId = "host-office", sessionId = "sess-main")
         assertEquals("host-office", channel.lastRequest!!.params.str("hostId"))
+        assertEquals("sess-main", channel.lastRequest!!.params.str("sessionId"))
+
+        // Private Bots default to auto-route off unless explicitly enabled.
+        val privateDefault = BotView(id = "b-priv", name = "Private", collab = BotCollab(isPrivate = true))
+        assertFalse(privateDefault.effectiveAcceptAutoRoute)
+        val regularDefault = BotView(id = "b-reg", name = "Regular")
+        assertTrue(regularDefault.effectiveAcceptAutoRoute)
     }
 }

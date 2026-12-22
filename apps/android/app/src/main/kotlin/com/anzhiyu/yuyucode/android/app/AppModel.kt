@@ -1643,6 +1643,7 @@ class AppModel(val context: Context) {
                         hostId = target.viewerHostId,
                         artifactId = target.artifactId,
                         sourceHostId = target.proxySourceHostId,
+                        sourceSessionId = sessionId?.takeIf { it.isNotBlank() },
                         sourceBotId = target.sourceBotId,
                     ),
                 )

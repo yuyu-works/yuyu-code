@@ -1839,16 +1839,20 @@ fun BotChatScreen(
                                                     hostState = hostState,
                                                     app = app,
                                                     currentBotId = bot.id,
+                                                    parentSessionId = activeSid,
                                                     onOpenBot = {
                                                         onNavigate(AppRoute.BotPage(host.id, handoff.botId))
                                                     },
-                                                    onOpenArtifact = { artifactId, sourceHostId ->
+                                                    onOpenArtifact = { deliverable ->
                                                         onNavigate(
                                                             AppRoute.Artifact(
                                                                 hostId = host.id,
-                                                                artifactId = artifactId,
-                                                                sourceHostId = sourceHostId,
+                                                                artifactId = deliverable.artifactId,
+                                                                sourceHostId = deliverable.hostId,
+                                                                sourceSessionId = activeSid,
                                                                 sourceBotId = bot.id,
+                                                                sourceTitle = deliverable.title.takeIf { it.isNotBlank() },
+                                                                sourceArtifactType = deliverable.artifactType,
                                                             ),
                                                         )
                                                     },
@@ -1921,13 +1925,17 @@ fun BotChatScreen(
                                                     hostState = hostState,
                                                     app = app,
                                                     currentBotId = bot.id,
-                                                    onOpenArtifact = { artifactId, sourceHostId ->
+                                                    parentSessionId = activeSid,
+                                                    onOpenArtifact = { deliverable ->
                                                         onNavigate(
                                                             AppRoute.Artifact(
                                                                 hostId = host.id,
-                                                                artifactId = artifactId,
-                                                                sourceHostId = sourceHostId,
+                                                                artifactId = deliverable.artifactId,
+                                                                sourceHostId = deliverable.hostId,
+                                                                sourceSessionId = activeSid,
                                                                 sourceBotId = bot.id,
+                                                                sourceTitle = deliverable.title.takeIf { it.isNotBlank() },
+                                                                sourceArtifactType = deliverable.artifactType,
                                                             ),
                                                         )
                                                     },

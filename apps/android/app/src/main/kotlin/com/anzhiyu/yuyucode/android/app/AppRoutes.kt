@@ -268,7 +268,10 @@ sealed interface AppRoute {
         val initialSheet: String? = null,
         val initialPlace: String? = null,
         val sourceHostId: String? = null,
+        val sourceSessionId: String? = null,
         val sourceBotId: String? = null,
+        val sourceTitle: String? = null,
+        val sourceArtifactType: String? = null,
     ) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "You")
     @Serializable data object You : AppRoute

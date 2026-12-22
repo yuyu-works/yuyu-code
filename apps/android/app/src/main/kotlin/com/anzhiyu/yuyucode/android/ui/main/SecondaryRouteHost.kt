@@ -844,7 +844,10 @@ fun SecondaryRouteHost(
                     initialSheet = route.initialSheet,
                     initialPlace = route.initialPlace,
                     sourceHostId = route.sourceHostId,
+                    sourceSessionId = route.sourceSessionId,
                     sourceBotId = route.sourceBotId,
+                    sourceTitle = route.sourceTitle,
+                    sourceArtifactType = route.sourceArtifactType,
                     onBack = onBack,
                     onNavigate = onNavigate,
                 )

@@ -278,7 +278,10 @@ fun ArtifactViewerScreen(
     initialSheet: String? = null,
     initialPlace: String? = null,
     sourceHostId: String? = null,
+    sourceSessionId: String? = null,
     sourceBotId: String? = null,
+    sourceTitle: String? = null,
+    sourceArtifactType: String? = null,
     onBack: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
 ) {
@@ -346,9 +349,23 @@ fun ArtifactViewerScreen(
         }
     }
 
-    val fileCache = remember(host.id, artifactId, sourceHostId) {
+    val supportsProxyParams = hostUi.supportsPersonalAgent
+    val hasDeliverableScope = supportsProxyParams && (!sourceHostId.isNullOrBlank() || !sourceSessionId.isNullOrBlank())
+    val proxyHostId = if (supportsProxyParams) sourceHostId?.takeIf { it.isNotBlank() } else null
+    val proxySessionId = if (supportsProxyParams) sourceSessionId?.takeIf { it.isNotBlank() } else null
+    val includeNullHostId = hasDeliverableScope && proxyHostId == null
+    val isReadOnlyProxy = !proxyHostId.isNullOrBlank()
+
+    val fileCache = remember(host.id, artifactId, proxyHostId, proxySessionId, includeNullHostId) {
         CoalescingArtifactFileCache { ver, path ->
-            host.client.artifactFile(artifactId, ver, path, hostId = sourceHostId)
+            host.client.artifactFile(
+                id = artifactId,
+                version = ver,
+                path = path,
+                hostId = proxyHostId,
+                sessionId = proxySessionId,
+                includeNullHostId = includeNullHostId,
+            )
         }
     }
     val runtimeScript = remember(context) {
@@ -374,9 +391,11 @@ fun ArtifactViewerScreen(
             is ViewerPayload.Slides -> p.content.title
             is ViewerPayload.Sheet -> p.content.title
             is ViewerPayload.Board -> p.content.title
-            else -> YuyuStrings.t("Artifact")
+            else -> sourceTitle?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Artifact")
         }
-    val placeName = summary?.let { artifactHostProjectName(host, it.project, it.scratch) } ?: hostUi.name
+    val placeName = summary?.let { artifactHostProjectName(host, it.project, it.scratch) }
+        ?: proxyHostId?.let { app.hostById(it)?.state?.value?.name }
+        ?: hostUi.name
     val openCommentsCount = threads.count { !it.isResolved }
     val publishedRecord = sharing?.page(artifactId)
 
@@ -387,7 +406,13 @@ fun ArtifactViewerScreen(
         loading = true
         errorText = null
         try {
-            val content = host.client.readArtifact(artifactId, version = version, hostId = sourceHostId)
+            val content = host.client.readArtifact(
+                id = artifactId,
+                version = version,
+                hostId = proxyHostId,
+                sessionId = proxySessionId,
+                includeNullHostId = includeNullHostId,
+            )
             val resolved: ViewerPayload = when {
                 content.type != null -> {
                     val typeName = content.type?.name
@@ -465,13 +490,19 @@ fun ArtifactViewerScreen(
         } catch (e: Throwable) {
             val rawMsg = e.message.orEmpty()
             val rpcCode = (e as? HostRpcException)?.code
-            errorText = if (
-                !sourceHostId.isNullOrBlank() &&
-                (rpcCode == "host_offline" ||
-                    rawMsg.contains("offline", ignoreCase = true) ||
-                    rawMsg.contains("unavailable", ignoreCase = true))
-            ) {
-                YuyuStrings.t("Source computer is offline. Available once it comes back online.")
+            val isHostOffline = rpcCode == "host_offline" ||
+                (!proxyHostId.isNullOrBlank() &&
+                    (rawMsg.contains("offline", ignoreCase = true) || rawMsg.contains("unavailable", ignoreCase = true)))
+            errorText = if (isHostOffline) {
+                val metaParts = listOfNotNull(
+                    sourceTitle?.takeIf { it.isNotBlank() },
+                    sourceArtifactType?.takeIf { it.isNotBlank() }?.let {
+                        com.anzhiyu.yuyucode.android.ui.bots.deliverableKindLabel(it)
+                    },
+                    proxyHostId?.let { app.hostById(it)?.state?.value?.name },
+                )
+                val offlineMsg = YuyuStrings.t("Source computer is offline. Available once it comes back online.")
+                if (metaParts.isNotEmpty()) "${metaParts.joinToString(" · ")}\n$offlineMsg" else offlineMsg
             } else {
                 rawMsg.ifBlank { YuyuStrings.t("Could not open this artifact") }
             }
@@ -481,11 +512,15 @@ fun ArtifactViewerScreen(
     }
 
     suspend fun refreshMeta() {
-        val isProxiedRemote = !sourceHostId.isNullOrBlank()
         runCatching {
-            if (isProxiedRemote) {
+            if (isReadOnlyProxy) {
                 val vers = runCatching {
-                    host.client.artifactVersions(artifactId, hostId = sourceHostId)
+                    host.client.artifactVersions(
+                        id = artifactId,
+                        hostId = proxyHostId,
+                        sessionId = proxySessionId,
+                        includeNullHostId = false,
+                    )
                 }.getOrDefault(emptyList())
                 versions = vers.sortedByDescending { it.version }
                 supportsSharing = false
@@ -494,7 +529,16 @@ fun ArtifactViewerScreen(
             val (allList, vers, cmts, pub) = kotlinx.coroutines.coroutineScope {
                 val liveD = async { runCatching { host.client.artifacts(deleted = false) }.getOrDefault(emptyList()) }
                 val delD = async { runCatching { host.client.artifacts(deleted = true) }.getOrDefault(emptyList()) }
-                val verD = async { runCatching { host.client.artifactVersions(artifactId) }.getOrDefault(emptyList()) }
+                val verD = async {
+                    runCatching {
+                        host.client.artifactVersions(
+                            id = artifactId,
+                            hostId = null,
+                            sessionId = proxySessionId,
+                            includeNullHostId = includeNullHostId,
+                        )
+                    }.getOrDefault(emptyList())
+                }
                 val cmtD = async { runCatching { host.client.artifactComments(artifactId) }.getOrDefault(emptyList()) }
                 val pubD = async { runCatching { host.client.publishes() }.getOrDefault(false) }
                 listOf(liveD.await() + delD.await(), verD.await(), cmtD.await(), pubD.await())
@@ -526,13 +570,13 @@ fun ArtifactViewerScreen(
     }
 
     // 启动监听、拉取数据与订阅主机实时事件
-    LaunchedEffect(host.id, artifactId, sourceHostId, reloadNonce) {
-        if (sourceHostId.isNullOrBlank()) {
+    LaunchedEffect(host.id, artifactId, proxyHostId, proxySessionId, reloadNonce) {
+        if (!isReadOnlyProxy) {
             runCatching { host.client.watchArtifact(artifactId) }
         }
         launch { refreshMeta() }
         loadContent(pickedVersion)
-        if (!sourceHostId.isNullOrBlank()) return@LaunchedEffect
+        if (isReadOnlyProxy) return@LaunchedEffect
         // 监听主机推送的 Artifact 更新、评论与权限询问事件
         host.channel.events.collect { raw ->
             val type = raw.payload.str("type") ?: raw.name
@@ -576,13 +620,12 @@ fun ArtifactViewerScreen(
     }
 
     // 页面销毁时退订并关闭运行时 Frame
-    DisposableEffect(host.id, artifactId, sourceHostId) {
+    DisposableEffect(host.id, artifactId, isReadOnlyProxy) {
         onDispose {
             val frame = runtimeFramePath
-            val isProxied = !sourceHostId.isNullOrBlank()
             CoroutineScope(Dispatchers.IO).launch {
                 if (frame != null) runCatching { host.client.closeFrame(frame) }
-                if (!isProxied) runCatching { host.client.unwatchArtifact(artifactId) }
+                if (!isReadOnlyProxy) runCatching { host.client.unwatchArtifact(artifactId) }
             }
         }
     }
@@ -687,7 +730,7 @@ fun ArtifactViewerScreen(
             supportsSharing = supportsSharing && sharing?.canShare(artifactId) != false,
             exporting = exporting,
             moreMenuExpanded = moreMenuExpanded,
-            isReadOnlyProxy = !sourceHostId.isNullOrBlank(),
+            isReadOnlyProxy = isReadOnlyProxy,
             onBack = onBack,
             onOpenVersions = { activeSheet = ViewerSheetKind.VERSIONS },
             onToggleDesktopView = {
@@ -730,7 +773,9 @@ fun ArtifactViewerScreen(
                             entryPath = (payload as? ViewerPayload.Page)?.entryPath ?: ArtifactPaths.ENTRY,
                             runtimeScript = runtimeScript,
                             fileCache = fileCache,
-                            sourceHostId = sourceHostId,
+                            sourceHostId = proxyHostId,
+                            sourceSessionId = proxySessionId,
+                            includeNullHostId = includeNullHostId,
                         ).onFailure { err ->
                             app.showToast(err.message ?: YuyuStrings.t("Failed"))
                         }
@@ -944,7 +989,9 @@ fun ArtifactViewerScreen(
             payload = payload,
             runtimeScript = runtimeScript,
             fileCache = fileCache,
-            sourceHostId = sourceHostId,
+            sourceHostId = proxyHostId,
+            sourceSessionId = proxySessionId,
+            includeNullHostId = includeNullHostId,
             sourceBotId = sourceBotId,
             onAskAssistantRevise = if (!sourceBotId.isNullOrBlank()) {
                 {
@@ -5076,6 +5123,8 @@ private fun ArtifactForwardSheet(
     runtimeScript: String,
     fileCache: CoalescingArtifactFileCache,
     sourceHostId: String?,
+    sourceSessionId: String?,
+    includeNullHostId: Boolean,
     sourceBotId: String?,
     onAskAssistantRevise: (() -> Unit)?,
     onToast: (String) -> Unit,
@@ -5087,8 +5136,8 @@ private fun ArtifactForwardSheet(
     var busyKey by remember { mutableStateOf<String?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
-    val formats = remember(exportKind) {
-        exportKind?.let(::forwardFormatsForKind).orEmpty()
+    val formats = remember(exportKind, sourceHostId) {
+        exportKind?.let { forwardFormatsForKind(it, isRemoteProxy = !sourceHostId.isNullOrBlank()) }.orEmpty()
     }
     val htmlPayload = (payload as? ViewerPayload.Page)?.html
     val plainSummary = remember(payload, title) {
@@ -5198,6 +5247,8 @@ private fun ArtifactForwardSheet(
                                     runtimeScript = runtimeScript,
                                     fileCache = fileCache,
                                     sourceHostId = sourceHostId,
+                                    sourceSessionId = sourceSessionId,
+                                    includeNullHostId = includeNullHostId,
                                 )
                                 busyKey = null
                                 res

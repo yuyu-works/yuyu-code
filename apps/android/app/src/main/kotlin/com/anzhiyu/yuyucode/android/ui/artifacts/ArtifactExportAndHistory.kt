@@ -46,10 +46,25 @@ internal fun exportFormatsForKind(kind: ArtifactKind): List<ArtifactExportFormat
  * Returns system-share forwarding formats for an artifact kind, including PDF for typed documents
  * and slide decks so phones can forward a universally readable file to messaging apps.
  */
-internal fun forwardFormatsForKind(kind: ArtifactKind): List<ArtifactExportFormat> = when (kind) {
-    ArtifactKind.DOCUMENT -> listOf(ArtifactExportFormat.WORD, ArtifactExportFormat.PDF, ArtifactExportFormat.MARKDOWN)
-    ArtifactKind.SLIDES -> listOf(ArtifactExportFormat.POWERPOINT, ArtifactExportFormat.PDF)
-    ArtifactKind.SHEET -> listOf(ArtifactExportFormat.EXCEL, ArtifactExportFormat.PDF, ArtifactExportFormat.CSV)
+internal fun forwardFormatsForKind(
+    kind: ArtifactKind,
+    isRemoteProxy: Boolean = false,
+): List<ArtifactExportFormat> = when (kind) {
+    ArtifactKind.DOCUMENT -> if (isRemoteProxy) {
+        listOf(ArtifactExportFormat.WORD, ArtifactExportFormat.MARKDOWN)
+    } else {
+        listOf(ArtifactExportFormat.WORD, ArtifactExportFormat.PDF, ArtifactExportFormat.MARKDOWN)
+    }
+    ArtifactKind.SLIDES -> if (isRemoteProxy) {
+        listOf(ArtifactExportFormat.POWERPOINT)
+    } else {
+        listOf(ArtifactExportFormat.POWERPOINT, ArtifactExportFormat.PDF)
+    }
+    ArtifactKind.SHEET -> if (isRemoteProxy) {
+        listOf(ArtifactExportFormat.EXCEL, ArtifactExportFormat.CSV)
+    } else {
+        listOf(ArtifactExportFormat.EXCEL, ArtifactExportFormat.PDF, ArtifactExportFormat.CSV)
+    }
     ArtifactKind.WEB, ArtifactKind.CANVAS -> listOf(ArtifactExportFormat.PDF)
 }
 
@@ -279,7 +294,14 @@ internal suspend fun exportAndShareArtifact(
     runtimeScript: String = "",
     fileCache: CoalescingArtifactFileCache? = null,
     sourceHostId: String? = null,
+    sourceSessionId: String? = null,
+    includeNullHostId: Boolean = false,
 ): Result<Unit> = runCatching {
+    val supportsProxyParams = host.state.value.supportsPersonalAgent
+    val effectiveHostId = if (supportsProxyParams) sourceHostId else null
+    val effectiveSessionId = if (supportsProxyParams) sourceSessionId else null
+    val effectiveIncludeNullHost = supportsProxyParams && includeNullHostId
+
     val resolvedRuntimeScript = if (runtimeScript.isNotEmpty()) {
         runtimeScript
     } else if (resolveArtifactExportRoute(kind, format) == ArtifactExportRoute.LOCAL_WEBVIEW_PDF) {
@@ -295,22 +317,42 @@ internal suspend fun exportAndShareArtifact(
     val backend = object : ArtifactExportBackend {
         override suspend fun readArtifact(artifactId: String, version: Int): ArtifactContent =
             withContext(Dispatchers.IO) {
-                host.client.readArtifact(artifactId, version = version, hostId = sourceHostId)
+                host.client.readArtifact(
+                    id = artifactId,
+                    version = version,
+                    hostId = effectiveHostId,
+                    sessionId = effectiveSessionId,
+                    includeNullHostId = effectiveIncludeNullHost,
+                )
             }
 
         override suspend fun fetchArtifactFile(artifactId: String, version: Int, path: String): ByteArray =
             withContext(Dispatchers.IO) {
-                host.client.artifactFile(artifactId, version, path, hostId = sourceHostId)
+                host.client.artifactFile(
+                    id = artifactId,
+                    version = version,
+                    path = path,
+                    hostId = effectiveHostId,
+                    sessionId = effectiveSessionId,
+                    includeNullHostId = effectiveIncludeNullHost,
+                )
             }
 
         override suspend fun printTypedPdf(artifactId: String, version: Int): ByteArray =
             withContext(Dispatchers.IO) {
-                host.client.printArtifactPdf(artifactId, version, hostId = sourceHostId)
+                host.client.printArtifactPdf(artifactId, version)
             }
 
         override suspend fun exportTypedFile(artifactId: String, version: Int, wireFormat: String): ArtifactExportFiles =
             withContext(Dispatchers.IO) {
-                host.client.exportArtifact(artifactId, version, wireFormat, hostId = sourceHostId)
+                host.client.exportArtifact(
+                    id = artifactId,
+                    version = version,
+                    format = wireFormat,
+                    hostId = effectiveHostId,
+                    sessionId = effectiveSessionId,
+                    includeNullHostId = effectiveIncludeNullHost,
+                )
             }
 
         override suspend fun printLocalWebViewPdf(document: LocalPdfPrintDocument) {
