@@ -442,6 +442,42 @@ has nothing in it to sign again when a key changes.
 `kettu-web.tar.gz`, the hosted web client upstream releases, is not made: nothing downloads it while
 `HOSTED_WEB_APP` is off.
 
+##### The list of providers
+
+[`providers-list.mjs`](./providers-list.mjs) makes `D/providers.json` out of the presets this
+checkout bundles, signs it and puts nothing online:
+
+```sh
+(
+  set +x
+  UPDATE_SIGNING_KEY="$(cat <harnesses-current.pem>)" \
+    node tools/yuyu/providers-list.mjs <number> --letter letter.json > providers.json
+)
+```
+
+An app uses the list with the higher number, `sequence`: the one online or the one it bundles. So
+`<number>` has to be above both, and an app whose own list has a higher number than the one online
+reads nothing of that one, such as after a release that raised it, until there is a new one.
+
+`--letter`, which may be left out, names a file with a letter for people who have no key for YUYU.API
+yet. These fields of it, and no others, go into that preset's entry:
+
+```json
+{
+  "id": "letter-2030",
+  "amount": "7.50",
+  "currency": "CNY",
+  "validHours": 48,
+  "startsAt": "2030-05-01T04:00:00Z",
+  "endsAt": "2030-05-03T04:00:00Z"
+}
+```
+
+New session's pet brings it between the two times, in UTC, to those who have no such key and show
+sponsored providers. Whoever has a key is told by YUYU.API alone. The script refuses a letter the app
+would not take, and versions that do not know the field use the rest of the list as ever. The
+bundled `presets.json` never holds one.
+
 ## Test packages
 
 Use `pnpm package` for an unpacked desktop build. For an installer, run the manual
