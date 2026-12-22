@@ -951,7 +951,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
             />
             <SettingSelect
               label={t('teamWorkspace.project.membersRoleLabel')}
-              className="w-28!"
+              className="w-28! min-w-0!"
               value={addRole}
               options={[
                 { value: 'member', label: t('teamWorkspace.common.roleMember') },

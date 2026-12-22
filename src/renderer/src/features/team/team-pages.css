@@ -358,7 +358,7 @@
 .yy-team-status-hero {
   display: grid;
   gap: 12px;
-  padding: 24px 16px;
+  padding: 24px 12px 24px 16px;
 }
 
 .yy-team-status-hero__head {
