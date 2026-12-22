@@ -1044,6 +1044,8 @@ export interface WorktreeRepositoryInspection {
   uncommitted: number
   unpushed: number
   merged: boolean
+  unsavedHead?: true
+  unlisted?: true
 }
 
 /** A worktree's state when the user is asked what to remove. */
@@ -1063,6 +1065,13 @@ export interface WorktreeInspection {
    * by ancestry or as a squash merge.
    */
   merged: boolean
+  /**
+   * Set when the folder has a commit checked out that is not the branch's and is not merged, or git
+   * cannot tell; `merged` is false then.
+   */
+  unsavedHead?: true
+  /** Set when the folder is there but git no longer lists it, so its files cannot be checked. */
+  unlisted?: true
   /** Per-repository inspection entries for a task-folder worktree. */
   repositories?: WorktreeRepositoryInspection[]
 }

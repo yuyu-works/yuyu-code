@@ -35,16 +35,17 @@ import { mapLimit } from '../map-limit'
 import { canonicalizePath, folderName, isAbsolutePath, isInside, pathKey, samePath } from '../paths'
 import { processControl, type ProcessControl } from '../process-tree'
 import type { WorktreeRecord } from '../storage'
-import type {
-  AddRepositoryRequest,
-  BranchRename,
-  LinkedWorktreeResolution,
-  RecreateWorktreeOptions,
-  RemoveWorktreeResult,
-  WorktreeBranchRemoval,
-  WorktreeGit,
-  WorktreeInspection,
-  WorktreeRequest,
+import {
+  worktreeUnsettled,
+  type AddRepositoryRequest,
+  type BranchRename,
+  type LinkedWorktreeResolution,
+  type RecreateWorktreeOptions,
+  type RemoveWorktreeOptions,
+  type RemoveWorktreeResult,
+  type WorktreeGit,
+  type WorktreeInspection,
+  type WorktreeRequest,
 } from './api'
 import { copyLocalFiles } from './copy'
 import {
@@ -1841,6 +1842,23 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     return lines.length > 0 && lines.every((line) => line.startsWith('-'))
   }
 
+  /** Whether `head` is in one of `targets`, by ancestry, as a squash merge or by cherry-pick. */
+  async function mergedInto(
+    repoPath: string,
+    head: string,
+    targets: readonly string[],
+  ): Promise<boolean> {
+    for (const target of targets) {
+      if (await isAncestor(repoPath, head, target)) return true
+    }
+    // Seconds each in a large repository, so only when no target has the branch's own commits.
+    for (const target of targets) {
+      if (await remembered('merge-tree', mergesToNothing, repoPath, target, head)) return true
+      if (await remembered('cherry', cherryPickedInto, repoPath, target, head)) return true
+    }
+    return false
+  }
+
   async function mergeTargets(repoPath: string, baseRefName: string): Promise<string[]> {
     const remoteOriginRef =
       !baseRefName.startsWith('refs/') &&
@@ -1857,29 +1875,6 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     return [...new Set(targets.filter((oid): oid is string => oid !== null))]
   }
 
-  /** Every change of `tip` is in its base, by ancestry or as a squash or cherry-picked merge. */
-  async function isMerged(
-    cwd: string,
-    tip: string,
-    baseOid: string,
-    targets: readonly string[],
-  ): Promise<boolean> {
-    if (await isAncestor(cwd, tip, baseOid)) return true
-    for (const target of targets) {
-      if (await isAncestor(cwd, tip, target)) return true
-    }
-    // Seconds each in a large repository, so only when no target has the tip's own commits.
-    for (const target of targets) {
-      if (
-        (await remembered('merge-tree', mergesToNothing, cwd, target, tip)) ||
-        (await remembered('cherry', cherryPickedInto, cwd, target, tip))
-      ) {
-        return true
-      }
-    }
-    return false
-  }
-
   /**
    * A rebase or bisect stopped on its way has a commit of its own checked out, which tells nothing
    * about the branch it goes back to.
@@ -1893,9 +1888,29 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     return false
   }
 
-  interface RepositoryState extends WorktreeInspection {
-    /** What the worktree has checked out is not in the base, or git cannot tell. */
-    checkoutUnmerged: boolean
+  /**
+   * Whether what the worktree has checked out beside its branch is not in the base, or git cannot
+   * tell: its agent may have moved it to another branch or a detached HEAD.
+   */
+  async function headUnsaved(
+    repoPath: string,
+    worktreePath: string,
+    own: ListedWorktree,
+    branchOid: string | null,
+    baseOid: string,
+    targets: readonly string[],
+  ): Promise<boolean> {
+    if (own.detached && (await stoppedMidway(worktreePath))) return true
+    const oid = checkedOutCommit(own)
+    if (oid === null || oid === branchOid) return false
+    return (
+      !(await isAncestor(repoPath, oid, baseOid)) && !(await mergedInto(repoPath, oid, targets))
+    )
+  }
+
+  /** The commit a worktree has checked out; git lists a branch without one yet as all zeros. */
+  function checkedOutCommit(own: ListedWorktree): string | null {
+    return own.head !== null && !/^0+$/.test(own.head) ? own.head : null
   }
 
   /**
@@ -1910,7 +1925,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     baseOid: string,
     containerRoot?: string,
     managedChildPaths?: ReadonlySet<string>,
-  ): Promise<RepositoryState> {
+  ): Promise<WorktreeInspection> {
     const folderThere = await isDirectory(worktreePath)
     if (!(await isDirectory(repoPath))) {
       if (!folderThere) {
@@ -1921,7 +1936,6 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           uncommitted: 0,
           unpushed: 0,
           merged: false,
-          checkoutUnmerged: false,
         }
       }
       throw new HostError('git_error', `Repository directory does not exist: ${repoPath}`)
@@ -1936,9 +1950,9 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     const existsOnDisk = there || leftoverThere
     const head = await branchHead(repoPath, branch)
     const uncommitted = there ? await countEntries(worktreePath, managedChildPaths) : 0
-    // Git lists a branch that has no commit yet with an all-zero one.
-    const checkedOut = own?.head && !/^0+$/.test(own.head) ? own.head : null
-    const tips = [...new Set([head, checkedOut])].filter((oid) => oid !== null)
+    const tips = [...new Set([head, own ? checkedOutCommit(own) : null])].filter(
+      (oid) => oid !== null,
+    )
     if (tips.length === 0) {
       return {
         exists: existsOnDisk,
@@ -1947,7 +1961,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         uncommitted,
         unpushed: 0,
         merged: false,
-        checkoutUnmerged: false,
+        ...(folderThere && !there ? { unlisted: true as const } : {}),
       }
     }
     const targets = await mergeTargets(repoPath, baseRefName)
@@ -1964,47 +1978,29 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     if (!ok(count)) throw gitError('git rev-list', count)
     const unpushed = Number(count.stdout.trim()) || 0
 
-    const branchMerged = head !== null && (await isMerged(repoPath, head, baseOid, targets))
-    let checkoutUnmerged = false
-    if (own?.detached && (await stoppedMidway(worktreePath))) {
-      checkoutUnmerged = true
-    } else if (checkedOut !== null) {
-      checkoutUnmerged =
-        checkedOut === head
-          ? !branchMerged
-          : !(await isMerged(repoPath, checkedOut, baseOid, targets))
-    }
+    const unsavedHead =
+      own !== undefined && (await headUnsaved(repoPath, worktreePath, own, head, baseOid, targets))
+    const merged =
+      head !== null &&
+      !unsavedHead &&
+      ((await isAncestor(repoPath, head, baseOid)) || (await mergedInto(repoPath, head, targets)))
     return {
       exists: existsOnDisk,
       branchExists: head !== null,
       head,
       uncommitted,
       unpushed,
-      merged: branchMerged && !checkoutUnmerged,
-      checkoutUnmerged,
+      merged,
+      ...(unsavedHead ? { unsavedHead: true as const } : {}),
+      ...(folderThere && !there ? { unlisted: true as const } : {}),
     }
   }
 
   async function inspect(projectPath: string, record: WorktreeRecord): Promise<WorktreeInspection> {
     if (!record.repositories || record.repositories.length === 0) {
-      const state = await inspectOne(
-        projectPath,
-        record.path,
-        record.branch,
-        record.base,
-        record.baseOid,
-      )
-      return {
-        exists: state.exists,
-        branchExists: state.branchExists,
-        head: state.head,
-        uncommitted: state.uncommitted,
-        unpushed: state.unpushed,
-        merged: state.merged,
-      }
+      return inspectOne(projectPath, record.path, record.branch, record.base, record.baseOid)
     }
     const containerThere = await isDirectory(record.path)
-    let checkoutUnmerged = false
     const repoStates: WorktreeRepositoryInspection[] = await mapLimit(
       record.repositories,
       TASK_FOLDER_CONCURRENCY,
@@ -2019,7 +2015,6 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           record.path,
           managedChildren.size > 0 ? managedChildren : undefined,
         )
-        if (state.checkoutUnmerged) checkoutUnmerged = true
         return {
           repo: entry.repo,
           path: entry.path,
@@ -2029,6 +2024,8 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           uncommitted: state.uncommitted,
           unpushed: state.unpushed,
           merged: state.merged,
+          ...(state.unsavedHead ? { unsavedHead: true as const } : {}),
+          ...(state.unlisted ? { unlisted: true as const } : {}),
         }
       },
     )
@@ -2074,7 +2071,8 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     const unpushed = repoStates.reduce((sum, r) => sum + r.unpushed, 0)
     const withBranch = repoStates.filter((r) => r.branchExists)
     // A repository whose branch is gone may still have unmerged work checked out.
-    const merged = withBranch.length > 0 && withBranch.every((r) => r.merged) && !checkoutUnmerged
+    const unsavedHead = repoStates.some((r) => r.unsavedHead)
+    const merged = withBranch.length > 0 && withBranch.every((r) => r.merged) && !unsavedHead
     return {
       exists: existsOnDisk,
       branchExists,
@@ -2082,6 +2080,8 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       uncommitted,
       unpushed,
       merged,
+      ...(unsavedHead ? { unsavedHead: true as const } : {}),
+      ...(repoStates.some((r) => r.unlisted) ? { unlisted: true as const } : {}),
       repositories: repoStates,
     }
   }
@@ -2147,7 +2147,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
   async function remove(
     projectPath: string,
     record: WorktreeRecord,
-    options: { branch: WorktreeBranchRemoval; expected: WorktreeInspection },
+    options: RemoveWorktreeOptions,
   ): Promise<RemoveWorktreeResult> {
     const { expected } = options
     const state = await inspect(projectPath, record)
@@ -2158,6 +2158,9 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       state.unpushed !== expected.unpushed ||
       (expected.merged && !state.merged)
     ) {
+      throw new HostError('conflict', t('worktree.changedSinceInspected'))
+    }
+    if (options.onlySettled && worktreeUnsettled(state, options.finishLeftover) !== null) {
       throw new HostError('conflict', t('worktree.changedSinceInspected'))
     }
     if (options.branch !== 'discard' && !state.merged) {
@@ -2203,7 +2206,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
   async function removeTaskFolder(
     record: WorktreeRecord,
     state: WorktreeInspection,
-    options: { branch: WorktreeBranchRemoval; expected: WorktreeInspection },
+    options: RemoveWorktreeOptions,
   ): Promise<RemoveWorktreeResult> {
     const currentByKey = new Map(
       (state.repositories ?? []).map((entry) => [pathKey(entry.path, platform), entry]),

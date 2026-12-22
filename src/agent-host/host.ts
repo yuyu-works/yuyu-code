@@ -388,6 +388,7 @@ import { BotManager } from './bots/manager'
 import { pinnedConnect } from '../remote-host/relay-net'
 import { WebhookConnector, webhookHostId } from './bots/webhooks'
 import { BotTools } from './bots/tools'
+import { BotWorkUserSends } from './bots/user-send'
 import {
   SETTINGS_WAIT_MS,
   SettingsTools,
@@ -1273,6 +1274,8 @@ export class AgentHost {
   private readonly extensionTools: ExtensionTools
   /** Long-lived cross-computer Bot coordinator and MCP tool group. */
   readonly bots: BotManager
+  /** What the user sends to Bots' work sessions, which starts ended work again. */
+  private readonly userSends: BotWorkUserSends
   private readonly botTools: BotTools
   /** 统一跨会话与跨主机调度内核。 */
   readonly dispatcher: SessionDispatcher
@@ -4608,6 +4611,9 @@ export class AgentHost {
           }),
       },
     })
+    this.userSends = new BotWorkUserSends(this.sessions, {
+      rearmForRework: (...args) => this.bots.rearmForRework(...args),
+    })
     this.bots = new BotManager({
       userDataPath: options.userDataPath,
       personalAgentV1: this.personalAgentV1,
@@ -4834,7 +4840,8 @@ export class AgentHost {
         botWorkChange: (sessionId) => this.sessions.botWorkChange(sessionId),
         worktreeState: (sessionId) => this.sessions.worktreeState(sessionId),
         isBotWorktreeMerged: (sessionId) => this.sessions.isBotWorktreeMerged(sessionId),
-        removeBotWorktree: (sessionId, why) => this.sessions.removeBotWorktree(sessionId, why),
+        removeBotWorktree: (sessionId, why, options) =>
+          this.sessions.removeBotWorktree(sessionId, why, options),
         addHandoffEntry: (sessionId, params) => this.sessions.addBotHandoffEntry(sessionId, params),
         updateHandoffEntry: (sessionId, entryId, changes) =>
           this.sessions.updateBotHandoffEntry(sessionId, entryId, changes),
@@ -10443,7 +10450,9 @@ export class AgentHost {
       // Read now rather than before the run: the switches may have changed meanwhile.
       if (!this.agents.status(agentId).followsTerminals) return { terminalId, notified: false }
       const text = replyRunNotice(terminalId, params.command)
-      await this.sessions.queue(sessionId, [{ type: 'text', text }], portId, fromDevice(device))
+      await this.userSends.run(sessionId, () =>
+        this.sessions.queue(sessionId, [{ type: 'text', text }], portId, fromDevice(device)),
+      )
       return { terminalId, notified: true }
     } catch (error) {
       writeLog('warn', 'host', `A reply's run could not be told: ${(error as Error).message}`)
@@ -12042,7 +12051,9 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         this.shareSurfaces(sessionId, content)
         sessions.dropUnreadMark(sessionId)
-        return sessions.prompt(sessionId, content, portId, fromDevice(device), language)
+        return this.userSends.run(sessionId, () =>
+          sessions.prompt(sessionId, content, portId, fromDevice(device), language),
+        )
       },
       'sessions.attachEarly': ({ sessionId }) => sessions.attachEarly(sessionId),
       'sessions.cancel': ({ sessionId }) => sessions.cancel(sessionId),
@@ -12073,13 +12084,13 @@ export class AgentHost {
           this.retryingBotWork.add(sessionId)
           try {
             await sessions.assertUserRetryableBotWork(sessionId, !!switchAgent)
-            const home = sessions.botRefOf(sessionId)?.homeHostId
-            const rearm =
-              home && switchAgent
-                ? await this.rearmRemoteWork(home, sessionId)
-                : await this.bots.rearmForRework(null, sessionId)
+            // yuyu: another agent takes over only once the Bot's own computer agrees.
+            const home = switchAgent ? sessions.botRefOf(sessionId)?.homeHostId : null
+            const rearm = home ? await this.rearmRemoteWork(home, sessionId) : null
             try {
-              const started = await sessions.retryBotWork(sessionId, portId, switchAgent)
+              const started = await this.userSends.run(sessionId, () =>
+                sessions.retryBotWork(sessionId, portId, switchAgent),
+              )
               if (!started) await rearm?.rollback()
             } catch (error) {
               await rearm?.rollback()
@@ -12096,7 +12107,9 @@ export class AgentHost {
       'sessions.cancelContinue': ({ sessionId }) => sessions.cancelContinue(sessionId),
       'sessions.resumeInterrupted': ({ sessionId }, { portId, device }) => {
         sessions.assertUserWritable(sessionId)
-        return sessions.resumeInterrupted(sessionId, portId, fromDevice(device))
+        return this.userSends.run(sessionId, () =>
+          sessions.resumeInterrupted(sessionId, portId, fromDevice(device)),
+        )
       },
       'sessions.dismissInterrupted': ({ sessionId }) => {
         sessions.assertUserWritable(sessionId)
@@ -12216,7 +12229,9 @@ export class AgentHost {
       'sessions.switchAgent': (params, { portId, device }) => {
         sessions.assertUserWritable(params.sessionId)
         this.shareSurfaces(params.sessionId, params.content)
-        return sessions.switchAgent(params, portId, fromDevice(device))
+        return this.userSends.run(params.sessionId, () =>
+          sessions.switchAgent(params, portId, fromDevice(device)),
+        )
       },
       'sessions.delegateAgents': ({ sessionId }) =>
         sessions.delegateAgents(sessionId, this.agents.statuses(), (agentId, callerId) =>
@@ -12423,13 +12438,8 @@ export class AgentHost {
               }
             : undefined
         sessions.dropUnreadMark(sessionId)
-        return sessions.queue(
-          sessionId,
-          content,
-          portId,
-          fromDevice(device),
-          comments,
-          queueOptions,
+        return this.userSends.run(sessionId, () =>
+          sessions.queue(sessionId, content, portId, fromDevice(device), comments, queueOptions),
         )
       },
       'sessions.runCommand': (params, { portId, device }) => {
@@ -12450,7 +12460,7 @@ export class AgentHost {
       },
       'sessions.restoreUnqueued': ({ sessionId, itemId }) => {
         sessions.assertUserWritable(sessionId)
-        return sessions.restoreUnqueued(sessionId, itemId)
+        return this.userSends.run(sessionId, () => sessions.restoreUnqueued(sessionId, itemId))
       },
       'sessions.discardUnqueued': ({ sessionId, itemId }) => {
         sessions.assertUserWritable(sessionId)
@@ -12458,15 +12468,15 @@ export class AgentHost {
       },
       'sessions.steer': ({ sessionId, itemId }) => {
         sessions.assertUserWritable(sessionId)
-        return sessions.steer(sessionId, itemId)
+        return this.userSends.run(sessionId, () => sessions.steer(sessionId, itemId))
       },
       'sessions.sendNow': ({ sessionId, itemId }) => {
         sessions.assertUserWritable(sessionId)
-        return sessions.sendNow(sessionId, itemId)
+        return this.userSends.run(sessionId, () => sessions.sendNow(sessionId, itemId))
       },
       'sessions.resumeQueue': ({ sessionId }) => {
         sessions.assertUserWritable(sessionId)
-        return sessions.resumeQueue(sessionId)
+        return this.userSends.run(sessionId, () => sessions.resumeQueue(sessionId))
       },
       'sessions.blob': ({ sessionId, hash }) => sessions.blob(sessionId, hash),
       'sessions.setConfigOption': ({ sessionId, optionId, value }) => {
