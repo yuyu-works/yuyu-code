@@ -636,6 +636,7 @@ export interface BotHandoffView {
   fromBotId?: string;
   toBotId: string;
   fromSessionId: string;
+  entryId?: string;
   title: string;
   chain: string[];
   status: BotHandoffViewStatus;
@@ -646,6 +647,13 @@ export interface BotHandoffView {
   reassignedTo?: BotReassignRef;
   reassignedFrom?: BotReassignRef;
   deliverables?: BotDeliverable[];
+  routingReason?: string;
+  targetHostId?: string | null;
+  targetHostName?: string;
+  projectPath?: string;
+  projectName?: string;
+  workspace?: boolean;
+  originalPromptUnavailable?: boolean;
 }
 
 export interface BotGrantSshAsk {
@@ -1016,6 +1024,7 @@ export interface BotHandoffDispatchRef {
   status: BotRequestStatus;
   sessionId?: string;
   targetHostId?: string | null;
+  targetHostName?: string;
   projectPath: string;
   projectName: string;
 }
@@ -1174,6 +1183,7 @@ export interface BotReceiptJob {
   targetBotName?: string;
   reassignedTo?: BotReassignRef;
   reassignedFrom?: BotReassignRef;
+  routingReason?: string;
   routingMeta?: BotRoutingMeta;
   deliverables?: BotDeliverable[];
 }

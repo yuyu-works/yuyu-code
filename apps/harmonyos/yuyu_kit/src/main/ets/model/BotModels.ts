@@ -582,12 +582,25 @@ export interface BotWorkspaceList {
   entries: BotWorkspaceEntry[];
 }
 
+export interface BotWorkspaceMediaFile {
+  name: string;
+  kind: 'image' | 'video' | 'audio' | 'document' | 'other';
+  mimeType: string;
+  size: number;
+  width?: number;
+  height?: number;
+  mtimeMs?: number;
+  version?: string;
+}
+
 export interface BotWorkspaceFileContent {
   path: string;
   content: string;
   truncated: boolean;
   size: number;
   binary: boolean;
+  workspacePath?: string;
+  mediaFile?: BotWorkspaceMediaFile;
 }
 
 export type BotRequestStatus =
@@ -694,6 +707,7 @@ export interface BotRequest {
   reassignedTo?: BotReassignRef;
   reassignedFrom?: BotReassignRef;
   deliverables?: BotDeliverable[];
+  routingReason?: string;
   routingMeta?: BotRoutingMeta;
 }
 
@@ -789,6 +803,12 @@ export interface BotHandoffEntry {
   reassignedTo?: BotReassignRef;
   reassignedFrom?: BotReassignRef;
   deliverables?: BotDeliverable[];
+  routingReason?: string;
+  targetHostId?: string | null;
+  targetHostName?: string;
+  projectPath?: string;
+  projectName?: string;
+  workspace?: boolean;
   routingMeta?: BotRoutingMeta;
 }
 

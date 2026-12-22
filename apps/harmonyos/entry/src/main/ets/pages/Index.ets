@@ -14,6 +14,7 @@ import {
   parseArtifactLink,
   planExternalSession,
   resolveAdaptiveLayout,
+  resolveArtifactDeepLinkTarget,
   resolvedColorModeIsDark,
   yuyuShownName,
 } from '@yuyu/kit';
@@ -26,6 +27,7 @@ import type {
   ExternalNavTab,
   ExternalSessionContext,
   HostSummary,
+  IncomingShareItem,
   IncomingSharePayload,
   MarketplaceCategory,
   MarketplaceSpace,
@@ -285,6 +287,7 @@ interface NavRoute {
   channelKey?: string;
   webhookId?: string;
   newBotPrefill?: NewBotPrefill;
+  setAsPersonal?: boolean;
   noProject?: boolean;
   routineId?: string;
   routineTemplate?: RoutineExample;
@@ -1139,7 +1142,7 @@ struct Index {
     });
   }
 
-  private openNewBotPage(hostId: string = '', prefill?: NewBotPrefill): void {
+  private openNewBotPage(hostId: string = '', prefill?: NewBotPrefill, setAsPersonal: boolean = false): void {
     if (!this.hasConnectedHost()) {
       this.store.openPairingSheet();
       return;
@@ -1152,6 +1155,7 @@ struct Index {
       kind: 'new_bot',
       hostId: targetHostId,
       newBotPrefill: prefill,
+      setAsPersonal: setAsPersonal ? true : undefined,
     });
   }
 
@@ -1738,10 +1742,48 @@ struct Index {
       return;
     }
     if (envelope === null) return;
+    if (this.shareSheetOpen && this.shareSheetPayload !== null) {
+      const prevUris = this.shareSheetPayload.fileItems
+        .map((item: IncomingShareItem): string => item.uri ?? '')
+        .filter((u: string): boolean => u.length > 0);
+      if (prevUris.length > 0) cleanupStagedShareFiles(prevUris);
+    }
     this.shareSheetLoading = envelope.loading === true;
     this.shareSheetPayload = envelope.payload ?? null;
     this.shareSheetError = envelope.error ?? '';
     this.shareSheetOpen = true;
+  }
+
+  private async openArtifactDeepLink(link: ExternalDeepLink): Promise<void> {
+    if (link.hostId === undefined || link.artifactId === undefined) return;
+    const hostNameFor = (hId: string): string => this.store.hostById(hId)?.name ?? hId;
+    let resolved = resolveArtifactDeepLinkTarget(
+      link,
+      this.store.artifacts,
+      this.store.botRequests,
+      this.store.bots,
+      hostNameFor,
+    );
+    if (
+      resolved !== null &&
+      link.deliverableSourceHostId === undefined &&
+      !resolved.foundDeliverableMetadata &&
+      (link.requestId !== undefined || link.botId !== undefined) &&
+      this.store.isHostConnected(link.hostId)
+    ) {
+      try {
+        await this.store.refreshBots(link.hostId);
+      } catch { /* proceed with available metadata */ }
+      resolved = resolveArtifactDeepLinkTarget(
+        link,
+        this.store.artifacts,
+        this.store.botRequests,
+        this.store.bots,
+        hostNameFor,
+      );
+    }
+    if (resolved === null) return;
+    this.openArtifactViewer(resolved.summary, '', false, '', resolved.openLatest, link.botId ?? '');
   }
 
   private routeExternalDeepLink(link: ExternalDeepLink): void {
@@ -1750,52 +1792,7 @@ struct Index {
       return;
     }
     if (link.kind === 'artifact' && link.hostId !== undefined && link.artifactId !== undefined) {
-      const isRemoteDeliverable = link.deliverableSourceHostId !== undefined &&
-        link.deliverableSourceHostId !== null &&
-        link.deliverableSourceHostId.length > 0 &&
-        link.deliverableSourceHostId !== link.hostId;
-      const existing = isRemoteDeliverable
-        ? undefined
-        : this.store.artifacts.find((a: ArtifactSummary): boolean =>
-          a.hostId === link.hostId && a.id === link.artifactId);
-      const rawType = link.artifactType ?? '';
-      const artKind: 'page' | 'document' | 'slides' | 'sheet' | 'canvas' =
-        rawType === 'document' || rawType === 'slides' || rawType === 'sheet' || rawType === 'canvas'
-          ? rawType
-          : 'page';
-      const sourceHostName = isRemoteDeliverable
-        ? (this.store.hostById(link.deliverableSourceHostId!)?.name ?? link.deliverableSourceHostId!)
-        : (this.store.hostById(link.hostId)?.name ?? link.hostId);
-      const summary: ArtifactSummary = existing !== undefined
-        ? {
-          id: existing.id,
-          title: existing.title,
-          hostId: existing.hostId,
-          hostName: existing.hostName,
-          kind: existing.kind,
-          version: link.artifactVersion !== undefined && link.artifactVersion > 0 ? link.artifactVersion : existing.version,
-          project: existing.project,
-          sessionId: existing.sessionId,
-          writing: existing.writing,
-          updatedAt: existing.updatedAt,
-          deliverableSourceHostId: link.deliverableSourceHostId,
-          deliverableSessionId: link.sessionId,
-        }
-        : {
-          id: link.artifactId,
-          title: (link.artifactTitle ?? '').length > 0 ? link.artifactTitle! : link.artifactId,
-          hostId: link.hostId,
-          hostName: sourceHostName,
-          kind: artKind,
-          version: link.artifactVersion !== undefined && link.artifactVersion > 0 ? link.artifactVersion : 1,
-          project: '',
-          sessionId: link.sessionId ?? '',
-          writing: false,
-          updatedAt: Date.now(),
-          deliverableSourceHostId: link.deliverableSourceHostId,
-          deliverableSessionId: link.sessionId,
-        };
-      this.openArtifactViewer(summary, '', false, '', false, link.botId ?? '');
+      void this.openArtifactDeepLink(link);
       return;
     }
     if (link.kind === 'artifact' && link.rawUri !== undefined && link.rawUri.length > 0) {
@@ -2561,7 +2558,8 @@ struct Index {
           onOpenBot: (hostId: string, botId: string): void => this.openBot(hostId, botId),
           onOpenBotSettings: (hostId: string, botId: string, tab: BotSettingsTab): void =>
             this.openBotSettings(hostId, botId, tab),
-          onNewBot: (hostId: string, prefill?: NewBotPrefill): void => this.openNewBotPage(hostId, prefill),
+          onNewBot: (hostId: string, prefill?: NewBotPrefill, setAsPersonal?: boolean): void =>
+            this.openNewBotPage(hostId, prefill, setAsPersonal === true),
           onOpenSession: (fullSessionId: string): void => this.openSessionInStack(fullSessionId),
           onOpenMarketplace: (hostId: string): void => this.openMarketplace('discover', 'plugin', hostId),
           onOpenHostPlugins: (hostId: string): void => this.openHostManage(hostId, 'plugins'),
@@ -2810,6 +2808,7 @@ struct Index {
         store: this.store,
         initialHostId: route.hostId ?? '',
         prefill: route.newBotPrefill ?? null,
+        setAsPersonal: route.setAsPersonal === true,
         palette: this.palette(),
         strings: this.strings(),
         isDark: this.isDark(),

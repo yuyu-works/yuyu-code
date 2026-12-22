@@ -14,6 +14,7 @@ export interface YuyuPersonalAgentCopy {
   personalBotUpdatedToast: string;
   personalBotClearedToast: string;
   personalBotOfflineHint: string;
+  personalSetupSetPersonalFailed: string;
 
   // Empty Personal Agent chat
   personalEmptyHeadline: string;
@@ -68,6 +69,16 @@ export interface YuyuPersonalAgentCopy {
   reassignHostOffline: string;
   reassignPausedBadge: string;
   reassignNoHandoffsBadge: string;
+  reassignForbiddenPrivate: string;
+  reassignForbiddenNoHandoffs: string;
+  reassignForbiddenGeneric: string;
+  reassignConflictPaused: string;
+  reassignConflictRelocated: string;
+  reassignConflictAlreadyAssigned: string;
+  reassignConflictDailyLimit: string;
+  reassignPromptRequiredHint: string;
+  reassignPromptPlaceholder: string;
+  reassignPromptSubmit: string;
 
   // Deliverables / Result card & Send back sheet
   resultReturnedSuffix: string;
@@ -113,6 +124,7 @@ export interface YuyuPersonalAgentCopy {
   artifactOfflineBody: string;
   artifactOfflineSourceLabel: string;
   artifactOfflineRetry: string;
+  artifactPdfRemoteUnsupported: string;
 
   // System Share sheet
   shareSheetTitle: string;
@@ -135,6 +147,8 @@ export interface YuyuPersonalAgentCopy {
   sharePairComputerAction: string;
   shareNoPersonalHostTitle: string;
   shareNoPersonalHostBody: string;
+  shareNoBotsOnSupportedHostBody: string;
+  shareDraftAttachmentsOfflineError: string;
   shareRecentSessionsLabel: string;
   shareCountItems: string;
   shareImagesCount: string;
@@ -178,6 +192,7 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   personalBotUpdatedToast: '已将 {name} 设为个人助理',
   personalBotClearedToast: '已取消默认个人助理',
   personalBotOfflineHint: '电脑离线时无法修改个人助理设置',
+  personalSetupSetPersonalFailed: '已创建，但设为默认个人助理失败，可在 Bot 设置中开启',
 
   personalEmptyHeadline: '收你转来的活，交给对口的 Bot 或自己开会话做完，把结果带回来。',
   personalEmptyDelegatesPrefix: '它会交给',
@@ -229,6 +244,16 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   reassignHostOffline: '电脑当前离线，连上后再改派',
   reassignPausedBadge: '已暂停',
   reassignNoHandoffsBadge: '暂不接收转交',
+  reassignForbiddenPrivate: '{name} 是私密 Bot，不接收其他 Bot 转交的活',
+  reassignForbiddenNoHandoffs: '{name} 已关闭接收转交，不能改派给它',
+  reassignForbiddenGeneric: '暂时无法改派给 {name}',
+  reassignConflictPaused: '{name} 已暂停，先恢复它再改派',
+  reassignConflictRelocated: '{name} 已迁移到另一台电脑，无法在这里改派',
+  reassignConflictAlreadyAssigned: '这项活现在已经由 {name} 负责了',
+  reassignConflictDailyLimit: '{name} 今天接活次数已达上限',
+  reassignPromptRequiredHint: '电脑重启后未保留原任务说明，请补一句要交给它的要求：',
+  reassignPromptPlaceholder: '写一句要让它接着做或重做的要求',
+  reassignPromptSubmit: '确认改派',
 
   resultReturnedSuffix: '交回了',
   resultSelfDoneSuffix: '做好了',
@@ -272,6 +297,7 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   artifactOfflineBody: '这份产物保存在源电脑上，等它连上网后就能预览和导出。',
   artifactOfflineSourceLabel: '来源电脑',
   artifactOfflineRetry: '再试一次',
+  artifactPdfRemoteUnsupported: '跨机网页/画布暂不支持直接导出 PDF，请在源电脑在线时打开原件查看',
 
   shareSheetTitle: '交给鱼鱼 Code',
   shareCancel: '取消',
@@ -293,6 +319,8 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   sharePairComputerAction: '去配对电脑',
   shareNoPersonalHostTitle: '暂未开启个人助理',
   shareNoPersonalHostBody: '当前电脑版本暂不支持直接派活，可先将内容放入会话草稿。',
+  shareNoBotsOnSupportedHostBody: '这台电脑还没有创建 Bot，可以先去 Bot 页建一个「我的助理」，或先放入会话草稿。',
+  shareDraftAttachmentsOfflineError: '目标电脑当前离线，图片和文件暂无法存入草稿。你可以点「交给它」先排队，电脑上线后会自动发出。',
   shareRecentSessionsLabel: '选择要放入草稿的会话',
   shareCountItems: '共 {n} 项内容',
   shareImagesCount: '{n} 张图片',
@@ -334,6 +362,7 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   personalBotUpdatedToast: '{name} is now your Personal Assistant',
   personalBotClearedToast: 'Cleared default Personal Assistant',
   personalBotOfflineHint: 'Connect this computer to change Personal Assistant settings',
+  personalSetupSetPersonalFailed: 'Created, but setting it as Personal Assistant failed. You can enable it in Bot settings.',
 
   personalEmptyHeadline: 'Forward anything here. It delegates to specialist Bots or opens a clean session and brings results back.',
   personalEmptyDelegatesPrefix: 'Can delegate to',
@@ -385,6 +414,16 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   reassignHostOffline: 'Computer is offline—reconnect to reassign',
   reassignPausedBadge: 'Paused',
   reassignNoHandoffsBadge: 'No hand-offs',
+  reassignForbiddenPrivate: '{name} is private and does not accept reassigned work.',
+  reassignForbiddenNoHandoffs: '{name} is not accepting hand-offs right now.',
+  reassignForbiddenGeneric: 'Cannot reassign this task to {name}.',
+  reassignConflictPaused: '{name} is paused. Resume it before reassigning work to it.',
+  reassignConflictRelocated: '{name} moved to another computer and cannot be reassigned here.',
+  reassignConflictAlreadyAssigned: 'This task is already assigned to {name}.',
+  reassignConflictDailyLimit: '{name} reached its daily task limit.',
+  reassignPromptRequiredHint: 'The original request text was cleared after a host restart. Add a quick instruction to continue:',
+  reassignPromptPlaceholder: 'Describe what you want this Bot to do',
+  reassignPromptSubmit: 'Confirm reassign',
 
   resultReturnedSuffix: 'returned',
   resultSelfDoneSuffix: 'finished',
@@ -428,6 +467,7 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   artifactOfflineBody: 'This deliverable lives on the source computer. Preview and export will work once it reconnects.',
   artifactOfflineSourceLabel: 'Source computer',
   artifactOfflineRetry: 'Try again',
+  artifactPdfRemoteUnsupported: 'Remote page and canvas artifacts cannot be exported as PDF directly yet.',
 
   shareSheetTitle: 'Hand to Yuyu Code',
   shareCancel: 'Cancel',
@@ -449,6 +489,8 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   sharePairComputerAction: 'Pair a computer',
   shareNoPersonalHostTitle: 'Personal Assistant unavailable',
   shareNoPersonalHostBody: 'Connected computers do not support Personal Assistant yet. You can save to a session draft.',
+  shareNoBotsOnSupportedHostBody: 'No Bots have been created on this computer yet. Create one in Bots, or save to a session draft.',
+  shareDraftAttachmentsOfflineError: 'This computer is offline, so images and files cannot be saved to a draft yet. Tap "Hand it over" to queue them for when it comes back online.',
   shareRecentSessionsLabel: 'Pick a session for this draft',
   shareCountItems: '{n} shared items',
   shareImagesCount: '{n} images',
@@ -480,4 +522,90 @@ const EN_COPY: YuyuPersonalAgentCopy = {
 
 export function personalAgentCopy(language: string): YuyuPersonalAgentCopy {
   return language.toLowerCase().startsWith('zh') ? ZH_COPY : EN_COPY;
+}
+
+export interface FormattedReassignError {
+  message: string;
+  shouldRefreshBots: boolean;
+  shouldDismissSheet: boolean;
+}
+
+/**
+ * Maps structured `bots.reassign` HostCallError codes/reasons (#620) into plain user-facing copy
+ * so `forbidden` (`bot_private` / `handoffs_disabled`) and `conflict` sub-reasons never leak raw
+ * snake_case identifiers or look like a generic failure.
+ */
+export function formatReassignHostError(
+  code: string,
+  reason: string | undefined,
+  fallbackMessage: string,
+  targetName: string,
+  language: string,
+): FormattedReassignError {
+  const c = personalAgentCopy(language);
+  const name = targetName.trim().length > 0 ? targetName.trim() : c.assistantDefaultName;
+  if (code === 'forbidden') {
+    if (reason === 'bot_private') {
+      return {
+        message: c.reassignForbiddenPrivate.replace('{name}', name),
+        shouldRefreshBots: true,
+        shouldDismissSheet: false,
+      };
+    }
+    if (reason === 'handoffs_disabled') {
+      return {
+        message: c.reassignForbiddenNoHandoffs.replace('{name}', name),
+        shouldRefreshBots: true,
+        shouldDismissSheet: false,
+      };
+    }
+    return {
+      message: c.reassignForbiddenGeneric.replace('{name}', name),
+      shouldRefreshBots: true,
+      shouldDismissSheet: false,
+    };
+  }
+  if (code === 'conflict') {
+    if (reason === 'bot_paused') {
+      return {
+        message: c.reassignConflictPaused.replace('{name}', name),
+        shouldRefreshBots: true,
+        shouldDismissSheet: false,
+      };
+    }
+    if (reason === 'bot_relocated') {
+      return {
+        message: c.reassignConflictRelocated.replace('{name}', name),
+        shouldRefreshBots: true,
+        shouldDismissSheet: false,
+      };
+    }
+    if (reason === 'already_assigned' || reason === 'same_target') {
+      return {
+        message: c.reassignConflictAlreadyAssigned.replace('{name}', name),
+        shouldRefreshBots: true,
+        shouldDismissSheet: false,
+      };
+    }
+    if (reason === 'daily_limit') {
+      return {
+        message: c.reassignConflictDailyLimit.replace('{name}', name),
+        shouldRefreshBots: true,
+        shouldDismissSheet: false,
+      };
+    }
+    // `already_reassigned` or legacy host conflict without structured reason
+    return {
+      message: c.reassignConflictToast,
+      shouldRefreshBots: true,
+      shouldDismissSheet: true,
+    };
+  }
+  const cleanFallback = fallbackMessage.trim();
+  const isRawCode = /^[a-z0-9_]+$/.test(cleanFallback);
+  return {
+    message: cleanFallback.length > 0 && !isRawCode ? cleanFallback : c.reassignFailedFallback,
+    shouldRefreshBots: false,
+    shouldDismissSheet: false,
+  };
 }

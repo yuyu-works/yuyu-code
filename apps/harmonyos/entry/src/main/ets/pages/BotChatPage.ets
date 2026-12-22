@@ -333,19 +333,34 @@ export struct BotChatPage {
           this.store.setDraft(fullId, current.length > 0 ? `${current}\n${this.draftQuote}` : this.draftQuote);
         }
       }
-      if (pendingSharedDraft.length > 0) {
-        const current: string = this.store.activeSessionId === fullId ? this.store.activeDraft.text : '';
-        if (!current.includes(pendingSharedDraft)) {
-          this.store.setDraft(fullId, current.length > 0 ? `${current}\n${pendingSharedDraft}` : pendingSharedDraft);
-        }
+      if (pendingSharedDraft !== null) {
+        this.store.appendPendingBotDraftToSession(fullId, this.hostId, pendingSharedDraft);
       }
     } else {
       if (this.draftQuote.length > 0 && this.appliedDraftQuote !== this.draftQuote) {
         this.appliedDraftQuote = this.draftQuote;
         this.firstDraft = this.firstDraft.length > 0 ? `${this.firstDraft}\n${this.draftQuote}` : this.draftQuote;
       }
-      if (pendingSharedDraft.length > 0 && !this.firstDraft.includes(pendingSharedDraft)) {
-        this.firstDraft = this.firstDraft.length > 0 ? `${this.firstDraft}\n${pendingSharedDraft}` : pendingSharedDraft;
+      if (pendingSharedDraft !== null) {
+        if (pendingSharedDraft.text.length > 0 && !this.firstDraft.includes(pendingSharedDraft.text)) {
+          this.firstDraft = this.firstDraft.length > 0
+            ? `${this.firstDraft}\n${pendingSharedDraft.text}`
+            : pendingSharedDraft.text;
+        }
+        if (pendingSharedDraft.attachments.length > 0) {
+          if (this.firstBox === null) {
+            this.resetFirstAttachmentBox();
+          }
+          if (this.firstBox !== null) {
+            const existingRecords: AttachmentRecord[] = [];
+            for (let i = 0; i < this.firstBox.items.length; i++) {
+              const rec = this.firstBox.items[i].record;
+              if (rec !== undefined) existingRecords.push(rec);
+            }
+            this.firstBox.replaceRecords(existingRecords.concat(pendingSharedDraft.attachments));
+            this.firstTiles = this.firstBox.items.slice();
+          }
+        }
       }
     }
   }

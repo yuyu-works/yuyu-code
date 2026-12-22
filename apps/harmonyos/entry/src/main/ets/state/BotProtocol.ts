@@ -132,6 +132,7 @@ import type {
   BotWorkspaceEntry,
   BotWorkspaceFileContent,
   BotWorkspaceList,
+  BotWorkspaceMediaFile,
   ConfigChoice,
   FromDevice,
   ManagedSshServer,
@@ -149,11 +150,13 @@ import type {
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import {
   BOT_MAX_DELIVERABLES,
+  BOT_REASSIGN_PROMPT_CHARS,
   BOT_REASSIGN_RULE_NOTE_CHARS,
   BOT_ROUTING_EXAMPLE_CHARS,
   BOT_ROUTING_MAX_EXAMPLES,
   BOT_ROUTING_MAX_SPECIALTIES,
   BOT_ROUTING_PATH_CHARS,
+  BOT_ROUTING_REASON_CHARS,
   BOT_ROUTING_SPECIALTY_CHARS,
   cleanBotWebhookAuthHeader,
   isBotAvatarLookId,
@@ -801,6 +804,13 @@ export function parseBotPersonalState(value: unknown): BotPersonalState | undefi
   return { personalBotId, routingMode };
 }
 
+function cleanRoutingReason(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const clean = value.replace(/\s+/g, ' ').trim();
+  if (clean.length === 0) return undefined;
+  return clean.slice(0, BOT_ROUTING_REASON_CHARS);
+}
+
 export function parseBotReassignResult(value: unknown, hostId: string): BotReassignResult | undefined {
   const raw = asObj(value);
   if (raw === undefined) return undefined;
@@ -808,6 +818,7 @@ export function parseBotReassignResult(value: unknown, hostId: string): BotReass
   const previousHandoffId = optStr(raw.previousHandoffId);
   const request = raw.request !== undefined ? parseBotRequest(raw.request, hostId) : undefined;
   const handoff = raw.handoff !== undefined ? parseBotHandoffView(raw.handoff) : undefined;
+  const originalPromptUnavailable = raw.originalPromptUnavailable === true ? true : undefined;
   const rememberedMemoryId = typeof raw.rememberedMemoryId === 'string' && raw.rememberedMemoryId.length > 0
     ? raw.rememberedMemoryId
     : null;
@@ -816,6 +827,7 @@ export function parseBotReassignResult(value: unknown, hostId: string): BotReass
     previousHandoffId,
     request,
     handoff,
+    originalPromptUnavailable,
     rememberedMemoryId,
   };
 }
@@ -847,6 +859,13 @@ export function parsePushTurnEndedPersonalMeta(value: unknown): ParsedPushTurnEn
         ? rawArtType
         : undefined;
       const rawVer = optNum(rawPrimary.version);
+      let parsedHostId: string | null | undefined;
+      if (rawPrimary.hostId === null) {
+        parsedHostId = null;
+      } else {
+        const hostStr = optStr(rawPrimary.hostId)?.trim();
+        if (hostStr !== undefined && hostStr.length > 0) parsedHostId = hostStr;
+      }
       primaryDeliverable = {
         kind: pKind,
         title: pTitle,
@@ -855,7 +874,7 @@ export function parsePushTurnEndedPersonalMeta(value: unknown): ParsedPushTurnEn
         version: rawVer !== undefined && rawVer >= 1 ? Math.round(rawVer) : undefined,
         relativePath: optStr(rawPrimary.relativePath)?.trim() || undefined,
         mimeType: rawPrimary.mimeType === null ? null : optStr(rawPrimary.mimeType) ?? null,
-        hostId: rawPrimary.hostId === null ? null : (optStr(rawPrimary.hostId)?.trim() || null),
+        hostId: parsedHostId,
         projectPath: optStr(rawPrimary.projectPath),
       };
     }
@@ -926,6 +945,7 @@ function parseBotHandoffView(value: unknown): BotHandoffView | undefined {
     fromBotId: optStr(raw.fromBotId),
     toBotId: str(raw.toBotId),
     fromSessionId: str(raw.fromSessionId),
+    entryId: optStr(raw.entryId),
     title: str(raw.title),
     chain: strArray(raw.chain),
     status,
@@ -936,6 +956,13 @@ function parseBotHandoffView(value: unknown): BotHandoffView | undefined {
     reassignedTo: parseBotReassignRef(raw.reassignedTo),
     reassignedFrom: parseBotReassignRef(raw.reassignedFrom),
     deliverables: parseBotDeliverables(raw.deliverables),
+    routingReason: cleanRoutingReason(raw.routingReason),
+    targetHostId: raw.targetHostId === null ? null : optStr(raw.targetHostId),
+    targetHostName: optStr(raw.targetHostName),
+    projectPath: typeof raw.projectPath === 'string' ? raw.projectPath : undefined,
+    projectName: optStr(raw.projectName),
+    workspace: optBool(raw.workspace),
+    originalPromptUnavailable: raw.originalPromptUnavailable === true ? true : undefined,
   };
 }
 
@@ -1664,6 +1691,7 @@ export function parseBotRequest(value: unknown, hostId: string): BotRequest | un
     reassignedTo: parseBotReassignRef(raw.reassignedTo),
     reassignedFrom: parseBotReassignRef(raw.reassignedFrom),
     deliverables: parseBotDeliverables(raw.deliverables),
+    routingReason: cleanRoutingReason(raw.routingReason),
     routingMeta: parseBotRoutingMeta(raw.routingMeta),
   };
 }
@@ -1783,6 +1811,29 @@ export function parseBotWorkspaceList(value: unknown, fallbackBotId: string = ''
   };
 }
 
+function parseBotWorkspaceMediaFile(value: unknown): BotWorkspaceMediaFile | undefined {
+  const raw = asObj(value);
+  if (raw === undefined) return undefined;
+  const rawKind = str(raw.kind);
+  const kind: 'image' | 'video' | 'audio' | 'document' | 'other' =
+    rawKind === 'image' || rawKind === 'video' || rawKind === 'audio' || rawKind === 'document'
+      ? rawKind
+      : 'other';
+  const name = str(raw.name);
+  const mimeType = str(raw.mimeType, 'application/octet-stream');
+  const size = Math.max(0, Math.round(num(raw.size, 0)));
+  const mediaFile: BotWorkspaceMediaFile = { name, kind, mimeType, size };
+  const width = optNum(raw.width);
+  const height = optNum(raw.height);
+  if (width !== undefined && width > 0) mediaFile.width = Math.round(width);
+  if (height !== undefined && height > 0) mediaFile.height = Math.round(height);
+  const mtimeMs = optNum(raw.mtimeMs);
+  if (mtimeMs !== undefined) mediaFile.mtimeMs = mtimeMs;
+  const version = optStr(raw.version);
+  if (version !== undefined) mediaFile.version = version;
+  return mediaFile;
+}
+
 export function parseBotWorkspaceFileContent(value: unknown): BotWorkspaceFileContent {
   const raw = asObj(value);
   if (raw === undefined) {
@@ -1794,6 +1845,8 @@ export function parseBotWorkspaceFileContent(value: unknown): BotWorkspaceFileCo
     truncated: bool(raw.truncated, false),
     size: Math.max(0, Math.round(num(raw.size, 0))),
     binary: bool(raw.binary, false),
+    workspacePath: optStr(raw.workspacePath),
+    mediaFile: parseBotWorkspaceMediaFile(raw.mediaFile),
   };
 }
 
@@ -1874,6 +1927,7 @@ function parseBotHandoffDispatchRef(value: unknown): BotHandoffDispatchRef | und
     status: str(raw.status, 'queued') as BotRequestStatus,
     sessionId: optStr(raw.sessionId),
     targetHostId: raw.targetHostId === null ? null : optStr(raw.targetHostId),
+    targetHostName: optStr(raw.targetHostName),
     projectPath: str(raw.projectPath),
     projectName: str(raw.projectName),
   };
@@ -1912,6 +1966,12 @@ export function parseBotHandoffEntry(raw: WireObj): BotHandoffEntry | undefined 
     reassignedTo: parseBotReassignRef(raw.reassignedTo),
     reassignedFrom: parseBotReassignRef(raw.reassignedFrom),
     deliverables: parseBotDeliverables(raw.deliverables),
+    routingReason: cleanRoutingReason(raw.routingReason),
+    targetHostId: raw.targetHostId === null ? null : optStr(raw.targetHostId),
+    targetHostName: optStr(raw.targetHostName),
+    projectPath: typeof raw.projectPath === 'string' ? raw.projectPath : undefined,
+    projectName: optStr(raw.projectName),
+    workspace: optBool(raw.workspace),
     routingMeta: parseBotRoutingMeta(raw.routingMeta),
   };
 }
@@ -2011,6 +2071,7 @@ function parseBotReceiptJob(value: unknown): BotReceiptJob | undefined {
     targetBotName: optStr(raw.targetBotName),
     reassignedTo: parseBotReassignRef(raw.reassignedTo),
     reassignedFrom: parseBotReassignRef(raw.reassignedFrom),
+    routingReason: cleanRoutingReason(raw.routingReason),
     routingMeta: parseBotRoutingMeta(raw.routingMeta),
     deliverables: parseBotDeliverables(raw.deliverables),
   };
@@ -2591,6 +2652,10 @@ export function encodeBotReassignParams(params: BotReassignParams): WireObj {
     obj.requestId = params.requestId;
   } else if (params.handoffId !== undefined && params.handoffId.length > 0) {
     obj.handoffId = params.handoffId;
+  }
+  if (params.prompt !== undefined) {
+    const trimmedPrompt = params.prompt.trim().slice(0, BOT_REASSIGN_PROMPT_CHARS);
+    if (trimmedPrompt.length > 0) obj.prompt = trimmedPrompt;
   }
   if (params.rememberRule !== undefined) obj.rememberRule = params.rememberRule;
   if (params.ruleNote !== undefined) {

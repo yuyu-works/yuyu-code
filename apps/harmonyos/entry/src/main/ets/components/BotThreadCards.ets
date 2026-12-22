@@ -4,12 +4,12 @@
 import {
   botGrantDisplayName,
   containsArtifactLink,
-  deliverablesOfHandoff,
   isBotRequestWorking,
   isBotSessionDetachEligible,
   isExternalBotSource,
   parseMarkdown,
   previewableDeliverables,
+  resolveHandoffRowState,
 } from '@yuyu/kit';
 import type {
   ArtifactSummary,
@@ -23,6 +23,7 @@ import type {
   BotRequest,
   BotRequestSourceKind,
   BotRequestStatus,
+  ResolvedHandoffRowState,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
@@ -556,18 +557,36 @@ export struct BotHandoffRow {
     return 'running';
   }
 
-  private handoffDeliverables(): BotDeliverable[] {
-    const firstDispatch = this.entry.dispatches !== undefined && this.entry.dispatches.length > 0
-      ? this.entry.dispatches[0]
-      : undefined;
-    const req = firstDispatch !== undefined
-      ? this.store.botRequests.find((r: BotRequest): boolean => r.hostId === this.hostId && r.id === firstDispatch.requestId)
-      : undefined;
-    return deliverablesOfHandoff(this.entry, req);
+  private parentSessionBotId(): string | undefined {
+    if (this.parentSessionId.length === 0) return undefined;
+    const session = this.store.findSession(this.parentSessionId);
+    if (session?.bot?.botId !== undefined && session.bot.botId.length > 0) {
+      return session.bot.botId;
+    }
+    const slash = this.parentSessionId.indexOf('/');
+    const rawSid = slash >= 0 ? this.parentSessionId.substring(slash + 1) : this.parentSessionId;
+    for (let i = 0; i < this.store.bots.length; i++) {
+      const b = this.store.bots[i];
+      if (b.hostId !== this.hostId) continue;
+      if (b.mainSessionId === rawSid) return b.id;
+      if (b.chats !== undefined) {
+        for (let j = 0; j < b.chats.length; j++) {
+          if (b.chats[j].sessionId === rawSid) return b.id;
+        }
+      }
+    }
+    return undefined;
   }
 
-  private originBotId(): string {
-    return this.store.personalBotIdForHost(this.hostId) ?? this.entry.botId;
+  private resolvedState(): ResolvedHandoffRowState {
+    return resolveHandoffRowState(
+      this.entry,
+      this.store.bots,
+      this.store.botRequests,
+      this.hostId,
+      this.parentSessionBotId(),
+      this.store.personalBotIdForHost(this.hostId),
+    );
   }
 
   private shouldShowPersonalReceipt(): boolean {
@@ -580,18 +599,23 @@ export struct BotHandoffRow {
         PersonalAgentReceiptRow({
           store: this.store,
           hostId: this.hostId,
-          originBotId: this.originBotId(),
+          originBotId: this.resolvedState().originBotId,
           targetBotId: this.entry.botId,
           targetBotName: this.entry.botName,
           isSelfAssigned: false,
-          handoffId: this.entry.handoffId ?? this.entry.id,
+          handoffId: this.resolvedState().handoffId,
           jobTitle: (this.entry.title !== undefined && this.entry.title.length > 0)
             ? this.entry.title
             : this.entry.prompt,
+          targetHostName: this.resolvedState().targetHostName,
+          projectName: this.resolvedState().projectName,
+          workspace: this.resolvedState().workspace,
           status: this.handoffRequestStatus(),
           errorReason: this.entry.status === 'failed' ? (this.entry.summary ?? '') : '',
-          reassignedTo: this.entry.reassignedTo,
+          reassignedTo: this.resolvedState().reassignedTo,
+          routingReason: this.resolvedState().routingReason,
           routingMeta: this.entry.routingMeta,
+          originalPromptUnavailable: this.resolvedState().originalPromptUnavailable,
           canOpenSession: true,
           palette: this.palette,
           lang: this.lang,
@@ -599,8 +623,9 @@ export struct BotHandoffRow {
           onOpenSession: (): void => this.onOpenBot(this.hostId, this.entry.botId),
         });
 
-        if (this.entry.status === 'completed' &&
-          (previewableDeliverables(this.handoffDeliverables()).length > 0 ||
+        if (this.resolvedState().reassignedTo === undefined &&
+          this.entry.status === 'completed' &&
+          (previewableDeliverables(this.resolvedState().deliverables).length > 0 ||
             (this.entry.routingMeta?.suggestedReply ?? '').length > 0)) {
           PersonalAgentDeliverableCard({
             store: this.store,
@@ -614,7 +639,7 @@ export struct BotHandoffRow {
               : this.entry.botName,
             summary: this.entry.summary ?? '',
             tookMs: this.entry.routingMeta?.tookMs,
-            deliverables: this.handoffDeliverables(),
+            deliverables: this.resolvedState().deliverables,
             suggestedReply: this.entry.routingMeta?.suggestedReply ?? '',
             replyTo: this.entry.routingMeta?.replyTo ?? '',
             parentSessionId: this.parentSessionId,

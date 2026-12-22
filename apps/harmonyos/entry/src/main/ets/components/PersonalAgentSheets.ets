@@ -12,6 +12,7 @@ import {
   primaryArtifactDeliverable,
   primaryFileDeliverable,
   rawSessionIdOf,
+  shouldUseArtifactExportRpcForPdf,
 } from '@yuyu/kit';
 import type {
   ArtifactExportFormat,
@@ -28,7 +29,7 @@ import { HostCallError } from '../state/HostSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
-import { personalAgentCopy, YuyuPersonalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
+import { formatReassignHostError, personalAgentCopy, YuyuPersonalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import {
   copyArtifactText,
   exportArtifactToDevice,
@@ -53,6 +54,7 @@ export struct BotReassignSheet {
   @Prop jobTitle: string = '';
   @Prop currentTargetBotId: string = '';
   @Prop isSelfAssigned: boolean = false;
+  @Prop originalPromptUnavailable: boolean = false;
   @Prop defaultRuleNote: string = '';
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
@@ -61,6 +63,9 @@ export struct BotReassignSheet {
   @State rememberRule: boolean = true;
   @State busyTargetId: string = '';
   @State errorText: string = '';
+  @State needPromptFallback: boolean = false;
+  @State replacementPrompt: string = '';
+  @State pendingPromptOption: ReassignBotOption | null = null;
   @State outerHeight: number = 0;
   @State chromeHeight: number = 0;
 
@@ -105,9 +110,19 @@ export struct BotReassignSheet {
     return true;
   }
 
+  private requiresReplacementPrompt(): boolean {
+    return this.originalPromptUnavailable || this.needPromptFallback;
+  }
+
   private async pickOption(opt: ReassignBotOption): Promise<void> {
     if (!this.canPickOption(opt)) return;
     const c = this.copy();
+    if (this.requiresReplacementPrompt() && this.replacementPrompt.trim().length === 0) {
+      this.pendingPromptOption = opt;
+      this.needPromptFallback = true;
+      this.errorText = c.reassignPromptRequiredHint;
+      return;
+    }
     this.busyTargetId = `${opt.kind}:${opt.botId}`;
     this.errorText = '';
     const params: BotReassignParams = {
@@ -119,20 +134,37 @@ export struct BotReassignSheet {
     } else if (this.handoffId.length > 0) {
       params.handoffId = this.handoffId;
     }
+    const trimmedPrompt = this.replacementPrompt.trim();
+    if (trimmedPrompt.length > 0) {
+      params.prompt = trimmedPrompt;
+    }
     const note = this.defaultRuleNote.trim().length > 0 ? this.defaultRuleNote.trim() : this.jobTitle.trim();
     if (this.rememberRule && note.length > 0) {
       params.ruleNote = note;
     }
     try {
       const res = await this.store.reassignBotJob(this.hostId, params);
+      if (res.originalPromptUnavailable === true && res.request === undefined && res.handoff === undefined) {
+        this.needPromptFallback = true;
+        this.pendingPromptOption = opt;
+        this.errorText = '';
+        return;
+      }
       this.store.showToast(c.reassignSuccessToast.replace('{name}', opt.name), '', undefined, 'check-circle');
       this.onReassigned(res, opt.name);
       this.onDismiss();
     } catch (error) {
-      if (error instanceof HostCallError && error.code === 'conflict') {
-        this.store.showToast(c.reassignConflictToast);
-        void this.store.refreshBots(this.hostId);
-        this.onDismiss();
+      if (error instanceof HostCallError) {
+        const formatted = formatReassignHostError(error.code, error.reason, error.message, opt.name, this.lang);
+        if (formatted.shouldRefreshBots) {
+          void this.store.refreshBots(this.hostId);
+        }
+        if (formatted.shouldDismissSheet) {
+          this.store.showToast(formatted.message);
+          this.onDismiss();
+          return;
+        }
+        this.errorText = formatted.message;
         return;
       }
       this.errorText = error instanceof Error && error.message.length > 0
@@ -230,6 +262,47 @@ export struct BotReassignSheet {
           .width('100%')
           .padding({ left: 16, right: 16, top: 8, bottom: 8 })
           .backgroundColor(this.palette.dangerTint);
+        }
+
+        if (this.requiresReplacementPrompt()) {
+          Column({ space: 8 }) {
+            Text(this.copy().reassignPromptRequiredHint)
+              .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+              .fontColor(this.palette.ink2)
+              .width('100%');
+            TextArea({
+              text: this.replacementPrompt,
+              placeholder: this.copy().reassignPromptPlaceholder,
+            })
+              .fontSize(scaledFont(14, this.store.textSizeIndex))
+              .fontColor(this.palette.ink)
+              .placeholderColor(this.palette.ink3)
+              .backgroundColor(this.palette.card)
+              .border({ width: 0.5, color: this.palette.line })
+              .borderRadius(12)
+              .height(74)
+              .width('100%')
+              .onChange((val: string): void => {
+                this.replacementPrompt = val;
+              });
+            if (this.pendingPromptOption !== null) {
+              Button(this.copy().reassignPromptSubmit, { type: ButtonType.Normal })
+                .height(38)
+                .width('100%')
+                .borderRadius(11)
+                .fontSize(scaledFont(14, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.onFill)
+                .backgroundColor(this.replacementPrompt.trim().length > 0 ? this.palette.control : this.palette.disabled)
+                .enabled(this.replacementPrompt.trim().length > 0 && this.busyTargetId.length === 0 && this.hostOnline())
+                .onClick((): void => {
+                  const target = this.pendingPromptOption;
+                  if (target !== null) void this.pickOption(target);
+                });
+            }
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 8, bottom: 10 });
         }
 
         // Scrollable Bot target list
@@ -454,30 +527,37 @@ export struct DeliverableSendBackSheet {
   }
 
   private primaryExportFormat(): ArtifactExportFormat | 'pdf' {
-    const art = primaryArtifactDeliverable(this.deliverables);
-    if (art !== undefined) {
-      return defaultArtifactExportFormat(art.artifactType);
-    }
-    if (this.standaloneArtifact !== null) {
-      if (this.standaloneArtifact.kind === 'document') return 'docx';
-      if (this.standaloneArtifact.kind === 'slides') return 'pptx';
+    const art = this.resolvedArtifactSummary();
+    if (art !== null) {
+      return defaultArtifactExportFormat(art.kind);
     }
     return 'pdf';
   }
 
+  private isRemoteProxiedArtifact(art: ArtifactSummary): boolean {
+    return art.deliverableSourceHostId !== undefined &&
+      art.deliverableSourceHostId !== null &&
+      art.deliverableSourceHostId.length > 0 &&
+      art.deliverableSourceHostId !== art.hostId;
+  }
+
   private canExportPdfOption(): boolean {
-    const art = primaryArtifactDeliverable(this.deliverables);
-    if (art !== undefined) {
-      return art.artifactType === 'sheet' || art.artifactType === 'page' || art.artifactType === 'canvas';
-    }
-    if (this.standaloneArtifact !== null) {
-      return this.standaloneArtifact.kind === 'page';
-    }
-    return false;
+    const art = this.resolvedArtifactSummary();
+    if (art === null) return false;
+    // Typed artifacts (`document`, `slides`, `sheet`) export PDF via `artifacts.export` (which
+    // supports cross-host proxy) and have a different primary format (`docx`/`pptx`/`xlsx`).
+    return shouldUseArtifactExportRpcForPdf(art.kind);
   }
 
   private hasAnyFileOrArtifact(): boolean {
-    return this.resolvedArtifactSummary() !== null || primaryFileDeliverable(this.deliverables) !== undefined;
+    const art = this.resolvedArtifactSummary();
+    if (art !== null) {
+      if (this.isRemoteProxiedArtifact(art) && !shouldUseArtifactExportRpcForPdf(art.kind)) {
+        return false;
+      }
+      return true;
+    }
+    return primaryFileDeliverable(this.deliverables) !== undefined;
   }
 
   private uiContext(): common.UIAbilityContext | undefined {

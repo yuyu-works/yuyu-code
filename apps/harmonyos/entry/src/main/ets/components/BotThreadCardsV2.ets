@@ -18,7 +18,7 @@ import {
   botTargetAccessRequestedLevel,
   botWorkRequestWaits,
   defaultBotChat,
-  deliverablesOfRequest,
+  deliverablesRenderKey,
   findBotWorkRequest,
   isDestructivePermission,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
@@ -27,6 +27,7 @@ import {
   permissionRiskOf,
   previewableDeliverables,
   resolveBotWorkExecutionLevel,
+  resolveEffectiveDeliverables,
 } from '@yuyu/kit';
 import type {
   ArtifactSummary,
@@ -105,9 +106,7 @@ export struct BotReceiptCard {
   }
 
   private jobDeliverables(job: BotReceiptJob): BotDeliverable[] {
-    const live = deliverablesOfRequest(this.liveReq(job.requestId));
-    if (live.length > 0) return live;
-    return job.deliverables ?? [];
+    return resolveEffectiveDeliverables(this.liveReq(job.requestId)?.deliverables, job.deliverables);
   }
 
   private openJob(job: BotReceiptJob): void {
@@ -204,10 +203,11 @@ export struct BotReceiptCard {
               jobTitle: job.title.length > 0 ? job.title : job.projectName,
               targetHostName: this.liveReq(job.requestId)?.targetHostName ?? job.targetHostName,
               projectName: this.liveReq(job.requestId)?.projectName ?? job.projectName,
-              workspace: job.workspace === true,
+              workspace: this.liveReq(job.requestId)?.workspace ?? (job.workspace === true),
               status: this.liveReq(job.requestId)?.status ?? job.status,
               errorReason: this.liveReq(job.requestId)?.error ?? '',
               reassignedTo: this.liveReq(job.requestId)?.reassignedTo ?? job.reassignedTo,
+              routingReason: this.liveReq(job.requestId)?.routingReason ?? job.routingReason ?? '',
               routingMeta: this.liveReq(job.requestId)?.routingMeta ?? job.routingMeta,
               canOpenSession: (this.liveReq(job.requestId)?.sessionId ?? job.sessionId) !== undefined,
               palette: this.palette,
@@ -218,7 +218,8 @@ export struct BotReceiptCard {
               onCancel: (): void => { void this.store.cancelBotRequest(this.hostId, job.requestId).catch(() => {}); },
             });
 
-            if ((this.liveReq(job.requestId)?.status ?? job.status) === 'delivered' &&
+            if ((this.liveReq(job.requestId)?.reassignedTo ?? job.reassignedTo) === undefined &&
+              (this.liveReq(job.requestId)?.status ?? job.status) === 'delivered' &&
               previewableDeliverables(this.jobDeliverables(job)).length > 0) {
               PersonalAgentDeliverableCard({
                 store: this.store,
@@ -244,7 +245,7 @@ export struct BotReceiptCard {
           }
           .width('100%');
         }, (job: BotReceiptJob): string =>
-          `${job.requestId}:${this.liveReq(job.requestId)?.status ?? job.status}:${this.liveReq(job.requestId)?.reassignedTo?.at ?? 0}:${this.jobDeliverables(job).length}`);
+          `${job.requestId}:${this.liveReq(job.requestId)?.status ?? job.status}:${(this.liveReq(job.requestId)?.reassignedTo ?? job.reassignedTo)?.at ?? 0}:${this.liveReq(job.requestId)?.routingReason ?? job.routingReason ?? ''}:${deliverablesRenderKey(this.jobDeliverables(job))}`);
       }
       .width('100%');
     } else {
@@ -327,9 +328,7 @@ export struct BotDeliveryCard {
   }
 
   private attachedDeliverables(): BotDeliverable[] {
-    const live = deliverablesOfRequest(this.liveReq());
-    if (live.length > 0) return live;
-    return this.entry.deliverables ?? [];
+    return resolveEffectiveDeliverables(this.liveReq()?.deliverables, this.entry.deliverables);
   }
 
   private needsAttention(): boolean {
@@ -418,6 +417,7 @@ export struct BotDeliveryCard {
       });
 
       if (this.store.hostSupportsPersonalAgent(this.hostId) &&
+        this.liveReq()?.reassignedTo === undefined &&
         previewableDeliverables(this.attachedDeliverables()).length > 0) {
         PersonalAgentDeliverableCard({
           store: this.store,

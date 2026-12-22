@@ -13,11 +13,14 @@ import {
   buildNotificationDeepLinkUri,
   buildPersonalAgentNotificationSpec,
   buildRevisionPromptForDeliverable,
+  buildRoutingProfileForAutoRouteToggle,
+  buildRoutingProfileForSpecialtiesSave,
   classifySharedUtd,
   composeSharedPrompt,
   defaultArtifactExportFormat,
   deliverablesOfHandoff,
   deliverablesOfRequest,
+  deliverablesRenderKey,
   effectiveAcceptAutoRoute,
   eligibleReassignTargets,
   enqueueOfflineShare,
@@ -32,12 +35,19 @@ import {
   parseExternalDeepLink,
   pendingOfflineSharesForHost,
   pickDefaultShareBot,
+  planSaveSharedDraft,
   previewableDeliverables,
   primaryArtifactDeliverable,
   primaryFileDeliverable,
   pruneExpiredOfflineShares,
   removeOfflineShare,
+  resolveArtifactDeepLinkTarget,
+  resolveEffectiveDeliverables,
+  resolveHandoffRowState,
+  selectTurnCompletionRequest,
+  shouldSetCreatedBotAsPersonal,
   shouldSuppressBotWorkCompletionNotification,
+  shouldUseArtifactExportRpcForPdf,
   updateOfflineShareStatus,
 } from '../main/ets/index.ts';
 
@@ -511,4 +521,280 @@ test('share target ordering and offline share queue transitions work cleanly', (
   const afterRemove = removeOfflineShare(updated, forH1[0].id);
   assert.equal(afterRemove.length, updated.length - 1);
   assert.equal(afterRemove.some((item) => item.id === forH1[0].id), false);
+});
+
+// MARK: - Review #621 Regression Tests (Items 3, 4, 5, 6, 7, 8)
+
+test('[#621 Item 3] typed artifacts use artifacts.export for PDF and sheet defaults to xlsx', () => {
+  assert.equal(shouldUseArtifactExportRpcForPdf('document'), true);
+  assert.equal(shouldUseArtifactExportRpcForPdf('slides'), true);
+  assert.equal(shouldUseArtifactExportRpcForPdf('sheet'), true);
+  assert.equal(shouldUseArtifactExportRpcForPdf('page'), false);
+  assert.equal(shouldUseArtifactExportRpcForPdf('canvas'), false);
+  assert.equal(defaultArtifactExportFormat('sheet'), 'xlsx');
+  assert.equal(defaultArtifactExportFormat('document'), 'docx');
+  assert.equal(defaultArtifactExportFormat('slides'), 'pptx');
+  assert.equal(defaultArtifactExportFormat('page'), 'pdf');
+});
+
+test('[#621 Item 4] saving specialties on a private Bot preserves acceptAutoRoute=false', () => {
+  const privateBot = makeBot('bot-priv01', {
+    collab: { isPrivate: true, acceptHandoffs: false, exceptions: [] },
+    routing: undefined,
+  });
+  assert.equal(effectiveAcceptAutoRoute(privateBot), false);
+  const nextPrivate = buildRoutingProfileForSpecialtiesSave(privateBot, ['财务', '合同']);
+  assert.equal(nextPrivate.acceptAutoRoute, false);
+  assert.deepEqual(nextPrivate.specialties, ['财务', '合同']);
+
+  const toggledOn = buildRoutingProfileForAutoRouteToggle(privateBot, true);
+  assert.equal(toggledOn.acceptAutoRoute, true);
+
+  const normalBot = makeBot('bot-pub001', { routing: undefined });
+  assert.equal(buildRoutingProfileForSpecialtiesSave(normalBot, ['周报']).acceptAutoRoute, true);
+});
+
+test('[#621 Item 5] handoff row correlates ended handoff reassignedTo, never substitutes entry.id or target botId, and honors explicit deliverables: []', () => {
+  const targetBot = makeBot('bot-quote1', {
+    hostId: 'h1',
+    name: 'Quote Bot',
+    handoffs: [
+      {
+        id: 'ho-ended-1',
+        fromBotId: 'bot-ops001',
+        toBotId: 'bot-quote1',
+        fromSessionId: 's-ops',
+        entryId: 'ent-thread-99',
+        title: 'Prepare quote',
+        chain: ['bot-ops001', 'bot-quote1'],
+        status: 'completed',
+        routingReason: 'Handles customer quotes',
+        targetHostId: 'h-remote',
+        targetHostName: 'Studio Mac',
+        projectPath: '/work/sales',
+        projectName: 'sales',
+        workspace: false,
+        originalPromptUnavailable: true,
+        reassignedTo: { kind: 'bot', botId: 'bot-sales2', botName: 'Sales Bot', handoffId: 'ho-new-2', at: 5000 },
+        deliverables: [],
+        createdAt: 1000,
+        endedAt: 2000,
+      },
+    ],
+  });
+
+  // Ended handoff entry without entry.reassignedTo picks up reassignedTo, routingReason, location,
+  // originalPromptUnavailable, originBotId (fromBotId, NOT personalBotId/targetBotId), and explicit []
+  const resolvedEnded = resolveHandoffRowState(
+    {
+      id: 'ent-thread-99',
+      handoffId: 'ho-ended-1',
+      botId: 'bot-quote1',
+      botName: 'Quote Bot',
+      botHandle: 'quote',
+      prompt: 'Prepare quote',
+      status: 'completed',
+      deliverables: [
+        { kind: 'artifact', artifactId: 'art_old', version: 1, title: 'Old Quote', artifactType: 'sheet', hostId: null, projectPath: '/work/sales' },
+      ],
+    },
+    [targetBot],
+    [],
+    'h1',
+    'bot-ops001',
+    'bot-pa0001',
+  );
+  assert.equal(resolvedEnded.handoffId, 'ho-ended-1');
+  assert.equal(resolvedEnded.originBotId, 'bot-ops001');
+  assert.equal(resolvedEnded.reassignedTo?.botId, 'bot-sales2');
+  assert.equal(resolvedEnded.routingReason, 'Handles customer quotes');
+  assert.equal(resolvedEnded.targetHostName, 'Studio Mac');
+  assert.equal(resolvedEnded.projectName, 'sales');
+  assert.equal(resolvedEnded.workspace, false);
+  assert.equal(resolvedEnded.originalPromptUnavailable, true);
+  assert.deepEqual(resolvedEnded.deliverables, []);
+
+  // Missing handoffId + no matching view -> handoffId MUST remain '' (never entry.id)
+  // and originBotId MUST NOT fall back to entry.botId (target Bot itself)
+  const resolvedUnknown = resolveHandoffRowState(
+    {
+      id: 'ent-thread-404',
+      botId: 'bot-quote1',
+      botName: 'Quote Bot',
+      botHandle: 'quote',
+      prompt: 'Old legacy handoff',
+      status: 'sent',
+    },
+    [],
+    [],
+    'h1',
+    undefined,
+    null,
+  );
+  assert.equal(resolvedUnknown.handoffId, '');
+  assert.equal(resolvedUnknown.originBotId, '');
+
+  // Explicit deliverables: [] clears snapshot deliverables instead of falling back
+  const staleArt = {
+    kind: 'artifact',
+    artifactId: 'art_1',
+    version: 1,
+    title: 'Old',
+    artifactType: 'document',
+    hostId: null,
+    projectPath: '/p',
+  };
+  assert.deepEqual(resolveEffectiveDeliverables([], [staleArt]), []);
+  assert.equal(resolveEffectiveDeliverables(undefined, [staleArt]).length, 1);
+
+  // Render key changes on version bump even when count stays 1
+  const v1Key = deliverablesRenderKey([staleArt]);
+  const v2Key = deliverablesRenderKey([{ ...staleArt, version: 2 }]);
+  assert.notEqual(v1Key, v2Key);
+});
+
+test('[#621 Item 6] shouldSetCreatedBotAsPersonal enforces onboarding flag and personal-agent-v1 capability', () => {
+  assert.equal(shouldSetCreatedBotAsPersonal(true, true), true);
+  assert.equal(shouldSetCreatedBotAsPersonal(true, false), false);
+  assert.equal(shouldSetCreatedBotAsPersonal(false, true), false);
+  assert.equal(shouldSetCreatedBotAsPersonal(undefined, true), false);
+});
+
+test('[#621 Item 7] Save to draft never drops staged attachments when offline and uploads attachments for new Bots', () => {
+  // Offline with 1 image -> blocked without deleting staged files
+  const offlineImg = planSaveSharedDraft(true, false, true, 1);
+  assert.equal(offlineImg.mode, 'blocked_offline_attachments');
+  assert.equal(offlineImg.canCleanStagedFiles, false);
+
+  // Offline new Bot with 1 image -> blocked without deleting staged files
+  const offlineNewBot = planSaveSharedDraft(false, false, true, 1);
+  assert.equal(offlineNewBot.mode, 'blocked_offline_attachments');
+  assert.equal(offlineNewBot.canCleanStagedFiles, false);
+
+  // Online new Bot (no session yet) with 1 image -> uploads and attaches to pending Bot draft
+  const onlineNewBot = planSaveSharedDraft(false, true, true, 1);
+  assert.equal(onlineNewBot.mode, 'upload_to_bot_pending');
+  assert.equal(onlineNewBot.canCleanStagedFiles, true);
+
+  // Online existing session with 1 image -> uploads to session draft
+  const onlineSession = planSaveSharedDraft(true, true, true, 1);
+  assert.equal(onlineSession.mode, 'upload_to_session');
+  assert.equal(onlineSession.canCleanStagedFiles, true);
+
+  // Offline text-only -> allowed locally
+  const offlineText = planSaveSharedDraft(false, false, false, 0);
+  assert.equal(offlineText.mode, 'save_text_only');
+  assert.equal(offlineText.canCleanStagedFiles, true);
+});
+
+test('[#621 Item 8] turn completion ignores stale historical requests and #620 push deep links open latest version on true source host', () => {
+  const oldReq = {
+    id: 'req-yesterday',
+    hostId: 'h1',
+    botId: 'bot-pa0001',
+    title: 'Yesterday quote',
+    prompt: 'Draft quote',
+    source: { kind: 'main' },
+    targetHostId: 'h-remote',
+    targetHostName: 'Studio',
+    targetPlatform: 'darwin',
+    projectPath: '/sales',
+    projectName: 'sales',
+    agentId: 'claude-code',
+    scope: { level: 'commands', web: false },
+    worktree: false,
+    status: 'delivered',
+    createdAt: 1000,
+    updatedAt: 2000,
+    endedAt: 2000,
+    deliverables: [
+      {
+        kind: 'artifact',
+        artifactId: 'art_v3',
+        version: 3,
+        title: 'Q3 Quote',
+        artifactType: 'sheet',
+        hostId: 'h-remote',
+        projectPath: '/sales',
+      },
+    ],
+  };
+
+  // Unrelated follow-up bot_main turn started at 5000 must NOT re-attach yesterday's request (endedAt 2000)
+  const notified = new Set();
+  assert.equal(
+    selectTurnCompletionRequest('bot-pa0001', undefined, [oldReq], 'h1', 5000, notified),
+    undefined,
+  );
+
+  // Freshly delivered request (endedAt 6000 > prevTurnUpdatedAt 5000) IS attached once, never repeated
+  const freshReq = { ...oldReq, id: 'req-fresh', endedAt: 6000, updatedAt: 6000 };
+  const picked = selectTurnCompletionRequest('bot-pa0001', undefined, [oldReq, freshReq], 'h1', 5000, notified);
+  assert.equal(picked?.id, 'req-fresh');
+  notified.add(picked.id);
+  assert.equal(
+    selectTurnCompletionRequest('bot-pa0001', undefined, [oldReq, freshReq], 'h1', 5000, notified),
+    undefined,
+  );
+
+  // #620 PushPrimaryDeliverable omits version, artifactType, and hostId
+  const pushSpec = buildPersonalAgentNotificationSpec(
+    {
+      hostId: 'h1',
+      hostName: 'MacBook Pro',
+      sessionId: 'h1/s-main',
+      sessionTitle: 'My Assistant',
+      botId: 'bot-pa0001',
+      botName: '我的助理',
+      requestId: 'req-fresh',
+      summaryText: '已完成',
+      isError: false,
+      deliverableCount: 1,
+      primaryDeliverable: {
+        kind: 'artifact',
+        title: 'Q3 Quote',
+        artifactId: 'art_v3',
+      },
+      supportsPersonalAgent: true,
+    },
+    true,
+    true,
+  );
+  // Must NOT coerce omitted hostId to null
+  assert.equal(pushSpec.primaryLink.deliverableSourceHostId, undefined);
+  assert.equal(pushSpec.primaryLink.artifactVersion, undefined);
+
+  const parsedPushLink = parseExternalDeepLink(buildNotificationDeepLinkUri(pushSpec.primaryLink));
+  assert.ok(parsedPushLink);
+  assert.equal(parsedPushLink.deliverableSourceHostId, undefined);
+  assert.equal(parsedPushLink.artifactVersion, undefined);
+
+  // Resolving with cached botRequests recovers remote sourceHostId + sheet kind AND opens latest version!
+  const resolvedWithMeta = resolveArtifactDeepLinkTarget(
+    parsedPushLink,
+    [],
+    [freshReq],
+    [],
+    (id) => (id === 'h-remote' ? 'Studio' : 'MacBook Pro'),
+  );
+  assert.ok(resolvedWithMeta);
+  assert.equal(resolvedWithMeta.openLatest, true);
+  assert.equal(resolvedWithMeta.foundDeliverableMetadata, true);
+  assert.equal(resolvedWithMeta.summary.deliverableSourceHostId, 'h-remote');
+  assert.equal(resolvedWithMeta.summary.kind, 'sheet');
+  assert.equal(resolvedWithMeta.summary.hostName, 'Studio');
+
+  // Resolving before botRequests arrive keeps deliverableSourceHostId=undefined (never null) and openLatest=true
+  const resolvedCold = resolveArtifactDeepLinkTarget(
+    parsedPushLink,
+    [],
+    [],
+    [],
+    (id) => id,
+  );
+  assert.ok(resolvedCold);
+  assert.equal(resolvedCold.openLatest, true);
+  assert.equal(resolvedCold.foundDeliverableMetadata, false);
+  assert.equal(resolvedCold.summary.deliverableSourceHostId, undefined);
+  assert.equal(resolvedCold.summary.version, 0);
 });

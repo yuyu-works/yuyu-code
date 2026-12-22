@@ -799,13 +799,15 @@ export struct ArtifactViewerPage {
     if (kind === 'document') {
       items.push({ value: copy.exportWord, action: (): void => { void this.handleExport('docx'); } });
       items.push({ value: copy.exportMarkdown, action: (): void => { void this.handleExport('md'); } });
+      items.push({ value: copy.exportPdf, action: (): void => { void this.handleExport('pdf'); } });
     } else if (kind === 'slides') {
       items.push({ value: copy.exportPowerPoint, action: (): void => { void this.handleExport('pptx'); } });
+      items.push({ value: copy.exportPdf, action: (): void => { void this.handleExport('pdf'); } });
     } else if (kind === 'sheet') {
       items.push({ value: copy.exportExcel, action: (): void => { void this.handleExport('xlsx'); } });
       items.push({ value: copy.exportCsv, action: (): void => { void this.handleExport('csv'); } });
       items.push({ value: copy.exportPdf, action: (): void => { void this.handleExport('pdf'); } });
-    } else {
+    } else if (!remoteProxy) {
       items.push({ value: copy.exportPdf, action: (): void => { void this.handleExport('pdf'); } });
     }
     if (!remoteProxy) {
@@ -1180,6 +1182,7 @@ export struct ArtifactViewerPage {
             showSource: this.showDocumentSource,
             initialPlace: this.initialPlace,
             onOpenArtifactLink: this.onOpenArtifactLink,
+            onSourceOffline: (): void => { this.sourceOffline = true; },
           });
         } else if (this.resolvedKind() === 'slides') {
           ArtifactSlidesViewer({
@@ -1189,6 +1192,7 @@ export struct ArtifactViewerPage {
             palette: this.palette,
             language: this.language,
             initialPlace: this.initialPlace,
+            onSourceOffline: (): void => { this.sourceOffline = true; },
           });
         } else if (this.resolvedKind() === 'sheet') {
           ArtifactSheetViewer({
@@ -1199,6 +1203,7 @@ export struct ArtifactViewerPage {
             language: this.language,
             isDark: this.isDark,
             initialPlace: this.initialPlace,
+            onSourceOffline: (): void => { this.sourceOffline = true; },
           });
         } else if (this.resolvedKind() === 'canvas') {
           ArtifactCanvasViewer({
@@ -1210,6 +1215,7 @@ export struct ArtifactViewerPage {
             language: this.language,
             isDark: this.isDark,
             initialPlace: this.initialPlace,
+            onSourceOffline: (): void => { this.sourceOffline = true; },
           });
         } else {
           Web({ src: `${this.homeUrl}?r=${this.reloadTick}`, controller: this.controller, incognitoMode: true })
@@ -1233,7 +1239,9 @@ export struct ArtifactViewerPage {
             })
             .onInterceptRequest((event: OnInterceptRequestEvent): WebResourceResponse => this.interceptPageRequest(event.request.getRequestUrl().split('?')[0]))
             .onPageEnd((event: OnPageEndEvent): void => {
-              if (event.url.split('?')[0] === this.homeUrl) this.attachRuntimePort();
+              if (event.url.split('?')[0] === this.homeUrl && !this.isRemoteProxiedDeliverable()) {
+                this.attachRuntimePort();
+              }
             });
         }
 

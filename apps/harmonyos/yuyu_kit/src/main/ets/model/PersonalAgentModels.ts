@@ -4,7 +4,8 @@
 
 import type { BotHandoffEntry, BotRequest, BotView } from './BotModels';
 import type { BotHandoffView } from './BotModelsV2';
-import type { NotificationDeepLinkParams } from './ExternalNavigationPlan';
+import type { ArtifactSummary } from './DomainModels';
+import type { ExternalDeepLink, NotificationDeepLinkParams } from './ExternalNavigationPlan';
 
 /** Capability flag advertised in welcome.features when the host supports Personal Agent v1. */
 export const PERSONAL_AGENT_V1_FEATURE: string = 'personal-agent-v1';
@@ -17,7 +18,9 @@ export const BOT_ROUTING_SPECIALTY_CHARS: number = 40;
 export const BOT_ROUTING_MAX_EXAMPLES: number = 5;
 export const BOT_ROUTING_EXAMPLE_CHARS: number = 160;
 export const BOT_ROUTING_PATH_CHARS: number = 4096;
+export const BOT_ROUTING_REASON_CHARS: number = 200;
 export const BOT_REASSIGN_RULE_NOTE_CHARS: number = 200;
+export const BOT_REASSIGN_PROMPT_CHARS: number = 12000;
 /** Maximum deliverables retained per Bot work request or handoff (#607). */
 export const BOT_MAX_DELIVERABLES: number = 32;
 
@@ -70,6 +73,43 @@ export function effectiveAcceptAutoRoute(bot: BotView): boolean {
   return bot.collab?.isPrivate !== true;
 }
 
+/**
+ * Builds the next BotRoutingProfile when saving specialty tags so that a private Bot with
+ * `routing: undefined` preserves `acceptAutoRoute: false` instead of flipping it to `true`.
+ */
+export function buildRoutingProfileForSpecialtiesSave(
+  bot: BotView,
+  specialties: ReadonlyArray<string>,
+): BotRoutingProfile {
+  return {
+    acceptAutoRoute: effectiveAcceptAutoRoute(bot),
+    specialties: specialties.slice(),
+    examples: bot.routing !== undefined ? bot.routing.examples.slice() : [],
+    defaultTarget: bot.routing !== undefined ? bot.routing.defaultTarget : null,
+  };
+}
+
+/** Builds the next BotRoutingProfile when explicitly toggling `acceptAutoRoute`. */
+export function buildRoutingProfileForAutoRouteToggle(
+  bot: BotView,
+  enable: boolean,
+): BotRoutingProfile {
+  return {
+    acceptAutoRoute: enable,
+    specialties: bot.routing !== undefined ? bot.routing.specialties.slice() : [],
+    examples: bot.routing !== undefined ? bot.routing.examples.slice() : [],
+    defaultTarget: bot.routing !== undefined ? bot.routing.defaultTarget : null,
+  };
+}
+
+/** True when a newly created Bot from onboarding should be promoted to Personal Agent. */
+export function shouldSetCreatedBotAsPersonal(
+  setAsPersonal: boolean | undefined,
+  hostSupportsPersonalAgent: boolean,
+): boolean {
+  return setAsPersonal === true && hostSupportsPersonalAgent;
+}
+
 /** True when a host RPC error code indicates a proxied remote source computer is offline (#607). */
 export function isHostOfflineErrorCode(code: string | undefined): boolean {
   return code === 'host_offline';
@@ -106,6 +146,8 @@ export interface BotReassignParams {
   requestId?: string;
   handoffId?: string;
   target: BotReassignTarget;
+  /** Optional replacement prompt when reassigning an ended handoff after a host restart. */
+  prompt?: string;
   rememberRule?: boolean;
   ruleNote?: string;
 }
@@ -115,6 +157,7 @@ export interface BotReassignResult {
   previousHandoffId?: string;
   request?: BotRequest;
   handoff?: BotHandoffView;
+  originalPromptUnavailable?: boolean;
   rememberedMemoryId: string | null;
 }
 
@@ -332,6 +375,373 @@ export function eligibleReassignTargets(
 
 // MARK: - Deliverable & Notification Helpers
 
+/**
+ * Resolves live vs. snapshot deliverables while honoring an explicit empty `deliverables: []`
+ * update from #607 (never falling back to stale snapshot deliverables once live is defined).
+ */
+export function resolveEffectiveDeliverables(
+  live: ReadonlyArray<BotDeliverable> | undefined,
+  snapshot: ReadonlyArray<BotDeliverable> | undefined,
+): BotDeliverable[] {
+  if (live !== undefined) return live.slice();
+  if (snapshot !== undefined) return snapshot.slice();
+  return [];
+}
+
+/** Stable render key covering deliverable identities, versions, paths, and byte sizes. */
+export function deliverablesRenderKey(deliverables: ReadonlyArray<BotDeliverable>): string {
+  if (deliverables.length === 0) return '0';
+  const parts: string[] = [];
+  for (let i = 0; i < deliverables.length; i++) {
+    const item = deliverables[i];
+    if (item.kind === 'artifact') {
+      parts.push(`a:${item.artifactId}:${item.version}:${item.hostId ?? ''}`);
+    } else if (item.kind === 'file') {
+      parts.push(`f:${item.relativePath}:${item.bytes}:${item.hostId ?? ''}`);
+    } else {
+      parts.push(`c:${item.requestId}`);
+    }
+  }
+  return parts.join('|');
+}
+
+export interface ResolvedHandoffRowState {
+  handoffId: string;
+  originBotId: string;
+  reassignedTo?: BotReassignRef;
+  routingReason: string;
+  targetHostName: string;
+  projectName: string;
+  workspace: boolean;
+  originalPromptUnavailable: boolean;
+  deliverables: BotDeliverable[];
+}
+
+/**
+ * Correlates a thread `BotHandoffEntry` with live `BotHandoffView`s and `BotRequest`s so:
+ * - Ended handoffs reassigned via #620 pick up `reassignedTo` from `bot.handoffs`
+ * - Missing `handoffId` never falls back to thread `entry.id`
+ * - `originBotId` never falls back to target `entry.botId`
+ * - Top-level #620 fields (`routingReason`, `targetHostName`, `projectName`, `workspace`,
+ *   `originalPromptUnavailable`) populate receipt details and reassign prompt recovery
+ * - Explicit `deliverables: []` clears stale deliverables.
+ */
+export function resolveHandoffRowState(
+  entry: BotHandoffEntry,
+  bots: ReadonlyArray<BotView>,
+  requests: ReadonlyArray<BotRequest>,
+  hostId: string,
+  parentSessionBotId: string | undefined,
+  personalBotId: string | null | undefined,
+): ResolvedHandoffRowState {
+  let matchedView: BotHandoffView | undefined;
+  for (let i = 0; i < bots.length; i++) {
+    const bot = bots[i];
+    if (bot.hostId !== hostId || bot.handoffs === undefined) continue;
+    for (let j = 0; j < bot.handoffs.length; j++) {
+      const hv = bot.handoffs[j];
+      if (entry.handoffId !== undefined && entry.handoffId.length > 0 && hv.id === entry.handoffId) {
+        matchedView = hv;
+        break;
+      }
+      if (matchedView === undefined && hv.entryId !== undefined && hv.entryId.length > 0 && hv.entryId === entry.id) {
+        matchedView = hv;
+      }
+    }
+    if (matchedView !== undefined && entry.handoffId !== undefined && matchedView.id === entry.handoffId) {
+      break;
+    }
+  }
+
+  const firstDispatch = entry.dispatches !== undefined && entry.dispatches.length > 0
+    ? entry.dispatches[0]
+    : undefined;
+  let linkedReq: BotRequest | undefined;
+  if (firstDispatch !== undefined) {
+    for (let i = 0; i < requests.length; i++) {
+      const r = requests[i];
+      if (r.hostId === hostId && r.id === firstDispatch.requestId) {
+        linkedReq = r;
+        break;
+      }
+    }
+  }
+
+  const handoffId = (entry.handoffId !== undefined && entry.handoffId.length > 0)
+    ? entry.handoffId
+    : (matchedView !== undefined ? matchedView.id : '');
+
+  let originBotId = '';
+  if (matchedView?.fromBotId !== undefined && matchedView.fromBotId.length > 0) {
+    originBotId = matchedView.fromBotId;
+  } else if (parentSessionBotId !== undefined && parentSessionBotId.length > 0 && parentSessionBotId !== entry.botId) {
+    originBotId = parentSessionBotId;
+  } else if (personalBotId !== undefined && personalBotId !== null && personalBotId.length > 0 &&
+    personalBotId !== entry.botId) {
+    originBotId = personalBotId;
+  }
+
+  const reassignedTo = matchedView?.reassignedTo ?? entry.reassignedTo ?? linkedReq?.reassignedTo;
+
+  const routingReason = (entry.routingReason ?? '').trim() ||
+    (matchedView?.routingReason ?? '').trim() ||
+    (linkedReq?.routingReason ?? '').trim() ||
+    (entry.routingMeta?.reason ?? '').trim();
+
+  const targetHostName = (entry.targetHostName ?? '').trim() ||
+    (matchedView?.targetHostName ?? '').trim() ||
+    (firstDispatch?.targetHostName ?? '').trim() ||
+    (linkedReq?.targetHostName ?? '').trim() ||
+    (entry.routingMeta?.hostName ?? '').trim();
+
+  const projectName = (entry.projectName ?? '').trim() ||
+    (matchedView?.projectName ?? '').trim() ||
+    (firstDispatch?.projectName ?? '').trim() ||
+    (linkedReq?.projectName ?? '').trim() ||
+    (entry.routingMeta?.projectName ?? '').trim();
+
+  const workspace = entry.workspace !== undefined
+    ? entry.workspace
+    : (matchedView?.workspace === true || linkedReq?.workspace === true);
+
+  const originalPromptUnavailable = matchedView?.originalPromptUnavailable === true;
+
+  let deliverables: BotDeliverable[];
+  if (matchedView !== undefined && matchedView.deliverables !== undefined) {
+    deliverables = matchedView.deliverables.slice();
+  } else if (entry.deliverables !== undefined) {
+    deliverables = entry.deliverables.slice();
+  } else {
+    deliverables = resolveEffectiveDeliverables(linkedReq?.deliverables, undefined);
+  }
+
+  return {
+    handoffId,
+    originBotId,
+    reassignedTo,
+    routingReason,
+    targetHostName,
+    projectName,
+    workspace,
+    originalPromptUnavailable,
+    deliverables,
+  };
+}
+
+/**
+ * True when exporting an artifact as PDF should go through `artifacts.export` (which supports
+ * typed artifacts and cross-host `{ hostId, sessionId }` proxying) instead of local-only
+ * `artifacts.printPdf`.
+ */
+export function shouldUseArtifactExportRpcForPdf(
+  kind: 'page' | 'document' | 'slides' | 'sheet' | 'canvas',
+): boolean {
+  return kind === 'document' || kind === 'slides' || kind === 'sheet';
+}
+
+/**
+ * Picks the deliverable-bearing BotRequest belonging strictly to the current turn completion:
+ * - If the session is bound to an explicit `sessionRequestId`, matches ONLY that request.
+ * - Otherwise (e.g. `bot_main`), matches ONLY a delivered request whose completion/update
+ *   occurred during this turn (`>= prevTurnUpdatedAt`) and has not already been notified.
+ * Prevents stale historical requests from leaking onto unrelated follow-up turns.
+ */
+export function selectTurnCompletionRequest(
+  botId: string | undefined,
+  sessionRequestId: string | undefined,
+  requests: ReadonlyArray<BotRequest>,
+  hostId: string,
+  prevTurnUpdatedAt: number | undefined,
+  alreadyNotifiedRequestIds: ReadonlySet<string>,
+): BotRequest | undefined {
+  if (sessionRequestId !== undefined && sessionRequestId.length > 0) {
+    for (let i = 0; i < requests.length; i++) {
+      const r = requests[i];
+      if (r.hostId === hostId && r.id === sessionRequestId && r.status === 'delivered') {
+        return deliverablesOfRequest(r).length > 0 ? r : undefined;
+      }
+    }
+    return undefined;
+  }
+  if (botId === undefined || botId.length === 0) return undefined;
+  if (prevTurnUpdatedAt === undefined || prevTurnUpdatedAt <= 0) return undefined;
+  let best: BotRequest | undefined;
+  let bestAt = -1;
+  for (let i = 0; i < requests.length; i++) {
+    const r = requests[i];
+    if (r.hostId !== hostId || r.botId !== botId) continue;
+    if (r.status !== 'delivered') continue;
+    if (alreadyNotifiedRequestIds.has(r.id)) continue;
+    if (deliverablesOfRequest(r).length === 0) continue;
+    const deliveredAt = r.endedAt ?? r.updatedAt;
+    if (deliveredAt <= prevTurnUpdatedAt) continue;
+    if (deliveredAt > bestAt) {
+      bestAt = deliveredAt;
+      best = r;
+    }
+  }
+  return best;
+}
+
+export interface ResolvedArtifactDeepLink {
+  summary: ArtifactSummary;
+  openLatest: boolean;
+  foundDeliverableMetadata: boolean;
+}
+
+/**
+ * Resolves an artifact notification/deep-link into an `ArtifactSummary` + `openLatest` flag:
+ * - Looks up matching deliverable metadata in `botRequests` (by `requestId` first, then `artifactId`)
+ *   and `bots[].handoffs` to recover the true source `hostId` (remote or home `null`) and type.
+ * - Leaves `deliverableSourceHostId` undefined when unknown (never forcing `null` on a #620 push
+ *   that omitted `hostId`).
+ * - Sets `openLatest: true` when `link.artifactVersion` is absent so push links open the latest
+ *   version instead of stale `v1`.
+ */
+export function resolveArtifactDeepLinkTarget(
+  link: ExternalDeepLink,
+  storeArtifacts: ReadonlyArray<ArtifactSummary>,
+  botRequests: ReadonlyArray<BotRequest>,
+  bots: ReadonlyArray<BotView>,
+  hostNameFor: (hostId: string) => string,
+): ResolvedArtifactDeepLink | null {
+  if (link.kind !== 'artifact' || link.hostId === undefined || link.artifactId === undefined) {
+    return null;
+  }
+  const homeHostId = link.hostId;
+  const targetArtifactId = link.artifactId;
+
+  let matchedDeliverable: BotDeliverableArtifact | undefined;
+  // 1. Prefer exact requestId match
+  if (link.requestId !== undefined && link.requestId.length > 0) {
+    for (let i = 0; i < botRequests.length; i++) {
+      const req = botRequests[i];
+      if (req.hostId !== homeHostId || req.id !== link.requestId) continue;
+      const list = req.deliverables ?? [];
+      for (let j = 0; j < list.length; j++) {
+        const d = list[j];
+        if (d.kind === 'artifact' && d.artifactId === targetArtifactId) {
+          matchedDeliverable = d;
+          break;
+        }
+      }
+      if (matchedDeliverable !== undefined) break;
+    }
+  }
+  // 2. Fallback: scan requests on homeHostId for matching artifactId (newest first)
+  if (matchedDeliverable === undefined) {
+    for (let i = 0; i < botRequests.length; i++) {
+      const req = botRequests[i];
+      if (req.hostId !== homeHostId) continue;
+      const list = req.deliverables ?? [];
+      for (let j = 0; j < list.length; j++) {
+        const d = list[j];
+        if (d.kind === 'artifact' && d.artifactId === targetArtifactId) {
+          matchedDeliverable = d;
+          break;
+        }
+      }
+      if (matchedDeliverable !== undefined) break;
+    }
+  }
+  // 3. Fallback: scan bot handoff views on homeHostId
+  if (matchedDeliverable === undefined) {
+    for (let i = 0; i < bots.length; i++) {
+      const b = bots[i];
+      if (b.hostId !== homeHostId || b.handoffs === undefined) continue;
+      for (let j = 0; j < b.handoffs.length; j++) {
+        const list = b.handoffs[j].deliverables ?? [];
+        for (let k = 0; k < list.length; k++) {
+          const d = list[k];
+          if (d.kind === 'artifact' && d.artifactId === targetArtifactId) {
+            matchedDeliverable = d;
+            break;
+          }
+        }
+        if (matchedDeliverable !== undefined) break;
+      }
+      if (matchedDeliverable !== undefined) break;
+    }
+  }
+
+  const resolvedSourceHostId: string | null | undefined =
+    link.deliverableSourceHostId !== undefined
+      ? link.deliverableSourceHostId
+      : (matchedDeliverable !== undefined ? matchedDeliverable.hostId : undefined);
+
+  const isRemoteDeliverable =
+    resolvedSourceHostId !== undefined &&
+    resolvedSourceHostId !== null &&
+    resolvedSourceHostId.length > 0 &&
+    resolvedSourceHostId !== homeHostId;
+
+  let existing: ArtifactSummary | undefined;
+  if (!isRemoteDeliverable) {
+    for (let i = 0; i < storeArtifacts.length; i++) {
+      const a = storeArtifacts[i];
+      if (a.hostId === homeHostId && a.id === targetArtifactId) {
+        existing = a;
+        break;
+      }
+    }
+  }
+
+  const openLatest = link.artifactVersion === undefined || link.artifactVersion <= 0;
+  const rawType = link.artifactType ?? matchedDeliverable?.artifactType ?? '';
+  const artKind: 'page' | 'document' | 'slides' | 'sheet' | 'canvas' =
+    rawType === 'document' || rawType === 'slides' || rawType === 'sheet' || rawType === 'canvas'
+      ? rawType
+      : (existing !== undefined ? existing.kind : 'page');
+
+  const sourceHostName = isRemoteDeliverable
+    ? hostNameFor(resolvedSourceHostId!)
+    : hostNameFor(homeHostId);
+
+  const resolvedVersion = !openLatest
+    ? link.artifactVersion!
+    : (matchedDeliverable !== undefined
+      ? matchedDeliverable.version
+      : (existing !== undefined ? existing.version : 0));
+
+  const summary: ArtifactSummary = existing !== undefined
+    ? {
+      id: existing.id,
+      title: existing.title,
+      hostId: existing.hostId,
+      hostName: existing.hostName,
+      kind: existing.kind,
+      version: resolvedVersion,
+      project: existing.project,
+      sessionId: existing.sessionId,
+      writing: existing.writing,
+      updatedAt: existing.updatedAt,
+      deliverableSourceHostId: resolvedSourceHostId,
+      deliverableSessionId: link.sessionId,
+    }
+    : {
+      id: targetArtifactId,
+      title: (link.artifactTitle ?? '').length > 0
+        ? link.artifactTitle!
+        : (matchedDeliverable !== undefined ? matchedDeliverable.title : targetArtifactId),
+      hostId: homeHostId,
+      hostName: sourceHostName,
+      kind: artKind,
+      version: resolvedVersion,
+      project: matchedDeliverable?.projectPath ?? '',
+      sessionId: link.sessionId ?? '',
+      writing: false,
+      updatedAt: Date.now(),
+      deliverableSourceHostId: resolvedSourceHostId,
+      deliverableSessionId: link.sessionId,
+    };
+
+  return {
+    summary,
+    openLatest,
+    foundDeliverableMetadata: matchedDeliverable !== undefined,
+  };
+}
+
 export function deliverablesOfRequest(req: BotRequest | undefined): BotDeliverable[] {
   if (req === undefined || req.deliverables === undefined) return [];
   return req.deliverables;
@@ -522,9 +932,13 @@ export function buildPersonalAgentNotificationSpec(
     primary.artifactId !== undefined &&
     primary.artifactId.length > 0
   ) {
-    const sourceHostId = primary.hostId !== undefined && primary.hostId !== null && primary.hostId.length > 0
-      ? primary.hostId
-      : null;
+    // Preserve `undefined` when #620 push omits `hostId` instead of forcing local `null`.
+    let sourceHostId: string | null | undefined;
+    if (primary.hostId === null) {
+      sourceHostId = null;
+    } else if (primary.hostId !== undefined && primary.hostId.length > 0) {
+      sourceHostId = primary.hostId;
+    }
     artifactLink = {
       kind: 'artifact',
       hostId: input.hostId,

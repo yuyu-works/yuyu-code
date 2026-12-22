@@ -6,7 +6,7 @@ import { uniformTypeDescriptor } from '@kit.ArkData';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { fileIo, fileUri, picker } from '@kit.CoreFileKit';
 import { systemShare } from '@kit.ShareKit';
-import { isHostOfflineErrorCode, utf8Encode } from '@yuyu/kit';
+import { isHostOfflineErrorCode, shouldUseArtifactExportRpcForPdf } from '@yuyu/kit';
 import type {
   ArtifactExportFile,
   ArtifactExportFormat,
@@ -16,8 +16,11 @@ import type {
   PublishedArtifact,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { loadDeliverableFileBytes } from '../state/DeliverableFileLoader';
+import type { RawFileChunkReadResult } from '../state/DeliverableFileLoader';
 import { HostCallError } from '../state/HostSessions';
 import type { PublishedArtifactMark } from '../state/LiveSessions';
+import type { MediaReadResult } from '../state/MediaProtocol';
 import { linkIconCacheRoot } from '../state/DeviceCacheStore';
 import { decodeFlexibleBase64 } from '../state/MediaProtocol';
 import type { AppLanguage } from '../theme/Strings';
@@ -107,25 +110,24 @@ function sanitizeExportTitle(title: string): string {
   return cleaned.length > 0 ? cleaned : 'artifact';
 }
 
-export async function exportArtifactToDevice(
+function isRemoteProxiedArtifactSummary(art: ArtifactSummary): boolean {
+  return art.deliverableSourceHostId !== undefined &&
+    art.deliverableSourceHostId !== null &&
+    art.deliverableSourceHostId.length > 0 &&
+    art.deliverableSourceHostId !== art.hostId;
+}
+
+async function fetchArtifactExportBytes(
   store: AppStore,
-  context: common.UIAbilityContext | undefined,
   art: ArtifactSummary,
   version: number,
   format: ArtifactExportFormat | 'pdf',
   language: AppLanguage,
-): Promise<void> {
+): Promise<Uint8Array> {
   const copy = artifactCopy(language);
-  const safeTitle = sanitizeExportTitle(art.title);
-  let bytes: Uint8Array | null = null;
-  let ext: string = format;
-
-  if (format === 'pdf') {
-    const b64 = await store.printArtifactPdf(art.hostId, art.id, version);
-    if (b64 === null) throw new Error(copy.exportFailed);
-    bytes = decodeFlexibleBase64(b64);
-    ext = 'pdf';
-  } else {
+  const paCopy = personalAgentCopy(language);
+  const useExportRpc = format !== 'pdf' || shouldUseArtifactExportRpcForPdf(art.kind);
+  if (useExportRpc) {
     let exported: ArtifactExportResult | null = null;
     try {
       exported = await store.exportArtifact(
@@ -137,17 +139,48 @@ export async function exportArtifactToDevice(
       );
     } catch (err) {
       if (err instanceof HostCallError && isHostOfflineErrorCode(err.code)) {
-        throw new Error(personalAgentCopy(language).artifactOfflineBody);
+        throw new Error(paCopy.artifactOfflineBody);
       }
       throw err instanceof Error ? err : new Error(copy.exportFailed);
     }
     if (exported === null || exported.files.length === 0) throw new Error(copy.exportFailed);
     const picked = exported.files.find((f: ArtifactExportFile): boolean => f.path.endsWith('.' + format)) ?? exported.files[0];
-    bytes = decodeFlexibleBase64(picked.bytesBase64);
-    ext = format;
+    const decoded = decodeFlexibleBase64(picked.bytesBase64);
+    if (decoded === null || decoded.byteLength === 0) throw new Error(copy.exportFailed);
+    return decoded;
   }
 
-  if (bytes === null || bytes.byteLength === 0) {
+  if (isRemoteProxiedArtifactSummary(art)) {
+    throw new Error(paCopy.artifactPdfRemoteUnsupported);
+  }
+  try {
+    const b64 = await store.printArtifactPdf(art.hostId, art.id, version);
+    if (b64 === null) throw new Error(copy.exportFailed);
+    const decoded = decodeFlexibleBase64(b64);
+    if (decoded === null || decoded.byteLength === 0) throw new Error(copy.exportFailed);
+    return decoded;
+  } catch (err) {
+    if (err instanceof HostCallError && isHostOfflineErrorCode(err.code)) {
+      throw new Error(paCopy.artifactOfflineBody);
+    }
+    throw err instanceof Error ? err : new Error(copy.exportFailed);
+  }
+}
+
+export async function exportArtifactToDevice(
+  store: AppStore,
+  context: common.UIAbilityContext | undefined,
+  art: ArtifactSummary,
+  version: number,
+  format: ArtifactExportFormat | 'pdf',
+  language: AppLanguage,
+): Promise<void> {
+  const copy = artifactCopy(language);
+  const safeTitle = sanitizeExportTitle(art.title);
+  const ext: string = format;
+  const bytes: Uint8Array = await fetchArtifactExportBytes(store, art, version, format, language);
+
+  if (bytes.byteLength === 0) {
     throw new Error(copy.exportFailed);
   }
 
@@ -273,37 +306,10 @@ export async function shareArtifactViaSystemShare(
   const copy = artifactCopy(language);
   const paCopy = personalAgentCopy(language);
   const safeTitle = sanitizeExportTitle(art.title);
-  let bytes: Uint8Array | null = null;
-  let ext: string = format;
+  const ext: string = format;
+  const bytes: Uint8Array = await fetchArtifactExportBytes(store, art, version, format, language);
 
-  if (format === 'pdf') {
-    const b64 = await store.printArtifactPdf(art.hostId, art.id, version);
-    if (b64 === null) throw new Error(copy.exportFailed);
-    bytes = decodeFlexibleBase64(b64);
-    ext = 'pdf';
-  } else {
-    let exported: ArtifactExportResult | null = null;
-    try {
-      exported = await store.exportArtifact(
-        art.hostId,
-        art.id,
-        version,
-        format,
-        store.proxyScopeForArtifact(art),
-      );
-    } catch (err) {
-      if (err instanceof HostCallError && isHostOfflineErrorCode(err.code)) {
-        throw new Error(personalAgentCopy(language).artifactOfflineBody);
-      }
-      throw err instanceof Error ? err : new Error(copy.exportFailed);
-    }
-    if (exported === null || exported.files.length === 0) throw new Error(copy.exportFailed);
-    const picked = exported.files.find((f: ArtifactExportFile): boolean => f.path.endsWith('.' + format)) ?? exported.files[0];
-    bytes = decodeFlexibleBase64(picked.bytesBase64);
-    ext = format;
-  }
-
-  if (bytes === null || bytes.byteLength === 0) {
+  if (bytes.byteLength === 0) {
     throw new Error(copy.exportFailed);
   }
 
@@ -317,8 +323,10 @@ export async function shareArtifactViaSystemShare(
 }
 
 /**
- * Reads a Bot workspace deliverable file and opens the HarmonyOS system share panel
- * (or saves via DocumentViewPicker when `saveOnly` is true or ShareKit is unavailable).
+ * Reads a Bot workspace deliverable file on the Bot's Home Host (`hostId`, using `media.read`
+ * for `mediaFile` descriptors and `file.read` for arbitrary binary/truncated files) and opens the
+ * HarmonyOS system share panel (or saves via DocumentViewPicker when `saveOnly` is true or
+ * ShareKit is unavailable).
  */
 export async function exportOrShareDeliverableFile(
   store: AppStore,
@@ -331,13 +339,15 @@ export async function exportOrShareDeliverableFile(
 ): Promise<void> {
   const copy = artifactCopy(language);
   const paCopy = personalAgentCopy(language);
-  const targetHostId = file.hostId !== null && file.hostId.length > 0 ? file.hostId : hostId;
-  const targetBotId = file.botId !== undefined && file.botId.length > 0 ? file.botId : botId;
-  const loaded = await store.botWorkspaceRead(targetHostId, targetBotId, file.relativePath);
-  const rawBytes = loaded.binary
-    ? (decodeFlexibleBase64(loaded.content) ?? utf8Encode(loaded.content))
-    : utf8Encode(loaded.content);
-  if (rawBytes.byteLength === 0) {
+  const rawBytes = await loadDeliverableFileBytes(hostId, botId, file, {
+    readWorkspace: (hId: string, bId: string, relPath: string) =>
+      store.botWorkspaceRead(hId, bId, relPath),
+    readMedia: (hId: string, projectPath: string, path: string, offset?: number, length?: number): Promise<MediaReadResult> =>
+      store.readMediaFile(hId, projectPath, path, undefined, offset, length),
+    readRawFile: (hId: string, path: string, projectPath: string, offset?: number, length?: number): Promise<RawFileChunkReadResult> =>
+      store.readHostRawFile(hId, path, projectPath, offset, length),
+  });
+  if (rawBytes === null || (rawBytes.byteLength === 0 && file.bytes > 0)) {
     throw new Error(paCopy.sendBackExportFailed);
   }
   const safeName = sanitizeExportTitle(file.name);

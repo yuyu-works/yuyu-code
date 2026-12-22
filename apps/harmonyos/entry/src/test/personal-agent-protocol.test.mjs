@@ -2,6 +2,9 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
   buildArtifactExportParams,
@@ -23,10 +26,20 @@ import {
   parseBotReceiptEntry,
   parseBotRequest,
   parseBotView,
+  parseBotWorkspaceFileContent,
   parsePushTurnEndedPersonalMeta,
 } from '../main/ets/state/BotProtocol.ts';
+import {
+  loadDeliverableFileBytes,
+  parseRawFileChunkReadResult,
+} from '../main/ets/state/DeliverableFileLoader.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
-import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
+import {
+  formatReassignHostError,
+  personalAgentCopy,
+} from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
+
+const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 function sampleBotWire(overrides = {}) {
   return {
@@ -443,4 +456,315 @@ test('YuyuPersonalAgentText has complete zh-CN and en strings without internal j
       assert.equal(forbidden.test(value), false, `${locale}.${key} leaks internal jargon: "${value}"`);
     }
   }
+});
+
+// MARK: - Review #621 Regression Tests (Items 1, 2, 3, 6, 8 + #620 head 910057624)
+
+test('[#621 Item 1] parses #620 top-level routingReason, handoff location/workspace:false, originalPromptUnavailable, and encodes reassign prompt', () => {
+  const req = parseBotRequest(
+    sampleRequestWire({
+      routingReason: '  Matched specialty: quotes\nfor Q3  ',
+    }),
+    'h1',
+  );
+  assert.equal(req?.routingReason, 'Matched specialty: quotes for Q3');
+
+  const receipt = parseBotReceiptEntry({
+    id: 'rcpt-620',
+    botId: 'bot-pa0001',
+    jobs: [
+      {
+        requestId: 'req-620',
+        title: 'Build quote sheet',
+        agentId: 'claude-code',
+        targetHostId: 'h-remote',
+        targetHostName: 'Studio',
+        projectPath: '/work/sales',
+        projectName: 'sales',
+        status: 'running',
+        routingReason: 'Handles sales quotes',
+      },
+    ],
+  });
+  assert.equal(receipt?.jobs[0].routingReason, 'Handles sales quotes');
+
+  // BotHandoffEntry top-level fields + explicit workspace: false (clearing workspace on project switch)
+  const handoffEntry = parseBotHandoffEntry({
+    id: 'ent-ho-620',
+    handoffId: 'ho-620',
+    botId: 'bot-quote1',
+    botName: 'Quote Bot',
+    botHandle: 'quote',
+    prompt: 'Draft Q3 quote',
+    status: 'completed',
+    routingReason: 'Quote Bot owns customer pricing',
+    targetHostId: 'h-remote',
+    targetHostName: 'Office Mac',
+    projectPath: '/work/quotes',
+    projectName: 'quotes',
+    workspace: false,
+    dispatches: [
+      {
+        requestId: 'req-620',
+        title: 'Build quote sheet',
+        status: 'delivered',
+        targetHostId: 'h-remote',
+        targetHostName: 'Office Mac',
+        projectPath: '/work/quotes',
+        projectName: 'quotes',
+      },
+    ],
+  });
+  assert.equal(handoffEntry?.routingReason, 'Quote Bot owns customer pricing');
+  assert.equal(handoffEntry?.targetHostId, 'h-remote');
+  assert.equal(handoffEntry?.targetHostName, 'Office Mac');
+  assert.equal(handoffEntry?.projectPath, '/work/quotes');
+  assert.equal(handoffEntry?.projectName, 'quotes');
+  assert.equal(handoffEntry?.workspace, false);
+  assert.equal(handoffEntry?.dispatches?.[0].targetHostName, 'Office Mac');
+
+  // BotView handoffs[] with entryId + originalPromptUnavailable
+  const botView = parseBotView(
+    sampleBotWire({
+      handoffs: [
+        {
+          id: 'ho-620',
+          fromBotId: 'bot-pa0001',
+          toBotId: 'bot-quote1',
+          fromSessionId: 's-main',
+          entryId: 'ent-ho-620',
+          title: 'Draft Q3 quote',
+          chain: ['bot-pa0001', 'bot-quote1'],
+          status: 'completed',
+          routingReason: 'Quote Bot owns customer pricing',
+          targetHostId: null,
+          targetHostName: 'MacBook Pro',
+          projectPath: '',
+          projectName: '',
+          workspace: true,
+          originalPromptUnavailable: true,
+          createdAt: 100,
+          endedAt: 200,
+        },
+      ],
+    }),
+    'h1',
+  );
+  assert.equal(botView?.handoffs?.[0].entryId, 'ent-ho-620');
+  assert.equal(botView?.handoffs?.[0].routingReason, 'Quote Bot owns customer pricing');
+  assert.equal(botView?.handoffs?.[0].workspace, true);
+  assert.equal(botView?.handoffs?.[0].originalPromptUnavailable, true);
+
+  // BotReassignResult with originalPromptUnavailable: true
+  const reassignResult = parseBotReassignResult(
+    {
+      previousHandoffId: 'ho-620',
+      originalPromptUnavailable: true,
+      rememberedMemoryId: null,
+    },
+    'h1',
+  );
+  assert.equal(reassignResult?.originalPromptUnavailable, true);
+
+  // encodeBotReassignParams carries prompt when non-empty and omits when blank
+  const encodedWithPrompt = encodeBotReassignParams({
+    handoffId: 'ho-620',
+    target: { kind: 'bot', botId: 'bot-ops001' },
+    prompt: '  Redo the Q3 quote with 10% discount  ',
+  });
+  assert.equal(encodedWithPrompt.prompt, 'Redo the Q3 quote with 10% discount');
+
+  const encodedBlankPrompt = encodeBotReassignParams({
+    handoffId: 'ho-620',
+    target: { kind: 'bot', botId: 'bot-ops001' },
+    prompt: '   ',
+  });
+  assert.equal('prompt' in encodedBlankPrompt, false);
+
+  // #620 bots.reassign forbidden reasons map to plain human copy and never dismiss as success
+  const privErr = formatReassignHostError('forbidden', 'bot_private', 'bot_private', '财务助手', 'zh-CN');
+  assert.match(privErr.message, /财务助手.*私密/);
+  assert.equal(privErr.shouldDismissSheet, false);
+  assert.equal(privErr.shouldRefreshBots, true);
+
+  const noHandoffErr = formatReassignHostError('forbidden', 'handoffs_disabled', 'handoffs_disabled', 'Ops', 'en');
+  assert.match(noHandoffErr.message, /Ops.*not accepting hand-offs/i);
+  assert.equal(noHandoffErr.shouldDismissSheet, false);
+
+  const alreadyErr = formatReassignHostError('conflict', 'already_reassigned', 'already_reassigned', 'Ops', 'en');
+  assert.equal(alreadyErr.shouldDismissSheet, true);
+
+  const pausedErr = formatReassignHostError('conflict', 'bot_paused', 'bot_paused', 'Ops', 'zh-CN');
+  assert.match(pausedErr.message, /暂停/);
+  assert.equal(pausedErr.shouldDismissSheet, false);
+});
+
+test('[#621 Item 2] binary deliverable files stream via mediaFile/media.read or file.read on Bot Home Host (never guessing file.hostId)', async () => {
+  const parsed = parseBotWorkspaceFileContent({
+    path: 'notes/deliveries/req-1/quote.pdf',
+    content: '',
+    truncated: false,
+    size: 8,
+    binary: true,
+    workspacePath: '/Users/home/.yuyu/bots/bot-quote1/workspace',
+    mediaFile: {
+      name: 'quote.pdf',
+      kind: 'document',
+      mimeType: 'application/pdf',
+      size: 8,
+    },
+  });
+  assert.equal(parsed.workspacePath, '/Users/home/.yuyu/bots/bot-quote1/workspace');
+  assert.equal(parsed.mediaFile?.kind, 'document');
+  assert.equal(parsed.mediaFile?.mimeType, 'application/pdf');
+
+  // 1) Binary PDF with mediaFile + cross-host file.hostId -> MUST read from Bot Home Host (`h-home`), NOT `h-remote`
+  const wsCalls = [];
+  const mediaCalls = [];
+  const pdfMagic = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]);
+  const pdfBytes = await loadDeliverableFileBytes(
+    'h-home',
+    'bot-pa0001',
+    {
+      kind: 'file',
+      name: 'quote.pdf',
+      relativePath: 'notes/deliveries/req-1/quote.pdf',
+      bytes: 8,
+      mimeType: 'application/pdf',
+      hostId: 'h-remote',
+      botId: 'bot-quote1',
+    },
+    {
+      readWorkspace: async (hostId, botId, relPath) => {
+        wsCalls.push({ hostId, botId, relPath });
+        return parsed;
+      },
+      readMedia: async (hostId, projectPath, filePath, offset, length) => {
+        mediaCalls.push({ hostId, projectPath, filePath, offset, length });
+        return {
+          kind: 'granted',
+          media: { name: 'quote.pdf', kind: 'document', mimeType: 'application/pdf', size: 8 },
+          offset: 0,
+          length: 8,
+          bytes: pdfMagic,
+        };
+      },
+    },
+  );
+  assert.deepEqual(wsCalls, [{ hostId: 'h-home', botId: 'bot-quote1', relPath: 'notes/deliveries/req-1/quote.pdf' }]);
+  assert.equal(mediaCalls[0].hostId, 'h-home');
+  assert.equal(mediaCalls[0].projectPath, '/Users/home/.yuyu/bots/bot-quote1/workspace');
+  assert.deepEqual(Array.from(pdfBytes ?? []), Array.from(pdfMagic));
+
+  // 2) Binary .zip without mediaFile -> falls back to file.read on Home Host
+  const rawCalls = [];
+  const zipMagic = new Uint8Array([0x50, 0x4b, 0x03, 0x04]);
+  const zipBytes = await loadDeliverableFileBytes(
+    'h-home',
+    'bot-quote1',
+    {
+      kind: 'file',
+      name: 'bundle.zip',
+      relativePath: 'notes/deliveries/req-1/bundle.zip',
+      bytes: 4,
+      mimeType: 'application/zip',
+      hostId: 'h-remote',
+    },
+    {
+      readWorkspace: async () => ({
+        path: 'notes/deliveries/req-1/bundle.zip',
+        content: '',
+        truncated: false,
+        size: 4,
+        binary: true,
+        workspacePath: '/ws',
+      }),
+      readMedia: async () => ({ kind: 'not_media', offset: 0, length: 0 }),
+      readRawFile: async (hostId, filePath, projectPath) => {
+        rawCalls.push({ hostId, filePath, projectPath });
+        return { kind: 'granted', size: 4, offset: 0, length: 4, bytes: zipMagic };
+      },
+    },
+  );
+  assert.deepEqual(rawCalls, [{ hostId: 'h-home', filePath: 'notes/deliveries/req-1/bundle.zip', projectPath: '/ws' }]);
+  assert.deepEqual(Array.from(zipBytes ?? []), Array.from(zipMagic));
+
+  // 3) Truncated large text file (>512 KB) -> streams full file via file.read instead of sharing truncated text
+  let rawUsedForTruncated = false;
+  const fullText = new TextEncoder().encode('FULL_UNTRUNCATED_CSV_BODY');
+  const fullTextBytes = await loadDeliverableFileBytes(
+    'h-home',
+    'bot-quote1',
+    {
+      kind: 'file',
+      name: 'export.csv',
+      relativePath: 'notes/deliveries/req-1/export.csv',
+      bytes: fullText.byteLength,
+      mimeType: 'text/csv',
+      hostId: null,
+    },
+    {
+      readWorkspace: async () => ({
+        path: 'notes/deliveries/req-1/export.csv',
+        content: 'TRUNCATED...',
+        truncated: true,
+        size: fullText.byteLength,
+        binary: false,
+        workspacePath: '/ws',
+      }),
+      readMedia: async () => ({ kind: 'not_media', offset: 0, length: 0 }),
+      readRawFile: async () => {
+        rawUsedForTruncated = true;
+        return { kind: 'granted', size: fullText.byteLength, offset: 0, length: fullText.byteLength, bytes: fullText };
+      },
+    },
+  );
+  assert.equal(rawUsedForTruncated, true);
+  assert.equal(new TextDecoder().decode(fullTextBytes), 'FULL_UNTRUNCATED_CSV_BODY');
+
+  // parseRawFileChunkReadResult distinguishes granted vs not_found
+  assert.equal(parseRawFileChunkReadResult({ kind: 'not_found' }).kind, 'not_found');
+  assert.equal(parseRawFileChunkReadResult({ kind: 'granted', size: 2, offset: 0, length: 2, bytes: 'AQI' }).bytes?.byteLength, 2);
+});
+
+test('[#621 Item 3] cross-host PDF export for typed artifacts carries proxy hostId/sessionId', () => {
+  const remotePdfExport = buildArtifactExportParams('art_sheet_1', 3, 'pdf', {
+    hostId: 'h-remote',
+    sessionId: 's-main',
+  });
+  assert.deepEqual(remotePdfExport, {
+    id: 'art_sheet_1',
+    version: 3,
+    format: 'pdf',
+    hostId: 'h-remote',
+    sessionId: 's-main',
+  });
+});
+
+test('[#621 Item 6] onboarding "Create My Assistant" wires setAsPersonal -> bots.setPersonal', () => {
+  const botsTabSrc = fs.readFileSync(path.join(TEST_DIR, '../main/ets/pages/BotsTabView.ets'), 'utf8');
+  const indexSrc = fs.readFileSync(path.join(TEST_DIR, '../main/ets/pages/Index.ets'), 'utf8');
+  const newBotSrc = fs.readFileSync(path.join(TEST_DIR, '../main/ets/pages/NewBotPage.ets'), 'utf8');
+  assert.match(botsTabSrc, /this\.onNewBot\(host\.id,\s*prefill,\s*true\)/);
+  assert.match(indexSrc, /setAsPersonal:\s*route\.setAsPersonal\s*===\s*true/);
+  assert.match(newBotSrc, /shouldSetCreatedBotAsPersonal\(this\.setAsPersonal,/);
+  assert.match(newBotSrc, /this\.store\.setPersonalBot\(this\.hostId,\s*created\.id\)/);
+});
+
+test('[#621 Item 8] #620 push meta preserves omitted primaryDeliverable.hostId as undefined (never forcing local null)', () => {
+  const pushMeta = parsePushTurnEndedPersonalMeta({
+    botId: 'bot-pa0001',
+    botName: 'My Assistant',
+    requestId: 'req-620',
+    deliverableCount: 1,
+    primaryDeliverable: {
+      kind: 'artifact',
+      title: 'Q3 Quote',
+      artifactId: 'art_remote_1',
+    },
+  });
+  assert.ok(pushMeta);
+  assert.equal(pushMeta.primaryDeliverable?.artifactId, 'art_remote_1');
+  assert.equal(pushMeta.primaryDeliverable?.version, undefined);
+  assert.equal(pushMeta.primaryDeliverable?.hostId, undefined);
 });

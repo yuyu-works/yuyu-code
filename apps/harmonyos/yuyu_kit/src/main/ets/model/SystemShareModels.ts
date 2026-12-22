@@ -370,3 +370,37 @@ export function pendingOfflineSharesForHost(
   }
   return out;
 }
+
+export type SaveSharedDraftMode =
+  | 'save_text_only'
+  | 'upload_to_session'
+  | 'upload_to_bot_pending'
+  | 'blocked_offline_attachments';
+
+export interface SaveSharedDraftPlan {
+  mode: SaveSharedDraftMode;
+  canCleanStagedFiles: boolean;
+}
+
+/**
+ * Determines how "Save to draft" should handle staged shared attachments:
+ * - Text-only shares can always be saved locally (for both existing sessions and brand-new Bots).
+ * - Shares with images/files require uploading to the host so staged files are never silently
+ *   discarded while offline or when a new Bot has no session yet.
+ */
+export function planSaveSharedDraft(
+  hasExistingSession: boolean,
+  hostOnline: boolean,
+  canUpload: boolean,
+  fileCount: number,
+): SaveSharedDraftPlan {
+  if (fileCount <= 0) {
+    return { mode: 'save_text_only', canCleanStagedFiles: true };
+  }
+  if (!hostOnline || !canUpload) {
+    return { mode: 'blocked_offline_attachments', canCleanStagedFiles: false };
+  }
+  return hasExistingSession
+    ? { mode: 'upload_to_session', canCleanStagedFiles: true }
+    : { mode: 'upload_to_bot_pending', canCleanStagedFiles: true };
+}

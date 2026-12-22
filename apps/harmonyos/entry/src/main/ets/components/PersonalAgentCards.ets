@@ -62,7 +62,9 @@ export struct PersonalAgentReceiptRow {
   @Prop status: BotRequestStatus = 'queued';
   @Prop errorReason: string = '';
   @Prop reassignedTo: BotReassignRef | undefined = undefined;
+  @Prop routingReason: string = '';
   @Prop routingMeta: BotRoutingMeta | undefined = undefined;
+  @Prop originalPromptUnavailable: boolean = false;
   @Prop canOpenSession: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
@@ -152,6 +154,12 @@ export struct PersonalAgentReceiptRow {
     return this.palette.line;
   }
 
+  private effectiveRoutingReason(): string {
+    const direct = this.routingReason.trim();
+    if (direct.length > 0) return direct;
+    return (this.routingMeta?.reason ?? '').trim();
+  }
+
   private whereDetail(): string {
     const parts: string[] = [];
     const host = (this.routingMeta?.hostName ?? this.targetHostName).trim();
@@ -165,7 +173,7 @@ export struct PersonalAgentReceiptRow {
 
   private hasDetails(): boolean {
     return this.whereDetail().length > 0 ||
-      (this.routingMeta?.reason ?? '').length > 0 ||
+      this.effectiveRoutingReason().length > 0 ||
       (this.routingMeta?.visibleScope ?? '').length > 0;
   }
 
@@ -204,7 +212,8 @@ export struct PersonalAgentReceiptRow {
       jobTitle: this.jobTitle,
       currentTargetBotId: this.targetBotId,
       isSelfAssigned: this.isSelfAssigned,
-      defaultRuleNote: this.routingMeta?.reason ?? this.jobTitle,
+      originalPromptUnavailable: this.originalPromptUnavailable,
+      defaultRuleNote: this.effectiveRoutingReason().length > 0 ? this.effectiveRoutingReason() : this.jobTitle,
       palette: this.palette,
       lang: this.lang,
       isDark: this.isDark,
@@ -332,13 +341,13 @@ export struct PersonalAgentReceiptRow {
             .width('100%')
             .alignItems(VerticalAlign.Top);
           }
-          if ((this.routingMeta?.reason ?? '').length > 0) {
+          if (this.effectiveRoutingReason().length > 0) {
             Row({ space: 10 }) {
               Text(this.copy().detailsWhyLabel)
                 .fontSize(scaledFont(12, this.store.textSizeIndex))
                 .fontColor(this.palette.ink3)
                 .width(72);
-              Text(this.routingMeta!.reason!)
+              Text(this.effectiveRoutingReason())
                 .fontSize(scaledFont(12, this.store.textSizeIndex))
                 .fontColor(this.palette.ink2)
                 .layoutWeight(1);
@@ -389,6 +398,34 @@ export struct PersonalAgentReceiptRow {
         .width('100%')
         .padding({ left: 12, right: 12, top: 7, bottom: 9 })
         .backgroundColor(this.palette.warningTint)
+        .alignItems(VerticalAlign.Center);
+      }
+
+      // Expired host footer with retry path
+      if (!this.isReassigned() && this.status === 'expired') {
+        Row({ space: 8 }) {
+          Text(this.copy().expiredHostNote.replace(
+            '{host}',
+            this.targetHostName.length > 0 ? this.targetHostName : this.hostId,
+          ))
+            .fontSize(scaledFont(12, this.store.textSizeIndex))
+            .fontColor(this.palette.ink3)
+            .layoutWeight(1);
+          if (this.requestId.length > 0) {
+            Text(this.copy().retryTaskAction)
+              .fontSize(scaledFont(12, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink)
+              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+              .borderRadius(8)
+              .backgroundColor(this.palette.subtle)
+              .enabled(this.store.isHostConnected(this.hostId))
+              .onClick((): void => this.onRetry());
+          }
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, top: 7, bottom: 9 })
+        .backgroundColor(this.palette.subtle)
         .alignItems(VerticalAlign.Center);
       }
 
@@ -514,14 +551,12 @@ export struct PersonalAgentDeliverableCard {
     return previewableDeliverables(this.deliverables);
   }
 
-  private isDeliverableSourceOnline(item: BotDeliverable): boolean {
-    if (!this.store.isHostConnected(this.hostId)) return false;
-    if (item.kind === 'code_change') return true;
-    if (item.hostId !== null && item.hostId.length > 0 && item.hostId !== this.hostId) {
-      const known = this.store.hostById(item.hostId);
-      if (known !== undefined) return this.store.isHostConnected(item.hostId);
-    }
-    return true;
+  private isDeliverableSourceOnline(_item: BotDeliverable): boolean {
+    // Both artifacts (proxied via Home Host) and workspace delivery files are fetched through the
+    // Bot's Home Host (`this.hostId`). Do not block remote artifacts just because the phone has no
+    // direct connection to the remote computer; if that computer is offline from Home Host, opening
+    // surfaces the dedicated `host_offline` recovery state in ArtifactViewerPage.
+    return this.store.isHostConnected(this.hostId);
   }
 
   private deliverableIcon(item: BotDeliverable): string {
@@ -612,8 +647,7 @@ export struct PersonalAgentDeliverableCard {
 
   private async openFileDeliverable(file: BotDeliverableFile): Promise<void> {
     if (this.busyFile.length > 0) return;
-    const hId = file.hostId !== null && file.hostId.length > 0 ? file.hostId : this.hostId;
-    if (!this.store.isHostConnected(hId)) {
+    if (!this.store.isHostConnected(this.hostId)) {
       this.store.showToast(this.copy().resultSourceOffline);
       return;
     }

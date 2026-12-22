@@ -25,6 +25,8 @@ import {
   botGrantWithSshLevel,
   botMemoryScope,
   botSpaceTotalFileCount,
+  buildRoutingProfileForAutoRouteToggle,
+  buildRoutingProfileForSpecialtiesSave,
   effectiveAcceptAutoRoute,
   effectiveBotGrants,
   isBotDefaultChat,
@@ -329,13 +331,7 @@ export struct BotSettingsPage {
   private async toggleAutoRoute(bot: BotView, enable: boolean): Promise<void> {
     if (!this.online() || this.savingRouting) return;
     this.savingRouting = true;
-    const cur: BotRoutingProfile = bot.routing ?? standardBotRoutingProfile();
-    const next: BotRoutingProfile = {
-      acceptAutoRoute: enable,
-      specialties: cur.specialties.slice(),
-      examples: cur.examples.slice(),
-      defaultTarget: cur.defaultTarget,
-    };
+    const next: BotRoutingProfile = buildRoutingProfileForAutoRouteToggle(bot, enable);
     try {
       await this.patchBot({ routing: next });
     } finally {
@@ -347,17 +343,13 @@ export struct BotSettingsPage {
     if (!this.online() || this.savingRouting) return;
     this.savingRouting = true;
     const parsed = this.parseSpecialtiesInput(this.specialtiesDraft);
-    const cur: BotRoutingProfile = bot.routing ?? standardBotRoutingProfile();
-    const next: BotRoutingProfile = {
-      acceptAutoRoute: cur.acceptAutoRoute,
-      specialties: parsed,
-      examples: cur.examples.slice(),
-      defaultTarget: cur.defaultTarget,
-    };
+    const next: BotRoutingProfile = buildRoutingProfileForSpecialtiesSave(bot, parsed);
     try {
-      await this.patchBot({ routing: next });
-      this.specialtiesDraft = parsed.join(this.lang() === 'zh-CN' ? '、' : ', ');
-      this.store.showToast(botV2Strings(this.lang()).savedToast, '', undefined, 'check-circle');
+      const ok = await this.patchBot({ routing: next });
+      if (ok) {
+        this.specialtiesDraft = parsed.join(this.lang() === 'zh-CN' ? '、' : ', ');
+        this.store.showToast(botV2Strings(this.lang()).savedToast, '', undefined, 'check-circle');
+      }
     } finally {
       this.savingRouting = false;
     }
@@ -369,12 +361,14 @@ export struct BotSettingsPage {
     return saved !== draft;
   }
 
-  private async patchBot(changes: BotChanges): Promise<void> {
-    if (!this.online()) return;
+  private async patchBot(changes: BotChanges): Promise<boolean> {
+    if (!this.online()) return false;
     try {
       await this.store.updateBot(this.hostId, this.botId, changes);
+      return true;
     } catch (error) {
       this.store.showToast((error as Error).message, '', undefined, 'alert');
+      return false;
     }
   }
 

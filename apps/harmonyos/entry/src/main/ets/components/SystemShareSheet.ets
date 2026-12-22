@@ -557,7 +557,9 @@ export struct SystemShareSheet {
                     .fontColor(this.palette.ink3)
                     .width('100%');
                   if (this.recentSessions().length === 0) {
-                    Text(this.copy().shareNoPersonalHostBody)
+                    Text(this.store.personalAgentSupportedHostSet().size > 0
+                      ? this.copy().shareNoBotsOnSupportedHostBody
+                      : this.copy().shareNoPersonalHostBody)
                       .fontSize(scaledFont(13, this.store.textSizeIndex))
                       .fontColor(this.palette.ink3)
                       .width('100%');

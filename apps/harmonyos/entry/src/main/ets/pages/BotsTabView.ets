@@ -56,7 +56,7 @@ export struct BotsTabView {
 
   onOpenBot: (hostId: string, botId: string) => void = () => {};
   onOpenBotSettings: (hostId: string, botId: string, tab: BotSettingsTab) => void = () => {};
-  onNewBot: (hostId: string, prefill?: NewBotPrefill) => void = () => {};
+  onNewBot: (hostId: string, prefill?: NewBotPrefill, setAsPersonal?: boolean) => void = () => {};
   onOpenSession: (fullSessionId: string) => void = () => {};
   onOpenMarketplace?: (hostId: string) => void;
   onOpenHostPlugins?: (hostId: string) => void;
@@ -179,7 +179,7 @@ export struct BotsTabView {
       limits: standardBotLimits(),
       chatLevel: 'commands',
     };
-    this.onNewBot(host.id, prefill);
+    this.onNewBot(host.id, prefill, true);
   }
 
   private scopedOfflineShares(): QueuedBotShare[] {

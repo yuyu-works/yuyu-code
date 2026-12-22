@@ -128,12 +128,14 @@ import {
   MEMORY_QUERY_DEFAULT_LIMIT,
   pendingOfflineSharesForHost,
   PERSONAL_AGENT_V1_FEATURE,
+  planSaveSharedDraft,
   primaryArtifactDeliverable,
   primaryFileDeliverable,
   PushPrimaryDeliverable,
   QueuedBotShare,
   removeOfflineShare,
   resolveBotWorkApprovalRoute,
+  selectTurnCompletionRequest,
   SharedItemKind,
   shouldFallbackFromBotWorkDirectError,
   shouldSuppressBotWorkCompletionNotification,
@@ -497,6 +499,11 @@ import {
   readMediaWithFallback,
 } from './MediaProtocol';
 import {
+  parseRawFileChunkReadResult,
+} from './DeliverableFileLoader';
+import type { RawFileChunkReadResult } from './DeliverableFileLoader';
+import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
+import {
   buildFilesCopyParams,
   buildFilesCreateParams,
   buildFilesDeleteParams,
@@ -747,6 +754,18 @@ interface SessionQueueTextParams {
 
 export const NEW_SESSION_DRAFT = 'new-session';
 
+export interface PendingBotDraft {
+  text: string;
+  attachments: AttachmentRecord[];
+}
+
+interface RawFileReadWireParams {
+  path: string;
+  projectPath?: string;
+  offset?: number;
+  length?: number;
+}
+
 export type ThemePreference = 'system' | 'light' | 'dark';
 export type LanguagePreference = 'system' | AppLanguage;
 export type OnboardingStep = 'welcome' | 'pair';
@@ -968,8 +987,9 @@ export class AppStore {
   personalAgentSupportedByHost: Record<string, boolean> = {};
   personalAgentRevision: number = 0;
   offlineBotShares: QueuedBotShare[] = [];
-  private pendingBotDraftByKey: Map<string, string> = new Map();
+  private pendingBotDraftByKey: Map<string, PendingBotDraft> = new Map();
   private notifiedBotRequestIds: Set<string> = new Set();
+  private notifiedDeliverableRequestIds: Set<string> = new Set();
   private flushingOfflineShareHosts: Set<string> = new Set();
   sshServersByHost: Record<string, ManagedSshServer[]> = {};
   sshLeasesByHost: Record<string, SshAccessLease[]> = {};
@@ -4598,21 +4618,49 @@ export class AppStore {
     this.saveListsToCache(hostId);
   }
 
-  setPendingBotDraft(hostId: string, botId: string, text: string): void {
+  setPendingBotDraft(hostId: string, botId: string, text: string, attachments: AttachmentRecord[] = []): void {
     const key = `${hostId}/${botId}`;
     const clean = text.trim();
-    if (clean.length === 0) {
+    if (clean.length === 0 && attachments.length === 0) {
       this.pendingBotDraftByKey.delete(key);
     } else {
-      this.pendingBotDraftByKey.set(key, clean);
+      const prev = this.pendingBotDraftByKey.get(key);
+      const mergedText = prev !== undefined && prev.text.length > 0 && clean.length > 0
+        ? `${prev.text}\n\n${clean}`
+        : (clean.length > 0 ? clean : (prev?.text ?? ''));
+      const mergedAttachments = (prev?.attachments ?? []).concat(attachments);
+      this.pendingBotDraftByKey.set(key, {
+        text: mergedText,
+        attachments: mergedAttachments,
+      });
     }
   }
 
-  consumePendingBotDraft(hostId: string, botId: string): string {
+  consumePendingBotDraft(hostId: string, botId: string): PendingBotDraft | null {
     const key = `${hostId}/${botId}`;
-    const text = this.pendingBotDraftByKey.get(key) ?? '';
-    if (text.length > 0) this.pendingBotDraftByKey.delete(key);
-    return text;
+    const draft = this.pendingBotDraftByKey.get(key);
+    if (draft !== undefined) {
+      this.pendingBotDraftByKey.delete(key);
+      return draft;
+    }
+    return null;
+  }
+
+  appendPendingBotDraftToSession(fullId: string, hostId: string, draft: PendingBotDraft): void {
+    const existing = this.loadDraft(fullId);
+    const nextText = existing.text.trim().length > 0 && draft.text.trim().length > 0
+      ? (existing.text.includes(draft.text) ? existing.text : `${existing.text}\n${draft.text}`)
+      : (draft.text.trim().length > 0 ? draft.text : existing.text);
+    const mergedAttachments = (existing.attachments ?? []).concat(draft.attachments);
+    if (draft.attachments.length > 0 && this.attachmentDrafts.has(fullId)) {
+      this.attachmentBox(fullId, hostId).replaceRecords(mergedAttachments);
+    }
+    this.updateDraft(fullId, withSessionChanges(existing, {
+      text: nextText,
+      attachments: mergedAttachments,
+      attachmentHost: mergedAttachments.length > 0 ? hostId : existing.attachmentHost,
+    }));
+    this.scheduleDraftWrite(fullId);
   }
 
   loadOfflineBotShares(): void {
@@ -4732,6 +4780,15 @@ export class AppStore {
     const bot = this.botById(hostId, botId);
     const defaultChat = bot !== undefined ? defaultBotChat(bot) : undefined;
     const rawSessionId = defaultChat?.sessionId ?? bot?.mainSessionId ?? '';
+    const plan = planSaveSharedDraft(
+      rawSessionId.length > 0,
+      this.hostOnline(hostId),
+      this.canUpload(hostId),
+      fileUris.length,
+    );
+    if (plan.mode === 'blocked_offline_attachments') {
+      throw new Error(personalAgentCopy(this.effectiveAppLanguage()).shareDraftAttachmentsOfflineError);
+    }
     if (rawSessionId.length > 0) {
       const fullId = `${hostId}/${rawSessionId}`;
       const existing = this.loadDraft(fullId);
@@ -4739,7 +4796,7 @@ export class AppStore {
         ? `${existing.text}\n\n${promptText}`
         : (promptText.trim().length > 0 ? promptText : existing.text);
       let attachments = existing.attachments ?? [];
-      if (fileUris.length > 0 && this.hostOnline(hostId) && this.canUpload(hostId)) {
+      if (plan.mode === 'upload_to_session') {
         const uploaded = await this.uploadSharedFiles(hostId, fileUris, fileNames, fileKinds);
         attachments = attachments.concat(uploaded);
         if (uploaded.length > 0 && this.attachmentDrafts.has(fullId)) {
@@ -4754,7 +4811,11 @@ export class AppStore {
       this.scheduleDraftWrite(fullId);
       return fullId;
     }
-    this.setPendingBotDraft(hostId, botId, promptText);
+    let uploaded: AttachmentRecord[] = [];
+    if (plan.mode === 'upload_to_bot_pending') {
+      uploaded = await this.uploadSharedFiles(hostId, fileUris, fileNames, fileKinds);
+    }
+    this.setPendingBotDraft(hostId, botId, promptText, uploaded);
     return '';
   }
 
@@ -4766,12 +4827,21 @@ export class AppStore {
     fileKinds: ReadonlyArray<SharedItemKind>,
   ): Promise<void> {
     const hostId = fullSessionId.split('/')[0];
+    const plan = planSaveSharedDraft(
+      true,
+      this.hostOnline(hostId),
+      this.canUpload(hostId),
+      fileUris.length,
+    );
+    if (plan.mode === 'blocked_offline_attachments') {
+      throw new Error(personalAgentCopy(this.effectiveAppLanguage()).shareDraftAttachmentsOfflineError);
+    }
     const existing = this.loadDraft(fullSessionId);
     const nextText = existing.text.trim().length > 0 && promptText.trim().length > 0
       ? `${existing.text}\n\n${promptText}`
       : (promptText.trim().length > 0 ? promptText : existing.text);
     let attachments = existing.attachments ?? [];
-    if (fileUris.length > 0 && this.hostOnline(hostId) && this.canUpload(hostId)) {
+    if (plan.mode === 'upload_to_session') {
       const uploaded = await this.uploadSharedFiles(hostId, fileUris, fileNames, fileKinds);
       attachments = attachments.concat(uploaded);
       if (uploaded.length > 0 && this.attachmentDrafts.has(fullSessionId)) {
@@ -8525,10 +8595,24 @@ export class AppStore {
       const isBot = next.origin === 'bot_main' || next.bot !== undefined;
       const botId = next.bot?.botId;
       const botView = botId !== undefined ? this.botById(hostId, botId) : undefined;
-      const latestReq = botId !== undefined
-        ? this.requestsForBot(hostId, botId).find((r: BotRequest): boolean =>
-          r.status === 'delivered' && deliverablesOfRequest(r).length > 0)
-        : undefined;
+      const latestReq = selectTurnCompletionRequest(
+        botId,
+        next.bot?.requestId,
+        this.botRequests,
+        hostId,
+        prev.updatedAt,
+        this.notifiedDeliverableRequestIds,
+      );
+      if (latestReq !== undefined) {
+        this.notifiedDeliverableRequestIds.add(latestReq.id);
+        if (this.notifiedDeliverableRequestIds.size > 200) {
+          let oldest = '';
+          this.notifiedDeliverableRequestIds.forEach((reqId: string): void => {
+            if (oldest.length === 0) oldest = reqId;
+          });
+          if (oldest.length > 0) this.notifiedDeliverableRequestIds.delete(oldest);
+        }
+      }
       const reqDeliverables = deliverablesOfRequest(latestReq);
       const primaryArt = primaryArtifactDeliverable(reqDeliverables);
       const primaryFile = primaryFileDeliverable(reqDeliverables);
@@ -12098,6 +12182,21 @@ export class AppStore {
       offset,
       length,
     );
+  }
+
+  async readHostRawFile(
+    hostId: string,
+    path: string,
+    projectPath: string,
+    offset?: number,
+    length?: number,
+  ): Promise<RawFileChunkReadResult> {
+    const params: RawFileReadWireParams = { path };
+    if (projectPath.length > 0) params.projectPath = projectPath;
+    if (offset !== undefined && Number.isFinite(offset) && offset >= 0) params.offset = Math.floor(offset);
+    if (length !== undefined && Number.isFinite(length) && length >= 0) params.length = Math.floor(length);
+    const raw = await this.requestHost(hostId, 'file.read', params as Object);
+    return parseRawFileChunkReadResult(raw);
   }
 
   async probeMediaAvailability(
