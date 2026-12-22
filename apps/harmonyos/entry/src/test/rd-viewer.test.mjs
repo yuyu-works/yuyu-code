@@ -762,10 +762,23 @@ test('a lost desktop opens again as soon as the computer is reachable', t => {
   assert.deepEqual([r.opened, r.active], [1, false]);
 });
 
+test('a try that never reached the computer does not use up the three', t => {
+  const r = reconnecting(t);
+  r.stopped(true, { lost: true });
+  for (let tries = 0; tries < 10; tries++) {
+    r.wait(1500);
+    r.stopped(false, { issue: 'offline' });
+  }
+  assert.deepEqual([r.opened, r.active], [10, true]);
+  r.wait(45_000);
+  r.stopped(false, { issue: 'offline' });
+  assert.equal(r.active, false);
+});
+
 test('reopening ends after three tries, after a minute or when it is stopped', t => {
   const r = reconnecting(t);
   r.stopped(true, { lost: true });
-  for (const issue of ['offline', 'timeout', 'restricted']) {
+  for (const issue of ['timeout', 'restricted', 'timeout']) {
     assert.equal(r.active, true);
     r.wait(1500);
     r.stopped(false, { issue });

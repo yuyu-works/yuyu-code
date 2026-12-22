@@ -607,7 +607,7 @@ export class DesktopReconnect {
     if (streamed) {
       this.since = state.lost ? this.nowMs() : undefined;
       this.tries = 0;
-    }
+    } else if (state.issue !== 'offline') this.tries++; // An offline one never reached the computer.
     if (this.since === undefined || this.tries >= REOPEN_TRIES || !mayReopen(state)) this.stop();
     else {
       this.changed(true);
@@ -633,7 +633,6 @@ export class DesktopReconnect {
         this.wait(since);
         return;
       }
-      this.tries++;
       this.reopen();
     }, REOPEN_CHECK_MS);
   }
