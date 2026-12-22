@@ -1,5 +1,5 @@
 // What was shared to a Bot and has not reached it yet (#408): what it waits for, or why it stopped
-// and what the user can do about it. Shown in the Bots tab and in the Bot's own chat.
+// and what the user can do about it. Shown on the home page, in the Bots tab and in the Bot's chat.
 
 import { pasteboard } from '@kit.BasicServicesKit';
 import type { QueuedBotShare } from '@yuyu/kit';

@@ -13,6 +13,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { systemShare } from '@kit.ShareKit';
 import BuildProfile from 'BuildProfile';
 import {
+  isForeignShareUri,
   normalizeIncomingShareRecords,
   registerHarmonyCrypto,
   resolveAdaptiveLayout,
@@ -21,8 +22,8 @@ import type {
   AccountViewState,
   AdaptiveWidthTier,
   ExternalDeepLink,
-  IncomingSharePayload,
   RawIncomingShareRecord,
+  ShareArrival,
 } from '@yuyu/kit';
 import { shouldTrimAvatarMemoryOnLevel } from '../state/AccountAvatarCache';
 import { accountAvatarStore } from '../state/AccountAvatarStore';
@@ -79,13 +80,6 @@ export type FoldPostureName = 'unknown' | 'expanded' | 'folded' | 'half_folded';
 export interface PendingDeepLinkEnvelope {
   seq: number;
   link: ExternalDeepLink;
-}
-
-export interface PendingSystemShareEnvelope {
-  seq: number;
-  loading: boolean;
-  payload: IncomingSharePayload | null;
-  error?: string;
 }
 
 const SYSTEM_SHARE_ACTION: string = 'ohos.want.action.sendData';
@@ -476,10 +470,15 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
+  /** Of a record that names anything else only its text is taken. */
+  private isOtherAppsFile(uri: string): boolean {
+    return isForeignShareUri(uri, this.context.abilityInfo.bundleName);
+  }
+
   private async captureSystemShare(want: Want): Promise<void> {
     this.shareSeq += 1;
     const seq = this.shareSeq;
-    const loadingEnvelope: PendingSystemShareEnvelope = {
+    const loadingEnvelope: ShareArrival = {
       seq,
       loading: true,
       payload: null,
@@ -497,7 +496,7 @@ export default class EntryAbility extends UIAbility {
           const rec = records[i];
           const recordSource = (rec.uri ?? '').trim();
           const preferredName = (rec.title ?? '').trim() || `shared-${i + 1}`;
-          if (recordSource !== '') {
+          if (this.isOtherAppsFile(recordSource)) {
             const staged = await stageSharedFileUri(recordSource, preferredName);
             if (staged !== null) {
               rawRecords.push({
@@ -542,7 +541,7 @@ export default class EntryAbility extends UIAbility {
         ? (params['ohos.intent.param.TEXT'] as string)
         : (params !== undefined && typeof params['text'] === 'string' ? (params['text'] as string) : '');
       const directType = (want.type ?? '').trim();
-      if (directUri.length > 0) {
+      if (this.isOtherAppsFile(directUri)) {
         const staged = await stageSharedFileUri(directUri, 'shared-file');
         rawRecords.push({
           utd: directType.length > 0 ? directType : undefined,
@@ -564,7 +563,7 @@ export default class EntryAbility extends UIAbility {
       return;
     }
     const payload = normalizeIncomingShareRecords(`share-${seq}-${Date.now()}`, Date.now(), rawRecords);
-    const doneEnvelope: PendingSystemShareEnvelope = {
+    const doneEnvelope: ShareArrival = {
       seq,
       loading: false,
       payload,

@@ -213,10 +213,14 @@ export class BotShareQueue {
   }
 
   private nextFor(hostId: string): QueuedBotShare | undefined {
-    const account = this.io.account();
     return this.items.find((item: QueuedBotShare): boolean =>
-      item.hostId === hostId && item.status === 'waiting_host' &&
-      (item.accountId === undefined || (account.known && item.accountId === account.id)));
+      item.hostId === hostId && item.status === 'waiting_host' && this.ofThisAccount(item));
+  }
+
+  private ofThisAccount(item: QueuedBotShare): boolean {
+    if (item.accountId === undefined) return true;
+    const account = this.io.account();
+    return account.known && item.accountId === account.id;
   }
 
   /** True when the next share may follow, false when the computer is out of reach. */

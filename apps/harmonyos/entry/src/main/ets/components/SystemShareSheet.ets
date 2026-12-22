@@ -1,10 +1,6 @@
-// System share intake bottom sheet (#408 PR 1E), aligned with v2 phone share mockups:
-// - When hosts support `personal-agent-v1`, pre-selects the default Personal Agent Bot in a
-//   horizontal chip bar with specialist Bots beside it.
-// - Primary CTA: "Hand it over" / "交给它" (stored on this device, then sent by the store's queue);
-//   Secondary CTA: "Save to draft" / "放进草稿".
-// - Gracefully hides Personal Agent routing UI and falls back to session drafts on legacy hosts.
-// - Dynamically bounds scroll height via onAreaChange so header & CTA buttons never clip on short screens.
+// The sheet for what other apps share with this one (#408). A Bot gets it through the store's queue,
+// or it waits in a draft. Without a computer that offers a personal assistant, sessions' drafts are
+// all there is.
 
 import {
   BOT_SHARE_QUEUE_MAX,
@@ -14,14 +10,16 @@ import {
 } from '@yuyu/kit';
 import type {
   BotView,
+  HostSummary,
   IncomingShareItem,
   IncomingSharePayload,
   SessionSummary,
+  SharedDraftState,
   SharedItemKind,
+  ShareEnding,
 } from '@yuyu/kit';
 import { TOP_INSET_KEY, BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import type { AppStore } from '../state/AppStore';
-import { cleanupStagedShareFiles } from '../state/OfflineShareStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
@@ -52,7 +50,7 @@ export struct SystemShareSheet {
 
   private shownPayloadId: string = '';
 
-  onClose: () => void = () => {};
+  onClose: (ending: ShareEnding) => void = () => {};
   /** While true the files are in use: the sheet must stay, and a newer share has to wait. */
   onBusyChange: (busy: boolean) => void = () => {};
   onPairComputer: () => void = () => {};
@@ -136,6 +134,44 @@ export struct SystemShareSheet {
     return bot !== undefined && this.store.isHostConnected(bot.hostId);
   }
 
+  private selectedBotHost(): HostSummary | undefined {
+    return this.store.hostById(this.selectedBot()?.hostId ?? '');
+  }
+
+  private isConnecting(): boolean {
+    const signal = this.store.hostSignal(this.selectedBotHost());
+    return signal === 'connecting' || signal === 'reconnecting';
+  }
+
+  private waitingText(): string {
+    const c = this.copy();
+    return this.isConnecting()
+      ? c.shareConnectingBanner.replace('{host}', this.selectedBotHost()?.name ?? '')
+      : c.shareOfflineBanner;
+  }
+
+  private draftState(): SharedDraftState {
+    const files = this.payload === null ? 0 : this.fileUrisOf(this.payload).length;
+    if (this.hasPersonalAgentMode()) {
+      const bot = this.selectedBot();
+      return bot === undefined ? 'ready' : this.store.sharedDraftStateFor(bot.hostId, bot.id, '', files);
+    }
+    const session = this.selectedSession();
+    return session === undefined ? 'ready' : this.store.sharedDraftStateFor(session.hostId, '', session.id, files);
+  }
+
+  /** Why the files cannot go into the draft now; empty when they can. */
+  private draftNotice(): string {
+    const c = this.copy();
+    switch (this.draftState()) {
+      case 'connecting':
+      case 'offline': return c.shareDraftNeedsComputer;
+      case 'unsupported': return c.shareUploadUnsupported;
+      case 'full': return c.shareDraftFull;
+      default: return '';
+    }
+  }
+
   private selectedBotIsPersonal(): boolean {
     const bot = this.selectedBot();
     return bot !== undefined && this.store.isPersonalBot(bot);
@@ -155,10 +191,8 @@ export struct SystemShareSheet {
     if (this.loading || this.submitting || this.payload === null || this.payload.items.length === 0) {
       return false;
     }
-    if (this.hasPersonalAgentMode()) {
-      return this.selectedBot() !== undefined;
-    }
-    return this.selectedSession() !== undefined;
+    const target = this.hasPersonalAgentMode() ? this.selectedBot() : this.selectedSession();
+    return target !== undefined && this.draftState() === 'ready';
   }
 
   private scrollMaxHeight(): number {
@@ -217,13 +251,6 @@ export struct SystemShareSheet {
     return out;
   }
 
-  private cancelAndClose(): void {
-    if (this.payload !== null) {
-      cleanupStagedShareFiles(this.fileUrisOf(this.payload));
-    }
-    this.onClose();
-  }
-
   private setSubmitting(busy: boolean): void {
     this.submitting = busy;
     this.onBusyChange(busy);
@@ -250,11 +277,11 @@ export struct SystemShareSheet {
         return;
       }
       if (!this.store.isHostConnected(bot.hostId)) {
-        this.store.showToast(c.shareQueuedOfflineToast
-          .replace('{host}', this.store.hostById(bot.hostId)?.name ?? '')
+        this.store.showToast((this.isConnecting() ? c.shareQueuedConnectingToast : c.shareQueuedOfflineToast)
+          .replace('{host}', this.selectedBotHost()?.name ?? '')
           .replace('{name}', bot.name), '', undefined, 'clock');
       }
-      this.onClose();
+      this.onClose('handed_over');
       this.onOpenBot(bot.hostId, bot.id);
     } catch {
       this.submitError = c.shareNotStored;
@@ -270,24 +297,21 @@ export struct SystemShareSheet {
     const session = bot === undefined ? this.selectedSession() : undefined;
     const targetName = bot?.name ?? session?.title ?? '';
     const targetHostId = bot?.hostId ?? session?.hostId ?? '';
-    const promptText = composeSharedPrompt(p, this.noteText);
-    const uris = this.fileUrisOf(p);
-    const names = this.fileNamesOf(p);
-    const kinds = this.fileKindsOf(p);
 
     this.setSubmitting(true);
     this.submitError = '';
     try {
-      if (bot !== undefined) {
-        await this.store.saveSharedToBotDraft(bot.hostId, bot.id, promptText, uris, names, kinds);
-      } else if (session !== undefined) {
-        await this.store.saveSharedToSessionDraft(session.id, promptText, uris, names, kinds);
-      } else {
-        return;
-      }
-      cleanupStagedShareFiles(uris);
+      await this.store.saveSharedToDraft(
+        targetHostId,
+        bot?.id ?? '',
+        session?.id ?? '',
+        composeSharedPrompt(p, this.noteText),
+        this.fileUrisOf(p),
+        this.fileNamesOf(p),
+        this.fileKindsOf(p),
+      );
       this.store.showToast(this.copy().shareSavedDraftToast.replace('{name}', targetName));
-      this.onClose();
+      this.onClose('drafted');
       if (bot !== undefined) this.onOpenBot(bot.hostId, bot.id);
       else if (session !== undefined) this.onOpenSession(session.id);
     } catch (error) {
@@ -399,11 +423,10 @@ export struct SystemShareSheet {
         .height('100%')
         .backgroundColor(this.palette.scrim)
         .onClick((): void => {
-          if (!this.submitting) this.cancelAndClose();
+          this.onClose('cancelled');
         });
 
       Column({ space: 0 }) {
-        // Measured fixed header + drag bar
         Column({ space: 0 }) {
           Row() {
             Column()
@@ -423,7 +446,7 @@ export struct SystemShareSheet {
               .padding({ top: 4, bottom: 4, right: 8 })
               .accessibilityText(this.copy().shareCancel)
               .onClick((): void => {
-                if (!this.submitting) this.cancelAndClose();
+                this.onClose('cancelled');
               });
             Blank();
             Text(this.copy().shareSheetTitle)
@@ -442,13 +465,13 @@ export struct SystemShareSheet {
         }
         .onAreaChange((_oldVal: Area, nextVal: Area): void => {
           const h = Number(nextVal.height);
+          // The buttons below take the rest.
           if (Number.isFinite(h) && h > 0) this.chromeHeight = h + 96;
         });
 
         Scroll() {
           Column({ space: 12 }) {
             if (this.loading) {
-              // Skeleton loading state (layout-stable)
               Column({ space: 10 }) {
                 Row({ space: 8 }) {
                   TurnDots({
@@ -470,7 +493,6 @@ export struct SystemShareSheet {
               .backgroundColor(this.palette.subtle)
               .borderRadius(14);
             } else if (this.store.hosts.length === 0) {
-              // Empty state: no paired computers yet
               Column({ space: 10 }) {
                 YuyuIcon({ icon: 'computer', iconSize: 28, tint: this.palette.ink3 });
                 Text(this.copy().shareNoComputersTitle)
@@ -490,7 +512,7 @@ export struct SystemShareSheet {
                   .fontColor(this.palette.primaryInk)
                   .backgroundColor(this.palette.primaryBg)
                   .onClick((): void => {
-                    this.cancelAndClose();
+                    this.onClose('cancelled');
                     this.onPairComputer();
                   });
               }
@@ -498,10 +520,9 @@ export struct SystemShareSheet {
               .padding(18)
               .alignItems(HorizontalAlign.Center);
             } else if (this.payload === null || this.payload.items.length === 0) {
-              // Error / empty share content state
               Column({ space: 8 }) {
                 YuyuIcon({ icon: 'alert', iconSize: 24, tint: this.palette.warning });
-                Text(this.loadError.length > 0 ? this.loadError : this.copy().shareNothingUsable)
+                Text(this.loadError.length > 0 ? this.copy().shareReadFailed : this.copy().shareNothingUsable)
                   .fontSize(scaledFont(14, this.store.textSizeIndex))
                   .fontColor(this.palette.ink2)
                   .textAlign(TextAlign.Center);
@@ -517,7 +538,6 @@ export struct SystemShareSheet {
               .padding(18)
               .alignItems(HorizontalAlign.Center);
             } else {
-              // Target selection: Personal Agent mode vs legacy session fallback
               if (this.hasPersonalAgentMode()) {
                 Column({ space: 7 }) {
                   Text(this.copy().shareTargetLabel)
@@ -546,7 +566,6 @@ export struct SystemShareSheet {
                 }
                 .width('100%');
               } else {
-                // Legacy host fallback (personal-agent-v1 hidden)
                 Column({ space: 8 }) {
                   Text(this.copy().shareRecentSessionsLabel)
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex))
@@ -596,7 +615,6 @@ export struct SystemShareSheet {
                 .width('100%');
               }
 
-              // Shared content preview card
               this.PreviewCard(this.payload);
 
               if (this.payload.oversizedNames.length > 0) {
@@ -615,7 +633,6 @@ export struct SystemShareSheet {
                   .width('100%');
               }
 
-              // Optional user note
               TextInput({ text: this.noteText, placeholder: this.copy().shareNotePlaceholder })
                 .fontSize(scaledFont(14.5, this.store.textSizeIndex))
                 .fontColor(this.palette.ink)
@@ -627,20 +644,30 @@ export struct SystemShareSheet {
                 .enabled(!this.submitting)
                 .onChange((val: string): void => { this.noteText = val; });
 
-              // Offline computer notice (still allows handing over into offline queue)
+              // Handing over also works while the computer is not there: the share waits for it.
               if (this.hasPersonalAgentMode() && !this.selectedBotIsOnline()) {
                 Row({ space: 7 }) {
-                  YuyuIcon({ icon: 'clock', iconSize: 15, tint: this.palette.warning });
-                  Text(this.copy().shareOfflineBanner)
+                  YuyuIcon({
+                    icon: 'clock',
+                    iconSize: 15,
+                    tint: this.isConnecting() ? this.palette.ink3 : this.palette.warning,
+                  });
+                  Text(this.waitingText())
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                    .fontColor(this.palette.warning)
+                    .fontColor(this.isConnecting() ? this.palette.ink3 : this.palette.warning)
                     .layoutWeight(1);
                 }
                 .width('100%')
                 .alignItems(VerticalAlign.Center);
               }
 
-              // Paused Bot notice
+              if (this.draftNotice().length > 0) {
+                Text(this.draftNotice())
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink3)
+                  .width('100%');
+              }
+
               if (this.hasPersonalAgentMode() && this.selectedBot()?.paused === true) {
                 Row({ space: 7 }) {
                   YuyuIcon({ icon: 'pause', iconSize: 15, tint: this.palette.warning });
@@ -653,7 +680,6 @@ export struct SystemShareSheet {
                 .alignItems(VerticalAlign.Center);
               }
 
-              // Error notice
               if (this.submitError.length > 0) {
                 Row({ space: 7 }) {
                   YuyuIcon({ icon: 'alert', iconSize: 14, tint: this.palette.dangerStrong });
@@ -675,7 +701,6 @@ export struct SystemShareSheet {
         .constraintSize({ maxHeight: this.scrollMaxHeight() })
         .scrollBar(BarState.Off);
 
-        // Bottom CTA bar (v2 Tradeoff 3 Option A: secondary "Save to draft" + primary "Hand it over")
         if (!this.loading && this.store.hosts.length > 0 && this.payload !== null && this.payload.items.length > 0) {
           Row({ space: 10 }) {
             Button(this.copy().shareSecondaryDraft, { type: ButtonType.Normal })
@@ -727,6 +752,7 @@ export struct SystemShareSheet {
         }
       }
       .width('100%')
+      .constraintSize({ maxWidth: 520 })
       .backgroundColor(this.palette.app)
       .borderRadius({ topLeft: 24, topRight: 24 })
       .border({ width: { top: 0.5 }, color: this.palette.line })

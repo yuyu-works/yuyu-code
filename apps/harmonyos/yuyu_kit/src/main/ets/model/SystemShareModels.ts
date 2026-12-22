@@ -2,6 +2,7 @@
 // in BotShareQueue.
 // Pure ArkTS-strict TypeScript (no any/unknown, no object spread, no dynamic indexing).
 
+import type { HostSignal } from '../protocol/HostLink';
 import type { BotView } from './BotModels';
 
 export const SHARED_ATTACHMENT_MAX_BYTES: number = 20 * 1024 * 1024;
@@ -256,36 +257,133 @@ export function pickDefaultShareBot(
   return ordered.length > 0 ? ordered[0] : null;
 }
 
-export type SaveSharedDraftMode =
-  | 'save_text_only'
-  | 'upload_to_session'
-  | 'upload_to_bot_pending'
-  | 'blocked_offline_attachments';
+/** Whether shared content can go into a draft now. Its files need the computer, which keeps them. */
+export type SharedDraftState = 'ready' | 'connecting' | 'offline' | 'unsupported' | 'full';
 
-export interface SaveSharedDraftPlan {
-  mode: SaveSharedDraftMode;
-  canCleanStagedFiles: boolean;
+export function sharedDraftState(
+  signal: HostSignal | undefined,
+  canUpload: boolean,
+  fileCount: number,
+  room: number,
+): SharedDraftState {
+  if (fileCount <= 0) return 'ready';
+  if (signal === 'connecting' || signal === 'reconnecting') return 'connecting';
+  if (signal !== 'connected') return 'offline';
+  if (!canUpload) return 'unsupported';
+  return fileCount > room ? 'full' : 'ready';
 }
 
 /**
- * Determines how "Save to draft" should handle staged shared attachments:
- * - Text-only shares can always be saved locally (for both existing sessions and brand-new Bots).
- * - Shares with images/files require uploading to the host so staged files are never silently
- *   discarded while offline or when a new Bot has no session yet.
+ * True for a file another app shared from its own place. An app can name any address, and this app
+ * may open its own files, so a share of those would send them out. A second copy of an app has its
+ * number beside the bundle name.
  */
-export function planSaveSharedDraft(
-  hasExistingSession: boolean,
-  hostOnline: boolean,
-  canUpload: boolean,
-  fileCount: number,
-): SaveSharedDraftPlan {
-  if (fileCount <= 0) {
-    return { mode: 'save_text_only', canCleanStagedFiles: true };
+export function isForeignShareUri(uri: string, ownBundle: string): boolean {
+  const match = /^file:\/\/([^/?#]+)\//i.exec(uri.trim());
+  if (match === null) return false;
+  let owner = match[1];
+  try {
+    owner = decodeURIComponent(owner);
+  } catch {
+    return false;
   }
-  if (!hostOnline || !canUpload) {
-    return { mode: 'blocked_offline_attachments', canCleanStagedFiles: false };
+  return !owner.toLowerCase().includes(ownBundle.toLowerCase());
+}
+
+/** A share on its way to the sheet, at first without content while its files are copied. */
+export interface ShareArrival {
+  seq: number;
+  loading: boolean;
+  payload: IncomingSharePayload | null;
+  error?: string;
+}
+
+export interface ShareSheetView {
+  open: boolean;
+  loading: boolean;
+  payload: IncomingSharePayload | null;
+  error: string;
+}
+
+/** `cancelled` by the user, `handed_over` to the queue, which owns the files then, or `drafted`. */
+export type ShareEnding = 'cancelled' | 'handed_over' | 'drafted';
+
+export function closedShareSheet(): ShareSheetView {
+  return { open: false, loading: false, payload: null, error: '' };
+}
+
+/** What the share sheet shows. `discard` gets the copies of files that nobody can use any more. */
+export class ShareIntake {
+  private shown: ShareArrival | null = null;
+  private next: ShareArrival | null = null;
+  private closedSeq: number = 0;
+  private busy: boolean = false;
+  private readonly discard: (uris: string[]) => void;
+  private readonly changed: (view: ShareSheetView) => void;
+
+  constructor(discard: (uris: string[]) => void, changed: (view: ShareSheetView) => void) {
+    this.discard = discard;
+    this.changed = changed;
   }
-  return hasExistingSession
-    ? { mode: 'upload_to_session', canCleanStagedFiles: true }
-    : { mode: 'upload_to_bot_pending', canCleanStagedFiles: true };
+
+  arrived(arrival: ShareArrival): void {
+    if (arrival.seq <= this.closedSeq) {
+      this.drop(arrival);
+      return;
+    }
+    if (this.busy) {
+      this.drop(this.next);
+      this.next = arrival;
+      return;
+    }
+    this.drop(this.shown);
+    this.shown = arrival;
+    this.show();
+  }
+
+  /** While busy the files are being read: the sheet stays, and a newer share waits. */
+  setBusy(busy: boolean): void {
+    this.busy = busy;
+    const next = this.next;
+    if (busy || next === null) return;
+    this.next = null;
+    this.arrived(next);
+  }
+
+  /** Closes the sheet for good, also when its files are still being copied. The user cannot while busy. */
+  close(ending: ShareEnding): boolean {
+    if (this.busy && ending === 'cancelled') return false;
+    const shown = this.shown;
+    if (shown === null) return true;
+    if (ending !== 'handed_over') this.drop(shown);
+    this.closedSeq = shown.seq;
+    this.shown = null;
+    this.show();
+    return true;
+  }
+
+  private drop(arrival: ShareArrival | null): void {
+    const uris: string[] = [];
+    const files = arrival?.payload?.fileItems ?? [];
+    for (let i = 0; i < files.length; i++) {
+      const uri = files[i].uri ?? '';
+      if (uri.length > 0) uris.push(uri);
+    }
+    if (uris.length > 0) this.discard(uris);
+  }
+
+  private show(): void {
+    const shown = this.shown;
+    if (shown === null) {
+      this.changed(closedShareSheet());
+      return;
+    }
+    const view: ShareSheetView = {
+      open: true,
+      loading: shown.loading,
+      payload: shown.payload,
+      error: shown.error ?? '',
+    };
+    this.changed(view);
+  }
 }

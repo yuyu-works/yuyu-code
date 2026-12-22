@@ -101,11 +101,9 @@ export async function stageSharedFileUri(
     );
     const buf = new ArrayBuffer(64 * 1024);
     let copied = 0;
-    while (copied < sizeBytes) {
-      const readLen = await fileIo.read(srcFile.fd, buf, {
-        length: Math.min(buf.byteLength, sizeBytes - copied),
-      });
-      if (readLen <= 0) break;
+    // To its end, not to its size: some providers name none.
+    let readLen = await fileIo.read(srcFile.fd, buf);
+    while (readLen > 0) {
       await fileIo.write(dstFile.fd, buf, { length: readLen });
       copied += readLen;
       if (copied > SHARED_ATTACHMENT_MAX_BYTES) {
@@ -114,6 +112,10 @@ export async function stageSharedFileUri(
         try { fileIo.unlinkSync(destPath); } catch { /* ignore */ }
         return { stagedUri: '', sizeBytes: copied, oversized: true };
       }
+      readLen = await fileIo.read(srcFile.fd, buf);
+    }
+    if (copied < sizeBytes || (await fileIo.stat(dstFile.fd)).size !== copied) {
+      throw new Error('Only a part of the file was copied.');
     }
     return {
       stagedUri: fileUri.getUriFromPath(destPath),

@@ -67,6 +67,7 @@ import {
   BotChannelConfigPatch,
   BotChannelTestResult,
   BotChannelView,
+  botChatForSessionId,
   BotChatStart,
   BotCheckFolderDenied,
   BotCheckFolderResult,
@@ -78,12 +79,16 @@ import {
   BotGrantLevel,
   BotHostProjectMode,
   BotHostTarget,
+  BotJobContext,
+  botJobEnding,
   BotMemoryProposal,
   BotNewChatResult,
   BotPairingCode,
   BotPersonalState,
   BotReassignParams,
   BotReassignResult,
+  BotReassignTarget,
+  botReportPlace,
   BotRequest,
   BotRoutineSummary,
   BotRoutingMode,
@@ -104,6 +109,7 @@ import {
   BotWorkspaceEntry,
   BotWorkspaceFileContent,
   BotWorkspaceList,
+  classifyReassignResult,
   defaultBotChat,
   deliverablesOfRequest,
   emptyBotSpaceList,
@@ -115,6 +121,7 @@ import {
   isInvalidBotAvatarError,
   isUnknownMethodError,
   ManagedSshServer,
+  markdownPlainText,
   MemoryBackendStatusResponse,
   MemoryDraft,
   MemoryEntry,
@@ -126,17 +133,17 @@ import {
   MemoryProvidersConfig,
   MemoryScope,
   MEMORY_QUERY_DEFAULT_LIMIT,
-  PERSONAL_AGENT_V1_FEATURE,
-  planSaveSharedDraft,
-  primaryArtifactDeliverable,
-  primaryFileDeliverable,
-  PushPrimaryDeliverable,
+  otherSourceHostId,
+  primaryDeliverableOf,
+  PrimaryDeliverable,
   QueuedBotShare,
   resolveBotWorkApprovalRoute,
   selectTurnCompletionRequest,
   ShareAccount,
   shareAccountOf,
   ShareAttemptError,
+  sharedDraftState,
+  SharedDraftState,
   SharedItemKind,
   shouldFallbackFromBotWorkDirectError,
   shouldSuppressBotWorkCompletionNotification,
@@ -148,6 +155,7 @@ import {
   SshVaultSnapshot,
   sshLeaseIsActive,
   threadHasGrantedSshLease,
+  undoReassignParams,
   wireBotAvatarForHost,
   withBotUnread,
   buildHarmonyHello,
@@ -479,7 +487,7 @@ import type { RelayRegionRow } from './RelayRegionStore';
 import { util } from '@kit.ArkTS';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
-import { AttachmentDraft, restoredTile } from './AttachmentDraft';
+import { ATTACHMENT_COUNT, AttachmentDraft, restoredTile } from './AttachmentDraft';
 import type { DraftTile, UploadData } from './AttachmentDraft';
 import {
   pickAttachments, prepareAttachment, prepareSharedFile, attachmentName, isImageAttachment, releaseCameraCapture,
@@ -652,17 +660,17 @@ import { slowConnectionBannerText } from '../yuyu/YuyuPendingText';
 import type { ComputerLiveConnection, ComputerLiveStatus, DesktopConnection, DesktopEvent, SessionComputerUseState } from '@yuyu/kit';
 import { LiveHost } from './LiveHost';
 import type { NativeHostCallbacks } from './LiveHost';
+import { finishInBackground } from './BackgroundWork';
 import { withSessionChanges, withThread } from './SessionUpdates';
 import type { AppLanguage } from '../theme/Strings';
 import { readDraft, writeDraft } from './DraftStore';
 import type { HeldMessage, SessionDraft, SessionSwitchPick } from './DraftStore';
-import { normalizeLoadedDraft } from './DraftTypes';
+import { joinDraftText, normalizeLoadedDraft } from './DraftTypes';
 import {
   cleanupStagedShareFiles,
   readOfflineShares,
   writeOfflineShares,
 } from './OfflineShareStore';
-import { parsePushTurnEndedPersonalMeta } from './BotProtocol';
 import type { OptimisticReceipt } from './OptimisticSend';
 import { SessionSendCoordinator } from './SessionSendCoordinator';
 import type { RawSessionThreadState, SendRequestInput, SessionSendAdapter } from './SessionSendCoordinator';
@@ -737,10 +745,11 @@ export interface AppTurnCompletedEvent {
   parentId?: string;
   routineId?: string;
   botId?: string;
+  chatId?: string;
   botName?: string;
   requestId?: string;
   deliverableCount?: number;
-  primaryDeliverable?: PushPrimaryDeliverable;
+  primaryDeliverable?: PrimaryDeliverable;
   supportsPersonalAgent?: boolean;
 }
 
@@ -993,7 +1002,6 @@ export class AppStore {
   private botShares: BotShareQueue | null = null;
   /** Computers whose own Bot list was read, so that a Bot missing from it is really gone. */
   private botListsRead: Set<string> = new Set();
-  private pendingBotDraftByKey: Map<string, PendingBotDraft> = new Map();
   private notifiedBotRequestIds: Set<string> = new Set();
   private notifiedDeliverableRequestIds: Set<string> = new Set();
   sshServersByHost: Record<string, ManagedSshServer[]> = {};
@@ -1131,9 +1139,8 @@ export class AppStore {
     const rawSid = art.deliverableSessionId !== undefined && art.deliverableSessionId.length > 0
       ? rawSessionIdOf(art.deliverableSessionId)
       : '';
-    return rawSid.length > 0
-      ? { hostId: art.deliverableSourceHostId, sessionId: rawSid }
-      : { hostId: art.deliverableSourceHostId };
+    const hostId = otherSourceHostId(art.deliverableSourceHostId, art.hostId);
+    return rawSid.length > 0 ? { hostId, sessionId: rawSid } : { hostId };
   }
 
   async readArtifact(art: ArtifactSummary): Promise<ArtifactContent> {
@@ -4505,7 +4512,7 @@ export class AppStore {
     }
     this.botAvatarImages?.evictBot(hostId, botId);
     this.botShareQueue().removeBot(hostId, botId);
-    this.pendingBotDraftByKey.delete(avatarKey);
+    this.discardSessionDraft(this.botFirstDraftId(hostId, botId));
     this.saveListsToCache(hostId);
   }
 
@@ -4534,45 +4541,22 @@ export class AppStore {
     }
     const bot = this.botById(req.hostId, req.botId);
     const hostName = this.hostById(req.hostId)?.name ?? req.hostId;
-    const primaryArt = primaryArtifactDeliverable(deliverables);
-    const primaryFile = primaryFileDeliverable(deliverables);
-    let primaryDeliverable: PushPrimaryDeliverable | undefined;
-    if (primaryArt !== undefined) {
-      primaryDeliverable = {
-        kind: 'artifact',
-        title: primaryArt.title,
-        artifactId: primaryArt.artifactId,
-        artifactType: primaryArt.artifactType,
-        version: primaryArt.version,
-        hostId: primaryArt.hostId,
-        projectPath: primaryArt.projectPath,
-      };
-    } else if (primaryFile !== undefined) {
-      primaryDeliverable = {
-        kind: 'file',
-        title: primaryFile.name,
-        relativePath: primaryFile.relativePath,
-        mimeType: primaryFile.mimeType,
-        hostId: primaryFile.hostId,
-      };
-    }
-    const mainSessionId = bot?.mainSessionId !== undefined && bot.mainSessionId.length > 0
-      ? `${req.hostId}/${bot.mainSessionId}`
-      : (req.sessionId !== undefined && req.sessionId.length > 0 ? `${req.hostId}/${req.sessionId}` : '');
+    const place = botReportPlace(req, this.bots);
     hook({
       hostId: req.hostId,
       hostName,
-      sessionId: mainSessionId,
+      sessionId: place.sessionId.length > 0 ? `${req.hostId}/${place.sessionId}` : '',
       sessionTitle: req.title.length > 0 ? req.title : (bot?.name ?? hostName),
-      summaryText: req.summary ?? '',
+      summaryText: botJobEnding(req.summary) === undefined ? markdownPlainText(req.summary ?? '') : '',
       isError: false,
       isBot: true,
       sessionOrigin: 'bot_main',
-      botId: req.botId,
+      botId: place.botId.length > 0 ? place.botId : undefined,
+      chatId: place.chatId.length > 0 ? place.chatId : undefined,
       botName: bot?.name,
       requestId: req.id,
       deliverableCount: deliverables.length,
-      primaryDeliverable,
+      primaryDeliverable: primaryDeliverableOf(deliverables),
       supportsPersonalAgent: true,
     }, this.foreground, this.activeSessionId);
   }
@@ -4640,49 +4624,86 @@ export class AppStore {
     this.saveListsToCache(hostId);
   }
 
-  setPendingBotDraft(hostId: string, botId: string, text: string, attachments: AttachmentRecord[] = []): void {
-    const key = `${hostId}/${botId}`;
-    const clean = text.trim();
-    if (clean.length === 0 && attachments.length === 0) {
-      this.pendingBotDraftByKey.delete(key);
-    } else {
-      const prev = this.pendingBotDraftByKey.get(key);
-      const mergedText = prev !== undefined && prev.text.length > 0 && clean.length > 0
-        ? `${prev.text}\n\n${clean}`
-        : (clean.length > 0 ? clean : (prev?.text ?? ''));
-      const mergedAttachments = (prev?.attachments ?? []).concat(attachments);
-      this.pendingBotDraftByKey.set(key, {
-        text: mergedText,
-        attachments: mergedAttachments,
-      });
+  /** Where the draft of a Bot without a chat is stored, beside the drafts of the sessions. */
+  private botFirstDraftId(hostId: string, botId: string): string {
+    return `${hostId}/bot:${botId}`;
+  }
+
+  /** What was put into the draft of a Bot without a chat, which stays stored until it is sent. */
+  botFirstDraft(hostId: string, botId: string): PendingBotDraft | null {
+    const draft = this.loadDraft(this.botFirstDraftId(hostId, botId));
+    const attachments = draft.attachments ?? [];
+    return draft.text.length === 0 && attachments.length === 0 ? null : { text: draft.text, attachments };
+  }
+
+  setBotFirstDraft(hostId: string, botId: string, text: string, attachments: AttachmentRecord[]): void {
+    const id = this.botFirstDraftId(hostId, botId);
+    this.updateDraft(id, withSessionChanges(this.loadDraft(id), { text, attachments, attachmentHost: hostId }));
+    this.scheduleDraftWrite(id);
+  }
+
+  /** Once the Bot has a chat, what waited for it belongs there. */
+  moveBotFirstDraft(hostId: string, botId: string, fullSessionId: string): void {
+    const draft = this.botFirstDraft(hostId, botId);
+    if (draft === null) return;
+    void this.addToSessionDraft(fullSessionId, draft.text, draft.attachments);
+    this.setBotFirstDraft(hostId, botId, '', []);
+  }
+
+  /** Adds to a session's draft; resolves once that is stored. The files are with its computer already. */
+  async addToSessionDraft(fullSessionId: string, text: string, files: AttachmentRecord[] = []): Promise<void> {
+    if (files.length > 0) {
+      const box = this.attachmentBox(fullSessionId, fullSessionId.split('/')[0]);
+      for (let i = 0; i < files.length; i++) box.addRecord(files[i]);
+    }
+    this.setDraft(fullSessionId, joinDraftText(this.loadDraft(fullSessionId).text, text));
+    await this.persistDraft(fullSessionId);
+  }
+
+  /** Adds to the draft of a Bot's default chat, also when that chat has not begun. */
+  async addToBotDraft(hostId: string, botId: string, text: string, files: AttachmentRecord[] = []): Promise<void> {
+    const sessionId = this.botDefaultSessionId(hostId, botId);
+    if (sessionId.length > 0) {
+      await this.addToSessionDraft(`${hostId}/${sessionId}`, text, files);
+      return;
+    }
+    const before = this.botFirstDraft(hostId, botId);
+    this.setBotFirstDraft(
+      hostId, botId, joinDraftText(before?.text ?? '', text), (before?.attachments ?? []).concat(files));
+    await this.persistDraft(this.botFirstDraftId(hostId, botId));
+  }
+
+  /** Asks a Bot to change what it made: a prompt in its draft, once however often the user taps. */
+  addRevisionToBotDraft(hostId: string, botId: string, prompt: string): void {
+    const sessionId = this.botDefaultSessionId(hostId, botId);
+    if (sessionId.length > 0) {
+      this.addToDraft(`${hostId}/${sessionId}`, prompt);
+    } else if (this.botFirstDraft(hostId, botId)?.text.includes(prompt) !== true) {
+      void this.addToBotDraft(hostId, botId, prompt);
     }
   }
 
-  consumePendingBotDraft(hostId: string, botId: string): PendingBotDraft | null {
-    const key = `${hostId}/${botId}`;
-    const draft = this.pendingBotDraftByKey.get(key);
-    if (draft !== undefined) {
-      this.pendingBotDraftByKey.delete(key);
-      return draft;
-    }
-    return null;
+  /** The chat that shares and drafts for a Bot go to. */
+  botDefaultChatId(hostId: string, botId: string): string {
+    const bot = this.botById(hostId, botId);
+    return (bot !== undefined ? defaultBotChat(bot)?.id : undefined) ?? 'main';
   }
 
-  appendPendingBotDraftToSession(fullId: string, hostId: string, draft: PendingBotDraft): void {
-    const existing = this.loadDraft(fullId);
-    const nextText = existing.text.trim().length > 0 && draft.text.trim().length > 0
-      ? (existing.text.includes(draft.text) ? existing.text : `${existing.text}\n${draft.text}`)
-      : (draft.text.trim().length > 0 ? draft.text : existing.text);
-    const mergedAttachments = (existing.attachments ?? []).concat(draft.attachments);
-    if (draft.attachments.length > 0 && this.attachmentDrafts.has(fullId)) {
-      this.attachmentBox(fullId, hostId).replaceRecords(mergedAttachments);
-    }
-    this.updateDraft(fullId, withSessionChanges(existing, {
-      text: nextText,
-      attachments: mergedAttachments,
-      attachmentHost: mergedAttachments.length > 0 ? hostId : existing.attachmentHost,
-    }));
-    this.scheduleDraftWrite(fullId);
+  private botDefaultSessionId(hostId: string, botId: string): string {
+    const bot = this.botById(hostId, botId);
+    const chat = bot !== undefined ? defaultBotChat(bot) : undefined;
+    return chat?.sessionId ?? bot?.mainSessionId ?? '';
+  }
+
+  /** Whether shared files can go into the draft of a Bot, or of a session when `botId` is empty. */
+  sharedDraftStateFor(hostId: string, botId: string, fullSessionId: string, fileCount: number): SharedDraftState {
+    const botSessionId = botId.length > 0 ? this.botDefaultSessionId(hostId, botId) : '';
+    const draftId = botId.length === 0
+      ? fullSessionId
+      : (botSessionId.length > 0 ? `${hostId}/${botSessionId}` : this.botFirstDraftId(hostId, botId));
+    const held = this.attachmentDrafts.get(draftId)?.items.length ?? this.loadDraft(draftId).attachments?.length ?? 0;
+    return sharedDraftState(
+      this.hostSignal(this.hostById(hostId)), this.canUpload(hostId), fileCount, ATTACHMENT_COUNT - held);
   }
 
   /** Built on first use from the observed store, so that what it reports reaches the screen. */
@@ -4696,7 +4717,8 @@ export class AppStore {
         account: (): ShareAccount => shareAccountOf(accountSession.state),
         botGone: (hostId: string, botId: string): boolean =>
           this.botListsRead.has(hostId) && this.botById(hostId, botId) === undefined,
-        deliver: (item: QueuedBotShare, onDispatch: () => void): Promise<void> => this.deliverShare(item, onDispatch),
+        deliver: (item: QueuedBotShare, onDispatch: () => void): Promise<void> =>
+          finishInBackground((): Promise<void> => this.deliverShare(item, onDispatch)),
         describe: (error: Error): ShareAttemptError => this.describeShareError(error),
         delivered: (item: QueuedBotShare): void => this.showToast(
           this.shareCopy().shareSentToast.replace('{name}', this.shareBotName(item)), '', undefined, 'check-circle'),
@@ -4831,91 +4853,20 @@ export class AppStore {
     }
   }
 
-  async saveSharedToBotDraft(
+  /** Puts shared content into a draft; its files go to the computer first, which keeps them. */
+  async saveSharedToDraft(
     hostId: string,
     botId: string,
-    promptText: string,
-    fileUris: ReadonlyArray<string>,
-    fileNames: ReadonlyArray<string>,
-    fileKinds: ReadonlyArray<SharedItemKind>,
-  ): Promise<string> {
-    const bot = this.botById(hostId, botId);
-    const defaultChat = bot !== undefined ? defaultBotChat(bot) : undefined;
-    const rawSessionId = defaultChat?.sessionId ?? bot?.mainSessionId ?? '';
-    const plan = planSaveSharedDraft(
-      rawSessionId.length > 0,
-      this.hostOnline(hostId),
-      this.canUpload(hostId),
-      fileUris.length,
-    );
-    if (plan.mode === 'blocked_offline_attachments') {
-      throw new Error(personalAgentCopy(this.effectiveAppLanguage()).shareDraftAttachmentsOfflineError);
-    }
-    if (rawSessionId.length > 0) {
-      const fullId = `${hostId}/${rawSessionId}`;
-      const existing = this.loadDraft(fullId);
-      const nextText = existing.text.trim().length > 0 && promptText.trim().length > 0
-        ? `${existing.text}\n\n${promptText}`
-        : (promptText.trim().length > 0 ? promptText : existing.text);
-      let attachments = existing.attachments ?? [];
-      if (plan.mode === 'upload_to_session') {
-        const uploaded = await this.uploadSharedFiles(hostId, fileUris, fileNames, fileKinds);
-        attachments = attachments.concat(uploaded);
-        if (uploaded.length > 0 && this.attachmentDrafts.has(fullId)) {
-          this.attachmentBox(fullId, hostId).replaceRecords(attachments);
-        }
-      }
-      this.updateDraft(fullId, withSessionChanges(existing, {
-        text: nextText,
-        attachments,
-        attachmentHost: attachments.length > 0 ? hostId : existing.attachmentHost,
-      }));
-      this.scheduleDraftWrite(fullId);
-      return fullId;
-    }
-    let uploaded: AttachmentRecord[] = [];
-    if (plan.mode === 'upload_to_bot_pending') {
-      uploaded = await this.uploadSharedFiles(hostId, fileUris, fileNames, fileKinds);
-    }
-    this.setPendingBotDraft(hostId, botId, promptText, uploaded);
-    return '';
-  }
-
-  async saveSharedToSessionDraft(
     fullSessionId: string,
     promptText: string,
     fileUris: ReadonlyArray<string>,
     fileNames: ReadonlyArray<string>,
     fileKinds: ReadonlyArray<SharedItemKind>,
   ): Promise<void> {
-    const hostId = fullSessionId.split('/')[0];
-    const plan = planSaveSharedDraft(
-      true,
-      this.hostOnline(hostId),
-      this.canUpload(hostId),
-      fileUris.length,
-    );
-    if (plan.mode === 'blocked_offline_attachments') {
-      throw new Error(personalAgentCopy(this.effectiveAppLanguage()).shareDraftAttachmentsOfflineError);
-    }
-    const existing = this.loadDraft(fullSessionId);
-    const nextText = existing.text.trim().length > 0 && promptText.trim().length > 0
-      ? `${existing.text}\n\n${promptText}`
-      : (promptText.trim().length > 0 ? promptText : existing.text);
-    let attachments = existing.attachments ?? [];
-    if (plan.mode === 'upload_to_session') {
-      const uploaded = await this.uploadSharedFiles(hostId, fileUris, fileNames, fileKinds);
-      attachments = attachments.concat(uploaded);
-      if (uploaded.length > 0 && this.attachmentDrafts.has(fullSessionId)) {
-        this.attachmentBox(fullSessionId, hostId).replaceRecords(attachments);
-      }
-    }
-    this.updateDraft(fullSessionId, withSessionChanges(existing, {
-      text: nextText,
-      attachments,
-      attachmentHost: attachments.length > 0 ? hostId : existing.attachmentHost,
-    }));
-    this.scheduleDraftWrite(fullSessionId);
+    const files = await finishInBackground((): Promise<AttachmentRecord[]> =>
+      this.uploadSharedFiles(hostId, fileUris, fileNames, fileKinds));
+    if (botId.length > 0) await this.addToBotDraft(hostId, botId, promptText, files);
+    else await this.addToSessionDraft(fullSessionId, promptText, files);
   }
 
   private upsertBotRequests(hostId: string, updated: BotRequest[]): void {
@@ -5271,6 +5222,44 @@ export class AppStore {
     }
     void this.refreshBots(hostId);
     return res.botReassignResult;
+  }
+
+  /**
+   * Gives a reassigned job back to who had it and forgets the rule the reassignment left. False
+   * when the computer kept the job where it went.
+   */
+  async undoBotReassign(
+    hostId: string,
+    done: BotReassignResult,
+    previous: BotReassignTarget,
+    originBotId: string,
+  ): Promise<boolean> {
+    const params = undoReassignParams(done, previous);
+    if (params === undefined) return false;
+    const undone = await this.reassignBotJob(hostId, params);
+    if (classifyReassignResult(undone) !== 'succeeded') return false;
+    if (done.rememberedMemoryId !== null && originBotId.length > 0) {
+      // The job is back either way, and the rule can still be removed in the Bot's memory.
+      await this.removeMemory(hostId, { layer: 'bot', botId: originBotId }, done.rememberedMemoryId)
+        .catch((): void => {});
+    }
+    return true;
+  }
+
+  /** What is known around the jobs in a chat. */
+  botJobContext(hostId: string, fullSessionId: string): BotJobContext {
+    const sessionId = rawSessionIdOf(fullSessionId, hostId);
+    const chatBotId = this.findSession(fullSessionId)?.bot?.botId ??
+      this.bots.find((bot: BotView): boolean =>
+        bot.hostId === hostId && botChatForSessionId(bot, sessionId) !== undefined)?.id ?? '';
+    return {
+      hostId,
+      bots: this.bots,
+      requests: this.botRequests,
+      chatBotId,
+      personalBotId: this.personalBotIdForHost(hostId) ?? '',
+      sessionId,
+    };
   }
 
   async dispatchBot(hostId: string, params: BotDispatchParams): Promise<BotRequest> {
@@ -7461,8 +7450,7 @@ export class AppStore {
   /** Adds to what the user already wrote there instead of replacing it. */
   addToDraft(id: string, text: string): void {
     const current = this.loadDraft(id).text;
-    if (current.includes(text)) return;
-    this.setDraft(id, current.trim().length > 0 ? `${current}\n\n${text}` : text);
+    if (!current.includes(text)) this.setDraft(id, joinDraftText(current, text));
   }
 
   private updateDraft(id: string, draft: SessionDraft): void {
@@ -7544,6 +7532,7 @@ export class AppStore {
     this.attachmentDrafts.forEach((_box: AttachmentDraft, id: string): void => {
       if (id.startsWith(prefix)) ids.add(id);
     });
+    for (const b of this.bots) if (b.hostId === hostId) ids.add(this.botFirstDraftId(hostId, b.id));
     for (const s of this.sessions) if (s.hostId === hostId) ids.add(s.id);
     for (const s of this.subSessions) if (s.hostId === hostId) ids.add(s.id);
     for (const s of this.archivedSessions) if (s.hostId === hostId) ids.add(s.id);
@@ -8519,38 +8508,6 @@ export class AppStore {
           }
         }
       }
-      if (ev.type === 'host:attention') {
-        const rawObj = ev.raw as Record<string, Object | null | undefined> | null | undefined;
-        if (rawObj !== null && rawObj !== undefined && rawObj['kind'] === 'turn-ended') {
-          const personalMeta = parsePushTurnEndedPersonalMeta(rawObj);
-          if (personalMeta !== undefined && (personalMeta.botId !== undefined || personalMeta.primaryDeliverable !== undefined)) {
-            const hook = this.onTurnCompleted;
-            const dedupKey = personalMeta.requestId !== undefined ? `${hostId}/${personalMeta.requestId}` : '';
-            if (hook !== null && (dedupKey.length === 0 || !this.notifiedBotRequestIds.has(dedupKey))) {
-              if (dedupKey.length > 0) this.notifiedBotRequestIds.add(dedupKey);
-              const rawSid = typeof rawObj['sessionId'] === 'string' ? (rawObj['sessionId'] as string) : '';
-              const titleText = typeof rawObj['title'] === 'string' ? (rawObj['title'] as string) : '';
-              const bodyText = typeof rawObj['body'] === 'string' ? (rawObj['body'] as string) : '';
-              hook({
-                hostId,
-                hostName: this.hostById(hostId)?.name ?? hostId,
-                sessionId: rawSid.length > 0 ? `${hostId}/${rawSid}` : '',
-                sessionTitle: titleText,
-                summaryText: bodyText,
-                isError: rawObj['isError'] === true,
-                isBot: true,
-                sessionOrigin: 'bot_main',
-                botId: personalMeta.botId,
-                botName: personalMeta.botName,
-                requestId: personalMeta.requestId,
-                deliverableCount: personalMeta.deliverableCount,
-                primaryDeliverable: personalMeta.primaryDeliverable,
-                supportsPersonalAgent: this.hostSupportsPersonalAgent(hostId),
-              }, this.foreground, this.activeSessionId);
-            }
-          }
-        }
-      }
       this.hostEventListeners.forEach((listener: HostEventListener): void => {
         try {
           listener(hostId, ev);
@@ -8673,10 +8630,12 @@ export class AppStore {
       const isBot = next.origin === 'bot_main' || next.bot !== undefined;
       const botId = next.bot?.botId;
       const botView = botId !== undefined ? this.botById(hostId, botId) : undefined;
+      const chatSessionId = rawSessionIdOf(next.id, hostId);
       const latestReq = selectTurnCompletionRequest(
-        botId,
+        chatSessionId,
         next.bot?.requestId,
         this.botRequests,
+        this.bots,
         hostId,
         prev.updatedAt,
         this.notifiedDeliverableRequestIds,
@@ -8692,28 +8651,12 @@ export class AppStore {
         }
       }
       const reqDeliverables = deliverablesOfRequest(latestReq);
-      const primaryArt = primaryArtifactDeliverable(reqDeliverables);
-      const primaryFile = primaryFileDeliverable(reqDeliverables);
-      let primaryDeliverable: PushPrimaryDeliverable | undefined;
-      if (primaryArt !== undefined) {
-        primaryDeliverable = {
-          kind: 'artifact',
-          title: primaryArt.title,
-          artifactId: primaryArt.artifactId,
-          artifactType: primaryArt.artifactType,
-          version: primaryArt.version,
-          hostId: primaryArt.hostId,
-          projectPath: primaryArt.projectPath,
-        };
-      } else if (primaryFile !== undefined) {
-        primaryDeliverable = {
-          kind: 'file',
-          title: primaryFile.name,
-          relativePath: primaryFile.relativePath,
-          mimeType: primaryFile.mimeType,
-          hostId: primaryFile.hostId,
-        };
-      }
+      // Work reports to the chat that asked for it, which is where its notification leads.
+      const work = next.origin === 'bot_work' ? this.botRequests.find((r: BotRequest): boolean =>
+        r.hostId === hostId && r.id === next.bot?.requestId) : undefined;
+      const place = work !== undefined ? botReportPlace(work, this.bots) : undefined;
+      const chatId = place?.chatId ??
+        (botView !== undefined ? botChatForSessionId(botView, chatSessionId)?.id : undefined);
       hook({
         hostId,
         hostName,
@@ -8728,11 +8671,12 @@ export class AppStore {
         sessionOrigin: next.origin,
         parentId: next.parentId,
         routineId: next.routine?.routineId,
-        botId,
+        botId: place !== undefined && place.botId.length > 0 ? place.botId : botId,
+        chatId,
         botName: next.bot?.botName ?? botView?.name,
         requestId: next.bot?.requestId ?? latestReq?.id,
         deliverableCount: reqDeliverables.length > 0 ? reqDeliverables.length : undefined,
-        primaryDeliverable,
+        primaryDeliverable: primaryDeliverableOf(reqDeliverables),
         supportsPersonalAgent: supportsPersonal,
       }, this.foreground, this.activeSessionId);
     }
@@ -10503,7 +10447,7 @@ export class AppStore {
       account: accountSession.state.reading?.account.id,
       getAccount: (): string | undefined => accountSession.state.status === 'signedIn'
         ? accountSession.state.reading?.account.id : undefined,
-      features: [RELAY_REGIONS_FEATURE, PERSONAL_AGENT_V1_FEATURE],
+      features: [RELAY_REGIONS_FEATURE],
       getRelayToken: async (refused?: string): Promise<string | null> =>
         (await accountSession.relayToken(refused ?? ''))?.token ?? null,
       getMainRelayToken: (refused?: string): Promise<string | null> =>
