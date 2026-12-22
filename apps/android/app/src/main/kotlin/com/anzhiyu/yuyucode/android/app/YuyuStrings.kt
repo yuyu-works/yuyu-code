@@ -107,7 +107,7 @@ object YuyuStrings {
     }
 
     /** A space the template keeps around a placeholder, left between two Han characters once a Chinese word fills it. */
-    private val HAN_GAP_REGEX = Regex("""(?<=\p{IsHan}) +(?=\p{IsHan})""")
+    private val HAN_GAP_REGEX = Regex("""(?<=\p{sc=Han}) +(?=\p{sc=Han})""")
 
     /** Applies lightweight English pluralization for Swift ^[...](inflect: true) phrases. */
     private fun inflectEnglishPhrase(phrase: String, args: Array<out Any?>, argIdx: Int?): String {
