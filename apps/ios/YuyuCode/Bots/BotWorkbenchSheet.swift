@@ -1,6 +1,6 @@
-import YuyuKit
 import SwiftUI
 import UIKit
+import YuyuKit
 
 /// 40pt 四分段 Bot 工作台 Sheet（替代旧 `BotInfoSheet`，对齐高保真设计稿帧 09 / 10 / 11 / 12）：
 /// - Header with the Bot avatar, name, handle, host and project count.
@@ -659,10 +659,13 @@ struct BotWorkbenchSheet: View {
                 Circle()
                   .fill(req.status == .waitingUser ? Palette.attDot : Palette.online)
                   .frame(width: 6.5, height: 6.5)
-                Text(req.status == .waitingUser ? "Needs approval" : "Running")
-                  .foregroundStyle(req.status == .waitingUser ? Palette.att : Palette.success)
-                  .fontWeight(req.status == .waitingUser ? .medium : .regular)
-                  .fixedSize()
+                Text(
+                  req.isInterruptedWaiting
+                    ? "Interrupted" : req.status == .waitingUser ? "Needs approval" : "Running"
+                )
+                .foregroundStyle(req.status == .waitingUser ? Palette.att : Palette.success)
+                .fontWeight(req.status == .waitingUser ? .medium : .regular)
+                .fixedSize()
                 if !place.isEmpty {
                   Text(verbatim: "·").foregroundStyle(Palette.ink3).fixedSize()
                   Text(verbatim: place).foregroundStyle(Palette.ink3).lineLimit(1)

@@ -49,6 +49,7 @@ import type {
   DiffFile,
   ElicitationFormValue,
   GenUiStateMap,
+  HomeMessagePrimaryResolution,
   OpenRequest,
   PermissionOption,
   PermissionRequest,
@@ -104,10 +105,11 @@ function dockBlurOptions(dark: boolean, fallback: string): BackgroundBlurStyleOp
 @Component
 export struct OverviewDetailPage {
   @ObjectLink store: AppStore;
+  /** Before `rowId`, which is looked up in it, since ArkUI hands changed props over in this order. */
+  @Prop hostScope: string | null = null;
   /** Key of the active unified review item (`need.id`, `bot-delivery:...`, or `msg:...`). */
   @Prop @Watch('onTargetChanged') rowId: string = '';
   @Prop hostId: string = '';
-  @Prop hostScope: string | null = null;
   @Prop topInset: number = 0;
   @Prop bottomInset: number = 0;
   @Prop embedded: boolean = false;
@@ -166,13 +168,14 @@ export struct OverviewDetailPage {
     return buildUnifiedReviewItems(this.store, this.hostScope, Date.now());
   }
 
+  /** Where the item on screen is, or -1 once it is answered. A session is listed by its requests once they are read. */
+  private indexIn(items: UnifiedReviewItem[]): number {
+    const key = this.currentKey;
+    return items.findIndex((it: UnifiedReviewItem): boolean => it.key === key || it.key.startsWith(`${key}::`));
+  }
+
   private activeIndexIn(items: UnifiedReviewItem[]): number {
-    if (items.length === 0) return -1;
-    if (this.currentKey.length > 0) {
-      const idx = items.findIndex((it: UnifiedReviewItem): boolean => it.key === this.currentKey);
-      if (idx >= 0) return idx;
-    }
-    return 0;
+    return items.length === 0 ? -1 : Math.max(0, this.indexIn(items));
   }
 
   private activeItemIn(items: UnifiedReviewItem[]): UnifiedReviewItem | undefined {
@@ -187,6 +190,7 @@ export struct OverviewDetailPage {
     const item = this.activeItemIn(items);
     this.shown = item === undefined ? [] : [item];
     if (item === undefined) return;
+    this.currentKey = item.key;
     if (item.kind === 'message' && item.inboxItem !== undefined) {
       const msg = item.inboxItem;
       if (msg.unread) {
@@ -214,6 +218,20 @@ export struct OverviewDetailPage {
     const fullSid = reviewItemFullSessionId(item);
     if (fullSid !== undefined && this.store.hostOnline(item.hostId)) {
       void this.store.refreshSessionOutputs(item.hostId, fullSid, item.askedAt);
+    }
+  }
+
+  /** An empty page takes up what came, and the item on screen what has been read of it since. */
+  private followQueue(items: UnifiedReviewItem[]): void {
+    const at = this.indexIn(items);
+    if (this.shown.length === 0) {
+      this.syncDraftForActiveItem();
+    } else if (at >= 0) {
+      this.currentKey = items[at].key;
+      this.shown = [items[at]];
+    }
+    if (this.onSelectKey !== undefined) {
+      this.onSelectKey(this.currentKey);
     }
   }
 
@@ -283,7 +301,8 @@ export struct OverviewDetailPage {
   /** Names the item and what it asks now: a builder keeps what it was first given until this changes. */
   private shownKey(item: UnifiedReviewItem): string {
     const request = item.needItem !== undefined ? this.activeRequestOf(item.needItem) : undefined;
-    return `${item.key}\n${request?.id ?? ''}`;
+    const delivery = item.botRequest?.delivery;
+    return `${item.key}\n${request?.id ?? ''}${delivery !== undefined ? JSON.stringify(delivery) : ''}`;
   }
 
   private inlineDiffOf(item: UnifiedReviewItem): DiffFile | undefined {
@@ -294,6 +313,13 @@ export struct OverviewDetailPage {
     if (perm.diff !== undefined) return perm.diff;
     if (perm.diffs !== undefined && perm.diffs.length > 0) return perm.diffs[0];
     return undefined;
+  }
+
+  private artifactsLabel(artifacts: AgentInboxArtifact[]): string {
+    const s = overviewStrings(this.lang);
+    return artifacts.length === 1
+      ? s.ctxArtifact.replace('{title}', artifacts[0].title)
+      : fmtOverviewCount(s.ctxArtifacts, artifacts.length);
   }
 
   private lastAgentMsgOf(item: UnifiedReviewItem): string {
@@ -574,12 +600,25 @@ export struct OverviewDetailPage {
     this.advanceAfterResolve(item.key);
   }
 
-  private handlePrimaryInboxSubmit(item: UnifiedReviewItem, msg: AgentInboxItem): void {
-    const s = overviewStrings(this.lang);
-    const res = resolveHomeMessagePrimary(msg, {
+  /** What the main button sends with the option and the note as they are now. */
+  private primaryAnswer(msg: AgentInboxItem): HomeMessagePrimaryResolution {
+    return resolveHomeMessagePrimary(msg, {
       option: this.selectedOptionId.length > 0 ? this.selectedOptionId : undefined,
       text: this.noteText,
     });
+  }
+
+  private primaryLabel(msg: AgentInboxItem): string {
+    const s = overviewStrings(this.lang);
+    const action = this.primaryAnswer(msg).action;
+    if (action === 'archive') return s.detailArchive;
+    if (action === 'approve') return s.detailApprove;
+    return action === 'keep_default' ? s.detailKeepDefault : s.detailSend;
+  }
+
+  private handlePrimaryInboxSubmit(item: UnifiedReviewItem, msg: AgentInboxItem): void {
+    const s = overviewStrings(this.lang);
+    const res = this.primaryAnswer(msg);
     if (!res.ready || res.answer === null) {
       this.store.showToast(res.nudge === 'write_answer' ? s.detailNudgeWriteAnswer : s.detailNudgePickOption);
       return;
@@ -635,7 +674,7 @@ export struct OverviewDetailPage {
         // Top bar with queue progress counter & up/down steppers
         ForEach([this.queueItems()], (items: UnifiedReviewItem[]) => {
           this.DetailTopBar(items);
-        }, (items: UnifiedReviewItem[]): string => items.map((it: UnifiedReviewItem): string => it.key).join('\n'));
+        }, (items: UnifiedReviewItem[]): string => items.map((it: UnifiedReviewItem): string => this.shownKey(it)).join('\n'));
 
         if (this.shown.length === 0) {
           this.EmptyStage();
@@ -799,10 +838,8 @@ export struct OverviewDetailPage {
     .backgroundColor(this.palette.app)
     .border({ width: { bottom: 0.5 }, color: this.palette.lineSubtle })
     .alignItems(VerticalAlign.Center)
-    // Drawn anew when the queue changes, so an empty page takes up what came.
-    .onAppear((): void => {
-      if (this.shown.length === 0) this.syncDraftForActiveItem();
-    });
+    // Drawn anew when the queue changes.
+    .onAppear((): void => this.followQueue(items));
   }
 
   @Builder
@@ -940,11 +977,6 @@ export struct OverviewDetailPage {
 
   @Builder
   private ContextChipsRow(item: UnifiedReviewItem) {
-    this.ContextChipsContent(item, reviewItemArtifacts(item, this.store));
-  }
-
-  @Builder
-  private ContextChipsContent(item: UnifiedReviewItem, artifacts: AgentInboxArtifact[]) {
     Scroll() {
       Row({ space: 8 }) {
         // Diff chip
@@ -968,14 +1000,10 @@ export struct OverviewDetailPage {
         }
 
         // Artifacts chip
-        if (artifacts.length > 0) {
+        if (reviewItemArtifacts(item, this.store).length > 0) {
           Row({ space: 5 }) {
             YuyuIcon({ icon: 'doc', iconSize: 13, tint: this.palette.control });
-            Text(
-              artifacts.length === 1
-                ? overviewStrings(this.lang).ctxArtifact.replace('{title}', artifacts[0].title)
-                : fmtOverviewCount(overviewStrings(this.lang).ctxArtifacts, artifacts.length)
-            )
+            Text(this.artifactsLabel(reviewItemArtifacts(item, this.store)))
               .fontSize(scaledFont(12.5, this.textStep()))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.control)
@@ -1896,24 +1924,6 @@ export struct OverviewDetailPage {
 
   @Builder
   private AgentInboxDockButtons(item: UnifiedReviewItem, msg: AgentInboxItem) {
-    this.AgentInboxButtonsInner(
-      item,
-      msg,
-      resolveHomeMessagePrimary(msg, {
-        option: this.selectedOptionId.length > 0 ? this.selectedOptionId : undefined,
-        text: this.noteText,
-      }).action,
-      homeMessageViewModeOf(msg),
-    );
-  }
-
-  @Builder
-  private AgentInboxButtonsInner(
-    item: UnifiedReviewItem,
-    msg: AgentInboxItem,
-    primaryAction: string,
-    viewMode: string,
-  ) {
     Row({ space: 8 }) {
       Text(overviewStrings(this.lang).detailLater)
         .fontSize(scaledFont(13, this.textStep()))
@@ -1925,7 +1935,7 @@ export struct OverviewDetailPage {
         .opacity(this.submitting ? 0.5 : 1)
         .onClick((): void => { void this.deferActiveItem(item); });
 
-      if (viewMode === 'approval' || msg.kind === 'failed') {
+      if (homeMessageViewModeOf(msg) === 'approval' || msg.kind === 'failed') {
         Text(msg.kind === 'failed' ? overviewStrings(this.lang).detailArchive : overviewStrings(this.lang).detailDecline)
           .fontSize(scaledFont(13.5, this.textStep()))
           .fontWeight(FontWeight.Medium)
@@ -1939,15 +1949,7 @@ export struct OverviewDetailPage {
           });
       }
 
-      Text(
-        primaryAction === 'archive'
-          ? overviewStrings(this.lang).detailArchive
-          : (primaryAction === 'approve'
-            ? overviewStrings(this.lang).detailApprove
-            : (primaryAction === 'keep_default'
-              ? overviewStrings(this.lang).detailKeepDefault
-              : overviewStrings(this.lang).detailSend))
-      )
+      Text(this.primaryLabel(msg))
         .fontSize(scaledFont(13.5, this.textStep()))
         .fontWeight(FontWeight.Medium)
         .fontColor('#FFFFFF')

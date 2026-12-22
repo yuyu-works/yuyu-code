@@ -117,6 +117,9 @@ public struct BotHandoffSections: Equatable, Sendable {
 
     public var id: String { handoff.id }
 
+    /// The job waits for the user, but a restart took what it asked: it is resumed, not answered.
+    public var isCutOff: Bool { state.status == .waitingUser && state.request?.isCutOff == true }
+
     public init(handoff: BotHandoffView, state: PersonalAgentHelpers.HandoffState) {
       self.handoff = handoff
       self.state = state
