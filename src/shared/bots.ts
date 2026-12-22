@@ -754,13 +754,45 @@ export const BOT_ROUTING_SPECIALTY_CHARS = 40
 export const BOT_ROUTING_MAX_EXAMPLES = 5
 export const BOT_ROUTING_EXAMPLE_CHARS = 160
 export const BOT_ROUTING_PATH_CHARS = 4_096
+export const BOT_ROUTING_REASON_CHARS = 200
 export const BOT_REASSIGN_RULE_NOTE_CHARS = 200
+export const BOT_REASSIGN_PROMPT_CHARS = 12_000
 
 export const DEFAULT_BOT_ROUTING_PROFILE: Readonly<BotRoutingProfile> = {
   acceptAutoRoute: true,
   specialties: [],
   examples: [],
   defaultTarget: null,
+}
+
+/** Normalizes a one-line routing reason attached to a dispatch or handoff receipt card. */
+export function cleanBotRoutingReason(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const clean = value.replace(/\s+/g, ' ').trim().slice(0, BOT_ROUTING_REASON_CHARS)
+  return clean.length > 0 ? clean : undefined
+}
+
+/** Default `acceptAutoRoute` switch: `false` for private Bots, `true` otherwise. */
+export function defaultBotAcceptAutoRoute(
+  bot: { collab?: Partial<BotCollab> | null } | null | undefined,
+): boolean {
+  return !isBotPrivate(bot ?? {})
+}
+
+/**
+ * Effective `acceptAutoRoute` switch shared by the Personal Agent routing catalog and clients:
+ * honors an explicit `bot.routing.acceptAutoRoute`, otherwise defaults to `false` for private Bots
+ * and `true` for non-private Bots.
+ */
+export function effectiveBotAcceptAutoRoute(
+  bot:
+    | { collab?: Partial<BotCollab> | null; routing?: Partial<BotRoutingProfile> | null }
+    | null
+    | undefined,
+): boolean {
+  if (!bot) return false
+  if (typeof bot.routing?.acceptAutoRoute === 'boolean') return bot.routing.acceptAutoRoute
+  return defaultBotAcceptAutoRoute(bot)
 }
 
 export function isBotRoutingTarget(value: unknown): value is BotRoutingTarget {
@@ -795,11 +827,15 @@ function normalizeRoutingStrings(raw: unknown, maxItems: number, maxChars: numbe
 }
 
 /** Normalizes persisted or partial Bot routing metadata, falling back safely on bad fields. */
-export function normalizeBotRoutingProfile(raw: unknown): BotRoutingProfile {
+export function normalizeBotRoutingProfile(
+  raw: unknown,
+  options?: { private?: boolean },
+): BotRoutingProfile {
   const o =
     typeof raw === 'object' && raw !== null && !Array.isArray(raw)
       ? (raw as Record<string, unknown>)
       : {}
+  const defaultAccept = options?.private === true ? false : true
   const defaultTarget = isBotRoutingTarget(o.defaultTarget)
     ? {
         hostId: o.defaultTarget.hostId === null ? null : o.defaultTarget.hostId.trim(),
@@ -807,7 +843,7 @@ export function normalizeBotRoutingProfile(raw: unknown): BotRoutingProfile {
       }
     : null
   return {
-    acceptAutoRoute: o.acceptAutoRoute !== false,
+    acceptAutoRoute: typeof o.acceptAutoRoute === 'boolean' ? o.acceptAutoRoute : defaultAccept,
     specialties: normalizeRoutingStrings(
       o.specialties,
       BOT_ROUTING_MAX_SPECIALTIES,
@@ -823,9 +859,13 @@ export function normalizeBotRoutingProfile(raw: unknown): BotRoutingProfile {
 }
 
 /** Whether a routing profile matches every default value and can be omitted on disk. */
-export function isDefaultBotRoutingProfile(profile: BotRoutingProfile): boolean {
+export function isDefaultBotRoutingProfile(
+  profile: BotRoutingProfile,
+  options?: { private?: boolean },
+): boolean {
+  const defaultAccept = options?.private === true ? false : true
   return (
-    profile.acceptAutoRoute &&
+    profile.acceptAutoRoute === defaultAccept &&
     profile.specialties.length === 0 &&
     profile.examples.length === 0 &&
     profile.defaultTarget === null
@@ -835,11 +875,13 @@ export function isDefaultBotRoutingProfile(profile: BotRoutingProfile): boolean 
 /** Strips machine-local hostId/projectPath before syncing a Bot persona across devices. */
 export function portableBotRoutingProfile(
   routing: BotRoutingProfile | undefined,
+  options?: { private?: boolean },
 ): PortableBotRoutingProfile | undefined {
   if (!routing) return undefined
-  const normalized = normalizeBotRoutingProfile(routing)
+  const defaultAccept = options?.private === true ? false : true
+  const normalized = normalizeBotRoutingProfile(routing, options)
   if (
-    normalized.acceptAutoRoute &&
+    normalized.acceptAutoRoute === defaultAccept &&
     normalized.specialties.length === 0 &&
     normalized.examples.length === 0
   ) {
@@ -901,11 +943,28 @@ export function normalizeBotReassignRef(raw: unknown): BotReassignRef | undefine
   }
 }
 
+export function isBotReassignRef(value: unknown): value is BotReassignRef {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const o = value as Record<string, unknown>
+  return (
+    (o.kind === 'bot' || o.kind === 'self') &&
+    isBotId(o.botId) &&
+    typeof o.at === 'number' &&
+    Number.isFinite(o.at) &&
+    o.at >= 0 &&
+    (o.botName === undefined || typeof o.botName === 'string') &&
+    (o.requestId === undefined || typeof o.requestId === 'string') &&
+    (o.handoffId === undefined || typeof o.handoffId === 'string')
+  )
+}
+
 /** Parameters for `bots.reassign`. Provide exactly one of `requestId` or `handoffId`. */
 export interface BotReassignParams {
   requestId?: string
   handoffId?: string
   target: BotReassignTarget
+  /** Optional user-completed prompt when reassigning an ended handoff whose original text was lost on restart. */
+  prompt?: string
   /** When true, records a routing preference memory on the originating Bot. */
   rememberRule?: boolean
   /** Optional short summary of the routing rule to store when `rememberRule` is true. */
@@ -918,6 +977,8 @@ export interface BotReassignResult {
   previousHandoffId?: string
   request?: BotRequest
   handoff?: BotHandoffView
+  /** True when reassigning an ended handoff after restart without the original prompt or a user-supplied replacement. */
+  originalPromptUnavailable?: true
   /** Memory entry ID saved when `rememberRule` succeeded, or null when skipped/unavailable. */
   rememberedMemoryId: string | null
 }
@@ -1324,12 +1385,28 @@ export interface BotHandoffView {
   toBotId: string
   /** The chat or session it was handed from, where its result goes back. */
   fromSessionId: string
+  /** Thread entry ID of the originating `BotHandoffEntry` in `fromSessionId`, when known. */
+  entryId?: string
   title: string
   /** Every Bot the work passed through, the one it was handed to last. */
   chain: string[]
   status: BotHandoffStatus
   /** Deliverables produced while fulfilling this handoff. */
   deliverables?: BotDeliverable[]
+  /** One-line routing reason explaining why this Bot was selected. */
+  routingReason?: string
+  /** Target computer ID where the handed-off work runs (null = Home Host). */
+  targetHostId?: string | null
+  /** Display name of the target computer. */
+  targetHostName?: string
+  /** Target project path when known; empty when running in the Bot workspace. */
+  projectPath?: string
+  /** Target project or workspace display name. */
+  projectName?: string
+  /** True when the handed-off work runs in the Bot's own workspace rather than a project. */
+  workspace?: true
+  /** True when the host restarted after this handoff ended and no longer retains the raw original prompt. */
+  originalPromptUnavailable?: true
   createdAt: number
   endedAt: number | null
   /** Set when this handoff was replaced by reassigning the job elsewhere. */
@@ -2392,6 +2469,8 @@ export interface BotRequest extends ErrorTemplate {
   escalatedSessionId?: string | null
   /** Structured deliverables (artifacts, delivery files, or code changes) produced by this work. */
   deliverables?: BotDeliverable[]
+  /** One-line routing reason shown on the Personal Agent receipt card. */
+  routingReason?: string
   /** How its code change is delivered, once its work session checked it and reported. */
   delivery?: BotDelivery
   /** Set when this work request was replaced by reassigning it elsewhere. */

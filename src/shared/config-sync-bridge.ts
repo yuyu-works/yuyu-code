@@ -145,7 +145,8 @@ export interface HostSyncBotPersonaItem {
   chatLevel?: Bot['chatLevel']
   notify?: Bot['notify']
   collab?: Bot['collab']
-  routing?: PortableBotRoutingProfile
+  /** Portable routing profile; `null` indicates an explicit reset, while `undefined` comes from legacy sync clients. */
+  routing?: PortableBotRoutingProfile | null
   showWorkInProjects?: Bot['showWorkInProjects']
   syncMode?: BotSyncMode
   homeHostId?: string | null

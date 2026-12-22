@@ -155,6 +155,7 @@ import {
 } from './bot-tasks'
 import { CopyWorkSessionDialog } from './copy-work-session-dialog'
 import { revealBotRequest } from './reveal-request'
+import type { Scene } from './yuyu/cues'
 
 type T = TFunction<'bots'>
 
@@ -208,6 +209,7 @@ function firstRoleSentence(role: string | null | undefined): string {
  */
 export const BotProfileColumn = memo(function BotProfileColumn({
   bot,
+  scene,
   hostName,
   offlineHost,
   floating,
@@ -215,6 +217,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   onClose,
 }: {
   bot: BotView
+  scene: Scene | null
   hostName: string
   offlineHost: string | null
   floating: boolean
@@ -631,8 +634,9 @@ export const BotProfileColumn = memo(function BotProfileColumn({
                   name={bot.name}
                   botId={bot.id}
                   size={64}
-                  status={bot.paused ? 'paused' : undefined}
+                  status={bot.paused ? 'paused' : offlineHost ? undefined : bot.status}
                   interactive
+                  scene={scene}
                 />
                 <div className="kbp-id__name">{bot.name}</div>
                 <div className="kbp-id__st">
