@@ -599,7 +599,7 @@ class NotificationController {
     silent: boolean = false,
   ): Promise<void> {
     const notifId = stableNotificationId(`need:${item.id}`);
-    const openReq = item.request;
+    const openReq = item.request?.asks ?? item.request;
     const permission = openReq?.entry?.permission;
     const question = openReq?.entry?.question;
     const isPermission = openReq?.kind === 'permission' && permission !== undefined;
@@ -786,7 +786,8 @@ class NotificationController {
     let body = copy.notifHiddenSummary.replace('{n}', String(totalWaiting));
     if (this.prefs.showDetails && items.length > 0) {
       const first = items[0];
-      const permCmd = first.request?.entry?.permission?.command ?? first.request?.entry?.question?.prompt ?? '';
+      const asked = (first.request?.asks ?? first.request)?.entry;
+      const permCmd = asked?.permission?.command ?? asked?.question?.prompt ?? '';
       body = permCmd.length > 0 ? `${first.title} · ${permCmd}` : `${first.title} · ${first.hostName}`;
     }
     const overviewAgent = await this.createWantAgent({

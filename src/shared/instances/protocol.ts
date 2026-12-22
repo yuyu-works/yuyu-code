@@ -1,10 +1,13 @@
 // Pure protocol parsing and validation for C1 instance discovery, version floors,
 // certificate fingerprints, config imports, and team invite links.
 
+import { fingerprint, parseInvite } from '../team-crypto/identity'
+import { validKEMKey, validSigningKey } from '../team-crypto/suite'
 import type {
   CertificateComparison,
   CertificateSummary,
   CertificateTrustRecord,
+  InstanceCompanyRecoveryKey,
   InstanceDiscoveryDocument,
   InstanceEgress,
   InstanceEndpoints,
@@ -444,6 +447,40 @@ export function parseInstanceDiscovery(
     policy = parsedPolicy
   }
 
+  let receiptPk: string | undefined
+  if (raw.receiptPk !== undefined) {
+    const parsedKey = parseReceiptSigningKey(raw.receiptPk)
+    if (!parsedKey) {
+      return { ok: false, code: 'invalid-discovery', reason: 'Invalid receiptPk' }
+    }
+    receiptPk = parsedKey
+  }
+
+  let receiptVerifyKeys: string[] | undefined
+  if (raw.receiptVerifyKeys !== undefined) {
+    const parsedKeys = parseReceiptVerifyKeyList(raw.receiptVerifyKeys)
+    if (!parsedKeys) {
+      return { ok: false, code: 'invalid-discovery', reason: 'Invalid receiptVerifyKeys' }
+    }
+    receiptVerifyKeys = parsedKeys
+  }
+
+  let companyRecoveryKey: InstanceCompanyRecoveryKey | undefined
+  if (raw.companyRecoveryKey !== undefined) {
+    if (mode !== 'self-hosted' || recovery !== 'company-optional') {
+      return {
+        ok: false,
+        code: 'invalid-discovery',
+        reason: 'companyRecoveryKey is only allowed for self-hosted company-optional instances',
+      }
+    }
+    const parsedCompany = parseCompanyRecoveryKey(raw.companyRecoveryKey)
+    if (!parsedCompany) {
+      return { ok: false, code: 'invalid-discovery', reason: 'Invalid companyRecoveryKey' }
+    }
+    companyRecoveryKey = parsedCompany
+  }
+
   return {
     ok: true,
     document: {
@@ -457,8 +494,113 @@ export function parseInstanceDiscovery(
       modules,
       egress: egress as InstanceEgress,
       recovery: recovery as InstanceRecovery,
+      ...(receiptPk ? { receiptPk } : {}),
+      ...(receiptVerifyKeys ? { receiptVerifyKeys } : {}),
+      ...(companyRecoveryKey ? { companyRecoveryKey } : {}),
       ...(policy ? { policy } : {}),
     },
+  }
+}
+
+/** Decodes a canonical 44-char standard base64 string into 32 bytes, or returns null. */
+export function decodeCanonicalBase64Key32(raw: unknown): Uint8Array | null {
+  if (typeof raw !== 'string' || raw.length !== 44 || !/^[A-Za-z0-9+/]{43}=$/.test(raw)) {
+    return null
+  }
+  try {
+    const bin = atob(raw)
+    if (bin.length !== 32) return null
+    const out = new Uint8Array(32)
+    for (let i = 0; i < 32; i++) out[i] = bin.charCodeAt(i)
+    if (btoa(bin) !== raw) return null
+    return out
+  } catch {
+    return null
+  }
+}
+
+/** Validates a canonical base64 Ed25519 receipt verification public key against prime-order checks. */
+export function parseReceiptSigningKey(raw: unknown): string | null {
+  const key = decodeCanonicalBase64Key32(raw)
+  if (!key || !validSigningKey(key)) return null
+  return raw as string
+}
+
+/** Validates an array of historical receipt verification public keys. */
+export function parseReceiptVerifyKeyList(raw: unknown): string[] | null {
+  if (!Array.isArray(raw) || raw.length > MAX_ARRAY_ITEMS) return null
+  const out: string[] = []
+  for (const item of raw) {
+    const key = parseReceiptSigningKey(item)
+    if (!key) return null
+    out.push(key)
+  }
+  return out
+}
+
+/** Validates discovery `companyRecoveryKey` public keys and recomputes its 6-group fingerprint. */
+export function parseCompanyRecoveryKey(raw: unknown): InstanceCompanyRecoveryKey | null {
+  if (!isRecord(raw)) return null
+  const sign = decodeCanonicalBase64Key32(raw.signPk)
+  const kem = decodeCanonicalBase64Key32(raw.kemPk)
+  if (!sign || !kem || !validSigningKey(sign) || !validKEMKey(kem)) return null
+  if (typeof raw.fingerprint !== 'string') return null
+  const expected = fingerprint({ sign, kem })
+  if (raw.fingerprint !== expected) return null
+  return {
+    signPk: raw.signPk as string,
+    kemPk: raw.kemPk as string,
+    fingerprint: expected,
+  }
+}
+
+export interface ParsedNativeTeamInviteDeepLink {
+  instanceId: string
+  token: string
+  method: 3 | 4
+  secret?: string
+  seq?: number
+  hash?: string
+  rawFragment: string
+}
+
+const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
+/**
+ * Parses a native deep-link team invite (`yuyu://team/invite/<instanceId>#<token>[.<v>.<seq>.<hash>]`).
+ * Only 1-part (method 4 SAS) and 4-part (method 3 directed link verification) fragments are accepted.
+ */
+export function parseNativeTeamInviteDeepLink(raw: string): ParsedNativeTeamInviteDeepLink | null {
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > MAX_URL_LENGTH || /\s/.test(trimmed)) return null
+  const match = /^yuyu:\/\/team\/invite\/([0-9a-f-]{36})#([^\s]+)$/.exec(trimmed)
+  if (!match) return null
+  const instanceId = match[1]!
+  const rawFragment = match[2]!
+  if (!UUID_V4_RE.test(instanceId)) return null
+  const parts = rawFragment.split('.')
+  if (parts.length !== 1 && parts.length !== 4) return null
+  try {
+    const parsed = parseInvite(trimmed, instanceId, parts.length === 4)
+    if (parsed.method === 3) {
+      return {
+        instanceId,
+        token: parts[0]!,
+        method: 3,
+        secret: parts[1]!,
+        seq: parsed.anchor[0],
+        hash: parts[3]!,
+        rawFragment,
+      }
+    }
+    return {
+      instanceId,
+      token: parts[0]!,
+      method: 4,
+      rawFragment,
+    }
+  } catch {
+    return null
   }
 }
 

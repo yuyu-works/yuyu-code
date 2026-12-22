@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Desktop-parity Edit project sheet (`g1-shell-edit-project`):
 /// - Display name (leaving blank uses the folder name) + tappable project icon picker.
@@ -532,7 +532,7 @@ struct EditProjectSheet: View {
     let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
     let namePatch: FieldPatch<String?> = .set(trimmed.isEmpty ? nil : trimmed)
     let foldersPatch: FieldPatch<[String]> = .set(draftFolders)
-    let iconPatch: FieldPatch<ProjectIcon?> = .set(draftIcon)
+    let iconPatch = ProjectIcon.iconPatch(initial: project.icon, draft: draftIcon)
     let ignoredChanged = draftIgnored != initialIgnored
     let ignoredPatch: FieldPatch<[String]> =
       (ignoredChanged || !draftIgnored.isEmpty) ? .set(draftIgnored) : .unchanged

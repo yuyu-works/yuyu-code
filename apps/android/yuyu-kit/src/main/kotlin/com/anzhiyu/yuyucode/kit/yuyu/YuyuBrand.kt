@@ -100,6 +100,11 @@ object YuyuBrand {
 
     /** Hosted services. Self-hosted alternatives remain available independently. */
     const val CLOUD_SHARING: Boolean = true
+    /**
+     * An access code of the user's own for a shared page. Off until the sharing service takes one:
+     * it only makes random codes now, so a chosen one would be dropped without a word.
+     */
+    const val CUSTOM_SHARE_CODES: Boolean = false
     const val CLOUD_SYNC: Boolean = false
     const val PRO_RELAY: Boolean = false
     /** Team Edition company server UI entry points; kept off by default until server support ships. */

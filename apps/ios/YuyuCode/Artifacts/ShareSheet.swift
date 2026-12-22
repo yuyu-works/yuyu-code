@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Publishing an artifact and who can open it: on Kettu only its publisher signed in, anyone with
 /// the access code, or anyone with the link; on the host's Cloudflare account, anyone with the
@@ -11,8 +11,11 @@ struct ShareSheet: View {
   @Environment(\.openURL) private var openURL
   @State private var choice: ShareAccess = .private
   @State private var target: SharingTarget?
+  @State private var publishCode = ""
+  @State private var editCode = ""
   @State private var busy = false
   @State private var copied = false
+  @State private var codeCopied = false
   @State private var unpublishing = false
   @State private var makingPublic = false
   @State private var visitors: Int?
@@ -48,6 +51,8 @@ struct ShareSheet: View {
     }
     .task { await model.refreshSharing() }
     .task(id: "\(page?.id ?? ""):\(page?.access.rawValue ?? ""):\(host.cloudEnabled)") { await followVisitors() }
+    .onAppear { editCode = page?.code ?? "" }
+    .onChange(of: page?.code) { _, next in editCode = next ?? "" }
   }
 
   // MARK: Parts
@@ -192,13 +197,17 @@ struct ShareSheet: View {
     label(Text("Published URL"))
     address(page)
     if page.access == .code, let code = page.code {
-      row(Text("Access code")) {
-        accessCode(code)
-        Button("New code") { run { try await host.client.newShareCode(model.id) } }
-          .buttonStyle(.secondary(.small))
-          .disabled(locked)
+      if YuyuBrand.CUSTOM_SHARE_CODES {
+        publishedCodeSection(code, locked: locked)
+      } else {
+        row(Text("Access code")) {
+          accessCode(code)
+          Button("New code") { run { try await host.client.newShareCode(model.id) } }
+            .buttonStyle(.secondary(.small))
+            .disabled(locked)
+        }
+        .padding(.top, 8)
       }
-      .padding(.top, 8)
       if page.codeLocked {
         note(
           Text("Too many wrong codes were entered, so the page takes none for now. A new code lets people in again.")
@@ -332,6 +341,91 @@ struct ShareSheet: View {
     .accessibilityHint("Copies the access code")
   }
 
+  /// Editable access code for an already-published page: direct 4–16 char customization, copy, and one-click regenerate.
+  @ViewBuilder private func publishedCodeSection(_ code: String, locked: Bool) -> some View {
+    let normalized = ShareAccessCode.normalize(editCode)
+    let parsed = ShareAccessCode.parse(editCode)
+    let dirty = normalized != code
+    let invalid = dirty && parsed == nil
+
+    HStack {
+      label(Text("Access code"))
+      Spacer(minLength: 0)
+      if !locked {
+        Button("Regenerate") { run { try await host.client.newShareCode(model.id) } }
+          .buttonStyle(.quiet(.small))
+          .padding(.top, 10)
+      }
+    }
+    HStack(spacing: 8) {
+      Image(icon: .key).font(Typography.icon(17)).foregroundStyle(Palette.ink3)
+      if locked {
+        Text(verbatim: code)
+          .font(Typography.mono(15, relativeTo: .subheadline).weight(.medium))
+          .foregroundStyle(Palette.ink)
+          .lineLimit(1)
+          .truncationMode(.middle)
+          .textSelection(.enabled)
+        Spacer(minLength: 0)
+      } else {
+        TextField(String(localized: "4–16 letters or numbers"), text: $editCode)
+          .font(Typography.mono(15, relativeTo: .subheadline).weight(.medium))
+          .foregroundStyle(Palette.ink)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .submitLabel(.done)
+          .onChange(of: editCode) { _, next in
+            if next.count > ShareAccessCode.maxLength {
+              editCode = String(next.prefix(ShareAccessCode.maxLength))
+            }
+          }
+          .onSubmit {
+            if dirty, let valid = parsed {
+              run { try await host.client.setShareCode(model.id, code: valid) }
+            }
+          }
+      }
+      if !locked, dirty {
+        Button("Save") {
+          guard let valid = parsed else { return }
+          run { try await host.client.setShareCode(model.id, code: valid) }
+        }
+        .buttonStyle(.secondary(.small))
+        .disabled(parsed == nil)
+      } else {
+        Button {
+          copyAccessCode(code)
+        } label: {
+          Label {
+            codeCopied ? Text("Copied") : Text("Copy")
+          } icon: {
+            Image(icon: codeCopied ? .check : .copy).font(Typography.icon(14))
+          }
+        }
+        .buttonStyle(.quiet(.small))
+        .accessibilityHint("Copies the access code")
+      }
+    }
+    .padding(.leading, 12)
+    .padding(.trailing, 6)
+    .frame(minHeight: 44)
+    .raised(.control, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    .overlay {
+      if invalid {
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+          .stroke(Palette.danger, lineWidth: 1)
+      }
+    }
+    if invalid {
+      note(Text("Use 4–16 letters (A–Z) and numbers (0–9)."))
+        .foregroundStyle(Palette.danger)
+        .padding(.top, -6)
+    } else if !locked {
+      note(Text("4–16 letters or numbers, case-insensitive."))
+        .padding(.top, -6)
+    }
+  }
+
   /// The version the page shows and when it went up, whether it follows new ones, and Update
   /// while it does not and a newer one is written.
   @ViewBuilder private func versionLine(_ page: PublishedArtifact) -> some View {
@@ -381,16 +475,74 @@ struct ShareSheet: View {
   // MARK: Not published
 
   @ViewBuilder private func unpublished(_ current: SharingTarget) -> some View {
+    let trimmedPublishCode = publishCode.trimmingCharacters(in: .whitespacesAndNewlines)
+    let parsedPublishCode = trimmedPublishCode.isEmpty ? nil : ShareAccessCode.parse(trimmedPublishCode)
+    let publishCodeInvalid =
+      current == .kettu && choice == .code && !trimmedPublishCode.isEmpty && parsedPublishCode == nil
+
     publishTo(current, choosing: targets.count > 1)
     if current == .kettu {
       label(Text("Who can open"), top: 8)
-      levels(choice) { choice = $0 }
+      levels(choice) { next in
+        choice = next
+        if next != .code { publishCode = "" }
+      }
+      if choice == .code, YuyuBrand.CUSTOM_SHARE_CODES {
+        HStack {
+          label(Text("Access code"))
+          Spacer(minLength: 0)
+          Button("Random") {
+            publishCode = ShareAccessCode.random()
+          }
+          .buttonStyle(.quiet(.small))
+          .disabled(busy)
+          .padding(.top, 10)
+        }
+        HStack(spacing: 8) {
+          Image(icon: .key).font(Typography.icon(17)).foregroundStyle(Palette.ink3)
+          TextField(String(localized: "Leave blank for random"), text: $publishCode)
+            .font(Typography.mono(15, relativeTo: .subheadline).weight(.medium))
+            .foregroundStyle(Palette.ink)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .disabled(busy)
+            .onChange(of: publishCode) { _, next in
+              if next.count > ShareAccessCode.maxLength {
+                publishCode = String(next.prefix(ShareAccessCode.maxLength))
+              }
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 44)
+        .raised(.control, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+          if publishCodeInvalid {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+              .stroke(Palette.danger, lineWidth: 1)
+          }
+        }
+        if publishCodeInvalid {
+          note(Text("Use 4–16 letters (A–Z) and numbers (0–9)."))
+            .foregroundStyle(Palette.danger)
+            .padding(.top, -6)
+        } else {
+          note(
+            trimmedPublishCode.isEmpty
+              ? Text("Leave blank for a random 4-character code, or enter 4–16 letters or numbers.")
+              : Text("4–16 letters or numbers, case-insensitive.")
+          )
+          .padding(.top, -6)
+        }
+      }
     } else {
       note(Text("Pages on Cloudflare are public: anyone with the link can open them.")).padding(.top, -4)
     }
     Button {
-      guard let version = model.shown?.version ?? model.head else { return }
-      run { try await host.client.publish(model.id, version: version, access: choice, target: current) }
+      guard !publishCodeInvalid, let version = model.shown?.version ?? model.head else { return }
+      let customCode = current == .kettu && choice == .code ? parsedPublishCode : nil
+      run {
+        try await host.client.publish(model.id, version: version, access: choice, target: current, code: customCode)
+      }
     } label: {
       Group {
         if busy { ProgressView() } else { Text("Publish") }
@@ -398,7 +550,7 @@ struct ShareSheet: View {
       .frame(maxWidth: .infinity)
     }
     .buttonStyle(.primary(.large, fill: true))
-    .disabled(busy || model.head == nil)
+    .disabled(busy || model.head == nil || publishCodeInvalid)
     .padding(.top, 16)
     note(Text("The page loads its scripts and fonts from public CDNs."))
   }
@@ -417,6 +569,16 @@ struct ShareSheet: View {
     Task {
       try? await Task.sleep(for: .seconds(2))
       copied = false
+    }
+  }
+
+  private func copyAccessCode(_ code: String) {
+    UIPasteboard.general.string = code
+    UINotificationFeedbackGenerator().notificationOccurred(.success)
+    codeCopied = true
+    Task {
+      try? await Task.sleep(for: .seconds(2))
+      codeCopied = false
     }
   }
 
@@ -466,6 +628,7 @@ struct ShareSheet: View {
     case "rate_limited": String(localized: "Too many publishes in a short time. Try again in a few minutes.")
     case "not_found": String(localized: "The page is no longer online. Publish it again.")
     case "invalid_token": String(localized: "Cloudflare refused the API token. Check it in Settings › Sharing.")
+    case "invalid_code": String(localized: "Use 4–16 letters (A–Z) and numbers (0–9).")
     case "no_subdomain":
       String(localized: "The account has no workers.dev subdomain. Choose one in Cloudflare's dashboard.")
     case "worker_limit":

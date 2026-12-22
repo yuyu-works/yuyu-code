@@ -6,7 +6,9 @@ import { useShallow } from 'zustand/react/shallow'
 import {
   BOT_HANDLE_RE,
   BOT_REASSIGN_PROMPT_CHARS,
+  botChatOfSession,
   isBotPrivate,
+  isBotRequestAwaitingApproval,
   normalizeBotCollab,
   slugifyBotHandle,
   type BotHandoffView,
@@ -16,6 +18,7 @@ import {
   type BotRoutingMode,
   type BotView,
 } from '@shared/bots'
+import { botDeliveryWaits } from '@shared/bot-delivery'
 import { formatPortErrorMessage, portErrorCode } from '@shared/port-rpc'
 import type { HostConnection, HostsStatus } from '@shared/remote/hosts'
 import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
@@ -28,7 +31,7 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { botErrorOneLine } from './bot-tasks'
-import { resolveHandoffEffectiveState } from './personal-deliverables'
+import { resolveHandoffEffectiveState, type HandoffEffectiveTone } from './personal-deliverables'
 
 /** Capability flag advertised in `welcome.features` by hosts supporting Personal Agent v1. */
 export const PERSONAL_AGENT_V1_FEATURE = 'personal-agent-v1'
@@ -135,6 +138,14 @@ export function useIsPersonalBot(botId: string | null | undefined): boolean {
   const home = useBotsStore((s) => (botId ? (s.homes[botId] ?? null) : null))
   const personalId = usePersonalBotId(home)
   return Boolean(botId && personalId === botId)
+}
+
+/** Whether the session is one of the Personal Agent's own chats. */
+export function useIsPersonalChat(sessionId: string): boolean {
+  const botId = useBotsStore(
+    (s) => Object.values(s.byId).find((bot) => botChatOfSession(bot, sessionId) !== null)?.id,
+  )
+  return useIsPersonalBot(botId)
 }
 
 /** How long a job has run, in the fewest words: "just now", "6 min", "2 h". */
@@ -586,6 +597,15 @@ export function isSameSelfReassignTarget(params: {
   return (params.currentHostId ?? null) === (params.selectedHostId ?? null)
 }
 
+/** A job the sidebar row names. */
+export interface PersonalSidebarJob {
+  /** The Bot it was handed to; null when the assistant does it itself. */
+  botId: string | null
+  title: string
+  /** What it asks the user, as the agent worded the call. */
+  asks?: string | null
+}
+
 export interface PersonalSidebarCounts {
   workingCount: number
   queuedCount: number
@@ -593,13 +613,46 @@ export interface PersonalSidebarCounts {
   needsCount: number
   failedCount: number
   doneToday: number
-  hasRunningOutgoing: boolean
+  /** The one job that needs the user, or else the only one there is; null for several. */
+  only: PersonalSidebarJob | null
 }
 
 function startOfLocalDay(now: number): number {
   const date = new Date(now)
   date.setHours(0, 0, 0, 0)
   return date.getTime()
+}
+
+type PersonalBucket = 'needs' | 'failed' | 'working' | 'host' | 'queued' | 'done'
+
+const BUCKET_OF_TONE: Partial<Record<HandoffEffectiveTone, PersonalBucket>> = {
+  needs_you: 'needs',
+  failed: 'failed',
+  expired: 'failed',
+  running: 'working',
+  waiting_host: 'host',
+  queued: 'queued',
+  done: 'done',
+}
+
+function bucketOfRequest(request: BotRequest): PersonalBucket | undefined {
+  if (isBotRequestAwaitingApproval(request)) return 'needs'
+  switch (request.status) {
+    case 'running':
+    case 'received':
+      return 'working'
+    case 'queued':
+      return 'queued'
+    case 'waiting_host':
+      return 'host'
+    case 'failed':
+    case 'expired':
+      return 'failed'
+    case 'delivered':
+      return botDeliveryWaits(request.delivery) ? 'needs' : 'done'
+    default:
+      return undefined
+  }
 }
 
 /**
@@ -623,57 +676,59 @@ export function computePersonalSidebarCounts(
 ): PersonalSidebarCounts {
   const dayStart = startOfLocalDay(options?.now ?? Date.now())
   const requestsById = options?.requestsById ?? {}
-  const ownChats = new Set([bot.mainSessionId, ...(bot.chats ?? []).map((chat) => chat.sessionId)])
-  const outgoing = (bot.handoffs ?? []).filter((h) => h.fromBotId === bot.id && !h.reassignedTo)
-  const activeReqs = requests.filter(
-    (r) => r.archivedAt === null && !r.supersededBy && !r.reassignedTo,
-  )
-
-  let handoffWorking = 0
-  let handoffQueued = 0
-  let handoffWaitingHost = 0
-  let handoffNeedsYou = 0
-  let handoffFailed = 0
-  let handoffDoneToday = 0
-
-  for (const h of outgoing) {
-    const resolved = resolveHandoffEffectiveState({ handoff: h, requestsById })
-    const settledAt = h.endedAt ?? h.createdAt
-    if (resolved.tone === 'needs_you') {
-      const askedIn = resolved.linkedRequest?.escalatedSessionId
-      if (!askedIn || !ownChats.has(askedIn)) handoffNeedsYou++
-    } else if (resolved.tone === 'waiting_host') handoffWaitingHost++
-    else if (resolved.tone === 'queued') handoffQueued++
-    else if (resolved.tone === 'running') handoffWorking++
-    else if (resolved.tone === 'failed' || resolved.tone === 'expired') {
-      if (settledAt >= dayStart) handoffFailed++
-    } else if (resolved.tone === 'done') {
-      if (settledAt >= dayStart) handoffDoneToday++
-    }
+  const jobs: Record<PersonalBucket, PersonalSidebarJob[]> = {
+    needs: [],
+    failed: [],
+    working: [],
+    host: [],
+    queued: [],
+    done: [],
+  }
+  const add = (bucket: PersonalBucket | undefined, job: PersonalSidebarJob, at: number) => {
+    if (!bucket || ((bucket === 'failed' || bucket === 'done') && at < dayStart)) return
+    jobs[bucket].push(job)
   }
 
+  const ownChats = new Set([bot.mainSessionId, ...(bot.chats ?? []).map((chat) => chat.sessionId)])
+  let needsCount = bot.needsYouCount
+  for (const handoff of bot.handoffs ?? []) {
+    if (handoff.fromBotId !== bot.id || handoff.reassignedTo) continue
+    const { tone, linkedRequest } = resolveHandoffEffectiveState({ handoff, requestsById })
+    const askedIn = linkedRequest?.escalatedSessionId
+    if (tone === 'needs_you' && (!askedIn || !ownChats.has(askedIn))) needsCount++
+    add(
+      BUCKET_OF_TONE[tone],
+      { botId: handoff.toBotId, title: handoff.title, asks: linkedRequest?.waitingTitle },
+      handoff.endedAt ?? handoff.createdAt,
+    )
+  }
+  for (const request of requests) {
+    if (request.archivedAt !== null || request.supersededBy || request.reassignedTo) continue
+    const bucket = bucketOfRequest(request)
+    if (bucket === 'done' && !unread) continue
+    add(
+      bucket,
+      { botId: null, title: request.title, asks: request.waitingTitle },
+      request.endedAt ?? request.updatedAt,
+    )
+  }
+
+  const openCount =
+    needsCount + jobs.failed.length + jobs.working.length + jobs.host.length + jobs.queued.length
+  const named =
+    needsCount > 0
+      ? jobs.needs
+      : openCount > 0
+        ? [...jobs.failed, ...jobs.working, ...jobs.host, ...jobs.queued]
+        : jobs.done
   return {
-    workingCount:
-      activeReqs.filter((r) => r.status === 'running' || r.status === 'received').length +
-      handoffWorking,
-    queuedCount: activeReqs.filter((r) => r.status === 'queued').length + handoffQueued,
-    waitingHostCount:
-      activeReqs.filter((r) => r.status === 'waiting_host').length + handoffWaitingHost,
-    needsCount: bot.needsYouCount + handoffNeedsYou,
-    failedCount:
-      activeReqs.filter(
-        (r) =>
-          (r.status === 'failed' || r.status === 'expired') &&
-          (r.endedAt ?? r.updatedAt) >= dayStart,
-      ).length + handoffFailed,
-    doneToday:
-      handoffDoneToday +
-      (unread
-        ? activeReqs.filter(
-            (r) => r.status === 'delivered' && (r.endedAt ?? r.updatedAt) >= dayStart,
-          ).length
-        : 0),
-    hasRunningOutgoing: handoffWorking > 0,
+    workingCount: jobs.working.length,
+    queuedCount: jobs.queued.length,
+    waitingHostCount: jobs.host.length,
+    needsCount,
+    failedCount: jobs.failed.length,
+    doneToday: jobs.done.length,
+    only: needsCount <= 1 && named.length === 1 ? named[0]! : null,
   }
 }
 

@@ -2216,7 +2216,12 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
   }
   if (raw.kind === 'bot_work_request') {
     const botWorkRequest = parseBotWorkRequestEntry(raw);
-    if (botWorkRequest !== undefined) return { id, kind: 'bot_work_request', createdAt, botWorkRequest };
+    if (botWorkRequest !== undefined) {
+      botWorkRequest.step = mapEntry({
+        ...raw, kind: 'tool', title: raw.toolTitle, titleTemplate: raw.toolTitleTemplate, description: raw.reason,
+      }, sessionId) ?? undefined;
+      return { id, kind: 'bot_work_request', createdAt, botWorkRequest };
+    }
   }
   if (raw.kind === 'routine_change') {
     const routineChange = parseRoutineChangeEntry(raw);

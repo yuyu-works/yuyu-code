@@ -1941,56 +1941,36 @@ final class HostModel: Identifiable {
     return updated
   }
 
-  /// Keeps cached custom Bot photos synchronized with `.botChanged`, `.botRemoved`, and full
-  /// `bots.list` refreshes, including format switches (`avatar.png` -> `avatar.jpg`), fixed-name
-  /// overwrites (`avatar.<ext>`), and initial `version: nil` -> `updatedAt` transitions.
+  /// Keeps cached Bot photos and avatar pack pictures synchronized with `.botChanged`, `.botRemoved`,
+  /// and full `bots.list` refreshes, including format switches (`avatar.png` -> `avatar.jpg`),
+  /// fixed-name overwrites (`avatar.<ext>`), and initial `version: nil` -> `updatedAt` transitions.
   private func syncBotAvatarCache(botId: String, before: BotView?, after: BotView?) {
-    guard let after else {
-      AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
+    let oldFile = before?.avatar.primaryAssetFile
+    guard let after, let newFile = after.avatar.primaryAssetFile else {
+      if after == nil || oldFile != nil { AvatarImageStore.shared.forgetBot(hostId: id, botId: botId) }
       return
     }
-    guard let before else {
-      if case .image(let newFile, _) = after.avatar, !newFile.isEmpty {
-        let version = AvatarKey.botVersion(updatedAt: after.updatedAt)
-        let key = AvatarKey.bot(hostId: id, botId: botId, file: newFile, version: version)
-        if !AvatarImageStore.shared.hasFreshMemoryImage(for: key) {
-          AvatarImageStore.shared.refreshBot(hostId: id, botId: botId, file: newFile, version: version)
-        }
-      }
-      return
-    }
-    switch (before.avatar, after.avatar) {
-    case (.image(let oldFile, _), .image(let newFile, _)):
-      guard !newFile.isEmpty else {
-        AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
-        return
-      }
-      if oldFile != newFile || before.updatedAt != after.updatedAt {
-        let version = AvatarKey.botVersion(updatedAt: after.updatedAt)
-        let key = AvatarKey.bot(hostId: id, botId: botId, file: newFile, version: version)
-        if !AvatarImageStore.shared.hasFreshMemoryImage(for: key) {
-          AvatarImageStore.shared.refreshBot(hostId: id, botId: botId, file: newFile, version: version)
-        }
-      }
-    case (.image, _):
+    if let before, oldFile != nil, before.avatar == after.avatar, before.updatedAt == after.updatedAt { return }
+    let version = AvatarKey.botVersion(updatedAt: after.updatedAt)
+    let key = AvatarKey.bot(hostId: id, botId: botId, file: newFile, version: version)
+    guard !AvatarImageStore.shared.hasFreshMemoryImage(for: key) else { return }
+    if before != nil, oldFile == nil {
       AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
-    case (_, .image(let newFile, _)):
-      guard !newFile.isEmpty else { return }
-      let version = AvatarKey.botVersion(updatedAt: after.updatedAt)
-      let key = AvatarKey.bot(hostId: id, botId: botId, file: newFile, version: version)
-      if !AvatarImageStore.shared.hasFreshMemoryImage(for: key) {
-        AvatarImageStore.shared.forgetBot(hostId: id, botId: botId)
-      }
-    default:
-      break
+    } else {
+      AvatarImageStore.shared.refreshBot(hostId: id, botId: botId, file: newFile, version: version)
     }
   }
 
-  /// Fetches raw image bytes for a custom uploaded Bot avatar via `bots.readAvatar`.
-  func readBotAvatarResult(_ botId: String) async -> AvatarFetchResult {
+  /// Fetches raw image bytes for a Bot's uploaded photo, or for `file` of its avatar pack, via
+  /// `bots.readAvatar`. A pack's SVG comes back drawn as a PNG, so the avatar cache holds only bitmaps.
+  func readBotAvatarResult(_ botId: String, packFile file: String? = nil) async -> AvatarFetchResult {
     guard state.isConnected else { return .failure }
     do {
-      guard let dataUrl = try await client.readBotAvatar(botId) else { return .missing }
+      guard let dataUrl = try await client.readBotAvatar(botId, file: file) else { return .missing }
+      if file != nil, let svg = BotAvatarAssetData.parse(dataURL: dataUrl)?.svgMarkup {
+        guard let drawn = await BlockRenderer.shared.renderSvg(svg)?.image.pngData() else { return .failure }
+        return .image(drawn)
+      }
       guard let data = AvatarCache<UIImage>.dataURLImageData(from: dataUrl) else { return .missing }
       return .image(data)
     } catch {

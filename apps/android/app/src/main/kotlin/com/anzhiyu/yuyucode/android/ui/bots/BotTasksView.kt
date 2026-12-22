@@ -909,7 +909,7 @@ private fun BotTaskRequestRow(
                     val detailLine = when {
                         interrupted -> "${YuyuStrings.t("Interrupted")} · ${YuyuStrings.t("What it did so far is kept")}"
                         req.awaitsDeliveryAction && req.delivery != null -> BotV2Labels.deliveryHeadline(req.delivery!!)
-                        !req.oneLineError.isNullOrBlank() -> req.oneLineError!!
+                        !req.shownError.isNullOrBlank() -> req.shownError!!
                         !req.shownSummary.isNullOrBlank() -> req.shownSummary!!
                         else -> null
                     }
@@ -919,7 +919,7 @@ private fun BotTaskRequestRow(
                             style = YuyuType.tag,
                             color = when {
                                 interrupted -> colors.att
-                                !req.oneLineError.isNullOrBlank() -> colors.dangerStrong
+                                !req.shownError.isNullOrBlank() -> colors.dangerStrong
                                 else -> colors.ink2
                             },
                             maxLines = 1,
@@ -934,6 +934,10 @@ private fun BotTaskRequestRow(
         }
     }
 }
+
+/** What went wrong, on one line: in the app's own words where it has them, else in the computer's. */
+private val BotRequest.shownError: String?
+    get() = if (status == BotRequestStatus.Expired) expiredJobReason(this) else oneLineError
 
 @Composable
 private fun BotNotDoneFloatingDock(
@@ -977,7 +981,7 @@ private fun BotNotDoneFloatingDock(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        val reason = single.oneLineError ?: BotV2Labels.requestStatusLabel(single.status)
+                        val reason = single.shownError ?: BotV2Labels.requestStatusLabel(single.status)
                         Text(
                             text = reason,
                             style = YuyuType.tag,
