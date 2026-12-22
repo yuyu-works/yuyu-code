@@ -58,7 +58,8 @@ export struct BotEditorSheet {
   // character and keeps them, naming them as a new app always does when it saves.
   @State avatarSet: string = 'geo';
   @State avatarOutfit: string = 'none';
-  private openedLook: string = '';
+  // Whether a character or color was picked here. A picture, a pack or letters show as the fox until then.
+  private lookPicked: boolean = false;
   @State nameText: string = '';
   @State handleText: string = '';
   @State handleEditedManually: boolean = false;
@@ -116,7 +117,6 @@ export struct BotEditorSheet {
       this.applyBlank();
     }
     this.ensurePresetCompatibleWithHost(this.targetHostId());
-    this.openedLook = JSON.stringify(this.look(this.preset));
     void this.store.refreshAgentOptions(this.targetHostId());
   }
 
@@ -213,7 +213,6 @@ export struct BotEditorSheet {
     const resolvedHandle = cleanHandle.length > 0 ? cleanHandle : slugifyBotHandle(trimmedName);
     const trimmedDesc = this.descriptionText.trim();
     const avatar: BotAvatar = this.look(this.preset);
-    const newLook = JSON.stringify(avatar) !== this.openedLook;
     const hostId = this.targetHostId();
 
     this.saving = true;
@@ -225,8 +224,7 @@ export struct BotEditorSheet {
           name: trimmedName,
           handle: resolvedHandle,
           description: trimmedDesc,
-          // A picture, a pack or letters show here as the fox, which goes out only once one is picked.
-          avatar: newLook ? avatar : undefined,
+          avatar: this.lookPicked ? avatar : undefined,
           agentId: this.agentId,
           model: this.model.length > 0 ? this.model : undefined,
           clearModel: this.model.length === 0 && (this.editingBot.model?.length ?? 0) > 0,
@@ -493,6 +491,7 @@ export struct BotEditorSheet {
                   .alignItems(HorizontalAlign.Center)
                   .onClick((): void => {
                     this.preset = item;
+                    this.lookPicked = true;
                   });
                 }, (item: BotAvatarPreset): string => item);
               }
@@ -519,6 +518,7 @@ export struct BotEditorSheet {
                 })
                 .onClick((): void => {
                   this.avatarPalette = pal;
+                  this.lookPicked = true;
                 });
               }, (pal: BotAvatarPalette): string => pal);
             }

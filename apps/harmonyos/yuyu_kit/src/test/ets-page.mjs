@@ -164,7 +164,8 @@ export function controls(page) {
         onSubmit[0]();
       } });
     }
-    for (const item of bindMenu?.[0] ?? []) found.push({ label: item.value, press: item.action });
+    // A menu drawn by a builder has no list of items to press.
+    for (const item of Array.isArray(bindMenu?.[0]) ? bindMenu[0] : []) found.push({ label: item.value, press: item.action });
     node.children.forEach(visit);
   };
   visit(draw(page));

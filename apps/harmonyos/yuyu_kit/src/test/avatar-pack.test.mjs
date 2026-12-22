@@ -6,7 +6,7 @@ import * as kit from '../main/ets/index.ts';
 import { encodeBotChanges, parseBotAvatar } from '../../../entry/src/main/ets/state/BotProtocol.ts';
 import * as cache from '../../../entry/src/main/ets/state/BotAvatarImageCache.ts';
 import { fitAvatarDecodeSize } from '../../../entry/src/main/ets/state/AccountAvatarCache.ts';
-import { load, open } from './ets-page.mjs';
+import { controls, load, open } from './ets-page.mjs';
 
 const PACK = {
   kind: 'pack', packId: 'micah', avatarId: 'bot_1', mode: 'tinted', palette: 'sage', file: 'avatar.svg',
@@ -79,18 +79,29 @@ test('the main picture stands in while the state one loads and when it is missin
 
 test('editing a Bot sends its look only when a new one is picked', async () => {
   const sent = [];
-  const { BotEditorSheet } = load('components/BotEditorSheet.ets', { ...kit });
+  const { BotEditorSheet } = load('components/BotEditorSheet.ets', {
+    ...kit, scaledFont: (size) => size, botStrings: () => ({}), botPermissionSegment: () => '',
+  });
   const bot = (avatar) => ({ id: 'b', hostId: 'mac', name: 'Ann', handle: 'ann', description: '', agentId: 'claude',
     avatar, targets: [], scope: { level: 'read', web: false }, limits: {} });
   const edit = async (avatar, change) => {
     const sheet = open(BotEditorSheet, { initialHostId: 'mac', editingBot: bot(avatar), onSaved() {}, onClose() {},
-      store: { refreshAgentOptions: async () => {}, hostSupportsOrigamiAvatars: () => true, updateBot: async (_host, _id, changes) => { sent.push(changes.avatar); return bot(avatar); } } });
+      palette: {}, lang: 'en',
+      store: { hosts: [], hostAgentsByHost: {}, agentOptionsByHost: {}, hostById: () => undefined, isHostConnected: () => true,
+        agentNameForHost: () => 'Claude', refreshAgentOptions: async () => {}, hostSupportsOrigamiAvatars: () => true, updateBot: async (_host, _id, changes) => { sent.push(changes.avatar); return bot(avatar); } } });
     change?.(sheet);
     await sheet.submit();
     assert.equal(sheet.errorMessage, '');
   };
   await edit(parseBotAvatar(PACK));
   await edit({ kind: 'image', file: 'avatar.png' });
-  await edit(parseBotAvatar(PACK), (sheet) => { sheet.preset = 'owl'; });
-  assert.deepEqual([sent[0], sent[1], sent[2].kind], [undefined, undefined, 'preset']);
+  assert.deepEqual(sent, [undefined, undefined]);
+  // They show as the fox, which can be picked as any other.
+  const pick = (preset) => (sheet) =>
+    controls(sheet).find(({ label }) => label === kit.botAvatarCharacterLabel('geo', preset, false)).press();
+  for (const avatar of [parseBotAvatar(PACK), { kind: 'image', file: 'avatar.png' }, { kind: 'initials' }]) {
+    await edit(avatar, pick('fox'));
+    await edit(avatar, pick('owl'));
+    assert.deepEqual(sent.splice(2).map(({ kind, preset }) => [kind, preset]), [['preset', 'fox'], ['preset', 'owl']]);
+  }
 });
