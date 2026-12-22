@@ -72,6 +72,7 @@ import type { AppTurnCompletedEvent, HostEventUnsubscribe } from '../state/AppSt
 import { botAvatarImageStore } from '../state/BotAvatarImageStore';
 import { deviceCache } from '../state/DeviceCacheStore';
 import type { HostWireEvent } from '../state/LiveSessions';
+import { hasPhoneScreen } from '../state/MainWindow';
 import { resolveNotificationPermission } from '../state/NotificationActions';
 import { notificationController } from '../state/NotificationController';
 import type { NeedItem } from '../state/RequestStore';
@@ -345,6 +346,7 @@ struct Index {
   @State activeBotHostId: string = '';
   @State activeBotId: string = '';
   @State botCreateTrigger: number = 0;
+  @State phoneScreen: boolean = false;
   @State viewportWidth: number = 0;
   @State viewportHeight: number = 0;
   @State sidebarOpenWide: boolean = true;
@@ -406,8 +408,10 @@ struct Index {
     return stringsFor(resolveLanguage(this.store.languagePreference, this.systemLanguage));
   }
 
+  // A phone that a video or a desktop turned keeps one column. The split slots would rebuild the page showing it.
   private effectiveViewportWidth(): number {
-    return this.viewportWidth > 0 ? this.viewportWidth : this.windowWidthVp;
+    const width = this.viewportWidth > 0 ? this.viewportWidth : this.windowWidthVp;
+    return this.phoneScreen ? Math.min(width, this.effectiveViewportHeight()) : width;
   }
 
   private effectiveViewportHeight(): number {
@@ -2962,6 +2966,7 @@ struct Index {
       .padding(this.store.showsOnboarding ? 0 : { top: this.topInset })
       .backgroundColor(this.palette().app)
       .onAreaChange((_oldArea, newArea) => {
+        this.phoneScreen = hasPhoneScreen();
         if (typeof newArea.width === 'number' && newArea.width > 0) {
           this.viewportWidth = newArea.width;
         }

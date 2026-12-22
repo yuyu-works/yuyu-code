@@ -1,4 +1,4 @@
-import { display, window } from '@kit.ArkUI';
+import { window } from '@kit.ArkUI';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import { REMOTE_DESKTOP_PLUGIN_ID, RemoteDesktopStickyModifiers, yuyuShownName } from '@yuyu/kit';
 import type {
@@ -9,10 +9,11 @@ import { RemoteDesktopToolbar } from '../components/RemoteDesktopToolbar';
 import { RemoteDesktopVideoController } from '../components/RemoteDesktopVideoSurface';
 import { YuyuIcon } from '../components/YuyuIcon';
 import {
-  APP_INACTIVE_PRIVACY_KEY, BOTTOM_INSET_KEY, HOST_FOREGROUND_KEY, MAIN_WINDOW_KEY, SIDE_INSET_KEY,
+  APP_INACTIVE_PRIVACY_KEY, BOTTOM_INSET_KEY, HOST_FOREGROUND_KEY, SIDE_INSET_KEY,
   WINDOW_HEIGHT_KEY, WINDOW_WIDTH_KEY,
 } from '../entryability/EntryAbility';
 import type { AppStore } from '../state/AppStore';
+import { hasPhoneScreen, readOrientation, writeOrientation } from '../state/MainWindow';
 import { RemoteDesktopOrientation } from '../state/RemoteDesktopOrientation';
 import { DesktopOutput, DesktopViewState, RemoteDesktopViewer } from '../state/RemoteDesktopViewer';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
@@ -23,34 +24,6 @@ import {
   rdApprovalRetryText,
   rdApprovalTimeoutText,
 } from '../yuyu/YuyuDesktopText';
-
-// Measures the screen, because a tablet's split window can be as small as a phone.
-function hasPhoneScreen(): boolean {
-  try {
-    const screen = display.getDefaultDisplaySync();
-    return Math.min(screen.width, screen.height) / screen.densityPixels < 600;
-  } catch {
-    return false;
-  }
-}
-
-function readOrientation(): window.Orientation | undefined {
-  try {
-    return AppStorage.get<window.Window>(MAIN_WINDOW_KEY)?.getPreferredOrientation();
-  } catch {
-    return undefined;
-  }
-}
-
-function writeOrientation(orientation: window.Orientation): void {
-  const win = AppStorage.get<window.Window>(MAIN_WINDOW_KEY);
-  if (win === undefined) return;
-  try {
-    void win.setPreferredOrientation(orientation).catch((): void => {});
-  } catch {
-    // The window is already gone.
-  }
-}
 
 @Component
 export struct RemoteDesktopPage {
