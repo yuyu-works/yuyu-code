@@ -5,6 +5,8 @@ export const REDACTED = '<redacted>'
 
 // The shortest value masked by value; anything shorter would mask ordinary words.
 const MIN_SECRET_LENGTH = 8
+// The end of a text that was cut may hold the start of a secret, which no rule here knows any more.
+export const CUT_SECRET_CHARS = 1024
 
 const PRIVATE_KEY =
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g
@@ -116,6 +118,42 @@ function maskNamedSecrets(text: string): string {
   return out + text.slice(start)
 }
 
+/**
+ * The secrets that are masked by value: not a blank or short one, which ordinary text holds too,
+ * and without the space around one, which whoever uses it may drop.
+ */
+export function maskableSecrets(values: Iterable<string>): string[] {
+  return [...values]
+    .map((value) => value.trim())
+    .filter((value) => value.length >= MIN_SECRET_LENGTH)
+}
+
+/**
+ * The secrets as text may hold them: as they are, escaped in JSON and in JSON within JSON, and
+ * percent-encoded. The longest come first, so that one within another leaves nothing of it.
+ */
+function writtenForms(secrets: Iterable<string>): string[] {
+  const forms = new Set<string>()
+  const escaped = (value: string): string => JSON.stringify(value).slice(1, -1)
+  for (const secret of maskableSecrets(secrets)) {
+    forms.add(secret)
+    if (/^[\w.~-]+$/.test(secret)) continue
+    forms.add(escaped(secret)).add(escaped(escaped(secret)))
+    if (secret.isWellFormed()) forms.add(encodeURIComponent(secret))
+  }
+  return [...forms].sort((a, b) => b.length - a.length)
+}
+
+/**
+ * Masked text cut to `limit` characters. When it was made from a text already cut, `more` is true,
+ * and the end, where the start of a secret may be left, is not shown.
+ */
+export function cutMasked(masked: string, limit: number, more: boolean): string {
+  if (!more && masked.length <= limit) return masked
+  const kept = more ? Math.min(limit, Math.max(0, masked.length - CUT_SECRET_CHARS)) : limit
+  return `${masked.slice(0, kept)}...`
+}
+
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
@@ -135,13 +173,17 @@ export interface RedactorOptions {
 
 export function createRedactor(options: RedactorOptions = {}): Redactor {
   const homes = homePatterns(options.home, options.platform ?? process.platform)
+  let known: string[] = []
+  let forms: string[] = []
   return (text) => {
-    let out = maskJsonHeaders(text)
-    if (options.secrets) {
-      for (const secret of options.secrets()) {
-        if (secret.length >= MIN_SECRET_LENGTH) out = out.split(secret).join(REDACTED)
-      }
+    const secrets = [...(options.secrets?.() ?? [])]
+    // They seldom change between two lines, and writing out a long one takes longer than a line.
+    if (secrets.length !== known.length || secrets.some((secret, i) => secret !== known[i])) {
+      known = secrets
+      forms = writtenForms(secrets)
     }
+    let out = maskJsonHeaders(text)
+    for (const form of forms) out = out.replaceAll(form, REDACTED)
     out = out
       .replace(PRIVATE_KEY, REDACTED)
       // Other parameters and the path can carry parts of the grant too.

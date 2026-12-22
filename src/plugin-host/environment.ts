@@ -5,7 +5,8 @@
 // runs against a deadline.
 
 import type { QuickJSContext, QuickJSHandle, QuickJSRuntime } from 'quickjs-emscripten-core'
-import { redactLogText, type LogLevel } from '@shared/log/process-log'
+import { redactLogStart, redactLogText, type LogLevel } from '@shared/log/process-log'
+import { CUT_SECRET_CHARS, cutMasked } from '@shared/log/redact'
 import {
   PLUGIN_ACTION_TIMEOUT_MS,
   PLUGIN_ANSWER_TIMEOUT_MS,
@@ -277,7 +278,7 @@ const BOOTSTRAP = `(function (native) {
       const errors = []
       const failed = (error) => {
         const text = describe(error)
-        if (errors.length < ${HOOK_ERRORS_KEPT}) errors.push(text.slice(0, ${HOOK_ERROR_CHARS}))
+        if (errors.length < ${HOOK_ERRORS_KEPT}) errors.push(slice(text, 0, ${HOOK_ERROR_CHARS + CUT_SECRET_CHARS + 1}))
         native.log('error', brief('A listener of "' + b + '" failed: ' + text))
       }
       const runs = []
@@ -374,10 +375,17 @@ function logContext(text: string): string {
 
 function logLine(text: string): string {
   const context = logContext(text)
-  const masked = redactLogText(context)
-  return masked.length > PLUGIN_LOG_LINE_CHARS || context.length > PLUGIN_LOG_LINE_CHARS
-    ? `${masked.slice(0, PLUGIN_LOG_LINE_CHARS)}...`
-    : masked
+  const cut = context.length > LOG_CONTEXT_CHARS
+  return cutMasked(redactLogText(context), PLUGIN_LOG_LINE_CHARS, cut)
+}
+
+/** The messages of the listeners that threw, which leave the process masked, as other errors do. */
+function hookErrors(errors: unknown): string[] {
+  if (!Array.isArray(errors)) return []
+  return errors
+    .slice(0, HOOK_ERRORS_KEPT)
+    .filter((text) => typeof text === 'string')
+    .map((text) => redactLogStart(text, HOOK_ERROR_CHARS))
 }
 
 /** A host call's arguments, parsed only as it starts: they can take far more than their text. */
@@ -542,12 +550,15 @@ export class PluginEnvironment {
    * `deadline` is `call` or `action`: what each returned or resolved to, in the order they were
    * added. A listener that throws is left out of the answers and its message is kept beside them.
    */
-  hook(
+  async hook(
     name: string,
     payload: unknown,
     deadline: PluginDeadline = 'before-send',
   ): Promise<PluginHookReply> {
-    return this.request('hook', name, payload ?? null, deadline) as Promise<PluginHookReply>
+    const reply = await this.request('hook', name, payload ?? null, deadline)
+    // The script may have replaced what the engine makes the answer with.
+    const { answers, errors } = Object(reply) as Partial<Record<keyof PluginHookReply, unknown>>
+    return { answers: Array.isArray(answers) ? answers : [], errors: hookErrors(errors) }
   }
 
   private request(

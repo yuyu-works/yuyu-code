@@ -12,7 +12,7 @@ import {
   encodingBase64Decode,
   encodingBase64Encode,
 } from '../../plugin-host/host-functions'
-import type { PluginApiCall } from './call'
+import { SecretAnswer, type PluginApiCall } from './call'
 import { relayCall, type PluginChannels } from './channels'
 import type { PluginFiles } from './files'
 import {
@@ -61,7 +61,7 @@ export interface PluginBotBridgeDeps {
   inbound(pluginId: string, rawMessage: unknown): Promise<unknown>
   channelStatus(pluginId: string, rawOptions: unknown): unknown
   /** A connection's credentials, for the plugin whose channel the connection is on. */
-  credentials(pluginId: string, rawOptions: unknown): unknown
+  credentials(pluginId: string, rawOptions: unknown): SecretAnswer
 }
 
 export interface PluginConnectorDeps {
@@ -146,7 +146,10 @@ export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, Pl
     'connector.session': {
       permission: 'kettu.connector',
       run: deps.connector
-        ? ({ pluginId }) => deps.connector!.session(pluginId)
+        ? async ({ pluginId }) => {
+            const session = await deps.connector!.session(pluginId)
+            return new SecretAnswer('session', session, [session.accessToken])
+          }
         : unavailable('connector.session'),
     },
   }

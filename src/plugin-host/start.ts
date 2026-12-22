@@ -3,7 +3,7 @@
 // under Node.js.
 
 import { readFile } from 'node:fs/promises'
-import { addLogSecret, LOG_LIMITS, writeLog } from '@shared/log/process-log'
+import { addLogSecretSource, LOG_LIMITS, writeLog } from '@shared/log/process-log'
 import {
   isPluginId,
   isPluginScript,
@@ -41,10 +41,11 @@ function asError(error: unknown): PluginError {
   return { code: 'failed', message: error instanceof Error ? error.message : String(error) }
 }
 
-/** Serves the agent host's requests on `port` from `manager`. */
+/** Serves the agent host's requests on `port` from `manager`; `secrets` are kept as it says. */
 function servePort(
   port: PortChannel<PluginHostToAgent>,
   manager: PluginManager,
+  secrets: Map<string, string[]>,
   answerFunction: (
     callId: number,
     answer: { result: unknown } | { error: PluginCallFailure },
@@ -83,9 +84,14 @@ function servePort(
       return
     }
     if (message.type === 'log-secrets') {
-      if (Array.isArray(message.values)) {
-        for (const value of message.values) if (typeof value === 'string') addLogSecret(value)
-      }
+      const { pluginId, values } = message
+      if (!isPluginId(pluginId) || !Array.isArray(values)) return
+      if (values.length === 0) secrets.delete(pluginId)
+      else
+        secrets.set(
+          pluginId,
+          values.filter((value) => typeof value === 'string'),
+        )
       return
     }
     if (message.type === 'function-result') {
@@ -184,6 +190,9 @@ export function createPluginService(options: PluginServiceOptions): PluginServic
   let port: PortChannel<PluginHostToAgent> | null = null
   const forwarded = new Map<number, Forwarded>()
   const logRates = new Map<string, { start: number; count: number }>()
+  /** The secrets each loaded script holds, which this process's log masks. */
+  const secrets = new Map<string, string[]>()
+  const endMasking = addLogSecretSource(() => [...secrets.values()].flat())
   const now = options.now ?? Date.now
   let nextForward = 1
 
@@ -271,6 +280,7 @@ export function createPluginService(options: PluginServiceOptions): PluginServic
       // A new port is a new agent host, which knows nothing of what the last one loaded.
       port?.close()
       manager.clear()
+      secrets.clear()
       logRates.clear()
       dropForwarded()
       port = next
@@ -278,10 +288,11 @@ export function createPluginService(options: PluginServiceOptions): PluginServic
         if (port !== next) return
         port = null
         manager.clear()
+        secrets.clear()
         logRates.clear()
         dropForwarded()
       })
-      servePort(next, manager, (callId, answer) => {
+      servePort(next, manager, secrets, (callId, answer) => {
         const call = forwarded.get(callId)
         if (!call) return
         forwarded.delete(callId)
@@ -293,6 +304,8 @@ export function createPluginService(options: PluginServiceOptions): PluginServic
     },
     stop: () => {
       manager.clear()
+      secrets.clear()
+      endMasking()
       logRates.clear()
       dropForwarded()
       port?.close()

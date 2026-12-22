@@ -2,7 +2,9 @@
 // run, wakes plugins for what their manifests declare, calls them, delivers events and lets the
 // process go once no plugin is loaded.
 
-import { createRedactor } from '@shared/log/redact'
+import { isDeepStrictEqual } from 'node:util'
+import { addLogSecretSource } from '@shared/log/process-log'
+import { createRedactor, cutMasked, maskableSecrets } from '@shared/log/redact'
 import {
   isPluginId,
   pluginCallWaitMs,
@@ -29,7 +31,7 @@ import { hasPermission } from '@shared/plugins'
 import { hasSyncBackendActivation } from '@shared/plugin-sync'
 import type { PortChannel } from '@shared/port-channel'
 import { isHostError } from '../errors'
-import { missingPermission, optionalPermission, type PluginApiCall } from './call'
+import { missingPermission, optionalPermission, SecretAnswer, type PluginApiCall } from './call'
 
 const STALE_CALL = {
   code: 'unavailable',
@@ -59,8 +61,6 @@ export interface PluginHostClientOptions {
   onStatus?(plugins: PluginStatus[], dropped: readonly string[]): void
   /** Masks secrets and host paths before storing a plugin log line in memory. */
   redact?(pluginId: string, text: string): string
-  /** Supplies plugin secret values to the plugin host's process log redactor. */
-  logSecrets?(): Iterable<string>
   now?(): number
   timings?: PluginHostClientTimings
 }
@@ -117,7 +117,10 @@ export class PluginHostClient {
   private statuses = new Map<string, PluginStatus>()
   private readonly logBuffers = new Map<string, PluginLogEntry[]>()
   private nextLogId = 1
-  private readonly defaultRedact = createRedactor()
+  /** The secrets each loaded script holds, by what it asked for, which both hosts' logs mask. */
+  private readonly secrets = new Map<string, Map<string, string[]>>()
+  private readonly endMasking = addLogSecretSource(() => this.heldSecrets())
+  private readonly defaultRedact = createRedactor({ secrets: () => this.heldSecrets() })
   private readonly now: () => number
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private readonly timings: PluginHostClientTimings
@@ -160,6 +163,7 @@ export class PluginHostClient {
     } finally {
       const hadStatus = this.statuses.delete(pluginId)
       this.activeGeneration.delete(pluginId)
+      this.forgetSecrets(pluginId)
       if (hadPlugin || hadStatus || needsDeactivate) {
         this.changed([pluginId])
       }
@@ -381,12 +385,12 @@ export class PluginHostClient {
     const redacted = this.options.redact
       ? this.options.redact(pluginId, read)
       : this.defaultRedact(read)
-    const kept = redacted.slice(0, PLUGIN_LOG_LINE_CHARS)
+    const line = cutMasked(redacted, PLUGIN_LOG_LINE_CHARS, text.length > read.length)
     const bounded =
-      redacted.length > PLUGIN_LOG_LINE_CHARS || text.length > read.length
-        ? // A copy, because a slice keeps all of the text it was cut from in memory.
-          `${Buffer.from(kept, 'utf16le').toString('utf16le')}...`
-        : redacted
+      line === redacted
+        ? line
+        : // A copy, because a slice keeps all of the text it was cut from in memory.
+          Buffer.from(line, 'utf16le').toString('utf16le')
     let buffer = this.logBuffers.get(pluginId)
     if (!buffer) {
       buffer = []
@@ -447,7 +451,6 @@ export class PluginHostClient {
       this.settleIdle()
     })
     port.onMessage((data) => this.receive(port, data))
-    this.pushLogSecrets(port)
     const disabled = this.status()
       .filter((plugin) => plugin.state === 'disabled')
       .map(({ id, reason }) => ({ id, reason }))
@@ -460,24 +463,38 @@ export class PluginHostClient {
     this.settleIdle()
   }
 
-  /** Sends the current plugin secret values to the process that writes plugin-host.log. */
-  updateLogSecrets(): void {
-    if (this.port) this.pushLogSecrets(this.port)
+  /** Every secret a loaded script holds now. */
+  *heldSecrets(): Iterable<string> {
+    for (const held of this.secrets.values()) for (const values of held.values()) yield* values
   }
 
-  private pushLogSecrets(port: PortChannel<AgentToPluginHost>): void {
-    const values = this.options.logSecrets?.()
-    if (!values) return
-    port.send({
-      type: 'log-secrets',
-      values: [...values].filter((value): value is string => typeof value === 'string' && value !== ''),
-    })
+  /** Has both hosts mask the secrets in `answer`, which the script is about to get. */
+  private holdSecrets(
+    port: PortChannel<AgentToPluginHost>,
+    pluginId: string,
+    call: string,
+    answer: SecretAnswer,
+  ): void {
+    const name = `${call} ${answer.name}`
+    const values = maskableSecrets(answer.secrets.filter((value) => typeof value === 'string'))
+    const held = this.secrets.get(pluginId) ?? new Map<string, string[]>()
+    if (isDeepStrictEqual(held.get(name) ?? [], values)) return
+    this.secrets.set(pluginId, held.set(name, values))
+    port.send({ type: 'log-secrets', pluginId, values: [...held.values()].flat() })
+  }
+
+  /** The plugin's script is unloaded, so nothing holds its secrets any more. */
+  private forgetSecrets(pluginId: string): void {
+    if (this.secrets.delete(pluginId)) {
+      this.port?.send({ type: 'log-secrets', pluginId, values: [] })
+    }
   }
 
   /** Unloads every plugin and lets the plugin host go, for good. */
   stop(): void {
     this.stopped = true
     this.release()
+    this.endMasking()
   }
 
   private release(): void {
@@ -499,6 +516,7 @@ export class PluginHostClient {
   private detach(): void {
     const hadPort = this.port !== null
     this.port = null
+    this.secrets.clear()
     for (const [id, pending] of this.pending) {
       this.pending.delete(id)
       pending.reject(unavailable('The plugin host stopped'))
@@ -561,7 +579,10 @@ export class PluginHostClient {
           }
         }
         for (const [id, plugin] of next) {
-          if (plugin.state !== 'active') this.activeGeneration.delete(id)
+          if (plugin.state === 'active') continue
+          this.activeGeneration.delete(id)
+          // Not one that is still loading, which was not active before either.
+          if (prev.get(id)?.state === 'active') this.forgetSecrets(id)
         }
         this.statuses = next
         this.changed(dropped)
@@ -677,9 +698,14 @@ export class PluginHostClient {
       }),
     ])
       .then(
-        (result) => {
-          if (stale()) fail(STALE_CALL)
-          else port.send({ type: 'function-result', callId, result: result ?? null })
+        (answer) => {
+          const secret = answer instanceof SecretAnswer
+          // A script that was unloaded meanwhile gets no secret, which nothing would forget then.
+          const gone = secret && (this.port !== port || generation !== this.generationOf(pluginId))
+          if (gone || stale()) return fail(STALE_CALL)
+          if (secret) this.holdSecrets(port, pluginId, name, answer)
+          const result = secret ? answer.result : answer
+          port.send({ type: 'function-result', callId, result: result ?? null })
         },
         (error: unknown) => {
           const message = error instanceof Error ? error.message : String(error)

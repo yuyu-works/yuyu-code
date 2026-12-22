@@ -7,7 +7,7 @@ import { createRequire } from 'node:module'
 import type WebSocket from 'ws'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { createRedactor, REDACTED } from '@shared/log/redact'
-import { LOG_LIMITS } from '@shared/log/process-log'
+import { LOG_LIMITS, redactLogText } from '@shared/log/process-log'
 import {
   PLUGIN_LOG_BUFFER_LIMIT,
   PLUGIN_LOG_LINE_CHARS,
@@ -41,7 +41,7 @@ import { HostError } from '../errors'
 import { parseManifest } from '../plugins/manifest'
 import { readPackage, readPackageFolder } from '../plugins/package'
 import { createPluginService, type PluginService } from '../../plugin-host/start'
-import type { PluginApiCall } from './call'
+import { SecretAnswer, type PluginApiCall } from './call'
 import { PluginHostClient } from './client'
 import { PluginFiles } from './files'
 import { PLUGIN_EVENTS, RANDOM_BYTES_MAX, createPluginApi, type PluginApiDeps } from './functions'
@@ -139,7 +139,6 @@ function setup(
     redact?: (pluginId: string, text: string) => string
     askPermission?: (id: string, permission: string) => Promise<boolean>
     limits?: { callMs?: number; answerMs?: number; memoryBytes?: number }
-    logSecrets?: () => Iterable<string>
   },
 ): Setup {
   const scripts = new Map<string, string>()
@@ -169,7 +168,6 @@ function setup(
     functions,
     askPermission: options?.askPermission,
     ...(options?.redact ? { redact: options.redact } : {}),
-    ...(options?.logSecrets ? { logSecrets: options.logSecrets } : {}),
     log: () => {},
     timings: { startMs: 1000, idleStopMs: 50, crashWindowMs: 200 },
   })
@@ -202,15 +200,6 @@ async function code(run: Promise<unknown>): Promise<string> {
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 describe('the plugin host over its port', () => {
-  it('passes configured plugin secrets to the plugin host log', async () => {
-    const secret = 'plugin-log-secret-12345'
-    const { client, add, agentEnd } = setup({}, { logSecrets: () => [secret] })
-    add('secret-log', 'exports.run = () => 1')
-    await client.activate('secret-log', 'command:run')
-
-    expect(agentEnd().sent).toContainEqual({ type: 'log-secrets', values: [secret] })
-  })
-
   it('gates image access on an active script and never transfers a grant across reloads', async () => {
     const askPermission = vi.fn(async () => true)
     const { client, add } = setup({}, { askPermission })
@@ -914,6 +903,15 @@ describe('platform profile access from QuickJS', () => {
     expect(await ask(read, { key })).toEqual({ error: 'unavailable' })
   })
 
+  it('masks a secret in the logs once the script has it', async () => {
+    const { ask, request } = await script([])
+    const value = 'fixture-value-12345'
+    request.mockResolvedValueOnce(value)
+    expect(redactLogText(value)).toBe(value)
+    expect(await ask(read, { key: 'token' })).toBe(value)
+    expect(redactLogText(value)).toBe(REDACTED)
+  })
+
   it('rejects late secret replies after script replacement', async () => {
     const { ask, request, add } = await script()
     request.mockImplementationOnce(async () => {
@@ -1080,6 +1078,150 @@ describe('the plugin API', () => {
     expect(await call('one', 'storage.keys')).toEqual({ ok: [] })
     expect(await call('one', 'storage.get', 7)).toEqual({
       error: expect.stringContaining('storage key'),
+    })
+  })
+
+  describe('masks a secret in both hosts while a script holds it', () => {
+    const first = 'first-value-12345'
+    const second = 'second-value-6789'
+
+    async function holder() {
+      const values: Record<string, string | null> = { token: first, other: 'other-value-12345' }
+      const { deps } = apiDeps()
+      deps.own.secret = (_pluginId, key) => values[key] ?? null
+      const host = setup(createPluginApi(deps))
+      const load = async (): Promise<void> => {
+        host.add('holder', `${RELAY}; exports.hang = () => { while (true) {} }`)
+        await host.client.activate('holder', 'command:run')
+      }
+      await load()
+      return {
+        ...host,
+        values,
+        load,
+        read: (key = 'token') => host.client.call('holder', 'call', ['settings.secret', key]),
+        /** What the plugin host was told to mask, from its last message about it. */
+        told: () =>
+          host
+            .agentEnd()
+            .sent.map((message) => message as AgentToPluginHost)
+            .filter((message) => message.type === 'log-secrets')
+            .at(-1)?.values,
+      }
+    }
+
+    it('from before the script gets it', async () => {
+      const { client, read, agentEnd } = await holder()
+      expect(redactLogText(first)).toBe(first)
+      expect(await read()).toEqual({ ok: first })
+      const types = agentEnd().sent.map((message) => (message as AgentToPluginHost).type)
+      expect(types.slice(-2)).toEqual(['log-secrets', 'function-result'])
+      expect(agentEnd().sent.at(-2)).toEqual({
+        type: 'log-secrets',
+        pluginId: 'holder',
+        values: [first],
+      })
+      expect([...client.heldSecrets()]).toEqual([first])
+      expect(redactLogText(`using ${first}`)).toBe(`using ${REDACTED}`)
+      client.recordLog('holder', 'info', `using ${first}`)
+      expect(client.logs('holder').at(-1)?.text).toBe(`using ${REDACTED}`)
+      client.stop()
+    })
+
+    it('until it reads the value that replaced it', async () => {
+      const { client, read, told, values, agentEnd } = await holder()
+      await read()
+      await read('other')
+      expect(told()).toEqual([first, values.other])
+      values.token = second
+      await read()
+      expect(told()).toEqual([second, values.other])
+      expect([...client.heldSecrets()]).toEqual([second, values.other])
+      values.token = null
+      await read()
+      expect(told()).toEqual([values.other])
+      const { length } = agentEnd().sent
+      await read()
+      expect(agentEnd().sent.slice(length)).not.toContainEqual(
+        expect.objectContaining({ type: 'log-secrets' }),
+      )
+      client.stop()
+    })
+
+    it.each(['turned off', 'stopped by a limit', 'gone with its process'])(
+      'until the script is %s',
+      async (how) => {
+        const { client, read, told, load, agentEnd, crashHost } = await holder()
+        await read()
+        const before = agentEnd()
+        if (how === 'turned off') await client.unregister('holder')
+        else if (how === 'stopped by a limit') {
+          expect(await code(client.call('holder', 'hang', []))).toBe('crashed')
+        } else {
+          crashHost()
+          await vi.waitFor(() => expect(agentEnd()).not.toBe(before))
+        }
+        expect([...client.heldSecrets()]).toEqual([])
+        expect(redactLogText(first)).toBe(first)
+        if (agentEnd() === before) expect(told()).toEqual([])
+        await load()
+        await read()
+        expect(told()).toEqual([first])
+        client.stop()
+        expect(redactLogText(first)).toBe(first)
+      },
+    )
+
+    it('and gives none to a script that was turned off while it asked', async () => {
+      let answer = (): void => {}
+      const asked = new Promise<void>((resolve) => (answer = resolve))
+      const run = vi.fn(async () => {
+        await asked
+        return new SecretAnswer('late', first, [first])
+      })
+      const { client, add, agentEnd } = setup({ late: { permission: null, run } })
+      add('late', RELAY)
+      await client.activate('late', 'command:run')
+      const call = client.call('late', 'call', ['late']).catch(() => {})
+      await vi.waitFor(() => expect(run).toHaveBeenCalled())
+      await client.unregister('late')
+      answer()
+      await call
+      await wait(5)
+      expect([...client.heldSecrets()]).toEqual([])
+      expect(JSON.stringify(agentEnd().sent)).not.toContain(first)
+      client.stop()
+    })
+
+    it('but not a value too short to tell from other text', async () => {
+      const { client, read, told, values } = await holder()
+      values.token = 'on'
+      values.other = '          '
+      expect(await read()).toEqual({ ok: 'on' })
+      await read('other')
+      expect(told()).toBeUndefined()
+      expect([...client.heldSecrets()]).toEqual([])
+      client.stop()
+    })
+
+    it('and the account’s token like the plugin’s own', async () => {
+      const { deps } = apiDeps()
+      deps.connector = {
+        session: async () => ({
+          signedIn: true,
+          connectorUrl: 'https://connector.example.com',
+          hostId: 'host-one',
+          accessToken: first,
+        }),
+      }
+      const { client, add } = setup(createPluginApi(deps))
+      add('linked', RELAY, undefined, ['kettu.connector'])
+      await client.activate('linked', 'command:run')
+      expect(await client.call('linked', 'call', ['connector.session'])).toMatchObject({
+        ok: { accessToken: first, hostId: 'host-one' },
+      })
+      expect([...client.heldSecrets()]).toEqual([first])
+      client.stop()
     })
   })
 
@@ -1487,6 +1629,23 @@ describe('plugin runtime log ring buffer and secret redaction', () => {
     const entry = client.logs('sample').find((item) => item.level === 'error')
     expect(entry?.text).toHaveLength(PLUGIN_LOG_LINE_CHARS + '...'.length)
     expect(entry?.text).not.toContain('topsec')
+  })
+
+  it('shows no start of a secret that a cut left without its end', async () => {
+    const { client, add, logs } = setup()
+    // Masking the first makes the line so short that its end, cut within the second, is shown.
+    const masked = `https://ann:${'x'.repeat(PLUGIN_LOG_LINE_CHARS)}@example.com/ `
+    const last = 'https://bob:topsec'
+    const line = masked.padEnd(2 * PLUGIN_LOG_LINE_CHARS - last.length, '. ') + last
+    add('sample', `console.error(${JSON.stringify(`${line}retpass@example.com/`)})`)
+    await client.activate('sample', 'command:run')
+
+    const texts = [logs[0]!, client.logs('sample')[0]!.text]
+    for (const text of texts) {
+      expect(text).toContain('https://ann:<redacted>@')
+      expect(text).not.toContain('topsec')
+      expect(text.endsWith('...')).toBe(true)
+    }
   })
 
   it('bounds plugin host log lines with custom values', async () => {

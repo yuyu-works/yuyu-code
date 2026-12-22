@@ -576,6 +576,10 @@ Tier 3 native plugins execute OS-native helper binaries outside QuickJS (for exa
 3. In Kettu, open **Marketplace > Installed** and add the local plugin folder. Local plugins are marked as **Dev**.
 4. After editing files in the folder, click **Reload** on the plugin's page (which re-reads the manifest/script and resets any crash circuit breaker) and inspect plugin logs in Kettu's logs under `plugin:<pluginId>`.
 
+Those logs, and the errors a script throws, show `<redacted>` in place of each secret the script has
+read, and of common shapes of keys, tokens and passwords. A secret under 8 characters is masked only
+by such a shape, and a Base64, hashed or shortened form of one is not recognized, so do not log them.
+
 ### Offline development kit (trial)
 
 From a client checkout with dependencies installed, run `pnpm plugin:kit`. Copy the entire

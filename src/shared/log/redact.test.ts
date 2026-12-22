@@ -208,6 +208,28 @@ describe('createRedactor', () => {
     expect(own('code pairing-code-42 and short')).toBe(`code ${REDACTED} and short`)
   })
 
+  it('masks a known secret as JSON and a URL write it', () => {
+    const secret = 'p"q\\r s/t+u='
+    const own = createRedactor({ secrets: () => [secret] })
+    const url = `https://example.com/?q=${encodeURIComponent(secret)}&page=2`
+    const message = `sent ${secret} as ${JSON.stringify({ q: secret })} to ${url}`
+    expect(JSON.parse(own(JSON.stringify({ message })))).toEqual({
+      message: `sent ${REDACTED} as {"q":"${REDACTED}"} to https://example.com/?q=${REDACTED}&page=2`,
+    })
+  })
+
+  it('leaves nothing of a known secret that holds another', () => {
+    const own = createRedactor({ secrets: () => ['password', 'password-2026'] })
+    expect(own('with password-2026 or password')).toBe(`with ${REDACTED} or ${REDACTED}`)
+  })
+
+  it('masks a known secret without the space around it, and never a blank one', () => {
+    const own = createRedactor({ secrets: () => ['pairing-code-42\n', ' '.repeat(12), ' short  '] })
+    expect(own(`pairing-code-42${' '.repeat(20)}and short`)).toBe(
+      `${REDACTED}${' '.repeat(20)}and short`,
+    )
+  })
+
   it('writes the home folder as ~ only as a whole segment', () => {
     expect(redact('/Users/ann/project and /Users/anna/x')).toBe('~/project and /Users/anna/x')
     expect(redact('"/Users/ann"')).toBe('"~"')
