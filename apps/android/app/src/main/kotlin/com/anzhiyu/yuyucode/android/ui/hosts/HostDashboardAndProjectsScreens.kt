@@ -281,7 +281,6 @@ fun HostDashboardScreen(
                         DropdownMenuItem(
                             text = { Text(YuyuStrings.t("Rename…"), color = colors.ink) },
                             leadingIcon = { YuyuIconView(icon = YuyuIcon.Edit, size = 18.dp, tint = colors.ink2) },
-                            enabled = online,
                             onClick = {
                                 showOverflowMenu = false
                                 renameDraft = hostUi.name
@@ -1091,13 +1090,16 @@ fun HostDashboardScreen(
                     onClick = {
                         val next = renameDraft.trim()
                         showRenameDialog = false
+                        // Always persist the local alias so custom host names survive reconnects,
+                        // re-pairing, and account sign-in even if remote.name is unset on the host.
+                        app.setHostDisplayName(host.id, next)
                         scope.launch {
-                            runCatching {
-                                host.client.updateHostSettings(HostSettingsPatch().hostName(next))
-                                app.showToast(YuyuStrings.t("Renamed"))
-                            }.onFailure { err ->
-                                app.showToast(err.message ?: YuyuStrings.t("Couldn't rename"))
+                            if (online) {
+                                runCatching {
+                                    host.client.updateHostSettings(HostSettingsPatch().hostName(next))
+                                }
                             }
+                            app.showToast(YuyuStrings.t("Renamed"))
                         }
                     },
                 ) { Text(YuyuStrings.t("Save"), color = colors.control) }
@@ -1909,6 +1911,7 @@ fun HostProjectsScreen(
                                     ProjectIconMark(
                                         icon = project.icon,
                                         size = 19.dp,
+                                        imageSize = 26.dp,
                                         defaultTint = colors.folder,
                                         iconDefaultTint = colors.iconInk,
                                         isRepository = project.isRepository,
@@ -2298,6 +2301,7 @@ fun ProjectDetailScreen(
                             ProjectIconMark(
                                 icon = project.icon,
                                 size = 22.dp,
+                                imageSize = 30.dp,
                                 defaultTint = colors.folder,
                                 iconDefaultTint = colors.iconInk,
                                 isRepository = project.isRepository,

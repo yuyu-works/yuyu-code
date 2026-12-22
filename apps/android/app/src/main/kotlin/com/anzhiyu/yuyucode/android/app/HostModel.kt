@@ -1094,6 +1094,22 @@ class HostModel(
         remote?.setRelayRoutePreference(preference)
     }
 
+    /** Updates this host's device-local display name alias (survives reconnects, re-pairing, and account sign-in). */
+    fun updateLocalDisplayName(alias: String?) {
+        val ch = remote
+        if (ch != null) {
+            ch.setDisplayName(alias)
+        } else {
+            val nextName = KnownHost.normalizeHostDisplayName(alias) ?: knownHost.name
+            _state.update { it.copy(name = nextName) }
+        }
+    }
+
+    /** Adopts a custom phone name into the device-local `chosenDeviceName` if still unset. */
+    fun adoptLocalDeviceNameIfUnset(name: String) {
+        app?.adoptDeviceNameIfUnset(name)
+    }
+
     /** Recomputes effective official-relay eligibility when account sign-in or device relay settings change. */
     fun refreshRelayPolicy() {
         val snapshot = currentRegionSnapshot()
@@ -1109,7 +1125,7 @@ class HostModel(
     private val _state = MutableStateFlow(
         HostUiState(
             id = knownHost.id,
-            name = currentKnownHost.name,
+            name = currentKnownHost.effectiveName,
             platform = currentKnownHost.platform,
             version = currentKnownHost.version,
             deviceName = currentKnownHost.deviceName,
@@ -1589,7 +1605,7 @@ class HostModel(
                 val usesOfficial = usesOfficialRelay(h.relay, main, snapshot)
                 _state.update { cur ->
                     val updated = cur.copy(
-                        name = h.name,
+                        name = h.effectiveName,
                         platform = h.platform ?: cur.platform,
                         version = h.version ?: cur.version,
                         deviceName = h.deviceName ?: cur.deviceName,

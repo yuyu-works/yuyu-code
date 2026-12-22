@@ -71,6 +71,65 @@ import com.anzhiyu.yuyucode.kit.model.Project
 import com.anzhiyu.yuyucode.kit.model.ProjectIcon
 import com.anzhiyu.yuyucode.kit.model.ProjectRepository
 
+/** Normalized `projects.update` payload produced by [EditProjectSheet]. */
+internal data class EditProjectPatch(
+    val name: FieldPatch<String?>,
+    val folders: List<String>,
+    val icon: FieldPatch<ProjectIcon?>,
+    val ignoreRepositories: List<String>?,
+)
+
+/**
+ * Pure diff/patch helpers for [EditProjectSheet] (unit-tested directly on JVM).
+ * Sends `FieldPatch.Unchanged` for `icon` whenever the draft matches the project's current icon
+ * (via [ProjectIcon.equalsNormalized]) so editing name, folders, or ignored repositories never
+ * overwrites a desktop `kind: "image"` icon or re-uploads inline base64 `dataUrl` payloads.
+ */
+internal object EditProjectPatchLogic {
+    fun hasChanges(
+        initialName: String,
+        draftName: String,
+        initialIcon: ProjectIcon?,
+        draftIcon: ProjectIcon?,
+        iconEdited: Boolean,
+        initialFolders: List<String>,
+        draftFolders: List<String>,
+        initialIgnored: List<String>,
+        draftIgnored: List<String>,
+    ): Boolean {
+        val iconChanged = iconEdited && !ProjectIcon.equalsNormalized(initialIcon, draftIcon)
+        return draftName.trim() != initialName ||
+            iconChanged ||
+            draftFolders != initialFolders ||
+            draftIgnored != initialIgnored
+    }
+
+    fun buildPatch(
+        initialIcon: ProjectIcon?,
+        draftIcon: ProjectIcon?,
+        iconEdited: Boolean,
+        draftName: String,
+        draftFolders: List<String>,
+        initialIgnored: List<String>,
+        draftIgnored: List<String>,
+    ): EditProjectPatch {
+        val trimmed = draftName.trim()
+        val ignoredChanged = draftIgnored != initialIgnored
+        val iconPatch: FieldPatch<ProjectIcon?> =
+            if (!iconEdited || ProjectIcon.equalsNormalized(initialIcon, draftIcon)) {
+                FieldPatch.Unchanged
+            } else {
+                FieldPatch.Set(draftIcon)
+            }
+        return EditProjectPatch(
+            name = FieldPatch.Set(trimmed.ifEmpty { null }),
+            folders = draftFolders,
+            icon = iconPatch,
+            ignoreRepositories = if (ignoredChanged || draftIgnored.isNotEmpty()) draftIgnored else null,
+        )
+    }
+}
+
 /**
  * Desktop & iOS parity Edit project sheet (`g1-shell-edit-project` / `EditProjectSheet.swift`):
  * - Tappable project icon picker + Display name input (blank uses folder basename).
@@ -105,11 +164,13 @@ fun EditProjectSheet(
     }
 
     var displayName by remember(project.path) { mutableStateOf(initialName) }
+    var iconEdited by remember(project.path) { mutableStateOf(false) }
     var draftIcon by remember(project.path) { mutableStateOf<ProjectIcon?>(project.icon) }
     var draftFolders by remember(project.path) { mutableStateOf(initialFolders) }
     var draftIgnored by remember(project.path) { mutableStateOf<List<String>>(emptyList()) }
     var initialIgnored by remember(project.path) { mutableStateOf<List<String>>(emptyList()) }
     var repositories by remember(project.path) { mutableStateOf(project.repositories.orEmpty()) }
+    val effectiveIcon = if (iconEdited) draftIcon else liveProject.icon
 
     var pickingIcon by remember { mutableStateOf(false) }
     var addingFolder by remember { mutableStateOf(false) }
@@ -140,18 +201,26 @@ fun EditProjectSheet(
 
     val hasChanges = remember(
         displayName,
-        draftIcon,
+        effectiveIcon,
+        iconEdited,
         draftFolders,
         draftIgnored,
         initialName,
         initialFolders,
         initialIgnored,
-        project.icon,
+        liveProject.icon,
     ) {
-        displayName.trim() != initialName ||
-            draftIcon != project.icon ||
-            draftFolders != initialFolders ||
-            draftIgnored != initialIgnored
+        EditProjectPatchLogic.hasChanges(
+            initialName = initialName,
+            draftName = displayName,
+            initialIcon = liveProject.icon,
+            draftIcon = effectiveIcon,
+            iconEdited = iconEdited,
+            initialFolders = initialFolders,
+            draftFolders = draftFolders,
+            initialIgnored = initialIgnored,
+            draftIgnored = draftIgnored,
+        )
     }
 
     fun ignoreKey(rel: String): String = rel.trim().replace('\\', '/').trim('/')
@@ -173,16 +242,23 @@ fun EditProjectSheet(
         if (!online || saving || !hasChanges) return
         saving = true
         errorMessage = null
-        val trimmed = displayName.trim()
-        val ignoredChanged = draftIgnored != initialIgnored
+        val patch = EditProjectPatchLogic.buildPatch(
+            initialIcon = liveProject.icon,
+            draftIcon = effectiveIcon,
+            iconEdited = iconEdited,
+            draftName = displayName,
+            draftFolders = draftFolders,
+            initialIgnored = initialIgnored,
+            draftIgnored = draftIgnored,
+        )
         scope.launch {
             ProjectRpcActions.updateProjectFull(
                 host = host,
                 path = project.path,
-                name = FieldPatch.Set(trimmed.ifEmpty { null }),
-                folders = draftFolders,
-                icon = FieldPatch.Set(draftIcon),
-                ignoreRepositories = if (ignoredChanged || draftIgnored.isNotEmpty()) draftIgnored else null,
+                name = patch.name,
+                folders = patch.folders,
+                icon = patch.icon,
+                ignoreRepositories = patch.ignoreRepositories,
             ).onSuccess {
                 saving = false
                 onDismiss()
@@ -360,8 +436,9 @@ fun EditProjectSheet(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 ProjectIconMark(
-                                    icon = draftIcon,
+                                    icon = effectiveIcon,
                                     size = 28.dp,
+                                    imageSize = 44.dp,
                                     isRepository = isPrimaryRepo,
                                 )
                             }
@@ -744,10 +821,11 @@ fun EditProjectSheet(
     // Nested icon picker updates draftIcon locally until Save is tapped.
     if (pickingIcon) {
         ProjectIconPickerSheet(
-            project = liveProject.copy(icon = draftIcon),
+            project = liveProject.copy(icon = effectiveIcon),
             online = online,
             onDismiss = { pickingIcon = false },
             onSave = { picked ->
+                iconEdited = true
                 draftIcon = picked
                 Result.success(liveProject.copy(icon = picked))
             },
