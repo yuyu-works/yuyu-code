@@ -1110,12 +1110,15 @@ class HostModelRefreshConflictTest {
             // Nothing is on its way from a computer that is off.
             host.handleChannelMessage(ChannelMessage.State(ConnectionState.Offline()))
             assertFalse(host.sessionsPending)
+            assertFalse(host.isConnecting)
 
             // Back again, it may have sessions the list from before does not show.
             host.handleChannelMessage(ChannelMessage.State(ConnectionState.Reconnecting))
             assertTrue(host.sessionsPending)
+            assertTrue(host.isConnecting)
             host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
             assertTrue(host.sessionsPending)
+            assertFalse(host.isConnecting)
             runCurrent()
             assertFalse(host.sessionsPending)
         } finally {

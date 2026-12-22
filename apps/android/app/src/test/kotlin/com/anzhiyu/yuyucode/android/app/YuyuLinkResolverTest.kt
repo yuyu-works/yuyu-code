@@ -25,10 +25,16 @@ class YuyuLinkResolverTest {
         override var isOnline: Boolean = true,
         private val artifacts: Set<String> = emptySet(),
         override var sessionIds: Set<String> = emptySet(),
-        private val throwOnProbe: Boolean = false,
-        override var sessionsPending: Boolean = false,
+        private val answers: Boolean = true,
+        private val answersAfterMs: Long = 0L,
+        override var isConnecting: Boolean = false,
+        override var sessionsPending: Boolean = isConnecting,
     ) : YuyuLinkHostHandle {
         var reads = 0
+            private set
+
+        /** How often it was asked for an artifact. */
+        var asked = 0
             private set
 
         override fun readSessions() {
@@ -38,7 +44,19 @@ class YuyuLinkResolverTest {
         /** Gets through to the phone, with its session list still to come. */
         fun connect() {
             isOnline = true
+            isConnecting = false
             sessionsPending = true
+        }
+
+        fun drop() {
+            isOnline = false
+            isConnecting = true
+        }
+
+        fun giveUp() {
+            isOnline = false
+            isConnecting = false
+            sessionsPending = false
         }
 
         /** Its session list reaches the phone. */
@@ -48,19 +66,34 @@ class YuyuLinkResolverTest {
         }
 
         override suspend fun hasArtifact(artifactId: String): Boolean {
-            if (throwOnProbe) throw IllegalStateException("network timeout")
+            asked += 1
+            delay(answersAfterMs)
+            check(answers && isOnline) { "network timeout" }
             return artifactId in artifacts
         }
     }
 
-    private fun connecting(id: String, name: String) =
-        FakeHost(id, name, isOnline = false, sessionsPending = true)
+    private fun connecting(id: String, name: String, vararg artifacts: String) =
+        FakeHost(id, name, isOnline = false, isConnecting = true, artifacts = artifacts.toSet())
 
-    /** What a tap on [uri] comes to: the wait for the computers, then where it leads. */
-    private suspend fun open(uri: String, vararg hosts: FakeHost): YuyuLinkResolution {
+    /** What a tap on [uri] comes to, on the page of computer [on] if any: the wait, then where it leads. */
+    private suspend fun open(uri: String, vararg hosts: FakeHost, on: String? = null): YuyuLinkResolution {
         awaitLinkHosts(YuyuLink.parse(uri), { hosts.toList() })
-        return resolveYuyuLink(uri, hosts.toList())
+        return resolveYuyuLink(uri, { hosts.toList() }, preferredHostId = on)
     }
+
+    private suspend fun resolveYuyuLink(
+        rawUri: String,
+        hosts: List<YuyuLinkHostHandle>,
+        preferredHostId: String? = null,
+        hostFilter: String? = null,
+    ): YuyuLinkResolution = resolveYuyuLink(rawUri, { hosts }, preferredHostId, hostFilter)
+
+    private val art = "art_01M8YG41KWYR99RSENN8EMKZHW"
+    private val artLink = "kettu://artifact/$art"
+    private val providerLink = "kettu://provider/import?preset=deepseek"
+
+    private fun artifact(hostId: String) = YuyuLinkResolution.OpenRoute(AppRoute.Artifact(hostId, art))
 
     private fun session(hostId: String, sessionId: String) =
         YuyuLinkResolution.OpenRoute(AppRoute.Session(SessionRef(hostId, sessionId)))
@@ -371,5 +404,152 @@ class YuyuLinkResolverTest {
             "Session not found. Its computer is not paired on this device." to null,
             words(open("kettu://session/other/sess_new", studio)),
         )
+    }
+
+    @Test
+    fun `an artifact link waits for a computer that is still connecting`() = runTest {
+        val studio = connecting("studio", "Studio", art)
+        launch {
+            delay(4_000L)
+            studio.connect()
+        }
+
+        assertEquals(artifact("studio"), open(artLink, studio))
+    }
+
+    @Test
+    fun `an artifact link asks the computers that connect later as well`() = runTest {
+        val laptop = FakeHost("laptop", "Laptop")
+        val studio = connecting("studio", "Studio", art)
+        launch {
+            delay(4_000L)
+            studio.connect()
+        }
+
+        assertEquals(artifact("studio"), open(artLink, laptop, studio))
+        assertEquals(1, laptop.asked)
+    }
+
+    @Test
+    fun `an artifact link on a page of a computer waits for that computer alone`() = runTest {
+        val laptop = FakeHost("laptop", "Laptop", artifacts = setOf(art))
+        val studio = connecting("studio", "Studio", art)
+        launch {
+            delay(4_000L)
+            studio.connect()
+        }
+
+        assertEquals(artifact("studio"), open(artLink, laptop, studio, on = "studio"))
+        assertEquals(0, laptop.asked)
+    }
+
+    @Test
+    fun `an artifact on a connected computer opens without a wait for the others`() = runTest {
+        val laptop = FakeHost("laptop", "Laptop", artifacts = setOf(art))
+        val studio = connecting("studio", "Studio")
+        val hosts = { listOf(studio, laptop) }
+        var notices = 0
+
+        assertEquals(artifact("laptop"), resolveYuyuLink(artLink, hosts) { notices += 1 })
+        assertEquals(0L, currentTime)
+        assertEquals(0, notices)
+
+        resolveYuyuLink("kettu://artifact/art_gone", hosts) { notices += 1 }
+        assertEquals(1, notices)
+    }
+
+    @Test
+    fun `a computer that is still connecting is neither offline nor without the artifact`() = runTest {
+        val laptop = FakeHost("laptop", "Laptop")
+        val studio = connecting("studio", "Studio")
+        val notYet = "Can't open this artifact yet. %@ hasn't answered."
+
+        assertEquals(notYet to "Studio", words(open(artLink, studio)))
+        assertEquals(notYet to "Studio", words(open(artLink, laptop, studio)))
+        assertEquals(notYet to "Studio", words(open(artLink, laptop, studio, on = "studio")))
+
+        val none = open(artLink, connecting("mini", "Mini"), studio)
+        assertEquals("Can't open this artifact yet. Some computers haven't answered." to null, words(none))
+        assertTrue((none as YuyuLinkResolution.Notice).canRetry)
+    }
+
+    @Test
+    fun `a computer that does not answer is not said to be without the artifact`() = runTest {
+        val studio = FakeHost("studio", "Studio", artifacts = setOf(art), answers = false)
+
+        assertEquals("Can't open this artifact yet. %@ hasn't answered." to "Studio", words(open(artLink, studio)))
+        assertEquals(1, studio.asked)
+    }
+
+    @Test
+    fun `a computer that drops while it is asked is asked again once it is back`() = runTest {
+        val studio = FakeHost("studio", "Studio", artifacts = setOf(art), answersAfterMs = 1_000L)
+        launch {
+            delay(500L)
+            studio.drop()
+            delay(3_500L)
+            studio.connect()
+        }
+
+        assertEquals(artifact("studio"), open(artLink, studio))
+        assertEquals(2, studio.asked)
+    }
+
+    @Test
+    fun `a computer that connects while another is asked is asked as well`() = runTest {
+        val laptop = FakeHost("laptop", "Laptop", answersAfterMs = 1_000L)
+        val studio = connecting("studio", "Studio", art)
+        launch {
+            delay(500L)
+            studio.connect()
+        }
+
+        assertEquals(artifact("studio"), open(artLink, laptop, studio))
+        assertEquals(1, laptop.asked)
+    }
+
+    @Test
+    fun `an artifact link waits only for as long as a computer may still connect`() = runTest {
+        val offline = "All computers are offline. Connect a computer to open this artifact." to null
+        val studio = connecting("studio", "Studio")
+        launch {
+            delay(4_000L)
+            studio.giveUp()
+        }
+        assertEquals(offline, words(open(artLink, studio)))
+        assertEquals(4_000L, currentTime)
+
+        // An app that has only just come back has not started to connect yet.
+        assertEquals(offline, words(open(artLink, studio)))
+        assertEquals(6_500L, currentTime)
+
+        // On a page of the computer the user can see that it is offline.
+        assertEquals(
+            "%@ is offline. Connect to open this artifact." to "Studio",
+            words(open(artLink, studio, on = "studio")),
+        )
+        assertEquals(6_500L, currentTime)
+    }
+
+    @Test
+    fun `a provider link waits for a computer that is still connecting`() = runTest {
+        val studio = connecting("studio", "Studio")
+        val none = open(providerLink, studio)
+        assertEquals("Can't import this provider yet. %@ is still connecting." to "Studio", words(none))
+        assertTrue((none as YuyuLinkResolution.Notice).canRetry)
+
+        launch {
+            delay(4_000L)
+            studio.connect()
+        }
+        assertEquals("studio", (open(providerLink, studio) as YuyuLinkResolution.OpenProviderImport).hostId)
+    }
+
+    @Test
+    fun `a link that leads nowhere says so at once`() = runTest {
+        val studio = connecting("studio", "Studio")
+        assertEquals("Unsupported Kettu link." to null, words(open("kettu://unknown/path", studio)))
+        assertEquals("Invalid artifact link." to null, words(open("kettu://artifact/", studio)))
+        assertEquals(0L, currentTime)
     }
 }
