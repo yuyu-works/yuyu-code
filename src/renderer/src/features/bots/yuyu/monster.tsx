@@ -53,9 +53,9 @@ function Mark({ state }: { state: FigureState }) {
 }
 
 /**
- * A preset's figure in its set, filling the tile. Under 20 px it stays still; up to 30 px a plush
- * blob is drawn without its props. `mood` is a face for a moment; the hover lift, the reactions
- * and the state's loop each move a layer of their own.
+ * A preset's figure in its set. Under 20 px it stays still; up to 30 px a plush blob is drawn
+ * without its props and a geometric monster nearly fills the tile. `mood` is a face for a moment;
+ * the hover lift, the reactions and the state's loop each move a layer of their own.
  */
 export const BotFigure = memo(function BotFigure({
   preset,
@@ -76,6 +76,7 @@ export const BotFigure = memo(function BotFigure({
   quiet: boolean
   ref?: Ref<HTMLSpanElement>
 }) {
+  const compact = size <= 30
   return (
     <span
       ref={ref}
@@ -90,9 +91,9 @@ export const BotFigure = memo(function BotFigure({
       <span className="ym-part ym-hv">
         <span className="ym-part ym-rx">
           {set === 'blob' ? (
-            <BlobFigure preset={preset} state={state} mood={mood} compact={size <= 30} />
+            <BlobFigure preset={preset} state={state} mood={mood} compact={compact} />
           ) : (
-            <GeoFigure preset={preset} state={state} mood={mood} />
+            <GeoFigure preset={preset} state={state} mood={mood} compact={compact} />
           )}
         </span>
       </span>

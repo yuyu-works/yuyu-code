@@ -34,8 +34,12 @@ export interface View {
   s: number
 }
 
-/** The whole grid, which every figure fills. */
-export const SQUARE: View = { x: 0, y: 0, s: 512 }
+/** The grid drawn `k` times its size about its middle, leaving room all round the figure. */
+export const zoomed = (k: number): View => ({
+  x: f((-256 * (1 - k)) / k),
+  y: f((-262 * (1 - k)) / k),
+  s: f(512 / k),
+})
 
 export const viewBox = (v: View) => `${v.x} ${v.y} ${v.s} ${v.s}`
 

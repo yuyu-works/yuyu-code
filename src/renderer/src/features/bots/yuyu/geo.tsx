@@ -1,6 +1,7 @@
 // The geometric monsters: the twelve flat figures with a face for every state and a light patch of
-// their own, nothing more. The corner mark says what the Bot is doing. Every part that moves is a
-// layer of its own, so CSS moves it on the compositor.
+// their own, nothing more, drawn a little inside the tile with a calm face. The corner mark says
+// what the Bot is doing. Every part that moves is a layer of its own, so CSS moves it on the
+// compositor.
 import { useId, type CSSProperties } from 'react'
 import type { BotAvatarPreset } from '@shared/bots'
 import monsters from './monsters.json'
@@ -12,9 +13,9 @@ import {
   INK,
   PAPER,
   span,
-  SQUARE,
   tint,
   viewBox,
+  zoomed,
   type FigureMood,
   type FigureState,
   type Pose,
@@ -27,7 +28,13 @@ type Eye = Monster['eyes'][number]
 
 const MOOD_POSE: Record<FigureMood, Pose> = { surprised: 'needs', happy: 'done', dizzy: 'idle' }
 
+/** Eyes at three quarters of the monster's own, and the mouth smaller still. */
+const EYE = 0.76
+const MOUTH = 0.62
+
 const center = ([x, y, w, h]: readonly number[]) => ({ x: x + w / 2, y: y + h / 2, w, h })
+const around = (x: number, y: number, k: number) =>
+  `translate(${f(x)} ${f(y)}) scale(${k}) translate(${f(-x)} ${f(-y)})`
 
 /* ---------- Face ---------- */
 
@@ -54,7 +61,7 @@ function Mouth({ preset, face, dizzy }: { preset: BotAvatarPreset; face: Pose; d
     return <path d={d} stroke={INK} strokeWidth={12} strokeLinecap="round" fill="none" />
   }
   return (
-    <g transform={`translate(${f(x)} ${f(y)}) scale(0.62) translate(${f(-x)} ${f(-y)})`}>
+    <g transform={around(x, y, MOUTH)}>
       <path d={m.mouth} fill={INK} />
       {'tooth' in m && <path d={m.tooth} fill={PAPER} />}
     </g>
@@ -63,7 +70,8 @@ function Mouth({ preset, face, dizzy }: { preset: BotAvatarPreset; face: Pose; d
 
 /** A shut eye: a lid when paused, a smile when done. */
 function ShutEye({ eye, happy, view }: { eye: Eye; happy: boolean; view: View }) {
-  const { x, y, radius: r } = eye
+  const { x, y } = eye
+  const r = eye.radius * EYE
   const bend = happy ? -r : r
   const end = y - 0.15 * bend
   const d = `M${f(x - r * 0.66)} ${f(end)}Q${x} ${f(y + 0.6 * bend)} ${f(x + r * 0.66)} ${f(end)}`
@@ -72,7 +80,7 @@ function ShutEye({ eye, happy, view }: { eye: Eye; happy: boolean; view: View })
       <path
         d={d}
         stroke={INK}
-        strokeWidth={f(Math.max(13, r * 0.2))}
+        strokeWidth={f(Math.max(13, eye.radius * 0.2))}
         strokeLinecap="round"
         fill="none"
       />
@@ -90,14 +98,16 @@ function DizzyEye({ eye, view }: { eye: Eye; view: View }) {
   }
   return (
     <svg className="ym-part" viewBox={viewBox(view)}>
-      <path d={eye.white} fill={PAPER} />
-      <path
-        d={d}
-        stroke={INK}
-        strokeWidth={f(Math.max(9, r * 0.13))}
-        strokeLinecap="round"
-        fill="none"
-      />
+      <g transform={around(x, y, EYE)}>
+        <path d={eye.white} fill={PAPER} />
+        <path
+          d={d}
+          stroke={INK}
+          strokeWidth={f(Math.max(9, r * 0.13))}
+          strokeLinecap="round"
+          fill="none"
+        />
+      </g>
     </svg>
   )
 }
@@ -130,7 +140,7 @@ function OpenEye({
     dy = (y - p.y) * 0.9
   }
   const pr = p.w / 2
-  const lidY = y - r + 2 * r * 0.36
+  const lidY = y - 0.28 * r * EYE
   const box = viewBox(view)
   return (
     <span
@@ -142,16 +152,19 @@ function OpenEye({
     >
       <svg className="ym-defs" aria-hidden>
         <clipPath id={clip} clipPathUnits="objectBoundingBox">
-          <path d={eye.white} transform={`scale(${1 / view.s}) translate(${-view.x} ${-view.y})`} />
+          <path
+            d={eye.white}
+            transform={`scale(${1 / view.s}) translate(${-view.x} ${-view.y}) ${around(x, y, EYE)}`}
+          />
         </clipPath>
       </svg>
       <span className="ym-part ym-white" style={{ clipPath: `url(#${clip})` }}>
         <span
           className="ym-part ym-pupil"
-          style={{ '--pr': span(view, r * 0.28) } as CSSProperties}
+          style={{ '--pr': span(view, r * 0.28 * EYE) } as CSSProperties}
         >
           <svg viewBox={box}>
-            <g transform={`translate(${f(dx)} ${f(dy)})`}>
+            <g transform={`${around(x, y, EYE)} translate(${f(dx)} ${f(dy)})`}>
               <path d={eye.pupil} fill={INK} />
               <circle
                 cx={f(p.x - pr * 0.36)}
@@ -236,8 +249,8 @@ function Extras({ rig }: { rig: GeoRig }) {
   if (rig.extras === 'cheeks') {
     return (
       <>
-        <ellipse cx={110} cy={298} rx={30} ry={19} fill={BLUSH} opacity={0.7} />
-        <ellipse cx={406} cy={298} rx={30} ry={19} fill={BLUSH} opacity={0.7} />
+        <ellipse cx={110} cy={298} rx={30} ry={19} fill={BLUSH} opacity={0.45} />
+        <ellipse cx={406} cy={298} rx={30} ry={19} fill={BLUSH} opacity={0.45} />
       </>
     )
   }
@@ -246,17 +259,22 @@ function Extras({ rig }: { rig: GeoRig }) {
 
 /* ---------- The figure ---------- */
 
-/** One geometric monster, filling the tile. `mood` puts on a face for a moment. */
+/**
+ * One geometric monster, a little inside the tile, nearly filling it when `compact`. `mood` puts
+ * on a face for a moment.
+ */
 export function GeoFigure({
   preset,
   state,
   mood,
+  compact,
 }: {
   preset: BotAvatarPreset
   state: FigureState
   mood: FigureMood | null
+  compact: boolean
 }) {
-  const view = SQUARE
+  const view = zoomed(compact ? 0.98 : 0.9)
   const m = monsters[preset]
   const rig = GEO_RIG[preset]
   const face: Pose = mood ? MOOD_POSE[mood] : state === 'unread' ? 'done' : state
