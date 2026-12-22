@@ -2413,6 +2413,12 @@ public struct BotHandoffEntry: Codable, Hashable, Sendable {
   public var title: String?
   public var endedAt: Double?
   public var routingReason: String?
+  public var targetHostId: String?
+  public var targetHostName: String?
+  public var projectPath: String?
+  public var projectName: String?
+  /// Explicit boolean per `#620` so JSON `entry.update` patches can clear `workspace: true` with `false`.
+  public var workspace: Bool?
   public var reassignedTo: BotReassignRef?
   public var reassignedFrom: BotReassignRef?
   public var deliverables: [BotDeliverable]?
@@ -2423,7 +2429,9 @@ public struct BotHandoffEntry: Codable, Hashable, Sendable {
     id: String, handoffId: String? = nil, botId: String, botName: String, botHandle: String,
     botSessionId: String? = nil, prompt: String = "", status: Status = .sent, summary: String? = nil,
     dispatches: [BotHandoffDispatchRef]? = nil, fromBot: Bool? = nil, title: String? = nil,
-    endedAt: Double? = nil, routingReason: String? = nil, reassignedTo: BotReassignRef? = nil,
+    endedAt: Double? = nil, routingReason: String? = nil, targetHostId: String? = nil,
+    targetHostName: String? = nil, projectPath: String? = nil, projectName: String? = nil,
+    workspace: Bool? = nil, reassignedTo: BotReassignRef? = nil,
     reassignedFrom: BotReassignRef? = nil, deliverables: [BotDeliverable]? = nil,
     error: String? = nil, after: String? = nil
   ) {
@@ -2441,6 +2449,11 @@ public struct BotHandoffEntry: Codable, Hashable, Sendable {
     self.title = title
     self.endedAt = endedAt
     self.routingReason = routingReason
+    self.targetHostId = targetHostId
+    self.targetHostName = targetHostName
+    self.projectPath = projectPath
+    self.projectName = projectName
+    self.workspace = workspace
     self.reassignedTo = reassignedTo
     self.reassignedFrom = reassignedFrom
     self.deliverables = deliverables
@@ -2464,6 +2477,11 @@ public struct BotHandoffEntry: Codable, Hashable, Sendable {
     title = try c.decodeIfPresent(String.self, forKey: .title)
     endedAt = try c.decodeIfPresent(Double.self, forKey: .endedAt)
     routingReason = try c.decodeIfPresent(String.self, forKey: .routingReason)
+    targetHostId = try c.decodeIfPresent(String.self, forKey: .targetHostId)
+    targetHostName = try c.decodeIfPresent(String.self, forKey: .targetHostName)
+    projectPath = try c.decodeIfPresent(String.self, forKey: .projectPath)
+    projectName = try c.decodeIfPresent(String.self, forKey: .projectName)
+    workspace = try c.decodeIfPresent(Bool.self, forKey: .workspace)
     reassignedTo = try? c.decodeIfPresent(BotReassignRef.self, forKey: .reassignedTo)
     reassignedFrom = try? c.decodeIfPresent(BotReassignRef.self, forKey: .reassignedFrom)
     deliverables = BotDeliverable.decodeLenientArray(from: c, forKey: .deliverables)

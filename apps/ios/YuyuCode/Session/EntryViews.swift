@@ -141,7 +141,7 @@ struct ConversationItemView: View, Equatable {
       BotEventLine(entry: entry)
     case .botDelivery(let entry):
       if model.host.supportsPersonalAgent, entry.deliverables?.isEmpty == false {
-        if entry.delivery.empty {
+        if entry.delivery.empty == true {
           BotDeliverableCard(delivery: entry, model: model)
         } else {
           VStack(alignment: .leading, spacing: 8) {

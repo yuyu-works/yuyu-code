@@ -807,7 +807,10 @@ struct BotChatView: View {
     let headerCtx = makeHeaderContext(bot: bot)
     let isPersonal = host.isPersonalBot(bot.id)
     let routableHelpers =
-      isPersonal ? PersonalAgentHelpers.reassignCandidates(from: host.bots, originatingBotId: bot.id) : []
+      isPersonal
+      ? PersonalAgentHelpers.reassignCandidates(from: host.bots, originatingBotId: bot.id)
+        .filter { PersonalAgentHelpers.effectiveAcceptAutoRoute(for: $0) }
+      : []
     let channels = BotDisplay.activeChannels(for: bot, allChannels: host.botChannels)
     let suggestions: [(icon: ImageResource, text: String)] =
       if isPersonal {
@@ -882,31 +885,37 @@ struct BotChatView: View {
               Text("Can hand off to", tableName: "Yuyu")
                 .font(Typography.scaled(11.5, .medium, relativeTo: .caption2))
                 .foregroundStyle(Palette.ink3)
-              ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                  ForEach(routableHelpers.prefix(6)) { helper in
-                    HStack(spacing: 5) {
-                      BotAvatarView(
-                        avatar: helper.avatar,
-                        size: 18,
-                        host: host,
-                        botId: helper.id,
-                        fallbackName: helper.name,
-                        ground: Palette.subtle,
-                        showStatusDot: false
-                      )
-                      Text(verbatim: helper.name)
-                        .font(Typography.scaled(12, .medium, relativeTo: .caption))
-                        .foregroundStyle(Palette.ink2)
-                        .lineLimit(1)
-                    }
-                    .padding(.leading, 4)
-                    .padding(.trailing, 9)
-                    .padding(.vertical, 4)
-                    .background(Palette.subtle, in: Capsule())
+              let helperChips = HStack(spacing: 6) {
+                ForEach(routableHelpers.prefix(6)) { helper in
+                  HStack(spacing: 5) {
+                    BotAvatarView(
+                      avatar: helper.avatar,
+                      size: 18,
+                      host: host,
+                      botId: helper.id,
+                      fallbackName: helper.name,
+                      ground: Palette.subtle,
+                      showStatusDot: false
+                    )
+                    Text(verbatim: helper.name)
+                      .font(Typography.scaled(12, .medium, relativeTo: .caption))
+                      .foregroundStyle(Palette.ink2)
+                      .lineLimit(1)
                   }
+                  .padding(.leading, 4)
+                  .padding(.trailing, 9)
+                  .padding(.vertical, 4)
+                  .background(Palette.subtle, in: Capsule())
                 }
-                .padding(.horizontal, 24)
+              }
+              if routableHelpers.count <= 3 {
+                helperChips
+                  .padding(.horizontal, 24)
+              } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                  helperChips
+                    .padding(.horizontal, 24)
+                }
               }
             }
             .padding(.top, 12)

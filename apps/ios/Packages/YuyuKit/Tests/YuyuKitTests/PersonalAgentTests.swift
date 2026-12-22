@@ -601,4 +601,134 @@ struct PersonalAgentTests {
     )
     #expect(liveLegacy.hasBots == false)
   }
+
+  @Test func artifactReadProxyEncodesHostIdNullForLocalDeliverablesAndOmitsScopeOnLegacyOpens() async throws {
+    actor Recorder {
+      var calls: [(method: String, params: JSONValue)] = []
+      func record(_ method: String, _ params: JSONValue) {
+        calls.append((method, params))
+      }
+    }
+    struct StubChannel: HostChannel {
+      let recorder: Recorder
+      func messages() -> AsyncStream<ChannelMessage> {
+        AsyncStream { $0.finish() }
+      }
+      func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+        await recorder.record(method, params)
+        switch method {
+        case "artifacts.read":
+          return ["title": "Doc", "version": 1, "html": "<p>hi</p>"]
+        case "artifacts.file":
+          return ["bytes": .bytes(Data("hi".utf8))]
+        case "artifacts.versions":
+          return .array([])
+        case "artifacts.export":
+          return ["title": "Doc", "files": [["path": "doc.docx", "bytes": .bytes(Data("ok".utf8))]]]
+        default:
+          return .null
+        }
+      }
+    }
+
+    let recorder = Recorder()
+    let client = HostClient(channel: StubChannel(recorder: recorder))
+
+    // Regular open (no deliverable scope): omits hostId and sessionId for older hosts.
+    _ = try await client.readArtifact("art_1", version: 1)
+    // Local deliverable: sends explicit hostId = null + sessionId.
+    _ = try await client.readArtifact("art_1", version: 1, hostId: nil, sessionId: "s-parent")
+    _ = try await client.artifactFile("art_1", version: 1, path: "document.md", hostId: nil, sessionId: "s-parent")
+    _ = try await client.artifactVersions("art_1", hostId: nil, sessionId: "s-parent")
+    _ = try await client.exportArtifact("art_1", version: 1, format: "docx", hostId: nil, sessionId: "s-parent")
+    // Remote deliverable: sends explicit remote hostId + sessionId.
+    _ = try await client.readArtifact("art_2", version: 2, hostId: "h-office", sessionId: "s-parent")
+
+    let calls = await recorder.calls
+    #expect(calls.count == 6)
+
+    // 0: regular open has no hostId / sessionId keys at all.
+    #expect(calls[0].params.objectValue?["hostId"] == nil)
+    #expect(calls[0].params.objectValue?["sessionId"] == nil)
+
+    // 1..4: local deliverable sends hostId = .null and sessionId = "s-parent".
+    for idx in 1...4 {
+      #expect(calls[idx].params.objectValue?["hostId"] == .null)
+      #expect(calls[idx].params.objectValue?["sessionId"] == .string("s-parent"))
+    }
+
+    // 5: remote deliverable sends hostId = "h-office" and sessionId = "s-parent".
+    #expect(calls[5].params.objectValue?["hostId"] == .string("h-office"))
+    #expect(calls[5].params.objectValue?["sessionId"] == .string("s-parent"))
+  }
+
+  @Test func handoffEntryWorkspaceBooleanReassignUndoAndRoutingDefaultsMatchProtocol620() throws {
+    // Explicit `workspace: false` clears workspace flag and preserves location + reassignedTo.
+    let handoffJSON = #"""
+      {
+        "id": "e-ho-1",
+        "kind": "bot_handoff",
+        "handoffId": "ho-1",
+        "botId": "bot-writer",
+        "botName": "Writer",
+        "botHandle": "writer",
+        "prompt": "Weekly report",
+        "title": "Weekly report",
+        "status": "completed",
+        "targetHostId": "h-office",
+        "targetHostName": "Office Mac",
+        "projectPath": "/Users/me/reports",
+        "projectName": "reports",
+        "workspace": false,
+        "reassignedTo": { "kind": "bot", "botId": "bot-analyst", "handoffId": "ho-2", "at": 1700000100 }
+      }
+      """#
+    let entry1 = ThreadEntry(json: try #require(try JSONValue(parsing: Data(handoffJSON.utf8)).objectValue))
+    guard case .botHandoff(let ho1) = entry1 else {
+      Issue.record("expected .botHandoff")
+      return
+    }
+    #expect(ho1.handoffId == "ho-1")
+    #expect(ho1.workspace == false)
+    #expect(ho1.targetHostId == "h-office")
+    #expect(ho1.targetHostName == "Office Mac")
+    #expect(ho1.projectName == "reports")
+    #expect(ho1.reassignedTo?.handoffId == "ho-2")
+
+    // Reassign + Undo: same Bot & title (`ho-1` superseded, `ho-3` restored) must match strictly by handoffId.
+    let resultForHo3 = ThreadEntry.user(
+      UserEntry(
+        id: "e-res-3",
+        content: [.text("Done")],
+        from: FromSession(
+          sessionId: "s-main",
+          title: nil,
+          handoff: FromHandoff(
+            id: "ho-3", botId: "bot-writer", name: "Writer", title: "Weekly report", status: .completed,
+            deliverables: [.artifact(artifactId: "art_3", version: 1, title: "Report", artifactType: .document, hostId: nil, projectPath: "/p")]
+          )
+        )
+      )
+    )
+    #expect(PersonalAgentHelpers.deliverableEntryId(forRequestId: nil, handoffId: "ho-3", in: [entry1, resultForHo3]) == "e-res-3")
+    #expect(PersonalAgentHelpers.deliverableEntryId(forRequestId: nil, handoffId: "ho-1", in: [entry1, resultForHo3]) == "e-ho-1")
+    #expect(PersonalAgentHelpers.deliverableEntryId(forRequestId: nil, handoffId: "e-ho-1", in: [entry1, resultForHo3]) == nil)
+
+    // Private Bots default acceptAutoRoute = false; non-private default true.
+    let privateBot = BotView(id: "bot-priv", name: "Priv", handle: "priv", collab: BotCollab(isPrivate: true))
+    let openBot = BotView(id: "bot-open", name: "Open", handle: "open")
+    #expect(PersonalAgentHelpers.effectiveAcceptAutoRoute(for: privateBot) == false)
+    #expect(PersonalAgentHelpers.effectiveAcceptAutoRoute(for: openBot) == true)
+
+    // Normalize qualified desktop paths cleanly.
+    #expect(PersonalAgentHelpers.normalizeProjectPath("kettu-host:h-office:/Users/me/work") == "/Users/me/work")
+    #expect(PersonalAgentHelpers.normalizeProjectPath("/Users/me/work") == "/Users/me/work")
+
+    // BotReassignParams.prompt & BotReassignResult.originalPromptUnavailable.
+    let params = BotReassignParams(handoffId: "ho-ended", target: .bot(botId: "bot-b"), prompt: "Recovered instructions")
+    #expect(params.json["prompt"]?.stringValue == "Recovered instructions")
+    let resJSON = #"{"previousHandoffId":"ho-ended","originalPromptUnavailable":true,"rememberedMemoryId":null}"#
+    let res = try JSONDecoder().decode(BotReassignResult.self, from: Data(resJSON.utf8))
+    #expect(res.originalPromptUnavailable == true)
+  }
 }

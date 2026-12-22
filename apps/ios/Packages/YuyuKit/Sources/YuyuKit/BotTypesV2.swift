@@ -734,13 +734,21 @@ public struct BotHandoffView: Codable, Hashable, Sendable, Identifiable {
   public var reassignedTo: BotReassignRef?
   public var reassignedFrom: BotReassignRef?
   public var deliverables: [BotDeliverable]?
+  public var routingReason: String?
+  public var targetHostId: String?
+  public var targetHostName: String?
+  public var projectPath: String?
+  public var projectName: String?
+  public var workspace: Bool?
 
   public init(
     id: String, fromBotId: String? = nil, toBotId: String, fromSessionId: String = "",
     title: String = "", chain: [String] = [], status: BotHandoffStatus = .running,
     createdAt: Double = 0, endedAt: Double? = nil, summary: String? = nil, error: String? = nil,
     reassignedTo: BotReassignRef? = nil, reassignedFrom: BotReassignRef? = nil,
-    deliverables: [BotDeliverable]? = nil
+    deliverables: [BotDeliverable]? = nil, routingReason: String? = nil,
+    targetHostId: String? = nil, targetHostName: String? = nil,
+    projectPath: String? = nil, projectName: String? = nil, workspace: Bool? = nil
   ) {
     self.id = id
     self.fromBotId = fromBotId
@@ -756,6 +764,12 @@ public struct BotHandoffView: Codable, Hashable, Sendable, Identifiable {
     self.reassignedTo = reassignedTo
     self.reassignedFrom = reassignedFrom
     self.deliverables = deliverables
+    self.routingReason = routingReason
+    self.targetHostId = targetHostId
+    self.targetHostName = targetHostName
+    self.projectPath = projectPath
+    self.projectName = projectName
+    self.workspace = workspace
   }
 
   public init(from decoder: any Decoder) throws {
@@ -774,6 +788,12 @@ public struct BotHandoffView: Codable, Hashable, Sendable, Identifiable {
     reassignedTo = try? c.decodeIfPresent(BotReassignRef.self, forKey: .reassignedTo)
     reassignedFrom = try? c.decodeIfPresent(BotReassignRef.self, forKey: .reassignedFrom)
     deliverables = BotDeliverable.decodeLenientArray(from: c, forKey: .deliverables)
+    routingReason = try c.decodeIfPresent(String.self, forKey: .routingReason)
+    targetHostId = try c.decodeIfPresent(String.self, forKey: .targetHostId)
+    targetHostName = try c.decodeIfPresent(String.self, forKey: .targetHostName)
+    projectPath = try c.decodeIfPresent(String.self, forKey: .projectPath)
+    projectName = try c.decodeIfPresent(String.self, forKey: .projectName)
+    workspace = try c.decodeIfPresent(Bool.self, forKey: .workspace)
   }
 }
 
@@ -1658,12 +1678,13 @@ public struct BotHandoffDispatchRef: Codable, Hashable, Sendable {
   public var status: BotRequestStatus
   public var sessionId: String?
   public var targetHostId: String?
+  public var targetHostName: String?
   public var projectPath: String
   public var projectName: String
 
   public init(
     requestId: String, title: String, status: BotRequestStatus,
-    sessionId: String? = nil, targetHostId: String? = nil,
+    sessionId: String? = nil, targetHostId: String? = nil, targetHostName: String? = nil,
     projectPath: String = "", projectName: String = ""
   ) {
     self.requestId = requestId
@@ -1671,8 +1692,21 @@ public struct BotHandoffDispatchRef: Codable, Hashable, Sendable {
     self.status = status
     self.sessionId = sessionId
     self.targetHostId = targetHostId
+    self.targetHostName = targetHostName
     self.projectPath = projectPath
     self.projectName = projectName
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    requestId = try c.decode(String.self, forKey: .requestId)
+    title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+    status = try c.decodeIfPresent(BotRequestStatus.self, forKey: .status) ?? .queued
+    sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId)
+    targetHostId = try c.decodeIfPresent(String.self, forKey: .targetHostId)
+    targetHostName = try c.decodeIfPresent(String.self, forKey: .targetHostName)
+    projectPath = try c.decodeIfPresent(String.self, forKey: .projectPath) ?? ""
+    projectName = try c.decodeIfPresent(String.self, forKey: .projectName) ?? ""
   }
 }
 

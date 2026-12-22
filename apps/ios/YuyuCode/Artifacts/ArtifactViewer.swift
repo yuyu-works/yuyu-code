@@ -8,7 +8,7 @@ import WebKit
 @Observable
 final class ArtifactViewerModel {
   enum Failure: Equatable {
-    case notFound, failed(String)
+    case notFound, sourceOffline(String?), failed(String)
   }
 
   struct Shown: Equatable {
@@ -310,6 +310,8 @@ final class ArtifactViewerModel {
       announced = max(announced, picked == nil ? content.version : 0)
       layOut()
       failure = nil
+    } catch let error as HostRequestError where error.code == "host_offline" {
+      failure = .sourceOffline(error.message.isEmpty ? nil : error.message)
     } catch let error as HostRequestError where error.code == "not_found" {
       failure = .notFound
     } catch {
@@ -797,16 +799,52 @@ struct ArtifactViewer: View {
 
   @ViewBuilder private func surface(safe: EdgeInsets) -> some View {
     if let failure = model.failure {
-      ContentUnavailableView {
-        Label("Could not open this artifact", image: .alert)
-      } description: {
-        switch failure {
-        case .notFound: Text("It is no longer on the host.")
-        case .failed(let message): Text(message)
-        }
-      } actions: {
-        Button("Retry") { Task { await model.retry() } }
+      switch failure {
+      case .sourceOffline:
+        ContentUnavailableView {
+          VStack(spacing: 8) {
+            Image(icon: .wifiOff)
+              .font(Typography.icon(28, .medium))
+              .foregroundStyle(Palette.warning)
+              .accessibilityHidden(true)
+            Text("Source computer offline", tableName: "Yuyu")
+          }
+        } description: {
+          VStack(spacing: 4) {
+            if !model.title.isEmpty {
+              if let ver = model.deliverable?.version {
+                Text(verbatim: "\(model.title) · v\(ver)")
+                  .font(Typography.scaled(14, .semibold, relativeTo: .callout))
+                  .foregroundStyle(Palette.ink)
+              } else {
+                Text(verbatim: model.title)
+                  .font(Typography.scaled(14, .semibold, relativeTo: .callout))
+                  .foregroundStyle(Palette.ink)
+              }
+            }
+            Text("Source computer is offline. You can open it once it reconnects.", tableName: "Yuyu")
+          }
+        } actions: {
+          Button {
+            Task { await model.retry() }
+          } label: {
+            Text("Try again", tableName: "Yuyu")
+          }
           .buttonStyle(.secondary)
+        }
+      case .notFound, .failed:
+        ContentUnavailableView {
+          Label("Could not open this artifact", image: .alert)
+        } description: {
+          switch failure {
+          case .notFound: Text("It is no longer on the host.")
+          case .failed(let message): Text(message)
+          case .sourceOffline: EmptyView()
+          }
+        } actions: {
+          Button("Retry") { Task { await model.retry() } }
+            .buttonStyle(.secondary)
+        }
       }
     } else if model.gone {
       ContentUnavailableView {
@@ -943,7 +981,7 @@ struct ArtifactViewer: View {
         .frame(maxWidth: 232)
       }
       .buttonStyle(.plain)
-      .disabled(model.summary == nil)
+      .disabled(model.summary == nil && model.versions.isEmpty)
       .accessibilityHint("Shows the version history")
     }
     if let summary = model.summary {
@@ -1043,7 +1081,7 @@ struct ArtifactViewer: View {
         if forwarding {
           ProgressView().controlSize(.small)
         } else {
-          Image(icon: .forward).font(Typography.icon(14, .semibold))
+          Image(icon: .share).font(Typography.icon(14, .semibold))
         }
         Text("Forward", tableName: "Yuyu")
           .lineLimit(1)
@@ -1094,7 +1132,7 @@ struct ArtifactViewer: View {
     } label: {
       HStack(spacing: 6) {
         Image(icon: .edit).font(Typography.icon(13.5, .semibold))
-        Text("Ask assistant to revise", tableName: "Yuyu")
+        Text("Ask to revise", tableName: "Yuyu")
           .lineLimit(1)
       }
       .frame(maxWidth: .infinity)

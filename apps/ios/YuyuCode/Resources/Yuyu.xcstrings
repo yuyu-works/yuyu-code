@@ -5602,6 +5602,28 @@
           }
         }
       }
+    },
+    "Source computer is offline. You can open it once it reconnects.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "来源电脑当前离线，恢复在线后即可打开。"
+          }
+        }
+      }
+    },
+    "Expired": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已过期"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

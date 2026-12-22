@@ -341,10 +341,15 @@ struct BotSettingsView: View {
         } label: {
           HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2.5) {
-              Text(verbatim: bot.name)
-                .font(Typography.scaled(16.5, .semibold, relativeTo: .headline))
-                .foregroundStyle(Palette.ink)
-                .lineLimit(1)
+              HStack(spacing: 6) {
+                Text(verbatim: bot.name)
+                  .font(Typography.scaled(16.5, .semibold, relativeTo: .headline))
+                  .foregroundStyle(Palette.ink)
+                  .lineLimit(1)
+                if host.isPersonalBot(bot.id) {
+                  PersonalAgentBadgePill(compact: true)
+                }
+              }
               Text(
                 verbatim: bot.handle.isEmpty
                   ? String(localized: "on \(host.displayName)")

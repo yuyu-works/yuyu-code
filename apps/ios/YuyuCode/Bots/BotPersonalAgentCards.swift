@@ -197,35 +197,65 @@ struct BotRoutingReceiptCard: View {
   init(handoff entry: BotHandoffEntry, model: SessionModel) {
     self.entryId = entry.id
     self.model = model
-    let status: BotRequestStatus =
-      switch entry.status {
-      case .sent: .running
-      case .completed: .delivered
-      case .failed: .failed
-      }
     let originating = model.session?.bot?.botId ?? model.host.personalBotId ?? ""
+    // Match live handoff strictly by `handoffId`, never by (botId, title), so Reassign + Undo
+    // or recurring same-title handoffs never cross-contaminate status or deliverables.
+    let liveHandoff = entry.handoffId.flatMap { hid in
+      model.host.bot(originating)?.handoffs?.first { $0.id == hid }
+    }
+    let effectiveStatus: BotRequestStatus =
+      if let liveStatus = liveHandoff?.status {
+        switch liveStatus {
+        case .running: .running
+        case .completed: .delivered
+        case .failed: .failed
+        }
+      } else {
+        switch entry.status {
+        case .sent: .running
+        case .completed: .delivered
+        case .failed: .failed
+        }
+      }
+    let firstDispatch = entry.dispatches?.first
+    let resolvedTargetHostId = liveHandoff?.targetHostId ?? entry.targetHostId ?? firstDispatch?.targetHostId
+    let resolvedHostName =
+      liveHandoff?.targetHostName?.nilIfEmpty
+      ?? entry.targetHostName?.nilIfEmpty
+      ?? firstDispatch?.targetHostName?.nilIfEmpty
+      ?? model.host.displayName
+    let resolvedPlace =
+      liveHandoff?.projectName?.nilIfEmpty
+      ?? entry.projectName?.nilIfEmpty
+      ?? firstDispatch?.projectName.nilIfEmpty
+      ?? ""
+    let resolvedWorkspace = (liveHandoff?.workspace ?? entry.workspace) == true
+    let resolvedDeliverables =
+      (liveHandoff?.deliverables?.isEmpty == false ? liveHandoff?.deliverables : nil)
+      ?? entry.deliverables
+      ?? []
     self.jobs = [
       JobPresentation(
         id: entry.id,
-        requestId: entry.dispatches?.first?.requestId,
+        requestId: firstDispatch?.requestId,
         handoffId: entry.handoffId,
         originatingBotId: originating,
         toBotId: entry.botId,
         toBotName: entry.botName.nilIfEmpty ?? model.host.bot(entry.botId)?.name,
         title: entry.title?.nilIfEmpty ?? entry.prompt,
-        hostName: model.host.displayName,
-        targetHostId: nil,
-        place: "",
-        workspace: false,
-        status: status,
-        routingReason: entry.routingReason,
+        hostName: resolvedHostName,
+        targetHostId: resolvedTargetHostId,
+        place: resolvedPlace,
+        workspace: resolvedWorkspace,
+        status: effectiveStatus,
+        routingReason: liveHandoff?.routingReason ?? entry.routingReason,
         sessionId: entry.botSessionId,
-        error: entry.error,
-        reassignedTo: entry.reassignedTo,
+        error: liveHandoff?.error?.nilIfEmpty ?? entry.error?.nilIfEmpty,
+        reassignedTo: liveHandoff?.reassignedTo ?? entry.reassignedTo,
         grantLevel: nil,
         scope: nil,
-        summary: entry.summary?.nilIfEmpty,
-        deliverables: entry.deliverables ?? []
+        summary: liveHandoff?.summary?.nilIfEmpty ?? entry.summary?.nilIfEmpty,
+        deliverables: resolvedDeliverables
       )
     ]
   }
@@ -546,7 +576,7 @@ struct BotRoutingReceiptCard: View {
         sendBackJob = job
       } label: {
         HStack(spacing: 4) {
-          Image(icon: .forward).font(Typography.icon(11.5, .semibold))
+          Image(icon: .share).font(Typography.icon(11.5, .semibold))
           Text("Send back", tableName: "Yuyu")
         }
         .font(Typography.scaled(12.5, .semibold, relativeTo: .caption))
@@ -742,7 +772,14 @@ struct BotRoutingReceiptCard: View {
           bg: Palette.dangerTint,
           dot: Palette.dangerStrong
         )
-      case .cancelled, .expired, .other:
+      case .expired:
+        pill(
+          text: String(localized: "Expired", table: "Yuyu"),
+          ink: Palette.ink3,
+          bg: Palette.subtle,
+          dot: nil
+        )
+      case .cancelled, .other:
         pill(
           text: String(localized: "Cancelled", table: "Yuyu"),
           ink: Palette.ink3,
@@ -1548,7 +1585,6 @@ struct BotDeliverableCard: View {
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
-      .disabled(sourceOffline)
       .accessibilityElement(children: .combine)
 
     case .file(let name, let relativePath, let bytes, _, let hostId):
@@ -1708,7 +1744,7 @@ struct BotDeliverableCard: View {
       sendBackOpen = true
     } label: {
       HStack(spacing: 5) {
-        Image(icon: .forward).font(Typography.icon(13.5))
+        Image(icon: .share).font(Typography.icon(13.5))
         Text("Send back", tableName: "Yuyu").lineLimit(1)
       }
     }

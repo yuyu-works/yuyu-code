@@ -278,7 +278,7 @@
             "path": "/Users/me/Work/reports",
             "name": "reports",
             "missing": false,
-            "lastOpenedAt": .number(now - 120_000),
+            "lastOpenedAt": .double(now - 120_000),
           ]
         ]
       case "artifacts.list":
@@ -295,7 +295,7 @@
             "project": "/Users/me/Work/reports",
             "scratch": false,
             "sessionId": .string(PersonalAgentGallery.chatSessionId),
-            "updatedAt": .number(now - 180_000),
+            "updatedAt": .double(now - 180_000),
           ]
         ]
       case "artifacts.read":
@@ -326,8 +326,8 @@
         return ["bytes": .bytes(Data(markdown.utf8))]
       case "artifacts.versions":
         return [
-          ["version": 2, "createdAt": .number(now - 180_000), "note": "Added Q4 highlights and next steps", "size": 620],
-          ["version": 1, "createdAt": .number(now - 3600_000), "note": "Initial draft", "size": 480],
+          ["version": 2, "createdAt": .double(now - 180_000), "note": "Added Q4 highlights and next steps", "size": 620],
+          ["version": 1, "createdAt": .double(now - 3600_000), "note": "Initial draft", "size": 480],
         ]
       case "artifacts.comments", "artifacts.watch", "artifacts.unwatch":
         return method == "artifacts.comments" ? .array([]) : .null
@@ -357,8 +357,8 @@
             "sessionId": .string(PersonalAgentGallery.chatSessionId),
             "title": "Q4 Client Summary",
             "archived": false,
-            "createdAt": .number(now - 7200_000),
-            "updatedAt": .number(now - 60_000),
+            "createdAt": .double(now - 7200_000),
+            "updatedAt": .double(now - 60_000),
           ],
           [
             "id": .string(PersonalAgentGallery.emptyChatId),
@@ -366,13 +366,13 @@
             "sessionId": .null,
             "title": "",
             "archived": false,
-            "createdAt": .number(now - 10_000),
-            "updatedAt": .number(now - 10_000),
+            "createdAt": .double(now - 10_000),
+            "updatedAt": .double(now - 10_000),
           ],
         ],
-        "createdAt": .number(now - 86_400_000 * 14),
-        "updatedAt": .number(now - 60_000),
-        "lastActivityAt": .number(now - 60_000),
+        "createdAt": .double(now - 86_400_000 * 14),
+        "updatedAt": .double(now - 60_000),
+        "lastActivityAt": .double(now - 60_000),
         "roleMarkdown": "Handle day-to-day requests and route specialized work to the right helper.",
       ]
 
@@ -389,9 +389,9 @@
           "specialties": ["Docs", "Client replies", "Summaries"],
           "examples": ["Draft a client update"],
         ],
-        "createdAt": .number(now - 86_400_000 * 10),
-        "updatedAt": .number(now - 300_000),
-        "lastActivityAt": .number(now - 300_000),
+        "createdAt": .double(now - 86_400_000 * 10),
+        "updatedAt": .double(now - 300_000),
+        "lastActivityAt": .double(now - 300_000),
       ]
 
       let analystBot: JSONValue = [
@@ -408,9 +408,9 @@
           "specialties": ["Spreadsheets", "Metrics", "Finance"],
           "examples": ["Organize quarterly numbers"],
         ],
-        "createdAt": .number(now - 86_400_000 * 5),
-        "updatedAt": .number(now - 180_000),
-        "lastActivityAt": .number(now - 180_000),
+        "createdAt": .double(now - 86_400_000 * 5),
+        "updatedAt": .double(now - 180_000),
+        "lastActivityAt": .double(now - 180_000),
       ]
 
       let reqDone: JSONValue = [
@@ -422,8 +422,8 @@
         "status": "delivered",
         "routingReason": "Matched docs & client summary specialty",
         "level": "write",
-        "createdAt": .number(now - 240_000),
-        "updatedAt": .number(now - 120_000),
+        "createdAt": .double(now - 240_000),
+        "updatedAt": .double(now - 120_000),
       ]
 
       let reqOffline: JSONValue = [
@@ -436,8 +436,8 @@
         "status": "waiting_host",
         "routingReason": "Finance files live on Office Mac",
         "level": "read",
-        "createdAt": .number(now - 90_000),
-        "updatedAt": .number(now - 90_000),
+        "createdAt": .double(now - 90_000),
+        "updatedAt": .double(now - 90_000),
       ]
 
       let sessionSummary: JSONValue = [
@@ -449,8 +449,8 @@
         "status": "ready",
         "attention": "unread",
         "permissionCount": 0,
-        "createdAt": .number(now - 7200_000),
-        "updatedAt": .number(now - 60_000),
+        "createdAt": .double(now - 7200_000),
+        "updatedAt": .double(now - 60_000),
         "origin": "bot_main",
         "bot": [
           "botId": .string(PersonalAgentGallery.assistantBotId),
@@ -487,8 +487,10 @@
         ],
         "config": [],
         "commands": [],
-        "createdAt": .number(now - 7200_000),
-        "updatedAt": .number(now - 60_000),
+        "queue": [],
+        "queuePaused": false,
+        "createdAt": .double(now - 7200_000),
+        "updatedAt": .double(now - 60_000),
       ]
 
       let entries: [JSONValue] = [
@@ -496,7 +498,7 @@
           "id": "e-u1",
           "kind": "user",
           "content": [["type": "text", "text": "Summarize this client thread, draft the Q4 summary, and check the numbers on Office Mac."]],
-          "at": .number(now - 240_000),
+          "at": .double(now - 240_000),
         ],
         [
           "id": "e-receipt-1",

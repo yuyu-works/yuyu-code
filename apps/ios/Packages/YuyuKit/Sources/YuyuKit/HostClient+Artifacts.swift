@@ -30,8 +30,7 @@ extension HostClient {
     return try await artifactCache.content(id: cacheId, version: version) {
       var params: JSONObject = ["id": .string(id)]
       if let version { params["version"] = .int(version) }
-      if let hostId, !hostId.isEmpty { params["hostId"] = .string(hostId) }
-      if let sessionId, !sessionId.isEmpty { params["sessionId"] = .string(sessionId) }
+      Self.appendDeliverableScope(&params, hostId: hostId, sessionId: sessionId)
       return try await self.call("artifacts.read", .object(params))
     }
   }
@@ -47,13 +46,25 @@ extension HostClient {
     let cacheId = Self.artifactCacheKey(id, hostId: hostId, sessionId: sessionId)
     return try await artifactCache.file(id: cacheId, version: version, path: path) {
       var params: JSONObject = ["id": .string(id), "version": .int(version), "path": .string(path)]
-      if let hostId, !hostId.isEmpty { params["hostId"] = .string(hostId) }
-      if let sessionId, !sessionId.isEmpty { params["sessionId"] = .string(sessionId) }
+      Self.appendDeliverableScope(&params, hostId: hostId, sessionId: sessionId)
       let result = try await self.channel.request("artifacts.file", .object(params))
       if let data = result["bytes"]?.bytesValue { return data }
       // A window's port gives base64 where a channel gives a stream.
       if let data = result["bytes"]?.stringValue.flatMap({ Data(base64Encoded: $0) }) { return data }
       throw HostRequestError(code: "failed", message: "The host sent no bytes for \(path)")
+    }
+  }
+
+  private static func appendDeliverableScope(
+    _ params: inout JSONObject, hostId: String?, sessionId: String?
+  ) {
+    if let hostId, !hostId.isEmpty {
+      params["hostId"] = .string(hostId)
+    } else if let sessionId, !sessionId.isEmpty {
+      params["hostId"] = .null
+    }
+    if let sessionId, !sessionId.isEmpty {
+      params["sessionId"] = .string(sessionId)
     }
   }
 
@@ -71,8 +82,7 @@ extension HostClient {
     sessionId: String? = nil
   ) async throws -> [VersionSummary] {
     var params: JSONObject = ["id": .string(id)]
-    if let hostId, !hostId.isEmpty { params["hostId"] = .string(hostId) }
-    if let sessionId, !sessionId.isEmpty { params["sessionId"] = .string(sessionId) }
+    Self.appendDeliverableScope(&params, hostId: hostId, sessionId: sessionId)
     let list: [JSONValue] = try await call("artifacts.versions", .object(params))
     return list.compactMap { try? $0.decode(as: VersionSummary.self) }
   }
@@ -167,8 +177,7 @@ extension HostClient {
     sessionId: String? = nil
   ) async throws -> ArtifactExportFiles {
     var params: JSONObject = ["id": .string(id), "version": .int(version), "format": .string(format)]
-    if let hostId, !hostId.isEmpty { params["hostId"] = .string(hostId) }
-    if let sessionId, !sessionId.isEmpty { params["sessionId"] = .string(sessionId) }
+    Self.appendDeliverableScope(&params, hostId: hostId, sessionId: sessionId)
     let result = try await channel.request("artifacts.export", .object(params))
     let files: [(path: String, data: Data)] =
       (result["files"].flatMap { value -> [JSONValue]? in

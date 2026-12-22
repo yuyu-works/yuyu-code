@@ -163,10 +163,13 @@ public struct BotReassignRef: Codable, Hashable, Sendable {
 /// Parameters for `bots.reassign`. Provide exactly one of `requestId` or `handoffId`.
 public struct BotReassignParams: Hashable, Sendable {
   public static let ruleNoteMaxChars = 200
+  public static let promptMaxChars = 12_000
 
   public var requestId: String?
   public var handoffId: String?
   public var target: BotReassignTarget
+  /// Optional user-completed prompt when reassigning an ended handoff whose original text was lost on restart.
+  public var prompt: String?
   public var rememberRule: Bool?
   public var ruleNote: String?
 
@@ -174,12 +177,14 @@ public struct BotReassignParams: Hashable, Sendable {
     requestId: String? = nil,
     handoffId: String? = nil,
     target: BotReassignTarget,
+    prompt: String? = nil,
     rememberRule: Bool? = nil,
     ruleNote: String? = nil
   ) {
     self.requestId = requestId
     self.handoffId = handoffId
     self.target = target
+    self.prompt = prompt
     self.rememberRule = rememberRule
     self.ruleNote = ruleNote
   }
@@ -190,6 +195,9 @@ public struct BotReassignParams: Hashable, Sendable {
       obj["requestId"] = .string(requestId)
     } else if let handoffId, !handoffId.isEmpty {
       obj["handoffId"] = .string(handoffId)
+    }
+    if let rawPrompt = prompt?.trimmingCharacters(in: .whitespacesAndNewlines), !rawPrompt.isEmpty {
+      obj["prompt"] = .string(String(rawPrompt.prefix(Self.promptMaxChars)))
     }
     if let rememberRule {
       obj["rememberRule"] = .bool(rememberRule)
@@ -207,6 +215,8 @@ public struct BotReassignResult: Codable, Hashable, Sendable {
   public var previousHandoffId: String?
   public var request: BotRequest?
   public var handoff: BotHandoffView?
+  /// True when reassigning an ended handoff after restart without the original prompt or a replacement.
+  public var originalPromptUnavailable: Bool?
   public var rememberedMemoryId: String?
 
   public init(
@@ -214,12 +224,14 @@ public struct BotReassignResult: Codable, Hashable, Sendable {
     previousHandoffId: String? = nil,
     request: BotRequest? = nil,
     handoff: BotHandoffView? = nil,
+    originalPromptUnavailable: Bool? = nil,
     rememberedMemoryId: String? = nil
   ) {
     self.previousRequestId = previousRequestId
     self.previousHandoffId = previousHandoffId
     self.request = request
     self.handoff = handoff
+    self.originalPromptUnavailable = originalPromptUnavailable
     self.rememberedMemoryId = rememberedMemoryId
   }
 
@@ -229,6 +241,7 @@ public struct BotReassignResult: Codable, Hashable, Sendable {
     previousHandoffId = try c.decodeIfPresent(String.self, forKey: .previousHandoffId)
     request = try? c.decodeIfPresent(BotRequest.self, forKey: .request)
     handoff = try? c.decodeIfPresent(BotHandoffView.self, forKey: .handoff)
+    originalPromptUnavailable = try c.decodeIfPresent(Bool.self, forKey: .originalPromptUnavailable)
     rememberedMemoryId = try c.decodeIfPresent(String.self, forKey: .rememberedMemoryId)
   }
 }
@@ -626,6 +639,22 @@ public enum PersonalAgentHelpers {
     )
   }
 
+  /// Effective auto-routing flag matching `#620`: honors explicit `bot.routing.acceptAutoRoute`,
+  /// defaulting to `false` for private Bots and `true` for non-private Bots.
+  public static func effectiveAcceptAutoRoute(for bot: BotView) -> Bool {
+    if let explicit = bot.routing?.acceptAutoRoute { return explicit }
+    return bot.collab?.isPrivate != true
+  }
+
+  /// Strips a desktop-qualified `kettu-host:<hostId>:` prefix if present, returning the raw path.
+  public static func normalizeProjectPath(_ path: String) -> String {
+    let prefix = "kettu-host:"
+    guard path.hasPrefix(prefix) else { return path }
+    let rest = path.dropFirst(prefix.count)
+    guard let colon = rest.firstIndex(of: ":") else { return path }
+    return String(rest[rest.index(after: colon)...])
+  }
+
   /// Filters persistent Bots eligible as reassignment targets from `originatingBotId`.
   /// Private Bots are excluded unless they explicitly list `originatingBotId` in `collab.exceptions`.
   public static func reassignCandidates(
@@ -682,7 +711,7 @@ public enum PersonalAgentHelpers {
       case .botDispatch(let e):
         if let targetReq, e.requestId == targetReq { return e.id }
       case .botHandoff(let e):
-        if let targetHandoff, e.handoffId == targetHandoff || e.id == targetHandoff { return e.id }
+        if let targetHandoff, e.handoffId == targetHandoff { return e.id }
       default:
         break
       }

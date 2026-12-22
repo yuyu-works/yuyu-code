@@ -48,6 +48,9 @@ extension AppModel {
   /// session's share into its draft, the latest share for New session into `shared`, Bot shares
   /// either handed off right away, queued locally while offline, or loaded into the Bot's draft.
   func receiveShares() {
+    #if DEBUG
+      if PersonalAgentGallery.isOn && PersonalAgentGallery.showOfflineQueue { return }
+    #endif
     guard let store = PendingShareStore.appGroup else { return }
     let folder = FileManager.default.temporaryDirectory.appending(path: "Shared")
     let pending = store.pending()
