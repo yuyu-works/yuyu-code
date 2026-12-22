@@ -189,6 +189,8 @@ export const YUYU_STRINGS: Strings = {
         'Permissions required · Allow screen recording and control in Marketplace',
       'remote.keywords':
         'remote access phone iphone ipad android harmonyos tablet device devices pair pairing qr code scan connect',
+      // The workbenches Kettu names here have no row; see WORKBENCH_MIGRATION.
+      'migration.keywords': 'import migrate migration bot role soul memory offline zip',
       'remote.devices.emptyHint':
         'Scan the code with Yuyu Code on iPhone, iPad, Android or HarmonyOS (community preview). On another computer, paste the link in Settings › Computers › Add computer…',
       'remote.pair.scan':
@@ -461,6 +463,7 @@ export const YUYU_STRINGS: Strings = {
       'remote.remoteDesktop.status.permissionsRequired': '需要授权 · 前往市场允许录屏和控制电脑',
       'remote.keywords':
         '远程 访问 手机 平板 安卓 鸿蒙 设备 配对 二维码 扫码 连接 remote device pair qr iphone ipad android harmonyos',
+      'migration.keywords': '导入 迁移 import migrate migration bot 角色 记忆 离线包 zip',
       'remote.devices.emptyHint':
         '用鱼鱼 Code 的 iPhone、iPad、Android 或鸿蒙版（社区预览）扫码。要配对另一台电脑，请在那台电脑的「设置 › 电脑 › 添加电脑…」中粘贴链接。',
       'remote.pair.scan': '用鱼鱼 Code 的 iPhone、iPad、Android 或鸿蒙版（社区预览）扫码。',
