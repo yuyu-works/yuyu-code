@@ -42,6 +42,7 @@ import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.remote.ChannelMessage
 import com.anzhiyu.yuyucode.kit.remote.ClosingReason
+import com.anzhiyu.yuyucode.kit.remote.ConnectionFailure
 import com.anzhiyu.yuyucode.kit.remote.ConnectionState
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import com.anzhiyu.yuyucode.kit.remote.SESSION_LIST_DELTA_FEATURE
@@ -1110,14 +1111,41 @@ class HostModelRefreshConflictTest {
             // Nothing is on its way from a computer that is off.
             host.handleChannelMessage(ChannelMessage.State(ConnectionState.Offline()))
             assertFalse(host.sessionsPending)
+            assertFalse(host.isConnecting)
 
             // Back again, it may have sessions the list from before does not show.
             host.handleChannelMessage(ChannelMessage.State(ConnectionState.Reconnecting))
             assertTrue(host.sessionsPending)
+            assertTrue(host.isConnecting)
             host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
             assertTrue(host.sessionsPending)
+            assertFalse(host.isConnecting)
             runCurrent()
             assertFalse(host.sessionsPending)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `a computer that could not be reached is not known to be offline`() = runTest {
+        val host = HostModel(
+            knownHost = testKnownHost(),
+            channel = ControlledHostChannel(),
+            deviceCache = null,
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        fun isOfflineOnce(state: ConnectionState): Boolean {
+            host.handleChannelMessage(ChannelMessage.State(state))
+            return host.isOffline
+        }
+        try {
+            assertFalse(isOfflineOnce(ConnectionState.Reconnecting))
+            assertFalse(isOfflineOnce(ConnectionState.Failed(failure = ConnectionFailure.RELAY_UNREACHABLE)))
+            assertTrue(isOfflineOnce(ConnectionState.Offline()))
+            // These did answer, only to turn this device away.
+            assertTrue(isOfflineOnce(ConnectionState.Failed(reason = ClosingReason.REMOTE_OFF)))
+            assertTrue(isOfflineOnce(ConnectionState.Failed(failure = ConnectionFailure.HANDSHAKE_REFUSED)))
         } finally {
             host.stop()
         }

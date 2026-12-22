@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.kit.remote
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -21,11 +22,12 @@ import kotlin.coroutines.resumeWithException
  */
 class HandoffTransport(
     val inner: Transport,
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : Transport {
     /** 当前读取者被 [release] 主动释放时抛出的内部信号异常。 */
     class ReleasedException : Exception("HandoffTransport 读取权已移交")
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val lock = Any()
     private val ready = ArrayDeque<ByteArray>()
     private var ended: Throwable? = null
@@ -196,6 +198,7 @@ class AsideConnection(
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
     /** When this device dialed it. */
     val dialedAtMs: Long = nowMs(),
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val onEvent: (AsideConnection, Event) -> Unit,
 ) {
     sealed class Event {
@@ -209,7 +212,7 @@ class AsideConnection(
         data object Ended : Event()
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val lock = Any()
     private var channel: NoiseChannel = channel
     private var standing: Boolean = false

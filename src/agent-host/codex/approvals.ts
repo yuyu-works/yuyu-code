@@ -11,7 +11,12 @@ import type {
   ToolEntry,
 } from '@shared/thread'
 import { commandSteps, unsafeArgvPrefix, unsafeCommand } from '../command-safety'
-import type { OptionAnswer, PermissionAnswer, PermissionRequest } from '../connection'
+import {
+  optionAnswer,
+  type OptionAnswer,
+  type PermissionAnswer,
+  type PermissionRequest,
+} from '../connection'
 import { formFields, isWebUrl } from '../elicitation'
 import { named, t, titled } from '../i18n'
 import { answerWords } from '../question-answers'
@@ -315,6 +320,13 @@ export function permissionsApproval(
         return { permissions: params.permissions, scope: 'session' }
       }
       return { permissions: {}, scope: 'turn' }
+    },
+    // Codex sends no item for the request itself, so nothing else would settle its entry.
+    settled: (answer) => {
+      const chosen = optionAnswer(answer)
+      return chosen === 'cancelled' || chosen.optionId === 'reject_permissions'
+        ? 'cancelled'
+        : 'completed'
     },
   }
 }

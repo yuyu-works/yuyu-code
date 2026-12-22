@@ -1007,7 +1007,7 @@ struct BotChatView: View {
       }
       .frame(maxWidth: .infinity)
     }
-    .ignoresSafeArea(.keyboard, edges: .bottom)
+    .ownKeyboardRoom()
     .background { KeyboardInsetAnchor(observer: firstKeyboard).ignoresSafeArea() }
     .navigationBarTitleDisplayMode(.inline)
     .toolbarVisibility(.hidden, for: .tabBar)

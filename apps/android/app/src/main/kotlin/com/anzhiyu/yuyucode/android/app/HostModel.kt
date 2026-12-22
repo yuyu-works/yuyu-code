@@ -1233,17 +1233,32 @@ class HostModel(
     val hasLiveListsSnapshot: Boolean
         get() = hasLiveLists
 
+    /** Whether this computer is still being connected to, and so neither online nor known to be offline. */
+    val isConnecting: Boolean
+        get() = when (_state.value.effectiveLinkVisual(nowMs())) {
+            HostLinkVisual.Connecting, HostLinkVisual.Reconnecting -> true
+            HostLinkVisual.Online, HostLinkVisual.Failed, HostLinkVisual.Offline -> false
+        }
+
+    /** Whether this computer is known to take no connection now, rather than only not reached so far. */
+    val isOffline: Boolean
+        get() = _state.value.let { state ->
+            when (state.effectiveLinkVisual(nowMs())) {
+                HostLinkVisual.Offline -> true
+                // It may have answered, only to turn this device away.
+                HostLinkVisual.Failed ->
+                    state.closingReason != null || state.failureReason == ConnectionFailure.HANDSHAKE_REFUSED
+                HostLinkVisual.Online, HostLinkVisual.Connecting, HostLinkVisual.Reconnecting -> false
+            }
+        }
+
     /**
      * Whether this computer may have sessions [state] does not list yet: it is still connecting, or its
      * session list has not been read since it connected. A session missing until then is not known to be
      * gone. [hasLiveListsSnapshot] cannot tell, as it also turns true when only the session list failed.
      */
     val sessionsPending: Boolean
-        get() = when (_state.value.effectiveLinkVisual(nowMs())) {
-            HostLinkVisual.Online -> sessionsNeedsBaselineSync
-            HostLinkVisual.Connecting, HostLinkVisual.Reconnecting -> true
-            HostLinkVisual.Failed, HostLinkVisual.Offline -> false
-        }
+        get() = isConnecting || isOnline && sessionsNeedsBaselineSync
 
     /** 最近一次收到本主机实时同步或列表变更事件的时间戳（毫秒）；尚未实时同步时为 0。 */
     val lastLiveSyncTimestampMs: Long

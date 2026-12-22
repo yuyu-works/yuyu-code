@@ -671,6 +671,7 @@ class RemoteChannelReconnectTest {
         val answerMs = 150L
         val connectionCount = AtomicInteger(0)
         val answerPings = AtomicBoolean(true)
+        val answeredOnFirst = AtomicInteger(0)
         val healthyProbeAnswered = CompletableDeferred<Unit>()
         val staleDozePingReceived = CompletableDeferred<Unit>()
         val briefPingReceived = CompletableDeferred<Unit>()
@@ -706,12 +707,14 @@ class RemoteChannelReconnectTest {
                                 "ping" -> {
                                     if (idx == 1 && answerPings.get()) {
                                         sendJson(sMem, ch, pongMessage())
-                                        healthyProbeAnswered.complete(Unit)
+                                        // The first ping only checks the handshake.
+                                        if (answeredOnFirst.incrementAndGet() == 2) healthyProbeAnswered.complete(Unit)
                                     } else if (idx == 1 && !answerPings.get()) {
                                         staleDozePingReceived.complete(Unit)
-                                    } else {
-                                        if (idx == 2) briefPingReceived.complete(Unit)
-                                        if (answerPings.get()) sendJson(sMem, ch, pongMessage())
+                                    } else if (answerPings.get()) {
+                                        sendJson(sMem, ch, pongMessage())
+                                    } else if (idx == 2) {
+                                        briefPingReceived.complete(Unit)
                                     }
                                 }
                                 "request" -> {
@@ -1462,9 +1465,10 @@ class RemoteChannelReconnectTest {
                             when (msg.value.str("type")) {
                                 "ping" -> {
                                     sendJson(sMem, ch, pongMessage())
-                                    if (idx == 1 && backgroundPingsOnFirst.incrementAndGet() >= 1) {
+                                    // The first ping of each connection only checks the handshake.
+                                    if (idx == 1 && backgroundPingsOnFirst.incrementAndGet() >= 2) {
                                         firstBgPingSeen.complete(Unit)
-                                    } else if (idx == 2 && backgroundPingsOnSecond.incrementAndGet() >= 1) {
+                                    } else if (idx == 2 && backgroundPingsOnSecond.incrementAndGet() >= 2) {
                                         secondBgPingSeen.complete(Unit)
                                     }
                                 }
@@ -1684,7 +1688,8 @@ class RemoteChannelReconnectTest {
                             val msg = ch.open(sMem.receive()) as NoiseChannel.Message.Json
                             when (msg.value.str("type")) {
                                 "ping" -> {
-                                    val n = pingCount.incrementAndGet()
+                                    // Not counting the one that only checks the handshake.
+                                    val n = pingCount.getAndIncrement()
                                     if (n == 1) {
                                         firstPingSeen.complete(Unit)
                                     }
