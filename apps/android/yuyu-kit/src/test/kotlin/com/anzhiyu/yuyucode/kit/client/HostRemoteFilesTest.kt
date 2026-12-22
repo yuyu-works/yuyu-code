@@ -754,7 +754,7 @@ class HostRemoteFilesTest {
             """
             {
               "enabled": true,
-              "status": "synced",
+              "status": "idle",
               "keyInitialized": true,
               "backendId": "kettu-cloud",
               "autoTrustPairedKeyHandoff": false,
