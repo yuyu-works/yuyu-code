@@ -15,6 +15,7 @@ import { ARCHIVED_SESSIONS_LAZY_FEATURE } from '@shared/remote/protocol'
 import type { AgentId } from '@shared/thread'
 import { errorCode, errorMessage, hostAt, learnSessionHosts, sessionHost } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
+import { flushFrame, trackSessionChanges } from './frame-batch'
 import { loadHosts, useHostsStore } from './hosts'
 import { registerSessionsArchiveBridge, useSessionsStore } from './sessions'
 import { useWebHostStore } from './web-host'
@@ -472,13 +473,16 @@ interface SnapshotMeta {
   epoch: number
   statsToken: number
   startRev: number
+  /** The sessions that change from the request on, until the list is committed or dropped. */
+  changes: ReturnType<typeof trackSessionChanges>
 }
 
 const snapshotMeta = new WeakMap<HostSessionsSnapshot, SnapshotMeta>()
 
 /**
  * Fetches one host's session list (and archived stats when supported) without mutating stores yet,
- * so callers can discard stale responses before committing them.
+ * so callers can discard stale responses before committing them. A snapshot that is not committed
+ * goes to `dropHostSessionsSnapshot`.
  */
 export async function fetchHostSessions(
   hostId: string | null,
@@ -492,25 +496,36 @@ export async function fetchHostSessions(
   const lazy = hostSupportsArchivedLazy(hostId)
   const statsToken = ++nextStatsToken
   const startRev = getStatsMutationRev(key)
-  if (lazy) {
-    const [summaries, stats] = await Promise.all([
-      hostAt(hostId, 'sessions.list', { excludeArchived: true }),
-      hostAt(hostId, 'sessions.archivedStats', undefined).catch((error: unknown) => {
-        const code = errorCode(error)
-        if (code !== null && DISCONNECT_ERROR_CODES.has(code)) throw error
-        return null
-      }),
-    ])
-    if (getHostEpoch(key) !== epoch) return null
-    const snapshot: HostSessionsSnapshot = { summaries, lazy: true, stats }
-    snapshotMeta.set(snapshot, { hostKey: key, epoch, statsToken, startRev })
+  const changes = trackSessionChanges()
+  let snapshot: HostSessionsSnapshot | null = null
+  try {
+    if (lazy) {
+      const [summaries, stats] = await Promise.all([
+        hostAt(hostId, 'sessions.list', { excludeArchived: true }),
+        hostAt(hostId, 'sessions.archivedStats', undefined).catch((error: unknown) => {
+          const code = errorCode(error)
+          if (code !== null && DISCONNECT_ERROR_CODES.has(code)) throw error
+          return null
+        }),
+      ])
+      if (getHostEpoch(key) !== epoch) return null
+      snapshot = { summaries, lazy: true, stats }
+    } else {
+      const summaries = await hostAt(hostId, 'sessions.list', {})
+      if (getHostEpoch(key) !== epoch) return null
+      snapshot = { summaries, lazy: false, stats: null }
+    }
+    snapshotMeta.set(snapshot, { hostKey: key, epoch, statsToken, startRev, changes })
     return snapshot
+  } finally {
+    // A snapshot goes on noting them: a change can come while its caller waits for something else.
+    if (!snapshot) changes.stop()
   }
-  const summaries = await hostAt(hostId, 'sessions.list', {})
-  if (getHostEpoch(key) !== epoch) return null
-  const snapshot: HostSessionsSnapshot = { summaries, lazy: false, stats: null }
-  snapshotMeta.set(snapshot, { hostKey: key, epoch, statsToken, startRev })
-  return snapshot
+}
+
+/** Ends what a fetched snapshot notes, once it is committed or will not be. */
+export function dropHostSessionsSnapshot(snapshot: HostSessionsSnapshot | null): void {
+  if (snapshot) snapshotMeta.get(snapshot)?.changes.stop()
 }
 
 /** Commits a fetched session snapshot into `useArchivedStatsStore` and `useSessionsStore`. */
@@ -523,6 +538,7 @@ export function applyHostSessionsSnapshot(
   const meta = snapshotMeta.get(snapshot)
   const hasMeta = meta !== undefined && meta.hostKey === key
   if (hasMeta && getHostEpoch(key) !== meta.epoch) {
+    dropHostSessionsSnapshot(snapshot)
     return []
   }
   hostSessionsRefreshSeqs.set(key, (hostSessionsRefreshSeqs.get(key) ?? 0) + 1)
@@ -540,7 +556,11 @@ export function applyHostSessionsSnapshot(
     statsCommittedTokens.set(key, hasMeta ? meta.statsToken : ++nextStatsToken)
     useArchivedStatsStore.getState().setStats(hostId, null)
   }
-  useSessionsStore.getState().setAll(snapshot.summaries, hostId, options)
+  // The changes still waiting for their frame go in first, as the list leaves those sessions out.
+  flushFrame('frame')
+  const changed = meta?.changes.changed
+  useSessionsStore.getState().setAll(snapshot.summaries, hostId, { ...options, changed })
+  dropHostSessionsSnapshot(snapshot)
   return snapshot.summaries
 }
 
@@ -549,6 +569,7 @@ export function applyHostSessionsSnapshot(
  * - Capable hosts fetch `sessions.list({ excludeArchived: true })` and `sessions.archivedStats`
  *   in parallel so `byId` holds only active sessions while stats stay immediately accurate.
  * - Legacy remote hosts fall back to `sessions.list({})` with zero extra parameters or RPCs.
+ * - Sessions that change while the list is on its way keep that change, which is the newer one.
  */
 export async function refreshHostSessions(
   hostId: string | null,
@@ -561,8 +582,9 @@ export async function refreshHostSessions(
   const isCurrent = (): boolean =>
     getHostEpoch(key) === epoch && hostSessionsRefreshSeqs.get(key) === seq
   const snapshot = await fetchHostSessions(hostId, { shouldContinue: isCurrent })
-  if (!snapshot || !isCurrent()) return []
-  return applyHostSessionsSnapshot(hostId, snapshot, options)
+  if (snapshot && isCurrent()) return applyHostSessionsSnapshot(hostId, snapshot, options)
+  dropHostSessionsSnapshot(snapshot)
+  return []
 }
 
 registerSessionsArchiveBridge({

@@ -33,6 +33,7 @@ import { clearHostFileClipboard } from '@renderer/stores/files'
 import { forgetHostGit } from '@renderer/stores/git'
 import {
   applyHostSessionsSnapshot,
+  dropHostSessionsSnapshot,
   fetchHostSessions,
   forgetArchivedHost,
 } from '@renderer/stores/archived-sessions'
@@ -180,9 +181,10 @@ function forget(hostId: string): void {
 
 async function readLists(hostId: string, epoch: number): Promise<boolean> {
   const isCurrent = (): boolean => isCurrentOpenEpoch(hostId, epoch)
+  const fetched = fetchHostSessions(hostId, { shouldContinue: isCurrent })
   try {
     const [sessions, projects, noProject, projectGroups] = await Promise.all([
-      fetchHostSessions(hostId, { shouldContinue: isCurrent }),
+      fetched,
       hostAt(hostId, 'projects.list', undefined),
       // A host from before No project pins has no such call, and offers no Pin for it.
       optionalHostCall(hostAt(hostId, 'projects.noProject', undefined)),
@@ -209,6 +211,9 @@ async function readLists(hostId: string, epoch: number): Promise<boolean> {
       notifyHostListsChanged(hostId)
     }
     return false
+  } finally {
+    // Committed by now, or never: the host closed, or its projects could not be read.
+    void fetched.then(dropHostSessionsSnapshot, () => {})
   }
 }
 

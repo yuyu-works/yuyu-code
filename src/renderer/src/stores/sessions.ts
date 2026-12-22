@@ -54,6 +54,7 @@ import { resolveStepTitleParts } from '@shared/workflow-step-title'
 import {
   cancelPendingSummariesWhere,
   cancelPendingSummary,
+  noteSessionChanged,
   registerSummaryFrameHandlers,
 } from './frame-batch'
 import {
@@ -85,11 +86,14 @@ interface SessionsStore {
   loaded: boolean
   /** Why this computer's list could not be read, until it is. */
   error: string | null
-  /** Replaces the sessions of one host, null being this computer, and leaves the others'. */
+  /**
+   * Replaces the sessions of one host, null being this computer, and leaves the others'. The
+   * sessions in `changed` changed since `summaries` were asked for, and stay as the store has them.
+   */
   setAll(
     summaries: SessionSummary[],
     hostId?: string | null,
-    options?: { clearHydrated?: boolean },
+    options?: { clearHydrated?: boolean; changed?: ReadonlySet<string> },
   ): void
   upsert(summary: SessionSummary, options?: { hydrated?: boolean }): void
   /** Batch-applies session summaries in one state commit, paired with frame batching. */
@@ -1966,10 +1970,36 @@ function applyIndexChanges(
 interface PendingSetAllEntry {
   summaries: SessionSummary[]
   clearHydrated: boolean
+  changed: ReadonlySet<string> | undefined
 }
 
 const pendingSetAll = new Map<string | null, PendingSetAllEntry>()
 let pendingSetAllScheduled = false
+
+/**
+ * The listed sessions that did not change since the list was asked for. Those under a session that
+ * is gone since go too: a host that archives a session says nothing of the ones that go with it.
+ */
+function unchangedSummaries(
+  { summaries, changed }: PendingSetAllEntry,
+  byId: Record<string, SessionSummary>,
+): SessionSummary[] {
+  if (!changed || changed.size === 0) return summaries
+  const listedById = new Map(summaries.map((summary) => [summary.id, summary]))
+  return summaries.filter((summary) => {
+    if (changed.has(summary.id)) return false
+    const seen = new Set<string>()
+    let parentId = summary.parentId
+    while (parentId !== null && !seen.has(parentId)) {
+      seen.add(parentId)
+      const parentChanged = changed.has(parentId)
+      const parent = parentChanged ? byId[parentId] : listedById.get(parentId)
+      if (parentChanged && !parent) return false
+      parentId = parent?.parentId ?? null
+    }
+    return true
+  })
+}
 
 function collectProtectedOpenIds(
   byId: Record<string, SessionSummary>,
@@ -1990,19 +2020,17 @@ function collectProtectedOpenIds(
 export const useSessionsStore = create<SessionsStore>()((set, get) => {
   const flushPendingSetAll = () => {
     if (pendingSetAll.size === 0) return
-    const entries = [...pendingSetAll.entries()]
+    const entries = new Map(pendingSetAll)
     pendingSetAll.clear()
     pendingSetAllScheduled = false
 
-    const replacedHosts = new Set<string | null>()
     const incomingById = new Map<string, SessionSummary>()
     const openIds = openSessionIdsReader?.() ?? null
     let includesLocal = false
 
     for (const [hostId, entry] of entries) {
-      replacedHosts.add(hostId)
       if (hostId === null) includesLocal = true
-      for (const summary of entry.summaries) {
+      for (const summary of unchangedSummaries(entry, get().byId)) {
         archivedLazyBridge?.notePresent(summary.id)
         const pending = deleting.get(summary.id)
         if (pending) {
@@ -2048,8 +2076,10 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => {
         if (!Object.hasOwn(state.byId, key)) continue
         const summary = state.byId[key]!
         const summaryHost = hostOfPath(summary.projectPath)
+        const replacing = entries.get(summaryHost)
         const keepExisting =
-          !replacedHosts.has(summaryHost) ||
+          !replacing ||
+          replacing.changed?.has(summary.id) ||
           (summaryHost === null && (summary.origin === 'routine' || summary.origin === 'task')) ||
           (keepOpenIds !== null && keepOpenIds.has(summary.id))
         if (incomingById.has(summary.id)) continue
@@ -2162,6 +2192,7 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => {
       pendingSetAll.set(hostId, {
         summaries,
         clearHydrated: Boolean(prevEntry?.clearHydrated || options?.clearHydrated),
+        changed: options?.changed,
       })
       if (!pendingSetAllScheduled) {
         pendingSetAllScheduled = true
@@ -2257,6 +2288,7 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => {
     remove(sessionId) {
       flushPendingSetAll()
       cancelPendingSummary(sessionId)
+      noteSessionChanged(sessionId)
       deleting.delete(sessionId)
       set((state) => {
         const prev = state.byId[sessionId]
@@ -2400,8 +2432,12 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => {
               reparentBack.set(id, parentId)
             }
           }
-          if (!archived) rollbackIds.add(sessionId)
-          else succeededIds.push(sessionId)
+          if (!archived) {
+            rollbackIds.add(sessionId)
+          } else {
+            succeededIds.push(sessionId)
+            noteSessionChanged(sessionId)
+          }
         }
 
         const current = get().byId
@@ -2541,7 +2577,8 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => {
           const entry = deleting.get(id)
           if (entry?.token !== token) continue
           deleting.delete(id)
-          if (!deleted) restored.push(entry.summary)
+          if (deleted) noteSessionChanged(id)
+          else restored.push(entry.summary)
         }
         if (restored.length === 0) return
         flushPendingSetAll()
