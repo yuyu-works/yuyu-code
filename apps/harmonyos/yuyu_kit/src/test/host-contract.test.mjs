@@ -1,5 +1,6 @@
 // Holds the requests this client sends to the host's own method tables: each method must exist, and each
-// request must carry the params the host requires and none it does not know.
+// request must carry the params the host requires and none it does not know. The Cloud Sync page is also held
+// to the state it is sent: it opens with one made from the host's own type.
 //
 // Read from source text, so these are not covered: the types of the values, fields nested inside a param,
 // methods whose name is built at runtime (`sessions.${method}`), params the reader cannot follow to an
@@ -10,14 +11,16 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as kit from '../main/ets/index.ts';
+import { DEMO_MAC_HOST_ID, DemoHostResponder } from '../../../entry/src/main/ets/state/DemoHostResponder.ts';
 import { HostCallError } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import { mediaBytesToDataUrl } from '../../../entry/src/main/ets/state/MediaProtocol.ts';
 import * as liveRequests from '../../../entry/src/main/ets/state/MobileDeviceProtocol.ts';
 import * as syncRequests from '../../../entry/src/main/ets/state/RemoteFilesSyncProtocol.ts';
+import * as syncText from '../../../entry/src/main/ets/yuyu/YuyuCloudSyncText.ts';
 import { yuyuUiCopy } from '../../../entry/src/main/ets/yuyu/YuyuUiCopy.ts';
-import { controls, load, open } from './ets-page.mjs';
-import { mismatch, readClientRequests, readHostContract } from './host-contract.mjs';
+import { controls, load, open, textOn } from './ets-page.mjs';
+import { choicesOf, mismatch, readClientRequests, readHostContract, sampleOf } from './host-contract.mjs';
 
 const root = fileURLToPath(new URL('../../../../../', import.meta.url));
 
@@ -100,6 +103,19 @@ test('the host announces a feature once it takes all of its requests', () => {
   }
 });
 
+const parts = {
+  ...kit, ...liveRequests, ...syncRequests, ...syncText, HostCallError, mediaBytesToDataUrl, yuyuUiCopy,
+  ...load('theme/ProvidersThemesStrings.ets'), ...load('theme/TerminalDevicesStrings.ets'),
+  pasteboard: { createData() {}, getSystemPasteboard: () => ({ setData: async () => {} }) },
+  askLinkConfirmation() {}, scaledFont: (size) => size,
+};
+const { CloudSyncPage } = load('pages/CloudSyncPage.ets', parts);
+
+const syncTypes = [readFileSync(`${root}src/shared/config-sync.ts`, 'utf8')];
+const synced = {
+  ...sampleOf('ConfigSyncState', syncTypes), status: 'idle', error: null, backendId: 'availableBackends.id',
+};
+
 /** Presses everything on a page, two controls in a row, each time from its opening. Tells what the host is asked. */
 async function pressAll(page, theirs, answers) {
   const asked = new Set();
@@ -134,29 +150,18 @@ async function pressAll(page, theirs, answers) {
 }
 
 test('a page offers a control only to a host that takes its request', async () => {
-  const pasteboard = { createData() {}, getSystemPasteboard: () => ({ setData: async () => {} }) };
-  const parts = {
-    ...kit, ...liveRequests, ...syncRequests, HostCallError, mediaBytesToDataUrl, yuyuUiCopy, pasteboard,
-    ...load('theme/ProvidersThemesStrings.ets'), ...load('theme/TerminalDevicesStrings.ets'),
-    askLinkConfirmation() {}, scaledFont: (size) => size,
-  };
   const { BrowserLivePage } = load('pages/BrowserLivePage.ets', { ...parts, ...load('components/LiveSurfaceParts.ets', parts) });
-  const { CloudSyncPage } = load('pages/CloudSyncPage.ets', parts);
 
   const tab = { id: 't', url: 'https://example.com', title: 'Example', active: true, by: 'agent', allowed: true };
   const driven = { ...tab, canGoBack: true, canGoForward: true };
   const asks = { title: 'Sign in', entryId: 'e' };
-  const synced = { enabled: true, keyInitialized: true, keyFingerprint: 'ab12' };
-  const handoff = { requestId: 'r', peerDeviceName: 'Studio', sasCode: '482 917', status: 'pending' };
   const states = [
     ...[
       [], [tab], [driven], [{ ...driven, control: 'agent' }], [{ ...driven, control: 'asks', asks }],
       [{ ...driven, control: 'you' }], [{ ...tab, released: true }],
     ].map((tabs) => [BrowserLivePage, { 'browser.tabs': { tabs } }]),
-    ...[
-      { ...synced, handoff }, { ...synced, pendingApprovals: [{ id: 'a', itemId: 'x', summary: 'x' }] },
-      { enabled: false, keyInitialized: false },
-    ].map((status) => [CloudSyncPage, { 'sync.status': status, 'sync.now': status }]),
+    ...[synced, { ...synced, status: 'locked', keyInitialized: false }]
+      .map((status) => [CloudSyncPage, { 'sync.status': status, 'sync.now': status }]),
   ];
 
   const today = await Promise.all(states.map(([page, answers]) => pressAll(page, announced, answers)));
@@ -166,6 +171,104 @@ test('a page offers a control only to a host that takes its request', async () =
   const later = await Promise.all(states.map(([page, answers]) => pressAll(page, features, answers)));
   const asked = new Set(later.flatMap((state) => [...state.asked]));
   assert.deepEqual(Object.values(BEHIND_FEATURE).flat().filter((method) => !asked.has(method)), []);
+});
+
+/** Opens the Cloud Sync page of a computer in this state, and its sheets. */
+async function openSync(state) {
+  const asked = [];
+  const requestHost = async (_, method, params) => {
+    asked.push([method, params]);
+    return state;
+  };
+  const store = { hosts: [], isHostConnected: () => true, hostWelcomeFeatures: () => [], requestHost, showToast() {} };
+  const page = open(CloudSyncPage, { store, hostId: 'mac', palette: {}, execSheetOpen: true, sasSheetOpen: true });
+  await new Promise(setImmediate);
+  return { page, asked, text: textOn(page) };
+}
+
+test('the Cloud Sync page shows what the computer sends, and names it', async () => {
+  const everyOther = (switches) => Object.fromEntries(Object.keys(switches).map((key, index) => [key, index % 2 > 0]));
+  const [coreDomains, optionalDomains] = [synced.coreDomains, synced.optionalDomains].map(everyOther);
+  const name = (key) => syncText.syncDomainName(key, 'en');
+  const rows = (switches) =>
+    Object.entries(switches).map(([key, on]) => `${name(key)} ${on ? 'On' : 'Off'}`).join(' ');
+
+  const { text } = await openSync({ ...synced, coreDomains, optionalDomains });
+  assert.ok(text.includes(`Core domains ${rows(coreDomains)} Optional domains ${rows(optionalDomains)} Sync`), text);
+  const keys = [...Object.keys(coreDomains), ...Object.keys(optionalDomains), 'optional', 'a key from a later version'];
+  assert.equal(new Set(keys.map(name)).size, keys.length);
+
+  // The texts in the sample are paths and codes, so these are the only fields that reach the screen as they are.
+  const texts = (value) => typeof value === 'string' ? [value] : Object.values(value ?? {}).flatMap(texts);
+  assert.deepEqual(new Set(texts(synced).filter((path) => new RegExp(`\\b${path}\\b`).test(text))), new Set([
+    'keyFingerprint', 'availableBackends.name', 'pendingApprovals.summary', 'pendingApprovals.sourceDevice',
+    'conflicts.title', 'handoff.peerDeviceName', 'handoff.sasCode',
+  ]));
+});
+
+test('the Cloud Sync page says what it was not told', async () => {
+  const { settings, ...coreDomains } = synced.coreDomains;
+  const { text } = await openSync({
+    ...synced, coreDomains, backendId: 'gone',
+    pendingApprovals: synced.pendingApprovals.map((item) => ({ ...item, summary: '' })),
+  });
+  assert.ok(text.includes('Settings & preferences Unknown'), text);
+  assert.ok(text.includes('Storage backend Unknown'), text);
+  assert.ok(text.includes('Executable config changes (1)') && text.includes('No name'), text);
+
+  const conflict = (domain, itemId, title) => syncText.syncConflictName({ domain, itemId, title }, 'en');
+  assert.equal(conflict('themes', 'nordic-frost', 'nordic-frost'), 'Themes · No name');
+  assert.equal(conflict('secrets', 'provider-key:p1', 'p1'), 'Credentials vault (E2EE) · No name');
+  assert.equal(conflict('workflows', 'review', 'review'), 'Workflows · review');
+  assert.equal(conflict('mcp', 'server:github', 'github'), 'MCP servers · github');
+});
+
+test('a computer without the key asks one that is online, by its name', async () => {
+  const locked = { ...synced, status: 'locked', keyInitialized: false, handoff: null };
+  const requests = ({ page }) => controls(page).filter(({ label }) => label.startsWith('Request'));
+
+  const online = await openSync(locked);
+  assert.deepEqual(requests(online).map(({ label }) => label), ['Request the key from onlinePeers.name']);
+  requests(online)[0].press();
+  assert.deepEqual(online.asked.at(-1), ['sync.handoff', { targetHostId: 'onlinePeers.hostId' }]);
+
+  const alone = await openSync({ ...locked, onlinePeers: [] });
+  assert.ok(alone.text.includes('No other paired computer is online'), alone.text);
+  assert.deepEqual(requests(alone), []);
+
+  const outgoing = { ...synced.handoff, direction: 'outgoing' };
+  const asking = await openSync({ ...locked, handoff: outgoing });
+  assert.ok(asking.text.includes('Check that handoff.peerDeviceName shows the same code'), asking.text);
+  const done = await openSync({ ...locked, handoff: { ...outgoing, status: 'completed' } });
+  assert.ok(!done.text.includes('handoff.'), done.text);
+});
+
+test('each status of cloud sync has its words, and only a finished sync reads as synced', async () => {
+  const says = async (state) => {
+    const { text } = await openSync({ ...synced, ...state });
+    return /End-to-End Encrypted Sync (.*?)(?: Sync now| Transfers your)/.exec(text)?.[1];
+  };
+  const words = {
+    disabled: 'Sync is off', idle: 'Synced', syncing: 'Syncing…', error: 'Sync error',
+    account_confirm: /merge it\. Waiting for you$/, locked: /new recovery code.* Waiting for you$/,
+    generation_mismatch: /reset.* Waiting for you$/, pro_required: /plan.* Not synced$/,
+  };
+  assert.deepEqual(new Set(Object.keys(words)), new Set(choicesOf('SyncStateKind', syncTypes)));
+  for (const [status, expected] of Object.entries(words)) {
+    if (typeof expected === 'string') assert.equal(await says({ status }), expected);
+    else assert.match(await says({ status, error: 'local=3, remote=4' }), expected);
+  }
+  assert.equal(await says({ lastSyncAt: null }), 'Not synced');
+  assert.equal(await says({ error: 'No network' }), 'No network Sync error');
+  assert.equal(await says({ status: 'locked', keyInitialized: false }), 'Sync key not set up');
+});
+
+test('the demo computer sends its cloud sync state as a real one does', () => {
+  const answer = new DemoHostResponder(DEMO_MAC_HOST_ID).handle(JSON.stringify({ id: 1, method: 'sync.status' }));
+  const keys = (state) =>
+    [state, state.coreDomains, state.optionalDomains, state.availableBackends?.[0], state.onlinePeers?.[0]]
+      .map((part) => new Set(Object.keys(part ?? {})));
+  assert.deepEqual(keys(JSON.parse(answer).result), keys(synced));
 });
 
 test('the reader still sees the tables and nearly every request', () => {

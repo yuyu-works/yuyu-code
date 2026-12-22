@@ -37,8 +37,6 @@ import {
   sshServerEndpoint,
   supportsModelProviders,
   trustableSshHostKeyEntries,
-  SYNC_CORE_DOMAIN_KEYS,
-  SYNC_OPTIONAL_DOMAIN_KEYS,
   syncActiveHandoff,
   syncFullCommandLine,
   syncPendingApprovals,
@@ -96,7 +94,6 @@ import {
 import {
   isSyncRpcRestrictedError,
   parseHostConfigSyncState,
-  resolveCloudSyncGateItems,
 } from '../../../entry/src/main/ets/state/RemoteFilesSyncProtocol.ts';
 
 test('Model Providers parsers, formatters, RPC wrappers, and one-way agent reverse lookup', async () => {
@@ -512,62 +509,25 @@ test('Dynamic Themes CSS color parser (#hex, rgb, hsl, oklch, oklab), fallback i
   assert.equal(added.ok, true);
 });
 
-test('Cloud Sync dual-format sync.status parsing (13 domains including Memory, SAS handoff, executable gate)', async () => {
-  assert.equal(SYNC_CORE_DOMAIN_KEYS.length, 10);
-  assert.equal(SYNC_OPTIONAL_DOMAIN_KEYS.length, 3);
-  assert.ok(SYNC_CORE_DOMAIN_KEYS.includes('memory'));
-
+test('Cloud Sync counts what waits for the user and shows the command an approval would run', () => {
+  const approval = {
+    id: 'g1', domain: 'mcp', itemId: 'server:github', summary: 'Local stdio MCP "github"', status: 'pending',
+    command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'], sourceDevice: 'MacBook Pro',
+  };
+  const handoff = { requestId: 'h1', direction: 'incoming', peerDeviceName: 'Studio Mac', sasCode: '482 910', status: 'pending' };
   const state = parseHostConfigSyncState({
-    status: 'synced',
-    enabled: true,
-    keyInitialized: true,
-    keyFingerprint: 'kt-9a8b7c6d',
-    backendId: 'kettu-cloud',
-    lastSyncAt: 1700001000000,
-    usedBytes: 512000,
-    quotaBytes: 52428800,
-    vaultGeneration: 14,
-    objectCount: 88,
-    coreDomains: [
-      { key: 'settings', enabled: true },
-      { key: 'memory', enabled: true },
-    ],
-    optionalDomains: [
-      { key: 'sshVault', enabled: true },
-    ],
-    pendingGateItems: [
-      { id: 'g1', domain: 'mcp', name: 'github-mcp', command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'], sourceDevice: 'MacBook Pro' },
-    ],
-    conflicts: [
-      { id: 'cf1', domain: 'settings', path: 'settings.json' },
-    ],
-    pendingHandoff: {
-      id: 'h1',
-      fromDeviceId: 'dev-2',
-      fromDeviceName: 'Studio Mac',
-      sasCode: '482910',
-      requestedAt: 1700001100000,
-      status: 'pending',
-    },
+    pendingApprovals: [approval, { ...approval, id: 'g2', status: 'approved' }],
+    conflicts: [{ id: 'cf1', domain: 'settings', itemId: 'general', title: 'general' }],
+    handoff,
   });
-
-  assert.equal(state.hasKey, true);
-  assert.equal(state.backend, 'kettu-cloud');
-  assert.ok(state.domains.includes('memory'));
-  assert.ok(state.domains.includes('sshVault'));
-  assert.equal(syncPendingApprovals(state).length, 1);
-  assert.equal(syncFullCommandLine(syncPendingApprovals(state)[0]), 'npx -y @modelcontextprotocol/server-github');
-  assert.equal(syncActiveHandoff(state)?.sasCode, '482910');
   assert.equal(syncPendingAttentionCount(state), 3);
+  assert.equal(syncFullCommandLine(syncPendingApprovals(state)[0]), 'npx -y @modelcontextprotocol/server-github');
+  assert.equal(syncActiveHandoff(state)?.sasCode, '482 910');
+  const answered = parseHostConfigSyncState({ handoff: { ...handoff, status: 'completed' } });
+  assert.equal(syncPendingAttentionCount(answered), 0);
+
   assert.equal(isSyncRpcRestrictedError('Method not supported: local only'), true);
   assert.equal(isSyncRpcRestrictedError('network timeout'), false);
-
-  let calledMethod = '';
-  await resolveCloudSyncGateItems(async (method) => {
-    calledMethod = method;
-    return { status: 'synced', enabled: true, keyInitialized: true };
-  }, ['g1'], []);
-  assert.equal(calledMethod, 'sync.resolveGateItems');
 });
 
 test('Owner-editable Remote Access D2 disconnect guard, HostSettings round-trip, and HostLoad 5m/15m/1h windows', () => {
