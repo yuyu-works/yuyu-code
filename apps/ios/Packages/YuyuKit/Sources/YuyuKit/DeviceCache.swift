@@ -20,13 +20,14 @@ public struct CachedLists: Codable, Hashable, Sendable {
   public var personalBotId: String?
   public var botRoutingMode: BotRoutingMode?
   /// Nil in what a version from before it saved, and for a host that does not keep one.
+  public var botOrder: [String]?
   public var noProject: NoProject?
 
   public init(
     savedAt: Date, sessions: [SessionSummary], projects: [Project], agents: [AgentStatus],
     agentOptions: [AgentOptions], tasks: [TaskSummary] = [], bots: [BotView] = [],
     botRequests: [BotRequest] = [], botChannels: [BotChannelView] = [],
-    personalBotId: String? = nil, botRoutingMode: BotRoutingMode? = nil,
+    personalBotId: String? = nil, botRoutingMode: BotRoutingMode? = nil, botOrder: [String]? = nil,
     noProject: NoProject? = nil
   ) {
     self.savedAt = savedAt
@@ -40,6 +41,7 @@ public struct CachedLists: Codable, Hashable, Sendable {
     self.botChannels = botChannels
     self.personalBotId = personalBotId
     self.botRoutingMode = botRoutingMode
+    self.botOrder = botOrder
     self.noProject = noProject
   }
 }
@@ -66,7 +68,7 @@ extension HostCache {
       savedAt: date, sessions: Array(summaries.values), projects: projects, agents: agents,
       agentOptions: agentOptions, tasks: Array(tasks.values), bots: Array(bots.values),
       botRequests: Array(botRequests.values), botChannels: botChannels,
-      personalBotId: personalBotId, botRoutingMode: botRoutingMode, noProject: noProject)
+      personalBotId: personalBotId, botRoutingMode: botRoutingMode, botOrder: botOrder, noProject: noProject)
   }
 
   /// Starts from the lists this device saved, before the host sends its own.
@@ -76,7 +78,7 @@ extension HostCache {
     load(
       bots: BotList(
         bots: cached.bots ?? [], requests: cached.botRequests ?? [], channels: cached.botChannels ?? [],
-        personalBotId: cached.personalBotId, routingMode: cached.botRoutingMode))
+        personalBotId: cached.personalBotId, routingMode: cached.botRoutingMode, order: cached.botOrder))
     load(noProject: cached.noProject)
     // Disk cache does not persist the host's live revision, so the first live sync fetches a full baseline (since=0).
     resetSessionsRevision()

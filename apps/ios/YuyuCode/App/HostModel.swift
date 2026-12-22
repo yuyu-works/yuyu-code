@@ -65,6 +65,19 @@ final class HostModel: Identifiable {
   private(set) var personalBotId: String?
   /// Routing mode for the Personal Agent (`auto` or `confirm`).
   private(set) var botRoutingMode: BotRoutingMode = .auto
+  /// The order the host keeps of its Bots by ID. Nil where this device's own stands: on a host
+  /// from before it kept one, and after a move here until the host has taken it.
+  private(set) var botOrder: [String]?
+  /// A move of its Bots here that the host has not taken yet, which outlasts a launch.
+  @ObservationIgnored private var botOrderUnsent = false {
+    didSet {
+      guard botOrderUnsent != oldValue else { return }
+      HomeBotOrder.setUnsent(botOrderUnsent, for: id)
+      publish()
+    }
+  }
+  /// The last order on its way to the host; the answer to an earlier one is out of date.
+  @ObservationIgnored private var botOrderSend: UUID?
   /// 按 Bot ID 索引的外部会话待确认记忆提议缓存。
   private(set) var botMemoryProposals: [String: [BotMemoryProposal]] = [:]
   /// 跨机目标主机与托管项目快照缓存（来自 `bots.listTargets`）。
@@ -327,6 +340,8 @@ final class HostModel: Identifiable {
     if botChannels != cache.botChannels { botChannels = cache.botChannels }
     if personalBotId != cache.personalBotId { personalBotId = cache.personalBotId }
     if botRoutingMode != cache.botRoutingMode { botRoutingMode = cache.botRoutingMode }
+    let nextBotOrder = botOrderUnsent ? nil : cache.botOrder
+    if botOrder != nextBotOrder { botOrder = nextBotOrder }
     if botMemoryProposals != cache.botMemoryProposals { botMemoryProposals = cache.botMemoryProposals }
     if projects != cache.projects {
       projects = cache.projects
@@ -512,6 +527,7 @@ final class HostModel: Identifiable {
       cache.load(saved)
       cachedAt = saved.savedAt
     }
+    botOrderUnsent = HomeBotOrder.isUnsent(for: info.id)
     // An initializer's own assignments run no observers.
     publish()
     screens.onUnwatch = { [weak self] sessionId in
@@ -550,6 +566,7 @@ final class HostModel: Identifiable {
     deviceCache = nil
     drafts?.remove(host: id)
     drafts = nil
+    botOrderUnsent = false
     client.artifactCache.clearAll()
   }
 
@@ -974,6 +991,56 @@ final class HostModel: Identifiable {
     }
   }
 
+  /// Puts the host's Bots in `ids` order, which Home already shows and this device saved, on the
+  /// host, which tells the other devices. A host that is away takes it once it is back.
+  func setBotOrder(_ ids: [String]) {
+    if cachedAt == nil, cache.botOrder == nil { return }
+    botOrderUnsent = true
+    sendBotOrder(ids)
+  }
+
+  /// Follows the order the host sent with its Bots: sends again a move it has not taken, and hands
+  /// over this device's own order while the host has none.
+  private func settleBotOrder() {
+    let ids = HomeBotOrder.own(self)
+    guard let kept = cache.botOrder, !ids.isEmpty else {
+      botOrderUnsent = false
+      return
+    }
+    guard botOrderSend == nil else { return }
+    if botOrderUnsent {
+      sendBotOrder(ids)
+    } else if kept.isEmpty, ids != HomeBotOrder.own(self, saved: "") {
+      sendBotOrder(ids, ifUnset: true)
+    }
+  }
+
+  private func sendBotOrder(_ ids: [String], ifUnset: Bool = false) {
+    guard state.isConnected else { return }
+    let send = UUID()
+    botOrderSend = send
+    Task {
+      do {
+        let order = try await client.setBotOrder(ids, ifUnset: ifUnset)
+        guard botOrderSend == send else { return }
+        botOrderSend = nil
+        cache.load(botOrder: order)
+        botOrderUnsent = false
+        saveLists()
+      } catch {
+        guard botOrderSend == send else { return }
+        botOrderSend = nil
+        // Without an answer it stays unsent, and goes again with the host's next list.
+        let code = (error as? HostRequestError)?.code ?? ""
+        if ["offline", "host_restarted", "timeout"].contains(code) { return }
+        botOrderUnsent = false
+        guard !ifUnset else { return }
+        actionError = words(for: error)
+        await refreshBots()
+      }
+    }
+  }
+
   /// Updates a project's custom icon (or resets it to the default folder when `icon` is `nil`) on
   /// the host and refreshes the local cache immediately.
   @discardableResult
@@ -1222,6 +1289,7 @@ final class HostModel: Identifiable {
     if let list = await listTask {
       cache.load(bots: list, startedAtEpoch: startedAtEpoch)
       saveLists()
+      settleBotOrder()
     }
     if let targets = await targetsTask, !targets.isEmpty || botTargets.isEmpty {
       botTargets = targets
@@ -2045,6 +2113,7 @@ final class HostModel: Identifiable {
           startReload(generation: reloadGeneration)
         } else {
           scheduleSessionsRefresh(forceFull: false)
+          if botOrderUnsent { settleBotOrder() }
         }
         maybeBackfillDaemonAccount()
         resuming = false
@@ -2198,6 +2267,8 @@ final class HostModel: Identifiable {
           app?.prunePendingShares(forHost: id, botId: botId)
         case .botTargetsChanged:
           Task { await self.refreshBotTargets() }
+        case .botOrderChanged:
+          if botOrderUnsent { settleBotOrder() }
         default: break
         }
       }
@@ -2502,6 +2573,7 @@ final class HostModel: Identifiable {
       cachedAt = nil
       listsDropped = false
       saveLists()
+      if bots != nil { settleBotOrder() }
       app?.flushOfflineBotShares(for: id)
     } catch {
       cache.cancelSessionsSync(syncToken)

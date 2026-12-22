@@ -89,6 +89,7 @@ struct HomeBotsStrip: View {
               },
               onPersistOrder: { next in
                 saved = next
+                HomeBotOrder.send(next, shown: bots)
               }
             )
           } else if !onlineHosts.isEmpty {
