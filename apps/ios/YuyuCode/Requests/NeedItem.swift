@@ -202,12 +202,14 @@ extension NeedItem {
   }
 
   /// What it asks, short enough for one line.
-  func line(_ asks: PendingAsks, view: TaskView?, mono: CGFloat = 13) -> Text {
+  func line(_ asks: PendingAsks, view: TaskView?, mono: CGFloat = 13, largest: CGFloat? = nil) -> Text {
     if case .task(let task) = kind { return TaskNeedWords.line(taskNeed(view), view: view, task: task, host: host) }
     if let suggestion = suggestion(asks) {
       return Text("Suggests a workflow: \(suggestion.title ?? suggestion.task)")
     }
-    if let ask = ask(asks) { return ask.headline(computer: host.displayName, folder: folder, mono: mono) }
+    if let ask = ask(asks) {
+      return ask.headline(computer: host.displayName, folder: folder, mono: mono, largest: largest)
+    }
     return host.state.isConnected ? Text("Reading the request…") : Text("Waiting for you")
   }
 

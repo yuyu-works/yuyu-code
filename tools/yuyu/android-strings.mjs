@@ -527,6 +527,17 @@ function brandTable(source) {
       "Can't open this session yet. Some computers haven't sent their lists.",
       '暂时打不开这个会话，还没读到部分电脑的会话列表。',
     ],
+    // Any other link opened while computers are still connecting.
+    ['Opening artifact…', '正在打开产物…'],
+    ["Can't open this artifact yet. %@ hasn't answered.", '暂时打不开这个产物，%@ 还没有回应。'],
+    [
+      "Can't open this artifact yet. Some computers haven't answered.",
+      '暂时打不开这个产物，部分电脑还没有回应。',
+    ],
+    [
+      "Can't import this provider yet. %@ hasn't answered.",
+      '暂时不能导入这个供应商，%@ 还没有回应。',
+    ],
     // Missing catalog keys referenced by Android UI.
     ['Directory', '目录'],
     ['What it just said', '它刚刚说'],

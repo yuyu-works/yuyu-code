@@ -64,6 +64,7 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
 const STATIC_RENDER_REGRESSIONS = new Set([
   'src/renderer/src/features/account/plan-ring.test.ts',
   'src/renderer/src/features/board/language-switch-sync.test.ts',
+  'src/renderer/src/features/git/pane/git-pane.test.ts',
   'src/renderer/src/features/marketplace/plugin-permission-dialog.test.ts',
   'src/renderer/src/features/marketplace/theme-tweak-preview.test.ts',
   'src/renderer/src/features/plugin-pages/plugin-pages-ui.test.ts',
@@ -71,6 +72,7 @@ const STATIC_RENDER_REGRESSIONS = new Set([
   'src/renderer/src/features/session/new-session/workflow-blueprint.test.ts',
   'src/renderer/src/features/session/queue-reorder.test.ts',
   'src/renderer/src/features/settings/agents-section.test.ts',
+  'src/renderer/src/features/settings/pages.test.ts',
 ])
 const FEATURE_REGRESSIONS = new Set([
   ...STATIC_RENDER_REGRESSIONS,
