@@ -553,7 +553,7 @@ struct RemoteDesktopToolbar: View {
           stream.sendKey(code: "Enter", action: .press)
         },
         onHardwareKey: { code, action, modifiers in
-          stream.sendKey(code: code, action: action, extraModifiers: modifiers, applyStickyModifiers: true)
+          stream.sendKeyboardKey(code: code, action: action, modifiers: modifiers)
         }
       )
       .frame(height: 34)

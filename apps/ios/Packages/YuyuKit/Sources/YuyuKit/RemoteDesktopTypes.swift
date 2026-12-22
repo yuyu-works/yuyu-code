@@ -498,6 +498,16 @@ public enum RemoteDesktopModifier: String, Codable, Hashable, Sendable, CaseIter
   case ctrl
   case alt
   case shift
+
+  /// The modifiers held on an external keyboard, as the computer's own: the Ctrl of a Windows
+  /// keyboard is a Mac's Command, and an Apple keyboard's Command is Ctrl anywhere else. With both
+  /// held they stay as they are. The keys the phone draws are already the computer's.
+  public static func fromKeyboard(_ held: [Self], hostIsMacOS: Bool) -> [Self] {
+    let main: Self = hostIsMacOS ? .meta : .ctrl
+    let other: Self = hostIsMacOS ? .ctrl : .meta
+    guard !held.contains(main) else { return held }
+    return held.map { $0 == other ? main : $0 }
+  }
 }
 
 /// Input event sent via `remoteDesktop.input`.

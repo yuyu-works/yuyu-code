@@ -671,6 +671,15 @@ final class RemoteDesktopStream {
     enqueueInput(.key(code: code, action: action, modifiers: merged))
   }
 
+  /// Sends a key of an external keyboard, whose shortcut key becomes the computer's.
+  func sendKeyboardKey(
+    code: String, action: RemoteDesktopInputEvent.KeyAction, modifiers: [RemoteDesktopModifier]
+  ) {
+    sendKey(
+      code: code, action: action,
+      extraModifiers: RemoteDesktopModifier.fromKeyboard(modifiers, hostIsMacOS: hostIsMacOS))
+  }
+
   /// Sends atomic Unicode text (e.g. multi-character IME sentences or dictation) via `.text`.
   func sendText(_ text: String) {
     guard canControl, !text.isEmpty else { return }
@@ -807,7 +816,7 @@ final class RemoteDesktopStream {
         quality: desiredQuality,
         codec: .h264,
         displayIndex: desiredDisplay,
-        mapPrimaryModifier: true,
+        mapPrimaryModifier: false,
         localCursor: localCursorEnabled,
         bypassP2pBackoff: bypassBackoff
       )
@@ -1048,7 +1057,7 @@ final class RemoteDesktopStream {
           quality: desiredQuality,
           codec: .h264,
           displayIndex: desiredDisplay,
-          mapPrimaryModifier: true,
+          mapPrimaryModifier: false,
           localCursor: self.localCursorEnabled
         )
         guard self.generation == gen else {

@@ -133,8 +133,7 @@ private final class RemoteDesktopStubChannel: HostChannel {
       takeOver: false,
       quality: .auto,
       codec: .h264,
-      displayIndex: 0,
-      mapPrimaryModifier: true
+      displayIndex: 0
     )
     #expect(opened.viewerId == "v-1" && opened.mode == .view)
     #expect(opened.displays.count == 2 && opened.codec == .h264 && opened.hardwareEncoder)
@@ -172,10 +171,22 @@ private final class RemoteDesktopStubChannel: HostChannel {
         "remoteDesktop.close",
       ])
     #expect(channel.requests[1].params["quality"] == "auto")
-    #expect(channel.requests[1].params["mapPrimaryModifier"] == true)
+    #expect(channel.requests[1].params["mapPrimaryModifier"] == false)
+    let binary = RemoteDesktopBinarySession.buildControlMeta(viewerId: "v-1", params: RemoteDesktopBinaryOpenParams())
+    #expect(binary["mapPrimaryModifier"] == false)
     #expect(channel.requests[7].params == ["viewerId": "v-1", "seq": 42, "decodeMs": 3.5])
     #expect(channel.requests[8].params == ["viewerId": "v-1", "event": ["kind": "text", "text": "你好世界"]])
     #expect(channel.requests[9].params == ["viewerId": "v-1"])
+  }
+
+  @Test func anExternalKeyboardsShortcutKeyIsTheComputersOwn() {
+    #expect(RemoteDesktopModifier.fromKeyboard([.ctrl, .shift], hostIsMacOS: true) == [.meta, .shift])
+    #expect(RemoteDesktopModifier.fromKeyboard([.meta, .alt], hostIsMacOS: true) == [.meta, .alt])
+    #expect(RemoteDesktopModifier.fromKeyboard([.meta, .shift], hostIsMacOS: false) == [.ctrl, .shift])
+    #expect(RemoteDesktopModifier.fromKeyboard([.ctrl, .alt], hostIsMacOS: false) == [.ctrl, .alt])
+    for hostIsMacOS in [true, false] {
+      #expect(RemoteDesktopModifier.fromKeyboard([.meta, .ctrl], hostIsMacOS: hostIsMacOS) == [.meta, .ctrl])
+    }
   }
 
   @Test func serializesEveryInputEventKind() {
