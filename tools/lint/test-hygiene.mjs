@@ -33,6 +33,8 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
   'src/renderer/src/features/board/use-task-log.test.ts',
   'src/renderer/src/features/files/use-preview-chat-resize.test.ts',
   'src/renderer/src/features/git/use-git-data.test.ts',
+  // What typed text a plugin page sends to the plugin with each action.
+  'src/renderer/src/features/plugin-pages/page-draft.test.ts',
   'src/renderer/src/features/remote-desktop/remote-desktop-client.test.ts',
   'src/renderer/src/features/requests/use-model-requests.test.ts',
   'src/renderer/src/features/settings/proxy.test.ts',
@@ -62,7 +64,9 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
 const STATIC_RENDER_REGRESSIONS = new Set([
   'src/renderer/src/features/account/plan-ring.test.ts',
   'src/renderer/src/features/board/language-switch-sync.test.ts',
+  'src/renderer/src/features/marketplace/plugin-permission-dialog.test.ts',
   'src/renderer/src/features/marketplace/theme-tweak-preview.test.ts',
+  'src/renderer/src/features/plugin-pages/plugin-pages-ui.test.ts',
   'src/renderer/src/features/session/i18n-regressions.test.ts',
   'src/renderer/src/features/session/new-session/workflow-blueprint.test.ts',
   'src/renderer/src/features/session/queue-reorder.test.ts',
@@ -78,6 +82,7 @@ const FEATURE_REGRESSIONS = new Set([
   'src/renderer/src/features/files/preview-chat-model.test.ts',
   'src/renderer/src/features/git/gh-reference-data.test.ts',
   'src/renderer/src/features/overview/auto-failure-localization.test.ts',
+  'src/renderer/src/features/plugin-pages/media-viewer-model.test.ts',
   'src/renderer/src/features/requests/requests-pane.test.ts',
   'src/renderer/src/features/session/entries/notice-entry.test.ts',
   'src/renderer/src/features/session/new-session/start-options.test.ts',

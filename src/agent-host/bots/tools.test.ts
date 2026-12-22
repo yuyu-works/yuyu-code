@@ -12,6 +12,7 @@ import {
   type BotDraft,
   type BotView,
 } from '@shared/bots'
+import { PERSONAL_AGENT_V1_DISABLED_MESSAGE } from '@shared/remote/protocol'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import { REPORT_DELIVERY } from './delivery'
 import {
@@ -738,6 +739,92 @@ describe('Bot peer handoff and on-request Bot creation (#3905)', () => {
         isBotToolAllowedForRole(blocked, { origin: 'user', isDerived: false, isSubsession: true }),
       ).toBe(false)
     }
+  })
+
+  it('gates handoff_to_bot routing reason behind personalAgentV1 and forwards it when enabled', async () => {
+    const weekly = makeBotView({ id: 'bot-weekly1', handle: 'weekly', name: 'Weekly' })
+    const handoffSpy = vi.fn(async () => ({
+      botSessionId: 'work-weekly-1',
+      entryId: 'entry-1',
+      requestId: 'req-1',
+      status: 'running' as const,
+    }))
+    const baseDeps: BotToolsDeps = {
+      list: async () => ({ bots: [weekly], requests: [], channels: [] }),
+      get: async () => weekly,
+      findByHandle: (h) => (h === 'weekly' ? weekly : null),
+      create: vi.fn(),
+      update: vi.fn(),
+      delete: vi.fn(),
+      workOf: async () => [],
+      handoff: handoffSpy,
+      countSessions: () => 0,
+      allowAgentHandoff: () => true,
+      botIdOfSession: () => 'bot-personal1',
+      sessionAgent: () => 'claude-code',
+      agents: () => [makeAgent('claude-code')],
+      ask: () => null,
+      settle: () => {},
+    }
+
+    // Default (PERSONAL_AGENT_V1 disabled): hides `reason` in schema and refuses it at call time,
+    // while legacy handoff_to_bot calls without `reason` continue working normally.
+    const disabledHandoffTool = botToolsForRole({ origin: 'bot_main', isDerived: false }).find(
+      (tool) => tool.name === HANDOFF_TO_BOT,
+    )
+    expect(disabledHandoffTool?.inputSchema.properties).not.toHaveProperty('reason')
+    const disabledTools = new BotTools(baseDeps)
+    const refused = await disabledTools.call(
+      { sessionId: 'main-personal', project: '/bots/personal' },
+      HANDOFF_TO_BOT,
+      {
+        bot: '@weekly',
+        title: 'Weekly Digest',
+        text: 'Compile Friday updates.',
+        reason: 'Matches Weekly Bot specialty.',
+      },
+    )
+    expect(refused.isError).toBe(true)
+    expect(JSON.stringify(refused.content)).toContain(PERSONAL_AGENT_V1_DISABLED_MESSAGE)
+    expect(handoffSpy).not.toHaveBeenCalled()
+
+    const legacyOk = await disabledTools.call(
+      { sessionId: 'main-personal', project: '/bots/personal' },
+      HANDOFF_TO_BOT,
+      {
+        bot: '@weekly',
+        title: 'Weekly Digest',
+        text: 'Compile Friday updates.',
+      },
+    )
+    expect(legacyOk.isError).toBeUndefined()
+    expect(handoffSpy).toHaveBeenCalledTimes(1)
+
+    // Enabled: exposes `reason` and forwards cleaned routingReason.
+    const enabledHandoffTool = botToolsForRole({
+      origin: 'bot_main',
+      isDerived: false,
+      personalAgentV1: true,
+    }).find((tool) => tool.name === HANDOFF_TO_BOT)
+    expect(enabledHandoffTool?.inputSchema.properties).toHaveProperty('reason')
+    const enabledTools = new BotTools({ ...baseDeps, personalAgentV1: () => true })
+    const res = await enabledTools.call(
+      { sessionId: 'main-personal', project: '/bots/personal' },
+      HANDOFF_TO_BOT,
+      {
+        bot: '@weekly',
+        title: 'Weekly Digest',
+        text: 'Compile Friday updates.',
+        reason: '  Matches Weekly Bot   specialty.  ',
+      },
+    )
+    expect(res.isError).toBeUndefined()
+    expect(handoffSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        botId: weekly.id,
+        routingReason: 'Matches Weekly Bot specialty.',
+      }),
+    )
   })
 
   it('refuses self-handoff when a Bot tries to hand off work to itself', async () => {

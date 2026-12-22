@@ -9,6 +9,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { createRedactor, REDACTED } from '@shared/log/redact'
 import {
   PLUGIN_LOG_BUFFER_LIMIT,
+  PLUGIN_LOG_LINE_CHARS,
   PLUGIN_MESSAGE_LIMIT_CHARS,
   PLUGIN_PENDING_LIMIT,
   PluginCallError,
@@ -17,7 +18,6 @@ import {
   type PluginHostToAgent,
 } from '@shared/plugin-host'
 import { PLUGIN_HOOK_EVENTS, PLUGIN_PERMISSIONS } from '@shared/plugins'
-import { PLATFORM_PERMISSIONS } from '@shared/plugin-platform'
 import { PLUGIN_BOT_CHANNEL_EVENTS, PLUGIN_WS_EVENTS } from '@shared/plugin-bot-channels'
 import { PLUGIN_REMOTE_MESSAGE_EVENT } from '@shared/plugin-remote'
 import {
@@ -28,6 +28,8 @@ import {
 } from '@shared/plugin-sync'
 import { PLUGIN_MEMORY_EVENTS } from '@shared/plugin-memory'
 import { PLUGIN_QUOTA_EVENTS } from '@shared/external-quotas'
+import { PLUGIN_PAGE_EVENTS } from '@shared/plugin-pages'
+import { PLATFORM_PERMISSIONS, pluginCapabilities } from '@shared/plugin-platform'
 import { PLUGIN_REF_EVENTS } from '@shared/plugin-refs'
 import { PLUGIN_CHANNEL_EVENT } from '@shared/plugin-channels'
 import { PLUGIN_VIEW_EVENTS } from '@shared/plugin-views'
@@ -912,7 +914,7 @@ describe('platform profile access from QuickJS', () => {
       capabilities: expect.arrayContaining(['yuyu.profiles@1']),
     })
     const { ask } = await script([permission], false)
-    expect(await ask('yuyu.api.info')).toMatchObject({ capabilities: ['yuyu.manifest@1'] })
+    expect(await ask('yuyu.api.info')).toMatchObject({ capabilities: pluginCapabilities(false) })
     expect(await ask(list, {})).toEqual({ error: 'unavailable' })
     expect(await ask(read, { key: 'token' })).toEqual({ error: 'unavailable' })
   })
@@ -1150,7 +1152,7 @@ describe('the plugin API', () => {
       api: 1,
       apiVersions: [1],
       platforms: [1, 2],
-      capabilities: ['yuyu.manifest@1'],
+      capabilities: ['yuyu.manifest@1', 'yuyu.pages@1'],
       limits: expect.objectContaining({ pages: 8, sidebar: 1 }),
       calls: Object.keys(api).sort(),
       events: ALL_PLUGIN_EVENTS,
@@ -1314,6 +1316,7 @@ describe('the sample plugin and the published types', () => {
       [
         ...PLUGIN_EVENTS,
         ...PLUGIN_VIEW_EVENTS,
+        ...PLUGIN_PAGE_EVENTS,
         ...PLUGIN_REF_EVENTS,
         PLUGIN_CHANNEL_EVENT,
         ...Object.values(PLUGIN_BOT_CHANNEL_EVENTS),
@@ -1391,6 +1394,62 @@ describe('plugin runtime log ring buffer and secret redaction', () => {
     expect(joined).not.toContain('/Users/alice')
     expect(joined).toContain(REDACTED)
     expect(joined).toContain('~/work')
+  })
+
+  it('cuts a long line before masking it, and masks a secret across the cut whole', () => {
+    const redactor = createRedactor()
+    const read: number[] = []
+    const { client } = setup(
+      {},
+      {
+        redact: (_id, text) => {
+          read.push(text.length)
+          return redactor(text)
+        },
+      },
+    )
+    const url = 'https://bob:topsecretpass@s3.example.com/bucket'
+    const before = '.'.repeat(PLUGIN_LOG_LINE_CHARS - 'https://bob:topsec'.length)
+    client.recordLog('long', 'error', before + url + ' '.repeat(1024 * 1024))
+
+    const [entry] = client.logs('long')
+    expect(entry!.text).toHaveLength(PLUGIN_LOG_LINE_CHARS + '...'.length)
+    expect(entry!.text).toContain('https://bob:<')
+    expect(entry!.text).not.toContain('topsec')
+    expect(read[0]).toBeLessThanOrEqual(2 * PLUGIN_LOG_LINE_CHARS)
+  })
+
+  it.each(['console', 'throw'])('bounds plugin host log lines from %s', async (kind) => {
+    const { client, add, logs } = setup()
+    const prefix = kind === 'throw' ? 'Error: ' : ''
+    const before = '.'.repeat(PLUGIN_LOG_LINE_CHARS - prefix.length - 'https://bob:topsec'.length)
+    const line = JSON.stringify(before + 'https://bob:topsecretpass@s3.example.com/bucket')
+    if (kind === 'throw') {
+      add('sample', `throw new Error(${line})`)
+      await expect(client.activate('sample', 'command:run')).rejects.toThrow(/failed to load/)
+    } else {
+      add('sample', `console.error(${line})`)
+      await client.activate('sample', 'command:run')
+    }
+
+    const host = logs.find((log) => log.startsWith('sample error '))
+    expect(host).toBeDefined()
+    if (kind === 'console') expect(host?.slice(-21)).toBe('https://bob:<redac...')
+    const entry = client.logs('sample').find((item) => item.level === 'error')
+    expect(entry?.text).toHaveLength(PLUGIN_LOG_LINE_CHARS + '...'.length)
+    expect(entry?.text).not.toContain('topsec')
+  })
+
+  it('bounds plugin host log lines with custom values', async () => {
+    const value = 'fixture-value-12345'
+    const redact = createRedactor({ secrets: () => [value] })
+    const { client, add } = setup({}, { redact: (_id, text) => redact(text) })
+    const before = '.'.repeat(PLUGIN_LOG_LINE_CHARS - 7)
+    add('sample', `console.warn(${JSON.stringify(before + value)})`)
+    await client.activate('sample', 'command:run')
+
+    const entry = client.logs('sample').find((item) => item.level === 'warn')
+    expect(entry?.text.slice(-10)).toBe('<redact...')
   })
 
   it('records crash and circuit breaker disable events and retains them across host idle stop', async () => {

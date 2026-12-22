@@ -3,7 +3,7 @@ import type { BotAvatarPreset, BotAvatarSet } from '@shared/bots'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { BlobFigure } from './blob'
 import { GeoFigure } from './geo'
-import type { FigureMood, FigureState } from './paint'
+import { isCompact, type FigureMood, type FigureState } from './paint'
 import './monster.css'
 
 export type { FigureMood, FigureState } from './paint'
@@ -76,7 +76,7 @@ export const BotFigure = memo(function BotFigure({
   quiet: boolean
   ref?: Ref<HTMLSpanElement>
 }) {
-  const compact = size <= 30
+  const compact = isCompact(size)
   return (
     <span
       ref={ref}

@@ -1,4 +1,10 @@
-import { ACCOUNT_POINTS, canShare, CLOUD_SYNC, TEAM_INSTANCES } from '@shared/yuyu/features'
+import {
+  ACCOUNT_POINTS,
+  canShare,
+  CLOUD_SYNC,
+  PERSONAL_AGENT_V1,
+  TEAM_INSTANCES,
+} from '@shared/yuyu/features'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { mkdir, statfs } from 'node:fs/promises'
 import { homedir, hostname } from 'node:os'
@@ -52,6 +58,7 @@ import {
   normalizeHostDisplayName,
   type HostsStatus,
 } from '@shared/remote/hosts'
+import { PERSONAL_AGENT_V1_FEATURE } from '@shared/remote/protocol'
 import { PUSH_URL, PUSH_URL_ENV, pushUrlFrom } from '@shared/remote/push'
 import { RELAY_TOKENS_FEATURE, RELAY_URL, RELAY_URL_ENV, relayUrlFrom } from '@shared/remote/relay'
 import type { RemoteStatus } from '@shared/remote/status'
@@ -2144,6 +2151,7 @@ async function start(): Promise<void> {
       platform: process.platform,
       version: app.getVersion(),
       model: computerModel,
+      features: PERSONAL_AGENT_V1 ? [PERSONAL_AGENT_V1_FEATURE] : [],
     },
     hosts: remoteHost.hosts,
     plainTextKey: remoteHost.plainTextDeviceKey,

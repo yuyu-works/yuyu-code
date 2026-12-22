@@ -3,26 +3,30 @@ import { useShallow } from 'zustand/react/shallow'
 import { visibleBotsForHost } from '@shared/bot-sidebar-dedupe'
 import { botChats, type BotView } from '@shared/bots'
 import { collectGlobalSidebarBots, type GlobalSidebarBotEntry } from '@shared/sidebar-bots'
+import { sortWithPersonalFirst, usePersonalBotId } from '@renderer/features/bots/personal-agent'
 import { botsOn, useBotsStore } from '@renderer/stores/bots'
 import { useConfigSyncStore } from '@renderer/stores/config-sync'
 import { activeBotSessionsByBotId, useSessionsStore } from '@renderer/stores/sessions'
 import { THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
 import { countHostRunningBots } from './bot-group-model'
 
-/** Returns deduplicated Bots for `hostId` (plus offline synced backups when away), ordered by local drag order. */
+/** Returns deduplicated Bots for `hostId` (plus offline synced backups when away), with any
+ * configured Personal Agent pinned to row 1 and the remaining Bots ordered by local drag order. */
 export function useHostBots(hostId: string | null, away = false): BotView[] {
   const byId = useBotsStore((s) => s.byId)
   const homes = useBotsStore((s) => s.homes)
   const remoteBotBackups = useConfigSyncStore((s) => s.state?.remoteBotBackups)
   const order = useViewStore((s) => s.botOrder[hostId ?? THIS_COMPUTER])
+  const personalBotId = usePersonalBotId(hostId)
   return useMemo(() => {
     const bots = visibleBotsForHost({ byId, homes, hostId, remoteBotBackups, away })
     const place = (id: string) => {
       const at = order?.indexOf(id) ?? -1
       return at < 0 ? Number.MAX_SAFE_INTEGER : at
     }
-    return [...bots].sort((a, b) => place(a.id) - place(b.id) || a.createdAt - b.createdAt)
-  }, [byId, homes, hostId, remoteBotBackups, away, order])
+    const sorted = [...bots].sort((a, b) => place(a.id) - place(b.id) || a.createdAt - b.createdAt)
+    return sortWithPersonalFirst(sorted, personalBotId)
+  }, [byId, homes, hostId, remoteBotBackups, away, order, personalBotId])
 }
 
 /** Returns merged, deduplicated Bots across `hosts` in cross-host global order. */

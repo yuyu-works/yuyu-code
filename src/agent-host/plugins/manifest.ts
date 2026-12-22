@@ -6,6 +6,7 @@ import satisfies from 'semver/functions/satisfies'
 import validVersion from 'semver/functions/valid'
 import gtr from 'semver/ranges/gtr'
 import validRange from 'semver/ranges/valid'
+import { entryNameProblem } from '@shared/plugin-pages'
 import {
   EXTERNAL_QUOTA_LIMITS,
   PLUGIN_QUOTA_SOURCE_ID,
@@ -1309,6 +1310,25 @@ export function parseManifest(
     }
   }
   if (platform) checkPlatformEntry(platform, kettu)
+  if (platform?.pages.length) {
+    // These are all the sources of a localized package title, including legacy aliases.
+    if (entryNameProblem(displayName?.trim() || name))
+      throw badField(displayName ? 'displayName' : 'name')
+    if (Object.values(kettu?.titles ?? {}).some(entryNameProblem))
+      throw badField(`extensions["${PLUGIN_NAMESPACE}"].title`)
+    for (const [path, texts] of [
+      ['locales', locales],
+      ['i18n', i18n],
+      [`extensions["${PLUGIN_NAMESPACE}"].locales`, kettu?.locales],
+    ] as const) {
+      for (const [lang, entry] of Object.entries(texts ?? {})) {
+        for (const key of ['title', 'name'] as const) {
+          const label = entry[key]
+          if (label && entryNameProblem(label)) throw badField(`${path}.${lang}.${key}`)
+        }
+      }
+    }
+  }
   return {
     spec,
     ...(platform && { platform }),

@@ -40,7 +40,12 @@ import {
   type BotHostTarget,
   type BotList,
   type BotPairingCode,
+  type BotPersonalState,
+  type BotReassignParams,
+  type BotReassignRef,
+  type BotReassignResult,
   type BotRequest,
+  type BotRoutingMode,
   type BotStatus,
   type BotView,
   type BotWebhookInput,
@@ -341,6 +346,10 @@ interface BotsStore {
   emptyStart: Record<string, BotEmptyComposerStart>
   /** The chat each Bot's page shows, by Bot ID; the main chat when absent. */
   chatShown: Record<string, string>
+  /** Configured default Personal Agent Bot ID per host (`''` for this computer), or null when unset. */
+  personalBotByHost: Record<string, string | null>
+  /** Configured Personal Agent routing mode per host (`''` for this computer). */
+  routingModeByHost: Record<string, BotRoutingMode>
   /** This computer's read, as the rest of the window waits for it. */
   loaded: boolean
   error: string | null
@@ -367,6 +376,14 @@ interface BotsStore {
   exportBot(botId: string): Promise<boolean>
   dismissIdle(botIds: readonly string[]): Promise<void>
   setPaused(botId: string, paused: boolean): Promise<BotView>
+  /** Designates or clears a host's default Personal Agent Bot and optional routing mode. */
+  setPersonal(params: {
+    botId: string | null
+    routingMode?: BotRoutingMode
+    hostId?: string | null
+  }): Promise<BotPersonalState>
+  /** Reassigns a Bot work request or handoff to another Bot or to self work. */
+  reassign(params: BotReassignParams & { homeHostId?: string | null }): Promise<BotReassignResult>
   resetMain(botId: string): Promise<BotView>
   /** Shows one of a Bot's chats on its page. */
   showChat(botId: string, chatId: string): void
@@ -526,6 +543,7 @@ interface BotsStore {
   receiveBotList(list: BotList, hostId?: string | null): void
   receiveBot(bot: BotView, hostId?: string | null): void
   receiveRemoved(botId: string, hostId?: string | null): void
+  receivePersonalChanged(state: BotPersonalState, hostId?: string | null): void
   receiveRequest(request: BotRequest, hostId?: string | null): void
   receiveRequestsRemoved(botId: string, requestIds: readonly string[], hostId?: string | null): void
   receiveChannels(channels: BotChannelView[], hostId?: string | null): void
@@ -598,6 +616,15 @@ function seenFrom(home: string | null, request: BotRequest): BotRequest {
   return connectsTo(target) ? request : { ...request, targetHostId: null }
 }
 
+function scopeReassignRef(
+  hostId: string | null,
+  ref: BotReassignRef | undefined,
+): BotReassignRef | undefined {
+  if (!ref) return undefined
+  const scopedBotId = botKey(hostId, ref.botId)
+  return scopedBotId === ref.botId ? ref : { ...ref, botId: scopedBotId }
+}
+
 /** Ensures a `BotView` and its same-host Bot ID references carry `hostId`'s renderer scope. */
 function scopeBotView(hostId: string | null, bot: BotView): BotView {
   const scopedId = botKey(hostId, bot.id)
@@ -614,9 +641,24 @@ function scopeBotView(hostId: string | null, bot: BotView): BotView {
     const mapped = bot.handoffs.map((h) => {
       const fromBotId = typeof h.fromBotId === 'string' ? botKey(hostId, h.fromBotId) : h.fromBotId
       const toBotId = botKey(hostId, h.toBotId)
-      if (fromBotId === h.fromBotId && toBotId === h.toBotId) return h
+      const reassignedTo = scopeReassignRef(hostId, h.reassignedTo)
+      const reassignedFrom = scopeReassignRef(hostId, h.reassignedFrom)
+      if (
+        fromBotId === h.fromBotId &&
+        toBotId === h.toBotId &&
+        reassignedTo === h.reassignedTo &&
+        reassignedFrom === h.reassignedFrom
+      ) {
+        return h
+      }
       changed = true
-      return { ...h, fromBotId, toBotId }
+      return {
+        ...h,
+        fromBotId,
+        toBotId,
+        ...(reassignedTo ? { reassignedTo } : {}),
+        ...(reassignedFrom ? { reassignedFrom } : {}),
+      }
     })
     if (changed) nextHandoffs = mapped
   }
@@ -631,7 +673,7 @@ function scopeBotView(hostId: string | null, bot: BotView): BotView {
   }
 }
 
-/** Ensures a `BotRequest`'s `botId` and `handoffChain` carry `hostId`'s renderer scope. */
+/** Ensures a `BotRequest`'s `botId`, `handoffChain`, and reassignment pointers carry `hostId`'s renderer scope. */
 function scopeBotRequest(hostId: string | null, request: BotRequest): BotRequest {
   const scopedBotId = botKey(hostId, request.botId)
   let nextChain = request.handoffChain
@@ -641,11 +683,22 @@ function scopeBotRequest(hostId: string | null, request: BotRequest): BotRequest
       nextChain = mapped
     }
   }
-  if (scopedBotId === request.botId && nextChain === request.handoffChain) return request
+  const reassignedTo = scopeReassignRef(hostId, request.reassignedTo)
+  const reassignedFrom = scopeReassignRef(hostId, request.reassignedFrom)
+  if (
+    scopedBotId === request.botId &&
+    nextChain === request.handoffChain &&
+    reassignedTo === request.reassignedTo &&
+    reassignedFrom === request.reassignedFrom
+  ) {
+    return request
+  }
   return {
     ...request,
     botId: scopedBotId,
     ...(nextChain !== undefined ? { handoffChain: nextChain } : {}),
+    ...(reassignedTo ? { reassignedTo } : {}),
+    ...(reassignedFrom ? { reassignedFrom } : {}),
   }
 }
 
@@ -915,6 +968,8 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
   pendingChat: {},
   emptyStart: {},
   chatShown: {},
+  personalBotByHost: {},
+  routingModeByHost: {},
   loaded: false,
   error: null,
   remoteErrors: {},
@@ -1047,6 +1102,25 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         }
       }
       const hostKey = hostId ?? ''
+      const hasPersonalFields =
+        typeof list === 'object' &&
+        list !== null &&
+        ('personalBotId' in list || 'routingMode' in list)
+      const rawPersonal = hasPersonalFields ? list.personalBotId : undefined
+      const scopedPersonal =
+        typeof rawPersonal === 'string' && rawPersonal.length > 0
+          ? botKey(hostId, rawPersonal)
+          : null
+      const personalBotId = scopedPersonal && ids.has(scopedPersonal) ? scopedPersonal : null
+      const routingMode: BotRoutingMode = list?.routingMode === 'confirm' ? 'confirm' : 'auto'
+      const personalBotByHost = {
+        ...state.personalBotByHost,
+        [hostKey]: hasPersonalFields ? personalBotId : null,
+      }
+      const routingModeByHost = {
+        ...state.routingModeByHost,
+        [hostKey]: routingMode,
+      }
       const syncedAt = { ...state.syncedAt, [hostKey]: Date.now() }
       const loadedHosts =
         hostKey in state.loadedHosts
@@ -1059,6 +1133,8 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
           requestsById,
           syncedAt,
           ...(loadedHosts !== state.loadedHosts ? { loadedHosts } : {}),
+          personalBotByHost,
+          routingModeByHost,
           ...(emptyStartChanged ? { emptyStart } : {}),
           ...(chatShownChanged ? { chatShown } : {}),
           loaded: true,
@@ -1074,6 +1150,8 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         requestsById,
         syncedAt,
         ...(loadedHosts !== state.loadedHosts ? { loadedHosts } : {}),
+        personalBotByHost,
+        routingModeByHost,
         ...(hasRemoteError ? { remoteErrors } : {}),
         ...(emptyStartChanged ? { emptyStart } : {}),
         ...(chatShownChanged ? { chatShown } : {}),
@@ -1203,6 +1281,44 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     const bot = scopeBotView(home, await hostAt(home, 'bots.setPaused', { botId, paused }))
     get().receiveBot(bot, home)
     return bot
+  },
+
+  async setPersonal(params) {
+    const home =
+      params.hostId !== undefined
+        ? params.hostId
+        : params.botId !== null
+          ? (get().homes[params.botId] ?? botHost(params.botId))
+          : null
+    const res = await hostAt(home, 'bots.setPersonal', {
+      botId: params.botId,
+      ...(params.routingMode !== undefined ? { routingMode: params.routingMode } : {}),
+    })
+    get().receivePersonalChanged(res, home)
+    return res
+  },
+
+  async reassign(params) {
+    const { homeHostId, ...payload } = params
+    const state = get()
+    let home: string | null = homeHostId ?? null
+    if (homeHostId === undefined) {
+      if (payload.requestId) {
+        const req = state.requestsById[payload.requestId]
+        home = req ? (state.homes[req.botId] ?? botHost(req.botId)) : null
+      } else if (payload.handoffId) {
+        const owner = Object.values(state.byId).find((bot) =>
+          bot.handoffs?.some((item) => item.id === payload.handoffId),
+        )
+        home = owner ? (state.homes[owner.id] ?? botHost(owner.id)) : null
+      }
+    }
+    const res = await hostAt(home, 'bots.reassign', payload)
+    if (res.request) get().receiveRequest(res.request, home)
+    await get()
+      .load(home)
+      .catch(() => {})
+    return res
   },
 
   async resetMain(botId) {
@@ -1949,17 +2065,44 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       const requestsById = Object.fromEntries(
         Object.entries(state.requestsById).filter(([, req]) => req.botId !== scopedId),
       )
+      const hostKey = hostId ?? ''
+      const clearsPersonal = state.personalBotByHost[hostKey] === scopedId
+      const personalBotByHost = clearsPersonal
+        ? { ...state.personalBotByHost, [hostKey]: null }
+        : state.personalBotByHost
       return {
         byId,
         homes,
         pendingMain,
         requestsById,
+        ...(clearsPersonal ? { personalBotByHost } : {}),
         ...(memoryProposals !== state.memoryProposals ? { memoryProposals } : {}),
         ...(dropped.changed ? { emptyStart: dropped.emptyStart } : {}),
         ...(hasShown ? { chatShown } : {}),
       }
     })
     cleanupDeletedBotPromptStash(scopedId, removedBot)
+  },
+
+  receivePersonalChanged(personal, hostId = null) {
+    const hostKey = hostId ?? ''
+    const scopedId =
+      typeof personal.personalBotId === 'string' && personal.personalBotId.length > 0
+        ? botKey(hostId, personal.personalBotId)
+        : null
+    const mode: BotRoutingMode = personal.routingMode === 'confirm' ? 'confirm' : 'auto'
+    set((state) => {
+      if (
+        state.personalBotByHost[hostKey] === scopedId &&
+        state.routingModeByHost[hostKey] === mode
+      ) {
+        return state
+      }
+      return {
+        personalBotByHost: { ...state.personalBotByHost, [hostKey]: scopedId },
+        routingModeByHost: { ...state.routingModeByHost, [hostKey]: mode },
+      }
+    })
   },
 
   receiveRequest(rawRequest, hostId) {
@@ -2164,7 +2307,17 @@ export function botsHostClosed(hostId: string): void {
     const hasSynced = hostId in state.syncedAt
     const hasLoaded = hostId in state.loadedHosts
     const hasRemoteError = hostId in state.remoteErrors
-    if (gone.size === 0 && !hasChannels && !hasSynced && !hasLoaded && !hasRemoteError) return state
+    const hasPersonal = hostId in state.personalBotByHost || hostId in state.routingModeByHost
+    if (
+      gone.size === 0 &&
+      !hasChannels &&
+      !hasSynced &&
+      !hasLoaded &&
+      !hasRemoteError &&
+      !hasPersonal
+    ) {
+      return state
+    }
     const byId = { ...state.byId }
     const homes = { ...state.homes }
     const pendingMain = { ...state.pendingMain }
@@ -2193,6 +2346,12 @@ export function botsHostClosed(hostId: string): void {
     if (hasLoaded) delete loadedHosts[hostId]
     const remoteErrors = hasRemoteError ? { ...state.remoteErrors } : state.remoteErrors
     if (hasRemoteError) delete remoteErrors[hostId]
+    const personalBotByHost = hasPersonal ? { ...state.personalBotByHost } : state.personalBotByHost
+    const routingModeByHost = hasPersonal ? { ...state.routingModeByHost } : state.routingModeByHost
+    if (hasPersonal) {
+      delete personalBotByHost[hostId]
+      delete routingModeByHost[hostId]
+    }
     return {
       byId,
       homes,
@@ -2203,6 +2362,7 @@ export function botsHostClosed(hostId: string): void {
       ...(hasSynced ? { syncedAt } : {}),
       ...(hasLoaded ? { loadedHosts } : {}),
       ...(hasRemoteError ? { remoteErrors } : {}),
+      ...(hasPersonal ? { personalBotByHost, routingModeByHost } : {}),
       ...(emptyStartChanged ? { emptyStart } : {}),
     }
   })

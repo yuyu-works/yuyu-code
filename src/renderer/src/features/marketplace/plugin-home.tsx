@@ -28,6 +28,7 @@ import {
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { sortedBotsForHost } from '@shared/bot-sidebar-dedupe'
+import { isPageIcon } from '@shared/plugin-pages'
 import { parseLinkPattern } from '@shared/plugin-refs'
 import {
   hasPermission,
@@ -44,7 +45,13 @@ import {
 } from '@shared/plugins'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
+import { Badge } from '@renderer/components/ui/badge'
 import { toast } from '@renderer/components/ui/toast'
+import { PAGE_ICONS } from '@renderer/features/plugin-pages/page-icons'
+import {
+  showPluginEntry,
+  usePluginSidebarPrefs,
+} from '@renderer/features/plugin-pages/sidebar-prefs'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
 import { PluginView } from '@renderer/features/plugin-views/plugin-view'
 import { runPluginAction } from '@renderer/features/plugin-views/run-action'
@@ -68,6 +75,7 @@ import {
   openBotEditor,
   openBotManage,
   openMarketplace,
+  openPluginPageView,
   openPluginPane,
   openSession,
   openSettingsRow,
@@ -83,13 +91,14 @@ import { useAgentName, useBusy } from './hooks'
 import { homeShort, itemKey, keptItemKey } from './model'
 import { applyAvailablePluginUpdate, pluginBusy, setPluginOn } from './plugin-actions'
 import { useInstalledPlugins, usePluginPublisher } from './plugin-hooks'
-import { Line, PermissionLine, PluginUpdateDialog } from './plugin-install'
+import { PermissionList } from './plugin-consent'
+import { pluginAccess } from './plugin-consent-model'
+import { Line, PluginUpdateDialog } from './plugin-install'
 import { takePluginLanding, usePluginLanding, type PluginLanding } from './plugin-landing'
 import {
   contentsRows,
   mergeTemplateRows,
   missingWords,
-  permissionRows,
   pluginDescription,
   pluginTitle,
   SCRIPT_ICON,
@@ -165,6 +174,7 @@ function WhereSection({ plugin }: { plugin: InstalledYuyuPlugin }) {
   const scope = useHostScope()
   const agentName = useAgentName()
   const last = useLastSession(scope.hostId)
+  const sidebarPrefs = usePluginSidebarPrefs(scope.hostId)
   const [choosing, setChoosing] = useState(false)
   const locale = currentLocale()
   const { contents } = plugin
@@ -173,6 +183,71 @@ function WhereSection({ plugin }: { plugin: InstalledYuyuPlugin }) {
     return null
   }
   const rows: ReactNode[] = []
+  const platform = contents.platform
+  if (platform && platform.pages.length > 0 && platform.permissions.includes('yuyu.pages')) {
+    const canOpenHere = plugin.enabled && scope.hostId === null
+    const selfTitle = pluginTitle(contents, locale)
+    for (const page of platform.pages) {
+      const sidebarEntry = platform.sidebar.find((entry) => entry.page === page.id)
+      const entryKey = sidebarEntry ? `${plugin.id}:${sidebarEntry.id}` : null
+      const hidden = entryKey !== null && sidebarPrefs.hidden.includes(entryKey)
+      const iconName = sidebarEntry?.icon ?? page.icon
+      const glyph = iconName && isPageIcon(iconName) ? PAGE_ICONS[iconName] : WHERE_ICON.pane
+      const place = sidebarEntry ? t('plugin.where.sidebar') : t('plugin.where.page')
+      const statusBadge = !plugin.enabled ? (
+        <Badge variant="neutral">{t('plugin.where.statusDisabled')}</Badge>
+      ) : hidden ? (
+        <Badge variant="warning">{t('plugin.where.statusHidden')}</Badge>
+      ) : (
+        <Badge variant="success">{t('plugin.where.statusAvailable')}</Badge>
+      )
+      rows.push(
+        <WhereRow
+          key={`page:${page.id}`}
+          icon={glyph}
+          place={place}
+          title={languageText(page.title, locale) || page.id}
+          note={
+            sidebarEntry && sidebarEntry.title ? languageText(sidebarEntry.title, locale) : null
+          }
+          end={
+            <span className="k-plug-where__status">
+              {statusBadge}
+              {canOpenHere && hidden && entryKey && (
+                <button
+                  type="button"
+                  className="k-plug-go"
+                  onClick={() => showPluginEntry(scope.hostId, entryKey)}
+                >
+                  {t('plugin.where.showInSidebar')}
+                </button>
+              )}
+              {canOpenHere && (
+                <button
+                  type="button"
+                  className="k-plug-go"
+                  onClick={() =>
+                    openPluginPageView({
+                      hostId: scope.hostId,
+                      pluginId: plugin.id,
+                      pageId: page.id,
+                      returnTo: {
+                        kind: 'marketplace',
+                        item: itemKey({ kind: 'plugin', id: plugin.id }),
+                        label: selfTitle,
+                      },
+                    })
+                  }
+                >
+                  {t('plugin.where.open')}
+                </button>
+              )}
+            </span>
+          }
+        />,
+      )
+    }
+  }
   for (const pane of contents.views.filter((view) => view.pane)) {
     rows.push(
       <WhereRow
@@ -789,7 +864,7 @@ function PluginBody({
     scope.hostId === null &&
     (Boolean(contents.platform?.profiles.length) ||
       contents.platform?.settings.some((field) => field.access === 'read'))
-  const permissions = permissionRows(contents.permissions)
+  const permissions = pluginAccess(contents).required
   const resolveOpenItem = (row: ReturnType<typeof contentsRows>[number]): (() => void) | null => {
     if (row.kind === 'skill' && row.name) {
       const id = pluginItemId(plugin.id, row.name)
@@ -879,9 +954,7 @@ function PluginBody({
                 title={t('plugin.script.runs')}
                 note={t('plugin.script.runsNote')}
               />
-              {permissions.map((row) => (
-                <PermissionLine key={row.permission} row={row} />
-              ))}
+              {permissions.length > 0 && <PermissionList names={permissions} />}
               {contents.hooks && (
                 <Line
                   icon={Alert02Icon}

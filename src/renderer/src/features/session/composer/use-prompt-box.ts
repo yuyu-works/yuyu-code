@@ -20,7 +20,7 @@ import type { ModelMentionRef } from '@shared/model-mentions'
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import { mentionedSkills } from '@shared/slash'
 import { putBackDraft } from '@renderer/app/actions'
-import { onAppEvent, type AppEvent } from '@renderer/app/events'
+import { emitAppEvent, onAppEvent, type AppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
 import { usePane } from '@renderer/features/split/pane-context'
 import { errorMessage } from '@renderer/lib/host'
@@ -638,6 +638,7 @@ export function usePromptBox({
     closeHistory()
     source.set(next, caret)
     writeDraft(draft, next)
+    emitAppEvent({ kind: 'draft-edited', draft, empty: next === '' })
     onActivity?.()
   })
   /** Puts `next` in the box with the caret at `at`, the end by default. */

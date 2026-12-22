@@ -1756,6 +1756,18 @@ export function leaveSessionOffHost(
   // Workspace switches keep the currently open session in view and mark it with RemoteHostPill.
   if (options?.keepOpen) return
   const { main, layout } = useViewStore.getState()
+  if (main.kind === 'plugin-page') {
+    const inScope = Array.isArray(allowed) ? allowed.includes(main.hostId) : main.hostId === allowed
+    if (inScope) return
+    const fallbackHost = Array.isArray(allowed)
+      ? allowed.length === 1
+        ? allowed[0]!
+        : null
+      : allowed
+    newSessionInPlace()
+    chooseNewSessionHost(fallbackHost, null)
+    return
+  }
   if (main.kind !== 'session') return
   const summary = useSessionsStore.getState().byId[main.sessionId]
   if (!summary) return

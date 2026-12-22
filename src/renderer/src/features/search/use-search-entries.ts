@@ -20,6 +20,8 @@ import { LEGACY_OFFICIAL } from '@shared/workflow'
 import { artifactKind, recency } from '@renderer/features/artifacts/model'
 import { settingRow } from '@renderer/features/marketplace/plugin-model'
 import { workflowDescription, workflowName } from '@renderer/features/marketplace/workflow-model'
+import { isPageIcon } from '@shared/plugin-pages'
+import { pageTitle } from '@renderer/features/plugin-pages/entries'
 import { languageText, surfaceTitle } from '@renderer/features/plugin-views/plugin-text'
 import { scheduleWords } from '@renderer/features/routines/model'
 import { projectNameHints } from '@renderer/features/session/project-names'
@@ -958,8 +960,9 @@ function usePluginActionEntries(): SearchEntry[] {
 
   return useMemo(
     () =>
-      hostIds.flatMap((hostId) =>
-        (byHost[hostId ?? '']?.plugins ?? []).flatMap((plugin) => {
+      hostIds.flatMap((hostId) => {
+        const hostSurfaces = byHost[hostId ?? '']
+        const actions = (hostSurfaces?.plugins ?? []).flatMap((plugin) => {
           const pluginTitle = surfaceTitle(plugin, language.language)
           const group =
             namesHosts && only === undefined
@@ -985,8 +988,42 @@ function usePluginActionEntries(): SearchEntry[] {
               plugin: { name: plugin.name, title: group, icon: plugin.icon },
             }
           })
-        }),
-      ),
+        })
+        const pages =
+          hostId === null
+            ? (hostSurfaces?.pages ?? []).flatMap((plugin) => {
+                const pluginTitle = surfaceTitle(plugin, language.language)
+                const group =
+                  namesHosts && only === undefined
+                    ? `${pluginTitle} \u00b7 ${hostName(hostId)}`
+                    : pluginTitle
+                return plugin.pages.flatMap((page): SearchEntry[] => {
+                  const title = pageTitle(plugin, page.id, language.language)
+                  if (!title) return []
+                  const sidebarIcon = plugin.sidebar.find((s) => s.page === page.id)?.icon
+                  const rawIcon = sidebarIcon ?? page.icon
+                  return [
+                    {
+                      kind: 'pluginAction',
+                      key: `pluginPage:${hostId ?? ''}/${plugin.pluginId}/${page.id}`,
+                      title,
+                      meta: pluginTitle,
+                      trailing: t('search.pluginAction'),
+                      haystack: haystackOf(title, pluginTitle, page.id),
+                      at: 0,
+                      hostId,
+                      pluginId: plugin.pluginId,
+                      actionId: page.id,
+                      pageId: page.id,
+                      icon: rawIcon && isPageIcon(rawIcon) ? rawIcon : null,
+                      plugin: { name: plugin.name, title: group, icon: plugin.icon },
+                    },
+                  ]
+                })
+              })
+            : []
+        return [...pages, ...actions]
+      }),
     [hostIds, byHost, language.language, namesHosts, only, hostName, t],
   )
 }

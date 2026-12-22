@@ -5,7 +5,7 @@
 // runs against a deadline.
 
 import type { QuickJSContext, QuickJSHandle, QuickJSRuntime } from 'quickjs-emscripten-core'
-import type { LogLevel } from '@shared/log/process-log'
+import { redactLogText, type LogLevel } from '@shared/log/process-log'
 import {
   PLUGIN_ACTION_TIMEOUT_MS,
   PLUGIN_ANSWER_TIMEOUT_MS,
@@ -54,12 +54,22 @@ export interface EnvironmentOptions {
   engine: Engine
   /** Answers a host function the script calls; a rejection reaches the script as an error. */
   callHost(name: string, args: unknown[]): unknown
-  log(level: LogLevel, text: string, source?: PluginLogSource): void
+  log(level: LogLevel, text: string, source?: PluginLogSource, context?: string): void
   /** The script passed a limit; the environment is already disposed. */
   onCrash(reason: PluginCrashReason): void
   /** Whether the plugin declares `syncBackend`, expanding `network.fetch` host-call payloads. */
   syncBackend?: boolean
   limits?: Partial<EnvironmentLimits>
+}
+
+export class PluginScriptError extends PluginRequestError {
+  constructor(
+    code: PluginRequestError['code'],
+    message: string,
+    readonly logContext: string,
+  ) {
+    super({ code, message })
+  }
 }
 
 const OUT_OF_MEMORY = 'InternalError: out of memory'
@@ -315,6 +325,20 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** Keep the same bounded input the agent host examines while redacting. */
+function logContext(text: string): string {
+  const limit = 2 * PLUGIN_LOG_LINE_CHARS
+  return text.length > limit ? `${text.slice(0, limit)}...` : text
+}
+
+function logLine(text: string): string {
+  const context = logContext(text)
+  const masked = redactLogText(context)
+  return masked.length > PLUGIN_LOG_LINE_CHARS || context.length > PLUGIN_LOG_LINE_CHARS
+    ? `${masked.slice(0, PLUGIN_LOG_LINE_CHARS)}...`
+    : masked
+}
+
 /** A failed host call as the script's side of the engine reads it. */
 function refusal(error: unknown): string {
   const coded = error instanceof PluginCallError || error instanceof PluginRequestError
@@ -428,7 +452,9 @@ export class PluginEnvironment {
     if (failed !== null) {
       const crashed = environment.disposed
       environment.dispose()
-      throw failure(crashed ? 'crashed' : 'failed', `The plugin's script failed to load: ${failed}`)
+      const prefix = "The plugin's script failed to load: "
+      const context = logContext(prefix + failed)
+      throw new PluginScriptError(crashed ? 'crashed' : 'failed', prefix + logLine(failed), context)
     }
     return environment
   }
@@ -489,7 +515,7 @@ export class PluginEnvironment {
         name,
         text,
       ])
-      if (failed !== null) this.finish(id)?.reject(failure('failed', failed))
+      if (failed !== null) this.finish(id)?.reject(failure('failed', logLine(failed)))
     })
   }
 
@@ -498,7 +524,7 @@ export class PluginEnvironment {
     if (this.disposed) throw failure('crashed', 'The plugin has stopped')
     const failed = this.dispatch(this.limits.callMs, ['event', name, this.encode(payload ?? null)])
     if (failed === null) return
-    throw failure(this.disposed ? 'crashed' : 'failed', failed)
+    throw failure(this.disposed ? 'crashed' : 'failed', logLine(failed))
   }
 
   dispose(): void {
@@ -614,7 +640,7 @@ export class PluginEnvironment {
       error.dispose()
     }
     if (text === OUT_OF_MEMORY) this.outOfMemory = true
-    return text
+    return logContext(text)
   }
 
   private memoryExhausted(): boolean {
@@ -672,7 +698,10 @@ export class PluginEnvironment {
       this.hostCalls--
       if (this.disposed) return
       const failed = this.dispatch(this.limits.callMs, ['result', id, ok ? 1 : 0, text])
-      if (failed !== null) this.options.log('error', failed, 'host')
+      if (failed !== null) {
+        const context = logContext(failed)
+        this.options.log('error', logLine(context), 'host', context)
+      }
     }
     Promise.resolve()
       .then(() => this.options.callHost(name, args))
@@ -708,7 +737,10 @@ export class PluginEnvironment {
       setTimeout(() => {
         this.timers.delete(id)
         const failed = this.dispatch(this.limits.callMs, ['timer', id])
-        if (failed !== null) this.options.log('error', failed, 'host')
+        if (failed !== null) {
+          const context = logContext(failed)
+          this.options.log('error', logLine(context), 'host', context)
+        }
       }, delay),
     )
   }
@@ -719,10 +751,12 @@ export class PluginEnvironment {
   }
 
   private guestLog(level: string, text: string): void {
+    const context = logContext(text)
     this.options.log(
       LOG_LEVELS.includes(level) ? (level as LogLevel) : 'info',
-      text.length > PLUGIN_LOG_LINE_CHARS ? `${text.slice(0, PLUGIN_LOG_LINE_CHARS)}...` : text,
+      logLine(context),
       'plugin',
+      context,
     )
   }
 }

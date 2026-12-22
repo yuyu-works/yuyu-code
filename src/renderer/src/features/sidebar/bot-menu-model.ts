@@ -30,6 +30,7 @@ export const BOT_SIDEBAR_DENSITIES: readonly BotSidebarDensity[] = [
 export type BotMenuItem =
   | 'newChat'
   | 'edit'
+  | 'togglePersonal'
   | 'toggleChats'
   | 'rowSize'
   | 'showInFileManager'
@@ -45,6 +46,8 @@ export interface BotMenuContext {
   revealable: boolean
   /** 该 Bot 所属电脑是否离线。 */
   away: boolean
+  /** 当前主机是否支持个人智能体能力位（`personal-agent-v1`）。 */
+  supportsPersonal?: boolean
 }
 
 /**
@@ -52,7 +55,7 @@ export interface BotMenuContext {
  */
 export function botMenuGroups(ctx: BotMenuContext): BotMenuItem[][] {
   const groups: BotMenuItem[][] = [
-    ['newChat', 'edit'],
+    ['newChat', 'edit', ...(ctx.supportsPersonal ? (['togglePersonal'] as const) : [])],
     [...(ctx.hasMultipleChats ? (['toggleChats'] as const) : []), 'rowSize'],
     [...(ctx.revealable ? (['showInFileManager'] as const) : []), 'export'],
     ['togglePause', 'delete'],
@@ -70,6 +73,7 @@ export function isBotMenuItemDisabled(
 ): boolean {
   switch (item) {
     case 'newChat':
+    case 'togglePersonal':
     case 'showInFileManager':
     case 'export':
     case 'togglePause':

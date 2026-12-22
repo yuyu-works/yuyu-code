@@ -917,6 +917,77 @@ describe('project update and multi-folder host path qualification', () => {
       ).toBe(onHost(HOST_A, '/work/other'))
     }
   })
+
+  it('qualifies reassignedTo and reassignedFrom botIds on remote bot_handoff and bot_receipt thread entries', () => {
+    const patchEvent = fromHostEvent(HOST_A, {
+      type: 'session.patches',
+      batch: {
+        sessionId: 's-reassign-1',
+        seq: 1,
+        patches: [
+          {
+            op: 'entry.add',
+            entry: {
+              kind: 'bot_handoff',
+              id: 'ho-e1',
+              botId: 'bot-quotes',
+              botName: 'Quotes',
+              botHandle: 'quotes',
+              title: 'Quote',
+              prompt: 'Draft quote',
+              status: 'completed',
+              summary: null,
+              reassignedTo: { kind: 'bot', botId: 'bot-ops', botName: 'Ops', at: 2000 },
+              reassignedFrom: { kind: 'self', botId: 'bot-me', at: 1000 },
+            } as never,
+          },
+          {
+            op: 'entry.add',
+            entry: {
+              kind: 'bot_receipt',
+              id: 'rc-e1',
+              botId: 'bot-me',
+              jobs: [
+                {
+                  requestId: 'req-1',
+                  title: 'Job',
+                  projectPath: '/work/app',
+                  projectName: 'app',
+                  targetHostId: null,
+                  targetHostName: 'Mac',
+                  targetPlatform: 'darwin',
+                  sessionId: null,
+                  status: 'cancelled',
+                  reassignedTo: { kind: 'bot', botId: 'bot-ops', botName: 'Ops', at: 2000 },
+                },
+              ],
+            } as never,
+          },
+        ],
+      },
+    })
+    expect(patchEvent.type).toBe('session.patches')
+    if (patchEvent.type === 'session.patches') {
+      const hoEntry = patchEvent.batch.patches[0]
+      expect(
+        hoEntry?.op === 'entry.add' &&
+          (hoEntry.entry as { reassignedTo?: { botId?: string } }).reassignedTo?.botId,
+      ).toBe(botKey(HOST_A, 'bot-ops'))
+      expect(
+        hoEntry?.op === 'entry.add' &&
+          (hoEntry.entry as { reassignedFrom?: { botId?: string } }).reassignedFrom?.botId,
+      ).toBe(botKey(HOST_A, 'bot-me'))
+      const rcEntry = patchEvent.batch.patches[1]
+      expect(
+        rcEntry?.op === 'entry.add' &&
+          (
+            rcEntry.entry as {
+              jobs?: Array<{ reassignedTo?: { botId?: string } }>
+            }
+          ).jobs?.[0]?.reassignedTo?.botId,
+      ).toBe(botKey(HOST_A, 'bot-ops'))
+    }
+  })
 })
 
 describe('remote Bot memory and workspace routing', () => {
@@ -3824,6 +3895,231 @@ describe('remote routine Bot resolution with host qualification and store sync (
         error: null,
         remoteErrors: {},
       })
+    }
+  })
+})
+
+describe('Personal Agent remote-host qualification and deliverables decoding (#408)', () => {
+  it('qualifies personalBotId, reassigned pointers, and deliverable artifact hosts from remote hosts', async () => {
+    const { readDeliverables, readRoutingReason, resolveLiveDeliverables } =
+      await import('@renderer/features/bots/personal-deliverables')
+    followRemoteHosts((host) => host === HOST_A || host === HOST_B)
+    try {
+      const list = fromHost(HOST_A, 'bots.list', {
+        bots: [
+          {
+            id: 'bot-zhuli001',
+            handle: 'me',
+            handoffs: [
+              {
+                id: 'ho-1',
+                fromBotId: 'bot-zhuli001',
+                toBotId: 'bot-quote001',
+                fromSessionId: 's-main',
+                title: 'Quote',
+                chain: ['bot-zhuli001', 'bot-quote001'],
+                status: 'completed',
+                createdAt: 100,
+                endedAt: 200,
+                reassignedTo: { kind: 'bot', botId: 'bot-ops00001', at: 150 },
+                deliverables: [
+                  {
+                    kind: 'artifact',
+                    artifactId: 'art_01TEST00000000000000000011',
+                    version: 1,
+                    title: 'Host A Deliverable',
+                    artifactType: 'document',
+                    hostId: null,
+                    projectPath: '/repo/a',
+                  },
+                  {
+                    kind: 'artifact',
+                    artifactId: 'art_01TEST00000000000000000012',
+                    version: 1,
+                    title: 'Host B Deliverable',
+                    artifactType: 'page',
+                    hostId: HOST_B,
+                    projectPath: '/repo/b',
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+        requests: [
+          {
+            id: 'req-1',
+            botId: 'bot-zhuli001',
+            prompt: 'Export report',
+            reassignedFrom: { kind: 'bot', botId: 'bot-quote001', at: 150 },
+          },
+        ],
+        channels: [],
+        personalBotId: 'bot-zhuli001',
+        routingMode: 'auto',
+      }) as {
+        bots: Array<{ id: string; handoffs: Array<{ reassignedTo?: { botId: string } }> }>
+        requests: Array<{ botId: string; reassignedFrom?: { botId: string } }>
+        personalBotId: string | null
+      }
+
+      expect(list.personalBotId).toBe(botKey(HOST_A, 'bot-zhuli001'))
+      expect(list.bots[0]?.handoffs[0]?.reassignedTo?.botId).toBe(botKey(HOST_A, 'bot-ops00001'))
+      expect(list.requests[0]?.reassignedFrom?.botId).toBe(botKey(HOST_A, 'bot-quote001'))
+      expect(artifactHost('art_01TEST00000000000000000011')).toBe(HOST_A)
+      expect(artifactHost('art_01TEST00000000000000000012')).toBe(HOST_B)
+
+      const changed = fromHostEvent(HOST_A, {
+        type: 'bot.personalChanged',
+        personalBotId: 'bot-zhuli001',
+        routingMode: 'confirm',
+      }) as { personalBotId: string | null; routingMode: string }
+      expect(changed.personalBotId).toBe(botKey(HOST_A, 'bot-zhuli001'))
+
+      const reassigned = fromHost(HOST_A, 'bots.reassign', {
+        previousRequestId: 'req-1',
+        handoff: {
+          id: 'ho-2',
+          fromBotId: 'bot-zhuli001',
+          toBotId: 'bot-ops00001',
+          fromSessionId: 's-main',
+          title: 'Export report',
+          chain: ['bot-zhuli001', 'bot-ops00001'],
+          status: 'running',
+          createdAt: 300,
+          endedAt: null,
+          reassignedFrom: { kind: 'self', botId: 'bot-zhuli001', requestId: 'req-1', at: 300 },
+        },
+        rememberedMemoryId: null,
+      }) as {
+        handoff: { fromBotId: string; toBotId: string; reassignedFrom?: { botId: string } }
+      }
+      expect(reassigned.handoff.fromBotId).toBe(botKey(HOST_A, 'bot-zhuli001'))
+      expect(reassigned.handoff.toBotId).toBe(botKey(HOST_A, 'bot-ops00001'))
+      expect(reassigned.handoff.reassignedFrom?.botId).toBe(botKey(HOST_A, 'bot-zhuli001'))
+
+      // Shared BotDeliverable normalization filters traversal paths, respects explicit empty arrays
+      // (clearing deleted artifacts), and deduplicates legacy files.
+      const items = readDeliverables(
+        {
+          deliverables: [
+            {
+              kind: 'artifact',
+              artifactId: 'art_01TEST00000000000000000001',
+              version: 2,
+              title: 'Q1 Quote',
+              artifactType: 'sheet',
+              hostId: null,
+              projectPath: '/repo/sales',
+            },
+            {
+              kind: 'file',
+              name: 'quote.xlsx',
+              relativePath: 'notes/deliveries/r1/quote.xlsx',
+              bytes: 38_000,
+              mimeType: null,
+              hostId: null,
+            },
+            {
+              kind: 'file',
+              name: 'bad.txt',
+              relativePath: '../escape.txt',
+              bytes: 12,
+              hostId: null,
+            },
+            {
+              kind: 'code_change',
+              requestId: 'req-code-1',
+            },
+          ],
+        },
+        [
+          { name: 'quote.xlsx', path: 'notes/deliveries/r1/quote.xlsx', bytes: 38_000 },
+          { name: 'summary.pdf', path: 'notes/handoffs/h1/summary.pdf', bytes: 9_500 },
+        ],
+      )
+      expect(items).toEqual([
+        {
+          kind: 'artifact',
+          artifactId: 'art_01TEST00000000000000000001',
+          version: 2,
+          title: 'Q1 Quote',
+          artifactType: 'sheet',
+          hostId: null,
+          projectPath: '/repo/sales',
+        },
+        {
+          kind: 'file',
+          name: 'quote.xlsx',
+          relativePath: 'notes/deliveries/r1/quote.xlsx',
+          bytes: 38_000,
+          mimeType: null,
+          hostId: null,
+        },
+        {
+          kind: 'code_change',
+          requestId: 'req-code-1',
+        },
+        {
+          kind: 'file',
+          name: 'summary.pdf',
+          relativePath: 'notes/handoffs/h1/summary.pdf',
+          bytes: 9_500,
+          mimeType: null,
+          hostId: null,
+        },
+      ])
+
+      // Explicit empty deliverables array clears deliverable cards and does not revive legacy files.
+      expect(
+        readDeliverables({ deliverables: [] }, [
+          { name: 'stale.pdf', path: 'notes/handoffs/h1/stale.pdf', bytes: 512 },
+        ]),
+      ).toEqual([])
+
+      // Live entry patched with deliverables: [] clears stale fallback deliverables after artifact deletion.
+      const staleArtifact = {
+        kind: 'artifact' as const,
+        artifactId: 'art_01TEST00000000000000000009',
+        version: 1,
+        title: 'Deleted Draft',
+        artifactType: 'document' as const,
+        hostId: null,
+        projectPath: '/repo/sales',
+      }
+      expect(
+        resolveLiveDeliverables({
+          entry: { deliverables: [] },
+          liveRecord: { deliverables: [staleArtifact] },
+          fallback: { deliverables: [staleArtifact] },
+          legacyFiles: [{ name: 'stale.pdf', path: 'notes/handoffs/h1/stale.pdf', bytes: 512 }],
+        }),
+      ).toEqual([])
+      // Live BotRequest with deleted deliverables clears stale BotReceiptJob deliverables.
+      expect(
+        resolveLiveDeliverables({
+          liveRecord: { id: 'req-1', status: 'delivered' },
+          liveRecordAuthoritative: true,
+          fallback: { deliverables: [staleArtifact] },
+        }),
+      ).toEqual([])
+      // Historical snapshot without live entry/record still renders stored deliverables.
+      expect(
+        resolveLiveDeliverables({
+          liveRecord: undefined,
+          liveRecordAuthoritative: true,
+          fallback: { deliverables: [staleArtifact] },
+        }),
+      ).toEqual([staleArtifact])
+
+      expect(readRoutingReason({ routingReason: '  Handles weekly reports  ' })).toBe(
+        'Handles weekly reports',
+      )
+      expect(readRoutingReason({})).toBeNull()
+    } finally {
+      followRemoteHosts(() => true)
+      forgetHostSessions(HOST_A)
+      forgetHostSessions(HOST_B)
     }
   })
 })

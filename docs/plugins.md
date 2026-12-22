@@ -109,8 +109,8 @@ What Yuyu Code has and upstream Kettu does not. An app before 0.2.2 passes over 
 Platform `1` remains the default for packages with only the original fields. To opt in to
 platform `2`, use [the trial types](../packages/plugin-api/v2.d.ts) and keep the script's
 `format` and `api` at `1`. The capability `yuyu.manifest@1` covers negotiation, review
-and permission requests. Desktop hosts also offer `yuyu.profiles@1` for local settings.
-No release includes this trial yet.
+and permission requests, and `yuyu.pages@1` covers declarative pages. Desktop hosts also
+offer `yuyu.profiles@1` for local settings. No release includes this trial yet.
 
 This example targets a development host with no release version. The deliberately high `app`
 minimum keeps version-aware released hosts from installing it. Before publishing, set the
@@ -135,15 +135,15 @@ minimum to the first release that provides every required capability.
   access asks the user. Refusal leaves the permission out of `granted`. An approval lasts
   until the plugin is disabled, reloaded or updated.
 - A host may recognize a declaration for review before it implements its feature. Today
-  `yuyu.pages`, `yuyu.files.pick`, `yuyu.library`, `yuyu.jobs.submit`, `yuyu.media.export`
-  and `yuyu.sessions.attach` describe access in the preview. Each required permission
+  `yuyu.files.pick`, `yuyu.library`, `yuyu.jobs.submit`, `yuyu.media.export` and
+  `yuyu.sessions.attach` describe access in the preview. Each required permission
   must also name its capability in
   `requires`, as listed in the [contract](../packages/plugin-api/contract.json). Requiring
   one of those unavailable capabilities blocks installation.
 
 The installer checks the following declarations even when the capability is optional.
 Keep them inside the Yuyu extension so a host that understands only API 1 cannot register them.
-They do not create runtime pages, tools or network operations in this trial.
+They do not create runtime tools or network operations in this trial.
 
 - `pages` declare an `id`, `title` and optional `icon`. Each `sidebar` entry links its `id` to
   a declared `page` and can specify a `title` and `icon`. Name `yuyu.pages@1` in the capability
@@ -478,6 +478,18 @@ Handle `mention.search` (3 s deadline, up to 20 items) and `mention.content` (5 
 
 Declare `https://host/path` patterns (literals, `*`, `{param}`, trailing `**`) restricted to hosts covered by the plugin's `network:` permissions. Handle `link.card` (3 s deadline) to return a structured hover card using one of five layout templates: `summary` (default), `grid`, `media-row`, `media-banner`, or `reference`. Card images (`media.src`, `footer.image`) may be PNG/JPEG/WebP `data:` URLs (up to 512 KiB) or `https://` URLs on permitted domains, which the host fetches and validates before display.
 
+### Platform 2 Pages (`yuyu.pages@1`, permission `yuyu.pages`)
+
+A platform 2 plugin can declare full-window pages under `extensions["com.anzhiyu.yuyucode"].pages` and at most one left-sidebar entry under `sidebar`, with `requires: ["yuyu.pages@1"]` and `permissions: ["yuyu.pages"]`.
+
+- **Window isolation**: each open page instance is bound to the desktop window port that opened it. Another window or a paired device cannot read it, invoke its actions, fetch its media previews or close it. Closing a window or disabling/updating the plugin closes its instances and delivers `yuyu.page.closed`.
+- **Hooks and calls**: handle `yuyu.page.data` (30 s deadline) to return `{ body, aside?, actions?, next? }`, and `yuyu.page.action` to handle enabled actions drawn in the current revision, optionally returning `{ refresh?, open?: { page, params? }, notice? }`. Call `yuyu.pages.invalidate` (`{ page }`) to request a refresh of open windows showing that page, coalesced to at most 2 refreshes per second per page.
+- **Action values**: a form submit, dialog action or composer submit receives only its own fields in `values`. Nested forms, dialogs and composers are separate. A tab action receives just the newly selected tab. Other actions receive an empty object. Give each field-bearing action a distinct ID, including across the header and body. Closing a dialog without submitting discards its edits.
+- **Pagination**: when a media grid's `next` action triggers a refresh, the next `yuyu.page.data` request includes the page's `next` string as `cursor`. Other refreshes omit it.
+- **Host components**: pages compose only the host's declarative components: `text`, `icon`, `badge`, `button`, `empty`, `error`, `skeleton`, `section`, `stack`, `toolbar`, `tabs`, `form`, `fieldRow`, `list`, `detail`, `menu`, `dialog`, `textInput`, `textArea`, `numberField`, `select`, `switch`, `segmented`, `mediaPicker`, `optionsPopover`, `profilePicker`, `submitSummary`, `imageComposer`, `ideaCards`, `mediaGrid`, `mediaViewer`, `batchRow`, and `progress`.
+- **Responsive layout**: `widthClass` (`wide` or `narrow`) lets wide views display `aside` beside `body` and narrow views stack `aside` above `body` without clearing typed inputs or losing focus.
+- **Provenance and boundaries**: the host always displays the plugin's name and source badge on sidebar entries, page headers and ordinary plugin dialogs, refuses system-impersonating names or icons (`settings`, `user`, `lock`, `check`), disallows password input fields, warns locally on text that looks like an API key, and rejects raw CSS, HTML, SVG, inline styles, coordinates or external image URLs. Plugin display names, page titles and sidebar labels in every language are limited to 40 characters and must not contain repeated spaces or invisible padding. Each answer is bounded to 256 KiB UTF-8, 300 nodes, depth 8, 30 form fields, 50 thumbnails and 8,000 prompt characters.
+
 ## 8. Pluggable Backends and Bridges
 
 ### Cloud Sync Backend (`syncBackend`)
@@ -606,6 +618,9 @@ the limits of this trial. Packing creates a local bundle and inventory and never
 | `channel.notice`              | `channels`      | —                  | The user sent a notice to one of the `channels`         | Stable    |
 | `view.data`                   | `views`         | —                  | A view opened; returns what it shows                    | Stable    |
 | `view.action`                 | `views`         | —                  | A button of a view was pressed; may return what to show | Stable    |
+| `yuyu.page.data`              | `pages`         | `yuyu.pages`       | A platform 2 page opened or refreshed; returns its tree | Trial     |
+| `yuyu.page.action`            | `pages`         | `yuyu.pages`       | An enabled action drawn by a platform 2 page ran        | Trial     |
+| `yuyu.page.closed`            | `pages`         | `yuyu.pages`       | A window closed or left a platform 2 page instance      | Trial     |
 | `action.run`                  | `actions`       | —                  | A Search action ran; may return what to show            | Stable    |
 | `mention.search`              | `mentions`      | `prompt.attach`    | The user typed after `@`; returns the items             | Stable    |
 | `mention.content`             | `mentions`      | `prompt.attach`    | A mentioned item is being sent; returns its text        | Stable    |

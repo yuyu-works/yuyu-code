@@ -31,8 +31,12 @@ import { useInView } from '@renderer/features/artifacts/use-in-view'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
 import { isShellResizing, observeShellResize } from '@renderer/features/shell/shell-resize'
 import { useDark } from '@renderer/hooks/use-dark'
-import { artifactRefOf, hintArtifactHost, host, sessionHost } from '@renderer/lib/host'
+import { artifactRefOf, botHost, hintArtifactHost, host, sessionHost } from '@renderer/lib/host'
+import { botChatOfSession } from '@shared/bots'
 import { cn } from '@renderer/lib/utils'
+import { useIsPersonalBot } from '@renderer/features/bots/personal-agent'
+import { openBotArtifactPreview } from '@renderer/stores/bot-panel'
+import { useBotsStore } from '@renderer/stores/bots'
 import {
   artifactListShown,
   artifactStanding,
@@ -243,14 +247,31 @@ function EntryCard({
   // The frame the open viewer's pill is at, which this card rings while it shows the artifact.
   const walkAt = useArtifactWalk((s) => (pressed ? (s.at[entry.artifactId] ?? null) : null))
   const dark = useDark()
+  const ownerBotId = useBotsStore(
+    (s) =>
+      Object.values(s.byId).find((item) => botChatOfSession(item, sessionId) !== null)?.id ?? null,
+  )
+  const ownerBotHome = useBotsStore((s) =>
+    ownerBotId ? (s.homes[ownerBotId] ?? botHost(ownerBotId)) : null,
+  )
+  const ownerIsPersonal = useIsPersonalBot(ownerBotId)
   if (standing === 'hidden') return null
   const source = SOURCES[entry.action]
-  // Every click lands again, on an artifact already open too; Bot chats have no side panel and open full-page.
+  // Every click lands again, on an artifact already open too; Personal Agent chats open in their
+  // right-side Artifact Viewer drawer, while other Bot chats open full-page.
   const open = () => {
     if (!accessible) return
     if (hasSessionSidePanel(sessionId)) {
       landArtifact(sessionId, entry.artifactId, source, { range })
       openArtifactTab(sessionId, entry.artifactId, PREVIEW)
+    } else if (ownerIsPersonal && ownerBotId) {
+      openBotArtifactPreview({
+        botId: ownerBotId,
+        artifactId: entry.artifactId,
+        title: entry.title,
+        hostId: agentHost && agentHost === ownerBotHome ? null : (agentHost ?? null),
+        sessionId,
+      })
     } else {
       landArtifact(MAIN_ARTIFACT_PANEL, entry.artifactId, source, { range })
       openArtifact(entry.artifactId)

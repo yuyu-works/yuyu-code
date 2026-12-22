@@ -370,6 +370,8 @@ export interface HostsStatus {
     platform: Platform
     version: string
     model: string
+    /** Host capability flags active on this local computer (e.g. `['personal-agent-v1']`). */
+    features?: string[]
   }
   /** The known hosts, or null until the remote host first reports them. */
   hosts: HostStatus[] | null

@@ -141,6 +141,7 @@ import { isPrivateEntry, usesChannel } from './channel-view'
 import { DeleteBotDialog } from './delete-bot-dialog'
 import { AddGrantRow, GrantRow, GrantsCard } from './grant-rows'
 import { RoleEditor } from './new-bot-page'
+import { BotAutoRoutingSettingsBlock, PersonalAgentSettingsBlock } from './personal-settings-blocks'
 import { BotRoutinePage, BotRoutineRows, NewBotRoutinePage } from './routine-entries'
 import {
   NewWebhookPage,
@@ -447,7 +448,7 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
               subtitle={t('manage.sectionSubs.role', { name: bot.name })}
               first
             >
-              <RoleSection bot={bot} homeName={homeName} homePlatform={homePlatform} />
+              <RoleSection bot={bot} home={home} homeName={homeName} homePlatform={homePlatform} />
             </SettingsAnchorSection>
 
             <SettingsAnchorSection
@@ -482,6 +483,7 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
                 onNewHook={() => setEntryView({ kind: 'new-hook' })}
                 onOpenRoutine={(id) => setEntryView({ kind: 'routine', id })}
                 onNewRoutine={() => setEntryView({ kind: 'new-routine' })}
+                onJumpToAccess={() => scrollToSection('access')}
               />
             </SettingsAnchorSection>
 
@@ -947,10 +949,12 @@ function BotIdentity({
 
 function RoleSection({
   bot,
+  home,
   homeName,
   homePlatform,
 }: {
   bot: BotView
+  home: string | null
   homeName: string
   homePlatform: string
 }) {
@@ -1000,6 +1004,7 @@ function RoleSection({
   return (
     <>
       <BotIdentity bot={bot} homeName={homeName} homePlatform={homePlatform} />
+      <PersonalAgentSettingsBlock bot={bot} home={home} />
       <section aria-label="ROLE.md" className="k-group">
         <GroupLabel
           group={{
@@ -1552,6 +1557,7 @@ function CallersSection({
   onNewHook,
   onOpenRoutine,
   onNewRoutine,
+  onJumpToAccess,
 }: {
   bot: BotView
   homeName: string
@@ -1560,6 +1566,7 @@ function CallersSection({
   onNewHook: () => void
   onOpenRoutine: (id: string) => void
   onNewRoutine: () => void
+  onJumpToAccess: () => void
 }) {
   const { t } = useTranslation('bots')
   const save = useSave(bot.id)
@@ -1706,6 +1713,14 @@ function CallersSection({
           </PlainRow>
         )}
       </Section>
+
+      {/* 2b. Personal Agent auto-routing scope & specialty tags */}
+      <BotAutoRoutingSettingsBlock
+        bot={bot}
+        home={home}
+        onSave={save}
+        onJumpToAccess={onJumpToAccess}
+      />
 
       {/* 3. Outside channels (dimmed when private) */}
       <section

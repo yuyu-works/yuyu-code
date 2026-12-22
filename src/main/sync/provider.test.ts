@@ -740,6 +740,30 @@ describe('sync provider whitelist & sanitization', () => {
     expect(JSON.stringify(withRouting)).not.toContain('/Users/alice/secret-repo')
     expect(() => assertNoSensitiveLeak(withRouting)).not.toThrow()
 
+    // Explicit null distinguishes a cleared/default routing profile from legacy payloads omitting `routing`.
+    expect(withOwner.routing).toBeNull()
+    const privateOptedIn = sanitizeBotPersona(
+      {
+        bot: {
+          ...bot,
+          collab: { acceptHandoffs: true, private: true, exceptions: ['bot-main1234'] },
+          routing: {
+            acceptAutoRoute: true,
+            specialties: [],
+            examples: [],
+            defaultTarget: null,
+          },
+        },
+        roleMarkdown: '# Reviewer Persona',
+      },
+      { hostId: 'host-mac-studio', hostName: 'Mac Studio', deviceId: 'dev-a' },
+    )
+    expect(privateOptedIn.routing).toEqual({
+      acceptAutoRoute: true,
+      specialties: [],
+      examples: [],
+    })
+
     const fullJson = JSON.stringify(optedIn)
     expect(fullJson).not.toContain('PRIVATE KEY')
     expect(fullJson).not.toContain('secret-ssh-password')

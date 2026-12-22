@@ -13,6 +13,7 @@ import {
   PencilEdit02Icon,
   PlayIcon,
   Settings02Icon,
+  SparklesIcon,
   UnfoldMoreIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -40,6 +41,10 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { BotChatDeleteDialog, BotChatRenameDialog } from '@renderer/features/bots/bot-chat-dialogs'
+import {
+  useHostSupportsPersonalAgent,
+  usePersonalBotId,
+} from '@renderer/features/bots/personal-agent'
 import { useLocalWslDistroForHost } from '@renderer/features/files/wsl-local'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { errorMessage } from '@renderer/lib/host'
@@ -84,11 +89,28 @@ export function BotMenuItems({
   density: BotSidebarDensity
   onRequestDelete: () => void
 }) {
-  const { t } = useTranslation('bots')
+  const { t } = useTranslation(['bots', 'yuyu'])
+  const supportsPersonal = useHostSupportsPersonalAgent(home) && !bot.relocatedTo
+  const personalBotId = usePersonalBotId(home)
+  const isPersonal = supportsPersonal && personalBotId === bot.id
   const wslDistro = useLocalWslDistroForHost(home)
   // Local (and same-machine WSL 2 on Windows) Bots can reveal their workspace in the file manager.
   const revealable = !isWeb && (home === null || wslDistro !== null)
-  const groups = botMenuGroups({ hasMultipleChats, revealable, away })
+  const groups = botMenuGroups({ hasMultipleChats, revealable, away, supportsPersonal })
+
+  const handleTogglePersonal = () => {
+    void useBotsStore
+      .getState()
+      .setPersonal({ botId: isPersonal ? null : bot.id, hostId: home })
+      .then(() => {
+        toast(
+          isPersonal
+            ? t('yuyu:personalAgent.unsetDone')
+            : t('yuyu:personalAgent.setDone', { name: bot.name }),
+        )
+      })
+      .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
+  }
 
   const handleTogglePause = () => {
     void useBotsStore
@@ -143,7 +165,16 @@ export function BotMenuItems({
         return (
           <DropdownMenuItem key={item} disabled={disabled} onClick={() => openBotEditor(bot.id)}>
             <MenuGlyph icon={Settings02Icon} />
-            {t('sidebar.menu.edit')}
+            {t('bots:sidebar.menu.edit')}
+          </DropdownMenuItem>
+        )
+      case 'togglePersonal':
+        return (
+          <DropdownMenuItem key={item} disabled={disabled} onClick={handleTogglePersonal}>
+            <MenuGlyph icon={SparklesIcon} />
+            {isPersonal
+              ? t('yuyu:personalAgent.unsetPersonal')
+              : t('yuyu:personalAgent.setAsPersonal')}
           </DropdownMenuItem>
         )
       case 'toggleChats':

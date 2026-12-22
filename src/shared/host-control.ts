@@ -57,6 +57,7 @@ import type {
   WslManageResult,
   WslStartupMode,
 } from './remote/hosts'
+import type { PushPrimaryDeliverable } from './remote/push'
 import type { ConfigSyncDomain, SyncKeyHandoffEnvelope } from './config-sync'
 import type {
   HostSyncApplyRequest,
@@ -661,6 +662,12 @@ export type HostToMain =
       changedFiles?: number
       /** Optional sound scenario override (for example, Bot or subtask turn completion). */
       soundScenario?: NotificationSoundScenario
+      /** Optional Personal Agent / Bot metadata aggregated on Bot turn-ended notifications. */
+      botId?: string
+      botName?: string
+      requestId?: string
+      deliverableCount?: number
+      primaryDeliverable?: PushPrimaryDeliverable
       title: string
       body: string
       // A request the notification may allow once itself, without opening the session.

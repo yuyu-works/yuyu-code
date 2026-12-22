@@ -301,6 +301,48 @@ function dynamicContent(item: Item<'dynamicToolCall'>): ToolContent[] {
   )
 }
 
+function collabAgentContent(item: Item<'collabAgentToolCall'>, done: boolean): ToolContent[] {
+  const content: ToolContent[] = []
+  const prompt = typeof item.prompt === 'string' ? toLf(item.prompt).trim() : ''
+  if (prompt !== '') {
+    content.push({ type: 'markdown', markdown: prompt })
+  }
+  const statesRecord = item.agentsStates ?? {}
+  const orderedIds: string[] = []
+  const seen = new Set<string>()
+  for (const id of [...item.receiverThreadIds, ...Object.keys(statesRecord)]) {
+    if (seen.has(id)) continue
+    seen.add(id)
+    orderedIds.push(id)
+  }
+  const states = orderedIds.flatMap((id) => {
+    const state = statesRecord[id]
+    return state ? [{ id, state }] : []
+  })
+  if (states.length === 1) {
+    const { state } = states[0]!
+    const message = typeof state.message === 'string' ? toLf(state.message).trim() : ''
+    if (message !== '') {
+      content.push({ type: 'markdown', markdown: message })
+    } else if (
+      done &&
+      (state.status === 'errored' || state.status === 'interrupted' || state.status === 'notFound')
+    ) {
+      content.push({ type: 'markdown', markdown: state.status })
+    }
+  } else if (states.length > 1) {
+    for (const { id, state } of states) {
+      const message = typeof state.message === 'string' ? toLf(state.message).trim() : ''
+      if (message !== '') {
+        content.push({ type: 'markdown', markdown: `\`${id}\` (${state.status})\n\n${message}` })
+      } else if (done) {
+        content.push({ type: 'markdown', markdown: `\`${id}\` (${state.status})` })
+      }
+    }
+  }
+  return content
+}
+
 /** Maximum decoded size accepted for a generated image, matching main's carried-media cap. */
 export const IMAGE_GENERATION_MAX_BYTES = CARRIED_MEDIA_BYTES
 
@@ -463,6 +505,15 @@ interface ReasoningParts {
   announced: boolean
 }
 
+export interface ThreadMapperHooks {
+  /** Whether `sessionId` is a direct child subagent of this thread. */
+  isChildSubagent?: (sessionId: string) => boolean
+  /** Whether this thread itself is a subagent thread. */
+  isSubagentThread?: () => boolean
+  /** Whether a live completed `userMessage` item should be emitted instead of skipped. */
+  shouldEmitLiveUserMessage?: (item: Item<'userMessage'>) => boolean
+}
+
 /** One Codex thread's mapper: what Kettu shows of its items, live and replayed. */
 export class ThreadMapper {
   /** What each running command printed so far. */
@@ -485,6 +536,7 @@ export class ThreadMapper {
   constructor(
     configContext: CodexConfigWarningContext = {},
     private readonly isSubagentTitled?: (sessionId: string) => boolean,
+    private readonly hooks: ThreadMapperHooks = {},
   ) {
     this.configContext = { ...configContext }
   }
@@ -655,8 +707,19 @@ export class ThreadMapper {
   ): void {
     switch (item.type) {
       case 'userMessage':
-        // In a live turn the host already added the user entry, steered ones too.
-        if (ctx.replaying && done) this.userMessage(ctx, out, item)
+        // In a live turn on a main thread the host already added human/host-steered entries,
+        // whereas Codex-driven subagent prompts and Codex-native `<subagent_notification>`
+        // deliveries never go through the host composer and must be surfaced live.
+        if (
+          done &&
+          (ctx.replaying ||
+            (this.hooks.shouldEmitLiveUserMessage
+              ? this.hooks.shouldEmitLiveUserMessage(item)
+              : this.hooks.isSubagentThread?.() === true ||
+                ctx.thread.session.origin === 'subagent'))
+        ) {
+          this.userMessage(ctx, out, item)
+        }
         break
       case 'agentMessage':
         if (isAsyncQuestion(item)) this.askedQuestion(ctx, out, item)
@@ -731,14 +794,17 @@ export class ThreadMapper {
       case 'collabAgentToolCall': {
         const description = item.prompt ? oneLine(item.prompt) : ''
         const fallbackTitle = normalizeSubagentTitle(item.prompt)
+        const content = collabAgentContent(item, done)
         this.tool(ctx, out, item.id, {
           title: agentToolTitle(item.tool),
           toolKind: 'other',
           status: done ? toolStatus(item.status) : 'in_progress',
           ...(description ? { description } : {}),
+          ...(content.length > 0 ? { content } : {}),
         })
         for (const sessionId of item.receiverThreadIds) {
           if (threadId !== undefined && sessionId === threadId) continue
+          if (this.hooks.isChildSubagent && !this.hooks.isChildSubagent(sessionId)) continue
           const title = this.claimSubagentFallbackTitle(sessionId, fallbackTitle)
           out.effects.push({
             kind: 'subagent',
@@ -753,7 +819,8 @@ export class ThreadMapper {
       case 'subAgentActivity': {
         if (
           isReservedCodexTitle(item.agentPath) ||
-          (threadId !== undefined && item.agentThreadId === threadId)
+          (threadId !== undefined && item.agentThreadId === threadId) ||
+          (this.hooks.isChildSubagent && !this.hooks.isChildSubagent(item.agentThreadId))
         ) {
           break
         }
@@ -822,6 +889,10 @@ export class ThreadMapper {
 
   private userMessage(ctx: MapperContext, out: MapperOutput, item: Item<'userMessage'>): void {
     ctx.scope.planId = null
+    if (!ctx.replaying && item.id) {
+      const existingId = findMessageEntryId(ctx, 'user', item.id)
+      if (existingId || ctx.thread.byId[`m:${item.id}`]?.kind === 'user') return
+    }
     const replies = parseReply(
       item.content
         .flatMap((input) =>
@@ -837,7 +908,7 @@ export class ThreadMapper {
     let content: UserContent[] = []
     for (const input of item.content)
       content = [...content, ...replayedInput(input, id, content, out)]
-    if (content.length === 0 && item.content.length > 0) return
+    if (content.length === 0 && (!ctx.replaying || item.content.length > 0)) return
     addEntry(ctx, out, { kind: 'user', id, content })
   }
 

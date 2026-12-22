@@ -1,6 +1,8 @@
 // 普通会话与 Bot 主对话可用的会话工具（SESSION_TOOLS）：在最大深度为 1、受并发数与未归档子会话数限制的前提下，
 // 启动并协作本机项目、其他项目或已配对主机上的会话。
 
+import { PERSONAL_AGENT_V1_DISABLED_MESSAGE } from '@shared/remote/protocol'
+import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type {
   AgentOptions,
@@ -21,7 +23,9 @@ import { callerLevelOfRank, grantLevelRank } from '@shared/bot-grants'
 import {
   BOT_FOLDER_ACCESS_LEVELS,
   BOT_GRANT_LEVELS,
+  BOT_ROUTING_REASON_CHARS,
   botProjectBasename,
+  cleanBotRoutingReason,
   isBotWorkVisibility,
   normalizeBotProjectPath,
   resolveOfflineBotProject,
@@ -488,6 +492,8 @@ export interface SessionToolsDeps {
     baseBranch?: string
     /** Optional visibility override (`bot_private` or `project`). */
     visibility?: BotWorkVisibility
+    /** Optional one-line routing reason shown on the Personal Agent receipt card. */
+    routingReason?: string
     sourceSessionId: string
     /** The caller is a Bot work session in the Bot's own folder, not the main chat. */
     fromFolderWork?: true
@@ -496,6 +502,8 @@ export interface SessionToolsDeps {
     /** Earlier work that must be done before this work starts. */
     after?: string
   }): Promise<BotDispatchBridgeResult>
+  /** Overrides the host's `PERSONAL_AGENT_V1` gate (defaults to `@shared/yuyu/features`). */
+  personalAgentV1?(): boolean
   now?(): number
 }
 
@@ -856,6 +864,11 @@ const VISIBILITY: Schema = {
   type: 'string',
   enum: ['bot_private', 'project'],
   description: 'Bot work visibility',
+}
+const ROUTING_REASON: Schema = {
+  type: 'string',
+  maxLength: BOT_ROUTING_REASON_CHARS,
+  description: 'Bot work: one-line reason for this target (receipt card)',
 }
 // Kept short: start_session is a core tool under the tool-declaration budget; replacesArg checks it.
 const REPLACES: Schema = {
@@ -1345,6 +1358,7 @@ export const SESSION_TOOLS: Tool[] = [
         retry_of: RETRY_OF,
         after: AFTER,
         visibility: VISIBILITY,
+        routing_reason: ROUTING_REASON,
       },
       ['prompt'],
     ),
@@ -1537,7 +1551,12 @@ const LEVEL_NAMES: Record<BotGrantLevel, string> = {
 
 // retry_of、after 与 visibility 只对 Bot 派发的工作生效，其他会话传了也会被拒绝；Claude Code 每次请求都发送
 // start_session 的完整 schema，所以已知不是 Bot 的会话不再声明这些参数，调用时照常校验。
-const BOT_ONLY_START_ARGS: ReadonlySet<string> = new Set(['retry_of', 'after', 'visibility'])
+const BOT_ONLY_START_ARGS: ReadonlySet<string> = new Set([
+  'retry_of',
+  'after',
+  'visibility',
+  'routing_reason',
+])
 const USER_ONLY_START_ARGS: ReadonlySet<string> = new Set(['detach'])
 const DERIVED_START_OMITTED_ARGS: ReadonlySet<string> = new Set([
   ...BOT_ONLY_START_ARGS,
@@ -1626,6 +1645,18 @@ export function isSessionToolName(name: string): boolean {
   return TOOL_NAMES.has(name)
 }
 
+function withoutRoutingReason(tool: Tool): Tool {
+  const properties = Object.fromEntries(
+    Object.entries(tool.inputSchema.properties ?? {}).filter(([key]) => key !== 'routing_reason'),
+  )
+  return { ...tool, inputSchema: { ...tool.inputSchema, properties } }
+}
+
+const START_WITHOUT_ROUTING_REASON: Tool = withoutRoutingReason(
+  SESSION_TOOLS.find((item) => item.name === 'start_session')!,
+)
+const START_FOR_BOTS_WITHOUT_ROUTING_REASON: Tool = withoutRoutingReason(START_FOR_BOTS)
+
 /** Filters exposed session tools according to the caller session's role and flags. */
 export function sessionToolsForRole(params: {
   origin: ToolSessionOrigin | null
@@ -1633,8 +1664,11 @@ export function sessionToolsForRole(params: {
   isSubsession?: boolean
   routineAllowSubsessions?: boolean
   isBotRoutine?: boolean
+  personalAgentV1?: boolean
 }): Tool[] {
   const { origin, isDerived, isSubsession, routineAllowSubsessions, isBotRoutine } = params
+  const personalAgentV1 = params.personalAgentV1 ?? PERSONAL_AGENT_V1
+  const startForBots = personalAgentV1 ? START_FOR_BOTS : START_FOR_BOTS_WITHOUT_ROUTING_REASON
   // Derived user sessions keep depth-1 child dispatch closed, exposing self-management, read-only
   // target/agent lookup, and detached-only `start_session` (enforced on direct user turns only).
   if (isDerived && origin === 'user') {
@@ -1668,14 +1702,18 @@ export function sessionToolsForRole(params: {
   }
   if (origin === 'bot_work' || botRoutineDispatch) {
     return SESSION_TOOLS.filter((tool) => !BOT_MAIN_ONLY_TOOLS.has(tool.name)).map((tool) =>
-      tool.name === 'start_session' ? START_FOR_BOTS : tool,
+      tool.name === 'start_session' ? startForBots : tool,
     )
   }
   if (origin === 'bot_main') {
-    return SESSION_TOOLS.map((tool) => (tool.name === 'start_session' ? START_FOR_BOTS : tool))
+    return SESSION_TOOLS.map((tool) => (tool.name === 'start_session' ? startForBots : tool))
   }
   // Keep the full declaration when the source is unknown.
-  return SESSION_TOOLS
+  return personalAgentV1
+    ? SESSION_TOOLS
+    : SESSION_TOOLS.map((tool) =>
+        tool.name === 'start_session' ? START_WITHOUT_ROUTING_REASON : tool,
+      )
 }
 
 /**
@@ -2036,6 +2074,15 @@ function visibilityArg(o: Args, required = false): BotWorkVisibility | undefined
     throw invalid('visibility must be "bot_private" or "project".')
   }
   return value
+}
+
+function routingReasonArg(o: Args): string | undefined {
+  const value = o.routing_reason
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string') {
+    throw invalid('routing_reason must be a string.')
+  }
+  return cleanBotRoutingReason(value)
 }
 
 const MAX_BATCH_IDS = 50
@@ -2960,6 +3007,7 @@ export class SessionTools {
             'retry_of',
             'after',
             'visibility',
+            'routing_reason',
           ]),
         )
       case 'send_message':
@@ -5261,6 +5309,10 @@ export class SessionTools {
     const retryOf = retryOfArg(o)
     const after = afterArg(o)
     const visibility = visibilityArg(o)
+    if (o.routing_reason !== undefined && !(this.deps.personalAgentV1?.() ?? PERSONAL_AGENT_V1)) {
+      throw new SessionToolError('not_allowed', PERSONAL_AGENT_V1_DISABLED_MESSAGE)
+    }
+    const routingReason = routingReasonArg(o)
     const replaces = replacesArg(o)
 
     if (detach && explicitReport === true) {
@@ -5356,6 +5408,7 @@ export class SessionTools {
         ...(repositories ? { repositories } : {}),
         ...(baseBranch !== undefined ? { baseBranch } : {}),
         ...(visibility ? { visibility } : {}),
+        ...(routingReason ? { routingReason } : {}),
         ...(retryOf ? { retryOf } : {}),
         ...(after ? { after } : {}),
         ...(replaces ? { replaces } : {}),
@@ -5369,6 +5422,9 @@ export class SessionTools {
     }
     if (visibility) {
       throw new SessionToolError('invalid', 'visibility applies only to work a Bot starts.')
+    }
+    if (routingReason) {
+      throw new SessionToolError('invalid', 'routing_reason applies only to work a Bot starts.')
     }
     if (baseBranch !== undefined && projectParam === null) {
       throw new SessionToolError('invalid', 'baseBranch requires a git project path or name.')
@@ -5733,6 +5789,7 @@ export class SessionTools {
       repositories?: string[]
       baseBranch?: string
       visibility?: BotWorkVisibility
+      routingReason?: string
       fromFolderWork?: true
       retryOf?: string
       after?: string
@@ -5958,6 +6015,7 @@ export class SessionTools {
       ...(params.repositories ? { repositories: params.repositories } : {}),
       ...(params.baseBranch !== undefined ? { baseBranch: params.baseBranch } : {}),
       ...(params.visibility ? { visibility: params.visibility } : {}),
+      ...(params.routingReason ? { routingReason: params.routingReason } : {}),
       sourceSessionId: caller.sessionId,
       ...(params.fromFolderWork ? { fromFolderWork: true as const } : {}),
       ...(params.retryOf ? { retryOf: params.retryOf } : {}),

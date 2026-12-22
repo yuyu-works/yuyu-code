@@ -35,6 +35,7 @@ function run(
   options: {
     replaying?: boolean
     title?: string
+    origin?: ThreadState['session']['origin']
     codexHome?: string
     cwd?: string
     usage?: ThreadState['session']['usage']
@@ -58,7 +59,7 @@ function run(
       createdAt: 0,
       updatedAt: 0,
       parentId: null,
-      origin: 'user',
+      origin: options.origin ?? 'user',
       subagent: null,
       routine: null,
       queue: [],
@@ -1788,5 +1789,76 @@ describe('subagent titles', () => {
         description: 'Prompt fallback must not overwrite formal title',
       },
     ])
+  })
+
+  it('preserves full prompt text and agentsStates receipt messages on collabAgentToolCall', () => {
+    const multilinePrompt = `Line 1\r\nLine 2\r\n${'x'.repeat(210)}`
+    const { entries } = run([
+      completed({
+        type: 'collabAgentToolCall',
+        id: 'call-wait-single',
+        tool: 'wait',
+        status: 'completed',
+        senderThreadId: 'thread-1',
+        receiverThreadIds: ['child-1'],
+        prompt: null,
+        agentsStates: {
+          'child-1': {
+            status: 'completed',
+            message: 'Receipt line 1\r\nReceipt line 2',
+          },
+        },
+      }),
+      completed({
+        type: 'collabAgentToolCall',
+        id: 'call-send-multi',
+        tool: 'sendInput',
+        status: 'completed',
+        senderThreadId: 'thread-1',
+        receiverThreadIds: ['child-1', 'child-2'],
+        prompt: multilinePrompt,
+        agentsStates: {
+          'child-1': { status: 'completed', message: 'Patch ready' },
+          'child-2': { status: 'errored', message: 'Build failed' },
+        },
+      }),
+    ])
+
+    expect(entries[0]).toMatchObject({
+      kind: 'tool',
+      id: 't:call-wait-single',
+      content: [{ type: 'markdown', markdown: 'Receipt line 1\nReceipt line 2' }],
+    })
+    expect(entries[1]).toMatchObject({
+      kind: 'tool',
+      id: 't:call-send-multi',
+      content: [
+        { type: 'markdown', markdown: `Line 1\nLine 2\n${'x'.repeat(210)}` },
+        { type: 'markdown', markdown: '`child-1` (completed)\n\nPatch ready' },
+        { type: 'markdown', markdown: '`child-2` (errored)\n\nBuild failed' },
+      ],
+    })
+  })
+
+  it('emits live userMessage items on subagent threads without duplicating identical item ids', () => {
+    const promptItem = {
+      type: 'userMessage',
+      id: 'u-sub-1',
+      content: [{ type: 'text', text: 'Inspect Windows subagent IPC', text_elements: [] }],
+    }
+    const subagentRun = run([started(promptItem), completed(promptItem), completed(promptItem)], {
+      origin: 'subagent',
+    })
+    expect(subagentRun.entries).toEqual([
+      {
+        kind: 'user',
+        id: 'm:u-sub-1',
+        content: [{ type: 'text', text: 'Inspect Windows subagent IPC' }],
+      },
+    ])
+
+    // Regular main-thread user messages stay host-owned unless explicitly allowed by hooks.
+    const mainRun = run([completed(promptItem)], { origin: 'user' })
+    expect(mainRun.entries).toEqual([])
   })
 })

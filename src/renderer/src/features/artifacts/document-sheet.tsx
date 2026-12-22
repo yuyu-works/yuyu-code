@@ -83,6 +83,7 @@ import { OutlineCard } from './outline-card'
 import type { PlaceAsk, SheetWalk } from './change-walk'
 import type { SheetAgent } from './page-sheet'
 import { Waiting } from './page-frame'
+import type { ArtifactReadProxy } from './proxy'
 import { sheetSave } from './sheet-save'
 import { useSheetUnsaved } from './unsaved'
 import { useDocParagraphs } from './use-doc-paragraphs'
@@ -187,6 +188,7 @@ export function DocumentSheet({
   onComments,
   onTyped,
   onHere,
+  proxy = null,
 }: {
   id: string
   url: string
@@ -225,6 +227,8 @@ export function DocumentSheet({
   onTyped: () => void
   /** The section and paragraph on screen, for this device to come back to; null at the top. */
   onHere?: (place: ArtifactPlace | null) => void
+  /** Cross-host read-only proxy route for Bot deliverables hosted on a remote peer computer. */
+  proxy?: ArtifactReadProxy | null
 }) {
   const { t } = useTranslation('artifacts')
   const { tier, where, leftCard } = useShell()
@@ -256,7 +260,7 @@ export function DocumentSheet({
     }
   }, [])
   const marking = !!walk && latest && version === walk.to
-  const docParagraphs = useDocParagraphs(id, version)
+  const docParagraphs = useDocParagraphs(id, version, proxy)
   const paragraphs = docParagraphs?.paragraphs ?? null
   const pad = compact ? PAD_COMPACT : PAD
   const width = room || 1280

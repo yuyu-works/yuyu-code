@@ -9,6 +9,7 @@ import { useConnectionStore } from '@renderer/stores/connection'
 import { hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { localSharing, type Sharing } from '@renderer/stores/sharing'
+import type { ArtifactReadProxy } from './proxy'
 
 /** The sharing of the artifact's host, outside any component. */
 export function artifactSharing(id: string): Sharing {
@@ -53,8 +54,11 @@ export function isArtifactPublishedNow(id: string): boolean {
 }
 
 /** Whether the artifact's host answers now: this computer's agent host, or the other host's session. */
-export function useArtifactHostConnected(id: string | null): boolean {
-  const hostId = id === null ? null : artifactHost(id)
+export function useArtifactHostConnected(
+  id: string | null,
+  proxy?: ArtifactReadProxy | null,
+): boolean {
+  const hostId = proxy ? proxy.viaHostId : id === null ? null : artifactHost(id)
   const own = useConnectionStore((s) => s.agentHost === 'connected')
   const other = useHostsStore(
     (s) =>

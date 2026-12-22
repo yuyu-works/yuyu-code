@@ -556,6 +556,8 @@ export interface PluginPermissionAsk {
   pluginId: string
   title: string
   source: PluginSource
+  /** For a listing: `@<publisher>/<slug>`. Absent from older hosts. */
+  origin?: string | null
   permission: string
   expiresAt: number
 }

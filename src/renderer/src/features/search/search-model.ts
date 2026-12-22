@@ -19,6 +19,7 @@ import {
   type GlobalSearchResults,
   type GlobalSearchScope,
 } from '@shared/global-search'
+import type { PageIconName } from '@shared/plugin-pages'
 import type { PluginViewIcon } from '@shared/plugin-views'
 import type { AgentId } from '@shared/thread'
 import type { ArtifactKind } from '@renderer/features/artifacts/model'
@@ -159,12 +160,14 @@ export type SearchEntry = EntryBase &
       }
     | { kind: 'action'; action: SearchAction; shortcut: string | null }
     | {
-        /** An action a plugin declares, which its script runs on the host that has it. */
+        /** An action or platform 2 page a plugin declares, on the host that has it. */
         kind: 'pluginAction'
         hostId: string | null
         pluginId: string
         actionId: string
-        icon: PluginViewIcon | null
+        /** When set, opens this platform 2 plugin page instead of running a v1 action. */
+        pageId?: string
+        icon: PluginViewIcon | PageIconName | null
         plugin: SearchPlugin
       }
   )

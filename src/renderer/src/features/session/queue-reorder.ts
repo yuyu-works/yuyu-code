@@ -207,6 +207,73 @@ export function settleOptimisticState<T extends { id: string }>(
 }
 
 /**
+ * Reconciles the open row reorder menu ID against live queue IDs and reorder availability.
+ * Clears the open menu when reordering turns off (e.g. queue shrinks to one item or capability is
+ * lost) or when the row that owned the menu is sent or removed.
+ */
+export function reconcileOpenQueueMenuId(
+  openMenuId: string | null,
+  ids: readonly string[],
+  canReorder: boolean,
+): string | null {
+  if (!openMenuId || !canReorder || ids.length < 2 || !ids.includes(openMenuId)) {
+    return null
+  }
+  return openMenuId
+}
+
+export interface QueuePopoverElementLike {
+  getAttribute(name: string): string | null
+}
+
+export interface QueueFocusNodeLike {
+  closest?: (selector: string) => QueuePopoverElementLike | null
+  parentElement?: { closest: (selector: string) => QueuePopoverElementLike | null } | null
+}
+
+export interface QueueFocusContainerLike<TNode = Node> {
+  contains(node: TNode | null): boolean
+}
+
+/**
+ * Whether `node` is inside the queue container or a portaled `[data-tray-popover]` owned by this
+ * queue. Used on unmount so draining a queue while a row menu is open still hands focus back to
+ * the composer instead of dropping it to `document.body`, and by `QueueList` pointer/blur guards.
+ */
+export function isFocusWithinQueue<TNode extends QueueFocusNodeLike = Node>(
+  root: QueueFocusContainerLike<TNode> | null,
+  node: TNode | null,
+  popoverOwnerId?: string,
+): boolean {
+  if (!node) return false
+  if (root?.contains(node)) return true
+  const popover =
+    typeof node.closest === 'function'
+      ? node.closest('[data-tray-popover]')
+      : (node.parentElement?.closest('[data-tray-popover]') ?? null)
+  if (!popover) return false
+  if (popoverOwnerId === undefined) return true
+  return popover.getAttribute('data-queue-popover') === popoverOwnerId
+}
+
+/**
+ * Updates whether the queue list owns focus when a portaled row menu opens or closes.
+ * Opening a menu marks the list as owning focus even on WebKit/Safari where clicking a `<button>`
+ * trigger does not focus the button inside the list. Closing due to `focus-out` (such as pressing
+ * `Tab` or `Shift+Tab` out of the portaled popover) clears the flag; if the target that receives
+ * focus afterward is still inside the list, `listRef`'s `onFocusCapture` restores it to `true`.
+ */
+export function nextQueueListFocusAfterMenuChange(
+  hadFocusInList: boolean,
+  nextOpen: boolean,
+  reason?: string,
+): boolean {
+  if (nextOpen) return true
+  if (reason === 'focus-out') return false
+  return hadFocusInList
+}
+
+/**
  * Reconciles active drag state (`draggingId`, `dropTarget`) against live queue IDs.
  * Clears drag state immediately if fewer than two items remain or the dragged item was removed,
  * and otherwise re-resolves `dropTarget` against `ids` so sibling removals or reorders keep
