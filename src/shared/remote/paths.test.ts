@@ -255,10 +255,13 @@ describe('a handshake that may have been held up', () => {
 describe('the pings that time the path a session is on', () => {
   const here: PathRef = { key: 'relay here', relay: true }
 
-  /** The pings on a path 40 ms away: how many went, and since when any two in a row were slow. */
-  function pinging() {
+  /**
+   * The pings on a path that took `samples`, 40 ms each unless given: how many went, and since when
+   * any two in a row were slow.
+   */
+  function pinging(samples = [40, 40, 40]) {
     const times = new PathTimes()
-    for (let i = 0; i < 3; i++) times.sample(here.key, 40)
+    for (const ms of samples) times.sample(here.key, ms)
     const slow: number[] = []
     let sent = 0
     const pings = new PathPings(
@@ -328,6 +331,52 @@ describe('the pings that time the path a session is on', () => {
 
     answeredIn(500)
     expect(sent()).toBe(2)
+  })
+
+  it('checks the handshake a session begins with, which the faster of the two counts for', () => {
+    const fresh = pinging([500])
+    fresh.pings.begin()
+    expect(fresh.sent()).toBe(1)
+    fresh.answeredIn(40)
+    expect(fresh.times.rtt(here.key)).toBe(40)
+    expect(fresh.slow).toEqual([])
+
+    // Both are slow on a path known to be faster.
+    const known = pinging([40, 40, 40, 500])
+    const since = Date.now()
+    known.pings.begin()
+    known.answeredIn(400)
+    expect(known.times.jitterPenalty(here.key)).toBe(jitterPenalty([40, 40, 40, 400]))
+    expect(known.slow).toEqual([since])
+
+    // One no slower than ever is not doubted for a ping that is.
+    const quick = pinging([40])
+    quick.pings.begin()
+    vi.advanceTimersByTime(40)
+    expect(quick.times.rtt(here.key)).toBe(40)
+    expect(quick.sent()).toBe(1)
+  })
+
+  it('has a comparison wait for a check, though not once the session left the path', async () => {
+    const { pings, answeredIn } = pinging([500])
+    let compared = 0
+    const compare = (): Promise<number> => pings.checked().then(() => ++compared)
+    await compare()
+    expect(compared).toBe(1)
+
+    pings.begin()
+    const waiting = compare()
+    await Promise.resolve()
+    expect(compared).toBe(1)
+    answeredIn(40)
+    await waiting
+    expect(compared).toBe(2)
+
+    pings.begin()
+    const left = compare()
+    pings.stop()
+    await left
+    expect(compared).toBe(3)
   })
 
   it('finds nothing once the session left the path', () => {

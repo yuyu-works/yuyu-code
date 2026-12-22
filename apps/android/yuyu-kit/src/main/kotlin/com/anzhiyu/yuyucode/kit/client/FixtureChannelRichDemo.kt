@@ -1116,7 +1116,7 @@ internal fun registerRichDemoFixtures(
         """
         {
           "enabled": true,
-          "status": "synced",
+          "status": "idle",
           "plan": "pro",
           "cloudOff": false,
           "keyInitialized": true,
@@ -1124,22 +1124,32 @@ internal fun registerRichDemoFixtures(
           "lastSyncAt": ${nowMs - 120_000.0},
           "vaultGeneration": 14,
           "objectCount": 38,
-          "syncedDomainCount": 6,
+          "syncedDomainCount": 12,
           "usedBytes": 148200,
           "quotaBytes": 104857600,
           "coreDomains": {
             "settings": true,
-            "projects": true,
+            "themes": true,
+            "skills": true,
+            "mcp": true,
+            "workflows": true,
+            "commands-roles": true,
+            "plugins": true,
             "memory": true,
-            "bots": true
+            "secrets": true,
+            "hosts-network": true,
+            "tasks-board": true,
+            "client-prefs": true
           },
           "optionalDomains": {
+            "botPersonas": true,
             "routines": true,
-            "ssh": true
+            "sshBookmarks": true,
+            "modelProviders": false
           },
           "backendId": "kettu-cloud",
           "availableBackends": [
-            { "id": "kettu-cloud", "label": "Kettu Cloud", "available": true }
+            { "id": "kettu-cloud", "name": "Yuyu Code Cloud", "kind": "official", "requiresPro": false }
           ],
           "relayPushEnabled": true,
           "autoTrustPairedKeyHandoff": true,

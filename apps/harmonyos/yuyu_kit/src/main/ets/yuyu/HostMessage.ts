@@ -3,10 +3,13 @@
 
 import { HOST_MESSAGES } from './HostMessageTable';
 
+/** What fills a message in: the user's or an agent's own words, a number, or another message. */
+export type HostMessageParam = string | number | HostMessage;
+
 /** Plain data, since the device cache keeps it as JSON. */
 export interface HostMessage {
   key: string;
-  params: Record<string, string | number>;
+  params: Record<string, HostMessageParam>;
 }
 
 /** What a notice says. A provider's failure adds another way to reach it, a page and its own words. */
@@ -30,6 +33,9 @@ export interface PermissionRuleChange {
   items?: string[];
 }
 
+/** Computers nest messages far less deep. What is deeper is left out, so that the text beside it shows. */
+const MAX_DEPTH = 12;
+
 let language = 'en';
 
 /** Sets the app's language for what no view words: an error, and what the Marketplace is asked for. */
@@ -43,20 +49,29 @@ export function shownLanguage(): string {
 
 /** The message of a code and params that a computer sends beside a text. */
 export function hostMessage(key: unknown, params?: unknown): HostMessage | undefined {
-  if (typeof key !== 'string' || key.length === 0) return undefined;
-  const filled: Record<string, string | number> = {};
-  if (params !== null && typeof params === 'object') {
-    for (const [name, value] of Object.entries(params as Record<string, unknown>)) {
-      if (typeof value === 'string' || typeof value === 'number') filled[name] = value;
-    }
-  }
-  return { key, params: filled };
+  return messageOf(key, params, 0);
 }
 
 export function parseHostMessage(value: unknown): HostMessage | undefined {
-  if (value === null || typeof value !== 'object') return undefined;
+  return nestedMessage(value, 0);
+}
+
+function nestedMessage(value: unknown, depth: number): HostMessage | undefined {
+  if (value === null || typeof value !== 'object' || depth > MAX_DEPTH) return undefined;
   const raw = value as Record<string, unknown>;
-  return hostMessage(raw.key, raw.params);
+  return messageOf(raw.key, raw.params, depth);
+}
+
+function messageOf(key: unknown, params: unknown, depth: number): HostMessage | undefined {
+  if (typeof key !== 'string' || key.length === 0) return undefined;
+  const filled: Record<string, HostMessageParam> = {};
+  if (params !== null && typeof params === 'object') {
+    for (const [name, value] of Object.entries(params as Record<string, unknown>)) {
+      const param = typeof value === 'string' || typeof value === 'number' ? value : nestedMessage(value, depth + 1);
+      if (param !== undefined) filled[name] = param;
+    }
+  }
+  return { key, params: filled };
 }
 
 /**
@@ -64,8 +79,9 @@ export function parseHostMessage(value: unknown): HostMessage | undefined {
  * something to fill it in with: the computer's own words are shown then.
  */
 export function hostMessageText(message: HostMessage | undefined, shown: string): string | undefined {
-  // A pause names its plan window by id, for which this app has no names as it shows no pause.
-  if (message === undefined || (message.key.startsWith('routines.paused') && 'limit' in message.params)) {
+  // A pause names its plan window by id and a reset has the time as a number. This app shows neither.
+  if (message === undefined || message.key === 'planLimitNotice.resetTime' ||
+    (message.key.startsWith('routines.paused') && 'limit' in message.params)) {
     return undefined;
   }
   const words = wordsOf(message, isChinese(shown));
@@ -101,6 +117,7 @@ function wordsOf(message: HostMessage, chinese: boolean): string | undefined {
 
 function valueOf(message: HostMessage, name: string, shown: string): string | undefined {
   const value = message.params[name];
+  if (typeof value === 'object') return hostMessageText(value, shown);
   // The status of a busy session is an id too, and so is the mode an option switches to.
   if (message.key === 'session.busy' && name === 'status') {
     return hostMessageText({ key: `session.status.${value}`, params: {} }, shown);
@@ -173,7 +190,7 @@ export function permissionRuleText(meta: PermissionRuleMeta | undefined, shown: 
   if (comma === undefined || semicolon === undefined) return undefined;
   const changes: string[] = [];
   for (const change of meta.changes) {
-    const params: Record<string, string | number> = { ...change.label.params };
+    const params: Record<string, HostMessageParam> = { ...change.label.params };
     if (change.items !== undefined) {
       params.rules = change.items.join(comma);
       params.directories = params.rules;

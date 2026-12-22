@@ -86707,13 +86707,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Allow Yuyu Code Remote Desktop to capture the screen on %@."
+            "value": "Allow Yuyu Code to capture the screen on %@."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "允许鱼鱼 Code Remote Desktop 在 %@ 上采集屏幕画面。"
+            "value": "允许鱼鱼 Code 在 %@ 上采集屏幕画面。"
           }
         }
       }
@@ -86723,13 +86723,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Allow Yuyu Code Remote Desktop to move the pointer and type on %@."
+            "value": "Allow Yuyu Code to move the pointer and type on %@."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "允许鱼鱼 Code Remote Desktop 在 %@ 上移动光标与输入内容。"
+            "value": "允许鱼鱼 Code 在 %@ 上移动光标与输入内容。"
           }
         }
       }

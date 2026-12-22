@@ -118,8 +118,6 @@ struct RateLimitCard: View {
         }
         .padding(14)
       }
-      // The thread keeps its jump button and a line of text above it.
-      .leavingRoom(JumpButton.room + Typography.preferred(.body).lineHeight)
       .background(Palette.raised, in: shape)
       .clipShape(shape)
       .overlay(shape.strokeBorder(Palette.line, lineWidth: 0.5))

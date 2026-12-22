@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -547,28 +548,6 @@ internal fun HostFileBrowserScreen(
     }
 }
 
-private val CORE_SYNC_DOMAIN_KEYS: List<Pair<String, () -> String>> = listOf(
-    "settings" to { YuyuStrings.t("Settings & preferences") },
-    "themes" to { YuyuStrings.t("Themes") },
-    "skills" to { YuyuStrings.t("Skills") },
-    "mcp" to { YuyuStrings.t("MCP servers") },
-    "workflows" to { YuyuStrings.t("Workflows") },
-    "commands-roles" to { YuyuStrings.t("Slash commands & roles") },
-    "plugins" to { YuyuStrings.t("Plugins") },
-    "memory" to { YuyuStrings.t("Memory (global, project & bot)") },
-    "secrets" to { YuyuStrings.t("Credentials vault (E2EE)") },
-    "hosts-network" to { YuyuStrings.t("Hosts & relay preferences") },
-    "tasks-board" to { YuyuStrings.t("Projects & scripts metadata") },
-    "client-prefs" to { YuyuStrings.t("Cross-platform UI preferences") },
-)
-
-private val OPTIONAL_SYNC_DOMAIN_KEYS: List<Pair<String, () -> String>> = listOf(
-    "botPersonas" to { YuyuStrings.t("Bot personas") },
-    "routines" to { YuyuStrings.t("Routines templates") },
-    "sshBookmarks" to { YuyuStrings.t("SSH server bookmarks") },
-    "modelProviders" to { YuyuStrings.t("Model providers") },
-)
-
 @Composable
 fun HostCloudSyncScreen(
     app: AppModel,
@@ -585,6 +564,7 @@ fun HostCloudSyncScreen(
     var busy by remember(host.id) { mutableStateOf(false) }
     var error by remember(host.id) { mutableStateOf<String?>(null) }
     var showPeerPicker by remember { mutableStateOf(false) }
+    var showIssues by remember { mutableStateOf(false) }
 
     suspend fun reload() {
         loading = sync == null
@@ -637,7 +617,8 @@ fun HostCloudSyncScreen(
                     YuyuButton(
                         text = YuyuStrings.t("Sync now"),
                         compact = true,
-                        enabled = !busy && sync?.enabled == true && sync?.keyInitialized == true,
+                        enabled = !busy && sync?.enabled == true && sync?.keyInitialized == true &&
+                            sync?.standing != HostSyncStanding.WAITING,
                         onClick = { mutate { host.client.syncNow() } },
                     )
                 }
@@ -665,7 +646,8 @@ fun HostCloudSyncScreen(
                 // 1. Status & master toggle
                 item(key = "sync_status") {
                     YuyuCard(modifier = Modifier.fillMaxWidth()) {
-                        if (st.keyInitialized) {
+                        val standing = st.standing
+                        if (standing != HostSyncStanding.NO_KEY) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -678,9 +660,13 @@ fun HostCloudSyncScreen(
                                         color = colors.ink,
                                     )
                                     Text(
-                                        text = syncStatusSummary(st),
+                                        text = st.standingText,
                                         style = YuyuType.facts,
-                                        color = if (st.status == "error") colors.dangerStrong else colors.ink3,
+                                        color = when (standing) {
+                                            HostSyncStanding.FAILED -> colors.dangerStrong
+                                            HostSyncStanding.WAITING -> colors.warning
+                                            else -> colors.ink3
+                                        },
                                     )
                                 }
                                 YuyuSwitch(
@@ -689,9 +675,16 @@ fun HostCloudSyncScreen(
                                     onCheckedChange = { on -> mutate { host.client.setSyncEnabled(on) } },
                                 )
                             }
-                            if (!st.error.isNullOrBlank()) {
+                            st.standingDetail?.takeIf { it.isNotBlank() }?.let { detail ->
                                 Spacer(Modifier.height(8.dp))
-                                HostBanner(text = st.error!!, tone = "danger")
+                                HostBanner(
+                                    text = detail,
+                                    tone = when (standing) {
+                                        HostSyncStanding.FAILED -> "danger"
+                                        HostSyncStanding.WAITING -> "warn"
+                                        else -> "neutral"
+                                    },
+                                )
                             }
                         } else {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -732,6 +725,18 @@ fun HostCloudSyncScreen(
                     }
                 }
 
+                st.issuesTitle?.let { title ->
+                    item(key = "sync_issues") {
+                        HostBanner(
+                            title = title,
+                            text = st.issuesDetail,
+                            tone = "warn",
+                            actionLabel = YuyuStrings.t("View"),
+                            onAction = { showIssues = true },
+                        )
+                    }
+                }
+
                 // 2. Host-local pending attention (6-digit SAS key handoff, executable gate, conflicts).
                 // Remote clients only surface status here; confirming key transfers and approving
                 // executable configs must be completed locally on the desktop host.
@@ -741,27 +746,9 @@ fun HostCloudSyncScreen(
                         Spacer(Modifier.height(4.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             st.activeHandoff?.let { handoff ->
-                                val peerName = handoff.peerDeviceName.ifBlank { handoff.peerDeviceId }
-                                val viaLabel = handoff.viaLabel.ifBlank { YuyuStrings.t("Relay") }
-                                val sasCode = formatSasCode(handoff.sasCode)
                                 HostBanner(
-                                    title = YuyuStrings.t("Verify encryption key transfer"),
-                                    text = if (handoff.isOutgoing) {
-                                        YuyuStrings.tf(
-                                            "Waiting for %1\$@ to confirm key transfer (%2\$@). Compare the 6-digit code %3\$@ and confirm locally on %1\$@ in Settings › Cloud sync.",
-                                            peerName,
-                                            viaLabel,
-                                            sasCode,
-                                        )
-                                    } else {
-                                        YuyuStrings.tf(
-                                            "%@ requested your sync key (%@). Compare the 6-digit code %@ and confirm locally on %@ in Settings › Cloud sync.",
-                                            peerName,
-                                            viaLabel,
-                                            sasCode,
-                                            hostUi.name,
-                                        )
-                                    },
+                                    title = handoff.requestText(hostUi.name),
+                                    text = handoff.confirmText(hostUi.name, formatSasCode(handoff.sasCode)),
                                     icon = YuyuIcon.Key,
                                     tone = "warn",
                                 )
@@ -789,12 +776,12 @@ fun HostCloudSyncScreen(
                                     st.conflicts.take(5).forEach { conflict ->
                                         Spacer(Modifier.height(6.dp))
                                         Text(
-                                            text = "${conflict.title} · ${conflict.domain}",
+                                            text = conflict.shownName,
                                             style = YuyuType.facts,
                                             color = colors.ink,
                                         )
                                         Text(
-                                            text = "${conflict.localDeviceName} vs ${conflict.remoteDeviceName}",
+                                            text = conflict.shownDevices,
                                             style = YuyuType.tag,
                                             color = colors.ink3,
                                         )
@@ -887,7 +874,7 @@ fun HostCloudSyncScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(text = opt.name.ifBlank { opt.id }, style = YuyuType.rowTitle, color = colors.ink)
+                                        Text(text = syncName(opt.name), style = YuyuType.rowTitle, color = colors.ink)
                                         opt.description?.takeIf { it.isNotBlank() }?.let { d ->
                                             Text(text = d, style = YuyuType.facts, color = colors.ink3)
                                         }
@@ -929,65 +916,23 @@ fun HostCloudSyncScreen(
                 // 6. Synced domains (core + optional, including Memory)
                 if (st.keyInitialized) {
                     item(key = "sync_core_domains") {
-                        val knownCore = CORE_SYNC_DOMAIN_KEYS.map { (k, fn) -> k to fn() }
-                        val extraCore = st.coreDomains.keys
-                            .filter { k -> knownCore.none { it.first == k } }
-                            .map { it to it }
-                        val allCore = knownCore + extraCore
-
-                        YuyuSectionHeader(title = YuyuStrings.t("Synced domains"), count = allCore.count { st.coreDomains[it.first] == true })
-                        Spacer(Modifier.height(4.dp))
-                        YuyuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
-                            allCore.forEachIndexed { idx, (key, label) ->
-                                if (idx > 0) HostCardDivider()
-                                val checked = st.coreDomains[key] ?: false
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(text = label, style = YuyuType.rowTitle, color = colors.ink, modifier = Modifier.weight(1f))
-                                    YuyuSwitch(
-                                        checked = checked,
-                                        enabled = !busy && st.enabled,
-                                        onCheckedChange = { on -> mutate { host.client.setSyncDomain(key, on) } },
-                                    )
-                                }
-                            }
-                        }
+                        SyncDomains(
+                            title = YuyuStrings.t("Synced domains"),
+                            domains = SYNC_CORE_DOMAINS,
+                            state = st,
+                            enabled = !busy && st.enabled,
+                            onChange = { domain, on -> mutate { host.client.setSyncDomain(domain, on) } },
+                        )
                     }
 
                     item(key = "sync_optional_domains") {
-                        val knownOpt = OPTIONAL_SYNC_DOMAIN_KEYS.map { (k, fn) -> k to fn() }
-                        val extraOpt = st.optionalDomains.keys
-                            .filter { k -> knownOpt.none { it.first == k } }
-                            .map { it to it }
-                        val allOpt = knownOpt + extraOpt
-
-                        YuyuSectionHeader(title = YuyuStrings.t("Optional domains"), count = allOpt.count { st.optionalDomains[it.first] == true })
-                        Spacer(Modifier.height(4.dp))
-                        YuyuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
-                            allOpt.forEachIndexed { idx, (key, label) ->
-                                if (idx > 0) HostCardDivider()
-                                val checked = st.optionalDomains[key] ?: false
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(text = label, style = YuyuType.rowTitle, color = colors.ink, modifier = Modifier.weight(1f))
-                                    YuyuSwitch(
-                                        checked = checked,
-                                        enabled = !busy && st.enabled,
-                                        onCheckedChange = { on -> mutate { host.client.setSyncDomain(key, on) } },
-                                    )
-                                }
-                            }
-                        }
+                        SyncDomains(
+                            title = YuyuStrings.t("Optional domains"),
+                            domains = SYNC_OPTIONAL_DOMAINS,
+                            state = st,
+                            enabled = !busy && st.enabled,
+                            onChange = { domain, on -> mutate { host.client.setSyncDomain(domain, on) } },
+                        )
                     }
                 }
             }
@@ -1004,7 +949,7 @@ fun HostCloudSyncScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     sync!!.onlinePeers.forEach { peer ->
                         YuyuButton(
-                            text = peer.name.ifBlank { peer.hostId },
+                            text = syncName(peer.name),
                             style = YuyuButtonStyle.Subtle,
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
@@ -1025,20 +970,76 @@ fun HostCloudSyncScreen(
             },
         )
     }
+
+    // What did not sync, and why
+    if (showIssues) {
+        AlertDialog(
+            onDismissRequest = { showIssues = false },
+            containerColor = colors.card,
+            title = { Text(syncIssuesText("dialogTitle"), style = YuyuType.navTitle, color = colors.ink) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(text = syncIssuesText("dialogBody"), style = YuyuType.facts, color = colors.ink2)
+                    sync?.shownIssues.orEmpty().forEach { issue ->
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(text = issue.shownName, style = YuyuType.rowTitle, color = colors.ink)
+                            Text(text = issue.shownReason, style = YuyuType.facts, color = colors.ink3)
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showIssues = false }) { Text(YuyuStrings.t("Close"), color = colors.ink2) }
+            },
+        )
+    }
+}
+
+/** Which kinds of content sync. One that the computer said nothing of is "Unknown", with no switch. */
+@Composable
+private fun SyncDomains(
+    title: String,
+    domains: List<String>,
+    state: HostConfigSyncState,
+    enabled: Boolean,
+    onChange: (String, Boolean) -> Unit,
+) {
+    val colors = Palette.colors
+    YuyuSectionHeader(title = title, count = domains.count { state.syncs(it) == true })
+    Spacer(Modifier.height(4.dp))
+    YuyuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
+        domains.forEachIndexed { idx, domain ->
+            if (idx > 0) HostCardDivider()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .heightIn(min = 26.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = syncDomainName(domain),
+                    style = YuyuType.rowTitle,
+                    color = colors.ink,
+                    modifier = Modifier.weight(1f),
+                )
+                val on = state.syncs(domain)
+                if (on == null) {
+                    Text(text = YuyuStrings.t("Unknown"), style = YuyuType.facts, color = colors.ink3)
+                } else {
+                    YuyuSwitch(checked = on, enabled = enabled, onCheckedChange = { onChange(domain, it) })
+                }
+            }
+        }
+    }
 }
 
 private fun formatSasCode(raw: String): String {
     val digits = raw.filter { !it.isWhitespace() }
     return if (digits.length == 6) "${digits.substring(0, 3)} ${digits.substring(3)}" else raw
-}
-
-private fun syncStatusSummary(st: HostConfigSyncState): String = when (st.status) {
-    "syncing" -> YuyuStrings.t("Syncing…")
-    "error" -> st.error ?: YuyuStrings.t("Sync error")
-    "disabled" -> YuyuStrings.t("Off")
-    else -> if (st.enabled) {
-        if (st.relayPushEnabled) YuyuStrings.t("Synced · Live push active") else YuyuStrings.t("Synced")
-    } else {
-        YuyuStrings.t("Off")
-    }
 }

@@ -4,6 +4,7 @@
 import {
   authorizedBotTargets,
   botPermissionCapInfo,
+  botRequestSummary,
   botTargetId,
   compactBotPath,
   derivedBotTaskTitle,
@@ -500,7 +501,7 @@ export struct BotQuickDispatchSheet {
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.warning);
               }
-              Text(this.queuedOfflineRequest.summary ?? (this.lang === 'zh-CN'
+              Text(botRequestSummary(this.queuedOfflineRequest, this.lang) ?? (this.lang === 'zh-CN'
                 ? `已保存在 ${this.homeHostName()}，目标电脑上线后即可派发。`
                 : `Saved locally on ${this.homeHostName()}. Dispatch once the computer is back online.`))
                 .fontSize(scaledFont(12.5, this.store.textSizeIndex))

@@ -578,9 +578,15 @@ export interface RemoteDelegationRecord {
 
 /**
  * Short permission chip label for the composer bar (g3-session hi-fi parity):
- * "Ask", "Auto-edit", "Plan", "Auto", "Bypass" (and Chinese equivalents).
+ * "Ask", "Auto-edit", "Plan", "Auto", "Bypass" (and Chinese equivalents), by the computer's own
+ * name. Another mode has the name it is shown with.
  */
-export function shortPermissionModeLabel(value: string, name: string, language: SessionMenuLanguage): string {
+export function shortPermissionModeLabel(
+  value: string,
+  name: string,
+  language: SessionMenuLanguage,
+  shownName: string = name,
+): string {
   const val = value.trim().toLowerCase();
   const label = name.trim().toLowerCase();
   const zh = language === 'zh-CN';
@@ -621,7 +627,7 @@ export function shortPermissionModeLabel(value: string, name: string, language: 
   if (text.includes('auto')) {
     return zh ? '自动' : 'Auto';
   }
-  const trimmed = name.trim();
+  const trimmed = shownName.trim();
   return trimmed.length > 0 ? trimmed : value;
 }
 

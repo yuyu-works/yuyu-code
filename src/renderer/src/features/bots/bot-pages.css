@@ -4617,6 +4617,12 @@ button.kbs-crumb:hover {
   border-bottom: var(--border-width) solid var(--border-subtle);
   background: var(--bg-app);
 }
+.kbp-browser__head--cornered {
+  padding-left: max(
+    10px,
+    calc(var(--corner-inset) + var(--corner-controls) - var(--kbp-drawer-left))
+  );
+}
 .kbp-browser__title {
   display: flex;
   flex: 1;

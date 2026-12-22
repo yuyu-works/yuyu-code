@@ -17,6 +17,7 @@ import {
   botGrantLevelsUpTo,
   botJobEnding,
   botTargetAccessRequestedLevel,
+  botWorkRequestTitle,
   botWorkRequestWaits,
   defaultBotChat,
   findBotWorkRequest,
@@ -79,7 +80,7 @@ import {
   BotSshLevelPill,
 } from './BotV2Parts';
 import type { BotJobSheetRequest } from './PersonalAgentSheets';
-import { permissionOptionLabel } from './RequestCardParts';
+import { permissionOptionLabel, RequestSubject } from './RequestCardParts';
 import { YuyuIcon } from './YuyuIcon';
 import { showAppToast } from './ToastOverlay';
 import { TurnDots } from './TurnDots';
@@ -1535,7 +1536,7 @@ export struct BotWorkRequestCard {
           tint: botWorkRequestWaits(this.entry) ? this.palette.att : this.palette.ink3,
         });
         Column({ space: 1 }) {
-          Text(this.entry.toolTitle.length > 0 ? this.entry.toolTitle : this.entry.workSessionTitle)
+          Text(botWorkRequestTitle(this.entry, this.lang))
             .fontSize(scaledFont(14.5, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink)
@@ -1573,12 +1574,12 @@ export struct BotWorkRequestCard {
       .alignItems(VerticalAlign.Center);
 
       if (this.entry.rawInput !== undefined && this.entry.rawInput.length > 0) {
-        Text(this.entry.rawInput)
-          .fontSize(scaledFont(12, this.store.textSizeIndex))
-          .fontFamily(MONO_FONT_FAMILY)
-          .fontColor(this.palette.ink2)
-          .maxLines(3)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        RequestSubject({
+          subject: this.entry.rawInput,
+          palette: this.palette,
+          baseSize: 12,
+          textSizeIndex: this.store.textSizeIndex,
+        })
           .width('100%')
           .padding(9)
           .borderRadius(9)

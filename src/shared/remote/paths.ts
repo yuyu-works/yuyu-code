@@ -119,6 +119,11 @@ export class PathTimes {
     this.samples.set(key, kept)
   }
 
+  /** Takes back the path's last sample, which is to be checked; null when it has none. */
+  takeLast(key: string): number | null {
+    return this.samples.get(key)?.pop() ?? null
+  }
+
   /** Whether a round trip of `ms` is far slower than the path has been. */
   isSlow(key: string, ms: number): boolean {
     const rtt = this.rtt(key)
@@ -257,14 +262,17 @@ export class PathTimes {
 /**
  * The pings that time the path a session is on. A slow one may only have been held up, so another
  * goes at once and the faster of the two counts, which is the first once the second has taken as
- * long.
+ * long. The handshake a session begins with is checked so as well, slow or not: of a new path there
+ * is nothing else to go by.
  */
 export class PathPings {
   /** When the ping went whose answer is awaited. */
   private sentAt: number | null = null
-  /** The slow ping that one checks. */
+  /** The slow ping, or the handshake, that one checks. */
   private first: { sentAt: number; ms: number } | null = null
   private timer: ReturnType<typeof setTimeout> | undefined
+  /** Whoever waits for that check. */
+  private readonly waiting: (() => void)[] = []
 
   constructor(
     private readonly times: PathTimes,
@@ -274,26 +282,32 @@ export class PathPings {
     private readonly slow: (since: number) => void,
   ) {}
 
+  /** The session begins, its handshake being the path's last sample. */
+  begin(): void {
+    const ms = this.times.takeLast(this.key)
+    if (ms !== null) this.check({ sentAt: Date.now(), ms })
+  }
+
+  /** Resolves once no check is under way, before which a comparison might go by a stall. */
+  checked(): Promise<void> {
+    return this.first ? new Promise((resolve) => this.waiting.push(resolve)) : Promise.resolve()
+  }
+
   /** Sends a ping, whose answer comes after that to any still awaited. */
   ping(): void {
     this.sentAt ??= Date.now()
     this.send()
   }
 
-  /** An answer came, or a second ping has gone without one for as long as the first took. */
+  /** An answer came. */
   pong(): void {
     const { sentAt, first } = this
     if (sentAt === null) return
-    this.stop()
     const ms = Date.now() - sentAt
-    const slow = this.times.isSlow(this.key, ms)
-    if (slow && !first) {
-      this.first = { sentAt, ms }
-      this.timer = setTimeout(() => this.pong(), ms)
-      return this.ping()
-    }
-    this.times.sample(this.key, first ? Math.min(ms, first.ms) : ms)
-    if (slow && first) this.slow(first.sentAt)
+    if (first) return this.settle(first, ms)
+    this.stop()
+    if (this.times.isSlow(this.key, ms)) this.check({ sentAt, ms })
+    else this.times.sample(this.key, ms)
   }
 
   /** Times nothing more until the next ping. */
@@ -301,6 +315,22 @@ export class PathPings {
     clearTimeout(this.timer)
     this.sentAt = null
     this.first = null
+    for (const resolve of this.waiting.splice(0)) resolve()
+  }
+
+  /** Checks `first` by a ping that goes now and is waited for no longer than that took. */
+  private check(first: { sentAt: number; ms: number }): void {
+    this.first = first
+    this.timer = setTimeout(() => this.settle(first, first.ms), first.ms)
+    this.ping()
+  }
+
+  /** The ping that checks `first` took `ms`, or has gone as long without an answer. */
+  private settle(first: { sentAt: number; ms: number }, ms: number): void {
+    const slow = this.times.isSlow(this.key, ms)
+    this.times.sample(this.key, Math.min(ms, first.ms))
+    this.stop()
+    if (slow) this.slow(first.sentAt)
   }
 }
 

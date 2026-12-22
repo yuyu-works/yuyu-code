@@ -164,6 +164,7 @@ import {
   isBotId,
   isBotRoutingMode,
   isBotWebhookAuthMode,
+  parseHostMessage,
   parsePermissionRisk,
   parsePermissionRuleMeta,
   parseRequestTexts,
@@ -1579,6 +1580,7 @@ export function parseBotRequest(value: unknown, hostId: string): BotRequest | un
   const botId = str(raw.botId);
   if (id.length === 0 || botId.length === 0) return undefined;
   const rawFolderAccess = optStr(raw.folderAccess);
+  const waitingTitle = optStr(raw.waitingTitle);
   return {
     id,
     hostId,
@@ -1633,7 +1635,8 @@ export function parseBotRequest(value: unknown, hostId: string): BotRequest | un
     queuedSince: optNum(raw.queuedSince),
     queueAt: optNum(raw.queueAt),
     inPlace: optBool(raw.inPlace),
-    waitingTitle: optStr(raw.waitingTitle),
+    waitingTitle,
+    waitingTitleMessage: waitingTitle !== undefined ? parseHostMessage(raw.waitingTitleTemplate) : undefined,
     escalatedEntryId: optStr(raw.escalatedEntryId),
     escalatedSessionId: optStr(raw.escalatedSessionId),
     delivery: parseBotDelivery(raw.delivery),
@@ -2237,6 +2240,7 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
   const workSessionId = str(raw.workSessionId);
   const toolKind = parseToolKind(raw.toolKind);
   const toolTitle = str(raw.toolTitle);
+  const toolTitleMessage = parseHostMessage(raw.toolTitleTemplate);
   const locations: BotWorkRequestLocation[] = [];
   for (const item of asArr(raw.locations)) {
     const loc = asObj(item);
@@ -2293,6 +2297,8 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
         tone: kind.startsWith('reject') ? 'danger' : (kind === 'allow_once' || opt.preferred === true ? 'primary' : 'secondary'),
         takesNote: opt.note === true || opt.takesNote === true,
         ruleMeta: parsePermissionRuleMeta(opt.ruleMeta),
+        labelMessage: parseHostMessage(opt.nameTemplate),
+        descriptionMessage: parseHostMessage(opt.descriptionTemplate),
       });
     }
     permission = {
@@ -2301,6 +2307,8 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
       actionKind: toolKind === 'execute' ? 'execute' : (toolKind === 'edit' ? 'edit' : 'review'),
       toolKind,
       title: toolTitle,
+      titleMessage: toolTitleMessage,
+      command: toolKind === 'execute' ? optStr(raw.rawInput) : undefined,
       filePath: locations.length > 0 ? locations[0].path : undefined,
       rawInput: optStr(raw.rawInput),
       summary: str(raw.reason) || toolTitle,
@@ -2326,6 +2334,7 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
     workHostId: raw.workHostId === null ? null : optStr(raw.workHostId),
     workHostName: optStr(raw.workHostName),
     toolTitle,
+    toolTitleMessage,
     toolKind,
     locations,
     rawInput: optStr(raw.rawInput),
@@ -2407,6 +2416,8 @@ function parseSingleConfigOption(value: unknown): SessionConfig | undefined {
       name: str(item.name),
       group: optStr(item.group),
       description: optStr(item.description),
+      nameMessage: parseHostMessage(item.nameTemplate),
+      descriptionMessage: parseHostMessage(item.descriptionTemplate),
       modelId: optStr(item.modelId),
     });
   }

@@ -18,6 +18,7 @@ import {
   buildNotificationDeepLinkUri,
   buildPersonalAgentNotificationSpec,
   parseHostSoundScenario,
+  permissionTitle,
   resolveTurnEventSoundScenario,
   resolveWaitingItemSoundScenario,
   unifiedWaitingCount,
@@ -331,7 +332,7 @@ class NotificationController {
         if (isForeground && activeSessionId !== null && item.sessionId === activeSessionId) {
           continue;
         }
-        await this.publishWaitingItem(item, copy, alreadyPublished);
+        await this.publishWaitingItem(item, language, copy, alreadyPublished);
       }
     }
     this.lastPublishedLanguage = language;
@@ -593,6 +594,7 @@ class NotificationController {
 
   private async publishWaitingItem(
     item: NeedItem,
+    language: AppLanguage,
     copy: SystemTabletStrings,
     silent: boolean = false,
   ): Promise<void> {
@@ -613,8 +615,8 @@ class NotificationController {
     let expandedText = copy.notifHiddenBody;
     if (showDetails) {
       if (isPermission && permission !== undefined) {
-        const cmd = (permission.command ?? permission.summary ?? permission.title).trim();
-        bodyText = cmd.length > 0 ? copy.notifWantsToRun.replace('{cmd}', cmd) : permission.title;
+        const cmd = (permission.toolKind === 'execute' ? permission.command ?? '' : permission.summary).trim();
+        bodyText = cmd.length > 0 ? copy.notifWantsToRun.replace('{cmd}', cmd) : permissionTitle(permission, language);
         expandedText = permission.description !== undefined && permission.description.length > 0
           ? `${bodyText}\n${permission.description}`
           : bodyText;

@@ -964,7 +964,8 @@ export struct OverviewPage {
           .fontWeight(FontWeight.Medium)
           .fontFamily(reviewItemIsMonoTitle(item, this.lang()) ? MONO_FONT_FAMILY : undefined)
           .fontColor(this.palette.ink)
-          .maxLines(2)
+          // A batch answers from here, so what it may allow is whole.
+          .maxLines(this.selecting && item.batchEligible ? 500 : 2)
           .textOverflow({ overflow: TextOverflow.Ellipsis });
 
         // Subtitle metadata

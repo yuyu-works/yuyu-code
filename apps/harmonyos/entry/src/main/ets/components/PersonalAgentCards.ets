@@ -13,6 +13,7 @@ import {
   markdownPlainText,
   parseMarkdown,
   previewableDeliverables,
+  wordedText,
 } from '@yuyu/kit';
 import type {
   ArtifactSummary,
@@ -254,7 +255,8 @@ struct PersonalAgentReceiptRow {
 
   private holdUpText(): string {
     if (this.job.status === 'waiting_user') {
-      return this.job.waitingTitle.length > 0 ? this.job.waitingTitle : this.copy().waitingForAnswer;
+      return this.job.waitingTitle.length > 0
+        ? wordedText(this.job.waitingTitleMessage, this.job.waitingTitle, this.lang) : this.copy().waitingForAnswer;
     }
     if (this.job.status === 'waiting_host') {
       const name = this.job.targetHostName.length > 0 ? this.job.targetHostName : this.hostName();

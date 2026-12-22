@@ -25,6 +25,7 @@ import type {
   WorkflowSuggestionItem,
 } from './ThreadRequestModels';
 import { asksForAccess } from '../yuyu/AskedAccess';
+import { wordedText } from '../yuyu/HostMessage';
 
 export function decisionEntryOf(entry: ThreadEntry | undefined): DecisionEntry | undefined {
   if (entry === undefined) return undefined;
@@ -198,7 +199,12 @@ export function relativeDisplayPath(path: string, folder?: string): string {
   return trimmed;
 }
 
-export function permissionSubject(permission: PermissionRequest, folder?: string): string {
+export function permissionTitle(permission: PermissionRequest, shown: string): string {
+  return wordedText(permission.titleMessage, permission.title, shown);
+}
+
+/** What it acts on; undefined where only its title says that. */
+export function permissionTarget(permission: PermissionRequest, folder: string): string | undefined {
   if (permission.command !== undefined && permission.command.trim().length > 0) {
     return permission.command.trim();
   }
@@ -211,7 +217,24 @@ export function permissionSubject(permission: PermissionRequest, folder?: string
   if (permission.rawInput !== undefined && permission.rawInput.trim().length > 0) {
     return permission.rawInput.trim();
   }
-  return permission.title;
+  return undefined;
+}
+
+export function permissionSubject(permission: PermissionRequest, folder: string, shown: string): string {
+  return permissionTarget(permission, folder) ?? permissionTitle(permission, shown);
+}
+
+/** Why it is asked, as the computer and then the agent put it, unless its subject says that already. */
+export function permissionReasons(permission: PermissionRequest, folder: string): string[] {
+  const subject = permissionTarget(permission, folder) ?? permission.title;
+  const reasons: string[] = [];
+  for (const reason of [permission.reason ?? '', permission.description ?? '']) {
+    if (reason.length > 0 && reason !== subject && !reasons.includes(reason)) reasons.push(reason);
+  }
+  if (reasons.length === 0 && permission.summary.length > 0 && permission.summary !== subject) {
+    reasons.push(permission.summary);
+  }
+  return reasons;
 }
 
 export function permissionAllows(kind?: string): boolean {

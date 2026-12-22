@@ -434,7 +434,7 @@ function brandTable(source) {
     ],
     [
       'On the Mac, open System Settings → Privacy & Security → Screen & System Audio Recording and allow Yuyu Code.',
-      '请在 Mac「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」中允许鱼鱼 Code 录屏。',
+      '请在 Mac「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许鱼鱼 Code 录屏。',
     ],
     [
       'View only. On the Mac, allow Yuyu Code in System Settings → Privacy & Security → Accessibility to take over.',
@@ -877,6 +877,37 @@ function brandTable(source) {
     ['View only is on. Turn it off in Controls.', '仅观看已打开，可以在「操作」里关掉。'],
     ['%@ is controlling. Take over in Controls.', '%@ 正在控制，可以在「操作」里接管。'],
     ['You are only viewing. Take control in Controls.', '现在只能观看，可以在「操作」里开始控制。'],
+    // Cloud sync on a computer, worded as on HarmonyOS (YuyuCloudSyncText.ts).
+    ['Not synced', '尚未同步'],
+    ['Waiting for you (sync)', '等你处理'],
+    [
+      'The content on this computer was synced with another account. Confirm on the computer whether to merge it.',
+      '这台电脑上的内容之前和另一个账号同步过。要不要合并到现在的账号，请在电脑上确认。',
+    ],
+    [
+      'The synced content in the cloud was reset. Confirm on the computer to go on syncing.',
+      '云端的同步内容被重置过。请在电脑上确认，之后会继续同步。',
+    ],
+    [
+      'The cloud content has a new recovery code. Enter it on the computer.',
+      '云端内容的恢复码换过了。请在电脑上输入新的恢复码。',
+    ],
+    ['The current account plan does not include cloud sync.', '现在的账号套餐不能使用云同步。'],
+    ['Extra content', '扩展内容'],
+    ['Other content', '其他内容'],
+    ['No name', '没有名称'],
+    ['see why on the Cloud sync page of the computer', '原因请到电脑的云同步页查看'],
+    ['%@ asks %@ for the sync key', '%1$@ 向 %2$@ 请求同步密钥'],
+    ['The other computer', '另一台电脑'],
+    ['the other computer', '另一台电脑'],
+    [
+      'Security code %@. Check that %@ shows the same one, and confirm there in Settings › Cloud sync.',
+      '安全码 %1$@。请到 %2$@ 的「设置 › 云同步」核对同一个安全码并确认。',
+    ],
+    [
+      'Security code %@. Check that %@ shows the same one, and confirm on %@ in Settings › Cloud sync.',
+      '安全码 %1$@。请核对 %2$@ 上是同一个安全码，再到 %3$@ 的「设置 › 云同步」确认。',
+    ],
   ]
   for (const [key, value] of overrides) {
     if (chinese.get(key) !== value) {
@@ -906,6 +937,7 @@ function brandTable(source) {
     ['Touch (remote desktop)', 'Touch'],
     ['Pointer (remote desktop)', 'Pointer'],
     ['Hide keyboard (remote desktop)', 'Hide keyboard'],
+    ['Waiting for you (sync)', 'Waiting for you'],
     ['Allow (pairing)', 'Allow'],
     // A third of a phone's width has no room for the full name.
     ['Personal Assistant (tab)', 'Assistant'],

@@ -8567,6 +8567,150 @@ describe('Bot work host-restart reconciliation for waitingBackground, waiting_us
     ).toBe(false)
   })
 
+  describe('work that waits for the user when a restart cuts it off', () => {
+    let first: BotManager
+
+    beforeEach(async () => {
+      let cards = 0
+      sessions.bridge.addBotWorkRequestEntry = vi.fn(async () => `card-${++cards}`)
+      first = makeManager()
+      await first.load()
+    })
+
+    async function start(handle: string): Promise<BotRequest> {
+      const bot = await first.create({
+        name: handle,
+        handle,
+        agentId: 'claude-code',
+        grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+      })
+      return first.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: 'Export the orders',
+        prompt: 'Export the orders',
+      })
+    }
+
+    const ask = (request: BotRequest): Promise<unknown> =>
+      first.onWorkPermissionRequested({
+        botId: request.botId,
+        botRequestId: request.id,
+        workSessionId: request.sessionId!,
+        requestId: `perm-${request.id}`,
+        toolEntryId: 'tool-1',
+        toolTitle: 'python3 export.py',
+        toolKind: 'execute',
+        agentId: 'claude-code',
+        hostId: null,
+        hostName: 'MacBook Pro',
+        projectPath: '/Users/dev/app',
+        locations: [],
+        reason: 'risky',
+        requiresUser: true,
+        permission: {
+          requestId: `perm-${request.id}`,
+          options: [{ id: 'allow', name: 'Allow once', kind: 'allow_once' }],
+        },
+      })
+
+    const read = async (manager: BotManager, request: BotRequest): Promise<BotRequest> =>
+      (await manager.workOf(request.botId))[0]!
+
+    const waitsOnCard = (request: BotRequest): boolean =>
+      Boolean(request.escalatedEntryId || request.waitingTitle) ||
+      request.waitingUserSince !== undefined ||
+      request.askedAt !== undefined
+
+    /** Ends the host and starts it again, with the sessions as it finds them then. */
+    async function restart(
+      how: 'quit' | 'crash',
+      cut: readonly (readonly [BotRequest, { waitingForUser: boolean }])[],
+    ): Promise<BotManager> {
+      await first.dispose()
+      clock += 5_000
+      for (const [request, { waitingForUser }] of cut) {
+        // Quitting stops the agents, so the turn it cuts off is recorded as failed as well.
+        workStates.set(request.sessionId!, {
+          status: 'closed',
+          permissionCount: 0,
+          error: how === 'quit' ? 'Claude Code exited before finishing this turn' : null,
+          lastTurnEndedAt: how === 'quit' ? clock : null,
+          lastTurnReason: how === 'quit' ? 'failed' : null,
+          workPending: false,
+          interrupted: {
+            at: clock - 100,
+            reason: how === 'quit' ? 'restart' : 'crash',
+            waitingForUser,
+          },
+        })
+      }
+      const next = makeManager()
+      await next.load()
+      return next
+    }
+
+    async function expectResumes(manager: BotManager, request: BotRequest): Promise<void> {
+      expect(sessions.sent.some((s) => s.sessionId === request.sessionId)).toBe(false)
+      await manager.retryPending(request.id)
+      expect(await read(manager, request)).toMatchObject({ status: 'running' })
+      expect(sessions.sent.some((s) => s.sessionId === request.sessionId)).toBe(true)
+    }
+
+    it.each(['quit', 'crash'] as const)('keeps waiting after a %s, its card gone', async (how) => {
+      const request = await start('asker')
+      await ask(request)
+      const asking = await read(first, request)
+      expect(asking.status).toBe('waiting_user')
+      expect(waitsOnCard(asking)).toBe(true)
+
+      const second = await restart(how, [[request, { waitingForUser: true }]])
+      await vi.waitFor(async () => {
+        const restored = await read(second, request)
+        expect(restored).toMatchObject({ status: 'waiting_user', error: null })
+        expect(waitsOnCard(restored)).toBe(false)
+      })
+
+      // Opening its session reads the same state again.
+      await second.onLocalSessionUpdate({
+        ...workStates.get(request.sessionId!)!,
+        sessionId: request.sessionId!,
+        status: 'ready',
+      })
+      expect(await read(second, request)).toMatchObject({ status: 'waiting_user', error: null })
+      await expectResumes(second, request)
+    })
+
+    it('is not failed by a quit once it gave its slot up, or while its Bot is paused', async () => {
+      const released = await start('released')
+      await ask(released)
+      clock += 31 * 60_000
+      const running = await start('paused')
+      await first.setPaused(running.botId, true)
+      await vi.waitFor(async () => {
+        expect((await read(first, released)).status).toBe('approval_timeout')
+      })
+
+      const second = await restart('quit', [
+        [released, { waitingForUser: true }],
+        [running, { waitingForUser: false }],
+      ])
+      await vi.waitFor(async () => {
+        expect((await read(second, running)).status).toBe('waiting_user')
+      })
+      await second.list()
+      expect(await read(second, released)).toMatchObject({
+        status: 'approval_timeout',
+        error: null,
+      })
+      expect(await read(second, running)).toMatchObject({ status: 'waiting_user', error: null })
+      await expectResumes(second, released)
+      await second.setPaused(running.botId, false)
+      await expectResumes(second, running)
+    })
+  })
+
   it('reconciles orphaned missing local sessions and settled waiting_user requests cleanly on startup', async () => {
     const first = makeManager()
     await first.load()

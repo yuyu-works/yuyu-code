@@ -43,8 +43,8 @@ import {
   buildAgentInboxLaterParams, buildAgentInboxListParams, buildAgentInboxMarkReadParams,
   botRoutineTitle, buildMoveQueuedParams,
   DEFAULT_WORKTREE_BRANCH_TEMPLATE, encodeProjectIcon, MOVE_QUEUED_METHOD, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
-  parseAgentInboxItemResult, parseAgentInboxListResult, parseExtensionChangeEntry, parseMoveQueuedResult, parseNoticeMessages, parsePermissionRisk,
-  parsePermissionRuleMeta, parseProjectIcon, parseRequestTexts,
+  parseAgentInboxItemResult, parseAgentInboxListResult, parseExtensionChangeEntry, parseHostMessage, parseMoveQueuedResult, parseNoticeMessages,
+  parsePermissionRisk, parsePermissionRuleMeta, parseProjectIcon, parseRequestTexts,
   parseSessionBrowserTabs, parseSessionComputerUseState, parseSshBuiltInTool, registerDecisionEntry, registerKettuEvent, registerSessionContinuesAt,
   registerSessionSwarm, registerStepCheckData, registerSwarmReceiptEntry, registerUnknownEntryKind,
   sanitizeOutlineEntries, sessionSwarmOf, shownLanguage, stepCheckKindOfTitle, unknownEntryMarker,
@@ -1852,9 +1852,8 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
     const output = contentText(raw.content);
     const locations = Array.isArray(raw.locations) ? raw.locations : [];
     const command = text(params?.command) || text(params?.cmd) || text(raw.command);
-    const sshBuiltIn = parseSshBuiltInTool(text(raw.title), input);
-    const target = (sshBuiltIn !== null && sshBuiltIn.summary.length > 0 ? sshBuiltIn.summary : '') ||
-      command || text(optionalObject(locations[0])?.path) || text(params?.file_path) ||
+    const sshSummary = parseSshBuiltInTool(text(raw.title), input)?.summary ?? '';
+    const target = sshSummary || command || text(optionalObject(locations[0])?.path) || text(params?.file_path) ||
       text(params?.path) || text(params?.query) || text(params?.pattern) || text(params?.url) || text(raw.description) ||
       (category === 'execute' && params === undefined ? input : '');
     const detail = diffs(raw.content);
@@ -1947,12 +1946,14 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
           sessionId,
           toolKind: category,
           title: text(raw.title),
+          titleMessage: parseHostMessage(raw.titleTemplate),
           summary: pendingPlan?.markdown || text(raw.question) || text(raw.description),
           risk: parsePermissionRisk(permission?.risk),
           risky: typeof permission?.risky === 'boolean' ? permission.risky : undefined,
           reason: text(permission?.reason) || undefined,
           texts: raw.permissionResult == null ? parseRequestTexts(raw.content) : undefined,
-          command: category === 'execute' ? target || undefined : undefined,
+          // Only what would run: the agent's description of it is no command to allow.
+          command: category === 'execute' ? sshSummary || command || input || undefined : undefined,
           filePath: text(optionalObject(locations[0])?.path) || undefined,
           rawInput: input || undefined,
           description: text(raw.description) || undefined,
@@ -1978,11 +1979,14 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
               tone: kind.startsWith('reject') ? 'danger' : kind === 'allow_once' || option.preferred === true ? 'primary' : 'secondary',
               takesNote: option.note === true,
               ruleMeta: parsePermissionRuleMeta(option.ruleMeta),
+              labelMessage: parseHostMessage(option.nameTemplate),
+              descriptionMessage: parseHostMessage(option.descriptionTemplate),
             };
           }),
           resolvedOptionId,
           resultKind,
           resultLabel: text(answered?.name) || undefined,
+          resultMessage: parseHostMessage(answered?.nameTemplate),
           answeredNote,
           answeredDevice,
           answeredFields,
@@ -2286,7 +2290,8 @@ function configOptions(value: unknown): SessionConfig[] {
       choices: array(option.choices ?? []).map((choice: unknown): ConfigChoice => {
         const item = object(choice);
         return { value: text(item.value), name: text(item.name), group: text(item.group) || undefined,
-          description: text(item.description) || undefined, modelId: text(item.modelId) || undefined };
+          description: text(item.description) || undefined, modelId: text(item.modelId) || undefined,
+          nameMessage: parseHostMessage(item.nameTemplate), descriptionMessage: parseHostMessage(item.descriptionTemplate) };
       }) };
   });
 }
