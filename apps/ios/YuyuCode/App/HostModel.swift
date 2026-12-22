@@ -526,6 +526,8 @@ final class HostModel: Identifiable {
     if let saved = deviceCache?.lists(info.id) {
       cache.load(saved)
       cachedAt = saved.savedAt
+      // Its assistant stays marked and first until the computer says what it has.
+      if saved.personalAgent == true { features = [personalAgentV1Feature] }
     }
     botOrderUnsent = HomeBotOrder.isUnsent(for: info.id)
     // An initializer's own assignments run no observers.
@@ -611,7 +613,7 @@ final class HostModel: Identifiable {
   /// Only lists the host sent are saved, not saved ones with events on top.
   private func saveLists() {
     guard loaded, cachedAt == nil else { return }
-    deviceCache?.save(cache.cached(), for: id)
+    deviceCache?.save(cache.cached(personalAgent: supportsPersonalAgent), for: id)
   }
 
   /// What is shown stops being live, and carries the time it was last current until the host sends
@@ -1265,7 +1267,7 @@ final class HostModel: Identifiable {
       }
       return total + max(1, summary.permissionCount)
     }
-    return BotRequest.waitingWorkCount(for: botId, requests: botRequests, chatCount: waitingMain)
+    return BotRequest.waitingWorkCount(for: botId, requests: botRequests, bots: bots, chatCount: waitingMain)
   }
 
   /// Refreshes cached start options for every agent on this host.

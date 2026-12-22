@@ -51,7 +51,8 @@ struct BotPanelView: View {
     guard let bot else { return 0 }
     let rows = BotRequest.groupedAttempts(host.requests(forBot: botId)).rows.filter { $0.archivedAt == nil }
     let reqWait = rows.count {
-      $0.isAwaitingApproval || ($0.status == .delivered && $0.awaitsDeliveryAction)
+      ($0.isAwaitingApproval && $0.askingBot(in: host.bots) == nil)
+        || ($0.status == .delivered && $0.awaitsDeliveryAction)
     }
     return max(bot.needsYouCount, reqWait) + (bot.channelReplies?.count ?? 0) + (bot.grantAsks?.count ?? 0)
   }

@@ -250,6 +250,57 @@ struct PersonalAgentTests {
     #expect(job.reassignedTo?.botName == "QABot")
   }
 
+  @Test func decodesWhichBotAsksAndTheWordsAResultSetsApart() throws {
+    let asksJSON = #"""
+      {
+        "kind": "bot_work_request",
+        "id": "e-ask-1",
+        "workSessionId": "work-1",
+        "workSessionTitle": "January quote",
+        "toolTitle": "Which price list?",
+        "askedBy": { "botId": "bot-quotes", "botName": "Quotes" },
+        "permission": {
+          "requestId": "perm-1",
+          "options": [{ "id": "allow", "name": "Allow", "kind": "allow_once" }]
+        }
+      }
+      """#
+    let asksEntry = ThreadEntry(json: try #require(try JSONValue(parsing: Data(asksJSON.utf8)).objectValue))
+    guard case .botWorkRequest(let asks) = asksEntry else {
+      Issue.record("expected .botWorkRequest, got \(asksEntry)")
+      return
+    }
+    #expect(asks.askedBy == .init(botId: "bot-quotes", botName: "Quotes"))
+
+    let backJSON = #"""
+      {
+        "kind": "user",
+        "id": "e-back-1",
+        "content": [],
+        "from": {
+          "sessionId": "work-1",
+          "handoff": {
+            "id": "job-1",
+            "botId": "bot-quotes",
+            "name": "Quotes",
+            "title": "January quote",
+            "status": "completed",
+            "result": "Done.\n\nReply to Mr. Wang:\n> Here it is.",
+            "replySuggestion": { "label": "Reply to Mr. Wang", "text": "Here it is.", "rest": "Done." }
+          }
+        }
+      }
+      """#
+    let backEntry = ThreadEntry(json: try #require(try JSONValue(parsing: Data(backJSON.utf8)).objectValue))
+    guard case .user(let back) = backEntry else {
+      Issue.record("expected .user, got \(backEntry)")
+      return
+    }
+    #expect(
+      back.from?.handoff?.replySuggestion
+        == BotReplySuggestion(label: "Reply to Mr. Wang", text: "Here it is.", rest: "Done."))
+  }
+
   @Test func hostCacheAppliesBotPersonalChangedAndPersistsInDeviceCache() throws {
     var cache = HostCache()
     let botA = BotView(id: "bot-a", name: "Assistant", handle: "assistant")
@@ -266,13 +317,21 @@ struct PersonalAgentTests {
     #expect(cache.botRoutingMode == .confirm)
 
     // Roundtrip through CachedLists.
-    let saved = cache.cached(at: Date(timeIntervalSince1970: 1000))
+    let saved = cache.cached(at: Date(timeIntervalSince1970: 1000), personalAgent: true)
     let encoded = try JSONEncoder().encode(saved)
     let decoded = try JSONDecoder().decode(CachedLists.self, from: encoded)
     var restored = HostCache()
     restored.load(decoded)
     #expect(restored.personalBotId == "bot-b")
     #expect(restored.botRoutingMode == .confirm)
+    #expect(decoded.personalAgent == true)
+
+    // What a version from before it saved still opens.
+    var older = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    older["personalAgent"] = nil
+    let reopened = try JSONDecoder().decode(CachedLists.self, from: JSONSerialization.data(withJSONObject: older))
+    #expect(reopened.personalAgent == nil)
+    #expect(reopened.personalBotId == "bot-b")
 
     // Removing the designated personal bot clears personalBotId.
     restored.apply(.botRemoved(botId: "bot-b"))
