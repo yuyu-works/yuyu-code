@@ -41,6 +41,11 @@ async function saveFolder(files: { path: string; bytes: ArrayBuffer }[]): Promis
   return true
 }
 
+export interface ExportAsOptions {
+  proxy?: { hostId?: string | null; sessionId?: string | null } | null
+  download?: (blob: Blob, filename: string) => void
+}
+
 /** `artifact:export-as`: the host's conversion, saved by the browser. */
 export async function exportAs(
   link: HostLink,
@@ -49,11 +54,23 @@ export async function exportAs(
   format: ArtifactExportFormat,
   sheet: number | undefined,
   printPdf: () => Promise<string>,
+  options?: ExportAsOptions,
 ): Promise<boolean> {
+  const proxyFields = options?.proxy?.hostId
+    ? {
+        hostId: options.proxy.hostId,
+        ...(options.proxy.sessionId ? { sessionId: options.proxy.sessionId } : {}),
+      }
+    : {}
+  const saveDownload = options?.download ?? downloadFile
   if (format === 'pdf') {
     const bytes = Uint8Array.from(atob(await printPdf()), (c) => c.charCodeAt(0))
-    const { title } = (await link.request('artifacts.read', { id, version })) as { title: string }
-    downloadFile(new Blob([bytes], { type: EXPORT_TYPES.pdf }), `${safeName(title, id)}.pdf`)
+    const { title } = (await link.request('artifacts.read', {
+      id,
+      version,
+      ...proxyFields,
+    })) as { title: string }
+    saveDownload(new Blob([bytes], { type: EXPORT_TYPES.pdf }), `${safeName(title, id)}.pdf`)
     return true
   }
   const { title, files } = (await link.request('artifacts.export', {
@@ -61,12 +78,13 @@ export async function exportAs(
     version,
     format,
     ...(sheet !== undefined && { sheet }),
+    ...proxyFields,
   })) as {
     title: string
     files: { path: string; bytes: ArrayBuffer }[]
   }
   if (files.length > 1) return saveFolder(files)
   const name = `${safeName(title, id)}.${EXPORT_EXTENSIONS[format]}`
-  downloadFile(new Blob([files[0]!.bytes], { type: EXPORT_TYPES[format] }), name)
+  saveDownload(new Blob([files[0]!.bytes], { type: EXPORT_TYPES[format] }), name)
   return true
 }

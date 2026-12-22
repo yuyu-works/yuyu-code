@@ -731,11 +731,27 @@ public struct BotHandoffView: Codable, Hashable, Sendable, Identifiable {
   public var endedAt: Double?
   public var summary: String?
   public var error: String?
+  public var reassignedTo: BotReassignRef?
+  public var reassignedFrom: BotReassignRef?
+  public var deliverables: [BotDeliverable]?
+  public var routingReason: String?
+  public var targetHostId: String?
+  public var targetHostName: String?
+  public var projectPath: String?
+  public var projectName: String?
+  public var workspace: Bool?
+  /// The host lost the job's instructions in a restart, so a reassignment has to bring new ones.
+  public var originalPromptUnavailable: Bool?
 
   public init(
     id: String, fromBotId: String? = nil, toBotId: String, fromSessionId: String = "",
     title: String = "", chain: [String] = [], status: BotHandoffStatus = .running,
-    createdAt: Double = 0, endedAt: Double? = nil, summary: String? = nil, error: String? = nil
+    createdAt: Double = 0, endedAt: Double? = nil, summary: String? = nil, error: String? = nil,
+    reassignedTo: BotReassignRef? = nil, reassignedFrom: BotReassignRef? = nil,
+    deliverables: [BotDeliverable]? = nil, routingReason: String? = nil,
+    targetHostId: String? = nil, targetHostName: String? = nil,
+    projectPath: String? = nil, projectName: String? = nil, workspace: Bool? = nil,
+    originalPromptUnavailable: Bool? = nil
   ) {
     self.id = id
     self.fromBotId = fromBotId
@@ -748,6 +764,16 @@ public struct BotHandoffView: Codable, Hashable, Sendable, Identifiable {
     self.endedAt = endedAt
     self.summary = summary
     self.error = error
+    self.reassignedTo = reassignedTo
+    self.reassignedFrom = reassignedFrom
+    self.deliverables = deliverables
+    self.routingReason = routingReason
+    self.targetHostId = targetHostId
+    self.targetHostName = targetHostName
+    self.projectPath = projectPath
+    self.projectName = projectName
+    self.workspace = workspace
+    self.originalPromptUnavailable = originalPromptUnavailable
   }
 
   public init(from decoder: any Decoder) throws {
@@ -763,6 +789,16 @@ public struct BotHandoffView: Codable, Hashable, Sendable, Identifiable {
     endedAt = try c.decodeIfPresent(Double.self, forKey: .endedAt)
     summary = try c.decodeIfPresent(String.self, forKey: .summary)
     error = try c.decodeIfPresent(String.self, forKey: .error)
+    reassignedTo = try? c.decodeIfPresent(BotReassignRef.self, forKey: .reassignedTo)
+    reassignedFrom = try? c.decodeIfPresent(BotReassignRef.self, forKey: .reassignedFrom)
+    deliverables = BotDeliverable.decodeLenientArray(from: c, forKey: .deliverables)
+    routingReason = try c.decodeIfPresent(String.self, forKey: .routingReason)
+    targetHostId = try c.decodeIfPresent(String.self, forKey: .targetHostId)
+    targetHostName = try c.decodeIfPresent(String.self, forKey: .targetHostName)
+    projectPath = try c.decodeIfPresent(String.self, forKey: .projectPath)
+    projectName = try c.decodeIfPresent(String.self, forKey: .projectName)
+    workspace = try c.decodeIfPresent(Bool.self, forKey: .workspace)
+    originalPromptUnavailable = try c.decodeIfPresent(Bool.self, forKey: .originalPromptUnavailable)
   }
 }
 
@@ -1647,12 +1683,13 @@ public struct BotHandoffDispatchRef: Codable, Hashable, Sendable {
   public var status: BotRequestStatus
   public var sessionId: String?
   public var targetHostId: String?
+  public var targetHostName: String?
   public var projectPath: String
   public var projectName: String
 
   public init(
     requestId: String, title: String, status: BotRequestStatus,
-    sessionId: String? = nil, targetHostId: String? = nil,
+    sessionId: String? = nil, targetHostId: String? = nil, targetHostName: String? = nil,
     projectPath: String = "", projectName: String = ""
   ) {
     self.requestId = requestId
@@ -1660,8 +1697,21 @@ public struct BotHandoffDispatchRef: Codable, Hashable, Sendable {
     self.status = status
     self.sessionId = sessionId
     self.targetHostId = targetHostId
+    self.targetHostName = targetHostName
     self.projectPath = projectPath
     self.projectName = projectName
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    requestId = try c.decode(String.self, forKey: .requestId)
+    title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+    status = try c.decodeIfPresent(BotRequestStatus.self, forKey: .status) ?? .queued
+    sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId)
+    targetHostId = try c.decodeIfPresent(String.self, forKey: .targetHostId)
+    targetHostName = try c.decodeIfPresent(String.self, forKey: .targetHostName)
+    projectPath = try c.decodeIfPresent(String.self, forKey: .projectPath) ?? ""
+    projectName = try c.decodeIfPresent(String.self, forKey: .projectName) ?? ""
   }
 }
 
@@ -2111,15 +2161,28 @@ public struct BotReceiptJob: Codable, Hashable, Sendable, Identifiable {
   public var sessionId: String?
   public var status: BotRequestStatus
   public var waitsFor: String?
+  public var handoffId: String?
+  public var toBotId: String?
+  public var toBotName: String?
+  public var routingReason: String?
+  public var reassignedTo: BotReassignRef?
+  public var reassignedFrom: BotReassignRef?
+  public var deliverables: [BotDeliverable]?
+  public var error: String?
+  public var waitingExpiresAt: Double?
 
-  public var id: String { requestId }
+  public var id: String { requestId.isEmpty ? (handoffId ?? title) : requestId }
 
   public init(
     requestId: String, title: String, agentId: String = "claude-code",
     targetHostId: String? = nil, targetHostName: String = "",
     projectPath: String = "", projectName: String = "", workspace: Bool? = nil,
     branch: String? = nil, level: BotGrantLevel? = nil, sessionId: String? = nil,
-    status: BotRequestStatus = .running, waitsFor: String? = nil
+    status: BotRequestStatus = .running, waitsFor: String? = nil,
+    handoffId: String? = nil, toBotId: String? = nil, toBotName: String? = nil,
+    routingReason: String? = nil, reassignedTo: BotReassignRef? = nil,
+    reassignedFrom: BotReassignRef? = nil, deliverables: [BotDeliverable]? = nil,
+    error: String? = nil, waitingExpiresAt: Double? = nil
   ) {
     self.requestId = requestId
     self.title = title
@@ -2134,11 +2197,20 @@ public struct BotReceiptJob: Codable, Hashable, Sendable, Identifiable {
     self.sessionId = sessionId
     self.status = status
     self.waitsFor = waitsFor
+    self.handoffId = handoffId
+    self.toBotId = toBotId
+    self.toBotName = toBotName
+    self.routingReason = routingReason
+    self.reassignedTo = reassignedTo
+    self.reassignedFrom = reassignedFrom
+    self.deliverables = deliverables
+    self.error = error
+    self.waitingExpiresAt = waitingExpiresAt
   }
 
   public init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
-    requestId = try c.decode(String.self, forKey: .requestId)
+    requestId = try c.decodeIfPresent(String.self, forKey: .requestId) ?? ""
     title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
     agentId = try c.decodeIfPresent(String.self, forKey: .agentId) ?? "claude-code"
     targetHostId = try c.decodeIfPresent(String.self, forKey: .targetHostId)
@@ -2151,6 +2223,15 @@ public struct BotReceiptJob: Codable, Hashable, Sendable, Identifiable {
     sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId)
     status = try c.decodeIfPresent(BotRequestStatus.self, forKey: .status) ?? .queued
     waitsFor = try c.decodeIfPresent(String.self, forKey: .waitsFor)
+    handoffId = try c.decodeIfPresent(String.self, forKey: .handoffId)
+    toBotId = try c.decodeIfPresent(String.self, forKey: .toBotId)
+    toBotName = try c.decodeIfPresent(String.self, forKey: .toBotName)
+    routingReason = try c.decodeIfPresent(String.self, forKey: .routingReason)
+    reassignedTo = try? c.decodeIfPresent(BotReassignRef.self, forKey: .reassignedTo)
+    reassignedFrom = try? c.decodeIfPresent(BotReassignRef.self, forKey: .reassignedFrom)
+    deliverables = BotDeliverable.decodeLenientArray(from: c, forKey: .deliverables)
+    error = try c.decodeIfPresent(String.self, forKey: .error)
+    waitingExpiresAt = try c.decodeIfPresent(Double.self, forKey: .waitingExpiresAt)
   }
 }
 
@@ -2264,7 +2345,7 @@ public struct BotEventEntry: Codable, Hashable, Sendable {
   }
 }
 
-/// 代码交付卡片条目（`kind: "bot_delivery"`）。
+/// Delivery card thread entry (`kind: "bot_delivery"`), supporting code deliveries and deliverables.
 public struct BotDeliveryEntry: Codable, Hashable, Sendable {
   public var id: String
   public var botId: String
@@ -2276,12 +2357,20 @@ public struct BotDeliveryEntry: Codable, Hashable, Sendable {
   public var branch: String?
   public var sessionId: String?
   public var delivery: BotDelivery
+  public var deliverables: [BotDeliverable]?
+  public var fromBotId: String?
+  public var fromBotName: String?
+  public var tookMs: Double?
+  public var replySuggestion: BotReplySuggestion?
+  public var error: String?
   public var after: String?
 
   public init(
     id: String, botId: String, requestId: String, title: String, projectName: String,
     projectPath: String = "", targetHostId: String? = nil, branch: String? = nil,
-    sessionId: String? = nil, delivery: BotDelivery, after: String? = nil
+    sessionId: String? = nil, delivery: BotDelivery, deliverables: [BotDeliverable]? = nil,
+    fromBotId: String? = nil, fromBotName: String? = nil, tookMs: Double? = nil,
+    replySuggestion: BotReplySuggestion? = nil, error: String? = nil, after: String? = nil
   ) {
     self.id = id
     self.botId = botId
@@ -2293,6 +2382,12 @@ public struct BotDeliveryEntry: Codable, Hashable, Sendable {
     self.branch = branch
     self.sessionId = sessionId
     self.delivery = delivery
+    self.deliverables = deliverables
+    self.fromBotId = fromBotId
+    self.fromBotName = fromBotName
+    self.tookMs = tookMs
+    self.replySuggestion = replySuggestion
+    self.error = error
     self.after = after
   }
 
@@ -2307,7 +2402,19 @@ public struct BotDeliveryEntry: Codable, Hashable, Sendable {
     targetHostId = try c.decodeIfPresent(String.self, forKey: .targetHostId)
     branch = try c.decodeIfPresent(String.self, forKey: .branch)
     sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId)
-    delivery = try c.decode(BotDelivery.self, forKey: .delivery)
+    deliverables = BotDeliverable.decodeLenientArray(from: c, forKey: .deliverables)
+    if let parsedDelivery = try c.decodeIfPresent(BotDelivery.self, forKey: .delivery) {
+      delivery = parsedDelivery
+    } else if deliverables != nil {
+      delivery = BotDelivery(summary: "", empty: true)
+    } else {
+      delivery = try c.decode(BotDelivery.self, forKey: .delivery)
+    }
+    fromBotId = try c.decodeIfPresent(String.self, forKey: .fromBotId)
+    fromBotName = try c.decodeIfPresent(String.self, forKey: .fromBotName)
+    tookMs = try c.decodeIfPresent(Double.self, forKey: .tookMs)
+    replySuggestion = try? c.decodeIfPresent(BotReplySuggestion.self, forKey: .replySuggestion)
+    error = try c.decodeIfPresent(String.self, forKey: .error)
     after = try c.decodeIfPresent(String.self, forKey: .after)
   }
 }
