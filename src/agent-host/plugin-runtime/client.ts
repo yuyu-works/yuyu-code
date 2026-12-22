@@ -152,9 +152,7 @@ export class PluginHostClient {
     const hadPlugin = this.plugins.delete(pluginId)
     this.grants.delete(pluginId)
     this.optional.delete(pluginId)
-    const needsDeactivate =
-      this.statuses.get(pluginId)?.state === 'active' ||
-      (this.inFlightActivations.get(pluginId) ?? 0) > 0
+    const needsDeactivate = this.holdsScript(pluginId)
     try {
       if (this.port && needsDeactivate) {
         this.deactivatedGeneration.set(pluginId, generation)
@@ -163,7 +161,6 @@ export class PluginHostClient {
     } finally {
       const hadStatus = this.statuses.delete(pluginId)
       this.activeGeneration.delete(pluginId)
-      this.forgetSecrets(pluginId)
       if (hadPlugin || hadStatus || needsDeactivate) {
         this.changed([pluginId])
       }
@@ -283,6 +280,7 @@ export class PluginHostClient {
         const remaining = (this.inFlightActivations.get(pluginId) ?? 1) - 1
         if (remaining <= 0) this.inFlightActivations.delete(pluginId)
         else this.inFlightActivations.set(pluginId, remaining)
+        this.forgetSecrets(port)
       }
       this.settleIdle()
     }
@@ -483,11 +481,18 @@ export class PluginHostClient {
     port.send({ type: 'log-secrets', pluginId, values: [...held.values()].flat() })
   }
 
-  /** The plugin's script is unloaded, so nothing holds its secrets any more. */
-  private forgetSecrets(pluginId: string): void {
-    if (this.secrets.delete(pluginId)) {
-      this.port?.send({ type: 'log-secrets', pluginId, values: [] })
+  /** Lets both hosts show again what only scripts that were unloaded held. */
+  private forgetSecrets(port: PortChannel<AgentToPluginHost>): void {
+    for (const pluginId of this.secrets.keys()) {
+      if (this.holdsScript(pluginId)) continue
+      this.secrets.delete(pluginId)
+      port.send({ type: 'log-secrets', pluginId, values: [] })
     }
+  }
+
+  /** Whether the plugin host has the plugin's script loaded, or is loading it. */
+  private holdsScript(pluginId: string): boolean {
+    return this.statuses.get(pluginId)?.state === 'active' || this.inFlightActivations.has(pluginId)
   }
 
   /** Unloads every plugin and lets the plugin host go, for good. */
@@ -579,12 +584,10 @@ export class PluginHostClient {
           }
         }
         for (const [id, plugin] of next) {
-          if (plugin.state === 'active') continue
-          this.activeGeneration.delete(id)
-          // Not one that is still loading, which was not active before either.
-          if (prev.get(id)?.state === 'active') this.forgetSecrets(id)
+          if (plugin.state !== 'active') this.activeGeneration.delete(id)
         }
         this.statuses = next
+        this.forgetSecrets(port)
         this.changed(dropped)
         this.settleIdle()
         return
@@ -701,8 +704,11 @@ export class PluginHostClient {
         (answer) => {
           const secret = answer instanceof SecretAnswer
           // A script that was unloaded meanwhile gets no secret, which nothing would forget then.
-          const gone = secret && (this.port !== port || generation !== this.generationOf(pluginId))
-          if (gone || stale()) return fail(STALE_CALL)
+          const gone =
+            this.port !== port ||
+            generation !== this.generationOf(pluginId) ||
+            !this.holdsScript(pluginId)
+          if ((secret && gone) || stale()) return fail(STALE_CALL)
           if (secret) this.holdSecrets(port, pluginId, name, answer)
           const result = secret ? answer.result : answer
           port.send({ type: 'function-result', callId, result: result ?? null })

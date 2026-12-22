@@ -1172,26 +1172,64 @@ describe('the plugin API', () => {
       },
     )
 
-    it('and gives none to a script that was turned off while it asked', async () => {
-      let answer = (): void => {}
-      const asked = new Promise<void>((resolve) => (answer = resolve))
-      const run = vi.fn(async () => {
-        await asked
-        return new SecretAnswer('late', first, [first])
+    it('also while it still loads, and no longer once that failed', async () => {
+      const { deps } = apiDeps()
+      deps.own.secret = () => first
+      const functions = createPluginApi(deps)
+      const client = new PluginHostClient({ want: () => {}, functions, log: () => {} })
+      const [agentEnd, hostEnd] = pair()
+      client.register({ id: 'holder', scriptPath: '/holder.js', activation: ['command:run'] })
+      const loading = client.activate('holder', 'command:run')
+      client.attach(agentEnd)
+      const asked = await vi.waitFor(() => {
+        const messages = agentEnd.sent as AgentToPluginHost[]
+        const message = messages.find(({ type }) => type === 'activate')
+        return (message as Extract<AgentToPluginHost, { type: 'activate' }>).requestId
       })
-      const { client, add, agentEnd } = setup({ late: { permission: null, run } })
-      add('late', RELAY)
-      await client.activate('late', 'command:run')
-      const call = client.call('late', 'call', ['late']).catch(() => {})
-      await vi.waitFor(() => expect(run).toHaveBeenCalled())
-      await client.unregister('late')
-      answer()
-      await call
-      await wait(5)
+      hostEnd.raw({
+        type: 'function-call',
+        callId: 1,
+        pluginId: 'holder',
+        name: 'settings.secret',
+        args: ['token'],
+      })
+      await vi.waitFor(() => expect([...client.heldSecrets()]).toEqual([first]))
+      const other = { id: 'other', state: 'idle', crashes: 0, reason: null }
+      hostEnd.raw({ type: 'status', plugins: [other] })
+      await vi.waitFor(() => expect(client.status()).toEqual([other]))
+      expect([...client.heldSecrets()]).toEqual([first])
+      const error = { code: 'failed', message: 'It failed' }
+      hostEnd.raw({ type: 'answer', requestId: asked, error })
+      expect(await code(loading)).toBe('failed')
       expect([...client.heldSecrets()]).toEqual([])
-      expect(JSON.stringify(agentEnd().sent)).not.toContain(first)
+      expect(agentEnd.sent.at(-1)).toEqual({ type: 'log-secrets', pluginId: 'holder', values: [] })
       client.stop()
     })
+
+    it.each(['turned off', 'stopped by a limit'])(
+      'and gives none to a script that was %s while it asked',
+      async (how) => {
+        let answer = (): void => {}
+        const asked = new Promise<void>((resolve) => (answer = resolve))
+        const run = vi.fn(async () => {
+          await asked
+          return new SecretAnswer('late', first, [first])
+        })
+        const { client, add, agentEnd } = setup({ late: { permission: null, run } })
+        add('late', `${RELAY}; exports.hang = () => { while (true) {} }`)
+        await client.activate('late', 'command:run')
+        const call = client.call('late', 'call', ['late']).catch(() => {})
+        await vi.waitFor(() => expect(run).toHaveBeenCalled())
+        if (how === 'turned off') await client.unregister('late')
+        else expect(await code(client.call('late', 'hang', []))).toBe('crashed')
+        answer()
+        await call
+        await wait(5)
+        expect([...client.heldSecrets()]).toEqual([])
+        expect(JSON.stringify(agentEnd().sent)).not.toContain(first)
+        client.stop()
+      },
+    )
 
     it('but not a value too short to tell from other text', async () => {
       const { client, read, told, values } = await holder()
@@ -1503,6 +1541,7 @@ describe('plugin runtime log ring buffer and secret redaction', () => {
           received.push(id)
           return text
         },
+        limits: { callMs: 2_000 },
       },
     )
     const source = 'exports.run = n => { for (let i = 0; i < n; i++) console.log(i) }'
@@ -1524,7 +1563,7 @@ describe('plugin runtime log ring buffer and secret redaction', () => {
   })
 
   it('caps buffered logs at 200 entries per plugin in chronological order and supports clearLogs', async () => {
-    const { client, add } = setup()
+    const { client, add } = setup({}, { limits: { callMs: 2_000 } })
     add(
       'noisy',
       `exports.spam = () => {
@@ -1634,7 +1673,7 @@ describe('plugin runtime log ring buffer and secret redaction', () => {
   it('shows no start of a secret that a cut left without its end', async () => {
     const { client, add, logs } = setup()
     // Masking the first makes the line so short that its end, cut within the second, is shown.
-    const masked = `https://ann:${'x'.repeat(PLUGIN_LOG_LINE_CHARS)}@example.com/ `
+    const masked = `https://ann:${'x'.repeat(PLUGIN_LOG_LINE_CHARS + 100)}@example.com/ `
     const last = 'https://bob:topsec'
     const line = masked.padEnd(2 * PLUGIN_LOG_LINE_CHARS - last.length, '. ') + last
     add('sample', `console.error(${JSON.stringify(`${line}retpass@example.com/`)})`)
