@@ -474,13 +474,16 @@ private struct InstalledNeedsAttentionSection: View {
       let name = model.pluginName(plugin)
       let art = MarketTileArt.kettuPlugin(name: plugin.contents.name, title: name, icon: plugin.contents.icon)
       if let held = plugin.held {
+        let fallbackVersion = String(
+          localized: "new (plugin version)", table: "Yuyu",
+          bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
         items.append(
           AttentionItem(
             id: "plugin-held:\(plugin.id)",
             art: art,
             title: name,
             warning: String(localized: "Update needs approval"),
-            detail: String(localized: "Version \(held.version ?? "new") asks for additional permissions"),
+            detail: String(localized: "Version \(held.version ?? fallbackVersion) asks for additional permissions"),
             isError: false,
             actionTitle: "Review",
             kind: .pluginHeld(plugin, held.version)))
@@ -957,9 +960,17 @@ struct YuyuBuiltInMcpRow: View {
           Text(verbatim: kettu.title)
             .font(Typography.scaled(15.5, .semibold, relativeTo: .callout))
             .foregroundStyle(Palette.ink)
-          Text(kettu.running ? "Running · \(kettu.tools.count) tools" : (kettu.error ?? "Not running"))
-            .font(Typography.scaled(12.5, relativeTo: .caption))
-            .foregroundStyle(kettu.running ? Palette.ink3 : Palette.danger)
+          Group {
+            if kettu.running {
+              Text("Running · \(kettu.tools.count) tools")
+            } else if let err = kettu.error {
+              Text(verbatim: err)
+            } else {
+              Text("Not running")
+            }
+          }
+          .font(Typography.scaled(12.5, relativeTo: .caption))
+          .foregroundStyle(kettu.running ? Palette.ink3 : Palette.danger)
         }
         Spacer(minLength: 0)
       }

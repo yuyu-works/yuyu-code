@@ -5,6 +5,11 @@ import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import type { AgentId, SessionProviderView, StopReason, TokenTotals } from '@shared/thread'
 import type { SessionSummary } from '@shared/agent-host'
 import type { BotSessionRef } from '@shared/bots'
+import { tYuyu } from '../i18n'
+
+export function routineAccessRevokedNotice() {
+  return { severity: 'warning' as const, title: tYuyu('routineAccessRevoked') }
+}
 
 /** How a run's first turn ended, as the session reports it. */
 export interface RunTurnResult {
@@ -68,7 +73,8 @@ export interface RoutineSessionStart {
 /** What the routines manager needs of the sessions manager. */
 export interface RoutineSessions {
   createRun(params: RoutineSessionStart): Promise<SessionSummary>
-  cancel(sessionId: string): Promise<void>
+  cancel(sessionId: string, routineAccessRevoked?: boolean): Promise<void>
+  addNotice?(sessionId: string, notice: { severity: 'warning'; title: string }): Promise<void>
   delete(sessionId: string): Promise<void>
   has(sessionId: string): boolean
   summary(sessionId: string): SessionSummary | null

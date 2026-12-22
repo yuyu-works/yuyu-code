@@ -24,6 +24,7 @@ import { webview } from '@kit.ArkWeb';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { requestStrings } from '../theme/RequestStrings';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { workflowCopy } from '../theme/WorkflowStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
@@ -36,6 +37,8 @@ import {
   RequestDoneLine,
   RequestWaitingFooter,
 } from './RequestCardParts';
+import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
+import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 
 // MARK: Workflow Suggestion Card
 
@@ -49,13 +52,42 @@ export struct WorkflowSuggestionCard {
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   @Prop isDark: boolean = false;
-  @State busy: boolean = false;
+  @State private pendingTick: number = 0;
+  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingTick++;
+  });
   onAnswer: (cardId: string, reply: WorkflowSuggestionReply) => Promise<void> = async () => {};
 
+  aboutToDisappear(): void {
+    this.pendingActions.dispose();
+  }
+
+  private isBusy(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending('workflow');
+  }
+
+  private isSpinning(reply: WorkflowSuggestionReply): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isShowingSpinner(`wf:${reply}`);
+  }
+
   private async submit(reply: WorkflowSuggestionReply): Promise<void> {
-    if (!this.online || this.busy) return;
-    this.busy = true;
-    try { await this.onAnswer(this.card.id, reply); } finally { this.busy = false; }
+    if (!this.online) return;
+    await this.pendingActions.run(
+      `wf:${reply}`,
+      async (): Promise<void> => {
+        await this.onAnswer(this.card.id, reply);
+      },
+      {
+        groupKey: 'workflow',
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   private settledText(): string {
@@ -216,32 +248,46 @@ export struct WorkflowSuggestionCard {
             .padding(12);
           } else {
             Row({ space: 8 }) {
-              Button(this.card.purpose === 'save'
-                ? requestStrings(this.lang).workflowDontSaveAction
-                : requestStrings(this.lang).workflowDoHereAction)
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 5 }) {
+                  if (this.isSpinning(this.card.purpose === 'save' ? 'not_save' : 'decline')) {
+                    TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 12 });
+                  }
+                  Text(this.card.purpose === 'save'
+                    ? requestStrings(this.lang).workflowDontSaveAction
+                    : requestStrings(this.lang).workflowDoHereAction)
+                    .fontSize(scaledFont(13.5, this.textSizeIndex))
+                    .fontColor(this.palette.ink2);
+                }
+              }
                 .layoutWeight(1)
                 .height(38)
-                .fontSize(scaledFont(13.5, this.textSizeIndex))
-                .fontColor(this.palette.ink2)
                 .backgroundColor(this.palette.subtle)
                 .borderRadius(10)
-                .enabled(this.online && !this.busy)
+                .enabled(this.online && !this.isBusy())
                 .onClick((): void => {
                   void this.submit(this.card.purpose === 'save' ? 'not_save' : 'decline');
                 });
-              Button(this.card.purpose === 'save'
-                ? requestStrings(this.lang).workflowSaveAction
-                : (this.card.answer.kind === 'failed'
-                  ? requestStrings(this.lang).workflowRetryAction
-                  : requestStrings(this.lang).workflowStartAction))
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 5 }) {
+                  if (this.isSpinning(this.card.purpose === 'save' ? 'save' : 'start')) {
+                    TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12 });
+                  }
+                  Text(this.card.purpose === 'save'
+                    ? requestStrings(this.lang).workflowSaveAction
+                    : (this.card.answer.kind === 'failed'
+                      ? requestStrings(this.lang).workflowRetryAction
+                      : requestStrings(this.lang).workflowStartAction))
+                    .fontSize(scaledFont(13.5, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.primaryInk);
+                }
+              }
                 .layoutWeight(1)
                 .height(38)
-                .fontSize(scaledFont(13.5, this.textSizeIndex))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.primaryInk)
                 .backgroundColor(this.palette.primaryBg)
                 .borderRadius(10)
-                .enabled(this.online && !this.busy)
+                .enabled(this.online && !this.isBusy())
                 .onClick((): void => {
                   void this.submit(this.card.purpose === 'save' ? 'save' : 'start');
                 });
@@ -449,10 +495,13 @@ export struct GenUiCard {
   @Prop isDark: boolean = false;
   @State stateJson: string = '{}';
   @State activeTabByNode: Record<string, number> = {};
-  @State busy: boolean = false;
+  @State private pendingTick: number = 0;
   @State promotedId: string = '';
   @State htmlDynamicHeight: number = 0;
   private saveTimer: number = -1;
+  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingTick++;
+  });
   private webController: webview.WebviewController = new webview.WebviewController();
   private hostPort: webview.WebMessagePort | null = null;
   onSaveState: (entryId: string, state: GenUiStateMap) => Promise<void> = async () => {};
@@ -467,10 +516,23 @@ export struct GenUiCard {
 
   aboutToDisappear(): void {
     clearTimeout(this.saveTimer);
+    this.pendingActions.dispose();
     if (this.hostPort !== null) {
       try { this.hostPort.close(); } catch { /* ignore */ }
       this.hostPort = null;
     }
+  }
+
+  private isBusy(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending('genui');
+  }
+
+  private isSpinning(key: string): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isShowingSpinner(`genui:${key}`);
   }
 
   syncFromEntry(): void {
@@ -693,31 +755,53 @@ export struct GenUiCard {
   }
 
   private async triggerSubmit(action: string, label?: string, summary?: string): Promise<void> {
-    if (!this.online || this.busy || this.isSettled()) return;
-    this.busy = true;
+    if (!this.online || this.isSettled()) return;
     clearTimeout(this.saveTimer);
-    try {
-      await this.onSubmitAction(this.entry.id, action, this.stateMap(), label, summary);
-    } finally {
-      this.busy = false;
-    }
+    await this.pendingActions.run(
+      `genui:submit:${action}`,
+      async (): Promise<void> => {
+        await this.onSubmitAction(this.entry.id, action, this.stateMap(), label, summary);
+      },
+      {
+        groupKey: 'genui',
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   private async triggerDismiss(): Promise<void> {
-    if (!this.online || this.busy || this.isSettled()) return;
-    this.busy = true;
-    try { await this.onDismiss(this.entry.id); } finally { this.busy = false; }
+    if (!this.online || this.isSettled()) return;
+    await this.pendingActions.run(
+      'genui:dismiss',
+      async (): Promise<void> => {
+        await this.onDismiss(this.entry.id);
+      },
+      {
+        groupKey: 'genui',
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   private async triggerPromote(): Promise<void> {
-    if (!this.online || this.busy) return;
-    this.busy = true;
-    try {
-      const id = await this.onPromote(this.entry.id);
-      if (id !== undefined && id.length > 0) this.promotedId = id;
-    } finally {
-      this.busy = false;
-    }
+    if (!this.online) return;
+    await this.pendingActions.run(
+      'genui:promote',
+      async (): Promise<void> => {
+        const id = await this.onPromote(this.entry.id);
+        if (id !== undefined && id.length > 0) this.promotedId = id;
+      },
+      {
+        groupKey: 'genui',
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   private resetState(): void {
@@ -726,17 +810,22 @@ export struct GenUiCard {
     void this.onSaveState(this.entry.id, parseGenUiStateJson(this.stateJson));
   }
 
+  private displayTitle(): string {
+    return this.entry.title.length > 0 ? this.entry.title : yuyuUiCopy(this.lang).genUiFallbackTitle;
+  }
+
   private settledLineText(): string {
     const s = requestStrings(this.lang);
-    if (this.entry.status === 'dismissed') return `${this.entry.title} · ${s.genUiDismissed}`;
-    if (this.entry.status === 'expired') return `${this.entry.title} · ${s.genUiExpired}`;
+    const title = this.displayTitle();
+    if (this.entry.status === 'dismissed') return `${title} · ${s.genUiDismissed}`;
+    if (this.entry.status === 'expired') return `${title} · ${s.genUiExpired}`;
     if (this.entry.status === 'error') {
       return this.entry.error !== undefined && this.entry.error.length > 0
-        ? `${this.entry.title} · ${this.entry.error}`
-        : `${this.entry.title} · ${s.genUiError}`;
+        ? `${title} · ${this.entry.error}`
+        : `${title} · ${s.genUiError}`;
     }
     const summary = this.entry.submission?.summary ?? this.entry.submission?.label ?? '';
-    return summary.length > 0 ? `${this.entry.title} · ${summary}` : `${this.entry.title} · ${s.genUiSubmitted}`;
+    return summary.length > 0 ? `${title} · ${summary}` : `${title} · ${s.genUiSubmitted}`;
   }
 
   private htmlHeight(): number {
@@ -1409,7 +1498,7 @@ export struct GenUiCard {
         .borderRadius(10)
         .padding({ left: 14, right: 14 })
         .enabled((node.behavior === 'copy' || node.behavior === 'reset' || this.online) &&
-          !this.busy && !this.isSettled() && node.disabled !== true)
+          !this.isBusy() && !this.isSettled() && node.disabled !== true)
         .onClick((): void => {
           this.handleGenUiAction(
             node.actionId ?? node.action ?? 'submit',
@@ -1455,7 +1544,7 @@ export struct GenUiCard {
           Row({ space: 8 }) {
             RequestAgentHeading({
               icon: 'sliders',
-              title: this.entry.title,
+              title: this.displayTitle(),
               badgeText: this.entry.status === 'waiting' && this.entry.interaction === 'blocking'
                 ? requestStrings(this.lang).genUiWaitingForInput
                 : '',
@@ -1538,14 +1627,21 @@ export struct GenUiCard {
         Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
           Row({ space: 6 }) {
             if (this.entry.interaction === 'blocking') {
-              Button(requestStrings(this.lang).genUiDismiss)
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 4 }) {
+                  if (this.isSpinning('dismiss')) {
+                    TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 11 });
+                  }
+                  Text(requestStrings(this.lang).genUiDismiss)
+                    .fontSize(scaledFont(12.5, this.textSizeIndex))
+                    .fontColor(this.palette.ink2);
+                }
+              }
                 .height(34)
-                .fontSize(scaledFont(12.5, this.textSizeIndex))
-                .fontColor(this.palette.ink2)
                 .backgroundColor(this.palette.subtle)
                 .borderRadius(9)
                 .padding({ left: 10, right: 10 })
-                .enabled(this.online && !this.busy)
+                .enabled(this.online && !this.isBusy())
                 .onClick((): void => { void this.triggerDismiss(); });
             }
             if (this.entry.mode === 'spec') {
@@ -1556,17 +1652,24 @@ export struct GenUiCard {
                 .backgroundColor(this.palette.subtle)
                 .borderRadius(9)
                 .padding({ left: 10, right: 10 })
-                .enabled(!this.busy)
+                .enabled(!this.isBusy())
                 .onClick((): void => this.resetState());
             } else if (this.promotedId.length === 0) {
-              Button(requestStrings(this.lang).genUiPromote)
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 4 }) {
+                  if (this.isSpinning('promote')) {
+                    TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 11 });
+                  }
+                  Text(requestStrings(this.lang).genUiPromote)
+                    .fontSize(scaledFont(12.5, this.textSizeIndex))
+                    .fontColor(this.palette.ink2);
+                }
+              }
                 .height(34)
-                .fontSize(scaledFont(12.5, this.textSizeIndex))
-                .fontColor(this.palette.ink2)
                 .backgroundColor(this.palette.subtle)
                 .borderRadius(9)
                 .padding({ left: 10, right: 10 })
-                .enabled(this.online && !this.busy)
+                .enabled(this.online && !this.isBusy())
                 .onClick((): void => { void this.triggerPromote(); });
             } else {
               Text(requestStrings(this.lang).genUiPromoted)
@@ -1580,17 +1683,29 @@ export struct GenUiCard {
           Row({ space: 6 }) {
             if ((this.entry.specFooterActions?.length ?? 0) > 0) {
               ForEach(this.entry.specFooterActions ?? [], (act: GenUiFooterAction, idx: number) => {
-                Button(act.label)
+                Button({ type: ButtonType.Normal }) {
+                  Row({ space: 5 }) {
+                    if (this.isSpinning(`submit:${act.actionId ?? act.action ?? act.id ?? 'submit'}`)) {
+                      TurnDots({
+                        phase: 'chase',
+                        color: act.variant === 'danger' ? this.palette.danger
+                          : (act.variant === 'secondary' || act.variant === 'ghost' ? this.palette.ink : this.palette.primaryInk),
+                        dotGridSize: 11,
+                      });
+                    }
+                    Text(act.label)
+                      .fontSize(scaledFont(13, this.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(act.variant === 'danger' ? this.palette.danger
+                        : (act.variant === 'secondary' || act.variant === 'ghost' ? this.palette.ink : this.palette.primaryInk));
+                  }
+                }
                   .height(34)
-                  .fontSize(scaledFont(13, this.textSizeIndex))
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(act.variant === 'danger' ? this.palette.danger
-                    : (act.variant === 'secondary' || act.variant === 'ghost' ? this.palette.ink : this.palette.primaryInk))
                   .backgroundColor(act.variant === 'danger' ? this.palette.dangerTint
                     : (act.variant === 'secondary' || act.variant === 'ghost' ? this.palette.subtle : this.palette.primaryBg))
                   .borderRadius(9)
                   .padding({ left: 12, right: 12 })
-                  .enabled((act.behavior === 'copy' || act.behavior === 'reset' || this.online) && !this.busy)
+                  .enabled((act.behavior === 'copy' || act.behavior === 'reset' || this.online) && !this.isBusy())
                   .onClick((): void => {
                     this.handleGenUiAction(
                       act.actionId ?? act.action ?? act.id ?? 'submit',
@@ -1603,15 +1718,22 @@ export struct GenUiCard {
                   });
               }, (act: GenUiFooterAction, idx: number): string => `${act.id ?? act.actionId ?? act.action}-${idx}`);
             } else if (this.entry.interaction === 'blocking') {
-              Button(requestStrings(this.lang).genUiSubmitAction)
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 5 }) {
+                  if (this.isSpinning('submit:submit')) {
+                    TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 11 });
+                  }
+                  Text(requestStrings(this.lang).genUiSubmitAction)
+                    .fontSize(scaledFont(13, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.primaryInk);
+                }
+              }
                 .height(34)
-                .fontSize(scaledFont(13, this.textSizeIndex))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.primaryInk)
                 .backgroundColor(this.palette.primaryBg)
                 .borderRadius(9)
                 .padding({ left: 14, right: 14 })
-                .enabled(this.online && !this.busy)
+                .enabled(this.online && !this.isBusy())
                 .onClick((): void => { void this.triggerSubmit('submit', requestStrings(this.lang).genUiSubmitAction); });
             }
           }

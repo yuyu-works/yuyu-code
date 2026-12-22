@@ -8,7 +8,9 @@ export function useHostInfo(hostId: string | null): { name: string; platform: st
   const { t } = useTranslation('composer')
   const other = useOtherHost(hostId)
   const web = useWebHostStore((s) => s.host)
-  const localName = useLocalHostLabel(t('place.thisComputer', isMac ? { context: 'mac' } : {}))
+  // Explicit option type keeps i18next from contextually expanding `ContextOfKey` over all namespaces.
+  const localOptions: { context?: 'mac' } = isMac ? { context: 'mac' } : {}
+  const localName = useLocalHostLabel(t('place.thisComputer', localOptions))
   if (hostId !== null) {
     return { name: other?.name ?? t('place.unknownHost'), platform: other?.platform ?? '' }
   }

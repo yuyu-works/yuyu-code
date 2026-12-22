@@ -21,15 +21,29 @@ struct BotAvatarView: View {
   var showStatusDot: Bool = true
   /// 安静模式（如头像选择宫格中仅静态展示，不循环播放动画）。
   var quiet: Bool = false
+  /// Surface governing motion restraint: list rows play one quiet cycle per state change with no
+  /// ambient fidgets or bursts; hero headers play full loops, ambient fidgets, and bursts.
+  var surface: BotFigureSurface = .list
+  /// Enables tap, triple-tap, and hold reactions on standalone hero avatars with no conflicting tap action.
+  var interactive: Bool = false
+  /// Incrementing trigger forwarded from an enclosing header's VoiceOver "Poke" action.
+  var pokeTrigger: Int = 0
+  /// Keeps decorative avatars hidden from VoiceOver; standalone preview surfaces opt out to attach
+  /// their own labeled accessibility element and custom actions.
+  var accessibilityHidden: Bool = true
 
-  @State private var loadedImage: UIImage?
+  @Environment(\.displayScale) private var displayScale
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.scenePhase) private var scenePhase
+  @State private var particleStore = BotFigureParticleStore()
+  @State private var isInViewport = true
 
   private var cornerRadius: CGFloat { size * 0.265 }
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
     ZStack {
-      content
+      content(shape: shape)
         .frame(width: size, height: size)
         .clipShape(shape)
         .saturation(offline ? 0.25 : 1)
@@ -37,6 +51,15 @@ struct BotAvatarView: View {
         .overlay {
           shape.strokeBorder(Palette.line, lineWidth: 0.5)
         }
+    }
+    .overlay {
+      if !reduceMotion, scenePhase == .active, isInViewport, !particleStore.particles.isEmpty {
+        BotFigureParticlesView(
+          particles: particleStore.particles,
+          size: size,
+          paused: reduceMotion || scenePhase != .active || !isInViewport
+        )
+      }
     }
     .overlay(alignment: .bottomTrailing) {
       if showStatusDot {
@@ -48,18 +71,29 @@ struct BotAvatarView: View {
         privateLockBadge
       }
     }
-    .task(id: imageLoadKey) {
-      await loadCustomImageIfNeeded()
+    .onChange(of: reduceMotion) { _, reduced in
+      if reduced { particleStore.clear() }
     }
-    .accessibilityHidden(true)
+    .onChange(of: scenePhase) { _, phase in
+      if phase != .active { particleStore.clear() }
+    }
+    .onScrollVisibilityChange(threshold: 0.01) { visible in
+      isInViewport = visible
+      if !visible { particleStore.clear() }
+    }
+    .onDisappear {
+      particleStore.clear()
+    }
+    .accessibilityHidden(accessibilityHidden)
   }
 
-  private var imageLoadKey: String? {
+  private var imageKey: AvatarKey? {
     guard case .image(let file, _) = avatar, let host, let botId, !file.isEmpty else { return nil }
-    return "\(host.id)/\(botId)/\(file)"
+    let version = AvatarKey.botVersion(updatedAt: host.bot(botId)?.updatedAt)
+    return .bot(hostId: host.id, botId: botId, file: file, version: version)
   }
 
-  @ViewBuilder private var content: some View {
+  @ViewBuilder private func content(shape: RoundedRectangle) -> some View {
     switch avatar {
     case .preset(let preset, let palette, _, _):
       ZStack {
@@ -72,26 +106,51 @@ struct BotAvatarView: View {
           size: size,
           status: offline ? nil : status,
           unread: unread,
-          quiet: quiet || offline
+          botId: botId,
+          surface: offline || quiet ? .still : surface,
+          interactive: interactive && !offline && !quiet,
+          quiet: quiet || offline,
+          pokeTrigger: pokeTrigger,
+          onEmitParticles: { kind in
+            particleStore.emit(kind, size: size)
+          },
+          onClearParticles: {
+            particleStore.clear()
+          }
         )
       }
     case .monogram(let text, let palette):
       monogramTile(text: text, palette: palette)
     case .image(_, let crop):
-      if let loadedImage {
-        let scale = max(1.0, min(4.0, crop?.scale ?? 1.0))
+      let cropScale = max(1.0, min(4.0, crop?.scale ?? 1.0))
+      let maxPixelSize = AvatarImageDecoder.targetPixelSize(
+        displayPoints: size, displayScale: displayScale, cropScale: cropScale)
+      let isConnecting = host?.state == .connecting || host?.state == .reconnecting
+      AvatarPicture(
+        key: imageKey,
+        pending: isConnecting,
+        canLoad: host?.state.isConnected ?? false,
+        maxPixelSize: maxPixelSize,
+        shape: shape,
+        loader: botLoader()
+      ) { uiImage in
         let offsetX = (crop?.x ?? 0) * size
         let offsetY = (crop?.y ?? 0) * size
-        Image(uiImage: loadedImage)
+        Image(uiImage: uiImage)
           .resizable()
           .interpolation(.high)
           .scaledToFill()
-          .scaleEffect(scale)
+          .scaleEffect(cropScale)
           .offset(x: offsetX, y: offsetY)
-      } else {
+      } fallback: {
         monogramTile(text: fallbackInitials, palette: .slate)
       }
     }
+  }
+
+  private func botLoader() -> (@Sendable () async -> AvatarFetchResult)? {
+    guard let host, let botId else { return nil }
+    return { await host.readBotAvatarResult(botId) }
   }
 
   private func monogramTile(text: String, palette: BotAvatarPalette) -> some View {
@@ -162,13 +221,22 @@ struct BotAvatarView: View {
     .frame(width: badgeSize, height: badgeSize)
     .offset(x: offset, y: -offset)
   }
+}
 
-  private func loadCustomImageIfNeeded() async {
-    guard case .image(let file, _) = avatar, !file.isEmpty, let host, let botId else {
-      loadedImage = nil
-      return
+/// Attaches a localized VoiceOver "Poke" action to an enclosing header element without adding a
+/// separate focus stop for the decorative avatar itself.
+struct BotPokeAccessibilityActionModifier: ViewModifier {
+  let enabled: Bool
+  let onPoke: () -> Void
+
+  func body(content: Content) -> some View {
+    if enabled {
+      let label = ShownLanguage.resources(of: .main).localizedString(
+        forKey: "Poke", value: nil, table: "Yuyu")
+      content.accessibilityAction(named: Text(verbatim: label), onPoke)
+    } else {
+      content
     }
-    loadedImage = await host.botAvatarImage(botId)
   }
 }
 

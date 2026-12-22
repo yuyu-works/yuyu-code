@@ -6,6 +6,7 @@ import type {
   ActiveUserForwardTunnel,
   DiscoveredLoopbackPort,
   FileArchiveResult,
+  ForwardTunnelVia,
   HostConfigSyncState,
   HostFsEntry,
   HostFsListDirResult,
@@ -152,30 +153,59 @@ export function parseHostFsWrite(raw: unknown): HostFsWriteResult | undefined {
 
 export function parseUserForwardsStatus(raw: unknown): UserForwardsStatus {
   const o = obj(raw) ?? {};
-  const active: ActiveUserForwardTunnel[] = [];
-  if (Array.isArray(o.active)) {
-    for (let i = 0; i < o.active.length; i++) {
-      const t = obj(o.active[i]);
-      if (t === undefined) continue;
-      const tunnelId = str(t.tunnelId);
-      if (tunnelId.length === 0) continue;
-      active.push({
-        tunnelId,
-        peerId: str(t.peerId),
-        deviceName: str(t.deviceName),
-        targetHost: str(t.targetHost) || '127.0.0.1',
-        targetPort: Math.max(0, Math.round(num(t.targetPort, 0))),
-        openedAt: num(t.openedAt, 0),
-        bytesIn: Math.max(0, Math.round(num(t.bytesIn, 0))),
-        bytesOut: Math.max(0, Math.round(num(t.bytesOut, 0))),
-      });
-    }
+  const activeTunnels: ActiveUserForwardTunnel[] = [];
+  const rawTunnels = Array.isArray(o.activeTunnels)
+    ? o.activeTunnels
+    : (Array.isArray(o.active) ? o.active : []);
+  for (let i = 0; i < rawTunnels.length; i++) {
+    const t = obj(rawTunnels[i]);
+    if (t === undefined) continue;
+    const tunnelId = str(t.id) || str(t.tunnelId);
+    if (tunnelId.length === 0) continue;
+    const deviceId = str(t.deviceId) || str(t.peerId);
+    const targetHost = str(t.host) || str(t.targetHost) || '127.0.0.1';
+    const rawPort = optNum(t.port) ?? optNum(t.targetPort);
+    const targetPort = rawPort !== undefined ? Math.max(0, Math.round(rawPort)) : 0;
+    const rawVia = str(t.via);
+    const via: ForwardTunnelVia | undefined = rawVia === 'direct' || rawVia === 'relay' ? rawVia : undefined;
+    activeTunnels.push({
+      id: tunnelId,
+      tunnelId,
+      deviceId,
+      peerId: deviceId,
+      deviceName: str(t.deviceName),
+      host: targetHost,
+      port: targetPort,
+      targetHost,
+      targetPort,
+      via,
+      relayLabel: optStr(t.relayLabel),
+      openedAt: num(t.openedAt, 0),
+      bytesIn: Math.max(0, Math.round(num(t.bytesIn, 0))),
+      bytesOut: Math.max(0, Math.round(num(t.bytesOut, 0))),
+    });
   }
+  const enabled = typeof o.enabled === 'boolean'
+    ? o.enabled
+    : (typeof o.allowed === 'boolean' ? o.allowed : bool(o.allowUserForwards, true));
+  const allowLanForwards = typeof o.allowLan === 'boolean'
+    ? o.allowLan
+    : (typeof o.allowLanForwards === 'boolean' ? o.allowLanForwards : undefined);
   return {
-    allowUserForwards: bool(o.allowUserForwards, true),
-    allowLanForwards: bool(o.allowLanForwards, false),
-    active,
+    enabled,
+    allowUserForwards: enabled,
+    allowLanForwards,
+    activeTunnels,
+    active: activeTunnels,
   };
+}
+
+export function parseForwardsChangedEvent(raw: unknown): UserForwardsStatus | undefined {
+  const o = obj(raw);
+  if (o === undefined) return undefined;
+  const statusObj = obj(o.status);
+  if (statusObj === undefined) return undefined;
+  return parseUserForwardsStatus(statusObj);
 }
 
 export function parseDiscoveredPorts(raw: unknown): DiscoveredLoopbackPort[] {
@@ -189,7 +219,8 @@ export function parseDiscoveredPorts(raw: unknown): DiscoveredLoopbackPort[] {
     if (port <= 0) continue;
     out.push({
       port,
-      host: str(p.host) || '127.0.0.1',
+      host: str(p.host) || str(p.address) || '127.0.0.1',
+      process: optStr(p.process),
       label: optStr(p.label),
     });
   }
@@ -203,20 +234,56 @@ export function parseHostInboxStatus(raw: unknown): HostInboxStatus {
     for (let i = 0; i < o.recent.length; i++) {
       const r = obj(o.recent[i]);
       if (r === undefined) continue;
+      const filename = str(r.filename) || str(r.fileName) || str(r.name);
+      const savedPath = str(r.savedPath) || str(r.path);
+      const rawSize = optNum(r.sizeBytes) ?? optNum(r.size);
+      const sizeBytes = rawSize !== undefined ? Math.max(0, Math.round(rawSize)) : 0;
+      const deviceId = str(r.deviceId) || str(r.fromDeviceId);
+      const deviceName = str(r.deviceName) || str(r.fromDeviceName) || str(r.fromDevice);
+      const receivedAt = num(r.receivedAt, num(r.completedAt, 0));
       recent.push({
-        name: str(r.name),
-        path: str(r.path),
-        size: Math.max(0, Math.round(num(r.size, 0))),
-        fromDevice: str(r.fromDevice),
-        receivedAt: num(r.receivedAt, 0),
+        transferId: str(r.transferId),
+        filename,
+        name: filename,
+        savedPath,
+        path: savedPath,
+        sizeBytes,
+        size: sizeBytes,
+        deviceId,
+        deviceName,
+        fromDevice: deviceName,
+        receivedAt,
+        sha256Verified: typeof r.sha256Verified === 'boolean' ? r.sha256Verified : undefined,
       });
     }
   }
+  const resolvedDir = str(o.resolvedDir) || str(o.dir);
+  const isCustomDir = typeof o.isCustomDir === 'boolean'
+    ? o.isCustomDir
+    : (typeof o.isDefaultDir === 'boolean' ? !o.isDefaultDir : false);
+  const rawFree = optNum(o.freeBytes) ?? optNum(o.availableBytes);
+  const freeBytes: number | null = rawFree !== undefined && rawFree >= 0 ? Math.round(rawFree) : null;
   return {
-    dir: str(o.dir),
+    resolvedDir,
+    defaultDir: optStr(o.defaultDir),
+    dir: resolvedDir,
+    isCustomDir,
+    isDefaultDir: !isCustomDir,
+    freeBytes,
+    availableBytes: freeBytes !== null ? freeBytes : undefined,
     requireConfirm: bool(o.requireConfirm, false),
+    minFreeBytes: Math.max(0, Math.round(num(o.minFreeBytes, 0))),
+    activeTransfers: Math.max(0, Math.round(num(o.activeTransfers, 0))),
     recent,
   };
+}
+
+export function parseInboxChangedEvent(raw: unknown): HostInboxStatus | undefined {
+  const o = obj(raw);
+  if (o === undefined) return undefined;
+  const statusObj = obj(o.status);
+  if (statusObj === undefined) return undefined;
+  return parseHostInboxStatus(statusObj);
 }
 
 function parseSyncDomainsList(raw: unknown, core: boolean): HostSyncDomainInfo[] {
@@ -295,7 +362,7 @@ function parseSyncHandoff(raw: unknown): HostSyncKeyHandoffRequest | undefined {
   return {
     id: id || sasCode,
     fromDeviceId: str(h.fromDeviceId) || str(h.deviceId),
-    fromDeviceName: str(h.fromDeviceName) || str(h.deviceName) || 'Another device',
+    fromDeviceName: str(h.fromDeviceName) || str(h.deviceName),
     fromPlatform: optStr(h.fromPlatform) ?? optStr(h.platform),
     sasCode,
     requestedAt: num(h.requestedAt, num(h.createdAt, 0)),

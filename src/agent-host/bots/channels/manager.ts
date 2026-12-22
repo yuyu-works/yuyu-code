@@ -6,6 +6,7 @@
 // connection for every Bot and routes by `@handle`, scope or default Bot. The manager also owns 24h
 // deduplication, plugin start/stop, outbound replies and alerts.
 
+import type { ErrorTemplate } from '@shared/message-templates'
 import { randomBytes, randomInt } from 'node:crypto'
 import { mkdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -140,7 +141,7 @@ export interface LegacyChannelSettings {
   /** The values for these fields, or null while the key store has not been read. */
   read(pluginId: string, fields: readonly PluginSetting[]): Record<string, string> | null
   /** Clears the secrets among them once they moved to a Bot. */
-  clear(pluginId: string, fields: readonly PluginSetting[]): Promise<void>
+  clear(pluginId: string, fields: readonly PluginSetting[], source: 'cleanup'): Promise<void>
 }
 
 export type BotChannelErrorCode =
@@ -192,7 +193,7 @@ export interface BotChannelManagerDeps {
   now?: () => number
 }
 
-interface TestResult {
+interface TestResult extends ErrorTemplate {
   ok: boolean
   identity: BotChannelIdentity | null
   label?: string
@@ -653,16 +654,30 @@ export class BotChannelManager {
   async testChannel(
     channelKey: string,
     botId?: string | null,
-  ): Promise<{ ok: boolean; label?: string; error?: string; conflict?: boolean }> {
+  ): Promise<ErrorTemplate & { ok: boolean; label?: string; error?: string; conflict?: boolean }> {
     const installed = this.findInstalled(channelKey)
     if (!installed) {
-      return { ok: false, error: 'Channel plugin is not installed or enabled.' }
+      return {
+        ok: false,
+        error: 'Channel plugin is not installed or enabled.',
+        errorCode: 'bot_channel_missing',
+      }
     }
     const mode = botChannelMode(installed.channel)
-    if (mode === 'legacy') return { ok: false, error: t('bot.channel.needsUpdate') }
+    if (mode === 'legacy')
+      return {
+        ok: false,
+        error: t('bot.channel.needsUpdate'),
+        errorCode: 'bot.channel.needsUpdate',
+      }
     if (mode === 'connections') {
       const conn = botId ? this.connectionOf(botId, channelKey) : null
-      if (!conn) return { ok: false, error: t('bot.channel.connectFirst') }
+      if (!conn)
+        return {
+          ok: false,
+          error: t('bot.channel.connectFirst'),
+          errorCode: 'bot.channel.connectFirst',
+        }
       const result = await this.runTest(installed, conn.id, conn.botId, false)
       if (result.ok && result.identity) {
         const current = this.connections.get(conn.id)
@@ -680,13 +695,15 @@ export class BotChannelManager {
       return {
         ok: result.ok,
         ...(result.identity ? { label: result.identity.label } : {}),
-        ...(result.error ? { error: result.error } : {}),
+        ...(result.error ? { error: result.error, errorCode: result.errorCode } : {}),
         ...(result.conflict ? { conflict: true } : {}),
       }
     }
     if (installed.missingRequiredSettings.length > 0) {
       return {
         ok: false,
+        errorCode: 'bot_channel_settings',
+        errorParams: { settings: installed.missingRequiredSettings.join(', ') },
         error: `Missing required plugin settings: ${installed.missingRequiredSettings.join(', ')}`,
       }
     }
@@ -700,7 +717,7 @@ export class BotChannelManager {
     return {
       ok: result.ok,
       ...(result.label ? { label: result.label } : {}),
-      ...(result.error ? { error: result.error } : {}),
+      ...(result.error ? { error: result.error, errorCode: result.errorCode } : {}),
     }
   }
 
@@ -985,12 +1002,14 @@ export class BotChannelManager {
       if (target.channels?.[key]?.enabled !== true) {
         await this.deps.enableChannel?.(target.id, key)
       }
-      await this.deps.legacy?.clear(item.pluginId, spec.fields).catch((error: unknown) => {
-        this.deps.log(
-          'warn',
-          `Could not clear the shared ${key} credential: ${(error as Error).message}`,
-        )
-      })
+      await this.deps.legacy
+        ?.clear(item.pluginId, spec.fields, 'cleanup')
+        .catch((error: unknown) => {
+          this.deps.log(
+            'warn',
+            `Could not clear the shared ${key} credential: ${(error as Error).message}`,
+          )
+        })
       movedTo = target.id
     }
     if (spec.ownerIdentity === 'platform' && legacyOwners.length > 0) {
@@ -2200,7 +2219,13 @@ export class BotChannelManager {
         payload,
       )
       const first = answers.find(isRecord)
-      if (!first) return { ok: false, identity: null, error: t('bot.channel.noTestResult') }
+      if (!first)
+        return {
+          ok: false,
+          identity: null,
+          error: t('bot.channel.noTestResult'),
+          errorCode: 'bot.channel.noTestResult',
+        }
       return {
         ok: first.ok === true,
         identity: parseIdentity(first.identity),

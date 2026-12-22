@@ -208,6 +208,19 @@ function brandTable(source) {
       'Relay skipped. You chose not to use a sponsored node.',
       '跳过中继。你选择了暂不使用赞助节点。',
     ],
+    ['Relay node approval timed out', '节点审批超时'],
+    [
+      'Relay node approval timed out (not approved within 2 minutes).',
+      '节点审批超时（2 分钟内未批准）。',
+    ],
+    [
+      'Tap Retry to reconnect. If a relay node is needed, you’ll be asked again.',
+      '点按「重试」重新连接。如果需要经节点转发画面，会再次询问你。',
+    ],
+    [
+      'Relay node approval timed out (not approved within 2 minutes). Tap Retry to reconnect; if a relay node is needed, you’ll be asked again.',
+      '节点审批超时（2 分钟内未批准）。点按「重试」重新连接；如果需要经节点转发画面，会再次询问你。',
+    ],
     ['Tried to relay video via %@.', '已尝试通过 %@ 转发画面。'],
     [
       'Relay skipped. Sign in to the same Yuyu Code account on the computer. Free accounts are supported.',
@@ -618,6 +631,12 @@ function brandTable(source) {
     ['Account service returned an unexpected error. Try again.', '账号服务返回异常，请稍后重试。'],
     ['Computer declined pairing.', '电脑拒绝了这次配对。'],
     ['Peer-to-peer connection failed. Try again.', '点对点连接失败，请重试。'],
+    // Accessibility action for opening an attached composer image in the full-screen viewer.
+    ['Open picture', '打开图片'],
+    // Queued message reorder menu and TalkBack announcement copy.
+    ['Drag to reorder', '拖动调整顺序'],
+    ['Move to front', '移到最前'],
+    ['Moved to position %lld', '已移到第 %lld 条'],
   ]
   for (const [key, value] of overrides) {
     if (chinese.get(key) !== value) {

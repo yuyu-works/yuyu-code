@@ -17,10 +17,15 @@ import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { requestStrings } from '../theme/RequestStrings';
 import { sessionStrings } from '../theme/SessionStrings';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { DiffBlock } from './DiffBlock';
 import { YuyuIcon } from './YuyuIcon';
 import { MarkdownText } from './MarkdownText';
+import { TurnDots } from './TurnDots';
+import { showAppToast } from './ToastOverlay';
+import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
+import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 import {
   permissionOptionLabel,
   RequestAgentHeading,
@@ -48,10 +53,30 @@ export struct ApprovalCard {
   @Prop isDark: boolean = false;
   @Prop answersInDock: boolean = false;
   @State note: string = '';
-  @State submitting: boolean = false;
   @State fullDiffOpen: boolean = false;
   @State expandedSettled: boolean = false;
+  @State private pendingRev: number = 0;
+  private pending: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingRev++;
+  });
   onRespond: (requestId: string, optionId: string, note?: string) => Promise<void> = async () => {};
+  onOpenArtifactLink?: (rawUrl: string) => void;
+
+  aboutToDisappear(): void {
+    this.pending.dispose();
+  }
+
+  private isBusy(): boolean {
+    const _rev = this.pendingRev;
+    void _rev;
+    return this.pending.isGroupPending('approval');
+  }
+
+  private isOptionSpinning(optionId: string): boolean {
+    const _rev = this.pendingRev;
+    void _rev;
+    return this.pending.isShowingSpinner(optionId);
+  }
 
   private kindIcon(): string {
     switch (this.request.toolKind) {
@@ -81,7 +106,7 @@ export struct ApprovalCard {
 
   private headingText(): string {
     const s = requestStrings(this.strings.language);
-    const agent = this.agentName.length > 0 ? this.agentName : (this.agentId.length > 0 ? this.agentId : 'Agent');
+    const agent = this.agentName.length > 0 ? this.agentName : (this.agentId.length > 0 ? this.agentId : yuyuUiCopy(this.strings.language).agentFallback);
     return s.wantsTo.replace('{agent}', agent).replace('{what}', this.wantsVerb());
   }
 
@@ -190,13 +215,21 @@ export struct ApprovalCard {
       (this.request.answeredNote?.length ?? 0) > 0;
   }
 
-  private async respond(option: PermissionOption): Promise<void> {
-    this.submitting = true;
-    try {
-      await this.onRespond(this.request.requestId, option.optionId, option.takesNote ? this.note : undefined);
-    } finally {
-      this.submitting = false;
-    }
+  private respond(option: PermissionOption): void {
+    if (!this.online || this.isBusy()) return;
+    const noteArg = option.takesNote ? this.note : undefined;
+    void this.pending.run(
+      option.optionId,
+      async (): Promise<void> => {
+        await this.onRespond(this.request.requestId, option.optionId, noteArg);
+      },
+      {
+        groupKey: 'approval',
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.strings.language), '', undefined, 'alert', 3.0);
+        },
+      },
+    );
   }
 
   @Builder
@@ -296,6 +329,7 @@ export struct ApprovalCard {
                 palette: this.palette,
                 language: this.strings.language,
                 textSizeIndex: this.textSizeIndex,
+                onOpenArtifactLink: this.onOpenArtifactLink,
               });
             }
           }
@@ -412,16 +446,23 @@ export struct ApprovalCard {
                 .placeholderColor(this.palette.faint)
                 .backgroundColor(this.palette.subtle)
                 .borderRadius(10)
-                .enabled(this.online && !this.submitting)
+                .enabled(this.online && !this.isBusy())
                 .onChange((text: string): void => { this.note = text; });
             }
             Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
               ForEach(this.orderedInlineOptions(), (option: PermissionOption) => {
                 if (this.isDestructiveAllowOnce(option)) {
-                  Button(permissionOptionLabel(option, this.strings.language))
-                    .fontSize(scaledFont(13.5, this.textSizeIndex))
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.danger)
+                  Button() {
+                    Row({ space: 6 }) {
+                      if (this.isOptionSpinning(option.optionId)) {
+                        TurnDots({ phase: 'chase', color: this.palette.danger, dotGridSize: 12 });
+                      }
+                      Text(permissionOptionLabel(option, this.strings.language))
+                        .fontSize(scaledFont(13.5, this.textSizeIndex))
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.palette.danger);
+                    }
+                  }
                     .backgroundColor(this.palette.card)
                     .border({ width: 0.5, color: this.palette.line })
                     .stateStyles({
@@ -434,14 +475,19 @@ export struct ApprovalCard {
                     })
                     .borderRadius(10)
                     .height(36)
-                    .enabled(this.online && !this.submitting)
+                    .enabled(this.online && !this.isBusy())
+                    .opacity(this.online && (!this.isBusy() || this.isOptionSpinning(option.optionId)) ? 1 : 0.55)
                     .padding({ left: 13, right: 13 })
                     .margin({ right: 8, bottom: 6 })
-                    .onClick((): void => { void this.respond(option); });
+                    .onClick((): void => this.respond(option));
                 } else if (option.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID) {
                   Button() {
                     Row({ space: 5 }) {
-                      YuyuIcon({ icon: 'bot', iconSize: 14, tint: this.palette.control });
+                      if (this.isOptionSpinning(option.optionId)) {
+                        TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 12 });
+                      } else {
+                        YuyuIcon({ icon: 'bot', iconSize: 14, tint: this.palette.control });
+                      }
                       Text(permissionOptionLabel(option, this.strings.language))
                         .fontSize(scaledFont(13.5, this.textSizeIndex))
                         .fontWeight(FontWeight.Medium)
@@ -452,21 +498,37 @@ export struct ApprovalCard {
                   .border({ width: 0.5, color: this.palette.control })
                   .borderRadius(10)
                   .height(36)
-                  .enabled(this.online && !this.submitting)
+                  .enabled(this.online && !this.isBusy())
+                  .opacity(this.online && (!this.isBusy() || this.isOptionSpinning(option.optionId)) ? 1 : 0.55)
                   .padding({ left: 12, right: 12 })
                   .margin({ right: 8, bottom: 6 })
-                  .onClick((): void => { void this.respond(option); });
+                  .onClick((): void => this.respond(option));
                 } else {
-                  Button(permissionOptionLabel(option, this.strings.language))
-                    .fontSize(scaledFont(13.5, this.textSizeIndex))
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(
-                      option.tone === 'primary'
-                        ? this.palette.primaryInk
-                        : option.tone === 'danger'
-                          ? this.palette.danger
-                          : this.palette.ink
-                    )
+                  Button() {
+                    Row({ space: 6 }) {
+                      if (this.isOptionSpinning(option.optionId)) {
+                        TurnDots({
+                          phase: 'chase',
+                          color: option.tone === 'primary'
+                            ? this.palette.primaryInk
+                            : option.tone === 'danger'
+                              ? this.palette.danger
+                              : this.palette.ink,
+                          dotGridSize: 12,
+                        });
+                      }
+                      Text(permissionOptionLabel(option, this.strings.language))
+                        .fontSize(scaledFont(13.5, this.textSizeIndex))
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(
+                          option.tone === 'primary'
+                            ? this.palette.primaryInk
+                            : option.tone === 'danger'
+                              ? this.palette.danger
+                              : this.palette.ink
+                        );
+                    }
+                  }
                     .backgroundColor(
                       option.tone === 'primary'
                         ? this.palette.primaryBg
@@ -476,10 +538,11 @@ export struct ApprovalCard {
                     )
                     .borderRadius(10)
                     .height(36)
-                    .enabled(this.online && !this.submitting)
+                    .enabled(this.online && !this.isBusy())
+                    .opacity(this.online && (!this.isBusy() || this.isOptionSpinning(option.optionId)) ? 1 : 0.55)
                     .padding({ left: 13, right: 13 })
                     .margin({ right: 8, bottom: 6 })
-                    .onClick((): void => { void this.respond(option); });
+                    .onClick((): void => this.respond(option));
                 }
               }, (option: PermissionOption): string => `${option.optionId}:${this.isDestructive() ? 1 : 0}`);
             }

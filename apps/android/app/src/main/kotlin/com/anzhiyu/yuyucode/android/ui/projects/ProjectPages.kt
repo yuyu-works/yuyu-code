@@ -122,6 +122,7 @@ import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.common.yuyuHazeSource
 import com.anzhiyu.yuyucode.android.ui.common.yuyuPressScale
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHazeState
+import com.anzhiyu.yuyucode.android.ui.composer.localizedPlanLimitLabel
 import com.anzhiyu.yuyucode.android.ui.home.ArchiveProjectConfirmDialog
 import com.anzhiyu.yuyucode.android.ui.home.ArchiveSessionAsk
 import com.anzhiyu.yuyucode.android.ui.home.ArchiveSessionConfirmSheet
@@ -1668,7 +1669,9 @@ private fun ProjectTreeNodeItem(
                                 }
                                 session?.lastTurn?.reason == LastTurn.Reason.LIMIT -> {
                                     val lim = session.lastTurn?.limit
-                                    val label = lim?.label?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Subscription plan")
+                                    val label = lim?.let { localizedPlanLimitLabel(it.label, it.window) }
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?: YuyuStrings.t("Subscription plan")
                                     val reset = lim?.resetsAt?.let { formatLimitResetShort(it, nowMs) }
                                     Text(
                                         text = if (reset != null) "${YuyuStrings.tf("%@ limit", label)} · $reset"

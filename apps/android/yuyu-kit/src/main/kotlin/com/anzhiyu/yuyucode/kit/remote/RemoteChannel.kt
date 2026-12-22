@@ -134,6 +134,7 @@ sealed class ChannelMessage {
     data class Closing(val reason: ClosingReason) : ChannelMessage()
     data object Resumed : ChannelMessage()
     data object Resync : ChannelMessage()
+    data class PatchResync(val sessionId: String, val seq: Int) : ChannelMessage()
 }
 
 /**
@@ -479,6 +480,9 @@ class RemoteChannel private constructor(
     private var nextCallId: Int = 1
     private val queuedCallIds = ArrayList<Int>()
     private val inFlightByWire = HashMap<Int, Int>()
+    // Keep only recent wire IDs so a late stream header can still be refused without
+    // retaining the request, its caller or the keepalive's outstanding-answer state.
+    private val cancelledReads = ArrayDeque<Int>()
     private val uploadsByStream = HashMap<UInt, Int>()
     private val downloadsByStream = HashMap<UInt, ActiveDownload>()
 
@@ -1446,9 +1450,8 @@ class RemoteChannel private constructor(
                         if (welcome.version >= KEEPALIVE_VERSION) {
                             startKeepAliveLocked(connectionId)
                         }
-                        if (resumed && move == null && !wasQuiet) {
-                            emitMessage(ChannelMessage.Resumed)
-                        }
+                        // A quiet reconnect or a move can resume without an Online transition.
+                        if (resumed) emitMessage(ChannelMessage.Resumed)
                         sayReachLocked(active.reach, always = true)
                         // A relay picked during the move need not wait for the anti-flap failback.
                         val transitionedAt = nowMonotonicMs()
@@ -3766,8 +3769,11 @@ class RemoteChannel private constructor(
                             "response" -> {
                                 val wire = value.int("id")
                                 val callId = wire?.let { inFlightByWire.remove(it) }
+                                val result = (value as? JsonObject)?.get("result") ?: JsonNull
                                 if (callId != null) {
-                                    onResponseLocked((value as? JsonObject)?.get("result") ?: JsonNull, callId)
+                                    onResponseLocked(result, callId)
+                                } else if (wire != null && cancelledReads.remove(wire)) {
+                                    for ((sid, _) in findStreamRefs(result)) cancelLateStreamLocked(sid)
                                 }
                             }
                             "response.stream" -> {
@@ -3775,6 +3781,8 @@ class RemoteChannel private constructor(
                                 val callId = wire?.let { inFlightByWire.remove(it) }
                                 if (callId != null) {
                                     onResponseStreamLocked(value, callId)
+                                } else if (wire != null && cancelledReads.remove(wire)) {
+                                    parseStreamId((value as? JsonObject)?.get("stream"))?.let(::cancelLateStreamLocked)
                                 }
                             }
                             "error" -> {
@@ -3847,7 +3855,15 @@ class RemoteChannel private constructor(
                                     emitMessage(ChannelMessage.Host(_host))
                                 }
                             }
-                            "resync" -> emitMessage(ChannelMessage.Resync)
+                            "resync" -> {
+                                val sessionId = value.str("sessionId")
+                                val seq = value.int("seq")
+                                if (sessionId != null && seq != null) {
+                                    emitMessage(ChannelMessage.PatchResync(sessionId, seq))
+                                } else {
+                                    emitMessage(ChannelMessage.Resync)
+                                }
+                            }
                             "relay.regions" -> {
                                 val svc = relay?.regions
                                 if (svc != null && RelayRegions.CHANNEL_FEATURE in active.features) {
@@ -4401,6 +4417,7 @@ class RemoteChannel private constructor(
         nextWireId = 1
         nextStreamId = 1U
         inFlightByWire.clear()
+        cancelledReads.clear()
         uploadsByStream.clear()
         downloadsByStream.clear()
         waitingSinceMs = null
@@ -4703,12 +4720,26 @@ class RemoteChannel private constructor(
         finishCallLocked(download.callId, Result.failure(parseHostError(error)))
     }
 
+    private fun cancelLateStreamLocked(sid: UInt) {
+        if (sid !in downloadsByStream && sid !in uploadsByStream) sendJsonLocked(streamCancelMessage(sid))
+    }
+
     private fun cancelCall(callId: Int) {
         synchronized(lock) {
             val call = calls[callId] ?: return
             if (call.method == "account.attach") {
                 call.wireId?.let(inFlightByWire::remove)
                 finishCallLocked(callId, Result.failure(CancellationException("Attach cancelled")))
+                return
+            }
+            if (call.method in CANCELLABLE_SESSION_CALLS) {
+                queuedCallIds.remove(callId)
+                val wire = call.wireId
+                if (wire != null && inFlightByWire.remove(wire) != null) {
+                    if (cancelledReads.size == 32) cancelledReads.removeFirst()
+                    cancelledReads.addLast(wire)
+                }
+                finishCallLocked(callId, Result.failure(CancellationException("Session read cancelled")))
                 return
             }
             if ((call.uploadStreams.isNotEmpty() && !call.posted) || call.waitingStreams.isNotEmpty()) {
@@ -5424,6 +5455,10 @@ class RemoteChannel private constructor(
             }
             return (base * factor).toLong().coerceIn(1L, clampedMax)
         }
+
+        private val CANCELLABLE_SESSION_CALLS = setOf(
+            "sessions.watch", "sessions.open", "sessions.snapshot", "sessions.page", "sessions.show",
+        )
 
         /** Maximum recursion depth when scanning request params for binary upload refs. */
         private const val MAX_UPLOAD_DEPTH: Int = 64

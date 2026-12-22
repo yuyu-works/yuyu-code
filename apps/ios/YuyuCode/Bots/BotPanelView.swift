@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Full Bot panel page (`Tasks` | `Memory` | `Files`) pushed from `BotPage` summary rows,
 /// `BotColumnSheet`, or embedded in the session sidebar.
@@ -118,7 +118,8 @@ struct BotPanelView: View {
                   host: host,
                   botId: bot.id,
                   fallbackName: bot.name,
-                  ground: Palette.desk
+                  ground: Palette.desk,
+                  surface: .hero
                 )
                 VStack(alignment: .leading, spacing: 0.5) {
                   Text(verbatim: bot.name)

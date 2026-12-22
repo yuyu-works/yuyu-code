@@ -209,14 +209,21 @@ import com.anzhiyu.yuyucode.android.ui.common.shareImage
 import com.anzhiyu.yuyucode.android.ui.composer.AttachmentPickMode
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerAttachmentCardsStrip
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerBottomBackdrop
+import com.anzhiyu.yuyucode.android.ui.composer.ComposerImagePreviewSelection
 import com.anzhiyu.yuyucode.android.ui.composer.HorizontalFitOrCompact
+import com.anzhiyu.yuyucode.android.ui.composer.PendingComposerUpload
 import com.anzhiyu.yuyucode.android.ui.composer.YuyuGlassComposerTray
 import com.anzhiyu.yuyucode.android.ui.composer.ModelComposerPill
 import com.anzhiyu.yuyucode.android.ui.composer.ModelPickerSheet
 import com.anzhiyu.yuyucode.android.ui.composer.PlusSheetActionRow
 import com.anzhiyu.yuyucode.android.ui.composer.QueuedPromptsStrip
 import com.anzhiyu.yuyucode.android.ui.composer.UnsentMessagesStrip
-import com.anzhiyu.yuyucode.android.ui.composer.readUriAttachment
+import com.anzhiyu.yuyucode.android.ui.composer.ComposerViewerState
+import com.anzhiyu.yuyucode.android.ui.composer.buildComposerViewerState
+import com.anzhiyu.yuyucode.android.ui.composer.buildPickedUriUploadRequests
+import com.anzhiyu.yuyucode.android.ui.composer.loadHostComposerAttachmentBytes
+import com.anzhiyu.yuyucode.android.ui.composer.readUriPreviewBytes
+import com.anzhiyu.yuyucode.android.ui.composer.reconcileComposerViewerState
 import com.anzhiyu.yuyucode.android.ui.composer.rememberMultiAttachmentPickers
 import com.anzhiyu.yuyucode.android.ui.genui.GenUiTimelineCard
 import com.anzhiyu.yuyucode.android.ui.hosts.HostBanner
@@ -309,6 +316,8 @@ import com.anzhiyu.yuyucode.kit.model.MediaKind
 import com.anzhiyu.yuyucode.kit.model.ProjectIcon
 import java.io.File
 import com.anzhiyu.yuyucode.kit.model.PromptSuggestion
+import com.anzhiyu.yuyucode.kit.model.QueueMoveOutcome
+import com.anzhiyu.yuyucode.kit.model.QueueMovePlan
 import com.anzhiyu.yuyucode.kit.model.QueuePresentationState
 import com.anzhiyu.yuyucode.kit.model.QueuedPrompt
 import com.anzhiyu.yuyucode.kit.model.ReturnKeyAction
@@ -432,7 +441,7 @@ fun BotChatScreen(
     val botMainSessionId = bot.mainSessionId?.takeIf { it.isNotBlank() }
     val isViewingBotMainChat = isDefaultChat || (botMainSessionId != null && mainSessionId == botMainSessionId)
 
-    val waitingWorkApprovals = remember(botRequests, allHostPairs, bot.id) {
+    val waitingWorkApprovals = remember(botRequests, allHostPairs, bot.id, langVersion) {
         val out = mutableListOf<BotWorkApprovalItem>()
         val seenSessions = mutableSetOf<String>()
         for (req in botRequests) {
@@ -573,7 +582,8 @@ fun BotChatScreen(
     var deleteChatConfirm by remember(bot.id, activeChatId) { mutableStateOf(false) }
     var loadingModelOptions by remember(bot.id) { mutableStateOf(false) }
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
-    var viewingImages by remember { mutableStateOf<Pair<List<ViewerImage>, Int>?>(null) }
+    var viewingImages by remember(bot.id, activeChatId) { mutableStateOf<Pair<List<ViewerImage>, Int>?>(null) }
+    var viewingComposerImages by remember(bot.id, activeChatId) { mutableStateOf<ComposerViewerState?>(null) }
     var playingMediaFile by remember { mutableStateOf<Triple<File, MediaKind, Pair<String, String>>?>(null) }
     var appliedQuote by remember(host.id, bot.id, activeChatId, draftQuote) { mutableStateOf(false) }
 
@@ -681,6 +691,42 @@ fun BotChatScreen(
     val activeDraft = if (hasMainSession) sessionState!!.draft else preSessionState.draft
     val activeAttachments = if (hasMainSession) sessionState!!.attachments else preSessionState.attachments
     val activeUploading = if (hasMainSession) sessionState!!.uploading + preSessionState.uploading else preSessionState.uploading
+    val activeUploadingAttachments = if (hasMainSession) {
+        sessionState!!.uploadingAttachments + preSessionState.uploadingAttachments
+    } else {
+        preSessionState.uploadingAttachments
+    }
+    val activeLocalPreviewUris = if (hasMainSession) {
+        preSessionState.attachmentPreviewUris + sessionState!!.attachmentPreviewUris
+    } else {
+        preSessionState.attachmentPreviewUris
+    }
+    val liveViewerAttachments = if (hasMainSession) {
+        (sessionState!!.attachments + preSessionState.attachments).distinctBy { it.id }
+    } else {
+        preSessionState.attachments
+    }
+    LaunchedEffect(
+        liveViewerAttachments,
+        activeUploadingAttachments,
+        activeLocalPreviewUris,
+        viewingComposerImages,
+    ) {
+        val open = viewingComposerImages ?: return@LaunchedEffect
+        val next = reconcileComposerViewerState(
+            current = open,
+            attachments = liveViewerAttachments,
+            uploading = activeUploadingAttachments,
+            localPreviewUris = activeLocalPreviewUris,
+            resolveCompletedAttachment = { localId ->
+                sessionModel?.completedAttachmentForUpload(localId)
+                    ?: botComposer.completedAttachmentForUpload(localId)
+            },
+        )
+        if (next != open) {
+            viewingComposerImages = next
+        }
+    }
     val activeAttachmentErrors = if (hasMainSession) sessionState!!.attachmentErrors else preSessionState.attachmentErrors
     val activeUnsent = if (hasMainSession) sessionState!!.unsent else preSessionState.unsent
     val hasDraftPayload = if (hasMainSession) sessionState!!.hasDraftPayload else preSessionState.hasPayload
@@ -811,6 +857,7 @@ fun BotChatScreen(
         composerAgentId,
         activeBotProviderModelName,
         hideOfficialBotModelLabel,
+        langVersion,
     ) {
         activeBotProviderModelName
             ?: if (hideOfficialBotModelLabel) {
@@ -904,16 +951,12 @@ fun BotChatScreen(
     fun uploadPickedUris(uris: List<Uri>, mode: AttachmentPickMode) {
         if (uris.isEmpty()) return
         val appContext = context.applicationContext
-        val loads: List<suspend () -> Triple<ByteArray, String, String>> = uris.map { uri ->
-            suspend {
-                withContext(Dispatchers.IO) { readUriAttachment(appContext, uri, mode) }
-            }
-        }
+        val requests = buildPickedUriUploadRequests(appContext, uris, mode)
         val onAdded = { haptics.contextClick() }
         if (sessionModel != null) {
-            sessionModel.attachBatch(loads = loads, onAdded = onAdded)
+            sessionModel.attachPicked(requests = requests, onAdded = onAdded)
         } else {
-            botComposer.attachBatch(loads = loads, onAdded = onAdded)
+            botComposer.attachPicked(requests = requests, onAdded = onAdded)
         }
     }
 
@@ -2434,7 +2477,29 @@ fun BotChatScreen(
                         handingOver = sessionState?.handingOver == true,
                         attachments = activeAttachments,
                         uploadingCount = activeUploading,
+                        uploadingAttachments = activeUploadingAttachments,
+                        localPreviewUris = activeLocalPreviewUris,
                         attachmentErrors = activeAttachmentErrors,
+                        onOpenAttachmentImage = { selection ->
+                            val appContext = context.applicationContext
+                            viewingComposerImages = buildComposerViewerState(
+                                selection = selection,
+                                readUriBytes = { uri ->
+                                    withContext(Dispatchers.IO) { readUriPreviewBytes(appContext, uri) }
+                                },
+                                readAttachmentBytes = { att ->
+                                    loadHostComposerAttachmentBytes(
+                                        host = host,
+                                        attachment = att,
+                                        sessionId = mainSessionId,
+                                    )
+                                },
+                                resolveCompletedAttachment = { localId ->
+                                    sessionModel?.completedAttachmentForUpload(localId)
+                                        ?: botComposer.completedAttachmentForUpload(localId)
+                                },
+                            )
+                        },
                         onRemoveAttachment = { attId ->
                             if (sessionModel != null) {
                                 sessionModel.removeAttachment(attId)
@@ -2504,6 +2569,7 @@ fun BotChatScreen(
                         queuePaused = sessionState?.sessionView?.queuePaused == true,
                         queueExpanded = queuePresentation.expanded,
                         sendingQueuedPromptId = sessionState?.sendingQueuedPromptId,
+                        supportsQueueReorder = hostState.supportsQueueReorder,
                         ownDeviceName = hostState.deviceName,
                         sessionTitleLookup = { sid -> host.sessionSummary(sid)?.title },
                         onToggleQueueExpanded = { queuePresentation = queuePresentation.toggle() },
@@ -2512,6 +2578,10 @@ fun BotChatScreen(
                         onSendQueuedNow = { sessionModel?.sendQueuedNow(it) },
                         onEditQueuedPrompt = { sessionModel?.editQueuedPrompt(it) },
                         onRemoveQueuedPrompt = { sessionModel?.removeQueuedPrompt(it) },
+                        onReorderQueuedPrompt = { plan, onSettled ->
+                            sessionModel?.moveQueuedPrompt(plan, onSettled)
+                                ?: onSettled(QueueMoveOutcome.UNCHANGED, null)
+                        },
                         onOpenAttachMenu = {
                             if (!host.isOnline) {
                                 app.showToast(YuyuStrings.t("Computer is offline"))
@@ -2938,6 +3008,23 @@ fun BotChatScreen(
                 scope.launch { shareImage(context, bytes, mimeType) }
             },
             onDismiss = { viewingImages = null },
+        )
+    }
+
+    viewingComposerImages?.let { viewer ->
+        ImageViewerDialog(
+            images = viewer.images,
+            startIndex = viewer.startIndex,
+            title = YuyuStrings.t("Image"),
+            onShare = { bytes, mimeType ->
+                scope.launch { shareImage(context, bytes, mimeType) }
+            },
+            onCurrentImageChange = { imageId ->
+                if (imageId != null && viewingComposerImages?.activeImageId != imageId) {
+                    viewingComposerImages = viewingComposerImages?.copy(activeImageId = imageId)
+                }
+            },
+            onDismiss = { viewingComposerImages = null },
         )
     }
 
@@ -3538,7 +3625,10 @@ private fun BotComposerBar(
     handingOver: Boolean,
     attachments: List<Attachment>,
     uploadingCount: Int,
+    uploadingAttachments: List<PendingComposerUpload> = emptyList(),
+    localPreviewUris: Map<String, String> = emptyMap(),
     attachmentErrors: List<String>,
+    onOpenAttachmentImage: ((ComposerImagePreviewSelection) -> Unit)? = null,
     onRemoveAttachment: (String) -> Unit,
     onDismissAttachmentErrors: () -> Unit,
     hasMainSession: Boolean,
@@ -3559,6 +3649,7 @@ private fun BotComposerBar(
     queuePaused: Boolean,
     queueExpanded: Boolean,
     sendingQueuedPromptId: String?,
+    supportsQueueReorder: Boolean = false,
     ownDeviceName: String?,
     sessionTitleLookup: (String) -> String?,
     onToggleQueueExpanded: () -> Unit,
@@ -3567,6 +3658,9 @@ private fun BotComposerBar(
     onSendQueuedNow: (String) -> Unit,
     onEditQueuedPrompt: (QueuedPrompt) -> Unit,
     onRemoveQueuedPrompt: (QueuedPrompt) -> Unit,
+    onReorderQueuedPrompt: (QueueMovePlan, (QueueMoveOutcome, Int?) -> Unit) -> Unit = { _, onSettled ->
+        onSettled(QueueMoveOutcome.UNCHANGED, null)
+    },
     onOpenAttachMenu: () -> Unit,
     onOpenModelPicker: () -> Unit,
     returnToSend: Boolean = false,
@@ -3699,6 +3793,7 @@ private fun BotComposerBar(
                 expanded = queueExpanded,
                 imeVisible = imeVisible,
                 sendingPromptId = sendingQueuedPromptId,
+                supportsQueueReorder = supportsQueueReorder,
                 ownDeviceName = ownDeviceName,
                 sessionTitleLookup = sessionTitleLookup,
                 onToggleExpanded = onToggleQueueExpanded,
@@ -3707,6 +3802,7 @@ private fun BotComposerBar(
                 onSendNow = onSendQueuedNow,
                 onEditPrompt = onEditQueuedPrompt,
                 onRemovePrompt = onRemoveQueuedPrompt,
+                onReorderPrompt = onReorderQueuedPrompt,
             )
         }
 
@@ -3796,6 +3892,9 @@ private fun BotComposerBar(
                 errors = attachmentErrors,
                 onRemoveAttachment = onRemoveAttachment,
                 onDismissErrors = onDismissAttachmentErrors,
+                uploadingAttachments = uploadingAttachments,
+                localPreviewUris = localPreviewUris,
+                onOpenImage = onOpenAttachmentImage,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
 

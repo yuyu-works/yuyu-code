@@ -26,6 +26,7 @@ import {
 } from '@shared/themes'
 import { WORKFLOW_FILE_BYTES } from '@shared/workflow'
 import { HostError } from '../errors'
+import type { PluginAppVersion } from '../plugins/manifest'
 import { MANIFEST_FILE, readPackage, safePackagePath, type PackageFile } from '../plugins/package'
 import { parseWorkflow, problemText } from '../workflow/format'
 import { frontmatter } from './frontmatter'
@@ -237,7 +238,7 @@ function filesUnderDir(tarball: Tarball, folder: string): TarFile[] {
 function inspectPluginFiles(
   files: readonly PackageFile[],
   subpath: string,
-  appVersion: string,
+  appVersion: PluginAppVersion,
   fallbackName: string,
   linkFound: string | null,
 ): MarketInspectItem {
@@ -563,7 +564,7 @@ function inspectWorkflowBuffer(
 export function discoverTarballItems(
   tarball: Tarball,
   source: ParsedGithubInput,
-  appVersion: string,
+  appVersion: PluginAppVersion,
 ): MarketInspectItem[] {
   const items: MarketInspectItem[] = []
   const commit = tarball.commit
@@ -743,7 +744,7 @@ export function discoverTarballItems(
 /** Downloads and inspects a public GitHub repository, branch, tag, or subpath. */
 export async function inspectGithubRepo(
   url: string,
-  appVersion: string,
+  appVersion: PluginAppVersion,
   fetcher: typeof fetch = fetch,
 ): Promise<{ result: MarketInspectGithubResult; source: ParsedGithubInput; tarball: Tarball }> {
   const source = parseGithubInput(url)
@@ -1089,7 +1090,7 @@ async function fileExists(target: string): Promise<boolean> {
 async function inspectSingleLocalPackageDir(
   dir: string,
   subpath: string,
-  appVersion: string,
+  appVersion: PluginAppVersion,
 ): Promise<MarketInspectItem | null> {
   const at = (name: string) => path.join(dir, name)
   const [hasPlugin, hasTheme, hasSkill, hasServer, hasWorkflow] = await Promise.all([
@@ -1146,7 +1147,7 @@ async function inspectSingleLocalPackageDir(
 
 async function inspectLocalFile(
   targetPath: string,
-  appVersion: string,
+  appVersion: PluginAppVersion,
 ): Promise<MarketInspectItem[]> {
   const base = path.basename(targetPath)
   const lower = base.toLowerCase()
@@ -1334,7 +1335,7 @@ async function inspectLocalFile(
 /** Inspects a local file or folder on the host and returns all recognized extension candidates. */
 export async function inspectLocalPath(
   targetPath: string,
-  appVersion: string,
+  appVersion: PluginAppVersion,
 ): Promise<MarketInspectLocalResult> {
   let info
   try {
@@ -1431,7 +1432,7 @@ export async function inspectLocalPath(
  */
 export async function discoverLocalPublishCandidates(
   rootDir: string,
-  appVersion: string,
+  appVersion: PluginAppVersion,
 ): Promise<PublishCandidate[]> {
   const inspected = await inspectLocalPath(rootDir, appVersion)
   return inspected.items

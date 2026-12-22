@@ -25,6 +25,7 @@ import type { ThemePalette } from '../theme/Palette';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import type { YuyuStrings } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
+import { formatReportSubmitError } from '../yuyu/YuyuReportText';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { HostIcon } from '../components/HostIcon';
 import { YuyuIcon } from '../components/YuyuIcon';
@@ -32,6 +33,8 @@ import { PageTitleBar } from '../components/PageTitleBar';
 import { showAppToast } from '../components/ToastOverlay';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 @Component
 export struct HostReportPage {
@@ -163,7 +166,7 @@ export struct HostReportPage {
         this.selectedExtras(),
       );
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : 'Failed to prepare report';
+      this.errorText = rpcFailureWords(err, this.strings.language, yuyuUiCopy(this.strings.language).reportBuildFailed);
     } finally {
       this.building = false;
     }
@@ -177,7 +180,7 @@ export struct HostReportPage {
     try {
       this.submitted = await this.store.submitHostProblemReport(this.effectiveHostId(), this.builtReport.ref);
     } catch (err) {
-      this.errorText = err instanceof Error ? err.message : 'Failed to send report';
+      this.errorText = formatReportSubmitError(err, this.strings.language, yuyuUiCopy(this.strings.language).reportSendFailed);
     } finally {
       this.sending = false;
     }

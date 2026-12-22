@@ -60,8 +60,6 @@ final class RemoteDesktopStream {
   }
 
   private static let monotonicOrigin = ContinuousClock.now
-  /// How long a stream the host called ready may show no picture before it ends with a reason.
-  private static let firstFrameTimeout: Duration = .seconds(15)
   private static let p2pAutoReconnectDelays: [Duration] = [
     .milliseconds(1500),
     .milliseconds(3000),
@@ -122,7 +120,7 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var displaySwitchTask: Task<Void, Never>?
   @ObservationIgnored private var pingTask: Task<Void, Never>?
   @ObservationIgnored private var p2pReconnectTask: Task<Void, Never>?
-  @ObservationIgnored private var firstFrameWatchdogTask: Task<Void, Never>?
+  @ObservationIgnored private let firstFrameWatchdog = RemoteDesktopFirstFrameWatchdog()
   @ObservationIgnored private var openBuffer = RemoteDesktopOpenEventBuffer()
   @ObservationIgnored private var gate = RemoteDesktopFrameGate()
   @ObservationIgnored private var acks = RemoteDesktopAcks()
@@ -164,7 +162,7 @@ final class RemoteDesktopStream {
     displaySwitchTask?.cancel()
     pingTask?.cancel()
     p2pReconnectTask?.cancel()
-    firstFrameWatchdogTask?.cancel()
+    firstFrameWatchdog.close()
   }
 
   /// Active monitor metadata when reported by the host.
@@ -1241,8 +1239,7 @@ final class RemoteDesktopStream {
           self.usingJpegFallback = true
           self.codec = .jpeg
           self.hasRenderedFrame = true
-          self.firstFrameWatchdogTask?.cancel()
-          self.firstFrameWatchdogTask = nil
+          self.firstFrameWatchdog.markFirstFrameReceived()
           self.updateAverageDecodeMs(decodeMs)
           let pixelSize = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
           if pixelSize.width > 0, pixelSize.height > 0, self.pictureSize != pixelSize {
@@ -1276,8 +1273,7 @@ final class RemoteDesktopStream {
           self.updateAverageDecodeMs(decodeMs)
           if !self.hasRenderedFrame {
             self.hasRenderedFrame = true
-            self.firstFrameWatchdogTask?.cancel()
-            self.firstFrameWatchdogTask = nil
+            self.firstFrameWatchdog.markFirstFrameReceived()
           }
           if self.usingJpegFallback {
             self.usingJpegFallback = false
@@ -1376,23 +1372,28 @@ final class RemoteDesktopStream {
   }
 
   private func scheduleFirstFrameWatchdog(for targetViewerId: String, generation gen: Int) {
-    firstFrameWatchdogTask?.cancel()
-    firstFrameWatchdogTask = Task { [weak self] in
-      let delays: [Duration] = [.milliseconds(1500), .milliseconds(2500)]
-      for delay in delays {
-        try? await Task.sleep(for: delay)
-        guard !Task.isCancelled, let self else { return }
-        guard self.generation == gen, self.viewerId == targetViewerId, !self.hasRenderedFrame else { return }
-        if self.started, self.sceneActive, !self.pausedByScene, self.connectionState.isConnected {
-          self.requestKeyframeRecovery()
-        }
+    firstFrameWatchdog.arm(
+      viewerId: targetViewerId,
+      generation: gen,
+      isStillValid: { [weak self] in
+        guard let self else { return false }
+        return self.generation == gen && self.viewerId == targetViewerId && !self.hasRenderedFrame
+      },
+      canRequestKeyframe: { [weak self] in
+        guard let self else { return false }
+        return self.started && self.sceneActive && !self.pausedByScene && self.connectionState.isConnected
+      },
+      canTimeout: { [weak self] in
+        guard let self else { return false }
+        return self.started && self.sceneActive && !self.pausedByScene
+      },
+      onRequestKeyframe: { [weak self] in
+        self?.requestKeyframeRecovery()
+      },
+      onTimeout: { [weak self] _ in
+        self?.endWithoutFirstFrame()
       }
-      try? await Task.sleep(for: Self.firstFrameTimeout - delays.reduce(.zero, +))
-      guard !Task.isCancelled, let self else { return }
-      guard self.generation == gen, self.viewerId == targetViewerId, !self.hasRenderedFrame else { return }
-      guard self.started, self.sceneActive, !self.pausedByScene else { return }
-      self.endWithoutFirstFrame()
-    }
+    )
   }
 
   /// Ends a stream whose keyframe requests brought no picture, so the viewer offers a retry rather
@@ -1429,8 +1430,7 @@ final class RemoteDesktopStream {
     pingTask = nil
     p2pReconnectTask?.cancel()
     p2pReconnectTask = nil
-    firstFrameWatchdogTask?.cancel()
-    firstFrameWatchdogTask = nil
+    firstFrameWatchdog.close()
 
     if let session = binarySession {
       binarySession = nil
@@ -1473,7 +1473,7 @@ final class RemoteDesktopStream {
       let info = RestrictionInfo(stages: stages, failure: hostErr.dataLaneFailure, p2pReason: hostErr.p2pReason)
       if let relay = info.failure?.relay {
         switch relay {
-        case .bandwidth, .streams:
+        case .bandwidth, .streams, .approvalTimeout:
           requiresManualRetry = true
           phase = .restricted(info)
           return

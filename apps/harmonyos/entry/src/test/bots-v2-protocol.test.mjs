@@ -6,6 +6,8 @@ import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
+import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
+import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
 import {
   encodeBotChanges,
   encodeBotChannelBindingPatch,
@@ -589,11 +591,11 @@ test('AppStore coordinates BotScreens visibility, optimistic unread clearing, an
   const factory = new Function(...Object.keys(kit), 'HostSessions', 'AttachmentDraft', 'restoredTile', 'withSessionChanges', 'withThread',
     'buildGlobalNeedItems', 'isSessionPending', 'pendingAskReadKey', 'showAppToast', 'askLinkConfirmation', 'writeAppearancePref',
     'APPEARANCE_KEY_HOST_FILTER', 'APPEARANCE_KEY_HOME_BOT_ORDER',
-    'util', 'readDraft', 'writeDraft', source + '\nreturn AppStore;');
+    'util', 'readDraft', 'writeDraft', 'normalizeLoadedDraft', 'SessionSendCoordinator', source + '\nreturn AppStore;');
   const Store = factory(...Object.values(kit), HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
     buildGlobalNeedItems, isSessionPending, pendingAskReadKey, () => {}, () => true, () => {},
     'hostFilter', 'homeBotOrder',
-    { generateRandomUUID: randomUUID }, () => ({ text: '', held: [] }), async () => {});
+    { generateRandomUUID: randomUUID }, () => ({ text: '', held: [] }), async () => {}, normalizeLoadedDraft, SessionSendCoordinator);
   const store = new Store();
   const wire = new LiveSessions('h1', 'Mac');
   const calls = [];
@@ -800,11 +802,11 @@ test('AppStore handles bot_work direct approval and transparent restricted fallb
   const factory = new Function(...Object.keys(kit), 'HostSessions', 'AttachmentDraft', 'restoredTile', 'withSessionChanges', 'withThread',
     'buildGlobalNeedItems', 'isSessionPending', 'pendingAskReadKey', 'showAppToast', 'askLinkConfirmation', 'writeAppearancePref',
     'APPEARANCE_KEY_HOST_FILTER', 'APPEARANCE_KEY_HOME_BOT_ORDER',
-    'util', 'readDraft', 'writeDraft', source + '\nreturn AppStore;');
+    'util', 'readDraft', 'writeDraft', 'normalizeLoadedDraft', 'SessionSendCoordinator', source + '\nreturn AppStore;');
   const Store = factory(...Object.values(kit), HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
     buildGlobalNeedItems, isSessionPending, pendingAskReadKey, () => {}, () => true, () => {},
     'hostFilter', 'homeBotOrder',
-    { generateRandomUUID: randomUUID }, () => ({ text: '', held: [] }), async () => {});
+    { generateRandomUUID: randomUUID }, () => ({ text: '', held: [] }), async () => {}, normalizeLoadedDraft, SessionSendCoordinator);
   const store = new Store();
   const wire = new LiveSessions('h1', 'Mac');
   const calls = [];

@@ -524,18 +524,53 @@ export function parseThemesChangedEvent(eventType: string, raw: unknown): HostTh
   return parseHostThemes(inner);
 }
 
-function formatMarketplaceThemeErrorCode(code: string): string {
-  if (code === 'unreachable') return 'Could not reach the Marketplace service.';
-  if (code === 'mismatch') return 'Downloaded theme package failed integrity verification.';
-  if (code === 'cloud-off') return 'Yuyu Code services are turned off on this computer.';
-  if (code === 'not-found') return 'This theme listing could not be found.';
-  if (code === 'taken-down') return 'This theme was taken down and cannot be installed.';
-  if (code === 'signed-out') return 'Sign in to Yuyu Code on this computer to install this theme.';
-  if (code === 'unreadable') return 'Theme file could not be read.';
-  return `Theme install failed (${code}).`;
+export function formatMarketplaceThemeErrorCode(code: string, language: string = 'en'): string {
+  const zh = language.toLowerCase().startsWith('zh');
+  if (code === 'unreachable') {
+    return zh ? '无法连接市场服务。' : 'Could not reach the Marketplace service.';
+  }
+  if (code === 'mismatch') {
+    return zh ? '下载的主题包完整性校验失败。' : 'Downloaded theme package failed integrity verification.';
+  }
+  if (code === 'cloud-off') {
+    return zh ? '此电脑已关闭鱼鱼 Code 云服务。' : 'Yuyu Code services are turned off on this computer.';
+  }
+  if (code === 'not-found') {
+    return zh ? '找不到此市场主题条目。' : 'This theme listing could not be found.';
+  }
+  if (code === 'taken-down') {
+    return zh ? '此主题已下架，无法安装。' : 'This theme was taken down and cannot be installed.';
+  }
+  if (code === 'signed-out') {
+    return zh ? '请先在此电脑上登录鱼鱼 Code 后再安装此主题。' : 'Sign in to Yuyu Code on this computer to install this theme.';
+  }
+  if (code === 'unreadable') {
+    return zh ? '无法读取主题文件。' : 'Theme file could not be read.';
+  }
+  return zh ? `主题安装失败（${code}）。` : `Theme install failed (${code}).`;
 }
 
-export function parseThemeInstallResponse(raw: unknown): ThemeInstallResponse {
+export function formatThemeInstallError(
+  res: ThemeInstallResponse,
+  language: string = 'en',
+  fallback?: string,
+): string {
+  if (res.marketplaceErrorCode !== undefined && res.marketplaceErrorCode.length > 0) {
+    return formatMarketplaceThemeErrorCode(res.marketplaceErrorCode, language);
+  }
+  if (res.fileError !== undefined) {
+    return formatThemeFileError(res.fileError, language);
+  }
+  if (res.error !== undefined && res.error.trim().length > 0 && res.error !== 'Theme install failed.') {
+    return res.error;
+  }
+  if (fallback !== undefined && fallback.length > 0) {
+    return fallback;
+  }
+  return language.toLowerCase().startsWith('zh') ? '主题安装失败。' : 'Theme install failed.';
+}
+
+export function parseThemeInstallResponse(raw: unknown, language: string = 'en'): ThemeInstallResponse {
   const o = obj(raw) ?? {};
   const status = optStr(o['status']);
 
@@ -569,14 +604,15 @@ export function parseThemeInstallResponse(raw: unknown): ThemeInstallResponse {
     const marketCodes: ReadonlyArray<string> = [
       'unreachable', 'mismatch', 'cloud-off', 'not-found', 'taken-down', 'signed-out', 'unreadable',
     ];
-    let errorMsg = errStr ?? 'Theme install failed.';
+    const zh = language.toLowerCase().startsWith('zh');
+    let errorMsg = errStr ?? (zh ? '主题安装失败。' : 'Theme install failed.');
     let marketplaceErrorCode: string | undefined = undefined;
     if (errObj !== undefined) {
       if (marketCodes.indexOf(errObj.code) >= 0) {
         marketplaceErrorCode = errObj.code;
-        errorMsg = formatMarketplaceThemeErrorCode(errObj.code);
+        errorMsg = formatMarketplaceThemeErrorCode(errObj.code, language);
       } else {
-        errorMsg = formatThemeFileError(errObj);
+        errorMsg = formatThemeFileError(errObj, language);
       }
     }
     return {

@@ -66,6 +66,7 @@ import com.anzhiyu.yuyucode.android.theme.TextSizeStep
 import com.anzhiyu.yuyucode.android.theme.ThemeSoundManager
 import com.anzhiyu.yuyucode.android.theme.ThemeStore
 import com.anzhiyu.yuyucode.android.ui.common.AccountAvatarRegistry
+import com.anzhiyu.yuyucode.android.ui.common.BotAvatarRegistry
 import com.anzhiyu.yuyucode.android.ui.common.YuyuToast
 import com.anzhiyu.yuyucode.android.ui.common.SiteIconRegistry
 import com.anzhiyu.yuyucode.android.ui.common.isDecodableAvatarImage
@@ -504,6 +505,7 @@ class AppModel(val context: Context) {
     private val liveDigestInFlightKeys = LinkedHashSet<String>()
     /** 记录各会话最新待审批请求的快捷操作载荷与可读摘要，供流体云展开卡片挂载快捷审批按钮。 */
     private val livePendingApprovalsByKey = java.util.concurrent.ConcurrentHashMap<String, LivePendingApproval>()
+    private var lastEffectiveLanguageKey: String = ""
     @Volatile
     private var keepAliveManuallyStoppedInBackground: Boolean = false
     private var keepAliveGraceTimerJob: Job? = null
@@ -516,6 +518,7 @@ class AppModel(val context: Context) {
         val visibleHostsInitialized: Boolean,
         val planHosts: List<WidgetPlanHostInput>,
         val planDisplayMode: String,
+        val forcePlanWidgetRefresh: Boolean = false,
     )
 
     private val widgetSyncLock = Any()
@@ -524,8 +527,10 @@ class AppModel(val context: Context) {
 
     init {
         YuyuStrings.currentLocale = _state.value.language
+        lastEffectiveLanguageKey = resolveEffectiveLanguageKey(_state.value.language, Locale.getDefault())
         SiteIconRegistry.attach(siteIcons)
         AccountAvatarRegistry.attach(accountAvatars)
+        BotAvatarRegistry.attach(context.cacheDir)
         // 启动阶段异步预热会话草稿到内存，避免点击会话转场首帧在主线程同步读盘
         drafts.warmUpAsync()
         crashReports.install()
@@ -766,6 +771,10 @@ class AppModel(val context: Context) {
             account.status.collect { status ->
                 val signedIn = status is AccountStatus.SignedIn
                 val newAccountId = (status as? AccountStatus.SignedIn)?.account?.profile?.id
+                val clearBotAvatars = shouldClearBotAvatarsOnAccountChange(
+                    previousAccountId = lastAccountId,
+                    nextStatus = status,
+                )
                 externalPairing.invalidateSession()
                 if (signedIn && _state.value.localMode) {
                     prefs.edit().putBoolean("localMode", false).apply()
@@ -779,7 +788,7 @@ class AppModel(val context: Context) {
                 // dials never observe active == false on cold start or sign-in.
                 applyRegionsActive()
                 initialRegionsReady.complete(Unit)
-                rebuildVisibleHosts()
+                rebuildVisibleHosts(clearBotAvatars = clearBotAvatars)
                 // Disconnect remaining channels from official Kettu relays on sign-out while
                 // leaving direct LAN and owner-hosted relay sessions intact.
                 if (!signedIn) {
@@ -792,15 +801,20 @@ class AppModel(val context: Context) {
                 if (signedIn) {
                     scope.launch { account.syncClientMetadata() }
                 }
-                lastAccountId = newAccountId
+                if (status !is AccountStatus.SigningIn) {
+                    lastAccountId = newAccountId
+                }
             }
         }
         scope.launch {
             account.status
-                .map { (it as? AccountStatus.SignedIn)?.account?.profile?.avatarUrl }
+                .map { status ->
+                    val profile = (status as? AccountStatus.SignedIn)?.account?.profile
+                    profile?.id to profile?.avatarUrl
+                }
                 .distinctUntilChanged()
-                .collectLatest { avatarUrl ->
-                    AccountAvatarRegistry.syncForUrl(avatarUrl)
+                .collectLatest { (accountId, avatarUrl) ->
+                    AccountAvatarRegistry.syncForAccount(accountId = accountId, rawUrl = avatarUrl)
                 }
         }
         scope.launch {
@@ -834,7 +848,10 @@ class AppModel(val context: Context) {
         }
     }
 
-    private fun rebuildVisibleHosts(removedHostIds: Collection<String> = emptyList()) {
+    private fun rebuildVisibleHosts(
+        removedHostIds: Collection<String> = emptyList(),
+        clearBotAvatars: Boolean = false,
+    ) {
         val currentAccountId = (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id
         val groups = knownHostStore.accountGroups(currentAccountId)
         val desiredIds = groups.current.map { it.id }.toSet()
@@ -846,6 +863,10 @@ class AppModel(val context: Context) {
             clearLiveUpdateStateForHost(id)
             taskScreenState.clearInMemoryForHost(id)
             hostModels.remove(id)?.stop()
+            BotAvatarRegistry.evictHost(id)
+        }
+        if (clearBotAvatars) {
+            BotAvatarRegistry.clear()
         }
 
         // Freshly paired channels are already installed by pairComputer.
@@ -1381,12 +1402,16 @@ class AppModel(val context: Context) {
         _state.update { it.copy(showTabBarLabels = show) }
     }
 
-    /** 切换语言（跟随系统 / English / 简体中文）；仅在生效展示语言真正变化时触发全量重组与系统刷新。 */
+    /** Switches the display language without restarting the Activity and refreshes dependent surfaces. */
     fun setLanguage(localeCode: String) {
         val previousLocale = _state.value.language
         if (previousLocale == localeCode && YuyuStrings.currentLocale == localeCode) return
-        val displayChanged = effectiveLanguageChanged(previousLocale, localeCode)
+        val systemLocale = Locale.getDefault()
+        val nextKey = resolveEffectiveLanguageKey(localeCode, systemLocale)
+        val displayChanged = nextKey != lastEffectiveLanguageKey ||
+            effectiveLanguageChanged(previousLocale, localeCode, systemLocale)
         YuyuStrings.currentLocale = localeCode
+        lastEffectiveLanguageKey = nextKey
         prefs.edit().putString("language", localeCode).apply()
         _state.update {
             it.copy(
@@ -1395,8 +1420,25 @@ class AppModel(val context: Context) {
             )
         }
         if (displayChanged) {
-            notifications.ensureChannels()
-            syncWidgetsAndLiveNotifications()
+            onEffectiveLanguageChanged()
+        }
+    }
+
+    /** Refreshes localized UI, notification channels, widgets, and account copy when system locale changes. */
+    fun onSystemLocaleChanged(systemLocale: Locale = Locale.getDefault()) {
+        val pref = _state.value.language
+        val nextKey = resolveEffectiveLanguageKey(pref, systemLocale)
+        if (!shouldRefreshOnSystemLocaleChange(pref, lastEffectiveLanguageKey, systemLocale)) return
+        lastEffectiveLanguageKey = nextKey
+        _state.update { it.copy(languageVersion = it.languageVersion + 1) }
+        onEffectiveLanguageChanged()
+    }
+
+    private fun onEffectiveLanguageChanged() {
+        notifications.ensureChannels()
+        syncWidgetsAndLiveNotifications(forcePlanWidgetRefresh = true)
+        if (account.status.value is AccountStatus.SignedIn) {
+            scope.launch { runCatching { account.check() } }
         }
     }
 
@@ -1424,7 +1466,7 @@ class AppModel(val context: Context) {
         }
         prefs.edit().putString(PlanLimitDisplayMode.STORAGE_KEY, mode.rawValue).apply()
         _state.update { it.copy(planLimitDisplayMode = mode) }
-        syncWidgetsAndLiveNotifications()
+        syncWidgetsAndLiveNotifications(forcePlanWidgetRefresh = true)
     }
 
     /** Persists device-local Return-key send behavior for message composers. */
@@ -1993,6 +2035,7 @@ class AppModel(val context: Context) {
         keepAliveGraceTimerJob?.cancel()
         keepAliveGraceTimerJob = null
         foregroundState.onActivityStarted()
+        onSystemLocaleChanged()
         YuyuKeepAliveService.stop(context)
         syncWidgetsAndLiveNotifications()
     }
@@ -2454,6 +2497,7 @@ class AppModel(val context: Context) {
         knownHostStore.remove(hostId)
         deviceCache.remove(hostId)
         drafts.remove(hostId)
+        BotAvatarRegistry.evictHost(hostId)
         val remainingPinnedBots = botPrefsStore.removeHost(hostId)
         taskScreenState.removeHost(hostId)
         val curState = _state.value
@@ -2503,6 +2547,16 @@ class AppModel(val context: Context) {
         hostModels.values.forEach { it.onEnterForeground(forceRefresh = shouldReconcileLive) }
         syncWidgetsAndLiveNotifications()
         if (account.status.value is AccountStatus.SignedIn) {
+            scope.launch {
+                val current = account.status.value as? AccountStatus.SignedIn
+                val currentUrl = current?.account?.profile?.avatarUrl
+                if (!currentUrl.isNullOrBlank()) {
+                    AccountAvatarRegistry.load(
+                        rawUrl = currentUrl,
+                        accountId = current.account.profile.id,
+                    )
+                }
+            }
             scope.launch {
                 account.check()
                 refreshAccountAvatar(force = false, resetRetry = true)
@@ -2556,7 +2610,10 @@ class AppModel(val context: Context) {
     }
 
     /** Synchronizes Android Live Updates, on-demand keep-alive service, and Glance widgets. */
-    fun syncWidgetsAndLiveNotifications(allowKeepAliveStart: Boolean = false) {
+    fun syncWidgetsAndLiveNotifications(
+        allowKeepAliveStart: Boolean = false,
+        forcePlanWidgetRefresh: Boolean = false,
+    ) {
         val nowMs = System.currentTimeMillis()
         val allHosts = hostModels.values.toList()
         val appInForeground = foregroundState.isInForeground()
@@ -2932,6 +2989,7 @@ class AppModel(val context: Context) {
                 visibleHostsInitialized = visibleHostsInitialized,
                 planHosts = planHostInputs,
                 planDisplayMode = planDisplayMode,
+                forcePlanWidgetRefresh = forcePlanWidgetRefresh,
             ),
         )
     }
@@ -2939,7 +2997,12 @@ class AppModel(val context: Context) {
     /** Serializes widget snapshot writes on IO with latest-wins conflation so rapid syncs cannot reorder. */
     private fun enqueueWidgetSync(pending: PendingWidgetSync) {
         synchronized(widgetSyncLock) {
-            pendingWidgetSync = pending
+            val preserveForceRefresh = pendingWidgetSync?.forcePlanWidgetRefresh == true
+            pendingWidgetSync = if (preserveForceRefresh && !pending.forcePlanWidgetRefresh) {
+                pending.copy(forcePlanWidgetRefresh = true)
+            } else {
+                pending
+            }
             if (widgetSyncJob?.isActive == true) return
             widgetSyncJob = scope.launch(Dispatchers.IO) {
                 try {
@@ -2958,6 +3021,7 @@ class AppModel(val context: Context) {
                             visibleHostsInitialized = next.visibleHostsInitialized,
                             planHosts = next.planHosts,
                             planDisplayMode = next.planDisplayMode,
+                            forcePlanWidgetRefresh = next.forcePlanWidgetRefresh,
                         )
                     }
                 } finally {
@@ -3148,6 +3212,8 @@ class AppModel(val context: Context) {
             "favicons" -> {
                 File(context.cacheDir, "image_cache").deleteRecursively()
                 File(context.cacheDir, "favicons").deleteRecursively()
+                File(context.cacheDir, BotAvatarRegistry.CACHE_DIR).deleteRecursively()
+                BotAvatarRegistry.clear()
                 scope.launch { SiteIconRegistry.clear() }
             }
         }
@@ -3157,7 +3223,8 @@ class AppModel(val context: Context) {
     fun cacheSizeBytes(kind: String): Long {
         if (kind == "favicons") {
             return directoryBytes(File(context.cacheDir, "image_cache")) +
-                directoryBytes(File(context.cacheDir, "favicons"))
+                directoryBytes(File(context.cacheDir, "favicons")) +
+                directoryBytes(File(context.cacheDir, BotAvatarRegistry.CACHE_DIR))
         }
         val target = when (kind) {
             "sessions" -> File(context.cacheDir, "kettu_device_cache")
@@ -3349,6 +3416,20 @@ internal fun ExternalNavRoute.toAppRoute(
     ExternalNavRoute.Other -> AppRoute.Overview
 }
 
+/** Returns the active in-app display Locale matching [YuyuStrings.isChinese]. */
+fun YuyuStrings.activeLocale(): Locale =
+    if (isChinese()) Locale.SIMPLIFIED_CHINESE else Locale.US
+
+/** Returns whether a system locale configuration update changes the active UI language. */
+internal fun shouldRefreshOnSystemLocaleChange(
+    languagePreference: String,
+    previousEffectiveKey: String,
+    newSystemLocale: Locale,
+): Boolean {
+    if (languagePreference != "system") return false
+    return resolveEffectiveLanguageKey("system", newSystemLocale) != previousEffectiveKey
+}
+
 /** 判断切换语言偏好后，界面实际生效的展示语言或区域标签是否发生变化。 */
 internal fun effectiveLanguageChanged(
     previousLocale: String,
@@ -3358,7 +3439,7 @@ internal fun effectiveLanguageChanged(
     resolveEffectiveLanguageKey(nextLocale, systemLocale)
 
 /** 将语言偏好归一化为实际生效的展示语言键，避免中文系统下 system 与 zh-CN 互相误判为语言切换。 */
-private fun resolveEffectiveLanguageKey(
+internal fun resolveEffectiveLanguageKey(
     localeCode: String,
     systemLocale: Locale,
 ): String = when (localeCode) {
@@ -3494,4 +3575,19 @@ internal class AppForegroundState(
         leavingForeground = true
         hasForegroundActivity = false
     }
+}
+
+/**
+ * Returns true when an account status transition should clear [BotAvatarRegistry] memory and disk
+ * caches (sign-out or switching to another account, while preserving disk caches across cold
+ * starts under the same account and across cancelled OAuth attempts).
+ */
+internal fun shouldClearBotAvatarsOnAccountChange(
+    previousAccountId: String?,
+    nextStatus: AccountStatus,
+): Boolean {
+    if (nextStatus is AccountStatus.SigningIn) return false
+    val nextAccountId = (nextStatus as? AccountStatus.SignedIn)?.account?.profile?.id
+    if (previousAccountId != nextAccountId) return true
+    return nextStatus is AccountStatus.SignedOut && nextStatus.reason != null
 }

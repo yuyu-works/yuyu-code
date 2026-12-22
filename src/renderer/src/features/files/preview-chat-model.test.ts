@@ -236,4 +236,78 @@ describe('extractRecentChatItems turn failure heading localization', () => {
       ),
     ).toEqual([chinese, 'Custom provider heading'])
   })
+
+  it('re-localizes structured error and warning notices (title and description) on language switch', () => {
+    const providerFail: ThreadEntry = {
+      kind: 'notice',
+      id: 'e:pf',
+      severity: 'error',
+      cause: 'turn_failed',
+      title: 'Relay is out of balance',
+      description: 'Top up, then choose Retry.\nhttps://example.com/topup\nHTTP 402 · low credit',
+      after: null,
+      noticeCopy: {
+        kind: 'provider_failure',
+        failure: 'balance',
+        provider: 'Relay',
+        model: 'gpt-6.2',
+        link: 'https://example.com/topup',
+        detail: 'HTTP 402 · low credit',
+      },
+    }
+    const stopped: ThreadEntry = {
+      kind: 'notice',
+      id: 'e:stop',
+      severity: 'error',
+      cause: 'agent_stopped',
+      title: 'Codex exited before finishing this turn',
+      description: 'Stopped by signal SIGKILL.',
+      after: null,
+      noticeCopy: {
+        kind: 'agent_stopped',
+        agent: 'Codex',
+        exit: { kind: 'signal', signal: 'SIGKILL' },
+      },
+    }
+    const snapshot = [structuredClone(providerFail), structuredClone(stopped)]
+    const state = thread([providerFail, stopped])
+
+    applyLanguage('zh-CN')
+    expect(extractRecentChatItems(state)).toEqual([
+      {
+        kind: 'notice',
+        id: 'e:pf',
+        severity: 'error',
+        title: 'Relay 余额不足',
+        description: '充值后点「重试」。\nhttps://example.com/topup\nHTTP 402 · low credit',
+      },
+      {
+        kind: 'notice',
+        id: 'e:stop',
+        severity: 'error',
+        title: 'Codex 在本轮对话完成前退出了',
+        description: '进程被 SIGKILL 信号终止。',
+      },
+    ])
+
+    applyLanguage('en')
+    expect(extractRecentChatItems(state)).toEqual([
+      {
+        kind: 'notice',
+        id: 'e:pf',
+        severity: 'error',
+        title: 'Relay is out of balance',
+        description: 'Top up, then choose Retry.\nhttps://example.com/topup\nHTTP 402 · low credit',
+      },
+      {
+        kind: 'notice',
+        id: 'e:stop',
+        severity: 'error',
+        title: 'Codex exited before finishing this turn',
+        description: 'Stopped by signal SIGKILL.',
+      },
+    ])
+
+    expect([providerFail, stopped]).toEqual(snapshot)
+  })
 })

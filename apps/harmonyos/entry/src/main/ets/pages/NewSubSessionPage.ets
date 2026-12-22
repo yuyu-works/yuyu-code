@@ -189,7 +189,7 @@ export struct NewSubSessionPage {
     try {
       const id = await this.store.createSubSession(this.parentId, this.agentId(), startValues(this.config(), this.picks),
         this.prompt, this.draft.records(), this.providerArgForStart());
-      this.draft.take();
+      this.draft.releaseTiles(this.draft.take());
       if (this.visible) this.onCreated(id);
     } catch (error) {
       this.failure = (error as Error).message || this.strings.nsStartFailed;

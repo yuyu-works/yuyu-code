@@ -271,6 +271,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'sessions.runCommand': AGENT_MS,
   'sessions.runProjectScript': AGENT_MS,
   'sessions.unqueue': HOST_MS,
+  'sessions.moveQueued': HOST_MS,
   'sessions.restoreUnqueued': HOST_MS,
   'sessions.discardUnqueued': HOST_MS,
   'sessions.steer': AGENT_MS,
@@ -314,6 +315,8 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'bots.delete': AGENT_MS,
   'bots.export': AGENT_MS,
   'bots.setPaused': HOST_MS,
+  'bots.setPersonal': HOST_MS,
+  'bots.reassign': AGENT_MS,
   'bots.sendMain': AGENT_MS,
   'bots.resetMain': HOST_MS,
   'bots.newChat': HOST_MS,
@@ -670,6 +673,17 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   // A download, which takes as long as the network does.
   'protocolBridge.ensure': NONE,
   'sessions.setProvider': AGENT_MS,
+  'teamIsolation.checkSupport': HOST_MS,
+  'teamIsolation.previewManifest': AGENT_MS,
+  'teamIsolation.startRun': AGENT_MS,
+  'teamIsolation.sendPrompt': AGENT_MS,
+  'teamIsolation.getRun': HOST_MS,
+  'teamIsolation.listRuns': HOST_MS,
+  'teamIsolation.answerToolConfirmation': HOST_MS,
+  'teamIsolation.emergencyStop': AGENT_MS,
+  'teamIsolation.revoke': AGENT_MS,
+  'teamIsolation.inspectWorktree': HOST_MS,
+  'teamIsolation.cleanupWorktree': AGENT_MS,
 }
 
 /** How long to wait for `method`'s answer; null to wait as long as it takes. */

@@ -22,6 +22,8 @@ export const RELAY_URL = YUYU_RELAY;
 export const RELAY_STAGGER_MS = 2000;
 /** How long a priority tier waits on silence before advancing to the next tier. */
 export const PRIORITY_TIER_STAGGER_MS = 1800;
+/** How much later an ordinary sponsor node starts than the others of its tier. */
+export const SPONSOR_START_DELAY_MS = 120;
 /** Anti-flap cooldown before failing back to a recovered higher-priority relay tier. */
 export const FAILBACK_COOLDOWN_MS = 60_000;
 export const SIGN_IN_CONTEXT = 'kettu-relay/1';
@@ -138,6 +140,7 @@ export interface RelayRegion {
   pin?: string;
   bulk?: boolean;
   group?: RelayGroup;
+  operator?: 'sponsor';
 }
 
 export interface RelayInfo {

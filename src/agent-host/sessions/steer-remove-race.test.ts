@@ -45,7 +45,7 @@ afterEach(async () => {
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
 
-async function createRaceHarness(options?: { deferSteer?: boolean }) {
+async function createRaceHarness(options?: { deferSteer?: boolean; steering?: boolean }) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-steer-remove-race-'))
   tempDirs.push(dir)
   const repoDir = path.join(dir, 'repo')
@@ -109,7 +109,7 @@ async function createRaceHarness(options?: { deferSteer?: boolean }) {
   const runtime = {
     init: {
       capabilities: {
-        steering: true,
+        steering: options?.steering ?? true,
         resumeSession: true,
         closeSession: true,
         prompt: { image: false, audio: false, embeddedContext: false },
@@ -131,6 +131,7 @@ async function createRaceHarness(options?: { deferSteer?: boolean }) {
     blob: null,
   })
 
+  const file = sessionsFile(dir, () => {})
   const sessions = new SessionManager({
     platform: 'darwin',
     agents: {
@@ -143,7 +144,7 @@ async function createRaceHarness(options?: { deferSteer?: boolean }) {
       restoreConfig: (_agentId: string, config: unknown[]) => config,
       status: () => ({
         capabilities: {
-          steering: true,
+          steering: options?.steering ?? true,
           prompt: { image: false, audio: false, embeddedContext: false },
         },
         signIn: 'signed-in',
@@ -173,7 +174,7 @@ async function createRaceHarness(options?: { deferSteer?: boolean }) {
         releasedAttachments.push([...ids])
       },
     } as never,
-    file: sessionsFile(dir, () => {}),
+    file,
     returned: returnedFile(dir, () => {}),
     portOpen: () => true,
     threads: null,
@@ -203,6 +204,46 @@ async function createRaceHarness(options?: { deferSteer?: boolean }) {
     steers,
     cancels,
     releasedAttachments,
+    async enqueue(text: string) {
+      const result = await sessions.queue(created.id, [{ type: 'text', text }], 'win-1')
+      return result.itemId!
+    },
+    async holdMove(itemId: string, beforeItemId: string | null) {
+      const write = deferred<boolean>()
+      const flush = vi.spyOn(file, 'flushWritten').mockReturnValueOnce(write.promise)
+      const move = sessions.moveQueued(created.id, itemId, beforeItemId)
+      await vi.waitFor(() => expect(flush).toHaveBeenCalled())
+      return { move, write }
+    },
+    async finishBeforeWrite(stopReason: StopReason) {
+      prompts[0]!.done.resolve({ stopReason, tokens: null, models: [] })
+      await vi.waitFor(async () => {
+        expect((await sessions.snapshot(created.id)).session.status).toBe('ready')
+      })
+      expect(prompts).toHaveLength(1)
+    },
+    async dispatched() {
+      await vi.waitFor(() => expect(prompts).toHaveLength(2))
+      const { queue } = (await sessions.snapshot(created.id)).session
+      return { sent: prompts[1]!.text, remaining: queue.map((item) => item.id) }
+    },
+    async savedOrder() {
+      await sessions.flush()
+      const saved = await sessionsFile(dir, () => {}).load()
+      return saved.sessions.find((s) => s.id === created.id)?.queue?.map((item) => item.id)
+    },
+    async drain(count: number) {
+      for (let i = 1; i <= count; i++) {
+        await vi.waitFor(() => expect(prompts).toHaveLength(i + 1))
+        prompts[i]!.done.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+      }
+      await vi.waitFor(async () => {
+        const { session } = await sessions.snapshot(created.id)
+        expect(session.status).toBe('ready')
+        expect(session.queue).toHaveLength(0)
+      })
+      return prompts.slice(1).map((prompt) => prompt.text)
+    },
     pauseAttachment(id: string) {
       const gate = deferred<Buffer>()
       bytesGates.set(id, gate)
@@ -213,6 +254,259 @@ async function createRaceHarness(options?: { deferSteer?: boolean }) {
     },
   }
 }
+
+describe('moveQueued during dispatch', () => {
+  it.each([
+    { moveA: true, heldBefore: false, cancel: false, ok: false },
+    { moveA: false, heldBefore: false, cancel: false, ok: false },
+    { moveA: false, heldBefore: true, cancel: false, ok: false },
+    { moveA: true, heldBefore: false, cancel: true, ok: false },
+    { moveA: true, heldBefore: false, cancel: false, ok: true },
+  ])(
+    'drains in committed order after Undo (move A: $moveA, held before: $heldBefore, cancel: $cancel, write: $ok)',
+    async ({ moveA, heldBefore, cancel, ok }) => {
+      const h = await createRaceHarness({ steering: false })
+      const { sessions, sessionId, enqueue } = h
+      const a = await enqueue('A')
+      const b = await enqueue('B')
+      const c = await enqueue('C')
+      if (heldBefore) await sessions.unqueue(sessionId, a, true)
+      const { move, write } = moveA ? await h.holdMove(a, null) : await h.holdMove(c, b)
+      if (heldBefore) {
+        expect(await sessions.restoreUnqueued(sessionId, a)).toEqual({ restored: true })
+      } else {
+        await sessions.unqueue(sessionId, a, true)
+      }
+      if (cancel) await h.finishBeforeWrite('cancelled')
+      write.resolve(ok)
+      expect(await move).toEqual({ moved: ok })
+      if (!heldBefore) {
+        const { session } = await sessions.snapshot(sessionId)
+        expect(session.queue.map((item) => item.id)).toEqual([b, c])
+        expect(await h.savedOrder()).toEqual([b, c])
+        expect(await sessions.restoreUnqueued(sessionId, a)).toEqual({ restored: true })
+      }
+      expect(await h.savedOrder()).toEqual(ok ? [b, c, a] : [a, b, c])
+      if (cancel) await sessions.resumeQueue(sessionId)
+      else h.finishOpening()
+      expect(await h.drain(3)).toEqual(ok ? ['B', 'C', 'A'] : ['A', 'B', 'C'])
+    },
+  )
+
+  it('reconciles a different Undo slot and a new arrival on rollback', async () => {
+    const h = await createRaceHarness({ steering: false })
+    const { sessions, sessionId, enqueue } = h
+    const a = await enqueue('A')
+    const b = await enqueue('B')
+    const c = await enqueue('C')
+    await sessions.unqueue(sessionId, a, true)
+    const { move, write } = await h.holdMove(c, b)
+    expect(await sessions.restoreUnqueued(sessionId, a)).toEqual({ restored: true })
+    await sessions.unqueue(sessionId, b, true)
+    const d = await enqueue('D')
+    write.resolve(false)
+    expect(await move).toEqual({ moved: false })
+    expect(await h.savedOrder()).toEqual([a, c, d])
+    expect(await sessions.restoreUnqueued(sessionId, b)).toEqual({ restored: true })
+    expect(await h.savedOrder()).toEqual([a, b, c, d])
+    h.finishOpening()
+    expect(await h.drain(4)).toEqual(['A', 'B', 'C', 'D'])
+  })
+
+  it.each([null, true, false])(
+    'keeps Resume through a late cancellation (write: %s)',
+    async (ok) => {
+      const h = await createRaceHarness({ steering: false })
+      const { sessions, sessionId, enqueue } = h
+      const a = await enqueue('A')
+      const b = await enqueue('B')
+      const c = ok === null ? null : await enqueue('C')
+      await sessions.sendNow(sessionId, a)
+      const pending = c ? await h.holdMove(c, b) : null
+      await sessions.unqueue(sessionId, a)
+      expect((await sessions.snapshot(sessionId)).session.queuePaused).toBe(true)
+      await sessions.resumeQueue(sessionId)
+      expect(h.prompts).toHaveLength(1)
+      if (pending && ok !== null) {
+        await h.finishBeforeWrite('cancelled')
+        pending.write.resolve(ok)
+        expect(await pending.move).toEqual({ moved: ok })
+      } else {
+        h.finishOpening('cancelled')
+      }
+      const expected = ok === null ? ['B'] : ok ? ['C', 'B'] : ['B', 'C']
+      expect(await h.drain(expected.length)).toEqual(expected)
+    },
+  )
+
+  it('honors a later withdrawal after repeated Resume on the same turn', async () => {
+    const h = await createRaceHarness({ steering: false })
+    const { sessions, sessionId, enqueue } = h
+    const a = await enqueue('A')
+    const b = await enqueue('B')
+    const c = await enqueue('C')
+    await sessions.sendNow(sessionId, a)
+    await sessions.unqueue(sessionId, a)
+    await sessions.resumeQueue(sessionId)
+    await sessions.resumeQueue(sessionId)
+    await sessions.sendNow(sessionId, b)
+    await sessions.unqueue(sessionId, b)
+    h.finishOpening('cancelled')
+    await vi.waitFor(async () => {
+      const { session } = await sessions.snapshot(sessionId)
+      expect([session.status, session.queuePaused]).toEqual(['ready', true])
+    })
+    expect(h.prompts).toHaveLength(1)
+    expect(await h.savedOrder()).toEqual([c])
+    await sessions.resumeQueue(sessionId)
+    expect(await h.drain(1)).toEqual(['C'])
+  })
+
+  it.each([true, false])('protects the sendNow selection (steering: %s)', async (steering) => {
+    const h = await createRaceHarness({ deferSteer: true, steering })
+    const { sessions, sessionId, enqueue } = h
+    const other = steering ? await enqueue('other') : null
+    const selected = await enqueue('selected')
+    const a = await enqueue('a')
+    const b = await enqueue('b')
+    const sending = sessions.sendNow(sessionId, selected)
+    await vi.waitFor(() => expect(steering ? h.steers : h.cancels).toHaveLength(1))
+
+    expect(await sessions.moveQueued(sessionId, selected, null)).toEqual({ moved: false })
+    expect(await sessions.moveQueued(sessionId, b, selected)).toEqual({ moved: false })
+    expect(await sessions.moveQueued(sessionId, b, a)).toEqual({ moved: true })
+    if (steering) h.steers[0]!.done!.resolve('injected')
+    else h.finishOpening('cancelled')
+    await sending
+    await vi.waitFor(() => {
+      expect(steering ? h.steers[0]?.text : h.prompts[1]?.text).toBe('selected')
+    })
+    const { queue } = (await sessions.snapshot(sessionId)).session
+    expect(queue.map((item) => item.id)).toEqual(other ? [other, b, a] : [b, a])
+  })
+
+  it.each([true, false])('reserves Send now through a deferred drain (write: %s)', async (ok) => {
+    const h = await createRaceHarness({ steering: false })
+    const { sessions, sessionId, enqueue } = h
+    const a = await enqueue('A')
+    const b = await enqueue('B')
+    const c = await enqueue('C')
+    await sessions.sendNow(sessionId, a)
+    const { move, write } = await h.holdMove(c, b)
+    const second = sessions.moveQueued(sessionId, a, null)
+    // Let the second move reach the write barrier before turn cleanup schedules the drain.
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    await h.finishBeforeWrite('cancelled')
+    write.resolve(ok)
+    expect(await move).toEqual({ moved: ok })
+    const result = await second
+    expect({ ...result, ...(await h.dispatched()) }).toEqual({
+      moved: false,
+      sent: 'A',
+      remaining: ok ? [c, b] : [b, c],
+    })
+  })
+
+  describe.each(['end_turn', 'cancelled'] as const)('withdraw Send now (%s)', (stopReason) => {
+    it('waits for Resume without any reorder request', async () => {
+      const h = await createRaceHarness({ steering: false })
+      const { sessions, sessionId, enqueue } = h
+      const a = await enqueue('A')
+      const b = await enqueue('B')
+      await sessions.sendNow(sessionId, a)
+      await sessions.unqueue(sessionId, a)
+      h.finishOpening(stopReason)
+      await vi.waitFor(async () => {
+        const { session } = await sessions.snapshot(sessionId)
+        expect([session.status, session.queuePaused]).toEqual(['ready', true])
+      })
+      expect(h.prompts).toHaveLength(1)
+      expect((await sessions.snapshot(sessionId)).session.queue.map((item) => item.id)).toEqual([b])
+
+      await sessions.resumeQueue(sessionId)
+      expect(await h.dispatched()).toEqual({ sent: 'B', remaining: [] })
+      expect((await sessions.snapshot(sessionId)).session.queuePaused).toBe(false)
+    })
+
+    it.each([
+      { when: 'before', ok: true },
+      { when: 'before', ok: false },
+      { when: 'after', ok: true },
+      { when: 'after', ok: false },
+    ])('waits for Resume when withdrawn $when turn cleanup (write: $ok)', async ({ when, ok }) => {
+      const h = await createRaceHarness({ steering: false })
+      const { sessions, sessionId, enqueue } = h
+      const a = await enqueue('A')
+      const b = await enqueue('B')
+      const c = await enqueue('C')
+      await sessions.sendNow(sessionId, a)
+      const { move, write } = await h.holdMove(c, b)
+      if (when === 'before') await sessions.unqueue(sessionId, a)
+      await h.finishBeforeWrite(stopReason)
+      if (when === 'after') await sessions.unqueue(sessionId, a)
+      write.resolve(ok)
+      expect(await move).toEqual({ moved: ok })
+      const { session } = await sessions.snapshot(sessionId)
+      expect(session.queuePaused).toBe(true)
+      expect(session.queue.map((item) => item.id)).toEqual(ok ? [c, b] : [b, c])
+      expect(h.prompts).toHaveLength(1)
+
+      await sessions.resumeQueue(sessionId)
+      expect(await h.dispatched()).toEqual({ sent: ok ? 'C' : 'B', remaining: ok ? [b] : [c] })
+      expect((await sessions.snapshot(sessionId)).session.queuePaused).toBe(false)
+    })
+  })
+
+  it('honors Resume after withdrawal while a move is still being written', async () => {
+    const h = await createRaceHarness({ steering: false })
+    const { sessions, sessionId, enqueue } = h
+    const a = await enqueue('A')
+    const b = await enqueue('B')
+    const c = await enqueue('C')
+    await sessions.sendNow(sessionId, a)
+    const { move, write } = await h.holdMove(c, b)
+    await h.finishBeforeWrite('end_turn')
+    await sessions.unqueue(sessionId, a)
+    await sessions.resumeQueue(sessionId)
+    expect(h.prompts).toHaveLength(1)
+    write.resolve(true)
+    expect(await move).toEqual({ moved: true })
+    expect((await sessions.snapshot(sessionId)).session.queuePaused).toBe(false)
+    expect(await h.dispatched()).toEqual({ sent: 'C', remaining: [b] })
+  })
+
+  it('rolls back after both neighbors of the moved prompt were withdrawn', async () => {
+    const h = await createRaceHarness({ steering: false })
+    const { sessions, sessionId, enqueue } = h
+    const a = await enqueue('A')
+    const b = await enqueue('B')
+    const c = await enqueue('C')
+    const d = await enqueue('D')
+    const { move, write } = await h.holdMove(b, null)
+    await sessions.unqueue(sessionId, a)
+    await sessions.unqueue(sessionId, c)
+    await h.finishBeforeWrite('end_turn')
+    write.resolve(false)
+    expect(await move).toEqual({ moved: false })
+    expect(await h.dispatched()).toEqual({ sent: 'B', remaining: [d] })
+  })
+
+  it('rolls back after withdrawing and restoring the moved prompt', async () => {
+    const h = await createRaceHarness({ steering: false })
+    const { sessions, sessionId, enqueue } = h
+    const a = await enqueue('A')
+    const b = await enqueue('B')
+    const c = await enqueue('C')
+    const d = await enqueue('D')
+    const { move, write } = await h.holdMove(a, null)
+    await sessions.unqueue(sessionId, a, true)
+    expect(await sessions.restoreUnqueued(sessionId, a)).toEqual({ restored: true })
+    await h.finishBeforeWrite('end_turn')
+    write.resolve(false)
+    expect(await move).toEqual({ moved: false })
+    expect(await h.dispatched()).toEqual({ sent: 'A', remaining: [b, c, d] })
+  })
+})
 
 describe('SessionManager queued steer vs removal commit point (#5963)', () => {
   it('aborts steering when the queued item is removed with holdForUndo while attachments are resolving', async () => {

@@ -70,8 +70,21 @@ function strArray(v: unknown): string[] {
   return out;
 }
 
+export const PRESET_PICKER_CATEGORIES: ProviderCategory[] = ['builtin', 'aggregator', 'local'];
+
+export function filterPresetsByCategory(
+  presets: ProviderPreset[],
+  category: ProviderCategory,
+): ProviderPreset[] {
+  const out: ProviderPreset[] = [];
+  for (let i = 0; i < presets.length; i++) {
+    if (presets[i].category === category) out.push(presets[i]);
+  }
+  return out;
+}
+
 function parseCategory(raw: unknown): ProviderCategory {
-  const s = str(raw).toLowerCase();
+  const s = str(raw).trim().toLowerCase();
   if (s === 'aggregator' || s === 'gateway' || s === 'proxy') return 'aggregator';
   if (s === 'local' || s === 'self-hosted' || s === 'ollama') return 'local';
   if (s === 'custom') return 'custom';
@@ -240,7 +253,7 @@ export function parseHostModelProvider(raw: unknown): HostModelProvider | undefi
     id,
     name: str(o.name) || id,
     presetId: optStr(o.presetId) ?? optStr(o.preset),
-    category: parseCategory(o.category ?? o.kind),
+    category: parseCategory(o.category ?? (o.isLocal === true ? 'local' : o.kind)),
     enabled: bool(o.enabled, true),
     hasKey: bool(o.hasKey, bool(o.apiKeySet, false)),
     keyHint: optStr(o.keyHint) ?? optStr(o.apiKeyHint) ?? optStr(o.maskedKey),
@@ -274,7 +287,7 @@ export function parseProviderPreset(raw: unknown): ProviderPreset | undefined {
   return {
     id,
     name: str(o.name) || id,
-    category: parseCategory(o.category),
+    category: parseCategory(o.category ?? (o.isLocal === true ? 'local' : o.catalogGroup)),
     website: optStr(o.website),
     apiKeyUrl: optStr(o.apiKeyUrl),
     description: optStr(o.description),

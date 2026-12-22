@@ -3,8 +3,8 @@ import SwiftUI
 import UIKit
 import YuyuKit
 
-/// Twelve built-in characters in a set (geometric monsters, which can wear an outfit, or plush
-/// blobs), monograms and uploaded photos.
+/// Twelve built-in characters in a set (geometric monsters or plush blobs), monograms and uploaded
+/// photos.
 struct BotAvatarPickerSheet: View {
   enum Mode: String, CaseIterable {
     case animal
@@ -28,6 +28,9 @@ struct BotAvatarPickerSheet: View {
   let onPicked: (BotAvatar) -> Void
 
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.scenePhase) private var scenePhase
+  @State private var previewPokeToken = 0
   @State private var mode: Mode
   @State private var preset: BotAvatarPreset
   @State private var palette: BotAvatarPalette
@@ -94,6 +97,32 @@ struct BotAvatarPickerSheet: View {
     }
   }
 
+  private var canPokePreview: Bool {
+    guard mode == .animal else { return false }
+    return BotAvatarMotionPolicy(
+      size: 84,
+      surface: .hero,
+      interactive: true,
+      reduceMotion: reduceMotion,
+      isVisible: true,
+      isAppActive: scenePhase == .active
+    ).allowsInteraction
+  }
+
+  private var previewAccessibilityLabel: String {
+    switch mode {
+    case .animal:
+      return "\(preset.displayLabel(in: shown.drawnSet)), \(palette.displayLabel)"
+    case .monogram:
+      let letters = monogramText.trimmingCharacters(in: .whitespacesAndNewlines)
+      return "\(letters.isEmpty ? "B" : letters), \(palette.displayLabel)"
+    case .photo:
+      return botName.isEmpty
+        ? String(localized: "Photo", bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
+        : botName
+    }
+  }
+
   var body: some View {
     NavigationStack {
       ScrollView {
@@ -104,7 +133,19 @@ struct BotAvatarPickerSheet: View {
             host: host,
             botId: botId,
             fallbackName: botName,
-            ground: Palette.app
+            ground: Palette.app,
+            surface: .hero,
+            interactive: true,
+            pokeTrigger: previewPokeToken,
+            accessibilityHidden: false
+          )
+          .accessibilityElement(children: .ignore)
+          .accessibilityLabel(Text(verbatim: previewAccessibilityLabel))
+          .accessibilityAddTraits(.isImage)
+          .modifier(
+            BotPokeAccessibilityActionModifier(enabled: canPokePreview) {
+              previewPokeToken &+= 1
+            }
           )
           .padding(.top, 8)
 
@@ -126,7 +167,6 @@ struct BotAvatarPickerSheet: View {
           case .animal:
             setPicker
             animalGrid
-            outfitPicker
           case .monogram:
             monogramEditor
           case .photo:
@@ -192,8 +232,8 @@ struct BotAvatarPickerSheet: View {
   /// What Done saves draws in; an id only a newer app draws shows as a geometric monster.
   private var shown: BotAvatar { .preset(preset: preset, palette: palette, set: set, outfit: outfit) }
 
-  /// Plush blobs wear nothing, so trying them puts the outfit away, and back with the monsters it
-  /// goes on again.
+  /// No outfit is drawn any more, but Done keeps the stored one: plush blobs store none, so trying
+  /// them puts it away, and back with the monsters it is stored again.
   private func choose(_ next: BotAvatarSet) {
     if next == .blob {
       worn = outfit
@@ -230,46 +270,6 @@ struct BotAvatarPickerSheet: View {
       .pickerStyle(.segmented)
       .padding(.horizontal, 16)
     }
-  }
-
-  private var outfitPicker: some View {
-    VStack(spacing: 8) {
-      sectionTitle(BotAvatarOutfit.groupLabelKey)
-      if shown.drawnSet == .geo {
-        ScrollView(.horizontal, showsIndicators: false) {
-          HStack(spacing: 8) {
-            ForEach(BotAvatarOutfit.allCases, id: \.self) { item in
-              outfitChip(item, selected: item == shown.drawnOutfit)
-            }
-          }
-          .padding(.horizontal, 16)
-        }
-      } else {
-        Text(verbatim: lookLabel("bot.avatar.noOutfit"))
-          .font(Typography.scaled(12.5, relativeTo: .caption))
-          .foregroundStyle(Palette.ink3)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.horizontal, 20)
-      }
-    }
-  }
-
-  private func outfitChip(_ item: BotAvatarOutfit, selected: Bool) -> some View {
-    Button {
-      outfit = item.rawValue
-    } label: {
-      Text(verbatim: lookLabel(item.labelKey))
-        .font(Typography.scaled(13, selected ? .semibold : .regular, relativeTo: .footnote))
-        .foregroundStyle(selected ? Palette.primaryInk : Palette.ink2)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(selected ? Palette.controlTint : Palette.card, in: Capsule())
-        .overlay {
-          Capsule().strokeBorder(selected ? Palette.control : Palette.line, lineWidth: selected ? 1.5 : 0.5)
-        }
-    }
-    .buttonStyle(.plain)
-    .accessibilityAddTraits(selected ? .isSelected : [])
   }
 
   private var animalGrid: some View {
@@ -356,7 +356,10 @@ struct BotAvatarPickerSheet: View {
       .padding(.horizontal, 20)
       .photosPicker(isPresented: $photoPickerPresented, selection: $selectedPhotoItem, matching: .images)
 
-      Text("Photos are cropped to a square and stored on \(host?.displayName ?? "the Bot's computer").")
+      let fallbackComputer = String(
+        localized: "the Bot's computer", table: "Yuyu",
+        bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
+      Text("Photos are cropped to a square and stored on \(host?.displayName ?? fallbackComputer).")
         .font(Typography.scaled(12.5, relativeTo: .caption))
         .foregroundStyle(Palette.ink3)
         .multilineTextAlignment(.center)

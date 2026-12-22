@@ -53,6 +53,7 @@ import { preparedFile, PreparedRecords, type PreparedFile } from './prepared'
 import { ProjectHooksAnswers } from './project-hooks'
 import { ProjectMcpAnswers } from './project-mcp'
 import { folderServers, folderSettings } from './project-settings'
+import { providerFailureNotice } from './providers/turn-failure'
 import { Projects } from './projects'
 import { ScratchFolders } from './scratch'
 import { HostError } from './errors'
@@ -17273,6 +17274,16 @@ describe('Antigravity full-access switching under prompts, background work, and 
 
   interface AgyFixtureOptions {
     trae?: Awaited<ReturnType<typeof traeAgent>>
+    extraAgents?: Partial<
+      Record<
+        AgentId,
+        {
+          agentId: AgentId
+          connection: AcpConnection
+          init: Awaited<ReturnType<AcpConnection['initialize']>>
+        }
+      >
+    >
     plugins?: SessionManagerDeps['plugins']
     timings?: Partial<SessionTimings>
     agyStore?: (parentIds: readonly string[]) => Promise<
@@ -17308,6 +17319,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
 
     let sessionMode = 'default'
     let fullAccessProcess = false
+    const fullAccessBySession = new Map<string, boolean>()
     let clientCtx: {
       request: (method: string, params: unknown) => Promise<unknown>
       notify: (method: string, params: unknown) => Promise<void>
@@ -17342,7 +17354,10 @@ describe('Antigravity full-access switching under prompts, background work, and 
     const app = agent({ name: 'agy-3463' })
       .onRequest(methods.agent.initialize, () => ({
         protocolVersion: 1,
-        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {} } },
+        agentCapabilities: {
+          loadSession: true,
+          sessionCapabilities: { resume: {}, close: {}, fork: {} },
+        },
         agentInfo: { name: 'Antigravity ACP Server', version: '1.5.20' },
         authMethods: [],
         _meta: { 'sh.kettu/session-flag': '--dangerously-skip-permissions' },
@@ -17353,7 +17368,19 @@ describe('Antigravity full-access switching under prompts, background work, and 
         const meta = params._meta as Record<string, unknown> | undefined
         fullAccessProcess = meta?.['sh.kettu/session-flag'] === true
         sessionMode = 'default'
-        return { sessionId: `agy-s${++nextSession}`, configOptions: [modeOption()] }
+        const sessionId = `agy-s${++nextSession}`
+        fullAccessBySession.set(sessionId, fullAccessProcess)
+        return { sessionId, configOptions: [modeOption()] }
+      })
+      .onRequest(methods.agent.session.fork, (ctx) => {
+        const params = ctx.params as Record<string, unknown>
+        sent.push({ method: 'fork', params })
+        const meta = params._meta as Record<string, unknown> | undefined
+        fullAccessProcess = meta?.['sh.kettu/session-flag'] === true
+        sessionMode = 'default'
+        const sessionId = `agy-s${++nextSession}`
+        fullAccessBySession.set(sessionId, fullAccessProcess)
+        return { sessionId, configOptions: [modeOption()] }
       })
       .onRequest(methods.agent.session.resume, async (ctx) => {
         const params = ctx.params as Record<string, unknown>
@@ -17367,6 +17394,9 @@ describe('Antigravity full-access switching under prompts, background work, and 
         }
         const meta = params._meta as Record<string, unknown> | undefined
         fullAccessProcess = meta?.['sh.kettu/session-flag'] === true
+        if (typeof params.sessionId === 'string') {
+          fullAccessBySession.set(params.sessionId, fullAccessProcess)
+        }
         sessionMode = 'default'
         return { configOptions: [modeOption()] }
       })
@@ -17429,13 +17459,25 @@ describe('Antigravity full-access switching under prompts, background work, and 
     const init = await connection.initialize('1.0.0')
     const runtime = { agentId: 'antigravity', init, connection }
     const agents = {
-      name: (id: AgentId) => (id === 'trae' ? 'TRAE CLI' : 'Google Antigravity'),
+      name: (id: AgentId) =>
+        id === 'trae'
+          ? 'TRAE CLI'
+          : id === 'codex'
+            ? 'Codex'
+            : id === 'claude-code'
+              ? 'Claude Code'
+              : 'Google Antigravity',
       signedIn: () => {},
       authRequired: () => {},
       offersFullAccess: () => connection.offersFullAccess?.() === true,
-      status: () => ({ capabilities: init.capabilities, limits: [] }),
-      runtime: (id: AgentId) => (id === 'trae' ? opts.trae : runtime),
-      ensureReady: async (id: AgentId) => (id === 'trae' ? opts.trae : runtime),
+      status: (id: AgentId) => ({
+        capabilities: (opts.extraAgents?.[id] ?? (id === 'trae' ? opts.trae : runtime))!.init
+          .capabilities,
+        limits: [],
+      }),
+      runtime: (id: AgentId) => opts.extraAgents?.[id] ?? (id === 'trae' ? opts.trae : runtime),
+      ensureReady: async (id: AgentId) =>
+        opts.extraAgents?.[id] ?? (id === 'trae' ? opts.trae : runtime),
     }
     const { sessions } = manager(
       {},
@@ -17465,7 +17507,8 @@ describe('Antigravity full-access switching under prompts, background work, and 
       acpSessionId: 'agy-s1',
       repo,
       sent,
-      isFullAccessProcess: () => fullAccessProcess,
+      isFullAccessProcess: (acpSessionId?: string | null) =>
+        acpSessionId ? (fullAccessBySession.get(acpSessionId) ?? false) : fullAccessProcess,
       client: () => clientCtx!,
       holdPrompt: () => {
         holdNextPrompt = true
@@ -17495,6 +17538,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
         resolveClose?.()
         while (heldPrompts.length > 0) heldPrompts.shift()?.resolve('cancelled')
         opts.trae?.connection.close()
+        for (const extra of Object.values(opts.extraAgents ?? {})) extra?.connection.close()
         connection.close()
         await sessions.flush()
         db.close()
@@ -17825,15 +17869,85 @@ describe('Antigravity full-access switching under prompts, background work, and 
     }
   })
 
+  async function rankedFakeAgent(agentId: 'codex' | 'claude-code') {
+    const modes =
+      agentId === 'codex'
+        ? [
+            { value: 'agent-read-only', name: 'Read only' },
+            { value: 'agent-auto', name: 'Auto' },
+            { value: 'agent-full-access', name: 'Full access' },
+          ]
+        : [
+            { value: 'default', name: 'Default' },
+            { value: 'acceptEdits', name: 'Accept edits' },
+            { value: 'auto', name: 'Auto' },
+            { value: 'plan', name: 'Plan' },
+            { value: 'bypassPermissions', name: 'Full access' },
+          ]
+    const defaultValue = modes[0]!.value
+    const sessionModes = new Map<string, string>()
+    let next = 0
+    const modeOption = (sessionId: string) => ({
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode' as const,
+      type: 'select' as const,
+      currentValue: sessionModes.get(sessionId) ?? defaultValue,
+      options: modes,
+    })
+    const app = agent({ name: `fake-${agentId}` })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {} } },
+        agentInfo: { name: agentId, version: '1.0.0' },
+        authMethods: [],
+      }))
+      .onRequest(methods.agent.session.new, () => {
+        const sessionId = `${agentId}-s${++next}`
+        sessionModes.set(sessionId, defaultValue)
+        return { sessionId, configOptions: [modeOption(sessionId)] }
+      })
+      .onRequest(methods.agent.session.resume, (ctx) => {
+        const { sessionId } = ctx.params as { sessionId: string }
+        return { configOptions: [modeOption(sessionId)] }
+      })
+      .onRequest(methods.agent.session.load, (ctx) => {
+        const { sessionId } = ctx.params as { sessionId: string }
+        return { configOptions: [modeOption(sessionId)] }
+      })
+      .onRequest(methods.agent.session.setConfigOption, (ctx) => {
+        const { sessionId, configId, value } = ctx.params as {
+          sessionId: string
+          configId: string
+          value: string
+        }
+        if (configId === 'mode') sessionModes.set(sessionId, value)
+        return { configOptions: [modeOption(sessionId)] }
+      })
+      .onRequest(methods.agent.session.close, () => ({}))
+      .onRequest(methods.agent.session.prompt, () => ({ stopReason: 'end_turn' as const }))
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      agentId,
+      name: agentId,
+      traffic: log,
+      account: log,
+      ignored: log,
+      log,
+    })
+    const init = await connection.initialize('1.0.0')
+    return { agentId, connection, init }
+  }
+
   async function checkAgyApproval(
     fx: Awaited<ReturnType<typeof setupAgyFixture>>,
     id: string,
     expected: 'ask' | 'allow',
+    sessions: SessionManager = fx.sessions,
   ) {
     await fx.waitForHeldPrompt()
-    const { session } = await fx.sessions.open(id)
+    const { session } = await sessions.open(id)
     expect(session.config.find((o) => o.id === 'mode')?.value).toBe(AGY_FULL)
-    expect(fx.isFullAccessProcess()).toBe(true)
+    expect(fx.isFullAccessProcess(session.acpSessionId)).toBe(true)
     let answered = false
     const answer = fx
       .client()
@@ -17856,18 +17970,18 @@ describe('Antigravity full-access switching under prompts, background work, and 
         return result
       })
     await vi.waitFor(() =>
-      expect(answered || fx.sessions.summary(id).status === 'awaiting_permission').toBe(true),
+      expect(answered || sessions.summary(id).status === 'awaiting_permission').toBe(true),
     )
-    const card = (await fx.sessions.open(id)).entries.find((e) => e.kind === 'tool' && e.permission)
+    const card = (await sessions.open(id)).entries.find((e) => e.kind === 'tool' && e.permission)
     if (card?.kind === 'tool' && card.permission) {
-      await fx.sessions.respond(id, card.permission.requestId, { optionId: 'deny' })
+      await sessions.respond(id, card.permission.requestId, { optionId: 'deny' })
     }
     expect(await answer).toEqual({
       outcome: { outcome: 'selected', optionId: expected === 'ask' ? 'deny' : 'allow' },
     })
     expect(Boolean(card)).toBe(expected === 'ask')
-    expect(fx.sessions.isSessionFullAccess(id)).toBe(false)
-    expect(fx.sessions.sshSessionMode(id).mode).toBe('ask')
+    expect(sessions.isSessionFullAccess(id)).toBe(false)
+    expect(sessions.sshSessionMode(id).mode).toBe('ask')
     fx.finishPrompt()
   }
 
@@ -18027,6 +18141,377 @@ describe('Antigravity full-access switching under prompts, background work, and 
         })
         await checkTraeWrite(sessions, trae, write, 'ask')
       } finally {
+        await fx.cleanup()
+      }
+    },
+  )
+
+  it.each([
+    'reconnect',
+    'restart',
+    'remote restart',
+    'parent revoked live',
+    'parent revoked before restart',
+    'missing parent',
+    'legacy boolean',
+    'missing grant',
+    'wrong target',
+    'wrong agent',
+    'wrong starter',
+    'stripped starter',
+    'wrong host',
+    'missing remote source',
+    'lower remote tier',
+    'cyclic parent chain',
+  ] as const)('verifies delegated agy Full access on resume (%s)', async (kind) => {
+    const fx = await setupAgyFixture()
+    const { sessions, repo, sessionId } = fx
+    let resumed = sessions
+    try {
+      await sessions.setConfigOption(sessionId, 'mode', AGY_FULL)
+      const remote =
+        kind === 'remote restart' ||
+        kind === 'wrong host' ||
+        kind === 'missing remote source' ||
+        kind === 'lower remote tier'
+      fx.holdPrompt()
+      const id = remote
+        ? (
+            await sessions.create({
+              agentId: 'antigravity',
+              projectPath: repo,
+              device: { id: 'paired', name: 'Desktop' },
+              options: { mode: AGY_FULL },
+              permissionMode: 'full-access',
+              from: { hostId: 'peer', sessionId: 'caller', title: 'Owner' },
+              remoteStartedBy: { hostId: 'peer', sessionId: 'caller', ownerInitiated: true },
+              prompt: [{ type: 'text', text: 'Build' }],
+            })
+          ).id
+        : await sessions.startFromTool(sessionId, {
+            prompt: 'Build',
+            options: {},
+            report: false,
+          })
+      await checkAgyApproval(fx, id, 'allow')
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+
+      if (kind === 'parent revoked live' || kind === 'parent revoked before restart') {
+        await sessions.setConfigOption(sessionId, 'mode', 'default')
+      }
+      if (kind === 'parent revoked live') {
+        fx.holdPrompt()
+        await sessions.prompt(id, [{ type: 'text', text: 'Build again' }])
+        await checkAgyApproval(fx, id, 'ask')
+        return
+      }
+
+      await sessions.close(id)
+      await sessions.flush()
+      if (kind !== 'reconnect') {
+        const restart = manager({}, { agents: fx.agents, threads: fx.threads })
+        const saved = (await index())!
+        const record = saved.sessions.find((item) => item.id === id)!
+        const parentRecord = saved.sessions.find((item) => item.id === sessionId)!
+        if (kind === 'missing parent') {
+          saved.sessions = saved.sessions.filter((item) => item.id !== sessionId)
+        }
+        if (kind === 'legacy boolean') {
+          ;(record as unknown as Record<string, unknown>).ownerDelegatedFullAccess = true
+        }
+        if (kind === 'missing grant') delete record.ownerDelegatedFullAccess
+        if (kind === 'wrong target' && record.ownerDelegatedFullAccess) {
+          record.ownerDelegatedFullAccess.targetId = 'other-session'
+        }
+        if (kind === 'wrong agent' && record.ownerDelegatedFullAccess) {
+          record.ownerDelegatedFullAccess.agentId = 'codex'
+        }
+        if (kind === 'wrong starter') record.startedBy = 'other-starter'
+        if (kind === 'stripped starter') {
+          delete record.startedBy
+          record.parentId = null
+        }
+        if (kind === 'wrong host' && record.remoteStartedBy) {
+          record.remoteStartedBy.hostId = 'other-host'
+        }
+        if (kind === 'missing remote source') delete record.remoteStartedBy
+        if (kind === 'lower remote tier') {
+          record.permissionPolicy = { source: 'explicit', level: 'accept-edits' }
+        }
+        if (kind === 'cyclic parent chain') {
+          parentRecord.startedBy = id
+          parentRecord.ownerDelegatedFullAccess = {
+            targetId: parentRecord.id,
+            agentId: parentRecord.agentId,
+            starterId: id,
+            hostId: null,
+          }
+        }
+        restart.file.save(saved)
+        await restart.file.flush()
+        resumed = restart.sessions
+        await resumed.load()
+      }
+      fx.holdPrompt()
+      await resumed.prompt(id, [{ type: 'text', text: 'Build again' }])
+      const valid = kind === 'reconnect' || kind === 'restart' || kind === 'remote restart'
+      await checkAgyApproval(fx, id, valid ? 'allow' : 'ask', resumed)
+    } finally {
+      await resumed.flush()
+      await fx.cleanup()
+    }
+  })
+
+  it('clears ownerDelegatedFullAccess on handoff and fork', async () => {
+    const codex = await rankedFakeAgent('codex')
+    const fx = await setupAgyFixture({ extraAgents: { codex } })
+    const { sessions, sessionId } = fx
+    try {
+      await sessions.setConfigOption(sessionId, 'mode', AGY_FULL)
+      fx.holdPrompt()
+      const id = await sessions.startFromTool(sessionId, {
+        prompt: 'Build',
+        options: {},
+        report: false,
+      })
+      await checkAgyApproval(fx, id, 'allow')
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+      await sessions.flush()
+      const before = (await index())!.sessions.find((item) => item.id === id)!
+      expect(before.ownerDelegatedFullAccess).toEqual({
+        targetId: id,
+        agentId: 'antigravity',
+        starterId: sessionId,
+        hostId: null,
+      })
+
+      const forked = await sessions.fork(id)
+      await sessions.flush()
+      const forkedRecord = (await index())!.sessions.find((item) => item.id === forked.id)!
+      expect(forkedRecord.ownerDelegatedFullAccess).toBeUndefined()
+      expect(forkedRecord.startedBy).toBeUndefined()
+
+      await sessions.switchAgent({
+        sessionId: id,
+        agentId: 'codex',
+        content: [{ type: 'text', text: 'Switch to Codex' }],
+      })
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+      await sessions.flush()
+      const afterCodex = (await index())!.sessions.find((item) => item.id === id)!
+      expect(afterCodex.ownerDelegatedFullAccess).toBeUndefined()
+
+      fx.holdPrompt()
+      await sessions.switchAgent({
+        sessionId: id,
+        agentId: 'antigravity',
+        content: [{ type: 'text', text: 'Back to Antigravity' }],
+        options: { mode: AGY_FULL },
+      })
+      await checkAgyApproval(fx, id, 'ask')
+    } finally {
+      await fx.cleanup()
+    }
+  })
+
+  it('asks when the starter leaves Full access during agy plugin preflight', async () => {
+    const check = vi.fn(async () => {
+      await fx.sessions.setConfigOption(fx.sessionId, 'mode', 'default')
+      return null
+    })
+    const fx = await setupAgyFixture({
+      plugins: {
+        wants: (event) => event === 'session.permissionRequested',
+        emit: () => {},
+        attachments: async () => [],
+        mentions: async () => [],
+        check,
+      },
+    })
+    try {
+      await fx.sessions.setConfigOption(fx.sessionId, 'mode', AGY_FULL)
+      fx.holdPrompt()
+      const id = await fx.sessions.startFromTool(fx.sessionId, {
+        prompt: 'Build',
+        options: {},
+        report: false,
+      })
+      await checkAgyApproval(fx, id, 'ask')
+      expect(check).toHaveBeenCalledOnce()
+    } finally {
+      await fx.cleanup()
+    }
+  })
+
+  it.each(['codex', 'claude-code'] as const)(
+    'honors owner -> %s child -> Antigravity grandchild only when every hop stays owner-initiated Full access',
+    async (middleAgent) => {
+      const middle = await rankedFakeAgent(middleAgent)
+      const fx = await setupAgyFixture({ extraAgents: { [middleAgent]: middle } })
+      const { sessions, repo, sessionId } = fx
+      let resumed: SessionManager | null = null
+      try {
+        const otherRepo = path.join(dir, `repo-mid-${Math.random().toString(36).slice(2, 8)}`)
+        await mkdir(otherRepo, { recursive: true })
+        await sessions.setConfigOption(sessionId, 'mode', AGY_FULL)
+
+        const childId = await sessions.startFromTool(sessionId, {
+          agentId: middleAgent,
+          projectPath: otherRepo,
+          prompt: 'Delegate to agy',
+          options: {},
+          report: false,
+        })
+        await vi.waitFor(() => expect(sessions.summary(childId).status).toBe('ready'))
+
+        fx.holdPrompt()
+        const grandchildId = await sessions.startFromTool(childId, {
+          agentId: 'antigravity',
+          projectPath: repo,
+          prompt: 'Run build',
+          options: {},
+          report: false,
+        })
+        await checkAgyApproval(fx, grandchildId, 'allow')
+        await vi.waitFor(() => expect(sessions.summary(grandchildId).status).toBe('ready'))
+
+        // Reconnect after restart succeeds while every ancestor remains in Full access.
+        await sessions.close(grandchildId)
+        await sessions.flush()
+        const restart1 = manager({}, { agents: fx.agents, threads: fx.threads })
+        resumed = restart1.sessions
+        await resumed.load()
+        fx.holdPrompt()
+        await resumed.prompt(grandchildId, [{ type: 'text', text: 'Run again' }])
+        await checkAgyApproval(fx, grandchildId, 'allow', resumed)
+        await vi.waitFor(() => expect(resumed!.summary(grandchildId).status).toBe('ready'))
+
+        // Downgrading the middle hop immediately revokes the grandchild's delegated Full access.
+        const narrowMode = middleAgent === 'codex' ? 'agent-read-only' : 'default'
+        await resumed.open(childId)
+        await resumed.setConfigOption(childId, 'mode', narrowMode)
+        fx.holdPrompt()
+        await resumed.prompt(grandchildId, [{ type: 'text', text: 'After middle downgrade' }])
+        await checkAgyApproval(fx, grandchildId, 'ask', resumed)
+        await vi.waitFor(() => expect(resumed!.summary(grandchildId).status).toBe('ready'))
+
+        // Restoring the middle hop and downgrading the root hop also revokes delegated Full access.
+        const fullMiddleMode = middleAgent === 'codex' ? 'agent-full-access' : 'bypassPermissions'
+        await resumed.setConfigOption(childId, 'mode', fullMiddleMode)
+        await resumed.open(sessionId)
+        await resumed.setConfigOption(sessionId, 'mode', 'default')
+        fx.holdPrompt()
+        await resumed.prompt(grandchildId, [{ type: 'text', text: 'After root downgrade' }])
+        await checkAgyApproval(fx, grandchildId, 'ask', resumed)
+        await vi.waitFor(() => expect(resumed!.summary(grandchildId).status).toBe('ready'))
+        await resumed.flush()
+        resumed = null
+
+        // Non-owner roots (channel, webhook, Bot work, routine, task) -> Codex/Claude -> agy stay asking.
+        for (const origin of ['channel', 'webhook', 'main', 'routine', 'task'] as const) {
+          const start = {
+            agentId: middleAgent,
+            projectPath: repo,
+            prompt: 'Work',
+            options: {},
+          } as const
+          let nonOwnerRoot: string
+          if (origin === 'routine') {
+            nonOwnerRoot = (
+              await sessions.createRun({
+                ...start,
+                routine: { routineId: 'daily', runId: 'run', trigger: 'schedule', scheduledFor: 1 },
+                scope: { level: 'commands', web: false },
+                mode: narrowMode,
+                permissionMode: 'full-access',
+                allowSubsessions: true,
+              })
+            ).id
+          } else if (origin === 'task') {
+            nonOwnerRoot = (
+              await sessions.createStep({
+                ...start,
+                worktree: null,
+                prepare: false,
+                title: 'Step',
+                permission: { source: 'explicit', level: 'full-access' },
+                task: { taskId: 'task', stepId: 'step', roundId: 'round' },
+              })
+            ).id
+          } else {
+            nonOwnerRoot = (
+              await sessions.createBotWorkSession({
+                ...start,
+                model: null,
+                title: 'Work',
+                level: 'full',
+                mode: fullMiddleMode,
+                worktree: false,
+                bot: {
+                  botId: 'bot',
+                  role: 'work',
+                  requestId: `req-${origin}`,
+                  homeHostId: null,
+                  botName: 'Bot',
+                  botHandle: 'bot',
+                  sourceKind: origin,
+                },
+              })
+            ).sessionId
+          }
+          await vi.waitFor(() => expect(sessions.summary(nonOwnerRoot).status).toBe('ready'))
+          const nonOwnerMid = await sessions.startFromTool(nonOwnerRoot, {
+            agentId: middleAgent,
+            projectPath: otherRepo,
+            prompt: 'Middle',
+            options: {},
+            report: false,
+          })
+          await vi.waitFor(() => expect(sessions.summary(nonOwnerMid).status).toBe('ready'))
+          const nonOwnerGrandchild = await sessions.startFromTool(nonOwnerMid, {
+            agentId: 'antigravity',
+            projectPath: repo,
+            prompt: 'Grandchild',
+            options: {},
+            report: false,
+          })
+          await vi.waitFor(() => expect(sessions.summary(nonOwnerGrandchild).status).toBe('ready'))
+          await sessions.setConfigOption(nonOwnerGrandchild, 'mode', AGY_FULL)
+          fx.holdPrompt()
+          await sessions.prompt(nonOwnerGrandchild, [{ type: 'text', text: 'Run' }])
+          await checkAgyApproval(fx, nonOwnerGrandchild, 'ask')
+          await vi.waitFor(() => expect(sessions.summary(nonOwnerGrandchild).status).toBe('ready'))
+        }
+
+        // Manual sub-session and post-hoc Full access switch on an agent-started child stay asking.
+        await sessions.setConfigOption(sessionId, 'mode', AGY_FULL)
+        const manualSub = (
+          await sessions.create({
+            agentId: 'antigravity',
+            projectPath: repo,
+            parentId: sessionId,
+          })
+        ).id
+        fx.holdPrompt()
+        await sessions.prompt(manualSub, [{ type: 'text', text: 'Manual sub' }])
+        await checkAgyApproval(fx, manualSub, 'ask')
+        await vi.waitFor(() => expect(sessions.summary(manualSub).status).toBe('ready'))
+
+        const defaultChild = await sessions.startFromTool(sessionId, {
+          agentId: 'antigravity',
+          mode: 'default',
+          prompt: 'Start narrow',
+          options: {},
+          report: false,
+        })
+        await vi.waitFor(() => expect(sessions.summary(defaultChild).status).toBe('ready'))
+        await sessions.setConfigOption(defaultChild, 'mode', AGY_FULL)
+        fx.holdPrompt()
+        await sessions.prompt(defaultChild, [{ type: 'text', text: 'Switched later' }])
+        await checkAgyApproval(fx, defaultChild, 'ask')
+        await vi.waitFor(() => expect(sessions.summary(defaultChild).status).toBe('ready'))
+      } finally {
+        await resumed?.flush()
         await fx.cleanup()
       }
     },
@@ -32948,6 +33433,7 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
     let registeredTarget: SessionTarget | null = null
     let nextError = 'temporary upstream 503'
     let emitBeforeFail = false
+    const batches: PatchBatch[] = []
 
     const connection = {
       isClosed: false,
@@ -32996,6 +33482,7 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
     const { sessions } = manager(
       {},
       {
+        events: { patches: (batch) => batches.push(batch) },
         agents: {
           name: () => 'Claude Code',
           has: () => true,
@@ -33045,7 +33532,21 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
     expect(afterSameRetry).toHaveLength(1)
     expect(afterSameRetry[0]!.id).toBe(firstNoticeId)
 
-    // 2. Manual retry failing with a different ordinary error and no output updates the same notice in place.
+    // A card from the provider may be reused for an unclassified failure.
+    const { kind, ...failure } = providerFailureNotice('HTTP 503', {
+      name: 'Relay',
+      model: 'example',
+    })!
+    expect(kind).toBe('server')
+    registeredTarget!.apply({
+      patches: [{ op: 'entry.update', id: firstNoticeId, changes: failure }],
+      effects: [],
+    })
+    expect((await sessions.snapshot(created.id)).entries).toContainEqual(
+      expect.objectContaining({ id: firstNoticeId, failureKind: 'server', detail: 'HTTP 503' }),
+    )
+    sessions.watch(created.id, 'paired-phone')
+    batches.length = 0
     nextError = 'gateway timeout 504'
     await sessions.retry(created.id)
     await vi.waitFor(() => {
@@ -33062,6 +33563,25 @@ describe('manual retry re-failure reuses trailing turn_failed notice (#5152)', (
       severity: 'error',
       cause: 'turn_failed',
       description: 'gateway timeout 504',
+    })
+    const replacement = {
+      titleTemplate: { key: 'notice.turnFailed' },
+      descriptionTemplate: null,
+      failureKind: null,
+      routeTemplate: null,
+      link: null,
+      detail: null,
+    }
+    expect(afterChangedRetry[0]).toMatchObject(replacement)
+    await vi.waitFor(() => {
+      const patches = batches.flatMap((batch) => batch.patches)
+      expect(JSON.parse(JSON.stringify(patches))).toContainEqual(
+        expect.objectContaining({
+          op: 'entry.update',
+          id: firstNoticeId,
+          changes: expect.objectContaining(replacement),
+        }),
+      )
     })
 
     // 3. Manual retry that emits new assistant output before failing appends a fresh turn_failed notice.

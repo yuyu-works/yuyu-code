@@ -52,6 +52,7 @@ const STATIC_RENDER_REGRESSIONS = new Set([
   'src/renderer/src/features/marketplace/theme-tweak-preview.test.ts',
   'src/renderer/src/features/session/i18n-regressions.test.ts',
   'src/renderer/src/features/session/new-session/workflow-blueprint.test.ts',
+  'src/renderer/src/features/session/queue-reorder.test.ts',
   'src/renderer/src/features/settings/agents-section.test.ts',
 ])
 const FEATURE_REGRESSIONS = new Set([
@@ -66,6 +67,7 @@ const FEATURE_REGRESSIONS = new Set([
   'src/renderer/src/features/overview/auto-failure-localization.test.ts',
   'src/renderer/src/features/requests/requests-pane.test.ts',
   'src/renderer/src/features/session/entries/notice-entry.test.ts',
+  'src/renderer/src/features/session/new-session/start-options.test.ts',
   'src/renderer/src/features/settings/providers/balance-after-test.test.ts',
   'src/renderer/src/features/settings/theme-colors.test.ts',
   'src/renderer/src/features/updates/restart-wait-note.test.ts',

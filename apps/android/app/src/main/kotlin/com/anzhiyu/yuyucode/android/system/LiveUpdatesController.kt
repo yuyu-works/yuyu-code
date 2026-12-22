@@ -23,6 +23,7 @@ import com.anzhiyu.yuyucode.android.app.MainActivity
 import com.anzhiyu.yuyucode.android.theme.DarkYuyuColors
 import com.anzhiyu.yuyucode.android.theme.YuyuColors
 import com.anzhiyu.yuyucode.android.theme.LightYuyuColors
+import com.anzhiyu.yuyucode.android.ui.composer.localizedPlanLimitLabel
 import com.anzhiyu.yuyucode.kit.model.PlanItem
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 
@@ -886,11 +887,12 @@ internal fun buildLiveUpdateContent(state: LiveUpdateState, nowMs: Long): LiveUp
 
         LiveUpdatePhase.ERROR -> {
             val countdown = LiveUpdateReducer.formatLimitCountdown(state.limitResetsAtMs, nowMs)
+            val localizedLimit = state.limitLabel?.takeIf { it.isNotBlank() }?.let { localizedPlanLimitLabel(it) }
             val body = when {
-                !state.limitLabel.isNullOrBlank() && countdown != null ->
-                    YuyuStrings.tf("%@ limit reached · resets in %@", state.limitLabel, countdown)
-                !state.limitLabel.isNullOrBlank() ->
-                    YuyuStrings.tf("%@ limit reached", state.limitLabel)
+                !localizedLimit.isNullOrBlank() && countdown != null ->
+                    YuyuStrings.tf("%@ limit reached · resets in %@", localizedLimit, countdown)
+                !localizedLimit.isNullOrBlank() ->
+                    YuyuStrings.tf("%@ limit reached", localizedLimit)
                 state.limitResetsAtMs != null && countdown != null ->
                     YuyuStrings.tf("Plan limit reached · resets in %@", countdown)
                 state.limitResetsAtMs != null ->

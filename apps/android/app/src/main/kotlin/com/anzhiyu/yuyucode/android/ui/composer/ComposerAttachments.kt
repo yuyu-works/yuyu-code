@@ -42,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -54,6 +55,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import com.anzhiyu.yuyucode.kit.model.FilePath
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.graphics.scale
@@ -605,6 +610,73 @@ internal fun readUriAttachment(
     )
 }
 
+/** Reads raw image bytes on demand from a content/file URI for the full-screen viewer. */
+internal fun readUriPreviewBytes(
+    context: Context,
+    uriString: String,
+): ByteArray {
+    val uri = Uri.parse(uriString)
+    val stream = runCatching { context.contentResolver.openInputStream(uri) }.getOrNull()
+        ?: throw IllegalStateException(YuyuStrings.t("This picture can't be read."))
+    return stream.use { input -> readBoundedBytes(input, MAX_ATTACHMENT_BYTES) }
+}
+
+/**
+ * Queries lightweight metadata (display name and MIME type) for picked URIs without decoding
+ * pixels, building upload requests that can preview images immediately while uploading.
+ */
+internal fun buildPickedUriUploadRequests(
+    appContext: Context,
+    uris: List<Uri>,
+    mode: AttachmentPickMode,
+): List<ComposerAttachmentUploadRequest> {
+    val resolver = appContext.contentResolver
+    return uris.map { uri ->
+        var name = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "attachment"
+        runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        cursor.getString(idx)?.takeIf { it.isNotBlank() }?.let { name = it }
+                    }
+                }
+            }
+        }
+        val reportedMime = runCatching { resolver.getType(uri) }.getOrNull()?.trim()?.lowercase(Locale.ROOT)
+        val isImage = mode == AttachmentPickMode.IMAGE ||
+            (reportedMime != null && reportedMime.startsWith("image/")) ||
+            ((reportedMime == null || reportedMime == "application/octet-stream" || reportedMime == "*/*") &&
+                FilePath.isImage(name))
+        ComposerAttachmentUploadRequest(
+            name = name,
+            mimeType = reportedMime ?: if (mode == AttachmentPickMode.IMAGE) "image/jpeg" else null,
+            isImage = isImage,
+            previewUri = if (isImage) uri.toString() else null,
+            persistPreviewUri = true,
+            load = { withContext(Dispatchers.IO) { readUriAttachment(appContext, uri, mode) } },
+        )
+    }
+}
+
+/** Builds an upload request for a freshly captured camera photo, cleaning up its temp file after upload. */
+internal fun buildCameraUploadRequest(
+    appContext: Context,
+    uri: Uri,
+    cleanup: () -> Unit,
+): ComposerAttachmentUploadRequest {
+    val name = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "photo.jpg"
+    return ComposerAttachmentUploadRequest(
+        name = name,
+        mimeType = "image/jpeg",
+        isImage = true,
+        previewUri = uri.toString(),
+        persistPreviewUri = false,
+        load = { withContext(Dispatchers.IO) { readUriAttachment(appContext, uri, AttachmentPickMode.IMAGE) } },
+        onFinished = cleanup,
+    )
+}
+
 /** Reads up to [maxBytes] from [input], throwing before buffering unbounded data in memory. */
 internal fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray {
     val out = ByteArrayOutputStream()
@@ -931,8 +1003,15 @@ internal fun ComposerAttachmentCardsStrip(
     onRemoveAttachment: (String) -> Unit,
     onDismissErrors: () -> Unit,
     modifier: Modifier = Modifier,
+    uploadingAttachments: List<PendingComposerUpload> = emptyList(),
+    localPreviewUris: Map<String, String> = emptyMap(),
+    onOpenImage: ((ComposerImagePreviewSelection) -> Unit)? = null,
 ) {
-    val hasCards = attachments.isNotEmpty() || uploadingCount > 0
+    val visibleUploadingImages = remember(uploadingAttachments) {
+        uploadingAttachments.filter { it.canPreviewInComposer() }
+    }
+    val untrackedUploadingCount = (uploadingCount - visibleUploadingImages.size).coerceAtLeast(0)
+    val hasCards = attachments.isNotEmpty() || visibleUploadingImages.isNotEmpty() || untrackedUploadingCount > 0
     val errorSummary = remember(errors) { formatAttachmentBatchError(errors) }
     if (!hasCards && errorSummary == null) return
 
@@ -950,8 +1029,23 @@ internal fun ComposerAttachmentCardsStrip(
             ) {
                 attachments.forEach { att ->
                     if (att.isImageAttachment()) {
+                        val previewUri = localPreviewUris[att.id]
+                        val canOpen = onOpenImage != null && att.canPreviewInComposer(previewUri = previewUri)
                         ImageAttachmentCard(
                             attachment = att,
+                            previewUri = previewUri,
+                            onOpen = if (canOpen) {
+                                {
+                                    buildComposerImageSelection(
+                                        attachments = attachments,
+                                        uploading = uploadingAttachments,
+                                        tappedAttachmentId = att.id,
+                                        localPreviewUris = localPreviewUris,
+                                    )?.let { onOpenImage?.invoke(it) }
+                                }
+                            } else {
+                                null
+                            },
                             onRemove = { onRemoveAttachment(att.id) },
                         )
                     } else {
@@ -961,8 +1055,25 @@ internal fun ComposerAttachmentCardsStrip(
                         )
                     }
                 }
-                if (uploadingCount > 0) {
-                    UploadingAttachmentCard(count = uploadingCount)
+                visibleUploadingImages.forEach { upload ->
+                    UploadingImageAttachmentCard(
+                        upload = upload,
+                        onOpen = if (onOpenImage != null) {
+                            {
+                                buildComposerImageSelection(
+                                    attachments = attachments,
+                                    uploading = uploadingAttachments,
+                                    tappedUploadId = upload.localId,
+                                    localPreviewUris = localPreviewUris,
+                                )?.let { onOpenImage.invoke(it) }
+                            }
+                        } else {
+                            null
+                        },
+                    )
+                }
+                if (untrackedUploadingCount > 0) {
+                    UploadingAttachmentCard(count = untrackedUploadingCount)
                 }
             }
         }
@@ -978,6 +1089,8 @@ internal fun ComposerAttachmentCardsStrip(
 @Composable
 private fun ImageAttachmentCard(
     attachment: Attachment,
+    previewUri: String? = null,
+    onOpen: (() -> Unit)? = null,
     onRemove: () -> Unit,
 ) {
     val colors = Palette.colors
@@ -987,6 +1100,8 @@ private fun ImageAttachmentCard(
     val cardSize = 58.dp
     val targetPx = remember(cardSize, density) { with(density) { cardSize.roundToPx().coerceAtLeast(1) } }
     val cardShape = RoundedCornerShape(12.dp)
+    val openPictureLabel = YuyuStrings.t("Open picture")
+    val imageDescription = attachment.name.ifBlank { openPictureLabel }
 
     Box(modifier = Modifier.size(64.dp)) {
         Box(
@@ -995,13 +1110,30 @@ private fun ImageAttachmentCard(
                 .size(cardSize)
                 .clip(cardShape)
                 .background(colors.subtle)
-                .border(0.5.dp, colors.line, cardShape),
+                .border(0.5.dp, colors.line, cardShape)
+                .then(
+                    if (onOpen != null) {
+                        Modifier
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = imageDescription
+                                role = Role.Button
+                            }
+                            .clickable(
+                                onClickLabel = openPictureLabel,
+                                role = Role.Button,
+                                onClick = onOpen,
+                            )
+                    } else {
+                        Modifier
+                    },
+                ),
             contentAlignment = Alignment.Center,
         ) {
-            if (thumbBytes != null) {
-                val request = remember(context, thumbBytes, attachment.id, targetPx) {
+            val imageData: Any? = thumbBytes ?: previewUri?.let { Uri.parse(it) }
+            if (imageData != null) {
+                val request = remember(context, imageData, attachment.id, targetPx) {
                     ImageRequest.Builder(context)
-                        .data(thumbBytes)
+                        .data(imageData)
                         .memoryCacheKey("composer-att:${attachment.id}")
                         .size(targetPx, targetPx)
                         .scale(Scale.FILL)
@@ -1010,7 +1142,7 @@ private fun ImageAttachmentCard(
                 }
                 AsyncImage(
                     model = request,
-                    contentDescription = attachment.name,
+                    contentDescription = if (onOpen != null) null else attachment.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -1036,8 +1168,89 @@ private fun ImageAttachmentCard(
         AttachmentRemoveButton(
             name = attachment.name,
             onRemove = onRemove,
-            modifier = Modifier.align(Alignment.TopEnd),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .zIndex(1f),
         )
+    }
+}
+
+@Composable
+private fun UploadingImageAttachmentCard(
+    upload: PendingComposerUpload,
+    onOpen: (() -> Unit)?,
+) {
+    val colors = Palette.colors
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val thumbBytes = remember(upload.localId, upload.thumb) { decodeImageDataUrl(upload.thumb) }
+    val cardSize = 58.dp
+    val targetPx = remember(cardSize, density) { with(density) { cardSize.roundToPx().coerceAtLeast(1) } }
+    val cardShape = RoundedCornerShape(12.dp)
+    val openPictureLabel = YuyuStrings.t("Open picture")
+    val addingDescription = YuyuStrings.tf("%@, adding", upload.name.ifBlank { YuyuStrings.t("Image") })
+
+    Box(modifier = Modifier.size(64.dp)) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .size(cardSize)
+                .clip(cardShape)
+                .background(colors.subtle)
+                .border(0.5.dp, colors.line, cardShape)
+                .then(
+                    if (onOpen != null) {
+                        Modifier
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = addingDescription
+                                role = Role.Button
+                            }
+                            .clickable(
+                                onClickLabel = openPictureLabel,
+                                role = Role.Button,
+                                onClick = onOpen,
+                            )
+                    } else {
+                        Modifier.semantics(mergeDescendants = true) {
+                            contentDescription = addingDescription
+                        }
+                    },
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            val imageData: Any? = thumbBytes ?: upload.previewUri?.let { Uri.parse(it) }
+            if (imageData != null) {
+                val request = remember(context, imageData, upload.localId, targetPx) {
+                    ImageRequest.Builder(context)
+                        .data(imageData)
+                        .memoryCacheKey("composer-up:${upload.localId}")
+                        .size(targetPx, targetPx)
+                        .scale(Scale.FILL)
+                        .crossfade(false)
+                        .build()
+                }
+                AsyncImage(
+                    model = request,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                YuyuIconView(icon = YuyuIcon.Image, size = 18.dp, tint = colors.ink2)
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.28f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                DotMatrix(
+                    size = 16.dp,
+                    color = Color.White,
+                    animated = true,
+                )
+            }
+        }
     }
 }
 

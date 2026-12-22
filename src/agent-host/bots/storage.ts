@@ -1,8 +1,9 @@
 // Local persistence for Bots: each Bot gets its own folder (bot.json, ROLE.md, avatar and
 // empty isolated workspace); the dispatch ledger lives in <userDataPath>/state/bots-requests.json.
 
+import messages from '@shared/message-templates.json'
 import { createHash } from 'node:crypto'
-import type { Stats } from 'node:fs'
+import type { Dirent, Stats } from 'node:fs'
 import {
   lstat,
   mkdir,
@@ -20,6 +21,7 @@ import {
   BOT_AVATAR_MIME_TYPES,
   BOT_DESCRIPTION_CHARS,
   BOT_HANDOFF_TITLE_CHARS,
+  BOT_ID_RE,
   BOT_MOVE_MAX_BYTES,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
@@ -41,19 +43,25 @@ import {
   isBotTargetRef,
   isBotWorkVisibility,
   isDefaultBotCollab,
+  isDefaultBotRoutingProfile,
   migrateLegacyBotTargetMode,
   normalizeAuthorizedHosts,
   normalizeBotChannels,
   normalizeBotCollab,
   normalizeBotCreatedBy,
+  normalizeBotDeliverables,
   normalizeBotLimits,
   normalizeBotNotify,
+  normalizeBotReassignRef,
   normalizeBotRelocation,
+  normalizeBotRoutingProfile,
   normalizeBotWebhookDeliveries,
   normalizeBotWebhooks,
   BOT_PAUSED_CALLS_KEPT,
   BOT_TERMINAL_STATUSES,
+  type BotDeliverable,
   type BotPausedCall,
+  type BotReassignRef,
   type BotSshGrantLevel,
   type BotWebhookDelivery,
   botChats,
@@ -92,7 +100,7 @@ import { isAbsolutePath, isInside, samePath } from '../paths'
 import { writeFileAtomic, type LogFn } from '../storage'
 
 /** Bot ID validation pattern preventing path traversal. */
-export const BOT_ID_RE = /^bot-[a-z0-9]{6,24}$/
+export { BOT_ID_RE }
 
 const AVATAR_EXT: Record<BotAvatarMimeType, string> = {
   'image/webp': 'webp',
@@ -195,6 +203,12 @@ export interface BotHandoffRecord {
    * through the tools; absent when the Bot's main chat answers it, as for the user's `@handle`.
    */
   requestId?: string
+  /** Structured deliverables produced while fulfilling this handoff. */
+  deliverables?: BotDeliverable[]
+  /** Set when this handoff was replaced by reassigning the job elsewhere. */
+  reassignedTo?: BotReassignRef
+  /** Set when this handoff was created by reassigning an earlier job. */
+  reassignedFrom?: BotReassignRef
   createdAt: number
   updatedAt: number
 }
@@ -568,6 +582,8 @@ export interface BotStorageOptions {
   workspaceBytesCacheTtlMs?: number
   workspaceScanOptions?: WorkspaceBytesScanOptions
   now?: () => number
+  /** Optional directory reader override for deterministic concurrency tests. */
+  readWorkspaceDir?: (dir: string) => Promise<Dirent[]>
 }
 /** Leading bytes checked for a NUL to tell a binary file, as git does. */
 const WORKSPACE_BINARY_PROBE_BYTES = 8_000
@@ -652,14 +668,24 @@ function toPosixRelPath(segments: readonly string[]): string {
   return segments.join('/')
 }
 
+const defaultReadWorkspaceDir = (dir: string): Promise<Dirent[]> =>
+  readdir(dir, { withFileTypes: true })
+
 /** A directory's entries inside a workspace, links out of it left out, folders first. */
 async function listWorkspaceDir(
   targetReal: string,
   relPosix: string,
   rootReal: string,
   platform: Platform,
+  readDir: (dir: string) => Promise<Dirent[]> = defaultReadWorkspaceDir,
 ): Promise<BotWorkspaceEntry[]> {
-  const dirents = await readdir(targetReal, { withFileTypes: true })
+  let dirents: Dirent[]
+  try {
+    dirents = await readDir(targetReal)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw error
+  }
   const entries: BotWorkspaceEntry[] = []
   for (const dirent of dirents) {
     const fullPath = path.join(targetReal, dirent.name)
@@ -1219,6 +1245,7 @@ function parseBotJson(raw: unknown): Bot | null {
   const relocatedTo = syncMode === 'replica' ? undefined : rawRelocatedTo
   const notify = normalizeBotNotify(o.notify)
   const collab = normalizeBotCollab(o.collab)
+  const routing = normalizeBotRoutingProfile(o.routing)
   const mainSessionId =
     typeof o.mainSessionId === 'string' && o.mainSessionId.length > 0 ? o.mainSessionId : null
   const defaultChatId =
@@ -1247,6 +1274,8 @@ function parseBotJson(raw: unknown): Bot | null {
     ...(Object.values(notify).includes(false) ? { notify } : {}),
     // Kept only once it differs from a new Bot's, so a Bot saved before it loads unchanged.
     ...(isDefaultBotCollab(collab) ? {} : { collab }),
+    // Kept only once it differs from defaults, so older bot.json files load unchanged.
+    ...(isDefaultBotRoutingProfile(routing) ? {} : { routing }),
     // Kept only when explicitly turned on so new and legacy Bots default to `bot_private`.
     ...(o.showWorkInProjects === true ? { showWorkInProjects: true } : {}),
     // Kept only when non-default (`replica`), so absent defaults to `single_host`.
@@ -1315,6 +1344,9 @@ function parseRequest(raw: unknown): BotRequest | null {
       : 'darwin'
   const scope = isPermissionScope(o.scope) ? o.scope : { level: 'edit' as const, web: true }
   const delivery = parseBotDelivery(o.delivery)
+  const deliverables = normalizeBotDeliverables(o.deliverables)
+  const reassignedTo = normalizeBotReassignRef(o.reassignedTo)
+  const reassignedFrom = normalizeBotReassignRef(o.reassignedFrom)
   return {
     id: o.id,
     botId: o.botId,
@@ -1343,6 +1375,7 @@ function parseRequest(raw: unknown): BotRequest | null {
     scope,
     ...(isWorkflowPermissionMode(o.permissionMode) ? { permissionMode: o.permissionMode } : {}),
     ...(isBotGrantLevel(o.level) ? { level: o.level } : {}),
+    ...(o.pendingRoutineStop === true ? { pendingRoutineStop: true as const } : {}),
     ...(o.once === true ? { once: true as const } : {}),
     ...(typeof o.requestedMode === 'string' && o.requestedMode.length > 0
       ? { requestedMode: o.requestedMode }
@@ -1363,6 +1396,23 @@ function parseRequest(raw: unknown): BotRequest | null {
     status: o.status as BotRequest['status'],
     summary: typeof o.summary === 'string' ? o.summary : null,
     error: typeof o.error === 'string' ? o.error : null,
+    ...(typeof o.error === 'string' &&
+    typeof o.errorCode === 'string' &&
+    ((o.errorCode.startsWith('bot_') && Object.hasOwn(messages, o.errorCode)) ||
+      o.errorCode === 'bot.work.queueExpiredError')
+      ? {
+          errorCode: o.errorCode as BotRequest['errorCode'],
+          ...(o.errorParams && typeof o.errorParams === 'object' && !Array.isArray(o.errorParams)
+            ? {
+                errorParams: Object.fromEntries(
+                  Object.entries(o.errorParams).filter(
+                    ([, v]) => typeof v === 'string' || typeof v === 'number',
+                  ),
+                ),
+              }
+            : {}),
+        }
+      : {}),
     dedupKey: typeof o.dedupKey === 'string' ? o.dedupKey : null,
     createdAt: typeof o.createdAt === 'number' ? o.createdAt : 0,
     updatedAt: typeof o.updatedAt === 'number' ? o.updatedAt : 0,
@@ -1398,6 +1448,9 @@ function parseRequest(raw: unknown): BotRequest | null {
     ...(typeof o.queueAt === 'number' && Number.isFinite(o.queueAt) ? { queueAt: o.queueAt } : {}),
     ...(o.inPlace === true ? { inPlace: true as const } : {}),
     ...(delivery ? { delivery } : {}),
+    ...(deliverables.length > 0 ? { deliverables } : {}),
+    ...(reassignedTo ? { reassignedTo } : {}),
+    ...(reassignedFrom ? { reassignedFrom } : {}),
   }
 }
 
@@ -1508,6 +1561,9 @@ function parseHandoff(raw: unknown): BotHandoffRecord | null {
   const prompt = typeof o.prompt === 'string' ? o.prompt : ''
   const fromBotId =
     typeof o.fromBotId === 'string' && BOT_ID_RE.test(o.fromBotId) ? o.fromBotId : null
+  const deliverables = normalizeBotDeliverables(o.deliverables)
+  const reassignedTo = normalizeBotReassignRef(o.reassignedTo)
+  const reassignedFrom = normalizeBotReassignRef(o.reassignedFrom)
   return {
     id: o.id,
     botId: o.botId,
@@ -1525,6 +1581,9 @@ function parseHandoff(raw: unknown): BotHandoffRecord | null {
     ...(typeof o.requestId === 'string' && o.requestId.length > 0
       ? { requestId: o.requestId }
       : {}),
+    ...(deliverables.length > 0 ? { deliverables } : {}),
+    ...(reassignedTo ? { reassignedTo } : {}),
+    ...(reassignedFrom ? { reassignedFrom } : {}),
     createdAt,
     updatedAt,
   }
@@ -1566,6 +1625,9 @@ function parseHandoffView(raw: unknown): BotHandoffView | null {
   }
   const fromBotId =
     typeof o.fromBotId === 'string' && BOT_ID_RE.test(o.fromBotId) ? o.fromBotId : null
+  const deliverables = normalizeBotDeliverables(o.deliverables)
+  const reassignedTo = normalizeBotReassignRef(o.reassignedTo)
+  const reassignedFrom = normalizeBotReassignRef(o.reassignedFrom)
   return {
     id: o.id,
     fromBotId,
@@ -1575,8 +1637,11 @@ function parseHandoffView(raw: unknown): BotHandoffView | null {
     chain: parseChain(o.chain, fromBotId, o.toBotId),
     // A hand-off kept only once it ended never stays running.
     status: o.status === 'running' ? 'failed' : o.status,
+    ...(deliverables.length > 0 ? { deliverables } : {}),
     createdAt: o.createdAt,
     endedAt: typeof o.endedAt === 'number' && Number.isFinite(o.endedAt) ? o.endedAt : null,
+    ...(reassignedTo ? { reassignedTo } : {}),
+    ...(reassignedFrom ? { reassignedFrom } : {}),
   }
 }
 
@@ -1606,6 +1671,7 @@ export class BotStorage {
   private readonly workspaceBytesCacheTtlMs: number
   private readonly workspaceScanOptions?: WorkspaceBytesScanOptions
   private readonly now: () => number
+  private readonly readWorkspaceDir: (dir: string) => Promise<Dirent[]>
   private readonly workspaceBytesCache = new Map<string, WorkspaceBytesCacheEntry>()
   private readonly workspaceBytesInFlight = new Map<string, WorkspaceBytesInFlightEntry>()
   private readonly workspaceBytesGeneration = new Map<string, number>()
@@ -1625,6 +1691,7 @@ export class BotStorage {
     )
     this.workspaceScanOptions = options?.workspaceScanOptions
     this.now = options?.now ?? (() => Date.now())
+    this.readWorkspaceDir = options?.readWorkspaceDir ?? defaultReadWorkspaceDir
   }
 
   /** 失效指定 Bot 的工作区体积缓存并单调递增代际，防止在途旧扫描结果回写污染缓存。 */
@@ -1763,6 +1830,64 @@ export class BotStorage {
     return path.join(this.workspaceDir(botId), BOT_SPACE_FOLDERS.notes, 'handoffs', handoffId)
   }
 
+  /** Where a Bot work session saves deliverable files for a request: notes/deliveries/<requestId>/. */
+  deliveryFilesDir(botId: string, requestId: string): string {
+    if (!/^[A-Za-z0-9_-]{1,80}$/.test(requestId)) throw new Error(`Invalid request: ${requestId}`)
+    return path.join(this.workspaceDir(botId), BOT_SPACE_FOLDERS.notes, 'deliveries', requestId)
+  }
+
+  /**
+   * Plain non-symlink files saved in a Bot's `notes/deliveries/<requestId>/` directory, sorted by
+   * name and strictly bounded inside the Bot's workspace root.
+   */
+  async listDeliveryFiles(
+    botId: string,
+    requestId: string,
+    platform: Platform,
+    max: number,
+  ): Promise<
+    { name: string; path: string; bytes: number; mimeType: string | null; absolute: string }[]
+  > {
+    const dir = this.deliveryFilesDir(botId, requestId)
+    let rootReal: string
+    let dirReal: string
+    try {
+      rootReal = await realpath(this.workspaceDir(botId))
+      dirReal = await realpath(dir)
+    } catch {
+      return []
+    }
+    if (!isInside(dirReal, rootReal, platform)) return []
+    let names: string[]
+    try {
+      names = (await readdir(dirReal)).filter((name) => !name.startsWith('.')).sort()
+    } catch {
+      return []
+    }
+    const rel = `${BOT_SPACE_FOLDERS.notes}/deliveries/${requestId}`
+    const files: {
+      name: string
+      path: string
+      bytes: number
+      mimeType: string | null
+      absolute: string
+    }[] = []
+    for (const name of names) {
+      if (files.length >= max) break
+      const absolute = path.join(dirReal, name)
+      const info = await lstat(absolute).catch(() => null)
+      if (!info?.isFile()) continue
+      files.push({
+        name,
+        path: `${rel}/${name}`,
+        bytes: info.size,
+        mimeType: inferDeliverableMimeType(name),
+        absolute,
+      })
+    }
+    return files
+  }
+
   /**
    * The files a Bot saved for a job it was handed, at the top of that job's folder: plain files
    * only, never a link, at most `max`, by name.
@@ -1815,11 +1940,11 @@ export class BotStorage {
       }
       // A part replaced by a link out of the space lists nothing.
       if (!withinWorkspaceRoot(real, rootReal, platform)) return []
-      return listWorkspaceDir(real, folder, rootReal, platform)
+      return listWorkspaceDir(real, folder, rootReal, platform, this.readWorkspaceDir)
     }
     const folders = new Set(Object.values(BOT_SPACE_FOLDERS))
     const [root, notes, inbox, temp, totalBytes] = await Promise.all([
-      listWorkspaceDir(rootReal, '', rootReal, platform),
+      listWorkspaceDir(rootReal, '', rootReal, platform, this.readWorkspaceDir),
       part(BOT_SPACE_FOLDERS.notes),
       part(BOT_SPACE_FOLDERS.inbox),
       part(BOT_SPACE_FOLDERS.temp),
@@ -2023,7 +2148,7 @@ export class BotStorage {
       throw invalidParams('Workspace path is not a directory')
     }
     const [entries, totalBytes] = await Promise.all([
-      listWorkspaceDir(targetReal, relPosix, rootReal, platform),
+      listWorkspaceDir(targetReal, relPosix, rootReal, platform, this.readWorkspaceDir),
       this.readWorkspaceBytes(botId, rootReal),
     ])
     return {
@@ -2470,4 +2595,33 @@ export class BotStorage {
       `${JSON.stringify({ version: 1, ...state }, null, 2)}\n`,
     )
   }
+}
+
+const DELIVERABLE_MIME_BY_EXT: Readonly<Record<string, string>> = {
+  '.md': 'text/markdown',
+  '.txt': 'text/plain',
+  '.csv': 'text/csv',
+  '.json': 'application/json',
+  '.html': 'text/html',
+  '.htm': 'text/html',
+  '.xml': 'application/xml',
+  '.yaml': 'text/yaml',
+  '.yml': 'text/yaml',
+  '.pdf': 'application/pdf',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.zip': 'application/zip',
+}
+
+/** Infers a conservative MIME type from a deliverable filename extension, or null when unknown. */
+export function inferDeliverableMimeType(fileName: string): string | null {
+  const ext = path.extname(fileName).toLowerCase()
+  return DELIVERABLE_MIME_BY_EXT[ext] ?? null
 }

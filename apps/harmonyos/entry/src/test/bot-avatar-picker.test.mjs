@@ -61,10 +61,6 @@ test('side-by-side layout keeps title, group descriptions, left-to-right reading
   const setPicker = builderBody(sheet, 'SetPicker');
   assert.match(setPicker, /\.accessibilityDescription\(yuyuText\(YUYU_AVATAR_SET_LABEL, this\.chinese\(\)\)\)/);
 
-  const outfitPicker = builderBody(sheet, 'OutfitPicker');
-  const outfitDescs = outfitPicker.match(/\.accessibilityDescription\(yuyuText\(YUYU_AVATAR_OUTFIT_LABEL, this\.chinese\(\)\)\)/g) ?? [];
-  assert.equal(outfitDescs.length, 2, 'both outfit chips and the plush no-outfit note carry the outfit group label');
-
   const charGrid = builderBody(sheet, 'CharacterGrid');
   assert.match(charGrid, /\.accessibilityDescription\(yuyuText\(YUYU_AVATAR_TAB, this\.chinese\(\)\)\)/);
 
@@ -85,9 +81,8 @@ test('side-by-side layout keeps title, group descriptions, left-to-right reading
   assert.doesNotMatch(wide, /\.accessibilityDescription\(/);
   const gridPos = wide.indexOf('this.CharacterGrid()');
   const setPos = wide.indexOf('this.SetPicker()');
-  const outfitPos = wide.indexOf('this.OutfitPicker()');
-  assert.ok(gridPos !== -1 && setPos !== -1 && outfitPos !== -1);
-  assert.ok(gridPos < setPos && setPos < outfitPos, 'tree order matches the left-to-right visual layout');
+  assert.ok(gridPos !== -1 && setPos !== -1);
+  assert.ok(gridPos < setPos, 'tree order matches the left-to-right visual layout');
 });
 
 test('tabs and set picker shrink before ellipsizing on a single line at tight widths and large text', () => {
@@ -217,4 +212,15 @@ test('felt cache deduplicates concurrent loads, logs release errors, and allows 
   assert.equal(retryCalls, 2);
   assert.equal(cache.get('owl')?.dye.tag, 'bot-felt/owl-dye.png');
   assert.equal(cache.get('owl')?.shade.tag, 'bot-felt/owl-shade.png');
+});
+
+test('BotStatusCapsuleButton sizes to its content instead of expanding to 100% width in the chat nav bar', () => {
+  const avComponents = readFileSync(new URL('../main/ets/components/BotAVComponents.ets', import.meta.url), 'utf8');
+  const start = avComponents.indexOf('export struct BotStatusCapsuleButton');
+  assert.notEqual(start, -1, 'missing BotStatusCapsuleButton');
+  const end = avComponents.indexOf('\n@Component', start + 1);
+  const body = avComponents.slice(start, end === -1 ? avComponents.length : end);
+  assert.doesNotMatch(body, /\.width\(\s*['"]100%['"]\s*\)/, 'must not use width(100%) inside an auto-sized header button');
+  assert.match(body, /\.constraintSize\(\{\s*minWidth:\s*36\s*\}\)/);
+  assert.match(body, /\.backgroundBlurStyle\(/);
 });

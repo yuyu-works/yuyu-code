@@ -13,8 +13,15 @@ import { fileURLToPath } from 'node:url';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
+import { normalizeLoadedDraft } from '../main/ets/state/DraftTypes.ts';
+import { SessionSendCoordinator } from '../main/ets/state/SessionSendCoordinator.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { approvalAuthDecision, isAuthUnavailable } from '../main/ets/state/SecurityLockModel.ts';
+import {
+  pairFailConfirmationDetailText,
+  pairFailConfirmationTitleText,
+  pairFailGenericTagText,
+} from '../main/ets/yuyu/YuyuPairingText.ts';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const pairVectors = JSON.parse(
@@ -115,6 +122,8 @@ test('AppStore wires pendingDiscovery on connect, live events, PairGroup batchin
     ...Object.keys(kit),
     'HostCallError',
     'HostSessions',
+    'normalizeLoadedDraft',
+    'SessionSendCoordinator',
     'accountSession',
     'relayRegions',
     'refreshAccountComputers',
@@ -127,6 +136,8 @@ test('AppStore wires pendingDiscovery on connect, live events, PairGroup batchin
     ...Object.values(kit),
     HostCallError,
     HostSessions,
+    normalizeLoadedDraft,
+    SessionSendCoordinator,
     { state: { status: 'signedIn', reading: { account: { id: 'acct-1' } } }, relayToken: async () => null },
     {
       relayOn: false,
@@ -365,4 +376,26 @@ test('HarmonyOS ArkUI sheets, Index, SecurityLockStore, and Strings uphold desig
     const matches = stringsSrc.match(new RegExp(`\\b${key}:`, 'g')) ?? [];
     assert.equal(matches.length, 3, `Expected interface + EN + ZH entries for ${key}`);
   }
+});
+
+test('pairing failure copy stays outside upstream tables and preserves the unreachable timeout badge', () => {
+  assert.equal(pairFailConfirmationTitleText('en'), 'Pairing confirmation interrupted');
+  assert.equal(pairFailConfirmationTitleText('zh-CN'), '配对确认中断');
+  assert.match(pairFailConfirmationDetailText('en'), /2 minutes/);
+  assert.match(pairFailConfirmationDetailText('zh-CN'), /2 分钟/);
+  assert.equal(pairFailGenericTagText('en'), 'Pairing failed');
+  assert.equal(pairFailGenericTagText('zh-CN'), '配对失败');
+
+  const sheet = readMain('ets/pages/PairingSheet.ets');
+  assert.match(sheet, /case 'confirmation_incomplete':\s*return pairFailConfirmationDetailText\(this\.strings\.language\);/);
+  assert.match(sheet, /failure === 'confirmation_incomplete'[\s\S]*pairFailConfirmationTitleText\(this\.strings\.language\)/);
+  assert.match(
+    sheet,
+    /if \(this\.store\.pairing\.failure === 'unreachable'\)\s*\{\s*return this\.st\(\)\.pairFailUnreachableTag;\s*\}\s*return pairFailGenericTagText\(this\.strings\.language\);/,
+  );
+
+  const upstreamTable = readMain('ets/theme/SystemTabletStrings.ets');
+  assert.doesNotMatch(upstreamTable, /\bpairFailConfirmationTitle\b|\bpairFailConfirmationDetail\b/);
+  assert.match(upstreamTable, /pairFailUnreachableTag: 'No connection in 15 s'/);
+  assert.match(upstreamTable, /pairFailUnreachableTag: '15 秒内未连上'/);
 });

@@ -53,6 +53,7 @@ import kotlinx.serialization.json.JsonObject
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.activeLocale
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
@@ -1641,7 +1642,11 @@ private fun SshAuditLogSubPage(
             } else {
                 item {
                     YuyuCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
-                        val fmt = remember { SimpleDateFormat("MMM d HH:mm", Locale.getDefault()) }
+                        val langVersion = LocalLanguageVersion.current
+                        val fmt = remember(langVersion) {
+                            val pattern = if (YuyuStrings.isChinese()) "M月d日 HH:mm" else "MMM d HH:mm"
+                            SimpleDateFormat(pattern, YuyuStrings.activeLocale())
+                        }
                         records.forEachIndexed { idx, rec ->
                             if (idx > 0) HostCardDivider()
                             Column(

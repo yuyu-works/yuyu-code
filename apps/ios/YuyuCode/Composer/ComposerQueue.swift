@@ -1,5 +1,6 @@
-import YuyuKit
 import SwiftUI
+import UIKit
+import YuyuKit
 
 /// Messages sent while a turn runs, stacked behind the upper edge of `ComposerTray` in the same
 /// visual language as the desktop `QueueStack`.
@@ -28,11 +29,20 @@ struct ComposerQueue: View {
   @State private var scrollOffset: Double = 0
   @State private var dragStartOffset: Double?
   @State private var isDraggingStack = false
+  @State private var stackGestureLatch = QueueStackGestureLatch()
+  @State private var dragSession: QueueDragSession?
+  @State private var activeDragGeneration: UInt64 = 0
+  @State private var recentlyMovedId: String?
+  @State private var recentlyMovedTask: Task<Void, Never>?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.colorScheme) private var colorScheme
 
+  private static let deckCoordinateSpace = "composer-queue-deck"
+
   private var isSingle: Bool { queue.count == 1 }
   private var effectiveOpen: Bool { !isSingle && open }
+  private var isLiveConnected: Bool { model.host.state.isConnected && model.cachedAt == nil }
+  private var lockedIds: Set<String> { model.lockedQueueItemIds }
 
   private var capacity: Int {
     ComposerQueueStackLayout.visibleCapacity(
@@ -87,10 +97,12 @@ struct ComposerQueue: View {
     return queue.indices.contains(frontIndex) ? queue[frontIndex].id : queue.first?.id
   }
 
-  private var settleAnimation: Animation {
-    reduceMotion
-      ? .easeOut(duration: 0.15)
-      : .spring(response: 0.34, dampingFraction: 0.86)
+  private var settleAnimation: Animation? {
+    reduceMotion ? nil : .snappy(duration: 0.24)
+  }
+
+  private var reorderAnimation: Animation? {
+    reduceMotion ? nil : .snappy(duration: 0.22, extraBounce: 0.04)
   }
 
   var body: some View {
@@ -122,17 +134,36 @@ struct ComposerQueue: View {
     .animation(isDraggingStack ? nil : settleAnimation, value: effectiveOpen)
     .animation(isDraggingStack ? nil : settleAnimation, value: scrollOffset)
     .animation(settleAnimation, value: queue.count)
-    .animation(.easeOut(duration: 0.16), value: selected)
+    .animation(dragSession == nil ? reorderAnimation : nil, value: queue.map(\.id))
+    .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: selected)
+    .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: recentlyMovedId)
     .onChange(of: queue.map(\.id)) { _, ids in
       if ids.count <= 1 {
         open = false
         scrollOffset = 0
+        cancelReorderDrag()
+        clearRecentlyMoved()
       } else {
         scrollOffset = ComposerQueueStackLayout.clampedOffset(
           scrollOffset, count: ids.count, capacity: capacity)
+        reconcileActiveDrag(ids: ids)
       }
       if let selected, !ids.contains(selected) {
         self.selected = nil
+      }
+      if let recentlyMovedId, !ids.contains(recentlyMovedId) {
+        clearRecentlyMoved()
+      }
+    }
+    .onChange(of: model.host.features) { _, _ in
+      reconcileActiveDrag(ids: queue.map(\.id))
+    }
+    .onChange(of: lockedIds) { _, _ in
+      reconcileActiveDrag(ids: queue.map(\.id))
+    }
+    .onChange(of: isLiveConnected) { _, live in
+      if !live {
+        cancelReorderDrag()
       }
     }
     .onChange(of: capacity) { _, newCapacity in
@@ -144,9 +175,14 @@ struct ComposerQueue: View {
         scrollOffset = 0
         dragStartOffset = nil
         isDraggingStack = false
+        cancelReorderDrag()
+        clearRecentlyMoved()
       } else {
         selected = queue.first?.id
       }
+    }
+    .onDisappear {
+      clearRecentlyMoved()
     }
   }
 
@@ -238,26 +274,100 @@ struct ComposerQueue: View {
     let baseTopY = topBarReserve + rise
     let focusedId = effectiveFocusedId
     let activeOffset = effectiveOpen ? scrollOffset : 0
+    let activeDrag = effectiveOpen ? dragSession : nil
+    let itemIds = queue.map(\.id)
+    let visualPreviewIds: [String]? = activeDrag.map {
+      QueueReorder.visualPreviewOrder(in: itemIds, draggingItemId: $0.itemId, targetMovableIndex: $0.targetIndex)
+    }
+    let visualSlotById: [String: Int] =
+      visualPreviewIds.map { ids in
+        Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($0.element, $0.offset) })
+      } ?? [:]
+    let targetVisualIndex: Int? = activeDrag.flatMap { visualSlotById[$0.itemId] }
 
     return ZStack(alignment: .top) {
-      ForEach(Array(queue.enumerated()), id: \.element.id) { index, item in
-        let placement = ComposerQueueStackLayout.placement(
-          for: index,
+      if let targetVisualIndex {
+        let targetPlacement = ComposerQueueStackLayout.placement(
+          for: targetVisualIndex,
           count: queue.count,
           open: effectiveOpen,
           offset: activeOffset,
           capacity: capacity,
           tucked: tuckedUnderTray
         )
+        if targetPlacement.isVisible {
+          let targetShape = UnevenRoundedRectangle(
+            topLeadingRadius: CGFloat(targetPlacement.topCornerRadius),
+            bottomLeadingRadius: CGFloat(targetPlacement.bottomCornerRadius),
+            bottomTrailingRadius: CGFloat(targetPlacement.bottomCornerRadius),
+            topTrailingRadius: CGFloat(targetPlacement.topCornerRadius),
+            style: .continuous
+          )
+          targetShape
+            .fill(Palette.controlTint)
+            .overlay(
+              targetShape.strokeBorder(
+                Palette.control.opacity(0.55),
+                style: StrokeStyle(lineWidth: 1, dash: [5, 4])
+              )
+            )
+            .padding(.horizontal, CGFloat(ComposerQueueStackLayout.horizontalMargin + targetPlacement.horizontalInset))
+            .frame(maxWidth: .infinity)
+            .frame(height: CGFloat(targetPlacement.height))
+            .offset(y: baseTopY + CGFloat(targetPlacement.offsetY))
+            .zIndex(targetPlacement.zIndex - 0.5)
+            .allowsHitTesting(false)
+            .animation(reorderAnimation, value: targetVisualIndex)
+        }
+      }
+
+      ForEach(Array(queue.enumerated()), id: \.element.id) { index, item in
+        let isDraggingThis = activeDrag?.itemId == item.id
+        let displayIndex = visualSlotById[item.id] ?? index
+        let basePlacement = ComposerQueueStackLayout.placement(
+          for: isDraggingThis ? index : displayIndex,
+          count: queue.count,
+          open: effectiveOpen,
+          offset: activeOffset,
+          capacity: capacity,
+          tucked: tuckedUnderTray
+        )
+        let placement =
+          isDraggingThis
+          ? ComposerQueueCardPlacement(
+            offsetY: basePlacement.offsetY,
+            depth: 0,
+            horizontalInset: 0,
+            height: ComposerQueueStackLayout.rowHeight,
+            bottomPadding: ComposerQueueStackLayout.rowHeight - ComposerQueueStackLayout.rowStep,
+            topCornerRadius: 13,
+            bottomCornerRadius: 13,
+            contentOpacity: 1,
+            cardOpacity: 1,
+            zIndex: 180,
+            isInteractive: true,
+            isVisible: true
+          )
+          : basePlacement
         if placement.isVisible {
           let isFocused = effectiveOpen && item.id == focusedId && placement.isInteractive
           let showActions = isSingle || isFocused
           let showFoldedCount = !isSingle && !effectiveOpen && index == 0
 
           let isPendingConfirmation = item.isOptimisticPending
+          let isItemLocked = lockedIds.contains(item.id)
+          let canReorderCard =
+            effectiveOpen && isLiveConnected && !isPendingConfirmation && !isItemLocked
+            && QueueReorder.canReorderItem(
+              item.id, in: itemIds, features: model.host.features, lockedItemIds: lockedIds
+            )
+          let cardOffsetY: CGFloat =
+            isDraggingThis
+            ? baseTopY + clampedDragOffsetY(startOffsetY: basePlacement.offsetY, translationY: activeDrag?.translationY ?? 0)
+            : baseTopY + CGFloat(placement.offsetY)
 
           QueueStackCard(
-            number: index + 1,
+            number: (isDraggingThis ? (targetVisualIndex ?? index) : displayIndex) + 1,
             item: item,
             host: model.host,
             totalCount: queue.count,
@@ -270,6 +380,23 @@ struct ComposerQueue: View {
             isPendingConfirmation: isPendingConfirmation,
             sendingNow: model.isSendingQueuedNow,
             editingQueued: model.isEditingQueued || model.rewinding || model.puttingBack,
+            canReorder: canReorderCard,
+            canMoveUp: canReorderCard
+              && QueueReorder.plan(
+                .moveUp, for: item.id, in: itemIds, features: model.host.features, lockedItemIds: lockedIds
+              ) != nil,
+            canMoveDown: canReorderCard
+              && QueueReorder.plan(
+                .moveDown, for: item.id, in: itemIds, features: model.host.features, lockedItemIds: lockedIds
+              ) != nil,
+            canMoveToFront: canReorderCard
+              && QueueReorder.plan(
+                .moveToFront, for: item.id, in: itemIds, features: model.host.features, lockedItemIds: lockedIds
+              ) != nil,
+            isDraggingReorder: isDraggingThis,
+            isRecentlyMoved: !isDraggingThis && recentlyMovedId == item.id,
+            activeDragGeneration: activeDragGeneration,
+            deckCoordinateSpace: Self.deckCoordinateSpace,
             onTap: {
               if !effectiveOpen && !isSingle {
                 expandStack()
@@ -279,16 +406,30 @@ struct ComposerQueue: View {
             },
             sendNow: { model.sendNow(item.id) },
             edit: { model.edit(item) },
-            remove: { await model.unqueue(item.id) }
+            remove: { await model.unqueue(item.id) },
+            onReorder: { action in
+              performReorder(action, itemId: item.id)
+            },
+            onReorderDragChanged: { translationY in
+              handleReorderDragChanged(itemId: item.id, translationY: translationY)
+            },
+            onReorderDragEnded: {
+              handleReorderDragEnded()
+            },
+            onReorderDragDeactivated: { generation in
+              handleReorderDragDeactivated(itemId: item.id, generation: generation)
+            }
           )
           .padding(.horizontal, CGFloat(ComposerQueueStackLayout.horizontalMargin + placement.horizontalInset))
-          .offset(y: baseTopY + CGFloat(placement.offsetY))
+          .offset(y: cardOffsetY)
           .opacity(placement.cardOpacity)
           .zIndex(placement.zIndex)
           .allowsHitTesting(placement.isInteractive)
+          .animation(isDraggingThis ? nil : reorderAnimation, value: displayIndex)
         }
       }
     }
+    .coordinateSpace(name: Self.deckCoordinateSpace)
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     .simultaneousGesture(verticalStackDragGesture)
   }
@@ -299,6 +440,7 @@ struct ComposerQueue: View {
     DragGesture(minimumDistance: 10)
       .onChanged { drag in
         guard !isSingle else { return }
+        guard stackGestureLatch.beginOrContinueStackDrag(reorderActive: dragSession != nil) else { return }
         let dx = drag.translation.width
         let dy = drag.translation.height
         // Yield horizontal drags to per-card swipe-to-remove.
@@ -315,11 +457,13 @@ struct ComposerQueue: View {
         }
       }
       .onEnded { drag in
+        let wasDraggingStack = isDraggingStack
+        let ownsTouch = stackGestureLatch.finishStackDrag(reorderActive: dragSession != nil)
         defer {
           dragStartOffset = nil
           isDraggingStack = false
         }
-        guard !isSingle else { return }
+        guard !isSingle, ownsTouch else { return }
         let dx = drag.translation.width
         let dy = drag.translation.height
         guard abs(dy) > abs(dx) * 1.25 else { return }
@@ -337,6 +481,8 @@ struct ComposerQueue: View {
           }
           return
         }
+
+        guard wasDraggingStack else { return }
 
         let predictedExtra =
           Double(drag.predictedEndTranslation.height - dy) / ComposerQueueStackLayout.dragTravelPerRow
@@ -378,6 +524,162 @@ struct ComposerQueue: View {
       selected = queue[front].id
     }
   }
+
+  private func clampedDragOffsetY(startOffsetY: Double, translationY: Double) -> CGFloat {
+    let minY = -Double(rise) - 10
+    let maxY = 10.0
+    return CGFloat(min(max(startOffsetY + translationY, minY), maxY))
+  }
+
+  private func cancelReorderDrag() {
+    dragSession = nil
+  }
+
+  private func reconcileActiveDrag(ids: [String]) {
+    guard let active = dragSession else { return }
+    let generation = activeDragGeneration
+    guard isLiveConnected else {
+      cancelReorderDrag()
+      releaseReorderClaimAfterMidDragCancel(generation: generation)
+      return
+    }
+    let next = active.reconciled(with: ids, features: model.host.features, lockedItemIds: lockedIds)
+    dragSession = next
+    if next == nil {
+      releaseReorderClaimAfterMidDragCancel(generation: generation)
+    }
+  }
+
+  private func releaseReorderClaimAfterMidDragCancel(generation: UInt64) {
+    Task { @MainActor in
+      try? await Task.sleep(for: .milliseconds(400))
+      stackGestureLatch.releaseReorderClaimIfIdle(generation: generation, reorderActive: dragSession != nil)
+    }
+  }
+
+  private func releaseReorderClaimDeferred(generation: UInt64) {
+    Task { @MainActor in
+      stackGestureLatch.releaseReorderClaimIfIdle(generation: generation, reorderActive: dragSession != nil)
+    }
+  }
+
+  private func clearRecentlyMoved(ifMatching itemId: String? = nil) {
+    if let itemId, recentlyMovedId != itemId { return }
+    recentlyMovedTask?.cancel()
+    recentlyMovedTask = nil
+    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+      recentlyMovedId = nil
+    }
+  }
+
+  private func flashMovedHighlight(for itemId: String) {
+    recentlyMovedTask?.cancel()
+    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+      recentlyMovedId = itemId
+    }
+    recentlyMovedTask = Task { @MainActor in
+      try? await Task.sleep(for: .milliseconds(900))
+      guard !Task.isCancelled else { return }
+      withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+        if recentlyMovedId == itemId {
+          recentlyMovedId = nil
+        }
+      }
+    }
+  }
+
+  private func handleReorderDragChanged(itemId: String, translationY: CGFloat) {
+    guard effectiveOpen, isLiveConnected else { return }
+    let ids = queue.map(\.id)
+    if dragSession == nil {
+      guard let started = QueueDragSession.begin(
+        itemId: itemId, in: ids, features: model.host.features, lockedItemIds: lockedIds
+      ) else {
+        return
+      }
+      activeDragGeneration = stackGestureLatch.claimForReorder()
+      dragSession = started
+      selected = itemId
+      UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    }
+    guard let active = dragSession, active.itemId == itemId else { return }
+    guard let result = active.updated(translationY: Double(translationY), in: ids, lockedItemIds: lockedIds) else {
+      withAnimation(reorderAnimation) {
+        cancelReorderDrag()
+      }
+      return
+    }
+    dragSession = result.session
+    if result.targetChanged {
+      UISelectionFeedbackGenerator().selectionChanged()
+    }
+  }
+
+  private func handleReorderDragEnded() {
+    let generation = activeDragGeneration
+    guard let active = dragSession else {
+      releaseReorderClaimDeferred(generation: generation)
+      return
+    }
+    withAnimation(reorderAnimation) {
+      cancelReorderDrag()
+    }
+    releaseReorderClaimDeferred(generation: generation)
+    if let committed = model.moveQueued(from: active, onRevert: {
+      clearRecentlyMoved(ifMatching: active.itemId)
+    }) {
+      announceMoved(committed)
+    } else {
+      UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.6)
+    }
+  }
+
+  private func handleReorderDragDeactivated(itemId: String, generation: UInt64) {
+    if dragSession?.itemId == itemId && activeDragGeneration == generation {
+      withAnimation(reorderAnimation) {
+        cancelReorderDrag()
+      }
+    }
+    releaseReorderClaimDeferred(generation: generation)
+  }
+
+  private func performReorder(_ action: QueueReorderAction, itemId: String) {
+    guard isLiveConnected else { return }
+    guard let plan = model.moveQueued(itemId, action: action, onRevert: {
+      clearRecentlyMoved(ifMatching: itemId)
+    }) else { return }
+    announceMoved(plan)
+  }
+
+  private func announceMoved(_ plan: QueueMovePlan) {
+    selected = plan.itemId
+    revealIndex(plan.destinationIndex)
+    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    flashMovedHighlight(for: plan.itemId)
+    let announcement = String(
+      localized: "Moved to position \(plan.position)",
+      table: "Yuyu"
+    )
+    AccessibilityNotification.Announcement(announcement).post()
+  }
+
+  private func revealIndex(_ index: Int) {
+    guard maxOffset > 0 else { return }
+    let currentFront = frontIndex
+    if index < currentFront {
+      withAnimation(settleAnimation) {
+        scrollOffset = ComposerQueueStackLayout.clampedOffset(
+          Double(index), count: queue.count, capacity: capacity
+        )
+      }
+    } else if index >= currentFront + capacity {
+      withAnimation(settleAnimation) {
+        scrollOffset = ComposerQueueStackLayout.clampedOffset(
+          Double(index - capacity + 1), count: queue.count, capacity: capacity
+        )
+      }
+    }
+  }
 }
 
 /// Renders a resolved `QueuedPromptSnippet` with localized fallbacks for comment-only,
@@ -415,13 +717,27 @@ private struct QueueStackCard: View {
   let isPendingConfirmation: Bool
   let sendingNow: Bool
   let editingQueued: Bool
+  let canReorder: Bool
+  let canMoveUp: Bool
+  let canMoveDown: Bool
+  let canMoveToFront: Bool
+  let isDraggingReorder: Bool
+  let isRecentlyMoved: Bool
+  let activeDragGeneration: UInt64
+  let deckCoordinateSpace: String
   let onTap: () -> Void
   let sendNow: () -> Void
   let edit: () -> Void
   let remove: () async -> Void
+  let onReorder: (QueueReorderAction) -> Void
+  let onReorderDragChanged: (CGFloat) -> Void
+  let onReorderDragEnded: () -> Void
+  let onReorderDragDeactivated: (UInt64) -> Void
 
   @State private var dragX: CGFloat = 0
+  @GestureState private var dragHandleActive = false
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var cardShape: UnevenRoundedRectangle {
     UnevenRoundedRectangle(
@@ -434,7 +750,7 @@ private struct QueueStackCard: View {
   }
 
   private var cardFill: Color {
-    if isFocused {
+    if isDraggingReorder || isFocused || isRecentlyMoved {
       return Palette.queueFocused
     }
     let mixFraction = min(placement.depth, 3.0) * 0.20
@@ -442,29 +758,67 @@ private struct QueueStackCard: View {
   }
 
   private var borderColor: Color {
-    isFocused ? Palette.lineStrong : Palette.line
+    if isDraggingReorder { return Palette.control }
+    if isRecentlyMoved { return Palette.control.opacity(0.65) }
+    return isFocused ? Palette.lineStrong : Palette.line
+  }
+
+  private var borderLineWidth: CGFloat {
+    if isDraggingReorder { return 1.25 }
+    if isRecentlyMoved { return 1.0 }
+    return 0.5
   }
 
   private var shadowOpacity: Double {
     let dark = colorScheme == .dark
+    if isDraggingReorder { return dark ? 0.56 : 0.16 }
     if isFocused { return dark ? 0.44 : 0.08 }
     if isOpenStack { return dark ? 0.34 : 0.05 }
     return 0
   }
 
   var body: some View {
-    let contentAlpha = isFocused ? 1.0 : placement.contentOpacity
-    HStack(spacing: 8) {
+    let contentAlpha = (isFocused || isDraggingReorder || isRecentlyMoved) ? 1.0 : placement.contentOpacity
+    HStack(spacing: canReorder ? 6 : 8) {
+      if canReorder {
+        Image(icon: .drag)
+          .font(Typography.icon(15))
+          .foregroundStyle(isDraggingReorder ? Palette.control : (isFocused ? Palette.ink2 : Palette.ink3))
+          .frame(width: 24, height: 44)
+          .contentShape(Rectangle().inset(by: -10))
+          .highPriorityGesture(
+            DragGesture(minimumDistance: 4, coordinateSpace: .named(deckCoordinateSpace))
+              .updating($dragHandleActive) { _, active, _ in
+                active = true
+              }
+              .onChanged { drag in
+                onReorderDragChanged(drag.translation.height)
+              }
+              .onEnded { _ in
+                onReorderDragEnded()
+              }
+          )
+          .onChange(of: dragHandleActive) { wasActive, isActive in
+            if wasActive && !isActive {
+              let generation = activeDragGeneration
+              Task { @MainActor in
+                onReorderDragDeactivated(generation)
+              }
+            }
+          }
+          .accessibilityHidden(true)
+      }
+
       Text(number, format: .number)
         .font(.system(size: 11, weight: .semibold).monospacedDigit())
-        .foregroundStyle(isFocused ? Palette.primaryInk : Palette.ink3)
+        .foregroundStyle((isFocused || isDraggingReorder) ? Palette.primaryInk : Palette.ink3)
         .frame(width: 18, height: 18)
         .background(
-          isFocused ? Palette.primaryBg : Palette.card,
+          (isFocused || isDraggingReorder) ? Palette.primaryBg : Palette.card,
           in: RoundedRectangle(cornerRadius: 6, style: .continuous)
         )
         .overlay {
-          if !isFocused {
+          if !isFocused && !isDraggingReorder {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
               .strokeBorder(Palette.lineStrong, lineWidth: 0.5)
           }
@@ -526,12 +880,24 @@ private struct QueueStackCard: View {
             action(.send, label: "Send now", primary: true, disabled: sendingNow || isPendingConfirmation, run: sendNow)
           }
           action(.edit, label: "Edit", disabled: editingQueued || isPendingConfirmation, run: edit)
+          if canReorder {
+            Menu {
+              reorderMenuItems
+            } label: {
+              AskingIcon { Image(icon: .more).font(Typography.icon(15)) }
+                .foregroundStyle(Palette.ink2)
+                .frame(width: 28, height: 44)
+                .contentShape(Rectangle().inset(by: -8))
+            }
+            .menuOrder(.fixed)
+            .accessibilityLabel(Text("Reorder", tableName: "Yuyu"))
+          }
           action(.close, label: "Remove", disabled: isPendingConfirmation) { Task { await remove() } }
         }
       }
     }
     .opacity(contentAlpha)
-    .padding(.leading, 10)
+    .padding(.leading, canReorder ? 4 : 10)
     .padding(.trailing, showActions ? 6 : 11)
     .padding(.bottom, CGFloat(placement.bottomPadding))
     .frame(maxWidth: .infinity)
@@ -539,26 +905,32 @@ private struct QueueStackCard: View {
     .background {
       cardShape
         .fill(cardFill)
+        .overlay {
+          if isRecentlyMoved {
+            cardShape.fill(Palette.controlTint)
+          }
+        }
         .shadow(
           color: .black.opacity(shadowOpacity),
-          radius: isFocused ? 8 : 4,
-          y: isFocused ? 3 : 1
+          radius: isDraggingReorder ? 12 : (isFocused ? 8 : 4),
+          y: isDraggingReorder ? 6 : (isFocused ? 3 : 1)
         )
     }
-    .overlay(cardShape.strokeBorder(borderColor, lineWidth: 0.5))
+    .overlay(cardShape.strokeBorder(borderColor, lineWidth: borderLineWidth))
+    .scaleEffect(isDraggingReorder && !reduceMotion ? 1.02 : 1.0)
     .contentShape(cardShape)
     .offset(x: dragX)
     .onTapGesture(perform: onTap)
     .simultaneousGesture(
       DragGesture(minimumDistance: 16)
         .onChanged { drag in
-          guard !isPendingConfirmation, showActions || !showFoldedCount else { return }
+          guard !isDraggingReorder, !isPendingConfirmation, showActions || !showFoldedCount else { return }
           if abs(drag.translation.width) > abs(drag.translation.height) * 1.3 {
             dragX = min(0, drag.translation.width)
           }
         }
         .onEnded { drag in
-          guard !isPendingConfirmation, showActions || !showFoldedCount else { return }
+          guard !isDraggingReorder, !isPendingConfirmation, showActions || !showFoldedCount else { return }
           let isHorizontal = abs(drag.translation.width) > abs(drag.translation.height) * 1.3
           if isHorizontal && drag.translation.width < -90 {
             withAnimation(.easeOut(duration: 0.18)) { dragX = -400 }
@@ -572,12 +944,83 @@ private struct QueueStackCard: View {
           }
         }
     )
+    .contextMenu {
+      if canReorder {
+        reorderMenuItems
+        Divider()
+        if canSendNow {
+          Button(action: sendNow) {
+            Label("Send now", image: .send)
+          }
+          .disabled(sendingNow)
+        }
+        Button(action: edit) {
+          Label("Edit", image: .edit)
+        }
+        .disabled(editingQueued)
+        Button(role: .destructive) {
+          Task { await remove() }
+        } label: {
+          Label("Remove", image: .close)
+        }
+      }
+    }
     .accessibilityElement(children: showFoldedCount ? .combine : .contain)
     .accessibilityHint(showFoldedCount ? Text("Expands the queued messages") : Text(verbatim: ""))
-    .accessibilityAction(named: "Remove") {
-      guard !isPendingConfirmation else { return }
-      Task { await remove() }
+    .accessibilityActions {
+      if !isPendingConfirmation {
+        Button("Remove") {
+          Task { await remove() }
+        }
+      }
+      if canReorder {
+        if canMoveUp {
+          Button { onReorder(.moveUp) } label: { Text("Move up", tableName: "Yuyu") }
+        }
+        if canMoveDown {
+          Button { onReorder(.moveDown) } label: { Text("Move down", tableName: "Yuyu") }
+        }
+        if canMoveToFront {
+          Button { onReorder(.moveToFront) } label: { Text("Move to front", tableName: "Yuyu") }
+        }
+      }
     }
+  }
+
+  @ViewBuilder
+  private var reorderMenuItems: some View {
+    Button {
+      onReorder(.moveUp)
+    } label: {
+      Label {
+        Text("Move up", tableName: "Yuyu")
+      } icon: {
+        Image(icon: .arrowUp)
+      }
+    }
+    .disabled(!canMoveUp)
+
+    Button {
+      onReorder(.moveDown)
+    } label: {
+      Label {
+        Text("Move down", tableName: "Yuyu")
+      } icon: {
+        Image(icon: .arrowDown)
+      }
+    }
+    .disabled(!canMoveDown)
+
+    Button {
+      onReorder(.moveToFront)
+    } label: {
+      Label {
+        Text("Move to front", tableName: "Yuyu")
+      } icon: {
+        Image(systemName: "arrow.up.to.line")
+      }
+    }
+    .disabled(!canMoveToFront)
   }
 
   private func action(
@@ -592,7 +1035,7 @@ private struct QueueStackCard: View {
         .foregroundStyle(primary ? Palette.primaryInk : Palette.ink2)
         .frame(width: 28, height: 28)
         .background(primary ? Palette.primaryBg : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .contentShape(Rectangle().inset(by: -5))
+        .contentShape(Rectangle().inset(by: -8))
     }
     .buttonStyle(.asking)
     .disabled(disabled)

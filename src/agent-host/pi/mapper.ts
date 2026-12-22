@@ -791,6 +791,12 @@ export class SessionMapper {
             severity: 'warning',
             title: t('dsh.notice.retry', { retry: event.attempt, max: event.maxAttempts }),
             ...(event.errorMessage ? { description: event.errorMessage } : {}),
+            noticeCopy: {
+              kind: 'model_retry',
+              style: 'with_max',
+              attempt: event.attempt,
+              max: event.maxAttempts,
+            },
           })
         }
         const cleaned = event.errorMessage ? sanitizeModelRetryError(event.errorMessage) : ''
@@ -823,6 +829,7 @@ export class SessionMapper {
           severity: 'warning',
           title: t('pi.notice.extensionError'),
           ...(event.error ? { description: event.error } : {}),
+          noticeCopy: { kind: 'pi_extension_error' },
         })
         break
       case 'extension_ui_request':

@@ -16,6 +16,7 @@ import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import com.anzhiyu.yuyucode.kit.core.HostChannel
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
+import com.anzhiyu.yuyucode.kit.core.bool
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.AgentOptions
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
@@ -267,9 +268,10 @@ class HostClient(
     }
 
     /** 通知主机本设备当前在前台展示的会话列表（用于清未读、保活空闲 Agent 与在线查看者）。 */
-    suspend fun show(sessionIds: List<String>) {
+    suspend fun show(sessionIds: List<String>, patchResync: Boolean = false) {
         send("sessions.show", buildJsonObject {
             put("sessionIds", JsonArray(sessionIds.map { JsonPrimitive(it) }))
+            if (patchResync) put("patchResync", true)
         })
     }
 
@@ -323,6 +325,20 @@ class HostClient(
             put("sessionId", sessionId)
             put("itemId", itemId)
         })
+    }
+
+    /** Moves a queued prompt before [beforeItemId], or to the end when [beforeItemId] is null. */
+    suspend fun moveQueued(
+        sessionId: String,
+        itemId: String,
+        beforeItemId: String?,
+    ): MoveQueuedResult {
+        val result = channel.request("sessions.moveQueued", buildJsonObject {
+            put("sessionId", sessionId)
+            put("itemId", itemId)
+            put("beforeItemId", beforeItemId?.let { JsonPrimitive(it) } ?: JsonNull)
+        }) as? JsonObject
+        return MoveQueuedResult(moved = result?.bool("moved") ?: false)
     }
 
     suspend fun resumeQueue(sessionId: String) {
@@ -525,6 +541,11 @@ class HostClient(
         })
     }
 }
+
+/** Result of `sessions.moveQueued`. */
+data class MoveQueuedResult(
+    val moved: Boolean,
+)
 
 /** `sessionsAndRunState` 返回结果。 */
 data class SessionsWithRunState(

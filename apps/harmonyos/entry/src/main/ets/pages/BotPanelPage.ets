@@ -40,6 +40,7 @@ export struct BotPanelPage {
   onOpenHostMemory: (hostId: string) => void = () => {};
   onOpenPlugin: (hostId: string, pluginId: string) => void = () => {};
   onBrowseMemoryPlugins: (hostId: string) => void = () => {};
+  onOpenArtifactLink?: (rawUrl: string, hostId: string) => void;
 
   @State activeTab: BotPanelTab = 'tasks';
   @State memoryAddTrigger: number = 0;
@@ -140,6 +141,9 @@ export struct BotPanelPage {
               avatar: this.liveBot()!.avatar,
               avatarSize: 22,
               fallbackName: this.liveBot()!.name,
+              botHostId: this.hostId,
+              botId: this.liveBot()!.id,
+              botUpdatedAt: this.liveBot()!.updatedAt,
               customImageUrl: this.store.botAvatars[`${this.hostId}/${this.liveBot()!.id}`] ?? '',
               palette: this.palette,
               isDark: this.isDark,
@@ -294,6 +298,9 @@ export struct BotPanelPage {
             onOpenSession: (fid: string): void => this.onOpenSession(fid),
             onOpenChat: (hId: string, bId: string, cId: string): void => this.onOpenChat(hId, bId, cId),
             onOpenWorkRecord: (hId: string, bId: string): void => this.onOpenWorkRecord(hId, bId),
+            onOpenArtifactLink: (rawUrl: string): void => {
+              if (this.onOpenArtifactLink !== undefined) this.onOpenArtifactLink(rawUrl, this.hostId);
+            },
           });
         }
         .layoutWeight(1)
@@ -312,6 +319,9 @@ export struct BotPanelPage {
             onOpenPlugin: (hId: string, pId: string): void => this.onOpenPlugin(hId, pId),
             onBrowseMemoryPlugins: (hId: string): void => this.onBrowseMemoryPlugins(hId),
             onWriteCapabilityChanged: (canWrite: boolean): void => { this.botMemoryWritable = canWrite; },
+            onOpenArtifactLink: (rawUrl: string): void => {
+              if (this.onOpenArtifactLink !== undefined) this.onOpenArtifactLink(rawUrl, this.hostId);
+            },
           });
         }
         .layoutWeight(1)
@@ -326,6 +336,9 @@ export struct BotPanelPage {
             palette: this.palette,
             lang: this.lang(),
             isDark: this.isDark,
+            onOpenArtifactLink: (rawUrl: string): void => {
+              if (this.onOpenArtifactLink !== undefined) this.onOpenArtifactLink(rawUrl, this.hostId);
+            },
           });
         }
         .layoutWeight(1)

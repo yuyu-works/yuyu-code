@@ -65,8 +65,7 @@
   margin-top: 12px;
 }
 
-/* The set over the grid and a monster's outfit under the palette. A control too wide to sit
-   beside its label wraps under it. */
+/* The set over the grid. A control too wide to sit beside its label wraps under it. */
 .kbe-look {
   display: flex;
   flex-wrap: wrap;
@@ -80,10 +79,6 @@
   margin-top: 10px;
 }
 
-.kbe-palette-row + .kbe-look {
-  margin-top: 14px;
-}
-
 .kbe-look .ui-segc {
   flex: none;
 }
@@ -92,12 +87,6 @@
   font-size: var(--text-small);
   line-height: 16.5px;
   color: var(--text-secondary);
-}
-
-.kbe-look__hint {
-  font-size: var(--text-caption);
-  line-height: 14px;
-  color: var(--text-tertiary);
 }
 
 .kbe-preset-btn {

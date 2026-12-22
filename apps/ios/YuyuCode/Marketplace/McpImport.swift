@@ -542,7 +542,7 @@ struct McpAddSheet: View {
                 Text(verbatim: name).font(Typography.mono(14, relativeTo: .subheadline, weight: .medium))
                   .kerning(-0.28).lineLimit(1)
                 Spacer(minLength: 8)
-                Text(verbatim: "•••••• · keychain").font(Typography.mono(12.5, relativeTo: .caption))
+                Text("•••••• · keychain", tableName: "Yuyu").font(Typography.mono(12.5, relativeTo: .caption))
                   .foregroundStyle(Palette.ink3)
               }
             }

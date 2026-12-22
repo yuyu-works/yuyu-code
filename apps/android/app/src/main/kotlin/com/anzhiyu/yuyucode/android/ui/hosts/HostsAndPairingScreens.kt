@@ -1652,7 +1652,7 @@ private fun CompactLoadStrip(load: HostLoad) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text(text = "RAM", style = YuyuType.tag, color = colors.ink3)
+            Text(text = YuyuStrings.t("Mem"), style = YuyuType.tag, color = colors.ink3)
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -3812,7 +3812,8 @@ internal fun PairedHostSuccessSheet(
     val liveHostState = hostModel?.state?.collectAsState()?.value
     val deviceWord = if (YuyuStrings.isChinese()) "设备" else "device"
 
-    val routeSummary = remember(host, liveHostState, regionSnapshot, relayMain) {
+    val langVersion = LocalLanguageVersion.current
+    val routeSummary = remember(host, liveHostState, regionSnapshot, relayMain, langVersion) {
         val parts = mutableListOf<String>()
         (liveHostState?.platform ?: host.platform)?.takeIf { it.isNotBlank() }?.let {
             parts.add(platformDisplayName(it))

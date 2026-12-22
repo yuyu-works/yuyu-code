@@ -69,6 +69,7 @@ import kotlinx.serialization.json.put
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.activeLocale
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
@@ -267,7 +268,7 @@ internal fun SessionOutlineSheet(
 }
 
 private fun formatOutlineClock(epochMs: Double): String = runCatching {
-    DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(epochMs.toLong()))
+    DateFormat.getTimeInstance(DateFormat.SHORT, YuyuStrings.activeLocale()).format(Date(epochMs.toLong()))
 }.getOrDefault("")
 
 // ============================================================================
