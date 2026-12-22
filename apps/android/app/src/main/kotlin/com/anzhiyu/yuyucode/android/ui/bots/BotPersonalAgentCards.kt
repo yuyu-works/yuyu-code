@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenuItem
@@ -47,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -98,6 +100,7 @@ import com.anzhiyu.yuyucode.kit.model.BotHandoffStatus
 import com.anzhiyu.yuyucode.kit.model.BotHandoffView
 import com.anzhiyu.yuyucode.kit.model.BotReassignParams
 import com.anzhiyu.yuyucode.kit.model.BotReassignRef
+import com.anzhiyu.yuyucode.kit.model.BotReassignResult
 import com.anzhiyu.yuyucode.kit.model.BotReassignTarget
 import com.anzhiyu.yuyucode.kit.model.BotReceiptEntry
 import com.anzhiyu.yuyucode.kit.model.BotReceiptJob
@@ -172,9 +175,50 @@ internal fun resolveLiveHandoff(
     return originBot?.handoffs?.firstOrNull { it.id == cleanId }
 }
 
+/** Classification of a `bots.reassign` response for UI confirmation vs prompt recovery. */
+internal enum class ReassignSubmissionState {
+    SUCCEEDED,
+    NEEDS_PROMPT,
+    NO_OP_FAILED,
+}
+
+/** Classifies a `bots.reassign` result so `originalPromptUnavailable` or empty responses never fake success. */
+internal fun classifyReassignResult(result: BotReassignResult): ReassignSubmissionState = when {
+    result.originalPromptUnavailable == true -> ReassignSubmissionState.NEEDS_PROMPT
+    result.request == null && result.handoff == null -> ReassignSubmissionState.NO_OP_FAILED
+    else -> ReassignSubmissionState.SUCCEEDED
+}
+
+/** Resolves the Bot that executes `BotReassignTarget.Self()` (the originating Bot, falling back to Personal Agent). */
+internal fun resolveReassignSelfBot(
+    bots: List<BotView>,
+    originBotId: String?,
+    personalBot: BotView?,
+): BotView? {
+    val origin = originBotId?.trim()?.takeIf { it.isNotEmpty() }
+    return origin?.let { id -> bots.firstOrNull { it.id == id } } ?: personalBot
+}
+
+/** Returns true when the job is already running on the originating ("self") Bot. */
+internal fun isReassignCurrentlySelf(
+    currentTargetBotId: String?,
+    selfBotId: String?,
+): Boolean {
+    val target = currentTargetBotId?.trim()?.takeIf { it.isNotEmpty() } ?: return true
+    val self = selfBotId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    return target == self
+}
+
+/** Returns true when a Bot candidate row in [BotReassignSheet] can be clicked to submit reassignment. */
+internal fun canTapReassignCandidate(
+    candidate: ReassignCandidate,
+    hostOnline: Boolean,
+    busy: Boolean,
+): Boolean = hostOnline && !busy && !candidate.isCurrent && !candidate.bot.paused
+
 /**
- * Builds candidate Bots for reassignment: excludes the Personal Agent itself, respects
- * `collab.private`/`collab.exceptions` and `collab.acceptHandoffs` (keeping [currentTargetBotId]
+ * Builds candidate Bots for reassignment: excludes the originating Bot (shown under the Self row),
+ * respects `collab.private`/`collab.exceptions` and `collab.acceptHandoffs` (keeping [currentTargetBotId]
  * visible if already assigned), and sorts current first, then active Bots before paused ones.
  */
 internal fun resolveReassignCandidates(
@@ -184,9 +228,10 @@ internal fun resolveReassignCandidates(
     originBotId: String? = personalBotId,
 ): List<ReassignCandidate> {
     val origin = originBotId?.trim()?.takeIf { it.isNotEmpty() }
+        ?: personalBotId?.trim()?.takeIf { it.isNotEmpty() }
     return bots
         .filter { bot ->
-            if (personalBotId != null && bot.id == personalBotId) return@filter false
+            if (origin != null && bot.id == origin) return@filter false
             if (!currentTargetBotId.isNullOrBlank() && bot.id == currentTargetBotId) return@filter true
             val collab = bot.collab ?: BotCollab.STANDARD
             if (collab.isPrivate) {
@@ -914,12 +959,17 @@ fun BotReassignSheet(
     var rememberRule by remember(request) { mutableStateOf(false) }
     var busyTargetKey by remember(request) { mutableStateOf<String?>(null) }
     var errorMessage by remember(request) { mutableStateOf<String?>(null) }
+    var pendingPromptTarget by remember(request) { mutableStateOf<Triple<BotReassignTarget, String, String>?>(null) }
+    var promptDraft by remember(request) { mutableStateOf("") }
 
-    val assistantName = personalBot?.name ?: YuyuStrings.t("Personal Agent")
-    val isCurrentlySelf = request.currentTargetBotId.isNullOrBlank() ||
-        request.currentTargetBotId == hostState.effectivePersonalBotId
+    val selfBot = remember(hostState.bots, originBotId, personalBot) {
+        resolveReassignSelfBot(hostState.bots, originBotId, personalBot)
+    }
+    val selfBotId = selfBot?.id ?: originBotId ?: hostState.effectivePersonalBotId
+    val selfName = selfBot?.name ?: YuyuStrings.t("Personal Agent")
+    val isCurrentlySelf = isReassignCurrentlySelf(request.currentTargetBotId, selfBotId)
 
-    fun submit(target: BotReassignTarget, targetName: String, busyKey: String) {
+    fun submit(target: BotReassignTarget, targetName: String, busyKey: String, promptOverride: String? = null) {
         if (busyTargetKey != null) return
         if (!host.isOnline) {
             errorMessage = YuyuStrings.t("Only you can change this while the computer is online.")
@@ -933,6 +983,7 @@ fun BotReassignSheet(
                     requestId = request.requestId,
                     handoffId = request.handoffId,
                     target = target,
+                    prompt = promptOverride?.trim()?.takeIf { it.isNotEmpty() },
                     rememberRule = rememberRule,
                 )
             }.getOrElse { err ->
@@ -941,10 +992,24 @@ fun BotReassignSheet(
                 return@launch
             }
             host.reassignBotWork(params)
-                .onSuccess {
-                    haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                .onSuccess { result ->
                     busyTargetKey = null
-                    onReassigned(targetName)
+                    when (classifyReassignResult(result)) {
+                        ReassignSubmissionState.SUCCEEDED -> {
+                            pendingPromptTarget = null
+                            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                            onReassigned(targetName)
+                        }
+                        ReassignSubmissionState.NEEDS_PROMPT -> {
+                            pendingPromptTarget = Triple(target, targetName, busyKey)
+                            errorMessage = YuyuStrings.t(
+                                "The original request is no longer available after a restart. Add a short task description to reassign.",
+                            )
+                        }
+                        ReassignSubmissionState.NO_OP_FAILED -> {
+                            errorMessage = YuyuStrings.t("Action failed")
+                        }
+                    }
                 }
                 .onFailure { err ->
                     busyTargetKey = null
@@ -1010,6 +1075,50 @@ fun BotReassignSheet(
                 }
             }
 
+            pendingPromptTarget?.let { (target, targetName, busyKey) ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.subtle)
+                        .border(0.5.dp, colors.line, RoundedCornerShape(12.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    BasicTextField(
+                        value = promptDraft,
+                        onValueChange = { promptDraft = it },
+                        textStyle = YuyuType.body.copy(color = colors.ink),
+                        cursorBrush = SolidColor(colors.control),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.card)
+                            .border(0.5.dp, colors.lineSubtle, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        decorationBox = { inner ->
+                            if (promptDraft.isEmpty()) {
+                                Text(
+                                    text = YuyuStrings.t("Describe the task to re-run…"),
+                                    style = YuyuType.body,
+                                    color = colors.faint,
+                                )
+                            }
+                            inner()
+                        },
+                    )
+                    YuyuButton(
+                        text = YuyuStrings.tf("Reassign to %@", targetName),
+                        style = YuyuButtonStyle.Primary,
+                        compact = true,
+                        enabled = host.isOnline && busyTargetKey == null && promptDraft.isNotBlank(),
+                        onClick = { submit(target, targetName, busyKey, promptOverride = promptDraft) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1021,7 +1130,11 @@ fun BotReassignSheet(
                     val bot = candidate.bot
                     val key = "bot:${bot.id}"
                     val rowBusy = busyTargetKey == key
-                    val rowEnabled = host.isOnline && busyTargetKey == null && !candidate.isCurrent
+                    val rowEnabled = canTapReassignCandidate(
+                        candidate = candidate,
+                        hostOnline = host.isOnline,
+                        busy = busyTargetKey != null,
+                    )
                     val description = bot.description.takeIf { it.isNotBlank() }
                         ?: bot.routing?.specialties?.takeIf { it.isNotEmpty() }?.joinToString(" · ")
                         ?: ""
@@ -1078,7 +1191,7 @@ fun BotReassignSheet(
                                 }
                             }
                             val subText = if (bot.paused) {
-                                YuyuStrings.t("This Bot is paused and will resume once unpaused.")
+                                YuyuStrings.t("Unpause this Bot before reassigning work to it.")
                             } else {
                                 description
                             }
@@ -1116,7 +1229,7 @@ fun BotReassignSheet(
                     HorizontalDivider(thickness = 0.5.dp, color = colors.line)
                 }
 
-                // "Assistant does it itself" option
+                // "<Self Bot> does it itself" option
                 val selfBusy = busyTargetKey == "self"
                 val selfEnabled = host.isOnline && busyTargetKey == null && !isCurrentlySelf
                 Row(
@@ -1125,7 +1238,7 @@ fun BotReassignSheet(
                         .clickable(enabled = selfEnabled) {
                             submit(
                                 target = BotReassignTarget.Self(),
-                                targetName = assistantName,
+                                targetName = selfName,
                                 busyKey = "self",
                             )
                         }
@@ -1133,12 +1246,12 @@ fun BotReassignSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    if (personalBot != null) {
+                    if (selfBot != null) {
                         BotAvatarView(
-                            avatar = personalBot.avatar,
-                            name = personalBot.name,
+                            avatar = selfBot.avatar,
+                            name = selfBot.name,
                             size = 36.dp,
-                            botId = personalBot.id,
+                            botId = selfBot.id,
                             host = host,
                             offline = !host.isOnline,
                         )
@@ -1155,7 +1268,7 @@ fun BotReassignSheet(
                     }
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = YuyuStrings.tf("%@ does it itself", assistantName),
+                            text = YuyuStrings.tf("%@ does it itself", selfName),
                             style = YuyuType.rowTitle.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
                             color = colors.ink,
                             maxLines = 1,

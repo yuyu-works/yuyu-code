@@ -13,6 +13,7 @@ import com.anzhiyu.yuyucode.kit.model.BotHandoffEntry
 import com.anzhiyu.yuyucode.kit.model.BotHandoffStatus
 import com.anzhiyu.yuyucode.kit.model.BotHandoffView
 import com.anzhiyu.yuyucode.kit.model.BotReassignRef
+import com.anzhiyu.yuyucode.kit.model.BotReassignResult
 import com.anzhiyu.yuyucode.kit.model.BotReceiptEntry
 import com.anzhiyu.yuyucode.kit.model.BotReceiptJob
 import com.anzhiyu.yuyucode.kit.model.BotRequest
@@ -75,6 +76,43 @@ class BotPersonalAgentLogicTest {
         assertEquals(listOf("b-finance", "b-dev", "b-priv-ok", "b-ops"), result.map { it.bot.id })
         assertTrue(result[0].isCurrent)
         assertFalse(result[1].isCurrent)
+
+        // Paused candidates cannot be tapped to reassign (host rejects paused targets with conflict).
+        assertFalse(canTapReassignCandidate(result[0], hostOnline = true, busy = false))
+        assertTrue(canTapReassignCandidate(result[1], hostOnline = true, busy = false))
+        assertFalse(canTapReassignCandidate(result[3], hostOnline = true, busy = false))
+
+        // In a non-Personal-Agent Bot chat, originBotId (not personalBotId) is excluded and used as Self.
+        val nonPersonalResult = resolveReassignCandidates(
+            bots = listOf(assistant, dev, finance),
+            personalBotId = assistant.id,
+            currentTargetBotId = finance.id,
+            originBotId = dev.id,
+        )
+        assertEquals(listOf("b-finance", "b-assistant"), nonPersonalResult.map { it.bot.id })
+        val selfBot = resolveReassignSelfBot(listOf(assistant, dev, finance), originBotId = dev.id, personalBot = assistant)
+        assertEquals("b-dev", selfBot?.id)
+        assertTrue(isReassignCurrentlySelf(currentTargetBotId = "b-dev", selfBotId = selfBot?.id))
+        assertFalse(isReassignCurrentlySelf(currentTargetBotId = "b-assistant", selfBotId = selfBot?.id))
+
+        // originalPromptUnavailable or empty response must never be treated as succeeded.
+        assertEquals(
+            ReassignSubmissionState.NEEDS_PROMPT,
+            classifyReassignResult(BotReassignResult(previousHandoffId = "ho-1", originalPromptUnavailable = true)),
+        )
+        assertEquals(
+            ReassignSubmissionState.NO_OP_FAILED,
+            classifyReassignResult(BotReassignResult(previousHandoffId = "ho-1")),
+        )
+        assertEquals(
+            ReassignSubmissionState.SUCCEEDED,
+            classifyReassignResult(
+                BotReassignResult(
+                    previousHandoffId = "ho-1",
+                    handoff = BotHandoffView(id = "ho-2", toBotId = "b-dev"),
+                ),
+            ),
+        )
     }
 
     @Test
