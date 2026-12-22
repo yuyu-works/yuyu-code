@@ -686,7 +686,7 @@ function brandTable(source) {
     ['Reassign to %@', '改派给 %@'],
     [
       'The original request is no longer available after a restart. Add a short task description to reassign.',
-      '主机重启后原始任务内容已不可用，请补一句任务说明再改派。',
+      '电脑重启后原始任务内容已不可用，请补一句任务说明再改派。',
     ],
     ['Describe the task to re-run…', '补一句要继续办的事…'],
     ['Current', '现在是它'],

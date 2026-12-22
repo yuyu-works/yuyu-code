@@ -11128,7 +11128,7 @@ object YuyuStrings {
         m["The old secret stops working immediately."] = "旧密钥将立即失效。"
         m["The open source Kettu uses"] = "鱼鱼 Code 用到的开源项目"
         m["The operation"] = "操作"
-        m["The original request is no longer available after a restart. Add a short task description to reassign."] = "主机重启后原始任务内容已不可用，请补一句任务说明再改派。"
+        m["The original request is no longer available after a restart. Add a short task description to reassign."] = "电脑重启后原始任务内容已不可用，请补一句任务说明再改派。"
         m["The Overview, and pairing with a computer on the same Kettu account"] = "总览，以及和同一鱼鱼 Code 账号下的电脑配对"
         m["The owner of this computer stopped letting devices use its terminal. Its terminals keep running there."] = "这台电脑的主人不再允许设备使用它的终端。终端在电脑上继续运行。"
         m["The page can read any file in this project on %@, but can't change them or send them anywhere."] = "此页面可以读取 %@ 上该项目中的任意文件，但不能修改，也不能将其发送到别处。"

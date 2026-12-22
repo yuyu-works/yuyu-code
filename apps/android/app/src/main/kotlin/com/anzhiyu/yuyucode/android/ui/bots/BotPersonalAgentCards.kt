@@ -188,12 +188,24 @@ internal enum class ReassignSubmissionState {
     NO_OP_FAILED,
 }
 
-/** Classifies a `bots.reassign` result so `originalPromptUnavailable` or empty responses never fake success. */
+/**
+ * Classifies a `bots.reassign` result by the new work it names, so an empty response never fakes success.
+ * A computer also sets `originalPromptUnavailable` on a job it did reassign from what it still had, and
+ * would refuse a second try as already reassigned.
+ */
 internal fun classifyReassignResult(result: BotReassignResult): ReassignSubmissionState = when {
+    result.request != null || result.handoff != null -> ReassignSubmissionState.SUCCEEDED
     result.originalPromptUnavailable == true -> ReassignSubmissionState.NEEDS_PROMPT
-    result.request == null && result.handoff == null -> ReassignSubmissionState.NO_OP_FAILED
-    else -> ReassignSubmissionState.SUCCEEDED
+    else -> ReassignSubmissionState.NO_OP_FAILED
 }
+
+/**
+ * True when the user has to describe a job again before it is reassigned: its computer lost the original
+ * request in a restart, and no work of the job has it either.
+ */
+internal fun reassignNeedsPrompt(handoff: BotHandoffView?, botRequests: List<BotRequest>): Boolean =
+    handoff?.originalPromptUnavailable == true &&
+        botRequests.none { it.source.handoffId == handoff.id && it.prompt.isNotBlank() }
 
 /** Resolves the Bot that executes `BotReassignTarget.Self()` (the originating Bot, falling back to Personal Agent). */
 internal fun resolveReassignSelfBot(
@@ -1259,6 +1271,10 @@ fun BotReassignSheet(
     val selfBotId = selfBot?.id ?: originBotId ?: hostState.effectivePersonalBotId
     val selfName = selfBot?.name ?: YuyuStrings.t("Personal Assistant")
     val isCurrentlySelf = isReassignCurrentlySelf(request.currentTargetBotId, selfBotId)
+    val needsPrompt = remember(hostState.bots, hostState.botRequests, originBotId, request.handoffId) {
+        val originBot = hostState.bots.firstOrNull { it.id == originBotId }
+        reassignNeedsPrompt(resolveLiveHandoff(originBot, request.handoffId), hostState.botRequests)
+    }
 
     fun submit(target: BotReassignTarget, targetName: String, busyKey: String, promptOverride: String? = null) {
         if (busyTargetKey != null) return
@@ -1266,8 +1282,12 @@ fun BotReassignSheet(
             errorMessage = YuyuStrings.t("You can reassign once the computer is back online.")
             return
         }
-        busyTargetKey = busyKey
         errorMessage = null
+        if (needsPrompt && promptOverride.isNullOrBlank()) {
+            pendingPromptTarget = Triple(target, targetName, busyKey)
+            return
+        }
+        busyTargetKey = busyKey
         scope.launch {
             val params = runCatching {
                 BotReassignParams(
@@ -1293,9 +1313,6 @@ fun BotReassignSheet(
                         }
                         ReassignSubmissionState.NEEDS_PROMPT -> {
                             pendingPromptTarget = Triple(target, targetName, busyKey)
-                            errorMessage = YuyuStrings.t(
-                                "The original request is no longer available after a restart. Add a short task description to reassign.",
-                            )
                         }
                         ReassignSubmissionState.NO_OP_FAILED -> {
                             errorMessage = YuyuStrings.t("Action failed")
@@ -1376,6 +1393,13 @@ fun BotReassignSheet(
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    Text(
+                        text = YuyuStrings.t(
+                            "The original request is no longer available after a restart. Add a short task description to reassign.",
+                        ),
+                        style = YuyuType.facts,
+                        color = colors.ink2,
+                    )
                     BasicTextField(
                         value = promptDraft,
                         onValueChange = { promptDraft = it },

@@ -103,7 +103,7 @@ class BotPersonalAgentLogicTest {
         assertTrue(isReassignCurrentlySelf(currentTargetBotId = "b-dev", selfBotId = selfBot?.id))
         assertFalse(isReassignCurrentlySelf(currentTargetBotId = "b-assistant", selfBotId = selfBot?.id))
 
-        // originalPromptUnavailable or empty response must never be treated as succeeded.
+        // A response that names no new work must never be treated as succeeded.
         assertEquals(
             ReassignSubmissionState.NEEDS_PROMPT,
             classifyReassignResult(BotReassignResult(previousHandoffId = "ho-1", originalPromptUnavailable = true)),
@@ -214,6 +214,36 @@ class BotPersonalAgentLogicTest {
         status = status,
         updatedAt = updatedAt,
     )
+
+    @Test
+    fun reassignedJob_countsAsDoneWhenItsOriginalRequestIsLost() {
+        val toBot = BotReassignResult(
+            previousHandoffId = "ho-1",
+            handoff = BotHandoffView(id = "ho-2", toBotId = "b-dev"),
+            originalPromptUnavailable = true,
+        )
+        assertEquals(ReassignSubmissionState.SUCCEEDED, classifyReassignResult(toBot))
+        val toItself = BotReassignResult(
+            previousHandoffId = "ho-1",
+            request = handedOffRequest(BotRequestStatus.Queued, id = "req-2"),
+            originalPromptUnavailable = true,
+        )
+        assertEquals(ReassignSubmissionState.SUCCEEDED, classifyReassignResult(toItself))
+    }
+
+    @Test
+    fun reassigning_asksForTheJobAgainOnlyWhenNothingOfItIsLeft() {
+        val kept = BotHandoffView(id = "ho-1")
+        val lost = kept.copy(originalPromptUnavailable = true)
+        val request = handedOffRequest(BotRequestStatus.Failed)
+        assertFalse(reassignNeedsPrompt(null, emptyList()))
+        assertFalse(reassignNeedsPrompt(kept, emptyList()))
+        assertTrue(reassignNeedsPrompt(lost, emptyList()))
+        assertTrue(reassignNeedsPrompt(lost, listOf(request)))
+        // The computer reassigns with what the job's own request says, not another job's.
+        assertFalse(reassignNeedsPrompt(lost, listOf(request.copy(prompt = "Check the May books."))))
+        assertTrue(reassignNeedsPrompt(lost.copy(id = "ho-2"), listOf(request.copy(prompt = "Check the May books."))))
+    }
 
     @Test
     fun failedHandoff_tellsCancelledAndExpiredFromTheComputersSentences() {
