@@ -20,6 +20,7 @@ import { agent, methods, RequestError } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
 import { botSessionTitle, DEFAULT_BOT_LIMITS } from '@shared/bots'
+import type { ContextBreakdown, ContextReport } from '@shared/context'
 import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
 import { needsYou } from '@shared/session-groups'
@@ -18077,6 +18078,170 @@ describe('compaction and context synchronization', () => {
       size: 1_048_576,
       autoCompactWindow: 160_000,
       pending: true,
+    })
+  })
+
+  describe('context reports sent to viewers', () => {
+    const REPORT = [
+      '## Context Usage',
+      '**Model:** sonnet',
+      '**Tokens:** 50k / 200k (25%)',
+      '### Estimated usage by category',
+      '| Category | Tokens | Percentage |',
+      '| --- | --- | --- |',
+      '| Messages | 50k | 25% |',
+    ].join('\n')
+    const breakdownOf = (
+      observedAt: number,
+      { skill = '1.2k', size = 200_000 } = {},
+    ): ContextBreakdown => ({
+      model: 'sonnet',
+      used: 50_000,
+      size,
+      categories: [{ name: 'Messages', tokens: 50_000, share: 0.25 }],
+      lists: [{ name: 'Skills', items: [{ name: 'review', detail: null, tokens: skill }] }],
+      observedAt,
+    })
+
+    /** A session a phone has in front, and every context report the phone is sent. */
+    const inFrontOfPhone = async (connection: Record<string, unknown>, prompt?: string) => {
+      const repo = path.join(dir, 'repo-context-reports')
+      await mkdir(repo, { recursive: true })
+      const runtime = {
+        init: {
+          capabilities: {
+            resumeSession: false,
+            loadSession: false,
+            forkSession: true,
+            prompt: { image: false, audio: false, embeddedContext: false },
+          },
+        },
+        connection: {
+          isClosed: false,
+          register: () => {},
+          unregister: () => {},
+          reopen: () => {},
+          cancel: async () => {},
+          closeSession: async () => {},
+          close: () => {},
+          newSession: async () => ({ sessionId: 'acp-reports', config: [] }),
+          ...connection,
+        },
+      }
+      const sent: ContextReport[] = []
+      const { sessions } = manager(
+        {},
+        {
+          timings: { flushMs: 0, contextDebounceMs: 1, contextRefreshMs: 5 },
+          events: {
+            patches: (batch) => {
+              for (const patch of batch.patches) {
+                if (patch.op === 'session.update' && patch.changes.context) {
+                  sent.push(patch.changes.context)
+                }
+              }
+            },
+          },
+          agents: {
+            name: () => 'Claude Code',
+            hasContext: () => true,
+            status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+            runtime: () => runtime,
+            ensureReady: async () => runtime,
+            environmentConfig: () => null,
+            signedIn: () => {},
+          },
+        },
+      )
+      await sessions.load()
+      const { id } = await sessions.create({
+        agentId: 'claude-code',
+        projectPath: repo,
+        ...(prompt ? { prompt: [{ type: 'text', text: prompt }] } : {}),
+      })
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe(prompt ? 'running' : 'ready'))
+      sessions.watch(id, 'phone')
+      sessions.show([id], 'phone')
+      return { sessions, id, sent }
+    }
+
+    it('sends the report of a running session again only when it shows something new', async () => {
+      let reads = 0
+      let skill = '1.2k'
+      let failure: string | null = null
+      const { sent } = await inFrontOfPhone(
+        {
+          prompt: () => new Promise(() => {}),
+          readContext: async () => {
+            reads++
+            if (failure) throw new Error(failure)
+            return breakdownOf(reads, { skill })
+          },
+        },
+        'hello',
+      )
+      const report = (error: string | null = null) => ({
+        key: '50000/200000',
+        breakdown: breakdownOf(expect.any(Number), { skill }),
+        loading: false,
+        error,
+      })
+
+      // Twenty more reads of the same differ only in their time.
+      await vi.waitFor(() => expect(reads).toBeGreaterThan(20), { timeout: 5_000 })
+      expect(sent).toEqual([report()])
+
+      // One row of a list is enough to be new.
+      skill = '1.3k'
+      await vi.waitFor(() => expect(sent).toHaveLength(2))
+      expect(sent[1]).toEqual(report())
+
+      // A failed read shows at once, and so does the next that works, though the rows are the same.
+      failure = 'context not ready'
+      await vi.waitFor(() => expect(sent).toHaveLength(3))
+      expect(sent[2]).toEqual(report(expect.stringContaining('context not ready')))
+      failure = null
+      await vi.waitFor(() => expect(sent).toHaveLength(4))
+      expect(sent[3]).toEqual(report())
+    })
+
+    it.each([
+      ['its connection finds the same', false, 200_000],
+      ['its connection knows no window size', false, 0],
+      ['a report in a fork finds the same', true, 200_000],
+    ])('ends the reading state of an idle session when %s', async (_name, fork, size) => {
+      let hold: Promise<void> | null = null
+      const read = async () => {
+        const later = hold !== null
+        await hold
+        return breakdownOf(later ? 2 : 1, later ? { size } : {})
+      }
+      const { sessions, id, sent } = await inFrontOfPhone(
+        fork
+          ? {
+              hiddenSessions: true,
+              forkSession: async () => ({ sessionId: 'acp-fork' }),
+              collect: async () => {
+                await read()
+                return [REPORT]
+              },
+              removeHidden: async () => {},
+            }
+          : { readContext: read },
+      )
+      await sessions.context(id, true)
+      await vi.waitFor(() => expect(sent.at(-1)).toMatchObject({ loading: false, error: null }))
+      const { breakdown } = sent.at(-1)!
+      expect(breakdown?.used).toBe(50_000)
+
+      const gate = Promise.withResolvers<void>()
+      hold = gate.promise
+      const again = sessions.context(id, true)
+      await vi.waitFor(() => expect(sent.at(-1)).toMatchObject({ loading: true, breakdown }))
+      gate.resolve()
+      await again
+      await vi.waitFor(() => expect(sent.at(-1)).toMatchObject({ loading: false, error: null }))
+      expect(sent.at(-1)!.breakdown?.used).toBe(50_000)
     })
   })
 })

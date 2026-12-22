@@ -6,6 +6,7 @@ import type {
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import { DesktopKeyboardMap } from './RemoteDesktopKeyboard';
 import { desktopLift, desktopPicture } from './RemoteDesktopLayout';
+import type { DesktopRect } from './RemoteDesktopLayout';
 
 export interface DesktopGestureSink {
   input: (event: RemoteDesktopInputEvent) => void;
@@ -38,6 +39,8 @@ function distance(a: TrackpadPoint, b: TrackpadPoint): number {
 // All touch and pointer positions are in local vp. Only relative motion uses desktop pixels.
 export class RemoteDesktopGestures {
   viewport = new TrackpadViewport();
+  // Where the picture is without zoom.
+  picture: DesktopRect = { x: 0, y: 0, width: 1, height: 1 };
   // The computer is a Mac, which has other shortcut keys.
   mac = false;
   // How far the picture is moved up to make room for the keyboard.
@@ -52,10 +55,7 @@ export class RemoteDesktopGestures {
   private height = 1;
   private desktopWidth = 1;
   private desktopHeight = 1;
-  private left = 0;
-  private top = 0;
-  private videoWidth = 1;
-  private videoHeight = 1;
+  private laidOut = '';
   private pad = true;
   private control = false;
   private ime = false;
@@ -88,19 +88,29 @@ export class RemoteDesktopGestures {
 
   get dragging(): boolean { return this.buttons.size > 0; }
 
-  layout(width: number, height: number, desktopWidth: number, desktopHeight: number): void {
+  // Without the free part of the screen, nothing covers any of it.
+  layout(
+    width: number, height: number, desktopWidth: number, desktopHeight: number,
+    free: DesktopRect = { x: 0, y: 0, width, height },
+  ): void {
     if (width <= 0 || height <= 0) return;
+    const sizes = [width, height, desktopWidth, desktopHeight, free.x, free.y, free.width, free.height].join();
+    if (sizes === this.laidOut) return;
+    this.laidOut = sizes;
     if (this.fingers || this.dragging || this.clickTimer !== -1) this.cancel();
     this.width = width;
     this.height = height;
     this.desktopWidth = desktopWidth > 0 ? desktopWidth : 16;
     this.desktopHeight = desktopHeight > 0 ? desktopHeight : 9;
-    const picture = desktopPicture(width, height, this.desktopWidth / this.desktopHeight);
-    this.left = picture.x;
-    this.top = picture.y;
-    this.videoWidth = picture.width;
-    this.videoHeight = picture.height;
-    this.sink.changed();
+    const picture = desktopPicture(width, height, this.desktopWidth / this.desktopHeight, free);
+    this.picture = picture;
+    const viewport = this.viewport.withFrame({
+      left: (free.x - picture.x) / picture.width, top: (free.y - picture.y) / picture.height,
+      right: (free.x + free.width - picture.x) / picture.width,
+      bottom: (free.y + free.height - picture.y) / picture.height,
+    });
+    // Turning the phone must not leave the pointer out of sight.
+    this.update(this.pad && this.control ? viewport.withEdgeFollowPan() : viewport);
   }
 
   mode(trackpad: boolean, control: boolean, ime: boolean, buttons = false): void {
@@ -130,16 +140,26 @@ export class RemoteDesktopGestures {
   raise(visible: number): void {
     const point = this.cursor();
     if (!point || (!this.pad && this.fingers > 0)) return;
-    this.lift = desktopLift(point.y,
-      { x: this.left, y: this.top, width: this.videoWidth, height: this.videoHeight }, visible);
+    this.lift = desktopLift(point.y, this.zoomed(), visible);
+  }
+
+  // The picture as it is shown, which can reach past the screen.
+  zoomed(): DesktopRect {
+    const start = this.project(0, 0);
+    const zoom = this.viewport.zoom;
+    return { x: start.x, y: start.y, width: this.picture.width * zoom, height: this.picture.height * zoom };
   }
 
   // Counts from the picture's own place, before it moves up for the keyboard.
   cursor(): TrackpadPoint | null {
     if (!this.pad && !this.positioned && !(this.control && this.shown)) return null;
-    const point = this.viewport.desktopToViewportNormalized(this.viewport.cursorX, this.viewport.cursorY);
-    if (point.x < 0 || point.x > 1 || point.y < 0 || point.y > 1) return null;
-    return { x: this.left + this.videoWidth * point.x, y: this.top + this.videoHeight * point.y };
+    const point = this.project(this.viewport.cursorX, this.viewport.cursorY);
+    return point.x < 0 || point.x > this.width || point.y < 0 || point.y > this.height + this.lift ? null : point;
+  }
+
+  private project(x: number, y: number): TrackpadPoint {
+    const point = this.viewport.desktopToViewportNormalized(x, y);
+    return { x: this.picture.x + this.picture.width * point.x, y: this.picture.y + this.picture.height * point.y };
   }
 
   private update(viewport: TrackpadViewport): void {
@@ -148,14 +168,15 @@ export class RemoteDesktopGestures {
   }
 
   private inside(point: TrackpadPoint): boolean {
-    const top = this.top - this.lift;
-    return point.x >= this.left && point.x <= this.left + this.videoWidth &&
-      point.y >= top && point.y <= top + this.videoHeight;
+    const picture = this.zoomed();
+    const top = picture.y - this.lift;
+    return point.x >= picture.x && point.x <= picture.x + picture.width &&
+      point.y >= top && point.y <= top + picture.height;
   }
 
   private target(point: TrackpadPoint): TrackpadPoint {
-    return this.viewport.screenToDesktopNormalized(point.x, point.y, this.left, this.top - this.lift,
-      this.videoWidth, this.videoHeight);
+    return this.viewport.screenToDesktopNormalized(point.x, point.y, this.picture.x, this.picture.y - this.lift,
+      this.picture.width, this.picture.height);
   }
 
   private absolute(point: TrackpadPoint): void {
@@ -246,8 +267,8 @@ export class RemoteDesktopGestures {
 
   pinch(point: TrackpadPoint, factor: number, dx = 0, dy = 0): void {
     this.update(this.viewport.applyPinchZoom(factor,
-      (point.x - this.left) / this.videoWidth, (point.y - this.top + this.lift) / this.videoHeight,
-      dx / this.videoWidth, dy / this.videoHeight));
+      (point.x - this.picture.x) / this.picture.width, (point.y - this.picture.y + this.lift) / this.picture.height,
+      dx / this.picture.width, dy / this.picture.height));
   }
 
   // The session owns the wire key ledger and handles legacy per-key releases.
@@ -267,7 +288,7 @@ export class RemoteDesktopGestures {
   reset(): void {
     this.cancel();
     this.positioned = false;
-    this.update(new TrackpadViewport());
+    this.update(new TrackpadViewport({ frame: this.viewport.frame }));
   }
 
   private clearHold(): void {
@@ -355,7 +376,7 @@ export class RemoteDesktopGestures {
     const dy = point.y - this.previous.y;
     this.previous = point;
     if (!this.control) {
-      this.update(this.viewport.applyDirectPan(dx / this.videoWidth, dy / this.videoHeight));
+      this.update(this.viewport.applyDirectPan(dx / this.picture.width, dy / this.picture.height));
     } else if (this.pad) {
       const result = this.viewport.applyTrackpadDelta(dx, dy, this.width, this.height,
         this.desktopWidth, this.desktopHeight);
@@ -367,8 +388,8 @@ export class RemoteDesktopGestures {
       // By the finger's own distance: a jump to the finger would drop what is dragged somewhere else.
       const zoom = this.viewport.zoom;
       this.positioned = true;
-      this.update(this.viewport.withRemoteCursor(this.viewport.cursorX + dx / this.videoWidth / zoom,
-        this.viewport.cursorY + dy / this.videoHeight / zoom));
+      this.update(this.viewport.withRemoteCursor(this.viewport.cursorX + dx / this.picture.width / zoom,
+        this.viewport.cursorY + dy / this.picture.height / zoom));
       this.sink.input({ kind: 'mouseMove', x: this.viewport.cursorX, y: this.viewport.cursorY });
     } else if (this.grabbing) {
       this.absolute(point);
@@ -403,7 +424,7 @@ export class RemoteDesktopGestures {
       this.pinch(this.previous, span / (this.pinchActive ? this.span : this.initialSpan), dx, dy);
       this.pinchActive = true;
     } else if (!this.control || (!this.pad && this.viewport.zoom > 1)) {
-      this.update(this.viewport.applyDirectPan(dx / this.videoWidth, dy / this.videoHeight));
+      this.update(this.viewport.applyDirectPan(dx / this.picture.width, dy / this.picture.height));
     } else if (dx || dy) {
       const target = this.pad ? { x: this.viewport.cursorX, y: this.viewport.cursorY } : this.target(center);
       // The page follows the fingers, so fingers that move up scroll down.

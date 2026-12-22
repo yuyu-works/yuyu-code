@@ -100,6 +100,14 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
   /// True for a Bot dispatched work session (`bot_work`).
   public var isBotWork: Bool { origin == .botWork || bot?.role == .work }
 
+  /// Its worktree and branch are gone and no message can go on from there. The host makes a new
+  /// worktree for the next message, but never from a record it could not read, and Bot work and
+  /// sub-agents take no messages.
+  public var goneWorktreeHidesComposer: Bool {
+    guard let worktree, worktree.state == "gone" else { return false }
+    return worktree.isUnreadable || isBotWork || origin == .subagent
+  }
+
   /// True when this non-archived session should appear under a registered project:
   /// ordinary user sessions plus Bot work sessions (`bot_work`) immediately upon creation,
   /// unless the owning Bot explicitly hides its work sessions (`showWorkInProjects == false`).
@@ -188,7 +196,8 @@ public struct SessionWorktree: Codable, Hashable, Sendable {
   public var isLive: Bool { !path.isEmpty && state != "removed" && state != "gone" }
 
   /// Gone with a record the host could not read, which it never makes a worktree from again, so
-  /// nothing can run in the session any more. A readable one is made again on Retry.
+  /// nothing can run in the session any more. A readable one is made again on the next message or
+  /// on Retry.
   public var isUnreadable: Bool { state == "gone" && (path.isEmpty || branch.isEmpty) }
 
   /// The session menu offers Remove worktree: not while it is being made or prepared.
@@ -591,6 +600,9 @@ public struct AgentStatus: Codable, Hashable, Sendable, Identifiable {
     /// How it was installed, such as `brew` or `npm`; nil when the host cannot tell.
     public var method: String?
     public var update: Update?
+    /// It is there, does not run, and can be installed again the way it was; nil otherwise, and from
+    /// older hosts.
+    public var canReinstall: Bool?
   }
 
   /// A newer adapter or CLI than the installed one, from the host's last check.

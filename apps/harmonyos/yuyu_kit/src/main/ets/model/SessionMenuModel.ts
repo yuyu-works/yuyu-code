@@ -159,6 +159,17 @@ export function isWorktreeUnreadable(worktree?: SessionWorktree): boolean {
     (worktree.path.trim().length === 0 || worktree.branch.trim().length === 0);
 }
 
+/**
+ * True when a gone worktree takes the composer away. The computer makes a new worktree for the
+ * session's next message, but never from an unreadable record, and a Bot's work or a sub-agent
+ * takes no messages.
+ */
+export function goneWorktreeHidesComposer(summary?: SessionSummary): boolean {
+  return summary !== undefined &&
+    isWorktreeGone(summary.worktree) &&
+    (isWorktreeUnreadable(summary.worktree) || summary.origin === 'bot_work' || summary.origin === 'subagent');
+}
+
 /** True when the title menu should offer "Remove worktree…". Mirrors iOS `SessionWorktree.canRemove`. */
 export function canRemoveWorktree(worktree?: SessionWorktree): boolean {
   if (!isWorktreeLive(worktree) || worktree === undefined) {
