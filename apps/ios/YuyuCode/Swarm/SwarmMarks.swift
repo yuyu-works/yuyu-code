@@ -115,7 +115,15 @@ struct SwarmYouMark: View {
       .map { String($0).uppercased() }
     let maxPixelSize = AvatarImageDecoder.targetPixelSize(displayPoints: size, displayScale: displayScale)
 
-    AvatarPicture(key: key, maxPixelSize: maxPixelSize, shape: Circle()) {
+    let gatedKey: AvatarKey? =
+      if let key, case .account(_, let url) = key, InstanceAvatarGate.shared.allows(url) {
+        key
+      } else if let key, case .remote(let url) = key, InstanceAvatarGate.shared.allows(url) {
+        key
+      } else {
+        nil
+      }
+    AvatarPicture(key: gatedKey, maxPixelSize: maxPixelSize, shape: Circle()) {
       Circle()
         .fill(Palette.control)
         .overlay {
