@@ -253,8 +253,10 @@ export class RemoteDesktopViewer {
       const status = record(e.status);
       if (status) {
         const issue = desktopSetup(status);
+        const controller = record(status.activeController);
         if (issue) this.close(issue);
-        else if (this.ready && record(status.activeController) && record(status.activeController)?.viewerId !== this.id) {
+        // Without a controller, the owner shown here has left.
+        else if (this.ready && (controller ? controller.viewerId !== this.id : this.state.owner)) {
           this.mode('view', status);
         }
       }
