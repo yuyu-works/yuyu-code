@@ -1424,6 +1424,8 @@ export interface YuyuApi {
   }
   /** The system of the device the page runs on, which picks the shortcuts' modifier. */
   platform: Platform
+  /** The version of macOS the app's window runs on; absent elsewhere and in the web client. */
+  macVersion?: string
   /** The desktop app's window, or the web client in a browser, which has no main process. */
   client: 'desktop' | 'web'
   /** The hosted web client, signed in to a Kettu account and reaching its hosts through the relay. */

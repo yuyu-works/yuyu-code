@@ -10,6 +10,7 @@ import {
   closeUpProductName,
   OWN_NAMESPACE,
 } from './brand-text'
+import { MAC_CONTROL_NAMES } from './mac-permissions'
 import { YUYU_STRINGS } from './strings'
 
 /** The value at a key path such as `appearance.trayIcon.options.brand`. */
@@ -331,8 +332,8 @@ describe('YUYU_STRINGS', () => {
 
   it('says to allow the app for Remote Desktop, since macOS does not list the helper', () => {
     for (const [locale, ...names] of [
-      ['en', 'Yuyu Code', 'Screen & System Audio Recording', 'Accessibility'],
-      ['zh-CN', '鱼鱼 Code', '录屏与系统录音', '辅助功能'],
+      ['en', 'Yuyu Code', 'Screen & System Audio Recording', ...MAC_CONTROL_NAMES.en],
+      ['zh-CN', '鱼鱼 Code', '录屏与系统录音', ...MAC_CONTROL_NAMES.zh],
     ] as const) {
       const resources = {
         [locale]: { marketplace: upstream(locale, 'marketplace') },
@@ -343,6 +344,89 @@ describe('YUYU_STRINGS', () => {
       )
       for (const name of names) expect(guide).toContain(name)
       expect(guide).not.toMatch(/Remote Desktop|helper|辅助程序/)
+    }
+  })
+
+  it('gives the permission to control a Mac the name its version has', () => {
+    const guides = [
+      ['marketplace', 'nativePlugins.remoteDesktop.permissionsCardDesc'],
+      ['marketplace', 'nativePlugins.remoteDesktop.stepAccessibilityTitle'],
+      ['session', 'computerSetup.accessibility.title'],
+      ['session', 'computerSetup.accessibility.body'],
+      ['settings', 'computer.accessibility.description'],
+      ['settings', 'systemPermissions.accessibility.description'],
+    ] as const
+    for (const [locale, names] of [
+      ['en', MAC_CONTROL_NAMES.en],
+      ['zh-CN', MAC_CONTROL_NAMES.zh],
+    ] as const) {
+      const resources = {
+        [locale]: Object.fromEntries(
+          ['marketplace', 'session', 'settings'].map((name) => [name, upstream(locale, name)]),
+        ),
+      } as Parameters<typeof brandResources>[0]
+      for (const [version, shown] of [
+        ['15.7', [names[0]]],
+        ['26.4.1', [names[0]]],
+        ['27.0', [names[1]]],
+        ['27.2.1', [names[1]]],
+        ['27.3', [names[2]]],
+        ['28.0', [names[2]]],
+        [undefined, names],
+      ] as const) {
+        const branded = brandResources(resources, version)[locale]
+        for (const [namespace, path] of guides) {
+          const text = String(at(branded[namespace], path))
+          expect(
+            names.filter((name) => text.includes(name)),
+            `${path} on macOS ${version}`,
+          ).toEqual(shown)
+          expect(text).not.toContain('{{mac')
+        }
+      }
+    }
+  })
+
+  it('gives every name of it where another computer or a phone shows the text', () => {
+    const read = (path: string) =>
+      readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8')
+    const ios = JSON.parse(read('apps/ios/YuyuCode/Resources/Localizable.xcstrings')) as {
+      strings: Record<string, { localizations: Record<string, { stringUnit: { value: string } }> }>
+    }
+    const android = read(
+      'apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/app/YuyuStrings.kt',
+    )
+    const harmony = 'apps/harmonyos/entry/src/main/ets/'
+    const line = (text: string, start: string, nth = 0) =>
+      text.split('\n').filter((row) => row.trim().startsWith(start))[nth]
+    const shared = [
+      'Allow Accessibility',
+      'Lets Kettu read apps\u2019 windows and click and type in them.',
+      'Allow Kettu Remote Desktop to move the pointer and type on %@.',
+    ]
+    for (const [i, locale] of (['en', 'zh'] as const).entries()) {
+      const catalog = locale === 'en' ? 'en' : 'zh-Hans'
+      const map = locale === 'en' ? 'this' : 'm'
+      const missing = brandResources({
+        [locale === 'en' ? 'en' : 'zh-CN']: {
+          remoteDesktop: upstream(locale === 'en' ? 'en' : 'zh-CN', 'remoteDesktop'),
+        },
+      } as Parameters<typeof brandResources>[0])[locale === 'en' ? 'en' : 'zh-CN'].remoteDesktop
+      const texts = [
+        at(missing, 'viewer.errors.permissions_missing'),
+        ...shared.map((key) => ios.strings[key]?.localizations[catalog]?.stringUnit.value),
+        ...[...shared, 'Mac control permission', 'Accessibility permission'].map((key) =>
+          line(android, `${map}["${key}"]`),
+        ),
+        line(read(`${harmony}theme/HostAdminStrings.ets`), "computerUseAccessibility: '", i),
+        line(read(`${harmony}theme/RequestStrings.ets`), "setupStepAccessibility: '", i),
+        line(read(`${harmony}yuyu/RemoteDesktopStrings.ets`), "permission: '", i),
+      ]
+      for (const [index, text] of texts.entries()) {
+        for (const name of MAC_CONTROL_NAMES[locale]) {
+          expect(text, `${locale} text ${index}`).toContain(name)
+        }
+      }
     }
   })
 
