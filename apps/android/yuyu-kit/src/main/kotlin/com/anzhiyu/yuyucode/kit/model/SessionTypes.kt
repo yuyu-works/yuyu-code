@@ -1157,6 +1157,8 @@ data class PlanLimit(
     val observedAt: Double = 0.0,
     /** Models counted by a group window, as reported by the agent; null for whole-plan windows or older hosts. */
     val models: List<String>? = null,
+    /** True while extra usage lets turns through past the window's quota, so it holds nothing back. */
+    val extraUsage: Boolean? = null,
 ) {
     @Serializable(with = PlanLimitStateSerializer::class)
     enum class State(val rawValue: String) {
@@ -1634,6 +1636,8 @@ data class ConfigOption(
         val group: String? = null,
         /** Canonical model identifier this choice represents, when reported by the host. */
         val modelId: String? = null,
+        /** Value of the choice this one is shown as: the same model under another name. */
+        val shownAs: String? = null,
     )
 
     /** Selected string value when this option holds a text/select choice. */

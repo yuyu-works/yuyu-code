@@ -218,6 +218,7 @@ import com.anzhiyu.yuyucode.kit.client.worktreeSetupLog
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.DecisionEntry
 import com.anzhiyu.yuyucode.kit.model.EditFromFacts
+import com.anzhiyu.yuyucode.kit.model.LastTurn
 import com.anzhiyu.yuyucode.kit.model.MediaKind
 import com.anzhiyu.yuyucode.kit.model.NoticeEntry
 import com.anzhiyu.yuyucode.kit.model.OutlineEntry
@@ -394,17 +395,20 @@ fun SessionScreen(
         hostState.agents,
         sessionModelOption,
         summary?.model,
+        summary?.worktree,
         hostState.agentOptions,
         sessionState.isRunning,
         isArchived,
     ) {
-        if (sessionState.isRunning || isArchived || provider != null) {
+        if (sessionState.isRunning || isArchived || provider != null || summary?.worktree?.isUnreadable == true ||
+            !sessionState.pendingSwitchAgentId.isNullOrBlank()
+        ) {
             null
         } else {
             resolveComposerTightestLimitWindow(
                 sessionAgentId = agentId,
                 lastTurn = lastTurn,
-                pendingSwitchAgentId = sessionState.pendingSwitchAgentId,
+                pendingSwitchAgentId = null,
                 agents = hostState.agents,
                 sessionModelOption = sessionModelOption,
                 summaryModel = summary?.model,
@@ -436,6 +440,7 @@ fun SessionScreen(
             worktree = summary?.worktree,
         )
     }
+    val worktreeGone = worktreeGoneNext(summary, isArchived, noticeActionsById)
     val retryNoticeId = noticeActionsById.entries.firstOrNull { it.value.allowAgentSwitch }?.key
     val switchSource = workRetry ?: summary?.takeIf {
         (retryNoticeId != null || reachedLimitWindow != null) && it.origin == SessionOrigin.USER &&
@@ -447,7 +452,32 @@ fun SessionScreen(
     ) {
         switchSource?.let { hostState.botWorkRetryChoices(it, System.currentTimeMillis().toDouble()) }
     }
+    val retrySendsHeldQueue = view?.queuePaused == true && view.queue.isNotEmpty() &&
+        !keepsPausedQueueOnRetry(hostState.version)
+    // Bot work gets its backup account from its host, on the notice of the failed turn.
+    val canRetryOnBackup = switchSource != null && reachedLimitWindow != null && workRetry == null &&
+        !retrySendsHeldQueue &&
+        (lastTurn?.reason == LastTurn.Reason.LIMIT ||
+            noticeActionsById.values.any { it.primaryAction == NoticePrimaryAction.RETRY })
+    val limitBackup = remember(
+        canRetryOnBackup, agentId, sessionState.configOptions, summary?.model,
+        hostState.agents, hostState.agentOptions, hostState.agentProviders,
+    ) {
+        if (canRetryOnBackup) {
+            hostState.limitBackupAccount(
+                currentAgentId = agentId,
+                sourceConfig = sessionState.configOptions,
+                summaryModel = summary?.model,
+                now = System.currentTimeMillis().toDouble(),
+            )
+        } else {
+            null
+        }
+    }
     var showRetryPicker by remember(sessionRef, retryNoticeId, agentId) { mutableStateOf(false) }
+    // An agent picked on a failed turn retries it at once, one picked on the limit card takes over
+    // from the next message, as on the desktop.
+    var pickRetries by remember(sessionRef, retryNoticeId, agentId) { mutableStateOf(true) }
     if (showRetryPicker && retryChoices != null && retryChoices.targets.isNotEmpty()) {
         ModelPickerSheet(
             agentId = agentId,
@@ -456,11 +486,11 @@ fun SessionScreen(
             running = false,
             onSetOption = { _, _ -> },
             retryAgentIds = retryChoices.targets.keys,
-            switchAgentFooterNote = if (workRetry != null) YuyuStrings.t("Retries the failed turn immediately") else null,
+            switchAgentFooterNote = if (pickRetries) YuyuStrings.t("Retries the failed turn immediately") else null,
             onSwitchAgent = { id ->
                 showRetryPicker = false
                 retryChoices.targets[id]?.let {
-                    if (workRetry != null) sessionModel.retryTurn(it) else sessionModel.stageAgentSwitch(id)
+                    if (pickRetries) sessionModel.retryTurn(it) else sessionModel.stageAgentSwitch(id)
                 }
             },
             onDismiss = { showRetryPicker = false },
@@ -1306,9 +1336,12 @@ fun SessionScreen(
         }
 
         val worktree = summary?.worktree
-        if (worktree != null && worktree.state in setOf("setup", "setup-failed", "missing", "gone")) {
+        // The bar in the composer's place says it for a session that can't go on.
+        val goneBarShows = worktreeGone == WorktreeGoneNext.NOTHING && summary?.isBotWork != true
+        if (worktree != null && worktree.state in setOf("setup", "setup-failed", "missing", "gone") && !goneBarShows) {
             WorktreeStatusCard(
                 worktree = worktree,
+                goneNext = worktreeGone,
                 busy = worktreeBusy,
                 onRetry = {
                     worktreeBusy = true
@@ -1606,7 +1639,10 @@ fun SessionScreen(
                                         actionBusy = sessionState.noticeActionBusy,
                                         onRetry = { sessionModel.retryTurn() },
                                         onSwitchAgent = if (!retryChoices?.targets.isNullOrEmpty()) {
-                                            { showRetryPicker = true }
+                                            {
+                                                pickRetries = true
+                                                showRetryPicker = true
+                                            }
                                         } else null,
                                         backupName = retryChoices?.backup?.name,
                                         onRetryWithBackup = retryChoices?.backup?.let { account ->
@@ -2293,11 +2329,20 @@ fun SessionScreen(
                             } else {
                                 null
                             },
-                            onSwitchAgent = {
-                                if (!retryChoices?.targets.isNullOrEmpty()) showRetryPicker = true
-                                else showSessionInfo = true
+                            onSwitchAgent = if (!retryChoices?.targets.isNullOrEmpty()) {
+                                {
+                                    pickRetries = false
+                                    showRetryPicker = true
+                                }
+                            } else {
+                                null
                             },
                             onOpenUsage = { onNavigate(AppRoute.Usage(host.id)) },
+                            backup = limitBackup,
+                            onRetryWithBackup = { account ->
+                                sessionModel.retryTurn(RetrySwitchAgent(account.agentId, account.options))
+                            },
+                            retrying = sessionState.retryingTurn,
                         )
                     }
 
@@ -2477,6 +2522,24 @@ fun SessionScreen(
                                     applyBottomInsets = false,
                                 )
                             }
+                        } else if (goneBarShows) {
+                            ComposerBottomBackdrop(
+                                fadeHeight = 14.dp,
+                                surfaceColor = colors.app,
+                                applyBottomInsets = true,
+                            ) {
+                                WorktreeGoneBottomBar(
+                                    connected = isOnline,
+                                    onArchive = if (parentId == null) {
+                                        {
+                                            host.archiveSession(sessionRef.sessionId)
+                                            onBack()
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                )
+                            }
                         } else {
                             ComposerTray(
                                 sessionModel = sessionModel,
@@ -2511,7 +2574,7 @@ fun SessionScreen(
             sessionId = sessionRef.sessionId,
             isOnline = isOnline,
             isRunning = sessionState.isRunning,
-            lastTurnFailed = lastTurnFailed,
+            lastTurnFailed = lastTurnFailed && worktreeGone != WorktreeGoneNext.NOTHING,
             archived = isArchived,
             subSession = (summary?.parentId ?: view?.parentId) != null,
             isSubagent = isSubagent,
@@ -3460,10 +3523,11 @@ private fun SessionTitleMenuSheet(
             MenuSheetRow(YuyuIcon.Swap, YuyuStrings.t("Continue on another computer…"), onClick = onContinueElsewhere)
             MenuSheetRow(YuyuIcon.Terminal, YuyuStrings.t("Copy CLI resume command"), onClick = onCopyResumeCommand)
             MenuSheetRow(YuyuIcon.Copy, YuyuStrings.t("Copy session ID"), onClick = onCopySessionId)
-            if (summary?.worktree != null) {
+            val removableWorktree = summary?.worktree?.takeIf { it.canRemove }
+            if (removableWorktree != null) {
                 MenuSheetRow(
                     icon = YuyuIcon.Branch,
-                    label = YuyuStrings.tf("Remove worktree · %@", summary.worktree!!.branch),
+                    label = YuyuStrings.tf("Remove worktree · %@", removableWorktree.branch),
                     enabled = isOnline,
                     onClick = onManageWorktree,
                 )
@@ -4506,6 +4570,50 @@ internal fun WaitingBelowChip(
                 size = 14.dp,
                 tint = colors.ink2,
             )
+        }
+    }
+}
+
+/** In place of the composer once nothing can run in the session again (#418), with Archive as the way out. */
+@Composable
+private fun WorktreeGoneBottomBar(
+    connected: Boolean,
+    /** Null for a sub-session, which goes with its parent. */
+    onArchive: (() -> Unit)?,
+) {
+    val colors = Palette.colors
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 2.dp)
+            .yuyuGlass(
+                shape = RoundedCornerShape(30.dp),
+                style = YuyuGlassStyle.Tray,
+            ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            YuyuIconView(icon = YuyuIcon.Branch, size = 15.dp, tint = colors.ink3)
+            Text(
+                text = YuyuStrings.t("This session's worktree and its branch were removed, so it can't continue."),
+                style = YuyuType.facts,
+                color = colors.ink2,
+                modifier = Modifier.weight(1f),
+            )
+            if (onArchive != null) {
+                YuyuButton(
+                    text = YuyuStrings.t("Archive"),
+                    style = YuyuButtonStyle.Subtle,
+                    compact = true,
+                    enabled = connected,
+                    onClick = onArchive,
+                )
+            }
         }
     }
 }

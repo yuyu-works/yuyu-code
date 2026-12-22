@@ -641,6 +641,16 @@ function brandTable(source) {
     ['Drag to reorder', '拖动调整顺序'],
     ['Move to front', '移到最前'],
     ['Moved to position %lld', '已移到第 %lld 条'],
+    // Limit card: a ready account of the same agent to retry with.
+    ['Same-model account %@ is ready (%lld%% left).', '检测到同模型可用账号 %1$@（剩余 %2$lld%%）'],
+    ['Same-model account %@ is ready.', '检测到同模型可用账号 %@'],
+    // What a session can still do once its worktree and branch are gone.
+    ['Worktree and branch removed', '原工作树和分支已删除'],
+    [
+      'Your next message creates a new worktree from the latest default branch',
+      '下一条消息会基于最新默认分支自动新建工作树继续',
+    ],
+    ['Retry runs the request again in a new worktree', '重试会在新工作树里重新执行这项任务'],
     // Personal Assistant (#408) mobile share, routing receipts, reassignment, deliverables, and artifact forwarding.
     // A key the app had before keeps its Chinese: another meaning takes a key of its own, ending in (assistant).
     ['Personal Assistant', '个人助理'],
