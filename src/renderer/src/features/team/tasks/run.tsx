@@ -2,7 +2,7 @@
 // setup is loaded; the pane beside it shows exactly what that is, and every command it asked about.
 
 import {
-  useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent,
@@ -178,10 +178,12 @@ export function RunPage({
 
 function useNarrowArea(area: RefObject<HTMLElement | null>): boolean {
   const [isNarrow, setIsNarrow] = useState(false)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = area.current
     if (!element) return
-    const observer = new ResizeObserver(() => setIsNarrow(element.offsetWidth < BESIDE_PX))
+    const measure = () => setIsNarrow(element.offsetWidth < BESIDE_PX)
+    measure()
+    const observer = new ResizeObserver(measure)
     observer.observe(element)
     return () => observer.disconnect()
   }, [area])
@@ -214,6 +216,11 @@ function Crumb({
   )
 }
 
+/** Words with a clock in them, in a place that is read aloud whenever it changes. */
+function Ticking({ children }: { children: ReactNode }) {
+  return <span aria-live="off">{children}</span>
+}
+
 /** Out of touch with the server, or signed out of the company: what happens next, and when. */
 function LeaseNotice({ run, instanceId }: { run: TeamTaskRun; instanceId: string }) {
   const t = useTaskText()
@@ -237,9 +244,11 @@ function LeaseNotice({ run, instanceId }: { run: TeamTaskRun; instanceId: string
           </PageButton>
         }
       >
-        {graceEndsAt === null
-          ? t('run.graceBodyPlain')
-          : t('run.graceBody', { time: timeLeft(graceEndsAt - now) })}
+        {graceEndsAt === null ? (
+          t('run.graceBodyPlain')
+        ) : (
+          <Ticking>{t('run.graceBody', { time: timeLeft(graceEndsAt - now) })}</Ticking>
+        )}
       </Banner>
     )
   }
@@ -247,9 +256,11 @@ function LeaseNotice({ run, instanceId }: { run: TeamTaskRun; instanceId: string
   if (run.phase !== 'holding' || state === 'active') return null
   return (
     <Banner icon={WifiOff01Icon} tone="warn" title={t('run.holdTitle')}>
-      {stopsAt === null
-        ? t('run.holdBodyPlain')
-        : t('run.holdBody', { time: timeLeft(stopsAt - now) })}
+      {stopsAt === null ? (
+        t('run.holdBodyPlain')
+      ) : (
+        <Ticking>{t('run.holdBody', { time: timeLeft(stopsAt - now) })}</Ticking>
+      )}
     </Banner>
   )
 }
@@ -272,13 +283,20 @@ function RunProgress({
   const { task } = detail
   const waiting = run.phase === 'stopping' ? [] : (run.run?.pendingConfirmations ?? [])
   const lines = progressOf(t, run)
-  const isWorking = run.phase === 'running' || run.phase === 'starting'
+  const phase = run.phase === 'awaiting_confirmation' && isHeld(run) ? 'holding' : run.phase
+  const isWorking = phase === 'running' || phase === 'starting'
 
   return (
     <>
       <div className="yy-task-run__state" role="status">
         {isWorking && <TurnDots phase="working" />}
-        <b>{stateTitle(t, run, now)}</b>
+        <b>
+          {phase === 'running' ? (
+            <Ticking>{t('run.working', { time: runningFor(now - run.startedAt) })}</Ticking>
+          ) : (
+            t(STATE_TITLE[phase])
+          )}
+        </b>
         <span>{stateBody(t, run)}</span>
       </div>
       {run.phase === 'finished' ? (
@@ -345,26 +363,15 @@ function isHeld({ phase, lease }: TeamTaskRun): boolean {
   return phase === 'holding' || lease.state === 'wrapping_up'
 }
 
-function stateTitle(t: TaskTranslate, run: TeamTaskRun, now: number): string {
-  switch (run.phase) {
-    case 'starting':
-      return t('run.starting')
-    case 'running':
-      return t('run.working', { time: runningFor(now - run.startedAt) })
-    case 'awaiting_confirmation':
-      return t(isHeld(run) ? 'run.holding' : 'run.askedNow')
-    case 'holding':
-      return t('run.holding')
-    case 'stopping':
-      return t('run.stopping')
-    case 'stopped':
-      return t('run.stoppedTitle')
-    case 'finished':
-      return t('run.finishedTitle')
-    case 'failed':
-      return t('run.failedTitle')
-  }
-}
+const STATE_TITLE = {
+  starting: 'run.starting',
+  awaiting_confirmation: 'run.askedNow',
+  holding: 'run.holding',
+  stopping: 'run.stopping',
+  stopped: 'run.stoppedTitle',
+  finished: 'run.finishedTitle',
+  failed: 'run.failedTitle',
+} as const satisfies Record<Exclude<TeamTaskRun['phase'], 'running'>, TaskTextKey>
 
 function stateBody(t: TaskTranslate, run: TeamTaskRun): string {
   const { phase, lease, stopReason, stopConfirmed } = run

@@ -34,7 +34,7 @@ export function DeliveryCard({ delivery }: { delivery: TeamTaskDelivery }) {
           note={
             <>
               <Commit branch={branch} sha={commit} />
-              {pullRequestUrl && ` · ${hostOf(pullRequestUrl)}`}
+              {pullRequestUrl && <span className="block">{hostOf(pullRequestUrl)}</span>}
             </>
           }
         >

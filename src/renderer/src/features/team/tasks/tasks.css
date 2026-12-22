@@ -73,10 +73,6 @@
   color: var(--danger);
 }
 
-.yy-task-row__say[data-tone='run'] {
-  color: var(--thread-fox);
-}
-
 .yy-task-row .yy-team-face.ui-as-user__initials {
   font-size: calc(9px * var(--type-scale-caption));
 }
@@ -124,6 +120,11 @@
   transform: rotate(180deg);
 }
 
+/* As high as the bar of a task's page, so that going from one to the other moves nothing. */
+.yy-task-list > .k-ov-topbar {
+  height: var(--top-bar);
+}
+
 /* The project's name gives way to the three views beside it. Where that is not enough, they get a
    line of their own. */
 .yy-task-list .k-ov-topbar__left > .app-region-no-drag {
@@ -141,8 +142,12 @@
 @container yy-task-list (max-width: 640px) {
   .yy-task-list > .k-ov-topbar {
     grid-template-columns: minmax(0, 1fr) auto;
+    /* A line is as high as its buttons, also when it has none. */
+    grid-auto-rows: minmax(26px, auto);
+    align-content: start;
     height: auto;
-    padding-block: 8px;
+    min-height: var(--top-bar);
+    padding-block: 12px 8px;
   }
 
   .yy-task-list > .k-ov-topbar > .k-ov-topbar__center {
@@ -186,9 +191,13 @@
 }
 
 @media (max-width: 719px) {
-  /* The project stays in reach. */
+  /* The project stays in reach. Without one, the page still says what it is. */
   .yy-task-list .k-ov-host-btn {
     display: inline-flex;
+  }
+
+  .yy-task-list .k-ov-topbar__title:last-child {
+    display: block;
   }
 
   .yy-task-list .k-ov-pano-scroll {
@@ -265,6 +274,11 @@
 /* A row that nothing can be done to has no gap at its end. */
 .yy-task-page .ui-sg-control:empty {
   display: none;
+}
+
+/* A control that goes under its row's words stands as close to them as where the kit puts it there. */
+.yy-task-page .ui-sg-row {
+  row-gap: 10px;
 }
 
 /* The column places its cards itself, a loading one too. */

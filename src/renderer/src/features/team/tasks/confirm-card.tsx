@@ -18,7 +18,7 @@ import { agentName } from '@renderer/stores/agents'
 import { ask } from './client'
 import { commandText } from './model'
 import { useSending } from './store'
-import { failureText, useTaskText } from './text'
+import { failureText, useTaskText, type TaskTranslate } from './text'
 
 const CHANGES_TEXT = {
   read_only: 'run.askReadOnly',
@@ -39,6 +39,20 @@ const ACTION_KEY = {
   switch_mode: 'switchMode',
   other: 'other',
 } as const satisfies Record<TeamToolConfirmationRequest['toolKind'], string>
+
+const NETWORK_TEXT = {
+  none: 'run.askNoNetwork',
+  allowlisted_api_only: 'run.askModelOnly',
+} as const satisfies Record<TeamToolConfirmationRequest['networkCapability'], string>
+
+/**
+ * What makes it risky, where the card does not say so already. The host words that in the
+ * reader's language for commands alone. A file it asks about is one that may hold secrets.
+ */
+function riskText(t: TaskTranslate, { toolKind, risk, reason }: TeamToolConfirmationRequest) {
+  if (risk === 'safe' || toolKind === 'delete') return undefined
+  return toolKind === 'execute' ? reason : t('run.askSecrets')
+}
 
 export function ConfirmCard({
   question,
@@ -95,7 +109,7 @@ export function ConfirmCard({
           target={command.split('\n')[0]}
           toolIcon={<Icon icon={ComputerTerminal01Icon} size={12} />}
           risk={question.risk}
-          reason={question.reason}
+          reason={riskText(t, question)}
           scopes={['once']}
           decision={null}
           onDecisionChange={(next) => {
@@ -128,19 +142,21 @@ export function ConfirmCard({
           }}
         >
           <div className="grid gap-2">
-            {question.toolKind === 'execute' && previewsCommand(command) && (
+            {previewsCommand(command) && (
               <div data-selectable="" className="ks-permission__command">
                 <pre>
-                  <span aria-hidden className="select-none">
-                    ${' '}
-                  </span>
+                  {question.executable && (
+                    <span aria-hidden className="select-none">
+                      ${' '}
+                    </span>
+                  )}
                   {command}
                 </pre>
               </div>
             )}
             <p className="ks-permission__note m-0">
-              {t(CHANGES_TEXT[question.changeScope])}
-              {question.networkCapability === 'none' && ` · ${t('run.askNoNetwork')}`}
+              {t(CHANGES_TEXT[question.changeScope])} ·{' '}
+              {t(NETWORK_TEXT[question.networkCapability])}
             </p>
             <p className="ks-permission__note m-0 tabular-nums">
               {t('run.left', { time: countdown(question.expiresAt - now) })}

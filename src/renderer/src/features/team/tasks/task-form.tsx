@@ -176,242 +176,246 @@ export function TaskForm({ scope, detail }: { scope: TaskScope; detail: TeamTask
 
   return (
     <TaskSheet>
-      <TeamPageLayout
-        backLabel={t(editing ? 'task.facts' : 'board.title')}
-        onBack={back}
-        glyph={editing ? PencilEdit02Icon : Task01Icon}
-        title={t(editing ? 'make.titleEdit' : lead ? 'make.titleNew' : 'make.titleNewMember')}
-        state={t(editing ? 'make.draftEdit' : 'make.draft')}
-        notice={
-          <>
-            <ScopeNotices team={team} project={project} read={detail} />
-            {detail && <TaskNotices detail={detail} lead={lead} />}
-            {detail && blocked && !isViewOnly(team.summary, project, detail) && (
-              <Banner title={t(lead ? 'make.startedTitle' : 'make.leadOnlyTitle')}>
-                {lead && t('make.startedBody')}
-              </Banner>
-            )}
-          </>
-        }
-        aside={
-          <>
-            {!editing && (
-              <TeamSideCard title={t(assignee ? 'make.afterTitle' : 'make.afterTitleOpen')}>
-                <TeamMarks
-                  items={[
-                    {
-                      kind: 'info',
-                      glyph: InboxIcon,
-                      text: t(assignee ? 'make.afterAssigned' : 'make.afterOpen'),
-                      note: t(assignee ? 'make.afterAssignedNote' : 'make.afterOpenNote'),
-                    },
-                    {
-                      kind: 'info',
-                      glyph: LaptopIcon,
-                      text: t('make.afterCheck'),
-                      note: t('make.afterCheckNote'),
-                    },
-                    {
-                      kind: 'info',
-                      glyph: Tick02Icon,
-                      text: t('make.afterReview'),
-                      note: t('make.afterReviewNote'),
-                    },
-                  ]}
+      <div className="yy-task-page h-full">
+        <TeamPageLayout
+          backLabel={t(editing ? 'task.facts' : 'board.title')}
+          onBack={back}
+          glyph={editing ? PencilEdit02Icon : Task01Icon}
+          title={t(editing ? 'make.titleEdit' : lead ? 'make.titleNew' : 'make.titleNewMember')}
+          state={isUnchanged ? undefined : t(editing ? 'make.draftEdit' : 'make.draft')}
+          notice={
+            <>
+              <ScopeNotices team={team} project={project} read={detail} />
+              {detail && <TaskNotices detail={detail} lead={lead} />}
+              {detail && blocked && !isViewOnly(team.summary, project, detail) && (
+                <Banner title={t(lead ? 'make.startedTitle' : 'make.leadOnlyTitle')}>
+                  {lead && t('make.startedBody')}
+                </Banner>
+              )}
+            </>
+          }
+          aside={
+            <>
+              {!editing && (
+                <TeamSideCard title={t(assignee ? 'make.afterTitle' : 'make.afterTitleOpen')}>
+                  <TeamMarks
+                    items={[
+                      {
+                        kind: 'info',
+                        glyph: InboxIcon,
+                        text: t(assignee ? 'make.afterAssigned' : 'make.afterOpen'),
+                        note: t(assignee ? 'make.afterAssignedNote' : 'make.afterOpenNote'),
+                      },
+                      {
+                        kind: 'info',
+                        glyph: LaptopIcon,
+                        text: t('make.afterCheck'),
+                        note: t('make.afterCheckNote'),
+                      },
+                      {
+                        kind: 'info',
+                        glyph: Tick02Icon,
+                        text: t('make.afterReview'),
+                        note: t('make.afterReviewNote'),
+                      },
+                    ]}
+                  />
+                </TeamSideCard>
+              )}
+              <TeamSideCard title={t('make.people')} note={t('make.peopleNote')}>
+                <PeopleList
+                  items={people.map((person) => {
+                    const { text, tone } = presenceWord(t, presence, person.accountId)
+                    return { id: person.accountId, name: names.startName(person), word: text, tone }
+                  })}
                 />
               </TeamSideCard>
-            )}
-            <TeamSideCard title={t('make.people')} note={t('make.peopleNote')}>
-              <PeopleList
-                items={people.map((person) => {
-                  const { text, tone } = presenceWord(t, presence, person.accountId)
-                  return { id: person.accountId, name: names.startName(person), word: text, tone }
-                })}
-              />
-            </TeamSideCard>
-          </>
-        }
-        dock={
-          <>
-            <DockNote failure={failure}>
-              {blocked
-                ? viewOnlyText(t, team, detail)
-                : (missing ??
-                  t(editing ? 'make.readyEdit' : assignee ? 'make.ready' : 'make.readyUnclaimed'))}
-            </DockNote>
-            <span className="yy-team-dock-actions">
-              <Button size="md" variant="secondary" onClick={back}>
-                {t('make.cancel')}
-              </Button>
-              <Button
-                size="md"
-                loading={sending !== null}
-                disabled={blocked || missing !== null}
-                onClick={() => void submit()}
-              >
-                {editing
-                  ? t('make.save')
-                  : assignee
-                    ? t('make.assignTo', { name: names.name(assignee) })
-                    : t('make.addUnclaimed')}
-              </Button>
-            </span>
-          </>
-        }
-      >
-        <Head title={t('make.head')} />
-        <TeamCard className="yy-task-form">
-          <Field label={t('make.name')}>
-            {(id) => (
-              <SetInput
-                ref={nameRef}
-                id={id}
-                type="text"
-                className="yy-task-wide"
-                placeholder={t('make.nameHint')}
-                value={draft.title}
-                onChange={(event) => set({ title: event.target.value })}
-              />
-            )}
-          </Field>
-          <Field label={t('make.ask')} hint={t('make.askHint')}>
-            {(id) => (
-              <textarea
-                id={id}
-                className="k-prompt__textarea"
-                value={draft.description}
-                onChange={(event) => set({ description: event.target.value })}
-              />
-            )}
-          </Field>
-          <Field label={t('make.doneWhen')} hint={t('make.doneWhenHint')}>
-            {(id) => (
-              <textarea
-                id={id}
-                className="k-prompt__textarea yy-task-wide-text"
-                value={draft.acceptance}
-                onChange={(event) => set({ acceptance: event.target.value })}
-              />
-            )}
-          </Field>
-        </TeamCard>
-
-        {!editing && (
-          <>
-            <Head title={t('make.whoHead')} />
-            <TeamCard>
-              {lead ? (
-                <>
-                  <TeamLine title={t('make.assignee')} note={t('make.assigneeHint')}>
-                    <SettingSelect
-                      label={t('make.assignee')}
-                      value={assignee?.accountId ?? NOBODY}
-                      options={[
-                        ...people.map((person) => ({
-                          value: person.accountId,
-                          label: names.startName(person),
-                          icon: <TeamFace name={names.startName(person)} size={16} />,
-                          hint: presenceWord(t, presence, person.accountId).text,
-                        })),
-                        { value: NOBODY, label: t('make.nobody'), divider: true },
-                      ]}
-                      onChange={(next) => set({ assigneeId: next || null })}
-                    />
-                  </TeamLine>
-                  <TeamLine title={t('make.reviewer')}>
-                    <SettingSelect
-                      label={t('make.reviewer')}
-                      value={reviewer?.accountId ?? NOBODY}
-                      options={[
-                        { value: NOBODY, label: t('make.anyLead') },
-                        ...people.map((person) => ({
-                          value: person.accountId,
-                          label: names.startName(person),
-                          icon: <TeamFace name={names.startName(person)} size={16} />,
-                        })),
-                      ]}
-                      onChange={(next) => set({ reviewerId: next || null })}
-                    />
-                  </TeamLine>
-                </>
-              ) : (
-                <TeamQuiet text={t('make.memberNote')} />
+            </>
+          }
+          dock={
+            <>
+              <DockNote failure={failure}>
+                {blocked
+                  ? viewOnlyText(t, team, detail)
+                  : (missing ??
+                    t(
+                      editing ? 'make.readyEdit' : assignee ? 'make.ready' : 'make.readyUnclaimed',
+                    ))}
+              </DockNote>
+              <span className="yy-team-dock-actions">
+                <Button size="md" variant="secondary" onClick={back}>
+                  {t('make.cancel')}
+                </Button>
+                <Button
+                  size="md"
+                  loading={sending !== null}
+                  disabled={blocked || missing !== null}
+                  onClick={() => void submit()}
+                >
+                  {editing
+                    ? t('make.save')
+                    : assignee
+                      ? t('make.assignTo', { name: names.name(assignee) })
+                      : t('make.addUnclaimed')}
+                </Button>
+              </span>
+            </>
+          }
+        >
+          <Head title={t('make.head')} />
+          <TeamCard className="yy-task-form">
+            <Field label={t('make.name')}>
+              {(id) => (
+                <SetInput
+                  ref={nameRef}
+                  id={id}
+                  type="text"
+                  className="yy-task-wide"
+                  placeholder={t('make.nameHint')}
+                  value={draft.title}
+                  onChange={(event) => set({ title: event.target.value })}
+                />
               )}
-            </TeamCard>
-          </>
-        )}
+            </Field>
+            <Field label={t('make.ask')} hint={t('make.askHint')}>
+              {(id) => (
+                <textarea
+                  id={id}
+                  className="k-prompt__textarea"
+                  value={draft.description}
+                  onChange={(event) => set({ description: event.target.value })}
+                />
+              )}
+            </Field>
+            <Field label={t('make.doneWhen')} hint={t('make.doneWhenHint')}>
+              {(id) => (
+                <textarea
+                  id={id}
+                  className="k-prompt__textarea yy-task-wide-text"
+                  value={draft.acceptance}
+                  onChange={(event) => set({ acceptance: event.target.value })}
+                />
+              )}
+            </Field>
+          </TeamCard>
 
-        <Head title={t('make.withHead')} />
-        <TeamCard>
-          <TeamLine
-            title={t('make.repo')}
-            note={
-              repositories[0]
-                ? (repo?.displayName ?? project.code)
-                : repo
-                  ? t('make.repoUnlinked')
-                  : t('make.repoNone')
-            }
-          >
-            {repositories[0] ? (
-              <Commit branch={repositories[0].branch} sha={repositories[0].baseCommit} />
-            ) : (
-              repo && (
+          {!editing && (
+            <>
+              <Head title={t('make.whoHead')} />
+              <TeamCard>
+                {lead ? (
+                  <>
+                    <TeamLine title={t('make.assignee')} note={t('make.assigneeHint')}>
+                      <SettingSelect
+                        label={t('make.assignee')}
+                        value={assignee?.accountId ?? NOBODY}
+                        options={[
+                          ...people.map((person) => ({
+                            value: person.accountId,
+                            label: names.startName(person),
+                            icon: <TeamFace name={names.startName(person)} size={16} />,
+                            hint: presenceWord(t, presence, person.accountId).text,
+                          })),
+                          { value: NOBODY, label: t('make.nobody'), divider: true },
+                        ]}
+                        onChange={(next) => set({ assigneeId: next || null })}
+                      />
+                    </TeamLine>
+                    <TeamLine title={t('make.reviewer')}>
+                      <SettingSelect
+                        label={t('make.reviewer')}
+                        value={reviewer?.accountId ?? NOBODY}
+                        options={[
+                          { value: NOBODY, label: t('make.anyLead') },
+                          ...people.map((person) => ({
+                            value: person.accountId,
+                            label: names.startName(person),
+                            icon: <TeamFace name={names.startName(person)} size={16} />,
+                          })),
+                        ]}
+                        onChange={(next) => set({ reviewerId: next || null })}
+                      />
+                    </TeamLine>
+                  </>
+                ) : (
+                  <TeamQuiet text={t('make.memberNote')} />
+                )}
+              </TeamCard>
+            </>
+          )}
+
+          <Head title={t('make.withHead')} />
+          <TeamCard>
+            <TeamLine
+              title={t('make.repo')}
+              note={
+                repositories[0]
+                  ? (repo?.displayName ?? project.code)
+                  : repo
+                    ? t('make.repoUnlinked')
+                    : t('make.repoNone')
+              }
+            >
+              {repositories[0] ? (
+                <Commit branch={repositories[0].branch} sha={repositories[0].baseCommit} />
+              ) : (
+                repo && (
+                  <Button
+                    size="md"
+                    variant="secondary"
+                    onClick={() => openTeamProject(teamId, projectId)}
+                  >
+                    {t('make.repoLink')}
+                  </Button>
+                )
+              )}
+            </TeamLine>
+            <TeamLine
+              title={t('make.resources')}
+              note={
+                resources.length > 0
+                  ? resources
+                      .map((r) => t('make.version', { name: r.name, version: r.version }))
+                      .join(' · ')
+                  : t(
+                      project.activeResourcesCount > 0
+                        ? 'make.resourcesUnread'
+                        : 'make.resourcesNone',
+                    )
+              }
+            >
+              {lead && (
                 <Button
                   size="md"
                   variant="secondary"
-                  onClick={() => openTeamProject(teamId, projectId)}
+                  onClick={() => openTeamResources(teamId, projectId)}
                 >
-                  {t('make.repoLink')}
+                  {t('make.resourcesChange')}
                 </Button>
-              )
-            )}
-          </TeamLine>
-          <TeamLine
-            title={t('make.resources')}
-            note={
-              resources.length > 0
-                ? resources
-                    .map((r) => t('make.version', { name: r.name, version: r.version }))
-                    .join(' · ')
-                : t(
-                    project.activeResourcesCount > 0
-                      ? 'make.resourcesUnread'
-                      : 'make.resourcesNone',
-                  )
-            }
-          >
-            {lead && (
-              <Button
-                size="md"
-                variant="secondary"
-                onClick={() => openTeamResources(teamId, projectId)}
-              >
-                {t('make.resourcesChange')}
-              </Button>
-            )}
-          </TeamLine>
-          <TeamLine title={t('make.limit')} note={t('make.limitHint')}>
-            <SettingSelect
-              label={t('make.limit')}
-              value={draft.permission}
-              options={PERMISSIONS.map((level) => ({ value: level, label: t(`make.${level}`) }))}
-              onChange={(permission) => set({ permission })}
-            />
-          </TeamLine>
-          <TeamLine title={t('make.priority')}>
-            <Segmented
-              label={t('make.priority')}
-              value={draft.priority}
-              options={TEAM_TASK_PRIORITIES.map((value) => ({
-                value,
-                label: t(PRIORITY_TEXT[value]),
-              }))}
-              onChange={(priority) => set({ priority })}
-            />
-          </TeamLine>
-        </TeamCard>
-      </TeamPageLayout>
+              )}
+            </TeamLine>
+            <TeamLine title={t('make.limit')} note={t('make.limitHint')}>
+              <SettingSelect
+                label={t('make.limit')}
+                value={draft.permission}
+                options={PERMISSIONS.map((level) => ({ value: level, label: t(`make.${level}`) }))}
+                onChange={(permission) => set({ permission })}
+              />
+            </TeamLine>
+            <TeamLine title={t('make.priority')}>
+              <Segmented
+                label={t('make.priority')}
+                value={draft.priority}
+                options={TEAM_TASK_PRIORITIES.map((value) => ({
+                  value,
+                  label: t(PRIORITY_TEXT[value]),
+                }))}
+                onChange={(priority) => set({ priority })}
+              />
+            </TeamLine>
+          </TeamCard>
+        </TeamPageLayout>
+      </div>
     </TaskSheet>
   )
 }

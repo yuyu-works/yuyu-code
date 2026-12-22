@@ -21,7 +21,7 @@ export interface RowSays {
   /** Null for a task that is about nobody but the member who looks. */
   who: TeamTaskPerson | null
   text: string
-  tone?: 'need' | 'run' | 'bad'
+  tone?: 'need' | 'bad'
   act: RowAct | null
 }
 
@@ -107,7 +107,7 @@ export function rowSays(
         ? { who, text: givenText(t, names, task, detail), tone: 'need', act: 'open' }
         : { who, text: presenceText(t, presence), act: null }
     case 'awaiting_approval': {
-      if (!mine) return { who, text: t('row.asking'), tone: 'run', act: null }
+      if (!mine) return { who, text: t('row.asking'), act: null }
       const here = attempt?.place !== 'my_other_computer'
       return {
         who,
@@ -117,9 +117,9 @@ export function rowSays(
       }
     }
     case 'running':
-      return { who, text: n ? t('row.running', { n }) : t('task.running'), tone: 'run', act: null }
+      return { who, text: n ? t('row.running', { n }) : t('task.running'), act: null }
     case 'manual_active':
-      return { who, text: t('row.manual'), tone: 'run', act: null }
+      return { who, text: t('row.manual'), act: null }
     case 'stopping':
       return { who, text: t('row.stopping'), act: null }
     case 'pending_publish': {

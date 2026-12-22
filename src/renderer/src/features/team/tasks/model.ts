@@ -243,22 +243,29 @@ export function withoutSentence(text: string, start: number, end: number): strin
 }
 
 const SHELL = /(^|[\\/])(ba|z|da|k|fi)?sh(\.exe)?$/
-const PLAIN_WORD = /^[\w@%+=:,./-]+$/
 
-/** What a run wants to do, as it would be typed. Quotes only show where one argument ends. */
+/**
+ * What a run wants to do, as it would be typed. The host takes the quotes off a command's words, so
+ * only a word with a space in it gets them back: in quotes, `&&` or `$(...)` would look harmless.
+ */
 export function commandText({
   executable,
   args = [],
   toolName,
   targetPaths,
-}: Pick<TeamToolConfirmationRequest, 'executable' | 'args' | 'toolName' | 'targetPaths'>): string {
-  if (!executable) return [toolName, ...targetPaths].join(' ')
+  cwd,
+}: TeamToolConfirmationRequest): string {
+  if (!executable) {
+    const inside = `${cwd}/`
+    const paths = targetPaths.map((p) => (p.startsWith(inside) ? p.slice(inside.length) : p))
+    return [toolName, ...paths].join(' ')
+  }
   const [flag, script, ...rest] = args
   if (SHELL.test(executable) && flag && /^-[a-z]*c$/.test(flag) && script && !rest.length) {
     return script
   }
   return [executable, ...args]
-    .map((word) => (PLAIN_WORD.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`))
+    .map((word) => (/\s|^$/.test(word) ? `'${word.replaceAll("'", `'\\''`)}'` : word))
     .join(' ')
 }
 
