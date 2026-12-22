@@ -2195,11 +2195,6 @@ export function BotEmptyComposer({
   const isPersonal = useIsPersonalBot(bot.id)
   const byId = useBotsStore((s) => s.byId)
   const homes = useBotsStore((s) => s.homes)
-  const autoRouteSpecialists = useMemo(() => {
-    if (!isPersonal) return []
-    const peers = botsOn(byId, homes, hostId)
-    return partitionAutoRoutePeers(peers, bot.id).enabled
-  }, [byId, homes, hostId, isPersonal, bot.id])
   const shownChat = chat ?? botChats(bot)[0]!
   const isMain = shownChat.kind === 'main'
   const showHero = soleEmpty ?? isMain
@@ -2229,6 +2224,11 @@ export function BotEmptyComposer({
     [bot.id, shownChat.id, isMain, hostIdProp],
   )
   const { hostId, chatKey, draft } = composerTarget
+  const autoRouteSpecialists = useMemo(() => {
+    if (!isPersonal) return []
+    const peers = botsOn(byId, homes, hostId)
+    return partitionAutoRoutePeers(peers, bot.id).enabled
+  }, [byId, homes, hostId, isPersonal, bot.id])
   const savedStart = useBotsStore((s) => s.emptyStart[chatKey] ?? null)
   const setEmptyStart = useBotsStore((s) => s.setEmptyStart)
   const clearEmptyStart = useBotsStore((s) => s.clearEmptyStart)
