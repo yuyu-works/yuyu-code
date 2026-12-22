@@ -60,7 +60,7 @@ struct RemoteDesktopKeyboard: View {
           key("Esc", says: "Escape") { stream.sendKey(code: "Escape") }
           key("Tab", says: "Tab") { stream.sendKey(code: "Tab") }
           key("⏎", says: "Return") { typing.enter(stream) }
-          key("⌫", says: "Backspace", repeats: true) { typing.backspace(stream) }
+          held(cap("⌫"), says: "Backspace") { typing.backspace(stream, with: $0) }
           arrow(.arrowLeft, "ArrowLeft", says: "Left arrow")
           arrow(.arrowUp, "ArrowUp", says: "Up arrow")
           arrow(.arrowDown, "ArrowDown", says: "Down arrow")
@@ -107,26 +107,27 @@ struct RemoteDesktopKeyboard: View {
       .contentShape(Rectangle())
   }
 
-  private func key(
-    _ cap: String, says name: LocalizedStringKey, repeats: Bool = false, action: @escaping () -> Void
+  private func cap(_ text: String) -> some View {
+    Text(verbatim: text).font(.desktop(14, .medium)).lineLimit(1).minimumScaleFactor(0.75)
+  }
+
+  private func key(_ text: String, says name: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+    Button(action: action) { face(cap(text)) }
+      .buttonStyle(RemoteDesktopPressStyle())
+      .accessibilityLabel(name)
+  }
+
+  private func held(
+    _ cap: some View, says name: LocalizedStringKey, action: @escaping ([RemoteDesktopModifier]) -> Void
   ) -> some View {
-    Button(action: action) {
-      face(Text(verbatim: cap).font(.desktop(14, .medium)).lineLimit(1))
-    }
-    .buttonStyle(RemoteDesktopPressStyle())
-    .buttonRepeatBehavior(repeats ? .enabled : .disabled)
-    .accessibilityLabel(name)
+    HeldKey(modifiers: { stream.stickyModifiers.activeModifiers }, action: action, face: face(cap))
+      .accessibilityLabel(name)
   }
 
   private func arrow(_ icon: ImageResource, _ code: String, says name: LocalizedStringKey) -> some View {
-    Button {
-      stream.sendKey(code: code)
-    } label: {
-      face(Image(icon: icon).font(.system(size: 18, weight: .medium)))
+    held(Image(icon: icon).font(.system(size: 18, weight: .medium)), says: name) {
+      stream.sendKey(code: code, extraModifiers: $0)
     }
-    .buttonStyle(RemoteDesktopPressStyle())
-    .buttonRepeatBehavior(.enabled)
-    .accessibilityLabel(name)
   }
 
   /// One tap holds a modifier for the next key or click, two lock it.
@@ -179,6 +180,37 @@ struct RemoteDesktopKeyboard: View {
   }
 }
 
+/// A key that goes on while it is held, as a computer's own do, with the modifiers that waited when
+/// the finger came down. SwiftUI's repeating button takes more than a second to start.
+private struct HeldKey<Face: View>: View {
+  let modifiers: () -> [RemoteDesktopModifier]
+  let action: ([RemoteDesktopModifier]) -> Void
+  let face: Face
+  @State private var isDown = false
+  /// It went on, so letting go adds nothing.
+  @State private var wentOn = false
+
+  var body: some View {
+    Button {
+      if !wentOn { action([]) }
+    } label: {
+      face
+    }
+    .buttonStyle(RemoteDesktopPressStyle { isDown = $0 })
+    .task(id: isDown) {
+      wentOn = false
+      guard isDown else { return }
+      let modifiers = modifiers()
+      try? await Task.sleep(for: .seconds(0.4))
+      while !Task.isCancelled {
+        wentOn = true
+        action(modifiers)
+        try? await Task.sleep(for: .seconds(0.08))
+      }
+    }
+  }
+}
+
 /// What the phone's keyboard is in the middle of.
 @Observable
 final class RemoteDesktopTyping {
@@ -187,8 +219,12 @@ final class RemoteDesktopTyping {
   @ObservationIgnored fileprivate weak var field: TypingTextField?
 
   /// Takes a letter off the word being put together, or presses the key on the computer.
-  func backspace(_ stream: RemoteDesktopStream) {
-    if composing.isEmpty { stream.sendKey(code: "Backspace") } else { field?.deleteBackward() }
+  func backspace(_ stream: RemoteDesktopStream, with modifiers: [RemoteDesktopModifier]) {
+    if composing.isEmpty {
+      stream.sendKey(code: "Backspace", extraModifiers: modifiers)
+    } else {
+      field?.deleteBackward()
+    }
   }
 
   /// Ends the word being put together with its letters as they are, or presses the key on the computer.

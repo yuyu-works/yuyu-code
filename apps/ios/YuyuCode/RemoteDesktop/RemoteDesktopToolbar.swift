@@ -94,6 +94,8 @@ struct RemoteDesktopToolbar: View {
 
 /// A button that dims and gives a little under the finger, whatever shape it has.
 struct RemoteDesktopPressStyle: ButtonStyle {
+  /// Hears when the finger comes down and when it is gone.
+  var onPress: (Bool) -> Void = { _ in }
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   func makeBody(configuration: Configuration) -> some View {
@@ -101,6 +103,7 @@ struct RemoteDesktopPressStyle: ButtonStyle {
       .opacity(configuration.isPressed ? 0.55 : 1)
       .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
       .animation(configuration.isPressed ? nil : .easeOut(duration: 0.18), value: configuration.isPressed)
+      .onChange(of: configuration.isPressed) { onPress($1) }
   }
 }
 
