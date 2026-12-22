@@ -15,6 +15,7 @@ import { ARCHIVED_SESSIONS_LAZY_FEATURE } from '@shared/remote/protocol'
 import type { AgentId } from '@shared/thread'
 import { errorMessage, hostAt, learnSessionHosts, sessionHost } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
+import { flushFrame, trackSessionChanges } from './frame-batch'
 import { loadHosts, useHostsStore } from './hosts'
 import { registerSessionsArchiveBridge, useSessionsStore } from './sessions'
 import { useWebHostStore } from './web-host'
@@ -312,6 +313,7 @@ export function hydrateSessionSummary(
  * - Capable hosts fetch `sessions.list({ excludeArchived: true })` and `sessions.archivedStats`
  *   in parallel so `byId` holds only active sessions while stats stay immediately accurate.
  * - Legacy remote hosts fall back to `sessions.list({})` with zero extra parameters or RPCs.
+ * - Sessions that change while the list is on its way keep that change, which is the newer one.
  */
 export async function refreshHostSessions(
   hostId: string | null,
@@ -319,21 +321,26 @@ export async function refreshHostSessions(
 ): Promise<SessionSummary[]> {
   if (hostId !== null) await ensureRemoteHostFeatures(hostId)
   const lazy = hostSupportsArchivedLazy(hostId)
-  if (lazy) {
-    const [summaries, stats] = await Promise.all([
-      hostAt(hostId, 'sessions.list', { excludeArchived: true }),
-      hostAt(hostId, 'sessions.archivedStats', undefined).catch(() => null),
+  const { setStats } = useArchivedStatsStore.getState()
+  const { changed, stop } = trackSessionChanges()
+  try {
+    const [summaries] = await Promise.all([
+      hostAt(hostId, 'sessions.list', lazy ? { excludeArchived: true } : {}),
+      // Stored at once: by the time the list comes, newer counts may have been read.
+      lazy &&
+        hostAt(hostId, 'sessions.archivedStats', undefined).then(
+          (stats) => setStats(hostId, stats),
+          () => {},
+        ),
     ])
-    if (stats !== null) {
-      useArchivedStatsStore.getState().setStats(hostId, stats)
-    }
-    useSessionsStore.getState().setAll(summaries, hostId, options)
+    if (!lazy) setStats(hostId, null)
+    // The changes still waiting for their frame go in first, as the list leaves those sessions out.
+    flushFrame('frame')
+    useSessionsStore.getState().setAll(summaries, hostId, { ...options, changed })
     return summaries
+  } finally {
+    stop()
   }
-  const summaries = await hostAt(hostId, 'sessions.list', {})
-  useArchivedStatsStore.getState().setStats(hostId, null)
-  useSessionsStore.getState().setAll(summaries, hostId, options)
-  return summaries
 }
 
 registerSessionsArchiveBridge({
