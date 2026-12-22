@@ -31,7 +31,115 @@ public struct HostMessage: Codable, Hashable, Sendable {
 
   /// The message in the shown language. Nil for one this version does not know, or that lacks
   /// something to fill it in with: the computer's own words are shown then.
-  public var text: String? { nil }
+  public var text: String? {
+    var params = params
+    if key == "session.busy", let status = params["status"]?.stringValue {
+      params["status"] = HostMessage("session.status.\(status)").text.map(JSONValue.string)
+    }
+    // A pause names its plan window by id, and says when that resets in milliseconds.
+    if key.hasPrefix("routines.paused") {
+      if let window = params["limit"]?.stringValue {
+        params["limit"] = .string(Self.windowName(window, label: params["label"]?.stringValue ?? window))
+      }
+      if let at = params["time"]?.numberValue { params["time"] = .string(Self.resetTime(at)) }
+    }
+    return Self.words(key, count: params["count"]?.numberValue).flatMap { Self.fill($0, with: params) }
+  }
+
+  /// Written by tools/yuyu/host-messages.mjs from the desktop's text: the words by language, by key.
+  private static let table: [String: [String: String]] = {
+    guard let url = Bundle.module.url(forResource: "HostMessages", withExtension: "json"),
+      let data = try? Data(contentsOf: url)
+    else { return [:] }
+    return (try? JSONDecoder().decode([String: [String: String]].self, from: data)) ?? [:]
+  }()
+
+  /// A counted message has a form for one in English, and only the other form in Chinese.
+  private static func words(_ key: String, count: Double?) -> String? {
+    let language = YuyuBrand.showsChinese ? "zh" : "en"
+    return table[key]?[language] ?? (count == 1 ? table["\(key)_one"]?[language] : nil)
+      ?? table["\(key)_other"]?[language]
+  }
+
+  private static func fill(_ words: String, with params: JSONObject) -> String? {
+    var text = ""
+    var rest = words[...]
+    while let open = rest.range(of: "{{"), let close = rest[open.upperBound...].range(of: "}}") {
+      let name = String(rest[open.upperBound..<close.lowerBound])
+      let value: String
+      switch params[name] {
+      case .string(let given): value = given
+      // Only a count is grouped, "1,234 files"; an exit code or a status is not.
+      case .int(let count) where name == "count": value = count.formatted(.number.locale(ShownLanguage.locale))
+      case .int(let number): value = String(number)
+      case .double(let number): value = String(number)
+      default: return nil
+      }
+      text += "\(rest[..<open.lowerBound])\(value)"
+      rest = rest[close.upperBound...]
+    }
+    return "\(text)\(rest)"
+  }
+
+  /// When a plan window resets, as the app says it elsewhere: the time today, the weekday and time
+  /// within the week, else the date.
+  private static func resetTime(_ at: Double) -> String {
+    let date = Date(timeIntervalSince1970: at / 1000)
+    let calendar = Calendar.current
+    let days = calendar.dateComponents(
+      [.day], from: calendar.startOfDay(for: .now), to: calendar.startOfDay(for: date)
+    ).day
+    let style = Date.FormatStyle.dateTime.locale(ShownLanguage.locale)
+    return switch days ?? 0 {
+    case 0: date.formatted(style.hour().minute())
+    case 1...6: date.formatted(style.weekday(.abbreviated).hour().minute())
+    default: date.formatted(style.month(.abbreviated).day())
+    }
+  }
+
+  /// A plan window's name inside a sentence, as the desktop's `windowName` has it: "5-hour" or
+  /// "Fable weekly", or its agent's own label for a window without a name here.
+  private static func windowName(_ window: String, label: String) -> String {
+    let parts = window.split(separator: ":", maxSplits: 1)
+    var id = String(parts.last ?? "")
+    let limit = PlanLimit(window: window, label: label, usedPercent: nil, resetsAt: nil, state: .ok, observedAt: 0)
+    // The window of one model or pool starts or ends with its length.
+    if limit.matchingScope != nil {
+      let led = id.prefixMatch(of: #/five_hour|seven_day/#).map { String($0.output) }
+      let ending = id.firstMatch(
+        of: #/(?:five_hour|seven_day|monthly|annual|budget|usage|unlimited|\d+_(?:minute|hour|day))$/#)
+      id = led ?? ending.map { String($0.output) } ?? id
+    }
+    guard let kind = windowKind(id) else { return label }
+    if let scope = limit.matchingScope {
+      guard let length = HostMessage("planWindowInText.\(kind.name)", kind.params).text else { return label }
+      return HostMessage("planWindowInText.scoped", ["scope": .string(scope), "window": .string(length)]).text ?? label
+    }
+    guard let name = HostMessage("planWindow.\(kind.name)", kind.params).text else { return label }
+    // A provider's window is `<provider>:<id>`, under the label `<provider> · <window>`.
+    guard parts.count == 2, let provider = label.range(of: " · ") else { return name }
+    return label[..<provider.upperBound] + name
+  }
+
+  /// What the desktop's text calls a window, by its id: see `windowParts` in plan-limits.ts.
+  private static func windowKind(_ id: String) -> (name: String, params: JSONObject)? {
+    switch id {
+    case "five_hour", "rolling": return ("five_hour", [:])
+    case "seven_day", "weekly": return ("seven_day", [:])
+    case "daily", "1_day": return ("daily", [:])
+    case "monthly", "annual", "overage", "auto", "other_models", "on_demand", "budget", "tool_calls", "usage",
+      "unlimited":
+      return (id, [:])
+    case "quota", "glm": return ("usage", [:])
+    default: break
+    }
+    if let counted = id.wholeMatch(of: #/(\d+)_(minute|hour|day)/#), let count = Int(counted.1) {
+      return ("\(counted.2)s", ["count": .int(count)])
+    }
+    // The rest end in a vendor's own suffix, such as a budget's id or a token window's unit.
+    let prefixes = ["budget_": "budget", "tokens_": "tokens", "usage_": "usage", "glm_": "usage", "kimi_": "usage"]
+    return prefixes.first { id.hasPrefix($0.key) }.map { ($0.value, [:]) }
+  }
 }
 
 extension NoticeEntry {

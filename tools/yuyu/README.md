@@ -71,6 +71,15 @@ images per shape, which each app tints: `node tools/yuyu/bot-felt.mjs` paints th
 desktop's own painter in Chrome. Canvas drawing differs a little between machines, so run it by hand
 when the felt or a plush shape changes.
 
+## Host messages
+
+A host sends much of what it writes for the user twice: as text in its own language, and as a key
+and params that each app words in the language it shows. `node tools/yuyu/host-messages.mjs` writes
+the text of those keys for the phone apps, in English and Chinese, from the desktop's catalogs and
+the roots in [message-templates.ts](../../src/shared/message-templates.ts), into a file of its own
+in each app. Run it after that text changes, here or in a sync; `--check` verifies the results, and
+CI runs it.
+
 ## Syncing with Kettu
 
 [`upstream-bases.json`](./upstream-bases.json) records the last imported public release commit
