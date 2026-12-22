@@ -325,7 +325,8 @@ struct ArtifactsView: View {
       rename($0)
     }
     .alert(
-      Text("Delete ^[\(activeSelected.count) artifact](inflect: true)?"),
+      // An alert's title shows inflection markup as typed.
+      String(localized: "Delete ^[\(activeSelected.count) artifact](inflect: true)?"),
       isPresented: $confirmingBatchDelete
     ) {
       Button("Delete", role: .destructive) { deleteSelected(activeSelected) }
