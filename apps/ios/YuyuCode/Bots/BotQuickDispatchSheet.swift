@@ -1016,7 +1016,7 @@ struct BotQuickDispatchSheet: View {
     case .failed:
       queuedOfflineRequest = nil
       failedRequest = request
-      let reason = request.error?.trimmingCharacters(in: .whitespacesAndNewlines)
+      let reason = request.shownError?.trimmingCharacters(in: .whitespacesAndNewlines)
       errorMessage =
         (reason?.isEmpty == false)
         ? reason

@@ -11,6 +11,7 @@ const CLOSE = 1.25
 
 /** Presets whose price is meant to differ from the list's, and why. */
 const DIFFERENT: Record<string, string> = {
+  'yuyu deepseek-v4.1-flash': 'YUYU.API has its own output and cache read rates.',
   'openrouter deepseek/deepseek-r1': 'An open model: the list has the price of another host.',
   'mistral mistral-large-latest':
     'The list has the first Mistral Large, the name is now the fourth.',

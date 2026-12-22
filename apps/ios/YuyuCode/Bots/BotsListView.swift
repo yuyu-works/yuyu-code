@@ -70,14 +70,18 @@ struct BotsListView: View {
     }
   }
 
+  private var personalBots: [HostBot] {
+    orderedBots.filter(\.isPersonal)
+  }
+
   private var pinnedBots: [HostBot] {
     let pins = pinnedIds
-    return orderedBots.filter { pins.contains($0.id) }
+    return orderedBots.filter { !$0.isPersonal && pins.contains($0.id) }
   }
 
   private var unpinnedBots: [HostBot] {
     let pins = pinnedIds
-    return orderedBots.filter { !pins.contains($0.id) }
+    return orderedBots.filter { !$0.isPersonal && !pins.contains($0.id) }
   }
 
   private var activeBots: [HostBot] {
@@ -206,6 +210,10 @@ struct BotsListView: View {
             .padding(.top, 6)
             .padding(.bottom, 4)
             .plainRow()
+          }
+
+          if !personalBots.isEmpty {
+            botRows(personalBots)
           }
 
           if !pinnedBots.isEmpty {

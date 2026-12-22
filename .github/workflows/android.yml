@@ -8,12 +8,14 @@ on:
     branches: [dev, main]
     paths:
       - apps/android/**
+      - apps/ios/Packages/YuyuKit/Sources/YuyuKit/Resources/HostMessages.json
       - .github/workflows/android.yml
   # Only the same PR can reuse its own cache. Seed a shared one on dev when it is missing.
   push:
     branches: [dev]
     paths:
       - apps/android/**
+      - apps/ios/Packages/YuyuKit/Sources/YuyuKit/Resources/HostMessages.json
       - .github/workflows/android.yml
 
 permissions:

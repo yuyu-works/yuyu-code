@@ -12,7 +12,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { AppInfo } from '@shared/ipc'
 import type { SettingsFile } from '@shared/settings'
-import { deriveAboutUpdatesSummary, type UpdateStatus } from '@shared/updates'
+import { deriveAboutUpdatesSummary, isSameReleaseVersion, type UpdateStatus } from '@shared/updates'
 import { CONTACT_EMAIL, REPOSITORY_URL, siteUrl } from '@shared/yuyu/brand'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { BrandIcon } from '@renderer/components/brand'
@@ -288,8 +288,8 @@ export function UpdateRow({
           {check}
           {whatsNew(
             state.version,
-            'pending',
-            status.current !== state.version ? status.current : null,
+            isSameReleaseVersion(status.current, state.version) ? 'about' : 'pending',
+            isSameReleaseVersion(status.current, state.version) ? null : status.current,
           )}
           <SetButton
             variant="primary"
@@ -311,8 +311,8 @@ export function UpdateRow({
           {check}
           {whatsNew(
             state.version,
-            'about',
-            status.current !== state.version ? status.current : null,
+            isSameReleaseVersion(status.current, state.version) ? 'about' : 'available',
+            isSameReleaseVersion(status.current, state.version) ? null : status.current,
           )}
           <SetButton variant="primary" onClick={() => run(window.kettu.updates.download)}>
             {state.mode === 'link' ? t('about.updates.download') : t('about.updates.update')}

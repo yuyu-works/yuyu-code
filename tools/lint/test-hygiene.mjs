@@ -30,10 +30,20 @@ const FORBIDDEN_TEST_PREFIXES = [
 // otherwise UI/non-core directories. Keep this list tight; new entries require a real boundary.
 const ALLOWED_CORE_EXCEPTIONS = new Set([
   'src/renderer/src/app/host-sessions.test.ts',
+  'src/renderer/src/features/board/use-task-log.test.ts',
+  'src/renderer/src/features/files/use-preview-chat-resize.test.ts',
+  'src/renderer/src/features/git/use-git-data.test.ts',
   // What typed text a plugin page sends to the plugin with each action.
   'src/renderer/src/features/plugin-pages/page-draft.test.ts',
   'src/renderer/src/features/remote-desktop/remote-desktop-client.test.ts',
+  'src/renderer/src/features/requests/use-model-requests.test.ts',
   'src/renderer/src/features/settings/proxy.test.ts',
+  'src/renderer/src/features/session/composer/use-pick.test.ts',
+  'src/renderer/src/features/session/composer/use-prompt-stash.test.ts',
+  'src/renderer/src/features/session/markdown/diff-pool.test.ts',
+  'src/renderer/src/features/settings/providers/providers-section.test.ts',
+  'src/renderer/src/features/sidebar/use-import-sessions.test.ts',
+  'src/renderer/src/features/usage/plan-limits.test.ts',
   'src/renderer/src/lib/host.test.ts',
   'src/renderer/src/lib/markdown-reader-safe-html.test.ts',
   'src/renderer/src/lib/protected-surface-core.test.ts',
@@ -43,8 +53,11 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
   'src/renderer/src/stores/store-sync.test.ts',
   'src/renderer/src/stores/web-previews.test.ts',
   'src/agent-host/harnesses/sign-in-refresh.test.ts',
+  'src/agent-host/model-requests/acp-messages.test.ts',
+  'src/agent-host/model-requests/antigravity.test.ts',
   'src/agent-host/model-requests/pages.test.ts',
   'src/agent-host/vendor-usage/kilo.test.ts',
+  'src/agent-host/vendor-usage/qoder.test.ts',
   'src/agent-host/vendor-usage/stored-sign-in.test.ts',
 ])
 
@@ -73,6 +86,9 @@ const FEATURE_REGRESSIONS = new Set([
   'src/renderer/src/features/requests/requests-pane.test.ts',
   'src/renderer/src/features/session/entries/notice-entry.test.ts',
   'src/renderer/src/features/session/new-session/start-options.test.ts',
+  'src/renderer/src/features/session/pet/actor.test.ts',
+  'src/renderer/src/features/session/pet/days.test.ts',
+  'src/renderer/src/features/session/pet/place.test.ts',
   'src/renderer/src/features/settings/providers/balance-after-test.test.ts',
   'src/renderer/src/features/settings/theme-colors.test.ts',
   'src/renderer/src/features/updates/restart-wait-note.test.ts',

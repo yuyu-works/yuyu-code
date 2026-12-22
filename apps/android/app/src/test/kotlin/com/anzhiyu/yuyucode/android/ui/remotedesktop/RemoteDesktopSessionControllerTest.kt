@@ -36,6 +36,7 @@ import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryOpenParams
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopCodec
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopControllerInfo
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopDisplay
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
@@ -170,6 +171,10 @@ class RemoteDesktopSessionControllerTest {
 
         fun count(method: String): Int = callCounts[method]?.get() ?: 0
 
+        fun emit(payload: JsonObject) {
+            _events.tryEmit(HostEvent(name = "event", payload = payload))
+        }
+
         override suspend fun request(method: String, params: JsonObject): JsonElement? {
             val call = callCounts.computeIfAbsent(method) { AtomicInteger(0) }.incrementAndGet()
             if (method == "remoteDesktop.pause") {
@@ -259,6 +264,40 @@ class RemoteDesktopSessionControllerTest {
         session.emit(RemoteDesktopBinaryInbound.Control(sampleSessionReady(viewerId)))
         session.emit(RemoteDesktopBinaryInbound.PhaseChanged(RemoteDesktopBinaryInbound.Phase.LIVE, routeKind))
         runCurrent()
+    }
+
+    @Test
+    fun `a host status clears the controlling device once that device has left`() = runTest {
+        val h = createHarness()
+        try {
+            h.controller.start()
+            runCurrent()
+            val session = h.transport!!.openedSessions[0]
+            bringToLive(session, RemoteDesktopRouteKind.DIRECT)
+            session.emit(
+                RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.ModeChanged(
+                        viewerId = session.viewerId,
+                        mode = RemoteDesktopMode.VIEW,
+                        activeController = RemoteDesktopControllerInfo("rd_other", "tablet", "Tablet"),
+                    ),
+                ),
+            )
+            runCurrent()
+            assertEquals("Tablet", h.controller.uiState.value.activeController?.deviceName)
+
+            h.channel.emit(
+                buildJsonObject {
+                    put("type", "remoteDesktop.status")
+                    put("status", buildJsonObject { put("activeController", JsonNull) })
+                },
+            )
+            runCurrent()
+            assertNull(h.controller.uiState.value.activeController)
+            assertEquals(RemoteDesktopMode.VIEW, h.controller.uiState.value.mode)
+        } finally {
+            h.tearDown()
+        }
     }
 
     // ==================== Defect 1: Background Disconnect Recovery ====================

@@ -8,10 +8,34 @@ import { domainCovers, hasPermission, networkDomain } from '@shared/plugins'
  */
 export type CallPermission = string | null
 
+/**
+ * Host-owned call chain context established per user page action or trusted tool invocation and
+ * revoked immediately when that invocation finishes or the plugin reloads. Never supplied by script.
+ */
+export interface PluginInvocationContext {
+  readonly id: string
+  readonly kind: 'pageAction' | 'tool'
+  readonly pluginId: string
+  readonly generation: number
+  readonly submissionKey: string
+  readonly portId: string
+  readonly deviceId: string | null
+  readonly pageInstance?: string
+  readonly pageId?: string
+  readonly action?: string
+  readonly sessionId?: string
+  readonly turnId?: string
+  readonly toolCallId?: string
+}
+
 export interface PluginCallContext {
   pluginId: string
   /** What the installed version of the plugin declares, which the user agreed to. */
   permissions: readonly string[]
+  /** Present only while handling a live user page action or trusted tool call. */
+  invocation?: PluginInvocationContext
+  /** Whether the installed plugin declares `syncBackend`. */
+  syncBackend?: boolean
 }
 
 export interface PluginApiCall {

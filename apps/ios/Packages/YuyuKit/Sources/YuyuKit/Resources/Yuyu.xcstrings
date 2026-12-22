@@ -1,0 +1,83 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "%@ returned": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 交回了"
+          }
+        }
+      }
+    },
+    "%lld deliverables": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 份产物"
+          }
+        }
+      }
+    },
+    "1 deliverable": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 份产物"
+          }
+        }
+      }
+    },
+    "Please revise “%@” (v%lld): ": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请帮我改一下「%@」（v%lld）："
+          }
+        }
+      }
+    },
+    "Please revise “%@”: ": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请帮我改一下「%@」："
+          }
+        }
+      }
+    },
+    "Please revise this result: ": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请帮我改一下这份结果："
+          }
+        }
+      }
+    },
+    "this artifact": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这份产物"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

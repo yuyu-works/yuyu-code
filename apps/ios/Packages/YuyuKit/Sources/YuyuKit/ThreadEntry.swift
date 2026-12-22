@@ -41,6 +41,7 @@ public enum ThreadEntry: Hashable, Sendable, Identifiable {
   case botNotice(BotNoticeEntry)
   case botEvent(BotEventEntry)
   case botDelivery(BotDeliveryEntry)
+  case botDeliverables(BotDeliverablesEntry)
   case routineChange(RoutineChangeEntry)
   /// 普通会话的托管 SSH 访问申请、命令执行审批与主机指纹阻断卡片。
   case sshAccess(SshAccessEntry)
@@ -92,6 +93,7 @@ public enum ThreadEntry: Hashable, Sendable, Identifiable {
     case .botNotice(let e): e.id
     case .botEvent(let e): e.id
     case .botDelivery(let e): e.id
+    case .botDeliverables(let e): e.id
     case .routineChange(let e): e.id
     case .sshAccess(let e): e.id
     case .sshExec(let e): e.id
@@ -157,6 +159,7 @@ public enum ThreadEntry: Hashable, Sendable, Identifiable {
     case "bot_notice": self = decode(ThreadEntry.botNotice)
     case "bot_event": self = decode(ThreadEntry.botEvent)
     case "bot_delivery": self = decode(ThreadEntry.botDelivery)
+    case "bot_deliverables": self = decode(ThreadEntry.botDeliverables)
     case "routine_change": self = decode(ThreadEntry.routineChange)
     case "ssh_access": self = decode(ThreadEntry.sshAccess)
     case "ssh_exec": self = decode(ThreadEntry.sshExec)
@@ -695,6 +698,8 @@ public struct PendingPermission: Codable, Hashable, Sendable {
     public var preferred: Bool?
     /// The option goes with a note the user writes, such as what to change in a plan.
     public var note: Bool?
+    /// What an option that is remembered covers, for `shownName` to say.
+    public var ruleMeta: JSONValue?
 
     public init(
       id: String, name: String, kind: PermissionKind, description: String? = nil, preferred: Bool? = nil,
@@ -891,6 +896,13 @@ public struct NoticeEntry: Codable, Hashable, Sendable {
   public var title: String
   public var description: String?
   public var cause: String?
+  /// What the title and description say, for `shownTitle` and `shownDescription`; none from an
+  /// older host. A provider's failure adds another way to reach it, a page and its own words.
+  public var titleTemplate: HostMessage?
+  public var descriptionTemplate: HostMessage?
+  public var routeTemplate: HostMessage?
+  public var link: String?
+  public var detail: String?
 }
 
 public struct CompactionEntry: Codable, Hashable, Sendable {

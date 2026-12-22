@@ -9,7 +9,10 @@ struct ConversationItemView: View, Equatable {
   @Environment(AppModel.self) private var app
 
   static func == (lhs: Self, rhs: Self) -> Bool {
-    lhs.item == rhs.item && lhs.model === rhs.model && lhs.latest == rhs.latest
+    lhs.item == rhs.item
+      && lhs.model === rhs.model
+      && lhs.latest == rhs.latest
+      && lhs.model.host.supportsPersonalAgent == rhs.model.host.supportsPersonalAgent
   }
 
   private func botPrompt(_ entry: UserEntry) -> BotOpeningPrompt? {
@@ -27,7 +30,14 @@ struct ConversationItemView: View, Equatable {
       } else if let event = entry.kettuEvent {
         YuyuEventLine(entry: entry, event: event, model: model)
       } else if let handoff = entry.from?.handoff {
-        HandoffResultCard(handoff: handoff, entry: entry, model: model)
+        // A session that is no Bot's chat keeps the plain card, unless files came back.
+        if model.host.supportsPersonalAgent,
+          (model.session?.bot ?? model.summary?.bot) != nil || handoff.deliverables?.isEmpty == false
+        {
+          BotDeliverableCard(handoff: handoff, entryId: entry.id, model: model)
+        } else {
+          HandoffResultCard(handoff: handoff, entry: entry, model: model)
+        }
       } else if model.origin == .subagent {
         SubagentInstructions(entry: entry, model: model)
       } else if let from = entry.from, let ended = from.ended {
@@ -89,7 +99,11 @@ struct ConversationItemView: View, Equatable {
     case .botDispatch(let entry):
       BotDispatchCard(entry: entry, model: model)
     case .botHandoff(let entry):
-      BotHandoffRow(entry: entry, model: model)
+      if model.host.supportsPersonalAgent && (entry.fromBot == true || model.session?.bot != nil) {
+        BotRoutingReceiptCard(handoff: entry, model: model)
+      } else {
+        BotHandoffRow(entry: entry, model: model)
+      }
     case .botChange(let entry):
       if entry.outcome == nil {
         BotChangeCard(entry: entry, model: model)
@@ -117,13 +131,34 @@ struct ConversationItemView: View, Equatable {
         BotChannelReplyLine(entry: entry)
       }
     case .botReceipt(let entry):
-      BotReceiptCard(entry: entry, model: model)
+      if model.host.supportsPersonalAgent {
+        BotRoutingReceiptCard(entry: entry, model: model)
+      } else {
+        BotReceiptCard(entry: entry, model: model)
+      }
     case .botNotice(let entry):
       BotNoticeCard(entry: entry, model: model)
     case .botEvent(let entry):
       BotEventLine(entry: entry)
     case .botDelivery(let entry):
-      BotDeliveryCard(entry: entry, model: model)
+      if model.host.supportsPersonalAgent, entry.deliverables?.isEmpty == false {
+        if entry.delivery.empty == true {
+          BotDeliverableCard(delivery: entry, model: model)
+        } else {
+          VStack(alignment: .leading, spacing: 8) {
+            BotDeliveryCard(entry: entry, model: model)
+            BotDeliverableCard(delivery: entry, model: model)
+          }
+        }
+      } else {
+        BotDeliveryCard(entry: entry, model: model)
+      }
+    case .botDeliverables(let entry):
+      if model.host.supportsPersonalAgent {
+        BotDeliverableCard(entry: entry, model: model)
+      } else {
+        UnsupportedCard(computer: model.host.displayName)
+      }
     case .routineChange(let entry):
       if entry.outcome == nil {
         RoutineChangeCard(entry: entry, model: model)
@@ -864,7 +899,7 @@ struct NoticeCard: View {
         localized: "The turn failed", table: "Yuyu",
         bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale)
     }
-    return entry.title
+    return entry.shownTitle
   }
 
   /// A failure, drawn on the red card; a warning or information is a quiet box.
@@ -881,7 +916,7 @@ struct NoticeCard: View {
           .threadFont(15.5, .medium, relativeTo: .callout)
           .foregroundStyle(Palette.threadInk)
           .fixedSize(horizontal: false, vertical: true)
-        if let description = entry.description {
+        if let description = entry.shownDescription {
           Text(linked(description))
             .threadFont(14, relativeTo: .subheadline)
             .foregroundStyle(Palette.threadText)
@@ -909,7 +944,7 @@ struct NoticeCard: View {
             .threadFont(15.5, .medium, relativeTo: .callout)
             .foregroundStyle(Palette.threadInk)
             .fixedSize(horizontal: false, vertical: true)
-          if let description = entry.description {
+          if let description = entry.shownDescription {
             Text(linked(description))
               .threadFont(14, relativeTo: .subheadline)
               .foregroundStyle(Palette.threadMuted)
@@ -959,7 +994,8 @@ struct NoticeCard: View {
   private var details: some View {
     HStack(spacing: 8) {
       Button {
-        UIPasteboard.general.string = [entry.title, entry.description].compactMap(\.self).joined(separator: "\n")
+        UIPasteboard.general.string =
+          [localizedTitle, entry.shownDescription].compactMap(\.self).joined(separator: "\n")
         copied = true
       } label: {
         Label(copied ? "Copied" : "Copy details", image: copied ? .check : .copy)
@@ -1789,7 +1825,7 @@ struct RunStatusLine: View {
       let running = sessions.count { host.summary($0)?.status.isRunning == true }
       if running > 0 {
         return (
-          .think, String(AttributedString(localized: "Waiting for ^[\(running) subagent](inflect: true)").characters)
+          .think, String(AttributedString(localized: "Waiting for ^[\(running) sub-agent](inflect: true)").characters)
         )
       }
     }

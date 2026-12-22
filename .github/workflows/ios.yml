@@ -2,31 +2,27 @@ name: iOS
 
 # Tests YuyuKit, builds the iOS app for the simulator unsigned, and checks the iOS string catalogs
 # when a pull request or push to dev changes them. No signing credentials or secrets are used.
+# The shared language packs do not start it: what the app takes from them are the Bot avatar names,
+# which CI compares with the app's catalog on Linux (tools/yuyu/bot-figures.mjs --check).
 on:
   pull_request:
     branches: [dev, main]
     paths:
       - apps/ios/**
+      - '!apps/ios/**/*.md'
       - tools/yuyu/ios-strings.mjs
       - tools/yuyu/ios-strings.json
       - src/renderer/src/components/agents/marks/LICENSES.txt
-      - src/shared/locales/en/bots.json
-      - src/shared/locales/zh-CN/bots.json
-      - src/shared/locales/en/yuyu.json
-      - src/shared/locales/zh-CN/yuyu.json
       - .github/workflows/ios.yml
   # Also runs on pushes to dev so the shared SwiftPM dependency cache stays warm for pull requests.
   push:
     branches: [dev]
     paths:
       - apps/ios/**
+      - '!apps/ios/**/*.md'
       - tools/yuyu/ios-strings.mjs
       - tools/yuyu/ios-strings.json
       - src/renderer/src/components/agents/marks/LICENSES.txt
-      - src/shared/locales/en/bots.json
-      - src/shared/locales/zh-CN/bots.json
-      - src/shared/locales/en/yuyu.json
-      - src/shared/locales/zh-CN/yuyu.json
       - .github/workflows/ios.yml
 
 permissions:

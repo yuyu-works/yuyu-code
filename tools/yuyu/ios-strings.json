@@ -212,6 +212,7 @@
     "Version %@ asks for additional permissions": "版本 %@ 需要更多权限",
     "Versions & installs": "版本和安装量",
     "View in Discover": "在「发现」中查看",
+    "Waiting for ^[%lld sub-agent](inflect: true)": "等待 %lld 个子智能体",
     "What it can do": "它能做什么",
     "What it tells agents": "它给智能体的说明",
     "When an agent in this session uses an app on %@, that one window shows here live, and you can take over.": "当这个会话里的智能体使用 %@ 上的应用时，那个窗口会实时显示在这里，你可以接管。",

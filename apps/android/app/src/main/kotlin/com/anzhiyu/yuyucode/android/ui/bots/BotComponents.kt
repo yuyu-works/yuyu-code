@@ -550,6 +550,7 @@ fun botRequestStatusColors(status: BotRequestStatus): Triple<String, Color, Colo
 @Composable
 fun BotDispatchCard(
     entry: BotDispatchEntry,
+    request: BotRequest?,
     onOpenSession: (() -> Unit)?,
     projectIcon: ProjectIcon? = null,
     onDetachSession: (() -> Unit)? = null,
@@ -743,9 +744,10 @@ fun BotDispatchCard(
             }
 
             // Optional brief error or summary note
-            val noteText = entry.error?.takeIf { it.isNotBlank() } ?: entry.summary?.takeIf { it.isNotBlank() }
+            val errorText = request?.shownError?.takeIf { it.isNotBlank() } ?: entry.error?.takeIf { it.isNotBlank() }
+            val noteText = errorText ?: entry.summary?.takeIf { it.isNotBlank() }
             if (noteText != null) {
-                if (!entry.error.isNullOrBlank()) {
+                if (errorText != null) {
                     SelectionContainer {
                         Text(
                             text = noteText,

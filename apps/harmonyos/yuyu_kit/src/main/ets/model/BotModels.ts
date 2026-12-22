@@ -4,6 +4,7 @@
 
 import type { BotLimits } from './BotLimits';
 import type { SessionSummary } from './DomainModels';
+import type { HostMessage } from '../yuyu/HostMessage';
 import {
   isBotChatDefaultCandidate,
   isBotChatOutsideGroup,
@@ -357,6 +358,7 @@ export interface BotChannelTestResult {
   ok: boolean;
   label?: string;
   error?: string;
+  errorMessage?: HostMessage;
   conflict?: boolean;
 }
 
@@ -654,6 +656,7 @@ export interface BotRequest {
   status: BotRequestStatus;
   summary?: string;
   error?: string;
+  errorMessage?: HostMessage;
   dedupKey?: string;
   createdAt: number;
   updatedAt: number;

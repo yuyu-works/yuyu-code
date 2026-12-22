@@ -911,7 +911,7 @@ struct BotWorkRequestCard: View {
                     answered += 1
                     model.answerer.permission(perm.requestId, option)
                   } label: {
-                    Text(verbatim: workOptionLabel(option))
+                    Text(verbatim: PermissionOptionCopy.title(for: option, isEdit: entry.toolKind == .edit))
                   }
                   .buttonStyle(.secondary(.regular, fill: true))
                   .disabled(!model.host.state.isConnected)
@@ -959,12 +959,6 @@ struct BotWorkRequestCard: View {
         .strokeBorder(entry.waits ? Palette.attRing : Palette.line, lineWidth: 0.7)
     }
     .sensoryFeedback(.success, trigger: answered)
-  }
-
-  private func workOptionLabel(_ option: PendingPermission.Option) -> String {
-    if option.id == kettuAllowBotMcpOptionId { return String(localized: "Always allow for this Bot") }
-    if option.id == kettuAllowSessionOptionId { return String(localized: "Always allow in this session") }
-    return option.name
   }
 }
 

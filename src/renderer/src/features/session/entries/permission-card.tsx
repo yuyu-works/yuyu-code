@@ -12,6 +12,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
+import { isMcpToolDisplay } from '@shared/mcp-call'
 import {
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
@@ -39,6 +40,7 @@ import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { basename, relativePath } from '@renderer/lib/format'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { optionName } from '@renderer/lib/host-words'
 import { containsActiveElement } from '@renderer/lib/protected-surface'
 import { cn } from '@renderer/lib/utils'
 import { useRoutinesStore } from '@renderer/stores/routines'
@@ -300,7 +302,9 @@ export function PermissionEntry({
   const answers = useMemo(() => answersOf(permission?.options ?? []), [permission])
   const label = toolLabel(entry, projectPath)
   const command = label.kind === 'command' ? label.target : null
-  const action = t(`permission.card.action.${ACTION_KEY[entry.toolKind]}`)
+  const displayKind =
+    entry.toolKind === 'execute' && isMcpToolDisplay(entry) ? 'other' : entry.toolKind
+  const action = t(`permission.card.action.${ACTION_KEY[displayKind]}`)
   const title = displayToolTitle(entry.title, currentLocale())
   const target =
     title !== entry.title && !label.target
@@ -345,7 +349,7 @@ export function PermissionEntry({
     const alike = answers.scopes.filter((x) => answers.allows[x]?.kind === option.kind).length
     if (alike === 1 && option.kind === 'allow_once') return t('permission.card.allowOnce')
     if (alike === 1 && option.kind === 'allow_always') return t('permission.card.allowAlways')
-    return plainName(option.name)
+    return plainName(optionName(option))
   }
   // An agent may spell out everything an always answer allows, which the button shows on hover so
   // it keeps one line.
@@ -358,7 +362,7 @@ export function PermissionEntry({
     ) {
       return option.description
     }
-    const name = plainName(option.name)
+    const name = plainName(optionName(option))
     return name === allowWords(s) ? option.description : name
   }
 
@@ -518,7 +522,7 @@ export function PermissionEntry({
             }}
             action={action}
             target={target ?? undefined}
-            toolIcon={<Icon icon={KIND_GLYPH[entry.toolKind]} size={12} />}
+            toolIcon={<Icon icon={KIND_GLYPH[displayKind]} size={12} />}
             risk={risk}
             reason={reasonNode}
             previewTitle={t('permission.card.touches')}
@@ -552,7 +556,7 @@ export function PermissionEntry({
                   ? t('permission.card.allowBotMcp')
                   : option.id === KETTU_ALLOW_SESSION_OPTION_ID
                     ? t('permission.card.allowSession')
-                    : plainName(option.name)}
+                    : plainName(optionName(option))}
               </button>
             ))}
             trailingActions={rest.map((s) => (

@@ -1169,6 +1169,7 @@ describe('Personal Agent configuration, Bot.routing and bots.reassign', () => {
         kind: 'artifact',
         title: 'Week 3 Engineering Report',
         artifactId: 'art_weekly_01',
+        hostId: null,
       },
     })
 

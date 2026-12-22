@@ -15,6 +15,7 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { setSettingsDot } from '@renderer/stores/updates'
 import { openSettings, useViewStore } from '@renderer/stores/view'
 import { AccountMenu } from './account-menu'
+import { LockButton } from './lock-button'
 import { RemoteButton } from './remote-button'
 import { identityOf } from './model'
 import { PlanRing } from './plan-ring'
@@ -44,8 +45,8 @@ export function useAccountShell(): Pick<
     if (settingsOpen) setSettingsDot(false)
   }, [settingsOpen])
 
-  // The served web client signs in to no account, so it names the host it shows; self-hosted, the
-  // row says so, as signed out says that.
+  // The served web client signs in to no account, so it names the host it shows; Local mode,
+  // signing-in, and signed-out each read their own state directly on the row.
   const plain = isWeb && !isHosted
   const name = plain
     ? self
@@ -114,6 +115,7 @@ export function useAccountShell(): Pick<
 const USER_TOOLS = (
   <>
     <InsecureMark />
+    <LockButton />
     <PlanRing />
     <RemoteButton />
   </>

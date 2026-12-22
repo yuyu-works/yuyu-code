@@ -1,7 +1,9 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { detectComputerHostOS, harmonyKeyCodeToW3C, RemoteDesktopStickyModifiers } from '@yuyu/kit';
 import type { RemoteDesktopInputEvent, RemoteDesktopModifier, RemoteDesktopQuality } from '@yuyu/kit';
-import { toolbarCommit, toolbarIsMac, toolbarKey, toolbarMacro, toolbarText } from '../state/RemoteDesktopToolbarInput';
+import {
+  toolbarCommit, toolbarIsMac, toolbarKey, toolbarMacro, toolbarText, toolbarTouchMode,
+} from '../state/RemoteDesktopToolbarInput';
 import type { ToolbarMacro } from '../state/RemoteDesktopToolbarInput';
 import type { ThemePalette } from '../theme/Palette';
 import { remoteDesktopToolbarCopy, RemoteDesktopToolbarCopy } from '../yuyu/RemoteDesktopStrings';
@@ -39,6 +41,7 @@ export struct RemoteDesktopToolbar {
   @Prop platform: string;
   @Prop @Watch('resetInput') canControl: boolean;
   @Prop trackpad: boolean;
+  @Prop canRotate: boolean;
   @Prop quality: RemoteDesktopQuality;
   @Prop @Watch('resetInput') displayIndex: number;
   @Prop displayCount: number;
@@ -51,6 +54,7 @@ export struct RemoteDesktopToolbar {
   onQuality: (quality: RemoteDesktopQuality) => void = () => {};
   onDisplay: (index: number) => void = () => {};
   onMode: () => void = () => {};
+  onRotate: () => void = () => {};
   onRelease: () => void = () => {};
 
   @State private collapsed: boolean = false;
@@ -325,17 +329,17 @@ export struct RemoteDesktopToolbar {
               mask: false, autoCancel: true, popupColor: Color.Transparent,
               onStateChange: (event): void => { if (!event.isVisible) this.shortcuts = false; },
             });
-          }
-          Row() {
-            DesktopActionPill({
-              palette: this.palette, icon: this.trackpad ? 'tablet' : 'hand',
-              label: this.trackpad ? this.copy().trackpad : this.copy().direct,
+            Row() {
+              DesktopActionPill({
+                palette: this.palette, icon: this.trackpad ? 'tablet' : 'hand',
+                label: this.trackpad ? this.copy().trackpad : this.copy().direct,
+              });
+            }
+            .onClick((): void => {
+              this.onRelease();
+              this.onTrackpad(toolbarTouchMode(this.trackpad, this.canControl));
             });
           }
-          .onClick((): void => {
-            this.onRelease();
-            this.onTrackpad(!this.trackpad);
-          });
           Row() {
             DesktopActionPill({ palette: this.palette, icon: 'sliders', label: this.qualityName(this.quality) });
           }
@@ -364,6 +368,11 @@ export struct RemoteDesktopToolbar {
         this.resetInput();
         this.onMode();
       });
+      if (this.canRotate) {
+        Row() { DesktopActionPill({ palette: this.palette, icon: 'screen-rotate' }); }
+          .accessibilityText(this.copy().rotate)
+          .onClick((): void => this.onRotate());
+      }
       Row() { DesktopActionPill({ palette: this.palette, icon: 'chevron-down' }); }
         .accessibilityText(this.copy().collapse)
         .onClick((): void => {

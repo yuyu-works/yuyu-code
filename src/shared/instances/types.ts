@@ -255,6 +255,8 @@ export interface InstancesSnapshot {
 export type ServerProbeErrorCode =
   | 'invalid-url'
   | 'http-not-allowed'
+  | 'has-path'
+  | 'official-service'
   | 'invalid-config'
   | 'unreachable'
   | 'redirect-refused'
@@ -262,6 +264,7 @@ export type ServerProbeErrorCode =
   | 'origin-mismatch'
   | 'certificate-invalid'
   | 'managed-mismatch'
+  | 'server-limit'
   | 'timeout'
 
 export interface ServerProbeResult {
@@ -308,6 +311,7 @@ export type TrustServerResult =
         | 'version-too-old'
         | 'policy-blocked'
         | 'managed-mismatch'
+        | 'server-limit'
       message?: string
     }
 

@@ -9,16 +9,20 @@ import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.PushPrimaryDeliverable
 import com.anzhiyu.yuyucode.kit.model.YuyuNotificationSoundScenario
 import com.anzhiyu.yuyucode.kit.model.PermissionRisk
+import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 
 /**
  * What a host says needs the user in one of its sessions, as its own window notifies it. Every
- * owner's device hears it as the `attention` event, with the title and body the host wrote.
+ * owner's device hears it as the `attention` event, with the title and body the host wrote, here in
+ * the app's language where the host's templates say how.
  */
 data class HostAttention(
     val kind: Kind,
     val sessionId: String,
     val title: String,
     val body: String,
+    /** The body for a text that outlives a switch of language. */
+    val bodyTemplate: HostMessage? = null,
     /** The request a notification may allow once by itself, and the option that does it. */
     val allowOnce: AllowOnce? = null,
     /** Host-reported permission risk level when present on the attention payload. */
@@ -64,8 +68,10 @@ data class HostAttention(
             val attention = json.obj("attention") ?: return null
             val kind = Kind.entries.firstOrNull { it.rawValue == attention.str("kind") } ?: return null
             val sessionId = attention.str("sessionId")?.takeIf(::isId) ?: return null
-            val title = attention.str("title") ?: return null
-            val body = attention.str("body") ?: return null
+            val bodyTemplate = HostMessage.fromJson(attention["bodyTemplate"])
+            val title = attention.str("title")?.let { HostMessage.fromJson(attention["titleTemplate"])?.text ?: it }
+                ?: return null
+            val body = attention.str("body")?.let { bodyTemplate?.text ?: it } ?: return null
             val allow = attention.obj("allowOnce")
             val requestId = allow.str("requestId")?.takeIf(::isId)
             val optionId = allow.str("optionId")?.takeIf(::isId)
@@ -96,6 +102,7 @@ data class HostAttention(
                 sessionId = sessionId,
                 title = clip(title, MAX_TITLE),
                 body = clip(body, MAX_BODY),
+                bodyTemplate = bodyTemplate,
                 allowOnce = parsedAllowOnce,
                 risk = parsedRisk,
                 denyRequestId = resolvedDenyId,

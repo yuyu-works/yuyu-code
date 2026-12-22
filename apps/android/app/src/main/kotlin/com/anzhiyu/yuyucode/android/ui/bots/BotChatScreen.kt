@@ -1831,6 +1831,7 @@ fun BotChatScreen(
 
                                         is ThreadEntry.BotDispatch -> BotDispatchCard(
                                             entry = entry.entry,
+                                            request = hostState.botRequests.firstOrNull { it.id == entry.entry.requestId },
                                             projectIcon = resolveProjectIcon(
                                                 entry.entry.targetHostId,
                                                 entry.entry.projectPath,

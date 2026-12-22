@@ -28,6 +28,7 @@ import com.anzhiyu.yuyucode.kit.core.int
 import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.jsonObjNullable
 import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 import kotlin.math.abs
 import kotlin.math.round
 import kotlin.math.roundToInt
@@ -979,6 +980,8 @@ data class PendingPermission(
         val description: String? = null,
         val preferred: Boolean? = null,
         val note: Boolean? = null,
+        /** What an option that is remembered covers, for `wordedName` to say. */
+        val ruleMeta: JsonObject? = null,
     )
 
     @Serializable
@@ -1122,6 +1125,15 @@ data class NoticeEntry(
     val title: String,
     val description: String? = null,
     val cause: String? = null,
+    /**
+     * What the title and description say, for `shownTitle` and `shownDescription`; none from an
+     * older host. A provider's failure adds another way to reach it, a page and its own words.
+     */
+    val titleTemplate: HostMessage? = null,
+    val descriptionTemplate: HostMessage? = null,
+    val routeTemplate: HostMessage? = null,
+    val link: String? = null,
+    val detail: String? = null,
 ) {
     @Serializable(with = NoticeSeveritySerializer::class)
     enum class Severity(val rawValue: String) {

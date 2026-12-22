@@ -640,6 +640,7 @@ export function configLocations(
         'AGENTS.md',
       )
     }
+    case 'doubao':
     case 'openclaw':
     case 'fake-agent':
       return []
