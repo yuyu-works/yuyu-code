@@ -184,8 +184,12 @@ export function JobFailureNotice({
   }
 
   const showAddressActions = failureCode === 'address_restricted'
+  // The texts for a lost connection and for an unknown outcome without a cause say it already.
   const showChargeNote =
-    sent && state !== 'succeeded' && failureCode !== 'connection_failed' && state !== 'unknown'
+    sent &&
+    state !== 'succeeded' &&
+    failureCode !== 'connection_failed' &&
+    !(state === 'unknown' && !failureCode)
   const showNotSentNote =
     !sent &&
     state === 'failed' &&
