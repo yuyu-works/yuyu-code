@@ -5,8 +5,9 @@
 import { CancelController } from '../transport/Transport';
 import type { CancelSignal, FrameTransport } from '../transport/Transport';
 import type { RelayRoutingMode } from './ProtocolTypes';
-import { isRelayRefusal, PRIORITY_TIER_STAGGER_MS, RELAY_STAGGER_MS } from './Relay';
+import { isRelayRefusal, PRIORITY_TIER_STAGGER_MS, RELAY_STAGGER_MS, SPONSOR_START_DELAY_MS } from './Relay';
 import type { RelayRefusal } from './Relay';
+import type { ProSponsorPool } from './RelayRegions';
 
 export class HostClosedError extends Error {
   readonly reason: string;
@@ -32,6 +33,12 @@ export interface RelayEndpoint {
   sendsToken: boolean;
   /** Explicit self-hosted relay marker: guarantees account credentials are never sent. */
   own?: boolean;
+  /** A node someone shares, even when it races alongside official nodes. */
+  isSponsor?: boolean;
+  /** Routing pool within a signed Pro sponsor view; omitted for non-Pro and older catalogs. */
+  proPool?: ProSponsorPool;
+  /** The relay picked by hand: unless cooling down, it is tried before the rest of its tier. */
+  isPicked?: boolean;
   /** Optional server-reported load penalty in milliseconds (0..60_000, default 0). */
   penaltyMs?: number;
   /** 0-based priority tier index used when `mode === 'priority'`. */
@@ -96,6 +103,7 @@ export function dialRelays(options: DialRelaysOptions): Promise<RelayDialResult>
     const refusals: RecordedRefusal[] = [];
     let staggerTimer: ReturnType<typeof setTimeout> | undefined;
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+    const delayTimers: ReturnType<typeof setTimeout>[] = [];
     let unsubParent: (() => void) | null = null;
 
     const cleanup = (): void => {
@@ -103,6 +111,10 @@ export function dialRelays(options: DialRelaysOptions): Promise<RelayDialResult>
       clearTimeout(deadlineTimer);
       staggerTimer = undefined;
       deadlineTimer = undefined;
+      for (let i = 0; i < delayTimers.length; i++) {
+        clearTimeout(delayTimers[i]);
+      }
+      delayTimers.length = 0;
       if (unsubParent !== null) {
         unsubParent();
         unsubParent = null;
@@ -246,8 +258,12 @@ export function dialRelays(options: DialRelaysOptions): Promise<RelayDialResult>
       const coolingByTier: Map<number, RelayEndpoint[]> = new Map();
       for (let i = 0; i < endpoints.length; i++) {
         const ep = endpoints[i];
-        const tierKey = ep.tier !== undefined ? ep.tier : i;
+        const baseTier = ep.tier !== undefined ? ep.tier : i;
         const cooling = ep.coolingDown === true || options.isCoolingDown?.(ep.origin) === true;
+        const picked = ep.isPicked === true && !cooling;
+        const fallback = ep.proPool === 'sponsor';
+        // Within a tier, try a healthy manual pick first and ordinary Pro fallbacks last.
+        const tierKey = 3 * baseTier + (picked ? 0 : fallback ? 2 : 1);
         const bucket = cooling ? coolingByTier : healthyByTier;
         const existing = bucket.get(tierKey);
         if (existing !== undefined) {
@@ -283,17 +299,37 @@ export function dialRelays(options: DialRelaysOptions): Promise<RelayDialResult>
             startTier(index + 1);
           }, tierStaggerMs);
         }
+        const startsLate = (ep: RelayEndpoint): boolean =>
+          ep.isSponsor === true && ep.proPool !== 'premium';
+        let hasEarlyStart = false;
+        for (let i = 0; i < group.length; i++) {
+          if (!startsLate(group[i])) {
+            hasEarlyStart = true;
+            break;
+          }
+        }
         for (let i = 0; i < group.length; i++) {
           if (settled) {
             return;
           }
-          launchEndpoint(group[i], (): void => {
-            tierPending[index] = (tierPending[index] ?? 1) - 1;
-            // Advance immediately (0ms) when every endpoint in the current frontier tier fails/refuses.
-            if (tierPending[index] === 0 && index === currentTier && index + 1 < tiers.length) {
-              startTier(index + 1);
+          const ep = group[i];
+          const start = (): void => {
+            if (settled) {
+              return;
             }
-          });
+            launchEndpoint(ep, (): void => {
+              tierPending[index] = (tierPending[index] ?? 1) - 1;
+              // Advance immediately (0ms) when every endpoint in the current frontier tier fails/refuses.
+              if (tierPending[index] === 0 && index === currentTier && index + 1 < tiers.length) {
+                startTier(index + 1);
+              }
+            });
+          };
+          if (startsLate(ep) && hasEarlyStart) {
+            delayTimers.push(setTimeout(start, SPONSOR_START_DELAY_MS));
+          } else {
+            start();
+          }
         }
       };
 

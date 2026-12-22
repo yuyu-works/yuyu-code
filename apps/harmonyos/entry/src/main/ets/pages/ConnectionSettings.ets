@@ -49,6 +49,10 @@ export struct ConnectionSettings {
   @Prop strings: YuyuStrings;
   @State pickerOpen: boolean = false;
 
+  aboutToDisappear(): void {
+    relayRegions.cancelMeasurements();
+  }
+
   private regionName(row: RelayRegionRow): string {
     return safeOfficialRegionName(
       row.name,

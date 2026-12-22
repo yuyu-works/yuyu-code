@@ -27,6 +27,9 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.ui.live.WindowState
+import com.anzhiyu.yuyucode.android.ui.live.message
 import com.anzhiyu.yuyucode.kit.core.HostChannel
 import com.anzhiyu.yuyucode.kit.core.HostEvent
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
@@ -39,6 +42,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
 import com.anzhiyu.yuyucode.kit.remote.ClientDataLane
+import com.anzhiyu.yuyucode.kit.remote.DataLaneAttempts
 import com.anzhiyu.yuyucode.kit.remote.HostReach
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import com.anzhiyu.yuyucode.kit.remote.P2pFailureReason
@@ -1080,6 +1084,116 @@ class RemoteDesktopSessionControllerTest {
             runCurrent()
             assertEquals(RemoteDesktopSessionUiState.Phase.Live, h.controller.uiState.value.phase)
             assertEquals("legacy_v2", h.controller.uiState.value.viewerId)
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    // ==================== Relay Approval Timeout & Older Host Fallback ====================
+
+    @Test
+    fun `approval timeout maps to bilingual headline diagnosis guidance and window message with older host fallback`() {
+        val previousLocale = YuyuStrings.currentLocale
+        try {
+            val timeoutAttempts = DataLaneAttempts(
+                direct = DataLaneAttempts.Direct.FILTERED,
+                p2p = DataLaneAttempts.P2p.NEGOTIATION_FAILED,
+                relay = DataLaneAttempts.Relay.APPROVAL_TIMEOUT,
+                nodeName = "Test Node",
+            )
+            val timeoutPhase = RemoteDesktopSessionUiState.Phase.Restricted(
+                attempts = timeoutAttempts,
+                p2pReason = P2pFailureReason.ICE_FAILED,
+            )
+            val oldHostPhase = RemoteDesktopSessionUiState.Phase.Restricted(
+                attempts = timeoutAttempts.copy(relay = DataLaneAttempts.Relay.NODE_FAILED),
+                p2pReason = P2pFailureReason.ICE_FAILED,
+            )
+
+            YuyuStrings.currentLocale = "en"
+            assertEquals("Relay node approval timed out", relayRestrictionHeadline(timeoutPhase))
+            assertTrue(
+                routeDiagnosisText(timeoutPhase)
+                    .endsWith("Relay node approval timed out (not approved within 2 minutes)."),
+            )
+            assertEquals(
+                "Tap Retry to reconnect. If a relay node is needed, you’ll be asked again.",
+                relayRestrictionGuidance(timeoutPhase),
+            )
+            assertEquals(
+                "Relay node approval timed out (not approved within 2 minutes). Tap Retry to reconnect; if a relay node is needed, you’ll be asked again.",
+                WindowState(reason = "relay_approval_timeout").message,
+            )
+            assertEquals("Couldn't connect to remote desktop", relayRestrictionHeadline(oldHostPhase))
+            assertTrue(routeDiagnosisText(oldHostPhase).endsWith("Could not connect to Test Node for video."))
+            assertNull(relayRestrictionGuidance(oldHostPhase))
+            assertEquals(
+                "Disconnected from the computer. Waiting to reconnect.",
+                WindowState(reason = "host_offline").message,
+            )
+
+            YuyuStrings.currentLocale = "zh"
+            assertEquals("节点审批超时", relayRestrictionHeadline(timeoutPhase))
+            assertTrue(routeDiagnosisText(timeoutPhase).endsWith("节点审批超时（2 分钟内未批准）。"))
+            assertEquals(
+                "点按「重试」重新连接。如果需要经节点转发画面，会再次询问你。",
+                relayRestrictionGuidance(timeoutPhase),
+            )
+            assertEquals(
+                "节点审批超时（2 分钟内未批准）。点按「重试」重新连接；如果需要经节点转发画面，会再次询问你。",
+                WindowState(reason = "relay_approval_timeout").message,
+            )
+            assertEquals("无法连接远程桌面", relayRestrictionHeadline(oldHostPhase))
+            assertTrue(routeDiagnosisText(oldHostPhase).endsWith("连接画面节点 Test Node 失败。"))
+            assertNull(relayRestrictionGuidance(oldHostPhase))
+            assertEquals(
+                "与电脑的连接已断开，正在等待重新连接。",
+                WindowState(reason = "host_offline").message,
+            )
+        } finally {
+            YuyuStrings.currentLocale = previousLocale
+        }
+    }
+
+    @Test
+    fun `approval timeout restriction is non retryable and enters Restricted directly until user retries`() = runTest {
+        val attempts = DataLaneAttempts(
+            direct = DataLaneAttempts.Direct.UNREACHABLE,
+            p2p = DataLaneAttempts.P2p.NEGOTIATION_FAILED,
+            relay = DataLaneAttempts.Relay.APPROVAL_TIMEOUT,
+            nodeName = "Test Node",
+        )
+        val error = ClientDataLane.officialRelayRestrictedError(
+            p2pReason = P2pFailureReason.ICE_FAILED,
+            attempts = attempts,
+        )
+        assertFalse(RemoteDesktopSessionController.isRetryableTransientError(error))
+        assertFalse(
+            RemoteDesktopSessionController.isRetryableTransientError(
+                ClientDataLane.officialRelayRestrictedError(
+                    p2pReason = P2pFailureReason.ICE_FAILED,
+                    attempts = attempts.copy(relay = DataLaneAttempts.Relay.DECLINED),
+                ),
+            ),
+        )
+
+        val channel = FakeHostChannel()
+        val h = createHarness(useBinaryTransport = true, channel = channel)
+        try {
+            h.controller.start()
+            runCurrent()
+            val first = h.transport!!.openedSessions.single()
+            first.emit(RemoteDesktopBinaryInbound.Error(error))
+            runCurrent()
+
+            val phase = h.controller.uiState.value.phase as RemoteDesktopSessionUiState.Phase.Restricted
+            assertEquals(DataLaneAttempts.Relay.APPROVAL_TIMEOUT, phase.attempts?.relay)
+            assertEquals(0, channel.count("remoteDesktop.status"))
+
+            h.controller.reconnect(bypassBackoff = true)
+            runCurrent()
+            assertEquals(2, h.transport.openedSessions.size)
+            assertTrue(h.transport.openedSessions.last().openParams.bypassP2pBackoff)
         } finally {
             h.tearDown()
         }

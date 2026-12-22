@@ -336,6 +336,10 @@ let pairingRollbackFeature = "pairing-rollback-v2"
 /// 主机在 welcome 中声明支持 `sessions.list` 增量同步（携带 `since` 修订号返回 `SessionListDelta`）。
 public let sessionListDeltaFeature = "session-list-delta"
 
+/// Welcome feature advertised by a host that supports reordering queued prompts via
+/// `sessions.moveQueued`.
+public let queueReorderFeature = "queue-reorder"
+
 /// Feature declared in `hello.features` when the client opts into explicit `devices.watchList` /
 /// `devices.unwatchList` polling while the device list is on screen.
 public let deviceListWatchFeature = "device-list-watch"

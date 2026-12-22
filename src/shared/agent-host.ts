@@ -3574,6 +3574,10 @@ export interface HostContract {
     params: { sessionId: string; itemId: string; holdForUndo?: boolean }
     result: void
   }
+  'sessions.moveQueued': {
+    params: { sessionId: string; itemId: string; beforeItemId: string | null }
+    result: { moved: boolean }
+  }
   'sessions.restoreUnqueued': {
     params: { sessionId: string; itemId: string }
     result: { restored: boolean }
@@ -3938,11 +3942,21 @@ export interface HostContract {
   'artifacts.list': { params: { deleted?: boolean }; result: ArtifactSummary[] }
   // Opaque ids of artifacts owned by another Kettu account and hidden from the current account.
   'artifacts.hidden': { params: void; result: string[] }
-  // The latest version without `version`.
-  'artifacts.read': { params: { id: string; version?: number }; result: ArtifactContent }
+  // The latest version without `version`. Passing `hostId` proxies a read-only Bot deliverable from
+  // a paired remote host (strictly allowlisted by registered Bot deliverables).
+  'artifacts.read': {
+    params: { id: string; version?: number; hostId?: string | null; sessionId?: string }
+    result: ArtifactContent
+  }
   // The bytes of one file of a version, as an export takes them.
   'artifacts.file': {
-    params: { id: string; version: number; path: string }
+    params: {
+      id: string
+      version: number
+      path: string
+      hostId?: string | null
+      sessionId?: string
+    }
     result: { type: string; bytes: ArrayBuffer }
   }
   // Where a version's files lie on disk, for a paired device's remote host to serve them to its
@@ -3959,7 +3973,10 @@ export interface HostContract {
     }
   }
   // Newest first.
-  'artifacts.versions': { params: { id: string }; result: VersionSummary[] }
+  'artifacts.versions': {
+    params: { id: string; hostId?: string | null; sessionId?: string }
+    result: VersionSummary[]
+  }
   // What changed from version `from` to `to`, any two versions, worked out from their content as
   // the shared comparison does; null when nothing did.
   'artifacts.changes': {
@@ -4115,6 +4132,8 @@ export interface HostContract {
       format: ArtifactExportFormat
       sheet?: number
       results?: SheetResults
+      hostId?: string | null
+      sessionId?: string
     }
     result: { title: string; files: { path: string; bytes: ArrayBuffer }[] }
   }
@@ -4845,6 +4864,7 @@ export const HOST_METHODS = [
   'sessions.runCommand',
   'sessions.runProjectScript',
   'sessions.unqueue',
+  'sessions.moveQueued',
   'sessions.restoreUnqueued',
   'sessions.discardUnqueued',
   'sessions.steer',

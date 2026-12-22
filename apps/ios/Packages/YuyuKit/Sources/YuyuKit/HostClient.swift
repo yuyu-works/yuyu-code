@@ -188,6 +188,20 @@ public struct HostClient: Sendable {
     try await send("sessions.sendNow", ["sessionId": .string(sessionId), "itemId": .string(itemId)])
   }
 
+  /// Moves a queued prompt ahead of `beforeItemId`, or to the end of the queue when `beforeItemId`
+  /// is `nil`. Returns whether the host changed the queue order.
+  @discardableResult
+  public func moveQueued(_ sessionId: String, itemId: String, beforeItemId: String?) async throws
+    -> MoveQueuedResult
+  {
+    let params: JSONObject = [
+      "sessionId": .string(sessionId),
+      "itemId": .string(itemId),
+      "beforeItemId": beforeItemId.map(JSONValue.string) ?? .null,
+    ]
+    return try await call("sessions.moveQueued", .object(params))
+  }
+
   /// Sends the queue on again after it paused, as when a turn was stopped or failed.
   public func resumeQueue(_ sessionId: String) async throws {
     try await send("sessions.resumeQueue", ["sessionId": .string(sessionId)])

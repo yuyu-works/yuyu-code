@@ -43,6 +43,22 @@ export interface PluginViewsDeps {
   log(level: 'info' | 'warn', message: string): void
 }
 
+export type HookAnswerPick = { ok: true; value: unknown } | { ok: false }
+
+/**
+ * Picks the effective listener answer by the host's hook rules: the first non-nullish reply wins.
+ * Action hooks (`view.action`, `action.run`) accept an empty reply when at least one listener
+ * completed; other hooks require a non-nullish answer.
+ */
+export function pickHookAnswer(event: string, answers: readonly unknown[]): HookAnswerPick {
+  if (answers.length === 0) return { ok: false }
+  const value = answers.find((item) => item !== null && item !== undefined)
+  if (value === undefined && event !== 'view.action' && event !== 'action.run') {
+    return { ok: false }
+  }
+  return { ok: true, value }
+}
+
 const NO_VIEW = 'No listener of view.data gave a view'
 const NO_ACTION = 'No listener of view.action answered'
 const NO_RUN = 'No listener of action.run answered'
@@ -109,11 +125,11 @@ export class PluginViews {
     }
     const asked = await this.ask(pluginId, viewTrigger(viewId), 'view.data', request)
     if (!asked.ok) return asked
-    const answer = asked.reply.answers.find((item) => item !== null && item !== undefined)
-    if (answer === undefined) return { ok: false, error: silence(asked.reply, NO_VIEW) }
+    const picked = pickHookAnswer('view.data', asked.reply.answers)
+    if (!picked.ok) return { ok: false, error: silence(asked.reply, NO_VIEW) }
     try {
       const check = { views: new Set(decls.map((view) => view.id)) }
-      return { ok: true, view: parseViewContent(decl.kind, answer, check) }
+      return { ok: true, view: parseViewContent(decl.kind, picked.value, check) }
     } catch (error) {
       if (!(error instanceof ViewDataError)) throw error
       this.deps.log('warn', `${pluginId} gave a view ${viewId} that does not fit: ${error.message}`)
@@ -141,15 +157,11 @@ export class PluginViews {
     }
     const asked = await this.ask(pluginId, viewTrigger(viewId), 'view.action', request, 'action')
     if (!asked.ok) return asked
-    if (asked.reply.answers.length === 0) {
-      return { ok: false, error: silence(asked.reply, NO_ACTION) }
-    }
+    const picked = pickHookAnswer('view.action', asked.reply.answers)
+    if (!picked.ok) return { ok: false, error: silence(asked.reply, NO_ACTION) }
     try {
       const check = { views: new Set(decls.map((view) => view.id)) }
-      return parseActionResult(
-        asked.reply.answers.find((item) => item !== null && item !== undefined),
-        check,
-      )
+      return parseActionResult(picked.value, check)
     } catch (error) {
       if (!(error instanceof ViewDataError)) throw error
       this.deps.log('warn', `${pluginId} answered an action of ${viewId} badly: ${error.message}`)
@@ -168,15 +180,11 @@ export class PluginViews {
     const request: PluginActionRunRequest = { action: actionId, locale: this.deps.locale() }
     const asked = await this.ask(pluginId, actionTrigger(actionId), 'action.run', request, 'action')
     if (!asked.ok) return asked
-    if (asked.reply.answers.length === 0) {
-      return { ok: false, error: silence(asked.reply, NO_RUN) }
-    }
+    const picked = pickHookAnswer('action.run', asked.reply.answers)
+    if (!picked.ok) return { ok: false, error: silence(asked.reply, NO_RUN) }
     try {
       const panes = this.deps.views(pluginId).filter((view) => view.pane)
-      return parseActionResult(
-        asked.reply.answers.find((item) => item !== null && item !== undefined),
-        { views: new Set(panes.map((view) => view.id)) },
-      )
+      return parseActionResult(picked.value, { views: new Set(panes.map((view) => view.id)) })
     } catch (error) {
       if (!(error instanceof ViewDataError)) throw error
       this.deps.log('warn', `${pluginId} answered the action ${actionId} badly: ${error.message}`)

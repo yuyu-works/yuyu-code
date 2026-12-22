@@ -3421,6 +3421,21 @@ describe('worktree requests', () => {
     rejects(() => posix['sessions.discardUnqueued']({ sessionId: 's', itemId: '' }))
   })
 
+  it('validates sessions.moveQueued and requires an explicit destination or null', () => {
+    const move = posix['sessions.moveQueued']
+    const item = { sessionId: 's', itemId: 'first' }
+    for (const beforeItemId of ['second', null]) {
+      const params = { ...item, beforeItemId }
+      expect(move(params)).toEqual(params)
+    }
+    rejects(() => move(item))
+    for (const beforeItemId of ['', 'x'.repeat(257), 0, false, {}]) {
+      rejects(() => move({ ...item, beforeItemId }))
+    }
+    rejects(() => move({ ...item, sessionId: '', beforeItemId: null }))
+    rejects(() => move({ ...item, itemId: null, beforeItemId: null }))
+  })
+
   it("runs only a reply's code block that shows all it runs", () => {
     expect(
       posix['sessions.runCommand']({
@@ -5876,6 +5891,52 @@ describe('static model provider requests', () => {
     rejects(() => win({ sessionId: 'sess-1', before: -1, from: 0 }))
     rejects(() => win({ sessionId: 'sess-1', before: 100, from: -1 }))
     rejects(() => win({ sessionId: 'sess-1', before: 100, from: 0, alignTurn: 'yes' }))
+  })
+
+  it('validates optional hostId and sessionId on read-only artifact proxy RPCs', () => {
+    const id = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'
+    expect(
+      posix['artifacts.read']({ id, version: 2, hostId: 'host-mac', sessionId: 'sess-1' }),
+    ).toEqual({
+      id,
+      version: 2,
+      hostId: 'host-mac',
+      sessionId: 'sess-1',
+    })
+    expect(posix['artifacts.read']({ id, hostId: null })).toEqual({ id, hostId: null })
+    expect(
+      posix['artifacts.file']({ id, version: 1, path: 'index.html', hostId: 'host-mac' }),
+    ).toEqual({
+      id,
+      version: 1,
+      path: 'index.html',
+      hostId: 'host-mac',
+    })
+    expect(posix['artifacts.versions']({ id, hostId: 'host-mac', sessionId: 'sess-1' })).toEqual({
+      id,
+      hostId: 'host-mac',
+      sessionId: 'sess-1',
+    })
+    expect(
+      posix['artifacts.export']({
+        id,
+        version: 1,
+        format: 'md',
+        hostId: 'host-mac',
+        sessionId: 'sess-1',
+      }),
+    ).toEqual({
+      id,
+      version: 1,
+      format: 'md',
+      hostId: 'host-mac',
+      sessionId: 'sess-1',
+    })
+    rejects(() => posix['artifacts.read']({ id, hostId: '' }))
+    rejects(() => posix['artifacts.read']({ id, hostId: 'bad\0host' }))
+    rejects(() => posix['artifacts.read']({ id, sessionId: '' }))
+    rejects(() => posix['artifacts.read']({ id, sessionId: 'bad\0sess' }))
+    rejects(() => posix['artifacts.versions']({ id, hostId: 123 }))
   })
 
   it('validates bots.setPersonal, bots.reassign, and Bot.routing patches', () => {

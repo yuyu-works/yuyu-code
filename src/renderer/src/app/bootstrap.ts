@@ -1,4 +1,4 @@
-import { CLOUD_SYNC } from '@shared/yuyu/features'
+import { CLOUD_SYNC, TEAM_INSTANCES } from '@shared/yuyu/features'
 import type { HostEvent } from '@shared/agent-host'
 import { hasValidAgentId, type AgentId } from '@shared/agents'
 import { FrontBotTracker, FrontSessionsTracker } from '@shared/front-sessions'
@@ -44,6 +44,7 @@ import {
 import { reconnectAvatars } from '@renderer/lib/use-avatar'
 import { setWindowFullScreen } from '@renderer/lib/window-fullscreen'
 import { initAccount, useAccountStore } from '@renderer/stores/account'
+import { initInstances } from '@renderer/stores/instances'
 import { initConfigSync } from '@renderer/stores/config-sync'
 import { loadAgentOptions, receiveAgentOptions } from '@renderer/stores/agent-options'
 import { initDevices } from '@renderer/stores/devices'
@@ -1050,11 +1051,13 @@ export function bootstrap(): Promise<unknown> {
     })
     initBrowser()
     initDevices()
+    if (TEAM_INSTANCES && window.kettu?.instances) void initInstances()
     void initAccount()
     void initRemoteDataServices()
     if (CLOUD_SYNC) void initConfigSync()
     followWindowTitle()
   }
+  if (isWeb && TEAM_INSTANCES && window.kettu?.instances) void initInstances()
   if (isHosted) void initAccount()
   initTerminals()
   // The terminal command exiting is the only signal a sign-in finished. Read the account again,

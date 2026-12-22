@@ -1,0 +1,308 @@
+{
+  "publicKey": "LJWe5rIoE3RzINm5OLqiCcavoEGLHozRg4zoxIy4G2E=",
+  "vectors": [
+    {
+      "name": "official",
+      "listing": {
+        "id": "abcdefgh23",
+        "handle": "yuyu-works",
+        "slug": "demo",
+        "official": true,
+        "kind": "agent-plugin",
+        "version": "1.0.0",
+        "versions": [
+          "1.0.0"
+        ]
+      },
+      "manifest": "{\"name\":\"demo\",\"$schema\":\"https://agent-plugins.org/schemas/1.1.0/plugin.schema.json\",\"description\":\"Example <a> & b\",\"version\":\"1.0.0\",\"displayName\":\"  Demo  \",\"extra\":true}\n",
+      "files": [
+        {
+          "path": "assets/empty.txt",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "size": 0,
+          "base64": ""
+        },
+        {
+          "path": "plugin.json",
+          "sha256": "ef5f2857007274c26f3d767b5c46a42caff647e9a530de4bcc5242323e38f215",
+          "size": 175,
+          "base64": "eyJuYW1lIjoiZGVtbyIsIiRzY2hlbWEiOiJodHRwczovL2FnZW50LXBsdWdpbnMub3JnL3NjaGVtYXMvMS4xLjAvcGx1Z2luLnNjaGVtYS5qc29uIiwiZGVzY3JpcHRpb24iOiJFeGFtcGxlIDxhPiAmIGIiLCJ2ZXJzaW9uIjoiMS4wLjAiLCJkaXNwbGF5TmFtZSI6IiAgRGVtbyAgIiwiZXh0cmEiOnRydWV9Cg=="
+        }
+      ],
+      "normalizedManifest": {
+        "spec": "1.1.0",
+        "name": "demo",
+        "displayName": "Demo",
+        "version": "1.0.0",
+        "description": "Example <a> & b",
+        "author": null,
+        "homepage": null,
+        "repository": null,
+        "license": null,
+        "category": null,
+        "locales": {},
+        "i18n": {},
+        "kettu": null
+      },
+      "canonicalManifest": "{\"author\":null,\"category\":null,\"description\":\"Example <a> & b\",\"displayName\":\"Demo\",\"homepage\":null,\"i18n\":{},\"kettu\":null,\"license\":null,\"locales\":{},\"name\":\"demo\",\"repository\":null,\"spec\":\"1.1.0\",\"version\":\"1.0.0\"}",
+      "inventory": "[[\"assets/empty.txt\",0,\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"],[\"plugin.json\",175,\"ef5f2857007274c26f3d767b5c46a42caff647e9a530de4bcc5242323e38f215\"]]",
+      "payload": "[\"yuyu.market.plugin.v1\",42,\"abcdefgh23\",\"yuyu-works\",\"demo\",true,\"1.0.0\",[\"1.0.0\"],\"1.0.0\",\"a6c6181160663f89c0bc17cee07415c47f99ff0fe0ed25ac7181f64aff289eb6\",\"ff5dd79940fbde385517d6cd83744571072f2e63112c0729c73e72c0c94c75c9\",\"approved\"]",
+      "pluginReview": {
+        "indexVersion": 42,
+        "current": "1.0.0",
+        "status": "approved",
+        "packageSha256": "a6c6181160663f89c0bc17cee07415c47f99ff0fe0ed25ac7181f64aff289eb6",
+        "manifestSha256": "ff5dd79940fbde385517d6cd83744571072f2e63112c0729c73e72c0c94c75c9",
+        "signature": "RnbyGaqG9HTX2jhfm9u6NGQ2ey+boH3MBjGn5+00usb6MefDbNKu/8PSRinFp/SxaT1krHB1lCFwohZM4VCUAg=="
+      }
+    },
+    {
+      "name": "utf16",
+      "listing": {
+        "id": "bcdefgha23",
+        "handle": "examples",
+        "slug": "labels",
+        "official": false,
+        "kind": "agent-plugin",
+        "version": "1.10.0",
+        "versions": [
+          "1.10.0",
+          "1.2.0"
+        ]
+      },
+      "manifest": "{\"$schema\":\"https://agent-plugins.org/schemas/1.1.0/plugin.schema.json\",\"description\":\"Example <a> & b\",\"version\":\"1.10.0\",\"name\":\"labels\",\"locales\":{\"en\":{\"2\":\"two\",\"10\":\"ten\",\"é\":\"accent\",\"\":\"private use\",\"🧩\":\"puzzle\",\"title\":\"  Labels  \",\"description\":\"line 1\\r\\nline 2\"}}}\n",
+      "files": [
+        {
+          "path": ".txt",
+          "sha256": "594e519ae499312b29433b7dd8a97ff068defcba9755b6d5d00e84c524d67b06",
+          "size": 1,
+          "base64": "eg=="
+        },
+        {
+          "path": "🧩.txt",
+          "sha256": "f880e32b4dda75d6197571bd849194d6a5db42a231fa3493487948e4741d870a",
+          "size": 4,
+          "base64": "AAp//w=="
+        },
+        {
+          "path": "plugin.json",
+          "sha256": "4cb59e62881dfce4715e0c3489b8e74e1dfd6e137357273aa717fa7a01c8a203",
+          "size": 284,
+          "base64": "eyIkc2NoZW1hIjoiaHR0cHM6Ly9hZ2VudC1wbHVnaW5zLm9yZy9zY2hlbWFzLzEuMS4wL3BsdWdpbi5zY2hlbWEuanNvbiIsImRlc2NyaXB0aW9uIjoiRXhhbXBsZSA8YT4gJiBiIiwidmVyc2lvbiI6IjEuMTAuMCIsIm5hbWUiOiJsYWJlbHMiLCJsb2NhbGVzIjp7ImVuIjp7IjIiOiJ0d28iLCIxMCI6InRlbiIsIsOpIjoiYWNjZW50Iiwi7oCAIjoicHJpdmF0ZSB1c2UiLCLwn6epIjoicHV6emxlIiwidGl0bGUiOiIgIExhYmVscyAgIiwiZGVzY3JpcHRpb24iOiJsaW5lIDFcclxubGluZSAyIn19fQo="
+        }
+      ],
+      "normalizedManifest": {
+        "spec": "1.1.0",
+        "name": "labels",
+        "displayName": null,
+        "version": "1.10.0",
+        "description": "Example <a> & b",
+        "author": null,
+        "homepage": null,
+        "repository": null,
+        "license": null,
+        "category": null,
+        "locales": {
+          "en": {
+            "2": "two",
+            "10": "ten",
+            "é": "accent",
+            "": "private use",
+            "🧩": "puzzle",
+            "title": "Labels",
+            "description": "line 1\nline 2"
+          }
+        },
+        "i18n": {},
+        "kettu": null
+      },
+      "canonicalManifest": "{\"author\":null,\"category\":null,\"description\":\"Example <a> & b\",\"displayName\":null,\"homepage\":null,\"i18n\":{},\"kettu\":null,\"license\":null,\"locales\":{\"en\":{\"10\":\"ten\",\"2\":\"two\",\"description\":\"line 1\\nline 2\",\"title\":\"Labels\",\"é\":\"accent\",\"🧩\":\"puzzle\",\"\":\"private use\"}},\"name\":\"labels\",\"repository\":null,\"spec\":\"1.1.0\",\"version\":\"1.10.0\"}",
+      "inventory": "[[\"plugin.json\",284,\"4cb59e62881dfce4715e0c3489b8e74e1dfd6e137357273aa717fa7a01c8a203\"],[\"🧩.txt\",4,\"f880e32b4dda75d6197571bd849194d6a5db42a231fa3493487948e4741d870a\"],[\".txt\",1,\"594e519ae499312b29433b7dd8a97ff068defcba9755b6d5d00e84c524d67b06\"]]",
+      "payload": "[\"yuyu.market.plugin.v1\",42,\"bcdefgha23\",\"examples\",\"labels\",false,\"1.10.0\",[\"1.10.0\",\"1.2.0\"],\"1.10.0\",\"1e2fbcf0c6bcb59a229dcb39fd9af2337285f092b44e6883d3896230aca70da9\",\"2a2e6a4ed9ef7254979831682028f5e82ae3099eeeb4b9ef200f32d20549380b\",\"approved\"]",
+      "pluginReview": {
+        "indexVersion": 42,
+        "current": "1.10.0",
+        "status": "approved",
+        "packageSha256": "1e2fbcf0c6bcb59a229dcb39fd9af2337285f092b44e6883d3896230aca70da9",
+        "manifestSha256": "2a2e6a4ed9ef7254979831682028f5e82ae3099eeeb4b9ef200f32d20549380b",
+        "signature": "rwVpQQiK4ZrQJLagIPG4snGXQuu5aPCovjUMdLZh/a/vIFGrYiUUJY+vahP1Kt4fPw9pXK8loTfj365cTH9ACA=="
+      }
+    },
+    {
+      "name": "compatible",
+      "listing": {
+        "id": "bcdefgha23",
+        "handle": "examples",
+        "slug": "labels",
+        "official": false,
+        "kind": "agent-plugin",
+        "version": "1.2.0",
+        "versions": [
+          "1.10.0",
+          "1.2.0"
+        ]
+      },
+      "manifest": "{\"$schema\":\"https://agent-plugins.org/schemas/1.1.0/plugin.schema.json\",\"description\":\"Example <a> & b\",\"version\":\"1.2.0\",\"name\":\"labels\",\"extensions\":{\"sh.kettu\":{\"format\":1,\"api\":1,\"script\":\"./main.js\",\"permissions\":[\"usage.read\"]},\"com.anzhiyu.yuyucode\":{\"app\":\">=0.2.0\"}}}\n",
+      "files": [
+        {
+          "path": "main.js",
+          "sha256": "9450f6f55ef3086a80cabdca7ef72d9c182a9e17e96b522f289b1f95efe56737",
+          "size": 11,
+          "base64": "Ly8gRXhhbXBsZQo="
+        },
+        {
+          "path": "plugin.json",
+          "sha256": "99eb375cffa65de2232e2a796ed0c350b261e314a725318d8050912581ee7978",
+          "size": 277,
+          "base64": "eyIkc2NoZW1hIjoiaHR0cHM6Ly9hZ2VudC1wbHVnaW5zLm9yZy9zY2hlbWFzLzEuMS4wL3BsdWdpbi5zY2hlbWEuanNvbiIsImRlc2NyaXB0aW9uIjoiRXhhbXBsZSA8YT4gJiBiIiwidmVyc2lvbiI6IjEuMi4wIiwibmFtZSI6ImxhYmVscyIsImV4dGVuc2lvbnMiOnsic2gua2V0dHUiOnsiZm9ybWF0IjoxLCJhcGkiOjEsInNjcmlwdCI6Ii4vbWFpbi5qcyIsInBlcm1pc3Npb25zIjpbInVzYWdlLnJlYWQiXX0sImNvbS5hbnpoaXl1Lnl1eXVjb2RlIjp7ImFwcCI6Ij49MC4yLjAifX19Cg=="
+        }
+      ],
+      "normalizedManifest": {
+        "spec": "1.1.0",
+        "name": "labels",
+        "displayName": null,
+        "version": "1.2.0",
+        "description": "Example <a> & b",
+        "author": null,
+        "homepage": null,
+        "repository": null,
+        "license": null,
+        "category": null,
+        "locales": {},
+        "i18n": {},
+        "kettu": {
+          "kettu": null,
+          "category": null,
+          "tags": [],
+          "locales": {},
+          "native": null,
+          "titles": {},
+          "descriptions": {},
+          "settings": [],
+          "tools": [],
+          "views": [],
+          "actions": [],
+          "mentions": [],
+          "links": [],
+          "script": "main.js",
+          "api": 1,
+          "permissions": [
+            "usage.read"
+          ],
+          "events": [],
+          "channels": [],
+          "botChannels": [],
+          "syncBackend": null,
+          "memoryBackend": null
+        }
+      },
+      "canonicalManifest": "{\"author\":null,\"category\":null,\"description\":\"Example <a> & b\",\"displayName\":null,\"homepage\":null,\"i18n\":{},\"kettu\":{\"actions\":[],\"api\":1,\"botChannels\":[],\"category\":null,\"channels\":[],\"descriptions\":{},\"events\":[],\"kettu\":null,\"links\":[],\"locales\":{},\"memoryBackend\":null,\"mentions\":[],\"native\":null,\"permissions\":[\"usage.read\"],\"script\":\"main.js\",\"settings\":[],\"syncBackend\":null,\"tags\":[],\"titles\":{},\"tools\":[],\"views\":[]},\"license\":null,\"locales\":{},\"name\":\"labels\",\"repository\":null,\"spec\":\"1.1.0\",\"version\":\"1.2.0\"}",
+      "inventory": "[[\"main.js\",11,\"9450f6f55ef3086a80cabdca7ef72d9c182a9e17e96b522f289b1f95efe56737\"],[\"plugin.json\",277,\"99eb375cffa65de2232e2a796ed0c350b261e314a725318d8050912581ee7978\"]]",
+      "payload": "[\"yuyu.market.plugin.v1\",42,\"bcdefgha23\",\"examples\",\"labels\",false,\"1.10.0\",[\"1.10.0\",\"1.2.0\"],\"1.2.0\",\"4bbf5ef1ff646fabc0394bf82d005daf3f468955364a8a904f6bb0edd7e205d1\",\"104d92f53a5242af1ce8a6b4adb9f5e846c896d67518271b83a2c080df391fe6\",\"approved\"]",
+      "pluginReview": {
+        "indexVersion": 42,
+        "current": "1.10.0",
+        "status": "approved",
+        "packageSha256": "4bbf5ef1ff646fabc0394bf82d005daf3f468955364a8a904f6bb0edd7e205d1",
+        "manifestSha256": "104d92f53a5242af1ce8a6b4adb9f5e846c896d67518271b83a2c080df391fe6",
+        "signature": "JKF5t+B2h/wOlhLNQ3ap2F1Ius53RybCu0RPJ0FIfTqNbI08z8RL8Sa0ZE9hUyUyzMk9AMhnTNvG5/1t1xYbAQ=="
+      }
+    },
+    {
+      "name": "platform-preview",
+      "listing": {
+        "id": "cdefghab23",
+        "handle": "examples",
+        "slug": "catalog",
+        "official": false,
+        "kind": "agent-plugin",
+        "version": "2.0.0",
+        "versions": [
+          "2.0.0"
+        ]
+      },
+      "manifest": "{\"$schema\":\"https://agent-plugins.org/schemas/1.1.0/plugin.schema.json\",\"description\":\"Example <a> & b\",\"version\":\"2.0.0\",\"name\":\"catalog\",\"extensions\":{\"sh.kettu\":{\"format\":1,\"api\":1,\"script\":\"./main.js\"},\"com.anzhiyu.yuyucode\":{\"app\":\">=999.0.0\",\"platform\":2,\"requires\":[\"yuyu.manifest@1\"],\"optional\":[\"yuyu.media@1\"],\"optionalPermissions\":[\"usage.read\"]}}}\n",
+      "files": [
+        {
+          "path": "main.js",
+          "sha256": "0722b1f34d37f1d5807199bbe681d6de8e58c58f050837be3b8cd5d510392db3",
+          "size": 11,
+          "base64": "Ly8gUHJldmlldwo="
+        },
+        {
+          "path": "plugin.json",
+          "sha256": "9b2f815352ea2d4bf588949e793fb42b07aa994046cf45d55f58562f09a8e1e4",
+          "size": 360,
+          "base64": "eyIkc2NoZW1hIjoiaHR0cHM6Ly9hZ2VudC1wbHVnaW5zLm9yZy9zY2hlbWFzLzEuMS4wL3BsdWdpbi5zY2hlbWEuanNvbiIsImRlc2NyaXB0aW9uIjoiRXhhbXBsZSA8YT4gJiBiIiwidmVyc2lvbiI6IjIuMC4wIiwibmFtZSI6ImNhdGFsb2ciLCJleHRlbnNpb25zIjp7InNoLmtldHR1Ijp7ImZvcm1hdCI6MSwiYXBpIjoxLCJzY3JpcHQiOiIuL21haW4uanMifSwiY29tLmFuemhpeXUueXV5dWNvZGUiOnsiYXBwIjoiPj05OTkuMC4wIiwicGxhdGZvcm0iOjIsInJlcXVpcmVzIjpbInl1eXUubWFuaWZlc3RAMSJdLCJvcHRpb25hbCI6WyJ5dXl1Lm1lZGlhQDEiXSwib3B0aW9uYWxQZXJtaXNzaW9ucyI6WyJ1c2FnZS5yZWFkIl19fX0K"
+        }
+      ],
+      "normalizedManifest": {
+        "spec": "1.1.0",
+        "platform": {
+          "app": ">=999.0.0",
+          "platform": 2,
+          "requires": [
+            "yuyu.manifest@1"
+          ],
+          "optional": [
+            "yuyu.media@1"
+          ],
+          "permissions": [],
+          "optionalPermissions": [
+            "usage.read"
+          ],
+          "pages": [],
+          "sidebar": [],
+          "profiles": [],
+          "settings": [],
+          "tools": []
+        },
+        "name": "catalog",
+        "displayName": null,
+        "version": "2.0.0",
+        "description": "Example <a> & b",
+        "author": null,
+        "homepage": null,
+        "repository": null,
+        "license": null,
+        "category": null,
+        "locales": {},
+        "i18n": {},
+        "kettu": {
+          "kettu": null,
+          "category": null,
+          "tags": [],
+          "locales": {},
+          "native": null,
+          "titles": {},
+          "descriptions": {},
+          "settings": [],
+          "tools": [],
+          "views": [],
+          "actions": [],
+          "mentions": [],
+          "links": [],
+          "script": "main.js",
+          "api": 1,
+          "permissions": [],
+          "events": [],
+          "channels": [],
+          "botChannels": [],
+          "syncBackend": null,
+          "memoryBackend": null
+        }
+      },
+      "canonicalManifest": "{\"author\":null,\"category\":null,\"description\":\"Example <a> & b\",\"displayName\":null,\"homepage\":null,\"i18n\":{},\"kettu\":{\"actions\":[],\"api\":1,\"botChannels\":[],\"category\":null,\"channels\":[],\"descriptions\":{},\"events\":[],\"kettu\":null,\"links\":[],\"locales\":{},\"memoryBackend\":null,\"mentions\":[],\"native\":null,\"permissions\":[],\"script\":\"main.js\",\"settings\":[],\"syncBackend\":null,\"tags\":[],\"titles\":{},\"tools\":[],\"views\":[]},\"license\":null,\"locales\":{},\"name\":\"catalog\",\"platform\":{\"app\":\">=999.0.0\",\"optional\":[\"yuyu.media@1\"],\"optionalPermissions\":[\"usage.read\"],\"pages\":[],\"permissions\":[],\"platform\":2,\"profiles\":[],\"requires\":[\"yuyu.manifest@1\"],\"settings\":[],\"sidebar\":[],\"tools\":[]},\"repository\":null,\"spec\":\"1.1.0\",\"version\":\"2.0.0\"}",
+      "inventory": "[[\"main.js\",11,\"0722b1f34d37f1d5807199bbe681d6de8e58c58f050837be3b8cd5d510392db3\"],[\"plugin.json\",360,\"9b2f815352ea2d4bf588949e793fb42b07aa994046cf45d55f58562f09a8e1e4\"]]",
+      "payload": "[\"yuyu.market.plugin.v1\",42,\"cdefghab23\",\"examples\",\"catalog\",false,\"2.0.0\",[\"2.0.0\"],\"2.0.0\",\"13e8abb1b3f9ea95fccd4072b6fdcf2ad47cce9e93f916921776105af190d88b\",\"c3ae16a1ca3acde9a4d1c6dd4e044000a72860183de66629c4981bdeae24cd4d\",\"approved\"]",
+      "pluginReview": {
+        "indexVersion": 42,
+        "current": "2.0.0",
+        "status": "approved",
+        "packageSha256": "13e8abb1b3f9ea95fccd4072b6fdcf2ad47cce9e93f916921776105af190d88b",
+        "manifestSha256": "c3ae16a1ca3acde9a4d1c6dd4e044000a72860183de66629c4981bdeae24cd4d",
+        "signature": "Iy6AIOJz+gpsG5iiu6ZtoQ0fUG6W25KsdRhQ9t2GcxBoXAJ+7adkwvhdGjyCpAFUQjrrM8BjcuopRVuDvdbFAg=="
+      }
+    }
+  ]
+}
