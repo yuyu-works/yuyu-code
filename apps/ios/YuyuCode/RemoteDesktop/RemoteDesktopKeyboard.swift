@@ -14,6 +14,8 @@ struct RemoteDesktopKeyboard: View {
   @State private var typing = RemoteDesktopTyping()
 
   static let rowHeight: CGFloat = 56
+  private static let gap: CGFloat = 6
+  private static let margin: CGFloat = 8
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -55,7 +57,7 @@ struct RemoteDesktopKeyboard: View {
   private var row: some View {
     HStack(spacing: 0) {
       ScrollView(.horizontal) {
-        HStack(spacing: 6) {
+        HStack(spacing: Self.gap) {
           ForEach(modifiers, id: \.self) { modifier($0) }
           key("Esc", says: "Escape") { stream.sendKey(code: "Escape") }
           key("Tab", says: "Tab") { stream.sendKey(code: "Tab") }
@@ -66,7 +68,7 @@ struct RemoteDesktopKeyboard: View {
           arrow(.arrowDown, "ArrowDown", says: "Down arrow")
           arrow(.arrowRight, "ArrowRight", says: "Right arrow")
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, Self.margin)
       }
       .scrollIndicators(.hidden)
 
@@ -99,12 +101,22 @@ struct RemoteDesktopKeyboard: View {
       content
       .foregroundStyle(.white)
       .padding(.horizontal, 4)
-      .frame(minWidth: 48)
+      .containerRelativeFrame(.horizontal) { room, _ in Self.keyWidth(in: room) }
       .frame(height: 44)
       .background(fill, in: shape)
       .overlay(shape.strokeBorder(edge, lineWidth: 0.75))
       .frame(height: Self.rowHeight)
       .contentShape(Rectangle())
+  }
+
+  /// The least a finger needs, or up to 54 where the row would seem to end at the edge of the
+  /// screen: a key cut there shows that more follow.
+  private static func keyWidth(in room: CGFloat) -> CGFloat {
+    let least = RemoteDesktopLayout.touch
+    guard margin * 2 + least * 12 + gap * 11 > room else { return least }
+    return stride(from: least, through: 54, by: 0.5).first { width in
+      (0.3...0.7).contains((room - margin).truncatingRemainder(dividingBy: width + gap) / width)
+    } ?? least
   }
 
   private func cap(_ text: String) -> some View {
