@@ -1373,6 +1373,7 @@
     "enterKey": "已经有密钥，直接填",
     "start": "开始用",
     "startNote": "已放进你的鱼鱼 API 账户，和余额分开算",
+    "startPick": "选鱼鱼 API 才会用到",
     "keep": "收好这封信",
     "notes": {
       "offline": "没连上鱼鱼 API，看看网络再试一次。",

@@ -1383,7 +1383,8 @@
     "connecting": "Waiting for you in the browser…",
     "enterKey": "I have a key",
     "start": "Start using it",
-    "startNote": "It is in your YUYU.API account, apart from your balance",
+    "startNote": "In your YUYU.API account, beside your balance",
+    "startPick": "Used only when YUYU.API is selected",
     "keep": "Keep the letter",
     "notes": {
       "offline": "YUYU.API could not be reached. Check your network and try again.",

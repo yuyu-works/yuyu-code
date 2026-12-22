@@ -10,9 +10,11 @@ import type {
   LetterState,
   LetterYear,
 } from '@shared/yuyu/letter'
+import { focusedPane } from '@renderer/features/split/layout'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import { queuePendingProviderImport, useProvidersStore } from './providers'
-import { openProviderSettings } from './view'
+import { useShownProviderStore } from './shown-provider'
+import { openProviderSettings, useViewStore } from './view'
 
 /** YUYU.API's preset, whose key takes the letter. */
 const PRESET = 'yuyu'
@@ -53,6 +55,19 @@ const { getState: get, setState: set } = useLetterStore
 let nonce = 0
 
 export const ownLetter = (s: LetterStore): LetterState | undefined => s.byHost['']
+
+/** Whether New session has YUYU.API picked, the one provider whose requests spend the credit. */
+export function useCreditPicked(): boolean {
+  const pane = useViewStore((s) => focusedPane(s.layout).id)
+  const draft = useShownProviderStore((s) => s.drafts[pane])
+  const at = draft?.hostId ?? ''
+  const picked = draft?.providerId ?? null
+  const credited = useLetterStore((s) => picked !== null && Boolean(s.byHost[at]?.credits[picked]))
+  const preset = useProvidersStore(
+    (s) => s.byHost[at]?.providers.find(({ id }) => id === picked)?.presetId,
+  )
+  return credited || preset === PRESET
+}
 
 /** Asks a computer's host again; `providerId` is the provider in use there. */
 export async function loadLetter(hostId: string | null, providerId: string | null): Promise<void> {

@@ -1,9 +1,11 @@
 // What the letter says: a few words, the year as this computer counted it, the ticket for its
 // credit, and what its user can do about it. The amount and every time on it come with the letter.
+import { useId } from 'react'
 import { useTranslation } from 'react-i18next'
 import { letterYear, type Letter, type LetterOutcome, type LetterYear } from '@shared/yuyu/letter'
 import { useClock } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
+import { useCreditPicked } from '@renderer/stores/letter'
 import { dayAndTime, figure, longDate, nightTime, period, spoken, total } from './words'
 
 const HOUR = 3_600_000
@@ -148,13 +150,20 @@ function Actions({
   done: boolean
 }) {
   const { t } = useTranslation('yuyu')
+  const picked = useCreditPicked()
+  const note = useId()
   const why =
     trouble && trouble !== 'ended' ? <p role="status">{t(`letter.notes.${trouble}`)}</p> : null
   if (done) {
     return fresh ? (
       <>
-        <Main onClick={actions.start}>{t('letter.start')}</Main>
-        <p>{t('letter.startNote')}</p>
+        <Main onClick={actions.start} note={note}>
+          {t('letter.start')}
+        </Main>
+        <div id={note}>
+          <p>{t('letter.startNote')}</p>
+          {!picked && <p>{t('letter.startPick')}</p>}
+        </div>
       </>
     ) : (
       <Main onClick={actions.putAway}>{t('letter.keep')}</Main>
@@ -195,10 +204,13 @@ function Actions({
 
 function Main({
   busy = false,
+  note,
   onClick,
   children,
 }: {
   busy?: boolean
+  /** The id of what is said beside it. */
+  note?: string
   onClick: () => void
   children: string
 }) {
@@ -208,6 +220,7 @@ function Main({
       data-main=""
       className={cn('kettu-letter__button', busy && 'kettu-letter__button--busy')}
       aria-busy={busy || undefined}
+      aria-describedby={note}
       onClick={onClick}
     >
       {children}
