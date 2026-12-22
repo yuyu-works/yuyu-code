@@ -9,12 +9,13 @@ struct LockView: View {
   @AppStorage(AppLock.delayKey) private var delay = 0
   @AppStorage(AppLock.allowKey) private var beforeAllowing = false
   @AppStorage(AppLock.fullAccessKey) private var beforeFullAccess = false
-  @State private var verifyingFullAccessToggle = false
+  /// Face ID or the passcode is being asked for before one of the settings turns off.
+  @State private var verifying = false
 
   var body: some View {
     Form {
       Section {
-        Toggle(isOn: $openKettu) {
+        protectedToggle($openKettu, turnOffReason: String(localized: "Turn off app lock", table: "Yuyu")) {
           Label(AppLock.requireToOpenTitle, image: AppLock.biometryIcon)
         }
       } footer: {
@@ -40,13 +41,16 @@ struct LockView: View {
       }
 
       Section {
-        Toggle(isOn: $beforeAllowing) {
+        protectedToggle(
+          $beforeAllowing, turnOffReason: String(localized: "Turn off request verification", table: "Yuyu")
+        ) {
           Label("Require it to allow a request", image: .shieldCheck)
         }
-        Toggle(isOn: beforeFullAccessBinding) {
+        protectedToggle(
+          $beforeFullAccess, turnOffReason: String(localized: "Turn off Full access verification", table: "Yuyu")
+        ) {
           Label("Require it to choose Full access", image: .shield)
         }
-        .disabled(verifyingFullAccessToggle)
       } footer: {
         FormFootnoteMark {
           Text(AppLock.allowRequestsFooter)
@@ -74,27 +78,31 @@ struct LockView: View {
     .onChange(of: openKettu) { _, enabled in app?.lock.setEnabled(enabled) }
   }
 
-  private var beforeFullAccessBinding: Binding<Bool> {
-    Binding(
-      get: { beforeFullAccess },
+  /// A toggle that turns its setting on at once, and off only after Face ID or the passcode.
+  /// Declining leaves it on.
+  private func protectedToggle(
+    _ setting: Binding<Bool>, turnOffReason: String, @ViewBuilder label: () -> some View
+  ) -> some View {
+    let isOn = Binding(
+      get: { setting.wrappedValue },
       set: { requested in
-        guard requested != beforeFullAccess else { return }
+        guard requested != setting.wrappedValue, !verifying else { return }
         if requested {
-          beforeFullAccess = true
+          setting.wrappedValue = true
           return
         }
-        guard !verifyingFullAccessToggle else { return }
-        verifyingFullAccessToggle = true
+        verifying = true
         Task { @MainActor in
-          defer { verifyingFullAccessToggle = false }
-          beforeFullAccess = await AppLockState.resolveProtectedToggleChange(
-            current: beforeFullAccess,
+          defer { verifying = false }
+          setting.wrappedValue = await AppLockState.resolveProtectedToggleChange(
+            current: setting.wrappedValue,
             requested: false,
-            authenticate: { await AppLock.mayDisableFullAccessGuard() }
+            authenticate: { await AppLock.mayTurnOff(reason: turnOffReason) }
           )
         }
       }
     )
+    return Toggle(isOn: isOn, label: label).disabled(verifying)
   }
 
   private func name(_ seconds: Int) -> Text {

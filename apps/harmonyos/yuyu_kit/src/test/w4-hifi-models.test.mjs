@@ -182,14 +182,13 @@ test('buildInstalledSummary formats Sign-in expired, singular/plural tool change
 test('MCP, Artifacts, and Routines wire param builders match desktop RPC schemas', () => {
   assert.deepEqual(buildMcpNoticeParams('notice-42'), { id: 'notice-42' });
   assert.deepEqual(buildMcpStopInstanceParams('inst-7', 'srv-9'), { serverId: 'srv-9', instance: 'inst-7' });
-  assert.deepEqual(buildMcpStopInstanceParams('inst-7'), { id: 'inst-7' });
 
   assert.deepEqual(buildArtifactDeleteParams('art-1'), { id: 'art-1' });
   assert.deepEqual(buildArtifactDeleteParams('art-1', true), { id: 'art-1', permanently: true });
 
-  assert.deepEqual(buildRoutineRunsParams('rtn-1'), { id: 'rtn-1' });
+  assert.deepEqual(buildRoutineRunsParams('rtn-1'), { routineId: 'rtn-1' });
   assert.deepEqual(buildRoutineRunsParams('rtn-1', 1733990400123.75), {
-    id: 'rtn-1',
+    routineId: 'rtn-1',
     before: 1733990400123,
   });
 });

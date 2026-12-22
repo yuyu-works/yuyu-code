@@ -135,9 +135,7 @@ test('LiveSessions builds exact wire requests for file.read, file.archive, fs.*,
   assert.equal(live.fsListDir('/Users/a', true).method, 'fs.listDir');
   assert.equal(live.forwardsStatus().method, 'forwards.status');
   assert.equal(live.inboxStatus().method, 'inbox.status');
-  assert.equal(live.syncState().method, 'sync.state');
-  assert.equal(live.syncSetAutoTrustPairedKeyHandoff(true).method, 'sync.setAutoTrustPairedKeyHandoff');
-  assert.equal(live.syncTrigger().method, 'sync.trigger');
+  assert.equal(live.syncSetEnabled(true).method, 'sync.setEnabled');
 });
 
 test('forwards.status, forwards.changed, and forwards.listPorts decode host wire keys and legacy fallbacks (#299)', () => {

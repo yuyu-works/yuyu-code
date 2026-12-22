@@ -9,6 +9,11 @@ export function toolbarIsMac(platform: string): boolean {
   return detectComputerHostOS(platform) === 'macOS';
 }
 
+// Without control both modes only pan and zoom.
+export function toolbarTouchMode(trackpad: boolean, canControl: boolean): boolean {
+  return canControl ? !trackpad : trackpad;
+}
+
 // Macros have their own modifiers. A pending shortcut on the canvas stays armed.
 export function toolbarMacro(platform: string, code: ToolbarMacro): RemoteDesktopInputEvent {
   const modifier: RemoteDesktopModifier = toolbarIsMac(platform) ? 'meta' : code === 'Tab' ? 'alt' : 'ctrl';

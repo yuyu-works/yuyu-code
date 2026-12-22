@@ -10,6 +10,8 @@ export function desktopCipher(
     | 'decryptStringAsync'
   >,
   platform = process.platform,
+  /** Linux's keyring refused to open or keep a secret, which only a restart can change. */
+  keyringLocked: () => void = () => {},
 ): IdentityCipher {
   const plainText = () =>
     platform === 'linux' && storage.getSelectedStorageBackend() === 'basic_text'
@@ -19,32 +21,44 @@ export function desktopCipher(
     }
     return true
   }
+  const encrypt = async (value: string): Promise<Buffer> => {
+    await requireKeyring()
+    const encrypted = await storage.encryptStringAsync(value)
+    // Linux can return a readable v10 fallback even while reporting gnome_libsecret.
+    // Reject new writes here so a refresh stops before it spends the saved token.
+    if (plainText() || (platform === 'linux' && encrypted.toString('utf8', 0, 3) === 'v10')) {
+      throw new Error('System keyring unavailable')
+    }
+    return encrypted
+  }
+  const refused = (error: unknown): never => {
+    if (platform === 'linux') keyringLocked()
+    throw error
+  }
   return {
     // Returning false here would opt file-backed consumers into the daemon's plaintext mode.
-    available: requireKeyring,
+    available: () => requireKeyring().catch(refused),
     plainText,
-    async encrypt(value) {
-      await requireKeyring()
-      const encrypted = await storage.encryptStringAsync(value)
-      // Linux can return a readable v10 fallback even while reporting gnome_libsecret.
-      // Reject new writes here so a refresh stops before it spends the saved token.
-      if (plainText() || (platform === 'linux' && encrypted.toString('utf8', 0, 3) === 'v10')) {
-        throw new Error('System keyring unavailable')
-      }
-      return encrypted
-    },
+    encrypt: (value) => encrypt(value).catch(refused),
     async decrypt(value) {
-      await requireKeyring()
-      const decrypted = await storage.decryptStringAsync(value)
-      if (plainText()) throw new Error('System keyring unavailable')
-      return decrypted
+      try {
+        await requireKeyring()
+        const decrypted = await storage.decryptStringAsync(value)
+        if (plainText()) throw new Error('System keyring unavailable')
+        return decrypted
+      } catch (error) {
+        // Damaged data fails alike; only a trial write tells a locked keyring apart.
+        if (platform === 'linux') await encrypt('probe').catch(keyringLocked)
+        throw error
+      }
     },
   }
 }
 
 export async function canProtectSecrets(cipher: IdentityCipher): Promise<boolean> {
   try {
-    return (await cipher.available()) && !cipher.plainText()
+    // Without a keyring, asking `available` would count as a refusal the user has to hear of.
+    return !cipher.plainText() && (await cipher.available())
   } catch {
     return false
   }
@@ -64,13 +78,15 @@ export async function openSecretJson(
   if (typeof stored !== 'string' || !stored || stored.length > maxChars) return { kind: 'invalid' }
   const bytes = Buffer.from(stored, 'base64')
   if (bytes.toString('base64') !== stored) return { kind: 'invalid' }
-  if (!cipher || !(await canProtectSecrets(cipher))) return { kind: 'unavailable' }
+  if (!cipher) return { kind: 'unavailable' }
   let opened
   try {
+    // Tried even without a keyring: the desktop's cipher refuses, and tells the user why.
     opened = await cipher.decrypt(bytes)
   } catch {
     return { kind: 'unavailable' }
   }
+  if (!(await canProtectSecrets(cipher))) return { kind: 'unavailable' }
   try {
     return {
       kind: 'ok',
