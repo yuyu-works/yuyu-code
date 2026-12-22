@@ -232,9 +232,11 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
   const existingSaved = probe?.existingInstanceId
     ? (snapshot?.instances.find((item) => item.id === probe.existingInstanceId) ?? null)
     : null
+  // Another installation at a known address takes its place, and so has to be checked and added.
   const isAlreadyAddedClean = Boolean(
     existingSaved &&
     probe?.ok &&
+    existingSaved.id === discovery?.instanceId &&
     comparison !== 'changed-mismatch' &&
     comparison !== 'invalid-hostname' &&
     comparison !== 'invalid-expired' &&
@@ -1030,7 +1032,10 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
                   <Button
                     size="md"
                     onClick={() => {
-                      if (signingInSession?.failure === 'certificate-changed') {
+                      if (
+                        signingInSession?.failure === 'certificate-changed' ||
+                        signingInSession?.failure === 'instance-mismatch'
+                      ) {
                         // This page is the one that checks a server.
                         goBackToAddress()
                         void runProbe(signingInInstance.origin)
