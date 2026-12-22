@@ -280,11 +280,13 @@ export struct ConnectionSettings {
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink);
             Text(
-              formatInstanceTemplate(
-                yuyuInstanceCopy(this.strings.language).disabledRelayText,
-                'server',
-                this.instanceState.activeInstance.name,
-              ),
+              this.instanceState.policy.isPrivateInstance
+                ? formatInstanceTemplate(
+                  yuyuInstanceCopy(this.strings.language).disabledRelayText,
+                  'server',
+                  this.instanceState.activeInstance.name,
+                )
+                : yuyuInstanceCopy(this.strings.language).managedRelayOff,
             )
               .fontSize(scaledFont(13, this.store.textSizeIndex))
               .lineHeight(scaledFont(18.5, this.store.textSizeIndex))

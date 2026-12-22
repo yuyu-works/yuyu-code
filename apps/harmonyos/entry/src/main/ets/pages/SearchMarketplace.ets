@@ -395,6 +395,9 @@ export struct SearchMarketplace {
   }
 
   private currentHostName(): string {
+    if (this.instanceState.policy.isPrivateInstance) {
+      return this.instanceState.activeInstance.name;
+    }
     return this.currentHost()?.name ?? (this.strings.language === 'zh-CN' ? '未配对电脑' : 'No computer');
   }
 
@@ -2962,7 +2965,11 @@ export struct SearchMarketplace {
               .height(52)
               .borderRadius(26)
               .backgroundColor(this.palette.subtle);
-              Text(yuyuInstanceCopy(this.strings.language).disabledMarketplaceText)
+              Text(
+                this.instanceState.policy.isPrivateInstance
+                  ? yuyuInstanceCopy(this.strings.language).disabledMarketplaceText
+                  : yuyuInstanceCopy(this.strings.language).managedMarketplaceOff,
+              )
                 .fontSize(scaledFont(14.5, this.store.textSizeIndex))
                 .lineHeight(scaledFont(21, this.store.textSizeIndex))
                 .fontColor(this.palette.ink2)

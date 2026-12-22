@@ -21,10 +21,12 @@ import type {
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { HostCallError } from '../state/HostSessions';
+import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from '../state/InstanceStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { artifactCopy } from '../theme/ArtifactStrings';
 import { sharingErrorWords } from '../yuyu/YuyuServerCopy';
+import { yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
@@ -461,6 +463,7 @@ export struct ArtifactVersionsSheet {
 
 @Component
 export struct ArtifactShareSheet {
+  @StorageLink(INSTANCE_STATE_KEY) instanceState: InstanceViewSnapshot = emptyInstanceSnapshot();
   @ObjectLink store: AppStore;
   @Prop art: ArtifactSummary;
   @Prop headVersion: number = 1;
@@ -547,6 +550,11 @@ export struct ArtifactShareSheet {
               Text(this.errorText).fontSize(13).fontColor(this.palette.danger).width('100%');
             }
 
+            if (!this.instanceState.policy.allowPublicSharing) {
+              Text(yuyuInstanceCopy(this.language).managedSharingOff)
+                .fontSize(13).lineHeight(19).fontColor(this.palette.ink2).width('100%');
+            }
+
             if (this.publishedEntry() !== undefined) {
               Column({ space: 12 }) {
                 Text(this.publishedEntry()!.url)
@@ -577,7 +585,7 @@ export struct ArtifactShareSheet {
                   }.width('100%').padding(12).borderRadius(12).backgroundColor(this.palette.subtle);
                 }
 
-                if (this.publishedEntry()!.target !== 'cloudflare') {
+                if (this.instanceState.policy.allowPublicSharing && this.publishedEntry()!.target !== 'cloudflare') {
                   Row({ space: 8 }) {
                     ForEach(['private', 'code', 'public'], (mode: string) => {
                       Text(mode === 'private' ? this.copy().accessPrivate : mode === 'code' ? this.copy().accessCode : this.copy().accessPublic)
@@ -595,7 +603,7 @@ export struct ArtifactShareSheet {
                   }.width('100%');
                 }
 
-                if (this.publishedEntry()!.version < this.headVersion) {
+                if (this.instanceState.policy.allowPublicSharing && this.publishedEntry()!.version < this.headVersion) {
                   Button(`${this.copy().updatePublished} (v${this.headVersion})`)
                     .height(40).width('100%').fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(12)
                     .enabled(!this.busy)
@@ -615,7 +623,7 @@ export struct ArtifactShareSheet {
                     });
                   });
               }.width('100%');
-            } else {
+            } else if (this.instanceState.policy.allowPublicSharing) {
               Column({ space: 12 }) {
                 Row({ space: 8 }) {
                   ForEach(['private', 'code', 'public'], (mode: string) => {
