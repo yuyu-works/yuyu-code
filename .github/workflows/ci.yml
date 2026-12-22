@@ -164,7 +164,7 @@ jobs:
     needs: quick
     if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.quick.outputs.code == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.shard == 1 && 1 || 30 }}
     strategy:
       # Each half reports its own failures, and a rerun of the failed jobs repeats only that half.
       fail-fast: false
