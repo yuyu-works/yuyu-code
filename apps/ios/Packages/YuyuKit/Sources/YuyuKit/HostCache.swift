@@ -15,6 +15,10 @@ public struct HostCache: Sendable {
   public private(set) var bots: [String: BotView] = [:]
   public private(set) var botRequests: [String: BotRequest] = [:]
   public private(set) var botChannels: [BotChannelView] = []
+  /// ID of the host's designated Personal Agent Bot, or nil when unset or on older hosts.
+  public private(set) var personalBotId: String?
+  /// Routing mode for the Personal Agent (`auto` or `confirm`).
+  public private(set) var botRoutingMode: BotRoutingMode = .auto
   /// 按 Bot ID 索引的外部会话待确认记忆提议列表。
   public private(set) var botMemoryProposals: [String: [BotMemoryProposal]] = [:]
   /// This connection's prepared session, which the host sends to this device alone.
@@ -202,6 +206,14 @@ public struct HostCache: Sendable {
     pendingCreatedBotChats = pendingCreatedBotChats.filter { nextBots[$0.key] != nil }
     botRequests = Dictionary(list.requests.map { ($0.id, $0) }) { _, last in last }
     botChannels = list.channels
+    personalBotId = list.personalBotId
+    botRoutingMode = list.routingMode ?? .auto
+  }
+
+  /// Updates the cached Personal Agent selection and routing mode from `bots.setPersonal`.
+  public mutating func applyPersonalBotState(_ state: BotPersonalState) {
+    personalBotId = state.personalBotId
+    botRoutingMode = state.routingMode
   }
 
   /// Records the Bot snapshot returned by `bots.newChat`, ensuring the newly created chat slot
@@ -466,12 +478,16 @@ public struct HostCache: Sendable {
       pendingCreatedBotChats[id] = nil
       botRequests = botRequests.filter { $0.value.botId != id }
       botMemoryProposals[id] = nil
+      if personalBotId == id { personalBotId = nil }
     case .botRequest(let request):
       botRequests[request.id] = request
     case .botMemoryProposals(let botId, let proposals):
       botMemoryProposals[botId] = proposals
     case .botChannelsChanged(let channels):
       botChannels = channels
+    case .botPersonalChanged(let id, let mode):
+      personalBotId = id
+      botRoutingMode = mode
     case .botTargetsChanged, .botHostOnline, .agentInboxChanged, .providersChanged, .agentProvidersChanged,
       .sessionPatches, .sshLeases, .other:
       break

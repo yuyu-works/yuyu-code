@@ -136,6 +136,10 @@ final class SessionModel {
   /// A message to scroll to once the thread is on screen, as a search hit opens it: its entry and
   /// its position in the thread.
   var revealOnOpen: (entryId: String, pos: Int)?
+  /// Entry ID briefly highlighted after jumping from a completion notification or routing receipt.
+  private(set) var highlightedEntryId: String?
+  @ObservationIgnored private var pendingDeliverableReveal: (requestId: String?, handoffId: String?)?
+  @ObservationIgnored private var highlightClearTask: Task<Void, Never>?
   /// The model menu is asked to open on its agents, as a notice's Switch agent does.
   var choosingAgent = false
   /// A report the agent drafted, open in Report a problem to change before it goes.
@@ -509,6 +513,42 @@ final class SessionModel {
       let sessionId = id
       Task { [weak host] in
         await host?.ensureSshLeasesLoaded(for: sessionId)
+      }
+    }
+    resolveDeliverableRevealIfReady()
+  }
+
+  /// Requests scrolling to and briefly highlighting the deliverable (or receipt) card for a
+  /// completed Bot work request or handoff once present in the loaded thread.
+  func revealDeliverable(requestId: String?, handoffId: String? = nil) {
+    let hasReq = requestId?.isEmpty == false
+    let hasHandoff = handoffId?.isEmpty == false
+    guard hasReq || hasHandoff else { return }
+    pendingDeliverableReveal = (hasReq ? requestId : nil, hasHandoff ? handoffId : nil)
+    resolveDeliverableRevealIfReady()
+  }
+
+  private func resolveDeliverableRevealIfReady() {
+    guard let pending = pendingDeliverableReveal else { return }
+    let currentEntries = turns.entries
+    guard !currentEntries.isEmpty else { return }
+    guard
+      let targetEntryId = PersonalAgentHelpers.deliverableEntryId(
+        forRequestId: pending.requestId,
+        handoffId: pending.handoffId,
+        in: currentEntries
+      )
+    else { return }
+    pendingDeliverableReveal = nil
+    let pos = turns.rows.firstIndex { $0.id == targetEntryId } ?? max(0, turns.rows.count - 1)
+    revealOnOpen = (entryId: targetEntryId, pos: pos)
+    highlightedEntryId = targetEntryId
+    highlightClearTask?.cancel()
+    highlightClearTask = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(2.2))
+      guard !Task.isCancelled else { return }
+      if self?.highlightedEntryId == targetEntryId {
+        self?.highlightedEntryId = nil
       }
     }
   }

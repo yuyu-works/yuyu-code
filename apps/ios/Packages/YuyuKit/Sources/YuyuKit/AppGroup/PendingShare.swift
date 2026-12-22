@@ -3,14 +3,27 @@ import os
 
 /// Something shared to Kettu from another app, waiting for the app to put it in a draft.
 public struct PendingShare: Codable, Hashable, Sendable, Identifiable {
+  /// Whether the main app sends the shared content immediately or leaves it in the composer draft.
+  public enum Action: String, Codable, Hashable, Sendable {
+    case sendNow = "send_now"
+    case draft
+
+    public init(from decoder: any Decoder) throws {
+      let raw = try decoder.singleValueContainer().decode(String.self)
+      self = Action(rawValue: raw) ?? .draft
+    }
+  }
+
   public enum Destination: Codable, Hashable, Sendable {
     case session(hostId: String, sessionId: String)
     /// New session on the host, in the project, with the agent when one was picked.
     case newSession(hostId: String, projectPath: String, agentId: String? = nil)
+    /// A Bot (including the Personal Agent) on the host.
+    case bot(hostId: String, botId: String, botName: String? = nil)
 
     public var hostId: String {
       switch self {
-      case .session(let hostId, _), .newSession(let hostId, _, _): hostId
+      case .session(let hostId, _), .newSession(let hostId, _, _), .bot(let hostId, _, _): hostId
       }
     }
   }
@@ -37,13 +50,33 @@ public struct PendingShare: Codable, Hashable, Sendable, Identifiable {
   /// The draft's text: the user's note, then the shared text and links.
   public var text: String
   public var files: [File]
+  /// Requested delivery action; nil in shares saved by older app versions (defaults to `.draft`).
+  public var action: Action?
+  /// True when queued locally while the destination computer was offline.
+  public var queuedOffline: Bool?
 
-  public init(id: UUID = UUID(), sharedAt: Date = .now, destination: Destination, text: String, files: [File]) {
+  /// Effective delivery action, defaulting to `.draft` for legacy shares.
+  public var effectiveAction: Action { action ?? .draft }
+
+  /// True when waiting for an offline computer to reconnect before sending.
+  public var isQueuedOffline: Bool { queuedOffline == true }
+
+  public init(
+    id: UUID = UUID(),
+    sharedAt: Date = .now,
+    destination: Destination,
+    text: String,
+    files: [File],
+    action: Action? = nil,
+    queuedOffline: Bool? = nil
+  ) {
     self.id = id
     self.sharedAt = sharedAt
     self.destination = destination
     self.text = text
     self.files = files
+    self.action = action
+    self.queuedOffline = queuedOffline
   }
 
   /// The note, then each shared text and link once, a blank line between them.
@@ -131,6 +164,22 @@ public struct PendingShareStore: Sendable {
     return share.files.enumerated().map { index, file in
       moved.appending(path: String(index)).appending(path: file.name)
     }
+  }
+
+  /// Returns the current on-disk file URLs for `share` without removing it from the store.
+  public func fileURLs(for share: PendingShare) -> [URL] {
+    let base = folder.appending(path: share.id.uuidString)
+    return share.files.enumerated().map { index, file in
+      base.appending(path: String(index)).appending(path: file.name)
+    }
+  }
+
+  /// Atomically rewrites `share`'s metadata record in place while keeping its copied files intact.
+  public func update(_ share: PendingShare) throws {
+    let base = folder.appending(path: share.id.uuidString)
+    let recordURL = base.appending(path: Self.record)
+    let data = try JSONEncoder().encode(share)
+    try data.write(to: recordURL, options: [.atomic, .completeFileProtectionUnlessOpen])
   }
 
   /// Removes a share and its files, as when its host is gone.

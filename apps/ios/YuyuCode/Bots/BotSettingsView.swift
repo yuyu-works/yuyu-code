@@ -87,6 +87,10 @@ struct BotSettingsView: View {
               // Top Identity Card
               identityCardSection(bot)
 
+              if host.supportsPersonalAgent {
+                personalAssistantSection(bot)
+              }
+
               // 1. Role
               BotRoleSettingsSection(host: host, bot: bot, onSave: saveChanges)
                 .id(Anchor.role)
@@ -367,6 +371,73 @@ struct BotSettingsView: View {
         .disabled(!online)
       }
       .padding(.vertical, 3)
+    }
+  }
+
+  private func personalAssistantSection(_ bot: BotView) -> some View {
+    let isPersonal = host.isPersonalBot(bot.id)
+    return Section {
+      Toggle(
+        isOn: Binding(
+          get: { isPersonal },
+          set: { next in
+            Task {
+              do {
+                _ = try await host.setPersonalBot(next ? bot.id : nil)
+              } catch {
+                failure = host.words(for: error)
+              }
+            }
+          }
+        )
+      ) {
+        Text("Use as my Assistant", tableName: "Yuyu")
+      }
+      .disabled(!online)
+
+      if isPersonal {
+        Picker(
+          selection: Binding(
+            get: { host.botRoutingMode },
+            set: { nextMode in
+              Task {
+                do {
+                  _ = try await host.setPersonalBot(bot.id, routingMode: nextMode)
+                } catch {
+                  failure = host.words(for: error)
+                }
+              }
+            }
+          )
+        ) {
+          Text("Hand off automatically", tableName: "Yuyu").tag(BotRoutingMode.auto)
+          Text("Ask before handing off", tableName: "Yuyu").tag(BotRoutingMode.confirm)
+        } label: {
+          Text("Dispatch style", tableName: "Yuyu")
+        }
+        .disabled(!online)
+      }
+    } header: {
+      Text("Assistant", tableName: "Yuyu")
+    } footer: {
+      if isPersonal {
+        if host.botRoutingMode == .auto {
+          Text(
+            "When confident, your Assistant dispatches right away and shows a card you can reassign.",
+            tableName: "Yuyu"
+          )
+        } else {
+          Text(
+            "Your Assistant always confirms who should take the job before starting.",
+            tableName: "Yuyu"
+          )
+        }
+      } else {
+        Text(
+          "Your Assistant appears first in Bots and the iPhone Share Sheet, and can hand tasks off to your other Bots.",
+          tableName: "Yuyu"
+        )
+      }
     }
   }
 

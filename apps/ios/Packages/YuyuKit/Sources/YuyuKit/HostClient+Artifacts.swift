@@ -18,20 +18,38 @@ extension HostClient {
     artifactCache.invalidateLists()
   }
 
-  /// The latest version without `version`.
-  public func readArtifact(_ id: String, version: Int? = nil) async throws -> ArtifactContent {
-    try await artifactCache.content(id: id, version: version) {
+  /// The latest version without `version`. Pass `hostId` / `sessionId` for cross-computer or
+  /// read-only deliverable artifacts; nil omits those keys for full compatibility with older hosts.
+  public func readArtifact(
+    _ id: String,
+    version: Int? = nil,
+    hostId: String? = nil,
+    sessionId: String? = nil
+  ) async throws -> ArtifactContent {
+    let cacheId = Self.artifactCacheKey(id, hostId: hostId, sessionId: sessionId)
+    return try await artifactCache.content(id: cacheId, version: version) {
       var params: JSONObject = ["id": .string(id)]
       if let version { params["version"] = .int(version) }
+      if let hostId, !hostId.isEmpty { params["hostId"] = .string(hostId) }
+      if let sessionId, !sessionId.isEmpty { params["sessionId"] = .string(sessionId) }
       return try await self.call("artifacts.read", .object(params))
     }
   }
 
   /// The bytes of one file of a version, as `artifacts.read` lists them.
-  public func artifactFile(_ id: String, version: Int, path: String) async throws -> Data {
-    try await artifactCache.file(id: id, version: version, path: path) {
-      let result = try await self.channel.request(
-        "artifacts.file", ["id": .string(id), "version": .int(version), "path": .string(path)])
+  public func artifactFile(
+    _ id: String,
+    version: Int,
+    path: String,
+    hostId: String? = nil,
+    sessionId: String? = nil
+  ) async throws -> Data {
+    let cacheId = Self.artifactCacheKey(id, hostId: hostId, sessionId: sessionId)
+    return try await artifactCache.file(id: cacheId, version: version, path: path) {
+      var params: JSONObject = ["id": .string(id), "version": .int(version), "path": .string(path)]
+      if let hostId, !hostId.isEmpty { params["hostId"] = .string(hostId) }
+      if let sessionId, !sessionId.isEmpty { params["sessionId"] = .string(sessionId) }
+      let result = try await self.channel.request("artifacts.file", .object(params))
       if let data = result["bytes"]?.bytesValue { return data }
       // A window's port gives base64 where a channel gives a stream.
       if let data = result["bytes"]?.stringValue.flatMap({ Data(base64Encoded: $0) }) { return data }
@@ -39,9 +57,23 @@ extension HostClient {
     }
   }
 
-  /// Newest first.
-  public func artifactVersions(_ id: String) async throws -> [VersionSummary] {
-    let list: [JSONValue] = try await call("artifacts.versions", ["id": .string(id)])
+  private static func artifactCacheKey(_ id: String, hostId: String?, sessionId: String?) -> String {
+    let hasHost = hostId?.isEmpty == false
+    let hasSession = sessionId?.isEmpty == false
+    guard hasHost || hasSession else { return id }
+    return "deliverable:\(hostId ?? ""):\(sessionId ?? ""):\(id)"
+  }
+
+  /// Newest first. Pass `hostId` / `sessionId` for read-only Bot deliverables proxied from another host.
+  public func artifactVersions(
+    _ id: String,
+    hostId: String? = nil,
+    sessionId: String? = nil
+  ) async throws -> [VersionSummary] {
+    var params: JSONObject = ["id": .string(id)]
+    if let hostId, !hostId.isEmpty { params["hostId"] = .string(hostId) }
+    if let sessionId, !sessionId.isEmpty { params["sessionId"] = .string(sessionId) }
+    let list: [JSONValue] = try await call("artifacts.versions", .object(params))
     return list.compactMap { try? $0.decode(as: VersionSummary.self) }
   }
 
@@ -127,9 +159,17 @@ extension HostClient {
   /// A typed version converted on the host to one of its non-PDF formats: "docx" or "md" for a
   /// document, "pptx" for a deck, "xlsx" or "csv" for a sheet. PDF exports for typed artifacts
   /// must use `printArtifactPdf`.
-  public func exportArtifact(_ id: String, version: Int, format: String) async throws -> ArtifactExportFiles {
-    let result = try await channel.request(
-      "artifacts.export", ["id": .string(id), "version": .int(version), "format": .string(format)])
+  public func exportArtifact(
+    _ id: String,
+    version: Int,
+    format: String,
+    hostId: String? = nil,
+    sessionId: String? = nil
+  ) async throws -> ArtifactExportFiles {
+    var params: JSONObject = ["id": .string(id), "version": .int(version), "format": .string(format)]
+    if let hostId, !hostId.isEmpty { params["hostId"] = .string(hostId) }
+    if let sessionId, !sessionId.isEmpty { params["sessionId"] = .string(sessionId) }
+    let result = try await channel.request("artifacts.export", .object(params))
     let files: [(path: String, data: Data)] =
       (result["files"].flatMap { value -> [JSONValue]? in
         if case .array(let list) = value { list } else { nil }
@@ -150,7 +190,9 @@ extension HostClient {
     version: Int,
     kind: ArtifactKind,
     format: ArtifactExportFormat,
-    title: String
+    title: String,
+    hostId: String? = nil,
+    sessionId: String? = nil
   ) async throws -> ArtifactExportedFile {
     guard let route = kind.exportRoute(for: format) else {
       throw HostRequestError(
@@ -159,10 +201,16 @@ extension HostClient {
     }
     switch route {
     case .hostPrintPdf:
+      if let hostId, !hostId.isEmpty {
+        throw HostRequestError(
+          code: "unavailable",
+          message: "PDF export is only available on the computer that created this artifact.")
+      }
       let pdf = try await printArtifactPdf(id, version: version)
       return ArtifactExportedFile(title: title, data: pdf, fileExtension: format.fileExtension)
     case .hostExport:
-      let result = try await exportArtifact(id, version: version, format: format.rawValue)
+      let result = try await exportArtifact(
+        id, version: version, format: format.rawValue, hostId: hostId, sessionId: sessionId)
       let suffix = "." + format.fileExtension
       // Markdown comes with its pictures beside it; the primary text file goes to the share sheet.
       guard

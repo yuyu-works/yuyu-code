@@ -116,6 +116,25 @@ struct HomeView: View {
         if let filtered, filtered.isOffline {
           offline(filtered)
         }
+        let queuedOfflineShares = app.pendingOfflineBotShares.filter { share in
+          hosts.contains { $0.id == share.destination.hostId }
+        }
+        if !queuedOfflineShares.isEmpty {
+          let firstHost = app.host(queuedOfflineShares[0].destination.hostId)
+          OfflineBotSharesBanner(
+            shares: queuedOfflineShares,
+            host: firstHost,
+            onRetry: {
+              for hostId in Set(queuedOfflineShares.map(\.destination.hostId)) {
+                app.flushOfflineBotShares(for: hostId)
+              }
+            },
+            onCancel: { app.cancelOfflineBotShare($0) }
+          )
+          .padding(.horizontal, 16)
+          .padding(.top, 4)
+          .padding(.bottom, 6)
+        }
         if showBotsSection {
           HomeBotsStrip(hosts: hosts, several: several)
             .opacity(filteredOffline ? 0.45 : 1)

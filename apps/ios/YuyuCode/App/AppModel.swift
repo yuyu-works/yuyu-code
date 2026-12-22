@@ -179,6 +179,12 @@ final class AppModel {
   var toast: Toast?
   /// Where something shared from another app went, for the navigation to open and then clear.
   var shared: SharedDestination?
+  /// Bot shares queued locally while their destination computer was offline.
+  var pendingOfflineBotShares: [PendingShare] = []
+  /// Shared files staged for an empty Bot chat composer until `BotChatView` takes ownership.
+  @ObservationIgnored var pendingSharedBotFiles: [String: [SharedFile]] = [:]
+  /// Guards against duplicate auto-sends when foreground and reconnect trigger together.
+  @ObservationIgnored var inFlightBotShareIds: Set<UUID> = []
 
   /// The explanation before the first direct connection, which comes before the system's own
   /// local network prompt.
@@ -444,6 +450,13 @@ final class AppModel {
         allHosts = BotsGallery.hosts()
         allHosts.forEach { $0.app = self }
         phase = .main
+        return
+      }
+      if PersonalAgentGallery.isOn {
+        allHosts = PersonalAgentGallery.hosts()
+        allHosts.forEach { $0.app = self }
+        phase = .main
+        PersonalAgentGallery.stage(self)
         return
       }
       if SwarmGallery.isOn {
@@ -1144,7 +1157,39 @@ final class AppModel {
       openExternalRoutines(hostId: query["host"])
     case "session":
       guard let hostId = query["host"], let id = query["id"], host(hostId) != nil else { return }
-      openExternalSession(hostId: hostId, sessionId: id, regular: regular, hintRoutine: query["kind"] == "routine")
+      openExternalSession(
+        hostId: hostId,
+        sessionId: id,
+        regular: regular,
+        hintRoutine: query["kind"] == "routine",
+        revealRequestId: query["request"]
+      )
+    case "bot-deliverable":
+      guard let hostId = query["host"], let targetHost = host(hostId) else { return }
+      let requestId = query["request"]
+      if let sessionId = query["session"], !sessionId.isEmpty {
+        openExternalSession(
+          hostId: hostId,
+          sessionId: sessionId,
+          regular: regular,
+          hintRoutine: false,
+          revealRequestId: requestId
+        )
+      } else if let botId = query["bot"], !botId.isEmpty {
+        let chatId = targetHost.bot(botId)?.defaultChat?.id ?? "main"
+        open(.botChat(BotChatRoute(hostId: hostId, botId: botId, chatId: chatId, revealRequestId: requestId)))
+      }
+      if let artifactId = query["artifact"], !artifactId.isEmpty {
+        let context = DeliverableArtifactContext(
+          sourceHostId: query["sourceHost"],
+          sessionId: query["session"],
+          assistantBotId: query["bot"] ?? targetHost.personalBotId,
+          title: query["title"],
+          version: query["version"].flatMap(Int.init),
+          kind: nil
+        )
+        open(.artifact(hostId: hostId, id: artifactId, sheet: nil, place: nil, deliverable: context))
+      }
     case "task":
       guard let hostId = query["host"], let id = query["id"], host(hostId) != nil else { return }
       openExternalTask(hostId: hostId, taskId: id, regular: regular)
@@ -1156,10 +1201,19 @@ final class AppModel {
   }
 
   /// 外部入口（通知、灵动岛、小组件、分享）打开会话：按归属合成容器返回栈并保留热启动上下文。
-  func openExternalSession(hostId: String, sessionId: String, regular: Bool, hintRoutine: Bool = false) {
+  func openExternalSession(
+    hostId: String,
+    sessionId: String,
+    regular: Bool,
+    hintRoutine: Bool = false,
+    revealRequestId: String? = nil
+  ) {
     guard let host = host(hostId) else { return }
     let ref = SessionRef(hostId: hostId, sessionId: sessionId)
     prefetch(ref)
+    if let revealRequestId, !revealRequestId.isEmpty {
+      host.session(sessionId).revealDeliverable(requestId: revealRequestId)
+    }
     let context = externalSessionContext(host: host, sessionId: sessionId)
 
     if regular && usesSplitSelection {

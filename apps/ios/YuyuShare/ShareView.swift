@@ -7,11 +7,12 @@ import SwiftUI
 struct ShareView: View {
   @Bindable var model: ShareModel
   let close: (_ saved: Bool) -> Void
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     NavigationStack {
       Group {
-        if model.choices.hosts.isEmpty {
+        if model.choices.hosts.isEmpty && !model.hasBots {
           ContentUnavailableView {
             Text(model.offline.isEmpty ? "No computer yet" : "No computer is online")
           } description: {
@@ -32,16 +33,25 @@ struct ShareView: View {
           Button("Cancel") { close(false) }
             .foregroundStyle(Palette.ink)
         }
-        ToolbarItem(placement: .confirmationAction) {
-          Button(action: save) {
-            if model.saving {
-              ProgressView()
-            } else {
-              Text("Add to draft")
+        if model.selectedBot == nil {
+          ToolbarItem(placement: .confirmationAction) {
+            Button {
+              save(.draft)
+            } label: {
+              if model.saving {
+                ProgressView()
+              } else {
+                Text("Add to draft")
+              }
             }
+            .foregroundStyle(model.canSave ? Palette.primaryInk : Palette.faint)
+            .disabled(!model.canSave)
           }
-          .foregroundStyle(model.canSave ? Palette.primaryInk : Palette.faint)
-          .disabled(!model.canSave)
+        }
+      }
+      .safeAreaInset(edge: .bottom, spacing: 0) {
+        if model.selectedBot != nil {
+          botActionBar
         }
       }
       .alert(
@@ -58,51 +68,245 @@ struct ShareView: View {
   private var form: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 0) {
+        if model.hasBots {
+          botTargetStrip
+        }
         SharedPreview(model: model)
           .padding(.leading, 10)
           .padding(.trailing, 12)
           .padding(.vertical, 9)
           .raised(.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
           .padding(.horizontal, 16)
-          .padding(.top, 4)
+          .padding(.top, model.hasBots ? 10 : 4)
         ForEach(model.tooLarge, id: \.self) { name in
           ShareFooter(text: Text("\(name) is larger than 20 MB, so it stays out."))
         }
-        TextField("Add a note…", text: $model.note, axis: .vertical)
-          .font(.system(size: 16))
-          .foregroundStyle(Palette.ink)
-          .lineLimit(1...6)
-          .padding(.horizontal, 12)
-          .padding(.vertical, 13)
-          .frame(minHeight: 48, alignment: .leading)
-          .raised(.control, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-          .padding(.horizontal, 16)
-          .padding(.top, 10)
-        if model.canStartSession {
-          ShareGroupHeader(text: Text("Start a new session"))
-          NewSessionGroup(model: model)
+        TextField(
+          model.selectedBot != nil
+            ? String(localized: "Tell it what you need…", table: "Yuyu")
+            : String(localized: "Add a note…"),
+          text: $model.note,
+          axis: .vertical
+        )
+        .font(.system(size: 16))
+        .foregroundStyle(Palette.ink)
+        .lineLimit(1...6)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 13)
+        .frame(minHeight: 48, alignment: .leading)
+        .raised(.control, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        if let selectedBot = model.selectedBot, selectedBot.offline {
+          offlineBotNotice(bot: selectedBot)
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
         }
-        if !model.choices.sessions.isEmpty {
-          ShareGroupHeader(text: Text("Or add it to a recent session"))
-          VStack(spacing: 0) {
-            ForEach(Array(model.choices.sessions.enumerated()), id: \.element.id) { index, session in
-              Button {
-                model.session = session
-              } label: {
-                SessionChoiceRow(
-                  session: session, host: model.choices.host(session.hostId), checked: model.session == session)
-              }
-              .shareSeparator(index > 0, leading: 46)
-            }
-          }
-          .shareGroup()
+        if model.hasBots {
+          moreDestinationsSection
+        } else {
+          sessionDestinations
+          ShareFooter(text: footer)
         }
-        ShareFooter(text: footer)
       }
       .padding(.bottom, 24)
     }
     .scrollDismissesKeyboard(.immediately)
     .buttonStyle(.plain)
+  }
+
+  private var botTargetStrip: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      ShareGroupHeader(text: Text("Hand off to", tableName: "Yuyu"))
+        .padding(.top, -12)
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 8) {
+          ForEach(model.bots, id: \.selectionKey) { bot in
+            let selected = model.selectedBot?.selectionKey == bot.selectionKey
+            Button {
+              model.selectBot(bot)
+            } label: {
+              ShareBotChip(bot: bot, selected: selected)
+            }
+            .accessibilityAddTraits(selected ? .isSelected : [])
+          }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 2)
+      }
+      if let selectedBot = model.selectedBot {
+        let hint: String =
+          selectedBot.isPersonal
+          ? String(localized: "Your assistant will pick the right helper or handle it directly.", table: "Yuyu")
+          : String(localized: "\(selectedBot.name) will handle this directly in its chat.", table: "Yuyu")
+        Text(verbatim: hint)
+          .font(.footnote)
+          .foregroundStyle(Palette.ink3)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.horizontal, 20)
+      }
+    }
+    .padding(.top, 4)
+  }
+
+  private func offlineBotNotice(bot: ShareChoices.Bot) -> some View {
+    let hostName = bot.hostName.isEmpty ? YuyuBrand.shownName : bot.hostName
+    return HStack(alignment: .top, spacing: 10) {
+      Image(icon: .wifiOff)
+        .font(.system(size: 16, weight: .medium))
+        .foregroundStyle(Palette.warning)
+        .padding(.top, 1)
+        .accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 3) {
+        Text("\(hostName) is offline", tableName: "Yuyu")
+          .font(.subheadline.weight(.semibold))
+          .foregroundStyle(Palette.ink)
+        Text(
+          "Handing off will save this on your iPhone and send it automatically once \(hostName) comes back online.",
+          tableName: "Yuyu"
+        )
+        .font(.footnote)
+        .foregroundStyle(Palette.ink2)
+        .fixedSize(horizontal: false, vertical: true)
+      }
+      Spacer(minLength: 0)
+    }
+    .padding(.horizontal, 13)
+    .padding(.vertical, 11)
+    .background(Palette.warningTint, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    .overlay {
+      RoundedRectangle(cornerRadius: 14, style: .continuous)
+        .strokeBorder(Palette.warning.opacity(0.35), lineWidth: 0.7)
+    }
+    .accessibilityElement(children: .combine)
+  }
+
+  @ViewBuilder
+  private var moreDestinationsSection: some View {
+    if model.canStartSession || !model.choices.sessions.isEmpty {
+      VStack(alignment: .leading, spacing: 0) {
+        Button {
+          withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) {
+            model.showMoreDestinations.toggle()
+          }
+        } label: {
+          HStack(spacing: 6) {
+            Text("More destinations", tableName: "Yuyu")
+              .font(.subheadline.weight(.medium))
+              .foregroundStyle(Palette.ink3)
+            Spacer(minLength: 8)
+            Image(icon: model.showMoreDestinations ? .chevronDown : .chevronRight)
+              .font(.system(size: 12, weight: .semibold))
+              .foregroundStyle(Palette.faint)
+              .accessibilityHidden(true)
+          }
+          .padding(.horizontal, 20)
+          .padding(.vertical, 12)
+          .contentShape(Rectangle())
+        }
+        .accessibilityValue(model.showMoreDestinations ? Text("Expanded", tableName: "Yuyu") : Text("Collapsed", tableName: "Yuyu"))
+        .padding(.top, 10)
+        if model.showMoreDestinations {
+          sessionDestinations
+          ShareFooter(text: footer)
+        }
+      }
+    }
+  }
+
+  @ViewBuilder
+  private var sessionDestinations: some View {
+    if model.canStartSession {
+      ShareGroupHeader(text: Text("Start a new session"))
+      NewSessionGroup(model: model)
+    }
+    if !model.choices.sessions.isEmpty {
+      ShareGroupHeader(text: Text("Or add it to a recent session"))
+      VStack(spacing: 0) {
+        ForEach(Array(model.choices.sessions.enumerated()), id: \.element.id) { index, session in
+          Button {
+            model.selectSession(session)
+          } label: {
+            SessionChoiceRow(
+              session: session, host: model.choices.host(session.hostId),
+              checked: model.selectedBot == nil && model.session == session)
+          }
+          .shareSeparator(index > 0, leading: 46)
+        }
+      }
+      .shareGroup()
+    }
+  }
+
+  private var botActionBar: some View {
+    VStack(spacing: 0) {
+      Rectangle().fill(Palette.line).frame(height: 0.5)
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 10) {
+          draftActionButton
+          handOffActionButton
+        }
+        VStack(spacing: 8) {
+          handOffActionButton
+          draftActionButton
+        }
+      }
+      .padding(.horizontal, 16)
+      .padding(.top, 12)
+      .padding(.bottom, 12)
+    }
+    .background(Palette.desk)
+  }
+
+  private var draftActionButton: some View {
+    Button {
+      save(.draft)
+    } label: {
+      Group {
+        if model.savingAction == .draft {
+          ProgressView().controlSize(.small)
+        } else {
+          Text("Save as draft", tableName: "Yuyu")
+            .lineLimit(1)
+        }
+      }
+      .font(.body.weight(.medium))
+      .foregroundStyle(model.canSave ? Palette.ink : Palette.faint)
+      .frame(maxWidth: .infinity, minHeight: 46)
+      .padding(.horizontal, 14)
+      .background(Palette.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+      .overlay {
+        RoundedRectangle(cornerRadius: 14, style: .continuous)
+          .strokeBorder(Palette.lineStrong, lineWidth: 0.8)
+      }
+    }
+    .buttonStyle(.plain)
+    .disabled(!model.canSave)
+  }
+
+  private var handOffActionButton: some View {
+    Button {
+      save(.sendNow)
+    } label: {
+      Group {
+        if model.savingAction == .sendNow {
+          ProgressView().tint(Palette.onFill).controlSize(.small)
+        } else {
+          Text("Hand off", tableName: "Yuyu")
+            .lineLimit(1)
+        }
+      }
+      .font(.body.weight(.semibold))
+      .foregroundStyle(Palette.onFill)
+      .frame(maxWidth: .infinity, minHeight: 46)
+      .padding(.horizontal, 14)
+      .background(
+        model.canSave ? Palette.inkFill : Palette.inkFill.opacity(0.4),
+        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+      )
+    }
+    .buttonStyle(.plain)
+    .disabled(!model.canSave)
   }
 
   /// The computers left out, then where the share lands.
@@ -117,9 +321,9 @@ struct ShareView: View {
     return Text("\(left) \(lands)")
   }
 
-  private func save() {
+  private func save(_ action: PendingShare.Action) {
     Task {
-      if await model.save() { close(true) }
+      if await model.save(action: action) { close(true) }
     }
   }
 }
@@ -131,10 +335,10 @@ private struct NewSessionGroup: View {
   var body: some View {
     VStack(spacing: 0) {
       Button {
-        model.session = nil
+        model.selectNewSession()
       } label: {
         HStack(spacing: 12) {
-          ShareRadio(on: model.session == nil)
+          ShareRadio(on: model.selectedBot == nil && model.session == nil)
           Text("New session").font(.system(size: 16)).foregroundStyle(Palette.ink)
           Spacer(minLength: 0)
         }
@@ -142,10 +346,19 @@ private struct NewSessionGroup: View {
         .frame(minHeight: 50)
         .contentShape(Rectangle())
       }
-      .accessibilityAddTraits(model.session == nil ? .isSelected : [])
+      .accessibilityAddTraits(model.selectedBot == nil && model.session == nil ? .isSelected : [])
       if let host = model.host {
         PickRow(title: "Computer") {
-          Picker("Computer", selection: $model.hostId) {
+          Picker(
+            "Computer",
+            selection: Binding(
+              get: { model.hostId },
+              set: { next in
+                model.selectNewSession()
+                model.hostId = next
+              }
+            )
+          ) {
             ForEach(model.choices.hosts.filter { !$0.projects.isEmpty }) { host in
               Text(verbatim: host.info.displayName).tag(Optional(host.id))
             }
@@ -156,7 +369,16 @@ private struct NewSessionGroup: View {
         }
         let selectedProject = host.projects.first { $0.path == model.projectPath }
         PickRow(title: "Project") {
-          Picker("Project", selection: $model.projectPath) {
+          Picker(
+            "Project",
+            selection: Binding(
+              get: { model.projectPath },
+              set: { next in
+                model.selectNewSession()
+                model.projectPath = next
+              }
+            )
+          ) {
             ForEach(host.projects) { project in
               switch project.icon {
               case nil, .image:
@@ -185,7 +407,16 @@ private struct NewSessionGroup: View {
         }
         if let agents = host.agents, !agents.isEmpty {
           PickRow(title: "Agent") {
-            Picker("Agent", selection: $model.agentId) {
+            Picker(
+              "Agent",
+              selection: Binding(
+                get: { model.agentId },
+                set: { next in
+                  model.selectNewSession()
+                  model.agentId = next
+                }
+              )
+            ) {
               ForEach(agents) { agent in
                 Text(verbatim: agent.name).tag(Optional(agent.id))
               }
@@ -398,5 +629,131 @@ extension HostInfo {
   /// "Lin's Mac mini" for a teammate's host.
   var displayName: String {
     sharedBy.map { String(localized: "\($0)'s \(name)") } ?? name
+  }
+}
+
+/// Compact selectable chip for a Bot destination in the Share Sheet.
+private struct ShareBotChip: View {
+  let bot: ShareChoices.Bot
+  let selected: Bool
+
+  var body: some View {
+    HStack(spacing: 8) {
+      ShareBotAvatarTile(avatar: bot.avatar, name: bot.name, offline: bot.offline)
+      VStack(alignment: .leading, spacing: 1) {
+        HStack(spacing: 5) {
+          Text(verbatim: bot.name)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Palette.ink)
+            .lineLimit(1)
+          if bot.isPersonal {
+            Text("Assistant", tableName: "Yuyu")
+              .font(.caption2.weight(.semibold))
+              .foregroundStyle(Palette.primaryInk)
+              .padding(.horizontal, 6)
+              .padding(.vertical, 1.5)
+              .background(Palette.primaryBg, in: Capsule())
+          }
+        }
+        if bot.offline {
+          Text("Offline", tableName: "Yuyu")
+            .font(.caption2)
+            .foregroundStyle(Palette.warning)
+            .lineLimit(1)
+        } else if !bot.hostName.isEmpty {
+          Text(verbatim: bot.hostName)
+            .font(.caption2)
+            .foregroundStyle(Palette.ink3)
+            .lineLimit(1)
+        }
+      }
+    }
+    .padding(.leading, 8)
+    .padding(.trailing, 12)
+    .padding(.vertical, 8)
+    .background(selected ? Palette.card : Palette.subtle, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    .overlay {
+      RoundedRectangle(cornerRadius: 14, style: .continuous)
+        .strokeBorder(selected ? Palette.control : Palette.line, lineWidth: selected ? 1.5 : 0.7)
+    }
+    .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    .accessibilityElement(children: .combine)
+  }
+}
+
+/// Lightweight Bot avatar tile for the Share Extension (no network/disk image cache needed).
+private struct ShareBotAvatarTile: View {
+  let avatar: BotAvatar
+  let name: String
+  let offline: Bool
+
+  private var palette: BotAvatarPalette {
+    switch avatar {
+    case .preset(_, let palette, _, _), .monogram(_, let palette): palette
+    case .image: .slate
+    }
+  }
+
+  private var initials: String {
+    if case .monogram(let text, _) = avatar {
+      let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !trimmed.isEmpty { return String(trimmed.prefix(2)).uppercased() }
+    }
+    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.first.map { String($0).uppercased() } ?? "B"
+  }
+
+  private var tileBg: Color {
+    switch palette {
+    case .fox: Color(light: 0xFFF0E8, dark: 0x362219)
+    case .slate: Color(light: 0xEFF1F5, dark: 0x252A32)
+    case .sage: Color(light: 0xEAF4EE, dark: 0x1C2E24)
+    case .indigo: Color(light: 0xEEF0FF, dark: 0x22253A)
+    case .amber: Color(light: 0xFDF5E4, dark: 0x312819)
+    case .rose: Color(light: 0xFDEEF2, dark: 0x361F27)
+    case .cyan: Color(light: 0xE8F5F8, dark: 0x192D33)
+    case .plum: Color(light: 0xF5EFFA, dark: 0x2C2136)
+    }
+  }
+
+  private var tileInk: Color {
+    switch palette {
+    case .fox: Color(light: 0xC2410C, dark: 0xFF9A6C)
+    case .slate: Color(light: 0x3B4656, dark: 0xC2CBD6)
+    case .sage: Color(light: 0x266945, dark: 0x7FD4A0)
+    case .indigo: Color(light: 0x3E47B8, dark: 0x9CA8FF)
+    case .amber: Color(light: 0x8C5C00, dark: 0xEBBD62)
+    case .rose: Color(light: 0xAB2E52, dark: 0xF08CA9)
+    case .cyan: Color(light: 0x146375, dark: 0x72CFE0)
+    case .plum: Color(light: 0x6B3D96, dark: 0xCCA2F0)
+    }
+  }
+
+  var body: some View {
+    ZStack {
+      tileBg
+      Text(verbatim: initials)
+        .font(.system(size: 13, weight: .bold, design: .rounded))
+        .foregroundStyle(tileInk)
+    }
+    .frame(width: 30, height: 30)
+    .clipShape(RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+    .overlay {
+      RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+        .strokeBorder(Palette.line, lineWidth: 0.5)
+    }
+    .saturation(offline ? 0.3 : 1)
+    .opacity(offline ? 0.7 : 1)
+    .overlay(alignment: .bottomTrailing) {
+      if offline {
+        Circle()
+          .fill(Palette.warning)
+          .frame(width: 8, height: 8)
+          .padding(1.5)
+          .background(Palette.card, in: Circle())
+          .offset(x: 2, y: 2)
+      }
+    }
+    .accessibilityHidden(true)
   }
 }

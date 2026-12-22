@@ -1,0 +1,604 @@
+import Foundation
+import Testing
+
+@testable import YuyuKit
+
+@Suite("PersonalAgent", .serialized)
+struct PersonalAgentTests {
+  private func withShownLanguage(_ code: String, body: () async throws -> Void) async rethrows {
+    try await ShownLanguageTestGate.withLanguage(code, body: body)
+  }
+
+  // MARK: - Protocol Decoding & Backward Compatibility
+
+  @Test func decodesBotListWithAndWithoutPersonalAgentFields() throws {
+    let legacyJSON = #"""
+      {
+        "bots": [
+          { "id": "bot-1", "name": "Ops", "handle": "ops" }
+        ],
+        "requests": [],
+        "channels": []
+      }
+      """#
+    let legacy = try JSONValue(parsing: Data(legacyJSON.utf8)).decode(as: BotList.self)
+    #expect(legacy.bots.count == 1)
+    #expect(legacy.bots[0].routing == nil)
+    #expect(legacy.personalBotId == nil)
+    #expect(legacy.routingMode == nil)
+    #expect(legacy.effectiveRoutingMode == .auto)
+
+    let v1JSON = #"""
+      {
+        "bots": [
+          {
+            "id": "bot-personal",
+            "name": "Yuyu",
+            "handle": "yuyu",
+            "routing": {
+              "acceptAutoRoute": true,
+              "specialties": ["code", "reports"],
+              "examples": ["summarize this chat"],
+              "defaultTarget": { "hostId": null, "projectPath": "/Users/me/work" }
+            }
+          }
+        ],
+        "requests": [],
+        "channels": [],
+        "personalBotId": "bot-personal",
+        "routingMode": "confirm"
+      }
+      """#
+    let v1 = try JSONValue(parsing: Data(v1JSON.utf8)).decode(as: BotList.self)
+    #expect(v1.personalBotId == "bot-personal")
+    #expect(v1.routingMode == .confirm)
+    #expect(v1.effectiveRoutingMode == .confirm)
+    let routing = try #require(v1.bots.first?.routing)
+    #expect(routing.acceptAutoRoute == true)
+    #expect(routing.specialties == ["code", "reports"])
+    #expect(routing.examples == ["summarize this chat"])
+    #expect(routing.defaultTarget?.hostId == nil)
+    #expect(routing.defaultTarget?.projectPath == "/Users/me/work")
+  }
+
+  @Test func botChangesEncodesClearRoutingExplicitlyAsNull() throws {
+    let changes = BotChanges(clearRouting: true)
+    let value = try JSONValue(encoding: changes)
+    guard case .object(let obj) = value else {
+      Issue.record("expected JSON object")
+      return
+    }
+    #expect(obj.keys.contains("routing"))
+    #expect(obj["routing"] == .null)
+
+    let untouched = try JSONValue(encoding: BotChanges(name: "Renamed"))
+    if case .object(let untouchedObj) = untouched {
+      #expect(!untouchedObj.keys.contains("routing"))
+    }
+  }
+
+  @Test func botReassignParamsEncodesXorAndTruncatesRuleNote() {
+    let longNote = String(repeating: "a", count: 250)
+    let toBot = BotReassignParams(
+      requestId: "req-1",
+      handoffId: "ho-ignored",
+      target: .bot(botId: "bot-writer"),
+      rememberRule: true,
+      ruleNote: "  \(longNote)  "
+    )
+    let botJson = toBot.json
+    #expect(botJson["requestId"]?.stringValue == "req-1")
+    #expect(botJson["handoffId"] == nil)
+    #expect(botJson["target"]?["kind"]?.stringValue == "bot")
+    #expect(botJson["target"]?["botId"]?.stringValue == "bot-writer")
+    #expect(botJson["rememberRule"]?.boolValue == true)
+    #expect(botJson["ruleNote"]?.stringValue?.count == BotReassignParams.ruleNoteMaxChars)
+
+    let toSelf = BotReassignParams(
+      handoffId: "ho-2",
+      target: .selfWork(hostId: .some(nil), projectPath: .some("/tmp/repo")),
+      rememberRule: false
+    )
+    let selfJson = toSelf.json
+    #expect(selfJson["requestId"] == nil)
+    #expect(selfJson["handoffId"]?.stringValue == "ho-2")
+    #expect(selfJson["target"]?["kind"]?.stringValue == "self")
+    #expect(selfJson["target"]?["hostId"] == .null)
+    #expect(selfJson["target"]?["projectPath"]?.stringValue == "/tmp/repo")
+    #expect(selfJson["rememberRule"]?.boolValue == false)
+  }
+
+  @Test func decodesDeliverablesLenientlyAcrossThreadEntries() throws {
+    let rawEntry = #"""
+      {
+        "id": "e-deliv-1",
+        "kind": "bot_deliverables",
+        "botId": "bot-personal",
+        "requestId": "req-42",
+        "fromBotId": "bot-writer",
+        "fromBotName": "Writer",
+        "title": "Q4 Report",
+        "summary": "Ready to forward.",
+        "tookMs": 12400,
+        "deliverables": [
+          {
+            "kind": "artifact",
+            "artifactId": "art_1",
+            "version": 3,
+            "title": "Q4 Review.docx",
+            "artifactType": "document",
+            "hostId": "host-b",
+            "projectPath": "/work/reports"
+          },
+          {
+            "kind": "file",
+            "name": "budget.xlsx",
+            "relativePath": "out/budget.xlsx",
+            "bytes": 4096,
+            "mimeType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "hostId": null
+          },
+          { "kind": "future_kind", "foo": "bar" },
+          { "kind": "artifact" },
+          { "kind": "code_change", "requestId": "req-42" }
+        ],
+        "replySuggestion": {
+          "to": "Sales",
+          "text": "Here is the Q4 report."
+        }
+      }
+      """#
+    let obj = try #require(try JSONValue(parsing: Data(rawEntry.utf8)).objectValue)
+    let entry = ThreadEntry(json: obj)
+    guard case .botDeliverables(let card) = entry else {
+      Issue.record("expected .botDeliverables, got \(entry)")
+      return
+    }
+    #expect(card.id == "e-deliv-1")
+    #expect(card.requestId == "req-42")
+    #expect(card.fromBotName == "Writer")
+    #expect(card.deliverables.count == 3)
+    if case .artifact(let artId, let version, let title, let type, let hostId, let path) = card.deliverables[0] {
+      #expect(artId == "art_1")
+      #expect(version == 3)
+      #expect(title == "Q4 Review.docx")
+      #expect(type == .document)
+      #expect(type.artifactKind == .document)
+      #expect(hostId == "host-b")
+      #expect(path == "/work/reports")
+    } else {
+      Issue.record("expected artifact deliverable")
+    }
+    if case .file(let name, let relPath, let bytes, _, let hostId) = card.deliverables[1] {
+      #expect(name == "budget.xlsx")
+      #expect(relPath == "out/budget.xlsx")
+      #expect(bytes == 4096)
+      #expect(hostId == nil)
+    } else {
+      Issue.record("expected file deliverable")
+    }
+    if case .codeChange(let reqId) = card.deliverables[2] {
+      #expect(reqId == "req-42")
+    } else {
+      Issue.record("expected codeChange deliverable")
+    }
+    #expect(card.replySuggestion?.to == "Sales")
+    #expect(card.replySuggestion?.text == "Here is the Q4 report.")
+  }
+
+  @Test func decodesBotDeliveryWithDeliverablesOnlyAndBotReceiptRoutingFields() throws {
+    let deliveryJSON = #"""
+      {
+        "id": "e-d1",
+        "kind": "bot_delivery",
+        "requestId": "req-9",
+        "botId": "bot-personal",
+        "fromBotId": "bot-ops",
+        "fromBotName": "Ops",
+        "title": "Invoice summary",
+        "summary": "Done.",
+        "deliverables": [
+          { "kind": "file", "name": "summary.pdf", "relativePath": "summary.pdf", "bytes": 1024 }
+        ]
+      }
+      """#
+    let deliveryEntry = ThreadEntry(json: try #require(try JSONValue(parsing: Data(deliveryJSON.utf8)).objectValue))
+    guard case .botDelivery(let delivery) = deliveryEntry else {
+      Issue.record("expected .botDelivery, got \(deliveryEntry)")
+      return
+    }
+    #expect(delivery.delivery.empty == true)
+    #expect(delivery.deliverables?.count == 1)
+    #expect(delivery.fromBotName == "Ops")
+
+    let receiptJSON = #"""
+      {
+        "id": "e-r1",
+        "kind": "bot_receipt",
+        "jobs": [
+          {
+            "handoffId": "ho-7",
+            "title": "Fix login bug",
+            "hostName": "Mac Studio",
+            "place": "app",
+            "toBotId": "bot-dev",
+            "toBotName": "DevBot",
+            "routingReason": "Matched code specialty",
+            "status": "running",
+            "reassignedTo": {
+              "kind": "bot",
+              "botId": "bot-qa",
+              "botName": "QABot",
+              "handoffId": "ho-8",
+              "at": 1700000000
+            }
+          }
+        ]
+      }
+      """#
+    let receiptEntry = ThreadEntry(json: try #require(try JSONValue(parsing: Data(receiptJSON.utf8)).objectValue))
+    guard case .botReceipt(let receipt) = receiptEntry else {
+      Issue.record("expected .botReceipt, got \(receiptEntry)")
+      return
+    }
+    let job = try #require(receipt.jobs.first)
+    #expect(job.handoffId == "ho-7")
+    #expect(job.toBotId == "bot-dev")
+    #expect(job.toBotName == "DevBot")
+    #expect(job.routingReason == "Matched code specialty")
+    #expect(job.reassignedTo?.botId == "bot-qa")
+    #expect(job.reassignedTo?.botName == "QABot")
+  }
+
+  @Test func hostCacheAppliesBotPersonalChangedAndPersistsInDeviceCache() throws {
+    var cache = HostCache()
+    let botA = BotView(id: "bot-a", name: "Assistant", handle: "assistant")
+    let botB = BotView(id: "bot-b", name: "Coder", handle: "coder")
+    cache.load(bots: BotList(bots: [botA, botB], requests: [], personalBotId: "bot-a", routingMode: .auto))
+    #expect(cache.personalBotId == "bot-a")
+    #expect(cache.botRoutingMode == .auto)
+
+    let eventJson = try JSONValue(
+      parsing: Data(#"{"type":"bot.personalChanged","personalBotId":"bot-b","routingMode":"confirm"}"#.utf8))
+    let event = try HostEvent(json: eventJson)
+    cache.apply(event)
+    #expect(cache.personalBotId == "bot-b")
+    #expect(cache.botRoutingMode == .confirm)
+
+    // Roundtrip through CachedLists.
+    let saved = cache.cached(at: Date(timeIntervalSince1970: 1000))
+    let encoded = try JSONEncoder().encode(saved)
+    let decoded = try JSONDecoder().decode(CachedLists.self, from: encoded)
+    var restored = HostCache()
+    restored.load(decoded)
+    #expect(restored.personalBotId == "bot-b")
+    #expect(restored.botRoutingMode == .confirm)
+
+    // Removing the designated personal bot clears personalBotId.
+    restored.apply(.botRemoved(botId: "bot-b"))
+    #expect(restored.personalBotId == nil)
+  }
+
+  // MARK: - PersonalAgentHelpers
+
+  @Test func helpersPinPersonalFirstAndProtectDragReorder() {
+    let ids = ["h1/b", "h1/p", "h1/a", "h1/c"]
+    let personal: Set<String> = ["h1/p"]
+    let ordered = PersonalAgentHelpers.orderedFirst(ids, id: { $0 }, personalIds: personal)
+    #expect(ordered == ["h1/p", "h1/b", "h1/a", "h1/c"])
+
+    // Dragging the personal agent itself or dropping onto its slot is refused.
+    #expect(
+      PersonalAgentHelpers.moveKeepingPersonalFirst(
+        "h1/p", to: "h1/a", shownIds: ordered, personalIds: personal, saved: "") == nil)
+    #expect(
+      PersonalAgentHelpers.moveKeepingPersonalFirst(
+        "h1/c", to: "h1/p", shownIds: ordered, personalIds: personal, saved: "") == nil)
+
+    // Reordering non-personal Bots still works and never displaces h1/p.
+    let updated = PersonalAgentHelpers.moveKeepingPersonalFirst(
+      "h1/c", to: "h1/b", shownIds: ordered, personalIds: personal, saved: "")
+    #expect(updated == "h1/c\nh1/b\nh1/a")
+  }
+
+  @Test func reassignCandidatesRespectPrivacyAndExceptions() {
+    let assistant = BotView(id: "bot-me", name: "Me", handle: "me")
+    let open = BotView(id: "bot-open", name: "Open", handle: "open")
+    let noHandoff = BotView(
+      id: "bot-no-handoff", name: "NoHandoff", handle: "nh",
+      collab: BotCollab(acceptHandoffs: false))
+    let privateClosed = BotView(
+      id: "bot-priv", name: "Private", handle: "priv",
+      collab: BotCollab(isPrivate: true, exceptions: ["bot-other"]))
+    let privateAllowed = BotView(
+      id: "bot-priv-ok", name: "PrivateOK", handle: "privok",
+      collab: BotCollab(isPrivate: true, exceptions: ["bot-me"]))
+
+    let candidates = PersonalAgentHelpers.reassignCandidates(
+      from: [assistant, open, noHandoff, privateClosed, privateAllowed],
+      originatingBotId: "bot-me"
+    )
+    #expect(candidates.map(\.id) == ["bot-open", "bot-priv-ok"])
+  }
+
+  @Test func deliverableEntryIdPrefersDeliverableOverReceipt() {
+    let receipt = ThreadEntry.botReceipt(
+      BotReceiptEntry(
+        id: "e-receipt",
+        botId: "bot-1",
+        jobs: [BotReceiptJob(requestId: "req-1", title: "Work", targetHostName: "Mac", projectName: "app", status: .running)]
+      ))
+    let deliverable = ThreadEntry.botDeliverables(
+      BotDeliverablesEntry(id: "e-deliv", botId: "bot-1", requestId: "req-1", title: "Work"))
+
+    #expect(
+      PersonalAgentHelpers.deliverableEntryId(forRequestId: "req-1", in: [receipt]) == "e-receipt")
+    #expect(
+      PersonalAgentHelpers.deliverableEntryId(forRequestId: "req-1", in: [receipt, deliverable]) == "e-deliv")
+    #expect(
+      PersonalAgentHelpers.deliverableEntryId(forRequestId: "missing", in: [receipt, deliverable]) == nil)
+  }
+
+  @Test func localizesRevisionQuotesInEnglishAndChinese() async {
+    await withShownLanguage("en") {
+      #expect(PersonalAgentHelpers.artifactRevisionQuote(title: "Plan", version: 2) == "Please revise “Plan” (v2): ")
+      #expect(PersonalAgentHelpers.artifactRevisionQuote(title: "", version: nil) == "Please revise “this artifact”: ")
+      #expect(PersonalAgentHelpers.deliverableRevisionQuote(title: "Summary") == "Please revise “Summary”: ")
+    }
+    await withShownLanguage("zh-Hans") {
+      #expect(PersonalAgentHelpers.artifactRevisionQuote(title: "计划", version: 2) == "请帮我改一下「计划」（v2）：")
+      #expect(PersonalAgentHelpers.artifactRevisionQuote(title: "", version: nil) == "请帮我改一下「这份产物」：")
+      #expect(PersonalAgentHelpers.deliverableRevisionQuote(title: "总结") == "请帮我改一下「总结」：")
+    }
+  }
+
+  // MARK: - ShareChoices & PendingShare
+
+  @Test func shareChoicesOrdersPersonalBotFirstAndRetainsOfflineBots() throws {
+    let host1 = HostInfo(id: "h1", name: "Mac Studio", kind: .desktop, system: "macOS", version: "0.2.5")
+    let host2 = HostInfo(id: "h2", name: "MacBook", kind: .laptop, system: "macOS", version: "0.2.5")
+    let normalBot = ShareChoices.Bot(hostId: "h2", id: "b-code", name: "Coder", isPersonal: false, offline: false, hostName: "MacBook")
+    let personalOffline = ShareChoices.Bot(hostId: "h1", id: "b-me", name: "Yuyu", isPersonal: true, offline: true, hostName: "Mac Studio")
+
+    let choices = ShareChoices(
+      hosts: [
+        (info: host1, lists: (projects: [], sessions: [], agents: [], bots: [personalOffline]), offline: true),
+        (info: host2, lists: (projects: [], sessions: [], agents: [], bots: [normalBot]), offline: false),
+      ],
+      previous: nil
+    )
+
+    #expect(choices.hasBots)
+    #expect(choices.orderedBots.map(\.id) == ["b-me", "b-code"])
+
+    // `.online` filters offline hosts/sessions, yet keeps offline Bots with offline=true so the
+    // share sheet can offer queueing into the local offline outbox.
+    let online = choices.online
+    #expect(online.hosts.map(\.id) == ["h2"])
+    #expect(online.orderedBots.map(\.id) == ["b-me", "b-code"])
+    #expect(online.orderedBots.first?.offline == true)
+    #expect(online.orderedBots.last?.offline == false)
+
+    // Backward-compatible decoding of legacy ShareChoices without `bots`.
+    let legacyJSON = #"{"hosts":[],"sessions":[]}"#
+    let legacy = try JSONDecoder().decode(ShareChoices.self, from: Data(legacyJSON.utf8))
+    #expect(legacy.bots == nil)
+    #expect(legacy.hasBots == false)
+    #expect(legacy.orderedBots.isEmpty)
+  }
+
+  @Test func pendingShareSupportsBotDestinationActionsAndInPlaceUpdate() throws {
+    let dir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("yuyu-pending-share-test-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let store = PendingShareStore(folder: dir.appending(path: "Shares"))
+    let srcFile = dir.appending(path: "note.txt")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    try Data("hello".utf8).write(to: srcFile)
+
+    var share = PendingShare(
+      destination: .bot(hostId: "h1", botId: "b-me", botName: "Yuyu"),
+      text: "Check this",
+      files: [PendingShare.File(name: "note.txt", kind: .file)],
+      action: .sendNow,
+      queuedOffline: false
+    )
+    #expect(share.destination.hostId == "h1")
+    #expect(share.effectiveAction == .sendNow)
+    #expect(share.isQueuedOffline == false)
+
+    try store.add(share, copying: [srcFile])
+    let loaded = store.pending()
+    #expect(loaded.count == 1)
+    #expect(loaded[0].effectiveAction == .sendNow)
+
+    let peeked = store.fileURLs(for: loaded[0])
+    #expect(peeked.count == 1)
+    #expect(try Data(contentsOf: peeked[0]) == Data("hello".utf8))
+
+    share.queuedOffline = true
+    try store.update(share)
+    let updated = store.pending()
+    #expect(updated.first?.isQueuedOffline == true)
+
+    let takeDir = dir.appending(path: "Taken")
+    let moved = try store.take(updated[0], into: takeDir)
+    #expect(moved.count == 1)
+    #expect(try Data(contentsOf: moved[0]) == Data("hello".utf8))
+    #expect(store.pending().isEmpty)
+
+    // Legacy share JSON without `action` or `queuedOffline` defaults cleanly.
+    let legacyShare = PendingShare(destination: .session(hostId: "h1", sessionId: "s1"), text: "hi", files: [])
+    #expect(legacyShare.effectiveAction == .draft)
+    #expect(legacyShare.isQueuedOffline == false)
+  }
+
+  // MARK: - Completion Push Notifications & Redaction
+
+  @Test func completionPushCarriesBotDeliverableFieldsAndRespectsRedaction() async throws {
+    let hostId = "abcdefghijklmnopqrstuvwxyz"
+    let payload: JSONValue = [
+      "v": 1,
+      "host": .string(hostId),
+      "hostName": "Mac Studio",
+      "at": 1_700_000_000_000,
+      "tag": "turn:s1:req-9",
+      "kind": "turn-ended",
+      "sessionId": "s1",
+      "requestId": "req-9",
+      "botId": "bot-me",
+      "botName": "Yuyu",
+      "deliverableCount": 2,
+      "primaryDeliverable": [
+        "kind": "artifact",
+        "title": "Q4 Review.docx",
+        "artifactId": "art_99",
+      ],
+      "title": "Q4 Review ready",
+      "body": "Summary prepared with 2 deliverables.",
+    ]
+
+    let content = try #require(PushContent.unsealed(payload))
+    let notice = try #require(PushNotice(content))
+    #expect(notice.kind == .turnEnded)
+    #expect(notice.requestId == "req-9")
+    #expect(notice.botId == "bot-me")
+    #expect(notice.botName == "Yuyu")
+    #expect(notice.deliverableCount == 2)
+    #expect(notice.primaryDeliverable?.kind == .artifact)
+    #expect(notice.primaryDeliverable?.artifactId == "art_99")
+    #expect(notice.category == PushNotice.deliverableCategory)
+
+    // Roundtrip via userInfo.
+    let restored = try #require(PushNotice(userInfo: notice.userInfo))
+    #expect(restored == notice)
+
+    await withShownLanguage("en") {
+      let presentation = PushPresentation(content)
+      #expect(presentation?.title == "Q4 Review ready")
+      #expect(presentation?.subtitle == "Yuyu returned · 2 deliverables · Mac Studio")
+      #expect(presentation?.category == PushNotice.deliverableCategory)
+    }
+
+    await withShownLanguage("zh-Hans") {
+      let presentation = PushPresentation(content)
+      #expect(presentation?.subtitle == "Yuyu 交回了 · 2 份产物 · Mac Studio")
+    }
+
+    // Redacted lock screen (`title` / `body` omitted) must never leak botName or deliverable title.
+    let redactedPayload: JSONValue = [
+      "v": 1,
+      "host": .string(hostId),
+      "hostName": "Mac Studio",
+      "at": 1_700_000_000_000,
+      "tag": "turn:s1:req-9",
+      "kind": "turn-ended",
+      "sessionId": "s1",
+      "requestId": "req-9",
+      "botId": "bot-me",
+      "botName": "SecretBot",
+      "deliverableCount": 1,
+      "primaryDeliverable": [
+        "kind": "artifact",
+        "title": "Secret Plan.docx",
+        "artifactId": "art_99",
+      ],
+    ]
+    let redactedContent = try #require(PushContent.unsealed(redactedPayload))
+    let redactedNotice = try #require(PushNotice(redactedContent))
+    #expect(redactedNotice.botName == nil)
+    #expect(redactedNotice.deliverableCount == nil)
+    #expect(redactedNotice.primaryDeliverable == nil)
+    #expect(redactedNotice.category == PushNotice.sessionCategory)
+    await withShownLanguage("en") {
+      let presentation = PushPresentation(redactedContent)
+      #expect(presentation?.title == "Turn finished")
+      #expect(presentation?.subtitle == "Mac Studio")
+      #expect(presentation?.body == "A session finished its turn")
+      #expect(presentation?.title.contains("Secret") == false)
+      #expect(presentation?.subtitle.contains("Secret") == false)
+      #expect(presentation?.body.contains("Secret") == false)
+    }
+
+    // Explicit `redacted: true` flag must hide bot/deliverable details even if title/body are present.
+    let flagRedactedPayload: JSONValue = [
+      "v": 1,
+      "host": .string(hostId),
+      "hostName": "Mac Studio",
+      "at": 1_700_000_000_000,
+      "tag": "turn:s1:req-9",
+      "kind": "turn-ended",
+      "sessionId": "s1",
+      "requestId": "req-9",
+      "redacted": true,
+      "botId": "bot-me",
+      "botName": "SecretBot",
+      "deliverableCount": 2,
+      "primaryDeliverable": [
+        "kind": "artifact",
+        "title": "Secret Plan.docx",
+        "artifactId": "art_99",
+      ],
+      "title": "Secret Title",
+      "body": "Secret Body",
+    ]
+    let flagRedactedContent = try #require(PushContent.unsealed(flagRedactedPayload))
+    let flagRedactedNotice = try #require(PushNotice(flagRedactedContent))
+    #expect(flagRedactedNotice.botName == nil)
+    #expect(flagRedactedNotice.deliverableCount == nil)
+    #expect(flagRedactedNotice.primaryDeliverable == nil)
+    #expect(flagRedactedNotice.category == PushNotice.sessionCategory)
+    await withShownLanguage("en") {
+      let presentation = PushPresentation(flagRedactedContent)
+      #expect(presentation?.title == "Turn finished")
+      #expect(presentation?.subtitle == "Mac Studio")
+      #expect(presentation?.title.contains("Secret") == false)
+      #expect(presentation?.subtitle.contains("Secret") == false)
+    }
+
+    // Legacy `turn-ended` push without new fields falls back to standard session category.
+    let legacyPayload: JSONValue = [
+      "v": 1,
+      "host": .string(hostId),
+      "hostName": "Mac Studio",
+      "at": 1_700_000_000_000,
+      "tag": "turn:s1",
+      "kind": "turn-ended",
+      "sessionId": "s1",
+      "title": "Build fixed",
+      "body": "All tests pass.",
+    ]
+    let legacyContent = try #require(PushContent.unsealed(legacyPayload))
+    let legacyNotice = try #require(PushNotice(legacyContent))
+    #expect(legacyNotice.requestId == nil)
+    #expect(legacyNotice.botId == nil)
+    #expect(legacyNotice.category == PushNotice.sessionCategory)
+  }
+
+  @Test func shareChoicesPreservesBotsOnOfflineColdLaunchAndClearsOnLiveLegacyHost() {
+    let info = HostInfo(id: "h1", name: "Mac Studio", kind: .desktop, system: "macOS", version: "0.2.5")
+    let syncedBot = ShareChoices.Bot(hostId: "h1", id: "bot-yuyu", name: "Yuyu", isPersonal: true, offline: false)
+    let previous = ShareChoices(
+      hosts: [ShareChoices.Host(info: info, projects: [], agents: nil, offline: false)],
+      sessions: [],
+      bots: [syncedBot]
+    )
+
+    // Offline cold launch: lists are cached (`bots: nil` because live features haven't arrived).
+    let offlineColdLaunch = ShareChoices(
+      hosts: [(info: info, lists: (projects: [], sessions: [], agents: [], bots: nil), offline: true)],
+      previous: previous
+    )
+    #expect(offlineColdLaunch.orderedBots.count == 1)
+    #expect(offlineColdLaunch.orderedBots.first?.id == "bot-yuyu")
+    #expect(offlineColdLaunch.orderedBots.first?.offline == true)
+
+    // Connected legacy host without `personal-agent-v1` passes explicit empty `bots: []` -> clears Bots.
+    let liveLegacy = ShareChoices(
+      hosts: [(info: info, lists: (projects: [], sessions: [], agents: [], bots: []), offline: false)],
+      previous: previous
+    )
+    #expect(liveLegacy.hasBots == false)
+  }
+}

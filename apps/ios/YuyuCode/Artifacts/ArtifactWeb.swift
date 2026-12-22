@@ -211,6 +211,8 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
   let origin = UUID().uuidString.lowercased()
   private let client: HostClient
   let artifactId: String
+  let sourceHostId: String?
+  let sessionId: String?
   private var running: Set<ObjectIdentifier> = []
   private var tasks: [ObjectIdentifier: Task<Void, Never>] = [:]
   /// Lays its pages out this wide instead of at the screen's width, for Desktop view.
@@ -235,11 +237,16 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
   private static let thumbnailPath = "/\(ArtifactPaths.reserved)/thumbnail"
 
   /// Unique scope identifying this host cache and artifact, used to isolate decoded image caches.
-  var cacheScope: String { "\(ObjectIdentifier(client.artifactCache))/\(artifactId)" }
+  var cacheScope: String {
+    let hostPart = sourceHostId ?? ""
+    return "\(ObjectIdentifier(client.artifactCache))/\(hostPart)/\(artifactId)"
+  }
 
-  init(client: HostClient, artifactId: String) {
+  init(client: HostClient, artifactId: String, sourceHostId: String? = nil, sessionId: String? = nil) {
     self.client = client
     self.artifactId = artifactId
+    self.sourceHostId = sourceHostId
+    self.sessionId = sessionId
   }
 
   /// A version's entry page, or one page of a canvas: an older one's by its place on the entry,
@@ -260,18 +267,20 @@ final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
   }
 
   func remember(_ content: ArtifactContent) {
-    client.artifactCache.remember(content, for: artifactId)
+    if sourceHostId == nil && sessionId == nil {
+      client.artifactCache.remember(content, for: artifactId)
+    }
   }
 
   /// A version as the host lists it, served from the shared per-host cache when available.
   func content(_ version: Int) async throws -> ArtifactContent {
-    try await client.readArtifact(artifactId, version: version)
+    try await client.readArtifact(artifactId, version: version, hostId: sourceHostId, sessionId: sessionId)
   }
 
   /// A file of a version, served from the shared per-host memory/disk cache with in-flight
   /// coalescing across thumbnails, viewers, and frames.
   func file(_ version: Int, path: String) async throws -> Data {
-    try await client.artifactFile(artifactId, version: version, path: path)
+    try await client.artifactFile(artifactId, version: version, path: path, hostId: sourceHostId, sessionId: sessionId)
   }
 
   func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {

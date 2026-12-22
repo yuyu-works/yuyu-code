@@ -61,6 +61,10 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var publishedBotsById: [String: BotView] = [:]
   private(set) var botRequests: [BotRequest] = []
   private(set) var botChannels: [BotChannelView] = []
+  /// Designated Personal Agent Bot ID reported by this host (nil when unset or unsupported).
+  private(set) var personalBotId: String?
+  /// Routing mode for the Personal Agent (`auto` or `confirm`).
+  private(set) var botRoutingMode: BotRoutingMode = .auto
   /// 按 Bot ID 索引的外部会话待确认记忆提议缓存。
   private(set) var botMemoryProposals: [String: [BotMemoryProposal]] = [:]
   /// 跨机目标主机与托管项目快照缓存（来自 `bots.listTargets`）。
@@ -191,6 +195,20 @@ final class HostModel: Identifiable {
   /// Binary values cross the connection, so the composer can upload pictures and files.
   var carriesBytes: Bool { features.contains(ByteStreams.feature) }
 
+  /// True when the connected host advertises Phase 1 Personal Agent support (`personal-agent-v1`).
+  var supportsPersonalAgent: Bool { features.contains(personalAgentV1Feature) }
+
+  /// The host's designated Personal Agent Bot when supported and present.
+  var personalBot: BotView? {
+    guard supportsPersonalAgent, let id = personalBotId else { return nil }
+    return bot(id)
+  }
+
+  /// True when `botId` is this host's active Personal Agent and the host supports `personal-agent-v1`.
+  func isPersonalBot(_ botId: String) -> Bool {
+    supportsPersonalAgent && personalBotId == botId
+  }
+
   /// Where terminal requests go: the host's own channel.
   var terminalChannel: any HostChannel { client.channel }
 
@@ -279,6 +297,8 @@ final class HostModel: Identifiable {
     let nextBotRequests = cache.botRequests.values.sorted { $0.updatedAt > $1.updatedAt }
     if botRequests != nextBotRequests { botRequests = nextBotRequests }
     if botChannels != cache.botChannels { botChannels = cache.botChannels }
+    if personalBotId != cache.personalBotId { personalBotId = cache.personalBotId }
+    if botRoutingMode != cache.botRoutingMode { botRoutingMode = cache.botRoutingMode }
     if botMemoryProposals != cache.botMemoryProposals { botMemoryProposals = cache.botMemoryProposals }
     if projects != cache.projects {
       projects = cache.projects
@@ -1625,6 +1645,29 @@ final class HostModel: Identifiable {
     return updated
   }
 
+  /// Designates or clears this host's Personal Agent Bot and optionally updates its routing mode.
+  @discardableResult
+  func setPersonalBot(_ botId: String?, routingMode: BotRoutingMode? = nil) async throws -> BotPersonalState {
+    let result = try await client.setPersonalBot(botId, routingMode: routingMode)
+    cache.applyPersonalBotState(result)
+    saveLists()
+    return result
+  }
+
+  /// Reassigns a Bot work request or handoff to another Bot or to self.
+  @discardableResult
+  func reassignBotWork(_ params: BotReassignParams) async throws -> BotReassignResult {
+    let result = try await client.reassignBotWork(params)
+    if let request = result.request {
+      cache.apply(.botRequest(request))
+    }
+    if result.handoff != nil {
+      await refreshBots()
+    }
+    saveLists()
+    return result
+  }
+
   /// 列出 Bot 专属隔离工作域中的目录与文件。
   func botWorkspaceList(_ botId: String, path: String? = nil) async throws -> BotWorkspaceList {
     try await client.botWorkspaceList(botId, path: path)
@@ -1964,6 +2007,7 @@ final class HostModel: Identifiable {
         maybeBackfillDaemonAccount()
         resuming = false
         sessionModels.values.forEach { $0.sendHeld() }
+        app?.flushOfflineBotShares(for: id)
       }
     case .reach(let reach):
       self.reach = reach
@@ -2323,6 +2367,7 @@ final class HostModel: Identifiable {
       cachedAt = nil
       listsDropped = false
       saveLists()
+      app?.flushOfflineBotShares(for: id)
     } catch {
       guard !Task.isCancelled, connectionRecovery.reloadFailed(generation: generation) else {
         await screensBack

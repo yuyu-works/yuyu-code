@@ -30,6 +30,7 @@ struct BotChatView: View {
   let botId: String
   var chatId: String = "main"
   var draftQuote: String? = nil
+  var revealRequestId: String? = nil
 
   @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
@@ -70,15 +71,23 @@ struct BotChatView: View {
   @State private var showBotColumn = false
   @State private var showQuickDispatch = false
   @State private var didApplyQuote = false
+  @State private var didApplyReveal = false
   @State private var renameTarget: BotChat?
   @State private var renameDraft = ""
   @State private var deleteTarget: BotChat?
 
-  init(host: HostModel, botId: String, chatId: String = "main", draftQuote: String? = nil) {
+  init(
+    host: HostModel,
+    botId: String,
+    chatId: String = "main",
+    draftQuote: String? = nil,
+    revealRequestId: String? = nil
+  ) {
     self.host = host
     self.botId = botId
     self.chatId = chatId
     self.draftQuote = draftQuote
+    self.revealRequestId = revealRequestId
     _currentChatId = State(initialValue: chatId)
     let initialBot = host.bot(botId)
     let initialSeenPopulated = initialBot?.chat(id: chatId)?.sessionId?.isEmpty == false ? chatId : nil
@@ -279,6 +288,7 @@ struct BotChatView: View {
           }
           .onAppear {
             applyQuoteIfNeeded(sessionId: sessionId)
+            applyRevealIfNeeded(sessionId: sessionId)
           }
         } else {
           emptyChatView(bot)
@@ -392,6 +402,14 @@ struct BotChatView: View {
     }
     .onAppear {
       ensureFirstAttachments()
+      let sharedFiles = app.takePendingSharedBotFiles(hostId: host.id, botId: botId)
+      if !sharedFiles.isEmpty {
+        if let sid = resolvedSessionId {
+          host.session(sid).attachments.addShared(sharedFiles)
+        } else {
+          activeFirstAttachments?.addShared(sharedFiles)
+        }
+      }
       if let draftQuote, !didApplyQuote, resolvedSessionId == nil {
         firstDraft = draftQuote
         let endOffset = (draftQuote as NSString).length
@@ -414,6 +432,7 @@ struct BotChatView: View {
         if bot?.chat(id: currentChatId)?.sessionId?.isEmpty == false {
           seenPopulatedChatId = currentChatId
         }
+        applyRevealIfNeeded(sessionId: sid)
       }
     }
     .trackBotVisibility(host: host, botId: botId, chatSessionId: resolvedSessionId)
@@ -685,54 +704,81 @@ struct BotChatView: View {
     model.focusComposer = true
   }
 
+  private func applyRevealIfNeeded(sessionId: String) {
+    guard let revealRequestId, !revealRequestId.isEmpty, !didApplyReveal else { return }
+    didApplyReveal = true
+    host.session(sessionId).revealDeliverable(requestId: revealRequestId)
+  }
+
+  private var queuedOfflineSharesForBot: [PendingShare] {
+    app.pendingOfflineBotShares.filter { share in
+      guard case .bot(let destHostId, let destBotId, _) = share.destination else { return false }
+      return destHostId == host.id && destBotId == botId
+    }
+  }
+
   @ViewBuilder
   private func statusBannerOverlay(_ bot: BotView) -> some View {
-    if !host.state.isConnected {
-      HStack(spacing: 8) {
-        Image(icon: .wifiOff).font(Typography.icon(14)).foregroundStyle(Palette.warning)
-        Text("\(host.displayName) is offline · Read-only until reconnected")
+    VStack(spacing: 0) {
+      if !host.state.isConnected {
+        HStack(spacing: 8) {
+          Image(icon: .wifiOff).font(Typography.icon(14)).foregroundStyle(Palette.warning)
+          Text("\(host.displayName) is offline · Read-only until reconnected")
+            .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
+            .foregroundStyle(Palette.ink)
+            .lineLimit(1)
+          Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Palette.warningTint)
+        .overlay(alignment: .bottom) { Rectangle().fill(Palette.line).frame(height: 0.5) }
+      } else if bot.paused {
+        let callsCount = bot.pausedCalls?.count ?? 0
+        HStack(spacing: 8) {
+          Image(icon: .pause).font(Typography.icon(13, .semibold)).foregroundStyle(Palette.ink2)
+          Text(
+            callsCount > 0
+              ? String(localized: "Paused · \(callsCount) external calls turned away")
+              : String(localized: "Paused · Not dispatching new tasks")
+          )
           .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
-          .foregroundStyle(Palette.ink)
+          .foregroundStyle(Palette.ink2)
           .lineLimit(1)
-        Spacer(minLength: 0)
+          Spacer(minLength: 6)
+          if callsCount > 0 {
+            Button("View") { showPausedCalls = true }
+              .font(Typography.scaled(12, .semibold, relativeTo: .caption))
+              .foregroundStyle(Palette.ink2)
+              .buttonStyle(.plain)
+          }
+          Button("Resume") {
+            host.setBotPaused(bot.id, paused: false)
+          }
+          .font(Typography.scaled(12, .semibold, relativeTo: .caption))
+          .foregroundStyle(Palette.primaryInk)
+          .padding(.horizontal, 9)
+          .padding(.vertical, 4)
+          .background(Palette.primaryBg, in: Capsule())
+          .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Palette.subtle)
+        .overlay(alignment: .bottom) { Rectangle().fill(Palette.line).frame(height: 0.5) }
       }
-      .padding(.horizontal, 14)
-      .padding(.vertical, 8)
-      .background(Palette.warningTint)
-      .overlay(alignment: .bottom) { Rectangle().fill(Palette.line).frame(height: 0.5) }
-    } else if bot.paused {
-      let callsCount = bot.pausedCalls?.count ?? 0
-      HStack(spacing: 8) {
-        Image(icon: .pause).font(Typography.icon(13, .semibold)).foregroundStyle(Palette.ink2)
-        Text(
-          callsCount > 0
-            ? String(localized: "Paused · \(callsCount) external calls turned away")
-            : String(localized: "Paused · Not dispatching new tasks")
+
+      let queued = queuedOfflineSharesForBot
+      if !queued.isEmpty {
+        OfflineBotSharesBanner(
+          shares: queued,
+          host: host,
+          onRetry: { app.flushOfflineBotShares(for: host.id) },
+          onCancel: { app.cancelOfflineBotShare($0) }
         )
-        .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
-        .foregroundStyle(Palette.ink2)
-        .lineLimit(1)
-        Spacer(minLength: 6)
-        if callsCount > 0 {
-          Button("View") { showPausedCalls = true }
-            .font(Typography.scaled(12, .semibold, relativeTo: .caption))
-            .foregroundStyle(Palette.ink2)
-            .buttonStyle(.plain)
-        }
-        Button("Resume") {
-          host.setBotPaused(bot.id, paused: false)
-        }
-        .font(Typography.scaled(12, .semibold, relativeTo: .caption))
-        .foregroundStyle(Palette.primaryInk)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4)
-        .background(Palette.primaryBg, in: Capsule())
-        .buttonStyle(.plain)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
       }
-      .padding(.horizontal, 14)
-      .padding(.vertical, 8)
-      .background(Palette.subtle)
-      .overlay(alignment: .bottom) { Rectangle().fill(Palette.line).frame(height: 0.5) }
     }
   }
 
@@ -759,14 +805,25 @@ struct BotChatView: View {
 
   private func emptyChatView(_ bot: BotView) -> some View {
     let headerCtx = makeHeaderContext(bot: bot)
+    let isPersonal = host.isPersonalBot(bot.id)
+    let routableHelpers =
+      isPersonal ? PersonalAgentHelpers.reassignCandidates(from: host.bots, originatingBotId: bot.id) : []
     let channels = BotDisplay.activeChannels(for: bot, allChannels: host.botChannels)
     let suggestions: [(icon: ImageResource, text: String)] =
-      isDefaultChat
-      ? BotDisplay.starterSuggestions(for: bot, host: host, channels: channels)
-      : [
-        (icon: .taskDaily, text: String(localized: "Summarize open work across my projects")),
-        (icon: .note, text: String(localized: "Draft a weekly engineering recap")),
-      ]
+      if isPersonal {
+        [
+          (icon: .chat, text: String(localized: "Summarize a chat or screenshot", table: "Yuyu")),
+          (icon: .doc, text: String(localized: "Turn notes into a polished document", table: "Yuyu")),
+          (icon: .table, text: String(localized: "Organize a table or report", table: "Yuyu")),
+        ]
+      } else if isDefaultChat {
+        BotDisplay.starterSuggestions(for: bot, host: host, channels: channels)
+      } else {
+        [
+          (icon: .taskDaily, text: String(localized: "Summarize open work across my projects")),
+          (icon: .note, text: String(localized: "Draft a weekly engineering recap")),
+        ]
+      }
 
     return ScrollView {
       VStack(spacing: 0) {
@@ -785,18 +842,84 @@ struct BotChatView: View {
         )
         .shadow(color: .black.opacity(0.08), radius: 8, y: 3)
 
-        Text(verbatim: isSoleEmptyChat ? bot.name : String(localized: "New chat with \(bot.name)"))
-          .font(Typography.scaled(20, .semibold, relativeTo: .title3))
-          .foregroundStyle(Palette.ink)
-          .padding(.top, 14)
+        ViewThatFits(in: .horizontal) {
+          HStack(spacing: 6) {
+            Text(verbatim: isSoleEmptyChat ? bot.name : String(localized: "New chat with \(bot.name)"))
+              .font(Typography.scaled(20, .semibold, relativeTo: .title3))
+              .foregroundStyle(Palette.ink)
+              .lineLimit(1)
+            if isPersonal {
+              PersonalAgentBadgePill()
+            }
+          }
+          VStack(spacing: 6) {
+            Text(verbatim: isSoleEmptyChat ? bot.name : String(localized: "New chat with \(bot.name)"))
+              .font(Typography.scaled(20, .semibold, relativeTo: .title3))
+              .foregroundStyle(Palette.ink)
+              .multilineTextAlignment(.center)
+            if isPersonal {
+              PersonalAgentBadgePill()
+            }
+          }
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 14)
 
-        Text("Shares \(bot.name)’s memory, workspace and grants from a clean context.")
+        if isPersonal {
+          Text(
+            "Drop anything here — chats, screenshots, or files. I’ll hand it to the right helper or handle it myself.",
+            tableName: "Yuyu"
+          )
           .font(Typography.scaled(13.5, relativeTo: .footnote))
           .foregroundStyle(Palette.ink2)
           .multilineTextAlignment(.center)
           .lineSpacing(2)
-          .frame(maxWidth: 305)
+          .frame(maxWidth: 310)
           .padding(.top, 6)
+
+          if !routableHelpers.isEmpty {
+            VStack(spacing: 6) {
+              Text("Can hand off to", tableName: "Yuyu")
+                .font(Typography.scaled(11.5, .medium, relativeTo: .caption2))
+                .foregroundStyle(Palette.ink3)
+              ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                  ForEach(routableHelpers.prefix(6)) { helper in
+                    HStack(spacing: 5) {
+                      BotAvatarView(
+                        avatar: helper.avatar,
+                        size: 18,
+                        host: host,
+                        botId: helper.id,
+                        fallbackName: helper.name,
+                        ground: Palette.subtle,
+                        showStatusDot: false
+                      )
+                      Text(verbatim: helper.name)
+                        .font(Typography.scaled(12, .medium, relativeTo: .caption))
+                        .foregroundStyle(Palette.ink2)
+                        .lineLimit(1)
+                    }
+                    .padding(.leading, 4)
+                    .padding(.trailing, 9)
+                    .padding(.vertical, 4)
+                    .background(Palette.subtle, in: Capsule())
+                  }
+                }
+                .padding(.horizontal, 24)
+              }
+            }
+            .padding(.top, 12)
+          }
+        } else {
+          Text("Shares \(bot.name)’s memory, workspace and grants from a clean context.")
+            .font(Typography.scaled(13.5, relativeTo: .footnote))
+            .foregroundStyle(Palette.ink2)
+            .multilineTextAlignment(.center)
+            .lineSpacing(2)
+            .frame(maxWidth: 305)
+            .padding(.top, 6)
+        }
 
         VStack(spacing: 7) {
           ForEach(Array(suggestions.enumerated()), id: \.offset) { _, item in
@@ -1098,7 +1221,9 @@ struct BotChatView: View {
     let attachmentsReady = attachments?.isReady ?? true
     let canSend = (!trimmed.isEmpty || hasAttachments) && attachmentsReady && !sendingFirst && connected
     let placeholderText: LocalizedStringResource =
-      "Give \(bot.name) a job, or ask about its work…"
+      host.isPersonalBot(bot.id)
+      ? LocalizedStringResource("Drop anything to handle: chats, screenshots, or files", table: "Yuyu")
+      : "Give \(bot.name) a job, or ask about its work…"
     let agentId = firstAgentId(for: bot)
     let options = firstOptions(for: bot)
     let modeOption = options.first { $0.category == .mode }

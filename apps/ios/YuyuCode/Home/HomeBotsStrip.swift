@@ -68,6 +68,22 @@ struct HomeBotsStrip: View {
               onTogglePause: { item in
                 item.host.setBotPaused(item.bot.id, paused: !item.bot.paused)
               },
+              onTogglePersonal: { item in
+                let removing = item.isPersonal
+                Task {
+                  do {
+                    _ = try await item.host.setPersonalBot(removing ? nil : item.bot.id)
+                    app.toast = Toast(
+                      message: removing
+                        ? String(localized: "Assistant removed", table: "Yuyu")
+                        : String(localized: "\(item.bot.name) is now your Assistant", table: "Yuyu"),
+                      action: String(localized: "OK")
+                    ) {}
+                  } catch {
+                    item.host.actionError = item.host.words(for: error)
+                  }
+                }
+              },
               onOpenSettings: { item in
                 app.open(.botSettings(BotSettingsRoute(hostId: item.host.id, botId: item.bot.id, tab: .brain)))
               },
@@ -601,6 +617,17 @@ private struct HomeBotsStripTile: View {
       )
       .grayscale(bot.paused ? 1 : 0)
       .opacity(faded ? 0.5 : 1)
+      .overlay(alignment: .topLeading) {
+        if item.isPersonal {
+          Image(icon: .sparkles)
+            .font(Typography.icon(10, .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 18, height: 18)
+            .background(Palette.control, in: Circle())
+            .overlay(Circle().stroke(Palette.app, lineWidth: 1.5))
+            .offset(x: -4, y: -4)
+        }
+      }
       .overlay(alignment: .topTrailing) {
         topRightStatus(asks: asks, runs: runs, waitsOfflineHost: waitsOfflineHost)
       }
@@ -623,10 +650,15 @@ private struct HomeBotsStripTile: View {
     .frame(width: 68)
     .contentShape(Rectangle())
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(
-      showCornerOS ? Text(verbatim: "\(bot.name), \(host.displayName)") : Text(verbatim: bot.name)
-    )
+    .accessibilityLabel(Self.accessibilityLabelText(for: item, showCornerOS: showCornerOS))
     .accessibilityValue(Self.accessibilityStateText(for: item).map { Text(verbatim: $0) } ?? Text(verbatim: ""))
+  }
+
+  static func accessibilityLabelText(for item: HostBot, showCornerOS: Bool) -> String {
+    var parts = [item.bot.name]
+    if item.isPersonal { parts.append(String(localized: "Assistant", table: "Yuyu")) }
+    if showCornerOS { parts.append(item.host.displayName) }
+    return parts.joined(separator: ", ")
   }
 
   @ViewBuilder private func topRightStatus(asks: Bool, runs: Bool, waitsOfflineHost: Bool) -> some View {
@@ -744,6 +776,7 @@ private struct HomeBotsCollectionStrip: UIViewRepresentable {
   let onStartNewChat: (HostBot) -> Void
   let onOpenTasks: (HostBot) -> Void
   let onTogglePause: (HostBot) -> Void
+  let onTogglePersonal: (HostBot) -> Void
   let onOpenSettings: (HostBot) -> Void
   let onPersistOrder: (String) -> Void
 
@@ -811,6 +844,8 @@ private struct HomeBotsCollectionStrip: UIViewRepresentable {
       let hostConnected: Bool
       let hostOffline: Bool
       let waitingBotWorkCount: Int
+      let isPersonal: Bool
+      let supportsPersonalAgent: Bool
       let showCornerOS: Bool
       let themeGeneration: Int
       let localeIdentifier: String
@@ -942,6 +977,8 @@ private struct HomeBotsCollectionStrip: UIViewRepresentable {
           hostConnected: item.host.state.isConnected,
           hostOffline: item.host.isOffline,
           waitingBotWorkCount: item.host.waitingBotWorkCount(for: item.bot.id),
+          isPersonal: item.isPersonal,
+          supportsPersonalAgent: item.host.supportsPersonalAgent,
           showCornerOS: parent.several,
           themeGeneration: parent.themeGeneration,
           localeIdentifier: parent.localeIdentifier,
@@ -995,11 +1032,10 @@ private struct HomeBotsCollectionStrip: UIViewRepresentable {
     ) {
       cell.isAccessibilityElement = true
       cell.accessibilityTraits = [.button]
-      cell.accessibilityLabel =
-        parent.several ? "\(item.bot.name), \(item.host.displayName)" : item.bot.name
+      cell.accessibilityLabel = HomeBotsStripTile.accessibilityLabelText(for: item, showCornerOS: parent.several)
       cell.accessibilityValue = HomeBotsStripTile.accessibilityStateText(for: item)
 
-      guard totalCount > 1 else {
+      guard totalCount > 1, !item.isPersonal else {
         cell.accessibilityCustomActions = nil
         return
       }
@@ -1008,10 +1044,12 @@ private struct HomeBotsCollectionStrip: UIViewRepresentable {
       let leftDelta = isRTL ? 1 : -1
       let rightDelta = isRTL ? -1 : 1
       let botId = item.id
+      let personalIds = HomeBotOrder.personalIds(in: bots)
+      let currentIds = bots.map(\.id)
       var actions: [UIAccessibilityCustomAction] = []
 
       let leftTarget = index + leftDelta
-      if leftTarget >= 0 && leftTarget < totalCount {
+      if leftTarget >= 0 && leftTarget < totalCount && !personalIds.contains(currentIds[leftTarget]) {
         actions.append(
           UIAccessibilityCustomAction(name: String(localized: "Move left")) { [weak self] _ in
             self?.performAccessibilityShift(botId: botId, delta: leftDelta) ?? false
@@ -1020,7 +1058,7 @@ private struct HomeBotsCollectionStrip: UIViewRepresentable {
       }
 
       let rightTarget = index + rightDelta
-      if rightTarget >= 0 && rightTarget < totalCount {
+      if rightTarget >= 0 && rightTarget < totalCount && !personalIds.contains(currentIds[rightTarget]) {
         actions.append(
           UIAccessibilityCustomAction(name: String(localized: "Move right")) { [weak self] _ in
             self?.performAccessibilityShift(botId: botId, delta: rightDelta) ?? false
@@ -1050,7 +1088,8 @@ private struct HomeBotsCollectionStrip: UIViewRepresentable {
       let toIndex = fromIndex + delta
       guard currentIds.indices.contains(toIndex) else { return false }
 
-      guard let nextSaved = BotOrder.shift(botId, by: delta, shownIds: currentIds, saved: savedOrder) else {
+      let shownBots = currentIds.compactMap { botsById[$0] }
+      guard let nextSaved = HomeBotOrder.shift(botId, by: delta, shown: shownBots, saved: savedOrder) else {
         return false
       }
 
@@ -1231,7 +1270,23 @@ private struct HomeBotsCollectionStrip: UIViewRepresentable {
         guard let self else { return }
         self.parent.onOpenSettings(self.botsById[botId] ?? item)
       }
-      let manageSection = UIMenu(title: "", options: .displayInline, children: [pauseAction, settingsAction])
+      var manageChildren: [UIMenuElement] = []
+      if item.host.supportsPersonalAgent {
+        let isPersonal = item.isPersonal
+        let personalAction = UIAction(
+          title: isPersonal
+            ? String(localized: "Remove as assistant", table: "Yuyu")
+            : String(localized: "Set as assistant", table: "Yuyu"),
+          image: UIImage(resource: isPersonal ? .star : .starFill),
+          attributes: disabled
+        ) { [weak self] _ in
+          guard let self else { return }
+          self.parent.onTogglePersonal(self.botsById[botId] ?? item)
+        }
+        manageChildren.append(personalAction)
+      }
+      manageChildren.append(contentsOf: [pauseAction, settingsAction])
+      let manageSection = UIMenu(title: "", options: .displayInline, children: manageChildren)
 
       return UIMenu(title: "", children: [primarySection, manageSection])
     }
@@ -1244,7 +1299,8 @@ private struct HomeBotsCollectionStrip: UIViewRepresentable {
       at indexPath: IndexPath
     ) -> [UIDragItem] {
       guard bots.count > 1,
-        let botId = dataSource?.itemIdentifier(for: indexPath)
+        let botId = dataSource?.itemIdentifier(for: indexPath),
+        botsById[botId]?.isPersonal != true
       else { return [] }
 
       let provider = NSItemProvider()
@@ -1357,11 +1413,12 @@ private struct HomeBotsCollectionStrip: UIViewRepresentable {
         return
       }
 
+      let shownBots = currentIds.compactMap { botsById[$0] }
       guard
-        let nextSaved = BotOrder.move(
+        let nextSaved = HomeBotOrder.move(
           from: sourceIndex,
           to: destinationIndex,
-          shownIds: currentIds,
+          shown: shownBots,
           saved: savedOrder
         )
       else {

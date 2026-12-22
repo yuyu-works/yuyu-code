@@ -59,15 +59,88 @@ public struct ShareChoices: Codable, Hashable, Sendable {
     }
   }
 
+  /// A Bot destination offered in the iOS Share Extension when its host supports `personal-agent-v1`.
+  public struct Bot: Codable, Hashable, Sendable, Identifiable {
+    public var hostId: String
+    public var id: String
+    public var name: String
+    public var handle: String
+    public var description: String
+    public var avatar: BotAvatar
+    public var isPersonal: Bool
+    public var offline: Bool
+    public var hostName: String
+
+    /// Unique key across multiple paired hosts.
+    public var selectionKey: String { "\(hostId):\(id)" }
+
+    public init(
+      hostId: String,
+      id: String,
+      name: String,
+      handle: String = "",
+      description: String = "",
+      avatar: BotAvatar = .preset(preset: .fox, palette: .fox),
+      isPersonal: Bool = false,
+      offline: Bool = false,
+      hostName: String = ""
+    ) {
+      self.hostId = hostId
+      self.id = id
+      self.name = name
+      self.handle = handle
+      self.description = description
+      self.avatar = avatar
+      self.isPersonal = isPersonal
+      self.offline = offline
+      self.hostName = hostName
+    }
+
+    public init(hostId: String, hostName: String, bot: BotView, isPersonal: Bool, offline: Bool) {
+      self.init(
+        hostId: hostId,
+        id: bot.id,
+        name: bot.name,
+        handle: bot.handle,
+        description: bot.description,
+        avatar: bot.avatar,
+        isPersonal: isPersonal,
+        offline: offline,
+        hostName: hostName
+      )
+    }
+
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: CodingKeys.self)
+      hostId = try c.decode(String.self, forKey: .hostId)
+      id = try c.decode(String.self, forKey: .id)
+      name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+      handle = try c.decodeIfPresent(String.self, forKey: .handle) ?? ""
+      description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+      avatar = try c.decodeIfPresent(BotAvatar.self, forKey: .avatar) ?? .preset(preset: .fox, palette: .fox)
+      isPersonal = try c.decodeIfPresent(Bool.self, forKey: .isPersonal) ?? false
+      offline = try c.decodeIfPresent(Bool.self, forKey: .offline) ?? false
+      hostName = try c.decodeIfPresent(String.self, forKey: .hostName) ?? ""
+    }
+  }
+
   public var hosts: [Host]
   /// The latest updated first, at most `recent` of them.
   public var sessions: [Session]
+  /// Bots available as share targets on hosts advertising `personal-agent-v1`; nil when none or
+  /// in files written by older app versions.
+  public var bots: [Bot]?
 
   public static let recent = 10
 
-  public init(hosts: [Host], sessions: [Session]) {
+  public init(hosts: [Host], sessions: [Session], bots: [Bot]? = nil) {
     self.hosts = hosts
     self.sessions = Array(sessions.sorted { $0.updatedAt > $1.updatedAt }.prefix(Self.recent))
+    if let bots, !bots.isEmpty {
+      self.bots = Self.sortBots(bots)
+    } else {
+      self.bots = nil
+    }
   }
 
   /// The choices on `hosts`, in their order, each given with its lists, or with nil while they are
@@ -77,35 +150,102 @@ public struct ShareChoices: Codable, Hashable, Sendable {
     hosts: [(info: HostInfo, lists: (projects: [Project], sessions: [Session], agents: [Agent])?, offline: Bool)],
     previous: ShareChoices?
   ) {
+    self.init(
+      hosts: hosts.map {
+        (info: $0.info, lists: $0.lists.map { ($0.projects, $0.sessions, $0.agents, nil) }, offline: $0.offline)
+      },
+      previous: previous
+    )
+  }
+
+  /// Extended builder including per-host Personal Agent Bots. When `lists` is nil for a host (not
+  /// yet loaded since launch), or when `lists.bots` is nil (cached offline host whose live feature
+  /// flags have not been observed yet), any previously synced Bots for that host are retained with
+  /// updated `offline` status. An explicit empty `lists.bots` (`[]`) clears Bots for a connected
+  /// host that does not advertise `personal-agent-v1`.
+  public init(
+    hosts: [(
+      info: HostInfo,
+      lists: (projects: [Project], sessions: [Session], agents: [Agent], bots: [Bot]?)?,
+      offline: Bool
+    )],
+    previous: ShareChoices?
+  ) {
     var listed: [Host] = []
     var sessions: [Session] = []
+    var bots: [Bot] = []
     for (info, lists, offline) in hosts {
       if let lists {
         listed.append(Host(info: info, projects: lists.projects, agents: lists.agents, offline: offline))
         sessions += lists.sessions
+        if let hostBots = lists.bots {
+          bots += hostBots.map { bot in
+            var copy = bot
+            copy.offline = offline
+            if copy.hostName.isEmpty { copy.hostName = info.name }
+            return copy
+          }
+        } else {
+          bots += (previous?.bots ?? []).filter { $0.hostId == info.id }.map { bot in
+            var copy = bot
+            copy.offline = offline
+            copy.hostName = info.name
+            return copy
+          }
+        }
       } else {
         let kept = previous?.host(info.id)
         var host = Host(info: info, projects: [], agents: kept?.agents, offline: offline)
         host.projects = kept?.projects ?? []
         listed.append(host)
         sessions += previous?.sessions.filter { $0.hostId == info.id } ?? []
+        bots += (previous?.bots ?? []).filter { $0.hostId == info.id }.map { bot in
+          var copy = bot
+          copy.offline = offline
+          copy.hostName = info.name
+          return copy
+        }
       }
     }
-    self.init(hosts: listed, sessions: sessions)
+    self.init(hosts: listed, sessions: sessions, bots: bots.isEmpty ? nil : bots)
   }
 
   public func host(_ id: String) -> Host? { hosts.first { $0.id == id } }
 
-  /// The hosts a share can go to, and the recent sessions on them.
+  /// Bots ordered with the Personal Agent first, preserving relative order of the rest.
+  public var orderedBots: [Bot] {
+    Self.sortBots(bots ?? [])
+  }
+
+  /// True when at least one Bot destination is available.
+  public var hasBots: Bool { !(bots?.isEmpty ?? true) }
+
+  /// The hosts a share can go to, and the recent sessions on them. Bots stay available even when
+  /// their host is offline so the share extension can hand off into the local pending queue.
   public var online: ShareChoices {
     let reachable = hosts.filter { $0.offline != true }
     let ids = Set(reachable.map(\.id))
+    let hostOffline = Dictionary(uniqueKeysWithValues: hosts.map { ($0.id, $0.offline == true) })
     var choices = self
     choices.hosts = reachable
     choices.sessions = sessions.filter { ids.contains($0.hostId) }
+    if let existingBots = bots {
+      choices.bots = Self.sortBots(
+        existingBots.map { bot in
+          var updated = bot
+          if let isOffline = hostOffline[bot.hostId] { updated.offline = isOffline }
+          return updated
+        })
+    }
     return choices
   }
 
   /// The hosts left out because they are offline.
   public var offlineHosts: [Host] { hosts.filter { $0.offline == true } }
+
+  private static func sortBots(_ bots: [Bot]) -> [Bot] {
+    let personal = bots.filter(\.isPersonal)
+    let others = bots.filter { !$0.isPersonal }
+    return personal + others
+  }
 }

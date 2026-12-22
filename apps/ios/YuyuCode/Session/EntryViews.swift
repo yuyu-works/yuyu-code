@@ -9,7 +9,10 @@ struct ConversationItemView: View, Equatable {
   @Environment(AppModel.self) private var app
 
   static func == (lhs: Self, rhs: Self) -> Bool {
-    lhs.item == rhs.item && lhs.model === rhs.model && lhs.latest == rhs.latest
+    lhs.item == rhs.item
+      && lhs.model === rhs.model
+      && lhs.latest == rhs.latest
+      && lhs.model.host.supportsPersonalAgent == rhs.model.host.supportsPersonalAgent
   }
 
   private func botPrompt(_ entry: UserEntry) -> BotOpeningPrompt? {
@@ -27,7 +30,13 @@ struct ConversationItemView: View, Equatable {
       } else if let event = entry.kettuEvent {
         YuyuEventLine(entry: entry, event: event, model: model)
       } else if let handoff = entry.from?.handoff {
-        HandoffResultCard(handoff: handoff, entry: entry, model: model)
+        if model.host.supportsPersonalAgent,
+          (handoff.deliverables?.isEmpty == false || handoff.replySuggestion != nil)
+        {
+          BotDeliverableCard(handoff: handoff, entryId: entry.id, model: model)
+        } else {
+          HandoffResultCard(handoff: handoff, entry: entry, model: model)
+        }
       } else if model.origin == .subagent {
         SubagentInstructions(entry: entry, model: model)
       } else if let from = entry.from, let ended = from.ended {
@@ -89,7 +98,11 @@ struct ConversationItemView: View, Equatable {
     case .botDispatch(let entry):
       BotDispatchCard(entry: entry, model: model)
     case .botHandoff(let entry):
-      BotHandoffRow(entry: entry, model: model)
+      if model.host.supportsPersonalAgent && (entry.fromBot == true || model.session?.bot != nil) {
+        BotRoutingReceiptCard(handoff: entry, model: model)
+      } else {
+        BotHandoffRow(entry: entry, model: model)
+      }
     case .botChange(let entry):
       if entry.outcome == nil {
         BotChangeCard(entry: entry, model: model)
@@ -117,13 +130,34 @@ struct ConversationItemView: View, Equatable {
         BotChannelReplyLine(entry: entry)
       }
     case .botReceipt(let entry):
-      BotReceiptCard(entry: entry, model: model)
+      if model.host.supportsPersonalAgent {
+        BotRoutingReceiptCard(entry: entry, model: model)
+      } else {
+        BotReceiptCard(entry: entry, model: model)
+      }
     case .botNotice(let entry):
       BotNoticeCard(entry: entry, model: model)
     case .botEvent(let entry):
       BotEventLine(entry: entry)
     case .botDelivery(let entry):
-      BotDeliveryCard(entry: entry, model: model)
+      if model.host.supportsPersonalAgent, entry.deliverables?.isEmpty == false {
+        if entry.delivery.empty {
+          BotDeliverableCard(delivery: entry, model: model)
+        } else {
+          VStack(alignment: .leading, spacing: 8) {
+            BotDeliveryCard(entry: entry, model: model)
+            BotDeliverableCard(delivery: entry, model: model)
+          }
+        }
+      } else {
+        BotDeliveryCard(entry: entry, model: model)
+      }
+    case .botDeliverables(let entry):
+      if model.host.supportsPersonalAgent {
+        BotDeliverableCard(entry: entry, model: model)
+      } else {
+        UnsupportedCard(computer: model.host.displayName)
+      }
     case .routineChange(let entry):
       if entry.outcome == nil {
         RoutineChangeCard(entry: entry, model: model)

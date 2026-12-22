@@ -43,6 +43,7 @@ enum ConversationItem: Identifiable, Equatable {
   case botNotice(BotNoticeEntry)
   case botEvent(BotEventEntry)
   case botDelivery(BotDeliveryEntry)
+  case botDeliverables(BotDeliverablesEntry)
   /// An agent's card that creates, updates, deletes, or runs a routine, then its line.
   case routineChange(RoutineChangeEntry)
   /// 普通会话的托管 SSH 访问申请、命令执行审批与主机指纹阻断卡片。
@@ -115,6 +116,7 @@ enum ConversationItem: Identifiable, Equatable {
     case .botNotice(let e): e.id
     case .botEvent(let e): e.id
     case .botDelivery(let e): e.id
+    case .botDeliverables(let e): e.id
     case .routineChange(let e): e.id
     case .sshAccess(let e): e.id
     case .sshExec(let e): e.id
@@ -235,6 +237,7 @@ enum ConversationItem: Identifiable, Equatable {
       case .botNotice(let e): items.append(.botNotice(e))
       case .botEvent(let e): items.append(.botEvent(e))
       case .botDelivery(let e): items.append(.botDelivery(e))
+      case .botDeliverables(let e): items.append(.botDeliverables(e))
       case .routineChange(let e): items.append(.routineChange(e))
       case .sshAccess(let e): items.append(.sshAccess(e))
       case .sshExec(let e): items.append(.sshExec(e))
