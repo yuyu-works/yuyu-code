@@ -4546,6 +4546,57 @@
           }
         }
       }
+    },
+    "When enabled, scheduled runs for this Bot can edit files and run commands without asking. Requests that require your approval still wait for you.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When enabled, scheduled runs for this Bot can edit files and run commands without asking. Requests that require your approval still wait for you."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开后，这个 Bot 定时运行时不再询问就能改文件、跑命令。需要你本人确认的请求仍会等待你审批。"
+          }
+        }
+      }
+    },
+    "The routine was modified. Please confirm again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The routine was modified. Please confirm again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "任务已被修改，请重新确认"
+          }
+        }
+      }
+    },
+    "Computer offline, status unknown.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Computer offline, status unknown."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑离线，状态未知"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
