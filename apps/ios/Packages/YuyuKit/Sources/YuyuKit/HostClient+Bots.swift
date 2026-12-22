@@ -141,6 +141,20 @@ extension HostClient {
     return try await call("bots.setPersonal", .object(params))
   }
 
+  /// Puts the host's Bots in the user's order and returns the one it keeps now (`bots.setOrder`),
+  /// nil on a host from before it kept one. `ifUnset` hands over the order this device kept
+  /// itself, which never replaces one the host has.
+  public func setBotOrder(_ botIds: [String], ifUnset: Bool = false) async throws -> [String]? {
+    struct Answer: Decodable { var order: [String] }
+    var params: JSONObject = ["order": .array(botIds.map(JSONValue.string))]
+    if ifUnset { params["ifUnset"] = true }
+    do {
+      return try await call("bots.setOrder", .object(params), as: Answer.self).order
+    } catch let error as HostRequestError where error.isMethodUnavailable {
+      return nil
+    }
+  }
+
   /// Reassigns a Bot work request or handoff to another Bot or to self, optionally remembering the rule (`bots.reassign`).
   public func reassignBotWork(_ params: BotReassignParams) async throws -> BotReassignResult {
     try await call("bots.reassign", params.json)

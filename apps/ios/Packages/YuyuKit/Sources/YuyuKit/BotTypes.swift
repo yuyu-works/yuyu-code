@@ -2266,6 +2266,8 @@ public struct BotList: Codable, Hashable, Sendable {
   public var personalBotId: String?
   /// Routing mode for the Personal Agent (`auto` or `confirm`); nil on older hosts.
   public var routingMode: BotRoutingMode?
+  /// The user's order of these Bots by ID, empty until they set one; nil on older hosts.
+  public var order: [String]?
 
   public var effectiveRoutingMode: BotRoutingMode { routingMode ?? .auto }
 
@@ -2273,13 +2275,14 @@ public struct BotList: Codable, Hashable, Sendable {
 
   public init(
     bots: [BotView], requests: [BotRequest], channels: [BotChannelView] = [],
-    personalBotId: String? = nil, routingMode: BotRoutingMode? = nil
+    personalBotId: String? = nil, routingMode: BotRoutingMode? = nil, order: [String]? = nil
   ) {
     self.bots = bots
     self.requests = requests
     self.channels = channels
     self.personalBotId = personalBotId
     self.routingMode = routingMode
+    self.order = order
   }
 
   public init(from decoder: any Decoder) throws {
@@ -2289,6 +2292,7 @@ public struct BotList: Codable, Hashable, Sendable {
     channels = try c.decodeIfPresent([BotChannelView].self, forKey: .channels) ?? []
     personalBotId = try c.decodeIfPresent(String.self, forKey: .personalBotId)
     routingMode = try? c.decodeIfPresent(BotRoutingMode.self, forKey: .routingMode)
+    order = try? c.decodeIfPresent([String].self, forKey: .order)
   }
 }
 

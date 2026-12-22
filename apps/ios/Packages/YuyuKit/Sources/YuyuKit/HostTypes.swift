@@ -947,6 +947,8 @@ public enum HostEvent: Sendable {
   case botChannelsChanged([BotChannelView])
   /// The host's designated Personal Agent or routing mode changed (`bot.personalChanged`).
   case botPersonalChanged(personalBotId: String?, routingMode: BotRoutingMode)
+  /// The user's order of the host's Bots changed (`bot.orderChanged`).
+  case botOrderChanged([String])
   /// 本机目标电脑元数据（如显示名称）变更。
   case botTargetsChanged
   /// A target computer reconnected with pending Bot dispatches.
@@ -990,6 +992,7 @@ public enum HostEvent: Sendable {
       let personalBotId = json["personalBotId"]?.stringValue
       let routingMode = json["routingMode"]?.stringValue.flatMap(BotRoutingMode.init(rawValue:)) ?? .auto
       self = .botPersonalChanged(personalBotId: personalBotId, routingMode: routingMode)
+    case "bot.orderChanged": self = .botOrderChanged(try (json["order"] ?? .null).decode())
     case "bot.targetsChanged": self = .botTargetsChanged
     case "bot.hostOnline":
       let botIds: [String] = (try? (json["botIds"] ?? .array([])).decode()) ?? []
