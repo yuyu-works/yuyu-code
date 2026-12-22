@@ -462,13 +462,13 @@ describe('PluginJobRunner', () => {
   )
 
   it('starts its workers without the environment the app was started with', async () => {
+    const { dir, runner, row } = await setupRunner()
     vi.stubEnv('SystemRoot', 'C:\\Windows')
     vi.stubEnv('TEMP', 'C:\\Temp')
     vi.stubEnv('NODE_EXTRA_CA_CERTS', '/etc/ssl/company.pem')
     vi.stubEnv('NODE_TLS_REJECT_UNAUTHORIZED', '0')
     vi.stubEnv('OTHER_API_KEY', 'sk-other')
     const fork = vi.mocked(utilityProcess.fork).mockClear()
-    const { dir, runner, row } = await setupRunner()
     const sending = runner.execute(drawing(row, dir))
     await vi.waitFor(() => expect(fakeChildren).toHaveLength(1))
     fakeChildren[0]!.emit('exit', 0)
