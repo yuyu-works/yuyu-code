@@ -22,10 +22,10 @@ import {
 type Device = Keys & { kind: number; account: string; revoked: boolean; added: number }
 /**
  * One stay in a team or project: whoever leaves and comes back begins a new one. `since` is the
- * team's sequence number it rests on and `epoch` the first key it gets. `added` counts in the chain
- * itself: the commit that began the stay.
+ * team's sequence number it rests on and `epoch` the first key it gets. `added` and `roleSeq` count
+ * in the chain itself: the commits that began the stay and that gave it its role.
  */
-type Member = { role: number; since: number; epoch: number; added: number }
+type Member = { role: number; since: number; epoch: number; added: number; roleSeq: number }
 export type Publication = {
   type: number
   id: Uint8Array
@@ -65,7 +65,8 @@ export function initial(scope: Scope, mode: 1 | 2): State {
 }
 /** A membership once the next commit gives it a role. Without one before, a new stay begins. */
 export function withRole(s: State, before: Member | undefined, role: number, since: number) {
-  return { since, epoch: s.epoch + 1, added: s.head ? s.head[0] + 1 : 0, ...before, role }
+  const seq = s.head ? s.head[0] + 1 : 0
+  return { since, epoch: s.epoch + 1, added: seq, ...before, role, roleSeq: seq }
 }
 export function active(s: State, t: State, id: string) {
   const m = s.members.get(id),

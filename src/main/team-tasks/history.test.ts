@@ -194,14 +194,29 @@ describe('the signed steps of a task', () => {
     expect(chain.lost()).toEqual([assign])
     await own.leaveProject('cat')
     expect(chain.lost()).toEqual([create, assign])
-    // Coming back does not bring back the right to what was signed before.
+    // Neither coming back nor leading again brings back the right to what was signed before.
     await own.setRole('cat', 'member')
+    await own.setRole('ben', 'lead')
     expect(chain.lost()).toEqual([create, assign])
     const { digest } = chain.history!.content
     chain.add('lead', reconfirm, { assignee: chain.account('ann'), contentDigest: digest })
     expect(chain.lost()).toEqual([])
     await own.revokeDevice('ann')
     expect(chain.lost()).toEqual([])
+  })
+
+  it('takes new words from who made the task, and from others only while they lead', async () => {
+    const own = await TaskWorld.create('ann', 'ben')
+    await own.setRole('ann', 'lead')
+    await own.setRole('ben', 'lead')
+    const chain = new Chain(own)
+    chain.add('ann', create, chain.content(1)).add('ann', updateContent, chain.content(2))
+    await own.setRole('ann', 'member')
+    expect(chain.lost()).toEqual([])
+    chain.add('ben', updateContent, chain.content(3))
+    expect(chain.lost()).toEqual([])
+    await own.setRole('ben', 'member')
+    expect(chain.lost()).toEqual([updateContent])
   })
 })
 

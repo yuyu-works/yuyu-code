@@ -297,10 +297,12 @@ export function receiveTaskEvent(
 }
 
 /**
- * Whether whoever took a verified step could still take it with the newest states of both chains. It
- * has to be the same stay in the team and the project as at the heads the step names.
+ * Whether whoever took a verified step has kept the right to it ever since the heads it names, up to
+ * the newest states of both chains: the device, the same stay in the team and the project and, for
+ * what only a lead may do, the same time as lead. `creator` is the account that made the task: it
+ * writes the content without leading.
  */
-export function taskAuthorStillValid(state: State, team: State, event: TaskEvent) {
+export function taskAuthorStillValid(state: State, team: State, event: TaskEvent, creator: string) {
   if (
     !state.project ||
     state.recovering ||
@@ -315,9 +317,11 @@ export function taskAuthorStillValid(state: State, team: State, event: TaskEvent
   if (!d || d.revoked || d.kind > (desktopOnly(event.action) ? 1 : 2) || d.added > teamSeq)
     return false
   if (!active(state, team, d.account)) return false
-  const { role, added } = state.members.get(d.account)!
+  const { role, added, roleSeq } = state.members.get(d.account)!
   if (team.members.get(d.account)!.since > teamSeq || added > seq) return false
-  return !leadOnly(event) || role === 1
+  const asLead =
+    leadOnly(event) || (event.action === TaskAction.updateContent && d.account !== creator)
+  return !asLead || (role === 1 && roleSeq <= seq)
 }
 
 function parseTaskHeader(raw: Uint8Array) {

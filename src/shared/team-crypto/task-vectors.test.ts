@@ -60,7 +60,7 @@ function load(file: string, checksum: string) {
   })
   return JSON.parse(source.toString('utf8')) as Vector[]
 }
-const tasks = load('tasks.json', '863adb12b8f30957f2d3f6ab08df269139cbce9c7e733ca438a4e5912213166f')
+const tasks = load('tasks.json', 'a25ff1692a8038dfe9ddcfa6862533495292d9d8b0aea36a7098815281f51392')
 const attempts = load(
   'attempts.json',
   'e4a7ce0e9029e46ae8e4675bfe82317e728ea57b812eedab9b74426bfe6c606f',
@@ -219,6 +219,7 @@ const eventOf = (name: string) =>
 const created = eventOf('task_event_create_member_ok')
 const assigned = eventOf('task_event_assign_lead_ok')
 const delivered = eventOf('task_event_deliver_desktop_ok')
+const maker = team.devices.get(hex(created.author))!.account
 
 /** The rows that carry no bytes of their own, or only a part, and what they are made of. */
 const objects: Record<string, () => { event: TaskEvent; sealed: Sealed }> = {
@@ -325,7 +326,7 @@ function run({ name, kind, input: i, output: o = {} }: Vector) {
       if (o.hash) expect(hex(taskEventHash(record.body))).toBe(o.hash)
       if (o.account) expect(author.account).toBe(o.account)
       if (o.kind) expect(author.kind).toBe(Number(o.kind))
-      if (o.valid) expect(String(taskAuthorStillValid(state, team, event))).toBe(o.valid)
+      if (o.valid) expect(String(taskAuthorStillValid(state, team, event, maker))).toBe(o.valid)
       break
     }
     case 'taskEventFormat':
@@ -335,7 +336,7 @@ function run({ name, kind, input: i, output: o = {} }: Vector) {
       const { state, newestTeam } = continued(i)
       const newest = i.case === 'after_demote' ? demoted : state
       const event = parseTaskEvent(read('event'))
-      check(taskAuthorStillValid(newest, newestTeam, event), 'commit_forbidden')
+      check(taskAuthorStillValid(newest, newestTeam, event, i.creator ?? maker), 'commit_forbidden')
       break
     }
     case 'taskReceipt': {

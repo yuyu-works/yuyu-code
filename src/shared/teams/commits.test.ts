@@ -401,7 +401,7 @@ describe('team v5.1 commit builders', () => {
     const extraMembers = new Map(projState.members)
     for (let i = 0; i < 64; i++) {
       const departedHex = Buffer.from(uuidToBytes(generateUuidV4())).toString('hex')
-      extraMembers.set(departedHex, { role: 1, since: 1, epoch: 1, added: 1 })
+      extraMembers.set(departedHex, { role: 1, since: 1, epoch: 1, added: 1, roleSeq: 1 })
     }
     projState = { ...projState, members: extraMembers }
     teamState = (

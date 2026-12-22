@@ -227,7 +227,7 @@ export function lostSources(history: TaskHistory, team: State, project: State): 
   ])
   return [...sources]
     .filter((step) => step !== undefined)
-    .filter((step) => !taskAuthorStillValid(project, team, step.event))
+    .filter((step) => !taskAuthorStillValid(project, team, step.event, history.creator))
     .sort((a, b) => a.head[0] - b.head[0])
 }
 
