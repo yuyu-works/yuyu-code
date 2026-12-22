@@ -177,4 +177,47 @@ class PersonalBotOrderingAndPendingShareTest {
         assertTrue(store.snapshot().isEmpty())
         assertTrue(failFile in discarded)
     }
+
+    @Test
+    fun `prunes pending shares and discards files on account change, bot removal, missing bot sync, and host removal`() = runTest {
+        val discarded = mutableListOf<SharedFile>()
+        val store = PendingBotShareStore(MemoryStorage())
+        val dispatcher = PendingBotShareDispatcher(
+            store = store,
+            isHostOnline = { false },
+            deliver = { PendingBotShareDeliveryResult.RetryWhenOnline() },
+            discardFiles = { discarded += it },
+            nowMs = { 10_000L },
+        )
+
+        val fileA1 = SharedFile("/files/a1.png", "a1.png", "image/png")
+        val fileA2 = SharedFile("/files/a2.png", "a2.png", "image/png")
+        val fileB1 = SharedFile("/files/b1.png", "b1.png", "image/png")
+        val fileH2 = SharedFile("/files/h2.png", "h2.png", "image/png")
+
+        dispatcher.submit("h1", "Mac", "bot-1", "Bot 1", "one", listOf(fileA1), accountId = "acct-a")
+        dispatcher.submit("h1", "Mac", "bot-2", "Bot 2", "two", listOf(fileA2), accountId = "acct-a")
+        dispatcher.submit("h1", "Mac", "bot-3", "Bot 3", "three", listOf(fileB1), accountId = "acct-b")
+        dispatcher.submit("h2", "Studio", "bot-9", "Bot 9", "four", listOf(fileH2), accountId = "acct-a")
+
+        // Deleting or migrating a single Bot prunes only its items and discards its files.
+        dispatcher.removeBot("h1", "bot-1")
+        assertEquals(listOf(fileA1), discarded)
+        assertEquals(3, store.snapshot().size)
+
+        // Syncing Bot list prunes items whose Bot no longer exists on that host.
+        dispatcher.pruneMissingBots("h1", validBotIds = setOf("bot-3"))
+        assertTrue(fileA2 in discarded)
+        assertEquals(listOf("bot-3", "bot-9"), store.snapshot().map { it.botId })
+
+        // Switching to acct-b clears all items belonging to acct-a across hosts.
+        dispatcher.pruneForAccountChange(activeAccountId = "acct-b")
+        assertTrue(fileH2 in discarded)
+        assertEquals(listOf("bot-3"), store.snapshot().map { it.botId })
+
+        // Signing out (activeAccountId = null) clears remaining items and files.
+        dispatcher.pruneForAccountChange(activeAccountId = null)
+        assertTrue(fileB1 in discarded)
+        assertTrue(store.snapshot().isEmpty())
+    }
 }

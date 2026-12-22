@@ -974,6 +974,9 @@ class HostModel(
     private var hasLiveTasks = false
     @Volatile
     private var hasLiveAgents = false
+    @Volatile
+    var hasSyncedBotList: Boolean = false
+        private set
     private var lastListsSyncAtMs = 0L
     /** 最近一次收到远端全量刷新或列表类实时事件的时间戳（毫秒），独立于前台全量刷新保鲜窗口。 */
     private var lastLiveSignalAtMs = 0L
@@ -1701,6 +1704,7 @@ class HostModel(
                     hasLiveLists = false
                     hasLiveTasks = false
                     hasLiveAgents = false
+                    hasSyncedBotList = false
                     lastListsSyncAtMs = 0L
                     lastLiveSignalAtMs = 0L
                     stayedOnlineSinceSync = false
@@ -1724,6 +1728,7 @@ class HostModel(
                     clearPendingDeleteDrafts()
                     stopSavingDrafts()
                     drafts?.remove(id)
+                    app?.onHostForgotten(id)
                     runCatching { app?.syncWidgetsAndLiveNotifications() }
                 }
             }
@@ -1874,6 +1879,7 @@ class HostModel(
                 }
                 if (parsed is HostEventMessage.BotRemoved) {
                     evictCachedBotAvatar(parsed.botId)
+                    app?.onHostBotRemoved(id, parsed.botId)
                 }
                 if (parsed is HostEventMessage.TaskChanged) {
                     app?.requests?.onTaskChanged(id, parsed.task)
@@ -2402,6 +2408,8 @@ class HostModel(
                     }
                 }
                 botSnapshotReconcile = previousBots to hostCache.bots.toMap()
+                hasSyncedBotList = true
+                app?.onHostBotsSynced(id, hostCache.bots.keys.toSet())
                 anyCoreApplied = true
                 anyDataApplied = true
             }
@@ -3954,6 +3962,7 @@ class HostModel(
             client.deleteBot(botId, keepSessions = keepSessions)
             evictCachedBotAvatar(botId)
             hostCache.apply(HostEventMessage.BotRemoved(botId))
+            app?.onHostBotRemoved(id, botId)
             publishCache()
             persistLists()
             scheduleRefresh()
@@ -4208,6 +4217,8 @@ class HostModel(
             }
         }
         val currentBots = hostCache.bots.toMap()
+        hasSyncedBotList = true
+        app?.onHostBotsSynced(id, currentBots.keys.toSet())
         publishCache()
         reconcileBotListAvatars(previousBots, currentBots)
         persistLists()
@@ -4274,6 +4285,7 @@ class HostModel(
         client.moveBotHome(botId, hostId)
         evictCachedBotAvatar(botId)
         hostCache.apply(HostEventMessage.BotRemoved(botId))
+        app?.onHostBotRemoved(id, botId)
         publishCache()
         persistLists()
     }

@@ -919,11 +919,15 @@ class AppModel(val context: Context) {
             pairingRequests.onHostDropped(id)
             clearLiveUpdateStateForHost(id)
             taskScreenState.clearInMemoryForHost(id)
+            pendingBotShareDispatcher.removeHost(id)
+            clearStagedBotDraftsForHost(id)
             hostModels.remove(id)?.stop()
             BotAvatarRegistry.evictHost(id)
         }
         if (clearBotAvatars) {
             BotAvatarRegistry.clear()
+            pendingBotShareDispatcher.pruneForAccountChange(currentAccountId)
+            clearAllStagedBotDrafts()
         }
 
         // Freshly paired channels are already installed by pairComputer.
@@ -1895,11 +1899,32 @@ class AppModel(val context: Context) {
         }
     }
 
+    private fun currentSignedInAccountId(): String? =
+        (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id
+
     /** Drains locally queued shares addressed to Bots on [host] as soon as it reconnects. */
     fun onHostConnectedForPendingShares(host: HostModel) {
         scope.launch {
             pendingBotShareDispatcher.flushHost(host.id)
         }
+    }
+
+    /** Clears pending shares and staged drafts when a host forgets this device. */
+    fun onHostForgotten(hostId: String) {
+        pendingBotShareDispatcher.removeHost(hostId)
+        clearStagedBotDraftsForHost(hostId)
+    }
+
+    /** Clears pending shares and staged drafts targeting a deleted or migrated Bot. */
+    fun onHostBotRemoved(hostId: String, botId: String) {
+        pendingBotShareDispatcher.removeBot(hostId, botId)
+        clearStagedBotDraftsForBot(hostId, botId)
+    }
+
+    /** Prunes pending shares and staged drafts for Bots no longer present after a full Bot sync. */
+    fun onHostBotsSynced(hostId: String, validBotIds: Set<String>) {
+        pendingBotShareDispatcher.pruneMissingBots(hostId, validBotIds)
+        clearStagedBotDraftsMissingBots(hostId, validBotIds)
     }
 
     /**
@@ -1925,6 +1950,7 @@ class AppModel(val context: Context) {
             botName = botName,
             text = text,
             sharedFiles = persistentFiles,
+            accountId = currentSignedInAccountId(),
         )
     }
 
@@ -1973,11 +1999,61 @@ class AppModel(val context: Context) {
         return synchronized(stagedBotDraftLock) { stagedBotDrafts.remove(key) }
     }
 
+    private fun discardStagedDraftFiles(draftsToDiscard: List<StagedBotDraft>) {
+        val files = draftsToDiscard.flatMap { it.sharedFiles }
+        if (files.isEmpty()) return
+        scope.launch(Dispatchers.IO) {
+            files.forEach { it.discard(context) }
+        }
+    }
+
+    private fun clearStagedBotDraftsForHost(hostId: String) {
+        val prefix = "$hostId/"
+        val removed = synchronized(stagedBotDraftLock) {
+            val keys = stagedBotDrafts.keys.filter { it.startsWith(prefix) }
+            keys.mapNotNull { stagedBotDrafts.remove(it) }
+        }
+        discardStagedDraftFiles(removed)
+    }
+
+    private fun clearStagedBotDraftsForBot(hostId: String, botId: String) {
+        val removed = synchronized(stagedBotDraftLock) {
+            listOfNotNull(stagedBotDrafts.remove("$hostId/$botId"))
+        }
+        discardStagedDraftFiles(removed)
+    }
+
+    private fun clearStagedBotDraftsMissingBots(hostId: String, validBotIds: Set<String>) {
+        val prefix = "$hostId/"
+        val removed = synchronized(stagedBotDraftLock) {
+            val keys = stagedBotDrafts.keys.filter { key ->
+                key.startsWith(prefix) && key.removePrefix(prefix) !in validBotIds
+            }
+            keys.mapNotNull { stagedBotDrafts.remove(it) }
+        }
+        discardStagedDraftFiles(removed)
+    }
+
+    private fun clearAllStagedBotDrafts() {
+        val removed = synchronized(stagedBotDraftLock) {
+            stagedBotDrafts.values.toList().also { stagedBotDrafts.clear() }
+        }
+        discardStagedDraftFiles(removed)
+    }
+
     private suspend fun deliverPendingBotShare(item: PendingBotShare): PendingBotShareDeliveryResult {
+        val activeAccountId = currentSignedInAccountId()
+        if (item.accountId != null && item.accountId != activeAccountId) {
+            return PendingBotShareDeliveryResult.PermanentFailure(YuyuStrings.t("Computer is no longer paired"))
+        }
         val host = hostById(item.hostId)
             ?: return PendingBotShareDeliveryResult.PermanentFailure(YuyuStrings.t("Computer is no longer paired"))
         if (!host.isOnline) {
             return PendingBotShareDeliveryResult.RetryWhenOnline()
+        }
+        if (host.hasSyncedBotList && host.state.value.bot(item.botId) == null) {
+            onHostBotRemoved(item.hostId, item.botId)
+            return PendingBotShareDeliveryResult.PermanentFailure(YuyuStrings.t("Bot not found"))
         }
         return try {
             val uploaded = mutableListOf<com.anzhiyu.yuyucode.kit.model.Attachment>()
@@ -2721,6 +2797,7 @@ class AppModel(val context: Context) {
         requests.removeHost(hostId)
         agentInbox.removeHost(hostId)
         pendingBotShareDispatcher.removeHost(hostId)
+        clearStagedBotDraftsForHost(hostId)
         clearLiveUpdateStateForHost(hostId)
         hostModels.remove(hostId)?.let {
             it.stopSavingDrafts()

@@ -29,6 +29,7 @@ enum class PendingBotShareState {
 @Serializable
 data class PendingBotShare(
     val id: String = UUID.randomUUID().toString(),
+    val accountId: String? = null,
     val hostId: String,
     val hostName: String,
     val botId: String,
@@ -150,6 +151,49 @@ class PendingBotShareStore(
         }
     }
 
+    fun pruneForBot(hostId: String, botId: String): List<PendingBotShare> {
+        synchronized(lock) {
+            val removed = _items.value.filter { it.hostId == hostId && it.botId == botId }
+            if (removed.isEmpty()) return emptyList()
+            val next = _items.value.filterNot { it.hostId == hostId && it.botId == botId }
+            storage.write(next)
+            _items.value = next
+            return removed
+        }
+    }
+
+    fun pruneMissingBots(hostId: String, validBotIds: Set<String>): List<PendingBotShare> {
+        synchronized(lock) {
+            val removed = _items.value.filter { it.hostId == hostId && it.botId !in validBotIds }
+            if (removed.isEmpty()) return emptyList()
+            val next = _items.value.filterNot { it.hostId == hostId && it.botId !in validBotIds }
+            storage.write(next)
+            _items.value = next
+            return removed
+        }
+    }
+
+    /**
+     * Removes queued shares that do not belong to [activeAccountId] after sign-out or account switch.
+     * When [activeAccountId] is null (signed out), clears all previously queued shares so nothing
+     * leaks into a subsequent session or account.
+     */
+    fun pruneForAccountChange(activeAccountId: String?): List<PendingBotShare> {
+        synchronized(lock) {
+            val removed = if (activeAccountId == null) {
+                _items.value
+            } else {
+                _items.value.filter { it.accountId != activeAccountId }
+            }
+            if (removed.isEmpty()) return emptyList()
+            val removedIds = removed.mapTo(HashSet()) { it.id }
+            val next = _items.value.filterNot { it.id in removedIds }
+            storage.write(next)
+            _items.value = next
+            return removed
+        }
+    }
+
     private fun updateItem(id: String, transform: (PendingBotShare) -> PendingBotShare): PendingBotShare? {
         synchronized(lock) {
             var updated: PendingBotShare? = null
@@ -226,8 +270,10 @@ class PendingBotShareDispatcher(
         botName: String,
         text: String,
         sharedFiles: List<SharedFile>,
+        accountId: String? = null,
     ): SubmitBotShareOutcome {
         val item = PendingBotShare(
+            accountId = accountId,
             hostId = hostId,
             hostName = hostName,
             botId = botId,
@@ -299,6 +345,24 @@ class PendingBotShareDispatcher(
     /** Removes all pending shares for a deleted computer and cleans up cached files. */
     fun removeHost(hostId: String) {
         val removed = store.pruneForHost(hostId)
+        removed.forEach { discardFiles(it.sharedFiles) }
+    }
+
+    /** Removes all pending shares targeting a deleted or migrated Bot and cleans up cached files. */
+    fun removeBot(hostId: String, botId: String) {
+        val removed = store.pruneForBot(hostId, botId)
+        removed.forEach { discardFiles(it.sharedFiles) }
+    }
+
+    /** Prunes pending shares targeting Bots that no longer exist on [hostId] after list sync. */
+    fun pruneMissingBots(hostId: String, validBotIds: Set<String>) {
+        val removed = store.pruneMissingBots(hostId, validBotIds)
+        removed.forEach { discardFiles(it.sharedFiles) }
+    }
+
+    /** Clears pending shares that do not match [activeAccountId] on sign-out or account switch. */
+    fun pruneForAccountChange(activeAccountId: String?) {
+        val removed = store.pruneForAccountChange(activeAccountId)
         removed.forEach { discardFiles(it.sharedFiles) }
     }
 
