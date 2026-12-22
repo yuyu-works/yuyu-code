@@ -10,6 +10,7 @@ import {
   type MineListing,
   type PublishDraftEdits,
 } from '@shared/market-publish'
+import * as features from '@shared/yuyu/features'
 import { applyLanguage } from '@renderer/lib/i18n'
 import type { HostRequest } from '@renderer/lib/host'
 import { endPublishFlow, openPublishReview } from '@renderer/features/marketplace/publish-flow'
@@ -17,12 +18,6 @@ import { PublishReviewPage } from '@renderer/features/marketplace/publish-review
 import { HostScopeContext, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { publishedStore } from '@renderer/stores/market-published'
 import { seedStores, settle } from './fixtures'
-
-// yuyu: these are for a service that keeps a listing's text in each language, which ours does not.
-vi.mock(import('@shared/yuyu/features'), async (original) => ({
-  ...(await original()),
-  LISTING_TEXT: true,
-}))
 
 const FOLDER = '/Users/me/skills/pr-description'
 const LISTING = 'abcdefghij'
@@ -190,6 +185,8 @@ const lastUnsaved = () =>
 const pause = () => act(() => new Promise((resolve) => setTimeout(resolve, 800)))
 
 beforeEach(() => {
+  // yuyu: for a service that keeps a listing's text in each language, which ours does not.
+  vi.spyOn(features, 'LISTING_TEXT', 'get').mockReturnValue(true)
   answers = { 'market.saveDraftEdits': () => null }
   requests = []
   applyLanguage('en')
@@ -199,6 +196,7 @@ afterEach(() => {
   cleanup()
   if (flow) endPublishFlow(flow)
   flow = null
+  vi.restoreAllMocks()
 })
 
 describe('a README draft an agent wrote', () => {

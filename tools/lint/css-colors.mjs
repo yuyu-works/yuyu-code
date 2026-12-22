@@ -13,9 +13,13 @@ const COLOR_TOKENS_FILE = 'src/shared/themes.ts'
 const VALUE_TOKENS_FILE = 'src/shared/theme-tokens.ts'
 // Brand marks intentionally stay outside themes and may keep literal colors in tokens.css.
 const BRAND_PROPERTIES = new Set(['app-mark', 'app-mark-tile', 'kettu-tile'])
-// yuyu: the paints of our own Bot characters (`bot-figure-*`) are the same in every theme too.
+// yuyu: the paints of our own Bot characters (`bot-figure-*`) are the same in every theme too, and the
+// letter New session's pet brings (`letter-*`) is a picture that a theme leaves alone.
 const isBrandProperty = (/** @type {string} */ name) =>
-  name.startsWith('brand-') || name.startsWith('bot-figure-') || BRAND_PROPERTIES.has(name)
+  name.startsWith('brand-') ||
+  name.startsWith('bot-figure-') ||
+  name.startsWith('letter-') ||
+  BRAND_PROPERTIES.has(name)
 
 /**
  * Loads the set of documented theme color and value token names (without leading `--`) so
