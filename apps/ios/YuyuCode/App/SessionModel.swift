@@ -12,16 +12,9 @@ final class SessionModel {
   private(set) var thread: ThreadState?
   /// The thread's entries in order and its rows, by turn: a batch makes again only the rows of the
   /// turns it changed.
-  @ObservationIgnored private var turns = ThreadTurns<ConversationItem, TurnFacts>(
-    starts: { entry in
-      // A card's answer draws no message, so it starts no turn of rows.
-      if case .user(let user) = entry { user.approval != true } else { false }
-    },
-    make: { entries, runState in
-      let items = ConversationItem.build(entries, runState: runState)
-      return (items, TurnFacts(entries))
-    },
-    facts: { TurnFacts($0) })
+  @ObservationIgnored private var turns = SessionModel.turns(hidesHandOuts: false)
+  /// Whether the rows leave out the calls that hand a job out, as in the Personal Agent's chats.
+  @ObservationIgnored private var hidesHandOuts = false
   /// What the screen compares of the entries from one change to the next.
   private(set) var mark = EntriesMark()
   /// The thread's requests waiting for the user, oldest first, without the workflow cards.
@@ -427,15 +420,35 @@ final class SessionModel {
     case entries(Set<String>)
   }
 
+  private static func turns(hidesHandOuts: Bool) -> ThreadTurns<ConversationItem, TurnFacts> {
+    ThreadTurns(
+      starts: { entry in
+        // A card's answer draws no message, so it starts no turn of rows.
+        if case .user(let user) = entry { user.approval != true } else { false }
+      },
+      make: { entries, runState in
+        let items = ConversationItem.build(entries, runState: runState, hidesHandOuts: hidesHandOuts)
+        return (items, TurnFacts(entries))
+      },
+      facts: { TurnFacts($0) })
+  }
+
   /// Reads again what a change of the thread touched: the rows of the turns it changed, and what is
   /// worked out of the entries and the session, each set only when it changed.
   private func threadChanged(_ change: ThreadChange) {
     if let thread { toolTimes.observe(thread) } else { toolTimes = ToolTimes() }
+    // The rows are made again as a whole when the chat turns out to be the Personal Agent's.
+    let hides = thread.map { $0.session.origin == .botMain && host.isPersonalBot($0.session.bot?.botId ?? "") } ?? false
+    let remade = hides != hidesHandOuts
+    if remade {
+      hidesHandOuts = hides
+      turns = Self.turns(hidesHandOuts: hides)
+    }
     let interval = Signposts.session.beginInterval("Build rows", id: Signposts.session.makeSignpostID())
     let lastRunState = thread?.session.turnRunState ?? .idle
     let changed =
       switch (change, thread) {
-      case (.entries(let ids), let thread?):
+      case (.entries(let ids), let thread?) where !remade:
         (!ids.isEmpty || lastRunState != turns.lastTurnRunState)
           && turns.update(thread, changed: ids, lastTurnRunState: lastRunState)
       case (.saved, let thread?): readSaved(thread, lastTurnRunState: lastRunState)

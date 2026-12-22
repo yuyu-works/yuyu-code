@@ -2,25 +2,21 @@
 //
 // Security invariants:
 // - Never mutates the user's main working tree or runs Git hooks/filters/submodules.
+// - Never runs a program from the chosen folder, which on Windows a bare `git` would look in first.
 // - Never auto-binds by directory name; always compares canonical remote URL (and optional
 //   immutable repository ID) against the project's signed type-2 repository locator.
 // - Explicitly distinguishes same-name forks and disallowed Git hosts.
 
-import { execFile } from 'node:child_process'
-import { readdir, realpath, stat } from 'node:fs/promises'
-import { join } from 'node:path'
-import { promisify } from 'node:util'
+import { realpath, stat } from 'node:fs/promises'
 import {
   compareGitRemoteToLocator,
   normalizeGitRemoteUrl,
   type DecryptedRepoLocator,
   type LocalRepoBindingRecord,
-  type LocalRepoCandidate,
 } from '@shared/teams'
+import { createExec, type Exec } from '../../agent-host/git/exec'
 
-const execFileAsync = promisify(execFile)
 const GIT_INSPECT_TIMEOUT_MS = 8_000
-const MAX_SCAN_ENTRIES = 64
 
 function cleanGitEnv(): NodeJS.ProcessEnv {
   return {
@@ -32,22 +28,15 @@ function cleanGitEnv(): NodeJS.ProcessEnv {
   }
 }
 
-async function runReadOnlyGit(cwd: string, args: string[]): Promise<string | null> {
-  try {
-    const { stdout } = await execFileAsync(
-      'git',
-      ['-c', 'core.hooksPath=/dev/null', '-c', 'protocol.file.allow=never', ...args],
-      {
-        cwd,
-        env: cleanGitEnv(),
-        timeout: GIT_INSPECT_TIMEOUT_MS,
-        maxBuffer: 512 * 1024,
-      },
-    )
-    return stdout.trim()
-  } catch {
-    return null
-  }
+const git = createExec(cleanGitEnv)
+
+async function runGit(exec: Exec, cwd: string, args: string[]): Promise<string | null> {
+  const { code, stdout } = await exec(
+    'git',
+    ['-c', 'core.hooksPath=/dev/null', '-c', 'protocol.file.allow=never', ...args],
+    { cwd, timeoutMs: GIT_INSPECT_TIMEOUT_MS, maxBuffer: 512 * 1024 },
+  )
+  return code === 0 ? stdout.trim() : null
 }
 
 interface ParsedRemote {
@@ -78,6 +67,8 @@ export interface InspectLocalRepoOptions {
   allowedGitHosts?: readonly string[] | null
   baselineCommit?: string | null
   localImmutableRepoId?: string | null
+  /** Replaces what runs git, for tests. */
+  exec?: Exec
 }
 
 /**
@@ -90,6 +81,8 @@ export async function inspectLocalFolderForRepo(
   options?: InspectLocalRepoOptions,
 ): Promise<Omit<LocalRepoBindingRecord, 'projectId'>> {
   const checkedAt = Date.now()
+  const runReadOnlyGit = (cwd: string, args: string[]) =>
+    runGit(options?.exec ?? git.exec, cwd, args)
   let canonicalPath: string
   try {
     const info = await stat(folderPath)
@@ -252,72 +245,4 @@ export async function inspectLocalFolderForRepo(
     status: 'bound',
     checkedAt,
   }
-}
-
-/**
- * Read-only scan of immediate subdirectories under `searchRoots` to suggest local folders
- * matching or forking the project's repository. Never binds automatically.
- */
-export async function scanCandidateFoldersForRepo(
-  searchRoots: readonly string[],
-  locator: DecryptedRepoLocator,
-  options?: InspectLocalRepoOptions,
-): Promise<LocalRepoCandidate[]> {
-  const seenRoots = new Set<string>()
-  const candidateDirs: string[] = []
-
-  for (const root of searchRoots) {
-    if (candidateDirs.length >= MAX_SCAN_ENTRIES) break
-    try {
-      const entries = await readdir(root, { withFileTypes: true })
-      for (const entry of entries) {
-        if (candidateDirs.length >= MAX_SCAN_ENTRIES) break
-        if (!entry.isDirectory() || entry.name.startsWith('.')) continue
-        candidateDirs.push(join(root, entry.name))
-      }
-    } catch {
-      // Skip unreadable directories quietly.
-    }
-  }
-
-  const results: LocalRepoCandidate[] = []
-  for (const dir of candidateDirs) {
-    const inspected = await inspectLocalFolderForRepo(dir, locator, options)
-    if (seenRoots.has(inspected.localPath)) continue
-    seenRoots.add(inspected.localPath)
-    if (!inspected.detectedRemoteUrl) continue
-
-    const mappedStatus: LocalRepoCandidate['status'] =
-      inspected.status === 'bound'
-        ? 'match'
-        : inspected.status === 'fork-mismatch'
-          ? 'fork'
-          : inspected.status === 'host-disallowed'
-            ? 'host-disallowed'
-            : inspected.status === 'needs-sync'
-              ? 'needs-sync'
-              : 'mismatch'
-
-    if (mappedStatus === 'mismatch') continue
-    results.push({
-      localPath: inspected.localPath,
-      remoteName: inspected.remoteName,
-      remoteUrl: inspected.detectedRemoteUrl,
-      branch: inspected.detectedBranch,
-      status: mappedStatus,
-      detail: inspected.statusDetail,
-    })
-  }
-
-  // Exact matches first, then needs-sync, then forks.
-  const order: Record<LocalRepoCandidate['status'], number> = {
-    match: 0,
-    'needs-sync': 1,
-    fork: 2,
-    'host-disallowed': 3,
-    mismatch: 4,
-    'no-remote': 5,
-  }
-  results.sort((a, b) => order[a.status] - order[b.status])
-  return results
 }

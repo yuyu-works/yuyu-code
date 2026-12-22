@@ -670,7 +670,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
             removeOrSuspendMember: (params) => teams.removeOrSuspendMember(params),
             togglePostRemovalExternalItem: (teamId, memberAccountId, itemId) =>
               teams.togglePostRemovalExternalItem(teamId, memberAccountId, itemId),
-            revokeDevice: (teamId, deviceId) => teams.revokeDevice(teamId, deviceId),
+            revokeDevice: (teamId, deviceId, last) => teams.revokeDevice(teamId, deviceId, last),
             rotateScopeKeys: (teamId, projectId) => teams.rotateScopeKeys(teamId, projectId),
             recoverTeamWithCode: (params) => teams.recoverTeamWithCode(params),
             rotateTeamRecoveryCode: (params) => teams.rotateTeamRecoveryCode(params),
@@ -688,8 +688,6 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
             registerProjectRepo: (input) => teams.registerProjectRepo(input),
             inspectLocalRepoFolder: (teamId, projectId, folderPath) =>
               teams.inspectLocalRepoFolder(teamId, projectId, folderPath),
-            scanLocalRepoCandidates: (teamId, projectId, searchRoots) =>
-              teams.scanLocalRepoCandidates(teamId, projectId, searchRoots),
             bindLocalRepoFolder: (teamId, projectId, folderPath) =>
               teams.bindLocalRepoFolder(teamId, projectId, folderPath),
             unbindLocalRepoFolder: (teamId, projectId) =>

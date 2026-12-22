@@ -246,6 +246,17 @@ describe('WebTeamManager', () => {
     expect(await mgr.revokeDevice(teamId, deviceId)).toEqual({ ok: false, code })
   })
 
+  it('revokes the last device of an account only once the user has said so', async () => {
+    const mgr = makeWebManager(async (_url, init) => {
+      const said = new Headers(init?.headers).get('yuyu-confirm')
+      return said === 'last_device'
+        ? new Response('{}')
+        : new Response(JSON.stringify({ error: 'last_device' }), { status: 409 })
+    })
+    expect(await mgr.revokeDevice(teamId, deviceId)).toEqual({ ok: false, code: 'last_device' })
+    expect((await mgr.revokeDevice(teamId, deviceId, true)).ok).toBe(true)
+  })
+
   describe('while an answer does not come', () => {
     const answers: Record<string, unknown> = {
       '/teams': { teams: [{ id: teamId, name: 'Pay Team', role: 'owner' }] },

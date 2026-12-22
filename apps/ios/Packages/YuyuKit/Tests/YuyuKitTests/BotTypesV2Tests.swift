@@ -411,6 +411,18 @@ struct BotTypesV2Tests {
     let target3 = BotWorkApprovalTarget.resolve(bot: bot, request: archivedFallbackReq)
     #expect(target3.chatSessionId == "s-main")
     #expect(target3.chatId == "main")
+
+    // 4. A job the assistant handed out is asked for in the assistant's chat, not in its own Bot's.
+    let assistant = BotView(
+      id: "bot-pa", name: "My Assistant", handle: "assistant",
+      chats: [BotChat(id: "c-asks", kind: .user, sessionId: "s-asks")])
+    var handedOut = escalatedReq
+    handedOut.escalatedSessionId = "s-asks"
+    let target4 = BotWorkApprovalTarget.resolve(bot: bot, request: handedOut, bots: [bot, assistant])
+    #expect(target4.botId == "bot-pa")
+    #expect(target4.chatSessionId == "s-asks")
+    #expect(target4.chatId == "c-asks")
+    #expect(target1.botId == "bot-1")
   }
 
   // MARK: - Bot Parity (Attachments, chatLevel, Webhook Auth, MCP Grants, Project Promotion, bot_work)

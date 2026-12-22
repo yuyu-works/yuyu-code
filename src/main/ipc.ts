@@ -1928,16 +1928,6 @@ export function registerIpcHandlers({
       absolutePath(folderPath),
     ),
   )
-  handle('teams:repo-scan', 3, (_, teamId, projectId, searchRoots) => {
-    if (!Array.isArray(searchRoots) || searchRoots.length > 32) {
-      throw new TypeError('searchRoots must be an array of at most 32 paths')
-    }
-    return requireTeams().scanLocalRepoCandidates(
-      parseUuidField(teamId, 'teamId'),
-      parseUuidField(projectId, 'projectId'),
-      searchRoots.map((root) => absolutePath(root)),
-    )
-  })
   handle('teams:repo-bind', 3, (_, rawTeamId, rawProjectId, rawFolderPath) => {
     const projectId = parseUuidField(rawProjectId, 'projectId')
     const folderPath = absolutePath(rawFolderPath)

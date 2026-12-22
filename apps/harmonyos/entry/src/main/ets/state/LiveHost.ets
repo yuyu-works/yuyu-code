@@ -4,7 +4,7 @@ import {
   CancelSignal, currentCryptoPrimitives, DaemonClientInfo, decodeBase64Url, DelegatedDaemon,
   EffectiveRelayPolicy, FrameTransport, HostConnection, hostHasPersonalAgentFeature, HostLink,
   HarmonyChannelCompression, HarmonyTransportDialer, HostRelay, HostRelayRoutePreference, HostSignal,
-  LiveHostCallbacks, LiveHostOptions, P2pPunchError, PairedHost, parseHostRelayRoutePreference, parsePairingLink,
+  keepDeviceLocalState, LiveHostCallbacks, LiveHostOptions, P2pPunchError, PairedHost, parseHostRelayRoutePreference, parsePairingLink,
   registerHarmonyCrypto, RelayGroup, utf8Decode, utf8Encode, X25519KeyPair,
 } from '@yuyu/kit';
 import type { ComputerLiveConnection, ComputerLiveStatus, DesktopConnection, DesktopEvent } from '@yuyu/kit';
@@ -173,7 +173,8 @@ export class LiveHost {
     await asset.update(assetQuery(host.id), attributes);
   }
 
-  async pair(link: string): Promise<PairedHost> {
+  /** `previous`: what this device already keeps for the computer the link names. */
+  async pair(link: string, previous?: PairedHost): Promise<PairedHost> {
     const payload = parsePairingLink(link);
     if (payload === null) throw new Error('Invalid pairing link');
     const generation = this.begin();
@@ -182,6 +183,7 @@ export class LiveHost {
       const connection = this.createConnection(generation);
       const host = await connection.pair(payload, key);
       this.checkActive(generation);
+      keepDeviceLocalState(host, previous);
       await LiveHost.savePairedHost(host, key.privateKey);
       this.checkActive(generation);
       if (connection.pairingDaemon !== null) {

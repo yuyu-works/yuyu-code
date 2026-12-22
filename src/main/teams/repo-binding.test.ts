@@ -1,9 +1,10 @@
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { inspectLocalFolderForRepo, scanCandidateFoldersForRepo } from './repo-binding'
+import { createExec } from '../../agent-host/git/exec'
+import { inspectLocalFolderForRepo } from './repo-binding'
 
 function makeGitRepo(dir: string, remoteUrl: string): string {
   mkdirSync(dir, { recursive: true })
@@ -15,6 +16,14 @@ function makeGitRepo(dir: string, remoteUrl: string): string {
   execFileSync('git', ['add', 'README.md'], { cwd: dir, stdio: 'ignore' })
   execFileSync('git', ['commit', '-m', 'init'], { cwd: dir, stdio: 'ignore' })
   return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8' }).trim()
+}
+
+const locator = {
+  repoId: '11111111-1111-4111-8111-111111111111',
+  hostType: 'gitlab' as const,
+  canonicalUrl: 'https://git.shanque.example/mobile/app',
+  defaultBranch: 'main',
+  version: 1,
 }
 
 describe('local repository binding inspection', () => {
@@ -33,14 +42,6 @@ describe('local repository binding inspection', () => {
     const forkDir = join(rootDir, 'app')
     const commitSha = makeGitRepo(mainDir, 'git@git.shanque.example:mobile/app.git')
     makeGitRepo(forkDir, 'https://git.shanque.example/chenmo/app.git')
-
-    const locator = {
-      repoId: '11111111-1111-4111-8111-111111111111',
-      hostType: 'gitlab' as const,
-      canonicalUrl: 'https://git.shanque.example/mobile/app',
-      defaultBranch: 'main',
-      version: 1,
-    }
 
     const ok = await inspectLocalFolderForRepo(mainDir, locator, {
       allowedGitHosts: ['git.shanque.example'],
@@ -64,11 +65,22 @@ describe('local repository binding inspection', () => {
       allowedGitHosts: ['git.other.example'],
     })
     expect(blockedHost.status).toBe('host-disallowed')
+  })
 
-    const candidates = await scanCandidateFoldersForRepo([rootDir], locator, {
-      allowedGitHosts: ['git.shanque.example'],
+  it('never runs a git that lies in the chosen folder on Windows', async () => {
+    const dir = join(rootDir, 'app')
+    makeGitRepo(dir, 'https://git.shanque.example/mobile/app.git')
+    writeFileSync(join(dir, 'git.exe'), '')
+    const started: string[] = []
+    const { exec } = createExec(() => ({ PATH: '' }), {
+      platform: 'win32',
+      runFile: (file, args, options, done) => {
+        started.push(file)
+        return execFile('git', args, { ...options, env: process.env }, done)
+      },
     })
-    expect(candidates.some((c) => c.status === 'match')).toBe(true)
-    expect(candidates.some((c) => c.status === 'fork')).toBe(true)
+    const inspected = await inspectLocalFolderForRepo(dir, locator, { exec })
+    expect(inspected.status).toBe('needs-rebind')
+    expect(started).toEqual([])
   })
 })

@@ -31860,6 +31860,16 @@
         }
       }
     },
+    "Hand off to Bot": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "转交给 Bot"
+          }
+        }
+      }
+    },
     "Handed to %@": {
       "localizations": {
         "zh-Hans": {

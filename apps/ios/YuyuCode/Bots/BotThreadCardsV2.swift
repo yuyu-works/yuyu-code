@@ -841,18 +841,27 @@ struct BotWorkRequestCard: View {
   var body: some View {
     if entry.waits, let perm = entry.permission, usesNativeCompoundCard(perm) {
       let tool = entry.syntheticToolEntry
+      let asksInCard = perm.elicitation == nil && perm.questions?.isEmpty == false
       VStack(alignment: .leading, spacing: 6) {
-        escalatedSourceHeader
+        if entry.askedBy == nil {
+          escalatedSourceHeader
+        } else if !asksInCard {
+          AskingBotLine(entry: entry, host: model.host).padding(.horizontal, 4)
+        }
         if case .form(let server, let message, let fields) = perm.elicitation, ElicitationFormCard.draws(fields) {
           ElicitationFormCard(tool: tool, server: server, message: message, fields: fields, model: model)
         } else if case .url(let server, let message, let url) = perm.elicitation {
           ElicitationLinkCard(tool: tool, server: server, message: message, url: url, model: model)
         } else if perm.questions?.isEmpty == false {
-          QuestionCard(tool: tool, model: model)
+          QuestionCard(tool: tool, model: model, asking: entry.askedBy == nil ? nil : entry)
         } else if perm.plan != nil {
           PlanApprovalCard(tool: tool, model: model)
         }
       }
+    } else if entry.askedBy != nil, case .answered(_, _, let details)? = entry.permissionResult,
+      let questions = details?.questions, !questions.isEmpty
+    {
+      AskingBotAnswers(entry: entry, questions: questions, host: model.host)
     } else {
       permissionSummaryCard
     }
@@ -883,18 +892,35 @@ struct BotWorkRequestCard: View {
     .padding(.horizontal, 4)
   }
 
+  /// What was asked, after the name of the other Bot that asked once it is settled.
+  private var summaryTitle: String {
+    let title = entry.toolTitle.isEmpty ? entry.workSessionTitle : entry.shownToolTitle
+    guard !entry.waits, let asker = entry.askerName(on: model.host) else { return title }
+    return "\(asker) · \(title)"
+  }
+
   private var permissionSummaryCard: some View {
     VStack(alignment: .leading, spacing: 9) {
       HStack(spacing: 7) {
-        Image(icon: entry.waits ? .alert : .checkCircle)
-          .font(Typography.icon(15))
-          .foregroundStyle(entry.waits ? Palette.att : Palette.ink3)
+        if entry.askedBy != nil {
+          AskingBotAvatar(entry: entry, host: model.host)
+        } else {
+          Image(icon: entry.waits ? .alert : .checkCircle)
+            .font(Typography.icon(15))
+            .foregroundStyle(entry.waits ? Palette.att : Palette.ink3)
+        }
         VStack(alignment: .leading, spacing: 1) {
-          Text(verbatim: entry.toolTitle.isEmpty ? entry.workSessionTitle : entry.shownToolTitle)
+          if entry.waits, let asks = entry.asksYou(on: model.host) {
+            asks
+              .font(Typography.scaled(12.5, relativeTo: .caption))
+              .foregroundStyle(Palette.ink2)
+              .lineLimit(1)
+          }
+          Text(verbatim: summaryTitle)
             .font(Typography.scaled(14.5, .semibold, relativeTo: .callout))
             .foregroundStyle(Palette.ink)
             .lineLimit(1)
-          if !sourceSubtitle.isEmpty {
+          if entry.askedBy == nil, !sourceSubtitle.isEmpty {
             Text(verbatim: sourceSubtitle)
               .font(Typography.scaled(12, relativeTo: .caption))
               .foregroundStyle(Palette.ink3)
@@ -1156,14 +1182,16 @@ struct BotWorkReadOnlyPermissionCard: View {
       AskedAccessRows(tool: tool)
 
       if escalated, let botId = botRef?.botId {
+        let target = bot.map { BotWorkApprovalTarget.resolve(bot: $0, request: workRequest, bots: homeHost.bots) }
         Button {
-          let targetChatId = bot.map { BotWorkApprovalTarget.resolve(bot: $0, request: workRequest).chatId } ?? "main"
-          app.open(.botChat(BotChatRoute(hostId: homeHost.id, botId: botId, chatId: targetChatId)))
+          app.open(
+            .botChat(
+              BotChatRoute(hostId: homeHost.id, botId: target?.botId ?? botId, chatId: target?.chatId ?? "main")))
         } label: {
           Label(
             forceFallbackBanner
               ? String(localized: "Answer in Bot chat")
-              : String(localized: "Open \(botName)"),
+              : String(localized: "Open \(target.flatMap { homeHost.bot($0.botId)?.name } ?? botName)"),
             image: .external
           )
           .frame(maxWidth: .infinity)

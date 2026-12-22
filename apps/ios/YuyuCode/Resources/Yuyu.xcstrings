@@ -4989,6 +4989,39 @@
         }
       }
     },
+    "%@ asked: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 问：%2$@"
+          }
+        }
+      }
+    },
+    "%@ asks you": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 问你"
+          }
+        }
+      }
+    },
+    "%@ asks you: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 问你：%2$@"
+          }
+        }
+      }
+    },
     "%@ is now your Personal Assistant": {
       "extractionState": "manual",
       "localizations": {
@@ -5203,6 +5236,17 @@
         }
       }
     },
+    "Copied reply": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制回话"
+          }
+        }
+      }
+    },
     "Copied summary": {
       "localizations": {
         "en": {
@@ -5215,6 +5259,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "已复制总结"
+          }
+        }
+      }
+    },
+    "Copy reply": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制回话"
           }
         }
       }
@@ -5388,6 +5443,17 @@
         }
       }
     },
+    "Doing it itself": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自己做"
+          }
+        }
+      }
+    },
     "Drop anything here — chats, screenshots, or files. I’ll hand it to the right Bot or do it myself.": {
       "extractionState": "manual",
       "localizations": {
@@ -5472,17 +5538,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "交给 %@"
-          }
-        }
-      }
-    },
-    "Handling myself": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "自己做"
           }
         }
       }
@@ -5675,6 +5730,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "网页"
+          }
+        }
+      }
+    },
+    "Paste this after sending the file": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发完文件后直接粘贴这段话"
           }
         }
       }
@@ -6349,6 +6415,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "在做"
+          }
+        }
+      }
+    },
+    "You answered: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你答了：%@"
+          }
+        }
+      }
+    },
+    "You skipped it": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你跳过了"
           }
         }
       }

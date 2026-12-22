@@ -43,7 +43,7 @@ import { isYuyuServiceUrl } from '@shared/yuyu-hosts'
 import { listenLoopback, type Loopback } from '../account/loopback'
 import { newPkce, newState } from '../account/service'
 import type { Logger } from '../log'
-import type { TeamAccount, TeamTransportContext } from '../teams/manager'
+import type { TeamAccount, TeamReceiptKeys, TeamTransportContext } from '../teams/manager'
 import {
   clearInstanceCache,
   instanceStorageKey,
@@ -1877,6 +1877,48 @@ export class InstanceManager {
     return accounts
   }
 
+  /** What a server says of itself now. Null when it did not answer. */
+  private async readDiscovery(
+    origin: string,
+    fetcher: InstanceFetch,
+  ): Promise<InstanceDiscoveryDocument | null> {
+    try {
+      const res = await fetcher(`${origin}/api/v1/instance`, {
+        method: 'GET',
+        headers: { accept: 'application/json' },
+        redirect: 'error',
+        signal: AbortSignal.timeout(10_000),
+      })
+      if (!res.ok) return null
+      const body = await readJsonSafe(res)
+      const parsed = parseInstanceDiscovery(body, origin, this.options.originOptions)
+      return parsed.ok ? parsed.document : null
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * Asks a server which keys it names for its receipts now, since it may change them as planned.
+   * Those known here are from when it was added. Nothing else it says is taken over. Null when it
+   * did not answer, or another server did.
+   */
+  async readReceiptKeys(instanceId: string): Promise<TeamReceiptKeys | null> {
+    const transport = await this.resolveTeamTransport(instanceId)
+    if (!transport) return null
+    const { origin, fetcher, instanceUuid, mode } = transport
+    const named = await this.readDiscovery(origin, fetcher)
+    if (!named || named.instanceId !== instanceUuid || named.mode !== mode) return null
+    const { receiptPk, receiptVerifyKeys } = named
+    if (instanceId === OFFICIAL_INSTANCE_ID) {
+      this.officialDiscovery = named
+    } else {
+      const saved = this.instances.find((item) => item.id === instanceId && item.origin === origin)
+      if (saved) Object.assign(saved, { receiptPk, receiptVerifyKeys })
+    }
+    return { receiptPk, receiptVerifyKeys }
+  }
+
   /** Resolves an authenticated transport context for `TeamManager` against `instanceId`. */
   async resolveTeamTransport(instanceId: string): Promise<TeamTransportContext | null> {
     if (instanceId === OFFICIAL_INSTANCE_ID) {
@@ -1891,26 +1933,7 @@ export class InstanceManager {
         this.options.originOptions,
       )
       if (!origin) return null
-      if (!this.officialDiscovery) {
-        try {
-          const res = await fetcher(`${origin}/api/v1/instance`, {
-            method: 'GET',
-            headers: { accept: 'application/json' },
-            redirect: 'error',
-            signal: AbortSignal.timeout(10_000),
-          })
-          if (res.ok) {
-            const parsed = parseInstanceDiscovery(
-              await readJsonSafe(res),
-              origin,
-              this.options.originOptions,
-            )
-            if (parsed.ok) this.officialDiscovery = parsed.document
-          }
-        } catch {
-          return null
-        }
-      }
+      this.officialDiscovery ??= await this.readDiscovery(origin, fetcher)
       const disc = this.officialDiscovery
       if (!disc) return null
       const policy = this.effectivePolicy()

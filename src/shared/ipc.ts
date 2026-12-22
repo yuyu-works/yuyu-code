@@ -863,10 +863,6 @@ export interface IpcInvokeContract {
     args: [teamId: string, projectId: string, folderPath: string]
     result: Awaited<ReturnType<TeamsApi['inspectLocalRepoFolder']>>
   }
-  'teams:repo-scan': {
-    args: [teamId: string, projectId: string, searchRoots: readonly string[]]
-    result: Awaited<ReturnType<TeamsApi['scanLocalRepoCandidates']>>
-  }
   'teams:repo-bind': {
     args: [teamId: string, projectId: string, folderPath: string]
     result: Awaited<ReturnType<TeamsApi['bindLocalRepoFolder']>>
