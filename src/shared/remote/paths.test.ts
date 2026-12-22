@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { BEAT_MS, DEVICE_RELAY_KEEPALIVE, Keepalive } from './keepalive'
 import {
   COMPARE_AGAIN_MS,
   CompareTimer,
   FAILURE_BASE_PENALTY_MS,
   FAILURE_WINDOW_MS,
+  HOLD_MS,
   JITTER_THRESHOLD_MS,
   JITTER_WEIGHT,
   MAX_JITTER_PENALTY_MS,
@@ -379,6 +381,128 @@ describe('the pings that time the path a session is on', () => {
     expect(compared).toBe(3)
   })
 
+  it('finds the path slow once it has risen from what it took when the session settled', () => {
+    const { times, pings, slow, answeredIn } = pinging([150])
+    const ping = (ms: number): number => {
+      const since = Date.now()
+      pings.ping()
+      answeredIn(ms)
+      return since
+    }
+    pings.begin()
+    answeredIn(150)
+    // Less than half as long again is no rise, and neither one ping nor two show one.
+    for (const ms of [220, 220, 220, 220, 220, 290, 290]) ping(ms)
+    expect(slow).toEqual([])
+    const since = ping(290)
+    expect(slow).toEqual([since])
+
+    // It has until a comparison leaves the session there, and may rise again from then on.
+    ping(290)
+    expect(slow).toHaveLength(2)
+    times.settled(here.key)
+    for (const ms of [290, 290, 290, 430, 430, 430]) ping(ms)
+    expect(slow).toHaveLength(2)
+    for (const ms of [440, 440, 440]) ping(ms)
+    expect(slow).toHaveLength(3)
+  })
+
+  it('has the path rise from where a comparison left it, however low its median gets by chance', () => {
+    const { times } = pinging([])
+    const samples = (...kept: number[]): void => kept.forEach((ms) => times.sample(here.key, ms))
+    samples(100, 100, 100, 100, 100)
+    times.began(here.key)
+    samples(160, 160, 160)
+    expect(times.hasRisen(here.key)).toBe(true)
+    times.settled(here.key)
+    expect(times.hasRisen(here.key)).toBe(false)
+
+    // Three quick ones are chance, so 160 ms is no rise after them either.
+    samples(100, 100, 100)
+    times.settled(here.key)
+    samples(160, 160, 160)
+    expect(times.hasRisen(here.key)).toBe(false)
+
+    // Five are not: the path is as fast as it was.
+    samples(100, 100, 100, 100, 100)
+    times.settled(here.key)
+    samples(160, 160, 160)
+    expect(times.hasRisen(here.key)).toBe(true)
+
+    // Nor is what it took on another session's time anything to go by.
+    times.began(here.key)
+    samples(100, 100, 100)
+    times.began(here.key)
+    samples(160, 160, 160)
+    expect(times.hasRisen(here.key)).toBe(true)
+  })
+
+  it('takes no jitter of a near path for a rise', () => {
+    const { times, pings, slow, answeredIn } = pinging([20])
+    pings.begin()
+    answeredIn(20)
+    for (const ms of [38, 38, 38, 55, 55, 55, 55]) {
+      pings.ping()
+      answeredIn(ms)
+    }
+    expect(times.rtt(here.key)).toBe(55)
+    expect(slow).toEqual([])
+  })
+
+  it('learns nothing from an answer that waited behind something long', () => {
+    const { times, pings, slow, sent, answeredIn } = pinging()
+    const score = times.score(here)
+    // It came while the ping was out, or shortly before.
+    pings.ping()
+    pings.hold()
+    answeredIn(500)
+    pings.hold()
+    vi.advanceTimersByTime(HOLD_MS - 1)
+    pings.ping()
+    answeredIn(500)
+    expect(sent()).toBe(2)
+
+    // Or while a slow one was checked, whose own answer may have waited just as well.
+    vi.advanceTimersByTime(HOLD_MS)
+    pings.ping()
+    answeredIn(500)
+    expect(sent()).toBe(4)
+    pings.hold()
+    answeredIn(400)
+    expect(times.score(here)).toBe(score)
+    expect(slow).toEqual([])
+
+    // Once that is over, two slow ones are the path's again.
+    vi.advanceTimersByTime(HOLD_MS)
+    pings.ping()
+    answeredIn(500)
+    answeredIn(400)
+    expect(slow).toHaveLength(1)
+  })
+
+  it('goes by the handshake of a new path when the check of it is held up', () => {
+    const fresh = pinging([90])
+    fresh.pings.begin()
+    fresh.pings.hold()
+    vi.advanceTimersByTime(90)
+    expect(fresh.times.rtt(here.key)).toBe(90)
+
+    // One that was held up itself is found out all the same.
+    const stalled = pinging([900])
+    stalled.pings.begin()
+    stalled.pings.hold()
+    stalled.answeredIn(110)
+    expect(stalled.times.rtt(here.key)).toBe(110)
+
+    // A path known to be faster is not taken for slow.
+    const known = pinging([40, 40, 40, 900])
+    known.pings.begin()
+    known.pings.hold()
+    known.answeredIn(400)
+    expect(known.times.jitterPenalty(here.key)).toBe(0)
+    expect([fresh.slow, stalled.slow, known.slow]).toEqual([[], [], []])
+  })
+
   it('finds nothing once the session left the path', () => {
     const { pings, slow, answeredIn } = pinging()
     pings.ping()
@@ -450,16 +574,28 @@ describe('when a device compares its paths', () => {
     expect(runs()).toBe(3)
   })
 
-  it('counts a comparison off a failing path toward the gap', () => {
+  it('holds slow pings back for no comparison that something else asked for', () => {
     const { compares, runs } = timer()
-    // A draining region compares at once without the timer, and says so.
+    // The one soon after connecting, and one off a draining region, which goes without the timer.
+    compares.soon(0)
+    vi.advanceTimersByTime(1_000)
     compares.started()
-    vi.advanceTimersByTime(1)
-    compares.slow(Date.now())
-    vi.advanceTimersByTime(SLOW_COMPARE_GAP_MS - 2)
-    expect(runs()).toBe(0)
-    vi.advanceTimersByTime(1)
+    vi.advanceTimersByTime(1_000)
     expect(runs()).toBe(1)
+
+    compares.slow(Date.now())
+    vi.advanceTimersByTime(0)
+    expect(runs()).toBe(2)
+    // That one does, whatever else is compared meanwhile.
+    vi.advanceTimersByTime(60_000)
+    compares.soon(0)
+    vi.advanceTimersByTime(1_000)
+    expect(runs()).toBe(3)
+    compares.slow(Date.now())
+    vi.advanceTimersByTime(SLOW_COMPARE_GAP_MS - 61_001)
+    expect(runs()).toBe(3)
+    vi.advanceTimersByTime(1)
+    expect(runs()).toBe(4)
   })
 
   it('tries what a comparison left in doubt once more, unless another comes first', () => {
@@ -483,5 +619,110 @@ describe('when a device compares its paths', () => {
     compares.stop()
     vi.advanceTimersByTime(SLOW_COMPARE_GAP_MS)
     expect(runs()).toBe(0)
+  })
+})
+
+describe('a session whose path gets slower', () => {
+  const here: PathRef = { key: 'relay here', relay: true }
+  const there: PathRef = { key: 'relay there', relay: true }
+
+  /**
+   * A session on a path `ms` long beside one that takes `other`, wired as the clients wire theirs,
+   * whose host sends something every `everyMs` when given.
+   */
+  function session(ms: number, other: number, everyMs = 0) {
+    // What the next ping takes longer than the path, and when the last answer comes.
+    const line = { ms, extra: 0, last: 0 }
+    const seen = { compared: 0, moved: false }
+    const times = new PathTimes()
+    const compares: CompareTimer = new CompareTimer(() => {
+      compares.started()
+      seen.compared++
+      setTimeout(() => {
+        times.sample(there.key, other)
+        if (shouldMove(here, there, times, false)) seen.moved = true
+        else times.settled(here.key)
+      }, other)
+    })
+    const send = (): void => {
+      line.last = Math.max(line.last, Date.now() + line.ms + line.extra)
+      line.extra = 0
+      setTimeout(() => {
+        keepalive.heard()
+        pings.pong()
+      }, line.last - Date.now())
+    }
+    const pings: PathPings = new PathPings(times, here.key, send, (since) => compares.slow(since))
+    const keepalive: Keepalive = new Keepalive({
+      ...DEVICE_RELAY_KEEPALIVE,
+      ping: () => pings.ping(),
+      beat: send,
+      silent: () => {},
+    })
+    times.sample(here.key, ms)
+    pings.begin()
+    if (everyMs > 0) setInterval(() => keepalive.heard(), everyMs)
+    return { line, seen, pings, keepalive }
+  }
+
+  /** The most seconds until the session moves, its path changing at any time between two pings. */
+  function slowestMove(run: () => ReturnType<typeof session>, ms: number): number {
+    const waits = Array.from({ length: 12 }, (_, second) => {
+      vi.clearAllTimers()
+      const { line, seen } = run()
+      vi.advanceTimersByTime(300_000 + second * 1_000)
+      expect(seen).toEqual({ compared: 0, moved: false })
+      line.ms = ms
+      let waited = 0
+      while (!seen.moved && waited < 300) {
+        vi.advanceTimersByTime(1_000)
+        waited++
+      }
+      return waited
+    })
+    return Math.max(...waits)
+  }
+
+  it.each([0, 2_000, 8_000])('moves in 15 s when it slows, hearing something every %i ms', (ms) => {
+    expect(slowestMove(() => session(60, 90, ms), 400)).toBeLessThanOrEqual(15)
+  })
+
+  it.each([0, 2_000, 8_000])(
+    'moves in 40 s when it takes less than twice as long, hearing something every %i ms',
+    (ms) => {
+      expect(slowestMove(() => session(150, 120, ms), 290)).toBeLessThanOrEqual(40)
+    },
+  )
+
+  it.each([0, 2_000])('stays for a slow ping now and then, hearing something every %i ms', (ms) => {
+    const { line, seen } = session(60, 20, ms)
+    for (let i = 0; i < 60; i++) {
+      line.extra = 500
+      vi.advanceTimersByTime(30_000)
+    }
+    expect(seen).toEqual({ compared: 0, moved: false })
+  })
+
+  it.each([
+    ['a long message', 500, 'coming'],
+    ['a picture', 500, 'heard'],
+    ['the pings of a host that takes one', BEAT_MS, 'heard'],
+  ] as const)('stays while pings wait behind %s', (_name, everyMs, hears) => {
+    // Whenever it begins between two pings, and while the host goes on sending.
+    for (let second = 0; second < 12; second++) {
+      vi.clearAllTimers()
+      const { line, seen, pings, keepalive } = session(60, 20, 2_000)
+      vi.advanceTimersByTime(60_000 + second * 1_000)
+      line.ms = 1_200
+      const coming = setInterval(() => {
+        keepalive[hears]()
+        pings.hold()
+      }, everyMs)
+      vi.advanceTimersByTime(60_000)
+      clearInterval(coming)
+      line.ms = 60
+      vi.advanceTimersByTime(60_000)
+      expect(seen).toEqual({ compared: 0, moved: false })
+    }
   })
 })
