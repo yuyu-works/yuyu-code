@@ -182,20 +182,39 @@ import Testing
           ],
         ])
     }
+    func write(_ mode: String) throws -> PendingPermission.Option {
+      try option(
+        "allow-with-updates", "Always allow access to `/tmp` for this session; switch to Accept edits",
+        [
+          "label": ["key": "permission.allowAlways"],
+          "changes": [
+            [
+              "label": ["key": "permission.addDirectories"], "place": ["key": "permission.place.session"],
+              "items": ["`/tmp`"],
+            ],
+            ["label": ["key": "permission.setMode", "params": ["mode": .string(mode)]]],
+          ],
+        ])
+    }
     let codex = try option(
       "accept_execpolicy_amendment", "Always allow `git push`",
       ["label": ["key": "codex.approval.allowPrefix", "params": ["command": "git push"]]])
     let known = try claude("permission.place.project")
     let newer = try claude("permission.place.melted")
     let older = try option("allow-with-updates", "Always allow `pnpm dev` in this project", nil)
+    let writes = try write("acceptEdits")
+    let newerMode = try write("melt")
     try await inChinese {
       #expect(PermissionOptionCopy.title(for: codex) == "始终允许 `git push`")
       #expect(PermissionOptionCopy.title(for: known) == "始终允许本项目中的 `pnpm dev`、`pnpm test`")
       #expect(PermissionOptionCopy.title(for: newer) == newer.name)
       #expect(PermissionOptionCopy.title(for: older) == older.name)
+      #expect(PermissionOptionCopy.title(for: writes) == "始终允许在本会话中访问 `/tmp`；切换到 接受编辑")
+      #expect(PermissionOptionCopy.title(for: newerMode) == newerMode.name)
     }
     try await inEnglish {
       #expect(PermissionOptionCopy.title(for: known) == known.name)
+      #expect(PermissionOptionCopy.title(for: writes) == writes.name)
     }
   }
 

@@ -36,6 +36,9 @@ public struct HostMessage: Codable, Hashable, Sendable {
     if key == "session.busy", let status = params["status"]?.stringValue {
       params["status"] = HostMessage("session.status.\(status)").text.map(JSONValue.string)
     }
+    if key == "permission.setMode", let mode = params["mode"]?.stringValue {
+      params["mode"] = HostMessage("claude.mode.\(mode).name").text.map(JSONValue.string)
+    }
     // A pause names its plan window by id, and says when that resets in milliseconds.
     if key.hasPrefix("routines.paused") {
       if let window = params["limit"]?.stringValue {
@@ -174,13 +177,14 @@ extension PendingPermission.Option {
     return label.text ?? name
   }
 
-  /// One thing the option remembers: rules or folders, and where they count.
+  /// One thing the option remembers: rules or folders and where they count, or the mode it switches to.
   private static func change(_ json: JSONValue) -> String? {
-    guard var label = HostMessage(json: json["label"]), case .array(let items) = json["items"],
-      let place = HostMessage(json: json["place"])?.text, let separator = HostMessage("permission.listSeparator").text
-    else { return nil }
-    let list = JSONValue.string(items.compactMap(\.stringValue).joined(separator: separator))
-    label.params.merge(["rules": list, "directories": list, "place": .string(place)]) { given, _ in given }
+    guard var label = HostMessage(json: json["label"]) else { return nil }
+    if case .array(let items) = json["items"], let separator = HostMessage("permission.listSeparator").text {
+      let list = JSONValue.string(items.compactMap(\.stringValue).joined(separator: separator))
+      label.params.merge(["rules": list, "directories": list]) { given, _ in given }
+    }
+    if let place = HostMessage(json: json["place"])?.text { label.params["place"] = .string(place) }
     return label.text
   }
 }
