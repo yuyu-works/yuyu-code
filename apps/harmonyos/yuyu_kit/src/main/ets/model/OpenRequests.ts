@@ -24,6 +24,7 @@ import type {
   SwarmReceiptEntry,
   WorkflowSuggestionItem,
 } from './ThreadRequestModels';
+import { asksForAccess } from '../yuyu/AskedAccess';
 
 export function decisionEntryOf(entry: ThreadEntry | undefined): DecisionEntry | undefined {
   if (entry === undefined) return undefined;
@@ -181,7 +182,7 @@ export function isBatchSafePermission(req: OpenRequest): boolean {
   if (req.kind !== 'permission') return false;
   const perm = req.entry?.permission;
   if (perm === undefined || perm.plan !== undefined || perm.elicitation !== undefined) return false;
-  if (permissionRiskOf(perm) !== 'safe') return false;
+  if (permissionRiskOf(perm) !== 'safe' || asksForAccess(perm)) return false;
   return batchAllowOnceOption(perm) !== undefined && batchDenyOption(perm) !== undefined;
 }
 

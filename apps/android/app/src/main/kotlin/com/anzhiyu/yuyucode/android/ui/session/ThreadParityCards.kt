@@ -63,6 +63,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.composer.PlanLimitSingleRing
 import com.anzhiyu.yuyucode.android.ui.composer.planLimitBarName
+import com.anzhiyu.yuyucode.android.ui.home.formatLimitResetTime
 import com.anzhiyu.yuyucode.android.ui.requests.FileAccessRequestBody
 import com.anzhiyu.yuyucode.kit.model.CardWindow
 import com.anzhiyu.yuyucode.kit.model.DecisionAnswerKind
@@ -893,17 +894,22 @@ internal fun RateLimitThreadCard(
     accountName: String?,
     continuesAtMs: Double?,
     onCancelContinue: (() -> Unit)?,
-    onSwitchAgent: () -> Unit,
+    /** Null while no other agent can take the session over. */
+    onSwitchAgent: (() -> Unit)?,
     onOpenUsage: () -> Unit,
+    /** A ready account that runs the same model, to retry the stopped turn with. */
+    backup: LimitBackupAccount?,
+    onRetryWithBackup: (LimitBackupAccount) -> Unit,
+    retrying: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
     val windowTitle = remember(window, YuyuStrings.currentLocale) { planLimitBarName(window.limit) }
-    val resetsText = remember(window.limit.resetsAt) {
-        window.limit.resetsAt?.takeIf { it > 0.0 }?.let { formatLimitTime(it) }
+    val resetsText = remember(window.limit.resetsAt, YuyuStrings.currentLocale) {
+        window.limit.resetsAt?.let { formatLimitResetTime(it) }
     }
-    val continuesText = remember(continuesAtMs) {
-        continuesAtMs?.takeIf { it > 0.0 }?.let { formatLimitTime(it) }
+    val continuesText = remember(continuesAtMs, YuyuStrings.currentLocale) {
+        continuesAtMs?.let { formatLimitResetTime(it) }
     }
 
     YuyuCard(
@@ -972,16 +978,41 @@ internal fun RateLimitThreadCard(
                 }
             }
 
+            if (backup != null) {
+                Text(
+                    text = if (backup.remainingPercent != null) {
+                        YuyuStrings.tf(
+                            "Same-model account %@ is ready (%lld%% left).", backup.name, backup.remainingPercent,
+                        )
+                    } else {
+                        YuyuStrings.tf("Same-model account %@ is ready.", backup.name)
+                    },
+                    style = YuyuType.facts,
+                    color = colors.ink2,
+                )
+                YuyuButton(
+                    text = YuyuStrings.tf("Retry with %@", backup.name),
+                    style = YuyuButtonStyle.Primary,
+                    icon = YuyuIcon.Refresh,
+                    compact = true,
+                    loading = retrying,
+                    enabled = !retrying,
+                    onClick = { onRetryWithBackup(backup) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 YuyuButton(
                     text = YuyuStrings.t("Switch agent"),
-                    style = YuyuButtonStyle.Primary,
+                    style = if (backup != null) YuyuButtonStyle.Subtle else YuyuButtonStyle.Primary,
                     icon = YuyuIcon.Swap,
                     compact = true,
-                    onClick = onSwitchAgent,
+                    enabled = onSwitchAgent != null && !retrying,
+                    onClick = { onSwitchAgent?.invoke() },
                     modifier = Modifier.weight(1f),
                 )
                 YuyuButton(
@@ -996,10 +1027,6 @@ internal fun RateLimitThreadCard(
         }
     }
 }
-
-private fun formatLimitTime(epochMs: Double): String = runCatching {
-    DateFormat.getTimeInstance(DateFormat.SHORT, YuyuStrings.activeLocale()).format(Date(epochMs.toLong()))
-}.getOrDefault("")
 
 // ============================================================================
 // 4. Workflow Step Check Card (NO colored left vertical bars — `g7-flow`)

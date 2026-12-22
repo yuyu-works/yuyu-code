@@ -22660,6 +22660,104 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
     await optionsStore.flush()
   })
 
+  it('leaves access a card cannot list to the user, once, in a chat and in a routine that may run commands', async () => {
+    const repo = path.join(dir, 'repo-unlisted-access')
+    const botFolder = path.join(dir, 'bot-folder-unlisted-access')
+    await mkdir(repo, { recursive: true })
+    await mkdir(botFolder, { recursive: true })
+    const targets = new Map<string, SessionTarget>()
+    let seq = 0
+    const runtime = {
+      agentId: 'codex',
+      init: { capabilities: { closeSession: true } },
+      connection: {
+        newSession: async () => ({ sessionId: `codex-${++seq}`, config: [makeCodexMode('agent')] }),
+        setConfigOption: async () => [makeCodexMode('agent')],
+        prompt: () => new Promise(() => {}),
+        cancel: async () => {},
+        closeSession: async () => {},
+        deleteSession: async () => {},
+        register: (id: string, target: SessionTarget) => targets.set(id, target),
+        unregister: (id: string) => targets.delete(id),
+        isClosed: false,
+      },
+    }
+    const { sessions } = manager(
+      {},
+      {
+        agents: {
+          has: () => true,
+          isDisabled: () => false,
+          assertEnabled: () => {},
+          name: () => 'Codex',
+          signedIn: () => {},
+          authRequired: () => {},
+          offersFullAccess: () => true,
+          status: () => ({ capabilities: null, limits: [] }),
+          runtime: () => runtime,
+          ensureReady: async () => runtime,
+        },
+        routine: {
+          current: {
+            sessionCreated: () => {},
+            turnStarted: () => {},
+            waiting: () => {},
+            turnEnded: () => {},
+            sessionGone: () => {},
+          },
+        },
+        botWriteRoots: () => [botFolder],
+      },
+    )
+    await sessions.load()
+    /** The request's card in the session, or null for one answered without the user. */
+    const ask = async (sessionId: string, id: string, unlisted: boolean, folder?: string) => {
+      const { acpSessionId } = (await sessions.open(sessionId)).session
+      const locations = folder ? [{ path: folder }] : []
+      const answer = targets.get(acpSessionId!)!.requestPermission(
+        {
+          ...toolRequest(id, { toolKind: 'execute', rawInput: 'pnpm test', locations }),
+          ...(unlisted ? { risk: 'risky' as const, unlisted: true as const } : {}),
+        },
+        new AbortController().signal,
+      )
+      const entry = (await sessions.snapshot(sessionId)).entries.find((e) => e.id === id)
+      const card = entry?.kind === 'tool' ? entry.permission : null
+      if (card) await sessions.respond(sessionId, card.requestId, { optionId: 'allow-once' })
+      expect(await answer).toEqual({ optionId: 'allow-once' })
+      return card
+    }
+
+    const chat = await sessions.create({ agentId: 'codex', projectPath: repo, options: {} })
+    const known = await ask(chat.id, 'chat-known', false)
+    expect(known?.options.map((o) => o.kind)).toEqual(['allow_once', 'allow_always', 'reject_once'])
+    const unknown = await ask(chat.id, 'chat-unlisted', true)
+    expect(unknown?.options.map((o) => o.kind)).toEqual(['allow_once', 'reject_once'])
+
+    const routineRun = (runId: string, more: object) =>
+      sessions.createRun({
+        agentId: 'codex',
+        projectPath: repo,
+        options: {},
+        prompt: 'Update the packages',
+        routine: { routineId: 'r-1', runId, trigger: 'manual', scheduledFor: null },
+        scope: { level: 'commands', web: false },
+        mode: 'agent',
+        permissionMode: null,
+        ...more,
+      })
+    const scoped = await routineRun('run-1', {})
+    expect(await ask(scoped.id, 'scoped-known', false)).toBeNull()
+    expect(await ask(scoped.id, 'scoped-unlisted', true)).not.toBeNull()
+
+    // A Bot's run in a mode of the agent's own, at a folder the Bot was given.
+    const bot = { botId: 'bot-1', role: 'work', requestId: 'req-1', homeHostId: null }
+    const named = { ...bot, botName: 'Ops', botHandle: 'ops', sourceKind: 'routine' }
+    const given = await routineRun('run-2', { permissionMode: 'auto', bot: named })
+    expect(await ask(given.id, 'given-known', false, botFolder)).toBeNull()
+    expect(await ask(given.id, 'given-unlisted', true, botFolder)).not.toBeNull()
+  })
+
   it('inherits parent session mode or falls back to Settings startModes for workflow steps and child sessions without capping Full access (#4994)', async () => {
     const repo = path.join(dir, 'repo-wf-4994')
     await mkdir(repo, { recursive: true })

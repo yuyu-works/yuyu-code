@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HostEvent, SessionSummary } from '@shared/agent-host'
+import { pendingRequests } from '@shared/pending-requests'
 import type { ReduceMotion } from '@shared/settings'
+import type { BotWorkRequestEntry, PendingPermission, ToolEntry } from '@shared/thread'
 import { setLocale } from './i18n'
 import {
   COALESCE_MS,
@@ -79,6 +81,72 @@ function makeHost(
 afterEach(() => {
   vi.useRealTimers()
   setLocale('en')
+})
+
+describe('a request for access the island does not list', () => {
+  it('is answered in the window, as is one a Bot passes on', () => {
+    const permission: PendingPermission = {
+      requestId: 'perm-1',
+      options: [
+        { id: 'allow', name: 'Allow once', kind: 'allow_once' },
+        { id: 'deny', name: 'Deny', kind: 'reject_once' },
+      ],
+    }
+    const command: ToolEntry = {
+      kind: 'tool',
+      id: 'command',
+      title: 'Run pnpm test',
+      toolKind: 'execute',
+      status: 'pending',
+      content: [],
+      locations: [],
+      rawInput: 'pnpm test',
+      permission,
+      permissionResult: null,
+    }
+    const content: ToolEntry['content'] = [
+      {
+        type: 'markdown',
+        markdown: '- Network access',
+        permissionLines: [{ key: 'codex.approval.network' }],
+      },
+    ]
+    const passedOn: BotWorkRequestEntry = {
+      kind: 'bot_work_request',
+      id: 'passed-on',
+      workSessionId: 'work',
+      workSessionTitle: 'Fix login',
+      workAgentId: 'codex',
+      workHostId: null,
+      workHostName: null,
+      toolTitle: command.title,
+      toolKind: command.toolKind,
+      locations: [],
+      rawInput: command.rawInput,
+      content,
+      permission,
+      permissionResult: null,
+      after: null,
+    }
+    const asked = [
+      command,
+      { ...command, id: 'more-access', content },
+      { ...command, id: 'access-alone', title: 'More permissions', toolKind: 'other', content },
+      passedOn,
+    ] as const
+    const session = makeSession('asks', { status: 'awaiting_permission', permissionCount: 4 })
+    const requests = new Map([[session.id, { requests: pendingRequests(asked), askedAt: {} }]])
+    const built = buildView([{ ...makeHost([session]), requests }], NOW)
+    expect(built.view.requests.map((r) => [r.key.split('#')[1], r.kind, r.options.length])).toEqual(
+      [
+        ['command', 'permission', 2],
+        ['more-access', 'kettu', 0],
+        ['access-alone', 'kettu', 0],
+        ['passed-on', 'kettu', 0],
+      ],
+    )
+    expect(built.view.requests[1]?.lines).toEqual(['pnpm test'])
+  })
 })
 
 describe('Dynamic Island buildView for waiting_background sessions (#7220)', () => {

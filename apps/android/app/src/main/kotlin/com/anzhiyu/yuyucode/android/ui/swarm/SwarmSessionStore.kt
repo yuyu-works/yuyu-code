@@ -42,6 +42,7 @@ import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.model.countSwarmActivity
 import com.anzhiyu.yuyucode.kit.model.resolveSwarmMemberSessionId
+import com.anzhiyu.yuyucode.kit.yuyu.asksForAccess
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
@@ -184,7 +185,7 @@ private fun extractSwarmApproval(
                     null
                 }
             val ask = rawDetail?.takeIf { it != title }
-            val allow = pickAllowOption(request.permission.options)
+            val allow = pickAllowOption(request.permission.options).takeUnless { request.tool.asksForAccess }
             val reject = pickRejectOption(request.permission.options)
             SwarmPendingApproval(
                 memberName = binding.memberName,
@@ -205,7 +206,7 @@ private fun extractSwarmApproval(
                 ?: request.entry.reason?.trim()?.takeIf { it.isNotEmpty() }
                 ?: request.entry.rawInput?.trim()?.takeIf { it.isNotEmpty() }
             val ask = rawDetail?.takeIf { it != title }
-            val allow = perm?.options?.let(::pickAllowOption)
+            val allow = perm?.takeUnless { it.asksForAccess }?.options?.let(::pickAllowOption)
             val reject = perm?.options?.let(::pickRejectOption)
             SwarmPendingApproval(
                 memberName = binding.memberName,

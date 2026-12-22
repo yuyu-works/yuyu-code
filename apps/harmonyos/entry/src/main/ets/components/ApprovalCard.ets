@@ -19,6 +19,7 @@ import { requestStrings } from '../theme/RequestStrings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { AskedAccessRows, showsAskedAccess } from './AskedAccessRows';
 import { DiffBlock } from './DiffBlock';
 import { YuyuIcon } from './YuyuIcon';
 import { MarkdownText } from './MarkdownText';
@@ -407,6 +408,15 @@ export struct ApprovalCard {
             .backgroundColor(this.palette.codeBlock)
             .borderRadius(11)
             .border({ width: 0.5, color: this.palette.line });
+          }
+
+          if (showsAskedAccess(this.request, this.strings.language)) {
+            AskedAccessRows({
+              permission: this.request,
+              palette: this.palette,
+              lang: this.strings.language,
+              textSizeIndex: this.textSizeIndex,
+            });
           }
 
           if (this.request.reason !== undefined && this.request.reason.length > 0 &&
