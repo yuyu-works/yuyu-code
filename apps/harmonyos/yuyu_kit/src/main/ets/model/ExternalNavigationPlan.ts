@@ -504,7 +504,9 @@ export function buildNotificationDeepLinkUri(params: NotificationDeepLinkParams)
   appendQueryPart(queryParts, 'botId', params.botId);
   appendQueryPart(queryParts, 'chatId', params.chatId);
   appendQueryPart(queryParts, 'routineId', params.routineId);
-  appendQueryPart(queryParts, 'requestId', params.requestId);
+  if (params.kind === 'artifact' || params.kind === 'bot') {
+    appendQueryPart(queryParts, 'requestId', params.requestId);
+  }
   appendQueryPart(queryParts, 'artifactId', params.artifactId);
   if (params.artifactVersion !== undefined && Number.isFinite(params.artifactVersion) && params.artifactVersion > 0) {
     appendQueryPart(queryParts, 'artifactVersion', String(Math.floor(params.artifactVersion)));

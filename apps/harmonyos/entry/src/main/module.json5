@@ -80,10 +80,12 @@
             ],
             "uris": [
               {
+                "scheme": "file",
                 "utd": "general.text",
                 "maxFileSupported": 1
               },
               {
+                "scheme": "file",
                 "utd": "general.hyperlink",
                 "maxFileSupported": 1
               },

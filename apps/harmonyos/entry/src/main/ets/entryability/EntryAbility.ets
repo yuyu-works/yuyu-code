@@ -485,15 +485,15 @@ export default class EntryAbility extends UIAbility {
         const records = sharedData.getRecords();
         for (let i = 0; i < records.length; i++) {
           const rec = records[i];
-          const uri = (rec.uri ?? '').trim();
+          const recordSource = (rec.uri ?? '').trim();
           const preferredName = (rec.title ?? '').trim() || `shared-${i + 1}`;
-          if (uri.length > 0) {
-            const staged = await stageSharedFileUri(uri, preferredName);
+          if (recordSource !== '') {
+            const staged = await stageSharedFileUri(recordSource, preferredName);
             if (staged !== null) {
               rawRecords.push({
                 utd: rec.utd,
                 content: rec.content,
-                uri: staged.oversized ? uri : staged.stagedUri,
+                uri: staged.oversized ? recordSource : staged.stagedUri,
                 title: rec.title,
                 label: rec.label,
                 description: rec.description,
@@ -503,7 +503,7 @@ export default class EntryAbility extends UIAbility {
               rawRecords.push({
                 utd: rec.utd,
                 content: rec.content,
-                uri,
+                uri: recordSource,
                 title: rec.title,
                 label: rec.label,
                 description: rec.description,

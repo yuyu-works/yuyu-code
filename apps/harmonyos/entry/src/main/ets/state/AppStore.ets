@@ -4490,6 +4490,9 @@ export class AppStore {
       if (fileUris.length > 0 && this.hostOnline(hostId) && this.canUpload(hostId)) {
         const uploaded = await this.uploadSharedFiles(hostId, fileUris, fileNames, fileKinds);
         attachments = attachments.concat(uploaded);
+        if (uploaded.length > 0 && this.attachmentDrafts.has(fullId)) {
+          this.attachmentBox(fullId, hostId).replaceRecords(attachments);
+        }
       }
       this.updateDraft(fullId, withSessionChanges(existing, {
         text: nextText,
@@ -4519,6 +4522,9 @@ export class AppStore {
     if (fileUris.length > 0 && this.hostOnline(hostId) && this.canUpload(hostId)) {
       const uploaded = await this.uploadSharedFiles(hostId, fileUris, fileNames, fileKinds);
       attachments = attachments.concat(uploaded);
+      if (uploaded.length > 0 && this.attachmentDrafts.has(fullSessionId)) {
+        this.attachmentBox(fullSessionId, hostId).replaceRecords(attachments);
+      }
     }
     this.updateDraft(fullSessionId, withSessionChanges(existing, {
       text: nextText,

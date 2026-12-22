@@ -143,7 +143,7 @@ export struct PersonalAgentReceiptRow {
     }
   }
 
-  private borderColor(): string {
+  private cardBorderColor(): string {
     if (this.isReassigned()) return this.palette.lineSubtle;
     if (this.status === 'waiting_user' || this.status === 'approval_timeout') return this.palette.attRing;
     if (this.status === 'waiting_host') return this.palette.warning;
@@ -442,7 +442,7 @@ export struct PersonalAgentReceiptRow {
     .border({
       width: (this.status === 'waiting_user' || this.status === 'waiting_host' || this.status === 'failed') && !this.isReassigned()
         ? 1 : 0.5,
-      color: this.borderColor(),
+      color: this.cardBorderColor(),
     })
     .clip(true)
     .opacity(this.isReassigned() ? 0.62 : 1)
