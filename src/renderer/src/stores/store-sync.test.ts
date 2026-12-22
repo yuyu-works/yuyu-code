@@ -7387,7 +7387,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         projectName: 'quotes',
         agentId: 'claude-code',
         model: null,
-        scope: { level: 'write', web: true },
+        scope: { level: 'edit', web: true },
         worktree: false,
         branch: null,
         sessionId: 'sess-work-1',

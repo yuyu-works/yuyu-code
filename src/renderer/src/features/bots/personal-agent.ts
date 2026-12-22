@@ -10,7 +10,7 @@ import {
   type BotRoutingMode,
   type BotView,
 } from '@shared/bots'
-import { portErrorCode } from '@shared/port-rpc'
+import { formatPortErrorMessage, portErrorCode } from '@shared/port-rpc'
 import type { HostsStatus } from '@shared/remote/hosts'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
@@ -120,7 +120,9 @@ export interface ClassifiedReassignError {
  */
 export function classifyReassignError(error: unknown): ClassifiedReassignError {
   const code = portErrorCode(error)
-  const detail = errorMessage(error)
+  const rawDetail = formatPortErrorMessage(error)
+  const translated = errorMessage(error)
+  const detail = translated && translated !== '[object Object]' ? translated : rawDetail
   const data =
     typeof error === 'object' && error !== null && 'data' in error
       ? (error as { data?: { reason?: unknown } }).data
@@ -128,12 +130,12 @@ export function classifyReassignError(error: unknown): ClassifiedReassignError {
   const reason = typeof data?.reason === 'string' ? data.reason : null
 
   if (code === 'conflict') {
-    if (/\balready reassigned\b|\bsuperseded\b/i.test(detail)) {
+    if (/\balready reassigned\b|\bsuperseded\b/i.test(rawDetail)) {
       return { kind: 'already_reassigned', code, detail }
     }
     if (
       reason === 'queue_full' ||
-      /\bdaily dispatch limit\b|\bquota\b|\bqueue\b|\blimit\b/i.test(detail)
+      /\bdaily dispatch limit\b|\bquota\b|\bqueue\b|\blimit\b/i.test(rawDetail)
     ) {
       return { kind: 'quota_or_limit', code, detail }
     }
