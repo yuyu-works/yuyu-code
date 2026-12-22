@@ -2016,6 +2016,17 @@
       "deleteGo": "Delete",
       "keep": "Keep it"
     },
+    "busy": {
+      "plain": "Team task",
+      "named": "Team task: {{title}}",
+      "stops": "It doesn’t resume by itself once stopped. Its changes stay on this computer.",
+      "keepTasks_one": "1 team task is still running; after quitting, the background service keeps it running until you reopen Yuyu Code.",
+      "keepTasks_other": "{{count}} team tasks are still running; after quitting, the background service keeps them running until you reopen Yuyu Code.",
+      "keepBoth_one": "{{count}} session or team task is still running; after quitting, the background service keeps it running until you reopen Yuyu Code.",
+      "keepBoth_other": "{{count}} sessions and team tasks are still running; after quitting, the background service keeps them running until you reopen Yuyu Code.",
+      "wait": "Yuyu Code can wait for these sessions and team tasks to finish before restarting; terminal commands and background tasks stop when it restarts.",
+      "waitClean": "Yuyu Code can wait for these sessions and team tasks to finish before restarting."
+    },
     "change": {
       "assignTitle": "Assign this task",
       "reassignTitle": "Reassign this task",

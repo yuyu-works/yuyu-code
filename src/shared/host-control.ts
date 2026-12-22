@@ -107,6 +107,15 @@ export interface BusySession {
   turnStartedAt: number | null // when its running turn started, for how long it has run
   /** What it runs beside a turn, which quitting stops too; null when nothing. */
   background: BackgroundWork | null
+  /** Set on a run of a team's task, which is no session. `sessionId` is the run's ID then. */
+  teamTask?: BusyTeamTask
+}
+
+/** The task a run is of. Its name is encrypted, so the host does not know it. */
+export interface BusyTeamTask {
+  teamId: string
+  projectId: string
+  taskId: string
 }
 
 /** What a session's agent runs beside a turn, which ending the agent stops with it. */

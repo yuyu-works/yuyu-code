@@ -1,4 +1,4 @@
-import { ComputerTerminal01Icon } from '@hugeicons/core-free-icons'
+import { ComputerTerminal01Icon, Task01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { BackgroundWork, BusySession, BusyTerminal } from '@shared/host-control'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -8,6 +8,7 @@ import { i18n } from '@renderer/lib/i18n'
 import { cn } from '@renderer/lib/utils'
 import { sessionTitle } from '@renderer/stores/sessions'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { RunningTask } from '@renderer/features/team/tasks/running-task'
 
 /** What a session runs beside a turn, which the quit stops too: its names, then its jobs. */
 function backgroundText(work: BackgroundWork): string {
@@ -39,8 +40,17 @@ export function RunningWorkList({
     >
       {sessions.map((s) => (
         <li key={s.sessionId} className="flex min-h-8 shrink-0 items-center gap-2.5 px-3 py-1.5">
-          <AgentMark agent={s.agentId} size={15} />
-          <span className="min-w-0 flex-1 truncate">{sessionTitle(s)}</span>
+          {s.teamTask ? (
+            <>
+              <Glyph icon={Task01Icon} size={15} className="shrink-0 text-icon" />
+              <RunningTask of={s.teamTask} />
+            </>
+          ) : (
+            <>
+              <AgentMark agent={s.agentId} size={15} />
+              <span className="min-w-0 flex-1 truncate">{sessionTitle(s)}</span>
+            </>
+          )}
           {s.turnStartedAt !== null ? (
             <span className="flex shrink-0 items-center gap-1.5 text-small text-tertiary tabular">
               <RingSpinner aria-hidden />

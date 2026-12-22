@@ -18,6 +18,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import type { BusySession } from '@shared/host-control'
 import type { Platform } from '@shared/platform'
 import {
   evaluateTeamExecutionSupport,
@@ -41,6 +42,7 @@ import {
   type TeamWorktreeInspection,
 } from '@shared/team-isolation'
 import { HostError, invalidParams, notFound } from '../errors'
+import { tYuyu } from '../i18n'
 import { PERMISSION_TITLE } from '../pi/extension'
 import type { PiEvent, PiModel, PiState, PiUiRequest } from '../pi/protocol'
 import { PiRpc } from '../pi/rpc'
@@ -935,6 +937,19 @@ export class TeamIsolationExecutor {
       if (!killed.verifiedDead) allDead = false
     }
     return { revokedRunIds, verifiedDead: allDead }
+  }
+
+  /** The runs that quitting would stop, as `Sessions.busy` lists the sessions. */
+  busy(): BusySession[] {
+    const going = [...this.runs.values()].filter((live) => live.endedAt === null)
+    return going.map(({ runId, createdAt, manifest: { scope, compatibility } }) => ({
+      sessionId: runId,
+      agentId: compatibility.harnessId,
+      title: tYuyu('teamTasks.busy.plain'),
+      turnStartedAt: createdAt,
+      background: null,
+      teamTask: { teamId: scope.teamId, projectId: scope.projectId, taskId: scope.taskId },
+    }))
   }
 
   getRun(runId: string): TeamIsolatedRunSnapshot | null {

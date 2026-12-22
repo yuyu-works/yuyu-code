@@ -49,13 +49,14 @@ export function QuitConfirmView({
   onAnswer,
   onSaveThenAnswer,
 }: QuitConfirmViewProps) {
-  const { t } = useTranslation(['updates', 'common'])
+  const { t } = useTranslation(['updates', 'common', 'yuyu'])
   const open = request !== null
   const reason = request?.reason ?? 'quit'
   const restarts = reason === 'update' || reason === 'restart'
   const sessions = request?.sessions ?? []
   const terminals = request?.terminals ?? []
   const busy = sessions.length + terminals.length > 0
+  const teamTasks = sessions.filter((s) => s.teamTask).length
   const unsaved = request?.unsaved ?? []
   const keepRunning = !!request?.keepRunning
   const whenIdle = !!request?.whenIdle && unsaved.length === 0
@@ -72,11 +73,22 @@ export function QuitConfirmView({
           : t('quit.titleQuit')
 
   const keepRunningDesc =
-    sessions.length > 0
-      ? remote
-        ? t('quit.keepRunningSessionsRemote', { count: sessions.length })
-        : t('quit.keepRunningSessions', { count: sessions.length })
-      : t('quit.keepRunningTerminals', { count: terminals.length })
+    teamTasks > 0
+      ? t(
+          teamTasks === sessions.length
+            ? 'yuyu:teamTasks.busy.keepTasks'
+            : 'yuyu:teamTasks.busy.keepBoth',
+          { count: sessions.length },
+        )
+      : sessions.length > 0
+        ? remote
+          ? t('quit.keepRunningSessionsRemote', { count: sessions.length })
+          : t('quit.keepRunningSessions', { count: sessions.length })
+        : t('quit.keepRunningTerminals', { count: terminals.length })
+  const waitDesc =
+    teamTasks > 0
+      ? t(notWaited ? 'yuyu:teamTasks.busy.wait' : 'yuyu:teamTasks.busy.waitClean')
+      : t(notWaited ? 'quit.stillWorking' : 'quit.stillWorkingClean')
 
   return (
     <AlertDialog open={open} onOpenChange={(next) => !next && !saving && onAnswer(false)}>
@@ -91,7 +103,7 @@ export function QuitConfirmView({
               ? keepRunningDesc
               : busy
                 ? whenIdle
-                  ? t(notWaited ? 'quit.stillWorking' : 'quit.stillWorkingClean')
+                  ? waitDesc
                   : restarts
                     ? t('quit.stopsUpdate')
                     : t('quit.stopsQuit')

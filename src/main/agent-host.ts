@@ -55,6 +55,7 @@ import type {
   BackgroundWork,
   BusyCounts,
   BusySession,
+  BusyTeamTask,
   ComputerControlAction,
   HostToMain,
   MainToHost,
@@ -503,14 +504,24 @@ function isMediaGrant(value: unknown): value is MediaGrantRecord {
 
 function isBusySession(value: unknown): value is BusySession {
   if (typeof value !== 'object' || value === null) return false
-  const { sessionId, agentId, title, turnStartedAt, background } = value as Record<string, unknown>
+  const { sessionId, agentId, title, turnStartedAt, background, teamTask } = value as Record<
+    string,
+    unknown
+  >
   return (
     typeof sessionId === 'string' &&
     typeof agentId === 'string' &&
     (title === null || typeof title === 'string') &&
     (turnStartedAt === null || Number.isFinite(turnStartedAt)) &&
-    (background === null || isBackgroundWork(background))
+    (background === null || isBackgroundWork(background)) &&
+    (teamTask === undefined || isBusyTeamTask(teamTask))
   )
+}
+
+function isBusyTeamTask(value: unknown): value is BusyTeamTask {
+  if (typeof value !== 'object' || value === null) return false
+  const { teamId, projectId, taskId } = value as Record<string, unknown>
+  return [teamId, projectId, taskId].every((id) => typeof id === 'string')
 }
 
 function isBackgroundWork(value: unknown): value is BackgroundWork {

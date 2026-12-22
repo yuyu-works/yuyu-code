@@ -348,6 +348,21 @@ export function useTask(
   return useTaskStore((s) => (taskId ? s.details[taskId] : undefined)) ?? UNREAD
 }
 
+/** What a task is called, read once if no page of this window has shown it. Null until known. */
+export function useTaskTitle({ teamId, projectId, taskId }: TeamTaskRef): string | null {
+  const title = useTaskStore(
+    (s) =>
+      s.details[taskId]?.data?.task.title ??
+      s.open[projectId]?.data?.tasks.find((one) => one.taskId === taskId)?.title ??
+      null,
+  )
+  const isKnown = title !== null
+  useEffect(() => {
+    if (!isKnown) void readTask({ teamId, projectId, taskId })
+  }, [isKnown, teamId, projectId, taskId])
+  return title
+}
+
 export function useRuns(): TeamTaskRun[] | null {
   useEffect(
     () =>
