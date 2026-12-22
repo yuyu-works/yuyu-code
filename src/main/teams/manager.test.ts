@@ -1675,7 +1675,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       userDataPath: dir,
       cipher: opts?.cipher ?? fakeCipher(),
       resolveTransport: async (id) => (id === server.instanceId ? transport : null),
-      listSignedInInstanceIds: () => [server.instanceId],
+      listAccounts: () => [{ ...transport, access: 'open' }],
       rekeyJitterMs: 0,
       changed: () => {},
       log: { info: () => {}, warn: () => {}, error: () => {} },

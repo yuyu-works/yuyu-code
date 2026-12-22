@@ -11,7 +11,7 @@ export interface TeamHttpError {
   ok: false
   status: number
   errorCode: string
-  /** True only when the response body was a structured JSON error from the team server. */
+  /** False when nothing answered, or a gateway, sign-in or maintenance page did. */
   fromServer: boolean
   projectIds?: string[]
   message?: string
@@ -94,17 +94,8 @@ export interface WireDeviceRequest {
   expiresAt: string
 }
 
-export interface WireDeviceRequestDetail {
-  requestId: string
-  accountId: string
-  deviceId: string
-  kind?: number
-  body?: string
-  signature?: string
+export interface WireDeviceRequestDetail extends WireDeviceRequest {
   status: string
-  expiresAt?: string
-  revealedNonce?: string
-  inviteId?: string
   challenges: Array<{
     approverAccountId: string
     approverDeviceId: string
@@ -112,6 +103,7 @@ export interface WireDeviceRequestDetail {
     kemPk: string
     nonce: string
     expiresAt: string
+    expired?: boolean
   }>
 }
 
@@ -185,6 +177,36 @@ export interface WireResourceSummary {
 
 const REQUEST_TIMEOUT_MS = 15_000
 
+/** The team server names its errors in snake_case; gateways answer in prose, HTML or nothing. */
+const SERVER_ERROR_CODE = /^[a-z][a-z0-9_]*$/
+
+/** What a route's answer carries, which tells it from a page put in front of the server. */
+interface AnswerShape {
+  /** Arrays; the server may write an empty one as `null`. */
+  lists?: readonly string[]
+  fields?: readonly string[]
+}
+
+const COMMITS: AnswerShape = { lists: ['commits'] }
+const ENVELOPES: AnswerShape = { lists: ['envelopes'] }
+const OBJECT: AnswerShape = { fields: ['version', 'header', 'ciphertext', 'signature'] }
+
+function matchShape(
+  body: Record<string, unknown> | null,
+  shape: AnswerShape,
+): Record<string, unknown> | null {
+  if (!body) return null
+  const out = { ...body }
+  for (const name of shape.lists ?? []) {
+    if (!(name in out)) return null
+    out[name] ??= []
+    if (!Array.isArray(out[name])) return null
+  }
+  return (shape.fields ?? []).every((name) => out[name] !== undefined && out[name] !== null)
+    ? out
+    : null
+}
+
 async function readJsonBody(res: Response): Promise<Record<string, unknown> | null> {
   try {
     const text = await res.text()
@@ -199,18 +221,26 @@ async function readJsonBody(res: Response): Promise<Record<string, unknown> | nu
 }
 
 export class TeamHttpClient {
+  /** How many requests in a row got no answer at all. */
+  private unanswered = 0
+
   constructor(
     private readonly origin: string,
     private readonly bearer: string,
     private readonly fetcher: InstanceFetch,
+    /** Stops asking after two requests without an answer. A sync makes dozens of 15 s each. */
+    private readonly giveUp = false,
   ) {}
 
   private async request<T>(
     method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
     path: string,
     body?: unknown,
-    extraHeaders?: Record<string, string>,
+    shape: AnswerShape = {},
   ): Promise<TeamHttpResult<T>> {
+    if (this.giveUp && this.unanswered >= 2) {
+      return { ok: false, status: 0, errorCode: 'network', fromServer: false }
+    }
     try {
       const res = await this.fetcher(`${this.origin}${path}`, {
         method,
@@ -218,37 +248,35 @@ export class TeamHttpClient {
           accept: 'application/json',
           authorization: `Bearer ${this.bearer}`,
           ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
-          ...extraHeaders,
         },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       })
+      this.unanswered = 0
       const parsed = await readJsonBody(res)
-      if (!res.ok) {
-        const hasServerError = typeof parsed?.error === 'string' && parsed.error.length > 0
-        const errorCode = hasServerError
-          ? (parsed!.error as string)
-          : res.status === 401
-            ? 'unauthorized'
-            : res.status === 403
-              ? 'forbidden'
-              : res.status === 404
-                ? 'not_found'
-                : `http_${res.status}`
-        const projectIds = Array.isArray(parsed?.projectIds)
-          ? parsed.projectIds.filter((id): id is string => typeof id === 'string')
-          : undefined
-        return {
-          ok: false,
-          status: res.status,
-          errorCode,
-          fromServer: hasServerError,
-          projectIds,
-          message: typeof parsed?.message === 'string' ? parsed.message : undefined,
-        }
+      if (res.ok) {
+        const data = matchShape(parsed, shape)
+        if (data) return { ok: true, status: res.status, data: data as T }
       }
-      return { ok: true, status: res.status, data: (parsed ?? {}) as T }
+      const serverCode =
+        !res.ok && typeof parsed?.error === 'string' && SERVER_ERROR_CODE.test(parsed.error)
+          ? parsed.error
+          : null
+      if (!serverCode) {
+        return { ok: false, status: res.status, errorCode: 'network', fromServer: false }
+      }
+      return {
+        ok: false,
+        status: res.status,
+        errorCode: serverCode,
+        fromServer: true,
+        projectIds: Array.isArray(parsed?.projectIds)
+          ? parsed.projectIds.filter((id): id is string => typeof id === 'string')
+          : undefined,
+        message: typeof parsed?.message === 'string' ? parsed.message : undefined,
+      }
     } catch (error) {
+      this.unanswered++
       return {
         ok: false,
         status: 0,
@@ -259,8 +287,12 @@ export class TeamHttpClient {
     }
   }
 
+  private read<T>(path: string, shape: AnswerShape): Promise<TeamHttpResult<T>> {
+    return this.request('GET', path, undefined, shape)
+  }
+
   listTeams(): Promise<TeamHttpResult<{ teams: WireTeamSummary[] }>> {
-    return this.request('GET', '/api/v1/teams')
+    return this.read('/api/v1/teams', { lists: ['teams'] })
   }
 
   createTeam(body: {
@@ -270,15 +302,15 @@ export class TeamHttpClient {
     teamCommit: WireSignedCommit
     teamEnvelopes: WireEnvelopeItem[]
   }): Promise<TeamHttpResult<{ id: string; teamSeq: number; teamEpoch: number; receipt: string }>> {
-    return this.request('POST', '/api/v1/teams', body)
+    return this.request('POST', '/api/v1/teams', body, { fields: ['receipt'] })
   }
 
   listMembers(teamId: string): Promise<TeamHttpResult<{ members: WireMemberRecord[] }>> {
-    return this.request('GET', `/api/v1/teams/${teamId}/members`)
+    return this.read(`/api/v1/teams/${teamId}/members`, { lists: ['members'] })
   }
 
   listDevices(teamId: string): Promise<TeamHttpResult<{ devices: WireDeviceRecord[] }>> {
-    return this.request('GET', `/api/v1/teams/${teamId}/devices`)
+    return this.read(`/api/v1/teams/${teamId}/devices`, { lists: ['devices'] })
   }
 
   patchMember(
@@ -306,14 +338,16 @@ export class TeamHttpClient {
   }
 
   listInvites(teamId: string): Promise<TeamHttpResult<{ invites: WireInviteRecord[] }>> {
-    return this.request('GET', `/api/v1/teams/${teamId}/invites`)
+    return this.read(`/api/v1/teams/${teamId}/invites`, { lists: ['invites'] })
   }
 
   createInvite(
     teamId: string,
     body: { accountId?: string; projectId?: string },
   ): Promise<TeamHttpResult<{ id: string; link: string; expiresAt: string }>> {
-    return this.request('POST', `/api/v1/teams/${teamId}/invites`, body)
+    return this.request('POST', `/api/v1/teams/${teamId}/invites`, body, {
+      fields: ['id', 'link', 'expiresAt'],
+    })
   }
 
   revokeInvite(teamId: string, inviteId: string): Promise<TeamHttpResult<{ revoked?: boolean }>> {
@@ -358,17 +392,27 @@ export class TeamHttpClient {
       requiresConfirmation?: boolean
     }>
   > {
-    return this.request('POST', '/api/v1/team-invites/preview', { token })
+    return this.request(
+      'POST',
+      '/api/v1/team-invites/preview',
+      { token },
+      { fields: ['name', 'inviterId'] },
+    )
   }
 
   fetchInviteChain(token: string, fromSeq: number): Promise<TeamHttpResult<WireChainResponse>> {
-    return this.request('POST', '/api/v1/team-invites/chain', { token, fromSeq })
+    return this.request('POST', '/api/v1/team-invites/chain', { token, fromSeq }, COMMITS)
   }
 
   claimInvite(
     token: string,
   ): Promise<TeamHttpResult<{ teamId: string; inviteId: string; status: 'active' | 'pending' }>> {
-    return this.request('POST', '/api/v1/team-invites/claim', { token })
+    return this.request(
+      'POST',
+      '/api/v1/team-invites/claim',
+      { token },
+      { fields: ['teamId', 'inviteId', 'status'] },
+    )
   }
 
   declineInvite(token: string): Promise<TeamHttpResult<{ declined: boolean }>> {
@@ -376,7 +420,7 @@ export class TeamHttpClient {
   }
 
   getTeamChain(teamId: string, fromSeq: number): Promise<TeamHttpResult<WireChainResponse>> {
-    return this.request('GET', `/api/v1/teams/${teamId}/chain/from/${fromSeq}`)
+    return this.read(`/api/v1/teams/${teamId}/chain/from/${fromSeq}`, COMMITS)
   }
 
   appendTeamChain(
@@ -395,7 +439,9 @@ export class TeamHttpClient {
     teamId: string,
     body: { accountIds?: string[]; deviceIds?: string[] },
   ): Promise<TeamHttpResult<{ anchors: Array<{ projectId: string; seq: number; hash: string }> }>> {
-    return this.request('POST', `/api/v1/teams/${teamId}/chain/anchors`, body)
+    return this.request('POST', `/api/v1/teams/${teamId}/chain/anchors`, body, {
+      lists: ['anchors'],
+    })
   }
 
   replayTeamChain(
@@ -409,18 +455,23 @@ export class TeamHttpClient {
     teamId: string,
     body: { body: string; signature: string },
   ): Promise<TeamHttpResult<{ requestId: string; deviceId: string; expiresAt: string }>> {
-    return this.request('POST', `/api/v1/teams/${teamId}/devices/requests`, body)
+    return this.request('POST', `/api/v1/teams/${teamId}/devices/requests`, body, {
+      fields: ['requestId', 'expiresAt'],
+    })
   }
 
   listDeviceRequests(teamId: string): Promise<TeamHttpResult<{ requests: WireDeviceRequest[] }>> {
-    return this.request('GET', `/api/v1/teams/${teamId}/devices/requests`)
+    return this.read(`/api/v1/teams/${teamId}/devices/requests`, { lists: ['requests'] })
   }
 
   getDeviceRequest(
     teamId: string,
     requestId: string,
   ): Promise<TeamHttpResult<WireDeviceRequestDetail>> {
-    return this.request('GET', `/api/v1/teams/${teamId}/devices/requests/${requestId}`)
+    return this.read(`/api/v1/teams/${teamId}/devices/requests/${requestId}`, {
+      lists: ['challenges'],
+      fields: ['requestId', 'accountId', 'deviceId', 'body', 'signature', 'status', 'expiresAt'],
+    })
   }
 
   postSasChallenge(
@@ -428,7 +479,9 @@ export class TeamHttpClient {
     requestId: string,
     body: { approverDeviceId: string; nonce: string },
   ): Promise<TeamHttpResult<{ expiresAt: string }>> {
-    return this.request('POST', `/api/v1/teams/${teamId}/devices/requests/${requestId}/sas`, body)
+    return this.request('POST', `/api/v1/teams/${teamId}/devices/requests/${requestId}/sas`, body, {
+      fields: ['expiresAt'],
+    })
   }
 
   revealSasNonce(
@@ -473,9 +526,9 @@ export class TeamHttpClient {
     deviceId: string,
     fromEpoch: number,
   ): Promise<TeamHttpResult<{ envelopes: WireEnvelopeRecord[]; nextEpoch?: number }>> {
-    return this.request(
-      'GET',
+    return this.read(
       `/api/v1/teams/${teamId}/devices/${deviceId}/envelopes/from/${fromEpoch}`,
+      ENVELOPES,
     )
   }
 
@@ -490,7 +543,7 @@ export class TeamHttpClient {
   }
 
   getRekeyTasks(teamId: string): Promise<TeamHttpResult<{ tasks: WireRekeyTask[] }>> {
-    return this.request('GET', `/api/v1/teams/${teamId}/rekey`)
+    return this.read(`/api/v1/teams/${teamId}/rekey`, { lists: ['tasks'] })
   }
 
   postTransferAccept(
@@ -504,11 +557,13 @@ export class TeamHttpClient {
       signature: string
     },
   ): Promise<TeamHttpResult<{ expiresAt: string }>> {
-    return this.request('POST', `/api/v1/teams/${teamId}/transfer/accept`, body)
+    return this.request('POST', `/api/v1/teams/${teamId}/transfer/accept`, body, {
+      fields: ['expiresAt'],
+    })
   }
 
   listTransferAccepts(teamId: string): Promise<TeamHttpResult<{ accepts: WireTransferAccept[] }>> {
-    return this.request('GET', `/api/v1/teams/${teamId}/transfer/accept`)
+    return this.read(`/api/v1/teams/${teamId}/transfer/accept`, { lists: ['accepts'] })
   }
 
   deleteTransferAccept(teamId: string): Promise<TeamHttpResult<{ revoked: boolean }>> {
@@ -530,14 +585,16 @@ export class TeamHttpClient {
   }
 
   listProjects(teamId: string): Promise<TeamHttpResult<{ projects: WireProjectRecord[] }>> {
-    return this.request('GET', `/api/v1/teams/${teamId}/projects`)
+    return this.read(`/api/v1/teams/${teamId}/projects`, { lists: ['projects'] })
   }
 
   listProjectMembers(
     teamId: string,
     projectId: string,
   ): Promise<TeamHttpResult<{ members: WireProjectMemberRecord[] }>> {
-    return this.request('GET', `/api/v1/teams/${teamId}/projects/${projectId}/members`)
+    return this.read(`/api/v1/teams/${teamId}/projects/${projectId}/members`, {
+      lists: ['members'],
+    })
   }
 
   createProject(
@@ -568,10 +625,7 @@ export class TeamHttpClient {
     projectId: string,
     fromSeq: number,
   ): Promise<TeamHttpResult<WireChainResponse>> {
-    return this.request(
-      'GET',
-      `/api/v1/teams/${teamId}/projects/${projectId}/chain/from/${fromSeq}`,
-    )
+    return this.read(`/api/v1/teams/${teamId}/projects/${projectId}/chain/from/${fromSeq}`, COMMITS)
   }
 
   appendProjectChain(
@@ -651,9 +705,9 @@ export class TeamHttpClient {
     deviceId: string,
     fromEpoch: number,
   ): Promise<TeamHttpResult<{ envelopes: WireEnvelopeRecord[]; nextEpoch?: number }>> {
-    return this.request(
-      'GET',
+    return this.read(
       `/api/v1/teams/${teamId}/projects/${projectId}/devices/${deviceId}/envelopes/from/${fromEpoch}`,
+      ENVELOPES,
     )
   }
 
@@ -708,7 +762,7 @@ export class TeamHttpClient {
     version?: number,
   ): Promise<TeamHttpResult<WireProjectMetadataRecord>> {
     const suffix = version !== undefined ? `/versions/${version}` : ''
-    return this.request('GET', `/api/v1/teams/${teamId}/projects/${projectId}${suffix}`)
+    return this.read(`/api/v1/teams/${teamId}/projects/${projectId}${suffix}`, OBJECT)
   }
 
   getProjectRepo(
@@ -718,9 +772,9 @@ export class TeamHttpClient {
     version?: number,
   ): Promise<TeamHttpResult<WireObjectRecord>> {
     const suffix = version !== undefined ? `/versions/${version}` : ''
-    return this.request(
-      'GET',
+    return this.read(
       `/api/v1/teams/${teamId}/projects/${projectId}/repositories/${repoId}${suffix}`,
+      OBJECT,
     )
   }
 
@@ -730,12 +784,12 @@ export class TeamHttpClient {
     version?: number,
   ): Promise<TeamHttpResult<WireObjectRecord>> {
     const suffix = version !== undefined ? `/versions/${version}` : ''
-    return this.request('GET', `/api/v1/teams/${teamId}/projects/${projectId}/activations${suffix}`)
+    return this.read(`/api/v1/teams/${teamId}/projects/${projectId}/activations${suffix}`, OBJECT)
   }
 
   getTeamWithdrawals(teamId: string, version?: number): Promise<TeamHttpResult<WireObjectRecord>> {
     const suffix = version !== undefined ? `/versions/${version}` : ''
-    return this.request('GET', `/api/v1/teams/${teamId}/withdrawals${suffix}`)
+    return this.read(`/api/v1/teams/${teamId}/withdrawals${suffix}`, OBJECT)
   }
 
   getProjectWithdrawals(
@@ -744,18 +798,20 @@ export class TeamHttpClient {
     version?: number,
   ): Promise<TeamHttpResult<WireObjectRecord>> {
     const suffix = version !== undefined ? `/versions/${version}` : ''
-    return this.request('GET', `/api/v1/teams/${teamId}/projects/${projectId}/withdrawals${suffix}`)
+    return this.read(`/api/v1/teams/${teamId}/projects/${projectId}/withdrawals${suffix}`, OBJECT)
   }
 
   listTeamResources(teamId: string): Promise<TeamHttpResult<{ resources: WireResourceSummary[] }>> {
-    return this.request('GET', `/api/v1/teams/${teamId}/resources`)
+    return this.read(`/api/v1/teams/${teamId}/resources`, { lists: ['resources'] })
   }
 
   listProjectResources(
     teamId: string,
     projectId: string,
   ): Promise<TeamHttpResult<{ resources: WireResourceSummary[] }>> {
-    return this.request('GET', `/api/v1/teams/${teamId}/projects/${projectId}/resources`)
+    return this.read(`/api/v1/teams/${teamId}/projects/${projectId}/resources`, {
+      lists: ['resources'],
+    })
   }
 
   getTeamResourceVersion(
@@ -764,7 +820,7 @@ export class TeamHttpClient {
     version?: number,
   ): Promise<TeamHttpResult<WireObjectRecord>> {
     const suffix = version !== undefined ? `/versions/${version}` : ''
-    return this.request('GET', `/api/v1/teams/${teamId}/resources/${resourceId}${suffix}`)
+    return this.read(`/api/v1/teams/${teamId}/resources/${resourceId}${suffix}`, OBJECT)
   }
 
   getProjectResourceVersion(
@@ -774,9 +830,9 @@ export class TeamHttpClient {
     version?: number,
   ): Promise<TeamHttpResult<WireObjectRecord>> {
     const suffix = version !== undefined ? `/versions/${version}` : ''
-    return this.request(
-      'GET',
+    return this.read(
       `/api/v1/teams/${teamId}/projects/${projectId}/resources/${resourceId}${suffix}`,
+      OBJECT,
     )
   }
 

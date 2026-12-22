@@ -36,10 +36,11 @@ import {
   type TrustServerInput,
   type TrustServerResult,
 } from '@shared/instances'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { listenLoopback, type Loopback } from '../account/loopback'
 import { newPkce, newState } from '../account/service'
 import type { Logger } from '../log'
-import type { TeamTransportContext } from '../teams/manager'
+import type { TeamAccount, TeamTransportContext } from '../teams/manager'
 import {
   clearInstanceCache,
   instanceStorageKey,
@@ -1801,21 +1802,40 @@ export class InstanceManager {
     return { ok: true }
   }
 
-  /** Lists all instance ids currently signed in (official + saved company servers). */
-  signedInInstanceIds(): string[] {
-    const ids: string[] = []
-    if (this.allowsOfficialCloud() && this.options.officialAccount?.()) {
-      ids.push(OFFICIAL_INSTANCE_ID)
+  /** Every account that may have teams saved here, its sign-in still good or not. Asks nobody. */
+  teamAccounts(): TeamAccount[] {
+    const accounts: TeamAccount[] = []
+    const official = this.options.officialAccount?.() ?? null
+    const officialOrigin = normalizeInstanceOrigin(
+      this.options.officialAccountOrigin,
+      this.options.originOptions,
+    )
+    if (official && officialOrigin && this.allowsPersonalSpace()) {
+      accounts.push({
+        instanceId: OFFICIAL_INSTANCE_ID,
+        storageKey: OFFICIAL_INSTANCE_ID,
+        origin: officialOrigin,
+        name: this.officialDiscovery?.name ?? PRODUCT_NAME,
+        mode: 'hosted',
+        accountId: official.id,
+        access: this.allowsOfficialCloud() ? 'open' : 'closed',
+      })
     }
-    for (const instance of this.instances) {
-      if (
-        this.accounts.get(instance.id)?.state === 'signed-in' &&
-        this.getAccessToken(instance.id) !== null
-      ) {
-        ids.push(instance.id)
-      }
+    for (const { id, storageKey, origin, name, mode } of this.instances) {
+      const session = this.accounts.get(id)
+      if (!session?.account) continue
+      const signedIn = session.state === 'signed-in' && this.getAccessToken(id) !== null
+      accounts.push({
+        instanceId: id,
+        storageKey,
+        origin,
+        name,
+        mode,
+        accountId: session.account.id,
+        access: signedIn ? 'open' : 'signed-out',
+      })
     }
-    return ids
+    return accounts
   }
 
   /** Resolves an authenticated transport context for `TeamManager` against `instanceId`. */

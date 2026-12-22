@@ -8,7 +8,7 @@ import {
   sasGroupsComplete,
   teamSwitcherStatusKind,
 } from './ui-model'
-import type { PreparedRecoveryCode } from './types'
+import type { PreparedRecoveryCode, TeamSummary } from './types'
 
 function flattenKeys(obj: Record<string, unknown>, prefix = ''): string[] {
   const out: string[] = []
@@ -98,33 +98,37 @@ describe('teamWorkspace UI models & locale invariants', () => {
     expect(isYcrsShareInput(' ycrs_abcd ')).toBe(true)
     expect(isYcrsShareInput('YTRK-1234-5678')).toBe(false)
 
-    expect(
-      teamSwitcherStatusKind({
-        teamId: 't1',
-        instanceId: 'i1',
-        instanceName: 'Srv',
-        instanceOrigin: 'https://srv.example',
-        company: true,
-        name: 'Team',
-        myAccountId: 'u1',
-        myRole: 'owner',
-        recoveryMode: 'members-only',
-        companyRecoveryFingerprint: null,
-        memberCount: 2,
-        projectCount: 1,
-        myDeviceId: 'd1',
-        myDeviceFingerprint: '11111 22222',
-        myDeviceStatus: 'approved',
-        chainSeq: 5,
-        keyEpoch: 1,
-        rekeyPending: false,
-        rekeyPendingSince: null,
-        restoreReplayMode: false,
-        lockState: { level: 'none' },
-        pendingApprovalsCount: 2,
-        deviceResetNotices: [],
-        method4Confirmation: null,
-      }),
-    ).toBe('pending-approvals')
+    const summary: TeamSummary = {
+      teamId: 't1',
+      instanceId: 'i1',
+      instanceName: 'Srv',
+      instanceOrigin: 'https://srv.example',
+      company: true,
+      name: 'Team',
+      myAccountId: 'u1',
+      myRole: 'owner',
+      recoveryMode: 'members-only',
+      companyRecoveryFingerprint: null,
+      memberCount: 2,
+      projectCount: 1,
+      myDeviceId: 'd1',
+      myDeviceFingerprint: '11111 22222',
+      myDeviceStatus: 'approved',
+      chainSeq: 5,
+      keyEpoch: 1,
+      rekeyPending: false,
+      rekeyPendingSince: null,
+      restoreReplayMode: false,
+      lockState: { level: 'none' },
+      pendingApprovalsCount: 2,
+      deviceResetNotices: [],
+      method4Confirmation: null,
+      connection: 'online',
+      syncedAt: 1,
+    }
+    expect(teamSwitcherStatusKind(summary)).toBe('pending-approvals')
+    expect(teamSwitcherStatusKind({ ...summary, connection: 'partial' })).toBe('pending-approvals')
+    expect(teamSwitcherStatusKind({ ...summary, connection: 'offline' })).toBe('offline')
+    expect(teamSwitcherStatusKind({ ...summary, connection: 'signed-out' })).toBe('signed-out')
   })
 })

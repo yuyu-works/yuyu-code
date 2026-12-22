@@ -10,6 +10,7 @@
 import type {
   ProjectRole,
   TeamActionResult,
+  TeamConnection,
   TeamDetailSnapshot,
   TeamDeviceKind,
   TeamDeviceRecord,
@@ -121,15 +122,31 @@ export class WebTeamManager implements Omit<TeamsApi, 'onChanged' | 'snapshot'> 
     }
   }
 
+  /** Keeps a team as it was read before. What did not come says nothing about it. */
+  private keep(detail: TeamDetailSnapshot, connection: TeamConnection): void {
+    const summary = { ...detail.summary, connection }
+    this.details.set(summary.teamId, { ...detail, summary })
+  }
+
   async syncAll(): Promise<TeamsSnapshot> {
     const ctx = this.options.resolveServer()
     if (!ctx) return this.snapshot()
     const listRes = await this.apiJson(ctx, 'GET', '/api/v1/teams')
-    if (!listRes.ok || !Array.isArray(listRes.data.teams)) return this.snapshot()
+    if (!listRes.ok || !Array.isArray(listRes.data.teams)) {
+      const connection = listRes.status === 401 ? 'signed-out' : 'offline'
+      for (const detail of this.details.values()) this.keep(detail, connection)
+      this.emit()
+      return this.snapshot()
+    }
+    const listed = new Set<string>()
     for (const raw of listRes.data.teams as Array<Record<string, unknown>>) {
       const id = typeof raw.id === 'string' ? raw.id : ''
       if (!id) continue
+      listed.add(id)
       await this.syncTeam(ctx.instanceId, id, raw)
+    }
+    for (const teamId of [...this.details.keys()]) {
+      if (!listed.has(teamId)) await this.dismissRemovedTeam(teamId)
     }
     this.emit()
     return this.snapshot()
@@ -153,6 +170,21 @@ export class WebTeamManager implements Omit<TeamsApi, 'onChanged' | 'snapshot'> 
       this.apiJson(ctx, 'GET', `/api/v1/teams/${teamId}/projects`),
       this.apiJson(ctx, 'GET', `/api/v1/teams/${teamId}/devices`),
     ])
+    // A list the server refuses is one this account may not read. Any other failure is no answer.
+    const unread = [membersRes, invitesRes, projectsRes, devicesRes].filter(
+      (res) => !res.ok && res.status !== 403 && res.status !== 404,
+    )
+    const connection: TeamConnection = unread.some((res) => res.status === 401)
+      ? 'signed-out'
+      : unread.length > 0
+        ? 'offline'
+        : 'online'
+    const last = this.details.get(teamId)
+    if (last && connection !== 'online') {
+      this.keep(last, connection)
+      this.emit()
+      return { ok: false, code: connection === 'offline' ? 'network' : 'unauthorized' }
+    }
 
     const memberNameById = new Map<string, string>()
     const rawMembers = Array.isArray(membersRes.data.members)
@@ -358,6 +390,8 @@ export class WebTeamManager implements Omit<TeamsApi, 'onChanged' | 'snapshot'> 
       pendingApprovalsCount: 0,
       deviceResetNotices: [],
       method4Confirmation: null,
+      connection,
+      syncedAt: connection === 'online' ? Date.now() : null,
     }
 
     const detail: TeamDetailSnapshot = {

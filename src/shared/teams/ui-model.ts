@@ -47,7 +47,18 @@ export function teamDevicesAttentionCount(detail: TeamDetailSnapshot | null): nu
 /** Summarizes team status line shown in the top computer/team switcher. */
 export function teamSwitcherStatusKind(
   summary: TeamSummary,
-): 'removed' | 'locked' | 'pending-device' | 'pending-approvals' | 'ready' {
+):
+  | 'offline'
+  | 'signed-out'
+  | 'removed'
+  | 'locked'
+  | 'pending-device'
+  | 'pending-approvals'
+  | 'ready' {
+  // Without an answer the rest is only what was so before.
+  if (summary.connection === 'offline' || summary.connection === 'signed-out') {
+    return summary.connection
+  }
   if (summary.myDeviceStatus === 'removed' || summary.removedInfo) return 'removed'
   if (summary.lockState.level !== 'none') return 'locked'
   if (summary.myDeviceStatus !== 'approved') return 'pending-device'

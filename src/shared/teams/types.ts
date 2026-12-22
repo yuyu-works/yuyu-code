@@ -48,7 +48,20 @@ export type TeamErrorCode =
 
 export type TeamActionResult<T = void> =
   | { ok: true; data: T }
-  | { ok: false; code: TeamErrorCode; message?: string; projectIds?: string[] }
+  | {
+      ok: false
+      code: TeamErrorCode
+      message?: string
+      projectIds?: string[]
+      /** With `wrong_device_code`: the request the code belongs to. */
+      requestId?: string
+    }
+
+/**
+ * Where the content shown came from. `partial`: some of it could not be read just now and is the
+ * last known. `offline` and `signed-out`: all of it is, and nothing can be changed.
+ */
+export type TeamConnection = 'online' | 'partial' | 'offline' | 'signed-out'
 
 export interface TeamScopeLockState {
   level: 'none' | 'locked' | 'alarm'
@@ -96,6 +109,9 @@ export interface TeamSummary {
   pendingApprovalsCount: number
   deviceResetNotices: TeamDeviceResetNotice[]
   method4Confirmation: Method4PreviewConfirmation | null
+  connection: TeamConnection
+  /** When the server last answered, in ms; null when it never has on this computer. */
+  syncedAt: number | null
   removedInfo?: {
     byName: string | null
     at: number | null
@@ -170,6 +186,8 @@ export interface TeamEnrollmentRequestView {
   /** Computed 3-group 5-digit safety code once commitment-reveal completes on this device. */
   safetyCode: string | null
   approverChallengeSent: boolean
+  /** The 10 minutes of the check this device started are over; only a new request can be checked. */
+  checkTimedOut: boolean
   expiresAt: string
 }
 
@@ -479,7 +497,14 @@ export interface TeamsApi {
   joinAndEnrollFromInvite(
     rawInput: string,
     explicitInstanceId?: string,
-  ): Promise<TeamActionResult<{ teamId: string; status: 'active' | 'pending'; requestId: string }>>
+  ): Promise<
+    TeamActionResult<{
+      teamId: string
+      status: 'active' | 'pending'
+      /** Null when this computer is already approved, so nothing was claimed or requested. */
+      requestId: string | null
+    }>
+  >
   startOwnDeviceEnrollment(
     teamId: string,
     explicitInstanceId?: string,
