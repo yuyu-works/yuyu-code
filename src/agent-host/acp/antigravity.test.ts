@@ -14,6 +14,7 @@ import {
   type ToolCallUpdate,
 } from '@agentclientprotocol/sdk/unstable'
 import { describe, expect, it, vi } from 'vitest'
+import { templateText } from '@shared/template-text'
 import { agyConversationDbFile, DEFAULT_AGY_APP_DATA_DIR } from './agy-store'
 import { agySwarmDir } from './agy-swarm'
 import {
@@ -2281,7 +2282,10 @@ describe("agy's full access", () => {
       await connection.initialize('1.0.0')
       const { config } = await connection.newSession('/repo')
       const mode = config.find((option) => option.id === 'mode')!
-      expect(mode.choices).toEqual([
+      // A viewer in English words them itself.
+      const inEnglish = mode.choices!.map(({ nameTemplate }) => templateText(nameTemplate, 'en'))
+      expect(inEnglish).toEqual(['Default', 'Accept edits', 'Auto', 'Plan', 'Full access'])
+      expect(mode.choices).toMatchObject([
         { value: 'default', name: '默认', description: '改动和命令先问' },
         { value: 'accept-edits', name: '接受编辑', description: '工作区里的文件改动不问' },
         {

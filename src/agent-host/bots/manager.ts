@@ -2921,6 +2921,36 @@ export class BotManager {
     return chat && !chat.archived ? chat : null
   }
 
+  /** The user's assistant on this computer, while the feature is on. */
+  private assistantBot(): Bot | null {
+    if (!this.personalAgentV1) return null
+    const bot = this.bots.get(botPersonalBotId(this.deps.settings().bots) ?? '')
+    return bot && !bot.relocatedTo ? bot : null
+  }
+
+  /**
+   * The assistant's open chat that handed `request`'s job out. The user follows the job there, so
+   * its questions are asked there.
+   */
+  private assistantChatOfJob(request: BotRequest): string | null {
+    const assistant = this.assistantBot()
+    if (!assistant || !this.isWorkHandoffRequest(request)) return null
+    const handoff = this.findActiveHandoffForRequest(request)
+    if (!handoff || handoff.fromBotId !== assistant.id) return null
+    const { sourceSessionId } = handoff
+    // A chat on its way out takes no new card.
+    if (this.retiringMainSessions.has(sourceSessionId)) return null
+    return this.openChatOf(assistant, sourceSessionId) ? sourceSessionId : null
+  }
+
+  /** The assistant, when its chat is where the question of another Bot's `request` waits. */
+  private assistantAsking(request: Pick<BotRequest, 'botId' | 'escalatedSessionId'>): Bot | null {
+    if (!request.escalatedSessionId) return null
+    const assistant = this.assistantBot()
+    if (!assistant || assistant.id === request.botId) return null
+    return this.openChatOf(assistant, request.escalatedSessionId) ? assistant : null
+  }
+
   /** Whether `sessionId` is still an open, unarchived chat session belonging to `bot`. */
   private isChatSessionActive(bot: Bot, sessionId: string): boolean {
     if (!this.openChatOf(bot, sessionId)) return false
@@ -5090,15 +5120,29 @@ export class BotManager {
     for (const item of this.workComputerRequests.values()) {
       if (item.botId === currentBot.id) escalatedComputerSessions.add(item.mainSessionId)
     }
+    const isAssistant = this.assistantBot()?.id === currentBot.id
     for (const req of this.requests.values()) {
-      if (req.botId !== currentBot.id) continue
+      if (req.botId !== currentBot.id) {
+        // A job the assistant handed out asks in its chat, so it waits here for the user.
+        if (
+          isAssistant &&
+          req.archivedAt === null &&
+          !req.supersededBy &&
+          isBotRequestAwaitingApproval(req) &&
+          this.assistantAsking(req)
+        ) {
+          needsYouCount++
+        }
+        continue
+      }
       if (sameLocalDay(req.createdAt, now) && countsTowardBotDailyLimit(req)) todayCount++
       if (lastActivityAt === null || req.updatedAt > lastActivityAt) lastActivityAt = req.updatedAt
       if (req.archivedAt !== null) continue
       // Releasing a slot does not close the approval card.
       if (!req.supersededBy) {
         if (isBotRequestAwaitingApproval(req)) {
-          needsYouCount++
+          // Asked in the assistant's chat, it leaves this Bot nothing to answer in its own.
+          if (!this.assistantAsking(req)) needsYouCount++
           if (req.escalatedSessionId) escalatedChatSessions.add(req.escalatedSessionId)
         } else if (req.status === 'approval_timeout') {
           if (req.escalatedSessionId) escalatedChatSessions.add(req.escalatedSessionId)
@@ -6663,6 +6707,8 @@ export class BotManager {
       await this.deps.updateBotGlobalSettings(patch)
     }
     this.markPersonalBotContextsDirty(previousPersonalId)
+    const previous = previousPersonalId ? this.bots.get(previousPersonalId) : undefined
+    if (previous && previous.id !== params.botId) await this.returnAssistantCards(previous)
     const state: BotPersonalState = {
       personalBotId: params.botId,
       routingMode: nextRoutingMode,
@@ -7469,6 +7515,7 @@ export class BotManager {
           personalBotId: null,
           routingMode: botRoutingMode(this.deps.settings().bots),
         })
+        await this.returnAssistantCards(next)
       }
       await this.emitBotChanged(this.bots.get(current.id) ?? next)
       return { status: 'updated' }
@@ -7807,6 +7854,7 @@ export class BotManager {
     }
     for (const sid of retiringSessionIds) this.retiringMainSessions.add(sid)
     try {
+      await this.returnAssistantCards(bot)
       if (mode.kind === 'moved') {
         if (this.deps.sessions.rebindBotSessionsHome) {
           await this.deps.sessions.rebindBotSessionsHome(botId, mode.hostId)
@@ -8725,6 +8773,7 @@ export class BotManager {
       const nextEscalated = [...this.workPermissions.values()].find(
         (item) => item.botRequestId === req.id && item.state === 'escalated',
       )
+      const assistant = this.assistantAsking(req)
       let changed = false
       if (nextEscalated) {
         if (req.waitingTitle !== nextEscalated.waitingTitle) {
@@ -8765,6 +8814,7 @@ export class BotManager {
         } else {
           this.emitRequest(req)
         }
+        if (assistant) await this.emitBotChanged(this.bots.get(assistant.id) ?? assistant)
       } else {
         this.syncWorkStallMonitor(req)
       }
@@ -9144,6 +9194,43 @@ export class BotManager {
     }
   }
 
+  /** Shows a work session's request in a chat; `askedBy` names its Bot in the assistant's chat. */
+  private async addWorkCard(
+    chatSessionId: string,
+    tracked: TrackedWorkPermission,
+    reason: string | undefined,
+    askedBy?: Bot,
+  ): Promise<string | null> {
+    const { snapshot } = tracked
+    try {
+      const entryId = await this.deps.sessions.addBotWorkRequestEntry?.(chatSessionId, {
+        kind: 'bot_work_request',
+        workSessionId: tracked.workSessionId,
+        workSessionTitle: tracked.workSessionTitle,
+        workAgentId: snapshot.agentId,
+        workHostId: tracked.targetHostId,
+        workHostName: tracked.targetHostName,
+        toolTitle: snapshot.toolTitle,
+        ...(snapshot.toolTitleTemplate ? { toolTitleTemplate: snapshot.toolTitleTemplate } : {}),
+        toolKind: snapshot.toolKind,
+        locations: snapshot.locations,
+        ...(snapshot.rawInput !== undefined ? { rawInput: snapshot.rawInput } : {}),
+        ...(snapshot.content ? { content: snapshot.content } : {}),
+        permission: snapshot.permission,
+        permissionResult: null,
+        ...(reason ? { reason } : {}),
+        ...(askedBy ? { askedBy: { botId: askedBy.id, botName: askedBy.name } } : {}),
+      })
+      return entryId ?? null
+    } catch (error) {
+      this.deps.log(
+        'warn',
+        `Could not post work permission ${snapshot.requestId}: ${String(error)}`,
+      )
+      return null
+    }
+  }
+
   private async escalateTrackedPermission(
     tracked: TrackedWorkPermission,
     options?: { title?: string; reason?: string },
@@ -9154,53 +9241,35 @@ export class BotManager {
     const bot = this.bots.get(tracked.botId)
     const req = this.requests.get(tracked.botRequestId)
     if (!bot || !req) return
-    // The chat that handed the work out shows the card; once archived, the main chat does.
-    let mainSessionId = this.openChatOf(bot, tracked.chatSessionId)
-      ? tracked.chatSessionId
-      : bot.mainSessionId
-    if (!mainSessionId) {
-      try {
-        mainSessionId = await this.ensureMainSession(bot.id)
-      } catch (error) {
-        this.deps.log(
-          'warn',
-          `Could not create main session while escalating work request ${tracked.snapshot.requestId}: ${String(error)}`,
-        )
-        mainSessionId = null
-      }
-      if (this.workPermissions.get(key) !== tracked) return
-    }
     const waitingTitle =
       options?.title?.trim().slice(0, 120) ||
       defaultWorkWaitingTitle(tracked.snapshot, tracked.workSessionTitle)
-    const entryId = mainSessionId
-      ? ((await this.deps.sessions
-          .addBotWorkRequestEntry?.(mainSessionId, {
-            kind: 'bot_work_request',
-            workSessionId: tracked.workSessionId,
-            workSessionTitle: tracked.workSessionTitle,
-            workAgentId: tracked.snapshot.agentId,
-            workHostId: tracked.targetHostId,
-            workHostName: tracked.targetHostName,
-            toolTitle: tracked.snapshot.toolTitle,
-            toolKind: tracked.snapshot.toolKind,
-            locations: tracked.snapshot.locations,
-            ...(tracked.snapshot.rawInput !== undefined
-              ? { rawInput: tracked.snapshot.rawInput }
-              : {}),
-            ...(tracked.snapshot.content ? { content: tracked.snapshot.content } : {}),
-            permission: tracked.snapshot.permission,
-            permissionResult: null,
-            ...(options?.reason ? { reason: options.reason } : {}),
-          })
-          .catch((error: unknown) => {
-            this.deps.log(
-              'warn',
-              `Could not post work permission ${tracked.snapshot.requestId}: ${String(error)}`,
-            )
-            return null
-          })) ?? null)
+    let mainSessionId = this.assistantChatOfJob(req)
+    let entryId = mainSessionId
+      ? await this.addWorkCard(mainSessionId, tracked, options?.reason, bot)
       : null
+    if (!entryId) {
+      if (this.workPermissions.get(key) !== tracked) return
+      // The chat that handed the work out shows the card; once archived, the main chat does.
+      mainSessionId = this.openChatOf(bot, tracked.chatSessionId)
+        ? tracked.chatSessionId
+        : bot.mainSessionId
+      if (!mainSessionId) {
+        try {
+          mainSessionId = await this.ensureMainSession(bot.id)
+        } catch (error) {
+          this.deps.log(
+            'warn',
+            `Could not create main session while escalating work request ${tracked.snapshot.requestId}: ${String(error)}`,
+          )
+          mainSessionId = null
+        }
+        if (this.workPermissions.get(key) !== tracked) return
+      }
+      entryId = mainSessionId
+        ? await this.addWorkCard(mainSessionId, tracked, options?.reason)
+        : null
+    }
     if (this.workPermissions.get(key) !== tracked) {
       if (mainSessionId && entryId) {
         this.deps.sessions.settleBotWorkRequestEntry?.(
@@ -9239,6 +9308,8 @@ export class BotManager {
     this.syncMainDispatchCard(bot, req)
     this.emitRequest(req)
     await this.emitBotChanged(this.bots.get(bot.id) ?? bot)
+    const assistant = this.assistantAsking(req)
+    if (assistant) await this.emitBotChanged(assistant)
     if (prevStatus !== 'waiting_user') {
       void this.channels.notifyWaitingApproval(req)
     }
@@ -12969,32 +13040,48 @@ export class BotManager {
     return this.emitBotChanged(next)
   }
 
-  /** Cards and wake-ups of an archived chat's work move to the main chat. */
+  /**
+   * Cards and wake-ups of an archived chat's work move to the main chat, and the questions the
+   * assistant's chat showed for other Bots' jobs to theirs.
+   */
   private async moveChatCardsToMain(botId: string, chatSessionId: string): Promise<void> {
     for (const tracked of [...this.workPermissions.values()]) {
-      if (tracked.botId !== botId) continue
       if (this.answeringWorkPermissions.has(tracked.snapshot.requestId)) continue
       if (tracked.state === 'escalated' && tracked.escalatedSessionId === chatSessionId) {
-        this.deps.sessions.settleBotWorkRequestEntry?.(
-          chatSessionId,
-          tracked.snapshot.requestId,
-          'withdrawn',
-        )
-        if (this.escalatedByRequestId.get(tracked.snapshot.requestId) === tracked) {
-          this.escalatedByRequestId.delete(tracked.snapshot.requestId)
-        }
-        tracked.state = 'handling'
-        tracked.escalatedEntryId = null
-        tracked.escalatedSessionId = null
-        tracked.chatSessionId = null
-        await this.escalateTrackedPermission(tracked, {
-          ...(tracked.waitingTitle ? { title: tracked.waitingTitle } : {}),
-        })
+        if (tracked.botId === botId) tracked.chatSessionId = null
+        await this.askElsewhere(tracked, chatSessionId)
       } else if (tracked.state === 'handling' && tracked.chatSessionId === chatSessionId) {
         tracked.chatSessionId = null
         await this.escalateTrackedPermission(tracked)
       }
     }
+  }
+
+  /** The questions of other Bots' jobs leave the chats of `bot`, which stops being the assistant. */
+  private async returnAssistantCards(bot: Bot): Promise<void> {
+    const chats = new Set(this.openChatSessions(bot))
+    for (const tracked of [...this.workPermissions.values()]) {
+      const askedIn = tracked.escalatedSessionId
+      if (tracked.botId === bot.id || tracked.state !== 'escalated') continue
+      if (!askedIn || !chats.has(askedIn)) continue
+      if (this.answeringWorkPermissions.has(tracked.snapshot.requestId)) continue
+      await this.askElsewhere(tracked, askedIn)
+    }
+  }
+
+  /** Takes a card out of the chat it waits in and asks again where it now belongs. */
+  private async askElsewhere(tracked: TrackedWorkPermission, askedIn: string): Promise<void> {
+    const { requestId } = tracked.snapshot
+    this.deps.sessions.settleBotWorkRequestEntry?.(askedIn, requestId, 'withdrawn')
+    if (this.escalatedByRequestId.get(requestId) === tracked) {
+      this.escalatedByRequestId.delete(requestId)
+    }
+    tracked.state = 'handling'
+    tracked.escalatedEntryId = null
+    tracked.escalatedSessionId = null
+    await this.escalateTrackedPermission(tracked, {
+      ...(tracked.waitingTitle ? { title: tracked.waitingTitle } : {}),
+    })
   }
 
   /** Restores the archived chat whose session is `sessionId`; false when no Bot keeps it. */
@@ -21558,7 +21645,7 @@ export class BotManager {
   /** Records that work waits for its computer, outside the concurrency count. */
   private holdForHost(request: BotRequest): void {
     request.status = 'waiting_host'
-    request.summary = `${request.targetHostName} is offline. It starts once it is back online.`
+    request.summary = t('bot.work.waitsForHost', { host: request.targetHostName })
     setWorkError(request, null)
     request.waitingSince ??= this.now()
     request.updatedAt = this.now()
@@ -26045,7 +26132,7 @@ function remoteToolEntryToSnapshot(
     reason = 'above_grant'
     requiresUser = true
   }
-  const access = askedAccessOf(entry.content)
+  const access = askedAccessOf(entry)
   return {
     workSessionId: request.sessionId!,
     botId: request.botId,
@@ -26054,6 +26141,7 @@ function remoteToolEntryToSnapshot(
     remoteRequestId: permission.requestId,
     toolEntryId: entry.id,
     toolTitle: entry.title,
+    ...(entry.titleTemplate ? { toolTitleTemplate: entry.titleTemplate } : {}),
     toolKind: entry.toolKind,
     agentId: request.agentId,
     hostId: request.targetHostId,
@@ -26061,7 +26149,7 @@ function remoteToolEntryToSnapshot(
     projectPath: request.projectPath,
     locations: entry.locations,
     ...(entry.rawInput !== undefined ? { rawInput: entry.rawInput } : {}),
-    ...(access.length > 0 ? { content: access } : {}),
+    ...(access?.length ? { content: access } : {}),
     permission: { ...permission, requestId },
     reason,
     requiresUser,

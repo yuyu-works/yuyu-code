@@ -19,16 +19,8 @@ const { brandCatalog, brandResources } = await import(`${ROOT}src/shared/yuyu/br
 
 const read = (file) => JSON.parse(readFileSync(`${ROOT}${file}`, 'utf8'))
 const LANGUAGES = { en: 'en', zh: 'zh-CN' }
-// Some params are ids that the apps put into words with these: a paused routine's plan window, the
-// status of a session that is busy, and the mode an option switches Claude Code to.
-const modes = Object.keys(read('src/shared/locales/en/host.json').claude.mode)
-const ids = [
-  'planWindow',
-  'planWindowInText',
-  'session.status',
-  ...modes.map((mode) => `claude.mode.${mode}.name`),
-]
-const roots = { ...templateRoots, host: [...templateRoots.host, ...ids] }
+// One param is an id that the apps put into words with these: the status of a session that is busy.
+const roots = { ...templateRoots, host: [...templateRoots.host, 'session.status'] }
 // These leave out why, which the host's own words say, so the apps keep to those.
 const lossy = ['bot_start_failed', 'git_status_failed']
 const extra = Object.entries(read('src/shared/message-templates.json')).filter(

@@ -36,7 +36,7 @@ import {
 import { messageStream, RpcClosed, RpcError, RpcPeer } from '../codex/rpc'
 import type { HostedContext } from '../driver'
 import { extractStderrSummary, stripAnsi } from '../exit-reason'
-import { t } from '../i18n'
+import { named, t } from '../i18n'
 import type { DshProviderLaunchPayload } from '../providers/adapters'
 import { MAX_RETRY_WAIT_MS, MAX_TURN_RETRIES } from '../providers/turn-retry'
 import {
@@ -2922,13 +2922,13 @@ export class DshConnection implements AgentConnection {
             options: [
               {
                 id: OPTION.approve,
-                name: t('dsh.plan.approve'),
+                ...named('dsh.plan.approve'),
                 kind: 'allow_once',
                 preferred: true,
               },
               {
                 id: OPTION.keep,
-                name: t('permission.exitPlan.keepPlanning'),
+                ...named('permission.exitPlan.keepPlanning'),
                 kind: 'reject_once',
                 note: true,
               },

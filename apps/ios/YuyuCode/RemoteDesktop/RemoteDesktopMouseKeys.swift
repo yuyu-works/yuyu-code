@@ -148,7 +148,8 @@ private final class MouseKeyView: UIView {
   private func show() {
     disc.fillColor = (isDown ? UIColor(Palette.switchOn) : KeyLook.ground).cgColor
     let still = UIAccessibility.isReduceMotionEnabled
-    UIView.animate(withDuration: isDown || still ? 0 : 0.2) {
+    // A view takes no touches while it animates unless told to, which would lose a double click's second press.
+    UIView.animate(withDuration: isDown || still ? 0 : 0.2, delay: 0, options: .allowUserInteraction) {
       self.alpha = self.isDown ? 1 : KeyLook.resting
       self.transform = self.isDown && !still ? CGAffineTransform(scaleX: 0.93, y: 0.93) : .identity
     }
@@ -276,7 +277,8 @@ private final class MouseWheelView: UIView {
       settle()
     } else {
       UIView.animate(
-        withDuration: 0.25, delay: 0, usingSpringWithDamping: 0.75, initialSpringVelocity: 0, animations: settle)
+        withDuration: 0.25, delay: 0, usingSpringWithDamping: 0.75, initialSpringVelocity: 0,
+        options: .allowUserInteraction, animations: settle)
     }
   }
 

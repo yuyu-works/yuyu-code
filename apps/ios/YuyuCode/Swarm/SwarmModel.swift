@@ -464,7 +464,7 @@ final class SwarmSessionModel {
     if case .botWorkRequest(let work) = entry,
       work.waits,
       let permission = work.permission,
-      !permission.asksForAccess,
+      !work.syntheticToolEntry.asksForAccess,
       permission.plan == nil,
       permission.elicitation == nil,
       permission.questions == nil

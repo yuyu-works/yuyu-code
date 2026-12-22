@@ -128,6 +128,7 @@ import {
   clearLocalPluginJobs,
   loadPendingPluginJobConsents,
   receivePluginJobEvent,
+  reloadPluginJobs,
 } from '@renderer/stores/plugin-jobs'
 import {
   clearHostPluginProjectAdds,
@@ -268,8 +269,11 @@ export function refreshHostPlugins(
 ): void {
   void loadYuyuCommands(hostId)
   void loadYuyuRoles(hostId)
-  if (options.loadSurfaces) void loadPluginSurfaces(hostId)
-  else pluginSurfacesChanged(hostId)
+  if (options.loadSurfaces) {
+    void loadPluginSurfaces(hostId)
+    // A host that started again knows none of the pages this window shows.
+    pluginPageInvalidated(hostId)
+  } else pluginSurfacesChanged(hostId)
   void loadPluginRefs(hostId, { retryFailed: true })
   // A plugin uninstalled while off takes its chosen theme with it, though no theme changed.
   if (hostId === null) void leaveUninstalledPluginTheme()
@@ -642,7 +646,7 @@ export async function loadHostState(): Promise<void> {
     loadHostModelProviders(null),
     loadHostSshForwards(null),
     loadPendingPluginProjectAdds(null),
-    ...(isWeb ? [] : [loadPendingPluginJobConsents()]),
+    ...(isWeb ? [] : [loadPendingPluginJobConsents(), reloadPluginJobs()]),
   ])
   scheduleMarketplaceWarmup()
 }

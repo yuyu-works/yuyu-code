@@ -361,6 +361,7 @@ import {
   pageCloseParams,
   pageDataParams,
   pageMediaParams,
+  pluginJobImageParams,
   pluginJobParams,
   pluginJobRetryDownloadParams,
 } from './plugin-runtime/page-requests'
@@ -6473,6 +6474,7 @@ export function createValidators(
     'plugins.jobCancel': pluginJobParams,
     'plugins.jobRetryDownload': pluginJobRetryDownloadParams,
     'plugins.jobCheckStatus': pluginJobParams,
+    'plugins.jobImage': pluginJobImageParams,
     'plugins.refs': none,
     'plugins.mentionSearch': (params) => {
       const o = fields(params)

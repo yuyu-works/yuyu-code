@@ -4,7 +4,7 @@ import type {
   MarketAvatarPackAsset,
   PackAvatarBundle,
 } from './avatar-packs'
-import type { ErrorTemplate } from './message-templates'
+import type { ErrorTemplate, MessageTemplate } from './message-templates'
 import type { YuyuBuiltinGroup } from './yuyu-builtin'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
 import type {
@@ -1789,6 +1789,8 @@ export interface LastTurn {
   exitCode?: number
   /** The error's first line, for `failed` and `limit`. */
   error?: string
+  /** For an error Kettu wrote, for viewers in another language; one line too. */
+  errorTemplate?: MessageTemplate
   /** The full error or its status indicated throttling, which the first line alone can omit. */
   rateLimited?: true
   /** The retryable notice for an account or model refusal on a failed user turn. */
@@ -1889,6 +1891,9 @@ export interface DelegateModeOption {
   id: string
   name: string
   description: string
+  // For a viewer in another language
+  nameTemplate?: MessageTemplate
+  descriptionTemplate?: MessageTemplate
 }
 
 /** An agent on the session's host that the user can manually delegate a task to. */
@@ -1902,7 +1907,7 @@ export interface DelegateTargetAgent {
   /** Permission modes allowed by #2727 for this parent session; empty for unranked harnesses. */
   modes: DelegateModeOption[]
   /** Default mode the delegated child inherits under #2727; null for unranked harnesses. */
-  inheritedMode: { id: string; name: string } | null
+  inheritedMode: Pick<DelegateModeOption, 'id' | 'name' | 'nameTemplate'> | null
 }
 
 /** Available delegation targets and eligibility for a parent session on this host. */
@@ -3194,6 +3199,12 @@ export interface HostContract {
   'plugins.jobCheckStatus': {
     params: { pluginId: string; job: string }
     result: { job: PluginJobCardView | null }
+  }
+  // The full picture of one ready output, for a local user window to open, copy or save; null once
+  // its temporary file is gone.
+  'plugins.jobImage': {
+    params: { pluginId: string; job: string; index: number }
+    result: AttachmentBytes | null
   }
   // What the plugins that are on declare for the composer's `@` menu and for links in replies.
   'plugins.refs': { params: void; result: { plugins: PluginRefSource[] } }
@@ -5400,6 +5411,7 @@ export const HOST_METHODS = [
   'plugins.jobCancel',
   'plugins.jobRetryDownload',
   'plugins.jobCheckStatus',
+  'plugins.jobImage',
   'plugins.refs',
   'plugins.mentionSearch',
   'plugins.linkCard',

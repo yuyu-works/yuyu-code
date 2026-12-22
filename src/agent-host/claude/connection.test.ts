@@ -4774,6 +4774,7 @@ describe('permissions', () => {
     expect(target.entry(request.toolEntryId)).toMatchObject({
       kind: 'tool',
       title: 'Linear needs some details',
+      titleTemplate: { key: 'elicitation.formTitle', params: { server: 'Linear' } },
       status: 'pending',
       elicitation: { server: 'Linear', kind: 'form' },
     })

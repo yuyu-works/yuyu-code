@@ -123,18 +123,27 @@ describe('a request for access the island does not list', () => {
       toolKind: command.toolKind,
       locations: [],
       rawInput: command.rawInput,
-      content,
       permission,
       permissionResult: null,
       after: null,
+    }
+    const alone: PendingPermission = {
+      requestId: 'perm-2',
+      options: [
+        { id: 'allow_permissions_turn', name: 'Allow for this turn', kind: 'allow_once' },
+        { id: 'reject_permissions', name: 'Deny', kind: 'reject_once' },
+      ],
     }
     const asked = [
       command,
       { ...command, id: 'more-access', content },
       { ...command, id: 'access-alone', title: 'More permissions', toolKind: 'other', content },
-      passedOn,
+      { ...passedOn, content },
+      // An older host sends no list of the access.
+      { ...command, id: 'unlisted', toolKind: 'other', permission: alone },
+      { ...passedOn, id: 'passed-on-unlisted', toolKind: 'other', permission: alone },
     ] as const
-    const session = makeSession('asks', { status: 'awaiting_permission', permissionCount: 4 })
+    const session = makeSession('asks', { status: 'awaiting_permission', permissionCount: 6 })
     const requests = new Map([[session.id, { requests: pendingRequests(asked), askedAt: {} }]])
     const built = buildView([{ ...makeHost([session]), requests }], NOW)
     expect(built.view.requests.map((r) => [r.key.split('#')[1], r.kind, r.options.length])).toEqual(
@@ -143,10 +152,61 @@ describe('a request for access the island does not list', () => {
         ['more-access', 'kettu', 0],
         ['access-alone', 'kettu', 0],
         ['passed-on', 'kettu', 0],
+        ['unlisted', 'kettu', 0],
+        ['passed-on-unlisted', 'kettu', 0],
       ],
     )
     expect(built.view.requests[1]?.lines).toEqual(['pnpm test'])
   })
+})
+
+it('shows what another computer asks in the language of this one', () => {
+  setLocale('zh-CN')
+  const request = (title: string, more: Partial<ToolEntry>): ToolEntry => ({
+    kind: 'tool',
+    id: title,
+    title,
+    toolKind: 'other',
+    status: 'pending',
+    content: [],
+    locations: [],
+    permission: null,
+    permissionResult: null,
+    ...more,
+  })
+  const asked = [
+    request('linear asks to continue', {
+      titleTemplate: { key: 'codex.approval.elicitationTitle', params: { server: 'linear' } },
+      permission: {
+        requestId: 'perm-1',
+        options: [{ id: 'allow', name: 'Continue', kind: 'allow_once' }],
+      },
+    }),
+    request('Plan', {
+      toolKind: 'switch_mode',
+      permission: {
+        requestId: 'perm-2',
+        plan: { markdown: '1. Edit', previous: null },
+        options: [
+          {
+            id: 'implement',
+            name: 'Yes, implement this plan',
+            nameTemplate: { key: 'codex.plan.implement' },
+            kind: 'allow_once',
+          },
+          { id: 'later', name: 'Not now', kind: 'reject_once' },
+        ],
+      },
+    }),
+  ]
+  const session = makeSession('asks', { status: 'awaiting_permission', permissionCount: 2 })
+  const requests = new Map([[session.id, { requests: pendingRequests(asked), askedAt: {} }]])
+  const { view } = buildView([{ ...makeHost([session]), requests }], NOW)
+  expect(view.requests[0]?.lines).toEqual(['linear 请求继续'])
+  expect(view.requests[1]?.options.map((option) => option.label)).toEqual([
+    '是，执行这个计划',
+    'Not now',
+  ])
 })
 
 describe('Dynamic Island buildView for waiting_background sessions (#7220)', () => {

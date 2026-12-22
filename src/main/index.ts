@@ -1226,7 +1226,7 @@ async function start(): Promise<void> {
       hostRef.current?.reconcileDeviceLeases(sessionIds) ?? Promise.resolve(null),
   })
   const pluginHost = new PluginHost({
-    handPort: (port) => hostRef.current?.pluginPort(port) ?? false,
+    handPort: (port, hungIn) => hostRef.current?.pluginPort(port, hungIn) ?? false,
   })
   // Set once the sharing service exists; the host reports ready only after that, at each start.
   let reconcileSharing: (() => void) | null = null

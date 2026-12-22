@@ -14,6 +14,8 @@ import { PLUGIN_SECRET_BYTES } from '@shared/plugins'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import { Dialog } from '@renderer/components/ui/dialog'
+import { usePluginLabel } from '@renderer/features/plugin-pages/entries'
+import { pluginPageInvalidated } from '@renderer/features/plugin-pages/page-events'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
 import { ControlError, Pill, SetButton, SettingSwitch } from '@renderer/features/settings/controls'
 import {
@@ -38,7 +40,6 @@ import { currentLocale } from '@renderer/lib/i18n'
 import { isMac, isWindows } from '@renderer/lib/platform'
 import { usePersistentStyles } from '@renderer/lib/persistent-styles'
 import { guardMainNavigation, useUnsavedGuard } from '@renderer/stores/unsaved-guard'
-import { pluginSourceLabel } from './plugin-consent-model'
 
 type Row = ProfileView['rows'][number]
 type Field = ProfileView['settings'][number]
@@ -368,6 +369,7 @@ function Editor({
                 className={DIALOG_MONO_FIELD}
                 spellCheck={false}
                 autoComplete="off"
+                placeholder="https://api.example.com/v1"
                 maxLength={2048}
                 disabled={busy}
                 aria-invalid={invalidAddress}
@@ -460,6 +462,8 @@ export default function PluginProfilesDialog({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<'readError' | 'saveError'>()
   const [revision, setRevision] = useState(0)
+  const label = usePluginLabel(pluginId)
+  const plugin = view && label(view.title, view.source)
   useEffect(() => {
     let active = true
     void window.kettu.pluginProfiles.read(pluginId).then(
@@ -481,18 +485,25 @@ export default function PluginProfilesDialog({
     setError(failed ? 'saveError' : undefined)
     setRevision((current) => current + 1)
   }
+  // Opened for one change, the window goes with it; opened to manage, it returns to the list.
+  const finish = () => {
+    if (request) onClose()
+    else choose(undefined)
+  }
   const save: Commit = async (change) => {
     if (!view || view.locked || busy) return false
     setBusy(true)
     try {
       setView(await window.kettu.pluginProfiles.save(pluginId, view.version, change))
-      choose(undefined)
+      finish()
       return true
     } catch {
       reload(true)
       return false
     } finally {
       setBusy(false)
+      // Its pages show what is saved here, and nothing else tells them that it changed.
+      pluginPageInvalidated(null, pluginId)
     }
   }
   const screen = resolveSelection(view, selection)
@@ -501,7 +512,7 @@ export default function PluginProfilesDialog({
     if (screen && ('template' in screen || 'field' in screen)) guardMainNavigation(next)
     else next()
   }
-  const cancel = () => leave(() => choose(undefined))
+  const cancel = () => leave(finish)
   const content = () => {
     if (screen) {
       if ('template' in screen || 'field' in screen) {
@@ -578,15 +589,18 @@ export default function PluginProfilesDialog({
         <SettingsDialogHeader
           title={screen ? t(`plugin.profiles.${screen.action}`) : t('plugin.profiles.title')}
         >
-          {view && (
+          {plugin && (
             <span className="block max-h-20 overflow-y-auto wrap-anywhere">
-              <bdi>{view.title}</bdi> · <bdi>{pluginSourceLabel(view.source)}</bdi>
-              {screen && selection && selection.action !== 'secret' && (
-                <>
-                  {' '}
-                  · <bdi>{selection.template}</bdi>
-                </>
-              )}
+              <bdi>{plugin.name}</bdi> · <bdi>{plugin.source}</bdi>
+              {screen &&
+                selection &&
+                selection.action !== 'secret' &&
+                view.templates.length > 1 && (
+                  <>
+                    {' '}
+                    · <bdi>{selection.template}</bdi>
+                  </>
+                )}
             </span>
           )}
         </SettingsDialogHeader>

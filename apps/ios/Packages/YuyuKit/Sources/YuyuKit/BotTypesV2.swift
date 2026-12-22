@@ -1975,6 +1975,8 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
   public var toolKind: ToolEntry.Kind
   public var locations: [ToolEntry.Location]
   public var rawInput: String?
+  /// The lists of the access it asks for; empty where it asks for none or its computer sent no list.
+  public var content: [ToolContent]
   public var permission: PendingPermission?
   public var permissionResult: PermissionResult?
   public var reason: String?
@@ -1995,7 +1997,7 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
       title: toolTitle,
       toolKind: toolKind,
       status: permission != nil ? .pending : .completed,
-      content: [],
+      content: content,
       locations: locations,
       permission: permission,
       permissionResult: permissionResult,
@@ -2014,7 +2016,7 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
     id: String, workSessionId: String, workSessionTitle: String = "", workAgentId: String = "claude-code",
     workHostId: String? = nil, workHostName: String? = nil, toolTitle: String = "",
     toolKind: ToolEntry.Kind = .other, locations: [ToolEntry.Location] = [], rawInput: String? = nil,
-    permission: PendingPermission? = nil, permissionResult: PermissionResult? = nil,
+    content: [ToolContent] = [], permission: PendingPermission? = nil, permissionResult: PermissionResult? = nil,
     reason: String? = nil, after: String? = nil
   ) {
     self.id = id
@@ -2027,6 +2029,7 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
     self.toolKind = toolKind
     self.locations = locations
     self.rawInput = rawInput
+    self.content = content
     self.permission = permission
     self.permissionResult = permissionResult
     self.reason = reason
@@ -2045,6 +2048,7 @@ public struct BotWorkRequestEntry: Codable, Hashable, Sendable {
     toolKind = try c.decodeIfPresent(ToolEntry.Kind.self, forKey: .toolKind) ?? .other
     locations = try c.decodeIfPresent([ToolEntry.Location].self, forKey: .locations) ?? []
     rawInput = try c.decodeIfPresent(String.self, forKey: .rawInput)
+    content = try c.decodeIfPresent([ToolContent].self, forKey: .content) ?? []
     permission = try c.decodeIfPresent(PendingPermission.self, forKey: .permission)
     permissionResult = try c.decodeIfPresent(PermissionResult.self, forKey: .permissionResult)
     reason = try c.decodeIfPresent(String.self, forKey: .reason)

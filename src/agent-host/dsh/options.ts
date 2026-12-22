@@ -3,7 +3,7 @@
 // Its process starts with the model and the level.
 
 import type { ConfigOption } from '@shared/thread'
-import { t } from '../i18n'
+import { named, t } from '../i18n'
 import type { Provider } from './credentials'
 import type { ListedModel } from './listing'
 import type { Routes } from './routes'
@@ -221,14 +221,13 @@ export function configOptions(choices: Choices, models: readonly ModelChoice[]):
   const options: ConfigOption[] = [
     {
       id: CONFIG.mode,
-      name: t('dsh.mode.name'),
+      ...named('dsh.mode.name'),
       category: 'mode',
       type: 'select',
       value: choices.plan ? 'plan' : choices.preset,
       choices: MODES.map((mode) => ({
         value: mode,
-        name: t(`dsh.mode.${MODE_KEYS[mode]}`),
-        description: t(`dsh.mode.${MODE_KEYS[mode]}Description`),
+        ...named(`dsh.mode.${MODE_KEYS[mode]}`, `dsh.mode.${MODE_KEYS[mode]}Description`),
       })),
     },
     {
