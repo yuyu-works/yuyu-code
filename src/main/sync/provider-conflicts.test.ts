@@ -1536,17 +1536,17 @@ describe('the addresses and the key of one provider', () => {
 
   it('recovers the remote environment after a locked save and local removal', async () => {
     const { gateway, a, b } = await pair()
-    await a.keys.setAgentEnv('test', 'EXAMPLE', KEY.a)
-    await b.keys.setAgentEnv('test', 'EXAMPLE', KEY.b)
+    await a.keys.setAgentEnv('codex', 'EXAMPLE', KEY.a)
+    await b.keys.setAgentEnv('codex', 'EXAMPLE', KEY.b)
     await a.sync.sync()
     await b.sync.sync()
     const [conflict] = await b.sync.listConflicts()
-    expect(conflict?.itemId).toBe('agent-env:test')
+    expect(conflict?.itemId).toBe('agent-env:codex')
     const again = await restartAfterLockedSave(b, gateway)
-    await b.keys.setAgentEnv('test', 'EXAMPLE', null)
+    await b.keys.setAgentEnv('codex', 'EXAMPLE', null)
     await again.sync()
     await again.resolveConflict(conflict!.id, 'remote')
-    expect(b.keys.contentsForHost().agentEnv.test?.EXAMPLE === KEY.a).toBe(true)
+    expect(b.keys.contentsForHost().agentEnv.codex?.EXAMPLE === KEY.a).toBe(true)
   })
 
   it('do not lose the key to a conflict that was saved while the keychain was locked', async () => {

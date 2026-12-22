@@ -36,6 +36,7 @@ function newer(of: TestDevice, values: Record<string, unknown>): TestDevice {
     },
     applyRemoteChanges: async ({ settings, ...batch }) => {
       const rest = structuredClone(settings)
+      const upserts = structuredClone(batch.upserts)
       for (const key of Object.keys(held)) {
         const [section = '', field = ''] = key.split('.')
         const fields = rest[section] as Record<string, unknown> | undefined
@@ -43,8 +44,12 @@ function newer(of: TestDevice, values: Record<string, unknown>): TestDevice {
         else if (fields && Object.hasOwn(fields, field)) held[key] = fields[field]
         delete rest[key]
         delete fields?.[field]
+        for (const { domain, value } of upserts) {
+          if (domain !== 'client-prefs') continue
+          delete (value as { fields?: Record<string, unknown> }).fields?.[key]
+        }
       }
-      return adapter.applyRemoteChanges({ ...batch, settings: rest })
+      return adapter.applyRemoteChanges({ ...batch, upserts, settings: rest })
     },
     restoreBackupState: (state, context) => adapter.restoreBackupState(state, context),
   }
