@@ -749,6 +749,29 @@ import Testing
     #expect(store.companyInstances.count == 31)
   }
 
+  @Test func closesAServerWhoseCertificateChangedUntilItIsChecked() throws {
+    let dir = try Self.tempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = InstanceStore(file: dir.appending(path: "server-instances.json"), managedConfig: { nil })
+    let origin = "https://yuyu.shanque.example"
+    let discovery = Self.companyDiscovery()
+    let saved = try store.upsertCompany(discovery: discovery, origin: origin, pinnedCertificate: nil)
+    func canSignIn() -> Bool {
+      InstancePolicy.evaluate(
+        instance: saved, appVersion: "1.2.0", certificateChanged: store.isDistrusted(id: saved.id)
+      ).canSignIn
+    }
+    #expect(canSignIn())
+    store.distrust(id: saved.id)
+    #expect(!canSignIn())
+    // The user checked the new one, or the server answered with the trusted one again.
+    try store.updatePinnedCertificate(nil, for: saved.id)
+    #expect(canSignIn())
+    store.distrust(id: saved.id)
+    try store.upsertCompany(discovery: discovery, origin: origin, pinnedCertificate: nil)
+    #expect(canSignIn())
+  }
+
   @Test func staysOutOfTheOfficialServiceWhileTheServerInUseSaysSo() throws {
     let dir = try Self.tempDir()
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -1245,6 +1268,10 @@ import Testing
     clock.withLock { $0 = Self.now.addingTimeInterval(16 * 60) }
     let expiredStatus = await account.check()
     #expect(expiredStatus == .signedOut(reason: .expired, failure: nil))
+    #expect(recordedRequests.withLock { $0.count } == countBeforeExpiry)
+    // Signing out of a sign-in that already ended forgets why it did.
+    await account.signOut()
+    #expect(await account.status == .signedOut)
     #expect(recordedRequests.withLock { $0.count } == countBeforeExpiry)
 
     // Mismatched instanceId in /api/v1/me is rejected and persists nothing.

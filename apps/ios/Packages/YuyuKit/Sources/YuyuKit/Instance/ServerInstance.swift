@@ -977,6 +977,8 @@ public final class InstanceStore: Sendable {
   }
 
   public static let recoveryBlockedId = "recovery-blocked"
+  /// The placeholder while device management names a server that was not added yet.
+  public static let unconfiguredId = "managed-unconfigured"
 
   /// The most company servers this device keeps, the official service not counted.
   public static let maxCompanies = 31
@@ -990,6 +992,8 @@ public final class InstanceStore: Sendable {
   private let readManagedConfig: @Sendable () -> ManagedInstanceConfig?
   private let managed: Mutex<ManagedInstanceConfig?>
   private let state: Mutex<State>
+  /// The servers that last answered with a certificate other than the trusted one. Not kept: each start asks again.
+  private let distrusted = Mutex<Set<String>>([])
 
   /// What device management set, as last read.
   public var managedConfig: ManagedInstanceConfig? { managed.withLock { $0 } }
@@ -1142,7 +1146,7 @@ public final class InstanceStore: Sendable {
       }
       let lockedOrigin = managedConfig?.lockedOrigin ?? "https://unconfigured.invalid"
       return ServerInstance(
-        id: "managed-unconfigured",
+        id: Self.unconfiguredId,
         instanceId: nil,
         origin: lockedOrigin,
         mode: .selfHosted,
@@ -1206,7 +1210,7 @@ public final class InstanceStore: Sendable {
     now: Date = .now,
     activate: Bool = false
   ) throws -> ServerInstance {
-    try mutate { current in
+    let saved = try mutate { current in
       let candidate = ServerInstance.company(
         from: discovery,
         origin: origin,
@@ -1251,12 +1255,13 @@ public final class InstanceStore: Sendable {
       }
       return candidate
     }
+    return trust(saved)
   }
 
   /// Replaces the pinned certificate for an existing company instance after explicit user re-verification.
   @discardableResult
   public func updatePinnedCertificate(_ pin: PinnedCertificate?, for instanceId: String) throws -> ServerInstance {
-    try mutate { current in
+    let saved = try mutate { current in
       guard let index = current.companyInstances.firstIndex(where: { $0.id == instanceId }) else {
         throw InstanceStoreError.notFound
       }
@@ -1264,12 +1269,13 @@ public final class InstanceStore: Sendable {
       current.companyInstances[index].lastVerifiedAt = .now
       return current.companyInstances[index]
     }
+    return trust(saved)
   }
 
   /// Removes a saved company instance and returns it so the caller can purge its isolated Keychain and disk caches.
   @discardableResult
   public func removeCompany(id: String) throws -> ServerInstance {
-    try mutate { current in
+    let removed = try mutate { current in
       guard id != ServerInstance.officialId else {
         throw InstanceStoreError.cannotRemoveOfficial
       }
@@ -1283,16 +1289,32 @@ public final class InstanceStore: Sendable {
         } else if let fallback = current.companyInstances.first(where: { managedConfig?.allows($0) ?? true }) {
           current.activeInstanceId = fallback.id
         } else {
-          current.activeInstanceId = "managed-unconfigured"
+          current.activeInstanceId = Self.unconfiguredId
         }
       }
       return removed
     }
+    return trust(removed)
   }
 
   /// Whether the server at `origin` can be saved: it is already, or there is room for one more.
   public func hasRoom(forOrigin origin: String) -> Bool {
     companyInstances.count < Self.maxCompanies || instance(forOrigin: origin) != nil
+  }
+
+  /// Keeps this device from a server that answered with a certificate the user has not trusted, until the
+  /// certificate is checked or the server answers with the trusted one again.
+  public func distrust(id: String) {
+    distrusted.withLock { _ = $0.insert(id) }
+  }
+
+  public func isDistrusted(id: String) -> Bool {
+    distrusted.withLock { $0.contains(id) }
+  }
+
+  private func trust(_ instance: ServerInstance) -> ServerInstance {
+    distrusted.withLock { _ = $0.remove(instance.id) }
+    return instance
   }
 
   /// Finds an existing saved company instance by canonical origin.

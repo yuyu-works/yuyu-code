@@ -64,6 +64,9 @@ public final class AccountStore: Sendable {
     return decoded
   }
 
+  /// The id of the account signed in here, nil while signed out.
+  public func signedInId() throws -> String? { try read()?.account.profile.id }
+
   func write(_ stored: Stored) throws {
     try store.write(try JSONEncoder().encode(stored), account: item)
   }
@@ -412,7 +415,12 @@ public actor YuyuAccount {
   /// that closes meanwhile, never leaves the sign-in on this device.
   public func signOut() async {
     if case .signingIn = status { return cancelSignIn() }
-    if stored != nil { pairingAccount.invalidate() }
+    guard stored != nil else {
+      // The service ended it already: only the reason is left to forget.
+      set(.signedOut)
+      return
+    }
+    pairingAccount.invalidate()
     // After a refresh in flight, so the token revoked is the newest.
     _ = try? await refreshing?.value
     let refreshToken = stored?.refreshToken
