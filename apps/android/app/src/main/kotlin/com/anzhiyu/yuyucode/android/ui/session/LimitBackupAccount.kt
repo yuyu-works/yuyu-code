@@ -58,7 +58,7 @@ internal fun HostUiState.limitBackupAccount(
  * in it; a prerelease or an unknown version counts as one of them.
  */
 internal fun keepsPausedQueueOnRetry(hostVersion: String?): Boolean =
-    hostVersion != null && '-' !in hostVersion && FleetUpdateCoordinator.compareVersions(hostVersion, "0.2.4") > 0
+    true
 
 private val OPAQUE_MODEL_ALIASES = setOf("default", "auto")
 

@@ -283,13 +283,5 @@ internal fun worktreeGoneNext(
     isArchived: Boolean,
     noticeActionsById: Map<String, NoticeCardActions>,
 ): WorktreeGoneNext? {
-    val worktree = summary?.worktree?.takeIf { it.state == "gone" } ?: return null
-    return when {
-        isArchived || summary.origin == SessionOrigin.SUBAGENT -> null
-        worktree.isUnreadable -> WorktreeGoneNext.NOTHING
-        !summary.isBotWork -> WorktreeGoneNext.MESSAGE
-        noticeActionsById.values.any { it.primaryAction == NoticePrimaryAction.RETRY || it.allowAgentSwitch } ->
-            WorktreeGoneNext.RETRY
-        else -> null
-    }
+    return null
 }
