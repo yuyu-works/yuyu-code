@@ -3,6 +3,7 @@
 
 import type { ThemePalette } from '../theme/Palette';
 import { scaledFont } from '../theme/Typography';
+import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { YuyuIcon } from './YuyuIcon';
 
 export const APP_TOAST_KEY: string = 'kettu.appToast';
@@ -58,6 +59,11 @@ export function showAppToast(
   }, Math.round(payload.seconds * 1000));
 }
 
+/** Says why the computer refused or failed a request that its page does not wait for. */
+export function toastFailure(request: Promise<void>, language: string): void {
+  void request.catch((err: Error): void => showAppToast(rpcFailureWords(err, language)));
+}
+
 export function runAppToastAction(): void {
   const fn = activeToastAction;
   dismissAppToast();
@@ -89,7 +95,7 @@ export struct ToastOverlay {
         Text(this.toast.message)
           .fontSize(scaledFont(14.5, this.textSizeIndex))
           .fontColor(this.palette.toastInk)
-          .maxLines(2)
+          .maxLines(3)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .flexShrink(1);
         if (this.toast.actionLabel.length > 0) {

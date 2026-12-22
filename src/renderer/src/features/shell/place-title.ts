@@ -7,7 +7,7 @@ import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { listingTitle } from '@renderer/features/marketplace/model'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
 import { usePluginSurfacesStore } from '@renderer/stores/plugin-surfaces'
-import { teamText } from '@renderer/features/team/team-i18n'
+import { teamText, teamWorkspaceText } from '@renderer/features/team/team-i18n'
 import { providerName, useProvidersStore } from '@renderer/stores/providers'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useRemoteStore } from '@renderer/stores/remote'
@@ -72,6 +72,18 @@ export function placeTitle(place: HistoryPlace): string {
       return teamText('teamInstances.addServer.serverCard')
     case 'team-invite':
       return teamText('teamInstances.invite.title')
+    case 'team-create':
+      return teamWorkspaceText('teamWorkspace.create.title')
+    case 'team-members':
+      return teamWorkspaceText('teamWorkspace.members.title')
+    case 'team-project':
+      return place.projectId === null
+        ? teamWorkspaceText('teamWorkspace.project.titleNew')
+        : teamWorkspaceText('teamWorkspace.project.titleFallback')
+    case 'team-resources':
+      return teamWorkspaceText('teamWorkspace.resources.title')
+    case 'team-devices':
+      return teamWorkspaceText('teamWorkspace.devices.title')
     case 'artifact': {
       const { list, deleted } = useArtifactsStore.getState()
       const found = [...(list ?? []), ...(deleted ?? [])].find((a) => a.id === place.id)

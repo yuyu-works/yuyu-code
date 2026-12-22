@@ -163,6 +163,7 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
         id: mid,
         label: str(m.label) || mid,
         command: optStr(m.command),
+        available: bool(m.available, true),
         recommended: typeof m.recommended === 'boolean' ? m.recommended : undefined,
       });
     }

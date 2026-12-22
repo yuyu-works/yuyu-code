@@ -570,6 +570,8 @@ public enum BotSessionDetachPolicy {
 
 /// Bot 工作会话上报请求在宿主机上的合法审批目标（必须经由 Home Host 上的 Bot 对话转发，绝不可传 `workSessionId`）。
 public struct BotWorkApprovalTarget: Equatable, Hashable, Sendable {
+  /// The Bot whose chat asks: the assistant for a job it handed out, else the one doing the job.
+  public var botId: String
   /// 实际承接 `bot_work_request` 并接收 `permissions.respond` / `sessions.requests` 的 Bot 对话会话 ID。
   public var chatSessionId: String?
   /// 该工作请求在 Bot 对话中对应的 `bot_work_request` 条目 ID（并发多条上报时用于精确匹配）。
@@ -577,14 +579,17 @@ public struct BotWorkApprovalTarget: Equatable, Hashable, Sendable {
   /// 承接审批的 Bot 对话路由 ID（用于导航回正确的 Bot 对话页）。
   public var chatId: String
 
-  public init(chatSessionId: String?, entryId: String? = nil, chatId: String) {
+  public init(botId: String, chatSessionId: String?, entryId: String? = nil, chatId: String) {
+    self.botId = botId
     self.chatSessionId = chatSessionId
     self.entryId = entryId
     self.chatId = chatId
   }
 
   /// 解析某个 Bot 请求对应的合法审批目标，与服务端 `escalateTrackedPermission` 路由规则保持一致。
-  public static func resolve(bot: BotView, request: BotRequest?) -> BotWorkApprovalTarget {
+  /// Give all of the host's `bots` for a job that another Bot's chat may ask for.
+  public static func resolve(bot: BotView, request: BotRequest?, bots: [BotView] = []) -> BotWorkApprovalTarget {
+    let bot = request?.askingBot(in: bots) ?? bot
     func nonEmpty(_ value: String?) -> String? {
       guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
         return nil
@@ -611,6 +616,7 @@ public struct BotWorkApprovalTarget: Equatable, Hashable, Sendable {
       ?? "main"
 
     return BotWorkApprovalTarget(
+      botId: bot.id,
       chatSessionId: chatSessionId,
       entryId: nonEmpty(request?.escalatedEntryId),
       chatId: resolvedChatId

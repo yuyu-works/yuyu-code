@@ -28,6 +28,7 @@ import { PortRequestError, type PortError, type ToPort } from '@shared/port-rpc'
 import type { ComputerLiveReason } from '@shared/remote/computer-live'
 import type { ComputerLiveCheck } from '@shared/remote/computer-live-port'
 import type { MuxStream } from '@shared/remote/stream-mux'
+import { macControlPermission } from '@shared/yuyu/mac-permissions'
 import {
   byteToFrameKind,
   decodeRemoteDesktopVideoFrame,
@@ -841,7 +842,7 @@ export class RemoteDesktopHostService {
     if (this.platform === 'darwin' && (!perms.screenRecording || !perms.accessibility)) {
       const missing: string[] = []
       if (!perms.screenRecording) missing.push('Screen Recording')
-      if (!perms.accessibility) missing.push('Accessibility')
+      if (!perms.accessibility) missing.push(macControlPermission('en'))
       return agentFailure(
         'unavailable',
         `Remote Desktop on “${hostLabel}” needs ${missing.join(' and ')} permission. Grant it locally on “${hostLabel}” in System Settings first.`,
@@ -866,7 +867,7 @@ export class RemoteDesktopHostService {
       if (!freshPerms.screenRecording || !freshPerms.accessibility) {
         const missing: string[] = []
         if (!freshPerms.screenRecording) missing.push('Screen Recording')
-        if (!freshPerms.accessibility) missing.push('Accessibility')
+        if (!freshPerms.accessibility) missing.push(macControlPermission('en'))
         return agentFailure(
           'unavailable',
           `Remote Desktop on “${hostLabel}” needs ${missing.join(' and ')} permission. Grant it locally on “${hostLabel}” in System Settings first.`,
@@ -3621,7 +3622,7 @@ export class RemoteDesktopHostService {
       await closeOrphanStreams()
       const missing: string[] = []
       if (!freshPerms.screenRecording) missing.push('Screen Recording')
-      if (!freshPerms.accessibility) missing.push('Accessibility')
+      if (!freshPerms.accessibility) missing.push(macControlPermission('en'))
       return {
         ok: false,
         failure: agentFailure(

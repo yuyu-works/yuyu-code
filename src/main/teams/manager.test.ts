@@ -1,0 +1,3234 @@
+import {
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ed25519 } from '@noble/curves/ed25519.js'
+import { randomBytes } from '@noble/hashes/utils.js'
+import { decode, encode, fields } from '@shared/team-crypto/cbor'
+import { apply, initial, type State } from '@shared/team-crypto/chain'
+import { parseCommit } from '@shared/team-crypto/commit'
+import { verifyEnrollment } from '@shared/team-crypto/identity'
+import { deviceID, digest, generateDevice, message, scopeValues } from '@shared/team-crypto/suite'
+import {
+  buildProjectMemberGrantOrRoleCommit,
+  buildTeamAddMemberAndDeviceCommit,
+  buildTeamAddOwnDeviceCommit,
+  bytesToUuid,
+  fromBase64,
+  generateUuidV4,
+  toBase64,
+  uuidToBytes,
+  type SigningDevice,
+} from '@shared/teams'
+import type { IdentityCipher } from '../remote-identity'
+import { TeamManager, type TeamAccount, type TeamTransportContext } from './manager'
+import { readTeamSecrets, teamDirPath, writeTeamSecrets, type StoredTeamDeviceKey } from './storage'
+
+// Every step here signs, checks and encrypts for real, which a busy machine takes its time for.
+vi.setConfig({ testTimeout: 30_000 })
+
+const STORAGE_KEY = 'a'.repeat(32)
+
+function fakeCipher(available = true, plainText = false): IdentityCipher {
+  return {
+    available: async () => available,
+    plainText: () => plainText,
+    async encrypt(value: string) {
+      if (!available || plainText) throw new Error('System keyring unavailable')
+      return Buffer.from(`enc:${Buffer.from(value, 'utf8').toString('base64')}`, 'utf8')
+    },
+    async decrypt(value: Buffer) {
+      if (!available || plainText) throw new Error('System keyring unavailable')
+      const text = value.toString('utf8')
+      return {
+        result: Buffer.from(text.slice(4), 'base64').toString('utf8'),
+        shouldReEncrypt: false,
+      }
+    },
+  }
+}
+
+function rejectUnknownFields(body: Record<string, unknown>, allowed: readonly string[]): boolean {
+  const set = new Set(allowed)
+  return Object.keys(body).every((k) => set.has(k))
+}
+
+type FakeTeam = NonNullable<ReturnType<FakeTeamServer['teams']['get']>>
+
+/**
+ * In-memory fake team server enforcing exact server routes, response shapes,
+ * and `DisallowUnknownFields` request-body schemas.
+ */
+class FakeTeamServer {
+  readonly instanceId = generateUuidV4()
+  readonly origin = 'https://yuyu.shanque.example'
+  readonly receiptSeed = randomBytes(32)
+  readonly receiptPk = ed25519.getPublicKey(this.receiptSeed)
+  readonly users = new Map<string, { id: string; name: string }>()
+  now: () => number = Date.now
+  envelopePageSize = 500
+  inviteChainPageSize = 500
+  failWithdrawalFetch = false
+  rollbackResourceVersion: { resourceId: string; version: number } | null = null
+  tamperSasChallengeNonce: string | null = null
+  confirmOpenInviteCalls = 0
+  readonly teams = new Map<
+    string,
+    {
+      id: string
+      name: string
+      ownerId: string
+      recoveryMode: 'members-only' | 'company'
+      restoreReplayMode: boolean
+      state: State
+      commits: Array<{
+        seq: number
+        hash: string
+        body: string
+        signature: string
+        receipt: string
+      }>
+      members: Map<
+        string,
+        { accountId: string; role: 'owner' | 'admin' | 'member'; status: string; joinedAt?: string }
+      >
+      envelopes: Array<{
+        scopeProjectId: string
+        epoch: number
+        deviceId: string
+        senderDeviceId: string
+        envelope: string
+      }>
+      requests: Map<
+        string,
+        {
+          requestId: string
+          accountId: string
+          deviceId: string
+          kind: number
+          body: string
+          signature: string
+          nonceCommit: string
+          revealedNonce?: string
+          inviteId?: string
+          expiresAt: string
+          status: 'pending' | 'approved'
+          challenges: Array<{
+            approverAccountId: string
+            approverDeviceId: string
+            signPk: string
+            kemPk: string
+            nonce: string
+            expiresAt: string
+          }>
+        }
+      >
+      invites: Map<
+        string,
+        {
+          id: string
+          token: string
+          inviterId: string
+          accountId: string | null
+          projectId: string | null
+          claimedBy: string | null
+          confirmed: boolean
+          revoked: boolean
+          expiresAt: string
+        }
+      >
+      transferAccepts: Map<string, Record<string, unknown>>
+      rekeyTasks: Array<{
+        id: string
+        projectId?: string
+        reason: string
+        targetAccountId?: string
+        targetDeviceId?: string
+        projectAnchors?: Array<{ projectId: string; seq: number; hash: string }>
+        createdAt: string
+        doneSeq?: number
+      }>
+      projects: Map<
+        string,
+        {
+          id: string
+          code: string
+          state: State
+          commits: Array<{
+            seq: number
+            hash: string
+            body: string
+            signature: string
+            receipt: string
+          }>
+          members: Map<string, { accountId: string; role: 'lead' | 'member' }>
+          lastEmptyRecoveryBackfillCount: number
+        }
+      >
+      resourceKinds: Map<string, 1 | 2>
+      wraps: Map<string, Array<{ record: string; signature: string }>>
+      objects: Map<
+        string,
+        Array<{
+          version: number
+          header: string
+          ciphertext: string
+          signature: string
+          createdAt: string
+        }>
+      >
+    }
+  >()
+
+  signReceipt(
+    teamId: string,
+    projectId: string | undefined,
+    seq: number,
+    hash: Uint8Array,
+  ): string {
+    const scope = {
+      instance: uuidToBytes(this.instanceId),
+      team: uuidToBytes(teamId),
+      ...(projectId ? { project: uuidToBytes(projectId) } : {}),
+    }
+    const sig = ed25519.sign(
+      message('receipt', encode(fields(...scopeValues(scope), seq, hash))),
+      this.receiptSeed,
+    )
+    return toBase64(sig)
+  }
+
+  private json(status: number, body: unknown): Response {
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { 'content-type': 'application/json' },
+    })
+  }
+
+  /** Files keys that a device wrapped again, each with the version of the record it opens. */
+  private storeWraps(team: FakeTeam, scope: string, body: Record<string, unknown>): Response {
+    if (!rejectUnknownFields(body, ['wraps'])) return this.json(400, { error: 'invalid_request' })
+    const incoming = (body.wraps as Array<{ record: string; signature: string }>) ?? []
+    for (const wrap of incoming) {
+      const record = decode(fromBase64(wrap.record)) as Map<number, unknown>
+      const id = bytesToUuid(record.get(5) as Uint8Array)
+      const key = `${scope}:${Number(record.get(4))}:${id}:${Number(record.get(6))}`
+      team.wraps.set(key, [...(team.wraps.get(key) ?? []), wrap])
+    }
+    return this.json(200, { stored: incoming.length })
+  }
+
+  /** A stored record, its latest version unless one is named, with the keys wrapped for it. */
+  private readRecord(team: FakeTeam, key: string, version?: string): Response {
+    const versions = team.objects.get(key) ?? []
+    const found = version
+      ? versions.find((v) => v.version === Number(version))
+      : versions[versions.length - 1]
+    if (!found) return this.json(404, { error: 'not_found' })
+    const wraps = team.wraps.get(`${key}:${found.version}`)
+    return this.json(200, { id: key.split(':').pop(), ...found, ...(wraps ? { wraps } : {}) })
+  }
+
+  private applyAttachedProjectGrant(
+    team: FakeTeam,
+    targetAccountId: string,
+    projectCommit: { body: string; signature: string },
+    projectEnvelopes: Array<{ deviceId: string; envelope: string }>,
+  ) {
+    const rawBody = fromBase64(projectCommit.body)
+    const parsed = parseCommit(rawBody)
+    const projectId = bytesToUuid(parsed.project!)
+    const proj = team.projects.get(projectId)
+    if (!proj) throw new Error('project_not_found')
+    const next = apply(
+      proj.state,
+      { body: rawBody, signature: fromBase64(projectCommit.signature) },
+      team.state,
+    )
+    const hash = digest('commit-hash', rawBody)
+    const receipt = this.signReceipt(team.id, proj.id, next.head![0], hash)
+    proj.state = next
+    proj.commits.push({
+      seq: next.head![0],
+      hash: toBase64(hash),
+      body: projectCommit.body,
+      signature: projectCommit.signature,
+      receipt,
+    })
+    proj.members.set(targetAccountId, { accountId: targetAccountId, role: 'member' })
+    const senderDev = bytesToUuid(parsed.signer)
+    for (const e of projectEnvelopes) {
+      team.envelopes.push({
+        scopeProjectId: proj.id,
+        epoch: next.epoch,
+        deviceId: e.deviceId,
+        senderDeviceId: senderDev,
+        envelope: e.envelope,
+      })
+    }
+    return { projectSeq: next.head![0], projectEpoch: next.epoch, projectReceipt: receipt }
+  }
+
+  fetcherFor(accountId: string): (url: string, init?: RequestInit) => Promise<Response> {
+    return async (url: string, init?: RequestInit): Promise<Response> => {
+      const parsed = new URL(url)
+      const path = parsed.pathname
+      const method = (init?.method ?? 'GET').toUpperCase()
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {}
+
+      // List teams (cloud teamView)
+      if (method === 'GET' && path === '/api/v1/teams') {
+        const list = [...this.teams.values()]
+          .filter((t) => t.members.get(accountId)?.status === 'active')
+          .map((t) => ({
+            id: t.id,
+            name: t.name,
+            recovery: t.recoveryMode,
+            policyVersion: 1,
+            role: t.members.get(accountId)?.role ?? 'member',
+            generation: 1,
+            restoreReplayMode: t.restoreReplayMode,
+          }))
+        return this.json(200, { teams: list })
+      }
+
+      // Create team (cloud teamInput: id, name, recovery, teamCommit, teamEnvelopes)
+      if (method === 'POST' && path === '/api/v1/teams') {
+        if (!rejectUnknownFields(body, ['id', 'name', 'recovery', 'teamCommit', 'teamEnvelopes'])) {
+          return this.json(400, { error: 'invalid_request' })
+        }
+        const teamId = String(body.id)
+        const name = String(body.name)
+        const commitObj = body.teamCommit as { body: string; signature: string }
+        const rawBody = fromBase64(commitObj.body)
+        const rawSig = fromBase64(commitObj.signature)
+        const base = initial(
+          { instance: uuidToBytes(this.instanceId), team: uuidToBytes(teamId) },
+          2,
+        )
+        const next = apply(base, { body: rawBody, signature: rawSig })
+        const hash = digest('commit-hash', rawBody)
+        const receipt = this.signReceipt(teamId, undefined, 0, hash)
+        const rec = {
+          id: teamId,
+          name,
+          ownerId: accountId,
+          recoveryMode: (next.recovery === 2 ? 'company' : 'members-only') as
+            'members-only' | 'company',
+          restoreReplayMode: false,
+          state: next,
+          commits: [
+            {
+              seq: 0,
+              hash: toBase64(hash),
+              body: commitObj.body,
+              signature: commitObj.signature,
+              receipt,
+            },
+          ],
+          members: new Map([[accountId, { accountId, role: 'owner' as const, status: 'active' }]]),
+          envelopes: [] as Array<{
+            scopeProjectId: string
+            epoch: number
+            deviceId: string
+            senderDeviceId: string
+            envelope: string
+          }>,
+          requests: new Map(),
+          invites: new Map(),
+          transferAccepts: new Map(),
+          rekeyTasks: [],
+          projects: new Map(),
+          resourceKinds: new Map<string, 1 | 2>(),
+          wraps: new Map(),
+          objects: new Map(),
+        }
+        const envs = (body.teamEnvelopes as Array<{ deviceId: string; envelope: string }>) ?? []
+        const parsedC = parseCommit(rawBody)
+        const senderDev = bytesToUuid(parsedC.signer)
+        for (const e of envs) {
+          rec.envelopes.push({
+            scopeProjectId: '',
+            epoch: next.epoch,
+            deviceId: e.deviceId,
+            senderDeviceId: senderDev,
+            envelope: e.envelope,
+          })
+        }
+        this.teams.set(teamId, rec)
+        return this.json(201, {
+          id: teamId,
+          name,
+          recovery: rec.recoveryMode,
+          policyVersion: 1,
+          role: 'owner',
+          generation: 1,
+          teamSeq: 0,
+          teamEpoch: 1,
+          receipt,
+        })
+      }
+
+      // Invite preview / chain / claim, in the server's shapes
+      if (method === 'POST' && path === '/api/v1/team-invites/preview') {
+        if (!rejectUnknownFields(body, ['token'])) {
+          return this.json(400, { error: 'invalid_request' })
+        }
+        const token = String(body.token)
+        for (const t of this.teams.values()) {
+          for (const inv of t.invites.values()) {
+            if (inv.token === token && !inv.revoked && !inv.confirmed) {
+              return this.json(200, {
+                instanceId: this.instanceId,
+                teamId: t.id,
+                name: t.name,
+                recovery: t.recoveryMode,
+                policyVersion: 1,
+                inviterId: inv.inviterId,
+                projectCode: inv.projectId ? (t.projects.get(inv.projectId)?.code ?? '') : '',
+                requiresConfirmation: inv.accountId === null,
+              })
+            }
+          }
+        }
+        return this.json(404, { error: 'not_found' })
+      }
+      if (method === 'POST' && path === '/api/v1/team-invites/chain') {
+        if (!rejectUnknownFields(body, ['token', 'fromSeq'])) {
+          return this.json(400, { error: 'invalid_request' })
+        }
+        const token = String(body.token)
+        const fromSeq = Number(body.fromSeq ?? 0)
+        for (const t of this.teams.values()) {
+          for (const inv of t.invites.values()) {
+            if (inv.token === token && !inv.revoked) {
+              const head = t.commits[t.commits.length - 1]!
+              const matching = t.commits.filter((c) => c.seq >= fromSeq)
+              const page = matching.slice(0, this.inviteChainPageSize)
+              return this.json(200, {
+                teamId: t.id,
+                head: { seq: head.seq, hash: head.hash },
+                commits: page,
+                hasMore: matching.length > this.inviteChainPageSize,
+              })
+            }
+          }
+        }
+        return this.json(404, { error: 'not_found' })
+      }
+      if (method === 'POST' && path === '/api/v1/team-invites/claim') {
+        if (!rejectUnknownFields(body, ['token'])) {
+          return this.json(400, { error: 'invalid_request' })
+        }
+        const token = String(body.token)
+        for (const t of this.teams.values()) {
+          for (const inv of t.invites.values()) {
+            if (inv.token === token && !inv.revoked && !inv.claimedBy) {
+              inv.claimedBy = accountId
+              const targeted = inv.accountId !== null
+              if (targeted) {
+                inv.confirmed = true
+                t.members.set(accountId, { accountId, role: 'member', status: 'active' })
+                if (inv.projectId) {
+                  t.projects.get(inv.projectId)?.members.set(accountId, {
+                    accountId,
+                    role: 'member',
+                  })
+                }
+                return this.json(200, { teamId: t.id, inviteId: inv.id, status: 'active' })
+              }
+              return this.json(200, { teamId: t.id, inviteId: inv.id, status: 'pending' })
+            }
+          }
+        }
+        return this.json(404, { error: 'not_found' })
+      }
+
+      // Team-scoped routes
+      const mTeam = /^\/api\/v1\/teams\/([^/]+)(\/.*)?$/.exec(path)
+      if (!mTeam) return this.json(404, { error: 'not_found' })
+      const team = this.teams.get(mTeam[1]!)
+      if (!team) return this.json(404, { error: 'not_found' })
+      const sub = mTeam[2] ?? ''
+      const me = team.members.get(accountId)
+      const manager = me?.status === 'active' && me.role !== 'member'
+      if (me?.status !== 'active') {
+        const asking = [...team.invites.values()].some(
+          (inv) => !inv.accountId && inv.claimedBy === accountId && !inv.confirmed && !inv.revoked,
+        )
+        if (!asking || !/^\/(chain\/from|devices\/requests)(\/|$)/.test(sub)) {
+          return this.json(404, { error: 'not_found' })
+        }
+      }
+
+      if (method === 'GET' && sub === '/members') {
+        return this.json(200, {
+          members: [...team.members.values()]
+            .filter((m) => m.status === 'active' || manager)
+            .map((m) => ({
+              accountId: m.accountId,
+              displayName: this.users.get(m.accountId)?.name ?? m.accountId.slice(0, 8),
+              role: m.role,
+              status: m.status,
+              generation: 1,
+              joinedAt: '2026-12-01T08:00:00Z',
+            })),
+        })
+      }
+
+      const mMemberPatch = /^\/members\/([^/]+)$/.exec(sub)
+      if (method === 'PATCH' && mMemberPatch) {
+        if (
+          !rejectUnknownFields(body, ['force', 'role', 'status', 'teamCommit', 'teamEnvelopes'])
+        ) {
+          return this.json(400, { error: 'invalid_request' })
+        }
+        const targetId = mMemberPatch[1]!
+        const m = team.members.get(targetId)
+        if (!m) return this.json(404, { error: 'not_found' })
+        if (body.teamCommit) {
+          const tc = body.teamCommit as { body: string; signature: string }
+          const rawBody = fromBase64(tc.body)
+          const next = apply(team.state, { body: rawBody, signature: fromBase64(tc.signature) })
+          const hash = digest('commit-hash', rawBody)
+          const receipt = this.signReceipt(team.id, undefined, next.head![0], hash)
+          team.state = next
+          team.commits.push({
+            seq: next.head![0],
+            hash: toBase64(hash),
+            body: tc.body,
+            signature: tc.signature,
+            receipt,
+          })
+          const parsedC = parseCommit(rawBody)
+          const senderDev = bytesToUuid(parsedC.signer)
+          for (const e of (body.teamEnvelopes as Array<{ deviceId: string; envelope: string }>) ??
+            []) {
+            team.envelopes.push({
+              scopeProjectId: '',
+              epoch: next.epoch,
+              deviceId: e.deviceId,
+              senderDeviceId: senderDev,
+              envelope: e.envelope,
+            })
+          }
+        }
+        if (typeof body.role === 'string') m.role = body.role as 'admin' | 'member'
+        if (typeof body.status === 'string') {
+          m.status = body.status
+          if (body.status === 'removed' || body.status === 'suspended') {
+            for (const proj of team.projects.values()) {
+              if (proj.members.has(targetId)) {
+                proj.members.delete(targetId)
+                team.rekeyTasks.push({
+                  id: generateUuidV4(),
+                  projectId: proj.id,
+                  reason: `member_${body.status}`,
+                  targetAccountId: targetId,
+                  createdAt: new Date().toISOString(),
+                })
+              }
+            }
+          }
+        }
+        return this.json(200, {
+          accountId: targetId,
+          role: m.role,
+          status: m.status,
+          generation: 2,
+        })
+      }
+
+      // Invites, in the server's shapes: accountId / id / inviterId / claimedBy
+      if (method === 'POST' && sub === '/invites') {
+        if (!rejectUnknownFields(body, ['accountId', 'projectId'])) {
+          return this.json(400, { error: 'invalid_request' })
+        }
+        const id = generateUuidV4()
+        const token = Buffer.from(randomBytes(32)).toString('base64url')
+        const inv = {
+          id,
+          token,
+          inviterId: accountId,
+          accountId: typeof body.accountId === 'string' ? body.accountId : null,
+          projectId: typeof body.projectId === 'string' ? body.projectId : null,
+          claimedBy: null,
+          confirmed: false,
+          revoked: false,
+          expiresAt: new Date(this.now() + 48 * 3600_000).toISOString(),
+        }
+        team.invites.set(id, inv)
+        return this.json(201, {
+          id,
+          link: `${this.origin}/team/invite#${token}`,
+          expiresAt: inv.expiresAt,
+        })
+      }
+
+      if (method === 'GET' && sub === '/invites') {
+        return this.json(200, {
+          invites: [...team.invites.values()]
+            .filter((inv) => !inv.confirmed && !inv.revoked)
+            .map((inv) => ({
+              id: inv.id,
+              inviterId: inv.inviterId,
+              ...(inv.accountId ? { accountId: inv.accountId } : {}),
+              ...(inv.projectId ? { projectId: inv.projectId } : {}),
+              ...(inv.claimedBy ? { claimedBy: inv.claimedBy } : {}),
+              expiresAt: inv.expiresAt,
+            })),
+        })
+      }
+
+      const mInviteConfirm = /^\/invites\/([^/]+)\/confirm$/.exec(sub)
+      if (method === 'POST' && mInviteConfirm) {
+        if (
+          !rejectUnknownFields(body, [
+            'accountId',
+            'teamCommit',
+            'teamEnvelopes',
+            'backfillEnvelopes',
+            'projectCommit',
+            'projectEnvelopes',
+          ])
+        ) {
+          return this.json(400, { error: 'invalid_request' })
+        }
+        const inv = team.invites.get(mInviteConfirm[1]!)
+        if (!inv || inv.accountId !== null || inv.claimedBy !== body.accountId) {
+          return this.json(404, { error: 'not_found' })
+        }
+        this.confirmOpenInviteCalls++
+        const tc = body.teamCommit as { body: string; signature: string }
+        const rawBody = fromBase64(tc.body)
+        const next = apply(team.state, { body: rawBody, signature: fromBase64(tc.signature) })
+        const hash = digest('commit-hash', rawBody)
+        const receipt = this.signReceipt(team.id, undefined, next.head![0], hash)
+        team.state = next
+        team.commits.push({
+          seq: next.head![0],
+          hash: toBase64(hash),
+          body: tc.body,
+          signature: tc.signature,
+          receipt,
+        })
+        inv.confirmed = true
+        const targetUid = String(body.accountId)
+        team.members.set(targetUid, { accountId: targetUid, role: 'member', status: 'active' })
+        for (const r of team.requests.values()) {
+          if (r.accountId === targetUid) r.status = 'approved'
+        }
+        const parsedC = parseCommit(rawBody)
+        const senderDev = bytesToUuid(parsedC.signer)
+        for (const e of (body.teamEnvelopes as Array<{ deviceId: string; envelope: string }>) ??
+          []) {
+          team.envelopes.push({
+            scopeProjectId: '',
+            epoch: next.epoch,
+            deviceId: e.deviceId,
+            senderDeviceId: senderDev,
+            envelope: e.envelope,
+          })
+        }
+        const out: Record<string, unknown> = {
+          teamId: team.id,
+          status: 'active',
+          teamSeq: next.head![0],
+          teamEpoch: next.epoch,
+          teamReceipt: receipt,
+        }
+        if (body.projectCommit) {
+          Object.assign(
+            out,
+            this.applyAttachedProjectGrant(
+              team,
+              targetUid,
+              body.projectCommit as { body: string; signature: string },
+              (body.projectEnvelopes as Array<{ deviceId: string; envelope: string }>) ?? [],
+            ),
+          )
+        }
+        return this.json(200, out)
+      }
+
+      const mChainFrom = /^\/chain\/from\/(\d+)$/.exec(sub)
+      if (method === 'GET' && mChainFrom) {
+        const from = Number(mChainFrom[1])
+        const head = team.commits[team.commits.length - 1]!
+        return this.json(200, {
+          head: { seq: head.seq, hash: head.hash },
+          commits: team.commits.filter((c) => c.seq >= from),
+          hasMore: false,
+        })
+      }
+
+      if (method === 'POST' && sub === '/chain/anchors') {
+        const anchors = [...team.projects.values()]
+          .map((p) => {
+            const head = p.commits[p.commits.length - 1]!
+            return { projectId: p.id, seq: head.seq, hash: head.hash }
+          })
+          .sort((a, b) => a.projectId.localeCompare(b.projectId))
+        return this.json(200, { anchors })
+      }
+
+      if (method === 'POST' && sub === '/chain') {
+        if (team.restoreReplayMode) return this.json(409, { error: 'restore_replay_mode' })
+        const commitObj = body.commit as { body: string; signature: string }
+        const rawBody = fromBase64(commitObj.body)
+        const rawSig = fromBase64(commitObj.signature)
+        const next = apply(team.state, { body: rawBody, signature: rawSig })
+        const hash = digest('commit-hash', rawBody)
+        const receipt = this.signReceipt(team.id, undefined, next.head![0], hash)
+        team.state = next
+        team.commits.push({
+          seq: next.head![0],
+          hash: toBase64(hash),
+          body: commitObj.body,
+          signature: commitObj.signature,
+          receipt,
+        })
+        const parsedC = parseCommit(rawBody)
+        const senderDev = bytesToUuid(parsedC.signer)
+        for (const e of (body.envelopes as Array<{ deviceId: string; envelope: string }>) ?? []) {
+          team.envelopes.push({
+            scopeProjectId: '',
+            epoch: next.epoch,
+            deviceId: e.deviceId,
+            senderDeviceId: senderDev,
+            envelope: e.envelope,
+          })
+        }
+        for (const e of (body.backfillEnvelopes as Array<{
+          epoch: number
+          deviceId: string
+          envelope: string
+        }>) ?? []) {
+          team.envelopes.push({
+            scopeProjectId: '',
+            epoch: e.epoch,
+            deviceId: e.deviceId,
+            senderDeviceId: senderDev,
+            envelope: e.envelope,
+          })
+        }
+        for (const task of team.rekeyTasks) {
+          if (!task.projectId && !task.doneSeq) task.doneSeq = next.head![0]
+        }
+        return this.json(200, {
+          seq: next.head![0],
+          hash: toBase64(hash),
+          epoch: next.epoch,
+          receipt,
+        })
+      }
+
+      if (method === 'POST' && sub === '/chain/replay') {
+        if (!team.restoreReplayMode) return this.json(409, { error: 'not_in_restore_mode' })
+        const list =
+          (body.commits as Array<{ body: string; signature: string; receipt: string }>) ?? []
+        let applied = 0
+        for (const item of list) {
+          const rawBody = fromBase64(item.body)
+          const parsedC = parseCommit(rawBody)
+          if (parsedC.seq < team.commits.length) continue
+          const next = apply(team.state, { body: rawBody, signature: fromBase64(item.signature) })
+          team.state = next
+          team.commits.push({
+            seq: parsedC.seq,
+            hash: toBase64(digest('commit-hash', rawBody)),
+            body: item.body,
+            signature: item.signature,
+            receipt: item.receipt,
+          })
+          applied++
+        }
+        const head = team.commits[team.commits.length - 1]!
+        return this.json(200, { head: { seq: head.seq, hash: head.hash }, applied })
+      }
+
+      // Device enrollment & SAS commitment-reveal
+      if (method === 'POST' && sub === '/devices/requests') {
+        const rawBody = fromBase64(String(body.body))
+        const parsedReq = verifyEnrollment({
+          body: rawBody,
+          signature: fromBase64(String(body.signature)),
+        })
+        const requestId = bytesToUuid(parsedReq.request)
+        const devId = bytesToUuid(deviceID(parsedReq))
+        const own = [...team.state.devices.values()].filter(
+          (d) => d.account === accountId.replace(/-/g, '') && d.kind <= 2 && !d.revoked,
+        )
+        if (own.length >= 20) return this.json(409, { error: 'quota_exceeded' })
+        const expiresAt = new Date(this.now() + 48 * 3600_000).toISOString()
+        team.requests.set(requestId, {
+          requestId,
+          accountId,
+          deviceId: devId,
+          kind: parsedReq.kind,
+          body: String(body.body),
+          signature: String(body.signature),
+          nonceCommit: toBase64(parsedReq.commitment),
+          inviteId: parsedReq.invite ? bytesToUuid(parsedReq.invite) : undefined,
+          expiresAt,
+          status: 'pending',
+          challenges: [],
+        })
+        return this.json(201, { requestId, deviceId: devId, expiresAt })
+      }
+
+      if (method === 'GET' && sub === '/devices/requests') {
+        return this.json(200, {
+          requests: [...team.requests.values()]
+            .filter((r) => r.status === 'pending' && Date.parse(r.expiresAt) > this.now())
+            .filter((r) => manager || r.accountId === accountId)
+            .map((r) => ({
+              requestId: r.requestId,
+              accountId: r.accountId,
+              deviceId: r.deviceId,
+              kind: r.kind,
+              body: r.body,
+              signature: r.signature,
+              revealedNonce: r.revealedNonce,
+              inviteId: r.inviteId,
+              expiresAt: r.expiresAt,
+            })),
+        })
+      }
+
+      const mReq = /^\/devices\/requests\/([^/]+)(\/sas|\/reveal|\/approve)?$/.exec(sub)
+      if (mReq) {
+        const req = team.requests.get(mReq[1]!)
+        if (!req || (req.accountId !== accountId && !manager)) {
+          return this.json(404, { error: 'not_found' })
+        }
+        const action = mReq[2] ?? ''
+        const live = (row: { expiresAt: string }) => Date.parse(row.expiresAt) > this.now()
+        const open = req.status === 'pending' && live(req)
+        if (method === 'GET' && action === '') {
+          const challenges = req.challenges.map((c) => ({
+            ...c,
+            nonce: this.tamperSasChallengeNonce ?? c.nonce,
+            expired: !live(c),
+          }))
+          return this.json(200, {
+            requestId: req.requestId,
+            accountId: req.accountId,
+            deviceId: req.deviceId,
+            kind: req.kind,
+            body: req.body,
+            signature: req.signature,
+            status: req.status === 'pending' && !open ? 'expired' : req.status,
+            expiresAt: req.expiresAt,
+            revealedNonce: req.revealedNonce,
+            inviteId: req.inviteId,
+            challenges,
+          })
+        }
+        if (method === 'POST' && action === '/sas') {
+          if (!open || req.revealedNonce) return this.json(409, { error: 'team_conflict' })
+          const approverDeviceId = String(body.approverDeviceId)
+          const dev = team.state.devices.get(approverDeviceId.replace(/-/g, ''))
+          if (!dev || dev.revoked) return this.json(403, { error: 'forbidden' })
+          const sent = req.challenges.find((c) => c.approverDeviceId === approverDeviceId)
+          if (sent) {
+            return sent.nonce === String(body.nonce) && live(sent)
+              ? this.json(200, { expiresAt: sent.expiresAt })
+              : this.json(409, { error: 'team_conflict' })
+          }
+          const expiresAt = new Date(this.now() + 600_000).toISOString()
+          req.challenges.push({
+            approverAccountId: accountId,
+            approverDeviceId,
+            signPk: toBase64(dev.sign),
+            kemPk: toBase64(dev.kem),
+            nonce: String(body.nonce),
+            expiresAt,
+          })
+          return this.json(200, { expiresAt })
+        }
+        if (method === 'POST' && action === '/reveal') {
+          if (!open || req.revealedNonce || !req.challenges.some(live)) {
+            return this.json(409, { error: 'team_conflict' })
+          }
+          req.revealedNonce = String(body.nonce)
+          return this.json(200, { revealed: true })
+        }
+        if (method === 'POST' && action === '/approve') {
+          if (
+            !rejectUnknownFields(body, [
+              'teamCommit',
+              'teamEnvelopes',
+              'backfillEnvelopes',
+              'projectCommit',
+              'projectEnvelopes',
+            ])
+          ) {
+            return this.json(400, { error: 'invalid_request' })
+          }
+          if (!open) return this.json(409, { error: 'team_conflict' })
+          // Someone who only claimed an open invite is let in by confirming the invite.
+          if (team.members.get(req.accountId)?.status !== 'active') {
+            return this.json(403, { error: 'commit_forbidden' })
+          }
+          const tc = body.teamCommit as { body: string; signature: string }
+          const rawBody = fromBase64(tc.body)
+          const next = apply(team.state, { body: rawBody, signature: fromBase64(tc.signature) })
+          const hash = digest('commit-hash', rawBody)
+          const receipt = this.signReceipt(team.id, undefined, next.head![0], hash)
+          team.state = next
+          team.commits.push({
+            seq: next.head![0],
+            hash: toBase64(hash),
+            body: tc.body,
+            signature: tc.signature,
+            receipt,
+          })
+          req.status = 'approved'
+          const parsedC = parseCommit(rawBody)
+          const senderDev = bytesToUuid(parsedC.signer)
+          for (const e of (body.teamEnvelopes as Array<{ deviceId: string; envelope: string }>) ??
+            []) {
+            team.envelopes.push({
+              scopeProjectId: '',
+              epoch: next.epoch,
+              deviceId: e.deviceId,
+              senderDeviceId: senderDev,
+              envelope: e.envelope,
+            })
+          }
+          for (const e of (body.backfillEnvelopes as Array<{
+            epoch: number
+            deviceId: string
+            envelope: string
+          }>) ?? []) {
+            team.envelopes.push({
+              scopeProjectId: '',
+              epoch: e.epoch,
+              deviceId: e.deviceId,
+              senderDeviceId: senderDev,
+              envelope: e.envelope,
+            })
+          }
+          const out: Record<string, unknown> = {
+            teamSeq: next.head![0],
+            teamEpoch: next.epoch,
+            teamReceipt: receipt,
+          }
+          if (body.projectCommit) {
+            Object.assign(
+              out,
+              this.applyAttachedProjectGrant(
+                team,
+                req.accountId,
+                body.projectCommit as { body: string; signature: string },
+                (body.projectEnvelopes as Array<{ deviceId: string; envelope: string }>) ?? [],
+              ),
+            )
+          }
+          return this.json(200, out)
+        }
+      }
+
+      // Envelopes (with configurable pagination testing nextEpoch)
+      const mEnv = /^\/devices\/([^/]+)\/envelopes\/from\/(\d+)$/.exec(sub)
+      if (method === 'GET' && mEnv) {
+        const devId = mEnv[1]!
+        const fromEpoch = Number(mEnv[2])
+        const envs = team.envelopes
+          .filter((e) => e.scopeProjectId === '' && e.deviceId === devId && e.epoch >= fromEpoch)
+          .sort((a, b) => a.epoch - b.epoch)
+          .map((e) => ({ epoch: e.epoch, senderDeviceId: e.senderDeviceId, envelope: e.envelope }))
+        if (envs.length > this.envelopePageSize) {
+          const overflowEpoch = envs[this.envelopePageSize]!.epoch
+          let cut = this.envelopePageSize
+          while (cut > 0 && envs[cut - 1]!.epoch === overflowEpoch) cut--
+          return this.json(200, { envelopes: envs.slice(0, cut), nextEpoch: overflowEpoch })
+        }
+        return this.json(200, { envelopes: envs })
+      }
+      if (method === 'POST' && sub === '/envelopes') {
+        const senderDeviceId = String(body.senderDeviceId)
+        const list =
+          (body.envelopes as Array<{ epoch: number; deviceId: string; envelope: string }>) ?? []
+        for (const item of list) {
+          team.envelopes.push({
+            scopeProjectId: '',
+            epoch: item.epoch,
+            deviceId: item.deviceId,
+            senderDeviceId,
+            envelope: item.envelope,
+          })
+        }
+        return this.json(200, { stored: list.length })
+      }
+
+      // Rekey tasks
+      if (method === 'GET' && sub === '/rekey') {
+        return this.json(200, { tasks: team.rekeyTasks.filter((t) => !t.doneSeq) })
+      }
+
+      // Transfer accept & transfer
+      if (sub === '/transfer/accept') {
+        if (method === 'POST') {
+          const expiresAt = new Date(this.now() + 24 * 3600_000).toISOString()
+          team.transferAccepts.set(accountId, { ...body, accountId, expiresAt })
+          return this.json(200, { expiresAt })
+        }
+        if (method === 'GET') {
+          return this.json(200, { accepts: [...team.transferAccepts.values()] })
+        }
+        if (method === 'DELETE') {
+          team.transferAccepts.delete(accountId)
+          return this.json(200, { revoked: true })
+        }
+      }
+      if (method === 'POST' && sub === '/transfer') {
+        const tc = body.teamCommit as { body: string; signature: string }
+        const rawBody = fromBase64(tc.body)
+        const next = apply(team.state, { body: rawBody, signature: fromBase64(tc.signature) })
+        const hash = digest('commit-hash', rawBody)
+        const receipt = this.signReceipt(team.id, undefined, next.head![0], hash)
+        team.state = next
+        team.ownerId = String(body.accountId)
+        team.commits.push({
+          seq: next.head![0],
+          hash: toBase64(hash),
+          body: tc.body,
+          signature: tc.signature,
+          receipt,
+        })
+        team.transferAccepts.clear()
+        const parsedC = parseCommit(rawBody)
+        const senderDev = bytesToUuid(parsedC.signer)
+        for (const e of (body.teamEnvelopes as Array<{ deviceId: string; envelope: string }>) ??
+          []) {
+          team.envelopes.push({
+            scopeProjectId: '',
+            epoch: next.epoch,
+            deviceId: e.deviceId,
+            senderDeviceId: senderDev,
+            envelope: e.envelope,
+          })
+        }
+        for (const e of (body.backfillEnvelopes as Array<{
+          epoch: number
+          deviceId: string
+          envelope: string
+        }>) ?? []) {
+          team.envelopes.push({
+            scopeProjectId: '',
+            epoch: e.epoch,
+            deviceId: e.deviceId,
+            senderDeviceId: senderDev,
+            envelope: e.envelope,
+          })
+        }
+        return this.json(200, {
+          ownerId: team.ownerId,
+          teamSeq: next.head![0],
+          teamEpoch: next.epoch,
+          receipt,
+        })
+      }
+
+      // Team resources (cloud metadata list + separate object fetch + strict POST/PUT body!)
+      if (method === 'GET' && sub === '/resources') {
+        const items: Array<{ id: string; kind: 1 | 2; version: number }> = []
+        for (const [k, vers] of team.objects.entries()) {
+          if (k.startsWith('team:3:') && vers.length > 0) {
+            const id = k.slice('team:3:'.length)
+            items.push({
+              id,
+              kind: team.resourceKinds.get(id) ?? 1,
+              version: vers[vers.length - 1]!.version,
+            })
+          }
+        }
+        return this.json(200, { resources: items })
+      }
+      if (method === 'POST' && sub === '/resources') {
+        if (!rejectUnknownFields(body, ['id', 'kind', 'header', 'ciphertext', 'signature'])) {
+          return this.json(400, { error: 'invalid_request' })
+        }
+        const id = String(body.id)
+        const kind = body.kind === 2 ? 2 : 1
+        team.resourceKinds.set(id, kind)
+        const key = `team:3:${id}`
+        const list = team.objects.get(key) ?? []
+        const version = list.length + 1
+        list.push({
+          version,
+          header: String(body.header),
+          ciphertext: String(body.ciphertext),
+          signature: String(body.signature),
+          createdAt: new Date().toISOString(),
+        })
+        team.objects.set(key, list)
+        return this.json(201, { id, version })
+      }
+      const mTeamRes = /^\/resources\/([^/]+)(?:\/versions\/(\d+))?$/.exec(sub)
+      if (mTeamRes) {
+        const id = mTeamRes[1]!
+        const key = `team:3:${id}`
+        const list = team.objects.get(key) ?? []
+        if (method === 'GET') {
+          const requestedVer =
+            mTeamRes[2] !== undefined
+              ? Number(mTeamRes[2])
+              : this.rollbackResourceVersion?.resourceId === id
+                ? this.rollbackResourceVersion.version
+                : undefined
+          const found =
+            requestedVer !== undefined
+              ? list.find((v) => v.version === requestedVer)
+              : list[list.length - 1]
+          if (!found) return this.json(404, { error: 'not_found' })
+          return this.json(200, { id, ...found })
+        }
+        if (method === 'PUT' && !mTeamRes[2]) {
+          if (!rejectUnknownFields(body, ['header', 'ciphertext', 'signature'])) {
+            return this.json(400, { error: 'invalid_request' })
+          }
+          const version = list.length + 1
+          list.push({
+            version,
+            header: String(body.header),
+            ciphertext: String(body.ciphertext),
+            signature: String(body.signature),
+            createdAt: new Date().toISOString(),
+          })
+          team.objects.set(key, list)
+          return this.json(200, { id, version })
+        }
+      }
+
+      // Team withdrawals (type 5)
+      const mTeamW = /^\/withdrawals(?:\/versions\/(\d+))?$/.exec(sub)
+      if (mTeamW) {
+        const key = `team:5:${team.id}`
+        const list = team.objects.get(key) ?? []
+        if (method === 'GET') {
+          if (this.failWithdrawalFetch) return this.json(404, { error: 'not_found' })
+          return this.readRecord(team, key, mTeamW[1])
+        }
+        if (method === 'PUT' && !mTeamW[1]) {
+          if (!rejectUnknownFields(body, ['header', 'ciphertext', 'signature', 'commit'])) {
+            return this.json(400, { error: 'invalid_request' })
+          }
+          const c = body.commit as { body: string; signature: string }
+          const rawBody = fromBase64(c.body)
+          const next = apply(team.state, { body: rawBody, signature: fromBase64(c.signature) })
+          const hash = digest('commit-hash', rawBody)
+          const receipt = this.signReceipt(team.id, undefined, next.head![0], hash)
+          team.state = next
+          team.commits.push({
+            seq: next.head![0],
+            hash: toBase64(hash),
+            body: c.body,
+            signature: c.signature,
+            receipt,
+          })
+          list.push({
+            version: list.length + 1,
+            header: String(body.header),
+            ciphertext: String(body.ciphertext),
+            signature: String(body.signature),
+            createdAt: new Date().toISOString(),
+          })
+          team.objects.set(key, list)
+          return this.json(200, {
+            id: team.id,
+            version: list.length,
+            seq: next.head![0],
+            receipt,
+          })
+        }
+      }
+
+      if (method === 'POST' && sub === '/objects/wraps') return this.storeWraps(team, 'team', body)
+
+      // Projects, in the server's flat shape
+      if (method === 'GET' && sub === '/projects') {
+        return this.json(200, {
+          projects: [...team.projects.values()]
+            .filter((p) => p.members.has(accountId))
+            .map((p) => ({
+              id: p.id,
+              code: p.code,
+              role: p.members.get(accountId)?.role ?? 'member',
+            })),
+        })
+      }
+      if (method === 'POST' && sub === '/projects') {
+        if (
+          !rejectUnknownFields(body, [
+            'id',
+            'header',
+            'ciphertext',
+            'signature',
+            'genesisCommit',
+            'projectEnvelopes',
+            'publishCommit',
+          ])
+        ) {
+          return this.json(400, { error: 'invalid_request' })
+        }
+        const projectId = String(body.id)
+        const c0 = body.genesisCommit as { body: string; signature: string }
+        const c1 = body.publishCommit as { body: string; signature: string }
+        const base = initial(
+          {
+            instance: uuidToBytes(this.instanceId),
+            team: uuidToBytes(team.id),
+            project: uuidToBytes(projectId),
+          },
+          2,
+        )
+        const raw0 = fromBase64(c0.body)
+        const s0 = apply(base, { body: raw0, signature: fromBase64(c0.signature) }, team.state)
+        const h0 = digest('commit-hash', raw0)
+        const r0 = this.signReceipt(team.id, projectId, 0, h0)
+        const raw1 = fromBase64(c1.body)
+        const s1 = apply(s0, { body: raw1, signature: fromBase64(c1.signature) }, team.state)
+        const h1 = digest('commit-hash', raw1)
+        const r1 = this.signReceipt(team.id, projectId, 1, h1)
+        team.projects.set(projectId, {
+          id: projectId,
+          code: `P-${team.projects.size + 1}`,
+          state: s1,
+          commits: [
+            { seq: 0, hash: toBase64(h0), body: c0.body, signature: c0.signature, receipt: r0 },
+            { seq: 1, hash: toBase64(h1), body: c1.body, signature: c1.signature, receipt: r1 },
+          ],
+          members: new Map([[accountId, { accountId, role: 'lead' }]]),
+          lastEmptyRecoveryBackfillCount: 0,
+        })
+        team.objects.set(`proj:${projectId}:1:${projectId}`, [
+          {
+            version: 1,
+            header: String(body.header),
+            ciphertext: String(body.ciphertext),
+            signature: String(body.signature),
+            createdAt: new Date().toISOString(),
+          },
+        ])
+        const parsed0 = parseCommit(raw0)
+        const senderDev = bytesToUuid(parsed0.signer)
+        for (const e of (body.projectEnvelopes as Array<{ deviceId: string; envelope: string }>) ??
+          []) {
+          team.envelopes.push({
+            scopeProjectId: projectId,
+            epoch: 1,
+            deviceId: e.deviceId,
+            senderDeviceId: senderDev,
+            envelope: e.envelope,
+          })
+        }
+        return this.json(201, {
+          id: projectId,
+          version: 1,
+          projectSeq: 1,
+          projectEpoch: 1,
+          receipts: [r0, r1],
+        })
+      }
+
+      // Project-scoped routes (type-specific object reads & flat writes)
+      const mProj = /^\/projects\/([^/]+)(\/.*)?$/.exec(sub)
+      if (mProj) {
+        const proj = team.projects.get(mProj[1]!)
+        if (!proj) return this.json(404, { error: 'not_found' })
+        const pSub = mProj[2] ?? ''
+
+        // Type 1: project metadata read
+        const mProjMeta = /^(?:\/versions\/(\d+))?$/.exec(pSub)
+        if (method === 'GET' && mProjMeta) {
+          const list = team.objects.get(`proj:${proj.id}:1:${proj.id}`) ?? []
+          const found = mProjMeta[1]
+            ? list.find((v) => v.version === Number(mProjMeta[1]))
+            : list[list.length - 1]
+          if (!found) return this.json(404, { error: 'not_found' })
+          const wraps = team.wraps.get(`proj:${proj.id}:1:${proj.id}:${found.version}`) ?? []
+          return this.json(200, {
+            id: proj.id,
+            code: proj.code,
+            role: proj.members.get(accountId)?.role ?? '',
+            ...found,
+            ...(wraps.length > 0 ? { wraps } : {}),
+          })
+        }
+
+        if (method === 'POST' && pSub === '/objects/wraps') {
+          return this.storeWraps(team, `proj:${proj.id}`, body)
+        }
+
+        // Project members PUT / DELETE
+        const mPMember = /^\/members\/([^/]+)$/.exec(pSub)
+        if (mPMember && (method === 'PUT' || method === 'DELETE')) {
+          const allowed = [
+            'projectCommit',
+            'projectEnvelopes',
+            ...(method === 'PUT' ? ['role'] : []),
+          ]
+          if (!rejectUnknownFields(body, allowed)) {
+            return this.json(400, { error: 'invalid_request' })
+          }
+          const targetId = mPMember[1]!
+          const pc = body.projectCommit as { body: string; signature: string }
+          const rawBody = fromBase64(pc.body)
+          const next = apply(
+            proj.state,
+            { body: rawBody, signature: fromBase64(pc.signature) },
+            team.state,
+          )
+          const hash = digest('commit-hash', rawBody)
+          const receipt = this.signReceipt(team.id, proj.id, next.head![0], hash)
+          proj.state = next
+          proj.commits.push({
+            seq: next.head![0],
+            hash: toBase64(hash),
+            body: pc.body,
+            signature: pc.signature,
+            receipt,
+          })
+          const role = body.role === 'lead' ? 'lead' : 'member'
+          if (method === 'PUT') proj.members.set(targetId, { accountId: targetId, role })
+          else proj.members.delete(targetId)
+          const senderDev = bytesToUuid(parseCommit(rawBody).signer)
+          for (const e of (body.projectEnvelopes as Array<{
+            deviceId: string
+            envelope: string
+          }>) ?? []) {
+            team.envelopes.push({
+              scopeProjectId: proj.id,
+              epoch: next.epoch,
+              deviceId: e.deviceId,
+              senderDeviceId: senderDev,
+              envelope: e.envelope,
+            })
+          }
+          return this.json(200, {
+            accountId: targetId,
+            role,
+            projectSeq: next.head![0],
+            projectEpoch: next.epoch,
+            receipt,
+          })
+        }
+
+        const mPChain = /^\/chain\/from\/(\d+)$/.exec(pSub)
+        if (method === 'GET' && mPChain) {
+          const from = Number(mPChain[1])
+          const head = proj.commits[proj.commits.length - 1]!
+          return this.json(200, {
+            head: { seq: head.seq, hash: head.hash },
+            commits: proj.commits.filter((c) => c.seq >= from),
+            hasMore: false,
+          })
+        }
+        if (method === 'POST' && pSub === '/chain') {
+          const commitObj = body.commit as { body: string; signature: string }
+          const rawBody = fromBase64(commitObj.body)
+          const next = apply(
+            proj.state,
+            { body: rawBody, signature: fromBase64(commitObj.signature) },
+            team.state,
+          )
+          const parsedC = parseCommit(rawBody)
+          const hash = digest('commit-hash', rawBody)
+          const receipt = this.signReceipt(team.id, proj.id, next.head![0], hash)
+          const backfill =
+            (body.backfillEnvelopes as Array<{
+              epoch: number
+              deviceId: string
+              envelope: string
+            }>) ?? []
+          // As the server does: the last commits of an empty project's recovery bring every old epoch.
+          const signerDev = proj.state.devices.get(Buffer.from(parsedC.signer).toString('hex'))
+          if (signerDev?.kind === 4 && !next.recovering) {
+            const heldEpochs = new Set(
+              team.envelopes
+                .filter(
+                  (e) => e.scopeProjectId === proj.id && e.deviceId === bytesToUuid(parsedC.signer),
+                )
+                .map((e) => e.epoch),
+            )
+            const backfilledEpochs = new Set(backfill.map((b) => b.epoch))
+            for (const ep of heldEpochs) {
+              if (!backfilledEpochs.has(ep)) {
+                return this.json(409, { error: 'team_conflict' })
+              }
+            }
+            proj.lastEmptyRecoveryBackfillCount = backfill.length
+          }
+          proj.state = next
+          proj.commits.push({
+            seq: next.head![0],
+            hash: toBase64(hash),
+            body: commitObj.body,
+            signature: commitObj.signature,
+            receipt,
+          })
+          const senderDev = bytesToUuid(parsedC.signer)
+          for (const e of (body.envelopes as Array<{ deviceId: string; envelope: string }>) ?? []) {
+            team.envelopes.push({
+              scopeProjectId: proj.id,
+              epoch: next.epoch,
+              deviceId: e.deviceId,
+              senderDeviceId: senderDev,
+              envelope: e.envelope,
+            })
+          }
+          for (const e of backfill) {
+            team.envelopes.push({
+              scopeProjectId: proj.id,
+              epoch: e.epoch,
+              deviceId: e.deviceId,
+              senderDeviceId: senderDev,
+              envelope: e.envelope,
+            })
+          }
+          // Close satisfied project rekey tasks & update members map if op 22/23 occurred.
+          for (const op of parsedC.ops) {
+            if (op.code === 22) {
+              const aid = bytesToUuid(op.target)
+              proj.members.set(aid, { accountId: aid, role: op.role === 1 ? 'lead' : 'member' })
+            } else if (op.code === 23) {
+              proj.members.delete(bytesToUuid(op.target))
+            }
+          }
+          for (const task of team.rekeyTasks) {
+            if (task.projectId === proj.id && !task.doneSeq && !next.recovering) {
+              task.doneSeq = next.head![0]
+            }
+          }
+          return this.json(200, {
+            seq: next.head![0],
+            hash: toBase64(hash),
+            epoch: next.epoch,
+            receipt,
+          })
+        }
+
+        const mPEnv = /^\/devices\/([^/]+)\/envelopes\/from\/(\d+)$/.exec(pSub)
+        if (method === 'GET' && mPEnv) {
+          const envs = team.envelopes
+            .filter(
+              (e) =>
+                e.scopeProjectId === proj.id &&
+                e.deviceId === mPEnv[1] &&
+                e.epoch >= Number(mPEnv[2]),
+            )
+            .sort((a, b) => a.epoch - b.epoch)
+            .map((e) => ({
+              epoch: e.epoch,
+              senderDeviceId: e.senderDeviceId,
+              envelope: e.envelope,
+            }))
+          if (envs.length > this.envelopePageSize) {
+            const overflowEpoch = envs[this.envelopePageSize]!.epoch
+            let cut = this.envelopePageSize
+            while (cut > 0 && envs[cut - 1]!.epoch === overflowEpoch) cut--
+            return this.json(200, { envelopes: envs.slice(0, cut), nextEpoch: overflowEpoch })
+          }
+          return this.json(200, { envelopes: envs })
+        }
+        if (method === 'POST' && pSub === '/envelopes') {
+          const senderDeviceId = String(body.senderDeviceId)
+          const list =
+            (body.envelopes as Array<{ epoch: number; deviceId: string; envelope: string }>) ?? []
+          for (const item of list) {
+            team.envelopes.push({
+              scopeProjectId: proj.id,
+              epoch: item.epoch,
+              deviceId: item.deviceId,
+              senderDeviceId,
+              envelope: item.envelope,
+            })
+          }
+          return this.json(200, { stored: list.length })
+        }
+
+        // Type 2: Repositories
+        if (method === 'POST' && pSub === '/repositories') {
+          if (!rejectUnknownFields(body, ['id', 'header', 'ciphertext', 'signature', 'commit'])) {
+            return this.json(400, { error: 'invalid_request' })
+          }
+          const c = body.commit as { body: string; signature: string }
+          const rawBody = fromBase64(c.body)
+          const next = apply(
+            proj.state,
+            { body: rawBody, signature: fromBase64(c.signature) },
+            team.state,
+          )
+          const hash = digest('commit-hash', rawBody)
+          const receipt = this.signReceipt(team.id, proj.id, next.head![0], hash)
+          proj.state = next
+          proj.commits.push({
+            seq: next.head![0],
+            hash: toBase64(hash),
+            body: c.body,
+            signature: c.signature,
+            receipt,
+          })
+          const repoId = String(body.id)
+          const key = `proj:${proj.id}:2:${repoId}`
+          const list = team.objects.get(key) ?? []
+          list.push({
+            version: list.length + 1,
+            header: String(body.header),
+            ciphertext: String(body.ciphertext),
+            signature: String(body.signature),
+            createdAt: new Date().toISOString(),
+          })
+          team.objects.set(key, list)
+          return this.json(201, {
+            id: repoId,
+            version: list.length,
+            seq: next.head![0],
+            receipt,
+          })
+        }
+        const mRepo = /^\/repositories\/([^/]+)(?:\/versions\/(\d+))?$/.exec(pSub)
+        if (mRepo && method === 'GET') {
+          return this.readRecord(team, `proj:${proj.id}:2:${mRepo[1]}`, mRepo[2])
+        }
+
+        // Type 4: Activations
+        const mAct = /^\/activations(?:\/versions\/(\d+))?$/.exec(pSub)
+        if (mAct) {
+          const key = `proj:${proj.id}:4:${proj.id}`
+          const list = team.objects.get(key) ?? []
+          if (method === 'GET') return this.readRecord(team, key, mAct[1])
+          if (method === 'PUT' && !mAct[1]) {
+            if (!rejectUnknownFields(body, ['header', 'ciphertext', 'signature', 'commit'])) {
+              return this.json(400, { error: 'invalid_request' })
+            }
+            const c = body.commit as { body: string; signature: string }
+            const rawBody = fromBase64(c.body)
+            const next = apply(
+              proj.state,
+              { body: rawBody, signature: fromBase64(c.signature) },
+              team.state,
+            )
+            const hash = digest('commit-hash', rawBody)
+            const receipt = this.signReceipt(team.id, proj.id, next.head![0], hash)
+            proj.state = next
+            proj.commits.push({
+              seq: next.head![0],
+              hash: toBase64(hash),
+              body: c.body,
+              signature: c.signature,
+              receipt,
+            })
+            list.push({
+              version: list.length + 1,
+              header: String(body.header),
+              ciphertext: String(body.ciphertext),
+              signature: String(body.signature),
+              createdAt: new Date().toISOString(),
+            })
+            team.objects.set(key, list)
+            return this.json(200, {
+              id: proj.id,
+              version: list.length,
+              seq: next.head![0],
+              receipt,
+            })
+          }
+        }
+
+        // Type 5: Project withdrawals
+        const mPW = /^\/withdrawals(?:\/versions\/(\d+))?$/.exec(pSub)
+        if (mPW) {
+          const key = `proj:${proj.id}:5:${proj.id}`
+          const list = team.objects.get(key) ?? []
+          if (method === 'GET') {
+            if (this.failWithdrawalFetch) return this.json(404, { error: 'not_found' })
+            return this.readRecord(team, key, mPW[1])
+          }
+          if (method === 'PUT' && !mPW[1]) {
+            if (!rejectUnknownFields(body, ['header', 'ciphertext', 'signature', 'commit'])) {
+              return this.json(400, { error: 'invalid_request' })
+            }
+            const c = body.commit as { body: string; signature: string }
+            const rawBody = fromBase64(c.body)
+            const next = apply(
+              proj.state,
+              { body: rawBody, signature: fromBase64(c.signature) },
+              team.state,
+            )
+            const hash = digest('commit-hash', rawBody)
+            const receipt = this.signReceipt(team.id, proj.id, next.head![0], hash)
+            proj.state = next
+            proj.commits.push({
+              seq: next.head![0],
+              hash: toBase64(hash),
+              body: c.body,
+              signature: c.signature,
+              receipt,
+            })
+            list.push({
+              version: list.length + 1,
+              header: String(body.header),
+              ciphertext: String(body.ciphertext),
+              signature: String(body.signature),
+              createdAt: new Date().toISOString(),
+            })
+            team.objects.set(key, list)
+            return this.json(200, {
+              id: proj.id,
+              version: list.length,
+              seq: next.head![0],
+              receipt,
+            })
+          }
+        }
+
+        // Type 3: Project resources
+        if (method === 'GET' && pSub === '/resources') {
+          const items: Array<{ id: string; kind: 1 | 2; version: number }> = []
+          for (const [k, vers] of team.objects.entries()) {
+            if (k.startsWith(`proj:${proj.id}:3:`) && vers.length > 0) {
+              const id = k.slice(`proj:${proj.id}:3:`.length)
+              items.push({
+                id,
+                kind: team.resourceKinds.get(id) ?? 1,
+                version: vers[vers.length - 1]!.version,
+              })
+            }
+          }
+          return this.json(200, { resources: items })
+        }
+        if (method === 'POST' && pSub === '/resources') {
+          if (!rejectUnknownFields(body, ['id', 'kind', 'header', 'ciphertext', 'signature'])) {
+            return this.json(400, { error: 'invalid_request' })
+          }
+          const id = String(body.id)
+          const kind = body.kind === 2 ? 2 : 1
+          team.resourceKinds.set(id, kind)
+          const key = `proj:${proj.id}:3:${id}`
+          const list = team.objects.get(key) ?? []
+          const version = list.length + 1
+          list.push({
+            version,
+            header: String(body.header),
+            ciphertext: String(body.ciphertext),
+            signature: String(body.signature),
+            createdAt: new Date().toISOString(),
+          })
+          team.objects.set(key, list)
+          return this.json(201, { id, version })
+        }
+        const mProjRes = /^\/resources\/([^/]+)(?:\/versions\/(\d+))?$/.exec(pSub)
+        if (mProjRes) {
+          const id = mProjRes[1]!
+          const key = `proj:${proj.id}:3:${id}`
+          const list = team.objects.get(key) ?? []
+          if (method === 'GET') {
+            const requestedVer =
+              mProjRes[2] !== undefined
+                ? Number(mProjRes[2])
+                : this.rollbackResourceVersion?.resourceId === id
+                  ? this.rollbackResourceVersion.version
+                  : undefined
+            const found =
+              requestedVer !== undefined
+                ? list.find((v) => v.version === requestedVer)
+                : list[list.length - 1]
+            if (!found) return this.json(404, { error: 'not_found' })
+            return this.json(200, { id, ...found })
+          }
+          if (method === 'PUT' && !mProjRes[2]) {
+            if (!rejectUnknownFields(body, ['header', 'ciphertext', 'signature'])) {
+              return this.json(400, { error: 'invalid_request' })
+            }
+            const version = list.length + 1
+            list.push({
+              version,
+              header: String(body.header),
+              ciphertext: String(body.ciphertext),
+              signature: String(body.signature),
+              createdAt: new Date().toISOString(),
+            })
+            team.objects.set(key, list)
+            return this.json(200, { id, version })
+          }
+        }
+      }
+
+      return this.json(404, { error: 'not_found' })
+    }
+  }
+}
+
+describe('TeamManager end-to-end protocol workflows against strict cloud-compatible server', () => {
+  let ownerDir: string
+  let memberDir: string
+  let secondDevDir: string
+  let server: FakeTeamServer
+  let drop: {
+    path: RegExp
+    how: 'network' | 'lost' | number | { status: number; body: string }
+  } | null = null
+  /** Sees every request before the server does, to answer or change something in between. */
+  let between: ((path: string, forward: () => Promise<Response>) => Promise<Response>) | null
+  let sent: string[]
+  let access: TeamAccount['access']
+  let clock: number
+  let managers: TeamManager[]
+  const ownerId = generateUuidV4()
+  const memberId = generateUuidV4()
+
+  beforeEach(() => {
+    drop = null
+    between = null
+    sent = []
+    access = 'open'
+    clock = 0
+    managers = []
+    ownerDir = mkdtempSync(join(tmpdir(), 'yuyu-tm-owner-'))
+    memberDir = mkdtempSync(join(tmpdir(), 'yuyu-tm-member-'))
+    secondDevDir = mkdtempSync(join(tmpdir(), 'yuyu-tm-dev2-'))
+    server = new FakeTeamServer()
+    server.now = () => Date.now() + clock
+    server.users.set(ownerId, { id: ownerId, name: 'Lin Xiao' })
+    server.users.set(memberId, { id: memberId, name: 'Chen Mo' })
+  })
+
+  afterEach(() => {
+    for (const manager of managers) manager.stop()
+    rmSync(ownerDir, { recursive: true, force: true })
+    rmSync(memberDir, { recursive: true, force: true })
+    rmSync(secondDevDir, { recursive: true, force: true })
+  })
+
+  function makeManager(
+    dir: string,
+    accountId: string,
+    opts?: { cipher?: IdentityCipher; omitReceiptPk?: boolean },
+  ): TeamManager {
+    const transport: TeamTransportContext = {
+      instanceId: server.instanceId,
+      instanceUuid: server.instanceId,
+      storageKey: STORAGE_KEY,
+      origin: server.origin,
+      name: 'Shanque Internal',
+      mode: 'self-hosted',
+      egress: 'internal',
+      recovery: 'members-only',
+      ...(opts?.omitReceiptPk ? {} : { receiptPk: toBase64(server.receiptPk) }),
+      allowedGitHosts: ['git.shanque.example'],
+      accountId,
+      accountName: server.users.get(accountId)?.name ?? null,
+      instanceAdmin: false,
+      bearer: 'test-bearer',
+      fetcher: async (url: string, init?: RequestInit) => {
+        const { pathname } = new URL(url)
+        sent.push(`${init?.method ?? 'GET'} ${pathname}`)
+        const forward = () => server.fetcherFor(accountId)(url, init)
+        if (!drop?.path.test(pathname)) return between ? between(pathname, forward) : forward()
+        // Number: gateway or maintenance page without structured team-server JSON error.
+        if (typeof drop.how === 'number') return new Response('<html></html>', { status: drop.how })
+        if (typeof drop.how === 'object') {
+          return new Response(drop.how.body, { status: drop.how.status })
+        }
+        // 'lost': server received and processed the request, but the HTTP response was lost in flight.
+        if (drop.how === 'lost') await forward()
+        throw new TypeError('fetch failed')
+      },
+    }
+    const manager = new TeamManager({
+      userDataPath: dir,
+      cipher: opts?.cipher ?? fakeCipher(),
+      resolveTransport: async (id) =>
+        id === server.instanceId && access === 'open' ? transport : null,
+      listAccounts: () => [{ ...transport, access }],
+      rekeyJitterMs: 0,
+      now: () => Date.now() + clock,
+      changed: () => {},
+      log: { info: () => {}, warn: () => {}, error: () => {} },
+    })
+    managers.push(manager)
+    return manager
+  }
+
+  const teamDir = (dir: string, accountId: string, teamId: string) =>
+    teamDirPath(dir, STORAGE_KEY, accountId, teamId)
+  const secretsOf = (dir: string, accountId: string, teamId: string) =>
+    readTeamSecrets(dir, STORAGE_KEY, accountId, teamId, fakeCipher())
+  /** The files that hold a team's keys on one computer, copies moved aside included. */
+  const keyFiles = (dir: string, accountId: string, teamId: string) =>
+    readdirSync(teamDir(dir, accountId, teamId)).filter((name) => name.startsWith('secrets.enc'))
+
+  /** The owner's computer as its files are now, to be brought up to date apart from it. */
+  function earlierCopy() {
+    cpSync(ownerDir, secondDevDir, { recursive: true })
+    return makeManager(secondDevDir, ownerId)
+  }
+
+  /** Lets someone in by a directed invite, up to a computer that is approved. */
+  async function addMember(owner: TeamManager, teamId: string, dir: string, accountId: string) {
+    const invite = await owner.createInvite({ teamId, targetAccountId: accountId })
+    if (!invite.ok) throw new Error('invite failed')
+    const member = makeManager(dir, accountId)
+    const joined = await member.joinAndEnrollFromInvite(invite.data.nativeLink!)
+    if (!joined.ok || !joined.data.requestId) throw new Error('join failed')
+    await owner.syncTeam(server.instanceId, teamId)
+    const { requestId } = joined.data
+    const approved = await owner.approveDeviceRequest({ teamId, requestId, method: 'invite-link' })
+    if (!approved.ok) throw new Error('approval failed')
+    await member.syncTeam(server.instanceId, teamId)
+    return member
+  }
+
+  const signingDevice = (d: StoredTeamDeviceKey): SigningDevice => ({
+    seed: fromBase64(d.seedB64),
+    secret: fromBase64(d.secretB64),
+    sign: fromBase64(d.signB64),
+    kem: fromBase64(d.kemB64),
+  })
+
+  /** Puts a commit on a chain past the server's own checks, as a server gone bad could. */
+  function force(
+    chain: Pick<FakeTeam, 'state' | 'commits'>,
+    built: { body: Uint8Array; signature: Uint8Array; nextState: State },
+    teamId: string,
+    projectId?: string,
+  ) {
+    const seq = built.nextState.head![0]
+    const hash = digest('commit-hash', built.body)
+    chain.state = built.nextState
+    chain.commits.push({
+      seq,
+      hash: toBase64(hash),
+      body: toBase64(built.body),
+      signature: toBase64(built.signature),
+      receipt: server.signReceipt(teamId, projectId, seq, hash),
+    })
+  }
+
+  async function bootstrapTeam(owner: TeamManager, name = 'Shanque Mobile') {
+    const prep = await owner.prepareRecoveryCode(3)
+    if (!prep.ok) throw new Error('prep failed')
+    const created = await owner.createTeam({
+      instanceId: server.instanceId,
+      name,
+      recoveryMode: 'members-only',
+      recoveryDraftToken: prep.data.draftToken,
+      confirmedGroups: prep.data.verifyGroups.map((g) => ({ index: g.index, value: g.expected })),
+    })
+    if (!created.ok) throw new Error(`createTeam failed: ${created.code}`)
+    return { teamId: created.data.teamId, ytrkCode: prep.data.code }
+  }
+
+  it('creates a team with mandatory 4-group YTRK check, runs directed 4-part invite + enroll-mac approval, and rejects YCRS online', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const member = makeManager(memberDir, memberId)
+
+    const preparedYtrk = await owner.prepareRecoveryCode(3)
+    expect(preparedYtrk.ok).toBe(true)
+    if (!preparedYtrk.ok) return
+
+    const badConfirm = await owner.createTeam({
+      instanceId: server.instanceId,
+      name: 'Shanque Mobile',
+      recoveryMode: 'members-only',
+      recoveryDraftToken: preparedYtrk.data.draftToken,
+      confirmedGroups: preparedYtrk.data.verifyGroups.map((g) => ({
+        index: g.index,
+        value: '0000',
+      })),
+    })
+    expect(badConfirm.ok).toBe(false)
+
+    const created = await owner.createTeam({
+      instanceId: server.instanceId,
+      name: 'Shanque Mobile',
+      recoveryMode: 'members-only',
+      recoveryDraftToken: preparedYtrk.data.draftToken,
+      confirmedGroups: preparedYtrk.data.verifyGroups.map((g) => ({
+        index: g.index,
+        value: g.expected,
+      })),
+    })
+    expect(created.ok).toBe(true)
+    if (!created.ok) return
+    const teamId = created.data.teamId
+
+    // Directed invite keeps verification secret `v` strictly off https:// web link.
+    const inv = await owner.createInvite({
+      teamId,
+      targetAccountId: memberId,
+      targetLabel: 'Chen Mo',
+    })
+    expect(inv.ok).toBe(true)
+    if (!inv.ok) return
+    expect(inv.data.nativeLink).toContain(`yuyu://team/invite/${server.instanceId}#`)
+    expect(inv.data.webLink.split('#')[1]).not.toContain('.')
+
+    const preview = await member.previewInviteWithChain(inv.data.nativeLink!)
+    expect(preview.ok).toBe(true)
+    if (!preview.ok) return
+    expect(preview.data.anchorVerified).toBe(true)
+    expect(preview.data.teamName).toBe('Shanque Mobile')
+
+    const joined = await member.joinAndEnrollFromInvite(inv.data.nativeLink!)
+    expect(joined.ok).toBe(true)
+
+    await owner.syncTeam(server.instanceId, teamId)
+    const ownerSnap = owner.snapshot().byTeamId[teamId]!
+    expect(ownerSnap.enrollmentRequests).toHaveLength(1)
+    expect(ownerSnap.enrollmentRequests[0]!.linkMacVerified).toBe(true)
+
+    const approved = await owner.approveDeviceRequest({
+      teamId,
+      requestId: ownerSnap.enrollmentRequests[0]!.requestId,
+      method: 'invite-link',
+    })
+    expect(approved.ok).toBe(true)
+
+    await member.syncTeam(server.instanceId, teamId)
+    expect(member.snapshot().byTeamId[teamId]!.summary.myDeviceStatus).toBe('approved')
+
+    const ycrsReject = await owner.recoverTeamWithCode({
+      teamId,
+      recoveryCode: 'YCRS-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF',
+    })
+    expect(ycrsReject.ok).toBe(false)
+    if (!ycrsReject.ok) expect(ycrsReject.code).toBe('offline_only')
+  })
+
+  it('manages projects, repositories, team/project resources, activations/deactivations, and withdrawals via cloud routes', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner, 'Mobile Core')
+
+    // Publish team-scoped skill first (metadata list + fetch + project activation of team resource).
+    const teamSkill = await owner.publishResourceVersion({
+      teamId,
+      scope: 'team',
+      kind: 'skill',
+      name: 'Team Style Guide',
+      body: '# Team Style\n\nKeep modules small.',
+    })
+    expect(teamSkill.ok).toBe(true)
+    if (!teamSkill.ok) return
+
+    const preparedYprk = await owner.prepareRecoveryCode(4)
+    if (!preparedYprk.ok) throw new Error('prep yprk failed')
+    const proj = await owner.createProject({
+      teamId,
+      name: 'Mobile Client',
+      description: 'iOS and Android',
+      enableProjectRecovery: true,
+      recoveryDraftToken: preparedYprk.data.draftToken,
+      confirmedGroups: preparedYprk.data.verifyGroups.map((g) => ({
+        index: g.index,
+        value: g.expected,
+      })),
+    })
+    expect(proj.ok).toBe(true)
+    if (!proj.ok) return
+    const projectId = proj.data.projectId
+
+    const repoRes = await owner.registerProjectRepo({
+      teamId,
+      projectId,
+      hostType: 'gitlab',
+      remoteUrl: 'git@git.shanque.example:mobile/app.git',
+      defaultBranch: 'main',
+      displayName: 'mobile/app',
+    })
+    expect(repoRes.ok).toBe(true)
+
+    const projRes = await owner.publishResourceVersion({
+      teamId,
+      scope: 'project',
+      projectId,
+      kind: 'prompt',
+      name: 'Release Prompt',
+      body: 'Verify tests before tagging.',
+    })
+    expect(projRes.ok).toBe(true)
+    if (!projRes.ok) return
+
+    // Update project resource to v2 via PUT S/resources/{id} (flat body without resourceId/kind).
+    const projResV2 = await owner.publishResourceVersion({
+      teamId,
+      scope: 'project',
+      projectId,
+      resourceId: projRes.data.resourceId,
+      kind: 'prompt',
+      name: 'Release Prompt',
+      body: 'Verify tests and build before tagging.',
+    })
+    expect(projResV2.ok).toBe(true)
+    if (!projResV2.ok) return
+    expect(projResV2.data.version).toBe(2)
+
+    // Activate BOTH team-scoped skill and project prompt v2 on the project!
+    const activated = await owner.activateProjectResources({
+      teamId,
+      projectId,
+      entries: [
+        {
+          resourceId: teamSkill.data.resourceId,
+          scope: 'team',
+          version: teamSkill.data.version,
+          digestHex: teamSkill.data.digestHex,
+        },
+        {
+          resourceId: projResV2.data.resourceId,
+          scope: 'project',
+          version: projResV2.data.version,
+          digestHex: projResV2.data.digestHex,
+        },
+      ],
+    })
+    expect(activated.ok).toBe(true)
+    await owner.syncTeam(server.instanceId, teamId)
+    const snap = owner.snapshot().byTeamId[teamId]!
+    expect(
+      snap.resources.find((r) => r.resourceId === teamSkill.data.resourceId)?.activeProjectIds,
+    ).toEqual([projectId])
+    expect(snap.resources.find((r) => r.resourceId === projResV2.data.resourceId)?.active).toBe(
+      true,
+    )
+
+    // Withdraw overrides activation.
+    const withdrawn = await owner.withdrawResourceVersion({
+      teamId,
+      scope: 'project',
+      projectId,
+      resourceId: projResV2.data.resourceId,
+      resourceScope: 'project',
+      version: projResV2.data.version,
+      reason: 'security',
+      mode: 'security-stop',
+    })
+    expect(withdrawn.ok).toBe(true)
+    await owner.syncTeam(server.instanceId, teamId)
+    const afterWithdraw = owner
+      .snapshot()
+      .byTeamId[teamId]!.resources.find((r) => r.resourceId === projResV2.data.resourceId)!
+    expect(afterWithdraw.active).toBe(false)
+    expect(afterWithdraw.withdrawn?.mode).toBe('security-stop')
+  })
+
+  it('confirms open invites via POST T/invites/{id}/confirm with attached project grant, enforces 3-group SAS + method-4 confirmation, and executes atomic owner transfer', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const member = makeManager(memberDir, memberId)
+    const { teamId, ytrkCode } = await bootstrapTeam(owner, 'Pay Team')
+
+    const proj = await owner.createProject({
+      teamId,
+      name: 'Billing',
+      enableProjectRecovery: false,
+    })
+    if (!proj.ok) throw new Error('project create failed')
+    const projectId = proj.data.projectId
+
+    // Open invite attached to a project -> requires SAS method 4 + POST T/invites/{id}/confirm!
+    const openInv = await owner.createInvite({ teamId, projectId })
+    if (!openInv.ok) throw new Error('open invite failed')
+
+    const prev4 = await member.previewInviteWithChain(openInv.data.webLink)
+    expect(prev4.ok).toBe(true)
+    if (!prev4.ok) return
+    expect(prev4.data.anchorVerified).toBe(false)
+    expect(prev4.data.method).toBe(4)
+
+    await member.joinAndEnrollFromInvite(openInv.data.webLink)
+    await owner.syncTeam(server.instanceId, teamId)
+    const req = owner.snapshot().byTeamId[teamId]!.enrollmentRequests[0]!
+
+    // Approver starts SAS challenge; applicant locks approver and reveals nonce.
+    expect((await owner.startSasChallenge(teamId, req.requestId)).ok).toBe(true)
+    await member.syncTeam(server.instanceId, teamId)
+    const myEnroll = member.snapshot().byTeamId[teamId]!.myPendingEnrollment!
+    expect(myEnroll.challenges).toHaveLength(1)
+
+    const revealed = await member.lockAndRevealSas(teamId, myEnroll.challenges[0]!.approverDeviceId)
+    expect(revealed.ok).toBe(true)
+    if (!revealed.ok) return
+    const codeGroups = revealed.data.safetyCode.split(' ')
+    expect(codeGroups).toHaveLength(3)
+
+    // Wrong 3-group SAS and mismatched approval method (`own-sas`) must fail.
+    expect(
+      (
+        await owner.approveDeviceRequest({
+          teamId,
+          requestId: req.requestId,
+          method: 'own-sas',
+          confirmedSafetyCodeGroups: codeGroups,
+        })
+      ).ok,
+    ).toBe(false)
+    expect(
+      (
+        await owner.approveDeviceRequest({
+          teamId,
+          requestId: req.requestId,
+          method: 'admin-sas',
+          confirmedSafetyCodeGroups: ['00000', '00000', '00000'],
+        })
+      ).ok,
+    ).toBe(false)
+
+    // Exact 3-group SAS confirms open invite via POST T/invites/{id}/confirm AND grants project!
+    const approved = await owner.approveDeviceRequest({
+      teamId,
+      requestId: req.requestId,
+      method: 'admin-sas',
+      confirmedSafetyCodeGroups: codeGroups,
+    })
+    expect(approved.ok).toBe(true)
+    expect(server.confirmOpenInviteCalls).toBe(1)
+
+    // Member sees method-4 secondary confirmation, confirms it, and immediately unlocks the attached project!
+    await member.syncTeam(server.instanceId, teamId)
+    expect(member.snapshot().byTeamId[teamId]!.summary.myDeviceStatus).toBe('needs-method4-confirm')
+    expect((await member.confirmMethod4Join(teamId, true)).ok).toBe(true)
+    const memberSnap = member.snapshot().byTeamId[teamId]!
+    expect(memberSnap.summary.myDeviceStatus).toBe('approved')
+    expect(memberSnap.projects.find((p) => p.projectId === projectId)?.name).toBe('Billing')
+
+    // Atomic owner transfer: member pre-signs transfer-accept, owner executes single-commit transfer.
+    const memberNewYtrk = await member.prepareRecoveryCode(3)
+    if (!memberNewYtrk.ok) throw new Error('prep failed')
+    expect(
+      (
+        await member.prepareTransferAccept({
+          teamId,
+          recoveryDraftToken: memberNewYtrk.data.draftToken,
+          confirmedGroups: memberNewYtrk.data.verifyGroups.map((g) => ({
+            index: g.index,
+            value: g.expected,
+          })),
+        })
+      ).ok,
+    ).toBe(true)
+
+    await owner.syncTeam(server.instanceId, teamId)
+    const transfer = { teamId, newOwnerAccountId: memberId, oldRecoveryCode: ytrkCode }
+    drop = { path: /\/envelopes\/from\//, how: 'network' }
+    // Without the old keys the new owner's recovery code would open none of the team's past.
+    expect(await owner.executeOwnerTransfer(transfer)).toMatchObject({ ok: false, code: 'network' })
+    drop = null
+    expect((await owner.executeOwnerTransfer(transfer)).ok).toBe(true)
+    await member.syncTeam(server.instanceId, teamId)
+    expect(member.snapshot().byTeamId[teamId]!.summary.myRole).toBe('owner')
+  })
+
+  it('auto-rekeys projects after member removal, raises alarm on unsafe owner rekey, and replays restore history', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const member = makeManager(memberDir, memberId)
+    const { teamId } = await bootstrapTeam(owner, 'Ops Team')
+
+    const inv = await owner.createInvite({ teamId, targetAccountId: memberId })
+    if (!inv.ok) throw new Error('invite failed')
+    await member.joinAndEnrollFromInvite(inv.data.nativeLink!)
+    await owner.syncTeam(server.instanceId, teamId)
+    const req = owner.snapshot().byTeamId[teamId]!.enrollmentRequests[0]!
+    await owner.approveDeviceRequest({ teamId, requestId: req.requestId, method: 'invite-link' })
+
+    const proj = await owner.createProject({
+      teamId,
+      name: 'Infra',
+      enableProjectRecovery: false,
+    })
+    if (!proj.ok) throw new Error('create project failed')
+    const projectId = proj.data.projectId
+    expect(
+      (
+        await owner.setProjectMemberRole({
+          teamId,
+          projectId,
+          accountId: memberId,
+          role: 'member',
+        })
+      ).ok,
+    ).toBe(true)
+
+    // Removing member from team enqueues project-level rekey task -> owner syncs and auto-rekeys project.
+    const removed = await owner.removeOrSuspendMember({
+      teamId,
+      accountId: memberId,
+      action: 'remove',
+    })
+    expect(removed.ok).toBe(true)
+    const ownerProj = owner.snapshot().byTeamId[teamId]!.projects[0]!
+    expect(ownerProj.rekeyPending).toBe(false)
+    expect(ownerProj.writesPaused).toBe(false)
+    expect(ownerProj.members.map((m) => m.accountId)).toEqual([ownerId])
+
+    // Unsafe team rekey targeting the owner MUST be refused with an alarm.
+    const teamRec = server.teams.get(teamId)!
+    teamRec.rekeyTasks.push({
+      id: generateUuidV4(),
+      reason: 'member_removed',
+      targetAccountId: ownerId,
+      createdAt: new Date().toISOString(),
+    })
+    await owner.syncTeam(server.instanceId, teamId)
+    expect(owner.snapshot().byTeamId[teamId]!.summary.lockState.level).toBe('alarm')
+    // resyncScope must not clear an alarm lock.
+    const resyncBlocked = await owner.resyncScope(teamId)
+    expect(resyncBlocked.ok).toBe(false)
+    if (!resyncBlocked.ok) expect(resyncBlocked.code).toBe('scope_locked')
+    expect(owner.snapshot().byTeamId[teamId]!.summary.lockState.level).toBe('alarm')
+
+    // Restore replay uploads commits missing from a rolled-back server.
+    teamRec.rekeyTasks = []
+    teamRec.restoreReplayMode = true
+    const originalLen = teamRec.commits.length
+    teamRec.commits = teamRec.commits.slice(0, 1)
+    teamRec.state = apply(
+      initial({ instance: uuidToBytes(server.instanceId), team: uuidToBytes(teamId) }, 2),
+      {
+        body: fromBase64(teamRec.commits[0]!.body),
+        signature: fromBase64(teamRec.commits[0]!.signature),
+      },
+    )
+    const replayed = await owner.replayRestoreHistory(teamId)
+    expect(replayed.ok).toBe(true)
+    if (replayed.ok) expect(replayed.data.applied).toBe(originalLen - 1)
+  })
+
+  it('backfills project PKs to a second approved device and paginates envelopes & invite chain', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const ownerDev2 = makeManager(secondDevDir, ownerId)
+    const member = makeManager(memberDir, memberId)
+    const { teamId } = await bootstrapTeam(owner, 'Multi-Device Team')
+
+    // Enable small page sizes to exercise pagination (`nextEpoch` & `hasMore`).
+    server.envelopePageSize = 1
+    server.inviteChainPageSize = 1
+
+    const proj = await owner.createProject({
+      teamId,
+      name: 'Secret Project',
+      enableProjectRecovery: false,
+    })
+    if (!proj.ok) throw new Error('createProject failed')
+    const projectId = proj.data.projectId
+
+    // Rotate team & project keys once so there are >= 2 epochs (exercises envelope pagination!).
+    expect((await owner.rotateScopeKeys(teamId)).ok).toBe(true)
+    expect((await owner.rotateScopeKeys(teamId, projectId)).ok).toBe(true)
+
+    // Owner enrolls 2nd computer via QR; 1st computer approves and backfills BOTH TK and Project PKs!
+    const enroll2 = await ownerDev2.startOwnDeviceEnrollment(teamId, server.instanceId)
+    expect(enroll2.ok).toBe(true)
+    if (!enroll2.ok) return
+
+    await owner.syncTeam(server.instanceId, teamId)
+    const ownReq = owner.snapshot().byTeamId[teamId]!.enrollmentRequests[0]!
+    expect(ownReq.isOwnDevice).toBe(true)
+    const approved2 = await owner.approveDeviceRequest({
+      teamId,
+      requestId: ownReq.requestId,
+      method: 'own-qr',
+      scannedQrPayload: enroll2.data.qrPayload,
+    })
+    expect(approved2.ok).toBe(true)
+
+    // 2nd device syncs (paginating envelopes!) and decrypts the project name immediately!
+    await ownerDev2.syncTeam(server.instanceId, teamId)
+    const dev2Snap = ownerDev2.snapshot().byTeamId[teamId]!
+    expect(dev2Snap.summary.myDeviceStatus).toBe('approved')
+    expect(dev2Snap.projects.find((p) => p.projectId === projectId)?.name).toBe('Secret Project')
+
+    // Preview invite via paginated invite chain (`hasMore`!).
+    const inv = await owner.createInvite({ teamId, targetAccountId: memberId })
+    if (!inv.ok) throw new Error('invite failed')
+    const prev = await member.previewInviteWithChain(inv.data.nativeLink!)
+    expect(prev.ok).toBe(true)
+  })
+
+  it('backfills historical PKs during empty-project YPRK recovery', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const member = makeManager(memberDir, memberId)
+    const { teamId } = await bootstrapTeam(owner, 'Recovery Team')
+
+    const inv = await owner.createInvite({ teamId, targetAccountId: memberId })
+    if (!inv.ok) throw new Error('invite failed')
+    await member.joinAndEnrollFromInvite(inv.data.nativeLink!)
+    await owner.syncTeam(server.instanceId, teamId)
+    const memberReq = owner.snapshot().byTeamId[teamId]!.enrollmentRequests[0]!
+    await owner.approveDeviceRequest({
+      teamId,
+      requestId: memberReq.requestId,
+      method: 'invite-link',
+    })
+    expect((await owner.changeMemberRole(teamId, memberId, 'admin')).ok).toBe(true)
+    await member.syncTeam(server.instanceId, teamId)
+
+    // Member creates a project with YPRK, then owner removes member ->
+    // Orphaned Project has 0 active members and owner recovers it with YPRK (must backfill historical PKs).
+    const memberYprk = await member.prepareRecoveryCode(4)
+    if (!memberYprk.ok) throw new Error('member prep yprk failed')
+    const memberProj = await member.createProject({
+      teamId,
+      name: 'Orphaned Project',
+      enableProjectRecovery: true,
+      recoveryDraftToken: memberYprk.data.draftToken,
+      confirmedGroups: memberYprk.data.verifyGroups.map((g) => ({
+        index: g.index,
+        value: g.expected,
+      })),
+    })
+    expect(memberProj.ok).toBe(true)
+    if (!memberProj.ok) return
+    const orphanProjId = memberProj.data.projectId
+
+    // Owner removes member -> Orphaned Project now has 0 active members!
+    expect(
+      (await owner.removeOrSuspendMember({ teamId, accountId: memberId, action: 'remove' })).ok,
+    ).toBe(true)
+
+    // Owner recovers Orphaned Project using YPRK -> must supply historical PK backfillEnvelopes!
+    const recovered = await owner.recoverEmptyProjectWithCode({
+      teamId,
+      projectId: orphanProjId,
+      recoveryCode: memberYprk.data.code,
+      newLeadAccountId: ownerId,
+    })
+    expect(recovered.ok).toBe(true)
+    expect(
+      server.teams.get(teamId)!.projects.get(orphanProjId)!.lastEmptyRecoveryBackfillCount,
+    ).toBeGreaterThan(0)
+  })
+
+  it('enforces fail-closed receipt verification, withdrawal fetch alarm, anti-rollback version watermark, and SAS nonce tamper alarm', async () => {
+    // Missing receiptPk refuses team creation fail-closed.
+    const noReceiptMgr = makeManager(ownerDir, ownerId, { omitReceiptPk: true })
+    const prep = await noReceiptMgr.prepareRecoveryCode(3)
+    if (!prep.ok) throw new Error('prep failed')
+    const blockedCreate = await noReceiptMgr.createTeam({
+      instanceId: server.instanceId,
+      name: 'No Receipt Team',
+      recoveryMode: 'members-only',
+      recoveryDraftToken: prep.data.draftToken,
+      confirmedGroups: prep.data.verifyGroups.map((g) => ({ index: g.index, value: g.expected })),
+    })
+    expect(blockedCreate.ok).toBe(false)
+
+    // Resource version rollback triggers alarm via `checkVersion`.
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner, 'Security Checks Team')
+    const r1 = await owner.publishResourceVersion({
+      teamId,
+      scope: 'team',
+      kind: 'skill',
+      name: 'Policy',
+      body: 'v1',
+    })
+    if (!r1.ok) throw new Error('r1 failed')
+    const r2 = await owner.publishResourceVersion({
+      teamId,
+      scope: 'team',
+      resourceId: r1.data.resourceId,
+      kind: 'skill',
+      name: 'Policy',
+      body: 'v2',
+    })
+    if (!r2.ok) throw new Error('r2 failed')
+    // Server attempts to serve v1 after client already saw v2 -> rollback alarm!
+    server.rollbackResourceVersion = { resourceId: r1.data.resourceId, version: 1 }
+    await owner.syncTeam(server.instanceId, teamId)
+    expect(owner.snapshot().byTeamId[teamId]!.summary.lockState.level).toBe('alarm')
+    expect(owner.snapshot().byTeamId[teamId]!.summary.lockState.reasonCode).toBe('chain_conflict')
+
+    // Missing team withdrawal list raises alarm instead of silently skipping.
+    const ownerB = makeManager(secondDevDir, ownerId)
+    const { teamId: teamB } = await bootstrapTeam(ownerB, 'Withdrawal Alarm Team')
+    const resB = await ownerB.publishResourceVersion({
+      teamId: teamB,
+      scope: 'team',
+      kind: 'skill',
+      name: 'Skill B',
+      body: 'content',
+    })
+    if (!resB.ok) throw new Error('resB failed')
+    expect(
+      (
+        await ownerB.withdrawResourceVersion({
+          teamId: teamB,
+          scope: 'team',
+          resourceId: resB.data.resourceId,
+          resourceScope: 'team',
+          version: 1,
+          reason: 'security',
+          mode: 'security-stop',
+        })
+      ).ok,
+    ).toBe(true)
+    server.failWithdrawalFetch = true
+    await ownerB.syncTeam(server.instanceId, teamB)
+    expect(ownerB.snapshot().byTeamId[teamB]!.summary.lockState.level).toBe('alarm')
+    expect(ownerB.snapshot().byTeamId[teamB]!.summary.lockState.reasonCode).toBe('invalid_object')
+    server.failWithdrawalFetch = false
+
+    // Server changing SAS challenge nonce after lock fails safetyCode and triggers alarm.
+    const ownerCDir = mkdtempSync(join(tmpdir(), 'yuyu-tm-c1-'))
+    try {
+      const ownerC = makeManager(ownerCDir, ownerId)
+      const memberC = makeManager(memberDir, memberId)
+      const { teamId: teamC } = await bootstrapTeam(ownerC, 'SAS Tamper Team')
+      const openInv = await ownerC.createInvite({ teamId: teamC })
+      if (!openInv.ok) throw new Error('invite failed')
+      await memberC.joinAndEnrollFromInvite(openInv.data.webLink)
+      await ownerC.syncTeam(server.instanceId, teamC)
+      const reqC = ownerC.snapshot().byTeamId[teamC]!.enrollmentRequests[0]!
+      await ownerC.startSasChallenge(teamC, reqC.requestId)
+      await memberC.syncTeam(server.instanceId, teamC)
+      const chC = memberC.snapshot().byTeamId[teamC]!.myPendingEnrollment!.challenges[0]!
+      const revC = await memberC.lockAndRevealSas(teamC, chC.approverDeviceId)
+      if (!revC.ok) throw new Error('reveal failed')
+      // Server swaps the approver challenge nonce after locking!
+      server.tamperSasChallengeNonce = toBase64(randomBytes(16))
+      const tamperedApprove = await ownerC.approveDeviceRequest({
+        teamId: teamC,
+        requestId: reqC.requestId,
+        method: 'admin-sas',
+        confirmedSafetyCodeGroups: revC.data.safetyCode.split(' '),
+      })
+      expect(tamperedApprove.ok).toBe(false)
+      expect(ownerC.snapshot().byTeamId[teamC]!.summary.lockState.level).toBe('alarm')
+    } finally {
+      rmSync(ownerCDir, { recursive: true, force: true })
+    }
+  })
+
+  async function teamWithWithdrawal(owner: TeamManager) {
+    const { teamId } = await bootstrapTeam(owner)
+    const skill = await owner.publishResourceVersion({
+      teamId,
+      scope: 'team',
+      kind: 'skill',
+      name: 'S',
+      body: 'c',
+    })
+    if (!skill.ok) throw new Error('publish failed')
+    const withdrawn = await owner.withdrawResourceVersion({
+      teamId,
+      scope: 'team',
+      resourceId: skill.data.resourceId,
+      resourceScope: 'team',
+      version: 1,
+      reason: 'superseded',
+      mode: 'block-new',
+    })
+    if (!withdrawn.ok) throw new Error('withdraw failed')
+    return teamId
+  }
+
+  /** A team with a withdrawn skill, and a project that uses another one. */
+  async function teamWithContent(owner: TeamManager) {
+    const teamId = await teamWithWithdrawal(owner)
+    const project = await owner.createProject({
+      teamId,
+      name: 'Checkout',
+      enableProjectRecovery: false,
+    })
+    const skill = await owner.publishResourceVersion({
+      teamId,
+      scope: 'team',
+      kind: 'skill',
+      name: 'Review',
+      body: 'c',
+    })
+    if (!project.ok || !skill.ok) throw new Error('setup failed')
+    const { projectId } = project.data
+    const { resourceId, version, digestHex } = skill.data
+    const entries = [{ resourceId, scope: 'team' as const, version, digestHex }]
+    const activated = await owner.activateProjectResources({ teamId, projectId, entries })
+    if (!activated.ok) throw new Error('activation failed')
+    return { teamId, projectId, resourceId }
+  }
+
+  /** What is shown of a team, to compare one moment with another. */
+  function contentOf(manager: TeamManager, teamId: string) {
+    const detail = manager.snapshot().byTeamId[teamId]
+    return {
+      team: detail?.summary.name,
+      projects: detail?.projects.map((p) => p.name),
+      resources: detail?.resources.map((r) => ({
+        name: r.name,
+        version: r.version,
+        active: r.active,
+        withdrawn: r.withdrawn?.mode ?? null,
+      })),
+      members: detail?.members.map((m) => m.displayName),
+    }
+  }
+
+  const summaryOf = (manager: TeamManager, teamId: string) =>
+    manager.snapshot().byTeamId[teamId]?.summary
+
+  /** Answers a chain as it is now, like a replica that does not catch up. */
+  function outdated(chain: Pick<FakeTeam, 'commits'>, route: string): typeof between {
+    const commits = [...chain.commits]
+    const { seq, hash } = commits[commits.length - 1]!
+    return async (path, forward) => {
+      if (!path.startsWith(route)) return forward()
+      const from = Number(path.slice(route.length))
+      const rest = commits.filter((c) => c.seq >= from)
+      return Response.json({ head: { seq, hash }, commits: rest, hasMore: false })
+    }
+  }
+
+  it.each([403, 404] as const)('1 keeps the team keys when a gateway answers %s', async (how) => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    drop = { path: /.*/, how }
+    await owner.syncTeam(server.instanceId, teamId)
+    drop = null
+    await owner.syncTeam(server.instanceId, teamId)
+    expect(owner.snapshot().byTeamId[teamId]!.summary.myDeviceStatus).toBe('approved')
+  })
+
+  it.each([
+    ['a sign-in page', 200, '<html>Sign in</html>'],
+    ['a gateway that answers in JSON', 404, '{"error":"Not Found","message":"No route"}'],
+    ['a proxy without a word', 403, ''],
+  ])('1 takes nothing from %s', async (_name, status, body) => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await teamWithContent(owner)
+    const online = contentOf(owner, teamId)
+    drop = { path: /.*/, how: { status, body } }
+    await owner.syncAllTeams()
+    expect(contentOf(owner, teamId)).toEqual(online)
+    expect(summaryOf(owner, teamId)).toMatchObject({
+      connection: 'offline',
+      myDeviceStatus: 'approved',
+      lockState: { level: 'none' },
+    })
+    expect(keyFiles(ownerDir, ownerId, teamId)).toEqual(['secrets.enc.json'])
+  })
+
+  it.each([
+    ['still lists the team', /\/teams\/[^/]+\//],
+    ['refuses the list too', /.*/],
+  ])('1 keeps the keys when the server refuses the team but %s', async (_name, path) => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    drop = { path, how: { status: 404, body: '{"error":"not_found"}' } }
+    await owner.syncTeam(server.instanceId, teamId)
+    expect(summaryOf(owner, teamId)).toMatchObject({
+      connection: 'offline',
+      myDeviceStatus: 'approved',
+    })
+    expect(keyFiles(ownerDir, ownerId, teamId)).toEqual(['secrets.enc.json'])
+  })
+
+  it.each([true, false])(
+    '1 clears the keys after a removal and still says so later, keyring open: %s',
+    async (open) => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      await addMember(owner, teamId, memberDir, memberId)
+      await owner.removeOrSuspendMember({ teamId, accountId: memberId, action: 'remove' })
+
+      const member = makeManager(memberDir, memberId, { cipher: fakeCipher(open) })
+      await member.syncAllTeams()
+      const removed = {
+        name: 'Shanque Mobile',
+        myDeviceStatus: 'removed',
+        removedInfo: { keysCleared: true },
+      }
+      expect(summaryOf(member, teamId)).toMatchObject(removed)
+      expect(keyFiles(memberDir, memberId, teamId)).toEqual([])
+
+      const restarted = makeManager(memberDir, memberId)
+      await restarted.syncAllTeams()
+      expect(summaryOf(restarted, teamId)).toMatchObject(removed)
+      expect((await restarted.dismissRemovedTeam(teamId)).ok).toBe(true)
+      expect(existsSync(teamDir(memberDir, memberId, teamId))).toBe(false)
+    },
+  )
+
+  it('1 clears the keys when the record shows this computer as revoked', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const member = await addMember(owner, teamId, memberDir, memberId)
+    const { deviceId } = (await secretsOf(memberDir, memberId, teamId))!.device!
+    expect((await owner.revokeDevice(teamId, deviceId)).ok).toBe(true)
+    await member.syncTeam(server.instanceId, teamId)
+    expect(summaryOf(member, teamId)?.myDeviceStatus).toBe('removed')
+    expect(keyFiles(memberDir, memberId, teamId)).toEqual([])
+  })
+
+  it('1 keeps the keys when the record ends before this computer was approved', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const member = await addMember(owner, teamId, memberDir, memberId)
+    // This computer lost its copy of the record, and the server went back to an old one.
+    rmSync(join(teamDir(memberDir, memberId, teamId), 'state.json'))
+    const team = server.teams.get(teamId)!
+    team.commits = team.commits.slice(0, 1)
+    await member.syncTeam(server.instanceId, teamId)
+    expect(summaryOf(member, teamId)).toMatchObject({
+      myDeviceStatus: 'approved',
+      lockState: { level: 'locked', reasonCode: 'device_missing' },
+    })
+    expect(keyFiles(memberDir, memberId, teamId)).toEqual(['secrets.enc.json'])
+  })
+
+  it('1 does not dismiss a team that this account is still in', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    expect(await owner.dismissRemovedTeam(teamId)).toEqual({ ok: false, code: 'validation' })
+    expect(keyFiles(ownerDir, ownerId, teamId)).toEqual(['secrets.enc.json'])
+  })
+
+  it('1 keeps keys aside that the keyring would not open when it asks again', async () => {
+    const { teamId } = await bootstrapTeam(makeManager(ownerDir, ownerId))
+    const file = join(teamDir(ownerDir, ownerId, teamId), 'secrets.enc.json')
+    const before = readFileSync(file, 'utf8')
+    const cipher: IdentityCipher = {
+      ...fakeCipher(),
+      decrypt: async () => {
+        throw new Error('This item cannot be decrypted')
+      },
+    }
+    const refused = makeManager(ownerDir, ownerId, { cipher })
+    await refused.syncAllTeams()
+    expect(summaryOf(refused, teamId)?.myDeviceStatus).toBe('keyring-unavailable')
+    expect(readFileSync(file, 'utf8')).toBe(before)
+    expect((await refused.startOwnDeviceEnrollment(teamId, server.instanceId)).ok).toBe(true)
+    const kept = keyFiles(ownerDir, ownerId, teamId).map((name) =>
+      readFileSync(join(teamDir(ownerDir, ownerId, teamId), name), 'utf8'),
+    )
+    expect(kept).toContain(before)
+  })
+
+  it.each(['network', 503, 429] as const)(
+    '2 stays usable after a failed refresh: %s',
+    async (how) => {
+      const owner = makeManager(ownerDir, ownerId)
+      const teamId = await teamWithWithdrawal(owner)
+      drop = { path: /.*/, how }
+      await owner.syncTeam(server.instanceId, teamId)
+      drop = null
+      await owner.syncTeam(server.instanceId, teamId)
+      expect(owner.snapshot().byTeamId[teamId]!.summary.lockState.level).toBe('none')
+    },
+  )
+
+  it('2 stays usable when only the project details fail to load', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    await owner.createProject({ teamId, name: 'Checkout', enableProjectRecovery: false })
+    drop = { path: /\/projects\/[^/]+$/, how: 'network' }
+    await owner.syncTeam(server.instanceId, teamId)
+    drop = null
+    await owner.syncTeam(server.instanceId, teamId)
+    expect(owner.snapshot().byTeamId[teamId]!.projects[0]!.lockState.level).toBe('none')
+  })
+
+  it('2 keeps saved projects, resources and names while offline', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    await owner.createProject({ teamId, name: 'Checkout', enableProjectRecovery: false })
+    await owner.publishResourceVersion({
+      teamId,
+      scope: 'team',
+      kind: 'skill',
+      name: 'S',
+      body: 'c',
+    })
+    await owner.syncTeam(server.instanceId, teamId)
+    const online = contentOf(owner, teamId)
+    expect(online).toMatchObject({ projects: ['Checkout'], members: ['Lin Xiao'] })
+    drop = { path: /.*/, how: 'network' }
+    await owner.syncTeam(server.instanceId, teamId)
+    const restarted = makeManager(ownerDir, ownerId)
+    await restarted.syncAllTeams()
+    expect({
+      offline: contentOf(owner, teamId),
+      restarted: contentOf(restarted, teamId),
+    }).toEqual({ offline: online, restarted: online })
+  })
+
+  it.each([
+    ['signed-out', 'signed-out'],
+    ['closed', 'online'],
+  ] as const)('2 shows what was saved after a start with the account %s', async (state, shown) => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await teamWithContent(owner)
+    const online = contentOf(owner, teamId)
+    access = state
+    sent = []
+    const restarted = makeManager(ownerDir, ownerId)
+    await restarted.syncAllTeams()
+    expect(contentOf(restarted, teamId)).toEqual(online)
+    expect(summaryOf(restarted, teamId)?.connection).toBe(shown)
+    expect(sent).toEqual([])
+    access = 'open'
+    await restarted.syncAllTeams()
+    expect(contentOf(restarted, teamId)).toEqual(online)
+    expect(summaryOf(restarted, teamId)?.connection).toBe('online')
+  })
+
+  it.each(['network', 503, 404] as const)(
+    '2 tells a list of teams that did not come from an empty one: %s',
+    async (how) => {
+      const member = makeManager(memberDir, memberId)
+      drop = { path: /\/api\/v1\/teams$/, how }
+      await member.syncAllTeams()
+      expect(member.snapshot().teamLists).toEqual({ [server.instanceId]: 'failed' })
+      drop = null
+      await member.syncAllTeams()
+      expect(member.snapshot()).toMatchObject({
+        teams: [],
+        teamLists: { [server.instanceId]: 'read' },
+      })
+    },
+  )
+
+  it.each(['projects', 'resources', 'members', 'withdrawals', 'activations'])(
+    '2 keeps what it knew when only the %s do not come',
+    async (part) => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await teamWithContent(owner)
+      const online = contentOf(owner, teamId)
+      expect(online.resources).toEqual([
+        { name: 'S', version: 1, active: false, withdrawn: 'block-new' },
+        { name: 'Review', version: 1, active: true, withdrawn: null },
+      ])
+      drop = { path: new RegExp(`/${part}$`), how: 'network' }
+      await owner.syncTeam(server.instanceId, teamId)
+      expect(contentOf(owner, teamId)).toEqual(online)
+      expect(summaryOf(owner, teamId)).toMatchObject({
+        connection: 'partial',
+        lockState: { level: 'none' },
+      })
+      // Nor does it save less than it had.
+      access = 'signed-out'
+      const restarted = makeManager(ownerDir, ownerId)
+      await restarted.syncAllTeams()
+      expect(contentOf(restarted, teamId)).toEqual(online)
+    },
+  )
+
+  it('2 raises no alarm over a gateway page in place of a record', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await teamWithContent(owner)
+    const online = contentOf(owner, teamId)
+    const page = { status: 404, body: '{"error":"Not Found","message":"No route"}' }
+    drop = { path: /\/(withdrawals|activations)$/, how: page }
+    await owner.syncTeam(server.instanceId, teamId)
+    expect(contentOf(owner, teamId)).toEqual(online)
+    const { summary, projects } = owner.snapshot().byTeamId[teamId]!
+    expect(summary).toMatchObject({ connection: 'partial', lockState: { level: 'none' } })
+    expect(projects[0]?.lockState.level).toBe('none')
+  })
+
+  it('2 does not trust or build on a withdrawal list that it has not read', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId, resourceId } = await teamWithContent(owner)
+    const earlier = earlierCopy()
+    const withdraw = (manager: TeamManager, id: string) =>
+      manager.withdrawResourceVersion({
+        teamId,
+        scope: 'team',
+        resourceId: id,
+        resourceScope: 'team',
+        version: 1,
+        reason: 'security',
+        mode: 'security-stop',
+      })
+    expect((await withdraw(owner, resourceId)).ok).toBe(true)
+
+    drop = { path: /\/withdrawals$/, how: 'network' }
+    await earlier.syncTeam(server.instanceId, teamId)
+    const { resources } = earlier.snapshot().byTeamId[teamId]!
+    expect(resources.map((r) => r.active)).toEqual([false, false])
+    const other = resources.find((r) => r.resourceId !== resourceId)!.resourceId
+    expect(await withdraw(earlier, other)).toEqual({ ok: false, code: 'network' })
+
+    drop = null
+    await earlier.syncTeam(server.instanceId, teamId)
+    expect((await withdraw(earlier, other)).ok).toBe(true)
+    await owner.syncTeam(server.instanceId, teamId)
+    expect(contentOf(owner, teamId).resources?.map((r) => r.withdrawn)).toEqual([
+      'security-stop',
+      'security-stop',
+    ])
+  })
+
+  it('2 keeps the withdrawal of an older version when a newer one is withdrawn', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const teamId = await teamWithWithdrawal(owner)
+    const { resourceId } = owner.snapshot().byTeamId[teamId]!.resources[0]!
+    const shared = { teamId, scope: 'team', resourceId } as const
+    await owner.publishResourceVersion({ ...shared, kind: 'skill', name: 'S', body: 'v2' })
+    const withdrawn = await owner.withdrawResourceVersion({
+      ...shared,
+      resourceScope: 'team',
+      version: 2,
+      reason: 'security',
+      mode: 'security-stop',
+    })
+    expect(withdrawn.ok).toBe(true)
+    const list = (await secretsOf(ownerDir, ownerId, teamId))!.offlineCache!.withdrawals.team!
+    expect(list.entries.map((e) => [e.version, e.mode])).toEqual([
+      [1, 'block-new'],
+      [2, 'security-stop'],
+    ])
+  })
+
+  it('2 keeps a paused team paused until its record was checked again', async () => {
+    const { teamId } = await bootstrapTeam(makeManager(ownerDir, ownerId))
+    writeFileSync(join(teamDir(ownerDir, ownerId, teamId), 'state.json'), '{"version":1,"team')
+    drop = { path: /.*/, how: 'network' }
+    const restarted = makeManager(ownerDir, ownerId)
+    await restarted.syncAllTeams()
+    const paused = { level: 'locked', reasonCode: 'state_damaged' }
+    expect(summaryOf(restarted, teamId)?.lockState).toMatchObject(paused)
+    expect(await restarted.resyncScope(teamId)).toMatchObject({ ok: false, code: 'network' })
+    expect(summaryOf(restarted, teamId)?.lockState).toMatchObject(paused)
+    drop = null
+    expect((await restarted.resyncScope(teamId)).ok).toBe(true)
+    expect(summaryOf(restarted, teamId)?.lockState.level).toBe('none')
+  })
+
+  it.each(['team', 'project'] as const)(
+    '2 waits when the %s record that came is behind the other',
+    async (which) => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, projectId } = await teamWithContent(owner)
+      await addMember(owner, teamId, memberDir, memberId)
+      const earlier = earlierCopy()
+      const team = server.teams.get(teamId)!
+      const route = `/api/v1/teams/${teamId}`
+      const late =
+        which === 'team'
+          ? outdated(team, `${route}/chain/from/`)
+          : outdated(team.projects.get(projectId)!, `${route}/projects/${projectId}/chain/from/`)
+      // Each record goes on, and then the other one refers to where it is.
+      await owner.rotateScopeKeys(teamId)
+      await owner.rotateScopeKeys(teamId, projectId)
+      await owner.removeOrSuspendMember({ teamId, accountId: memberId, action: 'remove' })
+
+      between = late
+      await earlier.syncTeam(server.instanceId, teamId)
+      const behind = earlier.snapshot().byTeamId[teamId]!
+      expect(behind.summary).toMatchObject({ connection: 'partial', lockState: { level: 'none' } })
+      expect(behind.projects[0]).toMatchObject({
+        name: 'Checkout',
+        writesPaused: true,
+        lockState: { level: 'none' },
+      })
+      between = null
+      await earlier.syncTeam(server.instanceId, teamId)
+      const current = earlier.snapshot().byTeamId[teamId]!
+      expect(current.summary.connection).toBe('online')
+      expect(current.projects[0]).toMatchObject({ name: 'Checkout', writesPaused: false })
+    },
+  )
+
+  it('2 raises no alarm when access ends while the team is being read', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const teamId = await teamWithWithdrawal(owner)
+    const member = await addMember(owner, teamId, memberDir, memberId)
+    expect(summaryOf(member, teamId)?.connection).toBe('online')
+    between = (path, forward) => {
+      if (path.endsWith('/withdrawals')) {
+        server.teams.get(teamId)!.members.get(memberId)!.status = 'suspended'
+      }
+      return forward()
+    }
+    await member.syncTeam(server.instanceId, teamId)
+    expect(summaryOf(member, teamId)).toMatchObject({
+      connection: 'partial',
+      lockState: { level: 'none' },
+    })
+    await member.syncTeam(server.instanceId, teamId)
+    expect(summaryOf(member, teamId)?.myDeviceStatus).toBe('removed')
+  })
+
+  it('2 asks once more when a single answer holds an older version', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const teamId = await teamWithWithdrawal(owner)
+    const { resourceId } = owner.snapshot().byTeamId[teamId]!.resources[0]!
+    const version = { teamId, scope: 'team', resourceId, kind: 'skill', name: 'S' } as const
+    await owner.publishResourceVersion({ ...version, body: 'v2' })
+    let answers = 0
+    between = (path, forward) => {
+      if (path.endsWith(`/resources/${resourceId}`)) answers++
+      server.rollbackResourceVersion = answers === 1 ? { resourceId, version: 1 } : null
+      return forward()
+    }
+    await owner.syncTeam(server.instanceId, teamId)
+    expect(answers).toBe(2)
+    expect(summaryOf(owner, teamId)?.lockState.level).toBe('none')
+    expect(contentOf(owner, teamId).resources?.[0]?.version).toBe(2)
+  })
+
+  it('refuses new content in a project that a removed member has let someone into', async () => {
+    const thirdId = generateUuidV4()
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const created = await owner.createProject({ teamId, name: 'Pay', enableProjectRecovery: false })
+    if (!created.ok) throw new Error('create failed')
+    const { projectId } = created.data
+    const prompt = { teamId, scope: 'project', projectId, kind: 'prompt', name: 'P' } as const
+    const first = await owner.publishResourceVersion({ ...prompt, body: 'one' })
+    if (!first.ok) throw new Error('publish failed')
+    await addMember(owner, teamId, memberDir, memberId)
+    await addMember(owner, teamId, secondDevDir, thirdId)
+    await owner.setProjectMemberRole({ teamId, projectId, accountId: memberId, role: 'lead' })
+
+    const team = server.teams.get(teamId)!
+    const project = team.projects.get(projectId)!
+    const teamState = team.state
+    const signer = signingDevice((await secretsOf(memberDir, memberId, teamId))!.device!)
+    drop = { path: /\/projects\/[^/]+\/chain$/, how: 'network' }
+    await owner.removeOrSuspendMember({ teamId, accountId: memberId, action: 'remove' })
+    drop = null
+    const grant = { projectState: project.state, teamState, signer, accountId: thirdId } as const
+    const forged = await buildProjectMemberGrantOrRoleCommit({ ...grant, role: 'member' })
+    force(project, forged, teamId, projectId)
+
+    await owner.syncTeam(server.instanceId, teamId)
+    const shown = owner.snapshot().byTeamId[teamId]!.projects[0]!
+    expect(shown).toMatchObject({ writesPaused: true, lockState: { level: 'none' } })
+    expect(shown.members.find((m) => m.accountId === thirdId)?.blocked).toBe(true)
+    const refused = { ok: false, code: 'scope_locked' }
+    expect(await owner.publishResourceVersion({ ...prompt, body: 'two' })).toEqual(refused)
+    const { resourceId, version, digestHex } = first.data
+    const entries = [{ resourceId, scope: 'project' as const, version, digestHex }]
+    expect(await owner.activateProjectResources({ teamId, projectId, entries })).toEqual(refused)
+    const repo = {
+      teamId,
+      projectId,
+      hostType: 'gitlab',
+      remoteUrl: 'git@git.shanque.example:pay/app.git',
+      defaultBranch: 'main',
+      displayName: 'pay/app',
+    } as const
+    expect(await owner.registerProjectRepo(repo)).toEqual(refused)
+    // Taking something back never waits, and removing who was let in ends the pause.
+    const withdrawn = await owner.withdrawResourceVersion({
+      teamId,
+      scope: 'project',
+      projectId,
+      resourceId,
+      resourceScope: 'project',
+      version,
+      reason: 'security',
+      mode: 'security-stop',
+    })
+    expect(withdrawn.ok).toBe(true)
+    expect((await owner.removeProjectMember(teamId, projectId, thirdId)).ok).toBe(true)
+    expect((await owner.publishResourceVersion({ ...prompt, body: 'two' })).ok).toBe(true)
+  })
+
+  async function startedCheck(owner: TeamManager, member: TeamManager) {
+    const { teamId } = await bootstrapTeam(owner)
+    const invite = await owner.createInvite({ teamId })
+    if (!invite.ok) throw new Error('invite failed')
+    await member.joinAndEnrollFromInvite(invite.data.webLink)
+    await owner.syncTeam(server.instanceId, teamId)
+    const { requestId } = owner.snapshot().byTeamId[teamId]!.enrollmentRequests[0]!
+    await owner.startSasChallenge(teamId, requestId)
+    await member.syncTeam(server.instanceId, teamId)
+    const { approverDeviceId } =
+      member.snapshot().byTeamId[teamId]!.myPendingEnrollment!.challenges[0]!
+    return { teamId, requestId, approverDeviceId }
+  }
+
+  it('3 does not pause the team when I paste the code of my other device', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const first = await makeManager(secondDevDir, ownerId).startOwnDeviceEnrollment(
+      teamId,
+      server.instanceId,
+    )
+    const second = await makeManager(memberDir, ownerId).startOwnDeviceEnrollment(
+      teamId,
+      server.instanceId,
+    )
+    if (!first.ok || !second.ok) throw new Error('request failed')
+    await owner.syncTeam(server.instanceId, teamId)
+    const approve = (scannedQrPayload: string) =>
+      owner.approveDeviceRequest({
+        teamId,
+        requestId: first.data.requestId,
+        method: 'own-qr',
+        scannedQrPayload,
+      })
+    expect((await approve(second.data.qrPayload)).ok).toBe(false)
+    expect(owner.snapshot().byTeamId[teamId]!.summary.lockState.level).toBe('none')
+    expect(await approve(first.data.qrPayload)).toEqual({ ok: true, data: undefined })
+  })
+
+  it('4 does not call a timed out check a mismatch', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const member = makeManager(memberDir, memberId)
+    const { teamId, requestId, approverDeviceId } = await startedCheck(owner, member)
+    const shown = await member.lockAndRevealSas(teamId, approverDeviceId)
+    if (!shown.ok) throw new Error('reveal failed')
+    clock = 11 * 60_000
+    const result = await owner.approveDeviceRequest({
+      teamId,
+      requestId,
+      method: 'admin-sas',
+      confirmedSafetyCodeGroups: shown.data.safetyCode.split(' '),
+    })
+    expect(result).toEqual({ ok: false, code: 'sas_expired' })
+    await owner.syncTeam(server.instanceId, teamId)
+    expect(owner.snapshot().byTeamId[teamId]!.enrollmentRequests[0]).toMatchObject({
+      checkTimedOut: true,
+      safetyCode: null,
+    })
+    // The server takes one check of a request from each computer, so it cannot start over.
+    expect(await owner.startSasChallenge(teamId, requestId)).toEqual(result)
+
+    await member.syncTeam(server.instanceId, teamId)
+    const pendingOf = () => member.snapshot().byTeamId[teamId]!.myPendingEnrollment
+    expect(pendingOf()).toMatchObject({ requestId, sasTimedOut: true })
+    const again = await member.startOwnDeviceEnrollment(teamId, server.instanceId)
+    if (!again.ok) throw new Error('request failed')
+    expect(again.data.requestId).not.toBe(requestId)
+    expect(pendingOf()).toMatchObject({ sasTimedOut: false, lockedApproverDeviceId: null })
+
+    // The new request can be checked to the end.
+    const next = again.data.requestId
+    expect((await owner.startSasChallenge(teamId, next)).ok).toBe(true)
+    const code = await member.lockAndRevealSas(teamId, approverDeviceId)
+    if (!code.ok) throw new Error('reveal failed')
+    const approved = await owner.approveDeviceRequest({
+      teamId,
+      requestId: next,
+      method: 'admin-sas',
+      confirmedSafetyCodeGroups: code.data.safetyCode.split(' '),
+    })
+    expect(approved.ok).toBe(true)
+  })
+
+  it.each([
+    ['without a check', 'invalid_signature'],
+    ['signed by another computer than the one checked', 'invalid_signature'],
+    ['into a team with other recovery than the invite showed', 'preview_mismatch'],
+  ])('4 refuses an approval by safety code %s', async (how, reasonCode) => {
+    const owner = makeManager(ownerDir, ownerId)
+    const member = makeManager(memberDir, memberId)
+    const { teamId, requestId, approverDeviceId } = await startedCheck(owner, member)
+    const team = server.teams.get(teamId)!
+    let signer = signingDevice((await secretsOf(ownerDir, ownerId, teamId))!.device!)
+    if (how !== 'without a check') {
+      expect((await member.lockAndRevealSas(teamId, approverDeviceId)).ok).toBe(true)
+    }
+    if (reasonCode === 'preview_mismatch') {
+      const secrets = (await secretsOf(memberDir, memberId, teamId))!
+      secrets.pendingEnrollment!.method4Preview!.recovery = 'company'
+      await writeTeamSecrets(memberDir, STORAGE_KEY, memberId, teamId, fakeCipher(), secrets)
+    } else if (how !== 'without a check') {
+      const newDevice = generateDevice()
+      const added = buildTeamAddOwnDeviceCommit({
+        state: team.state,
+        signer,
+        accountId: ownerId,
+        newDevice,
+        newDeviceKind: 1,
+        method: 1,
+        requestId: generateUuidV4(),
+      })
+      force(team, added, teamId)
+      signer = newDevice
+    }
+    const asked = (await secretsOf(memberDir, memberId, teamId))!.pendingEnrollment!
+    const approval = await buildTeamAddMemberAndDeviceCommit({
+      state: team.state,
+      signer,
+      memberAccountId: memberId,
+      memberDevice: { sign: fromBase64(asked.signB64), kem: fromBase64(asked.kemB64) },
+      memberDeviceKind: 1,
+      method: 4,
+      requestId,
+    })
+    force(team, approval, teamId)
+    await member.syncTeam(server.instanceId, teamId)
+    expect(summaryOf(member, teamId)?.lockState).toMatchObject({ level: 'alarm', reasonCode })
+    expect(keyFiles(memberDir, memberId, teamId)).toEqual([])
+  })
+
+  it('4 leaves no key behind when the user declines what the invite led to', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const member = makeManager(memberDir, memberId)
+    const { teamId, requestId, approverDeviceId } = await startedCheck(owner, member)
+    const shown = await member.lockAndRevealSas(teamId, approverDeviceId)
+    if (!shown.ok) throw new Error('reveal failed')
+    await owner.approveDeviceRequest({
+      teamId,
+      requestId,
+      method: 'admin-sas',
+      confirmedSafetyCodeGroups: shown.data.safetyCode.split(' '),
+    })
+    await member.syncTeam(server.instanceId, teamId)
+    expect(summaryOf(member, teamId)?.myDeviceStatus).toBe('needs-method4-confirm')
+    expect((await member.confirmMethod4Join(teamId, false)).ok).toBe(true)
+    expect(summaryOf(member, teamId)?.myDeviceStatus).toBe('pending-enroll')
+    expect(keyFiles(memberDir, memberId, teamId)).toEqual([])
+  })
+
+  it('4 refuses an approval on a record without the entry that the invite named', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const invite = await owner.createInvite({ teamId, targetAccountId: memberId })
+    if (!invite.ok) throw new Error('invite failed')
+    const member = makeManager(memberDir, memberId)
+    const joined = await member.joinAndEnrollFromInvite(invite.data.nativeLink!)
+    if (!joined.ok) throw new Error('join failed')
+    const secrets = (await secretsOf(memberDir, memberId, teamId))!
+    secrets.pendingEnrollment!.inviteAnchor!.hashB64 = toBase64(randomBytes(32))
+    await writeTeamSecrets(memberDir, STORAGE_KEY, memberId, teamId, fakeCipher(), secrets)
+
+    await owner.syncTeam(server.instanceId, teamId)
+    const requestId = joined.data.requestId!
+    await owner.approveDeviceRequest({ teamId, requestId, method: 'invite-link' })
+    await member.syncTeam(server.instanceId, teamId)
+    expect(summaryOf(member, teamId)?.lockState).toMatchObject({
+      level: 'alarm',
+      reasonCode: 'anchor_mismatch',
+    })
+    expect(keyFiles(memberDir, memberId, teamId)).toEqual([])
+    // No key is left to protect, so asking again starts from a clean record.
+    expect((await member.startOwnDeviceEnrollment(teamId, server.instanceId)).ok).toBe(true)
+    expect(summaryOf(member, teamId)).toMatchObject({
+      myDeviceStatus: 'waiting-approval',
+      lockState: { level: 'none' },
+    })
+  })
+
+  it('5 shows the numbers after the answer to /reveal got lost', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const member = makeManager(memberDir, memberId)
+    const { teamId, approverDeviceId } = await startedCheck(owner, member)
+    drop = { path: /\/reveal$/, how: 'lost' }
+    await member.lockAndRevealSas(teamId, approverDeviceId)
+    drop = null
+    expect((await member.lockAndRevealSas(teamId, approverDeviceId)).ok).toBe(true)
+  })
+
+  it('5 finds a request approved since when asked to send another', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const second = makeManager(secondDevDir, ownerId)
+    const asked = await second.startOwnDeviceEnrollment(teamId, server.instanceId)
+    if (!asked.ok) throw new Error('request failed')
+    const { requestId, qrPayload: scannedQrPayload } = asked.data
+    await owner.approveDeviceRequest({ teamId, requestId, method: 'own-qr', scannedQrPayload })
+    // This computer has not heard of the approval, and its keys are nowhere else.
+    expect(await second.startOwnDeviceEnrollment(teamId, server.instanceId)).toEqual(asked)
+    expect(summaryOf(second, teamId)?.myDeviceStatus).toBe('approved')
+    expect(server.teams.get(teamId)!.requests.size).toBe(1)
+  })
+
+  it('5 keeps a new request that is sent while a refresh is still reading', async () => {
+    const { teamId } = await bootstrapTeam(makeManager(ownerDir, ownerId))
+    const second = makeManager(secondDevDir, ownerId)
+    await second.startOwnDeviceEnrollment(teamId, server.instanceId)
+    let finish = () => {}
+    let held: Promise<void> | null = new Promise((resolve) => (finish = resolve))
+    between = async (path, forward) => {
+      const wait = path.endsWith('/members') ? held : null
+      if (wait) held = null
+      await wait
+      return forward()
+    }
+    const refresh = second.act(teamId, () => second.syncTeam(server.instanceId, teamId))
+    const asked = second.act(teamId, () =>
+      second.startOwnDeviceEnrollment(teamId, server.instanceId),
+    )
+    // Without a turn of its own, the new request would be through long before the refresh ends.
+    await Promise.race([asked, new Promise((resolve) => setTimeout(resolve, 500))])
+    finish()
+    const [, sentAgain] = await Promise.all([refresh, asked])
+    if (!sentAgain.ok) throw new Error('request failed')
+    const saved = await secretsOf(secondDevDir, ownerId, teamId)
+    expect(saved?.pendingEnrollment?.requestId).toBe(sentAgain.data.requestId)
+  })
+
+  it('5 still shows a request of its own while the server is away', async () => {
+    const { teamId } = await bootstrapTeam(makeManager(ownerDir, ownerId))
+    const second = makeManager(secondDevDir, ownerId)
+    const asked = await second.startOwnDeviceEnrollment(teamId, server.instanceId)
+    if (!asked.ok) throw new Error('request failed')
+    drop = { path: /.*/, how: 'network' }
+    const restarted = makeManager(secondDevDir, ownerId)
+    await restarted.syncAllTeams()
+    expect(restarted.snapshot().byTeamId[teamId]).toMatchObject({
+      summary: { connection: 'offline', myDeviceStatus: 'waiting-approval' },
+      myPendingEnrollment: { requestId: asked.data.requestId, expired: false },
+    })
+  })
+
+  it('5 ends a request whose invite was taken back without calling it a removal', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const member = makeManager(memberDir, memberId)
+    const { teamId } = await startedCheck(owner, member)
+    const [invite] = owner.snapshot().byTeamId[teamId]!.invites
+    server.teams.get(teamId)!.invites.get(invite!.inviteId)!.revoked = true
+    await member.syncAllTeams()
+    expect(member.snapshot().byTeamId[teamId]).toMatchObject({
+      summary: { myDeviceStatus: 'waiting-approval', lockState: { level: 'none' } },
+      myPendingEnrollment: { expired: true },
+    })
+  })
+
+  it('5 claims no invite on a computer that is in the team already', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const member = await addMember(owner, teamId, memberDir, memberId)
+    const device = (await secretsOf(memberDir, memberId, teamId))!.device
+    const invite = await owner.createInvite({ teamId, targetAccountId: memberId })
+    if (!invite.ok) throw new Error('invite failed')
+    expect(await member.joinAndEnrollFromInvite(invite.data.nativeLink!)).toEqual({
+      ok: true,
+      data: { teamId, status: 'active', requestId: null },
+    })
+    const team = server.teams.get(teamId)!
+    expect(team.invites.get(invite.data.inviteId)?.claimedBy).toBeNull()
+    expect(team.requests.size).toBe(1)
+    expect((await secretsOf(memberDir, memberId, teamId))!.device).toEqual(device)
+  })
+
+  it('5 recovers nothing before the old keys were read, and keeps those of projects', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId, ytrkCode: recoveryCode } = await bootstrapTeam(owner)
+    const created = await owner.createProject({ teamId, name: 'Pay', enableProjectRecovery: false })
+    if (!created.ok) throw new Error('create failed')
+    const team = server.teams.get(teamId)!
+    drop = { path: /\/envelopes\/from\//, how: 'network' }
+    const failed = await owner.recoverTeamWithCode({ teamId, recoveryCode })
+    expect(failed).toMatchObject({ ok: false, code: 'network' })
+    expect(team.commits).toHaveLength(1)
+    drop = null
+    expect((await owner.recoverTeamWithCode({ teamId, recoveryCode })).ok).toBe(true)
+    expect(team.commits).toHaveLength(2)
+    const published = await owner.publishResourceVersion({
+      teamId,
+      scope: 'project',
+      projectId: created.data.projectId,
+      kind: 'prompt',
+      name: 'P',
+      body: 'c',
+    })
+    expect(published.ok).toBe(true)
+  })
+})

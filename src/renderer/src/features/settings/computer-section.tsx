@@ -4,6 +4,8 @@ import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import type { ComputerApp, ComputerUseStatus } from '@shared/computer-use'
 import type { Platform } from '@shared/platform'
+import { macControlPermission } from '@shared/yuyu/mac-permissions'
+import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostContext } from '@renderer/lib/host-features'
 import { hostPlatform, isMac, isWeb, isWindows, platform } from '@renderer/lib/platform'
@@ -243,6 +245,11 @@ export function buildComputerUseSection({
           {
             id: 'accessibility',
             setting: 'computer-use.accessibility',
+            ...(remote && {
+              description: i18n.t('yuyu:macControl', {
+                names: macControlPermission(currentLocale()),
+              }),
+            }),
             group: permissions,
             render: () =>
               remote ? (
