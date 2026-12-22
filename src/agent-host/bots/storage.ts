@@ -3,7 +3,7 @@
 
 import messages from '@shared/message-templates.json'
 import { createHash } from 'node:crypto'
-import type { Stats } from 'node:fs'
+import type { Dirent, Stats } from 'node:fs'
 import {
   lstat,
   mkdir,
@@ -595,6 +595,8 @@ export interface BotStorageOptions {
   workspaceBytesCacheTtlMs?: number
   workspaceScanOptions?: WorkspaceBytesScanOptions
   now?: () => number
+  /** Optional directory reader override for deterministic concurrency tests. */
+  readWorkspaceDir?: (dir: string) => Promise<Dirent[]>
 }
 /** Leading bytes checked for a NUL to tell a binary file, as git does. */
 const WORKSPACE_BINARY_PROBE_BYTES = 8_000
@@ -679,14 +681,24 @@ function toPosixRelPath(segments: readonly string[]): string {
   return segments.join('/')
 }
 
+const defaultReadWorkspaceDir = (dir: string): Promise<Dirent[]> =>
+  readdir(dir, { withFileTypes: true })
+
 /** A directory's entries inside a workspace, links out of it left out, folders first. */
 async function listWorkspaceDir(
   targetReal: string,
   relPosix: string,
   rootReal: string,
   platform: Platform,
+  readDir: (dir: string) => Promise<Dirent[]> = defaultReadWorkspaceDir,
 ): Promise<BotWorkspaceEntry[]> {
-  const dirents = await readdir(targetReal, { withFileTypes: true })
+  let dirents: Dirent[]
+  try {
+    dirents = await readDir(targetReal)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw error
+  }
   const entries: BotWorkspaceEntry[] = []
   for (const dirent of dirents) {
     const fullPath = path.join(targetReal, dirent.name)
@@ -1714,6 +1726,7 @@ export class BotStorage {
   private readonly workspaceBytesCacheTtlMs: number
   private readonly workspaceScanOptions?: WorkspaceBytesScanOptions
   private readonly now: () => number
+  private readonly readWorkspaceDir: (dir: string) => Promise<Dirent[]>
   private readonly workspaceBytesCache = new Map<string, WorkspaceBytesCacheEntry>()
   private readonly workspaceBytesInFlight = new Map<string, WorkspaceBytesInFlightEntry>()
   private readonly workspaceBytesGeneration = new Map<string, number>()
@@ -1733,6 +1746,7 @@ export class BotStorage {
     )
     this.workspaceScanOptions = options?.workspaceScanOptions
     this.now = options?.now ?? (() => Date.now())
+    this.readWorkspaceDir = options?.readWorkspaceDir ?? defaultReadWorkspaceDir
   }
 
   /** 失效指定 Bot 的工作区体积缓存并单调递增代际，防止在途旧扫描结果回写污染缓存。 */
@@ -1981,11 +1995,11 @@ export class BotStorage {
       }
       // A part replaced by a link out of the space lists nothing.
       if (!withinWorkspaceRoot(real, rootReal, platform)) return []
-      return listWorkspaceDir(real, folder, rootReal, platform)
+      return listWorkspaceDir(real, folder, rootReal, platform, this.readWorkspaceDir)
     }
     const folders = new Set(Object.values(BOT_SPACE_FOLDERS))
     const [root, notes, inbox, temp, totalBytes] = await Promise.all([
-      listWorkspaceDir(rootReal, '', rootReal, platform),
+      listWorkspaceDir(rootReal, '', rootReal, platform, this.readWorkspaceDir),
       part(BOT_SPACE_FOLDERS.notes),
       part(BOT_SPACE_FOLDERS.inbox),
       part(BOT_SPACE_FOLDERS.temp),
@@ -2189,7 +2203,7 @@ export class BotStorage {
       throw invalidParams('Workspace path is not a directory')
     }
     const [entries, totalBytes] = await Promise.all([
-      listWorkspaceDir(targetReal, relPosix, rootReal, platform),
+      listWorkspaceDir(targetReal, relPosix, rootReal, platform, this.readWorkspaceDir),
       this.readWorkspaceBytes(botId, rootReal),
     ])
     return {

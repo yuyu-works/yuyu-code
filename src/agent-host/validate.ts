@@ -267,6 +267,17 @@ import {
 import { isPersonalAgentV1Rpc } from '@shared/remote/protocol'
 import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import { FORM_FIELDS, FORM_KEY_CHARS } from './elicitation'
+import {
+  validateTeamAnswerConfirmation,
+  validateTeamCheckSupport,
+  validateTeamCleanupWorktree,
+  validateTeamEmergencyStop,
+  validateTeamPreviewManifest,
+  validateTeamRevoke,
+  validateTeamRunId,
+  validateTeamSendPrompt,
+  validateTeamStartRun,
+} from './team-isolation/validate'
 import { invalidParams, personalAgentV1DisabledError } from './errors'
 import { t } from './i18n'
 import { THEME_PACKAGE_MAX_BYTES } from '@shared/themes'
@@ -7664,5 +7675,16 @@ export function createValidators(
         ...(sameProtocol !== undefined ? { sameProtocol } : {}),
       }
     },
+    'teamIsolation.checkSupport': validateTeamCheckSupport,
+    'teamIsolation.previewManifest': (params) => validateTeamPreviewManifest(params, platform),
+    'teamIsolation.startRun': (params) => validateTeamStartRun(params, platform),
+    'teamIsolation.sendPrompt': validateTeamSendPrompt,
+    'teamIsolation.getRun': validateTeamRunId,
+    'teamIsolation.listRuns': none,
+    'teamIsolation.answerToolConfirmation': validateTeamAnswerConfirmation,
+    'teamIsolation.emergencyStop': validateTeamEmergencyStop,
+    'teamIsolation.revoke': validateTeamRevoke,
+    'teamIsolation.inspectWorktree': validateTeamRunId,
+    'teamIsolation.cleanupWorktree': validateTeamCleanupWorktree,
   }
 }
