@@ -10,7 +10,7 @@
 
 <p>
   <a href="https://code.anzhiyu.com/">官网</a> &nbsp;·&nbsp;
-  <a href="../../README.zh-CN.md">桌面端</a> &nbsp;·&nbsp;
+  <a href="../../README.md">桌面端</a> &nbsp;·&nbsp;
   <a href="./README.md">English</a>
 </p>
 

@@ -5,7 +5,7 @@
   </picture>
   <h1>鱼鱼 Code</h1>
   <p>鱼鱼 Code 是一款编程 Agent 桌面工作台。你可以在一个窗口里并排运行多个会话，逐行审阅改动，出门后用手机审批。</p>
-  <p><a href="https://code.anzhiyu.com/download/">下载</a> · <a href="https://code.anzhiyu.com/">官网</a> · <a href="https://code.anzhiyu.com/#community">QQ 群</a> · <a href="./LICENSE">AGPL-3.0</a> · <a href="./README.md">English</a></p>
+  <p><a href="https://code.anzhiyu.com/download/">下载</a> · <a href="https://code.anzhiyu.com/">官网</a> · <a href="https://code.anzhiyu.com/#community">QQ 群</a> · <a href="./LICENSE">AGPL-3.0</a> · <a href="./README.en.md">English</a></p>
 </div>
 
 _同一个会话，在每块屏幕上都能接着处理。iPhone 和 iPad 版还没有发布，可以先[从源码编译](./apps/ios/README.zh-CN.md)。鸿蒙版为社区预览。Apple Watch 显示 iPhone 转来的通知，没有单独的手表 App。_
