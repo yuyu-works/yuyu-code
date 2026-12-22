@@ -135,7 +135,7 @@ enum LiveActivityPicker {
           fields["since"] = .double(since)
 
           if let ask = asks.ask(host, latest.id) {
-            if let line = requestLine(ask, folder: latest.folder) {
+            if let line = ask.widgetLine(folder: latest.folder) {
               fields["body"] = .string(line)
             }
             switch ask {
@@ -424,21 +424,6 @@ enum LiveActivityPicker {
     case .execute: "execute"
     case .edit, .delete, .move: "edit"
     default: "review"
-    }
-  }
-
-  private static func requestLine(_ ask: OpenRequest, folder: String?) -> String? {
-    guard case .permission(let tool) = ask else { return nil }
-    let subject = PermissionSubject.of(tool, folder: folder)
-    if tool.toolKind != .execute ? tool.locations.isEmpty : tool.rawInput == nil { return tool.displayTitle }
-    switch tool.toolKind {
-    case .execute: return "Run \(subject)"
-    case .edit: return "Edit \(subject)"
-    case .delete: return "Delete \(subject)"
-    case .move: return "Move \(subject)"
-    case .read: return "Read \(subject)"
-    case .fetch: return "Fetch \(subject)"
-    default: return tool.displayTitle
     }
   }
 
