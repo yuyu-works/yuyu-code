@@ -97,6 +97,17 @@ test('a reached plan limit sounds like an error, and news with a notification so
   assert.equal(phone.played.length, 1);
 });
 
+test('the count of waiting requests is silent once they have a tone of their own', async () => {
+  const phone = controller();
+  const app = phone.start();
+  app.createWantAgent = async () => undefined;
+  const copy = { notifNeedYouCount: '{n}', notifHiddenSummary: '{n}', notifActionViewAll: '' };
+  await app.publishWaitingSummary([], 2, copy);
+  app.setSoundChoice('approval', 'glass');
+  await app.publishWaitingSummary([], 2, copy);
+  assert.deepEqual(phone.published, [undefined, 'yuyu_sound_none.wav']);
+});
+
 test('every kind of news has the same sound as on the desktop', () => {
   const source = readFileSync(new URL('../../../../../src/shared/attention.ts', import.meta.url), 'utf8');
   const desktop = new Function('isNotificationSoundScenario', `return ${stripTypeScriptTypes(
