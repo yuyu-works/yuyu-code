@@ -5,6 +5,11 @@ import Testing
 
 @Suite("Pathological text, parser & stack-safety stress suite (#313, #314)")
 struct TextScanningSafetyTests {
+  /// Wall-clock ceiling for 60 KB–100 KB linear-time stress checks.
+  /// Unoptimized Debug test builds on shared CI VMs can spike past 100 ms under host jitter,
+  /// whereas O(N^2) backtracking regressions on these inputs take multiple seconds.
+  private static let stressBudgetMs: Double = 500
+
   private static func elapsedMs(_ body: () -> Void) -> Double {
     let start = CFAbsoluteTimeGetCurrent()
     body()
@@ -47,7 +52,7 @@ struct TextScanningSafetyTests {
     }
     // ceil(log2(10_000)) + 1 == 15
     #expect(depth <= 16)
-    #expect(ms < 100)
+    #expect(ms < Self.stressBudgetMs)
   }
 
   // MARK: - SentChipScanner functional parity & stress
@@ -75,7 +80,7 @@ struct TextScanningSafetyTests {
     #expect(SentChipScanner.leadingSlashCommand(in: "plain") == nil)
   }
 
-  @Test("SentChipScanner completes in well under 100 ms on 100 KB cookies, logs, and punctuation storms")
+  @Test("SentChipScanner completes quickly on 100 KB cookies, logs, and punctuation storms")
   func sentChipScannerPathologicalInputs() {
     let bigCookie = String(
       repeating: "session_id=abc123; _ga=GA1.2.456; auth=foo@bar.com; next=https://example.com/a/b?x=1;",
@@ -94,7 +99,7 @@ struct TextScanningSafetyTests {
       #expect(SentChipScanner.tokens(in: hugeSingleBlob).isEmpty)
       _ = SentChipScanner.webURLRanges(in: bigCookie)
     }
-    #expect(ms < 100)
+    #expect(ms < Self.stressBudgetMs)
   }
 
   // MARK: - Composer links & chips stress (#313, #314)
@@ -121,7 +126,7 @@ struct TextScanningSafetyTests {
       #expect(
         ComposerChipSpec.parse("https://www.github.com/KettuAI/ios/issues/313#issuecomment-1")?.kind == .githubIssue)
     }
-    #expect(ms < 100)
+    #expect(ms < Self.stressBudgetMs)
   }
 
   // MARK: - Markdown / Media / Math / Swarm stress (#314)
@@ -133,10 +138,10 @@ struct TextScanningSafetyTests {
       let out = MediaReferences.prepareMarkdown(payload)
       #expect(out == payload)
     }
-    #expect(ms < 100)
+    #expect(ms < Self.stressBudgetMs)
   }
 
-  @Test("MathMarkup.prepare completes in well under 100 ms on 60 KB unclosed delimiters and backticks")
+  @Test("MathMarkup.prepare completes quickly on 60 KB unclosed delimiters and backticks")
   func mathMarkupPathologicalStress() {
     let unclosedParens = String(repeating: "\\(a ", count: 15_000)
     let unclosedBrackets = String(repeating: "\\[a\n", count: 5_000)
@@ -147,7 +152,7 @@ struct TextScanningSafetyTests {
       _ = MathMarkup.prepare(unclosedBrackets)
       _ = MathMarkup.prepare(mismatchedTicks)
     }
-    #expect(ms < 100)
+    #expect(ms < Self.stressBudgetMs)
   }
 
   @Test("SwarmDerivation title stripping avoids O(N^2) backtracking on 60 KB repetitive Markdown tokens")
@@ -161,12 +166,12 @@ struct TextScanningSafetyTests {
       _ = stripSwarmPostTitle(brackets)
       _ = stripSwarmPostTitle(stars)
     }
-    #expect(ms < 100)
+    #expect(ms < Self.stressBudgetMs)
   }
 
   // MARK: - Linear parser replacements (#314)
 
-  @Test("SafeTextParsers preserve exact behavior and finish in well under 100 ms on pathological inputs")
+  @Test("SafeTextParsers preserve exact behavior and finish quickly on pathological inputs")
   func safeTextParsersParityAndStress() {
     // Email parity
     #expect(SafeTextParsers.isValidEmail("user@example.com"))
@@ -216,42 +221,42 @@ struct TextScanningSafetyTests {
     let badFence = "swift " + String(repeating: "a/b.", count: 15_000) + "!"
 
     var emailOK = true
-    #expect(Self.elapsedMs { emailOK = SafeTextParsers.isValidEmail(badEmail) } < 100)
+    #expect(Self.elapsedMs { emailOK = SafeTextParsers.isValidEmail(badEmail) } < Self.stressBudgetMs)
     #expect(!emailOK)
 
     var doctypeIdx = badHTML.endIndex
-    #expect(Self.elapsedMs { doctypeIdx = SafeTextParsers.htmlDoctypeEndIndex(in: badHTML) } < 100)
+    #expect(Self.elapsedMs { doctypeIdx = SafeTextParsers.htmlDoctypeEndIndex(in: badHTML) } < Self.stressBudgetMs)
     #expect(doctypeIdx == badHTML.startIndex)
 
     var collapsed = ""
-    #expect(Self.elapsedMs { collapsed = SafeTextParsers.collapseNewlines(badSpaces) } < 100)
+    #expect(Self.elapsedMs { collapsed = SafeTextParsers.collapseNewlines(badSpaces) } < Self.stressBudgetMs)
     #expect(collapsed == badSpaces)
 
-    #expect(Self.elapsedMs { _ = SafeTextParsers.stripANSIEscapes(badANSI) } < 100)
+    #expect(Self.elapsedMs { _ = SafeTextParsers.stripANSIEscapes(badANSI) } < Self.stressBudgetMs)
 
     var bold: Substring? = "x"
-    #expect(Self.elapsedMs { bold = SafeTextParsers.leadingBoldText(in: badBold) } < 100)
+    #expect(Self.elapsedMs { bold = SafeTextParsers.leadingBoldText(in: badBold) } < Self.stressBudgetMs)
     #expect(bold == nil)
 
     var mcp: (server: String, tool: String, direct: Bool)? = ("a", "b", true)
-    #expect(Self.elapsedMs { mcp = SafeTextParsers.parseMcpToolTitle(badMcp) } < 100)
+    #expect(Self.elapsedMs { mcp = SafeTextParsers.parseMcpToolTitle(badMcp) } < Self.stressBudgetMs)
     #expect(mcp == nil)
 
     var lineNo: Int? = 1
-    #expect(Self.elapsedMs { lineNo = LocalFileLink.splitLineSuffix(badPath).line } < 100)
+    #expect(Self.elapsedMs { lineNo = LocalFileLink.splitLineSuffix(badPath).line } < Self.stressBudgetMs)
     #expect(lineNo == nil)
 
-    #expect(Self.elapsedMs { _ = CodeFence(info: badFence) } < 100)
+    #expect(Self.elapsedMs { _ = CodeFence(info: badFence) } < Self.stressBudgetMs)
 
     // PlanDiff.plain on normal markdown and 80 KB unclosed delimiter runs.
     #expect(PlanDiff.plain("## **Step 1**: run `swift test` and __verify__") == ["Step 1: run swift test and verify"])
     let badPlan = "## **" + String(repeating: "a", count: 80_000) + "\n`" + String(repeating: "b", count: 40_000)
-    #expect(Self.elapsedMs { _ = PlanDiff.plain(badPlan) } < 100)
+    #expect(Self.elapsedMs { _ = PlanDiff.plain(badPlan) } < Self.stressBudgetMs)
 
     // GitHubReference.mentions on 80 KB adversarial hashes/slashes.
     let badRefs = String(repeating: "owner/repo#notnum a/b/c# ", count: 3_200) + "KettuAI/ios#314"
     var refs: [(range: Range<String.Index>, reference: GitHubReference)] = []
-    #expect(Self.elapsedMs { refs = GitHubReference.mentions(in: badRefs, repository: nil) } < 100)
+    #expect(Self.elapsedMs { refs = GitHubReference.mentions(in: badRefs, repository: nil) } < Self.stressBudgetMs)
     #expect(refs.count == 1 && refs[0].reference.number == 314)
   }
 }

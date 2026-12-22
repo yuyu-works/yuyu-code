@@ -261,7 +261,7 @@ struct RoutineScopeRows: View {
 
   var body: some View {
     Menu {
-      Picker("Permissions", selection: Binding(get: { selected }, set: choose)) {
+      Picker("Permissions", selection: Binding(get: { selected }, set: { choose($0) })) {
         ForEach(PermissionScope.Level.allCases, id: \.self) { level in
           Label {
             Text(RoutineFormat.levelName(level))
