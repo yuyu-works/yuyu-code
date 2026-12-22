@@ -4095,10 +4095,10 @@
       }
     },
     "review": {
-      "back": "你的发布",
+      "back": "你发布的内容",
       "crumb": "发布",
       "closedTitle": "此次发布已关闭",
-      "closedText": "请从“你的发布”或发布菜单重新开始检查并发布。",
+      "closedText": "请从“你发布的内容”或发布菜单重新开始检查并发布。",
       "installs_other": "{{count}} 次安装",
       "asked": "{{agent}} 请求发布此版本",
       "askedIn": "来自会话“{{session}}”。",

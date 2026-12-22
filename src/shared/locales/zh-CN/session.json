@@ -2665,7 +2665,7 @@
     "notesYours": "更新说明",
     "notesPlaceholder": "这个版本改了什么",
     "publisherName": "发布者名",
-    "publisherHint": "这是你第一次发布：这个名字会公开显示在你发布的每一项上，别用 QQ 号、手机号。以后能在“已发布”里改。",
+    "publisherHint": "这是你第一次发布：这个名字会公开显示在你发布的每一项上，别用 QQ 号、手机号。以后能在“市场 › 你发布的内容”里改。",
     "handleInvalid": "发布者名是 1 到 32 个小写字母、数字和连字符，开头和结尾是字母或数字。",
     "handleDigits": "发布者名不能只有数字和连字符。",
     "handlePublic": "会公开显示，别用 QQ 号、手机号。",
