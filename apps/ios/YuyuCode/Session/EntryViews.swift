@@ -830,6 +830,7 @@ struct NoticeCard: View {
   let model: SessionModel
   @Environment(AppModel.self) private var app
   @State private var copied = false
+  @State private var choosingAgent = false
 
   /// A notice that ended the last turn offers to run it again; one for want of credit also leads
   /// to the usage page. Not once the worktree's record is unreadable: the host never runs the
@@ -848,7 +849,7 @@ struct NoticeCard: View {
   private var offersAgentSwitch: Bool {
     entry.cause == "turn_failed" && model.summary?.canSwitchAgent(after: entry.id) == true
       && model.session?.heldOutside != true && model.switchingTo == nil
-      && model.hasAlternativeSwitchAgent
+      && model.host.agents.contains { model.botWorkProvider(for: $0) != nil }
   }
 
   /// The agent's exit can be picked up while it ends the latest turn and the session is free.
@@ -964,7 +965,7 @@ struct NoticeCard: View {
   }
 
   private var actions: some View {
-    HStack(spacing: 8) {
+    WrapLayout(spacing: 8, lineSpacing: 8) {
       if agentStopped {
         Button {
           model.resume()
@@ -982,23 +983,17 @@ struct NoticeCard: View {
       }
       if offersAgentSwitch {
         Button {
-          model.choosingAgentForRetry = true
+          choosingAgent = true
         } label: {
           Label("Switch agent", image: .swap)
         }
         .buttonStyle(YuyuButtonStyle(kind: .secondary, size: .small))
         .disabled(model.retrying)
-        if model.summary?.lastTurn?.reason == .limit, let backup = model.limitBackupAccount {
-          Button {
-            model.retrySwitching(to: backup.agentId, options: backup.options, provider: .official)
-          } label: {
-            Text("Retry with \(backup.name)")
-          }
-          .buttonStyle(.asking(.primary(.small)))
-          .disabled(model.retrying)
-        }
       }
       details
+    }
+    .sheet(isPresented: $choosingAgent) {
+      RetryAgentMenu(model: model, retry: { model.retry(switchingTo: $0) }, close: { choosingAgent = false })
     }
   }
 
@@ -1020,6 +1015,28 @@ struct NoticeCard: View {
         }
         .buttonStyle(YuyuButtonStyle(kind: .secondary, size: .small))
       }
+    }
+  }
+}
+
+/// The agents that can run the failed turn now. Picking one retries it there at once, so there is
+/// no message to send first.
+private struct RetryAgentMenu: View {
+  let model: SessionModel
+  let retry: (String) -> Void
+  let close: () -> Void
+
+  var body: some View {
+    if let agentId = model.agentId {
+      ModelMenu(
+        agentId: agentId, host: model.host, options: model.config, running: false, set: { _, _ in },
+        switchTo: retry, canPickAgent: { model.botWorkProvider(for: $0) != nil },
+        agentNoteText: Text("Retries the failed turn immediately", tableName: "Yuyu"),
+        startsOnAgents: true, close: close, sheetMode: true
+      )
+      .presentationDetents([.medium, .large])
+      .presentationDragIndicator(.visible)
+      .yuyuSheet()
     }
   }
 }
@@ -1057,17 +1074,7 @@ struct BotWorkRetryActions: View {
     }
     .disabled(model.retrying)
     .sheet(isPresented: $choosing) {
-      if let agentId = model.agentId {
-        ModelMenu(
-          agentId: agentId, host: model.host, options: model.config, running: false, set: { _, _ in },
-          switchTo: { model.retryBotWork(failure, with: $0) },
-          canPickAgent: { model.botWorkProvider(for: $0) != nil },
-          startsOnAgents: true, close: { choosing = false }, sheetMode: true
-        )
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
-        .yuyuSheet()
-      }
+      RetryAgentMenu(model: model, retry: { model.retryBotWork(failure, with: $0) }, close: { choosing = false })
     }
   }
 }

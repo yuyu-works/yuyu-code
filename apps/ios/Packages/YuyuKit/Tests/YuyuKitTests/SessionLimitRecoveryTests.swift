@@ -1,327 +1,174 @@
 import Foundation
 import Testing
+
 @testable import YuyuKit
 
-struct SessionLimitRecoveryTests {
-  private let now: Double = 1_700_000_000_000
+// The desktop's rules for the plan-limit card, in src/shared/limit-reached-notice.ts and
+// src/shared/limit-account-fallback.ts.
 
-  private func makeAgent(
-    id: String,
-    name: String,
-    harnessId: String? = nil,
-    state: String = "ready",
-    signIn: String? = "signed-in",
-    disabled: Bool? = nil,
-    hidden: Bool? = nil,
-    uninstalled: Bool? = nil,
-    credentialExpired: Bool? = nil,
-    limits: [PlanLimit] = []
-  ) throws -> AgentStatus {
-    var obj: JSONObject = [
-      "id": .string(id),
-      "name": .string(name),
-      "state": .string(state),
-      "limits": .array([]),
-    ]
-    if let harnessId { obj["harnessId"] = .string(harnessId) }
-    if let signIn { obj["signIn"] = .string(signIn) }
-    if let disabled { obj["disabled"] = .bool(disabled) }
-    if let hidden { obj["hidden"] = .bool(hidden) }
-    if let uninstalled { obj["uninstalled"] = .bool(uninstalled) }
-    if let credentialExpired { obj["credentialExpired"] = .bool(credentialExpired) }
-    var agent: AgentStatus = try JSONValue.object(obj).decode()
-    agent.limits = limits
-    return agent
+private let now: Double = 1_700_000_000_000
+private let hour: Double = 3_600_000
+
+private func limit(
+  _ window: String, _ label: String = "Usage", used: Double? = 100, resetsAt: Double? = now + hour,
+  state: PlanLimit.State = .reached, observedAt: Double = now, extraUsage: Bool? = nil
+) -> PlanLimit {
+  PlanLimit(
+    window: window, label: label, usedPercent: used, resetsAt: resetsAt, state: state, observedAt: observedAt,
+    extraUsage: extraUsage)
+}
+
+private func model(_ value: String, _ choices: [(value: String, modelId: String?)] = []) -> ConfigOption {
+  ConfigOption(
+    id: "model", name: "Model", category: .model, type: "select", value: .string(value),
+    choices: choices.map { ConfigOption.Choice(value: $0.value, name: $0.value, modelId: $0.modelId) })
+}
+
+private func effort(_ value: String, _ levels: [String]) -> ConfigOption {
+  ConfigOption(
+    id: "effort", name: "Effort", category: .thoughtLevel, type: "select", value: .string(value),
+    choices: levels.map { ConfigOption.Choice(value: $0, name: $0) })
+}
+
+@Suite struct SessionLimitNoticeTests {
+  private func notice(
+    status: SessionStatus = .ready, waitingBackground: Bool = false, origin: SessionOrigin = .user,
+    model: ConfigOption? = model("claude-opus-4-6"), limits: [PlanLimit] = [], lastTurn: LastTurn? = nil
+  ) -> SessionLimitNotice? {
+    SessionLimitNotice.resolve(
+      status: status, waitingBackground: waitingBackground, origin: origin, model: model, limits: limits,
+      lastTurn: lastTurn, accountLabel: nil, agentName: "Claude Code", now: now)
   }
 
-  private func makeModelOption(
-    id: String = "model",
-    value: String,
-    choices: [(value: String, name: String, modelId: String?)]
-  ) -> ConfigOption {
-    ConfigOption(
-      id: id,
-      name: "Model",
-      category: .model,
-      type: "select",
-      value: .string(value),
-      choices: choices.map { ConfigOption.Choice(value: $0.value, name: $0.name, modelId: $0.modelId) }
-    )
-  }
-
-  private func makeEffortOption(value: String, choices: [String]) -> ConfigOption {
-    ConfigOption(
-      id: "thought_level",
-      name: "Effort",
-      category: .thoughtLevel,
-      type: "select",
-      value: .string(value),
-      choices: choices.map { ConfigOption.Choice(value: $0, name: $0) }
-    )
-  }
-
-  private func makeAgentOptions(
-    agentId: String,
-    config: [ConfigOption]
-  ) throws -> AgentOptions {
-    let encoded = try JSONEncoder().encode(config)
-    let configJSON = try JSONDecoder().decode(JSONValue.self, from: encoded)
-    return try JSONValue.object([
-      "agentId": .string(agentId),
-      "config": configJSON,
-      "remembered": .object([:]),
-      "observedAt": .double(now),
-    ]).decode()
-  }
-
-  @Test func extraUsageAndUntimedQuotaPoolsDriveIsReachedAndNoticeResolution() throws {
-    // Extra-usage window at 100% must never be treated as exhausted.
-    let extraLimit: PlanLimit = try JSONValue.object([
-      "window": "seven_day",
-      "label": "Weekly",
-      "usedPercent": 100,
-      "resetsAt": .double(now + 3_600_000),
-      "state": "reached",
-      "observedAt": .double(now),
-      "extraUsage": true,
-    ]).decode()
-    #expect(extraLimit.extraUsage == true)
-    #expect(extraLimit.isReached(now: now) == false)
-
-    // Untimed quota pool (`resetsAt == nil`, `state == .reached`) IS exhausted.
-    let untimedQuota: PlanLimit = try JSONValue.object([
-      "window": "quota",
-      "label": "Quota pool",
-      "usedPercent": 100,
-      "resetsAt": .null,
-      "state": "reached",
-      "observedAt": .double(now),
-    ]).decode()
-    #expect(untimedQuota.isReached(now: now) == true)
-
-    let resolvedExtra = resolveSessionLimitNotice(
-      status: .ready,
-      origin: .user,
-      config: [],
-      summaryModel: "claude-opus-4-6",
-      limits: [extraLimit],
-      lastTurn: nil,
-      accountLabel: "Claude Max",
-      agentName: "Claude Code",
-      now: now
-    )
-    #expect(resolvedExtra == nil)
-
-    let resolvedUntimed = resolveSessionLimitNotice(
-      status: .ready,
-      origin: .user,
-      config: [],
-      summaryModel: "gemini-3-pro",
-      limits: [untimedQuota],
-      lastTurn: nil,
-      accountLabel: "Work",
-      agentName: "Antigravity",
-      now: now
-    )
-    #expect(resolvedUntimed?.source == .live)
-    #expect(resolvedUntimed?.window == "quota")
-    #expect(resolvedUntimed?.resetsAt == nil)
-  }
-
-  @Test func lastTurnLimitFallbackHonorsLiveRecoveryExtraUsageAndWorktreeGone() throws {
-    let lastTurn: LastTurn = try JSONValue.object([
-      "reason": "limit",
-      "endedAt": .double(now - 60_000),
-      "error": "Quota pool exhausted",
+  private func stopped(resetsAt: Double?) throws -> LastTurn {
+    try JSONValue.object([
+      "reason": "limit", "endedAt": .double(now - 60_000),
       "limit": [
-        "window": "quota",
-        "label": "Usage",
-        "account": "me@example.com",
-        "resetsAt": .null,
+        "window": "quota", "label": "Usage", "account": "me@example.com",
+        "resetsAt": resetsAt.map(JSONValue.double) ?? .null,
       ],
     ]).decode()
-
-    // Fallback works without live readings or reset time.
-    let fallback = resolveSessionLimitNotice(
-      status: .ready,
-      origin: .user,
-      config: [],
-      summaryModel: "gemini-3-pro",
-      limits: [],
-      lastTurn: lastTurn,
-      accountLabel: nil,
-      agentName: "Antigravity",
-      now: now
-    )
-    #expect(fallback?.source == .lastTurn)
-    #expect(fallback?.account == "me@example.com")
-
-    // Active extraUsage for the same window clears the fallback notice.
-    let extraCovering = PlanLimit(
-      window: "quota", label: "Usage", usedPercent: 100, resetsAt: nil,
-      state: .reached, observedAt: now - 120_000, extraUsage: true
-    )
-    #expect(
-      resolveSessionLimitNotice(
-        status: .ready,
-        origin: .user,
-        config: [],
-        summaryModel: "gemini-3-pro",
-        limits: [extraCovering],
-        lastTurn: lastTurn,
-        accountLabel: nil,
-        agentName: "Antigravity",
-        now: now
-      ) == nil
-    )
-
-    // Strictly newer live reading with non-reached quota clears stale lastTurn.limit.
-    let fresherLive = PlanLimit(
-      window: "quota", label: "Usage", usedPercent: 20, resetsAt: now + 3_600_000,
-      state: .ok, observedAt: now - 10_000
-    )
-    #expect(
-      resolveSessionLimitNotice(
-        status: .ready,
-        origin: .user,
-        config: [],
-        summaryModel: "gemini-3-pro",
-        limits: [fresherLive],
-        lastTurn: lastTurn,
-        accountLabel: nil,
-        agentName: "Antigravity",
-        now: now
-      ) == nil
-    )
-
-    // Gone worktree suppresses the limit notice.
-    let goneWorktree = SessionWorktree(path: "/tmp/wt", branch: "feat", base: "main", baseOid: "", state: "gone")
-    #expect(
-      resolveSessionLimitNotice(
-        status: .ready,
-        origin: .user,
-        config: [],
-        summaryModel: "gemini-3-pro",
-        limits: [],
-        lastTurn: lastTurn,
-        accountLabel: nil,
-        agentName: "Antigravity",
-        worktree: goneWorktree,
-        now: now
-      ) == nil
-    )
   }
 
-  @Test func transientRateLimitedTurnCannotOfferAgentSwitch() throws {
-    let summary: SessionSummary = try JSONValue.object([
-      "id": "s1",
-      "agentId": "claude-code",
-      "projectPath": "/demo",
-      "scratch": false,
-      "status": "ready",
-      "attention": "none",
-      "permissionCount": 0,
-      "createdAt": 1,
-      "updatedAt": 2,
-      "origin": "user",
-      "missing": false,
-      "lastTurn": [
-        "reason": "failed",
-        "endedAt": 10,
-        "rateLimited": true,
-        "switchAgentNoticeId": "n-1",
-      ],
-    ]).decode()
-    #expect(summary.lastTurn?.rateLimited == true)
-    #expect(summary.canSwitchAgent(after: "n-1") == false)
+  @Test func aPoolWithoutAResetTimeHoldsTheSessionBack() {
+    let pool = limit("quota", resetsAt: nil)
+    #expect(pool.isReached(now: now))
+    #expect(notice(limits: [pool])?.window == "quota")
+    #expect(notice(limits: [limit("five_hour"), limit("seven_day", resetsAt: now + 9 * hour)])?.window == "seven_day")
   }
 
-  @Test func selectsBestSameHarnessSameModelBackupAndCarriesEffort() throws {
-    #expect(normalizeCanonicalModelId("claude-opus-4-6[1m]/high") == "claude-opus-4-6")
-    #expect(normalizeCanonicalModelId("gpt-5.4-20260301-xhigh") == "gpt-5.4")
-    #expect(normalizeCanonicalModelId("qwen-max") == "qwen-max")
-    #expect(normalizeCanonicalModelId("default") == "")
-    #expect(normalizeCanonicalModelId("auto") == "")
-
-    let sourceConfig = [
-      makeModelOption(
-        value: "opus[1m]",
-        choices: [("opus[1m]", "Opus 4.6", "claude-opus-4-6")]
-      ),
-      makeEffortOption(value: "high", choices: ["low", "medium", "high"]),
-    ]
-
-    let backupAConfig = [
-      makeModelOption(value: "opus", choices: [("opus", "Opus 4.6", "claude-opus-4-6")]),
-      makeEffortOption(value: "medium", choices: ["low", "medium", "high"]),
-    ]
-    let backupBConfig = [
-      makeModelOption(value: "opus", choices: [("opus", "Opus 4.6", "claude-opus-4-6")]),
-      makeEffortOption(value: "low", choices: ["low", "medium"]),
-    ]
-    let otherHarnessConfig = [
-      makeModelOption(value: "opus", choices: [("opus", "Opus 4.6", "claude-opus-4-6")]),
-    ]
-
-    let agentA = try makeAgent(
-      id: "claude-code~a", name: "Claude A",
-      limits: [PlanLimit(window: "five_hour", label: "5-hour", usedPercent: 60, resetsAt: now + 3_600_000, state: .ok, observedAt: now)]
-    )
-    let agentB = try makeAgent(
-      id: "claude-code~b", name: "Claude B",
-      limits: [PlanLimit(window: "five_hour", label: "5-hour", usedPercent: 20, resetsAt: now + 3_600_000, state: .ok, observedAt: now)]
-    )
-    let agentExhausted = try makeAgent(
-      id: "claude-code~c", name: "Claude C",
-      limits: [PlanLimit(window: "quota", label: "Usage", usedPercent: 100, resetsAt: nil, state: .reached, observedAt: now)]
-    )
-    let agentCodex = try makeAgent(id: "codex", name: "Codex")
-
-    let selected = selectLimitBackupAccount(
-      currentAgentId: "claude-code",
-      sourceConfig: sourceConfig,
-      summaryModel: nil,
-      candidates: [
-        LimitBackupCandidate(agent: agentA, options: try makeAgentOptions(agentId: agentA.id, config: backupAConfig), limits: agentA.limits),
-        LimitBackupCandidate(agent: agentExhausted, options: try makeAgentOptions(agentId: agentExhausted.id, config: backupAConfig), limits: agentExhausted.limits),
-        LimitBackupCandidate(agent: agentCodex, options: try makeAgentOptions(agentId: agentCodex.id, config: otherHarnessConfig), limits: []),
-        LimitBackupCandidate(agent: agentB, options: try makeAgentOptions(agentId: agentB.id, config: backupBConfig), limits: agentB.limits),
-      ],
-      now: now
-    )
-
-    // Claude B has 80% left vs Claude A's 40% left; Codex is different harness; Claude C is exhausted.
-    #expect(selected?.agentId == "claude-code~b")
-    #expect(selected?.remainingPercent == 80)
-    #expect(selected?.options["model"] == .string("opus"))
-    // Effort "high" carries to nearest supported level "medium" on Claude B.
-    #expect(selected?.options["thought_level"] == .string("medium"))
-
-    // Official-disabled candidate is excluded.
-    let excluded = selectLimitBackupAccount(
-      currentAgentId: "claude-code",
-      sourceConfig: sourceConfig,
-      summaryModel: nil,
-      candidates: [
-        LimitBackupCandidate(
-          agent: agentB,
-          options: try makeAgentOptions(agentId: agentB.id, config: backupBConfig),
-          limits: agentB.limits,
-          officialDisabled: true
-        ),
-      ],
-      now: now
-    )
-    #expect(excluded == nil)
+  @Test func extraUsageHoldsNothingBack() throws {
+    let covered = limit("quota", resetsAt: nil, observedAt: now - 120_000, extraUsage: true)
+    #expect(!covered.isReached(now: now))
+    #expect(notice(limits: [covered]) == nil)
+    let turn = try stopped(resetsAt: nil)
+    #expect(notice(limits: [covered], lastTurn: turn) == nil)
   }
 
-  @Test func agentSwitchRetriesImmediatelyOnFailedOrQuotaStoppedTurnsAndStagesOnIdle() throws {
-    let limitTurn: LastTurn = try JSONValue.object(["reason": "limit", "endedAt": 10]).decode()
-    let endTurn: LastTurn = try JSONValue.object(["reason": "end_turn", "endedAt": 10]).decode()
+  @Test func theLastTurnsWindowStandsInUntilItResetsOrANewerReadingHasRoom() throws {
+    let turn = try stopped(resetsAt: nil)
+    #expect(notice(lastTurn: turn)?.account == "me@example.com")
+    let reset = try stopped(resetsAt: now - 1)
+    #expect(notice(lastTurn: reset) == nil)
+    let room = limit("quota", used: 20, state: .ok, observedAt: now - 120_000)
+    #expect(notice(limits: [room], lastTurn: turn) != nil)
+    #expect(notice(limits: [limit("quota", used: 20, state: .ok)], lastTurn: turn) == nil)
+  }
 
-    #expect(shouldRetryImmediatelyOnAgentSwitch(source: .noticeCard, lastTurn: endTurn, hasRetryableTrailingNotice: false) == true)
-    #expect(shouldRetryImmediatelyOnAgentSwitch(source: .limitCard, lastTurn: limitTurn, hasRetryableTrailingNotice: false) == true)
-    #expect(shouldRetryImmediatelyOnAgentSwitch(source: .limitCard, lastTurn: endTurn, hasRetryableTrailingNotice: true) == true)
-    #expect(shouldRetryImmediatelyOnAgentSwitch(source: .limitCard, lastTurn: endTurn, hasRetryableTrailingNotice: false) == false)
+  @Test func onlyAnIdleSessionOfTheUsersOwnShowsOne() {
+    let reached = [limit("five_hour")]
+    #expect(notice(limits: reached) != nil)
+    #expect(notice(status: .running, limits: reached) == nil)
+    #expect(notice(status: .running, waitingBackground: true, limits: reached) != nil)
+    #expect(notice(origin: .subagent, limits: reached) == nil)
+    #expect(notice(origin: .botWork, limits: reached) == nil)
+  }
+
+  @Test func anotherModelsPoolSaysNothingAboutAnUnknownModel() {
+    let pools = [limit("seven_day_opus", "Weekly · Opus")]
+    #expect(notice(limits: pools)?.window == "seven_day_opus")
+    #expect(notice(model: nil, limits: pools) == nil)
+    #expect(notice(model: nil, limits: [limit("five_hour", "5-hour")])?.window == "five_hour")
+  }
+}
+
+@Suite struct LimitBackupAccountTests {
+  private let opus = model("opus", [("opus", "claude-opus-4-6")])
+
+  private func candidate(
+    _ id: String, _ config: [ConfigOption], used: Double? = nil, signIn: String = "signed-in",
+    officialDisabled: Bool = false
+  ) throws -> LimitBackupAccount.Candidate {
+    LimitBackupAccount.Candidate(
+      agent: try JSONValue.object([
+        "id": .string(id), "name": .string(id), "state": "ready", "signIn": .string(signIn), "limits": [],
+      ]).decode(),
+      options: AgentOptions(agentId: id, config: config, remembered: [:], observedAt: now),
+      limits: used.map { [limit("five_hour", used: $0, state: $0 < 100 ? .ok : .reached)] } ?? [],
+      officialDisabled: officialDisabled)
+  }
+
+  private func best(
+    _ config: [ConfigOption], among candidates: [LimitBackupAccount.Candidate]
+  ) -> LimitBackupAccount? {
+    LimitBackupAccount.best(for: "claude-code", config: config, summaryModel: nil, among: candidates, now: now)
+  }
+
+  @Test func theReadyAccountWithTheMostLeftTakesOver() throws {
+    let backup = try best(
+      [opus],
+      among: [
+        candidate("claude-code", [opus], used: 0),
+        candidate("claude-code~unread", [opus]),
+        candidate("claude-code~a", [opus], used: 60),
+        candidate("claude-code~b", [opus], used: 20),
+        candidate("claude-code~sonnet", [model("sonnet", [("sonnet", "claude-sonnet-5-6")])], used: 0),
+        candidate("codex", [opus], used: 0),
+      ])
+    #expect(backup?.agentId == "claude-code~b")
+    #expect(backup?.remainingPercent == 80)
+    #expect(backup?.options == ["model": .string("opus")])
+  }
+
+  @Test func anAccountThatCannotRunNowIsLeftOut() throws {
+    #expect(try best([opus], among: [candidate("claude-code~a", [opus])]) != nil)
+    #expect(try best([opus], among: [candidate("claude-code~a", [opus], used: 100)]) == nil)
+    #expect(try best([opus], among: [candidate("claude-code~a", [opus], signIn: "required")]) == nil)
+    #expect(try best([opus], among: [candidate("claude-code~a", [opus], officialDisabled: true)]) == nil)
+  }
+
+  @Test func aModelKnownOnlyAsTheDefaultHasNoBackup() throws {
+    let unnamed = model("default", [("default", nil)])
+    #expect(try best([unnamed], among: [candidate("claude-code~a", [unnamed], used: 0)]) == nil)
+  }
+
+  @Test func theLongerContextStaysTheOnePicked() throws {
+    let both = model("opus", [("opus", "claude-opus-4-6"), ("opus-long", "claude-opus-4-6[1m]")])
+    let backup = try best(
+      [model("opus[1m]", [("opus[1m]", "claude-opus-4-6[1m]")])], among: [candidate("claude-code~a", [both], used: 0)])
+    #expect(backup?.options["model"] == .string("opus-long"))
+  }
+
+  @Test func effortNeverGoesUpWhileALowerLevelIsOffered() throws {
+    let backup = try best(
+      [opus, effort("high", ["low", "high", "xhigh"])],
+      among: [candidate("claude-code~a", [opus, effort("xhigh", ["low", "xhigh"])], used: 0)])
+    #expect(backup?.options["effort"] == .string("low"))
+  }
+
+  @Test func modelIdsMatchAcrossContextEffortAndDate() {
+    #expect(canonicalModelId("claude-opus-4-6[1m]/high") == "claude-opus-4-6")
+    #expect(canonicalModelId("gpt-5.4-20260301-xhigh") == "gpt-5.4")
+    #expect(canonicalModelId("qwen-max") == "qwen-max")
+    #expect(canonicalModelId("auto").isEmpty)
+  }
+
+  /// Retrying on a host up to 0.2.4 sends the messages a paused queue holds.
+  @Test func onlyLaterHostsKeepAPausedQueue() {
+    func keeps(_ version: String?) -> Bool {
+      HostInfo(id: "h", name: "Mac", kind: .laptop, version: version).keepsPausedQueueOnRetry
+    }
+    #expect(keeps("0.2.5") && keeps("0.3.0"))
+    #expect(!keeps("0.2.4") && !keeps("0.2.5-beta.1") && !keeps("0.0.0") && !keeps(nil))
   }
 }

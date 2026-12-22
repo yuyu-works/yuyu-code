@@ -4,18 +4,12 @@ import YuyuKit
 /// Unified rate-limit card shown above the composer when the session's active agent/model window
 /// is exhausted (`g3-session/limit.html` and `limit-reset.html`): red ring, window & account reset
 /// time, scheduled auto-continue line with `Don't continue` (`sessions.cancelContinue`), `Use a reset…`
-/// with confirmation alert (`agents.spendReset`), `Switch agent`, and `View usage`.
+/// with confirmation alert (`agents.spendReset`), `Retry with` a same-model account that has quota
+/// left, `Switch agent`, and `View usage`.
 struct RateLimitCard: View {
-  struct Resolved: Equatable {
-    let window: String
-    let label: String
-    let account: String
-    let resetsAt: Double?
-  }
-
   let model: SessionModel
   let session: SessionView
-  let resolved: Resolved
+  let resolved: SessionLimitNotice
 
   @Environment(AppModel.self) private var app
   @State private var continuesAt: Double?
@@ -25,40 +19,19 @@ struct RateLimitCard: View {
   @State private var spendRequestId = UUID()
   @State private var spendError: String?
 
-  /// Resolves the exhausted plan window holding back this session's current model, checking live
-  /// `PlanLimit` readings first (excluding extra-usage overflow) and falling back to
-  /// `summary.lastTurn.limit` unless a fresher live reading or extra-usage window cleared it.
+  /// The used-up plan window holding back this session's current model, unless a custom provider
+  /// runs it or another agent is about to take over.
   @MainActor
-  static func resolve(_ model: SessionModel, _ session: SessionView) -> Resolved? {
-    let now = Date.now.timeIntervalSince1970 * 1000
+  static func resolve(_ model: SessionModel, _ session: SessionView) -> SessionLimitNotice? {
+    guard model.switchingTo == nil, model.effectiveProvider == nil else { return nil }
     let agent = model.host.agents.first { $0.id == session.agentId }
-    let limits = agent.map(model.host.planLimits) ?? []
-    let config = model.config.isEmpty ? session.config : model.config
-    let lastTurn = model.summary?.agentId == session.agentId ? model.summary?.lastTurn : nil
-    guard
-      let notice = resolveSessionLimitNotice(
-        status: session.status,
-        waitingBackground: session.isWaitingBackground,
-        origin: session.origin,
-        config: config,
-        summaryModel: model.summary?.model,
-        limits: limits,
-        lastTurn: lastTurn,
-        accountLabel: agent?.account?.label,
-        agentName: model.host.agentName(session.agentId),
-        hasPendingSwitch: model.switchingTo != nil,
-        hasEffectiveProvider: model.effectiveProvider != nil,
-        archived: model.host.isArchived(model.id) || model.summary?.archivedAt != nil,
-        heldOutside: session.heldOutside == true,
-        worktree: model.summary?.worktree,
-        now: now
-      )
-    else { return nil }
-    return Resolved(
-      window: notice.window,
-      label: notice.label,
-      account: notice.account,
-      resetsAt: notice.resetsAt)
+    return SessionLimitNotice.resolve(
+      status: session.status, waitingBackground: session.isWaitingBackground, origin: session.origin,
+      model: model.config.first { $0.category == .model && !$0.isBoolean }
+        ?? ConfigOption.modelOption(nil, value: model.summary?.model),
+      limits: agent.map(model.host.planLimits) ?? [], lastTurn: model.summary?.lastTurn,
+      accountLabel: agent?.account?.label, agentName: model.host.agentName(session.agentId),
+      now: Date.now.timeIntervalSince1970 * 1000)
   }
 
   private var agent: AgentStatus? {
@@ -97,6 +70,7 @@ struct RateLimitCard: View {
     TimelineView(.periodic(from: .now, by: 30)) { context in
       let now = context.date.timeIntervalSince1970 * 1000
       let activeContinue = continuesAt.flatMap { $0 > now ? $0 : nil }
+      let backup = model.limitBackup
       let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
       HStack(alignment: .top, spacing: 11) {
         Circle()
@@ -128,13 +102,13 @@ struct RateLimitCard: View {
             .padding(.top, 7)
           }
 
-          guidanceText
+          guidanceText(backup)
             .font(Typography.scaled(13.5, relativeTo: .footnote))
             .foregroundStyle(Palette.ink2)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.top, 6)
 
-          actionRows(hasAutoContinue: activeContinue != nil)
+          actionRows(hasAutoContinue: activeContinue != nil, backup: backup)
             .padding(.top, 10)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -172,15 +146,15 @@ struct RateLimitCard: View {
     return parts.joined(separator: " · ")
   }
 
-  private var backupAccount: SelectedLimitBackupAccount? {
-    guard model.hasRetryableFailureForAgentSwitch else { return nil }
-    return model.limitBackupAccount
+  /// Whether another agent on the computer can take the session over.
+  private var hasOtherAgent: Bool {
+    model.host.agents.menuAgents.contains { $0.id != session.agentId }
   }
 
-  private var guidanceText: Text {
-    if let backup = backupAccount {
-      if let percent = backup.remainingPercent {
-        return Text("Same-model account \(backup.name) is ready (\(percent)% left).", tableName: "Yuyu")
+  private func guidanceText(_ backup: LimitBackupAccount?) -> Text {
+    if let backup {
+      if let left = backup.remainingPercent {
+        return Text("Same-model account \(backup.name) is ready (\(left)% left).", tableName: "Yuyu")
       }
       return Text("Same-model account \(backup.name) is ready.", tableName: "Yuyu")
     }
@@ -190,18 +164,18 @@ struct RateLimitCard: View {
       }
       return Text("You hold \(resets.count) resets, or another agent can carry on in this session.")
     }
+    if !hasOtherAgent {
+      return Text("Wait for the limit to reset, or view usage across your accounts.", tableName: "Yuyu")
+    }
     return Text("Another agent can carry on in this session.")
   }
 
   @ViewBuilder
-  private func actionRows(hasAutoContinue: Bool) -> some View {
+  private func actionRows(hasAutoContinue: Bool, backup: LimitBackupAccount?) -> some View {
     let canReset = resets?.spendable == true && soonestCredit != nil
-    let backup = backupAccount
     let connected = model.host.state.isConnected
-    let canSwitch = connected && model.hasAlternativeSwitchAgent
-    let hasPrimary = canReset || backup != nil
     VStack(alignment: .leading, spacing: 6) {
-      HStack(spacing: 8) {
+      WrapLayout(spacing: 8, lineSpacing: 8) {
         if canReset {
           Button {
             spendRequestId = UUID()
@@ -219,30 +193,24 @@ struct RateLimitCard: View {
           }
           .buttonStyle(YuyuButtonStyle(kind: .primary, size: .small))
           .disabled(spendingReset || !connected)
-        } else if let backup {
+        }
+
+        if let backup {
           Button {
-            model.retrySwitching(to: backup.agentId, options: backup.options, provider: .official)
+            model.retry(switchingTo: backup.agentId, options: backup.options, official: true)
           } label: {
-            if model.retrying {
-              ProgressView().controlSize(.mini)
-            } else {
-              Label {
-                Text("Retry with \(backup.name)")
-              } icon: {
-                Image(icon: .refresh)
-              }
+            Label {
+              Text("Retry with \(backup.name)")
+            } icon: {
+              Image(icon: .refresh)
             }
           }
-          .buttonStyle(YuyuButtonStyle(kind: .primary, size: .small))
+          .buttonStyle(YuyuButtonStyle(kind: canReset ? .secondary : .primary, size: .small))
           .disabled(model.retrying || !connected)
         }
 
         Button {
-          if model.hasRetryableFailureForAgentSwitch {
-            model.choosingAgentForRetry = true
-          } else {
-            model.choosingAgent = true
-          }
+          model.choosingAgent = true
         } label: {
           Label {
             Text("Switch agent")
@@ -250,10 +218,10 @@ struct RateLimitCard: View {
             Image(icon: .swap)
           }
         }
-        .buttonStyle(YuyuButtonStyle(kind: hasPrimary ? .secondary : .primary, size: .small))
-        .disabled(!canSwitch || model.retrying)
+        .buttonStyle(YuyuButtonStyle(kind: canReset || backup != nil ? .secondary : .primary, size: .small))
+        .disabled(model.retrying || !connected || !hasOtherAgent)
 
-        if !hasPrimary && !hasAutoContinue {
+        if !canReset && !hasAutoContinue {
           Button {
             app.open(.usage(hostId: model.host.id))
           } label: {
@@ -267,22 +235,8 @@ struct RateLimitCard: View {
         }
       }
 
-      if canReset, let backup {
-        Button {
-          model.retrySwitching(to: backup.agentId, options: backup.options, provider: .official)
-        } label: {
-          Label {
-            Text("Retry with \(backup.name)")
-          } icon: {
-            Image(icon: .refresh)
-          }
-        }
-        .buttonStyle(YuyuButtonStyle(kind: .secondary, size: .small))
-        .disabled(model.retrying || !connected)
-      }
-
-      if hasPrimary || hasAutoContinue {
-        HStack(spacing: 8) {
+      if canReset || hasAutoContinue {
+        WrapLayout(spacing: 8, lineSpacing: 8) {
           if hasAutoContinue {
             Button {
               cancelAutoContinue()

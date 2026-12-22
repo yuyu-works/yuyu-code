@@ -144,9 +144,6 @@ final class SessionModel {
   @ObservationIgnored private var highlightClearTask: Task<Void, Never>?
   /// The model menu is asked to open on its agents, as a notice's Switch agent does.
   var choosingAgent = false
-  /// Like `choosingAgent`, but selecting another agent immediately retries the failed or
-  /// quota-stopped turn via `sessions.retry` with `switchAgent` instead of staging for next send.
-  var choosingAgentForRetry = false
   /// A report the agent drafted, open in Report a problem to change before it goes.
   var reportDraft: ReportDraft?
   /// A short word at the top of the page that something was done, such as a copy.
@@ -2299,12 +2296,29 @@ final class SessionModel {
 
   private(set) var retrying = false
 
+  /// Runs the failed turn again, on the agent picked to take over next if there is one, as the
+  /// desktop's Retry does.
   func retry() {
     guard !retrying else { return }
     retrying = true
+    let next = picked
     run {
       defer { self.retrying = false }
-      try await self.host.client.retry(self.id)
+      guard let next else { return try await self.host.client.retry(self.id) }
+      try await self.host.client.retry(
+        self.id, switchingTo: next.agentId, options: next.options, summarize: next.summarize, provider: next.provider)
+    }
+  }
+
+  /// Hands the failed or limit-stopped turn to another agent, which runs it again at once.
+  func retry(switchingTo agentId: String, options: [String: ConfigValue] = [:], official: Bool = false) {
+    guard !retrying, let agent = host.agents.first(where: { $0.id == agentId }),
+      let provider = botWorkProvider(for: agent, official: official)
+    else { return }
+    retrying = true
+    run {
+      defer { self.retrying = false }
+      try await self.host.client.retry(self.id, switchingTo: agentId, options: options, provider: provider)
     }
   }
 
@@ -2331,94 +2345,30 @@ final class SessionModel {
       selected = ConfigOption.modelOption(model, value: id)
     }
     let now = Date.now.timeIntervalSince1970 * 1000
-    let exhausted = host.planLimits(of: agent).holding(selected).contains {
-      $0.isReached(now: now) || ($0.state == .reached && $0.resetsAt == nil)
-    }
+    let exhausted = host.planLimits(of: agent).holding(selected).contains { $0.isReached(now: now) }
     return exhausted ? nil : backup
   }
 
-  /// True when another startable agent on this host can take over the session right now.
-  var hasAlternativeSwitchAgent: Bool {
-    host.agents.contains { botWorkProvider(for: $0) != nil }
-  }
-
-  /// True when the session sits on a failed or quota-stopped turn that `sessions.retry`
-  /// with `switchAgent` can re-run immediately.
-  var hasRetryableFailureForAgentSwitch: Bool {
-    guard host.state.isConnected, summary?.archivedAt == nil, session?.heldOutside != true,
-      summary?.worktree?.isUnreadable != true, status?.isRunning == false
-    else { return false }
-    let trailingNotice: Bool = {
-      guard let last = entries.last, case .notice(let notice) = last else { return false }
-      return notice.cause == "turn_failed" || notice.cause == "out_of_credit"
-        || notice.cause == "protocol_conversion_failed"
-    }()
-    return shouldRetryImmediatelyOnAgentSwitch(
-      source: .limitCard,
-      lastTurn: summary?.lastTurn,
-      hasRetryableTrailingNotice: trailingNotice
-    )
-  }
-
-  /// Best ready same-harness, same-model backup account for one-tap retry when quota is exhausted.
-  var limitBackupAccount: SelectedLimitBackupAccount? {
-    guard let currentId = agentId, effectiveProvider == nil, switchingTo == nil,
-      host.state.isConnected, summary?.archivedAt == nil, session?.heldOutside != true,
-      summary?.worktree?.isUnreadable != true, origin == .user
+  /// The account the plan-limit card offers to run the stopped turn on. Not offered on a host whose
+  /// retry would also send the messages held in a paused queue.
+  var limitBackup: LimitBackupAccount? {
+    guard let session, summary?.lastTurn?.reason == .limit || thread?.endsOnRetryableFailure == true,
+      !session.queuePaused || session.queue.isEmpty || host.info.keepsPausedQueueOnRetry
     else { return nil }
-    let currentAgent = host.agents.first { $0.id == currentId }
-    let optionsByAgent = Dictionary(uniqueKeysWithValues: host.agentOptions.map { ($0.agentId, $0) })
-    let candidates = host.agents.map { agent in
-      LimitBackupCandidate(
-        agent: agent,
-        options: optionsByAgent[agent.id],
-        limits: host.planLimits(of: agent),
-        officialDisabled: host.isOfficialDisabled(for: agent.id)
-      )
-    }
-    let now = Date.now.timeIntervalSince1970 * 1000
-    return selectLimitBackupAccount(
-      currentAgentId: currentId,
-      currentHarnessId: currentAgent?.harnessId,
-      sourceConfig: config.isEmpty ? (session?.config ?? []) : config,
-      summaryModel: summary?.model,
-      candidates: candidates,
-      now: now
-    )
-  }
-
-  /// Retries the failed or quota-stopped turn atomically on another agent via `sessions.retry`
-  /// with `switchAgent`, leaving any paused queued user messages paused until the user taps Resume.
-  func retrySwitching(
-    to targetAgentId: String,
-    options: [String: ConfigValue] = [:],
-    provider: SessionProviderArg? = nil
-  ) {
-    guard !retrying, status?.isRunning != true, summary?.archivedAt == nil,
-      summary?.worktree?.isUnreadable != true,
-      let agent = host.agents.first(where: { $0.id == targetAgentId }),
-      let resolvedProvider = provider ?? botWorkProvider(for: agent)
-    else { return }
-    retrying = true
-    run {
-      defer { self.retrying = false }
-      try await self.host.client.retry(
-        self.id, switchingTo: targetAgentId, options: options, provider: resolvedProvider)
-    }
+    return LimitBackupAccount.best(
+      for: session.agentId, config: config, summaryModel: summary?.model,
+      among: host.agents.map { agent in
+        LimitBackupAccount.Candidate(
+          agent: agent, options: host.agentOptions.first { $0.agentId == agent.id },
+          limits: host.planLimits(of: agent), officialDisabled: host.isOfficialDisabled(for: agent.id))
+      },
+      now: Date.now.timeIntervalSince1970 * 1000)
   }
 
   func retryBotWork(_ failure: ThreadState.BotWorkFailure, with agentId: String, backup: BotWorkBackup? = nil) {
-    guard !retrying, botWorkFailure == failure,
-      let agent = host.agents.first(where: { $0.id == agentId }),
-      let provider = botWorkProvider(for: agent, official: backup != nil)
-    else { return }
+    guard botWorkFailure == failure else { return }
     if let backup, backup != botWorkBackup || backup.agentId != agentId { return }
-    retrying = true
-    run {
-      defer { self.retrying = false }
-      try await self.host.client.retry(
-        self.id, switchingTo: agentId, options: backup?.options ?? [:], provider: provider)
-    }
+    retry(switchingTo: agentId, options: backup?.options ?? [:], official: backup != nil)
   }
 
   /// Picks up a turn the agent's exit cut short: "Continue" through the queue, as the desktop's

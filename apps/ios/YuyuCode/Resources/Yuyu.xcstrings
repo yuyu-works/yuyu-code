@@ -4229,6 +4229,23 @@
         }
       }
     },
+    "Wait for the limit to reset, or view usage across your accounts.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wait for the limit to reset, or view usage across your accounts."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可等待限额重置，或打开用量查看各账号额度。"
+          }
+        }
+      }
+    },
     "This session's worktree and its branch were removed. Retry runs the request again in a new worktree.": {
       "extractionState": "manual",
       "localizations": {

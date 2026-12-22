@@ -62,7 +62,7 @@ struct ModelMenu: View {
   var canPickAgent: ((AgentStatus) -> Bool)?
   var agentTitle: LocalizedStringKey = "Switch agent"
   var agentNote: LocalizedStringKey?
-  var agentNoteText: Text? = nil
+  var agentNoteText: Text?
   /// Opens on the agents, with nothing before them to go back to.
   var startsOnAgents = false
   var choose: ((String, [String: ConfigValue]) -> Void)?

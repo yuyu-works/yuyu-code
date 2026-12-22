@@ -90,10 +90,8 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
   public var folder: String { worktree?.path ?? projectPath }
 
   public func canSwitchAgent(after noticeId: String) -> Bool {
-    origin == .user && archivedAt == nil && worktree?.isUnreadable != true
-      && (status == .ready || status == .closed)
-      && lastTurn?.reason == .failed && lastTurn?.rateLimited != true
-      && lastTurn?.switchAgentNoticeId == noticeId
+    origin == .user && archivedAt == nil && (status == .ready || status == .closed)
+      && lastTurn?.reason == .failed && lastTurn?.switchAgentNoticeId == noticeId
   }
 
   /// True for a Bot coordinator main session (`bot_main`).
@@ -170,8 +168,6 @@ public struct LastTurn: Codable, Hashable, Sendable {
   public var exitCode: Int?
   /// The error's first line, for `failed` and `limit`.
   public var error: String?
-  /// True when a short-term rate limit (429/RPM/TPM) caused a failed turn rather than plan quota exhaustion.
-  public var rateLimited: Bool?
   public var switchAgentNoticeId: String?
   public var limit: Limit?
 }
@@ -473,7 +469,7 @@ public struct PlanLimit: Codable, Hashable, Sendable {
   /// The models a group window counts, by the names the agent reports; nil for whole-plan windows
   /// or older hosts that do not send it.
   public var models: [String]?
-  /// True when the account has extra-usage / overage enabled so hitting 100% does not block turns.
+  /// The account goes on with extra usage once the window is used up, so it holds nothing back.
   public var extraUsage: Bool?
 
   public init(

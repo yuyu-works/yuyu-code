@@ -228,9 +228,6 @@ struct ComposerArea: View {
     .onChange(of: model.choosingAgent) { _, asked in
       if asked { openModelMenu() }
     }
-    .onChange(of: model.choosingAgentForRetry) { _, asked in
-      if asked { openModelMenu() }
-    }
     .onReceive(NotificationCenter.default.publisher(for: .kettuAddFiles)) { _ in
       guard isActiveScreen, connected, model.attachments.canAttach else { return }
       choosingFiles = true
@@ -529,13 +526,7 @@ struct ComposerArea: View {
       }
     }
     .overlay(alignment: .bottom) { cardLayer }
-    .sheet(
-      isPresented: $modelSheetOpen,
-      onDismiss: {
-        model.choosingAgent = false
-        model.choosingAgentForRetry = false
-      }
-    ) {
+    .sheet(isPresented: $modelSheetOpen, onDismiss: { model.choosingAgent = false }) {
       ComposerModelMenu(
         model: model,
         agentId: agentId,
@@ -546,8 +537,7 @@ struct ComposerArea: View {
         hasTurns: switchingOtherAgent ? false : model.hasTurns,
         providers: model.host.providers,
         agentProviders: model.host.agentProviders,
-        startsOnAgents: model.choosingAgent || model.choosingAgentForRetry,
-        retryingFailure: model.choosingAgentForRetry,
+        startsOnAgents: model.choosingAgent,
         maxHeight: 640,
         slide: slide,
         sheetMode: true,
@@ -556,7 +546,6 @@ struct ComposerArea: View {
         close: {
           modelSheetOpen = false
           model.choosingAgent = false
-          model.choosingAgentForRetry = false
         }
       )
       .equatable()
@@ -1148,7 +1137,6 @@ struct ComposerArea: View {
 
   private func closeCard() {
     model.choosingAgent = false
-    model.choosingAgentForRetry = false
     modelSheetOpen = false
     withAnimation(cardAnimation(opening: false)) { card = nil }
   }
@@ -1462,7 +1450,6 @@ private struct ComposerModelMenu: View, Equatable {
   let providers: [HostModelProvider]
   let agentProviders: [String: AgentProvidersConfig]
   let startsOnAgents: Bool
-  let retryingFailure: Bool
   let maxHeight: CGFloat
   let slide: ModelSlide
   var sheetMode = false
@@ -1475,8 +1462,7 @@ private struct ComposerModelMenu: View, Equatable {
       && lhs.running == rhs.running && lhs.activeProvider == rhs.activeProvider
       && lhs.baseProvider == rhs.baseProvider && lhs.hasTurns == rhs.hasTurns
       && lhs.providers == rhs.providers && lhs.agentProviders == rhs.agentProviders
-      && lhs.startsOnAgents == rhs.startsOnAgents && lhs.retryingFailure == rhs.retryingFailure
-      && lhs.maxHeight == rhs.maxHeight
+      && lhs.startsOnAgents == rhs.startsOnAgents && lhs.maxHeight == rhs.maxHeight
       && lhs.slide === rhs.slide && lhs.sheetMode == rhs.sheetMode
   }
 
@@ -1491,19 +1477,9 @@ private struct ComposerModelMenu: View, Equatable {
       baseProvider: baseProvider,
       hasTurns: hasTurns,
       onPickProvider: pickProvider,
-      canPickAgent: retryingFailure ? { model.botWorkProvider(for: $0) != nil } : nil,
-      agentNote: retryingFailure ? nil : "Takes over from your next message",
-      agentNoteText: retryingFailure ? Text("Retries the failed turn immediately", tableName: "Yuyu") : nil,
+      agentNote: "Takes over from your next message",
       startsOnAgents: startsOnAgents,
-      choose: { agent, values in
-        if retryingFailure {
-          if agent != agentId {
-            model.retrySwitching(to: agent, options: values)
-          }
-        } else {
-          model.switchTo(agent, options: values)
-        }
-      },
+      choose: { agent, values in model.switchTo(agent, options: values) },
       close: close,
       maxHeight: maxHeight,
       slide: slide,
