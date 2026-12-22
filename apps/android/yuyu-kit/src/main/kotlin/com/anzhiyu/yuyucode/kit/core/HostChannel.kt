@@ -49,13 +49,20 @@ class HostRpcException(
     val dataLaneAttempts: DataLaneAttempts? = null,
     /** What fills in the text of the [reason], carried in `error.data.params`. */
     val params: JsonObject? = null,
+    /** Why the Marketplace refused, where the host passes that on, carried in `error.data.code`. */
+    val marketCode: String? = null,
 ) : Exception(message) {
     /** What the host wrote, for code that looks for something in it. */
     val hostMessage: String = message
 
-    /** In the app's language where the [reason] names a text this version has, else as the host wrote it. */
+    /**
+     * In the app's language where the [reason] or the [marketCode] names a text this version has,
+     * else as the host wrote it.
+     */
     override val message: String
-        get() = HostMessage.worded(hostMessage, reason, params) ?: hostMessage
+        get() = HostMessage.worded(null, reason, params)
+            ?: HostMessage.worded(null, marketCode?.let { "market.code.$it" })
+            ?: hostMessage
 
     val officialRelayRestricted: Boolean =
         officialRelayRestricted ||
@@ -117,6 +124,7 @@ class HostRpcException(
                 p2pReason = p2pReason,
                 retryAfterMs = retryAfterMs,
                 params = data.obj("params"),
+                marketCode = data.str("code"),
             )
         }
     }
