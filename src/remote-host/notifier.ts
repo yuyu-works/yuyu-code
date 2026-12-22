@@ -18,6 +18,7 @@ import {
   type NotificationChoices,
   type PushActions,
   type PushEvent,
+  type PushPrimaryDeliverable,
 } from '@shared/remote/push'
 
 /** Multi-state semantic payload sent to mobile Live Activities and Lock Screen banners. */
@@ -92,12 +93,17 @@ export interface Attention extends NotificationTemplates {
   agentId?: string
   /** Number of modified files on turn completion for mobile subtitles. */
   changedFiles?: number
+  /** Aggregated Personal Agent / Bot metadata carried on `turn-ended` pushes. */
+  botId?: string
+  botName?: string
+  deliverableCount?: number
+  primaryDeliverable?: PushPrimaryDeliverable
   /** Plan limit alert severity and deduplication key. */
   limitLevel?: 'warning' | 'reached' | 'reset'
   limitKey?: string
   title: string
   body: string
-  /** The request that waits, which the waiting list names until it is answered or withdrawn. */
+  /** Waiting permission request ID, or Bot work request ID on `turn-ended` pushes. */
   requestId?: string
   /** The one-time answers a notification may offer, when the request fits in one. */
   actions?: PushActions
@@ -300,6 +306,15 @@ function pushEvent(attention: Attention): PushEvent {
         sessionId: attention.sessionId!,
         ...(attention.agentId ? { agentId: attention.agentId } : {}),
         ...(attention.changedFiles ? { changedFiles: attention.changedFiles } : {}),
+        ...(attention.botId ? { botId: attention.botId } : {}),
+        ...(attention.botName ? { botName: attention.botName } : {}),
+        ...(attention.requestId ? { requestId: attention.requestId } : {}),
+        ...(attention.deliverableCount !== undefined
+          ? { deliverableCount: attention.deliverableCount }
+          : {}),
+        ...(attention.primaryDeliverable
+          ? { primaryDeliverable: attention.primaryDeliverable }
+          : {}),
       }
     case 'error':
       return {
