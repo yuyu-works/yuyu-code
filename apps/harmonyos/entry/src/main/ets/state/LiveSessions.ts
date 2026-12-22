@@ -11,7 +11,7 @@ import type {
   CloudflareConnectionResult, ComputerAppChoice, ComputerUseStatus, ConfigChoice,
   ContentRefItem, ControlAskAnswer, DelegatedDaemon, DeviceAccessChoice, DeviceActivityEntry, DeviceReport,
   DiagnosticsStopRecordingResult, DiffFile, DiffLine, DiscoveryAnswerResult,
-  DiscoveryRequestEvent, ElicitationFormValue, FromBotInfo, GenUiStateMap, GitHubStarState,
+  DiscoveryRequestEvent, ElicitationFormValue, ExtensionChangeDecision, FromBotInfo, GenUiStateMap, GitHubStarState,
   GitPanelChanges, GitPanelStatus, HarnessUninstallPlan, HostDetails, HostDiagnosticsStatus, HostEnvironmentInfo,
   HostInboxStatus, HostLoad, HostNotificationsPatch, HostNotificationsState, HostPairingLinkState, HostRemoteOverview,
   HostSettings, HostSettingsPatch, HostUpdateStatus, IdleReleaseState, ImageBlobRef, ImportableSession,
@@ -25,7 +25,7 @@ import type {
   QuestionAnswer, QuestionChoice, QuestionPrompt, QuestionResult, QueuedMessage, RelayRegionSample, RelayRoutingMode, ReportContext,
   ReportExtra, ReportRange, RichAgentStatus, Routine,
   RoutineChangeDecision, RoutineDraft, RoutineRun, RoutineRunPage, RoutineUpdatePatch, RunningWork,
-  SessionBrowserTab, SessionCommand, SessionConfig, SessionCost, SessionOrigin, SessionOutputs, SessionPromptCache,
+  SessionBrowserTab, SessionCommand, SessionConfig, SessionCost, SessionCostAmount, SessionOrigin, SessionOutputs, SessionPromptCache,
   SessionProviderSwitchResult, SessionProviderView, SessionPullRequest,
   SessionRewound, SessionSort, SessionSortGroup, SessionStatus, SessionSummary, SessionTaskRef, SessionThread,
   SessionTokenTotals, SessionUsage, SessionViewer, SessionWorktree, SettingsChangeDecision, SharingStatus, SideChatAgent,
@@ -41,7 +41,7 @@ import {
   buildAgentInboxLaterParams, buildAgentInboxListParams, buildAgentInboxMarkReadParams,
   botRoutineTitle, buildMoveQueuedParams,
   DEFAULT_WORKTREE_BRANCH_TEMPLATE, encodeProjectIcon, MOVE_QUEUED_METHOD, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
-  parseAgentInboxItemResult, parseAgentInboxListResult, parseMoveQueuedResult, parsePermissionRisk, parseProjectIcon,
+  parseAgentInboxItemResult, parseAgentInboxListResult, parseExtensionChangeEntry, parseMoveQueuedResult, parsePermissionRisk, parseProjectIcon,
   parseSessionBrowserTabs, parseSessionComputerUseState, parseSshBuiltInTool, registerDecisionEntry, registerKettuEvent, registerSessionContinuesAt,
   registerSessionSwarm, registerStepCheckData, registerSwarmReceiptEntry, registerUnknownEntryKind,
   sanitizeOutlineEntries, sessionSwarmOf, stepCheckKindOfTitle, unknownEntryMarker,
@@ -746,7 +746,7 @@ function mapTokenTotals(value: unknown): SessionTokenTotals | undefined {
   return totals;
 }
 
-function mapSessionUsage(value: unknown): SessionUsage | undefined {
+export function mapSessionUsage(value: unknown): SessionUsage | undefined {
   const raw = optionalObject(value);
   if (raw === undefined) return undefined;
   const used = Math.max(0, Math.round(number(raw.used)));
@@ -756,8 +756,27 @@ function mapSessionUsage(value: unknown): SessionUsage | undefined {
   let cost: SessionCost | undefined;
   if (rawCost !== undefined) {
     const amount = optionalNumber(rawCost.amount);
-    const currency = text(rawCost.currency);
-    if (amount !== undefined && currency.length > 0) cost = { amount, currency };
+    const currency = text(rawCost.currency).trim();
+    if (amount !== undefined && amount >= 0 && currency.length > 0) {
+      const parsedCost: SessionCost = { amount, currency };
+      if (Array.isArray(rawCost.others)) {
+        const others: SessionCostAmount[] = [];
+        for (let i = 0; i < rawCost.others.length; i++) {
+          const item = optionalObject(rawCost.others[i]);
+          if (item === undefined) continue;
+          const otherAmount = optionalNumber(item.amount);
+          const otherCurrency = text(item.currency).trim();
+          if (otherAmount !== undefined && otherAmount >= 0 && otherCurrency.length > 0) {
+            others.push({ currency: otherCurrency, amount: otherAmount });
+          }
+        }
+        if (others.length > 0) parsedCost.others = others;
+      }
+      if (rawCost.custom === true) {
+        parsedCost.custom = true;
+      }
+      cost = parsedCost;
+    }
   }
   const tokens = mapTokenTotals(raw.tokens);
   const cache = mapPromptCache(raw.cache);
@@ -2043,6 +2062,10 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
   if (raw.kind === 'project_hooks') {
     const projectHooks = parseProjectHooksEntry(raw);
     if (projectHooks !== undefined) return { id, kind: 'project_hooks', createdAt, projectHooks };
+  }
+  if (raw.kind === 'extension_change') {
+    const extensionChange = parseExtensionChangeEntry(raw);
+    if (extensionChange !== undefined) return { id, kind: 'extension_change', createdAt, extensionChange };
   }
   if (raw.kind === 'mcp_change') {
     const mcpChange = parseMcpChangeEntry(raw);
@@ -3595,6 +3618,10 @@ export class LiveSessions {
 
   answerProjectHooks(sessionId: string, entryId: string, decision: ProjectHooksChoice): LiveSessionRequest {
     return this.request('sessions.answerProjectHooks', { sessionId: identifier(sessionId), entryId: identifier(entryId), decision });
+  }
+
+  answerExtensionChange(sessionId: string, entryId: string, decision: ExtensionChangeDecision): LiveSessionRequest {
+    return this.request('market.answerExtensionChange', { sessionId: identifier(sessionId), entryId: identifier(entryId), decision });
   }
 
   answerMcpChange(sessionId: string, entryId: string, decision: McpChangeDecision): LiveSessionRequest {

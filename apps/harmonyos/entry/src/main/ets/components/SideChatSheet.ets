@@ -13,6 +13,9 @@ import { agentMarkMedia } from './AgentMark';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 import { MarkdownText } from './MarkdownText';
+import { showAppToast } from './ToastOverlay';
+import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
+import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 
 @Component
 export struct SideChatSheet {
@@ -27,11 +30,16 @@ export struct SideChatSheet {
   @State private choseAgent: boolean = false;
   @State private cleared: boolean = false;
   @State private copiedId: string = '';
+  @State private pendingRev: number = 0;
   private scroller: Scroller = new Scroller();
   private clearTimer: number = -1;
   private copyTimer: number = -1;
+  private pending: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingRev++;
+  });
   onClose: () => void = () => {};
   onQuoteToComposer: (text: string) => void = () => {};
+  onOpenArtifactLink?: (rawUrl: string) => void;
 
   aboutToAppear(): void {
     void this.loadSideAgents();
@@ -40,6 +48,19 @@ export struct SideChatSheet {
   aboutToDisappear(): void {
     clearTimeout(this.clearTimer);
     clearTimeout(this.copyTimer);
+    this.pending.dispose();
+  }
+
+  private isActionPending(key: string): boolean {
+    const _rev = this.pendingRev;
+    void _rev;
+    return this.pending.isPending(key);
+  }
+
+  private isActionSpinning(key: string): boolean {
+    const _rev = this.pendingRev;
+    void _rev;
+    return this.pending.isShowingSpinner(key);
   }
 
   private async loadSideAgents(): Promise<void> {
@@ -88,30 +109,84 @@ export struct SideChatSheet {
       (c?.answerAgent === undefined || c.answerAgent.length === 0);
   }
 
-  private async sendQuestion(): Promise<void> {
+  private sendQuestion(): void {
     const question = this.draft.trim();
-    if (question.length === 0 || this.isAnswering()) return;
+    if (question.length === 0 || this.isAnswering() || this.isActionPending('ask')) return;
     const agentArg = this.isOtherRoute() ? (this.pickedAgentId || this.chat()?.answerAgent) : undefined;
+    const prevDraft = this.draft;
     this.draft = '';
     this.cleared = false;
-    await this.store.sideAsk(this.sessionId, question, undefined, agentArg);
-    setTimeout((): void => this.scroller.scrollEdge(Edge.Bottom), 60);
+    void this.pending.run(
+      'ask',
+      async (): Promise<void> => {
+        const ok = await this.store.sideAsk(this.sessionId, question, undefined, agentArg);
+        if (!ok) throw new Error('action_failed');
+        setTimeout((): void => this.scroller.scrollEdge(Edge.Bottom), 60);
+      },
+      {
+        onError: (err: Error, timedOut: boolean): void => {
+          if (this.draft.trim().length === 0) {
+            this.draft = prevDraft;
+          }
+          showAppToast(pendingErrorMessage(err, timedOut, this.strings.language), '', undefined, 'alert', 3.0);
+        },
+      },
+    );
   }
 
-  private async handleClear(): Promise<void> {
-    if (this.isAnswering()) return;
-    const ok = await this.store.sideClear(this.sessionId, false);
-    if (ok) {
-      this.cleared = true;
-      clearTimeout(this.clearTimer);
-      this.clearTimer = setTimeout((): void => { this.cleared = false; }, 6000);
-    }
+  private handleStopSide(): void {
+    if (this.isActionPending('stop')) return;
+    void this.pending.run(
+      'stop',
+      async (): Promise<void> => {
+        const ok = await this.store.sideStop(this.sessionId);
+        if (!ok) throw new Error('action_failed');
+      },
+      {
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.strings.language), '', undefined, 'alert', 3.0);
+        },
+      },
+    );
   }
 
-  private async handleUndoClear(): Promise<void> {
+  private handleClear(): void {
+    if (this.isAnswering() || this.isActionPending('clear')) return;
+    void this.pending.run(
+      'clear',
+      async (): Promise<void> => {
+        const ok = await this.store.sideClear(this.sessionId, false);
+        if (!ok) throw new Error('action_failed');
+        this.cleared = true;
+        clearTimeout(this.clearTimer);
+        this.clearTimer = setTimeout((): void => { this.cleared = false; }, 6000);
+      },
+      {
+        groupKey: 'clear',
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.strings.language), '', undefined, 'alert', 3.0);
+        },
+      },
+    );
+  }
+
+  private handleUndoClear(): void {
+    if (this.isActionPending('undoClear')) return;
     clearTimeout(this.clearTimer);
-    this.cleared = false;
-    await this.store.sideClear(this.sessionId, true);
+    void this.pending.run(
+      'undoClear',
+      async (): Promise<void> => {
+        const ok = await this.store.sideClear(this.sessionId, true);
+        if (!ok) throw new Error('action_failed');
+        this.cleared = false;
+      },
+      {
+        groupKey: 'clear',
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.strings.language), '', undefined, 'alert', 3.0);
+        },
+      },
+    );
   }
 
   private copyAnswer(entry: SideChatEntry): void {
@@ -144,25 +219,41 @@ export struct SideChatSheet {
         .layoutWeight(1);
 
         if (this.cleared) {
-          Button(sessionStrings(this.strings.language).sideChatUndo)
-            .height(30)
-            .fontSize(scaledFont(13, this.store.textSizeIndex))
-            .fontColor(this.palette.ink)
-            .backgroundColor(this.palette.subtle)
-            .borderRadius(15)
-            .padding({ left: 12, right: 12 })
-            .onClick((): void => { void this.handleUndoClear(); });
+          Button() {
+            Row({ space: 5 }) {
+              if (this.isActionSpinning('undoClear')) {
+                TurnDots({ phase: 'chase', color: this.palette.ink, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+              }
+              Text(sessionStrings(this.strings.language).sideChatUndo)
+                .fontSize(scaledFont(13, this.store.textSizeIndex))
+                .fontColor(this.palette.ink);
+            }
+          }
+          .height(30)
+          .backgroundColor(this.palette.subtle)
+          .borderRadius(15)
+          .padding({ left: 12, right: 12 })
+          .enabled(!this.isActionPending('undoClear'))
+          .opacity(this.isActionPending('undoClear') && !this.isActionSpinning('undoClear') ? 0.55 : 1)
+          .onClick((): void => this.handleUndoClear());
         } else if (this.entries().length > 0) {
-          Button(sessionStrings(this.strings.language).sideChatClear)
-            .height(30)
-            .fontSize(scaledFont(13, this.store.textSizeIndex))
-            .fontColor(this.palette.ink2)
-            .backgroundColor(this.palette.subtle)
-            .borderRadius(15)
-            .padding({ left: 12, right: 12 })
-            .enabled(!this.isAnswering())
-            .opacity(this.isAnswering() ? 0.45 : 1)
-            .onClick((): void => { void this.handleClear(); });
+          Button() {
+            Row({ space: 5 }) {
+              if (this.isActionSpinning('clear')) {
+                TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+              }
+              Text(sessionStrings(this.strings.language).sideChatClear)
+                .fontSize(scaledFont(13, this.store.textSizeIndex))
+                .fontColor(this.palette.ink2);
+            }
+          }
+          .height(30)
+          .backgroundColor(this.palette.subtle)
+          .borderRadius(15)
+          .padding({ left: 12, right: 12 })
+          .enabled(!this.isAnswering() && !this.isActionPending('clear'))
+          .opacity(this.isAnswering() || (this.isActionPending('clear') && !this.isActionSpinning('clear')) ? 0.45 : 1)
+          .onClick((): void => this.handleClear());
         }
 
         Row() {
@@ -221,24 +312,33 @@ export struct SideChatSheet {
 
           if (this.isAnswering()) {
             Row() {
-              YuyuIcon({ icon: 'stop', iconSize: 16, tint: this.palette.onFill });
+              if (this.isActionSpinning('stop')) {
+                TurnDots({ phase: 'chase', color: this.palette.onFill, dotGridSize: 14, reduceMotion: this.store.reduceMotion });
+              } else {
+                YuyuIcon({ icon: 'stop', iconSize: 16, tint: this.palette.onFill });
+              }
             }
             .width(32)
             .height(32)
             .justifyContent(FlexAlign.Center)
             .borderRadius(16)
             .backgroundColor(this.palette.inkFill)
-            .onClick((): void => { void this.store.sideStop(this.sessionId); });
+            .opacity(this.isActionPending('stop') && !this.isActionSpinning('stop') ? 0.6 : 1)
+            .onClick((): void => this.handleStopSide());
           } else {
             Row() {
-              YuyuIcon({ icon: 'send-up', iconSize: 16, tint: this.draft.trim().length > 0 ? this.palette.onFill : this.palette.faint });
+              if (this.isActionSpinning('ask')) {
+                TurnDots({ phase: 'chase', color: this.palette.onFill, dotGridSize: 14, reduceMotion: this.store.reduceMotion });
+              } else {
+                YuyuIcon({ icon: 'send-up', iconSize: 16, tint: this.draft.trim().length > 0 ? this.palette.onFill : this.palette.faint });
+              }
             }
             .width(32)
             .height(32)
             .justifyContent(FlexAlign.Center)
             .borderRadius(16)
-            .backgroundColor(this.draft.trim().length > 0 ? this.palette.inkFill : this.palette.selected)
-            .onClick((): void => { void this.sendQuestion(); });
+            .backgroundColor(this.draft.trim().length > 0 || this.isActionPending('ask') ? this.palette.inkFill : this.palette.selected)
+            .onClick((): void => this.sendQuestion());
           }
         }
         .width('100%')
@@ -391,6 +491,7 @@ export struct SideChatSheet {
           palette: this.palette,
           language: this.strings.language,
           textSizeIndex: this.store.textSizeIndex,
+          onOpenArtifactLink: this.onOpenArtifactLink,
         });
       }
 

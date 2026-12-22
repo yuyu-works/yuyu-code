@@ -82,11 +82,19 @@ import {
 } from '@shared/agents'
 import type { RuntimeAnswer } from '@shared/artifact-capabilities'
 import { ARTIFACT_ENTRY, artifactFileType, DISK_FILE_BYTES } from '@shared/artifact-files'
-import { type ArtifactImportResult, NO_SESSION } from '@shared/artifacts'
+import {
+  type ArtifactContent,
+  type ArtifactImportResult,
+  NO_SESSION,
+  type VersionSummary,
+} from '@shared/artifacts'
 import type { AttachmentGrant } from '@shared/attachments'
 import {
   BOT_EXPORT_MAX_BYTES,
   BOT_MOVE_MAX_BYTES,
+  DEFAULT_BOT_GLOBAL_SETTINGS,
+  botPersonalBotId,
+  botRoutingMode,
   lastTurnError,
   parseBotAccountContext,
   type BotRemoteAnswer,
@@ -2712,7 +2720,18 @@ export class AgentHost {
           }),
         agentOf: (sessionId) => this.sessions.sessionAgent(sessionId),
       },
-      wrote: (sessionId, write) => this.sessions.artifactWritten(sessionId, write),
+      wrote: (sessionId, write) => {
+        this.sessions.artifactWritten(sessionId, write)
+        void this.bots?.recordWorkArtifact(sessionId, write).catch((error: unknown) => {
+          log(
+            'warn',
+            `Could not attach artifact ${write.artifactId} to Bot deliverables: ${(error as Error).message}`,
+          )
+        })
+      },
+      resolveDeliverableArtifact: (sessionId, artifactId) =>
+        this.bots?.resolveDeliverableArtifact(sessionId, artifactId) ?? null,
+      readRemoteArtifact: (params) => this.bots.proxyRemoteArtifact(params),
       browserCall: (request, caller) => this.browserCall(request, caller),
       browserAccess: {
         fullAccess: (sessionId) =>
@@ -4323,6 +4342,46 @@ export class AgentHost {
         this.memory.botEnabled && !this.artifactService.isMemoryGroupDisabled()
           ? this.memory.botIndex(botId)
           : Promise.resolve(''),
+      readArtifactMeta: async (artifactId) => {
+        const found = await this.artifacts.read(artifactId).catch(() => null)
+        if (!found) return null
+        const typeName = found.type?.name
+        const isCanvas =
+          !found.files.some((file) => file.path === ARTIFACT_ENTRY) &&
+          found.files.some((file) => file.path === CANVAS_FILE)
+        const artifactType =
+          typeName === 'document' || typeName === 'sheet' || typeName === 'slides'
+            ? typeName
+            : isCanvas
+              ? 'canvas'
+              : 'page'
+        return {
+          title: found.artifact.title,
+          version: found.version.version,
+          artifactType,
+          projectPath: found.artifact.project,
+        }
+      },
+      saveBotMemory: async (botId, draft) => {
+        if (!this.memory.botEnabled || this.artifactService.isMemoryGroupDisabled()) return null
+        const saved = await this.memory.save({ layer: 'bot', botId }, null, draft, {
+          agentId: null,
+          sessionId: null,
+        })
+        this.broadcast({ type: 'memory.changed' })
+        return saved.entry.id
+      },
+      updateBotGlobalSettings: async (patch) => {
+        const snapshot = await this.settingsCall({ kind: 'change', patch: { bots: patch } })
+        this.settings = {
+          ...this.settings,
+          bots: {
+            ...(this.settings.bots ?? DEFAULT_BOT_GLOBAL_SETTINGS),
+            ...snapshot.file.bots,
+            ...patch,
+          },
+        }
+      },
       globalMemoryEnabled: () => this.memory.enabled,
       fetchProject: async (projectPath) => {
         await this.git?.fetch(projectPath)
@@ -5623,6 +5682,16 @@ export class AgentHost {
     }
     if (this.localHostName() !== previousHostName) {
       this.bots.hostNameChanged()
+    }
+    if (
+      botPersonalBotId(previous.bots) !== botPersonalBotId(next.bots) ||
+      botRoutingMode(previous.bots) !== botRoutingMode(next.bots)
+    ) {
+      this.broadcast({
+        type: 'bot.personalChanged',
+        personalBotId: botPersonalBotId(next.bots),
+        routingMode: botRoutingMode(next.bots),
+      })
     }
     if (setLocale(next.locale)) {
       this.broadcast({ type: 'environment.changed', info: this.env.info() })
@@ -11075,6 +11144,8 @@ export class AgentHost {
         return { fileName, bytes: toArrayBuffer(bytes) }
       },
       'bots.setPaused': ({ botId, paused }) => this.bots.setPaused(botId, paused),
+      'bots.setPersonal': (params) => this.bots.setPersonal(params),
+      'bots.reassign': (params) => this.bots.reassign(params),
       'bots.sendMain': (params, { portId, device }) =>
         this.bots.sendMain(params, { portId, device: fromDevice(device) }),
       'bots.resetMain': ({ botId }) => this.bots.resetMain(botId),
@@ -11760,7 +11831,16 @@ export class AgentHost {
         }))
       },
       'artifacts.hidden': () => artifacts.hiddenIds(),
-      'artifacts.read': async ({ id, version }) => {
+      'artifacts.read': async ({ id, version, hostId, sessionId }) => {
+        if (hostId) {
+          return (await this.bots.proxyRemoteArtifact({
+            hostId,
+            op: 'read',
+            id,
+            ...(version !== undefined ? { version } : {}),
+            ...(sessionId !== undefined ? { sessionId } : {}),
+          })) as ArtifactContent
+        }
         const [read, strict] = await Promise.all([
           artifacts.read(id, version === undefined ? {} : { version }),
           artifacts.isStrict(id),
@@ -11785,7 +11865,23 @@ export class AgentHost {
           })),
         }
       },
-      'artifacts.file': async ({ id, version, path }) => {
+      'artifacts.file': async ({ id, version, path, hostId, sessionId }) => {
+        if (hostId) {
+          const proxied = (await this.bots.proxyRemoteArtifact({
+            hostId,
+            op: 'file',
+            id,
+            version,
+            path,
+            ...(sessionId !== undefined ? { sessionId } : {}),
+          })) as { type: string; bytes: ArrayBuffer | Uint8Array }
+          const bytes =
+            proxied.bytes instanceof ArrayBuffer ? proxied.bytes : toArrayBuffer(proxied.bytes)
+          if (bytes.byteLength > DISK_FILE_BYTES) {
+            throw new HostError('unavailable', 'Remote artifact file exceeds maximum allowed size.')
+          }
+          return { type: proxied.type, bytes }
+        }
         const found = await artifacts.read(id, { version })
         const file = found.files.find((f) => f.path === path)
         if (!file) throw new HostError('not_found', t('hostError.noArtifactFile', { path }))
@@ -11801,7 +11897,17 @@ export class AgentHost {
         }
         return artifacts.content(id, version)
       },
-      'artifacts.versions': async ({ id }) => (await artifacts.versions(id)).map(versionSummary),
+      'artifacts.versions': async ({ id, hostId, sessionId }) => {
+        if (hostId) {
+          return (await this.bots.proxyRemoteArtifact({
+            hostId,
+            op: 'versions',
+            id,
+            ...(sessionId !== undefined ? { sessionId } : {}),
+          })) as VersionSummary[]
+        }
+        return (await artifacts.versions(id)).map(versionSummary)
+      },
       'artifacts.changes': async ({ id, from, to }) => ({
         changes: await artifacts.changes(id, from, to),
       }),
@@ -11843,7 +11949,33 @@ export class AgentHost {
           this.diagnostics.log(level, message),
         ).catch(() => {})
       },
-      'artifacts.export': async ({ id, version, format, sheet, results }) => {
+      'artifacts.export': async ({ id, version, format, sheet, results, hostId, sessionId }) => {
+        if (hostId) {
+          const proxied = (await this.bots.proxyRemoteArtifact({
+            hostId,
+            op: 'export',
+            id,
+            version,
+            format,
+            ...(sheet !== undefined ? { sheet } : {}),
+            ...(results !== undefined ? { results } : {}),
+            ...(sessionId !== undefined ? { sessionId } : {}),
+          })) as { title: string; files: { path: string; bytes: ArrayBuffer | Uint8Array }[] }
+          return {
+            title: proxied.title,
+            files: proxied.files.map((file) => {
+              const bytes =
+                file.bytes instanceof ArrayBuffer ? file.bytes : toArrayBuffer(file.bytes)
+              if (bytes.byteLength > DISK_FILE_BYTES) {
+                throw new HostError(
+                  'unavailable',
+                  'Remote exported artifact file exceeds maximum allowed size.',
+                )
+              }
+              return { path: file.path, bytes }
+            }),
+          }
+        }
         const found = await artifacts.read(id, { version })
         try {
           const files = await exportVersion(artifacts, found, format, sheet, results)

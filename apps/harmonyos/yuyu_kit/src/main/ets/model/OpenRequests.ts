@@ -3,6 +3,8 @@
 
 import { KETTU_ALLOW_SESSION_OPTION_ID } from './DomainModels';
 import type { PermissionOption, PermissionRequest, PermissionRisk, ThreadEntry, ToolKind } from './DomainModels';
+import { extensionChangeWaits } from './ExtensionChangeModels';
+import { isBotWorkHostRestrictedRequest } from './BotWorkApproval';
 import { botDeliveryAwaitsAction, botWorkRequestWaits } from './BotModelsV2';
 import {
   decisionByEntryId,
@@ -78,6 +80,7 @@ export type OpenRequestKind =
   | 'surface'
   | 'device'
   | 'project_mcp'
+  | 'extension_change'
   | 'mcp_change'
   | 'bot_change'
   | 'bot_target_access'
@@ -395,6 +398,19 @@ export function openRequestFromEntry(entry: ThreadEntry): OpenRequest | undefine
       entry,
     };
   }
+  if (entry.kind === 'extension_change' && entry.extensionChange !== undefined &&
+    extensionChangeWaits(entry.extensionChange)) {
+    return {
+      id: entry.id,
+      kind: 'extension_change',
+      entryId: entry.id,
+      calm: false,
+      answeredInline: false,
+      expiresAt: entry.extensionChange.expiresAt > 0 ? entry.extensionChange.expiresAt : undefined,
+      closesOnExpire: true,
+      entry,
+    };
+  }
   if (entry.kind === 'mcp_change' && entry.mcpChange !== undefined && entry.mcpChange.outcome === undefined) {
     return {
       id: entry.id,
@@ -687,6 +703,26 @@ export function dockOpenRequests(
   suggestions: WorkflowSuggestionItem[] = [],
 ): OpenRequest[] {
   return waitingOpenRequests(entries, suggestions).filter((req: OpenRequest): boolean => !req.answeredInline);
+}
+
+/** Filters session dock requests, hiding locally dismissed extension approvals and restricted bot_work asks. */
+export function filterSessionDockRequests(
+  requests: ReadonlyArray<OpenRequest>,
+  dismissedExtensionIds: ReadonlyArray<string>,
+  restrictBotWork: boolean,
+): OpenRequest[] {
+  const out: OpenRequest[] = [];
+  for (let i = 0; i < requests.length; i++) {
+    const req = requests[i];
+    if (req.kind === 'extension_change' && dismissedExtensionIds.includes(req.entryId)) {
+      continue;
+    }
+    if (restrictBotWork && isBotWorkHostRestrictedRequest(req.kind)) {
+      continue;
+    }
+    out.push(req);
+  }
+  return out;
 }
 
 export function formatCountdown(expiresAt: number, now: number): string {

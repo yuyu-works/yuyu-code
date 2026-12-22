@@ -57,8 +57,11 @@ export interface RelayTokenOptions {
 const FEATURES_TIMEOUT_MS = 15_000
 
 /** What the main relay at `origin` offers, as its `GET /v1` says; rejects when it cannot say. */
-export async function readRelayFeatures(origin: string): Promise<string[]> {
-  const response = await fetch(`${origin}${relayInfoPath()}`, {
+export async function readRelayFeatures(
+  origin: string,
+  fetcher: typeof fetch = fetch,
+): Promise<string[]> {
+  const response = await fetcher(`${origin}${relayInfoPath()}`, {
     signal: AbortSignal.timeout(FEATURES_TIMEOUT_MS),
   })
   if (!response.ok) throw new Error(`it answered ${response.status}`)

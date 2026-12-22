@@ -3,9 +3,11 @@
 
 import {
   botGrantDisplayName,
+  containsArtifactLink,
   isBotRequestWorking,
   isBotSessionDetachEligible,
   isExternalBotSource,
+  parseMarkdown,
 } from '@yuyu/kit';
 import type {
   BotChangeDecision,
@@ -29,8 +31,12 @@ import { BotAvatarView } from './BotAvatarView';
 import { BotRequestStatusPill, BotSourceBadge } from './BotBadges';
 import { BotGrantLevelPill, BotSshLevelPill } from './BotV2Parts';
 import { YuyuIcon } from './YuyuIcon';
+import { showAppToast } from './ToastOverlay';
+import { MarkdownText } from './MarkdownText';
 import { TurnDots } from './TurnDots';
 import { RequestWaitingFooter } from './RequestCardParts';
+import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
+import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 
 @Component
 export struct BotDispatchCard {
@@ -40,10 +46,30 @@ export struct BotDispatchCard {
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
-  @State busyAction: string = '';
+  @State private pendingTick: number = 0;
   @State detachedLocally: boolean = false;
   @State actionError: string = '';
+  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingTick++;
+  });
   onOpenSession: (fullSessionId: string) => void = () => {};
+  onOpenArtifactLink?: (rawUrl: string) => void;
+
+  aboutToDisappear(): void {
+    this.pendingActions.dispose();
+  }
+
+  private isBusy(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending('dispatch');
+  }
+
+  private isSpinning(action: string): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isShowingSpinner(`disp:${action}`);
+  }
 
   private liveRequest(): BotRequest | undefined {
     return this.store.botRequests.find((r: BotRequest): boolean =>
@@ -195,48 +221,66 @@ export struct BotDispatchCard {
   }
 
   private async performDetach(sid: string): Promise<void> {
-    this.busyAction = 'detach';
     this.actionError = '';
-    try {
-      const ok = await this.store.detachBotSession(this.hostId, sid);
-      if (ok) {
-        this.detachedLocally = true;
-        this.getUIContext().getPromptAction().showToast({ message: botStrings(this.lang).movedToRegularSessions });
-      } else {
-        this.actionError = botStrings(this.lang).sessionNoLongerManaged;
-      }
-    } catch (error) {
-      this.actionError = (error as Error).message;
-    } finally {
-      this.busyAction = '';
-    }
+    await this.pendingActions.run(
+      'disp:detach',
+      async (): Promise<void> => {
+        const ok = await this.store.detachBotSession(this.hostId, sid);
+        if (ok) {
+          this.detachedLocally = true;
+          this.getUIContext().getPromptAction().showToast({ message: botStrings(this.lang).movedToRegularSessions });
+        } else {
+          this.actionError = botStrings(this.lang).sessionNoLongerManaged;
+        }
+      },
+      {
+        groupKey: 'dispatch',
+        onError: (err: Error, timedOut: boolean): void => {
+          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          this.actionError = msg;
+          showAppToast(msg, '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   private async performRetry(): Promise<void> {
-    this.busyAction = 'retry';
     this.actionError = '';
-    try {
-      const updated = await this.store.retryBotRequest(this.hostId, this.entry.requestId);
-      if (updated.status === 'failed' && updated.error !== undefined && updated.error.length > 0) {
-        this.actionError = updated.error;
-      }
-    } catch (error) {
-      this.actionError = (error as Error).message;
-    } finally {
-      this.busyAction = '';
-    }
+    await this.pendingActions.run(
+      'disp:retry',
+      async (): Promise<void> => {
+        const updated = await this.store.retryBotRequest(this.hostId, this.entry.requestId);
+        if (updated.status === 'failed' && updated.error !== undefined && updated.error.length > 0) {
+          this.actionError = updated.error;
+        }
+      },
+      {
+        groupKey: 'dispatch',
+        onError: (err: Error, timedOut: boolean): void => {
+          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          this.actionError = msg;
+          showAppToast(msg, '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   private async performCancel(): Promise<void> {
-    this.busyAction = 'cancel';
     this.actionError = '';
-    try {
-      await this.store.cancelBotRequest(this.hostId, this.entry.requestId);
-    } catch (error) {
-      this.actionError = (error as Error).message;
-    } finally {
-      this.busyAction = '';
-    }
+    await this.pendingActions.run(
+      'disp:cancel',
+      async (): Promise<void> => {
+        await this.store.cancelBotRequest(this.hostId, this.entry.requestId);
+      },
+      {
+        groupKey: 'dispatch',
+        onError: (err: Error, timedOut: boolean): void => {
+          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          this.actionError = msg;
+          showAppToast(msg, '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   @Builder
@@ -248,7 +292,7 @@ export struct BotDispatchCard {
       }
       if (this.canDetach()) {
         MenuItem({ content: botStrings(this.lang).moveToRegularSession })
-          .enabled(this.store.isHostConnected(this.hostId) && this.busyAction.length === 0)
+          .enabled(this.store.isHostConnected(this.hostId) && !this.isBusy())
           .onClick((): void => this.confirmDetach());
       }
       if (this.canRetry()) {
@@ -257,12 +301,12 @@ export struct BotDispatchCard {
             ? botStrings(this.lang).dispatchNow
             : botStrings(this.lang).retry,
         })
-          .enabled(this.store.isHostConnected(this.hostId) && this.busyAction.length === 0)
+          .enabled(this.store.isHostConnected(this.hostId) && !this.isBusy())
           .onClick((): void => { void this.performRetry(); });
       }
       if (isBotRequestWorking(this.status()) || this.status() === 'waiting_host') {
         MenuItem({ content: botStrings(this.lang).cancelRequest })
-          .enabled(this.store.isHostConnected(this.hostId) && this.busyAction.length === 0)
+          .enabled(this.store.isHostConnected(this.hostId) && !this.isBusy())
           .onClick((): void => { void this.performCancel(); });
       }
     }
@@ -346,12 +390,23 @@ export struct BotDispatchCard {
       }
 
       if (this.summaryText().length > 0 && this.status() !== 'waiting_host' && this.summaryText() !== this.errorText()) {
-        Text(this.summaryText())
-          .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-          .fontColor(this.palette.ink2)
-          .maxLines(2)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .width('100%');
+        if (containsArtifactLink(this.summaryText())) {
+          MarkdownText({
+            blocks: parseMarkdown(this.summaryText()),
+            palette: this.palette,
+            language: this.lang,
+            textSizeIndex: this.store.textSizeIndex,
+            isDark: this.isDark,
+            onOpenArtifactLink: this.onOpenArtifactLink,
+          });
+        } else {
+          Text(this.summaryText())
+            .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+            .fontColor(this.palette.ink2)
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%');
+        }
       }
 
       if (this.detachedLocally) {
@@ -387,8 +442,8 @@ export struct BotDispatchCard {
 
           if (this.canDetach()) {
             Row({ space: 5 }) {
-              if (this.busyAction === 'detach') {
-                TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 13 });
+              if (this.isSpinning('detach')) {
+                TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 13, reduceMotion: this.store.reduceMotion });
               } else {
                 YuyuIcon({ icon: 'unlink', iconSize: 13, tint: this.palette.ink2 });
               }
@@ -400,10 +455,10 @@ export struct BotDispatchCard {
             .padding({ left: 10, right: 10, top: 6, bottom: 6 })
             .backgroundColor(this.palette.subtle)
             .borderRadius(9)
-            .opacity(this.store.isHostConnected(this.hostId) && this.busyAction.length === 0 ? 1 : 0.45)
+            .opacity(this.store.isHostConnected(this.hostId) && !this.isBusy() ? 1 : 0.45)
             .margin({ right: 7, bottom: 5 })
             .onClick((): void => {
-              if (this.store.isHostConnected(this.hostId) && this.busyAction.length === 0) {
+              if (this.store.isHostConnected(this.hostId) && !this.isBusy()) {
                 this.confirmDetach();
               }
             });
@@ -411,8 +466,13 @@ export struct BotDispatchCard {
 
           if (this.canRetry()) {
             Row({ space: 5 }) {
-              if (this.busyAction === 'retry') {
-                TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 13 });
+              if (this.isSpinning('retry')) {
+                TurnDots({
+                  phase: 'chase',
+                  color: this.status() === 'waiting_host' ? this.palette.primaryInk : this.palette.ink,
+                  dotGridSize: 13,
+                  reduceMotion: this.store.reduceMotion,
+                });
               } else {
                 YuyuIcon({
                   icon: this.status() === 'waiting_host' ? 'play' : 'refresh',
@@ -428,10 +488,10 @@ export struct BotDispatchCard {
             .padding({ left: 10, right: 10, top: 6, bottom: 6 })
             .backgroundColor(this.status() === 'waiting_host' ? this.palette.primaryBg : this.palette.subtle)
             .borderRadius(9)
-            .opacity(this.store.isHostConnected(this.hostId) && this.busyAction.length === 0 ? 1 : 0.45)
+            .opacity(this.store.isHostConnected(this.hostId) && !this.isBusy() ? 1 : 0.45)
             .margin({ right: 7, bottom: 5 })
             .onClick((): void => {
-              if (this.store.isHostConnected(this.hostId) && this.busyAction.length === 0) {
+              if (this.store.isHostConnected(this.hostId) && !this.isBusy()) {
                 void this.performRetry();
               }
             });
@@ -558,8 +618,27 @@ export struct BotChangeCard {
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
-  @State busy: string = '';
+  @State private pendingTick: number = 0;
+  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingTick++;
+  });
   onEditFirstBot: (hostId: string, prefill: NewBotPrefill) => void = () => {};
+
+  aboutToDisappear(): void {
+    this.pendingActions.dispose();
+  }
+
+  private isBusy(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending('bot_change');
+  }
+
+  private isSpinning(decision: BotChangeDecision): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isShowingSpinner(`bc:${decision}`);
+  }
 
   private isWiderGrant(index: number): boolean {
     const indices = this.entry.proposer?.widerGrantIndices;
@@ -654,12 +733,19 @@ export struct BotChangeCard {
   }
 
   private async submit(decision: BotChangeDecision): Promise<void> {
-    if (this.busy.length > 0 || !this.online) return;
-    this.busy = decision;
-    try {
-      await this.store.answerBotChange(this.fullSessionId, this.entry.id, decision, this.entry.bot.keepSessions);
-    } catch { /* host reports error */ }
-    this.busy = '';
+    if (!this.online) return;
+    await this.pendingActions.run(
+      `bc:${decision}`,
+      async (): Promise<void> => {
+        await this.store.answerBotChange(this.fullSessionId, this.entry.id, decision, this.entry.bot.keepSessions);
+      },
+      {
+        groupKey: 'bot_change',
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   build() {
@@ -869,24 +955,43 @@ export struct BotChangeCard {
 
           Column({ space: 6 }) {
             Row({ space: 8 }) {
-              Button(botStrings(this.lang).dontAction)
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 5 }) {
+                  if (this.isSpinning('decline')) {
+                    TurnDots({ phase: 'chase', color: this.palette.ink, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                  }
+                  Text(botStrings(this.lang).dontAction)
+                    .fontSize(scaledFont(14, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink);
+                }
+              }
                 .layoutWeight(1)
                 .height(38)
-                .fontSize(scaledFont(14, this.store.textSizeIndex))
-                .fontColor(this.palette.ink)
                 .backgroundColor(this.palette.subtle)
                 .borderRadius(10)
-                .enabled(this.online && this.busy.length === 0)
+                .enabled(this.online && !this.isBusy())
                 .onClick((): void => { void this.submit('decline'); });
 
-              Button(this.confirmTitle())
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 5 }) {
+                  if (this.isSpinning('confirm')) {
+                    TurnDots({
+                      phase: 'chase',
+                      color: this.entry.action === 'delete' ? this.palette.dangerStrong : this.palette.primaryInk,
+                      dotGridSize: 12,
+                      reduceMotion: this.store.reduceMotion,
+                    });
+                  }
+                  Text(this.confirmTitle())
+                    .fontSize(scaledFont(14, this.store.textSizeIndex))
+                    .fontColor(this.entry.action === 'delete' ? this.palette.dangerStrong : this.palette.primaryInk);
+                }
+              }
                 .layoutWeight(1)
                 .height(38)
-                .fontSize(scaledFont(14, this.store.textSizeIndex))
-                .fontColor(this.entry.action === 'delete' ? this.palette.dangerStrong : this.palette.primaryInk)
                 .backgroundColor(this.entry.action === 'delete' ? this.palette.dangerTint : this.palette.primaryBg)
                 .borderRadius(10)
-                .enabled(this.online && this.busy.length === 0)
+                .enabled(this.online && !this.isBusy())
                 .onClick((): void => { void this.submit('confirm'); });
             }
             .width('100%');
@@ -899,7 +1004,7 @@ export struct BotChangeCard {
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.control)
                 .backgroundColor(Color.Transparent)
-                .enabled(this.online && this.busy.length === 0)
+                .enabled(this.online && !this.isBusy())
                 .onClick((): void => {
                   this.onEditFirstBot(this.hostId, this.buildPrefill());
                 });
