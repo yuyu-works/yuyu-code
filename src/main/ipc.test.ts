@@ -616,6 +616,31 @@ describe('desktop daemon pair retry', () => {
   })
 })
 
+describe('the team edition while its flag is off', () => {
+  it('refuses every call for company servers and teams before a manager sees it', async () => {
+    const asked: string[] = []
+    const manager = (name: string) =>
+      new Proxy({}, { get: (_, key) => () => asked.push(`${name}.${String(key)}`) })
+    registerIpcHandlers({
+      computerModel: async () => 'test',
+      instances: manager('instances'),
+      teams: manager('teams'),
+    } as unknown as Parameters<typeof registerIpcHandlers>[0])
+    const contents = new FakeContents()
+    watch(contents)
+    const channels = [...ipcHandlers.keys()].filter((name) => /^(instances|teams):/.test(name))
+    expect(channels).toEqual(expect.arrayContaining(['instances:snapshot', 'teams:snapshot']))
+    const id = '11111111-1111-4111-8111-111111111111'
+    for (const channel of channels) {
+      for (const args of [[], [id], [id, id], [id, id, id]]) {
+        const call = ipcHandlers.get(channel)!(eventFrom(contents), ...args)
+        await expect(call, `${channel}/${args.length}`).rejects.toThrow()
+      }
+    }
+    expect(asked).toEqual([])
+  })
+})
+
 describe('isTrusted', () => {
   it("refuses the app's own page once a frame of it was refused, until it loads again", () => {
     const contents = new FakeContents()

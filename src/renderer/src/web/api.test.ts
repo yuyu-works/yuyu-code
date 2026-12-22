@@ -130,6 +130,21 @@ describe('webApi avatars and resync recovery', () => {
     expect(legacy.request).toHaveBeenCalledWith('host.info', undefined)
   })
 
+  it('offers no company servers or teams while the team edition is off', async () => {
+    stubBrowserGlobals()
+    const { webApi } = await import('./api')
+    const api = webApi(createFakeLink(async () => null).link, fakeSettings, {
+      id: 'host-1',
+      address: null,
+      known: { name: 'Mac', deviceName: 'Chrome' },
+      forget: async () => {},
+      storage: null,
+    })
+    expect(api.account).toBeDefined()
+    expect(api.instances).toBeUndefined()
+    expect(api.teams).toBeUndefined()
+  })
+
   it('rewatches both threads and git state when the host sends resync', async () => {
     stubBrowserGlobals()
     const { webApi } = await import('./api')

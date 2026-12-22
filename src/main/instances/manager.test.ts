@@ -397,6 +397,36 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
     }
   })
 
+  it('takes no company server or device policy from the disk while the team edition is off', async () => {
+    const userDataPath = mkdtempSync(join(rootTmp, 'ud-off-'))
+    const managedPolicyPath = join(userDataPath, 'managed-policy.json')
+    const policy: ManagedDevicePolicy = {
+      schemaVersion: 1,
+      policyVersion: 1,
+      disallowPersonalSpace: true,
+    }
+    writeFileSync(managedPolicyPath, JSON.stringify(policy))
+    const load = (disabled: boolean) =>
+      InstanceManager.load({
+        userDataPath,
+        clientVersion: '0.2.5',
+        officialAccountOrigin: ACCOUNT_URL,
+        managedPolicyPath,
+        disabled,
+        openBrowser: async () => {},
+        bringToFront: () => {},
+        failureText: () => 'failed',
+        changed: () => {},
+        log: silentLog as never,
+      })
+
+    expect((await load(false)).effectivePolicy().allowPersonalSpace).toBe(false)
+    const off = await load(true)
+    expect(off.snapshot()).toMatchObject({ activeInstanceId: OFFICIAL_INSTANCE_ID, instances: [] })
+    expect(off.effectivePolicy()).toMatchObject({ allowPersonalSpace: true, blockedReason: null })
+    expect(off.isPrivateInstanceActive()).toBe(false)
+  })
+
   it('enforces disallowPersonalSpace policy and guarantees ZERO requests to official or public domains', async () => {
     const server = await createMockCompanyServer({
       instanceId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
