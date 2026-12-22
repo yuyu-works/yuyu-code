@@ -144,6 +144,7 @@ export * from './model/HostAdminModels';
 export * from './model/CodexDeviceSignIn';
 export * from './model/AgentProviderModels';
 export * from './model/ThemePackage';
+export * from './model/NotificationSounds';
 export * from './model/RemoteFilesSyncModels';
 export * from './model/SiteIcon';
 export * from './model/LocalFileLink';
