@@ -4,12 +4,12 @@
       "connectors.kettu.sh": 6,
       "download.kettu.sh": 6,
       "kettu.page": 3,
-      "kettu.sh": 140,
-      "kettuai/kettu": 21,
-      "kettuai/relay": 18,
+      "kettu.sh": 95,
+      "kettuai/kettu": 18,
+      "kettuai/relay": 12,
       "www.kettu.sh": 12
     },
-    "reason": "Bundled upstream catalogs, origin checks and attribution are duplicated across client builds."
+    "reason": "Bundled catalogs, origin checks and attribution, counting identical settings and domain checks once across chunks."
   },
   "source": {
     "apps/android/yuyu-kit/src/main/kotlin/com/anzhiyu/yuyucode/kit/client/FixtureChannel.kt": {

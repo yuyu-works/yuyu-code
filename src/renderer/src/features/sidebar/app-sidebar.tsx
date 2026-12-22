@@ -195,6 +195,7 @@ import { archiveFinishedSessions } from './archive-finished'
 import { ArchiveProjectDialog } from './archive-project'
 import { EditProjectDialog } from './edit-project'
 import { BotsGroup, HostBots } from './bot-group'
+import { PluginSidebarGroup } from '@renderer/features/plugin-pages/sidebar-entries'
 import { BotWorkGroupRow } from './bot-work-group-row'
 import { HostEmpty, HostHeading, HostStateText, NeedsYouGroup } from './host-groups'
 import { useHostLabel } from './host-label'
@@ -463,6 +464,7 @@ export function SidebarList() {
             'motion-safe:animate-in motion-safe:fade-in motion-safe:animation-duration-(--duration-base)',
         )}
       >
+        <PluginSidebarGroup />
         {!loaded && (loadError || sessionsError) ? (
           <div className="ui-as-side__empty mt-4 flex flex-col items-start gap-2">
             <p>{loadError ? t('nav.unavailable') : t('nav.sessionsUnavailable')}</p>

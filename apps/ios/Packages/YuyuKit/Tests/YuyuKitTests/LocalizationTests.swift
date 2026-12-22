@@ -4,11 +4,36 @@ import Testing
 
 @testable import YuyuKit
 
-@Suite(.serialized) struct YuyuKitLocalizationTests {
-  private func withShownLanguage(_ code: String, body: () async throws -> Void) async rethrows {
+/// Serializes tests across suites that mutate the process-global `ShownLanguage` state.
+actor ShownLanguageTestGate {
+  static let shared = ShownLanguageTestGate()
+  private var locked = false
+  private var waiters: [CheckedContinuation<Void, Never>] = []
+
+  func acquire() async {
+    if !locked {
+      locked = true
+      return
+    }
+    await withCheckedContinuation { continuation in
+      waiters.append(continuation)
+    }
+  }
+
+  func release() {
+    if !waiters.isEmpty {
+      let next = waiters.removeFirst()
+      next.resume()
+    } else {
+      locked = false
+    }
+  }
+
+  nonisolated static func withLanguage<T>(_ code: String, body: () async throws -> T) async rethrows -> T {
+    await shared.acquire()
     let previous = ShownLanguage.code
     ShownLanguage.show(code)
-    defer {
+    let restore: () -> Void = {
       if let previous {
         ShownLanguage.show(previous)
       } else if let launched = Bundle.main.preferredLocalizations.first {
@@ -17,7 +42,22 @@ import Testing
         ShownLanguage.show(moduleDefault, in: Bundle.module)
       }
     }
-    try await body()
+    do {
+      let result = try await body()
+      restore()
+      await shared.release()
+      return result
+    } catch {
+      restore()
+      await shared.release()
+      throw error
+    }
+  }
+}
+
+@Suite(.serialized) struct YuyuKitLocalizationTests {
+  private func withShownLanguage(_ code: String, body: () async throws -> Void) async rethrows {
+    try await ShownLanguageTestGate.withLanguage(code, body: body)
   }
 
   @Test func restoresShownLanguageCodeToNilWhenUnset() async {
