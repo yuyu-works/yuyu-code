@@ -16,9 +16,10 @@ import {
   accountAvatarDiskFileName,
   fitAvatarDecodeSize,
   isFetchableAccountAvatarUrl,
+  selectAccountAvatarDiskRemovals,
 } from './AccountAvatarCache';
 import type { AccountAvatarDisplay } from './AccountAvatarCache';
-import { accountAvatarCacheRoot, removeFolder } from './DeviceCacheStore';
+import { accountAvatarCacheRoot } from './DeviceCacheStore';
 
 export type { AccountAvatarDisplay };
 
@@ -45,14 +46,27 @@ async function ensureDirAsync(dir: string): Promise<void> {
   }
 }
 
-async function clearDirFilesAsync(dir: string): Promise<void> {
+async function clearDirFilesAsync(dir: string, removeRoot: boolean = false): Promise<void> {
   if (dir.length === 0) return;
   try {
     if (!(await fileIo.access(dir))) return;
     const names = await fileIo.listFile(dir);
     const sep = dir.endsWith('/') ? '' : '/';
     for (let i = 0; i < names.length; i++) {
-      try { await fileIo.unlink(`${dir}${sep}${names[i]}`); } catch {}
+      const child = `${dir}${sep}${names[i]}`;
+      try {
+        const st = await fileIo.stat(child);
+        if (st.isDirectory()) {
+          await clearDirFilesAsync(child, true);
+        } else {
+          await fileIo.unlink(child);
+        }
+      } catch {
+        try { await fileIo.unlink(child); } catch {}
+      }
+    }
+    if (removeRoot) {
+      try { await fileIo.rmdir(dir); } catch {}
     }
   } catch {
     // Non-fatal cleanup error.
@@ -129,8 +143,9 @@ class AccountAvatarStore {
     } catch {}
   }
 
-  private enqueueDisk(op: () => Promise<void>): void {
+  private enqueueDisk(op: () => Promise<void>): Promise<void> {
     this.diskQueue = this.diskQueue.then(op, op);
+    return this.diskQueue;
   }
 
   onAccountState(state: AccountViewState): void {
@@ -179,12 +194,15 @@ class AccountAvatarStore {
     this.publishRevision();
   }
 
-  /** Clears both memory and disk caches (used by Settings -> Storage -> Clear). */
-  clearCache(): void {
+  /** Clears both memory and disk caches asynchronously on the serialized disk queue. */
+  clearCache(): Promise<void> {
     this.cache.clearAll();
-    const root = accountAvatarCacheRoot();
-    if (root.length > 0) removeFolder(root);
     this.publishRevision();
+    const root = accountAvatarCacheRoot();
+    if (root.length === 0) return this.diskQueue;
+    return this.enqueueDisk(async (): Promise<void> => {
+      await clearDirFilesAsync(root, true);
+    });
   }
 
   private diskPath(accountId: string, url: string): string {
@@ -223,8 +241,23 @@ class AccountAvatarStore {
     }
   }
 
+  private async pruneDiskAfterWriteAsync(root: string, keepFileName: string): Promise<void> {
+    try {
+      if (!(await fileIo.access(root))) return;
+      const names = await fileIo.listFile(root);
+      const removals = selectAccountAvatarDiskRemovals(names, keepFileName);
+      const sep = root.endsWith('/') ? '' : '/';
+      for (let i = 0; i < removals.length; i++) {
+        try { await fileIo.unlink(`${root}${sep}${removals[i]}`); } catch {}
+      }
+    } catch {
+      // Non-fatal cleanup error.
+    }
+  }
+
   private scheduleWriteDisk(accountId: string, url: string, buf: ArrayBuffer, gen: number): void {
     const root = accountAvatarCacheRoot();
+    const fileName = accountAvatarDiskFileName(accountId, url);
     const path = this.diskPath(accountId, url);
     if (root.length === 0 || path.length === 0 || buf.byteLength <= 0) return;
     const tmpPath = `${path}.tmp.${++this.tmpSeq}`;
@@ -247,6 +280,7 @@ class AccountAvatarStore {
           return;
         }
         await fileIo.rename(tmpPath, path);
+        await this.pruneDiskAfterWriteAsync(root, fileName);
       } catch {
         try { await fileIo.unlink(tmpPath); } catch {}
       }

@@ -507,6 +507,71 @@ class StreamMuxOpenCancelAndHalfCloseTest {
     }
 
     @Test
+    fun `incoming stream cancel before async accept never registers stream or sends ack`() = runBlocking {
+        val sent = CopyOnWriteArrayList<DataLaneControlMessage>()
+        val activeCounts = CopyOnWriteArrayList<Int>()
+        val requests = CopyOnWriteArrayList<MuxIncomingRequest>()
+
+        val mux = StreamMux(
+            role = StreamMuxRole.RESPONDER,
+            transport = object : StreamMuxTransport {
+                override fun sendJson(message: DataLaneControlMessage) {
+                    sent.add(message)
+                }
+
+                override fun sendBytes(stream: UInt, data: ByteArray) = Unit
+            },
+            onIncoming = { req -> requests.add(req) },
+            onActiveCountChange = { activeCounts.add(it) },
+        )
+
+        val target = LaneTarget.Core(CoreLaneService.SYNC)
+        mux.handleJson(DataLaneControlMessage.Open(1u, target, 1024, null).toJson())
+        assertEquals(1, requests.size)
+        assertEquals(1, mux.activeCount)
+        assertEquals(listOf(1), activeCounts)
+
+        // Duplicate lane.open while the first incoming request is still pending must be rejected.
+        mux.handleJson(DataLaneControlMessage.Open(1u, target, 1024, null).toJson())
+        assertEquals(1, requests.size)
+        val duplicateReject = sent.filterIsInstance<DataLaneControlMessage.AckReject>().single()
+        assertEquals(1u, duplicateReject.stream)
+        assertEquals("conflict", duplicateReject.error?.code)
+        sent.clear()
+
+        // Peer cancels stream 1 before the async onIncoming handler invokes req.accept().
+        mux.handleJson(DataLaneControlMessage.Cancel(1u, null).toJson())
+        assertEquals(0, mux.activeCount)
+        assertEquals(listOf(1, 0), activeCounts)
+
+        // Late req.accept() must return an already-closed stream without registering it or sending AckOk.
+        val lateStream = requests.single().accept(initWindow = 1024)
+        assertTrue(lateStream.isClosed)
+        assertEquals(0, mux.activeCount)
+        assertEquals(listOf(1, 0), activeCounts)
+        assertTrue(sent.filterIsInstance<DataLaneControlMessage.AckOk>().isEmpty())
+
+        // Rejecting an already-cancelled incoming request must not send a spurious AckReject.
+        mux.handleJson(DataLaneControlMessage.Open(3u, target, 1024, null).toJson())
+        assertEquals(1, mux.activeCount)
+        mux.handleJson(DataLaneControlMessage.Cancel(3u, null).toJson())
+        assertEquals(0, mux.activeCount)
+        requests.last().reject(HostRpcException("forbidden", "Denied"))
+        assertEquals(0, mux.activeCount)
+        assertTrue(sent.isEmpty())
+
+        // Closing the mux while an incoming request is pending also prevents late accept() from leaking.
+        mux.handleJson(DataLaneControlMessage.Open(5u, target, 1024, null).toJson())
+        assertEquals(1, mux.activeCount)
+        mux.close()
+        assertEquals(0, mux.activeCount)
+        val closedStream = requests.last().accept(initWindow = 1024)
+        assertTrue(closedStream.isClosed)
+        assertEquals(0, mux.activeCount)
+        assertTrue(sent.filterIsInstance<DataLaneControlMessage.AckOk>().isEmpty())
+    }
+
+    @Test
     fun `ClientDataLane idle-closes after openStream cancellation races with host lane-ack`() = runBlocking {
         val hostScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val sawOpenRef = AtomicReference<CompletableDeferred<Unit>?>(null)
@@ -516,8 +581,8 @@ class StreamMuxOpenCancelAndHalfCloseTest {
             scope = hostScope,
             idleTimeoutMs = 180L,
             onIncoming = { req ->
-                sawOpenRef.get()?.complete(Unit)
                 val gate = gateAcceptRef.get()
+                sawOpenRef.get()?.complete(Unit)
                 hostScope.launch {
                     gate?.await()
                     runCatching { req.accept(initWindow = req.initWindow) }

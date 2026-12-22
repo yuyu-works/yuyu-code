@@ -90,6 +90,38 @@ public struct PatchGap: Error, Equatable {
   public let seq: Int
 }
 
+/// The missing patches of one watched thread. An untargeted resync carries no sequence,
+/// so only a snapshot requested after it can prove the thread is current.
+public struct SessionPatchGap: Sendable {
+  public private(set) var generation = 0
+  public var pending: Bool { generation > 0 }
+  private var requiredSeq = 0
+  private var unsequenced = 0
+  private var retrySeconds = 1
+
+  public init() {}
+
+  public mutating func require(through seq: Int?) {
+    generation += 1
+    if let seq {
+      requiredSeq = max(requiredSeq, seq)
+    } else {
+      unsequenced = generation
+    }
+  }
+
+  public mutating func covered(through seq: Int, startedAt generation: Int) -> Bool {
+    guard seq >= requiredSeq, generation >= unsequenced else { return false }
+    self = Self()
+    return true
+  }
+
+  public mutating func retryDelay() -> Duration {
+    defer { retrySeconds = min(30, retrySeconds * 2) }
+    return .seconds(retrySeconds)
+  }
+}
+
 /// A session's thread, kept as the host's JSON so patches merge exactly as they do on the
 /// desktop, with each entry also decoded for drawing.
 public struct ThreadState: Sendable {

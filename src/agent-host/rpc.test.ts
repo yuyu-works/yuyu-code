@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { REMOVED_PLUGIN_METHODS } from '@shared/agent-host'
 import type { PortChannel } from '@shared/port-channel'
 import type { PortDevice } from '@shared/remote/device'
@@ -132,6 +132,87 @@ describe("a paired device's requests", () => {
     port.request(26, 'usage.summary', SUMMARY)
     await settle()
     expect(calls).toHaveLength(2)
+  })
+
+  it('expires a shared snapshot and ignores its late answer during the retry', async () => {
+    vi.useFakeTimers()
+    try {
+      const { hub: h, calls, release } = hub()
+      const port = new FakePort()
+      h.add(port, DEVICE)
+      const read = (id: number) => port.request(id, 'sessions.snapshot', { sessionId: 'a' })
+      read(1)
+      read(2)
+      await vi.advanceTimersByTimeAsync(29_999)
+      expect(calls).toHaveLength(1)
+      expect(port.sent).toEqual([])
+      await vi.advanceTimersByTimeAsync(1)
+      read(3)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(calls).toHaveLength(2)
+      expect(port.sent.map((answer) => answer.error?.code)).toEqual(['unavailable', 'unavailable'])
+      release()
+      await vi.advanceTimersByTimeAsync(0)
+      read(4)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(calls).toHaveLength(2)
+      expect(port.sent).toHaveLength(2)
+      release()
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(port.sent.map(({ id, type }) => [id, type])).toEqual([
+        [1, 'error'],
+        [2, 'error'],
+        [3, 'response'],
+        [4, 'response'],
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('expires queued snapshots without running them when the lane frees up', async () => {
+    vi.useFakeTimers()
+    try {
+      const { hub: h, calls, release } = hub()
+      const port = new FakePort()
+      h.add(port, DEVICE)
+      for (let id = 1; id <= DEVICE_RUNNING; id++) port.request(id, 'usage.summary', { id })
+      port.request(100, 'sessions.snapshot', { sessionId: 'a' })
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(port.answer(100)?.error?.code).toBe('unavailable')
+      port.request(101, 'sessions.snapshot', { sessionId: 'a' })
+      release()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(calls).toHaveLength(DEVICE_RUNNING + 1)
+      release(DEVICE_RUNNING - 1)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(port.answer(101)?.type).toBe('response')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('releases occupied slots after the longer deadline for opening a session', async () => {
+    vi.useFakeTimers()
+    try {
+      const { hub: h, calls } = hub()
+      const port = new FakePort()
+      h.add(port, DEVICE)
+      for (let id = 1; id <= DEVICE_RUNNING; id++) {
+        port.request(id, 'sessions.open', { sessionId: String(id) })
+      }
+      port.request(100, 'usage.summary', SUMMARY)
+      await vi.advanceTimersByTimeAsync(119_999)
+      expect(calls).toHaveLength(DEVICE_RUNNING)
+      expect(port.sent).toEqual([])
+      await vi.advanceTimersByTimeAsync(1)
+      expect(calls.at(-1)?.method).toBe('usage.summary')
+      expect(port.sent.filter((answer) => answer.error?.code === 'unavailable')).toHaveLength(
+        DEVICE_RUNNING,
+      )
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('run apart when their params differ, and actions always run', async () => {

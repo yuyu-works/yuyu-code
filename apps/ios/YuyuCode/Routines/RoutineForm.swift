@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 // The rows a routine's page and New routine share (`.group` of `.frow`): where it runs, its
 // permissions and its time limit, each changed in place from a menu on its value.
@@ -226,15 +226,42 @@ struct RoutineScopeRows: View {
   let scope: PermissionScope
   let projectName: String?
   let timeLimitMinutes: Int
-  let set: (PermissionScope) -> Void
+  var botFullAccess: Bool?
+  let set: (PermissionScope, Bool?) -> Void
   let setTimeLimit: (Int) -> Void
+
+  private enum Choice: Hashable {
+    case level(PermissionScope.Level)
+    case full
+  }
+
+  private var selected: Choice { botFullAccess == true ? .full : .level(scope.level) }
+  private var title: String {
+    selected == .full ? String(localized: "Full access") : RoutineFormat.levelName(scope.level)
+  }
+  private var fullDetail: String {
+    String(
+      localized: "Allow edits, commands and reads outside the project without asking where the Bot has Full access.")
+  }
+
+  static var fullWarning: String {
+    String(
+      localized:
+        "Scheduled runs and Run now can use Full access. Requests that require your approval still wait for you.")
+  }
+
+  private func choose(_ choice: Choice) {
+    guard choice != selected else { return }
+    switch choice {
+    case .full: set(PermissionScope(level: .commands, web: scope.web), true)
+    case .level(let level):
+      set(PermissionScope(level: level, web: scope.web), botFullAccess == nil ? nil : false)
+    }
+  }
 
   var body: some View {
     Menu {
-      Picker(
-        "Permissions",
-        selection: Binding(get: { scope.level }, set: { set(PermissionScope(level: $0, web: scope.web)) })
-      ) {
+      Picker("Permissions", selection: Binding(get: { selected }, set: { choose($0) })) {
         ForEach(PermissionScope.Level.allCases, id: \.self) { level in
           Label {
             Text(RoutineFormat.levelName(level))
@@ -242,14 +269,23 @@ struct RoutineScopeRows: View {
           } icon: {
             Image(icon: Self.icon(level))
           }
-          .tag(level)
+          .tag(Choice.level(level))
+        }
+        if botFullAccess != nil {
+          Label {
+            Text("Full access")
+            Text(fullDetail)
+          } icon: {
+            Image(icon: .shield)
+          }
+          .tag(Choice.full)
         }
       }
       .pickerStyle(.inline)
     } label: {
       HStack(spacing: 12) {
         TwoLineLabel(
-          title: Text(RoutineFormat.levelName(scope.level)), note: Text(Self.detail(scope.level, projectName: nil)),
+          title: Text(title), note: Text(selected == .full ? fullDetail : Self.detail(scope.level, projectName: nil)),
           icon: .shield)
         Spacer(minLength: 0)
         Image(icon: .upDown).font(Typography.icon(14)).foregroundStyle(Palette.faint)
@@ -258,8 +294,16 @@ struct RoutineScopeRows: View {
       .contentShape(Rectangle())
     }
     .accessibilityLabel(Text("Permissions"))
-    .accessibilityValue(Text(RoutineFormat.levelName(scope.level)))
-    Toggle(isOn: Binding(get: { scope.web }, set: { set(PermissionScope(level: scope.level, web: $0)) })) {
+    .accessibilityValue(Text(title))
+    if selected == .full {
+      Label {
+        Text(Self.fullWarning).font(Typography.facts)
+      } icon: {
+        Image(icon: .alertCircle)
+      }
+      .foregroundStyle(Palette.dangerStrong)
+    }
+    Toggle(isOn: Binding(get: { scope.web }, set: { set(PermissionScope(level: scope.level, web: $0), nil) })) {
       TwoLineLabel(title: Text("Use the web"), note: Text("Fetch pages and search the web."), icon: .web)
     }
     LabeledContent {

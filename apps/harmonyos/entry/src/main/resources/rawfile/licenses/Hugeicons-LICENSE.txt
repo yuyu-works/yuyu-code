@@ -1,5 +1,5 @@
 Hugeicons free icons from @hugeicons/core-free-icons
-YuyuIconData.ets is generated from the Android YuyuIcons.kt by tools/generate-android-assets.mjs.
+YuyuIconData.ets bundles icons from @hugeicons/core-free-icons.
 Source: https://github.com/hugeicons/hugeicons/blob/main/LICENSE.md
 Terms: https://hugeicons.com/docs/faqs/license-questions
 

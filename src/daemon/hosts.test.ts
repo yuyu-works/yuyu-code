@@ -252,6 +252,13 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
             result: { result: 'removed' },
           })
           return
+        case 'artifacts.versions':
+          remote.send({
+            type: 'response',
+            id: msg.id,
+            result: [{ version: 1, createdAt: 1000, author: 'work', note: null, size: 12 }],
+          })
+          return
         default:
           remote.send({
             type: 'error',
@@ -328,6 +335,17 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
         hostId: HOST_ONLINE,
         sessionId: 'work-remote-1',
       },
+      read_session_artifacts: {
+        kind: 'read_session_artifacts',
+        hostId: HOST_ONLINE,
+        sessionId: 'work-remote-1',
+      },
+      read_artifact: {
+        kind: 'read_artifact',
+        hostId: HOST_ONLINE,
+        op: 'versions',
+        id: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+      },
       read_work_requests: {
         kind: 'read_work_requests',
         hostId: HOST_ONLINE,
@@ -365,7 +383,7 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
     }
 
     const kinds = Object.keys(allCalls) as BotRemoteCall['kind'][]
-    expect(kinds).toHaveLength(17)
+    expect(kinds).toHaveLength(19)
 
     for (const kind of kinds) {
       const answer = await hosts.runBotRemoteCall(allCalls[kind])

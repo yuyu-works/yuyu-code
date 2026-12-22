@@ -10,6 +10,8 @@ import { fitAvatarDecodeSize } from './AccountAvatarCache';
 import {
   BOT_AVATAR_DECODE_MAX_PX,
   BOT_AVATAR_MAX_BYTES,
+  BOT_AVATAR_MAX_DISK_BYTES,
+  BOT_AVATAR_MAX_DISK_FILES,
   BOT_AVATAR_MAX_INLINE_MEMORY,
   BOT_AVATAR_MAX_MEMORY,
   BotAvatarImageCache,
@@ -20,14 +22,16 @@ import {
   botAvatarHostPrefix,
   botAvatarVersion,
   parseImageDataUrl,
+  selectBotAvatarDiskPrune,
 } from './BotAvatarImageCache';
 import type {
   BotAvatarDisplay,
   BotAvatarFetcher,
   BotAvatarImageBridge,
   BotAvatarLoadToken,
+  DiskCacheFileEntry,
 } from './BotAvatarImageCache';
-import { botAvatarCacheRoot, removeFolder } from './DeviceCacheStore';
+import { botAvatarCacheRoot } from './DeviceCacheStore';
 
 export type { BotAvatarDisplay, BotAvatarFetcher, BotAvatarImageBridge };
 
@@ -53,6 +57,31 @@ async function ensureDirAsync(dir: string): Promise<void> {
   }
   for (let i = 0; i < segments.length; i++) {
     try { await fileIo.mkdir(segments[i]); } catch { /* ignore race */ }
+  }
+}
+
+async function removeDirAsync(dir: string): Promise<void> {
+  if (dir.length === 0) return;
+  try {
+    if (!(await fileIo.access(dir))) return;
+    const names = await fileIo.listFile(dir);
+    const sep = dir.endsWith('/') ? '' : '/';
+    for (let i = 0; i < names.length; i++) {
+      const child = `${dir}${sep}${names[i]}`;
+      try {
+        const st = await fileIo.stat(child);
+        if (st.isDirectory()) {
+          await removeDirAsync(child);
+        } else {
+          await fileIo.unlink(child);
+        }
+      } catch {
+        try { await fileIo.unlink(child); } catch {}
+      }
+    }
+    try { await fileIo.rmdir(dir); } catch {}
+  } catch {
+    // Non-fatal cleanup error.
   }
 }
 
@@ -96,9 +125,6 @@ async function decodeResizedAsync(buf: ArrayBuffer, maxEdgePx: number): Promise<
 class BotAvatarImageStore implements BotAvatarImageBridge {
   private readonly cache: BotAvatarImageCache<image.PixelMap>;
   private readonly inlineCache: InlineAvatarCache<image.PixelMap>;
-  private readonly inlineLoading: Set<string> = new Set<string>();
-  private readonly inlineFailed: Set<string> = new Set<string>();
-  private inlineGeneration: number = 0;
   private fetcher: BotAvatarFetcher | null = null;
   private diskQueue: Promise<void> = Promise.resolve();
   private tmpSeq: number = 0;
@@ -111,19 +137,20 @@ class BotAvatarImageStore implements BotAvatarImageBridge {
   ensureStorageInitialized(): void {
     try {
       if (!AppStorage.has(BOT_AVATAR_REV_KEY)) {
-        AppStorage.setOrCreate<number>(BOT_AVATAR_REV_KEY, this.cache.getRevision());
+        AppStorage.setOrCreate<number>(BOT_AVATAR_REV_KEY, this.cache.getRevision() + this.inlineCache.getRevision());
       }
     } catch {}
   }
 
   private publishRevision(): void {
     try {
-      AppStorage.setOrCreate<number>(BOT_AVATAR_REV_KEY, this.cache.getRevision() + this.inlineGeneration);
+      AppStorage.setOrCreate<number>(BOT_AVATAR_REV_KEY, this.cache.getRevision() + this.inlineCache.getRevision());
     } catch {}
   }
 
-  private enqueueDisk(op: () => Promise<void>): void {
+  private enqueueDisk(op: () => Promise<void>): Promise<void> {
     this.diskQueue = this.diskQueue.then(op, op);
+    return this.diskQueue;
   }
 
   setFetcher(fetcher: BotAvatarFetcher): void {
@@ -148,60 +175,41 @@ class BotAvatarImageStore implements BotAvatarImageBridge {
       const fb: BotAvatarDisplay<image.PixelMap> = { kind: 'fallback', image: undefined, stale: false };
       return fb;
     }
-    const hit = this.inlineCache.get(trimmed);
-    if (hit !== undefined) {
-      const ready: BotAvatarDisplay<image.PixelMap> = { kind: 'ready', image: hit, stale: false };
-      return ready;
-    }
-    if (this.inlineFailed.has(trimmed)) {
-      const fb: BotAvatarDisplay<image.PixelMap> = { kind: 'fallback', image: undefined, stale: false };
-      return fb;
-    }
+    const current = this.inlineCache.resolve(trimmed);
+    if (current.kind !== 'loading') return current;
     const parsed = parseImageDataUrl(trimmed);
     if (parsed === null) {
-      this.inlineFailed.add(trimmed);
+      this.inlineCache.markInvalid(trimmed);
       const fb: BotAvatarDisplay<image.PixelMap> = { kind: 'fallback', image: undefined, stale: false };
       return fb;
     }
-    if (!this.inlineLoading.has(trimmed)) {
-      this.inlineLoading.add(trimmed);
-      const gen = this.inlineGeneration;
+    const gen = this.inlineCache.beginLoad(trimmed);
+    if (gen !== null) {
       void this.decodeInlineAsync(trimmed, parsed.base64, gen);
     }
-    const loading: BotAvatarDisplay<image.PixelMap> = { kind: 'loading', image: undefined, stale: false };
-    return loading;
+    return current;
   }
 
   private async decodeInlineAsync(dataUrl: string, base64: string, gen: number): Promise<void> {
     try {
       const bytes = await base64Helper.decode(base64);
-      if (gen !== this.inlineGeneration) return;
+      if (!this.inlineCache.isGenerationCurrent(gen)) return;
       if (bytes.byteLength === 0 || bytes.byteLength > BOT_AVATAR_MAX_BYTES) {
-        this.inlineFailed.add(dataUrl);
-        this.inlineGeneration++;
-        this.publishRevision();
+        if (this.inlineCache.failLoad(dataUrl, gen)) this.publishRevision();
         return;
       }
       const pm = await decodeResizedAsync(copyBytesToArrayBuffer(bytes), BOT_AVATAR_DECODE_MAX_PX);
-      if (gen !== this.inlineGeneration) {
+      if (!this.inlineCache.isGenerationCurrent(gen)) {
         if (pm !== null) deferReleasePixelMap(pm);
         return;
       }
       if (pm === null) {
-        this.inlineFailed.add(dataUrl);
-      } else {
-        this.inlineCache.set(dataUrl, pm);
-      }
-      this.inlineGeneration++;
-      this.publishRevision();
-    } catch {
-      if (gen === this.inlineGeneration) {
-        this.inlineFailed.add(dataUrl);
-        this.inlineGeneration++;
+        if (this.inlineCache.failLoad(dataUrl, gen)) this.publishRevision();
+      } else if (this.inlineCache.finishLoad(dataUrl, gen, pm)) {
         this.publishRevision();
       }
-    } finally {
-      this.inlineLoading.delete(dataUrl);
+    } catch {
+      if (this.inlineCache.failLoad(dataUrl, gen)) this.publishRevision();
     }
   }
 
@@ -309,24 +317,21 @@ class BotAvatarImageStore implements BotAvatarImageBridge {
 
   /** Releases in-memory PixelMaps under OS memory pressure while keeping the disk cache intact. */
   clearMemory(): void {
-    this.inlineGeneration++;
     this.inlineCache.clear();
-    this.inlineLoading.clear();
-    this.inlineFailed.clear();
     this.cache.clearAll();
     this.publishRevision();
   }
 
-  /** Clears both memory and disk caches (used by Settings -> Storage -> Clear). */
-  clearCache(): void {
-    this.inlineGeneration++;
+  /** Clears both memory and disk caches asynchronously on the serialized disk queue. */
+  clearCache(): Promise<void> {
     this.inlineCache.clear();
-    this.inlineLoading.clear();
-    this.inlineFailed.clear();
     this.cache.clearAll();
-    const root = botAvatarCacheRoot();
-    if (root.length > 0) removeFolder(root);
     this.publishRevision();
+    const root = botAvatarCacheRoot();
+    if (root.length === 0) return this.diskQueue;
+    return this.enqueueDisk(async (): Promise<void> => {
+      await removeDirAsync(root);
+    });
   }
 
   private diskPath(hostId: string, botId: string, version: string): string {
@@ -408,6 +413,41 @@ class BotAvatarImageStore implements BotAvatarImageBridge {
     }
   }
 
+  private async pruneGlobalDiskQuotaAsync(root: string, keepFileName: string): Promise<void> {
+    try {
+      if (!(await fileIo.access(root))) return;
+      const names = await fileIo.listFile(root);
+      const sep = root.endsWith('/') ? '' : '/';
+      const entries: DiskCacheFileEntry[] = [];
+      for (let i = 0; i < names.length; i++) {
+        const name = names[i];
+        if (name !== keepFileName && name.includes('.tmp.')) {
+          entries.push({ name, size: 0, mtime: 0 });
+          continue;
+        }
+        try {
+          const st = await fileIo.stat(`${root}${sep}${name}`);
+          if (!st.isDirectory()) {
+            entries.push({ name, size: st.size, mtime: st.mtime });
+          }
+        } catch {
+          // Ignore vanished files.
+        }
+      }
+      const victims = selectBotAvatarDiskPrune(
+        entries,
+        keepFileName,
+        BOT_AVATAR_MAX_DISK_FILES,
+        BOT_AVATAR_MAX_DISK_BYTES,
+      );
+      for (let i = 0; i < victims.length; i++) {
+        try { await fileIo.unlink(`${root}${sep}${victims[i]}`); } catch {}
+      }
+    } catch {
+      // Ignore cleanup failures.
+    }
+  }
+
   private scheduleWriteDiskAndPruneOldVersions(
     hostId: string,
     botId: string,
@@ -441,6 +481,7 @@ class BotAvatarImageStore implements BotAvatarImageBridge {
         }
         await fileIo.rename(tmpPath, path);
         await this.removeDiskByPrefixAsync(botPrefix, fileName);
+        await this.pruneGlobalDiskQuotaAsync(root, fileName);
       } catch {
         try { await fileIo.unlink(tmpPath); } catch {}
       }

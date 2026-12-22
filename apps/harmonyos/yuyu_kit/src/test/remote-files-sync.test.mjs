@@ -20,6 +20,7 @@ import {
   parseUserForwardsStatus,
 } from '../../../entry/src/main/ets/state/RemoteFilesSyncProtocol.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
+import { remoteTunnelViaLabel } from '../../../entry/src/main/ets/yuyu/YuyuRemoteText.ts';
 
 test('HostDownloads reassembles unknown-length $stream responses for live file.archive ZIPs', async () => {
   const delivered = [];
@@ -137,4 +138,239 @@ test('LiveSessions builds exact wire requests for file.read, file.archive, fs.*,
   assert.equal(live.syncState().method, 'sync.state');
   assert.equal(live.syncSetAutoTrustPairedKeyHandoff(true).method, 'sync.setAutoTrustPairedKeyHandoff');
   assert.equal(live.syncTrigger().method, 'sync.trigger');
+});
+
+test('forwards.status, forwards.changed, and forwards.listPorts decode host wire keys and legacy fallbacks (#299)', () => {
+  const disabled = parseUserForwardsStatus({ enabled: false, activeTunnels: [] });
+  assert.equal(disabled.enabled, false);
+  assert.equal(disabled.allowUserForwards, false);
+  assert.equal(disabled.allowLanForwards, undefined);
+  assert.equal(disabled.activeTunnels.length, 0);
+  assert.equal(disabled.active.length, 0);
+
+  const hostPayload = {
+    enabled: true,
+    activeTunnels: [
+      {
+        id: 't1',
+        deviceId: 'd1',
+        deviceName: 'Phone',
+        host: '::1',
+        port: 8080,
+        via: 'relay',
+        relayLabel: 'Tokyo',
+        openedAt: 123,
+      },
+      {
+        id: 't2',
+        deviceId: 'd2',
+        deviceName: 'Tablet',
+        host: '127.0.0.1',
+        port: 3000,
+        via: 'direct',
+        relayLabel: null,
+        openedAt: 456,
+      },
+    ],
+  };
+  const active = parseUserForwardsStatus(hostPayload);
+  assert.equal(active.enabled, true);
+  assert.equal(active.allowUserForwards, true);
+  assert.equal(active.activeTunnels.length, 2);
+  assert.equal(active.active.length, 2);
+  assert.equal(active.activeTunnels[0].id, 't1');
+  assert.equal(active.activeTunnels[0].tunnelId, 't1');
+  assert.equal(active.activeTunnels[0].deviceId, 'd1');
+  assert.equal(active.activeTunnels[0].peerId, 'd1');
+  assert.equal(active.activeTunnels[0].deviceName, 'Phone');
+  assert.equal(active.activeTunnels[0].host, '::1');
+  assert.equal(active.activeTunnels[0].targetHost, '::1');
+  assert.equal(active.activeTunnels[0].port, 8080);
+  assert.equal(active.activeTunnels[0].targetPort, 8080);
+  assert.equal(active.activeTunnels[0].via, 'relay');
+  assert.equal(active.activeTunnels[0].relayLabel, 'Tokyo');
+  assert.equal(active.activeTunnels[0].openedAt, 123);
+  assert.equal(active.activeTunnels[0].bytesIn, 0);
+  assert.equal(active.activeTunnels[0].bytesOut, 0);
+  assert.equal(active.activeTunnels[1].via, 'direct');
+  assert.equal(active.activeTunnels[1].relayLabel, undefined);
+
+  // Live forwards.changed event decodes host status and ignores missing status safely.
+  const live = new LiveSessions();
+  const changed = live.receive({ type: 'event', event: { type: 'forwards.changed', status: hostPayload } });
+  assert.ok(changed);
+  assert.equal(changed.forwardsStatus?.enabled, true);
+  assert.equal(changed.forwardsStatus?.activeTunnels.length, 2);
+  assert.equal(changed.forwardsStatus?.activeTunnels[0].host, '::1');
+  assert.equal(changed.hostEvent?.type, 'forwards.changed');
+  const malformed = live.receive({ type: 'event', event: { type: 'forwards.changed' } });
+  assert.ok(malformed);
+  assert.equal(malformed.forwardsStatus, undefined);
+
+  // Legacy / older host fallbacks (missing new fields must never crash or yield undefined strings).
+  const legacyAllowed = parseUserForwardsStatus({
+    allowed: false,
+    allowLan: true,
+    activeTunnels: [{ tunnelId: 'old-1', targetHost: '127.0.0.1', targetPort: 5173 }],
+  });
+  assert.equal(legacyAllowed.enabled, false);
+  assert.equal(legacyAllowed.allowUserForwards, false);
+  assert.equal(legacyAllowed.allowLanForwards, true);
+  assert.equal(legacyAllowed.activeTunnels.length, 1);
+  assert.equal(legacyAllowed.activeTunnels[0].id, 'old-1');
+  assert.equal(legacyAllowed.activeTunnels[0].deviceId, '');
+  assert.equal(legacyAllowed.activeTunnels[0].deviceName, '');
+  assert.equal(legacyAllowed.activeTunnels[0].via, undefined);
+  assert.equal(legacyAllowed.activeTunnels[0].relayLabel, undefined);
+
+  const emptyOldHost = parseUserForwardsStatus({});
+  assert.equal(emptyOldHost.enabled, true);
+  assert.deepEqual(emptyOldHost.activeTunnels, []);
+  const nullOldHost = parseUserForwardsStatus(null);
+  assert.equal(nullOldHost.enabled, true);
+  assert.deepEqual(nullOldHost.activeTunnels, []);
+
+  // Listening ports decode host + process, legacy address + label, and IPv6 ::1.
+  const ports = parseDiscoveredPorts([
+    { host: '::1', port: 8080, process: 'node' },
+    { address: '::1', port: 5173, label: 'vite' },
+    { host: '127.0.0.1', port: 3000 },
+  ]);
+  assert.equal(ports.length, 3);
+  assert.equal(ports[0].host, '::1');
+  assert.equal(ports[0].port, 8080);
+  assert.equal(ports[0].process, 'node');
+  assert.equal(ports[1].host, '::1');
+  assert.equal(ports[1].label, 'vite');
+  assert.equal(ports[2].process, undefined);
+  assert.deepEqual(parseDiscoveredPorts(null), []);
+});
+
+test('inbox.status and inbox.changed decode host resolvedDir, isCustomDir, freeBytes, recent metadata, and legacy fallbacks (#300)', () => {
+  const customPayload = {
+    resolvedDir: '/custom',
+    defaultDir: '/inbox',
+    isCustomDir: true,
+    freeBytes: 5000000000,
+    requireConfirm: false,
+    minFreeBytes: 536870912,
+    activeTransfers: 2,
+    recent: [
+      {
+        transferId: 'x',
+        filename: 'notes.txt',
+        savedPath: '/custom/notes.txt',
+        sizeBytes: 8,
+        deviceId: 'd',
+        deviceName: 'Phone',
+        receivedAt: 123,
+        sha256Verified: true,
+      },
+    ],
+  };
+  const custom = parseHostInboxStatus(customPayload);
+  assert.equal(custom.resolvedDir, '/custom');
+  assert.equal(custom.dir, '/custom');
+  assert.equal(custom.defaultDir, '/inbox');
+  assert.equal(custom.isCustomDir, true);
+  assert.equal(custom.isDefaultDir, false);
+  assert.equal(custom.freeBytes, 5000000000);
+  assert.equal(custom.availableBytes, 5000000000);
+  assert.equal(custom.requireConfirm, false);
+  assert.equal(custom.minFreeBytes, 536870912);
+  assert.equal(custom.activeTransfers, 2);
+  assert.equal(custom.recent.length, 1);
+  assert.equal(custom.recent[0].transferId, 'x');
+  assert.equal(custom.recent[0].filename, 'notes.txt');
+  assert.equal(custom.recent[0].name, 'notes.txt');
+  assert.equal(custom.recent[0].savedPath, '/custom/notes.txt');
+  assert.equal(custom.recent[0].path, '/custom/notes.txt');
+  assert.equal(custom.recent[0].sizeBytes, 8);
+  assert.equal(custom.recent[0].size, 8);
+  assert.equal(custom.recent[0].deviceId, 'd');
+  assert.equal(custom.recent[0].deviceName, 'Phone');
+  assert.equal(custom.recent[0].fromDevice, 'Phone');
+  assert.equal(custom.recent[0].receivedAt, 123);
+  assert.equal(custom.recent[0].sha256Verified, true);
+
+  // Default inbox with null freeBytes (unreadable disk space) vs 0 freeBytes.
+  const noSpace = parseHostInboxStatus({
+    resolvedDir: '/inbox',
+    defaultDir: '/inbox',
+    isCustomDir: false,
+    freeBytes: null,
+    requireConfirm: true,
+    minFreeBytes: 0,
+    activeTransfers: 0,
+    recent: [],
+  });
+  assert.equal(noSpace.resolvedDir, '/inbox');
+  assert.equal(noSpace.isCustomDir, false);
+  assert.equal(noSpace.isDefaultDir, true);
+  assert.equal(noSpace.freeBytes, null);
+  assert.equal(noSpace.availableBytes, undefined);
+  assert.equal(noSpace.requireConfirm, true);
+
+  const zeroSpace = parseHostInboxStatus({
+    resolvedDir: '/inbox',
+    isCustomDir: false,
+    freeBytes: 0,
+    requireConfirm: false,
+    recent: [],
+  });
+  assert.equal(zeroSpace.freeBytes, 0);
+  assert.equal(zeroSpace.availableBytes, 0);
+
+  // Live inbox.changed event decodes host status and ignores missing status safely.
+  const live = new LiveSessions();
+  const changed = live.receive({ type: 'event', event: { type: 'inbox.changed', status: customPayload } });
+  assert.ok(changed);
+  assert.equal(changed.inboxStatus?.resolvedDir, '/custom');
+  assert.equal(changed.inboxStatus?.isCustomDir, true);
+  assert.equal(changed.inboxStatus?.freeBytes, 5000000000);
+  assert.equal(changed.inboxStatus?.recent[0].filename, 'notes.txt');
+  assert.equal(changed.hostEvent?.type, 'inbox.changed');
+  const malformed = live.receive({ type: 'event', event: { type: 'inbox.changed' } });
+  assert.ok(malformed);
+  assert.equal(malformed.inboxStatus, undefined);
+
+  // Older host omitting new fields falls back cleanly without crashing or undefined strings.
+  const legacy = parseHostInboxStatus({
+    dir: '/legacy/inbox',
+    isDefaultDir: false,
+    availableBytes: 4096,
+    requireConfirm: true,
+    recent: [{ name: 'old.txt', path: '/legacy/inbox/old.txt', size: 42, fromDevice: 'Pad', receivedAt: 77 }],
+  });
+  assert.equal(legacy.resolvedDir, '/legacy/inbox');
+  assert.equal(legacy.dir, '/legacy/inbox');
+  assert.equal(legacy.isCustomDir, true);
+  assert.equal(legacy.isDefaultDir, false);
+  assert.equal(legacy.freeBytes, 4096);
+  assert.equal(legacy.recent[0].filename, 'old.txt');
+  assert.equal(legacy.recent[0].savedPath, '/legacy/inbox/old.txt');
+  assert.equal(legacy.recent[0].sizeBytes, 42);
+  assert.equal(legacy.recent[0].deviceName, 'Pad');
+  assert.equal(legacy.recent[0].transferId, '');
+  assert.equal(legacy.recent[0].deviceId, '');
+
+  const bareOldHost = parseHostInboxStatus({ dir: '/old', requireConfirm: false, recent: [] });
+  assert.equal(bareOldHost.resolvedDir, '/old');
+  assert.equal(bareOldHost.isCustomDir, false);
+  assert.equal(bareOldHost.isDefaultDir, true);
+  assert.equal(bareOldHost.freeBytes, null);
+  assert.equal(bareOldHost.activeTransfers, 0);
+  assert.equal(bareOldHost.minFreeBytes, 0);
+
+  const nullOldHost = parseHostInboxStatus(null);
+  assert.equal(nullOldHost.resolvedDir, '');
+  assert.equal(nullOldHost.isCustomDir, false);
+  assert.equal(nullOldHost.freeBytes, null);
+  assert.deepEqual(nullOldHost.recent, []);
+
+  // Own remote text never renders undefined when optional tunnel fields are omitted.
+  assert.equal(remoteTunnelViaLabel('en', 'direct', undefined), 'Direct');
+  assert.equal(remoteTunnelViaLabel('zh-CN', 'relay', 'Tokyo'), '中继 · Tokyo');
+  assert.equal(remoteTunnelViaLabel('en', 'relay', undefined), 'Relay');
+  assert.equal(remoteTunnelViaLabel('zh-CN', undefined, undefined), '');
 });

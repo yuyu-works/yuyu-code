@@ -22,7 +22,8 @@ import { accountSession, initializeAccount, observeAccountState, refreshAccount 
 import { botAvatarImageStore } from '../state/BotAvatarImageStore';
 import { initializeDeviceCache } from '../state/DeviceCacheStore';
 import { initializeDrafts } from '../state/DraftStore';
-import { initializeAppearancePrefs } from '../state/AppearancePrefs';
+import { initializeAppearancePrefs, loadAppearancePrefs } from '../state/AppearancePrefs';
+import { effectiveAppLanguageTag, preferredSystemLanguageTag } from '../state/LanguagePreferenceSync';
 import { appUpdateStore } from '../state/AppUpdateStore';
 import { initializeInstanceStore } from '../state/InstanceStore';
 import { inlineMathStore } from '../state/InlineMathStore';
@@ -76,6 +77,7 @@ export default class EntryAbility extends UIAbility {
   private deepLinkSeq: number = 0;
   private demoSeq: number = 0;
   private foldListenerRegistered: boolean = false;
+  private isForeground: boolean = false;
   private readonly onFoldStatusChange = (status: display.FoldStatus): void => {
     this.publishFoldStatus(status);
     if (this.mainWindow !== undefined) {
@@ -93,6 +95,7 @@ export default class EntryAbility extends UIAbility {
     }
     registerHarmonyCrypto();
     initializeAppearancePrefs(this.context);
+    this.applyAppPreferredLanguage();
     initializeDeviceCache(this.context.cacheDir);
     initializeOwnRelayDiscovery(this.context);
     initializeInstanceStore(this.context, this.context.filesDir);
@@ -133,6 +136,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onForeground(): void {
+    this.isForeground = true;
     this.syncNetwork();
     AppStorage.setOrCreate<boolean>(HOST_FOREGROUND_KEY, true);
     inlineMathStore.retryRetainedFailures();
@@ -144,6 +148,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onBackground(): void {
+    this.isForeground = false;
     AppStorage.setOrCreate<boolean>(HOST_FOREGROUND_KEY, false);
     AppStorage.setOrCreate<boolean>(APP_INACTIVE_PRIVACY_KEY, true);
     securityLock.onBackground();
@@ -151,7 +156,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onMemoryLevel(level: AbilityConstant.MemoryLevel): void {
-    if (shouldTrimAvatarMemoryOnLevel(level)) {
+    if (shouldTrimAvatarMemoryOnLevel(level, this.isForeground)) {
       accountAvatarStore.clearMemory();
       botAvatarImageStore.clearMemory();
     }
@@ -331,12 +336,25 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate<AdaptiveWidthTier>(WINDOW_BREAKPOINT_KEY, layout.tier);
   }
 
-  private syncLanguage(): void {
+  private applyAppPreferredLanguage(): void {
     try {
-      AppStorage.setOrCreate<string>(SYSTEM_LANGUAGE_KEY, i18n.System.getSystemLanguage());
+      const pref = loadAppearancePrefs().language;
+      i18n.System.setAppPreferredLanguage(preferredSystemLanguageTag(pref));
     } catch {
-      AppStorage.setOrCreate<string>(SYSTEM_LANGUAGE_KEY, 'zh-Hans');
+      // Ignore on runtimes where setAppPreferredLanguage is unsupported.
     }
+  }
+
+  private syncLanguage(): void {
+    let sysLang = 'zh-Hans';
+    try {
+      sysLang = i18n.System.getSystemLanguage();
+    } catch {
+      sysLang = 'zh-Hans';
+    }
+    AppStorage.setOrCreate<string>(SYSTEM_LANGUAGE_KEY, sysLang);
+    const pref = loadAppearancePrefs().language;
+    themeStore.refreshLanguage(effectiveAppLanguageTag(pref, sysLang));
   }
 
   private syncColorMode(config: Configuration): void {

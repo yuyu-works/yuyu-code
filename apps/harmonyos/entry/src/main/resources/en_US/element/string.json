@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Yuyu Code for HarmonyOS mobile companion"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Yuyu Code main application ability"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Yuyu Code"
+    },
+    {
+      "name": "camera_permission_reason",
+      "value": "Scan pairing QR codes shown in Yuyu Code on your computer"
+    }
+  ]
+}

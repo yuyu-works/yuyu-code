@@ -4,7 +4,13 @@
 
 import { sha256 } from '@noble/hashes/sha2.js'
 import type { AgentId, HarnessId } from './agents'
-import type { Bot, BotAvatar, BotRelocationInfo, BotSyncMode } from './bots'
+import type {
+  Bot,
+  BotAvatar,
+  BotRelocationInfo,
+  BotSyncMode,
+  PortableBotRoutingProfile,
+} from './bots'
 import type { ConfigSyncDomain } from './config-sync'
 import type { MemoryProvidersConfig, MemorySource } from './memory'
 import type { InstalledYuyuPlugin, PluginSettingValue } from './plugins'
@@ -139,6 +145,7 @@ export interface HostSyncBotPersonaItem {
   chatLevel?: Bot['chatLevel']
   notify?: Bot['notify']
   collab?: Bot['collab']
+  routing?: PortableBotRoutingProfile
   showWorkInProjects?: Bot['showWorkInProjects']
   syncMode?: BotSyncMode
   homeHostId?: string | null

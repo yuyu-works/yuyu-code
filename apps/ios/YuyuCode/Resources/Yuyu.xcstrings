@@ -1,6 +1,17 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "This session may be out of date. Retrying…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会话内容可能已过期，正在重试…"
+          }
+        }
+      }
+    },
     "Paused for you": {
       "extractionState": "manual",
       "localizations": {
@@ -915,6 +926,484 @@
         }
       }
     },
+    "This Mac": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 Mac"
+          }
+        }
+      }
+    },
+    "%@ (Home)": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@（主电脑）"
+          }
+        }
+      }
+    },
+    "the Bot's computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot 所在电脑"
+          }
+        }
+      }
+    },
+    "this resource": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此资源"
+          }
+        }
+      }
+    },
+    "the other computer": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "另一台电脑"
+          }
+        }
+      }
+    },
+    "base branch": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "基础分支"
+          }
+        }
+      }
+    },
+    "pinned": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已固定"
+          }
+        }
+      }
+    },
+    "new (plugin version)": {
+      "comment": "Fallback label when a held plugin update omits its version (distinct from Localizable 'new' for git files).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "new"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新版本"
+          }
+        }
+      }
+    },
+    "valid (manifest)": {
+      "comment": "Fallback label when a publishable manifest name is omitted.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "valid"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有效"
+          }
+        }
+      }
+    },
+    "this folder": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此文件夹"
+          }
+        }
+      }
+    },
+    "%@’s workspace · %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ 的工作区 · %2$@"
+          }
+        }
+      }
+    },
+    "%@ (in place)": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@（就地修改）"
+          }
+        }
+      }
+    },
+    "Opened a session": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开了一段会话"
+          }
+        }
+      }
+    },
+    "Joined open session": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "并入已有会话"
+          }
+        }
+      }
+    },
+    "Repeated call": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重复调用"
+          }
+        }
+      }
+    },
+    "Callback ok": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回调成功"
+          }
+        }
+      }
+    },
+    "Callback err": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回调失败"
+          }
+        }
+      }
+    },
+    "%lld tries": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld try"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld tries"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 次尝试"
+          }
+        }
+      }
+    },
+    "%@ context": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 上下文"
+          }
+        }
+      }
+    },
+    "•••••• · keychain": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "•••••• · 钥匙串"
+          }
+        }
+      }
+    },
+    "PROD": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "生产"
+          }
+        }
+      }
+    },
+    "Agent: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "智能体：%@"
+          }
+        }
+      }
+    },
+    "Model: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型：%@"
+          }
+        }
+      }
+    },
+    "Project: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目：%@"
+          }
+        }
+      }
+    },
+    "Started: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开始时间：%@"
+          }
+        }
+      }
+    },
+    "Exported: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出时间：%@"
+          }
+        }
+      }
+    },
+    "Tool: `%@`": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工具：`%@`"
+          }
+        }
+      }
+    },
+    "Decision: %@ — Picked %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "决策：%1$@ — 已选 %2$@"
+          }
+        }
+      }
+    },
+    "Decision: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "决策：%@"
+          }
+        }
+      }
+    },
+    "In project %@": {
+      "comment": "Delegate handoff lead clause naming the project.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "in %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目 %@"
+          }
+        }
+      }
+    },
+    "On branch %@": {
+      "comment": "Delegate handoff lead clause naming the git branch.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "on %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分支 %@"
+          }
+        }
+      }
+    },
+    "delegate.leadSeparator": {
+      "comment": "Separator between title, project, and branch clauses in delegate handoff prompt.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": " "
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "，"
+          }
+        }
+      }
+    },
+    "delegate.leadEnding": {
+      "comment": "Sentence-ending punctuation for delegate handoff lead line.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "。"
+          }
+        }
+      }
+    },
+    "Latest request: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最新请求：%@"
+          }
+        }
+      }
+    },
+    "Latest progress: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最新进展：%@"
+          }
+        }
+      }
+    },
+    "The display on %@ is asleep and could not be woken.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 的显示器处于休眠状态，未能唤醒。"
+          }
+        }
+      }
+    },
+    "No active display is available on %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 上没有可用的活跃显示器。"
+          }
+        }
+      }
+    },
+    "The turn failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本轮对话失败"
+          }
+        }
+      }
+    },
     "bot.avatar.bat": {
       "extractionState": "manual",
       "localizations": {
@@ -1274,6 +1763,7 @@
       }
     },
     "Try again": {
+      "comment": "Yuyu-table override ('再试一次'); distinct from Localizable.xcstrings ('重试'). Always specify tableName/table: 'Yuyu'.",
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
@@ -1373,6 +1863,7 @@
       }
     },
     "Allow": {
+      "comment": "Yuyu-table override for voice consent ('同意'); distinct from Localizable.xcstrings ('允许'). Always specify tableName/table: 'Yuyu'.",
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
@@ -2149,6 +2640,7 @@
       }
     },
     "System": {
+      "comment": "Yuyu-table override for system speech recognition ('系统识别'); distinct from Localizable.xcstrings ('跟随系统'). Always specify tableName/table: 'Yuyu'.",
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
@@ -2292,6 +2784,7 @@
       }
     },
     "Open Settings": {
+      "comment": "Yuyu-table override ('前往系统设置'); distinct from Localizable.xcstrings ('打开设置'). Always specify tableName/table: 'Yuyu'.",
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
@@ -2523,6 +3016,7 @@
       }
     },
     "Retry": {
+      "comment": "Yuyu-table override for voice re-recording ('重录'); distinct from Localizable.xcstrings ('重试'). Always specify tableName/table: 'Yuyu'.",
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
@@ -3106,6 +3600,7 @@
       }
     },
     "Connection verified": {
+      "comment": "Yuyu-table override for voice credential check ('凭据验证通过'); distinct from Localizable.xcstrings ('连接正常'). Always specify tableName/table: 'Yuyu'.",
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
@@ -3860,6 +4355,194 @@
           "stringUnit": {
             "state": "translated",
             "value": "梅紫"
+          }
+        }
+      }
+    },
+    "Control (remote desktop)": {
+      "comment": "Remote Desktop button to take interactive control (distinct from the Control keyboard modifier key in Localizable.xcstrings).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Control"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "控制"
+          }
+        }
+      }
+    },
+    "Move up": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move up"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上移"
+          }
+        }
+      }
+    },
+    "Move down": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move down"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下移"
+          }
+        }
+      }
+    },
+    "Move to front": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move to front"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移到最前"
+          }
+        }
+      }
+    },
+    "Reorder": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reorder"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "调整顺序"
+          }
+        }
+      }
+    },
+    "Moved to position %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Moved to position %lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移到第 %lld 条"
+          }
+        }
+      }
+    },
+    "Couldn't reorder queued messages. Try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't reorder queued messages. Try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未能调整排队顺序，请重试。"
+          }
+        }
+      }
+    },
+    "Relay node approval timed out": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Relay node approval timed out"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "节点审批超时"
+          }
+        }
+      }
+    },
+    "Relay node approval timed out (not approved within 2 minutes).": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Relay node approval timed out (not approved within 2 minutes)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "节点审批超时（2 分钟内未批准）。"
+          }
+        }
+      }
+    },
+    "Tap Retry to reconnect. If a relay node is needed, you’ll be asked again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tap Retry to reconnect. If a relay node is needed, you’ll be asked again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点按「重试」重新连接。如果需要经节点转发画面，会再次询问你。"
+          }
+        }
+      }
+    },
+    "Relay node approval timed out (not approved within 2 minutes). Tap Retry to reconnect; if a relay node is needed, you’ll be asked again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Relay node approval timed out (not approved within 2 minutes). Tap Retry to reconnect; if a relay node is needed, you’ll be asked again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "节点审批超时（2 分钟内未批准）。点按「重试」重新连接；如果需要经节点转发画面，会再次询问你。"
           }
         }
       }

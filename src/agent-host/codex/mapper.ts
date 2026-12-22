@@ -572,17 +572,18 @@ export class ThreadMapper {
           this.title(ctx, out, p.threadName as string | null)
         }
         break
-      case 'model/rerouted':
+      case 'model/rerouted': {
+        const from = String(p.fromModel ?? '')
+        const to = String(p.toModel ?? '')
         addEntry(ctx, out, {
           kind: 'notice',
           id: ctx.nextId(),
           severity: 'info',
-          title: t('codex.notice.rerouted', {
-            from: p.fromModel as string,
-            to: p.toModel as string,
-          }),
+          title: t('codex.notice.rerouted', { from, to }),
+          noticeCopy: { kind: 'codex_rerouted', from, to },
         })
         break
+      }
       case 'configWarning': {
         const warning = parseConfigWarningNotification(p)
         if (warning) this.addConfigWarning(ctx, out, warning)
