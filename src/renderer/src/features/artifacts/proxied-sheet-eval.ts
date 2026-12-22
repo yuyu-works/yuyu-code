@@ -42,6 +42,7 @@ type EvalOutcome = { ok: true; value: CellValue } | { ok: false }
 
 const MAX_ROWS = 500
 const MAX_COLS = 50
+const MAX_RANGE_CELLS = 10_000
 
 function excelSerialToDateParts(serial: number): { year: number; month: number; day: number } {
   // Excel 1900 epoch with Lotus 1-2-3 leap year bug (serial 60 = 1900-02-29).
@@ -330,6 +331,7 @@ function parseCellToken(ident: string): { row: number; col: number } | null {
 interface WorkbookEvaluator {
   sheetByName: Map<string, number>
   resolvedBySheet: Map<string, ResolvedCell>[]
+  sheetBounds: Array<{ maxRow: number; maxCol: number }>
   cache: Map<string, EvalOutcome>
   visiting: Set<string>
   evalCell(sheetIdx: number, row: number, col: number): EvalOutcome
@@ -346,12 +348,23 @@ function createWorkbookEvaluator(book: Workbook): WorkbookEvaluator {
     return map
   })
 
+  const sheetBounds = resolvedBySheet.map((map) => {
+    let maxRow = 0
+    let maxCol = 0
+    for (const cell of map.values()) {
+      if (cell.row > maxRow) maxRow = cell.row
+      if (cell.col > maxCol) maxCol = cell.col
+    }
+    return { maxRow: Math.min(maxRow, MAX_ROWS - 1), maxCol: Math.min(maxCol, MAX_COLS - 1) }
+  })
+
   const cache = new Map<string, EvalOutcome>()
   const visiting = new Set<string>()
 
   const evaluator: WorkbookEvaluator = {
     sheetByName,
     resolvedBySheet,
+    sheetBounds,
     cache,
     visiting,
     evalCell(sheetIdx: number, row: number, col: number): EvalOutcome {
@@ -403,14 +416,26 @@ function evalFormulaText(
     return evaluator.evalCell(v.sheetIdx, v.r1, v.c1)
   }
 
+  const clampRange = (range: RefValue) => {
+    const bounds = evaluator.sheetBounds[range.sheetIdx] ?? { maxRow: 0, maxCol: 0 }
+    const rawRMin = Math.min(range.r1, range.r2)
+    const rawRMax = Math.max(range.r1, range.r2)
+    const rawCMin = Math.min(range.c1, range.c2)
+    const rawCMax = Math.max(range.c1, range.c2)
+    const rMax = rawRMax >= MAX_ROWS ? Math.min(rawRMax, bounds.maxRow) : rawRMax
+    const cMax = rawCMax >= MAX_COLS ? Math.min(rawCMax, bounds.maxCol) : rawCMax
+    return { rMin: rawRMin, rMax, cMin: rawCMin, cMax }
+  }
+
   const expandArgs = (args: ExprValue[]): { ok: true; values: CellValue[] } | { ok: false } => {
     const out: CellValue[] = []
     for (const arg of args) {
       if (isRef(arg)) {
-        const rMin = Math.min(arg.r1, arg.r2)
-        const rMax = Math.max(arg.r1, arg.r2)
-        const cMin = Math.min(arg.c1, arg.c2)
-        const cMax = Math.max(arg.c1, arg.c2)
+        const { rMin, rMax, cMin, cMax } = clampRange(arg)
+        if (rMax < rMin || cMax < cMin) continue
+        if ((rMax - rMin + 1) * (cMax - cMin + 1) + out.length > MAX_RANGE_CELLS) {
+          return { ok: false }
+        }
         for (let r = rMin; r <= rMax; r++) {
           for (let c = cMin; c <= cMax; c++) {
             const cellRes = evaluator.evalCell(arg.sheetIdx, r, c)
@@ -669,11 +694,9 @@ function evalFormulaText(
       if (!needleRes.ok || !colIdxRes.ok || !exactRes.ok) return { ok: false }
       const colOffset = Math.trunc(toNumber(colIdxRes.value) ?? 0) - 1
       const range = args[1]!
-      const rMin = Math.min(range.r1, range.r2)
-      const rMax = Math.max(range.r1, range.r2)
-      const cMin = Math.min(range.c1, range.c2)
-      const cMax = Math.max(range.c1, range.c2)
+      const { rMin, rMax, cMin, cMax } = clampRange(range)
       if (colOffset < 0 || cMin + colOffset > cMax) return { ok: true, value: '#REF!' }
+      if (rMax - rMin + 1 > MAX_RANGE_CELLS) return { ok: false }
       for (let r = rMin; r <= rMax; r++) {
         const keyCell = evaluator.evalCell(range.sheetIdx, r, cMin)
         if (!keyCell.ok) return { ok: false }

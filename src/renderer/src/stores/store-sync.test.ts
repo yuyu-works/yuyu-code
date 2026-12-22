@@ -8417,5 +8417,378 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(zhYuyu.default.personalAgent.settings.routingBlockedPrivate).toContain('个人助理')
       expect(zhYuyu.default.personalAgent.settings.personalSection).toBe('个人助理')
     })
+
+    it('preserves settled handoff outcomes over stale/expired requests and handles deleted, offline, and cross-host edge cases (R3-1)', async () => {
+      const delivMod = await import('@renderer/features/bots/personal-deliverables')
+      const personalMod = await import('@renderer/features/bots/personal-agent')
+
+      const baseReq = (
+        id: string,
+        status: import('@shared/bots').BotRequestStatus,
+        extra?: Partial<import('@shared/bots').BotRequest>,
+      ): import('@shared/bots').BotRequest => ({
+        id,
+        botId: 'bot-ops',
+        title: 'Export 500 error',
+        prompt: 'Investigate',
+        source: { kind: 'handoff', handoffId: 'ho-multi' },
+        targetHostId: 'host-office',
+        targetHostName: 'Office Mac',
+        targetPlatform: 'darwin',
+        projectPath: '/work/shop-admin',
+        projectName: 'shop-admin',
+        agentId: 'claude-code',
+        model: null,
+        scope: { level: 'edit', web: true },
+        worktree: false,
+        branch: null,
+        sessionId: null,
+        status,
+        summary: null,
+        error: null,
+        dedupKey: null,
+        createdAt: 1_000,
+        updatedAt: 1_000,
+        startedAt: null,
+        endedAt: null,
+        archivedAt: null,
+        ...extra,
+      })
+
+      const todayNoon = new Date(2026, 11, 22, 12, 0, 0).getTime()
+      const completedHandoff: import('@shared/bots').BotHandoffView = {
+        id: 'ho-multi',
+        fromBotId: 'bot-me',
+        toBotId: 'bot-ops',
+        fromSessionId: 'sess-main',
+        title: 'Export 500 error',
+        status: 'completed',
+        chain: ['bot-me', 'bot-ops'],
+        createdAt: todayNoon - 300_000,
+        endedAt: todayNoon - 60_000,
+      }
+
+      // 1. Multi-dispatch settled completed handoff: older `expired` attempt + newer `delivered` attempt
+      //    MUST resolve to `done` (never overwritten to `expired`) and count in `doneToday`, not `failedCount`.
+      const expiredAttempt = baseReq('req-old-expired', 'expired', {
+        updatedAt: todayNoon - 200_000,
+        endedAt: todayNoon - 200_000,
+      })
+      const deliveredAttempt = baseReq('req-new-delivered', 'delivered', {
+        updatedAt: todayNoon - 60_000,
+        endedAt: todayNoon - 60_000,
+      })
+      const multiDone = delivMod.resolveHandoffEffectiveState({
+        handoff: completedHandoff,
+        requestsById: {
+          'req-old-expired': expiredAttempt,
+          'req-new-delivered': deliveredAttempt,
+        },
+      })
+      expect(multiDone.tone).toBe('done')
+      expect(multiDone.taskGroup).toBe('done')
+      expect(multiDone.linkedRequest?.id).toBe('req-new-delivered')
+
+      const multiCounts = personalMod.computePersonalSidebarCounts(
+        { id: 'bot-me', needsYouCount: 0, handoffs: [completedHandoff] },
+        [],
+        false,
+        {
+          now: todayNoon,
+          requestsById: {
+            'req-old-expired': expiredAttempt,
+            'req-new-delivered': deliveredAttempt,
+          },
+        },
+      )
+      expect(multiCounts.doneToday).toBe(1)
+      expect(multiCounts.failedCount).toBe(0)
+
+      // 2. Settled completed/failed handoffs MUST NOT be pulled back into active states by stale requests.
+      for (const staleStatus of ['waiting_host', 'queued', 'running', 'waiting_user'] as const) {
+        const resCompleted = delivMod.resolveHandoffEffectiveState({
+          handoff: completedHandoff,
+          requestsById: { [`req-${staleStatus}`]: baseReq(`req-${staleStatus}`, staleStatus) },
+        })
+        expect(resCompleted.tone).toBe('done')
+        expect(resCompleted.taskGroup).toBe('done')
+
+        const resFailed = delivMod.resolveHandoffEffectiveState({
+          handoff: { ...completedHandoff, status: 'failed' },
+          requestsById: { [`req-${staleStatus}`]: baseReq(`req-${staleStatus}`, staleStatus) },
+        })
+        expect(resFailed.tone).toBe('failed')
+        expect(resFailed.taskGroup).toBe('done')
+      }
+
+      // 3. Settled completed handoff whose delivered request awaits a delivery choice (`choose`) stays `needs_you`.
+      const chooseDeliveryReq = baseReq('req-choose', 'delivered', {
+        delivery: {
+          summary: 'Ready to merge',
+          checks: [],
+          checksMs: null,
+          rule: null,
+          steps: [],
+          base: 'main',
+          added: 12,
+          removed: 4,
+          files: 2,
+          reportedAt: todayNoon - 60_000,
+        },
+      })
+      const chooseRes = delivMod.resolveHandoffEffectiveState({
+        handoff: completedHandoff,
+        requestsById: {
+          'req-old-expired': expiredAttempt,
+          'req-choose': chooseDeliveryReq,
+        },
+      })
+      expect(chooseRes.tone).toBe('needs_you')
+      expect(chooseRes.taskGroup).toBe('you')
+
+      // 4. Deleted / missing requests (`requestsById: {}`): running handoff falls back to `entry.dispatches`,
+      //    while a settled completed handoff is NOT overwritten by stale `entry.dispatches`.
+      const fallbackWaiting = delivMod.resolveHandoffEffectiveState({
+        entry: {
+          status: 'sent',
+          summary: null,
+          dispatches: [
+            {
+              requestId: 'req-deleted',
+              title: 'Export 500 error',
+              projectPath: '/work/shop-admin',
+              projectName: 'shop-admin',
+              targetHostId: 'host-office',
+              sessionId: null,
+              status: 'waiting_host',
+            },
+          ],
+        },
+        requestsById: {},
+      })
+      expect(fallbackWaiting.tone).toBe('waiting_host')
+      expect(fallbackWaiting.taskGroup).toBe('host')
+
+      const settledWithOldDispatch = delivMod.resolveHandoffEffectiveState({
+        handoff: completedHandoff,
+        entry: {
+          status: 'completed',
+          summary: null,
+          dispatches: [
+            {
+              requestId: 'req-deleted-expired',
+              title: 'Export 500 error',
+              projectPath: '/work/shop-admin',
+              projectName: 'shop-admin',
+              targetHostId: 'host-office',
+              sessionId: null,
+              status: 'expired',
+            },
+          ],
+        },
+        requestsById: {},
+      })
+      expect(settledWithOldDispatch.tone).toBe('done')
+      expect(settledWithOldDispatch.taskGroup).toBe('done')
+
+      // 5. Offline Bot / cross-host qualified handoffs (`host-a:bot-me` -> `host-a:bot-dev`) and `reassignedTo` priority.
+      const remoteHandoff: import('@shared/bots').BotHandoffView = {
+        id: 'ho-remote-1',
+        fromBotId: 'host-a:bot-me',
+        toBotId: 'host-a:bot-dev',
+        fromSessionId: 'host-a:sess-main',
+        title: 'Remote release check',
+        status: 'running',
+        chain: ['host-a:bot-me', 'host-a:bot-dev'],
+        createdAt: todayNoon - 120_000,
+        endedAt: null,
+      }
+      const remoteNoRequests = delivMod.resolveHandoffEffectiveState({
+        handoff: remoteHandoff,
+        requestsById: {},
+      })
+      expect(remoteNoRequests.tone).toBe('running')
+
+      const remoteReassigned = delivMod.resolveHandoffEffectiveState({
+        handoff: {
+          ...remoteHandoff,
+          reassignedTo: {
+            kind: 'bot',
+            botId: 'host-a:bot-qa',
+            botName: 'QA Bot',
+            handoffId: 'ho-remote-2',
+            at: todayNoon - 10_000,
+          },
+        },
+        requestsById: {
+          'host-a:req-still-running': baseReq('host-a:req-still-running', 'running', {
+            botId: 'host-a:bot-dev',
+            source: { kind: 'handoff', handoffId: 'ho-remote-1' },
+          }),
+        },
+      })
+      expect(remoteReassigned.tone).toBe('reassigned')
+      expect(remoteReassigned.taskGroup).toBe('done')
+
+      const remoteSidebar = personalMod.computePersonalSidebarCounts(
+        { id: 'host-a:bot-me', needsYouCount: 0, handoffs: [remoteHandoff] },
+        [],
+        false,
+        { now: todayNoon, requestsById: {} },
+      )
+      expect(remoteSidebar.workingCount).toBe(1)
+      expect(remoteSidebar.hasRunningOutgoing).toBe(true)
+    })
+
+    it('resolves result-footer artifact export hints, botHome offline state, and proxied folder gating (R3-2)', async () => {
+      const proxyMod = await import('@renderer/features/artifacts/proxy')
+      const hostMod = await import('@renderer/lib/host')
+
+      // 1. Direct cross-host export from local Personal Assistant to paired online HOST_B:
+      //    MUST hint HOST_B and produce a HOST_B-qualified artifactRef (never unprefixed local ID).
+      const directPlan = proxyMod.resolveDeliverableArtifactAction({
+        isWeb: false,
+        botHome: null,
+        botHomeName: null,
+        botHomeAway: false,
+        targetHostId: 'host-b',
+        sourceHostName: 'Office Mac',
+        sourceHostKnown: true,
+        sourceHostAway: false,
+        sessionId: 'sess-main',
+        artifactType: 'sheet',
+        canSaveFolders: false,
+      })
+      expect(directPlan.offline).toBe(false)
+      expect(directPlan.canExport).toBe(true)
+      expect(directPlan.route.mode).toBe('direct')
+      expect(directPlan.route.directHintHostId).toBe('host-b')
+      expect(directPlan.exportFormat).toBe('xlsx')
+
+      hintArtifactHostMock.mockClear()
+      const exportAsCalls: Array<[string, number, string]> = []
+      await proxyMod.executeDeliverableArtifactExport({
+        plan: directPlan,
+        artifactId: 'art_r3_direct_host_b',
+        version: 2,
+        hintHost: hostMod.hintArtifactHost,
+        directExportAs: async (ref, version, format) => {
+          exportAsCalls.push([ref, version, format])
+          return true
+        },
+        directExportFiles: async () => true,
+      })
+      expect(hintArtifactHostMock).toHaveBeenCalledWith('art_r3_direct_host_b', 'host-b')
+      expect(exportAsCalls).toEqual([['host-b:art_r3_direct_host_b', 2, 'xlsx']])
+
+      // 2. Proxied `page` / `canvas` artifact without `showDirectoryPicker` MUST gate `canExport` to `false`.
+      const proxiedCanvasNoPicker = proxyMod.resolveDeliverableArtifactAction({
+        isWeb: false,
+        botHome: 'host-a',
+        botHomeName: 'Studio Mac',
+        botHomeAway: false,
+        targetHostId: 'host-b',
+        sourceHostName: null,
+        sourceHostKnown: false,
+        sourceHostAway: false,
+        sessionId: 'host-a:sess-main',
+        artifactType: 'canvas',
+        canSaveFolders: false,
+      })
+      expect(proxiedCanvasNoPicker.route.mode).toBe('proxy')
+      expect(proxiedCanvasNoPicker.offline).toBe(false)
+      expect(proxiedCanvasNoPicker.canExport).toBe(false)
+      hintArtifactHostMock.mockClear()
+      expect(
+        await proxyMod.executeDeliverableArtifactExport({
+          plan: proxiedCanvasNoPicker,
+          artifactId: 'art_r3_proxied_canvas',
+          version: 1,
+          hintHost: hostMod.hintArtifactHost,
+          directExportAs: async () => true,
+          directExportFiles: async () => true,
+        }),
+      ).toBe(false)
+      expect(hintArtifactHostMock).not.toHaveBeenCalled()
+
+      // Proxied typed artifact (`sheet`) still exports cleanly via blob download without directory picker.
+      const proxiedSheetNoPicker = proxyMod.resolveDeliverableArtifactAction({
+        isWeb: false,
+        botHome: 'host-a',
+        botHomeName: 'Studio Mac',
+        botHomeAway: false,
+        targetHostId: 'host-b',
+        sourceHostName: null,
+        sourceHostKnown: false,
+        sourceHostAway: false,
+        sessionId: 'host-a:sess-main',
+        artifactType: 'sheet',
+        canSaveFolders: false,
+      })
+      expect(proxiedSheetNoPicker.route.mode).toBe('proxy')
+      expect(proxiedSheetNoPicker.canExport).toBe(true)
+
+      // 3. Remote Personal Assistant whose `botHome` (`host-a`) is offline:
+      //    MUST treat both `host-a`-local (`targetHostId: null`) and 2-hop peer (`targetHostId: 'host-b'`)
+      //    deliverables as offline and disable export!
+      const remoteLocalOffline = proxyMod.resolveDeliverableArtifactAction({
+        isWeb: false,
+        botHome: 'host-a',
+        botHomeName: 'Studio Mac',
+        botHomeAway: true,
+        targetHostId: null,
+        sourceHostName: null,
+        sourceHostKnown: false,
+        sourceHostAway: false,
+        sessionId: 'host-a:sess-main',
+        artifactType: 'document',
+        canSaveFolders: true,
+      })
+      expect(remoteLocalOffline.offline).toBe(true)
+      expect(remoteLocalOffline.offlineHostName).toBe('Studio Mac')
+      expect(remoteLocalOffline.canExport).toBe(false)
+
+      const remoteTwoHopOffline = proxyMod.resolveDeliverableArtifactAction({
+        isWeb: false,
+        botHome: 'host-a',
+        botHomeName: 'Studio Mac',
+        botHomeAway: true,
+        targetHostId: 'host-b',
+        sourceHostName: null,
+        sourceHostKnown: false,
+        sourceHostAway: false,
+        sessionId: 'host-a:sess-main',
+        artifactType: 'sheet',
+        canSaveFolders: true,
+      })
+      expect(remoteTwoHopOffline.offline).toBe(true)
+      expect(remoteTwoHopOffline.offlineHostName).toBe('Studio Mac')
+      expect(remoteTwoHopOffline.canExport).toBe(false)
+    })
+
+    it('clamps whole-column ranges in proxied sheet formula evaluation without hanging', async () => {
+      const sheetEval = await import('@renderer/features/artifacts/proxied-sheet-eval')
+      const book: import('@shared/artifact-sheet').Workbook = {
+        title: 'Large Range',
+        sheets: [
+          {
+            name: 'Data',
+            cells: {
+              A1: 'Item',
+              B1: 'Qty',
+              A2: 'Alpha',
+              B2: 10,
+              A3: 'Beta',
+              B3: 25,
+              C1: { f: '=SUM(B2:B1048576)' },
+              C2: { f: '=VLOOKUP("Beta", A1:B1048576, 2, FALSE)' },
+            },
+          },
+        ],
+      }
+      const evaluated = sheetEval.evaluateProxiedSheet(book, 0)
+      expect(evaluated.cellMap.get('1:2')?.display).toBe('35')
+      expect(evaluated.cellMap.get('2:2')?.display).toBe('25')
+    })
   })
 })

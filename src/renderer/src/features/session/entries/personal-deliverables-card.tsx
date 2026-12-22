@@ -18,7 +18,6 @@ import {
   ViewIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { ArtifactExportFormat } from '@shared/artifact-types'
 import type { BotDeliverable, BotDeliverableArtifactType } from '@shared/bots'
 import { emitAppEvent } from '@renderer/app/events'
 import { Button } from '@renderer/components/ui/button'
@@ -33,9 +32,9 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { exportWith } from '@renderer/features/artifacts/menu-entries'
 import {
-  exportProxiedArtifactAs,
-  exportProxiedArtifactFiles,
-  resolveArtifactPreviewRoute,
+  canSaveProxiedFolders,
+  executeDeliverableArtifactExport,
+  resolveDeliverableArtifactAction,
 } from '@renderer/features/artifacts/proxy'
 import {
   isDeliverableArtifactVisible,
@@ -46,7 +45,7 @@ import { openGitPane } from '@renderer/features/git/pane/open-pane'
 import { flushDraft, readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { bytes, clockTime } from '@renderer/lib/format'
-import { artifactRefOf, botHost, errorMessage } from '@renderer/lib/host'
+import { botHost, errorMessage, hintArtifactHost } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
@@ -65,12 +64,6 @@ const ARTIFACT_TYPE_ICON: Record<BotDeliverableArtifactType, typeof File01Icon> 
   canvas: Layers01Icon,
 }
 
-const DEFAULT_EXPORT_FORMAT: Partial<Record<BotDeliverableArtifactType, ArtifactExportFormat>> = {
-  document: 'docx',
-  sheet: 'xlsx',
-  slides: 'pptx',
-}
-
 function ArtifactDeliverableRow({
   botId,
   sessionId,
@@ -81,8 +74,25 @@ function ArtifactDeliverableRow({
   item: Extract<BotDeliverable, { kind: 'artifact' }>
 }) {
   const { t } = useTranslation('yuyu')
+  const botHome = useBotsStore((s) => s.homes[botId] ?? null) ?? botHost(botId)
+  const botHomeHost = useOtherHost(botHome)
+  const botHomeAway = Boolean(botHome !== null && botHomeHost && isAway(botHomeHost.connection))
   const remoteHost = useOtherHost(item.hostId)
-  const offline = Boolean(item.hostId && remoteHost && isAway(remoteHost.connection))
+  const actionPlan = resolveDeliverableArtifactAction({
+    isWeb,
+    botHome,
+    botHomeName: botHomeHost?.name ?? null,
+    botHomeAway,
+    targetHostId: item.hostId,
+    sourceHostName: remoteHost?.name ?? null,
+    sourceHostKnown: Boolean(remoteHost),
+    sourceHostAway: Boolean(remoteHost && isAway(remoteHost.connection)),
+    sessionId,
+    artifactType: item.artifactType,
+    canSaveFolders: canSaveProxiedFolders(),
+  })
+  const offline = actionPlan.offline
+  const offlineHostName = actionPlan.offlineHostName
   const kindLabel = t(`personalAgent.deliverables.kinds.${item.artifactType}`)
   const versionLabel = t('personalAgent.deliverables.version', { version: item.version })
 
@@ -113,8 +123,8 @@ function ArtifactDeliverableRow({
           {remoteHost?.name && !offline && <span>· {remoteHost.name}</span>}
           {offline && (
             <span className="kpa-deliv-row__offline">
-              {remoteHost?.name
-                ? t('personalAgent.deliverables.offlineHint', { host: remoteHost.name })
+              {offlineHostName
+                ? t('personalAgent.deliverables.offlineHint', { host: offlineHostName })
                 : t('personalAgent.deliverables.offlineGeneric')}
             </span>
           )}
@@ -141,17 +151,21 @@ function FileDeliverableRow({
   item: Extract<BotDeliverable, { kind: 'file' }>
 }) {
   const { t } = useTranslation('yuyu')
-  const home = useBotsStore((s) => s.homes[ownerBotId] ?? null)
+  const home = useBotsStore((s) => s.homes[ownerBotId] ?? null) ?? botHost(ownerBotId)
+  const homeHost = useOtherHost(home)
+  const homeAway = Boolean(home !== null && homeHost && isAway(homeHost.connection))
   const revealWorkspace = useBotsStore((s) => s.revealWorkspace)
   const remoteHost = useOtherHost(item.hostId)
-  const offline = Boolean(item.hostId && remoteHost && isAway(remoteHost.connection))
+  const remoteAway = Boolean(item.hostId && remoteHost && isAway(remoteHost.connection))
+  const offline = homeAway || remoteAway
+  const offlineHostName = homeAway ? (homeHost?.name ?? null) : (remoteHost?.name ?? null)
   const canReveal = !isWeb && home === null && !offline
 
   const open = () => {
     if (offline) {
       toast(
-        remoteHost?.name
-          ? t('personalAgent.deliverables.offlineHint', { host: remoteHost.name })
+        offlineHostName
+          ? t('personalAgent.deliverables.offlineHint', { host: offlineHostName })
           : t('personalAgent.deliverables.offlineGeneric'),
         undefined,
         { tone: 'warning' },
@@ -179,8 +193,8 @@ function FileDeliverableRow({
           {item.bytes > 0 && <span>{bytes(item.bytes)}</span>}
           {offline && (
             <span className="kpa-deliv-row__offline">
-              {remoteHost?.name
-                ? t('personalAgent.deliverables.offlineHint', { host: remoteHost.name })
+              {offlineHostName
+                ? t('personalAgent.deliverables.offlineHint', { host: offlineHostName })
                 : t('personalAgent.deliverables.offlineGeneric')}
             </span>
           )}
@@ -212,10 +226,10 @@ function FileDeliverableRow({
 }
 
 function CodeChangeDeliverableRow({
-  botId,
+  ownerBotId,
   item,
 }: {
-  botId: string
+  ownerBotId: string
   item: Extract<BotDeliverable, { kind: 'code_change' }>
 }) {
   const { t } = useTranslation('yuyu')
@@ -229,7 +243,7 @@ function CodeChangeDeliverableRow({
       openGitPane(project, { tab: 'commits', panel: req.sessionId })
       return
     }
-    openBotTask(botId, 'request', item.requestId)
+    openBotTask(ownerBotId, 'request', item.requestId)
   }
 
   return (
@@ -346,7 +360,13 @@ export function PersonalDeliverablesList({
             />
           )
         }
-        return <CodeChangeDeliverableRow key={`code:${item.requestId}`} botId={botId} item={item} />
+        return (
+          <CodeChangeDeliverableRow
+            key={`code:${item.requestId}`}
+            ownerBotId={ownerBotId}
+            item={item}
+          />
+        )
       })}
     </div>
   )
@@ -405,13 +425,38 @@ export function PersonalResultFooter({
     [deliverables],
   )
 
+  const botHomeHost = useOtherHost(botHome)
+  const botHomeAway = Boolean(botHome !== null && botHomeHost && isAway(botHomeHost.connection))
+  const ownerHomeHost = useOtherHost(ownerHome)
+  const ownerHomeAway = Boolean(
+    ownerHome !== null && ownerHomeHost && isAway(ownerHomeHost.connection),
+  )
   const primaryArtifactHost = useOtherHost(primaryArtifact?.hostId ?? null)
-  const primaryArtifactOffline = Boolean(
-    primaryArtifact?.hostId && primaryArtifactHost && isAway(primaryArtifactHost.connection),
+  const primaryArtifactPlan = primaryArtifact
+    ? resolveDeliverableArtifactAction({
+        isWeb,
+        botHome,
+        botHomeName: botHomeHost?.name ?? null,
+        botHomeAway,
+        targetHostId: primaryArtifact.hostId,
+        sourceHostName: primaryArtifactHost?.name ?? null,
+        sourceHostKnown: Boolean(primaryArtifactHost),
+        sourceHostAway: Boolean(primaryArtifactHost && isAway(primaryArtifactHost.connection)),
+        sessionId,
+        artifactType: primaryArtifact.artifactType,
+        canSaveFolders: canSaveProxiedFolders(),
+      })
+    : null
+  const primaryArtifactOffline = primaryArtifactPlan?.offline ?? false
+  const primaryArtifactFolderBlocked = Boolean(
+    primaryArtifactPlan &&
+    primaryArtifactPlan.route.proxy &&
+    !primaryArtifactPlan.exportFormat &&
+    !canSaveProxiedFolders(),
   )
   const primaryFileHost = useOtherHost(primaryFile?.hostId ?? null)
   const primaryFileOffline = Boolean(
-    primaryFile?.hostId && primaryFileHost && isAway(primaryFileHost.connection),
+    ownerHomeAway || (primaryFile?.hostId && primaryFileHost && isAway(primaryFileHost.connection)),
   )
   const canRevealFile = Boolean(primaryFile && !isWeb && ownerHome === null && !primaryFileOffline)
 
@@ -454,42 +499,17 @@ export function PersonalResultFooter({
   }
 
   const exportPrimaryArtifact = () => {
-    if (!primaryArtifact) return
-    const route = resolveArtifactPreviewRoute({
-      isWeb,
-      botHome,
-      targetHostId: primaryArtifact.hostId,
-      sessionId,
-      directHostKnown: Boolean(primaryArtifactHost),
-      directHostAway: primaryArtifactOffline,
-    })
-    const format = DEFAULT_EXPORT_FORMAT[primaryArtifact.artifactType]
-    exportWith(primaryArtifact.title, () => {
-      if (route.proxy) {
-        return format
-          ? exportProxiedArtifactAs(
-              route.proxy,
-              primaryArtifact.artifactId,
-              primaryArtifact.version,
-              format,
-            )
-          : exportProxiedArtifactFiles(
-              route.proxy,
-              primaryArtifact.artifactId,
-              primaryArtifact.version,
-            )
-      }
-      return format
-        ? window.kettu.artifacts.exportAs(
-            artifactRefOf(primaryArtifact.artifactId),
-            primaryArtifact.version,
-            format,
-          )
-        : window.kettu.artifacts.export(
-            artifactRefOf(primaryArtifact.artifactId),
-            primaryArtifact.version,
-          )
-    })
+    if (!primaryArtifact || !primaryArtifactPlan || !primaryArtifactPlan.canExport) return
+    exportWith(primaryArtifact.title, () =>
+      executeDeliverableArtifactExport({
+        plan: primaryArtifactPlan,
+        artifactId: primaryArtifact.artifactId,
+        version: primaryArtifact.version,
+        hintHost: hintArtifactHost,
+        directExportAs: window.kettu.artifacts.exportAs,
+        directExportFiles: window.kettu.artifacts.export,
+      }),
+    )
   }
 
   const hasSendBackActions = Boolean(summary || primaryArtifact || primaryFile)
@@ -522,8 +542,11 @@ export function PersonalResultFooter({
                 {t('personalAgent.deliverables.preview')}
               </DropdownMenuItem>
             )}
-            {primaryArtifact && (
-              <DropdownMenuItem disabled={primaryArtifactOffline} onClick={exportPrimaryArtifact}>
+            {primaryArtifact && !primaryArtifactFolderBlocked && (
+              <DropdownMenuItem
+                disabled={!primaryArtifactPlan?.canExport}
+                onClick={exportPrimaryArtifact}
+              >
                 <Glyph icon={Download04Icon} size={14} />
                 {t('personalAgent.deliverables.sendBackExport')}
               </DropdownMenuItem>

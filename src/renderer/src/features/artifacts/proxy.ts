@@ -5,11 +5,12 @@
 
 import { ARTIFACT_ENTRY } from '@shared/artifact-files'
 import { EXPORT_EXTENSIONS, EXPORT_TYPES, type ArtifactExportFormat } from '@shared/artifact-types'
-import type { ArtifactContent, VersionSummary } from '@shared/artifacts'
+import { artifactRef, type ArtifactContent, type VersionSummary } from '@shared/artifacts'
+import type { BotDeliverableArtifactType } from '@shared/bots'
 import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
 import { planCanvasExport, type CanvasOverviewWords } from '@shared/canvas-overview'
 import { safeName } from '@shared/file-name'
-import { host, hostAt } from '@renderer/lib/host'
+import { artifactRefOf, host, hostAt } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 
 /**
@@ -74,6 +75,106 @@ export function resolveArtifactPreviewRoute(params: {
     directHintHostId: null,
     knownOffline: false,
   }
+}
+
+/** Default single-file export format for typed deliverables; web pages & canvases export files. */
+export const DEFAULT_DELIVERABLE_EXPORT_FORMAT: Partial<
+  Record<BotDeliverableArtifactType, ArtifactExportFormat>
+> = {
+  document: 'docx',
+  sheet: 'xlsx',
+  slides: 'pptx',
+}
+
+export interface DeliverableArtifactActionPlan {
+  route: ArtifactPreviewRoute
+  offline: boolean
+  offlineHostName: string | null
+  exportFormat: ArtifactExportFormat | undefined
+  /** Whether direct or proxied export from the result footer is available in this runtime. */
+  canExport: boolean
+}
+
+/**
+ * Resolves offline status, transport route, and export availability for a Bot deliverable artifact
+ * consistently across deliverable rows, result footers, and the right-side Artifact Viewer drawer.
+ */
+export function resolveDeliverableArtifactAction(params: {
+  isWeb: boolean
+  botHome: string | null
+  botHomeName: string | null
+  botHomeAway: boolean
+  targetHostId: string | null | undefined
+  sourceHostName: string | null
+  sourceHostKnown: boolean
+  sourceHostAway: boolean
+  sessionId?: string | null
+  artifactType: BotDeliverableArtifactType
+  canSaveFolders: boolean
+}): DeliverableArtifactActionPlan {
+  const {
+    isWeb,
+    botHome,
+    botHomeName,
+    botHomeAway,
+    targetHostId,
+    sourceHostName,
+    sourceHostKnown,
+    sourceHostAway,
+    sessionId,
+    artifactType,
+    canSaveFolders,
+  } = params
+  const sameAsHome = !targetHostId || (!isWeb && botHome !== null && targetHostId === botHome)
+  const route = resolveArtifactPreviewRoute({
+    isWeb,
+    botHome,
+    targetHostId,
+    sessionId,
+    directHostKnown: sameAsHome ? botHome !== null : sourceHostKnown,
+    directHostAway: sameAsHome ? botHomeAway : sourceHostAway,
+  })
+  const offline = route.knownOffline || botHomeAway
+  const offlineHostName = botHomeAway ? botHomeName : sameAsHome ? botHomeName : sourceHostName
+  const exportFormat = DEFAULT_DELIVERABLE_EXPORT_FORMAT[artifactType]
+  const canExport = !offline && (!route.proxy || Boolean(exportFormat) || canSaveFolders)
+  return { route, offline, offlineHostName, exportFormat, canExport }
+}
+
+/**
+ * Executes a deliverable artifact export according to `plan`, hinting the direct host and
+ * qualifying the artifact ref before invoking `directExportAs` / `directExportFiles` so direct
+ * cross-host exports succeed even before the user opens the preview drawer.
+ */
+export async function executeDeliverableArtifactExport(params: {
+  plan: DeliverableArtifactActionPlan
+  artifactId: string
+  version: number
+  hintHost: (id: string, hostId: string | null) => void
+  directExportAs: (
+    ref: string,
+    version: number,
+    format: ArtifactExportFormat,
+  ) => Promise<string | boolean>
+  directExportFiles: (ref: string, version: number) => Promise<string | boolean>
+}): Promise<string | boolean> {
+  const { plan, artifactId, version, hintHost, directExportAs, directExportFiles } = params
+  if (!plan.canExport) return false
+  if (plan.route.proxy) {
+    return plan.exportFormat
+      ? exportProxiedArtifactAs(plan.route.proxy, artifactId, version, plan.exportFormat)
+      : exportProxiedArtifactFiles(plan.route.proxy, artifactId, version)
+  }
+  if (plan.route.directHintHostId !== null) {
+    hintHost(artifactId, plan.route.directHintHostId)
+  }
+  const ref =
+    plan.route.directHintHostId !== null
+      ? artifactRef(plan.route.directHintHostId, artifactId)
+      : artifactRefOf(artifactId)
+  return plan.exportFormat
+    ? directExportAs(ref, version, plan.exportFormat)
+    : directExportFiles(ref, version)
 }
 
 /** Whether proxied multi-file folder export is supported in the current runtime. */

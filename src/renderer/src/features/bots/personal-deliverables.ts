@@ -354,9 +354,49 @@ export function resolveHandoffEffectiveState(params: {
   const rawSummary = (entrySummary ?? entry?.summary ?? '').trim()
   const summaryLooksExpired = HOST_EXPIRED_SUMMARY_RE.test(rawSummary)
 
-  // If the handoff itself already settled as completed/failed, still classify expired properly.
+  // Settled handoffs take precedence over stale/historical linked requests so a completed
+  // multi-dispatch handoff is never overwritten by an earlier `expired` or lagging request.
+  // Only a `delivered` request awaiting a delivery choice (`choose`) keeps `needs_you`.
   const settledFailed = handoff?.status === 'failed' || entry?.status === 'failed'
   const settledDone = handoff?.status === 'completed' || entry?.status === 'completed'
+
+  if (settledDone || settledFailed) {
+    const chooseDeliveryReq = linkedList.find(
+      (req) => req.status === 'delivered' && botDeliveryOutcome(req.delivery)?.kind === 'choose',
+    )
+    if (chooseDeliveryReq) {
+      return {
+        tone: 'needs_you',
+        taskGroup: 'you',
+        linkedRequest: chooseDeliveryReq,
+        primaryDispatch,
+      }
+    }
+    if (settledDone) {
+      const latestDelivered = [...linkedList]
+        .filter((req) => req.status === 'delivered')
+        .sort((a, b) => (b.endedAt ?? b.updatedAt) - (a.endedAt ?? a.updatedAt))[0]
+      return {
+        tone: 'done',
+        taskGroup: 'done',
+        linkedRequest: latestDelivered ?? linkedRequest,
+        primaryDispatch,
+      }
+    }
+    const latestTerminal = [...linkedList]
+      .filter((req) => req.status === 'expired' || req.status === 'failed')
+      .sort((a, b) => (b.endedAt ?? b.updatedAt) - (a.endedAt ?? a.updatedAt))[0]
+    const isExpired =
+      summaryLooksExpired ||
+      latestTerminal?.status === 'expired' ||
+      (!latestTerminal && primaryDispatch?.status === 'expired')
+    return {
+      tone: isExpired ? 'expired' : 'failed',
+      taskGroup: 'done',
+      linkedRequest: latestTerminal ?? linkedRequest,
+      primaryDispatch,
+    }
+  }
 
   if (linkedRequest) {
     const st = linkedRequest.status
@@ -380,7 +420,7 @@ export function resolveHandoffEffectiveState(params: {
     if (st === 'running' || st === 'received') {
       return { tone: 'running', taskGroup: 'running', linkedRequest, primaryDispatch }
     }
-    if (st === 'failed' && !settledDone) {
+    if (st === 'failed') {
       return {
         tone: summaryLooksExpired ? 'expired' : 'failed',
         taskGroup: 'done',
@@ -388,7 +428,7 @@ export function resolveHandoffEffectiveState(params: {
         primaryDispatch,
       }
     }
-  } else if (primaryDispatch && !settledDone) {
+  } else if (primaryDispatch) {
     const st = primaryDispatch.status
     if (st === 'waiting_user' || st === 'approval_timeout') {
       return { tone: 'needs_you', taskGroup: 'you', linkedRequest, primaryDispatch }
@@ -404,17 +444,6 @@ export function resolveHandoffEffectiveState(params: {
     }
   }
 
-  if (settledDone) {
-    return { tone: 'done', taskGroup: 'done', linkedRequest, primaryDispatch }
-  }
-  if (settledFailed) {
-    return {
-      tone: summaryLooksExpired ? 'expired' : 'failed',
-      taskGroup: 'done',
-      linkedRequest,
-      primaryDispatch,
-    }
-  }
   return { tone: 'running', taskGroup: 'running', linkedRequest, primaryDispatch }
 }
 
