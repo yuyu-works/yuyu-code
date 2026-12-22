@@ -181,7 +181,7 @@ export function TerminalControl({
             <SurfacePill
               key="pill"
               control={control}
-              agent={agent}
+              mark={agent && <AgentMark agent={agent.id} size={14} dot={agent.dot} />}
               agentName={agentName}
               scope={t('scope.terminal')}
               nudge={bubble.nudge}
