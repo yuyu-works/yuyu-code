@@ -58,6 +58,14 @@ node ../../tools/yuyu/bot-felt.mjs
 
 The first also writes the names of the sets, outfits and characters into `Resources/Yuyu.xcstrings`, and CI checks its output. The second paints the felt in Chrome, whose canvas drawing differs a little between machines, so it runs by hand when the felt or a plush shape changes.
 
+## Host messages
+
+A host sends most of the text it writes for the user, such as a failure's notice, a notification or what an always-allow remembers, with the key and params of that text beside it. `HostMessage` words it in the language the app shows, when it is shown, so it follows a switch of language; a key the app does not know, or one that lacks a param, leaves the host's own words. The text is in `Packages/YuyuKit/Sources/YuyuKit/Resources/HostMessages.json`, written from the desktop's catalogs. After that text changes, write it again from the Yuyu Code repository with desktop dependencies installed; CI checks it:
+
+```sh
+node ../../tools/yuyu/host-messages.mjs
+```
+
 ## Notifications
 
 From protocol 4 a host whose welcome offers `push` takes this device's APNs token, its Live Activity tokens and its choices over the channel, with `notifications.get` and `notifications.set`, and posts each notification to the project's push gateway sealed to the device's key and signed with its own. The app sends its token with each host's choices on every connection, the sandbox's for a build signed for development and production's for one signed for distribution, as the embedded provisioning profile says; `YuyuNotifications` opens each envelope with the device key and shows the host's title and body, or the fallback text the push names (`push.fallback.title`, `push.fallback.body`, and for a Live Activity `push.activity.title`, `push.activity.body`, all in the app's string catalog). Answers from a notification run in the app in the background, on a connection of its own.
