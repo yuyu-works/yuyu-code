@@ -1662,9 +1662,10 @@ async function start(): Promise<void> {
     },
     prompt: (event) => {
       const win = currentWindow()
-      if (!win?.isFocused() || !win.isVisible() || win.webContents.isLoadingMainFrame())
-        return false
-      sendEvent(win.webContents, 'plugin-profiles:manage', event)
+      const contents = liveContents(win)
+      if (!win || !contents) return false
+      if (!win.isFocused() || !win.isVisible() || contents.isLoadingMainFrame()) return false
+      sendEvent(contents, 'plugin-profiles:manage', event)
       return true
     },
   })
