@@ -145,16 +145,21 @@ export interface AvatarParticleSpec {
   durationMs: number;
 }
 
+/** How much of a monster's own eyes the desktop draws, matching `EYE` in geo.tsx. */
+export const GEO_EYE_SCALE: number = 0.76;
+
 export interface GeoEyeSpec {
   x: number;
   y: number;
   r: number;
+  /** Where its pupil rests, which may be to one side. */
+  px: number;
+  py: number;
 }
 
 export interface GeoDizzyMouthSpec {
   x: number;
   y: number;
-  w: number;
   /** Number of trailing idle mouth/tooth ops in the body layer to skip when drawing the dizzy wavy mouth. */
   dropIdleOps: number;
 }
@@ -240,32 +245,65 @@ const IDLE_BEHAVIORS_WORKING: AvatarIdleBehavior[] = ['glance', 'stretch'];
 const IDLE_BEHAVIORS_DONE: AvatarIdleBehavior[] = ['hop', 'glance'];
 
 const GEO_EYES: Map<string, GeoEyeSpec[]> = new Map<string, GeoEyeSpec[]>([
-  ['fox', [{ x: 295.5, y: 205, r: 123 }]],
-  ['penguin', [{ x: 197, y: 201.5, r: 50.5 }, { x: 302.5, y: 201.5, r: 50.5 }]],
-  ['turtle', [{ x: 200.5, y: 268, r: 52.5 }, { x: 316.5, y: 268, r: 53 }]],
-  ['bear', [{ x: 190.5, y: 217, r: 60 }, { x: 320.5, y: 217, r: 60 }]],
-  ['bat', [{ x: 179, y: 266, r: 68 }, { x: 335, y: 266, r: 68 }]],
-  ['lamb', [{ x: 178.5, y: 321, r: 73 }, { x: 336, y: 321, r: 73 }]],
-  ['owl', [{ x: 256, y: 254, r: 96 }]],
-  ['snail', [{ x: 180.5, y: 95, r: 53.5 }, { x: 346, y: 113.5, r: 49.5 }]],
-  ['elephant', [{ x: 120, y: 255, r: 64.5 }, { x: 257.5, y: 255, r: 64 }, { x: 393.5, y: 255, r: 64 }]],
-  ['rabbit', [{ x: 182, y: 278, r: 69.5 }, { x: 335, y: 276.5, r: 69 }]],
-  ['lion', [{ x: 192.5, y: 230.5, r: 56 }, { x: 328, y: 230.5, r: 55 }]],
-  ['whale', [{ x: 185, y: 235.5, r: 67 }, { x: 331, y: 254, r: 67.5 }]],
+  ['fox', [
+    { x: 295.5, y: 205, r: 123, px: 344, py: 153.5 },
+  ]],
+  ['penguin', [
+    { x: 197, y: 201.5, r: 50.5, px: 163, py: 208.5 },
+    { x: 302.5, y: 201.5, r: 50.5, px: 269, py: 209.5 },
+  ]],
+  ['turtle', [
+    { x: 200.5, y: 268, r: 52.5, px: 218, py: 264.5 },
+    { x: 316.5, y: 268, r: 53, px: 296.5, py: 264.5 },
+  ]],
+  ['bear', [
+    { x: 190.5, y: 217, r: 60, px: 198, py: 182.5 },
+    { x: 320.5, y: 217, r: 60, px: 315.5, py: 182.5 },
+  ]],
+  ['bat', [
+    { x: 179, y: 266, r: 68, px: 212, py: 273 },
+    { x: 335, y: 266, r: 68, px: 366.5, py: 250 },
+  ]],
+  ['lamb', [
+    { x: 178.5, y: 321, r: 73, px: 183, py: 321 },
+    { x: 336, y: 321, r: 73, px: 332.5, py: 321 },
+  ]],
+  ['owl', [
+    { x: 256, y: 254, r: 96, px: 256, py: 322 },
+  ]],
+  ['snail', [
+    { x: 180.5, y: 95, r: 53.5, px: 204.5, py: 96 },
+    { x: 346, y: 113.5, r: 49.5, px: 322.5, py: 112 },
+  ]],
+  ['elephant', [
+    { x: 120, y: 255, r: 64.5, px: 144.5, py: 254.5 },
+    { x: 257.5, y: 255, r: 64, px: 282, py: 254 },
+    { x: 393.5, y: 255, r: 64, px: 416, py: 254 },
+  ]],
+  ['rabbit', [
+    { x: 182, y: 278, r: 69.5, px: 229, py: 267 },
+    { x: 335, y: 276.5, r: 69, px: 382, py: 264.5 },
+  ]],
+  ['lion', [
+    { x: 192.5, y: 230.5, r: 56, px: 217.55, py: 204.55 },
+    { x: 328, y: 230.5, r: 55, px: 303.5, py: 203.5 },
+  ]],
+  ['whale', [
+    { x: 185, y: 235.5, r: 67, px: 154.5, py: 221 },
+    { x: 331, y: 254, r: 67.5, px: 300.5, py: 239.5 },
+  ]],
 ]);
 
 const GEO_DIZZY_MOUTHS: Map<string, GeoDizzyMouthSpec> = new Map<string, GeoDizzyMouthSpec>([
-  ['fox', { x: 208.1, y: 353.5, w: 110.1, dropIdleOps: 1 }],
-  ['penguin', { x: 245.2, y: 337.3, w: 44.1, dropIdleOps: 1 }],
-  ['turtle', { x: 257.2, y: 355.7, w: 29.9, dropIdleOps: 1 }],
-  ['bear', { x: 254.8, y: 345.8, w: 178.9, dropIdleOps: 1 }],
-  ['bat', { x: 256.5, y: 386.8, w: 147.4, dropIdleOps: 2 }],
-  ['lamb', { x: 257.3, y: 392.7, w: 110, dropIdleOps: 0 }],
-  ['owl', { x: 256, y: 402.8, w: 110, dropIdleOps: 0 }],
-  ['snail', { x: 249.7, y: 293.7, w: 168.9, dropIdleOps: 1 }],
-  ['rabbit', { x: 260, y: 376.7, w: 102.6, dropIdleOps: 1 }],
-  ['lion', { x: 260.1, y: 326.9, w: 42.1, dropIdleOps: 1 }],
-  ['whale', { x: 241.4, y: 370.6, w: 147.3, dropIdleOps: 1 }],
+  ['fox', { x: 208.05, y: 353.5, dropIdleOps: 1 }],
+  ['penguin', { x: 245.15, y: 337.25, dropIdleOps: 1 }],
+  ['turtle', { x: 257.15, y: 355.65, dropIdleOps: 1 }],
+  ['bear', { x: 254.75, y: 345.8, dropIdleOps: 1 }],
+  ['bat', { x: 256.5, y: 386.75, dropIdleOps: 2 }],
+  ['snail', { x: 249.65, y: 293.65, dropIdleOps: 1 }],
+  ['rabbit', { x: 260, y: 376.65, dropIdleOps: 1 }],
+  ['lion', { x: 260.05, y: 326.9, dropIdleOps: 1 }],
+  ['whale', { x: 241.35, y: 370.6, dropIdleOps: 1 }],
 ]);
 
 const BLOB_FACES: Map<string, BlobFaceSpec> = new Map<string, BlobFaceSpec>([
@@ -296,11 +334,24 @@ export function geoEyesForPreset(preset: string): GeoEyeSpec[] {
   return GEO_EYES.get(key) ?? GEO_EYES.get('fox') ?? [];
 }
 
-/** Mouth spot for the geometric set's dizzy wavy line, or null for elephant (three-eyed, no mouth). */
+/** Mouth spot for the geometric set's dizzy wavy line, or null for the three without a mouth. */
 export function geoDizzyMouthForPreset(preset: string): GeoDizzyMouthSpec | null {
   const key = resolveBotAvatarPreset(preset);
-  if (key === 'elephant') return null;
   return GEO_DIZZY_MOUTHS.get(key) ?? null;
+}
+
+/**
+ * How far a geometric pupil moves from where it rests, in the figure's grid. `look` is 1 while the
+ * eyes look at something, which they do from the middle of the eye, and 0 at rest.
+ */
+export function geoPupilShift(eye: GeoEyeSpec, state: FigureState, gx: number, gy: number, look: number): number[] {
+  // At work the pupil rests lower and to the left.
+  const restX = eye.px - (state === 'working' ? 0.22 * eye.r : 0);
+  const restY = eye.py + (state === 'working' ? 0.3 * eye.r : 0);
+  return [
+    (look * (eye.x - restX) + gx * 0.28 * eye.r) * GEO_EYE_SCALE,
+    (look * (eye.y - restY) + gy * 0.28 * eye.r) * GEO_EYE_SCALE,
+  ];
 }
 
 export function blobFaceForPreset(preset: string): BlobFaceSpec {

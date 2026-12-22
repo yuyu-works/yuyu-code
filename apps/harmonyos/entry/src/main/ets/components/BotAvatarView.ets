@@ -19,6 +19,7 @@ import {
   AvatarMotionController,
   BOT_FIGURE_DONE_MS,
   BotFigureLibrary,
+  GEO_EYE_SCALE,
   YUYU_MONSTER_EYE_WHITE,
   YUYU_MONSTER_INK,
   blobFaceForPreset,
@@ -37,6 +38,7 @@ import {
   figureStateForMood,
   geoDizzyMouthForPreset,
   geoEyesForPreset,
+  geoPupilShift,
   isGeoOpenEyeLayer,
   isPictureAvatar,
   loopInitialDelayMs,
@@ -264,30 +266,28 @@ function paintGeoDizzyEye(
   ctx.moveTo(eye.x, eye.y);
   for (let i = 1; i <= 28; i++) {
     const a = i * 0.6;
-    const rr = (eye.r * 0.72 * i) / 28;
+    const rr = (eye.r * GEO_EYE_SCALE * 0.72 * i) / 28;
     ctx.lineTo(eye.x + Math.cos(a) * rr, eye.y + Math.sin(a) * rr);
   }
   ctx.strokeStyle = YUYU_MONSTER_INK;
-  ctx.lineWidth = Math.max(9, eye.r * 0.13);
+  ctx.lineWidth = Math.max(9, eye.r * 0.13) * GEO_EYE_SCALE;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.stroke();
   ctx.restore();
 }
 
-/** Draws a geometric monster's dizzy wavy mouth (matches desktop geo.tsx Mouth dizzy path). */
+/** The same small wave on every monster with a mouth (matches desktop geo.tsx Mouth dizzy path). */
 function paintGeoDizzyMouth(ctx: CanvasRenderingContext2D, mouth: GeoDizzyMouthSpec): void {
-  const q = mouth.w * 0.2;
-  const h = mouth.w * 0.1;
-  const x0 = mouth.x - mouth.w * 0.4;
+  const x0 = mouth.x - 30;
   const y = mouth.y;
   ctx.save();
   ctx.beginPath();
   ctx.moveTo(x0, y);
-  ctx.quadraticCurveTo(x0 + h, y - 14, x0 + q, y);
-  ctx.quadraticCurveTo(x0 + q + h, y + 14, x0 + 2 * q, y);
-  ctx.quadraticCurveTo(x0 + 2 * q + h, y - 14, x0 + 3 * q, y);
-  ctx.quadraticCurveTo(x0 + 3 * q + h, y + 14, x0 + 4 * q, y);
+  for (let i = 0; i < 4; i++) {
+    const x = x0 + i * 15;
+    ctx.quadraticCurveTo(x + 7.5, y + (i % 2 === 0 ? -10 : 10), x + 15, y);
+  }
   ctx.strokeStyle = YUYU_MONSTER_INK;
   ctx.lineWidth = 12;
   ctx.lineCap = 'round';
@@ -501,7 +501,7 @@ struct AvatarParticlePiece {
 
 /**
  * A preset's figure, filling its tile. The figure moves on a nested reaction/loop stack of its own;
- * what floats beside it (question, sleep marks, corner mark) holds still on another canvas.
+ * what floats beside it rides along with the reaction on another canvas, where a corner mark holds still.
  */
 @Component
 export struct BotFigureCanvas {
@@ -562,6 +562,8 @@ export struct BotFigureCanvas {
   private blinkAnimTimer: number = -1;
   private renderGazeX: number = 0;
   private renderGazeY: number = 0;
+  /** 1 while the eyes look at something, 0 when the pupils are back where they rest. */
+  private renderLook: number = 0;
   private gazeAnimTimer: number = -1;
   private doneTimer: number = -1;
   private askTimer: number = -1;
@@ -638,20 +640,23 @@ export struct BotFigureCanvas {
     if (silent) {
       this.renderGazeX = 0;
       this.renderGazeY = 0;
+      this.renderLook = 0;
     }
   }
 
   private animateGazeTo(targetX: number, targetY: number): void {
     this.stopGazeGlide();
     if (!this.alive || this.effectiveReduceMotion() || !this.isMotionAllowed()) {
-      this.renderGazeX = 0;
-      this.renderGazeY = 0;
+      this.stopGazeGlide(true);
       this.redraw();
       return;
     }
     const startX = this.renderGazeX;
     const startY = this.renderGazeY;
-    if (Math.abs(targetX - startX) < 0.001 && Math.abs(targetY - startY) < 0.001) {
+    const startLook = this.renderLook;
+    // The controller sends the eyes home as 0, 0.
+    const targetLook = targetX === 0 && targetY === 0 ? 0 : 1;
+    if (startLook === targetLook && Math.abs(targetX - startX) < 0.001 && Math.abs(targetY - startY) < 0.001) {
       this.renderGazeX = targetX;
       this.renderGazeY = targetY;
       this.redraw();
@@ -669,12 +674,14 @@ export struct BotFigureCanvas {
         this.stopGazeGlide();
         this.renderGazeX = targetX;
         this.renderGazeY = targetY;
+        this.renderLook = targetLook;
         this.redraw();
         return;
       }
       const k = easeOutCubic(elapsed / AVATAR_GAZE_GLIDE_MS);
       this.renderGazeX = startX + (targetX - startX) * k;
       this.renderGazeY = startY + (targetY - startY) * k;
+      this.renderLook = startLook + (targetLook - startLook) * k;
       this.redraw();
     }, 16);
   }
@@ -818,7 +825,7 @@ export struct BotFigureCanvas {
     const caps: AvatarMotionCapabilities = this.controller.updatePolicy(this.buildPolicy());
     let needsEyeRedraw = false;
     if (!caps.allowsIdleBehaviors) {
-      if (this.renderGazeX !== 0 || this.renderGazeY !== 0) needsEyeRedraw = true;
+      if (this.renderLook !== 0) needsEyeRedraw = true;
       this.stopGazeGlide(true);
     }
     if (!caps.allowsIdleBehaviors && !caps.allowsPeriodicBlink) {
@@ -1154,9 +1161,12 @@ export struct BotFigureCanvas {
   }
 
   /** From 32 vp the figure's props say what it is doing, so only 28 and 30 vp avatars need the mark. */
+  private marksSize(): boolean {
+    return this.showMarks && !this.quiet && this.avatarSize >= 28 && this.avatarSize <= 30;
+  }
+
   private marksShown(): boolean {
-    return this.showMarks && !this.quiet && this.avatarSize >= 28 && this.avatarSize <= 30 &&
-      this.currentState !== 'idle';
+    return this.marksSize() && this.currentState !== 'idle';
   }
 
   private paintMark(ctx: CanvasRenderingContext2D, sizePx: number): void {
@@ -1258,8 +1268,7 @@ export struct BotFigureCanvas {
     }
     let openEyeIndex = 0;
     const isBlinking = this.activeMood === null && this.blinkScaleY < 0.999;
-    const hasGaze = this.activeMood === null &&
-      (Math.abs(this.renderGazeX) > 0.001 || Math.abs(this.renderGazeY) > 0.001);
+    const hasGaze = this.activeMood === null && this.renderLook > 0.001;
     const blobDynamicEyes = this.currentState === 'idle' || this.currentState === 'working';
 
     for (let i = 0; i < layers.length; i++) {
@@ -1310,9 +1319,13 @@ export struct BotFigureCanvas {
               ctx.translate(-eye.x, -eye.y);
             }
             paintOp(ctx, paint, layer[0]);
-            const dx = hasGaze ? this.renderGazeX * eye.r * 0.28 : 0;
-            const dy = hasGaze ? this.renderGazeY * eye.r * 0.28 : 0;
-            for (let j = 1; j < layer.length; j++) paintOpWithShift(ctx, paint, layer[j], dx, dy);
+            const shift = hasGaze
+              ? geoPupilShift(eye, this.currentState, this.renderGazeX, this.renderGazeY, this.renderLook)
+              : [0, 0];
+            // The pupil and its light move; the lid over a working eye stays.
+            paintOpWithShift(ctx, paint, layer[1], shift[0], shift[1]);
+            paintOpWithShift(ctx, paint, layer[2], shift[0], shift[1]);
+            for (let j = 3; j < layer.length; j++) paintOp(ctx, paint, layer[j]);
             ctx.restore();
             continue;
           }
@@ -1378,8 +1391,11 @@ export struct BotFigureCanvas {
     const figure = library === null
       ? null
       : library.figure(this.figureSet, animal, drawnState, this.outfit, size > 0 && size <= 30);
-    // A reaction mood keeps full opacity even if the bot is paused.
-    const fade = this.activeMood !== null ? 1 : (figure === null ? 1 : figure.fade);
+    // A paused Bot stays faded while it reacts.
+    const resting = library === null || this.activeMood === null
+      ? figure
+      : library.figure(this.figureSet, animal, this.currentState, this.outfit, size > 0 && size <= 30);
+    const fade = resting === null ? 1 : resting.fade;
     if (this.fade !== fade) this.fade = fade;
     let felt: FeltImages | undefined = undefined;
     if (figure !== null && figure.felt) {
@@ -1429,6 +1445,14 @@ export struct BotFigureCanvas {
       Canvas(this.besideCtx)
         .width('100%')
         .height('100%')
+        .translate({ y: this.marksSize() ? 0 : this.rxY * this.sizeVp() })
+        .rotate({ z: 1, angle: this.marksSize() ? 0 : this.rxRotate, centerX: '50%', centerY: '52%' })
+        .scale({
+          x: this.marksSize() ? 1 : this.rxScaleX,
+          y: this.marksSize() ? 1 : this.rxScaleY,
+          centerX: '50%',
+          centerY: '92%',
+        })
         .onReady((): void => {
           this.besideReady = true;
           this.redraw();

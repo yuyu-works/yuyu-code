@@ -27,6 +27,7 @@ import {
   figureStateForMood,
   geoDizzyMouthForPreset,
   geoEyesForPreset,
+  geoPupilShift,
   idleBehaviorsForState,
   isGeoOpenEyeLayer,
   loopInitialDelayMs,
@@ -683,13 +684,42 @@ test('eye geometry and open-eye layer detection match shipped bot-figures.json f
     const detected = fig.body.filter((layer) => isGeoOpenEyeLayer(layer));
     assert.equal(detected.length, eyes.length, `geo open-eye layer count for ${preset}`);
     const dizzyMouth = geoDizzyMouthForPreset(preset);
-    if (preset === 'elephant') {
+    if (['elephant', 'lamb', 'owl'].includes(preset)) {
       assert.equal(dizzyMouth, null);
     } else {
-      assert.ok(dizzyMouth !== null && dizzyMouth.w > 0, `dizzy mouth spec for ${preset}`);
+      assert.ok(dizzyMouth !== null, `dizzy mouth spec for ${preset}`);
       const firstEyeIdx = fig.body.findIndex((layer) => isGeoOpenEyeLayer(layer));
       assert.ok(firstEyeIdx >= 1, `body layer precedes open eye for ${preset}`);
       assert.ok(fig.body[firstEyeIdx - 1].length >= dizzyMouth.dropIdleOps);
+    }
+  }
+});
+
+test('a glancing pupil turns about the middle of its eye, from wherever it rests', () => {
+  const library = BotFigureLibrary.parse(
+    readFileSync(new URL('../../../entry/src/main/resources/rawfile/bot-figures.json', import.meta.url), 'utf8'),
+  );
+  // Curves reach their outermost points at segment ends on these round pupils, near enough.
+  const middle = (path) => {
+    const ends = library.path(path).filter((seg) => seg.nums.length > 0).map((seg) => seg.nums.slice(-2));
+    const mid = (axis) => {
+      const all = ends.map((end) => end[axis]);
+      return (Math.min(...all) + Math.max(...all)) / 2;
+    };
+    return [mid(0), mid(1)];
+  };
+  for (const preset of BOT_AVATAR_PRESETS) {
+    for (const state of ['idle', 'working']) {
+      const open = library.figure('geo', preset, state, 'none', false).body.filter((layer) => isGeoOpenEyeLayer(layer));
+      const eyes = geoEyesForPreset(preset);
+      assert.equal(open.length, eyes.length, `${preset} ${state}`);
+      eyes.forEach((eye, i) => {
+        const [x, y] = middle(open[i][1].path);
+        const [dx, dy] = geoPupilShift(eye, state, 0, 0, 1);
+        const off = Math.hypot(x + dx - eye.x, y + dy - eye.y);
+        assert.ok(off < 4, `${preset} ${state} eye ${i} is ${off.toFixed(1)} off`);
+        assert.deepEqual(geoPupilShift(eye, state, 0, 0, 0), [0, 0]);
+      });
     }
   }
 });
