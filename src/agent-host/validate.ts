@@ -316,6 +316,12 @@ import {
   parseParams as parseViewParams,
   ViewDataError,
 } from './plugin-runtime/view-data'
+import {
+  pageActionParams,
+  pageCloseParams,
+  pageDataParams,
+  pageMediaParams,
+} from './plugin-runtime/page-requests'
 import { validateProjectIcon, type ProjectIcon } from '@shared/project-icon'
 import {
   PROJECT_SCRIPT_ID_MAX,
@@ -5954,6 +5960,10 @@ export function createValidators(platform: Platform): Validators {
     'plugins.viewData': (params) => ({ ...pluginView(params), params: viewParams(params) }),
     'plugins.viewAction': pluginViewAction,
     'plugins.actionRun': pluginActionRun,
+    'plugins.pageData': pageDataParams,
+    'plugins.pageAction': pageActionParams,
+    'plugins.pageClose': pageCloseParams,
+    'plugins.pageMedia': pageMediaParams,
     'plugins.refs': none,
     'plugins.mentionSearch': (params) => {
       const o = fields(params)

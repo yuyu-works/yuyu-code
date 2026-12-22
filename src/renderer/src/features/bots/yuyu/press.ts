@@ -13,7 +13,6 @@ export interface PressTimers {
 }
 
 export interface Press {
-  readonly petting: boolean
   /** A pointer or key goes down; `hearts` says whether a pet throws them. */
   down(hearts: boolean): void
   /**
@@ -21,7 +20,7 @@ export interface Press {
    * cut short, so the click after it does nothing.
    */
   up(): boolean
-  /** Ends the press and its pet: the pointer left, the window lost focus, or motion stopped. */
+  /** Ends the press and its pet: it became a pull, the window lost focus, or motion stopped. */
   cancel(): void
 }
 
@@ -43,9 +42,6 @@ export function createPress(
     on.end()
   }
   return {
-    get petting() {
-      return petting
-    },
     down(hearts) {
       if (pressing) return
       pressing = true

@@ -1,0 +1,47 @@
+// Yuyu Code's own Bot routine Full access copy on HarmonyOS.
+// Upstream's RoutineStrings.ets is replaced verbatim on sync, so Yuyu-only keys live here.
+
+export interface YuyuRoutineStrings {
+  fullAccess: string;
+  fullAccessDetail: string;
+  fullAccessWarning: string;
+  fullAccessConfirmMessage: string;
+  fullAccessLimits: string;
+  fullAccessQuestion: string;
+  allowFullAccess: string;
+  routineChangedReconfirm: string;
+}
+
+const EN: YuyuRoutineStrings = {
+  fullAccess: 'Full access',
+  fullAccessDetail:
+    'Allow edits, commands and reads outside the project without asking where the Bot has Full access.',
+  fullAccessWarning:
+    'Scheduled runs and Run now can use Full access. Requests that require your approval still wait for you.',
+  fullAccessConfirmMessage:
+    'Once turned on, this Bot’s scheduled runs and Run now can edit files, run commands, and read outside the project without asking where the Bot has Full access. Requests that require your approval still wait for you.',
+  fullAccessLimits:
+    'Each project session uses the lower of this Routine’s permissions and the Bot’s grant for that target. The Bot’s own workspace is limited to editing and running commands.',
+  fullAccessQuestion: 'Grant Full access?',
+  allowFullAccess: 'Allow Full access',
+  routineChangedReconfirm: 'This routine changed. Review it and confirm again.',
+};
+
+const ZH: YuyuRoutineStrings = {
+  fullAccess: '完全访问',
+  fullAccessDetail:
+    '在 Bot 获得完全访问授权的目标上，不再逐次询问即可编辑文件、运行命令和读取项目外的文件。',
+  fullAccessWarning:
+    '定时运行和「立即运行」均可使用完全访问。需要你本人确认的请求仍会等待你审批。',
+  fullAccessConfirmMessage:
+    '打开后，在 Bot 获得完全访问授权的目标上，这个 Bot 的定时运行和「立即运行」不再询问即可编辑文件、运行命令和读取项目外的文件。需要你本人确认的请求仍会等待你审批。',
+  fullAccessLimits:
+    '每个项目会话都按本任务的权限和 Bot 对该目标的授权中较低的一档运行。Bot 自己的工作目录最高只允许编辑并运行命令。',
+  fullAccessQuestion: '授予完全访问权限？',
+  allowFullAccess: '允许完全访问',
+  routineChangedReconfirm: '任务已被修改，请重新确认',
+};
+
+export function yuyuRoutineText(language: string): YuyuRoutineStrings {
+  return language.toLowerCase().startsWith('zh') ? ZH : EN;
+}

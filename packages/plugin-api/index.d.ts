@@ -3,6 +3,16 @@
 // the plugin's manifest; without it the call fails with an error that names the permission.
 // Within version 1 calls are only added, never changed or removed.
 
+import type {
+  PluginPageActionRequest,
+  PluginPageActionResult,
+  PluginPageClosedEvent,
+  PluginPageData,
+  PluginPageDataRequest,
+  PluginPagesInvalidateInput,
+  PluginPagesInvalidateResult,
+} from './v2'
+
 export type SessionState =
   'starting' | 'auth_required' | 'ready' | 'running' | 'awaiting_permission' | 'failed' | 'closed'
 
@@ -947,6 +957,14 @@ export interface KettuCalls {
     args: []
     result: YuyuApiInfo
   }
+  /**
+   * Needs `yuyu.pages`: asks open windows showing one of this plugin's declared pages to read its
+   * data again, coalesced to at most twice per second per page.
+   */
+  'yuyu.pages.invalidate': {
+    args: [options: PluginPagesInvalidateInput]
+    result: PluginPagesInvalidateResult
+  }
   /** Desktop trial. Requires yuyu.profiles.use. No addresses or credentials are returned. */
   'yuyu.profiles.list': { args: [options: ProfileListInput]; result: ProfileRow[] }
   /** Desktop trial. Requests the local protected dialog. The user makes any changes. */
@@ -1562,6 +1580,19 @@ export interface KettuEvents {
    */
   'view.action': ViewActionRequest
   /**
+   * Needs `yuyu.pages`: a platform 2 page opened or refreshed in a window of this host. Return the
+   * declarative component tree to draw.
+   */
+  'yuyu.page.data': PluginPageDataRequest
+  /**
+   * Needs `yuyu.pages`: an enabled action drawn by the current revision of a platform 2 page ran.
+   */
+  'yuyu.page.action': PluginPageActionRequest
+  /**
+   * Needs `yuyu.pages`: a window closed or left a platform 2 page instance.
+   */
+  'yuyu.page.closed': PluginPageClosedEvent
+  /**
    * A hook that needs no permission: an action the manifest declares under `actions` was run from
    * Search. The first listener that returns decides what the window shows; one that returns
    * nothing means it went well. Answered like `view.action`, within the same limits.
@@ -1655,6 +1686,8 @@ export interface KettuHookResults {
   'session.permissionRequested': { deny: string } | void
   'view.data': ViewData | void
   'view.action': ViewActionResult | void
+  'yuyu.page.data': PluginPageData | void
+  'yuyu.page.action': PluginPageActionResult | void
   'action.run': ViewActionResult | void
   'mention.search': MentionSearchResult | void
   'mention.content': MentionContent | void

@@ -15,6 +15,7 @@ import { isHiddenSidebarPageActive, partitionSidebarPages } from '@shared/sideba
 import { newSession, resolveCurrentNewSessionDraft } from '@renderer/app/actions'
 import type { AppShellProps, ShellNavItem } from '@renderer/components/affect/app-shell'
 import { useLocalMarketplaceSummary } from '@renderer/features/marketplace/hooks'
+import { usePluginSidebarEntries } from '@renderer/features/plugin-pages/use-plugin-sidebar-entries'
 import { useOverviewBadge } from '@renderer/features/overview/use-overview'
 import { useRemoteDesktopAvailability } from '@renderer/features/remote-desktop/remote-desktop-availability'
 import {
@@ -143,8 +144,13 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
     hidden,
     unavailable,
   )
+  const pluginEntries = usePluginSidebarEntries()
   const activeSidebarPage: SidebarPage | null = active && active !== 'newSession' ? active : null
-  const moreActive = isHiddenSidebarPageActive(activeSidebarPage, hiddenPages)
+  const hiddenPluginActive =
+    pluginEntries.activeKey !== null &&
+    pluginEntries.hidden.some((entry) => entry.key === pluginEntries.activeKey)
+  const moreActive = isHiddenSidebarPageActive(activeSidebarPage, hiddenPages) || hiddenPluginActive
+  const hasMore = hiddenPages.length > 0 || pluginEntries.hidden.length > 0
   const newSessionDraftKey = useCurrentNewSessionDraftKey()
   const hasNewSessionDraft = useHasSessionDraft(newSessionDraftKey)
   const newSessionTooltip = hasNewSessionDraft ? (
@@ -171,7 +177,7 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
       ...ends[page],
       wrap: (row: ReactElement) => <NavMenu row={row} page={page} />,
     })),
-    ...(hiddenPages.length > 0
+    ...(hasMore
       ? [
           {
             label: labels.more,
@@ -190,6 +196,9 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
                 activePage={activeSidebarPage}
                 marketplaceSignal={marketplaceSignal}
                 onOpenMarketplace={openMarketplaceSmart}
+                pluginPages={pluginEntries.hidden}
+                activePluginKey={pluginEntries.activeKey}
+                pluginHostId={pluginEntries.hostId}
               />
             ),
           },

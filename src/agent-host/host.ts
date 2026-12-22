@@ -408,6 +408,7 @@ import { PluginRefs } from './plugin-runtime/refs'
 import { PluginViews } from './plugin-runtime/views'
 import { PluginFiles } from './plugin-runtime/files'
 import { PluginMedia } from './plugin-runtime/media'
+import { PluginPages } from './plugin-runtime/pages'
 import { ProfileRequests } from './plugin-runtime/profile-requests'
 import { toolSettings } from './plugins/profile-policy'
 import { MediaParser } from './plugin-runtime/media-parser'
@@ -1269,6 +1270,7 @@ export class AgentHost {
     askPermission: (id, permission) => this.pluginPermissionPrompts.ask(id, permission),
     want: (run) => this.options.send({ type: 'host:plugin-host', run }),
     functions: createPluginApi({
+      pages: { invalidate: (pluginId, input) => this.pluginPages.invalidate(pluginId, input) },
       profiles: {
         available: () => this.options.isDesktopApp === true,
         platform: (id) =>
@@ -1366,6 +1368,7 @@ export class AgentHost {
         } else {
           this.pluginWebSockets.closeAll(st.id)
           this.pluginFiles.clear(st.id)
+          this.pluginPages.pluginStopped(st.id)
           this.pluginMedia.clear(st.id)
           this.pluginProjectAdds.pluginStopped(st.id)
           this.pluginPermissionPrompts.cancel(st.id)
@@ -1375,6 +1378,7 @@ export class AgentHost {
         if (active.has(id)) continue
         this.pluginWebSockets.closeAll(id)
         this.pluginFiles.clear(id)
+        this.pluginPages.pluginStopped(id)
         this.pluginMedia.clear(id)
         this.pluginProjectAdds.pluginStopped(id)
         this.pluginPermissionPrompts.cancel(id)
@@ -1450,6 +1454,19 @@ export class AgentHost {
         routines: t('plugins.channelTitle.routines'),
         planLimits: t('plugins.channelTitle.planLimits'),
       })[kind],
+  })
+  /** The pages of plugins that this host's windows hold open, each bound to its window. */
+  private readonly pluginPages: PluginPages = new PluginPages({
+    client: this.readyPluginHost,
+    pages: (pluginId) => this.plugins.pages(pluginId),
+    locale: () => this.settings.locale,
+    window: (portId) =>
+      this.options.isDesktopApp === true &&
+      this.hub.isInteractivePort(portId) &&
+      this.hub.deviceOf(portId) === null,
+    send: (ports, event) => this.hub.send(ports, { type: 'plugins.pageInvalidated', ...event }),
+    closed: (origin) => this.pluginMedia.close(origin),
+    log: (level, message) => writeLog(level, 'plugins', message),
   })
   /** What a plugin's views are asked of its script, and what it answers. */
   private readonly pluginViews = new PluginViews({
@@ -5690,6 +5707,7 @@ export class AgentHost {
     this.consents.portClosed(portId)
     this.pluginProjectAdds.portClosed()
     this.pluginPermissionPrompts.portClosed(portId)
+    this.pluginPages.portClosed(portId)
     this.pluginMedia.portClosed(portId)
     this.deviceBrowser.portClosed(portId)
     this.browserTurns.portClosed(portId)
@@ -11360,6 +11378,19 @@ export class AgentHost {
       'plugins.viewAction': ({ pluginId, viewId, params, ...input }) =>
         this.pluginViews.act(pluginId, viewId, params ?? {}, input),
       'plugins.actionRun': ({ pluginId, actionId }) => this.pluginViews.run(pluginId, actionId),
+      'plugins.pageData': (params, ctx) => this.pluginPages.data(ctx, params),
+      'plugins.pageAction': (params, ctx) => this.pluginPages.action(ctx, params),
+      'plugins.pageClose': (params, ctx) => this.pluginPages.close(ctx, params),
+      'plugins.pageMedia': ({ pluginId, instance, ref }, ctx) => {
+        const origin = this.pluginPages.origin(ctx.portId, pluginId, instance)
+        if (!origin) return null
+        try {
+          const bytes = Buffer.from(this.pluginMedia.thumbnail(origin, ref))
+          return { dataUrl: `data:image/webp;base64,${bytes.toString('base64')}` }
+        } catch {
+          return null
+        }
+      },
       'plugins.refs': () => ({ plugins: this.plugins.refSources() }),
       'plugins.mentionSearch': ({ pluginId, source, query }) =>
         this.pluginRefs.search(pluginId, source, query),

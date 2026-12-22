@@ -1,0 +1,187 @@
+{
+  "sidebar": {
+    "plugins": "Plugins",
+    "moveUp": "Move up",
+    "moveDown": "Move down",
+    "hideInMore": "Hide in More",
+    "showEntry": "Show {{name}} in sidebar"
+  },
+  "header": {
+    "manage": "Manage",
+    "refresh": "Refresh",
+    "retry": "Try again"
+  },
+  "nav": {
+    "backTo": "Back to {{target}}",
+    "session": "Session",
+    "marketplace": "Plugin settings",
+    "pluginClosed": "Closed {{name}} because the plugin was turned off or removed."
+  },
+  "aside": {
+    "label": "Controls"
+  },
+  "source": {
+    "market": "Marketplace",
+    "marketBy": "Marketplace · @{{publisher}}",
+    "github": "GitHub",
+    "local": "Local",
+    "localFull": "Local folder"
+  },
+  "field": {
+    "secret": "This looks like a key or token. Don’t enter it here — remove it and add it in the plugin’s settings under Manage."
+  },
+  "composer": {
+    "placeholder": "Describe what you want to create"
+  },
+  "options": {
+    "title": "Options",
+    "open": "Options: {{summary}}"
+  },
+  "profile": {
+    "open": "Service: {{service}}",
+    "none": "No service selected",
+    "usable": "Available",
+    "noneUsable": "No available service",
+    "unusable": "Unavailable",
+    "default": "Default",
+    "manage": "Manage services…"
+  },
+  "summary": {
+    "count_one": "{{count}} image",
+    "count_other": "{{count}} images",
+    "refs_one": "{{count}} reference",
+    "refs_other": "{{count}} references",
+    "maybeCost": "May incur charges"
+  },
+  "media": {
+    "add": "Add reference image",
+    "list_one": "{{count}} reference image",
+    "list_other": "{{count}} reference images",
+    "item": "Reference image {{place}} of {{count}}",
+    "remove": "Remove image {{place}}",
+    "earlier": "Move image {{place}} earlier",
+    "later": "Move image {{place}} later",
+    "over_one": "This service accepts at most {{max}} images ({{count}} over limit).",
+    "over_other": "This service accepts at most {{max}} images ({{count}} over limit).",
+    "removeExtra_one": "Remove {{count}} extra",
+    "removeExtra_other": "Remove {{count}} extra"
+  },
+  "ideas": {
+    "title": "Not sure where to start? Pick one to fill its prompt",
+    "use": "Use prompt"
+  },
+  "grid": {
+    "batchCount_one": "{{count}} image in batch",
+    "batchCount_other": "{{count}} images in batch",
+    "openItem": "Open artwork",
+    "thumbnailMissing": "Original available — rebuilds on open",
+    "originalMissing": "Original missing",
+    "spaceNearLimit": "Library space: {{used}} of {{limit}} used",
+    "loadMore": "Load more"
+  },
+  "viewer": {
+    "info": "Details",
+    "prompt": "Prompt",
+    "params": "Parameters",
+    "service": "Service",
+    "time": "Created",
+    "source": "Source",
+    "prev": "Previous image",
+    "next": "Next image",
+    "zoom": "Zoom",
+    "fit": "Fit",
+    "zoomIn": "Zoom in",
+    "zoomOut": "Zoom out"
+  },
+  "job": {
+    "awaitingConsent": "Awaiting confirmation",
+    "declined": "Declined",
+    "expired": "Expired",
+    "queued": "Queued",
+    "submitting": "Submitting",
+    "running": "Generating",
+    "downloading": "Downloading",
+    "succeeded": "Completed",
+    "partial": "Partially completed",
+    "failed": "Failed",
+    "cancelled": "Stopped",
+    "unknown": "Result unconfirmed"
+  },
+  "cell": {
+    "waiting": "Starts after confirmation",
+    "queued": "Queued",
+    "running": "Generating",
+    "ready": "Ready",
+    "failed": "Failed",
+    "blocked": "Blocked by service",
+    "stopped": "Stopped",
+    "missing": "Not downloaded",
+    "unknown": "Result unconfirmed"
+  },
+  "action": {
+    "changed": "This page changed. Refreshing with the latest state."
+  },
+  "empty": {
+    "title": "Nothing on this page yet",
+    "description": "This plugin didn’t return anything to display. Refresh to check again or open Manage."
+  },
+  "permissions": {
+    "pages": {
+      "name": "Show pages in the sidebar",
+      "description": "Add its own pages to the sidebar and open them inside Yuyu Code."
+    },
+    "filesPick": {
+      "name": "Read files you pick",
+      "description": "Read files only after you choose them in the file picker."
+    },
+    "library": {
+      "name": "Keep a media library",
+      "description": "Save and display images or files it creates in its own library."
+    },
+    "profilesUse": {
+      "name": "Use configured services",
+      "description": "Send requests through API services you set up for this plugin."
+    },
+    "jobsSubmit": {
+      "name": "Run background jobs",
+      "description": "Start tasks such as image generation that may take time or incur charges."
+    },
+    "mediaExport": {
+      "name": "Export media files",
+      "description": "Save generated images or files to folders you choose."
+    },
+    "sessionsAttach": {
+      "name": "Attach items to sessions",
+      "description": "Send items from this plugin’s pages into your sessions."
+    }
+  },
+  "error": {
+    "not_found": "This page isn’t available",
+    "disabled": "The plugin was turned off after crashing too often",
+    "crashed": "The plugin was stopped",
+    "timeout": "The plugin took too long to answer",
+    "unavailable": "Plugin pages aren’t available on this connection",
+    "failed": "This page couldn’t be loaded",
+    "invalid": "This page’s content can’t be displayed",
+    "gone": "This page was closed or updated",
+    "stale": "This page is out of date"
+  },
+  "errorDescription": {
+    "not_found": "This page may have been removed or renamed. Check the plugin in Manage.",
+    "disabled": "Open Manage, then turn the plugin off and back on to restart it.",
+    "crashed": "It used more time or memory than allowed. Try again to restart it.",
+    "timeout": "Try again, or check the plugin’s status in Manage.",
+    "unavailable": "Plugin pages can only be opened on this computer for now.",
+    "failed": "Something went wrong while loading this page. Try again, or report this to the plugin’s author.",
+    "invalid": "The plugin returned content that Yuyu Code can’t display. You can report this to the plugin’s author.",
+    "gone": "Try again to reload the latest version of this page.",
+    "stale": "Try again to refresh this page with the latest state."
+  },
+  "errorUi": {
+    "details": "Technical details",
+    "copyDetails": "Copy details",
+    "copiedDetails": "Details copied",
+    "openManage": "Open Manage",
+    "goBack": "Go back"
+  }
+}
