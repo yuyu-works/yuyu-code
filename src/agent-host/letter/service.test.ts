@@ -201,6 +201,28 @@ describe('asking about the letter', () => {
     expect((await settled(service)).letter).toBeNull()
   })
 
+  it('leaves credit that was taken once sponsored things are turned off, and asks no more', async () => {
+    answer = () => reply({ ...CLAIMED, remaining: '4.20' })
+    const service = start()
+    await settled(service)
+    welcome = false
+    service.refresh()
+    asked = []
+    now += HOUR
+    expect(await settled(service)).toEqual({
+      letter: null,
+      connected: false,
+      read: false,
+      hidden: false,
+      credits: { fish: { remaining: '4.20', currency: 'CNY', expiresAt: NOW + 48 * HOUR } },
+    })
+    expect(await service.hasCredit('fish')).toBe(true)
+    now = NOW + 48 * HOUR
+    expect((await settled(service)).credits).toEqual({})
+    expect(await service.hasCredit('fish')).toBe(false)
+    expect(asked).toEqual([])
+  })
+
   it.each([
     ['nothing', { status: 'notStarted' }, 6],
     ['a letter', LETTER, 1 / 6],
@@ -540,8 +562,7 @@ describe('what is kept', () => {
     expect(await start().hasCredit('fish')).toBe(true)
     expect(await start().hasCredit('other')).toBe(false)
     welcome = false
-    expect(await start().hasCredit('fish')).toBe(false)
-    welcome = true
+    expect(await start().hasCredit('fish')).toBe(true)
     now = NOW + 48 * HOUR
     expect(await start().hasCredit('fish')).toBe(false)
     expect(asked).toEqual([])

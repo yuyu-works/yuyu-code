@@ -2,7 +2,8 @@
 // and keeps what it learned. Nothing goes out unless a provider here is at YUYU.API's own address
 // and its user lets sponsored things show; those without a key there hear of a letter from the
 // signed list of providers. While there is no letter, or nobody answers, clients hear only that
-// there is none.
+// there is none. Credit that was taken outlives sponsored things being turned off: it shows, and is
+// spent, by what was last said of it.
 
 import { createHash } from 'node:crypto'
 import path from 'node:path'
@@ -47,6 +48,12 @@ interface Answer {
   failed: boolean
   /** The key is not good. */
   refused: boolean
+}
+
+/** A provider of the user's, with what its present key was told. */
+interface Known {
+  provider: LetterProvider
+  answer: Answer | null
 }
 
 export interface LetterFile {
@@ -179,9 +186,7 @@ export class LetterService {
     return Object.hasOwn(this.view().credits, providerId)
   }
 
-  /** The user's providers, with what their present key was told. */
-  private known(): { provider: LetterProvider; answer: Answer | null }[] {
-    if (!this.deps.welcome()) return []
+  private known(): Known[] {
     return this.deps
       .providers()
       .slice(0, MAX_KEYS)
@@ -191,15 +196,20 @@ export class LetterService {
       })
   }
 
+  /** Those to ask about a letter: nobody once sponsored things are turned off. */
+  private askable(): Known[] {
+    return this.deps.welcome() ? this.known() : []
+  }
+
   private view(): LetterState {
     const now = this.now()
-    const known = this.known()
     const credits: Record<string, LetterCredit> = {}
-    for (const { provider, answer } of known) {
-      // A lapse in the connection takes no credit away.
+    for (const { provider, answer } of this.known()) {
+      // Neither a lapse in the connection nor sponsored things turned off takes credit away.
       const credit = creditOf(answer?.letter ?? null, now)
       if (credit) credits[provider.id] = credit
     }
+    const known = this.askable()
     const good = known.filter(({ answer }) => !answer?.refused)
     const connected = good.length > 0
     // Without a key to ask with, the letter it was told of stays until it ends.
@@ -261,7 +271,7 @@ export class LetterService {
   }
 
   private async askInTurn(first: string | null, again: boolean): Promise<void> {
-    const known = this.known().sort(
+    const known = this.askable().sort(
       (a, b) => Number(b.provider.id === first) - Number(a.provider.id === first),
     )
     for (const { provider, answer } of known) {
@@ -342,7 +352,7 @@ export class LetterService {
   private async take(id: string): Promise<LetterOutcome> {
     await this.load()
     await this.ask(null, true)
-    const known = this.known()
+    const known = this.askable()
     const holding = known.filter(({ answer }) => answer?.letter?.id === id && !answer.refused)
     if (holding.some(({ answer }) => answer?.letter?.status === 'claimed')) return 'claimed'
     const source = holding.find(({ answer }) => answer?.letter?.status === 'available')
