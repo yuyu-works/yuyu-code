@@ -2,7 +2,7 @@
 // language it was written for, and the folder's draft keeps only what is not on the listing yet.
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PublishPlan } from '@shared/agent-host'
 import {
   LISTING_LINE_CHARS,
@@ -17,6 +17,12 @@ import { PublishReviewPage } from '@renderer/features/marketplace/publish-review
 import { HostScopeContext, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { publishedStore } from '@renderer/stores/market-published'
 import { seedStores, settle } from './fixtures'
+
+// yuyu: these are for a service that keeps a listing's text in each language, which ours does not.
+vi.mock(import('@shared/yuyu/features'), async (original) => ({
+  ...(await original()),
+  LISTING_TEXT: true,
+}))
 
 const FOLDER = '/Users/me/skills/pr-description'
 const LISTING = 'abcdefghij'

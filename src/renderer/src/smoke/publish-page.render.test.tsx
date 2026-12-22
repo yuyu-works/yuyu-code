@@ -138,3 +138,55 @@ it('leaves out the name an older host suggests, which may come from an email add
     endPublishFlow(id)
   }
 })
+
+it('asks for nothing the service does not take: a category, or English beside Chinese', async () => {
+  applyLanguage('zh-CN')
+  seedStores()
+  const first = ask(null)
+  const id = openPublishReview({
+    folder: FOLDER,
+    label: '~/skills/pr-description',
+    draftId: null,
+    plan: {
+      ...plan(null),
+      ask: {
+        ...first,
+        publisher: null,
+        item: { ...first.item, name: '拉取请求说明', description: '根据分支差异写说明' },
+      },
+      listing: {
+        examples: null,
+        screenshots: [],
+        icon: null,
+        homepage: null,
+        license: null,
+        readmes: { original: null, byLanguage: {} },
+        missingLanguages: ['en'],
+        issues: [
+          { path: 'locales.en.name', field: 'name', language: 'en', problem: 'missing' },
+          {
+            path: 'locales.en.description',
+            field: 'description',
+            language: 'en',
+            problem: 'missing',
+          },
+        ],
+        language: 'zh-CN',
+        locales: null,
+        category: null,
+        tags: [],
+      },
+    },
+  })
+  try {
+    render(<PublishReviewPage id={id} back={() => {}} />)
+    await settle()
+    expect(screen.queryByRole('button', { name: '分类' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '语言' })).toBeNull()
+    expect(document.body.textContent).not.toContain('English')
+    const publish = screen.getByRole<HTMLButtonElement>('button', { name: '发布' })
+    expect(publish.disabled).toBe(false)
+  } finally {
+    endPublishFlow(id)
+  }
+})

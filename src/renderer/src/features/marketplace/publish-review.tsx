@@ -16,10 +16,11 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { PublishPlan } from '@shared/agent-host'
 import type { PublishCandidate, PublishThemeCheckSummary } from '@shared/market-inspect'
-import { pickLocalized, UNKNOWN_LANGUAGE } from '@shared/listing-locale'
+import { listingTextIssues, pickLocalized, UNKNOWN_LANGUAGE } from '@shared/listing-locale'
 import {
   hasText,
   languageState,
+  listingFacts,
   listingTextOf,
   localesOf,
   publishLanguages,
@@ -511,7 +512,12 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
     ? null
     : listing && !textLocked
       ? listingTextOf(listing.name, listing.description, listing.language, listing.locales)
-      : listingTextOf(ask.item.name, ask.item.description, planText?.language, planText?.locales)
+      : listingTextOf(
+          ask.item.name,
+          ask.item.description,
+          planText?.language,
+          LISTING_TEXT ? planText?.locales : null,
+        )
   const draftText = fromSource && under ? withDraftText(fromSource, under) : fromSource
   const baseText = draftText ? withUnsavedText(draftText, unsaved) : null
   const text = ownText ?? baseText
@@ -520,15 +526,18 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
     unsaved.about ??
     under?.about ??
     (listing && !textLocked ? (listing.about ?? '') : (plan?.about ?? ''))
-  const categories =
-    ownCategories ??
-    unsaved.categories ??
-    under?.categories ??
-    (listing
-      ? (listing.categories ?? (listing.category ? [listing.category] : []))
-      : planText?.category
-        ? [planText.category]
-        : [])
+  // yuyu: without LISTING_TEXT the page asks for no category and for one language, as the service
+  // takes no more: what is left out here would block the publish or be lost.
+  const categories = !LISTING_TEXT
+    ? []
+    : (ownCategories ??
+      unsaved.categories ??
+      under?.categories ??
+      (listing
+        ? (listing.categories ?? (listing.category ? [listing.category] : []))
+        : planText?.category
+          ? [planText.category]
+          : []))
   const category = categories[0] ?? null
   const maxCategories = textApi ? LISTING_CATEGORIES_MAX : 1
   const examples =
@@ -549,8 +558,12 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
   const homepage = extra('homepage')
   const license = extra('license')
   const categoryRequired =
-    fresh && ask !== null && ask.item.kind !== 'theme' && ask.item.kind !== 'avatar-pack'
-  const languages = text ? publishLanguages(text.original) : []
+    LISTING_TEXT &&
+    fresh &&
+    ask !== null &&
+    ask.item.kind !== 'theme' &&
+    ask.item.kind !== 'avatar-pack'
+  const languages = !text ? [] : LISTING_TEXT ? publishLanguages(text.original) : [text.original]
   const mine = currentLocale()
   const shownLanguage =
     language ?? (text ? (languages.find((code) => sameCode(code, mine)) ?? text.original) : mine)
@@ -1028,17 +1041,24 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
     }
   }
 
+  // The folder's own check while its text is as the folder gave it.
+  const folderIssues = fresh && ownText === null && !stored ? planText?.issues : undefined
+  const issues =
+    text && !LISTING_TEXT
+      ? (folderIssues ?? listingTextIssues(listingFacts(text))).filter(
+          (issue) => !issue.path.startsWith('locales.'),
+        )
+      : folderIssues
   const allLeft = text
     ? publishLeft({
         listing: text,
-        interfaceLanguage: mine,
+        interfaceLanguage: LISTING_TEXT ? mine : text.original,
         categoryRequired,
         category,
         failedChecks: failedRows,
         readme: about,
         ownReadme: readmeIn(mine) ?? undefined,
-        // The folder's own check while its text is as the folder gave it.
-        ...(fresh && ownText === null && !stored && planText ? { issues: planText.issues } : {}),
+        ...(issues ? { issues } : {}),
       })
     : { blocking: [], suggested: [] }
   // yuyu: what is left of locked text cannot be done here.
@@ -1060,7 +1080,9 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
     const keptCategories = listing.categories ?? (listing.category ? [listing.category] : [])
     if (textApi && JSON.stringify(categories) !== JSON.stringify(keptCategories)) {
       change.categories = categories
-    } else if (!textApi && category !== (listing.category ?? null)) change.category = category
+    } else if (LISTING_TEXT && !textApi && category !== (listing.category ?? null)) {
+      change.category = category
+    }
     if (textApi) {
       if (JSON.stringify(examples) !== JSON.stringify(listing.examples ?? [])) {
         change.examples = examples
@@ -1070,7 +1092,9 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
     }
     const locales = localesOf(text)
     const kept = listingTextOf(listing.name, listing.description, text.original, listing.locales)
-    if (JSON.stringify(locales) !== JSON.stringify(localesOf(kept))) change.locales = locales
+    if (LISTING_TEXT && JSON.stringify(locales) !== JSON.stringify(localesOf(kept))) {
+      change.locales = locales
+    }
     return Object.keys(change).length > 0 ? change : null
   }
 
@@ -1513,28 +1537,32 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
         t('session:marketPublish.filesSize', { count: ask.files.length, size: bytes(ask.bytes) })
       ),
     },
-    {
-      label: t('marketplace:publishPage.fact.languages'),
-      value: edit ? (
-        <>
-          {t('marketplace:publishPage.fact.languageCount', { count: languages.length })}
-          <span className="pp-sub">
-            {t('marketplace:publishPage.fact.originalIs', {
-              language: languageName(text.original),
-            })}
-          </span>
-        </>
-      ) : (
-        <>
-          {confirmedNames.join(' · ')}
-          {machineNames.length > 0 && (
-            <span className="pp-sub pp-sub--line">
-              {t('marketplace:publishPage.fact.machineMore', { count: machineNames.length })}
-            </span>
-          )}
-        </>
-      ),
-    },
+    ...(LISTING_TEXT
+      ? [
+          {
+            label: t('marketplace:publishPage.fact.languages'),
+            value: edit ? (
+              <>
+                {t('marketplace:publishPage.fact.languageCount', { count: languages.length })}
+                <span className="pp-sub">
+                  {t('marketplace:publishPage.fact.originalIs', {
+                    language: languageName(text.original),
+                  })}
+                </span>
+              </>
+            ) : (
+              <>
+                {confirmedNames.join(' · ')}
+                {machineNames.length > 0 && (
+                  <span className="pp-sub pp-sub--line">
+                    {t('marketplace:publishPage.fact.machineMore', { count: machineNames.length })}
+                  </span>
+                )}
+              </>
+            ),
+          },
+        ]
+      : []),
   ]
 
   const readmeEnd = (() => {
@@ -1724,16 +1752,18 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
           setCategoryOpen(false)
         }}
         language={
-          <LanguageMenu
-            listing={text}
-            languages={languages}
-            current={shownLanguage}
-            manifest={ask.manifest}
-            onPick={(code) => {
-              setLanguage(code)
-              openBlock(null)
-            }}
-          />
+          LISTING_TEXT ? (
+            <LanguageMenu
+              listing={text}
+              languages={languages}
+              current={shownLanguage}
+              manifest={ask.manifest}
+              onPick={(code) => {
+                setLanguage(code)
+                openBlock(null)
+              }}
+            />
+          ) : null
         }
         left={
           <LeftMenu
@@ -2235,15 +2265,21 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
           }}
           handleProblem={handleIssue}
           checks={rows}
-          languages={{
-            title: t('marketplace:publishPage.panel.langs', {
-              list: list(confirmedNames),
-            }),
-            line:
-              machineNames.length > 0
-                ? t('marketplace:publishPage.panel.langsMachine', { list: list(machineNames) })
-                : t('marketplace:publishPage.panel.langsAll'),
-          }}
+          languages={
+            LISTING_TEXT
+              ? {
+                  title: t('marketplace:publishPage.panel.langs', {
+                    list: list(confirmedNames),
+                  }),
+                  line:
+                    machineNames.length > 0
+                      ? t('marketplace:publishPage.panel.langsMachine', {
+                          list: list(machineNames),
+                        })
+                      : t('marketplace:publishPage.panel.langsAll'),
+                }
+              : null
+          }
           busy={busy}
           failure={failure}
           submitLabel={
