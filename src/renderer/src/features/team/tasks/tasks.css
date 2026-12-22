@@ -536,6 +536,40 @@
   overflow-wrap: anywhere;
 }
 
+/* What tasks left here, inside the question whether to remove their server. Its rows reach the
+   edges of the card like any other's. */
+.yy-task-left {
+  display: grid;
+  gap: 4px;
+  font-size: var(--text-small);
+  line-height: 19px;
+  color: var(--muted);
+}
+
+.yy-task-left > b {
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
+  color: var(--ink);
+}
+
+.yy-task-left > p {
+  margin: 0;
+}
+
+.yy-task-left > .k-row {
+  margin: 0 -16px;
+}
+
+.yy-task-left__place {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.yy-team-remove-box > .yy-task-left__failed {
+  color: var(--danger);
+}
+
 /* What it costs is read in full first, so the model's field is narrower than other rows' fields. */
 @container ui-as-main (min-width: 601px) {
   .yy-task-page .ui-sg-control > .ui-as-anchor:only-child > .yy-task-model.k-select.ui-ss-select {

@@ -2016,6 +2016,21 @@
       "deleteGo": "Delete",
       "keep": "Keep it"
     },
+    "leave": {
+      "title_one": "{{count}} worktree of a team task is still on this computer",
+      "title_other": "{{count}} worktrees of team tasks are still on this computer",
+      "body": "A worktree is the separate copy of the code that a task worked in. Once the server is removed, the app can’t find what’s left here any more. It’s all in:",
+      "reading": "Checking whether team tasks left worktrees on this computer…",
+      "unknown": "Couldn’t check whether team tasks left worktrees on this computer. If they did, they are in:",
+      "signedOut": "You’re signed out of this server, so the app can’t see whether its tasks left worktrees on this computer. If they did, they are in:",
+      "look": "Look first",
+      "running": "It’s running now and is stopped first.",
+      "again": "Check again",
+      "onlyServer": "Remove only the server, keep the files",
+      "withCopies": "Remove the worktrees too",
+      "notStopped": "One task may not have stopped completely, so the server wasn’t removed.",
+      "notDeleted": "Some worktrees couldn’t be deleted, so the server wasn’t removed either. Try again."
+    },
     "busy": {
       "plain": "Team task",
       "named": "Team task: {{title}}",

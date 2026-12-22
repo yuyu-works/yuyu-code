@@ -8,6 +8,7 @@ import {
   ServerStack01Icon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
+import { TEAM_TASKS } from '@shared/yuyu/features'
 import { useTeamText } from './team-i18n'
 import { canShow } from '@renderer/app/history'
 import { isWeb } from '@renderer/lib/platform'
@@ -18,6 +19,7 @@ import {
   useInstancesStore,
 } from '@renderer/stores/instances'
 import { goBack, openNewSession, useViewStore } from '@renderer/stores/view'
+import { RemoveServer } from './tasks/remove-server'
 import {
   Button,
   FingerprintHex,
@@ -123,6 +125,7 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
     if (ok) {
       openNewSession(null, null)
     }
+    return ok
   }
 
   return (
@@ -294,6 +297,14 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
             >
               {t('teamInstances.info.removeButton')}
             </button>
+          ) : TEAM_TASKS && !isWeb ? (
+            <RemoveServer
+              instanceId={instance.id}
+              name={instance.name}
+              isSignedOut={!session?.account}
+              onCancel={() => setConfirmRemove(false)}
+              onRemove={handleRemove}
+            />
           ) : (
             <TeamCard>
               <div
