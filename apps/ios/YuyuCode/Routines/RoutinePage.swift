@@ -447,7 +447,7 @@ struct RoutinePage: View {
       reload: { try await host.client.routines() },
       applySnapshot: { store.apply(host.id, list: $0) },
       update: { id, changes in try await host.client.updateRoutine(id, changes) },
-      errorMessage: { host.words(for: $0) }
+      errorMessage: { host.words(for: $0) ?? "" }
     )
 
     switch result {
@@ -461,7 +461,7 @@ struct RoutinePage: View {
     case .hostUnavailable:
       store.actionError = String(localized: "\(host.displayName) is offline.")
     case .reloadFailed(let message), .updateFailed(let message):
-      store.actionError = message
+      if !message.isEmpty { store.actionError = message }
     }
   }
 
