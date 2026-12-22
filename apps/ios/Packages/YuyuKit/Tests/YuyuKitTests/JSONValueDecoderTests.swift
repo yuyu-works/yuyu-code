@@ -89,6 +89,14 @@ private let tool: JSONValue = [
     #expect(try JSONValue.bytes(Data([1, 2])).decode(as: Data.self) == Data([1, 2]))
   }
 
+  /// A peer can send a number too large for `Int`, which must not stop the app.
+  @Test func readsNoWholeNumberIntCannotHold() throws {
+    #expect(try JSONValue(parsing: Data("1e300".utf8)).intValue == nil)
+    #expect(JSONValue.double(-.infinity).intValue == nil)
+    #expect(JSONValue.double(1.5).intValue == nil)
+    #expect(JSONValue.double(3).intValue == 3)
+  }
+
   @Test func triesAFailedElementAgainAsAnotherType() throws {
     struct Lossy: Decodable, Equatable {
       var numbers: [Int] = []

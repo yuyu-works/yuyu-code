@@ -30499,6 +30499,76 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(remoteSidebar.hasRunningOutgoing).toBe(true)
     })
 
+    it('tells a cancelled hand-off from one that failed and leaves it out of the failures', async () => {
+      const { resolveHandoffEffectiveState } =
+        await import('@renderer/features/bots/personal-deliverables')
+      const { computePersonalSidebarCounts } =
+        await import('@renderer/features/bots/personal-agent')
+      type BotRequest = import('@shared/bots').BotRequest
+
+      const handoff: import('@shared/bots').BotHandoffView = {
+        id: 'ho-ended',
+        fromBotId: 'bot-me',
+        toBotId: 'bot-ops',
+        fromSessionId: 'sess-main',
+        title: 'Export 500 error',
+        status: 'failed',
+        chain: ['bot-me', 'bot-ops'],
+        createdAt: 1_000,
+        endedAt: 5_000,
+      }
+      const byId = (...requests: Partial<BotRequest>[]): Record<string, BotRequest> =>
+        Object.fromEntries(
+          requests.map((request, index) => [
+            `req-${index}`,
+            {
+              id: `req-${index}`,
+              botId: 'bot-ops',
+              title: 'Export 500 error',
+              source: { kind: 'handoff', handoffId: 'ho-ended' },
+              updatedAt: 5_000,
+              endedAt: 5_000,
+              ...request,
+            } as BotRequest,
+          ]),
+        )
+      const toneOf = (entrySummary: string | null, ...requests: Partial<BotRequest>[]) =>
+        resolveHandoffEffectiveState({ handoff, entrySummary, requestsById: byId(...requests) })
+          .tone
+      const cancelled = 'Task "Export 500 error" was cancelled.'
+
+      expect(toneOf(cancelled)).toBe('cancelled')
+      expect(toneOf('Task "Fix the "Export" page" was cancelled.')).toBe('cancelled')
+      // The request stays in the ledger and may be run again; the job it ended keeps its outcome.
+      expect(toneOf(cancelled, { status: 'delivered' })).toBe('cancelled')
+      expect(toneOf(cancelled, { status: 'failed' })).toBe('cancelled')
+
+      // Without the host's sentence, the requests tell; what failed by itself is not hidden.
+      expect(toneOf(null, { status: 'cancelled' })).toBe('cancelled')
+      expect(toneOf('Stopped halfway, as you asked.', { status: 'cancelled' })).toBe('cancelled')
+      expect(toneOf(null, { status: 'cancelled' }, { status: 'cancelled' })).toBe('cancelled')
+      for (const status of ['failed', 'expired'] as const) {
+        expect(toneOf(null, { status, endedAt: 4_000 }, { status: 'cancelled' })).toBe(status)
+        expect(toneOf(null, { status: 'cancelled', endedAt: 4_000 }, { status })).toBe(status)
+      }
+
+      // A Bot's own words are no such sentence, whatever they mention.
+      expect(toneOf('The export was cancelled by the bank.')).toBe('failed')
+      expect(toneOf('Task "Export 500 error" was cancelled. Its token expired too.')).toBe('failed')
+      expect(toneOf('My access expired.', { status: 'failed' })).toBe('failed')
+
+      const failedCount = (status: BotRequest['status']) =>
+        computePersonalSidebarCounts(
+          { id: 'bot-me', needsYouCount: 0, handoffs: [handoff] },
+          [],
+          false,
+          { now: 6_000, requestsById: byId({ status }) },
+        ).failedCount
+      expect(failedCount('cancelled')).toBe(0)
+      expect(failedCount('expired')).toBe(1)
+      expect(failedCount('failed')).toBe(1)
+    })
+
     it('resolves result-footer artifact export hints, botHome offline state, and proxied folder gating', async () => {
       const proxyMod = await import('@renderer/features/artifacts/proxy')
       const hostMod = await import('@renderer/lib/host')

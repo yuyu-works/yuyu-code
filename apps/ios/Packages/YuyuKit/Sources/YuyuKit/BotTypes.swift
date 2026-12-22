@@ -545,7 +545,11 @@ public struct BotChannelTestResult: Codable, Hashable, Sendable {
   public var ok: Bool
   public var label: String?
   public var error: String?
+  public var errorCode: String?
+  public var errorParams: JSONObject?
   public var conflict: Bool?
+
+  public var shownError: String? { HostMessage.worded(error, code: errorCode, params: errorParams) }
 
   public init(ok: Bool, label: String? = nil, error: String? = nil, conflict: Bool? = nil) {
     self.ok = ok
@@ -1993,6 +1997,8 @@ public struct BotRequest: Codable, Hashable, Sendable, Identifiable {
   public var status: BotRequestStatus
   public var summary: String?
   public var error: String?
+  public var errorCode: String?
+  public var errorParams: JSONObject?
   public var dedupKey: String?
   public var createdAt: Double
   public var updatedAt: Double
@@ -2025,6 +2031,8 @@ public struct BotRequest: Codable, Hashable, Sendable, Identifiable {
   public var deliverables: [BotDeliverable]?
   public var replySuggestion: BotReplySuggestion?
   public var waitingExpiresAt: Double?
+
+  public var shownError: String? { HostMessage.worded(error, code: errorCode, params: errorParams) }
 
   public var isAwaitingApproval: Bool {
     guard archivedAt == nil, supersededBy == nil else { return false }
@@ -2168,6 +2176,8 @@ public struct BotRequest: Codable, Hashable, Sendable, Identifiable {
     status = try c.decodeIfPresent(BotRequestStatus.self, forKey: .status) ?? .queued
     summary = try c.decodeIfPresent(String.self, forKey: .summary)
     error = try c.decodeIfPresent(String.self, forKey: .error)
+    errorCode = try c.decodeIfPresent(String.self, forKey: .errorCode)
+    errorParams = try c.decodeIfPresent(JSONObject.self, forKey: .errorParams)
     dedupKey = try c.decodeIfPresent(String.self, forKey: .dedupKey)
     createdAt = try c.decodeIfPresent(Double.self, forKey: .createdAt) ?? 0
     updatedAt = try c.decodeIfPresent(Double.self, forKey: .updatedAt) ?? 0

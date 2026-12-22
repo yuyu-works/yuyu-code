@@ -233,6 +233,12 @@ final class HostModel: Identifiable {
   /// Whether the host advertises `queue-reorder`, allowing queued messages to be reordered.
   var supportsQueueReorder: Bool { QueueReorder.isSupported(features: features) }
 
+  /// Whether this phone may drive the host's browser. Without it, tabs can only be watched.
+  var supportsBrowserControl: Bool { features.contains(browserControlFeature) }
+
+  /// Whether synced items and key transfers can be approved from this phone.
+  var supportsSyncApprovals: Bool { features.contains(syncApprovalsFeature) }
+
   /// Where terminal requests go: the host's own channel.
   var terminalChannel: any HostChannel { client.channel }
 

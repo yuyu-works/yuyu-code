@@ -20,6 +20,7 @@ import {
   SettingsField,
 } from '@renderer/features/settings/settings-dialog'
 import { errorMessage } from '@renderer/lib/host'
+import { problemText } from '@renderer/lib/host-words'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
@@ -97,7 +98,7 @@ export function WorkflowStateBadge({ state }: { state: Exclude<WorkflowState, 'r
 
 /** The line of a workflow whose file does not read: why. */
 function rowLine(entry: WireWorkflowEntry): string | null {
-  return entry.problems[0]?.message ?? null
+  return problemText(entry.problems[0])
 }
 
 export function WorkflowRow({

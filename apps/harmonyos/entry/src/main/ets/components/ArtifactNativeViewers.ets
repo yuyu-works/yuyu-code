@@ -10,6 +10,7 @@ import {
   DEFAULT_SHEET_COL_WIDTH,
   DEFAULT_SHEET_ROW_HEIGHT,
   formatSheetCellValue,
+  isHostOfflineErrorCode,
   isTextArtifactMime,
   normalizeArtifactMimeType,
   parseArtifactPlace,
@@ -53,6 +54,7 @@ import type {
   WorkbookModel,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { HostCallError } from '../state/HostSessions';
 import type { ArtifactContent, ArtifactFile } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -88,6 +90,7 @@ export struct ArtifactDocumentViewer {
   private scrolledAnchorKey: string = '';
   onScrollDelta?: (delta: number) => void;
   onOpenArtifactLink?: (rawUrl: string) => void;
+  onSourceOffline?: () => void;
 
   aboutToAppear(): void {
     void this.loadDoc();
@@ -121,6 +124,8 @@ export struct ArtifactDocumentViewer {
         sessionId: this.art.sessionId,
         writing: this.art.writing,
         updatedAt: this.art.updatedAt,
+        deliverableSourceHostId: this.art.deliverableSourceHostId,
+        deliverableSessionId: this.art.deliverableSessionId,
       };
       const bytes = await this.store.readArtifactFile(targetArt, 'document.md');
       const source = utf8Decode(bytes);
@@ -139,6 +144,10 @@ export struct ArtifactDocumentViewer {
         this.anchorBlockIndex = rawTarget !== null ? rawTarget : -1;
       }
     } catch (err) {
+      if (err instanceof HostCallError && isHostOfflineErrorCode(err.code) && this.onSourceOffline !== undefined) {
+        this.onSourceOffline();
+        return;
+      }
       this.errorText = err instanceof Error ? err.message : String(err);
     } finally {
       this.loading = false;
@@ -253,6 +262,7 @@ export struct ArtifactSlidesViewer {
   private swiperController: SwiperController = new SwiperController();
   private thumbScroller: Scroller = new Scroller();
   private appliedInitialPlace: string = '';
+  onSourceOffline?: () => void;
 
   aboutToAppear(): void {
     void this.loadDeck();
@@ -282,6 +292,8 @@ export struct ArtifactSlidesViewer {
         sessionId: this.art.sessionId,
         writing: this.art.writing,
         updatedAt: this.art.updatedAt,
+        deliverableSourceHostId: this.art.deliverableSourceHostId,
+        deliverableSessionId: this.art.deliverableSessionId,
       };
       const bytes = await this.store.readArtifactFile(targetArt, 'slides.json');
       const parsed = parseSlidesDeck(utf8Decode(bytes));
@@ -298,6 +310,10 @@ export struct ArtifactSlidesViewer {
         void this.loadSlideImages(targetArt, parsed);
       }
     } catch (err) {
+      if (err instanceof HostCallError && isHostOfflineErrorCode(err.code) && this.onSourceOffline !== undefined) {
+        this.onSourceOffline();
+        return;
+      }
       this.errorText = err instanceof Error ? err.message : String(err);
     } finally {
       this.loading = false;
@@ -762,6 +778,8 @@ struct CanvasFrameWebView {
       sessionId: this.art.sessionId,
       writing: this.art.writing,
       updatedAt: this.art.updatedAt,
+      deliverableSourceHostId: this.art.deliverableSourceHostId,
+      deliverableSessionId: this.art.deliverableSessionId,
     };
   }
 
@@ -922,6 +940,7 @@ export struct ArtifactCanvasViewer {
   @State private focusUrl: string = '';
   private pinchStartZoom: number = 0.28;
   private panStartX: number = 0;
+  onSourceOffline?: () => void;
   private panStartY: number = 0;
   private fittedSheetId: string = '';
   private appliedInitialPlace: string = '';
@@ -960,6 +979,8 @@ export struct ArtifactCanvasViewer {
       sessionId: this.art.sessionId,
       writing: this.art.writing,
       updatedAt: this.art.updatedAt,
+      deliverableSourceHostId: this.art.deliverableSourceHostId,
+      deliverableSessionId: this.art.deliverableSessionId,
     };
   }
 
@@ -1014,7 +1035,11 @@ export struct ArtifactCanvasViewer {
         this.fittedSheetId = '';
         this.fitAll();
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof HostCallError && isHostOfflineErrorCode(err.code) && this.onSourceOffline !== undefined) {
+        this.onSourceOffline();
+        return;
+      }
       this.doc = null;
     } finally {
       this.loading = false;
@@ -1512,6 +1537,7 @@ export struct ArtifactSheetViewer {
   private appliedInitialPlace: string = '';
   private pendingScrollX: number = -1;
   private pendingScrollY: number = -1;
+  onSourceOffline?: () => void;
 
   aboutToAppear(): void {
     void this.loadWorkbook();
@@ -1540,6 +1566,8 @@ export struct ArtifactSheetViewer {
         sessionId: this.art.sessionId,
         writing: this.art.writing,
         updatedAt: this.art.updatedAt,
+        deliverableSourceHostId: this.art.deliverableSourceHostId,
+        deliverableSessionId: this.art.deliverableSessionId,
       };
       const bytes = await this.store.readArtifactFile(targetArt, 'workbook.json');
       const parsed = parseWorkbookDocument(utf8Decode(bytes));
@@ -1571,6 +1599,10 @@ export struct ArtifactSheetViewer {
         }
       }
     } catch (err) {
+      if (err instanceof HostCallError && isHostOfflineErrorCode(err.code) && this.onSourceOffline !== undefined) {
+        this.onSourceOffline();
+        return;
+      }
       this.errorText = err instanceof Error ? err.message : String(err);
     } finally {
       this.loading = false;

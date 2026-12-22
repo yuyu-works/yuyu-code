@@ -4,6 +4,7 @@ import {
   homeBotOrderId,
   isBotIdleEligible,
   isBotPrivate,
+  orderBotsWithPersonalFirst,
   orderHomeBots,
 } from '@yuyu/kit';
 import type { BotChannelView, BotView, HostSummary, Routine } from '@yuyu/kit';
@@ -50,7 +51,11 @@ export struct HomeBotsSection {
     const filtered = scope === null
       ? this.store.bots
       : this.store.bots.filter((b: BotView): boolean => b.hostId === scope);
-    return orderHomeBots(filtered, this.store.homeBotOrder);
+    return orderBotsWithPersonalFirst(
+      orderHomeBots(filtered, this.store.homeBotOrder),
+      this.store.personalBotIdMap(),
+      this.store.personalAgentSupportedHostSet(),
+    );
   }
 
   private visibleKeys(): string[] {

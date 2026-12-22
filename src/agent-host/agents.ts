@@ -189,6 +189,7 @@ import {
   type StopTimings,
 } from './agent-process'
 import type { AgentTrees } from './agent-trees'
+import { sparingDoubaoService, treeRoot } from './doubao-service'
 import {
   decideUpdate,
   fetchBrewLatest,
@@ -409,7 +410,7 @@ import { readProviderUsage, type ProviderUsage } from './opencode/provider-usage
 import { pathKey, samePath } from './paths'
 import { claudeJsonPath, readClaudeProfile } from './plan-tier'
 import { watchSettings } from './prepared'
-import { QUIT_REASON, type ToolOptions } from './process-tree'
+import { processControl, QUIT_REASON, type ProcessControl, type ToolOptions } from './process-tree'
 import { proxyFetch, type Fetch } from './proxy-fetch'
 import { isTransientOrProxyNetworkError, type ProxyHealthMonitor } from './proxy-health'
 import { isAgentAffectedByProxyOutage } from '@shared/proxy-health'
@@ -453,7 +454,7 @@ import type {
 import { installRoots, ownsInstallRoot, readableRoots } from './agent-install-roots'
 import { readUvxVersion, removeUvxVersion, uvxFetchArgs, writeUvxVersion } from './uvx-install'
 import { neutralCodexCwd } from './codex/neutral-cwd'
-import { compareVersions, normalizeVersion, versionAtLeast } from './versions'
+import { compareVersions, isVersion, normalizeVersion, versionAtLeast } from './versions'
 import {
   resolveWindowsNvmProxyTarget,
   type ResolveWindowsNvmProxyOptions,
@@ -493,6 +494,8 @@ export function processLauncher(
 ): AgentLauncher {
   const cwdFor = (def: AgentDefinition): string =>
     def.protocol === 'codex-app-server' ? neutralCodexCwd() : os.homedir()
+  const controlFor = (def: AgentDefinition): { control?: ProcessControl } =>
+    def.id === 'doubao' ? { control: sparingDoubaoService(processControl(platform)) } : {}
   return {
     launch: (def, spec, env, output) =>
       spawnAgent(spec, {
@@ -501,6 +504,7 @@ export function processLauncher(
         cwd: cwdFor(def),
         onStderr: output.stderr,
         onEvent: output.event,
+        ...controlFor(def),
         ...(timings ? { timings } : {}),
         ...(retry?.spawnImpl ? { spawnImpl: retry.spawnImpl } : {}),
       }),
@@ -511,6 +515,7 @@ export function processLauncher(
         cwd: cwdFor(def),
         onStderr: output.stderr,
         onEvent: output.event,
+        ...controlFor(def),
         ...(timings ? { timings } : {}),
         ...(signal ? { signal } : {}),
         ...(retry ?? {}),
@@ -855,6 +860,8 @@ class Harness {
 
 const OPENCODE_WATCH_DEBOUNCE_MS = 400
 const MAX_CONCURRENT_GENERIC_OPTIONS_REFRESH = 2
+// yuyu: The ways to install a program that can put back a version it had.
+const PACKAGE_MANAGERS: ReadonlySet<ProgramMethod> = new Set(['npm', 'pnpm', 'bun', 'yarn'])
 
 interface GenericOptionsCheck {
   fingerprint: string | null
@@ -3367,7 +3374,8 @@ export class AgentManager {
         : this.deps.launcher.launch(slot.def, run, env, output)
       slot.launched = launched
       if (launched.pid !== null) {
-        this.deps.trees?.launched({ pid: launched.pid, startedAt: launched.startedAt })
+        const { pid, startedAt } = launched
+        this.deps.trees?.launched(treeRoot(slot.id, { pid, startedAt }))
       }
       this.emitProcesses()
       return {
@@ -5166,7 +5174,8 @@ export class AgentManager {
     const wasAvailable = h.detection?.state === 'available'
     const versionBefore = this.userProgram(h)?.version ?? null
     const verifyAfterUpdate = (): void => {
-      if (wasAvailable && h.detection?.state !== 'available') {
+      // yuyu: Nor is a program updated that did not run before and still does not.
+      if ((wasAvailable || this.brokenProgram(h)) && h.detection?.state !== 'available') {
         throw new Error(
           h.detection?.detail ?? t('agent.binaryInstall.incomplete', { agent: h.def.name }),
         )
@@ -5227,31 +5236,50 @@ export class AgentManager {
       return
     }
     const run = plan.run!
+    // yuyu: What puts this version back when the update leaves a program that does not run.
+    const undo = versionBefore ? await this.cliUpdatePlan(h, versionBefore) : null
     await this.runTask(
       h,
       'update',
       plan.command,
       async (signal, onOutput) => {
+        await this.assertScriptsRun(h, plan)
         // Doubao CLI's installer needs a lock that its running processes hold, on every platform.
         if (platform === 'win32' || h.def.id === 'doubao') {
           await this.stopRunningForWindowsCliUpdate(h)
           if (signal.aborted) return
         }
+        const attempt = async ({ program, args }: typeof run): Promise<string | null> => {
+          const result = await (this.deps.runProgram ?? runProgram)({
+            program,
+            args,
+            cwd: os.homedir(),
+            env: this.deps.env.agentEnv(),
+            platform,
+            timeoutMs,
+            signal,
+            onOutput,
+          })
+          const name = path.basename(program).replace(/\.(?:cmd|exe)$/i, '')
+          return programFailure(name, result, timeoutMs)
+        }
         diagnostics.event(h.def.id, 'update', plan.command)
-        const result = await (this.deps.runProgram ?? runProgram)({
-          program: run.program,
-          args: run.args,
-          cwd: os.homedir(),
-          env: this.deps.env.agentEnv(),
-          platform,
-          timeoutMs,
-          signal,
-          onOutput,
-        })
-        const name = path.basename(run.program).replace(/\.(?:cmd|exe)$/i, '')
-        const failure = programFailure(name, result, timeoutMs)
-        if (failure) throw new Error(failure)
+        const failure = await attempt(run)
+        if (failure && signal.aborted) throw new Error(failure)
         await this.refreshHarnesses([h], true)
+        const broken = this.brokenProgram(h)
+        if (broken && undo?.run) {
+          diagnostics.event(h.def.id, 'undo update', undo.command)
+          await attempt(undo.run)
+          await this.refreshHarnesses([h], true)
+          const said = { version: versionBefore!, reason: failure ?? broken }
+          throw new Error(
+            this.brokenProgram(h)
+              ? tYuyu('agentInstall.notPutBack', { ...said, command: undo.command })
+              : tYuyu('agentInstall.putBack', said),
+          )
+        }
+        if (failure) throw new Error(failure)
         verifyAfterUpdate()
         settleCliUpdate()
         const update = this.updateOf(h)
@@ -5302,8 +5330,55 @@ export class AgentManager {
     }
   }
 
-  /** The update the user's program takes, the way it was installed; null when that is unknown. */
-  private async cliUpdatePlan(h: Harness): Promise<UpdatePlan | null> {
+  /**
+   * yuyu: Why the user's program no longer runs, or null when it does, is only too old, or did not
+   * say within its time.
+   */
+  private brokenProgram(h: Harness): string | null {
+    const { detection } = h
+    if (!detection || detection.state === 'available') return null
+    const { cli } = detection
+    // Without one, what stops the harness may be its own, such as a Node.js that is missing.
+    if (!cli) return detection.state === 'not-installed' ? detection.detail : null
+    const { problem } = cli
+    return problem?.kind === 'failed' && !problem.inconclusive ? problem.reason : null
+  }
+
+  /**
+   * yuyu: Stops an install whose package needs its own install script while npm or pnpm is told to
+   * skip them all, which no flag for one package changes: it would replace the program with one
+   * that does not run, and so would putting the earlier one back.
+   */
+  private async assertScriptsRun(
+    h: Harness,
+    { command, run }: Pick<UpdatePlan, 'command' | 'run'>,
+  ): Promise<void> {
+    // A program that updates itself is not theirs to ask.
+    const tool = /^p?npm(?= )/.exec(command)?.[0]
+    if (!tool || !run || !h.def.installs?.needsInstallScript) return
+    const asked = await (this.deps.runProgram ?? runProgram)({
+      program: run.program,
+      args: ['config', 'get', 'ignore-scripts'],
+      cwd: os.homedir(),
+      env: this.deps.env.agentEnv(),
+      platform: this.deps.platform,
+      timeoutMs: this.timings.updateViewMs,
+    })
+    if (asked.code !== 0 || asked.stdout.trim() !== 'true') return
+    throw new Error(
+      tYuyu('agentInstall.scriptsOff', {
+        agent: h.def.name,
+        tool,
+        command: `${command} --ignore-scripts=false`,
+      }),
+    )
+  }
+
+  /**
+   * The update the user's program takes, the way it was installed; null when that is unknown.
+   * yuyu: `exact` is a version to install instead of the newest, which only package managers do.
+   */
+  private async cliUpdatePlan(h: Harness, exact?: string): Promise<UpdatePlan | null> {
     // Custom launchers/wrappers and store/desktop-app-bundled CLIs must never run CLI self-updates.
     if (h.detection?.cliCustomLauncher || h.cliExternallyManaged) return null
     const mine = this.userProgram(h)
@@ -5317,7 +5392,9 @@ export class AgentManager {
     }
     const platform = this.deps.platform
     const method = h.cliMethod
+    if (exact && !(isVersion(exact) && method && PACKAGE_MANAGERS.has(method))) return null
     if (
+      !exact &&
       h.cliLatest !== null &&
       mine.version &&
       h.detection?.cli?.problem?.kind !== 'too-old' &&
@@ -5342,6 +5419,7 @@ export class AgentManager {
       // via `claude update`.
       if (method === 'npm' && !global?.dir) {
         if (
+          !exact &&
           h.def.id === 'claude-code' &&
           platform !== 'win32' &&
           isLegacyClaudeLocalPath(mine.path, os.homedir(), platform)
@@ -5352,14 +5430,17 @@ export class AgentManager {
       }
       // Within a range, or for a native CLI with version-pinned self-update, pass the exact target
       // version so execution aligns with detection.
-      const version = this.ownRange(h)
-        ? targetVersion
-        : method === 'script' && installs.selfUpdateVersion
-          ? pinnedVersion
-          : null
+      const version =
+        exact ??
+        (this.ownRange(h)
+          ? targetVersion
+          : method === 'script' && installs.selfUpdateVersion
+            ? pinnedVersion
+            : null)
+      const env = this.deps.env.agentEnv()
       const plan = await updatePlan(installs, method, {
         platform,
-        env: this.deps.env.agentEnv(),
+        env,
         npm: this.deps.env.nodeProbe().npmPath,
         isExecutable: (file) => isExecutableFile(file, platform),
         program: mine.path,
@@ -5367,6 +5448,10 @@ export class AgentManager {
         globalDir: method === 'pnpm' || method === 'yarn' ? (global?.dir ?? null) : null,
         brewCask: method === 'brew' ? h.cliBrewCask : null,
         ...(version ? { version } : {}),
+        versionOf: async (tool) => {
+          const said = await this.askVersion(tool, env)
+          return 'version' in said ? said.version : null
+        },
       })
       if (plan) return plan
     }
@@ -5733,6 +5818,7 @@ export class AgentManager {
           this.cliVersions.clear()
           await Promise.all([...this.harnesses.values()].map((other) => this.detect(other)))
           if (this.programRuns(h)) return
+          this.assertProgramFound(h)
           const folder = await installedFolder(plan, installs, {
             platform,
             home,
@@ -5765,6 +5851,7 @@ export class AgentManager {
       'install',
       plan.command,
       async (signal, onOutput) => {
+        await this.assertScriptsRun(h, plan)
         diagnostics.event(h.def.id, 'install', plan.command)
         const result = await (this.deps.runProgram ?? runProgram)({
           program: run.program,
@@ -5784,6 +5871,7 @@ export class AgentManager {
         this.cliVersions.clear()
         await Promise.all([...this.harnesses.values()].map((other) => this.detect(other)))
         if (this.programRuns(h)) return
+        this.assertProgramFound(h)
         const folder = await installedFolder(plan, installs, {
           platform,
           home,
@@ -5810,6 +5898,14 @@ export class AgentManager {
   private programRuns(h: Harness): boolean {
     const detection = h.detection
     return detection?.state === 'available' && (h.def.launch.kind !== 'package' || !!detection.cli)
+  }
+
+  /** yuyu: Says why a program that was found does not run; only one not found is off PATH. */
+  private assertProgramFound(h: Harness): void {
+    const { detection } = h
+    if (detection && detection.state !== 'available' && detection.cli) {
+      throw new Error(detection.detail)
+    }
   }
 
   /** Downloads the registry's archive for the harness, then detects again so it turns available. */
@@ -6202,9 +6298,9 @@ export class AgentManager {
   /** What the agent's process left behind once it exited: CLIs, servers, commands it ran. */
   private reapTree(slot: Slot, launched: AgentRun): Promise<void> {
     const { trees } = this.deps
-    if (!trees || launched.pid === null) return Promise.resolve()
-    const root = { pid: launched.pid, startedAt: launched.startedAt }
-    return trees.reap(root, slot.name, this.tools())
+    const { pid, startedAt } = launched
+    if (!trees || pid === null) return Promise.resolve()
+    return trees.reap(treeRoot(slot.id, { pid, startedAt }), slot.name, this.tools())
   }
 
   /**

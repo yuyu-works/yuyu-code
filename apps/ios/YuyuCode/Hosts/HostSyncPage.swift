@@ -158,31 +158,30 @@ struct HostSyncPage: View {
     Section {
       if !state.activePendingApprovals.isEmpty {
         let count = state.activePendingApprovals.count
-        Button {
-          showApproveSheet = true
-        } label: {
+        approvalRow(opens: $showApproveSheet) {
           HStack(alignment: .top, spacing: 10) {
             Image(icon: .shield).font(Typography.icon(18)).foregroundStyle(Palette.att).padding(.top, 2)
             VStack(alignment: .leading, spacing: 2) {
               Text("^[\(count) executable config](inflect: true) waiting")
                 .font(Typography.scaled(15.5, .medium, relativeTo: .callout))
                 .foregroundStyle(Palette.ink)
-              Text("Synced MCP servers, plugins or workflows stay off until you review and approve them.")
-                .font(Typography.facts)
-                .foregroundStyle(Palette.ink3)
+              Text(
+                host.supportsSyncApprovals
+                  ? "Synced MCP servers, plugins or workflows stay off until you review and approve them."
+                  : "Confirm these synced items directly in Settings › Cloud sync on \(host.displayName)."
+              )
+              .font(Typography.facts)
+              .foregroundStyle(Palette.ink3)
             }
             Spacer(minLength: 6)
-            Pill("Review", tone: .fox)
+            if host.supportsSyncApprovals { Pill("Review", tone: .fox) }
           }
           .padding(.vertical, 2)
         }
-        .buttonStyle(.plain)
       }
 
       if let handoff = state.activeHandoff {
-        Button {
-          showKeyVerifySheet = true
-        } label: {
+        approvalRow(opens: $showKeyVerifySheet) {
           HStack(alignment: .top, spacing: 10) {
             Image(icon: .key).font(Typography.icon(18)).foregroundStyle(Palette.primaryInk).padding(.top, 2)
             VStack(alignment: .leading, spacing: 2) {
@@ -192,13 +191,17 @@ struct HostSyncPage: View {
               Text("Security code \(handoff.sasCode) · \(handoff.viaLabel)")
                 .font(Typography.mono(12.5, relativeTo: .caption))
                 .foregroundStyle(Palette.ink2)
+              if !host.supportsSyncApprovals {
+                Text("Confirm this key transfer directly on \(host.displayName).")
+                  .font(Typography.facts)
+                  .foregroundStyle(Palette.ink3)
+              }
             }
             Spacer(minLength: 6)
-            Pill("Verify", tone: .blue)
+            if host.supportsSyncApprovals { Pill("Verify", tone: .blue) }
           }
           .padding(.vertical, 2)
         }
-        .buttonStyle(.plain)
       }
 
       if !state.conflicts.isEmpty {
@@ -220,6 +223,22 @@ struct HostSyncPage: View {
       }
     } header: {
       CountedHeader(title: Text("Waiting for local approval"), count: state.pendingAttentionCount)
+    }
+  }
+
+  /// A row that opens its sheet, or only says what waits when the host takes no approvals from here.
+  @ViewBuilder private func approvalRow(
+    opens sheet: Binding<Bool>, @ViewBuilder content: () -> some View
+  ) -> some View {
+    if host.supportsSyncApprovals {
+      Button {
+        sheet.wrappedValue = true
+      } label: {
+        content()
+      }
+      .buttonStyle(.plain)
+    } else {
+      content()
     }
   }
 

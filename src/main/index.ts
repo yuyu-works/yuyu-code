@@ -42,6 +42,7 @@ import { IDLE_CONTROL } from '@shared/control'
 import { guardYuyuFetch } from '@shared/yuyu-hosts'
 import { createInstanceEgressFetch } from '@shared/instances'
 import { matchLocale, resolveLocale, type Locale } from '@shared/locale'
+import { alertText } from '@shared/template-text'
 import type { MarketAccount, MarketCall } from '@shared/market-publish'
 import {
   ARTIFACT_RECORDS,
@@ -244,6 +245,8 @@ import { relayReport } from '@shared/remote/status'
 import { EXIT_FLUSH_OPTIONS, flushBeforeExit, readJsonFile } from './json-file'
 import { canProtectSecrets, desktopCipher } from './secret-storage'
 import { PluginProfiles } from './plugin-profiles'
+import { PluginJobRunner } from './plugin-job-runner'
+import { SensitiveDumpGuard } from './sensitive-dumps'
 import { MarketKeys, marketKeysFile } from './market-keys'
 import { SshAuditLog, sshAuditFile } from './ssh-audit'
 import { SshSecretsStore, sshSecretsFile } from './ssh-secrets'
@@ -1630,10 +1633,12 @@ async function start(): Promise<void> {
       }),
     )
   }
+  const sensitiveDumps = new SensitiveDumpGuard(join(userDataPath, 'sensitive-dump-windows.json'))
   const pluginProfiles = new PluginProfiles({
     dir: join(userDataPath, 'plugin-profiles'),
     host: () => loadAccountDeviceId(userDataPath),
     cipher: identityCipher,
+    sensitiveDumps,
     sync: {
       values: (id) => {
         if (marketKeys.isReadOnly()) throw new Error('Profiles unavailable')
@@ -1649,8 +1654,14 @@ async function start(): Promise<void> {
       return true
     },
   })
+  const pluginJobRunner = new PluginJobRunner({
+    profiles: pluginProfiles,
+    sensitiveDumps,
+    proxy: () => settings.get().proxy,
+  })
   const agentHost = new AgentHost({
     profiles: pluginProfiles,
+    jobRunner: pluginJobRunner,
     settings: () => buildHostSettings(),
     // The menu bar panel's port takes only the events it draws, never sessions or requests.
     portEvents: (webContents) => (trayPanel?.owns(webContents) ? TRAY_HOST_EVENTS : undefined),
@@ -2219,18 +2230,20 @@ async function start(): Promise<void> {
     browserCall: (hostId, call) => void remoteBrowser.call(hostId, call),
     originDecided: (hostId, event) => remoteBrowser.originDecided(hostId, event),
     browserEvent: (hostId, event) => remoteBrowser.browserEvent(hostId, event),
-    attention: (hostId, attention) => {
+    attention: (hostId, sent) => {
       const host = remoteHost.hosts?.find((known) => known.id === hostId)
-      if (!host || typeof attention !== 'object' || attention === null) return
-      if (repeatedNotices.repeated(attention as HostAttention)) return
+      if (!host || typeof sent !== 'object' || sent === null) return
+      if (repeatedNotices.repeated(sent as HostAttention)) return
+      // Another host writes in its own language.
+      const attention = alertText(sent as HostAttention, currentLocale())
       // While the island runs, it shows another host's too in place of a notification.
       island.remoteAttention(hostId, attention)
-      if (island.shows(attention as HostAttention)) {
-        playAttentionSound(attention as HostAttention, settings.get())
+      if (island.shows(attention)) {
+        playAttentionSound(attention, settings.get())
         return
       }
       notifyAttention(
-        attention as HostAttention,
+        attention,
         settings.get(),
         (sessionId, requestId, optionId) =>
           hostSessions.request(hostId, 'permissions.respond', { sessionId, requestId, optionId }),
@@ -3179,6 +3192,7 @@ async function start(): Promise<void> {
             host: null,
             logDir: logsFolder(),
             crashDir: params.crashDir,
+            sensitiveDumpWindows: params.sensitiveDumpWindows,
             screenshot: params.screenshot
               ? new Uint8Array(Buffer.from(params.screenshot, 'base64'))
               : null,
@@ -3187,6 +3201,7 @@ async function start(): Promise<void> {
           reportsFolder,
         )
       },
+      sensitiveDumpWindows: () => sensitiveDumps.windows(),
       parent: () =>
         mainDiagnostics({ agentHost, terminalHost, launchToInteractiveMs: launchToInteractive() }),
       settings: () => settings.get(),

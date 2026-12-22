@@ -123,6 +123,28 @@ class YuyuStringsFormatTest {
         )
     }
 
+    /** Pages that have nothing to do with a personal agent show these, so its other words have keys of their own. */
+    @Test
+    fun personalAgentCopyLeavesTheWordsOfOtherPagesAlone() {
+        YuyuStrings.currentLocale = "zh-CN"
+        val shown = mapOf(
+            "Sending…" to "发送中…",
+            "Current" to "当前版本",
+            "Send back" to "退回",
+            "Slides" to "幻灯片",
+            "Waiting for computer" to "等待电脑在线",
+            "Switch computer" to "切换电脑",
+            "%@ finished" to "%@ 已完成",
+            "Computer is no longer paired" to "此电脑已取消配对",
+            "Forward" to "前进",
+            "Handed to %@" to "已转交给 %@",
+            "Sent to %@" to "发给 %@",
+            "Where" to "运行位置",
+        )
+        assertEquals(shown, shown.mapValues { (key, _) -> YuyuStrings.t(key) })
+        assertEquals("转发", YuyuStrings.t("Forward (assistant)"))
+    }
+
     @Test
     fun catalogProvidesMissingKeysUntranslatedEntriesAndAlignedCopy() {
         YuyuStrings.currentLocale = "zh-CN"

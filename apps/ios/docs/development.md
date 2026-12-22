@@ -1,6 +1,6 @@
 # Development
 
-How to build, test and ship the app: `YuyuCode.xcodeproj`, the app in `YuyuCode`, its extensions `YuyuWidgets`, `YuyuShare` and `YuyuNotifications`, and `Packages/YuyuKit`. What the app does is in the [README](../README.md). Run these commands from `apps/ios`.
+How to build, test and ship the app: `YuyuCode.xcodeproj`, the app in `YuyuCode`, its extensions `YuyuWidgets`, `YuyuShare` and `YuyuNotifications`, and `Packages/YuyuKit`. What the app does is in the [README](../README.en.md). Run these commands from `apps/ios`.
 
 ## Building
 
@@ -25,7 +25,7 @@ Every screen draws with the same parts, which take the desktop's values; a scree
 - `YuyuCode/Common/ListParts.swift` and `FormParts.swift`: rows, section titles, the white card with its hairline and the form pages; `Compat.swift` iOS 26 / iOS 18 compatibility wrappers for Liquid Glass, navigation subtitles, toolbar spacers and safe-area bars; `MenuCard.swift` the menus on glass; `SheetParts.swift` sheet headers, footers and the answer dock; `ToastView.swift` the toast.
 - `YuyuCode/Main/TabTopBar.swift`: the four tabs' top bar, with the account, the computer scope and the tab's actions; `ComputerPicker.swift` is the scope's sheet, opened by a tap, and its system menu, opened by a long press.
 
-A Debug build launched with `-KettuGallery YES` (`xcrun simctl launch <simulator> com.anzhiyu.yuyucode.ios -KettuGallery YES`) opens a page of every part instead of the app, to compare with the design; it is not in a Release build.
+A Debug build launched with `-KettuGallery YES` (`xcrun simctl launch <simulator> com.anzhiyu.yuyucode.ios -KettuGallery YES`) opens a page of every part instead of the app, to compare with the design; it is not in a Release build. `-KettuGallery you -KettuGalleryPage <name>` opens one page of You (`YuyuCode/Settings/YouGallery.swift`) or of a made-up company server (`YuyuCode/CompanyServer/CompanyGallery.swift`), such as `add-check` or `company-down`; the company ones need `YuyuBrand.TEAM_INSTANCES` on, which stays off in commits.
 
 ## Icons
 
@@ -57,6 +57,14 @@ node ../../tools/yuyu/bot-felt.mjs
 ```
 
 The first also writes the names of the sets, outfits and characters into `Resources/Yuyu.xcstrings`, and CI checks its output. The second paints the felt in Chrome, whose canvas drawing differs a little between machines, so it runs by hand when the felt or a plush shape changes.
+
+## Host messages
+
+A host sends most of the text it writes for the user, such as a failure's notice, a notification or what an always-allow remembers, with the key and params of that text beside it. `HostMessage` words it in the language the app shows, when it is shown, so it follows a switch of language; a key the app does not know, or one that lacks a param, leaves the host's own words. The text is in `Packages/YuyuKit/Sources/YuyuKit/Resources/HostMessages.json`, written from the desktop's catalogs. After that text changes, write it again from the Yuyu Code repository with desktop dependencies installed; CI checks it:
+
+```sh
+node ../../tools/yuyu/host-messages.mjs
+```
 
 ## Notifications
 

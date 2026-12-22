@@ -249,6 +249,10 @@
   color: var(--muted);
 }
 
+.yy-team-dock-error {
+  color: var(--tone-red);
+}
+
 .yy-team-dock-actions {
   display: flex;
   flex: none;

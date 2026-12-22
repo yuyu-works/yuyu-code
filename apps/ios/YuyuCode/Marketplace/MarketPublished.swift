@@ -80,10 +80,10 @@ private enum SessionLinks {
     return AttributedString(parts.first ?? "") + link + AttributedString(parts.dropFirst().joined())
   }
 
-  /// Opens a session link, leaving every other link to the system.
+  /// Opens a session link; every other link goes where the app's other links go.
   @MainActor static func action(_ app: AppModel, hostId: String) -> OpenURLAction {
     OpenURLAction { url in
-      guard url.scheme == scheme else { return .systemAction }
+      guard url.scheme == scheme else { return LinkConfirmation.shared.route(url) }
       app.open(.session(SessionRef(hostId: hostId, sessionId: String(url.absoluteString.dropFirst(scheme.count + 1)))))
       return .handled
     }
@@ -296,7 +296,7 @@ struct PublishedSections: View {
         .environment(
           \.openURL,
           OpenURLAction { url in
-            guard url.scheme == "kettu-tab" else { return .systemAction }
+            guard url.scheme == "kettu-tab" else { return LinkConfirmation.shared.route(url) }
             model.space = .installed
             model.installedFilter = .mcp
             return .handled

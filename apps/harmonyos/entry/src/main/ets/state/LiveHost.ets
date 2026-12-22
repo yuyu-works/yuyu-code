@@ -2,7 +2,7 @@ import { asset } from '@kit.AssetStoreKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import {
   CancelSignal, currentCryptoPrimitives, DaemonClientInfo, decodeBase64Url, DelegatedDaemon,
-  EffectiveRelayPolicy, FrameTransport, HostConnection, HostLink,
+  EffectiveRelayPolicy, FrameTransport, HostConnection, hostHasPersonalAgentFeature, HostLink,
   HarmonyChannelCompression, HarmonyTransportDialer, HostRelay, HostRelayRoutePreference, HostSignal,
   LiveHostCallbacks, LiveHostOptions, P2pPunchError, PairedHost, parseHostRelayRoutePreference, parsePairingLink,
   registerHarmonyCrypto, RelayGroup, utf8Decode, utf8Encode, X25519KeyPair,
@@ -295,6 +295,10 @@ export class LiveHost {
 
   get sessionListDeltaSupported(): boolean {
     return this.link?.sessionListDeltaSupported === true;
+  }
+
+  get personalAgentSupported(): boolean {
+    return this.link !== null && hostHasPersonalAgentFeature(this.link.welcomeFeatures);
   }
 
   get queueReorderSupported(): boolean {

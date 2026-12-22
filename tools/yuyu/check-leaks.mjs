@@ -136,7 +136,7 @@ function displaysBrand(file, line) {
   if (/^native\/.*\.rs$/.test(file) && KETTU_WORD.test(line.replace(/\s\/\/.*$/, ''))) return true
   if (!UI.test(file)) return false
   if (
-    /["'`]Kettu["'`]|>[^<>{}]*\bKettu\b[^<>{}]*<|>\s*Kettu\s*$|^\s*Kettu\s*$|\/Kettu"|Kettu (?:recording|screenshot)\b/.test(
+    /["'`]Kettu["'`]|©[^"'`]*\bKettu\b|>[^<>{}]*\bKettu\b[^<>{}]*<|>\s*Kettu\s*$|^\s*Kettu\s*$|\/Kettu"|Kettu (?:recording|screenshot)\b/.test(
       line,
     )
   )

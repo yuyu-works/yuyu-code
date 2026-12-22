@@ -152,8 +152,11 @@ struct StepPickSheet<Footer: View>: View {
   @ViewBuilder private func planNote(_ agent: AgentStatus) -> some View {
     if let window = heldWindow(agent) {
       if window.reached {
-        Pill(
-          Text("\(window.limit.barName) full until \(window.limit.resetsAt.map(UsageFormat.reset) ?? "")"), tone: .bad)
+        if let resetsAt = window.limit.resetsAt {
+          Pill(Text("\(window.limit.barName) full until \(UsageFormat.reset(resetsAt))"), tone: .bad)
+        } else {
+          Pill(Text("\(window.limit.barName) used up"), tone: .bad)
+        }
       } else {
         switch planLimitDisplayMode {
         case .used:
@@ -196,8 +199,10 @@ struct StepPickSheet<Footer: View>: View {
     let option = model.flatMap { ConfigOption.modelOption(baseOption, value: $0) } ?? baseOption
     let now = Date.now.timeIntervalSince1970 * 1000
     guard let window = host.planLimits(of: agent).holding(option).tightest(now: now), window.reached else { return nil }
-    let until = window.limit.resetsAt.map(UsageFormat.reset) ?? ""
-    return String(localized: "Its \(window.limit.title.name) window is full until \(until)")
+    guard let resetsAt = window.limit.resetsAt else {
+      return String(localized: "\(window.limit.title.name) used up")
+    }
+    return String(localized: "Its \(window.limit.title.name) window is full until \(UsageFormat.reset(resetsAt))")
   }
 
   /// An option as a row: its radio circle, a mark where it has one, its name and a line under it;
