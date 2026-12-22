@@ -1660,7 +1660,7 @@ fun RoutineDetailScreen(
     val hState by host.state.collectAsState()
     val hostOnline = hState.linkVisual == HostLinkVisual.Online
     val scope = rememberCoroutineScope()
-    val autoSave = remember(host.id, routineId) {
+    val autoSave = remember(host, routineId) {
         RoutineDetailAutoSaveCoordinator(
             host = host,
             routineId = routineId,
@@ -1672,6 +1672,7 @@ fun RoutineDetailScreen(
     }
     val formState by autoSave.state.collectAsState()
     val routine = formState.routine
+    var confirmingAccess by remember(autoSave) { mutableStateOf<Routine?>(null) }
     var loading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
 
@@ -1761,7 +1762,7 @@ fun RoutineDetailScreen(
     }
 
     // Initial load: clear unread badge, fetch routine metadata and first page of runs
-    LaunchedEffect(host.id, routineId) {
+    LaunchedEffect(autoSave) {
         loading = true
         loadError = null
         launch { runCatching { host.client.markSeen(routineId) } }
@@ -1784,7 +1785,7 @@ fun RoutineDetailScreen(
     }
 
     // Live host events sync detail & runs
-    LaunchedEffect(host.id, routineId) {
+    LaunchedEffect(autoSave) {
         host.channel.events.collect { ev ->
             when (ev.name) {
                 "routine.changed" -> {
@@ -2261,10 +2262,14 @@ fun RoutineDetailScreen(
                                 // Permission scope saves immediately
                                 PermissionScopeSelector(
                                     scope = editScope,
-                                    onChange = { nextScope ->
-                                        autoSave.updateScope(nextScope)
-                                    },
+                                    onChange = { autoSave.updateScope(it) },
                                     isZh = isZh,
+                                    botFullAccess = routine?.takeIf(autoSave::supportsBotFullAccess)?.hasBotFullAccess,
+                                    accessEnabled = !saving && hostOnline && routine?.scope == editScope,
+                                    onFullAccess = { grant ->
+                                        if (grant) confirmingAccess = routine
+                                        else autoSave.updateScope(editScope, revokeFullAccess = true)
+                                    },
                                 )
 
                                 HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
@@ -2482,6 +2487,26 @@ fun RoutineDetailScreen(
     }
 
     // Delete confirmation dialog matching desktop/iOS (run sessions are deleted with the routine)
+    confirmingAccess?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmingAccess = null },
+            containerColor = colors.card,
+            title = { Text(YuyuStrings.t("Grant Full access?"), style = YuyuType.navTitle, color = colors.ink) },
+            text = { Text(fullAccessWarning(isZh), style = YuyuType.facts, color = colors.ink2) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmingAccess = null
+                    scope.launch {
+                        autoSave.grantFullAccess(target) { app.lock.mayChooseFullAccess(requireAppLock = true) }
+                    }
+                }) { Text(YuyuStrings.t("Allow Full access"), color = colors.dangerStrong) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmingAccess = null }) { Text(YuyuStrings.t("Cancel"), color = colors.ink2) }
+            },
+        )
+    }
+
     if (showDeleteConfirm) {
         val current = routine
         AlertDialog(
@@ -3636,11 +3661,20 @@ private fun TimeOfDayPicker(
     }
 }
 
+private fun fullAccessWarning(isZh: Boolean) = tr(
+    isZh,
+    "Scheduled runs and Run now can use Full access. Requests that require your approval still wait for you.",
+    "定时运行和「立即运行」均可使用完全访问。需要你本人确认的请求仍会等待你审批。",
+)
+
 @Composable
 private fun PermissionScopeSelector(
     scope: PermissionScope,
     onChange: (PermissionScope) -> Unit,
     isZh: Boolean,
+    botFullAccess: Boolean? = null,
+    accessEnabled: Boolean = false,
+    onFullAccess: (Boolean) -> Unit = {},
 ) {
     val colors = Palette.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3658,6 +3692,39 @@ private fun PermissionScopeSelector(
             selected = scope.level,
             onSelect = { onChange(scope.copy(level = it)) },
         )
+        if (botFullAccess != null && scope.level == PermissionScope.Level.COMMANDS) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                YuyuIconView(YuyuIcon.Shield, size = 16.dp, tint = colors.ink2)
+                Text(YuyuStrings.t("Full access"), modifier = Modifier.weight(1f), style = YuyuType.body, color = colors.ink)
+                YuyuSwitch(checked = botFullAccess, onCheckedChange = onFullAccess, enabled = accessEnabled)
+            }
+            Text(
+                text = tr(
+                    isZh,
+                    "Allow edits, commands and reads outside the project without asking where the Bot has Full access.",
+                    "在 Bot 获得完全访问授权的目标上，允许直接编辑、运行命令和读取项目外的文件。",
+                ),
+                style = YuyuType.facts,
+                color = colors.ink2,
+            )
+            if (botFullAccess) {
+                Text(fullAccessWarning(isZh), style = YuyuType.facts, color = colors.dangerStrong)
+            }
+            Text(
+                text = tr(
+                    isZh,
+                    "Each project session uses the lower of this Routine’s permissions and the Bot’s grant for that target. " +
+                        "The Bot’s own workspace is limited to editing and running commands.",
+                    "每个项目会话都按本任务的权限和 Bot 对该目标的授权中较低的一档运行。Bot 自己的工作目录最高只允许编辑并运行命令。",
+                ),
+                style = YuyuType.facts,
+                color = colors.ink3,
+            )
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,

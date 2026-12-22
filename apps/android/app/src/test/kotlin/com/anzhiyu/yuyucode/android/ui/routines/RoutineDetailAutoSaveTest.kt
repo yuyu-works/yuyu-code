@@ -14,6 +14,8 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -30,6 +32,8 @@ import com.anzhiyu.yuyucode.kit.core.HostEvent
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.model.Routine
+import com.anzhiyu.yuyucode.kit.model.RoutineChange
+import com.anzhiyu.yuyucode.kit.model.PermissionScope
 import com.anzhiyu.yuyucode.kit.model.RoutineTrigger
 import com.anzhiyu.yuyucode.kit.model.Schedule
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
@@ -65,6 +69,8 @@ class RoutineDetailAutoSaveTest {
         var persisted: Routine = initialRoutine
             private set
         val recordedUpdates = mutableListOf<RecordedUpdate>()
+        var supportsAccess = true
+        override fun hasFeature(feature: String) = supportsAccess && feature == "bot-routine-full-access"
 
         override suspend fun request(method: String, params: JsonObject): JsonElement {
             check(method == "routines.update") { "Unexpected RPC method: $method" }
@@ -90,6 +96,98 @@ class RoutineDetailAutoSaveTest {
         trigger = RoutineTrigger(schedule = Schedule.STANDARD),
         enabled = enabled,
     )
+
+    private fun grantedRoutine(): Routine {
+        val bot = sampleRoutine().copy(botId = "review", scope = PermissionScope(PermissionScope.Level.COMMANDS, web = true))
+        val fields = YuyuJson.encodeToJsonElement(bot).jsonObject
+        return YuyuJson.decodeFromJsonElement(JsonObject(fields + ("botFullAccess" to JsonPrimitive(true))))
+    }
+
+    @Test
+    fun `web and text updates omit the grant and preserve it on the returned routine`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val routine = grantedRoutine()
+        val channel = FakeRoutineChannel(routine) { _, _, changes, current ->
+            applyJsonChanges(current, changes).copy(scope = current.scope.copy(web = false))
+        }
+        val host = testHost(channel, dispatcher)
+        val page = CoroutineScope(SupervisorJob() + dispatcher)
+        try {
+            val editor = RoutineDetailAutoSaveCoordinator(host, routine.id, page)
+            editor.onRoutineSnapshot(routine)
+            editor.updateScope(routine.scope.copy(web = false))
+            editor.onNameChanged("New name")
+            advanceUntilIdle()
+            assertEquals(listOf(setOf("scope"), setOf("name")), channel.recordedUpdates.map { it.changes.keys })
+            val saved = YuyuJson.encodeToJsonElement(editor.state.value.routine!!).jsonObject
+            assertEquals(JsonPrimitive(true), saved["botFullAccess"])
+        } finally {
+            page.cancel()
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `full access requires a current verified Bot target and explicit revocation`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val bot = grantedRoutine().copy(botFullAccess = null)
+        val channel = FakeRoutineChannel(bot) { _, _, changes, current ->
+            current.copy(
+                scope = YuyuJson.decodeFromJsonElement(changes.getValue("scope")),
+                botFullAccess = changes["botFullAccess"] == JsonPrimitive(true),
+            )
+        }
+        val host = testHost(channel, dispatcher)
+        val page = CoroutineScope(SupervisorJob() + dispatcher)
+        try {
+            val editor = RoutineDetailAutoSaveCoordinator(host, bot.id, page)
+            assertFalse(editor.supportsBotFullAccess(bot.copy(botId = null)))
+            val read = bot.copy(scope = PermissionScope.STANDARD)
+            editor.onRoutineSnapshot(read)
+            editor.grantFullAccess(read) { error("Cannot grant on read") }
+            assertFalse(read.copy(botFullAccess = true).hasBotFullAccess)
+            assertEquals(JsonPrimitive(false), RoutineChange.Scope(read.scope, true).toJsonFields()["botFullAccess"])
+
+            editor.onRoutineSnapshot(bot)
+            editor.grantFullAccess(bot) { false }
+            editor.grantFullAccess(bot) {
+                channel.supportsAccess = false
+                true
+            }
+            assertFalse(editor.supportsBotFullAccess(bot))
+            channel.supportsAccess = true
+            editor.grantFullAccess(bot) {
+                editor.onRoutineSnapshot(bot.copy(updatedAt = 1.0))
+                true
+            }
+            runCurrent()
+            assertTrue(channel.recordedUpdates.isEmpty())
+
+            editor.onRoutineSnapshot(bot)
+            editor.grantFullAccess(bot) { true }
+            runCurrent()
+            assertTrue(editor.state.value.routine!!.hasBotFullAccess)
+            assertTrue(editor.state.value.editScope.web)
+            editor.updateScope(bot.scope, revokeFullAccess = true)
+            runCurrent()
+            assertFalse(editor.state.value.routine!!.hasBotFullAccess)
+            editor.grantFullAccess(bot) { true }
+            runCurrent()
+            editor.updateScope(read.scope)
+            runCurrent()
+            assertEquals(
+                listOf(true, false, true, false).map { JsonPrimitive(it) },
+                channel.recordedUpdates.map { it.changes["botFullAccess"] },
+            )
+            channel.supportsAccess = false
+            editor.updateScope(bot.scope)
+            runCurrent()
+            assertEquals(setOf("scope"), channel.recordedUpdates.last().changes.keys)
+        } finally {
+            page.cancel()
+            host.stop()
+        }
+    }
 
     private fun applyJsonChanges(base: Routine, changes: JsonObject): Routine = base.copy(
         name = changes["name"]?.jsonPrimitive?.content ?: base.name,

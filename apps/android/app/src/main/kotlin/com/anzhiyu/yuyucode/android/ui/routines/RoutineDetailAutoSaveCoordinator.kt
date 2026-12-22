@@ -201,10 +201,30 @@ internal class RoutineDetailAutoSaveCoordinator(
         commitChanges(listOf(RoutineChange.Options(options)))
     }
 
-    fun updateScope(scope: PermissionScope) {
-        if (disposed || deleted) return
+    fun supportsBotFullAccess(routine: Routine): Boolean =
+        host.isOnline && !routine.botId.isNullOrBlank() && host.channel.hasFeature(Routine.BOT_FULL_ACCESS_FEATURE)
+
+    suspend fun grantFullAccess(target: Routine, verify: suspend () -> Boolean) {
+        fun currentTarget(): Boolean {
+            val form = _state.value
+            val current = form.routine ?: return false
+            return !disposed && !deleted && !form.saving && current.id == target.id &&
+                current.botId == target.botId && current.updatedAt == target.updatedAt &&
+                supportsBotFullAccess(current) && current.scope.level == PermissionScope.Level.COMMANDS &&
+                form.editScope == current.scope && !current.hasBotFullAccess
+        }
+        if (!currentTarget() || !verify() || !currentTarget()) return
+        commitChanges(listOf(RoutineChange.Scope(_state.value.editScope, botFullAccess = true)))
+    }
+
+    fun updateScope(scope: PermissionScope, revokeFullAccess: Boolean = false) {
+        val form = _state.value
+        val current = form.routine ?: return
+        if (disposed || deleted || !host.isOnline) return
+        val changingLevel = scope.level != form.editScope.level
+        val revoke = (revokeFullAccess || changingLevel) && supportsBotFullAccess(current)
         _state.update { it.copy(editScope = scope) }
-        commitChanges(listOf(RoutineChange.Scope(scope)))
+        commitChanges(listOf(RoutineChange.Scope(scope, botFullAccess = if (revoke) false else null)))
     }
 
     fun updateTimeLimit(minutes: Int) {
