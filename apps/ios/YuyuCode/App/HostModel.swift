@@ -298,7 +298,10 @@ final class HostModel: Identifiable {
       if bots != nextBots { bots = nextBots }
     }
     let nextBotRequests = cache.botRequests.values.sorted { $0.updatedAt > $1.updatedAt }
-    if botRequests != nextBotRequests { botRequests = nextBotRequests }
+    if botRequests != nextBotRequests {
+      botRequests = nextBotRequests
+      sessionModels.values.forEach { $0.resolveDeliverableRevealIfReady() }
+    }
     if botChannels != cache.botChannels { botChannels = cache.botChannels }
     if personalBotId != cache.personalBotId { personalBotId = cache.personalBotId }
     if botRoutingMode != cache.botRoutingMode { botRoutingMode = cache.botRoutingMode }
@@ -1797,7 +1800,7 @@ final class HostModel: Identifiable {
     do {
       _ = try await retryBotRequest(requestId)
     } catch {
-      actionError = words(for: error)
+      actionError = botWords(for: error)
     }
   }
 
@@ -1806,7 +1809,7 @@ final class HostModel: Identifiable {
       let updated = try await client.cancelBotRequest(requestId)
       cache.apply(.botRequest(updated))
     } catch {
-      actionError = words(for: error)
+      actionError = botWords(for: error)
     }
   }
 

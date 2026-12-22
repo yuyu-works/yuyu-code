@@ -326,7 +326,9 @@ struct PersonalAgentTests {
       BotReceiptEntry(
         id: "e-receipt",
         botId: "bot-1",
-        jobs: [BotReceiptJob(requestId: "req-1", title: "Work", targetHostName: "Mac", projectName: "app", status: .running)]
+        jobs: [
+          BotReceiptJob(requestId: "req-1", title: "Work", targetHostName: "Mac", projectName: "app", status: .running)
+        ]
       ))
     let deliverable = ThreadEntry.botDeliverables(
       BotDeliverablesEntry(id: "e-deliv", botId: "bot-1", requestId: "req-1", title: "Work"))
@@ -357,8 +359,10 @@ struct PersonalAgentTests {
   @Test func shareChoicesOrdersPersonalBotFirstAndRetainsOfflineBots() throws {
     let host1 = HostInfo(id: "h1", name: "Mac Studio", kind: .desktop, system: "macOS", version: "0.2.5")
     let host2 = HostInfo(id: "h2", name: "MacBook", kind: .laptop, system: "macOS", version: "0.2.5")
-    let normalBot = ShareChoices.Bot(hostId: "h2", id: "b-code", name: "Coder", isPersonal: false, offline: false, hostName: "MacBook")
-    let personalOffline = ShareChoices.Bot(hostId: "h1", id: "b-me", name: "Yuyu", isPersonal: true, offline: true, hostName: "Mac Studio")
+    let normalBot = ShareChoices.Bot(
+      hostId: "h2", id: "b-code", name: "Coder", isPersonal: false, offline: false, hostName: "MacBook")
+    let personalOffline = ShareChoices.Bot(
+      hostId: "h1", id: "b-me", name: "Yuyu", isPersonal: true, offline: true, hostName: "Mac Studio")
 
     let choices = ShareChoices(
       hosts: [
@@ -705,14 +709,24 @@ struct PersonalAgentTests {
           title: nil,
           handoff: FromHandoff(
             id: "ho-3", botId: "bot-writer", name: "Writer", title: "Weekly report", status: .completed,
-            deliverables: [.artifact(artifactId: "art_3", version: 1, title: "Report", artifactType: .document, hostId: nil, projectPath: "/p")]
+            deliverables: [
+              .artifact(
+                artifactId: "art_3", version: 1, title: "Report", artifactType: .document, hostId: nil,
+                projectPath: "/p")
+            ]
           )
         )
       )
     )
-    #expect(PersonalAgentHelpers.deliverableEntryId(forRequestId: nil, handoffId: "ho-3", in: [entry1, resultForHo3]) == "e-res-3")
-    #expect(PersonalAgentHelpers.deliverableEntryId(forRequestId: nil, handoffId: "ho-1", in: [entry1, resultForHo3]) == "e-ho-1")
-    #expect(PersonalAgentHelpers.deliverableEntryId(forRequestId: nil, handoffId: "e-ho-1", in: [entry1, resultForHo3]) == nil)
+    #expect(
+      PersonalAgentHelpers.deliverableEntryId(forRequestId: nil, handoffId: "ho-3", in: [entry1, resultForHo3])
+        == "e-res-3")
+    #expect(
+      PersonalAgentHelpers.deliverableEntryId(forRequestId: nil, handoffId: "ho-1", in: [entry1, resultForHo3])
+        == "e-ho-1")
+    #expect(
+      PersonalAgentHelpers.deliverableEntryId(forRequestId: nil, handoffId: "e-ho-1", in: [entry1, resultForHo3]) == nil
+    )
 
     // Private Bots default acceptAutoRoute = false; non-private default true.
     let privateBot = BotView(id: "bot-priv", name: "Priv", handle: "priv", collab: BotCollab(isPrivate: true))
@@ -725,7 +739,8 @@ struct PersonalAgentTests {
     #expect(PersonalAgentHelpers.normalizeProjectPath("/Users/me/work") == "/Users/me/work")
 
     // BotReassignParams.prompt & BotReassignResult.originalPromptUnavailable.
-    let params = BotReassignParams(handoffId: "ho-ended", target: .bot(botId: "bot-b"), prompt: "Recovered instructions")
+    let params = BotReassignParams(
+      handoffId: "ho-ended", target: .bot(botId: "bot-b"), prompt: "Recovered instructions")
     #expect(params.json["prompt"]?.stringValue == "Recovered instructions")
     let resJSON = #"{"previousHandoffId":"ho-ended","originalPromptUnavailable":true,"rememberedMemoryId":null}"#
     let res = try JSONDecoder().decode(BotReassignResult.self, from: Data(resJSON.utf8))
@@ -785,7 +800,8 @@ struct PersonalAgentTests {
         case "artifacts.read": return ["title": "Doc", "version": 1, "html": "<p>ok</p>"]
         case "artifacts.file": return ["bytes": .bytes(Data("ok".utf8))]
         case "artifacts.versions": return .array([])
-        case "artifacts.export": return ["title": "Doc", "files": [["path": "d.docx", "bytes": .bytes(Data("ok".utf8))]]]
+        case "artifacts.export":
+          return ["title": "Doc", "files": [["path": "d.docx", "bytes": .bytes(Data("ok".utf8))]]]
         default: return .null
         }
       }
@@ -794,9 +810,11 @@ struct PersonalAgentTests {
     let recorder = Recorder()
     let client = HostClient(channel: StubChannel(recorder: recorder))
     _ = try await client.readArtifact("art_1", version: 1, hostId: legacyScope.hostId, sessionId: legacyScope.sessionId)
-    _ = try await client.artifactFile("art_1", version: 1, path: "document.md", hostId: legacyScope.hostId, sessionId: legacyScope.sessionId)
+    _ = try await client.artifactFile(
+      "art_1", version: 1, path: "document.md", hostId: legacyScope.hostId, sessionId: legacyScope.sessionId)
     _ = try await client.artifactVersions("art_1", hostId: legacyScope.hostId, sessionId: legacyScope.sessionId)
-    _ = try await client.exportArtifact("art_1", version: 1, format: "docx", hostId: legacyScope.hostId, sessionId: legacyScope.sessionId)
+    _ = try await client.exportArtifact(
+      "art_1", version: 1, format: "docx", hostId: legacyScope.hostId, sessionId: legacyScope.sessionId)
 
     let calls = await recorder.calls
     #expect(calls.count == 4)
@@ -1038,9 +1056,15 @@ struct PersonalAgentTests {
     )
     #expect(activeOnly.map(\.id) == ["bot-active"])
 
-    #expect(PersonalAgentHelpers.canSelectReassignCandidate(pausedBot, currentTargetBotId: nil, hostOnline: true, busy: false) == false)
-    #expect(PersonalAgentHelpers.canSelectReassignCandidate(activeBot, currentTargetBotId: nil, hostOnline: true, busy: false) == true)
-    #expect(PersonalAgentHelpers.canSelectReassignCandidate(activeBot, currentTargetBotId: "bot-active", hostOnline: true, busy: false) == false)
+    #expect(
+      PersonalAgentHelpers.canSelectReassignCandidate(pausedBot, currentTargetBotId: nil, hostOnline: true, busy: false)
+        == false)
+    #expect(
+      PersonalAgentHelpers.canSelectReassignCandidate(activeBot, currentTargetBotId: nil, hostOnline: true, busy: false)
+        == true)
+    #expect(
+      PersonalAgentHelpers.canSelectReassignCandidate(
+        activeBot, currentTargetBotId: "bot-active", hostOnline: true, busy: false) == false)
   }
 
   @Test func crossHostNormalizationEmptyDeliverablesAuthoritativeClearAndDeliveryEntryDecode() throws {
@@ -1062,7 +1086,7 @@ struct PersonalAgentTests {
 
     // Authoritative deliverables merge: explicit empty array `[]` clears stale fallback deliverables.
     let stale: [BotDeliverable] = [
-      .artifact(artifactId: "art_old", version: 1, title: "Old", artifactType: .document, hostId: nil, projectPath: nil)
+      .artifact(artifactId: "art_old", version: 1, title: "Old", artifactType: .document, hostId: nil, projectPath: "")
     ]
     let cleared = PersonalAgentHelpers.resolveDeliverables(authoritative: [], fallback: stale)
     #expect(cleared.isEmpty)
@@ -1093,3 +1117,230 @@ struct PersonalAgentTests {
     #expect(del.delivery.empty == true)
   }
 }
+
+  // MARK: - Handed-off jobs
+
+  /// A request as the host lists it for a job handed to a Bot.
+  private func handoffRequest(
+    _ id: String, _ status: String, handoffId: String? = "ho-1", updatedAt: Int = 1, _ more: JSONObject = [:]
+  ) throws -> BotRequest {
+    var source: JSONObject = ["kind": "handoff"]
+    if let handoffId { source["handoffId"] = .string(handoffId) }
+    let request: JSONObject = [
+      "id": .string(id), "botId": "bot-writer", "title": "Weekly report", "status": .string(status),
+      "source": .object(source), "updatedAt": .int(updatedAt),
+    ]
+    return try JSONValue.object(request.merging(more) { $1 }).decode()
+  }
+
+  private func handoffState(
+    _ status: BotHandoffStatus, summary: String? = nil, dispatches: [BotHandoffDispatchRef]? = nil,
+    _ requests: BotRequest...
+  ) -> PersonalAgentHelpers.HandoffState {
+    PersonalAgentHelpers.handoffState(
+      handoffId: "ho-1", status: status, summary: summary, dispatches: dispatches, requests: requests)
+  }
+
+  @Test func runningHandoffTakesItsStateFromItsOpenRequest() throws {
+    // The hand-off says "running" through all of these; its entry carries no `dispatches`.
+    let shown: [(String, BotRequestStatus)] = [
+      ("received", .running), ("queued", .queued), ("running", .running), ("waiting_host", .waitingHost),
+      ("waiting_user", .waitingUser), ("approval_timeout", .waitingUser),
+    ]
+    for (sent, status) in shown {
+      let state = handoffState(.running, try handoffRequest("req-1", sent))
+      #expect(state.status == status, "\(sent)")
+      #expect(state.request?.id == "req-1")
+    }
+    #expect(handoffState(.running).status == .running)
+
+    // Another job's request, or one that was given to someone else, says nothing about this one.
+    let other = try handoffRequest("req-2", "waiting_user", handoffId: "ho-2")
+    let own = try handoffRequest("req-3", "waiting_user", handoffId: nil)
+    let retried = try handoffRequest("req-4", "waiting_user", ["supersededBy": "req-5"])
+    let reassigned = try handoffRequest(
+      "req-6", "waiting_user", ["reassignedTo": ["kind": "bot", "botId": "bot-qa", "at": 1]])
+    let unrelated = handoffState(.running, other, own, retried, reassigned)
+    #expect(unrelated.status == .running)
+    #expect(unrelated.request == nil)
+
+    // Of several, the one that needs the user counts.
+    let needed = handoffState(
+      .running, try handoffRequest("req-1", "running", updatedAt: 9), try handoffRequest("req-2", "waiting_user"))
+    #expect(needed.status == .waitingUser)
+    #expect(needed.request?.id == "req-2")
+
+    // Work that ended does not end the job: its Bot is still writing it up.
+    #expect(handoffState(.running, try handoffRequest("req-1", "delivered")).status == .running)
+    #expect(handoffState(.running, try handoffRequest("req-1", "failed")).status == .running)
+
+    // A hand-off that lists its work is linked through that.
+    let listed = handoffState(
+      .running, dispatches: [BotHandoffDispatchRef(requestId: "req-3", title: "Weekly report", status: .running)],
+      own)
+    #expect(listed.status == .waitingUser)
+  }
+
+  @Test func endedHandoffTellsWhyItEnded() throws {
+    let completed = handoffState(
+      .completed, try handoffRequest("req-1", "delivered"), try handoffRequest("req-2", "failed", updatedAt: 9))
+    #expect(completed.status == .delivered)
+    #expect(completed.request?.id == "req-1")
+
+    for (sent, status) in [("failed", BotRequestStatus.failed), ("expired", .expired), ("cancelled", .cancelled)] {
+      #expect(handoffState(.failed, try handoffRequest("req-1", sent)).status == status)
+    }
+    let last = handoffState(
+      .failed, try handoffRequest("req-1", "expired", updatedAt: 9), try handoffRequest("req-2", "failed"))
+    #expect(last.status == .expired)
+
+    // Without its request, the sentence the host closes the job with says it.
+    #expect(handoffState(.failed, summary: #"Task "Weekly report" expired."#).status == .expired)
+    #expect(handoffState(.failed, summary: #"Task "Weekly report" was cancelled."#).status == .cancelled)
+    #expect(handoffState(.failed, summary: "The numbers do not add up.").status == .failed)
+    #expect(handoffState(.failed).status == .failed)
+  }
+
+  @Test func jobEndingReadsOnlyTheHostsOwnSentences() {
+    #expect(BotJobEnding(#"Completed "Weekly report"."#) == .completed)
+    #expect(BotJobEnding(#"Task "Weekly report" failed."#) == .failed)
+    #expect(BotJobEnding(#"Task "Weekly report" expired."#) == .expired)
+    #expect(BotJobEnding(#"Task "Weekly report" was cancelled."#) == .cancelled)
+    // A Bot's own words stay what they are.
+    #expect(BotJobEnding(#"Completed "Weekly report" and "Budget"."#) == nil)
+    #expect(BotJobEnding("Completed the weekly report.") == nil)
+    #expect(BotJobEnding("The task failed.") == nil)
+    #expect(BotJobEnding(nil) == nil)
+  }
+
+  @Test func completionPushOpensTheResultOfAHandedOffJob() throws {
+    // The push names the request, while the result and the receipt only name the hand-off.
+    let requests = [
+      try handoffRequest("req-1", "delivered"), try handoffRequest("req-2", "running", handoffId: "ho-2"),
+    ]
+    let receipt = ThreadEntry.botHandoff(
+      BotHandoffEntry(id: "e-receipt", handoffId: "ho-1", botId: "bot-writer", botName: "Writer", botHandle: "writer"))
+    let result = ThreadEntry.user(
+      UserEntry(
+        id: "e-result",
+        content: [.text("Done")],
+        from: FromSession(
+          sessionId: "s-writer",
+          title: nil,
+          handoff: FromHandoff(
+            id: "ho-1", botId: "bot-writer", name: "Writer", title: "Weekly report", status: .completed)
+        )
+      ))
+
+    func opened(_ requestId: String, _ entries: [ThreadEntry]) -> String? {
+      PersonalAgentHelpers.deliverableEntryId(forRequestId: requestId, requests: requests, in: entries)
+    }
+    #expect(opened("req-1", [receipt, result]) == "e-result")
+    #expect(opened("req-2", [receipt, result]) == nil)
+
+    // Until the result has arrived there is only the receipt to show.
+    #expect(opened("req-1", [receipt]) == "e-receipt")
+    #expect(PersonalAgentHelpers.resultEntryId(forRequestId: "req-1", requests: requests, in: [receipt]) == nil)
+    #expect(PersonalAgentHelpers.resultEntryId(forRequestId: "req-1", requests: [], in: [receipt, result]) == nil)
+  }
+
+  @Test func reassignAsksForInstructionsOnlyWhenTheHostLostThem() throws {
+    func handoff(_ more: JSONObject = [:]) throws -> BotHandoffView {
+      let view: JSONObject = [
+        "id": "ho-1", "toBotId": "bot-writer", "title": "Weekly report", "status": "failed", "createdAt": 1,
+      ]
+      return try JSONValue.object(view.merging(more) { $1 }).decode()
+    }
+    let kept = try handoff()
+    #expect(kept.originalPromptUnavailable == nil)
+    #expect(PersonalAgentHelpers.reassignNeedsPrompt(handoff: kept, request: nil) == false)
+
+    let lost = try handoff(["originalPromptUnavailable": true])
+    #expect(lost.originalPromptUnavailable == true)
+    #expect(PersonalAgentHelpers.reassignNeedsPrompt(handoff: lost, request: nil) == true)
+    #expect(
+      PersonalAgentHelpers.reassignNeedsPrompt(handoff: lost, request: try handoffRequest("req-1", "failed")) == true)
+    // The host reassigns with the request's own instructions where it still has them.
+    let request = try handoffRequest("req-1", "failed", ["prompt": "Write the weekly report."])
+    #expect(PersonalAgentHelpers.reassignNeedsPrompt(handoff: lost, request: request) == false)
+    #expect(PersonalAgentHelpers.reassignNeedsPrompt(handoff: nil, request: nil) == false)
+  }
+
+  @Test func undoGivesTheReplacementBackToWhoHadTheJob() throws {
+    let toBot: BotReassignResult = try JSONValue(
+      parsing: Data(
+        #"{"previousRequestId":"req-1","handoff":{"id":"ho-2","toBotId":"bot-qa","title":"T","status":"running"}}"#.utf8
+      )
+    ).decode()
+    let backToSelf = try #require(PersonalAgentHelpers.undoReassignParams(toBot, previous: .selfWork()))
+    #expect(backToSelf.json["handoffId"] == "ho-2")
+    #expect(backToSelf.json["requestId"] == nil)
+    #expect(backToSelf.json["target"]?["kind"] == "self")
+    // Undoing must not teach the assistant the opposite rule.
+    #expect(backToSelf.json["rememberRule"] == false)
+
+    let toSelf: BotReassignResult = try JSONValue(
+      parsing: Data(#"{"previousHandoffId":"ho-1","request":{"id":"req-2","botId":"bot-me","status":"running"}}"#.utf8)
+    ).decode()
+    let backToBot = try #require(
+      PersonalAgentHelpers.undoReassignParams(toSelf, previous: .bot(botId: "bot-writer")))
+    #expect(backToBot.json["requestId"] == "req-2")
+    #expect(backToBot.json["target"]?["botId"] == "bot-writer")
+
+    #expect(PersonalAgentHelpers.undoReassignParams(BotReassignResult(), previous: .selfWork()) == nil)
+  }
+
+  // MARK: - Refusals
+
+  @Test func hostErrorCarriesWhatItsReasonNames() {
+    let error = HostRequestError.from(
+      hostError: [
+        "code": "conflict", "message": #"Bot "Writer" reached its daily dispatch limit (5)."#,
+        "data": ["reason": "daily_limit", "params": ["bot": "Writer", "limit": 5, "more": ["a"]]],
+      ],
+      fallbackMessage: "")
+    #expect(error.reason == "daily_limit")
+    #expect(error.params == ["bot": "Writer", "limit": "5"])
+
+    let plain = HostRequestError.from(hostError: ["code": "not_found", "message": "Gone"], fallbackMessage: "")
+    #expect(plain.params.isEmpty)
+  }
+
+  @Test func refusalIsReadFromItsReasonThenFromItsSentence() {
+    func refusal(_ code: String, _ message: String, _ reason: String? = nil, _ params: [String: String] = [:])
+      -> BotRefusal?
+    {
+      BotRefusal(HostRequestError(code: code, message: message, reason: reason, params: params))
+    }
+    let bot = ["bot": "Writer"]
+    #expect(refusal("conflict", "Reworded.", "bot_paused", bot) == .botPaused("Writer"))
+    #expect(refusal("conflict", "Reworded.", "bot_relocated", bot) == .botMoved("Writer"))
+    #expect(refusal("forbidden", "Reworded.", "bot_private", bot) == .botPrivate("Writer"))
+    #expect(refusal("forbidden", "Reworded.", "handoffs_disabled", bot) == .handoffsOff("Writer"))
+    #expect(refusal("conflict", "Reworded.", "already_assigned", bot) == .alreadyAssigned(bot: "Writer"))
+    #expect(refusal("conflict", "Reworded.", "already_reassigned") == .alreadyReassigned)
+    #expect(refusal("conflict", "Reworded.", "same_target") == .sameTarget)
+
+    let sentences: [(String, BotRefusal)] = [
+      (#"Bot "Writer" is paused. Resume it before reassigning work to it."#, .botPaused("Writer")),
+      (#"Bot "Writer" reached its daily dispatch limit (5)."#, .dailyLimit(bot: "Writer", limit: "5")),
+      (#"Bot "Writer" moved to another computer."#, .botMoved("Writer")),
+      (#"This job was already assigned to "Writer"."#, .alreadyAssigned(bot: "Writer")),
+      ("This handoff was already reassigned.", .alreadyReassigned),
+      ("This work request was already reassigned or superseded.", .alreadyReassigned),
+      ("The previous work session has not stopped yet.", .previousStillStopping),
+      ("Bot bot-1 not found", .botGone),
+      ("Bot handoff ho-1 not found", .jobGone),
+      ("Writer could not start the work: No agent.", .startFailed(bot: "Writer", detail: "No agent.")),
+      ("Studio Mac is offline.", .computerOffline("Studio Mac")),
+    ]
+    for (sentence, expected) in sentences {
+      #expect(refusal("conflict", sentence) == expected, "\(sentence)")
+    }
+    #expect(refusal("conflict", "Something new.") == nil)
+
+    // The channel's own error is about the computer this device talks to, the host's `host_offline`
+    // about the one a file is on.
+    #expect(refusal("offline", "Studio Mac is offline.") == nil)
+    #expect(refusal("host_offline", "The host is offline.") == .sourceOffline)
+  }

@@ -593,6 +593,46 @@ public struct PushDeliverable: Codable, Hashable, Sendable {
   }
 }
 
+/// The sentence a host writes, in English, for a job that ended without words of its own. It says
+/// only how the job ended, which the app tells in the user's language.
+public enum BotJobEnding: Hashable, Sendable {
+  case completed
+  case failed
+  case expired
+  case cancelled
+
+  public init?(_ summary: String?) {
+    let text = summary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let completed = "Completed \""
+    if text.hasPrefix(completed), text.hasSuffix("\".") {
+      // More quotation marks could be a Bot's own words, such as `Completed "A" and "B".`
+      guard text.count(where: { $0 == "\"" }) == 2 else { return nil }
+      self = .completed
+    } else if text.hasPrefix("Task \"") {
+      if text.hasSuffix("\" failed.") {
+        self = .failed
+      } else if text.hasSuffix("\" expired.") {
+        self = .expired
+      } else if text.hasSuffix("\" was cancelled.") {
+        self = .cancelled
+      } else {
+        return nil
+      }
+    } else {
+      return nil
+    }
+  }
+
+  public var status: BotRequestStatus {
+    switch self {
+    case .completed: .delivered
+    case .failed: .failed
+    case .expired: .expired
+    case .cancelled: .cancelled
+    }
+  }
+}
+
 /// Pure Personal Agent helpers for Bot ordering, reassignment filtering, deep-link lookup, and quotes.
 public enum PersonalAgentHelpers {
   /// Deliverable proxy RPC scope (`hostId`, `sessionId`) gated by `personal-agent-v1`.
@@ -643,6 +683,7 @@ public enum PersonalAgentHelpers {
     guard supportsPersonalAgent else {
       return DeliverableRPCScope(hostId: nil, sessionId: nil)
     }
+    let trimmedHost = sourceHostId?.trimmingCharacters(in: .whitespacesAndNewlines)
     let cleanHost: String? =
       if let localHostId {
         normalizedDeliverableSourceHostId(sourceHostId, localHostId: localHostId)
@@ -683,7 +724,6 @@ public enum PersonalAgentHelpers {
   /// Reorders non-personal Bots in a strip without letting any drag displace pinned Personal Agents.
   public static func moveKeepingPersonalFirst(
     _ movingId: String,
-    let trimmedHost = sourceHostId?.trimmingCharacters(in: .whitespacesAndNewlines)
     to targetId: String,
     shownIds: [String],
     personalIds: Set<String>,
@@ -737,14 +777,35 @@ public enum PersonalAgentHelpers {
 
   /// Classifies a `bots.reassign` result so `originalPromptUnavailable` or empty responses
   /// never fake a successful reassignment.
+  ///
+  /// The host sets `originalPromptUnavailable` on a reassignment it carried out from what it still
+  /// had, too. Asking again then would only be refused as already reassigned.
   public static func classifyReassignResult(_ result: BotReassignResult) -> ReassignSubmissionOutcome {
-    if result.originalPromptUnavailable == true {
-      return .needsPrompt
+    if result.request != nil || result.handoff != nil {
+      return .succeeded
     }
-    if result.request == nil && result.handoff == nil {
-      return .noOpFailed
+    return result.originalPromptUnavailable == true ? .needsPrompt : .noOpFailed
+  }
+
+  /// Whether the user has to say again what the job is before it can be reassigned: the host lost
+  /// its instructions in a restart, and no request of the job has them either.
+  public static func reassignNeedsPrompt(handoff: BotHandoffView?, request: BotRequest?) -> Bool {
+    guard handoff?.originalPromptUnavailable == true else { return false }
+    return request?.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false
+  }
+
+  /// The `bots.reassign` call that gives a reassigned job back to `previous`, or nil when the
+  /// host's answer does not say where the job is now.
+  public static func undoReassignParams(
+    _ result: BotReassignResult, previous: BotReassignTarget
+  ) -> BotReassignParams? {
+    if let request = result.request {
+      return BotReassignParams(requestId: request.id, target: previous, rememberRule: false)
     }
-    return .succeeded
+    if let handoff = result.handoff {
+      return BotReassignParams(handoffId: handoff.id, target: previous, rememberRule: false)
+    }
+    return nil
   }
 
   /// Returns true when a Bot row in `BotReassignSheet` is eligible to be selected and submitted.
@@ -788,51 +849,144 @@ public enum PersonalAgentHelpers {
     return active + paused
   }
 
-  /// Finds the thread entry ID corresponding to a completed work request or handoff so tapping
-  /// a completion notification or a "Returned" receipt jumps straight to the deliverable card.
-  public static func deliverableEntryId(
+  /// Where a handed-off job stands, and the request that says so.
+  public struct HandoffState: Hashable, Sendable {
+    public let status: BotRequestStatus
+    public let request: BotRequest?
+
+    public init(status: BotRequestStatus, request: BotRequest?) {
+      self.status = status
+      self.request = request
+    }
+  }
+
+  /// Resolves where a handed-off job stands. The hand-off itself only knows running, completed and
+  /// failed; queued, waiting for the user or a computer, expired and cancelled come from the
+  /// request the host made for it, linked by `source.handoffId`.
+  public static func handoffState(
+    handoffId: String?,
+    status: BotHandoffStatus,
+    summary: String? = nil,
+    dispatches: [BotHandoffDispatchRef]? = nil,
+    requests: [BotRequest]
+  ) -> HandoffState {
+    let handoffId = handoffId.flatMap { $0.isEmpty ? nil : $0 }
+    let dispatched = Set((dispatches ?? []).map(\.requestId))
+    let linked = requests.filter { request in
+      guard request.reassignedTo == nil, request.supersededBy == nil else { return false }
+      if dispatched.contains(request.id) { return true }
+      return handoffId != nil && request.source.handoffId == handoffId
+    }
+    let newest = linked.max { ($0.endedAt ?? $0.updatedAt) < ($1.endedAt ?? $1.updatedAt) }
+
+    switch status {
+    case .running:
+      // Work that ended does not end the job: its Bot may still be writing it up or have more to do.
+      let request = linked.filter { !$0.status.isTerminal }.max {
+        (openUrgency($0.status), $0.updatedAt) < (openUrgency($1.status), $1.updatedAt)
+      }
+      let status: BotRequestStatus =
+        switch request?.status {
+        case .waitingUser, .approvalTimeout: .waitingUser
+        case .waitingHost: .waitingHost
+        case .queued: .queued
+        default: .running
+        }
+      return HandoffState(status: status, request: request ?? newest)
+
+    case .completed:
+      return HandoffState(
+        status: .delivered,
+        request: linked.filter { $0.status == .delivered }
+          .max { ($0.endedAt ?? $0.updatedAt) < ($1.endedAt ?? $1.updatedAt) } ?? newest)
+
+    case .failed:
+      let status: BotRequestStatus =
+        switch newest?.status {
+        case .failed: .failed
+        case .expired: .expired
+        case .cancelled: .cancelled
+        default: BotJobEnding(summary)?.status ?? .failed
+        }
+      return HandoffState(status: status, request: newest)
+    }
+  }
+
+  /// Which of a job's open requests says where it stands: the one that needs the most first.
+  private static func openUrgency(_ status: BotRequestStatus) -> Int {
+    switch status {
+    case .waitingUser, .approvalTimeout: 3
+    case .waitingHost: 2
+    case .queued: 1
+    default: 0
+    }
+  }
+
+  /// The thread entry with a finished job's result, the newest first.
+  ///
+  /// A notification names the request, while the result of a handed-off job only names its
+  /// hand-off, so `requests` is needed to go from one to the other.
+  public static func resultEntryId(
     forRequestId requestId: String?,
     handoffId: String? = nil,
+    requests: [BotRequest] = [],
     in entries: [ThreadEntry]
   ) -> String? {
-    let targetReq = requestId?.isEmpty == false ? requestId : nil
-    let targetHandoff = handoffId?.isEmpty == false ? handoffId : nil
-    guard targetReq != nil || targetHandoff != nil else { return nil }
-
-    // Prefer dedicated deliverable/result cards, scanning newest first.
+    let job = jobIds(requestId: requestId, handoffId: handoffId, requests: requests)
     for entry in entries.reversed() {
       switch entry {
       case .botDeliverables(let e):
-        if let targetReq, e.requestId == targetReq { return e.id }
-        if let targetHandoff, e.handoffId == targetHandoff { return e.id }
+        if let id = job.requestId, e.requestId == id { return e.id }
+        if let id = job.handoffId, e.handoffId == id { return e.id }
       case .botDelivery(let e):
-        if let targetReq, e.requestId == targetReq { return e.id }
+        if let id = job.requestId, e.requestId == id { return e.id }
       case .user(let u):
-        if let h = u.from?.handoff {
-          if let targetReq, h.requestId == targetReq || h.id == targetReq { return u.id }
-          if let targetHandoff, h.id == targetHandoff { return u.id }
-        }
+        guard let handoff = u.from?.handoff else { continue }
+        if let id = job.requestId, handoff.requestId == id || handoff.id == id { return u.id }
+        if let id = job.handoffId, handoff.id == id { return u.id }
       default:
         break
       }
     }
+    return nil
+  }
 
-    // Fall back to the receipt or dispatch card if the deliverable card has not arrived yet.
+  /// The thread entry with a finished job's result, or its receipt while the result has not
+  /// arrived, so tapping a completion notification or a "Returned" receipt jumps to it.
+  public static func deliverableEntryId(
+    forRequestId requestId: String?,
+    handoffId: String? = nil,
+    requests: [BotRequest] = [],
+    in entries: [ThreadEntry]
+  ) -> String? {
+    if let result = resultEntryId(
+      forRequestId: requestId, handoffId: handoffId, requests: requests, in: entries)
+    {
+      return result
+    }
+    let job = jobIds(requestId: requestId, handoffId: handoffId, requests: requests)
     for entry in entries.reversed() {
       switch entry {
       case .botReceipt(let e):
-        if let targetReq, e.jobs.contains(where: { $0.requestId == targetReq }) { return e.id }
-        if let targetHandoff, e.jobs.contains(where: { $0.handoffId == targetHandoff }) { return e.id }
+        if let id = job.requestId, e.jobs.contains(where: { $0.requestId == id }) { return e.id }
+        if let id = job.handoffId, e.jobs.contains(where: { $0.handoffId == id }) { return e.id }
       case .botDispatch(let e):
-        if let targetReq, e.requestId == targetReq { return e.id }
+        if let id = job.requestId, e.requestId == id { return e.id }
       case .botHandoff(let e):
-        if let targetHandoff, e.handoffId == targetHandoff { return e.id }
+        if let id = job.handoffId, e.handoffId == id { return e.id }
       default:
         break
       }
     }
-
     return nil
+  }
+
+  private static func jobIds(
+    requestId: String?, handoffId: String?, requests: [BotRequest]
+  ) -> (requestId: String?, handoffId: String?) {
+    let requestId = requestId?.isEmpty == false ? requestId : nil
+    let linked = requestId.flatMap { id in requests.first { $0.id == id }?.source.handoffId }
+    return (requestId, [handoffId, linked].compactMap(\.self).first { !$0.isEmpty })
   }
 
   /// Builds a clean localized composer quote for asking the assistant to revise an artifact.

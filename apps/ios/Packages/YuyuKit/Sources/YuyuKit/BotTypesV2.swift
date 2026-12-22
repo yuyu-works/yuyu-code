@@ -740,6 +740,8 @@ public struct BotHandoffView: Codable, Hashable, Sendable, Identifiable {
   public var projectPath: String?
   public var projectName: String?
   public var workspace: Bool?
+  /// The host lost the job's instructions in a restart, so a reassignment has to bring new ones.
+  public var originalPromptUnavailable: Bool?
 
   public init(
     id: String, fromBotId: String? = nil, toBotId: String, fromSessionId: String = "",
@@ -748,7 +750,8 @@ public struct BotHandoffView: Codable, Hashable, Sendable, Identifiable {
     reassignedTo: BotReassignRef? = nil, reassignedFrom: BotReassignRef? = nil,
     deliverables: [BotDeliverable]? = nil, routingReason: String? = nil,
     targetHostId: String? = nil, targetHostName: String? = nil,
-    projectPath: String? = nil, projectName: String? = nil, workspace: Bool? = nil
+    projectPath: String? = nil, projectName: String? = nil, workspace: Bool? = nil,
+    originalPromptUnavailable: Bool? = nil
   ) {
     self.id = id
     self.fromBotId = fromBotId
@@ -770,6 +773,7 @@ public struct BotHandoffView: Codable, Hashable, Sendable, Identifiable {
     self.projectPath = projectPath
     self.projectName = projectName
     self.workspace = workspace
+    self.originalPromptUnavailable = originalPromptUnavailable
   }
 
   public init(from decoder: any Decoder) throws {
@@ -794,6 +798,7 @@ public struct BotHandoffView: Codable, Hashable, Sendable, Identifiable {
     projectPath = try c.decodeIfPresent(String.self, forKey: .projectPath)
     projectName = try c.decodeIfPresent(String.self, forKey: .projectName)
     workspace = try c.decodeIfPresent(Bool.self, forKey: .workspace)
+    originalPromptUnavailable = try c.decodeIfPresent(Bool.self, forKey: .originalPromptUnavailable)
   }
 }
 

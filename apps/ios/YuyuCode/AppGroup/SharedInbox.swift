@@ -466,7 +466,7 @@ extension AppModel {
         let detail =
           uncertainDelivery
           ? Self.uncertainDeliveryMessage
-          : (host.words(for: error) ?? error.localizedDescription)
+          : (host.botWords(for: error) ?? error.localizedDescription)
         failed.lastError = detail
         if store.updateIfPresent(failed) {
           upsertOfflineBotShare(failed)
