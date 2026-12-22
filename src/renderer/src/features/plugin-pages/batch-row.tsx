@@ -485,7 +485,6 @@ export function BatchRow({ node }: { node: PageBatchRow }) {
             {t(`job.${state}`)}
             {state === 'running' && progress !== undefined ? ` ${progress}%` : ''}
           </Badge>
-          {!showFailure && node.reason && <span className="kpp-batch__reason">{node.reason}</span>}
           <span className="kpp-batch__actions">
             {liveJob && (
               <HostJobControls
@@ -523,6 +522,7 @@ export function BatchRow({ node }: { node: PageBatchRow }) {
           </span>
         </div>
       </header>
+      {!showFailure && node.reason && <p className="kpp-batch__reason">{node.reason}</p>}
       {managed && loading && !liveJob && (
         <div
           className="kpp-job-skel"

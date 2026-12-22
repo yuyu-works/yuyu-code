@@ -1540,6 +1540,11 @@
   gap: calc(8px * var(--spacing-scale));
 }
 
+.kpp-batch[data-narrow] .kpp-batch__head {
+  flex-direction: column;
+  align-items: stretch;
+}
+
 .kpp-batch__title-row {
   display: flex;
   flex-wrap: wrap;
@@ -1581,6 +1586,7 @@
 }
 
 .kpp-batch__reason {
+  margin: 0;
   font-size: calc(12px * var(--type-scale-small));
   color: var(--text-secondary);
 }
@@ -1743,7 +1749,6 @@
   border-left: var(--hairline) solid var(--border-default);
 }
 
-.kpp-batch[data-narrow] .kpp-job-split[data-separated],
 .kpp-progress[data-narrow] .kpp-job-split[data-separated] {
   padding-left: 0;
   padding-top: calc(6px * var(--spacing-scale));
