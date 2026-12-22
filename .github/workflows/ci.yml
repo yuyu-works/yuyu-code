@@ -142,15 +142,16 @@ jobs:
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile --ignore-scripts
       # Both tools key their caches on their version, options and each file's content. ESLint cannot
-      # see a change inside a rule, so the key carries the files that define ours.
+      # see a change inside a rule, so the key carries the files that define ours. The test hygiene
+      # script is not one of them, and its list changes often.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             node_modules/.cache/eslint
             node_modules/.cache/prettier
-          key: lint-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'eslint.config.mjs', 'tools/lint/**', '.prettierrc.yaml', '.prettierignore') }}-${{ github.sha }}
+          key: lint-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'eslint.config.mjs', 'tools/lint/*.mjs', '!tools/lint/test-hygiene.mjs', '.prettierrc.yaml', '.prettierignore') }}-${{ github.sha }}
           restore-keys: |
-            lint-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'eslint.config.mjs', 'tools/lint/**', '.prettierrc.yaml', '.prettierignore') }}-
+            lint-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'eslint.config.mjs', 'tools/lint/*.mjs', '!tools/lint/test-hygiene.mjs', '.prettierrc.yaml', '.prettierignore') }}-
       - name: ESLint
         run: pnpm exec eslint --cache --cache-strategy content --cache-location node_modules/.cache/eslint/ --concurrency auto .
       - name: Check styles and test hygiene
