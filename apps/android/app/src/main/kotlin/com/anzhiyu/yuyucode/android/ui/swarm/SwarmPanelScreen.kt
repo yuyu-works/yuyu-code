@@ -30,6 +30,7 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.ui.main.RegisterTabletWorkbenchHeader
 import com.anzhiyu.yuyucode.android.ui.main.SecondaryTopBar
 import com.anzhiyu.yuyucode.kit.model.SwarmLaneTaskStatus
 import com.anzhiyu.yuyucode.kit.model.computeSwarmTimelineSpan
@@ -161,6 +162,11 @@ fun SwarmPanelScreen(
     val panelTitle = snapshot?.title?.takeIf { it.isNotBlank() }
         ?: ctx.badge?.title?.takeIf { it.isNotBlank() }
         ?: YuyuStrings.t("Untitled Swarm")
+
+    RegisterTabletWorkbenchHeader(
+        enabled = embedded,
+        subtitle = panelTitle.takeIf { it.isNotBlank() },
+    )
 
     Column(
         modifier = Modifier

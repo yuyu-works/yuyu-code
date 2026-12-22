@@ -33,6 +33,7 @@ import type { Platform } from '@shared/platform'
 import type { ComputerLiveReason } from '@shared/remote/computer-live'
 import type { ComputerUseView } from '@shared/thread'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { macControlPermission } from '@shared/yuyu/mac-permissions'
 import { t } from '../i18n'
 import type { LogFn } from '../storage'
 import {
@@ -1015,7 +1016,7 @@ export class ComputerUse {
     const missingPermissions = (await this.missing()).filter((step) => step !== 'enable')
     if (missingPermissions.length > 0) {
       const names = missingPermissions
-        .map((step) => (step === 'accessibility' ? 'Accessibility' : 'Screen Recording'))
+        .map((step) => (step === 'accessibility' ? macControlPermission('en') : 'Screen Recording'))
         .join(' and ')
       throw new ComputerToolError(
         'unavailable',

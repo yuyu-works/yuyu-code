@@ -43,6 +43,8 @@ export interface KnownHostRef {
   name: string;
   platform: string;
   account?: string;
+  /** The name this device shows for it, when that is not the computer's own. */
+  shownName?: string;
 }
 
 export type AccountComputerState =
@@ -517,6 +519,9 @@ export function healPairedHostRelay(saved: PairedHost, discovered: AccountHost):
   if (saved.relayPreference !== undefined) {
     updated.relayPreference = saved.relayPreference;
   }
+  if (saved.localName !== undefined) {
+    updated.localName = saved.localName;
+  }
   return { host: updated, changed };
 }
 
@@ -549,7 +554,7 @@ export function mergeAccountComputers(
     const knownHost = decodeBase64Url(host.publicKey) === null ? undefined : known.find(
       (candidate) => decodeBase64Url(candidate.publicKey) !== null && candidate.publicKey === host.publicKey);
     rows.push({
-      id: host.relayId, name: host.name, platform: host.platform, client,
+      id: host.relayId, name: knownHost?.shownName ?? host.name, platform: host.platform, client,
       state: knownHost !== undefined ? { kind: 'added', hostId: knownHost.id } : { kind: 'connect', host },
     });
   }
@@ -564,11 +569,12 @@ export function mergeAccountComputers(
       continue;
     }
     // One row a name, as two sign-ins of one computer share it.
-    if (rows.some((row) => sameName(row.name, client.name))) {
+    const knownHost = known.find((candidate) => sameName(candidate.name, client.name));
+    if (rows.some((row) => sameName(row.name, client.name)) ||
+      (knownHost?.shownName !== undefined && addedHosts.has(knownHost.id))) {
       continue;
     }
     let state: AccountComputerState;
-    const knownHost = known.find((candidate) => sameName(candidate.name, client.name));
     if (knownHost !== undefined) {
       state = { kind: 'added', hostId: knownHost.id };
       addedHosts.add(knownHost.id);
@@ -577,7 +583,7 @@ export function mergeAccountComputers(
     } else {
       state = { kind: 'offline', lastSeen: client.lastUsedAt };
     }
-    rows.push({ id: client.id, name: client.name, platform: undefined, client, state });
+    rows.push({ id: client.id, name: knownHost?.shownName ?? client.name, platform: undefined, client, state });
   }
   if (account !== null) {
     for (const host of known) {
@@ -588,7 +594,7 @@ export function mergeAccountComputers(
         continue;
       }
       rows.push({
-        id: host.id, name: host.name, platform: host.platform, client: undefined,
+        id: host.id, name: host.shownName ?? host.name, platform: host.platform, client: undefined,
         state: { kind: 'added', hostId: host.id },
       });
     }

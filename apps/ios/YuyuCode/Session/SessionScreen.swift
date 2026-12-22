@@ -1018,7 +1018,7 @@ struct SessionScreen: View {
     let open = model.dockRequests
     let index = open.firstIndex { $0.id == request.id } ?? 0
     return RequestDock(
-      request: request, answerer: answerer ?? model.answerer, agentName: model.agentName,
+      request: request, answerer: answerer ?? model.answerer, agentName: model.agentName, askedBy: asker(of: request),
       computer: model.host.displayName, folder: model.folder, drafts: model.requestDrafts,
       page: (index, open.count),
       turnPage: { by in withAnimation(.easeOut(duration: 0.2)) { model.turnDock(by) } },
@@ -1029,6 +1029,12 @@ struct SessionScreen: View {
     )
     .id(request.id)
     .padding(.bottom, 4)
+  }
+
+  /// The other Bot whose job asks, by its name; nil for a request of this conversation's own.
+  private func asker(of request: OpenRequest) -> String? {
+    guard case .botWorkRequest(let work)? = model.thread?.byId[request.id] else { return nil }
+    return work.askerName(on: model.host)
   }
 
   /// The docks of the requests whose cards hold fields of their own.
@@ -2432,7 +2438,7 @@ private struct SessionFeedbackAndKeyboardModifier: ViewModifier {
         }
       }
       .animation(.easeOut(duration: 0.2), value: model.actionFailure)
-      .ignoresSafeArea(.keyboard, edges: .bottom)
+      .ownKeyboardRoom()
       .background { KeyboardInsetAnchor(observer: keyboard).ignoresSafeArea() }
   }
 }

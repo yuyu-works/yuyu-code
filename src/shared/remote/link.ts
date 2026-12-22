@@ -974,7 +974,10 @@ export class HostLink {
     }
     opened.channel.onMessage((value) => this.receive(session, value))
     opened.channel.onBytes((stream, data) => this.receiveBytes(session, stream, data))
-    opened.channel.onPart(() => session.keepalive?.coming())
+    opened.channel.onPart(() => {
+      session.keepalive?.coming()
+      session.pings?.hold()
+    })
     void opened.channel.closed.then(() => this.ended(session))
     if (resumable(session) && this.paceMs !== 0) {
       this.send({ type: 'pace', ms: this.paceMs } satisfies Pace)
@@ -1126,7 +1129,10 @@ export class HostLink {
         this.compares.again(this.options.compareAgainMs)
       }
     }
-    if (!target) return false
+    if (!target) {
+      if (moving) this.times.settled(current.key)
+      return false
+    }
     await this.move(target.opened, target)
     return true
   }
@@ -1449,7 +1455,10 @@ export class HostLink {
     if (session.keepalive) {
       session.keepalive.heard()
       const own = keepaliveMessage(value)
-      if (own === 'ping') void session.channel.send({ type: 'pong' } satisfies Pong).catch(() => {})
+      if (own === 'ping') {
+        void session.channel.send({ type: 'pong' } satisfies Pong).catch(() => {})
+        session.pings?.hold()
+      }
       if (own === 'pong') session.pings?.pong()
       if (own) return
     }
@@ -1540,6 +1549,7 @@ export class HostLink {
   private receiveBytes(session: Session, stream: number, data: Uint8Array): void {
     if (this.session !== session) return
     session.keepalive?.heard()
+    session.pings?.hold()
     if (resumable(session)) this.acks.counted(data.length)
     const download = this.downloads.get(stream)
     if (!download) return

@@ -3,6 +3,7 @@
 import type { AppCommand } from '@shared/ipc'
 import { parseNavigationDeepLink } from '@shared/deep-links'
 import {
+  parseNativeTeamInviteDeepLink,
   parseServerConfigImport,
   parseTeamInviteLink,
   redactTeamInviteUrl,
@@ -66,10 +67,22 @@ export function registerYuyuProtocolClient(app: ProtocolClientApp, log?: DeepLin
 }
 
 /**
- * Extracts and reconstructs the target invite URL from `yuyu://team/invite?url=...#<token>`,
- * reattaching an unencoded outer `#fragment` when the inner `url` query parameter omits `#`.
+ * Extracts and reconstructs the target invite URL from either:
+ * - `yuyu://team/invite/<instanceId>#<token>[.<v>.<seq>.<hash>]` (native team invite deep link), or
+ * - `yuyu://team/invite?url=...#<token>` (wrapped HTTPS invite link).
  */
-function resolveTeamInviteDeepLink(rawUrl: string): { link: string; token: string } | null {
+function resolveTeamInviteDeepLink(
+  rawUrl: string,
+): { link: string; redacted: string; secrets: string[] } | null {
+  const native = parseNativeTeamInviteDeepLink(rawUrl)
+  if (native) {
+    const secrets = native.secret ? [native.token, native.secret] : [native.token]
+    return {
+      link: rawUrl.trim(),
+      redacted: `yuyu://team/invite/${native.instanceId}`,
+      secrets,
+    }
+  }
   const parsedLink = URL.parse(rawUrl)
   if (!parsedLink || parsedLink.hostname.toLowerCase() !== 'team') return null
   const path = parsedLink.pathname.replace(/\/+$/, '')
@@ -80,7 +93,7 @@ function resolveTeamInviteDeepLink(rawUrl: string): { link: string; token: strin
   }
   const invite = parseTeamInviteLink(target)
   if (!invite) return null
-  return { link: target, token: invite.token }
+  return { link: target, redacted: redactTeamInviteUrl(target), secrets: [invite.token] }
 }
 
 /** Extracts and registers any embedded deep-link secrets before logging starts. */
@@ -95,7 +108,7 @@ export function registerDeepLinkArgvSecrets(
     }
     const invite = resolveTeamInviteDeepLink(arg)
     if (invite) {
-      registerSecret(invite.token)
+      for (const secret of invite.secrets) registerSecret(secret)
     }
   }
 }
@@ -122,13 +135,13 @@ export function createDeepLinkDispatcher(options: DeepLinkDispatcherOptions): De
     handle(rawUrl: string): boolean {
       if (!isYuyuDeepLink(rawUrl)) return false
 
-      // Register any embedded API key or team invite token with the log redactor before logging.
+      // Register any embedded API key or team invite token/verification secret before logging.
       for (const secret of extractDeepLinkSecrets(rawUrl)) {
         options.registerSecret(secret)
       }
       const inviteLink = resolveTeamInviteDeepLink(rawUrl)
       if (inviteLink) {
-        options.registerSecret(inviteLink.token)
+        for (const secret of inviteLink.secrets) options.registerSecret(secret)
       }
 
       const safeUrl = redactYuyuDeepLink(rawUrl)
@@ -146,10 +159,10 @@ export function createDeepLinkDispatcher(options: DeepLinkDispatcherOptions): De
           return true
         }
 
-        // Handle `yuyu://team/invite?url=https://.../team/invite#<token>` links; secret already redacted.
+        // Handle team invite deep links (native 4-part/1-part or wrapped HTTPS); secrets redacted.
         if (inviteLink) {
           options.log.info('Received team invite deep link', {
-            url: redactTeamInviteUrl(inviteLink.link),
+            url: inviteLink.redacted,
           })
           dispatch({ kind: 'open-team-invite', initialLink: inviteLink.link })
           return true

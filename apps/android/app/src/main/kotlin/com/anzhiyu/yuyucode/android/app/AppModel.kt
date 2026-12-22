@@ -164,6 +164,7 @@ import com.anzhiyu.yuyucode.kit.model.RunningSendMode
 import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
+import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.SessionView
 import com.anzhiyu.yuyucode.kit.model.SiteIconStore
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
@@ -599,6 +600,7 @@ class AppModel(val context: Context) {
             ?.split('\n')
             ?.filter { it.isNotBlank() }
             .orEmpty()
+        val savedOwnRelays = ownRelayDiscoveryStore.summaries()
         return AppUiState(
             phase = if (welcomeDone) AppPhase.Main else AppPhase.Welcome,
             hostFilter = savedComputerFilter,
@@ -630,8 +632,8 @@ class AppModel(val context: Context) {
             relayEnabled = prefs.getBoolean("relayEnabled", true),
             preferredRelay = loadNormalizedOfficialPreference(),
             officialNodesOnly = prefs.getBoolean("officialNodesOnly", false),
-            ownRelayDiscovery = ownRelayDiscoveryStore.summary(),
-            ownRelayDiscoveries = ownRelayDiscoveryStore.summaries(),
+            ownRelayDiscovery = savedOwnRelays.firstOrNull(),
+            ownRelayDiscoveries = savedOwnRelays,
             appearance = AppearanceMode.fromKey(prefs.getString("appearance", "system")),
             textSizeStep = if (prefs.contains("textSizeStep")) TextSizeStep.fromIndex(prefs.getInt("textSizeStep", 3)) else null,
             showTabBarLabels = prefs.getBoolean(KEY_SHOW_TAB_BAR_LABELS, false),
@@ -834,16 +836,32 @@ class AppModel(val context: Context) {
             }
             val initialRegionsReady = CompletableDeferred<Unit>()
             launch {
-                var lastAccountId: String? = (targetScope.account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id
+                var lastSettledAccountId: String? = (targetScope.account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id
+                var initialized = false
                 targetScope.account.status.collect { status ->
                     if (activeScope !== targetScope) return@collect
+                    externalPairing.invalidateSession()
+                    val transition = PreSignInLocalState.evaluateAccountTransition(status, lastSettledAccountId)
+                    if (transition.ignoreTransitional) {
+                        if (!initialized) {
+                            applyRegionsActive()
+                            initialRegionsReady.complete(Unit)
+                            rebuildVisibleHosts()
+                            initialized = true
+                        }
+                        return@collect
+                    }
                     val signedIn = status is AccountStatus.SignedIn
-                    val newAccountId = (status as? AccountStatus.SignedIn)?.account?.profile?.id
                     val clearBotAvatars = shouldClearBotAvatarsOnAccountChange(
-                        previousAccountId = lastAccountId,
+                        previousAccountId = lastSettledAccountId,
                         nextStatus = status,
                     )
-                    externalPairing.invalidateSession()
+                    if (transition.refreshLocalStateOnSignIn) {
+                        // Keep the name and relays set before the sign-in, and read them before the
+                        // account is told about this device.
+                        ensurePreSignInDeviceNamePreserved()
+                        refreshOwnRelayDiscoveries()
+                    }
                     if (signedIn && _state.value.localMode) {
                         prefs.edit().putBoolean("localMode", false).apply()
                         _state.update { it.copy(localMode = false) }
@@ -855,17 +873,16 @@ class AppModel(val context: Context) {
                     applyRegionsActive()
                     initialRegionsReady.complete(Unit)
                     rebuildVisibleHosts(clearBotAvatars = clearBotAvatars)
-                    if (!signedIn) {
-                        hostModels.values.toList().forEach { it.remote?.relayChanged() }
-                    } else if (newAccountId != lastAccountId) {
-                        hostModels.values.toList().forEach { it.remote?.retry() }
+                    // Leaves the official relays of the account before, keeps LAN and self-hosted
+                    // connections, and lets disconnected computers dial with the new account.
+                    if (transition.notifyAccountChanged) {
+                        hostModels.values.toList().forEach { it.remote?.accountChanged() }
                     }
                     if (signedIn && !targetScope.accountService.isSelfHosted) {
                         scope.launch { targetScope.account.syncClientMetadata() }
                     }
-                    if (status !is AccountStatus.SigningIn) {
-                        lastAccountId = newAccountId
-                    }
+                    lastSettledAccountId = transition.nextSettledAccountId
+                    initialized = true
                 }
             }
             launch {
@@ -1254,7 +1271,7 @@ class AppModel(val context: Context) {
             if (known.id !in hostModels) {
                 val ch = RemoteChannel(
                     host = known,
-                    client = clientInfo,
+                    clientProvider = { clientInfo },
                     deviceKey = { deviceKeyStore.key() },
                     store = knownHostStore,
                     relay = buildRelayAccess(),
@@ -1847,13 +1864,63 @@ class AppModel(val context: Context) {
     }
 
     fun setChosenDeviceName(name: String?) {
-        val trimmed = name?.trim()?.takeIf { it.isNotEmpty() }
-        prefs.edit().putString("chosenDeviceName", trimmed).apply()
+        val trimmed = name?.let { com.anzhiyu.yuyucode.kit.remote.normalizedDeviceName(it) }
+        prefs.edit().apply {
+            if (trimmed != null) {
+                putString("chosenDeviceName", trimmed)
+                putBoolean(KEY_CHOSEN_DEVICE_NAME_RESET, false)
+            } else {
+                remove("chosenDeviceName")
+                putBoolean(KEY_CHOSEN_DEVICE_NAME_RESET, true)
+            }
+        }.commit()
         _state.update { it.copy(chosenDeviceName = trimmed) }
         if (account.status.value is AccountStatus.SignedIn) {
             scope.launch { account.syncClientMetadata() }
         }
     }
+
+    /**
+     * Adopts a custom device name chosen on a paired computer (e.g. post-pairing sheet or device
+     * rename) into `chosenDeviceName` when no global device name has been set yet, so first sign-in
+     * retains the user's chosen phone name.
+     */
+    fun adoptDeviceNameIfUnset(name: String?) {
+        val adopted = PreSignInLocalState.resolveAdoptedDeviceName(
+            currentChosen = _state.value.chosenDeviceName,
+            renamedTo = name,
+            defaultModel = Build.MODEL,
+        ) ?: return
+        setChosenDeviceName(adopted)
+    }
+
+    /**
+     * Preserves any existing `chosenDeviceName`, or adopts an unambiguous custom device name from
+     * anonymous (`accountId == null`) paired hosts when unset and not explicitly reset.
+     */
+    private fun ensurePreSignInDeviceNamePreserved() {
+        val existing = prefs.getString("chosenDeviceName", null)
+        val explicitlyReset = prefs.getBoolean(KEY_CHOSEN_DEVICE_NAME_RESET, false)
+        val resolved = PreSignInLocalState.inferDeviceNameForSignIn(
+            chosenDeviceName = existing,
+            explicitlyReset = explicitlyReset,
+            hosts = knownHostStore.hosts,
+            defaultModel = Build.MODEL,
+        )
+        if (resolved != null && existing != resolved) {
+            prefs.edit()
+                .putString("chosenDeviceName", resolved)
+                .putBoolean(KEY_CHOSEN_DEVICE_NAME_RESET, false)
+                .commit()
+            _state.update { it.copy(chosenDeviceName = resolved) }
+        } else if (existing != null && _state.value.chosenDeviceName != existing) {
+            _state.update { it.copy(chosenDeviceName = existing) }
+        }
+    }
+
+    /** Renames [host] on the computer, or only here when it is not connected. Throws when the computer refuses. */
+    suspend fun renameComputer(host: HostModel, name: String): ComputerRename =
+        host.renameComputer(name).also { syncWidgetsAndLiveNotifications() }
 
     /** Persists whether plan limit percentages and rings show Used or Left across app and widgets. */
     fun setPlanLimitDisplayMode(mode: PlanLimitDisplayMode) {
@@ -2474,8 +2541,11 @@ class AppModel(val context: Context) {
     }
 
     /** 通过系统 Chrome Custom Tabs 发起 Kettu 账号 OAuth PKCE 登录。 */
-    suspend fun signInWithBrowser(activityContext: Context): AccountStatus =
-        account.signIn { authUrl -> awaitCallback { openSignInPage(activityContext, authUrl) } }
+    suspend fun signInWithBrowser(activityContext: Context): AccountStatus {
+        // The sign-in address carries this device's name, so save the one set before the sign-in first.
+        ensurePreSignInDeviceNamePreserved()
+        return account.signIn { authUrl -> awaitCallback { openSignInPage(activityContext, authUrl) } }
+    }
 
     /** Waits for the browser to come back from the page that [open] shows. */
     private suspend fun awaitCallback(open: () -> Unit): String {
@@ -2741,30 +2811,35 @@ class AppModel(val context: Context) {
         incomingLinkJob = scope.launch {
             val hosts = { hostModels.values.map(::HostModelLinkHandle) }
             var opening: YuyuToast? = null
-            try {
-                awaitLinkHosts(parsed, hosts, preferredHostId) {
-                    val toast = YuyuToast(
-                        message = YuyuStrings.t("Opening session…"),
-                        actionLabel = YuyuStrings.t("Cancel"),
-                        onAction = ::cancelIncomingLink,
-                        staysUp = true,
-                    )
-                    opening = toast
-                    _state.update { it.copy(toast = toast) }
-                }
+            val onWait = {
+                val toast = YuyuToast(
+                    message = when (parsed) {
+                        is YuyuLink.Artifact -> YuyuStrings.t("Opening artifact…")
+                        is YuyuLink.Session -> YuyuStrings.t("Opening session…")
+                        else -> YuyuStrings.t("Connecting…")
+                    },
+                    actionLabel = YuyuStrings.t("Cancel"),
+                    onAction = ::cancelIncomingLink,
+                    staysUp = true,
+                )
+                opening = toast
+                _state.update { it.copy(toast = toast) }
+            }
+            val resolution = try {
+                awaitLinkHosts(parsed, hosts, onWait)
+                resolveYuyuLink(
+                    rawUri = rawUri,
+                    hosts = hosts,
+                    preferredHostId = preferredHostId,
+                    hostFilter = _state.value.hostFilter,
+                    otherAccountHostCount = _state.value.otherAccountHostCount,
+                    onWait = onWait,
+                )
             } finally {
                 // Another notice may have taken its place.
                 if (opening != null && _state.value.toast == opening) dismissToast()
             }
-            when (
-                val resolution = resolveYuyuLink(
-                    rawUri = rawUri,
-                    hosts = hosts(),
-                    preferredHostId = preferredHostId,
-                    hostFilter = _state.value.hostFilter,
-                    otherAccountHostCount = _state.value.otherAccountHostCount,
-                )
-            ) {
+            when (resolution) {
                 is YuyuLinkResolution.OAuth -> completeOAuthCallbackUri(resolution.rawUri)
                 is YuyuLinkResolution.OpenRoute -> {
                     val notice = resolution.noticeKey?.let { key ->
@@ -2791,7 +2866,11 @@ class AppModel(val context: Context) {
                     val msg = resolution.arg?.let { YuyuStrings.tf(resolution.messageKey, it) }
                         ?: YuyuStrings.t(resolution.messageKey)
                     if (resolution.canRetry) {
-                        showToast(msg, YuyuStrings.t("Try again")) { handleYuyuDeepLink(rawUri, preferredHostId) }
+                        showToast(msg, YuyuStrings.t("Try again")) {
+                            // By itself the app waits longer each time before it dials a computer again.
+                            hostModels.values.filter { !it.isOnline && !it.isConnecting }.forEach { it.remote?.retry() }
+                            handleYuyuDeepLink(rawUri, preferredHostId)
+                        }
                     } else {
                         showToast(msg)
                     }
@@ -3067,7 +3146,7 @@ class AppModel(val context: Context) {
         val ch = RemoteChannel(
             pairingCode = parsed,
             device = PairingDevice(name = request.deviceName ?: _state.value.chosenDeviceName ?: model, model = model),
-            client = clientInfo,
+            clientProvider = { clientInfo },
             deviceKey = { deviceKeyStore.key() },
             relay = buildRelayAccess(),
             nowMonotonicMs = { SystemClock.elapsedRealtime() },
@@ -3209,8 +3288,7 @@ class AppModel(val context: Context) {
     fun saveOwnRelayDiscovery(rawLink: String): SaveOwnRelayDiscoveryResult {
         val result = ownRelayDiscoveryStore.save(rawLink)
         if (result is SaveOwnRelayDiscoveryResult.Saved) {
-            val all = ownRelayDiscoveryStore.summaries()
-            _state.update { it.copy(ownRelayDiscovery = all.firstOrNull(), ownRelayDiscoveries = all) }
+            refreshOwnRelayDiscoveries()
         }
         return result
     }
@@ -3219,8 +3297,7 @@ class AppModel(val context: Context) {
     fun addOwnRelayDiscovery(rawLink: String): SaveOwnRelayDiscoveryResult {
         val result = ownRelayDiscoveryStore.addOrUpdate(rawLink)
         if (result is SaveOwnRelayDiscoveryResult.Saved) {
-            val all = ownRelayDiscoveryStore.summaries()
-            _state.update { it.copy(ownRelayDiscovery = all.firstOrNull(), ownRelayDiscoveries = all) }
+            refreshOwnRelayDiscoveries()
         }
         return result
     }
@@ -3228,8 +3305,22 @@ class AppModel(val context: Context) {
     /** Removes a single saved self-hosted relay discovery entry by ID or URL. */
     fun removeOwnRelayDiscovery(idOrUrl: String) {
         if (ownRelayDiscoveryStore.remove(idOrUrl)) {
-            val all = ownRelayDiscoveryStore.summaries()
-            _state.update { it.copy(ownRelayDiscovery = all.firstOrNull(), ownRelayDiscoveries = all) }
+            refreshOwnRelayDiscoveries()
+        }
+    }
+
+    /**
+     * Reloads saved self-hosted relay discovery summaries from secure storage, leaving existing
+     * in-memory summaries intact if AndroidKeyStore experiences a transient read error.
+     */
+    fun refreshOwnRelayDiscoveries() {
+        val fresh = ownRelayDiscoveryStore.summariesOrNull() ?: return
+        _state.update { cur ->
+            if (cur.ownRelayDiscoveries == fresh && cur.ownRelayDiscovery == fresh.firstOrNull()) {
+                cur
+            } else {
+                cur.copy(ownRelayDiscovery = fresh.firstOrNull(), ownRelayDiscoveries = fresh)
+            }
         }
     }
 
@@ -3348,6 +3439,7 @@ class AppModel(val context: Context) {
         refreshManagedPolicy()
         companyServerMonitor.setInFront(true)
         pairingRequests.expire()
+        refreshOwnRelayDiscoveries()
         syncOwnRelays()
         val regionsForegroundJob = scope.launch { regions.setForeground(true) }
         // 若当前挂有活跃流体云卡片或跟踪中的运行会话，回到前台强制拉取增量列表以立即核销已结束任务
@@ -3433,10 +3525,16 @@ class AppModel(val context: Context) {
         val keepAliveEnabled = notifications.keepAliveInBackgroundEnabled
         val manuallyStopped = keepAliveManuallyStoppedInBackground
 
+        // A question a Bot's chat asks for its work is one question, so the work itself counts as running.
+        val askedInChats = allHosts.flatMapTo(HashSet()) { it.state.value.workAskedInChats }
+        fun sessionsOf(h: HostModel): List<SessionSummary> = h.state.value.sessions.map { s ->
+            if ("${h.id}/${s.id}" !in askedInChats) s else s.copy(status = SessionStatus.RUNNING, permissionCount = 0)
+        }
+
         val waitingSessions = allHosts.flatMap { h ->
             val hostState = h.state.value
             val archivedTaskIds = hostState.tasks.filter { it.archivedAt != null }.mapTo(HashSet()) { it.id }
-            hostState.sessions
+            sessionsOf(h)
                 .filter {
                     it.permissionCount > 0 &&
                         it.prepared == null &&
@@ -3448,7 +3546,7 @@ class AppModel(val context: Context) {
         val runningSessions = allHosts.flatMap { h ->
             val hostState = h.state.value
             val archivedTaskIds = hostState.tasks.filter { it.archivedAt != null }.mapTo(HashSet()) { it.id }
-            hostState.sessions
+            sessionsOf(h)
                 .filter {
                     it.status.isRunning &&
                         it.prepared == null &&
@@ -3460,7 +3558,7 @@ class AppModel(val context: Context) {
         val keepAliveRunningSessions = allHosts.flatMap { h ->
             val hostState = h.state.value
             val archivedTaskIds = hostState.tasks.filter { it.archivedAt != null }.mapTo(HashSet()) { it.id }
-            hostState.sessions
+            sessionsOf(h)
                 .filter {
                     (it.status.isRunning || it.status == SessionStatus.STARTING) &&
                         it.prepared == null &&
@@ -3533,7 +3631,7 @@ class AppModel(val context: Context) {
             val hostHasLive = h.hasLiveListsSnapshot
             val hostDisconnectedAt = hostState.disconnectedAtMs
             val hostLastSyncAt = h.lastLiveSyncTimestampMs
-            for (s in hostState.sessions) {
+            for (s in sessionsOf(h)) {
                 val key = "${h.id}:${s.id}"
                 val isSessionWaiting = s.permissionCount > 0 || s.status == SessionStatus.AWAITING_PERMISSION
                 if (isSessionWaiting) {
@@ -4065,6 +4163,7 @@ class AppModel(val context: Context) {
     companion object {
         const val DEMO_HOST_ID = "demo-local-host"
         private const val ONBOARDING_STEPS = "onboardingSteps"
+        private const val KEY_CHOSEN_DEVICE_NAME_RESET = "chosenDeviceNameExplicitlyReset"
         private const val KEY_COMPUTER_FILTER = "computerFilter"
         private const val KEY_HOME_BOT_ORDER = "homeBotOrder"
         private const val KEY_HOME_BOT_ORDER_UNSENT = "homeBotOrderUnsent"

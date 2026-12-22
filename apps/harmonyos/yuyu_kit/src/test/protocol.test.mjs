@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
 
 import {
+  keepDeviceLocalState,
   bytesEqual,
   connectSocketPath,
   currentCryptoPrimitives,
@@ -218,7 +219,7 @@ async function pairedDaemon(t) {
     .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export \{.*$/gm, '').replace(/^export /gm, '');
   const timers = new Set();
   const deps = {
-    currentCryptoPrimitives, parsePairingLink, HostConnection, HostSessions,
+    currentCryptoPrimitives, keepDeviceLocalState, parsePairingLink, HostConnection, HostSessions,
     HarmonyTransportDialer: function () { return fixture.dialer; },
     HarmonyChannelCompression: class {}, registerHarmonyCrypto() {},
     setTimeout(fn, ms) { assert.equal(ms, 15000); timers.add(fn); return fn; },

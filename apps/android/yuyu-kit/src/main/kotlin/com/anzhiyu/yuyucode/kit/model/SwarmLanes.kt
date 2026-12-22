@@ -56,6 +56,11 @@ data class SwarmPendingApproval(
     val entryId: String,
     val requestId: String? = null,
     val title: String,
+    /** The title as its card shows it; null where that only repeats the command. */
+    val heading: String? = null,
+    /** The whole command it would run, which its card shows in a place of its own. */
+    val command: String? = null,
+    /** Why it is asked, as the computer and then the agent put it, a line each. */
     val ask: String? = null,
     val requestedAt: Long,
     val approveOptionId: String? = null,

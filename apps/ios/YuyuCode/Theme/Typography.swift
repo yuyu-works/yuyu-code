@@ -173,11 +173,13 @@ enum Typography {
     return .custom("Frost UI Serif", size: size, relativeTo: style)
   }
 
-  /// SF Mono at `size`, scaled like `style`.
-  static func mono(_ size: CGFloat = 14, relativeTo style: Font.TextStyle = .callout, weight: UIFont.Weight = .regular)
-    -> Font
-  {
-    scaledFont(size, weight, mono: true, like: style.uiStyle).font
+  /// SF Mono at `size`, scaled like `style`, up to `largest` times its size where there is no room
+  /// for more.
+  static func mono(
+    _ size: CGFloat = 14, relativeTo style: Font.TextStyle = .callout, weight: UIFont.Weight = .regular,
+    largest: CGFloat? = nil
+  ) -> Font {
+    scaledFont(size, weight, mono: true, like: style.uiStyle, maximumPointSize: largest.map { size * $0 }).font
   }
 
   /// A command or a path inside a card or a step.

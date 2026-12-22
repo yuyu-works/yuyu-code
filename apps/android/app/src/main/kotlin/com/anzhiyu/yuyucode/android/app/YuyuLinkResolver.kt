@@ -17,6 +17,12 @@ internal interface YuyuLinkHostHandle {
     val id: String
     val name: String
     val isOnline: Boolean
+
+    /** Whether this host is still connecting, which is not the same as offline, see [HostModel.isConnecting]. */
+    val isConnecting: Boolean
+
+    /** Whether this host is known to be offline. One not reached so far is not, see [HostModel.isOffline]. */
+    val isOffline: Boolean
     val sessionIds: Set<String>
 
     /** Whether this host may have sessions [sessionIds] does not list yet, see [HostModel.sessionsPending]. */
@@ -25,7 +31,7 @@ internal interface YuyuLinkHostHandle {
     /** Has the session list read again, unless that is already under way. */
     fun readSessions()
 
-    /** Returns true when this host currently holds [artifactId] (live or in trash). */
+    /** Returns true when this host currently holds [artifactId] (live or in trash). Throws when it does not answer. */
     suspend fun hasArtifact(artifactId: String): Boolean
 }
 
@@ -33,6 +39,8 @@ internal class HostModelLinkHandle(private val host: HostModel) : YuyuLinkHostHa
     override val id: String get() = host.id
     override val name: String get() = host.state.value.name
     override val isOnline: Boolean get() = host.isOnline
+    override val isConnecting: Boolean get() = host.isConnecting
+    override val isOffline: Boolean get() = host.isOffline
     override val sessionIds: Set<String>
         get() = host.state.value.sessions.mapTo(HashSet()) { it.id }
     override val sessionsPending: Boolean get() = host.sessionsPending
@@ -40,11 +48,9 @@ internal class HostModelLinkHandle(private val host: HostModel) : YuyuLinkHostHa
     override fun readSessions() = host.refreshIfIdle()
 
     override suspend fun hasArtifact(artifactId: String): Boolean {
-        val live = runCatching { host.client.artifacts(deleted = false) }.getOrNull()
-        if (live != null && live.any { it.id == artifactId }) return true
+        if (host.client.artifacts(deleted = false).any { it.id == artifactId }) return true
         val deleted = runCatching { host.client.artifacts(deleted = true) }.getOrNull()
-        if (deleted != null && deleted.any { it.id == artifactId }) return true
-        return false
+        return deleted != null && deleted.any { it.id == artifactId }
     }
 }
 
@@ -73,27 +79,26 @@ internal sealed class YuyuLinkResolution {
     data class OAuth(val rawUri: String) : YuyuLinkResolution()
 }
 
-/** How long a link waits for the first computer to connect, as when it is what started the app. */
+/** How long a link waits for a computer to start to connect, as when the app has only just come back. */
 private const val FIRST_HOST_WAIT_MS = 2_500L
 
-/** How long a session link waits for computers that may still have the session, about one try to connect. */
-private const val SESSION_LIST_WAIT_MS = 10_000L
+/** How long a link waits for computers that are still connecting, about one try to connect. */
+private const val CONNECTING_HOST_WAIT_MS = 10_000L
 
 private const val LINK_POLL_MS = 100L
 
 /**
- * Waits until [resolveYuyuLink] can tell where [link] leads, or for as long as that is worth it. A session
- * link waits for a computer that lists the session, or else for the lists of all that may still have it,
- * and calls [onWait] when it starts to. Any other link waits for the first computer to connect.
+ * Waits until [resolveYuyuLink] can tell where [link] leads, or for as long as that is worth it, and calls
+ * [onWait] when it starts to. A session link waits for a computer that lists the session, or else for the
+ * lists of all that may still have it. A provider link waits for the first computer to connect. An artifact
+ * link waits as it is resolved, since each computer has to be asked for the artifact.
  */
 internal suspend fun awaitLinkHosts(
     link: YuyuLink?,
     hosts: () -> List<YuyuLinkHostHandle>,
-    preferredHostId: String? = null,
     onWait: () -> Unit = {},
 ) {
-    // An artifact link tapped on a computer's page is about that computer alone.
-    if (preferredHostId != null && link is YuyuLink.Artifact) return
+    if (link !is YuyuLink.Session && link !is YuyuLink.ProviderImport) return
     // The page of a session says itself how its computer is doing.
     if (link is YuyuLink.Session && link.hostId != null) return
     var waitedMs = 0L
@@ -102,15 +107,18 @@ internal suspend fun awaitLinkHosts(
         val worthMs = when {
             paired.isEmpty() -> 0L
             link is YuyuLink.Session && paired.any { link.sessionId in it.sessionIds } -> 0L
-            link is YuyuLink.Session && paired.any { it.sessionsPending } -> SESSION_LIST_WAIT_MS
+            link is YuyuLink.Session && paired.any { it.sessionsPending } -> CONNECTING_HOST_WAIT_MS
             paired.any { it.isOnline } -> 0L
+            paired.any { it.isConnecting } -> CONNECTING_HOST_WAIT_MS
             else -> FIRST_HOST_WAIT_MS
         }
         if (waitedMs >= worthMs) return
-        if (waitedMs == 0L && link is YuyuLink.Session) {
+        if (waitedMs == 0L) {
             onWait()
             // A computer reads its list as it connects. One whose read failed would not try again by itself.
-            paired.filter { it.isOnline && it.sessionsPending }.forEach { it.readSessions() }
+            if (link is YuyuLink.Session) {
+                paired.filter { it.isOnline && it.sessionsPending }.forEach { it.readSessions() }
+            }
         }
         delay(LINK_POLL_MS)
         waitedMs += LINK_POLL_MS
@@ -121,18 +129,20 @@ internal suspend fun awaitLinkHosts(
  * Resolves a `kettu://` URI against available paired computers.
  *
  * - Artifact links tapped inside a host-scoped screen belong to [preferredHostId].
- *   External artifact links try [hostFilter] first, then the other online computers.
+ *   External artifact links try [hostFilter] first, then the other online computers. Those still
+ *   connecting are waited for and asked too, after a call of [onWait].
  * - Session links open on the computer they name, or else on the one that lists the session.
  * - Produces specific, user-readable notices for invalid paths, offline hosts, missing artifacts,
- *   and other-computer/container mismatches. A session is called missing only when no computer
- *   may still have it, see [awaitLinkHosts].
+ *   and other-computer/container mismatches. A session or an artifact is called missing only when
+ *   no computer may still have it, see [awaitLinkHosts].
  */
 internal suspend fun resolveYuyuLink(
     rawUri: String,
-    hosts: List<YuyuLinkHostHandle>,
+    hosts: () -> List<YuyuLinkHostHandle>,
     preferredHostId: String? = null,
     hostFilter: String? = null,
     otherAccountHostCount: Int = 0,
+    onWait: () -> Unit = {},
 ): YuyuLinkResolution {
     val parsed = YuyuLink.parse(rawUri)
         ?: return YuyuLinkResolution.Notice("Unsupported Kettu link.")
@@ -142,21 +152,22 @@ internal suspend fun resolveYuyuLink(
         is YuyuLink.Invalid -> invalidNotice(parsed.reason)
         is YuyuLink.Artifact -> resolveArtifactLink(
             link = parsed,
-            hosts = if (preferredHostId == null) hosts else hosts.filter { it.id == preferredHostId },
+            hosts = { if (preferredHostId == null) hosts() else hosts().filter { it.id == preferredHostId } },
             preferredHostId = preferredHostId,
             hostFilter = hostFilter,
             otherAccountHostCount = if (preferredHostId == null) otherAccountHostCount else 0,
+            onWait = onWait,
         )
         is YuyuLink.Session -> resolveSessionLink(
             link = parsed,
-            hosts = hosts,
+            hosts = hosts(),
             preferredHostId = preferredHostId,
             hostFilter = hostFilter,
             otherAccountHostCount = otherAccountHostCount,
         )
         is YuyuLink.ProviderImport -> resolveProviderImportLink(
             link = parsed,
-            hosts = hosts,
+            hosts = hosts(),
             preferredHostId = preferredHostId,
             hostFilter = hostFilter,
         )
@@ -191,6 +202,14 @@ private fun resolveProviderImportLink(
         else -> hosts.firstOrNull { it.isOnline } ?: preferred ?: hosts.first()
     }
     if (!target.isOnline) {
+        val unanswered = preferred?.takeIf { !it.isOffline } ?: hosts.firstOrNull { !it.isOffline }
+        if (unanswered != null) {
+            return YuyuLinkResolution.Notice(
+                messageKey = "Can't import this provider yet. %@ hasn't answered.",
+                arg = unanswered.name,
+                canRetry = true,
+            )
+        }
         return YuyuLinkResolution.Notice(
             messageKey = "%@ is offline. Connect to import this provider.",
             arg = target.name,
@@ -207,71 +226,105 @@ private fun resolveProviderImportLink(
 
 private suspend fun resolveArtifactLink(
     link: YuyuLink.Artifact,
-    hosts: List<YuyuLinkHostHandle>,
+    hosts: () -> List<YuyuLinkHostHandle>,
     preferredHostId: String?,
     hostFilter: String?,
     otherAccountHostCount: Int,
+    onWait: () -> Unit,
 ): YuyuLinkResolution {
-    if (hosts.isEmpty()) {
-        return YuyuLinkResolution.Notice("No computer connected. Pair a computer first to open this artifact.")
-    }
-
     val placePath = link.place?.toPathString()
     val contextHostId = preferredHostId ?: hostFilter
-    val preferredHost = contextHostId?.let { target -> hosts.firstOrNull { it.id == target } }
-
-    // Probe the active context host first so same-host links open with zero extra fan-out.
-    if (preferredHost != null && preferredHost.isOnline) {
-        if (probeArtifactSafely(preferredHost, link.artifactId)) {
+    // The computers asked for the artifact so far, and whether they answered.
+    val answered = HashMap<String, Boolean>()
+    var waitedMs = 0L
+    while (true) {
+        val paired = hosts()
+        if (paired.isEmpty()) {
+            return YuyuLinkResolution.Notice("No computer connected. Pair a computer first to open this artifact.")
+        }
+        val online = paired.filter { it.isOnline }
+        // One that dropped is asked again once it is back.
+        answered.keys.retainAll(online.mapTo(HashSet()) { it.id })
+        val found = askForArtifact(link.artifactId, online.filter { it.id !in answered }, contextHostId, answered)
+        if (found != null) {
+            val showSwitchNotice = contextHostId != null && found.id != contextHostId
             return YuyuLinkResolution.OpenRoute(
                 route = AppRoute.Artifact(
-                    hostId = preferredHost.id,
+                    hostId = found.id,
                     artifactId = link.artifactId,
                     initialPlace = placePath,
                 ),
+                noticeKey = if (showSwitchNotice) "Opened artifact from %@" else null,
+                noticeArg = if (showSwitchNotice) found.name else null,
             )
         }
-    }
-
-    val otherOnline = hosts.filter { it.isOnline && it.id != preferredHost?.id }
-    val matchedOther = if (otherOnline.isNotEmpty()) {
-        coroutineScope {
-            otherOnline.map { candidate ->
-                async {
-                    if (probeArtifactSafely(candidate, link.artifactId)) candidate else null
-                }
-            }.awaitAll().firstOrNull { it != null }
+        val unanswered = paired.filter { !it.isOffline && answered[it.id] != true }
+        val worthMs = when {
+            // Some may have connected while others were asked.
+            unanswered.any { it.isConnecting || it.isOnline && it.id !in answered } -> CONNECTING_HOST_WAIT_MS
+            online.isEmpty() && preferredHostId == null -> FIRST_HOST_WAIT_MS
+            else -> 0L
         }
-    } else {
-        null
+        if (waitedMs >= worthMs) {
+            return missingArtifactNotice(
+                hosts = paired,
+                unanswered = unanswered,
+                preferredHost = paired.firstOrNull { it.id == contextHostId },
+                otherAccountHostCount = otherAccountHostCount,
+            )
+        }
+        if (waitedMs == 0L) onWait()
+        delay(LINK_POLL_MS)
+        waitedMs += LINK_POLL_MS
     }
+}
 
-    if (matchedOther != null) {
-        val showSwitchNotice = contextHostId != null && matchedOther.id != contextHostId
-        return YuyuLinkResolution.OpenRoute(
-            route = AppRoute.Artifact(
-                hostId = matchedOther.id,
-                artifactId = link.artifactId,
-                initialPlace = placePath,
-            ),
-            noticeKey = if (showSwitchNotice) "Opened artifact from %@" else null,
-            noticeArg = if (showSwitchNotice) matchedOther.name else null,
+/** Asks [hosts] for the artifact, notes in [answered] who did answer and returns the one that has it. */
+private suspend fun askForArtifact(
+    artifactId: String,
+    hosts: List<YuyuLinkHostHandle>,
+    contextHostId: String?,
+    answered: MutableMap<String, Boolean>,
+): YuyuLinkHostHandle? {
+    // The active context host first so same-host links open with zero extra fan-out.
+    val (context, others) = hosts.partition { it.id == contextHostId }
+    for (group in listOf(context, others)) {
+        val has = coroutineScope { group.map { async { probeArtifactSafely(it, artifactId) } }.awaitAll() }
+        group.zip(has) { host, answer -> answered[host.id] = answer != null }
+        group.getOrNull(has.indexOf(true))?.let { return it }
+    }
+    return null
+}
+
+private fun missingArtifactNotice(
+    hosts: List<YuyuLinkHostHandle>,
+    unanswered: List<YuyuLinkHostHandle>,
+    preferredHost: YuyuLinkHostHandle?,
+    otherAccountHostCount: Int,
+): YuyuLinkResolution.Notice {
+    if (unanswered.size == 1) {
+        return YuyuLinkResolution.Notice(
+            messageKey = "Can't open this artifact yet. %@ hasn't answered.",
+            arg = unanswered.single().name,
+            canRetry = true,
         )
     }
-
-    val anyOnline = hosts.any { it.isOnline }
-    val anyOffline = hosts.any { !it.isOnline }
-
+    if (unanswered.isNotEmpty()) {
+        return YuyuLinkResolution.Notice(
+            messageKey = "Can't open this artifact yet. Some computers haven't answered.",
+            canRetry = true,
+        )
+    }
     if (preferredHost != null && !preferredHost.isOnline) {
         return YuyuLinkResolution.Notice(
             messageKey = "%@ is offline. Connect to open this artifact.",
             arg = preferredHost.name,
         )
     }
-    if (!anyOnline) {
+    if (hosts.none { it.isOnline }) {
         return YuyuLinkResolution.Notice("All computers are offline. Connect a computer to open this artifact.")
     }
-    if (anyOffline) {
+    if (hosts.any { !it.isOnline }) {
         return YuyuLinkResolution.Notice("Artifact not found on connected computers. Some computers are offline.")
     }
     if (otherAccountHostCount > 0) {
@@ -327,7 +380,7 @@ private fun resolveSessionLink(
         )
     }
 
-    val pending = hosts.filter { it.sessionsPending }
+    val pending = hosts.filter { it.sessionsPending || !it.isOnline && !it.isOffline }
     if (pending.size == 1) {
         return YuyuLinkResolution.Notice(
             messageKey = "Can't open this session yet. %@ hasn't sent its list.",
@@ -359,11 +412,12 @@ private fun resolveSessionLink(
     return YuyuLinkResolution.Notice("Session not found. It may have been deleted or created on another computer.")
 }
 
-private suspend fun probeArtifactSafely(host: YuyuLinkHostHandle, artifactId: String): Boolean =
+/** Whether [host] has the artifact, or null when it did not answer. */
+private suspend fun probeArtifactSafely(host: YuyuLinkHostHandle, artifactId: String): Boolean? =
     try {
         host.hasArtifact(artifactId)
     } catch (e: CancellationException) {
         throw e
     } catch (_: Throwable) {
-        false
+        null
     }

@@ -49,10 +49,52 @@ struct BotEditorAvatarStateTests {
     #expect(encoded["avatar"] == nil)
   }
 
-  @Test func editingCustomImageOrMonogramAndSelectingPresetUpdatesAvatarIncludingDefaultFox() throws {
+  @Test func editingPackAvatarWithoutChangingOmitsAvatarFromUpdate() throws {
+    let packAvatar = BotAvatar.pack(
+      BotAvatar.Pack(
+        packId: "linecraft",
+        avatarId: "bot-head",
+        mode: .tinted,
+        palette: .indigo,
+        file: "avatar-idle.svg",
+        stateFiles: ["idle": "avatar-idle.svg", "working": "avatar-working.svg"],
+        rigFile: "avatar-rig.json",
+        rigAssets: ["avatar-rig-0.svg"]
+      )
+    )
+    let state = BotEditorAvatarState.editing(packAvatar)
+
+    #expect(state.isEditing)
+    #expect(state.originalAvatar == packAvatar)
+    #expect(state.currentAvatar == packAvatar)
+    #expect(state.selectedPreset == nil)
+    #expect(!state.hasChanged)
+    #expect(state.avatarForUpdate == nil)
+    for preset in BotAvatarPreset.allPresets {
+      #expect(!state.isPresetSelected(preset))
+    }
+
+    let changes = BotChanges(name: "Renamed Pack Bot", description: "Updated role", avatar: state.avatarForUpdate)
+    let encoded = try JSONValue(encoding: changes)
+    #expect(encoded["name"] == .string("Renamed Pack Bot"))
+    #expect(encoded["description"] == .string("Updated role"))
+    #expect(encoded["avatar"] == nil)
+  }
+
+  @Test func editingCustomImageMonogramOrPackAndSelectingPresetUpdatesAvatarIncludingDefaultFox() throws {
     let customAvatars: [BotAvatar] = [
       .image(file: "custom.png", crop: nil),
       .monogram(text: "AB", palette: .plum),
+      .pack(
+        BotAvatar.Pack(
+          packId: "linecraft",
+          avatarId: "bot-head",
+          mode: .tinted,
+          palette: .indigo,
+          file: "avatar-idle.svg",
+          stateFiles: ["idle": "avatar-idle.svg"]
+        )
+      ),
     ]
 
     for original in customAvatars {
@@ -222,6 +264,67 @@ struct BotEditorAvatarStateTests {
     #expect(sent[2]["avatar"]?["kind"] == .string("preset"))
     #expect(sent[2]["avatar"]?["preset"] == .string("fox"))
     #expect(sent[2]["avatar"]?["palette"] == .string("fox"))
+  }
+
+  @Test func updateBotRPCPreservesPackAvatarWhenEditingOtherFields() async throws {
+    let recordedChanges = Mutex<[JSONValue]>([])
+    let packAvatarJSON: JSONValue = [
+      "kind": "pack",
+      "packId": "linecraft",
+      "avatarId": "bot-head",
+      "mode": "tinted",
+      "palette": "indigo",
+      "file": "avatar-idle.svg",
+      "stateFiles": ["idle": "avatar-idle.svg", "working": "avatar-working.svg"],
+      "rigFile": "avatar-rig.json",
+      "rigAssets": ["avatar-rig-0.svg"],
+    ]
+    let botResponse: JSONValue = [
+      "id": "bot-pack",
+      "name": "Pack Bot",
+      "handle": "packbot",
+      "description": "Updated description",
+      "avatar": packAvatarJSON,
+      "agentId": "claude-code",
+      "targets": [],
+      "scope": ["level": "commands", "web": true],
+      "limits": ["maxConcurrent": .null, "maxDaily": .null, "timeLimitMinutes": .null],
+      "status": "idle",
+      "needsYouCount": 0,
+      "activeCount": 0,
+      "todayCount": 0,
+      "unread": false,
+      "createdAt": 1,
+      "updatedAt": 2,
+    ]
+    let channel = CapturingBotChannel { method, params in
+      if method == "bots.update", let changes = params["changes"] {
+        recordedChanges.withLock { $0.append(changes) }
+      }
+      return botResponse
+    }
+    let client = HostClient(channel: channel)
+
+    let initialBot = try botResponse.decode(as: BotView.self)
+    let state = BotEditorAvatarState.editing(initialBot.avatar)
+    #expect(state.avatarForUpdate == nil)
+
+    let saved = try await client.updateBot(
+      initialBot.id,
+      changes: BotChanges(
+        name: "Pack Bot",
+        description: "Updated description",
+        avatar: state.avatarForUpdate
+      )
+    )
+
+    let sent = recordedChanges.withLock { $0 }
+    #expect(sent.count == 1)
+    #expect(sent[0]["name"] == .string("Pack Bot"))
+    #expect(sent[0]["description"] == .string("Updated description"))
+    #expect(sent[0]["avatar"] == nil)
+    #expect(saved.avatar == initialBot.avatar)
+    #expect(try JSONValue(encoding: saved.avatar) == packAvatarJSON)
   }
 }
 

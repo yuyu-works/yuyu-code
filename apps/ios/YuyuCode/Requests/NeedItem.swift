@@ -146,6 +146,12 @@ extension NeedItem {
     return sessionId.flatMap { asks.ask(host, $0, entryId: entryId) }
   }
 
+  /// The other Bot whose job asks in this Bot's chat, by its name; nil for a request of its own.
+  func askerName(_ asks: PendingAsks) -> String? {
+    guard let sessionId, let ask = ask(asks) else { return nil }
+    return asks.askerName(host, sessionId, entryId: ask.id)
+  }
+
   func suggestion(_ asks: PendingAsks) -> YuyuKit.WorkflowSuggestion? {
     guard entryId == nil else { return nil }
     return sessionId.flatMap { asks.suggestion(host, $0, id: suggestionId) }
@@ -201,13 +207,17 @@ extension NeedItem {
     return ask(asks)?.icon ?? .clock
   }
 
-  /// What it asks, short enough for one line.
-  func line(_ asks: PendingAsks, view: TaskView?, mono: CGFloat = 13) -> Text {
+  /// What it asks, short enough for one line, after who asks when that is another Bot.
+  func line(_ asks: PendingAsks, view: TaskView?, mono: CGFloat = 13, largest: CGFloat? = nil) -> Text {
     if case .task(let task) = kind { return TaskNeedWords.line(taskNeed(view), view: view, task: task, host: host) }
     if let suggestion = suggestion(asks) {
       return Text("Suggests a workflow: \(suggestion.title ?? suggestion.task)")
     }
-    if let ask = ask(asks) { return ask.headline(computer: host.displayName, folder: folder, mono: mono) }
+    if let ask = ask(asks) {
+      let line = ask.headline(computer: host.displayName, folder: folder, mono: mono, largest: largest)
+      guard let asker = askerName(asks) else { return line }
+      return Text("\(Text(verbatim: asker)) asks you: \(line)", tableName: "Yuyu")
+    }
     return host.state.isConnected ? Text("Reading the request…") : Text("Waiting for you")
   }
 

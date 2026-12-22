@@ -49,6 +49,25 @@ const DONE_FREEZE_GRACE_MS = 2 * 60_000
 const LIVE_TICK_MS = 1_000
 const BOARD_HEADER_CHROME_PX = 44
 
+/** What a member asks to approve: the command it would run, and why. */
+function SwarmAsk({ title, command, ask }: { title?: string; command?: string; ask?: string }) {
+  return (
+    <div className="ksw-ask scroll-fade-y" data-selectable="">
+      {title && (
+        <span className="ui-alc__ask-title" dir="auto">
+          {title}
+        </span>
+      )}
+      {command && <pre className="ksw-ask__command">{command}</pre>}
+      {ask && (
+        <span className="ui-alc__ask-text ksw-ask__why" dir="auto">
+          {ask}
+        </span>
+      )}
+    </div>
+  )
+}
+
 /**
  * Unified Swarm side pane: member lanes timeline on top, with a collapsible shared collaboration
  * board below that shares one focused member with the lanes.
@@ -391,6 +410,12 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
               onOpenedChange={handleOpenedChange}
               onApprove={(task) => handleDecide(task, true)}
               onReject={(task) => handleDecide(task, false)}
+              renderAsk={(task) => {
+                const approval = taskById.get(task.id)?.approval
+                const command = approval?.command
+                const title = command ? approval?.heading : task.title
+                return <SwarmAsk title={title} command={command} ask={task.ask} />
+              }}
               onOpen={(task) => {
                 handleOpenedChange(null)
                 handleFocusChange(task.agentId)

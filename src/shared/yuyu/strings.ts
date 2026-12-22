@@ -3,7 +3,8 @@
 // Yuyu Code leaves out, the community, a QQ group where Kettu had a WeChat one, where the browser
 // extension's updates come from, the relay version webhooks need, which every yuyu-relay has, the
 // guide to running a relay, which is on the website, and the Kettu version a plugin asks for, which
-// is not Yuyu Code's own. By language, catalog namespace and key path.
+// is not Yuyu Code's own. `{{macControl}}` and `{{macScreen}}` stand for what this Mac calls its
+// permissions (mac-permissions.ts). By language, catalog namespace and key path.
 // A test checks that upstream still has every key, so a key a sync renames or drops shows rather
 // than leaving its text behind.
 
@@ -17,6 +18,7 @@ import {
   PAID_PLANS,
   PRO_RELAY,
 } from './features'
+import { macControlPermission, macScreenPermission } from './mac-permissions'
 import names from './monster-names.json'
 
 function monsterLabels(locale: 'en' | 'zh') {
@@ -47,6 +49,14 @@ export const YUYU_STRINGS: Strings = {
         'The official relay does not carry Remote Desktop video. Use P2P, a direct LAN/VPN connection, or a self-hosted yuyu-relay.',
     },
     session: {
+      'computerSetup.accessibility.title': 'Allow {{macControl}}',
+      'computerSetup.accessibility.body':
+        'Yuyu Code reads windows and clicks and types through it. System Settings opens {{macControl}}: turn on the switch next to Yuyu Code, then come back here.',
+      'computerSetup.accessibility.pane': '{{macControl}}',
+      'computerSetup.screen-recording.title': 'Allow {{macScreen}}',
+      'computerSetup.screen-recording.body':
+        'Yuyu Code sees what is in a window through its screenshots. System Settings opens {{macScreen}}: turn on the switch next to Yuyu Code, then come back here.',
+      'computerSetup.screen-recording.pane': '{{macScreen}}',
       ...(!CLOUD_SYNC && {
         'marketPublish.description.delete':
           'This private listing and its uploaded files will be permanently deleted.',
@@ -54,16 +64,21 @@ export const YUYU_STRINGS: Strings = {
       'computerPane.remoteRelayBlocked':
         'The official relay does not carry live video. Connect over LAN/VPN, P2P, or your own relay to watch {{host}} live.',
     },
-    remoteDesktop: PRO_RELAY
-      ? {}
-      : {
-          'hub.hosts.p2pHint':
-            'The official relay does not carry video; connecting tries P2P first',
-          'viewer.p2p.restrictedSummary':
-            'The free official relay does not carry Remote Desktop video. Use a direct connection, P2P, or a self-hosted relay.',
-          'viewer.p2p.guidanceOwnRelay':
-            'Enable a self-hosted relay to stream Remote Desktop across networks.',
-        },
+    remoteDesktop: {
+      // Another computer's, whose system may be any version.
+      'entry.permissionLocalHint':
+        'Allow screen recording and control in System Settings on this computer first',
+      'viewer.permissionLostBanner':
+        'Permission to record the screen or control the host computer was revoked.',
+      'viewer.errors.permissions_missing': `Not allowed on this computer yet. In its System Settings, allow Yuyu Code under ${macScreenPermission('en')} and under ${macControlPermission('en')}.`,
+      ...(!PRO_RELAY && {
+        'hub.hosts.p2pHint': 'The official relay does not carry video; connecting tries P2P first',
+        'viewer.p2p.restrictedSummary':
+          'The free official relay does not carry Remote Desktop video. Use a direct connection, P2P, or a self-hosted relay.',
+        'viewer.p2p.guidanceOwnRelay':
+          'Enable a self-hosted relay to stream Remote Desktop across networks.',
+      }),
+    },
     onboarding: HOSTED_WEB_APP
       ? {}
       : {
@@ -106,7 +121,9 @@ export const YUYU_STRINGS: Strings = {
         'Style only, reviewed like any other listing before it appears',
       // macOS lists the app, which starts the helper, and not the helper.
       'nativePlugins.remoteDesktop.permissionsCardDesc':
-        'In System Settings, turn on Yuyu Code under Screen & System Audio Recording and under Accessibility, so your paired devices can see this screen and control it.',
+        'In System Settings, turn on Yuyu Code under {{macScreen}} and under {{macControl}}, so your paired devices can see this screen and control it.',
+      'nativePlugins.remoteDesktop.stepScreenTitle': '1. {{macScreen}}',
+      'nativePlugins.remoteDesktop.stepAccessibilityTitle': '2. {{macControl}}',
       ...(!CLOUD_SYNC && {
         'builtin.marketTools.marketplace_delete':
           'Permanently deletes one of your private listings.',
@@ -149,6 +166,12 @@ export const YUYU_STRINGS: Strings = {
       }),
     },
     settings: {
+      'computer.accessibility.description':
+        'Lets Yuyu Code read apps’ windows and click and type in them. In System Settings: {{macControl}}.',
+      'systemPermissions.accessibility.description':
+        'Computer use: click and type in apps. In System Settings: {{macControl}}.',
+      'remote.remoteDesktop.status.permissionsRequired':
+        'Permissions required · Allow screen recording and control in Marketplace',
       'remote.keywords':
         'remote access phone iphone ipad android harmonyos tablet device devices pair pairing qr code scan connect',
       'remote.devices.emptyHint':
@@ -289,20 +312,32 @@ export const YUYU_STRINGS: Strings = {
         '官方中继不传输远程桌面画面。请改用 P2P、局域网/VPN 直连或自建 yuyu-relay。',
     },
     session: {
+      'computerSetup.accessibility.title': '允许{{macControl}}',
+      'computerSetup.accessibility.body':
+        '鱼鱼 Code 靠它读取窗口、点击和输入。系统设置会打开“{{macControl}}”，在列表里打开鱼鱼 Code 旁边的开关，再回到这里。',
+      'computerSetup.accessibility.pane': '{{macControl}}',
+      'computerSetup.screen-recording.title': '允许{{macScreen}}',
+      'computerSetup.screen-recording.body':
+        '鱼鱼 Code 靠截图看清窗口里的内容。系统设置会打开“{{macScreen}}”，在列表里打开鱼鱼 Code 旁边的开关，再回到这里。',
+      'computerSetup.screen-recording.pane': '{{macScreen}}',
       ...(!CLOUD_SYNC && {
         'marketPublish.description.delete': '这个私有条目及其上传的文件会被永久删除。',
       }),
       'computerPane.remoteRelayBlocked':
         '官方中继不传输实时画面。请通过局域网/VPN、P2P 或自建中继实时旁观 {{host}}。',
     },
-    remoteDesktop: PRO_RELAY
-      ? {}
-      : {
-          'hub.hosts.p2pHint': '官方中继不传输远程画面，连接时会自动尝试 P2P 直连',
-          'viewer.p2p.restrictedSummary':
-            '免费官方中继不传输远程桌面画面。请使用直连、P2P 或自建中继。',
-          'viewer.p2p.guidanceOwnRelay': '启用自建中继即可跨网传输远程桌面画面。',
-        },
+    remoteDesktop: {
+      // Another computer's, whose system may be any version.
+      'entry.permissionLocalHint': '需先在该电脑的系统设置里允许录屏和控制电脑',
+      'viewer.permissionLostBanner': '宿主机上的录屏或控制电脑权限已被撤销。',
+      'viewer.errors.permissions_missing': `该电脑尚未授权。请在它的系统设置里，为鱼鱼 Code 打开${macScreenPermission('zh-CN')}和${macControlPermission('zh-CN')}。`,
+      ...(!PRO_RELAY && {
+        'hub.hosts.p2pHint': '官方中继不传输远程画面，连接时会自动尝试 P2P 直连',
+        'viewer.p2p.restrictedSummary':
+          '免费官方中继不传输远程桌面画面。请使用直连、P2P 或自建中继。',
+        'viewer.p2p.guidanceOwnRelay': '启用自建中继即可跨网传输远程桌面画面。',
+      }),
+    },
     host: {
       'plugins.kettuVersion': '它需要 Kettu {{range}}，这个应用基于 Kettu {{version}}。',
       'detect.cliFailed': '{{agent}} 找到了 {{path}}，但它无法正常运行：{{reason}}',
@@ -327,7 +362,9 @@ export const YUYU_STRINGS: Strings = {
         'redesign.signedOut.card2Body': '私有作品仅你自己可见，登录账号后即可在其他电脑上使用。',
       }),
       'nativePlugins.remoteDesktop.permissionsCardDesc':
-        '请在系统设置的“录屏与系统录音”和“辅助功能”里打开“鱼鱼 Code”，以便共享屏幕并接收键鼠操作。',
+        '请在系统设置的“{{macScreen}}”和“{{macControl}}”里打开“鱼鱼 Code”，以便共享屏幕并接收键鼠操作。',
+      'nativePlugins.remoteDesktop.stepScreenTitle': '1. {{macScreen}}',
+      'nativePlugins.remoteDesktop.stepAccessibilityTitle': '2. {{macControl}}',
       'redesign.smartAdd.devHint': '修改代码后可在已安装页一键重载',
       'redesign.listing.visUnlistedDesc':
         '不在市场目录和搜索中展示。只有你和装过的人能打开、使用和更新。',
@@ -375,6 +412,11 @@ export const YUYU_STRINGS: Strings = {
       }),
     },
     settings: {
+      'computer.accessibility.description':
+        '让鱼鱼 Code 读取应用的窗口，并在里面点击和输入。系统设置里的名称：{{macControl}}。',
+      'systemPermissions.accessibility.description':
+        'Computer use：在应用中点击与输入。系统设置里的名称：{{macControl}}。',
+      'remote.remoteDesktop.status.permissionsRequired': '需要授权 · 前往市场允许录屏和控制电脑',
       'remote.keywords':
         '远程 访问 手机 平板 安卓 鸿蒙 设备 配对 二维码 扫码 连接 remote device pair qr iphone ipad android harmonyos',
       'remote.devices.emptyHint':

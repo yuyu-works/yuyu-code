@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Share to Kettu: what was shared, a note, and where it goes: a new session on a computer, in a
 /// project, with an agent, or a recent session. Offline computers are left out and named under
@@ -440,7 +440,7 @@ private struct NewSessionGroup: View {
           ) {
             ForEach(host.projects) { project in
               switch project.icon {
-              case nil, .image:
+              case nil:
                 Text(verbatim: project.name).tag(Optional(project.path))
               case .icon(let builtIn, _):
                 Label {
@@ -451,6 +451,19 @@ private struct NewSessionGroup: View {
                 .tag(Optional(project.path))
               case .emoji(let emoji):
                 Text(verbatim: "\(emoji) \(project.name)").tag(Optional(project.path))
+              case .image(let value, let dataUrl):
+                if let dataUrl,
+                  let rendered = ProjectIconImageCache.menuImage(value: value, dataUrl: dataUrl, size: 18)
+                {
+                  Label {
+                    Text(verbatim: project.name)
+                  } icon: {
+                    Image(uiImage: rendered)
+                  }
+                  .tag(Optional(project.path))
+                } else {
+                  Text(verbatim: project.name).tag(Optional(project.path))
+                }
               }
             }
           }
@@ -750,6 +763,7 @@ private struct ShareBotAvatarTile: View {
     switch avatar {
     case .preset(_, let palette, _, _), .monogram(_, let palette): palette
     case .image: .slate
+    case .pack(let pack): pack.palette ?? .slate
     }
   }
 

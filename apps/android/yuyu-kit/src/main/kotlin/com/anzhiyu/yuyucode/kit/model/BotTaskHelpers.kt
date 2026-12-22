@@ -147,7 +147,7 @@ private object BotNotDonePatterns {
     )
 }
 
-internal fun startOfDayMs(epochMs: Double, zoneId: ZoneId): Double =
+fun startOfDayMs(epochMs: Double, zoneId: ZoneId): Double =
     Instant.ofEpochMilli(epochMs.toLong())
         .atZone(zoneId)
         .toLocalDate()

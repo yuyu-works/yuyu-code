@@ -172,7 +172,59 @@ public enum BotAvatarOutfit: String, Hashable, Sendable, CaseIterable {
   public var labelKey: String { "bot.avatar.outfits.\(rawValue)" }
 }
 
-/// Bot avatar descriptor: bundled origami preset, monogram tile, or custom uploaded image.
+/// Expression states supported by Bot avatar packs (aligns with host `BOT_AVATAR_STATES`).
+public enum BotAvatarExpressionState: String, Codable, Hashable, Sendable, CaseIterable {
+  case idle
+  case working
+  case needs
+  case paused
+  case done
+
+  /// Maps a Bot's visual status and unread completion flag to its corresponding expression state.
+  public static func from(status: BotStatus?, unread: Bool = false) -> BotAvatarExpressionState {
+    switch status {
+    case .needsYou: .needs
+    case .running: .working
+    case .paused: .paused
+    case .idle, nil: unread ? .done : .idle
+    }
+  }
+}
+
+/// Rendering mode for a character inside an installed Bot avatar pack.
+public enum BotAvatarPackMode: Hashable, Sendable, Codable {
+  case tinted
+  case fullBleed
+  case other(String)
+
+  public var rawValue: String {
+    switch self {
+    case .tinted: "tinted"
+    case .fullBleed: "fullBleed"
+    case .other(let value): value
+    }
+  }
+
+  public init(rawValue: String) {
+    switch rawValue {
+    case "tinted": self = .tinted
+    case "fullBleed": self = .fullBleed
+    default: self = .other(rawValue)
+    }
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let value = try decoder.singleValueContainer().decode(String.self)
+    self.init(rawValue: value)
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    var container = encoder.singleValueContainer()
+    try container.encode(rawValue)
+  }
+}
+
+/// Bot avatar descriptor: bundled preset, monogram tile, uploaded image, or installed pack copy.
 public enum BotAvatar: Codable, Hashable, Sendable {
   public struct Crop: Codable, Hashable, Sendable {
     public var x: Double
@@ -186,18 +238,90 @@ public enum BotAvatar: Codable, Hashable, Sendable {
     }
   }
 
+  /// Installed Bot avatar pack copy stored inside the Bot's directory on the host (`kind: "pack"`).
+  public struct Pack: Hashable, Sendable {
+    public var packId: String
+    public var avatarId: String
+    public var mode: BotAvatarPackMode
+    public var palette: BotAvatarPalette?
+    /// Idle primary image file copied inside the Bot folder (fallback for pack removal).
+    public var file: String
+    /// Optional per-state image files copied inside the Bot folder, keyed by expression state.
+    public var stateFiles: [String: String]?
+    /// Optional self-contained declarative motion rig JSON copied inside the Bot folder.
+    public var rigFile: String?
+    /// Optional sprite image files copied inside the Bot folder for `rigFile` layers.
+    public var rigAssets: [String]?
+    /// Additional unrecognized keys from newer hosts preserved losslessly across decode/encode round-trips.
+    public var extraFields: JSONObject
+
+    static let knownKeys: Set<String> = [
+      "kind", "packId", "avatarId", "mode", "palette", "file", "stateFiles", "rigFile", "rigAssets",
+    ]
+
+    public init(
+      packId: String,
+      avatarId: String,
+      mode: BotAvatarPackMode = .fullBleed,
+      palette: BotAvatarPalette? = nil,
+      file: String,
+      stateFiles: [String: String]? = nil,
+      rigFile: String? = nil,
+      rigAssets: [String]? = nil,
+      extraFields: JSONObject = [:]
+    ) {
+      self.packId = packId
+      self.avatarId = avatarId
+      self.mode = mode
+      self.palette = palette
+      self.file = file
+      self.stateFiles = stateFiles
+      self.rigFile = rigFile
+      self.rigAssets = rigAssets
+      self.extraFields = extraFields
+    }
+
+    /// Background tile palette behind transparent artwork or loading fallback monograms.
+    public var tilePalette: BotAvatarPalette {
+      mode == .tinted ? (palette ?? .fox) : .slate
+    }
+
+    /// Primary/idle fallback filename, preferring `file` then `stateFiles["idle"]`.
+    public var primaryFile: String {
+      if !file.isEmpty { return file }
+      if let idle = stateFiles?[BotAvatarExpressionState.idle.rawValue], !idle.isEmpty {
+        return idle
+      }
+      return ""
+    }
+
+    /// Resolves the best available asset filename for an expression state, falling back to `primaryFile`.
+    public func assetFile(for state: BotAvatarExpressionState) -> String {
+      if let match = stateFiles?[state.rawValue], !match.isEmpty {
+        return match
+      }
+      return primaryFile
+    }
+
+    /// Resolves the best available asset filename for a Bot visual status, falling back to `primaryFile`.
+    public func assetFile(for status: BotStatus?, unread: Bool = false) -> String {
+      assetFile(for: BotAvatarExpressionState.from(status: status, unread: unread))
+    }
+  }
+
   /// `set` and `outfit` are kept as written, ids only a newer app draws included, so a save keeps
   /// them; nil when the avatar names none, which the host reads as keeping the stored one.
   case preset(preset: BotAvatarPreset, palette: BotAvatarPalette, set: String? = nil, outfit: String? = nil)
   case monogram(text: String, palette: BotAvatarPalette)
   case image(file: String, crop: Crop?)
+  case pack(Pack)
 
-  /// 面向旧版宿主机的头像兼容版本：将 12 只新折纸预设 ID 映射为旧 8 个预设 ID。
+  /// Legacy-compatible avatar representation that maps the 12 presets to the older 8 IDs.
   public var legacyCompat: BotAvatar {
     switch self {
     case .preset(let preset, let palette, let set, let outfit):
       .preset(preset: preset.legacyCompatPreset, palette: palette, set: set, outfit: outfit)
-    case .monogram, .image:
+    case .monogram, .image, .pack:
       self
     }
   }
@@ -221,8 +345,50 @@ public enum BotAvatar: Codable, Hashable, Sendable {
     return chars.allSatisfy { ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "-" }
   }
 
+  /// Resolves the host avatar asset filename to fetch via `bots.readAvatar`, if this avatar is file-backed.
+  public func assetFile(for status: BotStatus? = nil, unread: Bool = false) -> String? {
+    switch self {
+    case .preset, .monogram:
+      return nil
+    case .image(let file, _):
+      return file.isEmpty ? nil : file
+    case .pack(let pack):
+      let resolved = pack.assetFile(for: status, unread: unread)
+      return resolved.isEmpty ? nil : resolved
+    }
+  }
+
+  /// Primary fallback asset filename for file-backed avatars (`image` or `pack`).
+  public var primaryAssetFile: String? {
+    switch self {
+    case .preset, .monogram:
+      return nil
+    case .image(let file, _):
+      return file.isEmpty ? nil : file
+    case .pack(let pack):
+      let primary = pack.primaryFile
+      return primary.isEmpty ? nil : primary
+    }
+  }
+
   enum CodingKeys: String, CodingKey {
     case kind, preset, palette, text, file, crop, set, outfit
+    case packId, avatarId, mode, stateFiles, rigFile, rigAssets
+  }
+
+  private struct DynamicCodingKey: CodingKey {
+    var stringValue: String
+    var intValue: Int?
+
+    init?(stringValue: String) {
+      self.stringValue = stringValue
+      self.intValue = nil
+    }
+
+    init?(intValue: Int) {
+      self.stringValue = String(intValue)
+      self.intValue = intValue
+    }
   }
 
   public init(from decoder: any Decoder) throws {
@@ -237,6 +403,39 @@ public enum BotAvatar: Codable, Hashable, Sendable {
       let file = try c.decodeIfPresent(String.self, forKey: .file) ?? ""
       let crop = try c.decodeIfPresent(Crop.self, forKey: .crop)
       self = .image(file: file, crop: crop)
+    case "pack":
+      let packId = try c.decodeIfPresent(String.self, forKey: .packId) ?? ""
+      let avatarId = try c.decodeIfPresent(String.self, forKey: .avatarId) ?? ""
+      let palette = try c.decodeIfPresent(BotAvatarPalette.self, forKey: .palette)
+      let mode = try c.decodeIfPresent(BotAvatarPackMode.self, forKey: .mode) ?? (palette != nil ? .tinted : .fullBleed)
+      let rawStateFiles = try c.decodeIfPresent(JSONObject.self, forKey: .stateFiles)
+      let stateFiles = rawStateFiles?.compactMapValues(\.stringValue)
+      let file =
+        try c.decodeIfPresent(String.self, forKey: .file)
+        ?? stateFiles?[BotAvatarExpressionState.idle.rawValue]
+        ?? ""
+      let rigFile = try c.decodeIfPresent(String.self, forKey: .rigFile)
+      let rigAssets = try c.decodeIfPresent([String].self, forKey: .rigAssets)
+      var extraFields: JSONObject = [:]
+      let dynamic = try decoder.container(keyedBy: DynamicCodingKey.self)
+      for key in dynamic.allKeys where !Pack.knownKeys.contains(key.stringValue) {
+        if let value = try? dynamic.decode(JSONValue.self, forKey: key) {
+          extraFields[key.stringValue] = value
+        }
+      }
+      self = .pack(
+        Pack(
+          packId: packId,
+          avatarId: avatarId,
+          mode: mode,
+          palette: palette,
+          file: file,
+          stateFiles: stateFiles,
+          rigFile: rigFile,
+          rigAssets: rigAssets,
+          extraFields: extraFields
+        )
+      )
     default:
       let preset = try c.decodeIfPresent(BotAvatarPreset.self, forKey: .preset) ?? .architect
       let palette = try c.decodeIfPresent(BotAvatarPalette.self, forKey: .palette) ?? .fox
@@ -266,7 +465,72 @@ public enum BotAvatar: Codable, Hashable, Sendable {
       try c.encode("image", forKey: .kind)
       try c.encode(file, forKey: .file)
       try c.encodeIfPresent(crop, forKey: .crop)
+    case .pack(let pack):
+      if !pack.extraFields.isEmpty {
+        var extra = encoder.container(keyedBy: DynamicCodingKey.self)
+        for (key, value) in pack.extraFields where !Pack.knownKeys.contains(key) {
+          if let codingKey = DynamicCodingKey(stringValue: key) {
+            try extra.encode(value, forKey: codingKey)
+          }
+        }
+      }
+      try c.encode("pack", forKey: .kind)
+      try c.encode(pack.packId, forKey: .packId)
+      try c.encode(pack.avatarId, forKey: .avatarId)
+      try c.encode(pack.mode, forKey: .mode)
+      try c.encodeIfPresent(pack.palette, forKey: .palette)
+      try c.encode(pack.file, forKey: .file)
+      try c.encodeIfPresent(pack.stateFiles, forKey: .stateFiles)
+      try c.encodeIfPresent(pack.rigFile, forKey: .rigFile)
+      try c.encodeIfPresent(pack.rigAssets, forKey: .rigAssets)
     }
+  }
+}
+
+/// Decoded image or SVG payload parsed from a `bots.readAvatar` data URL.
+public struct BotAvatarAssetData: Equatable, Sendable {
+  public let mimeType: String
+  public let data: Data
+
+  public init(mimeType: String, data: Data) {
+    self.mimeType = mimeType
+    self.data = data
+  }
+
+  /// True when the payload is an SVG document (`image/svg+xml`).
+  public var isSVG: Bool {
+    mimeType == "image/svg+xml"
+  }
+
+  /// Decodes UTF-8 SVG markup when `isSVG` is true and the payload contains an `<svg` root element.
+  public var svgMarkup: String? {
+    guard isSVG,
+      let text = String(data: data, encoding: .utf8),
+      text.range(of: "<svg", options: .caseInsensitive) != nil
+    else { return nil }
+    return text
+  }
+
+  /// Parses a `data:<mime>[;charset=...][;base64],<payload>` URL returned by `bots.readAvatar`.
+  public static func parse(dataURL: String) -> BotAvatarAssetData? {
+    let trimmed = dataURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard trimmed.lowercased().hasPrefix("data:"),
+      let comma = trimmed.firstIndex(of: ",")
+    else { return nil }
+    let meta = trimmed[trimmed.index(trimmed.startIndex, offsetBy: 5)..<comma]
+    let parts = meta.split(separator: ";").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+    let mimeType = (parts.first ?? "").lowercased()
+    guard !mimeType.isEmpty else { return nil }
+    let isBase64 = parts.dropFirst().contains { $0.caseInsensitiveCompare("base64") == .orderedSame }
+    let body = String(trimmed[trimmed.index(after: comma)...])
+    let data: Data?
+    if isBase64 {
+      data = Data(base64Encoded: body, options: [.ignoreUnknownCharacters])
+    } else {
+      data = body.removingPercentEncoding?.data(using: .utf8) ?? body.data(using: .utf8)
+    }
+    guard let data, !data.isEmpty else { return nil }
+    return BotAvatarAssetData(mimeType: mimeType, data: data)
   }
 }
 
@@ -2041,11 +2305,22 @@ public struct BotRequest: Codable, Hashable, Sendable, Identifiable {
     return status == .waitingUser || (status == .approvalTimeout && escalatedEntryId?.isEmpty == false)
   }
 
-  /// Chats exclude cards owned by routine runs, but can include other work approvals.
-  public static func waitingWorkCount(for botId: String, requests: [BotRequest], chatCount: Int) -> Int {
+  /// The other one of `bots` whose open chat asks for this job, as the assistant's does for a job it
+  /// handed out. The computer counts the question with that Bot alone.
+  public func askingBot(in bots: [BotView]) -> BotView? {
+    guard let escalatedSessionId, !escalatedSessionId.isEmpty else { return nil }
+    return bots.first { $0.id != botId && $0.chat(forSessionId: escalatedSessionId)?.archived == false }
+  }
+
+  /// Chats exclude cards owned by routine runs, but can include other work approvals. A job that
+  /// another one of `bots` asks for counts in that Bot's `chatCount` alone.
+  public static func waitingWorkCount(
+    for botId: String, requests: [BotRequest], bots: [BotView] = [], chatCount: Int
+  ) -> Int {
     var routineApprovals = 0
     var otherApprovals = 0
-    for request in requests where request.botId == botId && request.isAwaitingApproval {
+    for request in requests
+    where request.botId == botId && request.isAwaitingApproval && request.askingBot(in: bots) == nil {
       if request.source.kind == .routine {
         routineApprovals += 1
       } else {

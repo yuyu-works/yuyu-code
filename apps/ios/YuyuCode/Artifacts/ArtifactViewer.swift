@@ -1020,7 +1020,9 @@ struct ArtifactViewer: View {
             Image(icon: .comment).font(Typography.icon(21))
           }
           .overlay(alignment: .topTrailing) {
-            if open > 0 { CountBadge(count: open, blue: true).offset(x: 3, y: -3).allowsHitTesting(false) }
+            if open > 0 {
+              CountBadge(count: open, blue: true, largest: 1.2).offset(x: 3, y: -3).allowsHitTesting(false)
+            }
           }
           .accessibilityLabel("Comments")
           .accessibilityValue(Text("\(open) open"))
