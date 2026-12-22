@@ -2959,7 +2959,7 @@ struct Index {
       }
       .width('100%')
       .height('100%')
-      .padding(this.store.showsOnboarding ? 0 : { top: this.topInset })
+      .padding(this.store.showsOnboarding || this.topRoute()?.kind === 'host_desktop' ? 0 : { top: this.topInset })
       .backgroundColor(this.palette().app)
       .onAreaChange((_oldArea, newArea) => {
         if (typeof newArea.width === 'number' && newArea.width > 0) {
@@ -3053,7 +3053,6 @@ struct Index {
         store: this.store,
         hostId: route.hostId ?? '',
         palette: this.palette(),
-        isDark: this.isDark(),
         language: this.strings().language,
         onBack: (): void => { this.popRoute(); },
       });

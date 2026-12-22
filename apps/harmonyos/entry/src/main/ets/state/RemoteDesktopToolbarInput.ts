@@ -3,21 +3,43 @@ import type {
   RemoteDesktopInputEvent, RemoteDesktopModifier, RemoteDesktopStickyModifiers,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 
+const SYMBOLS = '`-=[]\\;\',./';
+const SYMBOL_KEYS = [
+  'Backquote', 'Minus', 'Equal', 'BracketLeft', 'BracketRight', 'Backslash', 'Semicolon', 'Quote', 'Comma', 'Period',
+  'Slash',
+];
+
 export type ToolbarMacro = 'KeyC' | 'KeyV' | 'KeyZ' | 'Tab';
+export type ToolbarView = 'windows' | 'desktop';
 
 export function toolbarIsMac(platform: string): boolean {
   return detectComputerHostOS(platform) === 'macOS';
 }
 
-// Without control both modes only pan and zoom.
-export function toolbarTouchMode(trackpad: boolean, canControl: boolean): boolean {
-  return canControl ? !trackpad : trackpad;
+// The names on the computer's own keys.
+export function toolbarModifier(platform: string, modifier: RemoteDesktopModifier): string {
+  const os = detectComputerHostOS(platform);
+  switch (modifier) {
+    case 'meta': return os === 'macOS' ? '⌘' : os === 'windows' ? 'Win' : 'Super';
+    case 'alt': return os === 'macOS' ? '⌥' : 'Alt';
+    case 'ctrl': return os === 'macOS' ? '⌃' : 'Ctrl';
+    default: return os === 'macOS' ? '⇧' : 'Shift';
+  }
 }
 
 // Macros have their own modifiers. A pending shortcut on the canvas stays armed.
 export function toolbarMacro(platform: string, code: ToolbarMacro): RemoteDesktopInputEvent {
   const modifier: RemoteDesktopModifier = toolbarIsMac(platform) ? 'meta' : code === 'Tab' ? 'alt' : 'ctrl';
   return { kind: 'key', code, action: 'press', modifiers: [modifier] };
+}
+
+// Mission Control and Show Desktop on a Mac, Task View and Show Desktop on Windows.
+export function toolbarView(platform: string, view: ToolbarView): RemoteDesktopInputEvent {
+  const mac = toolbarIsMac(platform);
+  if (view === 'desktop') {
+    return { kind: 'key', code: mac ? 'F11' : 'KeyD', action: 'press', modifiers: mac ? [] : ['meta'] };
+  }
+  return { kind: 'key', code: mac ? 'ArrowUp' : 'Tab', action: 'press', modifiers: [mac ? 'ctrl' : 'meta'] };
 }
 
 export function toolbarKey(code: string, sticky: RemoteDesktopStickyModifiers): RemoteDesktopInputEvent {
@@ -58,6 +80,8 @@ export function toolbarCommit(
     if (text === ' ') return [toolbarKey('Space', sticky)];
     if (text === '\t') return [toolbarKey('Tab', sticky)];
     if (text === '\n' || text === '\r') return [toolbarKey('Enter', sticky)];
+    const symbol = SYMBOLS.indexOf(text);
+    if (symbol >= 0) return [toolbarKey(SYMBOL_KEYS[symbol], sticky)];
   }
   return toolbarText(text);
 }

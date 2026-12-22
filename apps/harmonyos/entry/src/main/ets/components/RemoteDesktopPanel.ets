@@ -1,0 +1,354 @@
+import { pasteboard } from '@kit.BasicServicesKit';
+import type { RemoteDesktopInputEvent, RemoteDesktopQuality } from '@yuyu/kit';
+import { toolbarMacro, toolbarText } from '../state/RemoteDesktopToolbarInput';
+import type { ToolbarMacro } from '../state/RemoteDesktopToolbarInput';
+import type { ThemePalette } from '../theme/Palette';
+import { desktopControlsStrings, desktopStrings } from '../yuyu/RemoteDesktopStrings';
+import type { DesktopControlsStrings } from '../yuyu/RemoteDesktopStrings';
+import { showAppToast } from './ToastOverlay';
+import { YuyuIcon } from './YuyuIcon';
+
+export interface DesktopFact {
+  label: string;
+  value: string;
+}
+
+const QUALITIES: RemoteDesktopQuality[] = ['smooth', 'auto', 'crisp', 'native'];
+const PULL_TO_CLOSE: number = 56;
+
+@Component
+struct DesktopTile {
+  @Prop palette: ThemePalette;
+  @Prop icon: string;
+  @Prop label: string;
+  @Prop active: boolean = false;
+  @Prop leaves: boolean = false;
+  onTap: () => void = () => {};
+
+  private ink(): string {
+    if (this.leaves) return this.palette.danger;
+    return this.active ? this.palette.primaryInk : this.palette.ink;
+  }
+
+  private ground(): string {
+    if (this.leaves) return this.palette.dangerTint;
+    return this.active ? this.palette.primaryBg : this.palette.raised;
+  }
+
+  build() {
+    Column({ space: 7 }) {
+      YuyuIcon({ icon: this.icon, iconSize: 26, tint: this.ink() });
+      Text(this.label).fontSize(12).maxFontScale(1.3).maxLines(2).textAlign(TextAlign.Center).fontColor(this.ink());
+    }
+    .width(80).height(80).padding({ left: 3, right: 3 }).justifyContent(FlexAlign.Center)
+    .borderRadius(16).backgroundColor(this.ground())
+    .stateStyles({ normal: { .opacity(1) }, pressed: { .opacity(0.6) } })
+    .accessibilityGroup(true).accessibilityText(this.label).accessibilitySelected(this.active)
+    .onClick((): void => this.onTap());
+  }
+}
+
+@Component
+struct DesktopSegments {
+  @Prop palette: ThemePalette;
+  @Prop icons: string[] = [];
+  @Prop labels: string[];
+  @Prop chosen: number;
+  onChoose: (index: number) => void = () => {};
+
+  private ink(index: number): string {
+    return this.chosen === index ? this.palette.primaryInk : this.palette.ink;
+  }
+
+  build() {
+    Row() {
+      ForEach(this.labels, (label: string, index: number) => {
+        // The finger gets the whole height. Only the mark keeps a margin.
+        Column() {
+          Row({ space: 6 }) {
+            if (index < this.icons.length) {
+              YuyuIcon({ icon: this.icons[index], iconSize: 19, tint: this.ink(index) });
+            }
+            Text(label).fontSize(14).maxFontScale(1.3).maxLines(1).fontWeight(FontWeight.Medium)
+              .fontColor(this.ink(index));
+          }
+          .width('100%').height('100%').justifyContent(FlexAlign.Center).borderRadius(10)
+          .backgroundColor(this.chosen === index ? this.palette.primaryBg : Color.Transparent);
+        }
+        .layoutWeight(1).height('100%').padding(3)
+        .accessibilityGroup(true).accessibilityText(label).accessibilitySelected(this.chosen === index)
+        .onClick((): void => { if (this.chosen !== index) this.onChoose(index); });
+      }, (label: string, index: number): string => index.toString() + label);
+    }.width('100%').height(48).borderRadius(13).backgroundColor(this.palette.raised);
+  }
+}
+
+@Component
+export struct RemoteDesktopPanel {
+  @Prop palette: ThemePalette;
+  @Prop language: string;
+  @Prop platform: string;
+  @Prop aside: boolean;
+  @Prop bottom: number;
+  @Prop motion: number;
+  @Prop computer: string;
+  @Prop connection: string;
+  @Prop facts: DesktopFact[];
+  @Prop live: boolean;
+  // Who else controls the computer.
+  @Prop holder: string;
+  @Prop control: boolean;
+  @Prop pointer: boolean;
+  @Prop buttons: boolean;
+  @Prop quality: RemoteDesktopQuality;
+  @Prop zoomed: boolean;
+  @Prop canRotate: boolean;
+  @Prop canSwitch: boolean;
+  onInput: (event: RemoteDesktopInputEvent) => void = () => {};
+  onLeave: () => void = () => {};
+  onRotate: () => void = () => {};
+  // Also asks for control, and takes it from someone else.
+  onControl: () => void = () => {};
+  onSwitch: () => void = () => {};
+  onFit: () => void = () => {};
+  onPointer: (pointer: boolean) => void = () => {};
+  onButtons: (shown: boolean) => void = () => {};
+  onQuality: (quality: RemoteDesktopQuality) => void = () => {};
+  onRelease: () => void = () => {};
+  onClose: () => void = () => {};
+  @State private details: boolean = false;
+  @State private pull: number = 0;
+  private pulling: boolean = false;
+  private open: boolean = true;
+  private page: Scroller = new Scroller();
+  private tiles: Scroller = new Scroller();
+
+  aboutToDisappear(): void {
+    this.open = false;
+  }
+
+  private copy(): DesktopControlsStrings { return desktopControlsStrings(this.language); }
+
+  private qualities(): string[] {
+    const copy = this.copy();
+    return [copy.smooth, copy.auto, copy.crisp, copy.native];
+  }
+
+  // Only called by the system PasteButton, after a tap on it.
+  private async paste(): Promise<void> {
+    let text = '';
+    try {
+      const data = await pasteboard.getSystemPasteboard().getData();
+      if (data.hasType(pasteboard.MIMETYPE_TEXT_PLAIN)) text = data.getPrimaryText();
+    } catch {
+      if (this.open) showAppToast(this.copy().pasteFailed);
+      return;
+    }
+    if (!this.open || !this.control) return;
+    const events = toolbarText(text);
+    if (events.length === 0) showAppToast(this.copy().noText);
+    for (const event of events) this.onInput(event);
+  }
+
+  // Pulls the panel back to where it came from, once what is in it cannot scroll that way.
+  private letGo(speed: number): void {
+    if (!this.pulling) return;
+    this.pulling = false;
+    if (this.pull > PULL_TO_CLOSE || (this.pull > 0 && speed > 600)) {
+      this.onClose();
+      return;
+    }
+    this.getUIContext().animateTo({ duration: this.motion, curve: Curve.EaseOut }, (): void => { this.pull = 0; });
+  }
+
+  @Builder
+  private Heading(label: string) {
+    Text(label).fontSize(12).maxFontScale(1.3).fontColor(this.palette.ink3).width('100%')
+      .padding({ left: 4, top: 18, bottom: 8 });
+  }
+
+  @Builder
+  private Status() {
+    Row({ space: 10 }) {
+      Column().width(8).height(8).borderRadius(4)
+        .backgroundColor(this.live ? this.palette.online : this.palette.warning);
+      Column({ space: 2 }) {
+        Text(this.holder || this.computer).fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.palette.ink)
+          .maxFontScale(1.3).maxLines(this.holder ? 2 : 1).textOverflow({ overflow: TextOverflow.Ellipsis });
+        Text(this.connection).fontSize(12).fontColor(this.palette.ink2)
+          .maxFontScale(1.3).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+      }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+      if (this.facts.length > 0) {
+        YuyuIcon({ icon: this.details ? 'chevron-up' : 'chevron-down', iconSize: 18, tint: this.palette.ink2 });
+      }
+    }
+    .layoutWeight(1).constraintSize({ minHeight: 48 })
+    .accessibilityGroup(true).accessibilityDescription(desktopStrings(this.language).stats)
+    .onClick((): void => { this.details = !this.details; });
+  }
+
+  @Builder
+  private Facts() {
+    Column({ space: 8 }) {
+      ForEach(this.facts, (fact: DesktopFact) => {
+        Row() {
+          Text(fact.label).fontSize(13).maxFontScale(1.3).fontColor(this.palette.ink2);
+          Blank();
+          Text(fact.value).fontSize(13).maxFontScale(1.3).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
+        }.width('100%').accessibilityGroup(true);
+      }, (fact: DesktopFact): string => fact.label + fact.value);
+    }.width('100%').padding(14).margin({ top: 4, bottom: 4 }).borderRadius(13).backgroundColor(this.palette.raised);
+  }
+
+  @Builder
+  private Tiles() {
+    Scroll(this.tiles) {
+      Row({ space: 10 }) {
+        DesktopTile({
+          palette: this.palette, icon: 'logout', label: this.copy().disconnect, leaves: true,
+          onTap: (): void => this.onLeave(),
+        });
+        if (this.canRotate) {
+          DesktopTile({
+            palette: this.palette, icon: 'screen-rotate', label: this.copy().rotate,
+            onTap: (): void => this.onRotate(),
+          });
+        }
+        if (this.live) {
+          DesktopTile({
+            palette: this.palette, icon: 'eye', label: this.copy().viewOnly, active: !this.control,
+            onTap: (): void => this.onControl(),
+          });
+        }
+        if (this.live && this.canSwitch) {
+          DesktopTile({
+            palette: this.palette, icon: 'switch-display', label: this.copy().display,
+            onTap: (): void => this.onSwitch(),
+          });
+        }
+        if (this.zoomed) {
+          DesktopTile({
+            palette: this.palette, icon: 'fit-screen', label: this.copy().fit, onTap: (): void => this.onFit(),
+          });
+        }
+      }.padding({ left: 14, right: 14 });
+    }
+    .width('100%').align(Alignment.Start).margin({ top: 8 })
+    .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off);
+  }
+
+  @Builder
+  private Shortcut(code: ToolbarMacro, label: string) {
+    Text(label).layoutWeight(1).height(48).padding({ left: 3, right: 3 })
+      .fontSize(13).maxFontScale(1.3).maxLines(2).textAlign(TextAlign.Center).fontWeight(FontWeight.Medium)
+      .fontColor(this.palette.ink).borderRadius(13).backgroundColor(this.palette.raised)
+      .stateStyles({ normal: { .opacity(1) }, pressed: { .opacity(0.6) } })
+      .onClick((): void => this.onInput(toolbarMacro(this.platform, code)));
+  }
+
+  @Builder
+  private Shortcuts() {
+    Row({ space: 8 }) {
+      this.Shortcut('KeyC', this.copy().copy);
+      this.Shortcut('KeyV', this.copy().paste);
+      this.Shortcut('KeyZ', this.copy().undo);
+      this.Shortcut('Tab', this.copy().switchApp);
+    }.width('100%');
+    Column() {
+      Row({ space: 10 }) {
+        Text(this.copy().pastePhone).layoutWeight(1).fontSize(14).maxFontScale(1.3).fontColor(this.palette.ink);
+        PasteButton({ text: PasteDescription.PASTE, buttonType: ButtonType.Normal })
+          .fontSize(14).fontColor(this.palette.primaryInk).backgroundColor(this.palette.primaryBg).constraintSize({ minHeight: 48 })
+          .padding({ left: 16, right: 16 }).borderRadius(13)
+          .onClick((_event: ClickEvent, result: PasteButtonOnClickResult): void => {
+            if (result === PasteButtonOnClickResult.SUCCESS) void this.paste();
+          });
+      }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 14, right: 2 });
+      Divider().color(this.palette.line);
+      Text(this.copy().release).width('100%').constraintSize({ minHeight: 52 }).padding({ left: 14, right: 14 })
+        .fontSize(14).maxFontScale(1.3).fontColor(this.palette.ink)
+        .stateStyles({ normal: { .opacity(1) }, pressed: { .opacity(0.6) } })
+        .onClick((): void => {
+          this.onRelease();
+          showAppToast(this.copy().released);
+        });
+    }.width('100%').margin({ top: 8 }).borderRadius(13).backgroundColor(this.palette.raised);
+  }
+
+  @Builder
+  private Mode() {
+    DesktopSegments({
+      palette: this.palette, icons: ['touch', 'pointer'], labels: [this.copy().touch, this.copy().pointer],
+      chosen: this.pointer ? 1 : 0, onChoose: (index: number): void => this.onPointer(index === 1),
+    });
+    Row() {
+      Text(this.copy().buttons).layoutWeight(1).fontSize(14).maxFontScale(1.3).fontColor(this.palette.ink);
+      Toggle({ type: ToggleType.Switch, isOn: this.buttons })
+        .selectedColor(this.palette.switchOn).hitTestBehavior(HitTestMode.None).accessibilityLevel('no');
+    }
+    .width('100%').height(52).margin({ top: 8 }).padding({ left: 14, right: 10 })
+    .borderRadius(13).backgroundColor(this.palette.raised)
+    .accessibilityGroup(true).accessibilityText(this.copy().buttons).accessibilityChecked(this.buttons)
+    .onClick((): void => this.onButtons(!this.buttons));
+  }
+
+  build() {
+    Column() {
+      if (!this.aside) {
+        Column().width(36).height(4).borderRadius(2).backgroundColor(this.palette.lineStrong)
+          .margin({ top: 8, bottom: 2 });
+      }
+      Scroll(this.page) {
+        Column() {
+          Column() {
+            Row({ space: 10 }) {
+              this.Status();
+              if (this.holder) {
+                Text(desktopStrings(this.language).takeOver).height(48).padding({ left: 16, right: 16 })
+                  .fontSize(14).maxFontScale(1.3).maxLines(1).fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.primaryInk).borderRadius(13).backgroundColor(this.palette.primaryBg)
+                  .onClick((): void => this.onControl());
+              }
+            }.width('100%');
+            if (this.details && this.facts.length > 0) {
+              this.Facts();
+            }
+          }.width('100%').padding({ left: 14, right: 14 });
+          this.Tiles();
+          Column() {
+            Column() {
+              this.Mode();
+            }.width('100%').margin({ top: 14 });
+            if (this.control) {
+              this.Heading(this.copy().shortcuts);
+              this.Shortcuts();
+            }
+            if (this.live) {
+              this.Heading(this.copy().quality);
+              DesktopSegments({
+                palette: this.palette, labels: this.qualities(), chosen: QUALITIES.indexOf(this.quality),
+                onChoose: (index: number): void => this.onQuality(QUALITIES[index]),
+              });
+            }
+          }.width('100%').padding({ left: 14, right: 14 });
+        }.width('100%').padding({ top: this.aside ? 12 : 4, bottom: this.bottom + 16 });
+      }
+      .width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off).edgeEffect(EdgeEffect.None);
+    }
+    .width('100%').height('100%').backgroundColor(this.palette.card)
+    .borderRadius(this.aside ? { topLeft: 20, bottomLeft: 20 } : { topLeft: 20, topRight: 20 }).clip(true)
+    .translate(this.aside ? { x: this.pull } : { y: this.pull })
+    .hitTestBehavior(HitTestMode.BLOCK_HIERARCHY)
+    .parallelGesture(
+      PanGesture({ fingers: 1, direction: this.aside ? PanDirection.Right : PanDirection.Down, distance: 8 })
+        .onActionStart((): void => {
+          this.pulling = this.aside ? this.tiles.currentOffset().xOffset <= 0 : this.page.currentOffset().yOffset <= 0;
+        })
+        .onActionUpdate((event: GestureEvent): void => {
+          if (this.pulling) this.pull = Math.max(0, this.aside ? event.offsetX : event.offsetY);
+        })
+        .onActionEnd((event: GestureEvent): void => this.letGo(this.aside ? event.velocityX : event.velocityY))
+        .onActionCancel((): void => this.letGo(0))
+    );
+  }
+}

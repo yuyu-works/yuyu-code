@@ -2,22 +2,35 @@ import { display, window } from '@kit.ArkUI';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import { REMOTE_DESKTOP_PLUGIN_ID, RemoteDesktopStickyModifiers, yuyuShownName } from '@yuyu/kit';
 import type {
-  DesktopEvent, InstalledYuyuPlugin, RemoteDesktopInputEvent, RemoteDesktopQuality, RemoteDesktopVideoPacket,
+  DesktopEvent, InstalledYuyuPlugin, RemoteDesktopInputEvent, RemoteDesktopMouseButton, RemoteDesktopQuality,
+  RemoteDesktopVideoPacket,
 } from '@yuyu/kit';
 import { RemoteDesktopCanvas } from '../components/RemoteDesktopCanvas';
-import { RemoteDesktopToolbar } from '../components/RemoteDesktopToolbar';
+import { desktopHaptic, RemoteDesktopControls } from '../components/RemoteDesktopControls';
+import { RemoteDesktopKeyRow } from '../components/RemoteDesktopKeyRow';
+import { DesktopFact, RemoteDesktopPanel } from '../components/RemoteDesktopPanel';
 import { RemoteDesktopVideoController } from '../components/RemoteDesktopVideoSurface';
+import { showAppToast } from '../components/ToastOverlay';
 import { YuyuIcon } from '../components/YuyuIcon';
 import {
   APP_INACTIVE_PRIVACY_KEY, BOTTOM_INSET_KEY, HOST_FOREGROUND_KEY, MAIN_WINDOW_KEY, SIDE_INSET_KEY,
-  WINDOW_HEIGHT_KEY, WINDOW_WIDTH_KEY,
+  STATUS_BAR_HIDDEN_KEY, TOP_INSET_KEY, WINDOW_HEIGHT_KEY, WINDOW_WIDTH_KEY,
 } from '../entryability/EntryAbility';
+import {
+  APPEARANCE_KEY_DESKTOP_MOUSE_BUTTONS, APPEARANCE_KEY_DESKTOP_POINTER, loadStoredBooleanPref, writeAppearancePref,
+} from '../state/AppearancePrefs';
 import type { AppStore } from '../state/AppStore';
+import type { RemoteDesktopGestures } from '../state/RemoteDesktopGestures';
+import { desktopHeight, desktopLayout } from '../state/RemoteDesktopLayout';
+import type { DesktopLayout } from '../state/RemoteDesktopLayout';
 import { RemoteDesktopOrientation } from '../state/RemoteDesktopOrientation';
+import { toolbarIsMac, toolbarView } from '../state/RemoteDesktopToolbarInput';
+import type { ToolbarView } from '../state/RemoteDesktopToolbarInput';
 import { DesktopOutput, DesktopViewState, RemoteDesktopViewer } from '../state/RemoteDesktopViewer';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
+import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
-import { desktopStrings, DesktopStrings } from '../yuyu/RemoteDesktopStrings';
+import { desktopControlsStrings, desktopStrings, DesktopStrings } from '../yuyu/RemoteDesktopStrings';
 import {
   p2pAcrossNetworksText,
   rdApprovalRetryText,
@@ -52,13 +65,24 @@ function writeOrientation(orientation: window.Orientation): void {
   }
 }
 
+// The picture takes the whole screen.
+function showStatusBar(shown: boolean): void {
+  AppStorage.setOrCreate<boolean>(STATUS_BAR_HIDDEN_KEY, !shown);
+  const win = AppStorage.get<window.Window>(MAIN_WINDOW_KEY);
+  if (win === undefined) return;
+  try {
+    void win.setSpecificSystemBarEnabled('status', shown).catch((): void => {});
+  } catch {
+    // The window is already gone.
+  }
+}
+
 @Component
 export struct RemoteDesktopPage {
   @ObjectLink store: AppStore;
   @Prop hostId: string;
   @Prop language: string;
   @Prop palette: ThemePalette;
-  @Prop isDark: boolean;
   onBack: () => void = () => {};
   @StorageProp(WINDOW_WIDTH_KEY) @Watch('syncOrientation') windowWidth: number = 390;
   @StorageProp(WINDOW_HEIGHT_KEY) @Watch('syncOrientation') windowHeight: number = 840;
@@ -82,11 +106,13 @@ export struct RemoteDesktopPage {
 
   aboutToDisappear(): void {
     this.orientation.leave();
+    showStatusBar(true);
   }
 
   // Tablets and unfolded screens already turn on their own.
   private syncOrientation(): void {
     this.phone = hasPhoneScreen();
+    showStatusBar(this.security.locked);
     if (this.phone && !this.security.locked) this.orientation.enter();
     else this.orientation.leave();
   }
@@ -95,7 +121,7 @@ export struct RemoteDesktopPage {
     Stack() {
       ForEach([this.attempt], (attempt: number) => {
         DesktopStage({
-          store: this.store, hostId: this.hostId, language: this.language, palette: this.palette, isDark: this.isDark,
+          store: this.store, hostId: this.hostId, language: this.language, palette: this.palette,
           phone: this.phone, retry: attempt > 0, initialQuality: this.quality, jpeg: this.jpeg, onBack: this.onBack,
           onRotate: (): void => this.orientation.turn(this.windowWidth < this.windowHeight),
           onRetry: (quality: RemoteDesktopQuality, jpeg: boolean): void => {
@@ -110,26 +136,11 @@ export struct RemoteDesktopPage {
 }
 
 @Component
-struct DesktopMetric {
-  @Prop label: string;
-  @Prop value: string;
-
-  build() {
-    Row() {
-      Text(this.label).fontSize(13).fontColor('#C7CBD2');
-      Blank();
-      Text(this.value).fontSize(13).fontColor('#FFFFFF').fontWeight(FontWeight.Medium);
-    }.width('100%');
-  }
-}
-
-@Component
 struct DesktopStage {
   @ObjectLink store: AppStore;
   @Prop hostId: string;
   @Prop @Watch('onLanguageChanged') language: string;
   @Prop palette: ThemePalette;
-  @Prop isDark: boolean;
   @Prop phone: boolean;
   retry: boolean = false;
   initialQuality: RemoteDesktopQuality = 'auto';
@@ -137,17 +148,24 @@ struct DesktopStage {
   onBack: () => void = () => {};
   onRotate: () => void = () => {};
   onRetry: (quality: RemoteDesktopQuality, jpeg: boolean) => void = () => {};
-  @StorageProp(BOTTOM_INSET_KEY) bottom: number = 0;
-  @StorageProp(SIDE_INSET_KEY) side: number = 0;
-  @StorageProp(WINDOW_WIDTH_KEY) windowWidth: number = 390;
+  @StorageProp(TOP_INSET_KEY) top: number = 0;
+  @StorageProp(BOTTOM_INSET_KEY) @Watch('arrange') bottom: number = 0;
+  @StorageProp(SIDE_INSET_KEY) @Watch('arrange') side: number = 0;
+  @StorageProp(WINDOW_WIDTH_KEY) @Watch('arrange') windowWidth: number = 390;
+  @StorageProp(WINDOW_HEIGHT_KEY) @Watch('arrange') windowHeight: number = 840;
   @StorageProp(HOST_FOREGROUND_KEY) @Watch('checkVisibility') foreground: boolean = true;
   @StorageProp(APP_INACTIVE_PRIVACY_KEY) @Watch('checkVisibility') inactive: boolean = false;
   @StorageProp(SECURITY_LOCK_STATE_KEY) @Watch('checkVisibility') security: SecurityLockSnapshot = emptySecuritySnapshot();
   @State private info: DesktopViewState = new DesktopViewState();
   @State private trackpad: boolean = true;
+  @State private buttons: boolean = true;
   @State private chrome: boolean = true;
   @State private ime: boolean = false;
-  @State private details: boolean = false;
+  @State private panel: boolean = false;
+  @State private areaWidth: number = 0;
+  @State private areaHeight: number = 0;
+  @State private fullHeight: number = 0;
+  @State private plan: DesktopLayout = desktopLayout({ width: 390, height: 840, bottom: 0, side: 0, aspect: 0 });
   @State private stickyRevision: number = 0;
   @State private resetId: number = 0;
   @State private zoom: number = 1;
@@ -160,7 +178,10 @@ struct DesktopStage {
   private video: RemoteDesktopVideoController = new RemoteDesktopVideoController();
   private desktopOutput?: DesktopOutput;
   private viewer?: RemoteDesktopViewer;
+  private gestures?: RemoteDesktopGestures;
   private visible: boolean = false;
+  // Always over the black stage, whatever the theme.
+  private dark: ThemePalette = resolveProtectedPalette(true);
 
   private copy(): DesktopStrings { return desktopStrings(this.language); }
 
@@ -172,7 +193,11 @@ struct DesktopStage {
 
   aboutToAppear(): void {
     this.visible = true;
-    this.trackpad = this.phone || this.windowWidth < 600;
+    this.trackpad = loadStoredBooleanPref(APPEARANCE_KEY_DESKTOP_POINTER, this.phone || this.windowWidth < 600);
+    this.buttons = loadStoredBooleanPref(APPEARANCE_KEY_DESKTOP_MOUSE_BUTTONS, true);
+    this.areaWidth = this.windowWidth;
+    this.areaHeight = this.windowHeight;
+    this.arrange();
     const output: DesktopOutput = {
       language: this.language,
       update: (state: DesktopViewState): void => {
@@ -213,6 +238,7 @@ struct DesktopStage {
     this.video.onVideoSizeChanged = (width: number, height: number): void => {
       this.videoWidth = width;
       this.videoHeight = height;
+      this.arrange();
     };
     this.video.onHardwareDecoderUnavailable = (): void => {
       viewer.close('disconnected');
@@ -242,6 +268,20 @@ struct DesktopStage {
     this.viewer?.close('paused');
     this.onBack();
   }
+
+  private arrange(): void {
+    // While the phone turns, the window and the area can still have different sizes.
+    this.fullHeight = Math.abs(this.windowWidth - this.areaWidth) < 2 ?
+      desktopHeight(this.areaHeight, this.windowHeight) : this.areaHeight;
+    this.plan = desktopLayout({
+      width: this.areaWidth, height: this.fullHeight, bottom: this.bottom, side: this.side,
+      aspect: this.videoHeight > 0 ? this.videoWidth / this.videoHeight : 0,
+    });
+  }
+
+  private motion(): number { return this.store.reduceMotion ? 0 : 220; }
+
+  private platform(): string { return this.store.hostById(this.hostId)?.platform ?? ''; }
 
   private clearModifiers(): void {
     this.sticky.clearAll();
@@ -274,6 +314,75 @@ struct DesktopStage {
       }
     }
     this.viewer?.input(event);
+  }
+
+  private ready(): boolean { return this.info.phase === 'live' && this.info.control; }
+
+  // Says why the keys do nothing.
+  private blocked(): boolean {
+    if (this.ready()) return false;
+    const copy = desktopControlsStrings(this.language);
+    if (this.info.phase !== 'live') showAppToast(copy.waiting);
+    else if (this.info.owner) showAppToast(copy.taken.replace('%s', () => this.info.owner));
+    else showAppToast(this.info.operator ? copy.takenByAgent : copy.viewing);
+    return true;
+  }
+
+  private choosePointer(pointer: boolean): void {
+    this.release();
+    this.trackpad = pointer;
+    writeAppearancePref(APPEARANCE_KEY_DESKTOP_POINTER, pointer);
+    desktopHaptic();
+  }
+
+  private showButtons(shown: boolean): void {
+    this.buttons = shown;
+    writeAppearancePref(APPEARANCE_KEY_DESKTOP_MOUSE_BUTTONS, shown);
+  }
+
+  private nextDisplay(): void {
+    const screens = this.info.screens;
+    this.clearModifiers();
+    this.viewer?.selectDisplay(screens[(screens.indexOf(this.info.screen) + 1) % screens.length]);
+  }
+
+  private toggleChrome(): void {
+    this.chrome = !this.chrome;
+    this.ime = false;
+    this.panel = false;
+    if (!this.chrome && this.info.control) showAppToast(desktopControlsStrings(this.language).hidden);
+  }
+
+  private holder(): string {
+    if (this.info.phase !== 'live' || this.info.control) return '';
+    if (this.info.owner) return this.copy().inUse.replace('%s', () => this.info.owner);
+    return this.info.operator ? this.copy().operator : '';
+  }
+
+  private connection(): string {
+    if (this.info.phase !== 'live') return this.waiting();
+    const parts: string[] = [];
+    if (this.route()) parts.push(this.route());
+    if (this.info.rtt) parts.push(this.info.rtt + ' ms');
+    parts.push(this.info.fps + ' FPS');
+    return parts.join('  ·  ');
+  }
+
+  private facts(): DesktopFact[] {
+    if (this.info.phase !== 'live') return [];
+    const copy = this.copy();
+    return [
+      { label: copy.codec, value: this.info.codec + '   ' + this.videoWidth + ' × ' + this.videoHeight },
+      { label: copy.latency, value: this.info.rtt + ' ms' },
+      { label: copy.frames, value: this.info.fps + ' FPS' },
+      { label: copy.speed, value: (this.info.bitrate / 1000000).toFixed(1) + ' Mbps' },
+      { label: copy.dropped, value: this.info.dropped.toString() },
+      { label: copy.zoom, value: this.zoom.toFixed(1) + '×' },
+    ];
+  }
+
+  private waiting(): string {
+    return this.info.phase === 'checking' ? this.copy().checking : this.copy().opening;
   }
 
   private route(): string {
@@ -435,103 +544,119 @@ struct DesktopStage {
               this.onRetry(this.info.issue === 'resolution' ? 'smooth' : this.info.quality, this.jpeg);
             });
         }.width('100%');
-      }.width('100%').constraintSize({ maxWidth: 490 }).padding({ left: 22, right: 22, top: 30, bottom: this.bottom + 30 });
+      }.width('100%').constraintSize({ maxWidth: 490 })
+        .padding({ left: 22, right: 22, top: this.top + 30, bottom: this.bottom + 30 });
     }.width('100%').height('100%').backgroundColor(this.palette.app).scrollBar(BarState.Auto);
   }
 
   @Builder
-  private Metrics() {
-    Scroll() {
-      Column({ space: 9 }) {
-        DesktopMetric({
-          label: this.copy().codec, value: this.info.codec + '   ' + this.videoWidth + ' × ' + this.videoHeight,
-        });
-        DesktopMetric({ label: this.copy().latency, value: this.info.rtt + ' ms' });
-        DesktopMetric({ label: this.copy().frames, value: this.info.fps + ' FPS' });
-        DesktopMetric({ label: this.copy().speed, value: (this.info.bitrate / 1000000).toFixed(1) + ' Mbps' });
-        DesktopMetric({ label: this.copy().dropped, value: this.info.dropped.toString() });
-        DesktopMetric({ label: this.copy().zoom, value: this.zoom.toFixed(1) + '×' });
-        if (this.zoom > 1) {
-          Button(this.copy().reset).fontSize(13).backgroundColor('#35FFFFFF').fontColor(Color.White)
-            .onClick((): void => { this.resetId++; });
-        }
-      }.width('100%').padding(16);
-    }.width('85%').constraintSize({ maxWidth: 320, maxHeight: '46%' }).borderRadius(18).backgroundColor('#ED202228');
-  }
-
-  @Builder
-  private Header() {
-    Column({ space: 9 }) {
-      Row({ space: 8 }) {
-        Row() {
-          YuyuIcon({ icon: 'close', iconSize: 19, tint: '#FFFFFF' });
-        }.width(40).height(40).justifyContent(FlexAlign.Center).backgroundColor('#CE25272D').borderRadius(20)
-          .accessibilityText(this.copy().leave).onClick((): void => this.leave());
-        Row({ space: 7 }) {
-          Column().width(7).height(7).borderRadius(4).backgroundColor(this.info.phase === 'live' ? '#67DBA1' : '#F9BA64');
-          Text(this.store.hostById(this.hostId)?.name ?? this.copy().title)
-            .fontSize(14).fontWeight(FontWeight.Medium).fontColor(Color.White).maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
-          if (this.route()) {
-            Text(this.route()).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-              .constraintSize({ maxWidth: '45%' }).fontSize(11).fontColor('#BBE5D5').padding({ left: 7, right: 7, top: 3, bottom: 3 })
-              .backgroundColor('#2445CFA6').borderRadius(8);
-          }
-          if (this.info.phase === 'live') {
-            Text((this.info.rtt ? this.info.rtt + ' ms  ·  ' : '') + this.info.fps + ' FPS')
-              .fontSize(12).fontColor('#E4E6E9');
-            YuyuIcon({ icon: 'activity', iconSize: 15, tint: '#E4E6E9' });
-          }
-        }.layoutWeight(1).height(40).padding({ left: 14, right: 14 })
-          .backgroundColor('#CE25272D').borderRadius(20).accessibilityDescription(this.copy().stats)
-          .onClick((): void => { this.details = !this.details; });
-      }.width('100%').constraintSize({ maxWidth: 600 });
-      if (this.info.phase === 'live' && !this.info.control) {
-        Row({ space: 10 }) {
-          Text(this.info.owner ? this.copy().inUse.replace('%s', this.info.owner) :
-            this.info.operator ? this.copy().operator : this.copy().view)
-            .fontColor(Color.White).fontSize(13).layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
-          Button(this.info.owner || this.info.operator ? this.copy().takeOver : this.copy().request)
-            .fontSize(13).height(32).fontColor(Color.White).backgroundColor('#3DFFFFFF')
-            .onClick((): void => this.viewer?.setMode('control', !!this.info.owner || this.info.operator));
-        }.padding({ left: 14, right: 6, top: 5, bottom: 5 }).borderRadius(20).backgroundColor('#DA27282D')
-          .width('100%').constraintSize({ maxWidth: 440 });
-      }
+  private Notices() {
+    Column({ space: 10 }) {
       if (this.notice()) {
-        Text(this.notice()).fontColor(Color.White).fontSize(13).backgroundColor('#D0393B40').padding(11).borderRadius(15);
+        Text(this.notice()).fontColor(Color.White).fontSize(13).maxFontScale(1.3)
+          .backgroundColor('#B3000000').padding(11).borderRadius(15).hitTestBehavior(HitTestMode.None);
       }
-      if (this.details && this.info.phase === 'live') {
-        this.Metrics();
+    }
+    .width('100%').height('100%').padding({ left: this.side + 12, right: this.side + 12, top: this.top + 10 })
+    .hitTestBehavior(HitTestMode.None);
+    if (this.info.phase !== 'live') {
+      Column() {
+        Column({ space: 14 }) {
+          LoadingProgress().width(28).height(28).color(Color.White);
+          Text(this.waiting()).fontColor(Color.White).fontSize(15).maxFontScale(1.3).textAlign(TextAlign.Center);
+          Text(this.copy().leave).height(48).padding({ left: 24, right: 24 }).borderRadius(13)
+            .fontSize(15).maxFontScale(1.3).fontColor(Color.White).backgroundColor('#33FFFFFF')
+            .onClick((): void => this.leave());
+        }.constraintSize({ maxWidth: 300 }).padding(20).borderRadius(20).backgroundColor('#B3000000');
       }
-    }.width('100%').padding({ left: this.side + 12, right: this.side + 12, top: 10 });
+      .width('100%').height(this.fullHeight).justifyContent(FlexAlign.Center).hitTestBehavior(HitTestMode.None);
+    }
   }
 
   @Builder
-  private Controls() {
+  private Keys() {
     Column() {
-      RemoteDesktopToolbar({
-        palette: this.palette, isDark: this.isDark, language: this.language,
-        platform: this.store.hostById(this.hostId)?.platform ?? '',
-        canControl: this.canSendInput(), trackpad: this.trackpad, canRotate: this.phone, quality: this.info.quality,
-        displayIndex: this.info.screens.indexOf(this.info.screen), displayCount: this.info.screens.length,
-        imeOpen: this.ime, sticky: this.sticky, stickyRevision: $stickyRevision,
+      RemoteDesktopKeyRow({
+        palette: this.dark, language: this.language, platform: this.platform(), canControl: this.canSendInput(),
+        side: this.side, bottom: this.fullHeight > this.areaHeight ? 0 : this.bottom,
+        sticky: this.sticky, stickyRevision: $stickyRevision,
         onInput: (event: RemoteDesktopInputEvent): void => this.input(event, false),
-        onIme: (open: boolean): void => { this.ime = open; },
-        onTrackpad: (trackpad: boolean): void => { this.trackpad = trackpad; },
-        onQuality: (quality: RemoteDesktopQuality): void => this.viewer?.setQuality(quality),
-        onDisplay: (index: number): void => {
-          this.clearModifiers();
-          this.viewer?.selectDisplay(this.info.screens[index]);
-        },
-        onMode: (): void => this.viewer?.setMode(this.info.control ? 'view' : 'control'),
-        onRotate: (): void => this.onRotate(),
-        onRelease: (): void => this.release(),
+        onClose: (): void => { this.ime = false; },
       });
-    }.width('100%').padding({ left: this.side, right: this.side, bottom: this.bottom + 10 });
+    }.position({ x: 0, y: '100%' }).markAnchor({ y: '100%' }).width('100%');
+  }
+
+  @Builder
+  private Panel() {
+    RemoteDesktopPanel({
+      palette: this.dark, language: this.language, platform: this.platform(), aside: this.plan.aside,
+      bottom: this.plan.sideways ? this.bottom : 0, motion: this.motion(),
+      computer: this.store.hostById(this.hostId)?.name ?? this.copy().title,
+      connection: this.connection(), facts: this.facts(), live: this.info.phase === 'live', holder: this.holder(),
+      control: this.info.control, pointer: this.trackpad, buttons: this.buttons, quality: this.info.quality,
+      zoomed: this.zoom > 1, canRotate: this.phone, canSwitch: this.info.screens.length > 1,
+      onInput: (event: RemoteDesktopInputEvent): void => this.input(event, false),
+      onLeave: (): void => this.leave(),
+      onRotate: (): void => {
+        this.panel = false;
+        this.onRotate();
+      },
+      onControl: (): void => {
+        if (this.info.control) this.viewer?.setMode('view');
+        else this.viewer?.setMode('control', !!this.info.owner || this.info.operator);
+      },
+      onSwitch: (): void => this.nextDisplay(),
+      onFit: (): void => { this.resetId++; },
+      onPointer: (pointer: boolean): void => this.choosePointer(pointer),
+      onButtons: (shown: boolean): void => this.showButtons(shown),
+      onQuality: (quality: RemoteDesktopQuality): void => this.viewer?.setQuality(quality),
+      onRelease: (): void => this.release(),
+      onClose: (): void => { this.panel = false; },
+    });
+  }
+
+  @Builder
+  private Chrome() {
+    if (this.panel) {
+      // A touch on the picture closes the panel.
+      Column().width('100%').height(this.fullHeight).accessibilityLevel('no')
+        .onTouch((event: TouchEvent): void => { if (event.type === TouchType.Down) this.panel = false; });
+    }
+    if (this.ime) {
+      this.Keys();
+    } else {
+      RemoteDesktopControls({
+        palette: this.dark, language: this.language, plan: this.plan, ready: this.ready(),
+        buttons: this.buttons && this.info.control, panelOpen: this.panel, motion: this.motion(),
+        onView: (view: ToolbarView): void => {
+          if (!this.blocked()) this.input(toolbarView(this.platform(), view), false);
+        },
+        onKeyboard: (): void => {
+          if (this.blocked()) return;
+          this.panel = false;
+          this.ime = true;
+        },
+        onPanel: (): void => { this.panel = !this.panel; },
+        onPress: (button: RemoteDesktopMouseButton, down: boolean): void => this.gestures?.press(button, down),
+        onScroll: (deltaY: number): void => this.gestures?.scroll(deltaY),
+      });
+    }
+    Stack() {
+      if (this.panel) {
+        Column() {
+          this.Panel();
+        }.width('100%').height('100%')
+          .transition(TransitionEffect.translate({
+            x: this.plan.aside ? this.plan.panel.width : 0, y: this.plan.aside ? 0 : this.plan.panel.height,
+          }).animation({ duration: this.motion(), curve: Curve.EaseOut }));
+      }
+    }
+    .position({ x: this.plan.panel.x, y: this.plan.panel.y })
+    .width(this.plan.panel.width).height(this.plan.panel.height).clip(true).hitTestBehavior(HitTestMode.None);
   }
 
   build() {
-    Stack({ alignContent: Alignment.Center }) {
+    Stack({ alignContent: Alignment.TopStart }) {
       if (this.info.approval) {
         this.RelayNotice();
       } else if (this.info.phase === 'stopped') {
@@ -539,32 +664,27 @@ struct DesktopStage {
       } else {
         RemoteDesktopCanvas({
           controller: this.video, videoWidth: this.videoWidth, videoHeight: this.videoHeight, trackpad: this.trackpad,
-          canControl: this.canSendInput(), imeOpen: this.ime, cursorX: this.cursorX, cursorY: this.cursorY,
-          controlling: this.info.control, cursorIncluded: this.info.cursorIncluded, cursorVisible: this.cursorVisible,
-          resetId: this.resetId,
+          canControl: this.canSendInput(), imeOpen: this.ime, buttons: this.buttons, mac: toolbarIsMac(this.platform()),
+          cursorX: this.cursorX, cursorY: this.cursorY, controlling: this.info.control,
+          cursorIncluded: this.info.cursorIncluded, cursorVisible: this.cursorVisible, resetId: this.resetId,
+          fullHeight: this.fullHeight, visibleHeight: this.areaHeight, motion: this.motion(),
           onInput: (event: RemoteDesktopInputEvent): void => this.input(event, true),
           onRelease: (): void => this.release(),
-          onToggleChrome: (): void => { this.chrome = !this.chrome; this.ime = false; this.details = false; },
+          onToggleChrome: (): void => this.toggleChrome(),
           onZoom: (value: number): void => { this.zoom = value; },
+          onGestures: (gestures: RemoteDesktopGestures): void => { this.gestures = gestures; },
         });
-        if (this.info.phase !== 'live') {
-          Column({ space: 14 }) {
-            LoadingProgress().width(28).height(28).color('#FFFFFF');
-            Text(this.info.phase === 'checking' ? this.copy().checking : this.copy().opening)
-              .fontColor('#F0FFFFFF').fontSize(15);
-          }
-        }
+        this.Notices();
         if (this.chrome || this.info.phase !== 'live') {
-          Column() {
-            this.Header();
-          }.position({ x: 0, y: 0 }).width('100%');
-          if (this.info.phase === 'live') {
-            Column() {
-              this.Controls();
-            }.position({ x: 0, y: '100%' }).markAnchor({ y: '100%' }).width('100%');
-          }
+          this.Chrome();
         }
       }
-    }.width('100%').height('100%').backgroundColor(Color.Black);
+    }
+    .onAreaChange((_old: Area, next: Area): void => {
+      this.areaWidth = Number(next.width);
+      this.areaHeight = Number(next.height);
+      this.arrange();
+    })
+    .width('100%').height('100%').backgroundColor(Color.Black);
   }
 }
