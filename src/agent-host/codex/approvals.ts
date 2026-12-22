@@ -618,7 +618,8 @@ export function elicitationApproval(
   const out = output()
   const entryId = mapper.tool(ctx, out, toolCallId, {
     ...(mcpToolApproval && toolName
-      ? titled('codex.approval.mcpToolTitle', { server, tool: toolName })
+      ? // Without a key: a viewer gives Kettu's own tools the product's name by this title.
+        { title: t('codex.approval.mcpToolTitle', { server, tool: toolName }) }
       : titled('codex.approval.elicitationTitle', { server })),
     toolKind: 'other',
     status: 'pending',

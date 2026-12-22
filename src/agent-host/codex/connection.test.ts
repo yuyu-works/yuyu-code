@@ -3577,14 +3577,10 @@ describe("an MCP server's request", () => {
       ['decline', 'reject_once'],
       ['dismiss', 'reject_once'],
     ])
-    expect(t.entry(`t:elicitation:${first.id}`)).toMatchObject({
-      title: 'kettu: terminal_run',
-      titleTemplate: {
-        key: 'codex.approval.mcpToolTitle',
-        params: { server: 'kettu', tool: 'terminal_run' },
-      },
-      status: 'completed',
-    })
+    const asked = t.entry(`t:elicitation:${first.id}`)
+    expect(asked).toMatchObject({ title: 'kettu: terminal_run', status: 'completed' })
+    // Viewers read the tool from the title, to say the product's name instead.
+    expect(asked).not.toHaveProperty('titleTemplate')
 
     reply = { optionId: 'allow_always' }
     expect(await server.request('mcpServer/elicitation/request', mcpToolApproval).answer).toEqual({
