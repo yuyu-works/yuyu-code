@@ -393,6 +393,8 @@ final class FakeRelays: Sendable {
     case silent
     /// Cannot be reached.
     case down
+    /// Cannot be reached either, which shows only once its mode is another.
+    case stalled
     /// Closes every device's socket with this code.
     case refusing(Int)
   }
@@ -420,6 +422,9 @@ final class FakeRelays: Sendable {
   let latency = Mutex<Duration>(.zero)
 
   func set(_ mode: Mode, for origin: String) { state.withLock { $0.modes[origin] = mode } }
+  func isStalled(_ origin: String) -> Bool {
+    if case .stalled? = state.withLock({ $0.modes[origin] }) { true } else { false }
+  }
   func online(_ id: String, account: String = "account-a", host: TestHost) {
     state.withLock { $0.hosts[id] = (account, host) }
   }
@@ -491,9 +496,13 @@ final class FakeRelaySocket: RelaySocket {
   }
 
   var isClosed: Bool { state.withLock { $0.closed != nil } }
+  private var origin: String { "https://" + (url.host() ?? "") + (url.port.map { ":\($0)" } ?? "") }
 
   func open() async throws {
     if case .down = mode { throw URLError(.cannotConnectToHost) }
+    guard case .stalled = mode else { return }
+    while relays.isStalled(origin) { try await Task.sleep(for: .milliseconds(5)) }
+    throw URLError(.networkConnectionLost)
   }
 
   func send(_ message: RelaySocketMessage) {
@@ -507,7 +516,6 @@ final class FakeRelaySocket: RelaySocket {
         connect["type"] == "connect"
       else { return end(4400) }
       let id = url.pathComponents.dropLast().last ?? ""
-      let origin = "https://" + (url.host() ?? "") + (url.port.map { ":\($0)" } ?? "")
       switch relays.route(id, token: connect["token"]?.stringValue, origin: origin) {
       case .failure(let refusal): end(refusal.code)
       case .success(let host): Task { await join(host) }
@@ -1614,7 +1622,14 @@ private struct MoveSetup: Sendable {
     await channel.stop()
   }
 
-  @Test func avoidsDroppedRelayOnReconnectWithoutRegionService() async throws {
+  private static let main = HostReach.relay(origin: mainRelay, region: nil, own: false)
+  private static let region = HostReach.relay(origin: regionRelay, region: "hk", own: false)
+
+  /// A host on two relays, connected through the region's, which is asked before the main one
+  /// until it fails.
+  private func onTheRegionRelay(
+    timing: RemoteChannel.Timing = fastTiming
+  ) async throws -> (RelaySetup, RemoteChannel, Recorder) {
     let setup = await RelaySetup()
     let named = HostRelay(id: setup.hostRelay.id, urls: [mainRelay, regionRelay])
     await setup.base.host.useRelay(named)
@@ -1624,16 +1639,151 @@ private struct MoveSetup: Sendable {
     known.relay = named
     known.lastRelay = regionRelay
 
-    let channel = setup.channel(known: known)
+    let channel = setup.channel(known: known, timing: timing)
     let recorder = Recorder(channel.messages())
     try await recorder.until { $0.states.last == .connected }
-    #expect(recorder.reaches == [.relay(origin: regionRelay, region: "hk", own: false)])
+    #expect(recorder.reaches == [Self.region])
+    return (setup, channel, recorder)
+  }
 
+  @Test func avoidsDroppedRelayOnReconnectWithoutRegionService() async throws {
+    let (setup, channel, recorder) = try await onTheRegionRelay()
     // Dropping regionRelay puts it into 90s cooldown; reconnect must try healthy mainRelay first.
     let openedBeforeDrop = setup.relays.opened.count
     await setup.base.host.drop()
-    try await recorder.until { $0.reaches.last == .relay(origin: mainRelay, region: nil, own: false) }
+    try await recorder.until { $0.reaches.last == Self.main }
     #expect(setup.relays.opened.dropFirst(openedBeforeDrop).first?.host() == URL(string: mainRelay)?.host())
+    await channel.stop()
+  }
+
+  @Test func asksTheRelayFirstAgainWhenItsConnectionEndsAfterANetworkChange() async throws {
+    let (setup, channel, recorder) = try await onTheRegionRelay()
+    // Nothing passes on the connection any more, which ends once the change is known.
+    await setup.base.host.silence()
+    await channel.networkChanged()
+    await setup.base.host.drop()
+    try await recorder.until { $0.reaches.count == 2 }
+    #expect(recorder.reaches.last == Self.region)
+    await channel.stop()
+  }
+
+  @Test func asksTheRelayFirstAgainWhenItsConnectionEndedBeforeTheNetworkChange() async throws {
+    let (setup, channel, recorder) = try await onTheRegionRelay()
+    // The connection ends first, and no relay answers until the device is on the other network.
+    for relay in [mainRelay, regionRelay] { setup.relays.set(.silent, for: relay) }
+    let opened = setup.relays.opened.count
+    await setup.base.host.drop()
+    try await waitFor { setup.relays.opened.count > opened }
+    for relay in [mainRelay, regionRelay] { setup.relays.set(.up, for: relay) }
+    await channel.networkChanged()
+    try await recorder.until { $0.reaches.count == 2 }
+    #expect(recorder.reaches.last == Self.region)
+    await channel.stop()
+  }
+
+  @Test func avoidsARelayThatDropsAfterItsConnectionOutlivedTheNetworkChange() async throws {
+    let (setup, channel, recorder) = try await onTheRegionRelay()
+    await channel.networkChanged()
+    // The host answers the change's ping before this request.
+    #expect(try await channel.request("echo", 1) == 1)
+    await setup.base.host.drop()
+    try await recorder.until { $0.reaches.count == 2 }
+    #expect(recorder.reaches.last == Self.main)
+    await channel.stop()
+  }
+
+  @Test func leavesARelayWhoseDialTheNetworkChangeCutWhereItWas() async throws {
+    let (setup, channel, recorder) = try await onTheRegionRelay()
+    setup.relays.set(.stalled, for: mainRelay)
+    let opened = setup.relays.opened.count
+    let comparing = Task { await channel.comparePaths() }
+    try await waitFor { setup.relays.opened.count > opened }
+    await channel.networkChanged()
+    #expect(try await channel.request("echo", 1) == 1)
+    setup.relays.set(.up, for: mainRelay)
+    await comparing.value
+    // The region's relay fails by itself now, and the main one has no failure to be held back by.
+    await setup.base.host.drop()
+    try await recorder.until { $0.reaches.count == 2 }
+    #expect(recorder.reaches.last == Self.main)
+    await channel.stop()
+  }
+
+  /// The app was in the background for longer than the host waits to hear from this device, which
+  /// ends the connection whatever the relay is like.
+  @Test func asksTheRelayFirstAgainWhenBackAfterTheHostStoppedWaiting() async throws {
+    var timing = fastTiming
+    timing.hostSilence = .milliseconds(50)
+    let (setup, channel, recorder) = try await onTheRegionRelay(timing: timing)
+    await channel.setForeground(false)
+    await setup.base.host.silence()
+    try await Task.sleep(for: .milliseconds(80))
+    await channel.setForeground(true)
+    try await recorder.until { $0.reaches.count == 2 }
+    #expect(recorder.reaches.last == Self.region)
+
+    // Its next drop is its own.
+    await setup.base.host.drop()
+    try await recorder.until { $0.reaches.count == 3 }
+    #expect(recorder.reaches.last == Self.main)
+    await channel.stop()
+  }
+
+  @Test func asksTheRelayFirstAgainWhenItsConnectionEndedWhileTheAppWasAway() async throws {
+    var timing = fastTiming
+    timing.hostSilence = .milliseconds(50)
+    let (setup, channel, recorder) = try await onTheRegionRelay(timing: timing)
+    await channel.setForeground(false)
+    try await Task.sleep(for: .milliseconds(80))
+    await setup.base.host.drop()
+    // The end is noticed before the app is back in the foreground.
+    try await waitFor { await !channel.dataLaneContext().isConnected }
+    await channel.setForeground(true)
+    try await recorder.until { $0.reaches.count == 2 }
+    #expect(recorder.reaches.last == Self.region)
+    await channel.stop()
+  }
+
+  @Test func avoidsARelayThatDropsWhileTheAppIsBrieflyAway() async throws {
+    let (setup, channel, recorder) = try await onTheRegionRelay()
+    await channel.setForeground(false)
+    await setup.base.host.drop()
+    try await waitFor { await !channel.dataLaneContext().isConnected }
+    await channel.setForeground(true)
+    try await recorder.until { $0.reaches.count == 2 }
+    #expect(recorder.reaches.last == Self.main)
+    await channel.stop()
+  }
+
+  @Test func asksTheStandbysRelayFirstWhenTheNetworkChangeEndedItToo() async throws {
+    let setup = await RelaySetup(addresses: [MoveSetup.loopback])
+    let named = HostRelay(id: setup.hostRelay.id, urls: [mainRelay, regionRelay])
+    await setup.base.host.useRelay(named)
+    await setup.base.host.listen(at: [MoveSetup.loopback])
+    await setup.base.host.speak(3)
+    await setup.base.host.offer(features: [standbyFeature])
+    setup.relays.latency.withLock { $0 = .milliseconds(30) }
+
+    var known = setup.base.known
+    known.relay = named
+    known.lastRelay = regionRelay
+    var timing = fastTiming
+    timing.promote = .milliseconds(100)
+
+    let channel = setup.channel(known: known, timing: timing)
+    let recorder = Recorder(channel.messages())
+    try await recorder.until { $0.states.last == .connected }
+    #expect(recorder.reaches == [.direct(MoveSetup.loopback)])
+    try await waitFor { await channel.hasStandby }
+    #expect(setup.relays.sockets.last?.url.host() == URL(string: regionRelay)?.host())
+
+    // As on leaving home: neither the direct connection nor the standby reaches the host now.
+    await setup.base.host.deafen(true)
+    await channel.networkChanged()
+    setup.directUp.withLock { $0 = false }
+    await setup.base.host.drop()
+    try await recorder.until { $0.reaches.count == 2 }
+    #expect(recorder.reaches.last == Self.region)
     await channel.stop()
   }
 

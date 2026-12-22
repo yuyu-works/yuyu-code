@@ -602,7 +602,10 @@ function HarnessPageBody({ status }: { status: AgentStatus }) {
             <WithCode text={detail} />
           </p>
         )}
-        {ownNotice && <ProblemNotice status={status} problem={ownNotice} />}
+        {/* yuyu: Installing it again shows in its place, under way or failed. */}
+        {ownNotice && status.task?.kind !== 'install' && (
+          <ProblemNotice status={status} problem={ownNotice} />
+        )}
         {error && (
           <p className="ui-sg-hint k-error" data-wrap="">
             {error}

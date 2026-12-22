@@ -1,9 +1,11 @@
 // What the Cloud Sync page calls the things a computer syncs, and how it says where sync stands there.
 
+import { hostMessageText } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   HostConfigSyncState,
   HostSyncBackendOption,
   HostSyncConflict,
+  HostSyncIssue,
   HostSyncPendingApproval,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 
@@ -59,9 +61,9 @@ export function syncApprovalName(item: HostSyncPendingApproval, language: string
  * Whether the host sent an id because it knows no name: the item's, or for a key the provider's.
  * Workflows and plugins always have a name, which may be the same as their id.
  */
-function isIdForName(conflict: HostSyncConflict): boolean {
-  if (conflict.title === conflict.itemId) return conflict.domain !== 'workflows' && conflict.domain !== 'plugins';
-  return conflict.domain === 'secrets' && conflict.itemId.endsWith(`:${conflict.title}`);
+function isIdForName(item: HostSyncConflict | HostSyncIssue): boolean {
+  if (item.title === item.itemId) return item.domain !== 'workflows' && item.domain !== 'plugins';
+  return item.domain === 'secrets' && item.itemId.endsWith(`:${item.title}`);
 }
 
 export function syncConflictName(conflict: HostSyncConflict, language: string): string {
@@ -138,4 +140,47 @@ export function syncConfirmThereText(device: string, language: string): string {
   return isChinese(language)
     ? `请到「${device}」上核对同一个安全码并确认。`
     : `Check that ${device} shows the same code, and confirm there.`;
+}
+
+/** What the computer could not sync. Once sync is off, its list says nothing about now. */
+export function syncIssues(state: HostConfigSyncState): HostSyncIssue[] {
+  return state.enabled && state.keyInitialized ? state.issues : [];
+}
+
+/** One of the computer's own texts for that list. Empty for one this version does not know. */
+export function syncIssuesText(name: string, language: string, count: number = 0): string {
+  return hostMessageText({ key: `sync.issues.${name}`, params: { count } }, language) ?? '';
+}
+
+/** That the rest still syncs, while it does. */
+export function syncIssuesDetail(state: HostConfigSyncState, language: string): string {
+  const standing = syncStanding(state);
+  return standing === 'synced' || standing === 'syncing' ? syncIssuesText('body', language) : '';
+}
+
+/** Only what kind of item it is where the host knows no name, or means all of that kind. */
+export function syncIssueName(issue: HostSyncIssue, language: string): string {
+  if (issue.domain === 'settings' && issue.itemId.startsWith('conflict-notice-')) {
+    return hostMessageText({ key: 'sync.noticeTitle', params: {} }, language) ?? '';
+  }
+  const kind = syncDomainName(issue.domain, language);
+  return issue.title.length === 0 || isIdForName(issue) ? kind : `${kind} · ${issue.title}`;
+}
+
+/** The limit an item passed depends on what it is, so the computer has a text for each. */
+function reasonName(issue: HostSyncIssue): string {
+  if (issue.reason === 'read_failed' && issue.itemId.length === 0) return 'folder_failed';
+  if (issue.reason !== 'too_large') return issue.reason;
+  switch (issue.domain) {
+    case 'commands-roles': return 'too_large_command';
+    case 'workflows': return 'too_large_workflow';
+    case 'skills': return 'too_large_skill';
+    default: return 'too_large';
+  }
+}
+
+export function syncIssueReason(issue: HostSyncIssue, language: string): string {
+  const reason = syncIssuesText(`reasons.${reasonName(issue)}`, language);
+  if (reason.length > 0) return reason;
+  return isChinese(language) ? '原因请到电脑的云同步页查看' : 'see why on the Cloud sync page of the computer';
 }

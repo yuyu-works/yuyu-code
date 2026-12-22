@@ -7,6 +7,7 @@ import type {
   HostConfigSyncState,
   HostSummary,
   HostSyncConflict,
+  HostSyncIssue,
   HostSyncKeyHandoffRequest,
   HostSyncOnlinePeer,
   HostSyncPendingApproval,
@@ -47,6 +48,11 @@ import {
   syncConflictName,
   syncDetail,
   syncDomainName,
+  syncIssueName,
+  syncIssueReason,
+  syncIssues,
+  syncIssuesDetail,
+  syncIssuesText,
   syncNoPeerText,
   syncNotSyncedText,
   syncRequestKeyText,
@@ -80,6 +86,8 @@ export struct CloudSyncPage {
   @State execSheetOpen: boolean = false;
   @State selectedGateIds: string[] = [];
   @State busyApproval: boolean = false;
+
+  @State issuesSheetOpen: boolean = false;
 
   // SAS key transfer sheet
   @State sasSheetOpen: boolean = false;
@@ -485,6 +493,56 @@ export struct CloudSyncPage {
   }
 
   @Builder
+  private IssuesSheet() {
+    Column({ space: 14 }) {
+      Text(syncIssuesText('dialogTitle', this.lang))
+        .fontSize(scaledFont(17, this.textScaleIndex))
+        .fontWeight(600)
+        .fontColor(this.palette.ink)
+        .width('100%')
+
+      Text(syncIssuesText('dialogBody', this.lang))
+        .fontSize(scaledFont(13.5, this.textScaleIndex))
+        .fontColor(this.palette.ink2)
+        .width('100%')
+
+      if (this.syncState !== null) {
+        Scroll() {
+          Column({ space: 10 }) {
+            // The computer may list two folders of a kind alike, so the place is part of the key.
+            ForEach(syncIssues(this.syncState), (issue: HostSyncIssue) => {
+              Column({ space: 4 }) {
+                Text(syncIssueName(issue, this.lang))
+                  .fontSize(scaledFont(14.5, this.textScaleIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink)
+                Text(syncIssueReason(issue, this.lang))
+                  .fontSize(scaledFont(12.5, this.textScaleIndex))
+                  .fontColor(this.palette.ink2)
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+              .padding(12)
+              .borderRadius(12)
+              .backgroundColor(this.palette.desk)
+            }, (issue: HostSyncIssue, index: number) =>
+              `${index} ${issue.domain} ${issue.itemId} ${issue.title} ${issue.reason}`)
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .align(Alignment.TopStart)
+        .scrollBar(BarState.Off)
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 20, right: 20, top: 20, bottom: Math.max(24, this.bottomInset + 16) })
+    .backgroundColor(this.palette.card)
+  }
+
+  @Builder
   private RequestKeyButton(hostId: string, name: string) {
     Button() {
       if (this.requestingFrom === hostId) {
@@ -674,6 +732,31 @@ export struct CloudSyncPage {
             .borderRadius(16)
             .backgroundColor(this.palette.card)
             .border({ width: 0.5, color: this.palette.line })
+
+            if (syncIssues(this.syncState).length > 0) {
+              Row({ space: 10 }) {
+                YuyuIcon({ icon: 'alert', iconSize: 18, tint: this.palette.warning })
+                Column({ space: 2 }) {
+                  Text(syncIssuesText('title', this.lang, syncIssues(this.syncState).length))
+                    .fontSize(scaledFont(14.5, this.textScaleIndex))
+                    .fontWeight(600)
+                    .fontColor(this.palette.ink)
+                  if (syncIssuesDetail(this.syncState, this.lang).length > 0) {
+                    Text(syncIssuesDetail(this.syncState, this.lang))
+                      .fontSize(scaledFont(12.5, this.textScaleIndex))
+                      .fontColor(this.palette.ink2)
+                  }
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+                YuyuIcon({ icon: 'chevron-right', iconSize: 15, tint: this.palette.ink3 })
+              }
+              .width('100%')
+              .padding(14)
+              .borderRadius(14)
+              .backgroundColor(this.palette.warningTint)
+              .onClick(() => { this.issuesSheetOpen = true; })
+            }
 
             // Waiting for local approval section
             if (syncPendingAttentionCount(this.syncState) > 0) {
@@ -939,6 +1022,12 @@ export struct CloudSyncPage {
         showClose: false,
       })
       Column().width(0).height(0).bindSheet($$this.sasSheetOpen, this.SasVerificationSheet, {
+        height: SheetSize.MEDIUM,
+        dragBar: true,
+        backgroundColor: this.palette.card,
+        showClose: false,
+      })
+      Column().width(0).height(0).bindSheet($$this.issuesSheetOpen, this.IssuesSheet, {
         height: SheetSize.MEDIUM,
         dragBar: true,
         backgroundColor: this.palette.card,

@@ -1914,6 +1914,14 @@ public actor RelayRegionService {
     }
   }
 
+  /// Forgets every relay's failures, as once this device is on another network.
+  func clearFailures() {
+    guard !regionFailures.isEmpty || !regionRepeatedCooldownUntil.isEmpty else { return }
+    regionFailures = [:]
+    regionRepeatedCooldownUntil = [:]
+    changed()
+  }
+
   /// Number of failures recorded for `origin` within the 10-minute failure window.
   public func recentFailureCount(_ origin: String) -> Int {
     recentFailureCount(origin, at: now())

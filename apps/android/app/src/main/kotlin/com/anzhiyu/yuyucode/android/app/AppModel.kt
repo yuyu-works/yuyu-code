@@ -2723,19 +2723,27 @@ class AppModel(val context: Context) {
         }
         incomingLinkJob?.cancel()
         incomingLinkJob = scope.launch {
-            // On cold start from an external link, wait briefly for paired hosts to finish connecting.
-            val scopedArtifact = preferredHostId != null && parsed is YuyuLink.Artifact
-            if (!scopedArtifact && hostModels.isNotEmpty() && hostModels.values.none { it.isOnline }) {
-                val deadlineMs = SystemClock.elapsedRealtime() + COLD_START_LINK_WAIT_MS
-                while (hostModels.values.none { it.isOnline } && SystemClock.elapsedRealtime() < deadlineMs) {
-                    delay(100L)
+            val hosts = { hostModels.values.map(::HostModelLinkHandle) }
+            var opening: YuyuToast? = null
+            try {
+                awaitLinkHosts(parsed, hosts, preferredHostId) {
+                    val toast = YuyuToast(
+                        message = YuyuStrings.t("Opening session…"),
+                        actionLabel = YuyuStrings.t("Cancel"),
+                        onAction = ::cancelIncomingLink,
+                        staysUp = true,
+                    )
+                    opening = toast
+                    _state.update { it.copy(toast = toast) }
                 }
+            } finally {
+                // Another notice may have taken its place.
+                if (opening != null && _state.value.toast == opening) dismissToast()
             }
-            val handles = hostModels.values.map(::HostModelLinkHandle)
             when (
                 val resolution = resolveYuyuLink(
                     rawUri = rawUri,
-                    hosts = handles,
+                    hosts = hosts(),
                     preferredHostId = preferredHostId,
                     hostFilter = _state.value.hostFilter,
                     otherAccountHostCount = _state.value.otherAccountHostCount,
@@ -2766,10 +2774,19 @@ class AppModel(val context: Context) {
                 is YuyuLinkResolution.Notice -> {
                     val msg = resolution.arg?.let { YuyuStrings.tf(resolution.messageKey, it) }
                         ?: YuyuStrings.t(resolution.messageKey)
-                    showToast(msg)
+                    if (resolution.canRetry) {
+                        showToast(msg, YuyuStrings.t("Try again")) { handleYuyuDeepLink(rawUri, preferredHostId) }
+                    } else {
+                        showToast(msg)
+                    }
                 }
             }
         }
+    }
+
+    /** Drops a link that is still waiting for its computer, for the user or for what is opened after it. */
+    fun cancelIncomingLink() {
+        incomingLinkJob?.cancel()
     }
 
     /** Transient in-memory holder for `kettu://provider/import` drafts (never persisted to disk). */
@@ -4055,7 +4072,6 @@ class AppModel(val context: Context) {
         private const val KEY_VOICE_VOLCENGINE = "voiceInputVolcengine"
         private const val OFFLINE_AUTO_HEAL_COOLDOWN_MS = 60_000L
         private const val OFFLINE_AUTO_HEAL_RETRY_COOLDOWN_MS = 15_000L
-        private const val COLD_START_LINK_WAIT_MS = 2_500L
         private const val COMPANY_SIGN_IN_TIMEOUT_MS = 10 * 60_000L
     }
 }

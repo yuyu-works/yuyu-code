@@ -12,13 +12,24 @@ export interface TrackpadMoveResult {
   remoteDy: number;
 }
 
+// The part of the screen that nothing covers, in units of the unzoomed picture from its top left corner.
+export interface TrackpadFrame {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
 export interface TrackpadViewportOptions {
   cursorX?: number;
   cursorY?: number;
   zoom?: number;
   panX?: number;
   panY?: number;
+  frame?: TrackpadFrame;
 }
+
+const PICTURE_ITSELF: TrackpadFrame = { left: 0, top: 0, right: 1, bottom: 1 };
 
 function finite(value: number, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;
@@ -32,21 +43,38 @@ function unit(value: number, fallback: number = 0.5): number {
   return clamp(finite(value, fallback), 0, 1);
 }
 
-// Cursor and viewport center are fractions of the full desktop, independent of zoom.
+// A zoomed picture can be moved until each of its edges is in the free part. One that fits in there
+// rests as near its own place as it can.
+function limit(pan: number, zoom: number, start: number, end: number): number {
+  if (zoom <= 1.0001) return 0.5;
+  const first = (0.5 - start) / zoom;
+  const last = 1 - (end - 0.5) / zoom;
+  return first <= last ? clamp(pan, first, last) : clamp(0.5, last, first);
+}
+
+// Moves only as far as needed to reveal the cursor inside the margin.
+function follow(pan: number, cursor: number, zoom: number, margin: number, start: number, end: number): number {
+  const room = (end - start) * margin;
+  return clamp(pan, cursor - (end - room - 0.5) / zoom, cursor + (0.5 - start - room) / zoom);
+}
+
+// The cursor, and the pan as what is in the middle of the unzoomed picture's place, are fractions of
+// the full desktop, independent of zoom.
 export class TrackpadViewport {
   readonly cursorX: number;
   readonly cursorY: number;
   readonly zoom: number;
   readonly panX: number;
   readonly panY: number;
+  readonly frame: TrackpadFrame;
 
   constructor(options: TrackpadViewportOptions = {}) {
     this.cursorX = unit(options.cursorX ?? 0.5);
     this.cursorY = unit(options.cursorY ?? 0.5);
     this.zoom = clamp(finite(options.zoom ?? 1, 1), 1, 4);
-    const half = 0.5 / this.zoom;
-    this.panX = clamp(finite(options.panX ?? 0.5, 0.5), half, 1 - half);
-    this.panY = clamp(finite(options.panY ?? 0.5, 0.5), half, 1 - half);
+    this.frame = options.frame ?? PICTURE_ITSELF;
+    this.panX = limit(finite(options.panX ?? 0.5, 0.5), this.zoom, this.frame.left, this.frame.right);
+    this.panY = limit(finite(options.panY ?? 0.5, 0.5), this.zoom, this.frame.top, this.frame.bottom);
   }
 
   static accelerateDelta(dx: number, dy: number, sensitivity: number = 1): TrackpadPoint {
@@ -74,22 +102,29 @@ export class TrackpadViewport {
     };
   }
 
+  withFrame(frame: TrackpadFrame): TrackpadViewport {
+    return new TrackpadViewport({
+      cursorX: this.cursorX, cursorY: this.cursorY, zoom: this.zoom, panX: this.panX, panY: this.panY, frame,
+    });
+  }
+
   withRemoteCursor(x: number, y: number, edgeFollow: boolean = true): TrackpadViewport {
     const updated = new TrackpadViewport({
       cursorX: unit(x, this.cursorX), cursorY: unit(y, this.cursorY),
-      zoom: this.zoom, panX: this.panX, panY: this.panY,
+      zoom: this.zoom, panX: this.panX, panY: this.panY, frame: this.frame,
     });
     return edgeFollow ? updated.withEdgeFollowPan() : updated;
   }
 
   withEdgeFollowPan(edgeMarginFraction: number = 0.14): TrackpadViewport {
     if (this.zoom <= 1.0001) return this;
-    // Move the center only as far as needed to reveal the cursor inside the margin.
-    const radius = (0.5 - clamp(finite(edgeMarginFraction, 0.14), 0, 0.45)) / this.zoom;
-    const panX = clamp(this.panX, this.cursorX - radius, this.cursorX + radius);
-    const panY = clamp(this.panY, this.cursorY - radius, this.cursorY + radius);
+    const margin = clamp(finite(edgeMarginFraction, 0.14), 0, 0.45);
+    const panX = follow(this.panX, this.cursorX, this.zoom, margin, this.frame.left, this.frame.right);
+    const panY = follow(this.panY, this.cursorY, this.zoom, margin, this.frame.top, this.frame.bottom);
     if (panX === this.panX && panY === this.panY) return this;
-    return new TrackpadViewport({ cursorX: this.cursorX, cursorY: this.cursorY, zoom: this.zoom, panX, panY });
+    return new TrackpadViewport({
+      cursorX: this.cursorX, cursorY: this.cursorY, zoom: this.zoom, panX, panY, frame: this.frame,
+    });
   }
 
   applyPinchZoom(
@@ -102,8 +137,9 @@ export class TrackpadViewport {
     const spanChange = 1 / this.zoom - 1 / zoom;
     return new TrackpadViewport({
       cursorX: this.cursorX, cursorY: this.cursorY, zoom,
-      panX: this.panX + (unit(focusX) - 0.5) * spanChange - finite(panDeltaX, 0) / zoom,
-      panY: this.panY + (unit(focusY) - 0.5) * spanChange - finite(panDeltaY, 0) / zoom,
+      panX: this.panX + (finite(focusX, 0.5) - 0.5) * spanChange - finite(panDeltaX, 0) / zoom,
+      panY: this.panY + (finite(focusY, 0.5) - 0.5) * spanChange - finite(panDeltaY, 0) / zoom,
+      frame: this.frame,
     });
   }
 
@@ -112,9 +148,10 @@ export class TrackpadViewport {
   }
 
   resetZoom(): TrackpadViewport {
-    return new TrackpadViewport({ cursorX: this.cursorX, cursorY: this.cursorY });
+    return new TrackpadViewport({ cursorX: this.cursorX, cursorY: this.cursorY, frame: this.frame });
   }
 
+  // A zoomed picture goes on past its unzoomed place.
   screenToDesktopNormalized(
     x: number, y: number, videoLeft: number, videoTop: number, videoWidth: number, videoHeight: number,
   ): TrackpadPoint {
@@ -123,8 +160,8 @@ export class TrackpadViewport {
       return { x: this.cursorX, y: this.cursorY };
     }
     return {
-      x: unit(this.panX + (unit((x - videoLeft) / videoWidth) - 0.5) / this.zoom),
-      y: unit(this.panY + (unit((y - videoTop) / videoHeight) - 0.5) / this.zoom),
+      x: unit(this.panX + ((x - videoLeft) / videoWidth - 0.5) / this.zoom),
+      y: unit(this.panY + ((y - videoTop) / videoHeight - 0.5) / this.zoom),
     };
   }
 

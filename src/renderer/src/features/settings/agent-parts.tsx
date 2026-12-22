@@ -141,7 +141,7 @@ export function ProblemFixButton({
   variant?: 'primary' | 'secondary'
 }) {
   const { api, hostId } = useHostScope()
-  const { t } = useTranslation('agents')
+  const { t } = useTranslation(['agents', 'yuyu'])
   const [act, busy, error] = useAction()
   switch (fix) {
     case 'node':
@@ -166,9 +166,10 @@ export function ProblemFixButton({
         </>
       )
     case 'install':
+    case 'reinstall':
       return (
         <SetButton variant={variant} onClick={() => void openInstall(status.harnessId, hostId)}>
-          {t('problem.fix.install')}
+          {t(fix === 'install' ? 'problem.fix.install' : 'yuyu:harnesses.reinstall.open')}
         </SetButton>
       )
     case 'update':
