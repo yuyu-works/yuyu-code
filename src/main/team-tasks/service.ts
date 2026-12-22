@@ -19,6 +19,7 @@ import {
   type ReconfirmTeamTaskInput,
   type RejectTeamTaskInput,
   type ReviewTeamTaskInput,
+  type StopTeamTaskInput,
   type TeamConnection,
   type TeamTaskCommand,
   type TeamTaskCommandInput,
@@ -52,12 +53,15 @@ import { accessFailures, fail, failureOf, isUnanswered } from './failures'
 import { receiveObject, receiveStep, type ScopeStates, type TaskHistory } from './history'
 import {
   TaskHttpClient,
+  taskPath,
+  type DeviceStanding,
   type InboxRow,
   type ServerDetail,
   type ServerRow,
   type ServerStep,
   type ServerTask,
 } from './http'
+import { Once } from './once'
 import {
   planAssign,
   planClaim,
@@ -98,6 +102,8 @@ export interface TeamTasksOptions {
   listAccounts(): readonly TeamAccount[]
   resolveTransport(instanceId: string): Promise<TeamTransportContext | null>
   changed(change: TeamTasksChange): void
+  /** What the others may know of this computer. */
+  standing(account: TeamAccount): Promise<DeviceStanding>
   log: Record<'info' | 'warn' | 'error', (message: string, error?: unknown) => void>
   now?: () => number
   /** Waits before another try. */
@@ -138,13 +144,14 @@ type Outcome = TeamTaskResult<TeamTaskDetail>
 const PAGE_SIZE = 100
 const LOADERS = 4
 const CACHED_TASKS = 500
-const REQUESTS_REMEMBERED = 200
 /** After this long a request that the server does not know of did not arrive. */
 const LOST_AFTER_MS = 10 * 60_000
 /** Tasks that were closed leave the server after this long, and with it this computer. */
 const CLOSED_KEPT_MS = 90 * 24 * 60 * 60_000
 const CHANGE_DELAY_MS = 150
 const MAX_BACKOFF_MS = 60_000
+/** The server forgets a computer that it has not heard of for 75 seconds. */
+const PRESENCE_MS = 45_000
 
 const ok = <T>(data: T) => ({ ok: true as const, data })
 const taskKey = (ref: TeamTaskRef) => `${ref.teamId}/${ref.projectId}/${ref.taskId}`
@@ -165,7 +172,7 @@ export class TeamTasks {
   /** What was read of tasks, by the team's folder and the task. */
   private readonly saved = new Map<string, SavedTask>()
   private readonly outboxes = new Map<TaskStore, Promise<Map<string, Sent>>>()
-  private readonly asked = new Map<string, { wish: string; answer: Promise<Outcome> }>()
+  private readonly asked = new Once<TeamTaskDetail>()
   private readonly toLoad = new Map<string, TeamTaskRef>()
   private loaders = 0
   private readonly changes = new Map<string, TeamTasksChange>()
@@ -433,26 +440,25 @@ export class TeamTasks {
       const text = createHash('sha256')
         .update(JSON.stringify([command, wish]))
         .digest('hex')
-      const before = this.asked.get(requestId)
-      if (before) {
-        if (before.wish === text) return before.answer
-        return fail('invalid_input', 'The request ID belongs to something else')
-      }
       const ref = refOf(target)
-      const answer = this.queued(ref, () =>
-        this.take({ ref, requestId, command, wish: text, revision, plan }),
+      return this.asked.do(requestId, text, () =>
+        this.queued(ref, () => this.take({ ref, requestId, command, wish: text, revision, plan })),
       )
-      this.asked.set(requestId, { wish: text, answer })
-      if (this.asked.size > REQUESTS_REMEMBERED) {
-        this.asked.delete(this.asked.keys().next().value!)
-      }
-      const result = await answer.catch((error: unknown) => {
-        this.asked.delete(requestId)
-        throw error
-      })
-      // What did not happen may be asked for again.
-      if (!result.ok) this.asked.delete(requestId)
-      return result
+    })
+  }
+
+  /** Stops the member's run on another of their computers, which is still to say that it did. */
+  stopElsewhere(input: StopTeamTaskInput): Promise<TeamTaskResult> {
+    return this.guarded(async () => {
+      const ref = refOf(input)
+      const opening = await this.open(ref.teamId, ref.projectId)
+      if (!opening.ok) return opening
+      const { http, connection } = opening.data
+      if (!http) return fail(connection === 'signed-out' ? 'signed_out' : 'offline')
+      const path = `${taskPath(ref)}/attempts/${input.attemptId}/stop`
+      const answer = await http.report(path, JSON.stringify({ reasonCode: 'user_stop' }))
+      this.touch(ref)
+      return answer.ok ? ok(undefined) : failureOf(answer)
     })
   }
 
@@ -963,10 +969,15 @@ export class TeamTasks {
   private async poll(account: TeamAccount, teamId: string, signal: AbortSignal): Promise<void> {
     let cursor = 0
     let failures = 0
+    let seenAt = -Infinity
     while (!signal.aborted) {
       const ctx = await this.options.resolveTransport(account.instanceId)
       // Whoever signed in since asks for themselves.
       if (ctx && ctx.accountId !== account.accountId) return
+      if (ctx && this.now() - seenAt >= PRESENCE_MS) {
+        seenAt = this.now()
+        void this.showPresence(ctx, account, teamId)
+      }
       const answer = ctx && (await clientOf(ctx).poll(teamId, cursor, signal))
       if (signal.aborted) return
       if (!answer?.ok) {
@@ -984,6 +995,19 @@ export class TeamTasks {
       cursor = answer.data.cursor
       failures = 0
       await this.settleAll(teamId)
+    }
+  }
+
+  /** Tells the team that this computer is there. The next time is soon, so a failure is no news. */
+  private async showPresence(ctx: TeamTransportContext, account: TeamAccount, teamId: string) {
+    const { devices = [] } = this.options.teams.snapshot().byTeamId[teamId] ?? {}
+    const device = devices.find((d) => d.isCurrentDevice && !d.revoked)
+    if (!device) return
+    try {
+      const standing = await this.options.standing(account)
+      await clientOf(ctx).sendPresence(teamId, device.deviceId, standing)
+    } catch (error) {
+      this.options.log.warn('This computer could not be shown to its team', error)
     }
   }
 

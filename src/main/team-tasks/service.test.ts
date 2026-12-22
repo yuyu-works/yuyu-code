@@ -77,6 +77,7 @@ function computer(
     // Nothing is followed in these tests.
     resolveTransport: () => new Promise(() => {}),
     changed: (change) => changes.push(change),
+    standing: async () => ({ state: 'available', capability: 'isolated' }),
     log: { info: () => {}, warn: () => {}, error: () => {} },
     now: () => world.now,
     wait: async () => {},
@@ -127,6 +128,7 @@ describe('off', () => {
       resolveTransport: refuse('resolveTransport'),
       wait: refuse('wait'),
       changed: refuse('changed'),
+      standing: refuse('standing'),
     })
     const ref = { ...project(), taskId: generateUuidV4() }
     const command = { ...ref, requestId: generateUuidV4(), revision: 1 }
@@ -150,6 +152,7 @@ describe('off', () => {
       tasks.checkDelivery({ ...ref, draft }),
       tasks.deliver({ ...command, attemptId, draft }),
       tasks.review({ ...command, deliveryId: attemptId, verdict: 'accepted' }),
+      tasks.stopElsewhere({ ...ref, attemptId }),
     ])
     for (const answer of answers) expect(answer).toEqual({ ok: false, code: 'unsupported' })
     expect(touched).toEqual([])
@@ -418,9 +421,9 @@ describe('a command and the network', () => {
     world.network = (request) => (request.endsWith('/reject') ? 'lost' : 'ok')
     expect(failed(await ann.tasks.reject(ask(next))).code).toBe('unconfirmed')
     world.network = () => 'ok'
-    world.now += 9 * 60_000
+    world.clock.wall += 9 * 60_000
     expect(done(await ann.tasks.get(input)).task.submission).not.toBeNull()
-    world.now += 60_000
+    world.clock.wall += 60_000
     expect(done(await ann.tasks.get(input)).task.submission).toBeNull()
     expect(world.tasks.get(input.taskId)!.steps).toHaveLength(2)
   })

@@ -3277,4 +3277,44 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     })
     expect(sent).toEqual([])
   })
+
+  it('says what a run loads only from lists that it has just read whole', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId, projectId, resourceId } = await teamWithContent(owner)
+    const shared = { teamId, scope: 'team', resourceId } as const
+    await owner.publishResourceVersion({ ...shared, kind: 'skill', name: 'Review', body: 'v2' })
+    // Another computer of the owner's, which does not know what is withdrawn next.
+    const earlier = earlierCopy()
+    await earlier.syncAllTeams()
+    const before = await earlier.runContent(teamId, projectId)
+    expect(before).toMatchObject({
+      policyVersion: 1,
+      table: 1,
+      latest: { activations: 1, teamWithdrawals: 1, projectWithdrawals: 0 },
+    })
+    expect(before!.resources).toMatchObject([
+      { resource: { version: 1, body: 'c' }, withdrawn: null, newerVersion: 2 },
+    ])
+
+    const withdrawn = await owner.withdrawResourceVersion({
+      ...shared,
+      resourceScope: 'team',
+      version: 1,
+      reason: 'security',
+      mode: 'security-stop',
+    })
+    expect(withdrawn.ok).toBe(true)
+    for (const path of [/\/withdrawals$/, /\/chain\/from\/\d+$/, /\/teams$/]) {
+      drop = { path, how: 'network' }
+      expect(await earlier.runContent(teamId, projectId)).toBeNull()
+    }
+    drop = null
+    const after = await earlier.runContent(teamId, projectId)
+    expect(after!.latest.teamWithdrawals).toBe(2)
+    expect(after!.resources).toMatchObject([
+      { resource: { version: 1 }, withdrawn: { mode: 'security-stop', fromScope: 'team' } },
+    ])
+    access = 'closed'
+    expect(await earlier.runContent(teamId, projectId)).toBeNull()
+  })
 })

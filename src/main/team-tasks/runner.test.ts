@@ -1,0 +1,904 @@
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  generateUuidV4,
+  type TeamTaskContent,
+  type TeamTaskFailure,
+  type TeamTaskResult,
+  type TeamTaskRun,
+  type TeamTaskRunPreview,
+} from '@shared/teams'
+import type { TeamRunContent, TeamRunResource } from '../teams/manager'
+import { TeamTaskRunner, type TeamTaskRunnerOptions } from './runner'
+import { TeamTasks } from './service'
+import { TaskWorld, type FakeTask } from './testing'
+import { FakeHost, testProvider } from './testing-host'
+
+vi.setConfig({ testTimeout: 30_000 })
+
+const SECOND = 1_000
+const repoId = generateUuidV4()
+const canonicalUrl = 'https://git.shanque.example/mobile/app'
+let folder: string
+let baseCommit: string
+
+beforeAll(() => {
+  folder = realpathSync(mkdtempSync(join(tmpdir(), 'yuyu-repo-')))
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-c', 'user.name=Ann', '-c', 'user.email=ann@example.invalid', ...args], {
+      cwd: folder,
+      encoding: 'utf8',
+    }).trim()
+  git('init', '-q', '-b', 'main')
+  writeFileSync(join(folder, 'README.md'), 'App\n')
+  git('add', 'README.md')
+  git('commit', '-q', '-m', 'Begin')
+  git('remote', 'add', 'origin', `${canonicalUrl}.git`)
+  baseCommit = git('rev-parse', 'HEAD')
+})
+afterAll(() => rmSync(folder, { recursive: true, force: true }))
+
+let world: TaskWorld
+let dirs: string[]
+let desks: Array<{ tasks: TeamTasks }>
+/** The accounts that have a run on this computer, in whichever copy of the app. */
+let turns: Set<string>
+
+beforeEach(async () => {
+  world = await TaskWorld.create('ann', 'bo')
+  dirs = []
+  desks = []
+  turns = new Set()
+})
+afterEach(async () => {
+  for (const { tasks } of desks) tasks.stop()
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true })
+})
+
+/** Somebody's desktop with a folder for the project. `dir` lets it be started again. */
+function desk(
+  name = 'ann',
+  dir = mkdtempSync(join(tmpdir(), 'yuyu-runs-')),
+  options: Partial<TeamTaskRunnerOptions> = {},
+) {
+  if (!dirs.includes(dir)) dirs.push(dir)
+  const host = new FakeHost()
+  const shown: TeamTaskRun[] = []
+  const state = {
+    online: true,
+    signedIn: true,
+    /** What the project's lists say, or null while they cannot be read. */
+    content: (): TeamRunContent | null => contentOf([]),
+    project: {
+      projectId: world.projectId,
+      name: 'Mobile',
+      repo: { repoId, canonicalUrl, hostType: 'generic', version: 1 },
+      localBinding: { projectId: world.projectId, repoId, localPath: folder },
+    } as Record<string, unknown>,
+  }
+  const ctx = () => (state.signedIn ? world.scope(name, dir).ctx : null)
+  const teams: TeamTaskRunnerOptions['teams'] = {
+    openProject: async () => {
+      const scope = world.scope(name, dir)
+      return state.online ? scope : { ...scope, ctx: null, chains: null, receiptKeys: [] }
+    },
+    runContent: async () => state.content(),
+    teamDirs: () => [dir],
+    snapshot: () => {
+      const { teamId, instanceId } = world
+      const devices = [{ deviceId: world.who(name).deviceId, isCurrentDevice: true }]
+      const detail = { summary: { name: 'Mobile team' }, projects: [state.project], devices }
+      return { teams: [{ teamId, instanceId }], byTeamId: { [teamId]: detail } } as never
+    },
+  }
+  const log = { info: () => {}, warn: () => {}, error: () => {} }
+  const shared = { resolveTransport: async () => ctx(), log, now: () => world.now }
+  const tasks = new TeamTasks({
+    ...{ ...shared, enabled: true, wait: world.clock.wait },
+    teams: {
+      ...teams,
+      act: (_team, run) => run(),
+      syncTeam: async () => ({ ok: false, code: 'network' }),
+    },
+    listAccounts: () => [world.account(name)],
+    changed: (change) => runner.taskChanged(change),
+    standing: (account) => runner.standing(account),
+  })
+  const runner: TeamTaskRunner = new TeamTaskRunner({
+    ...{ ...shared, enabled: true, tasks, teams, connect: host.connect },
+    ...{ clock: world.clock, wait: world.clock.wait, changed: (run) => shown.push(run) },
+    takeTurn: async (turn) => {
+      if (turns.has(turn)) return null
+      turns.add(turn)
+      return () => turns.delete(turn)
+    },
+    ...options,
+  })
+  const made = { name, dir, host, tasks, runner, state, shown }
+  desks.push(made)
+  return made
+}
+type Desk = ReturnType<typeof desk>
+
+function contentOf(
+  resources: TeamRunResource[],
+  withdrawn: TeamRunContent['withdrawn'] = new Map(),
+) {
+  const { policyVersion, lists } = world
+  return { policyVersion, table: lists.activations, latest: { ...lists }, resources, withdrawn }
+}
+function skill(changes: Partial<TeamRunResource> = {}): TeamRunResource {
+  const entry = { resourceId: 'skill-1', scope: 'team' as const, version: 2, digestHex: 'ab' }
+  const resource = { ...entry, kind: 'skill', name: 'Review', body: 'Look twice.' }
+  return { entry, resource: resource as never, withdrawn: null, newerVersion: null, ...changes }
+}
+
+function done<T>(result: TeamTaskResult<T>): T {
+  if (!result.ok) throw new Error(`${result.code}: ${result.message}`)
+  return result.data
+}
+function failed(result: TeamTaskResult<unknown>): TeamTaskFailure {
+  if (result.ok) throw new Error('It worked')
+  return result
+}
+
+/** A task that `name` has, ready to be run. */
+async function given(name = 'ann', changes: Partial<TeamTaskContent> = {}): Promise<FakeTask> {
+  const lead = desk('lead')
+  const content: TeamTaskContent = {
+    title: 'Fix the sign-in',
+    description: 'It fails on a second try.',
+    acceptance: 'Both tries work.',
+    repositories: [{ repoId, branch: 'main', baseCommit }],
+    permission: 'commands',
+    resourcesVersion: null,
+    relatedTaskId: null,
+    ...changes,
+  }
+  const { teamId, projectId } = world
+  const to = { teamId, projectId, assigneeId: world.who(name).accountId }
+  const made = await lead.tasks.create({ requestId: generateUuidV4(), content, ...to })
+  return world.tasks.get(done(made).task.taskId)!
+}
+const refTo = ({ id }: FakeTask) => ({
+  teamId: world.teamId,
+  projectId: world.projectId,
+  taskId: id,
+})
+const looked = async ({ runner }: Desk, task: FakeTask, input = {}) =>
+  done(await runner.preview({ ...refTo(task), ...input }))
+const starting = ({ runner }: Desk, task: FakeTask, preview: TeamTaskRunPreview) =>
+  runner.start({
+    ...{ ...refTo(task), requestId: generateUuidV4() },
+    ...{ previewId: preview.previewId, revision: preview.revision },
+  })
+/** Looks at what a run would be and starts it. */
+async function begun(ann: Desk, task: FakeTask): Promise<TeamTaskRun> {
+  const run = done(await starting(ann, task, await looked(ann, task)))
+  await world.clock.until(() => ann.host.runs.has(run.attemptId))
+  await world.clock.until(() => last(ann).phase === 'running')
+  return run
+}
+const last = ({ shown }: Desk) => shown.at(-1)!
+const attempt = (task: FakeTask) => task.attempts.at(-1)!
+const journal = ({ dir }: Desk) => {
+  try {
+    return readdirSync(join(dir, 'tasks', 'runs'))
+  } catch {
+    return []
+  }
+}
+const asks = (part: string) => world.requests.filter((r) => r.endsWith(`/${part}`)).length
+
+describe('a preview', () => {
+  it('shows what a run would be, and neither starts it nor tells the server', async () => {
+    const task = await given()
+    const ann = desk()
+    ann.state.content = () => contentOf([skill({ newerVersion: 3 })])
+    world.requests.length = 0
+    const preview = await looked(ann, task)
+    expect(preview).toMatchObject({
+      revision: 1,
+      problems: [],
+      support: { supported: true },
+      manifest: {
+        repository: { boundRepoId: repoId, baseCommit },
+        skills: [{ name: 'Review', version: '2' }],
+      },
+      repository: { baseCommit, binding: { status: 'bound', localPath: folder } },
+      resources: [{ name: 'Review', version: 2, newerVersion: 3 }],
+      models: [{ name: 'Own models', modelIds: ['coder'], unavailable: null }],
+      model: { providerId: 'own-models', modelId: 'coder' },
+      permission: { requested: 'commands', chosen: 'commands', effective: 'commands' },
+    })
+    expect(world.requests.filter((r) => !r.startsWith('GET '))).toEqual([])
+    expect([ann.host.did('startRun'), turns.size, journal(ann)]).toEqual([[], 0, []])
+  })
+
+  it('names what keeps the task from running here', async () => {
+    const task = await given()
+    const other = await given('bo')
+    const ann = desk()
+    const problems = async (of = task, input = {}) => (await looked(ann, of, input)).problems
+    const { project } = ann.state
+
+    expect(await problems(other)).toEqual(['not_startable'])
+    ann.host.platform = 'darwin'
+    expect(await problems()).toEqual(['manual_only'])
+    ann.host.platform = 'linux'
+    expect(await problems(await given('ann', { repositories: [] }))).toEqual(['repository_count'])
+    const elsewhere = [{ repoId: generateUuidV4(), branch: 'main', baseCommit }]
+    const fork = await given('ann', { repositories: elsewhere })
+    expect(await problems(fork)).toEqual(['repository_mismatch'])
+    const later = [{ repoId, branch: 'main', baseCommit: 'c'.repeat(40) }]
+    const ahead = await given('ann', { repositories: later })
+    expect(await problems(ahead)).toEqual(['base_commit_missing'])
+    ann.state.project = { ...project, localBinding: null }
+    expect(await problems()).toEqual(['repository_unbound'])
+    const foreign = { repoId, canonicalUrl: 'https://git.shanque.example/other/app', version: 1 }
+    ann.state.project = { ...project, repo: foreign }
+    expect(await problems()).toEqual(['repository_mismatch'])
+    ann.state.project = project
+
+    ann.state.content = () => null
+    expect(await problems()).toEqual(['resources_unverified'])
+    ann.state.content = () => contentOf([skill({ resource: null })])
+    expect(await problems()).toEqual(['resources_unverified'])
+    const block = { reason: 'old', mode: 'block-new', fromScope: 'team' } as const
+    ann.state.content = () => contentOf([skill({ withdrawn: block as never })])
+    expect(await problems()).toEqual(['resource_withdrawn'])
+    ann.state.content = () => contentOf([])
+
+    ann.host.providers = []
+    expect(await problems()).toEqual(['model_missing'])
+    ann.host.providers = [testProvider({ key: { set: false, last4: null } })]
+    expect(await problems()).toEqual(['model_missing'])
+    const abroad = { chat: 'https://models.example.org/v1' }
+    ann.host.providers = [testProvider({ endpoints: abroad })]
+    expect(await problems()).toEqual(['model_not_allowed'])
+    ann.host.providers = [testProvider()]
+    const unknown = { model: { providerId: 'own-models', modelId: 'gone' } }
+    expect(await problems(task, unknown)).toEqual(['model_missing'])
+
+    await world.setRole('bo', 'lead')
+    const byBo = done(
+      await desk('bo').tasks.assign({
+        ...{ ...refTo(task), requestId: generateUuidV4(), revision: task.revision },
+        assigneeId: world.who('ann').accountId,
+      }),
+    )
+    expect(byBo.task.status).toBe('assigned')
+    await world.leaveProject('bo')
+    expect(await problems()).toEqual(['needs_reconfirm'])
+  })
+
+  it('takes less than the task allows, never more', async () => {
+    const task = await given('ann', { permission: 'write' })
+    const ann = desk()
+    const { permission } = await looked(ann, task, { permission: 'read' })
+    expect(permission).toEqual({ requested: 'write', chosen: 'read', effective: 'read' })
+    const more = await ann.runner.preview({ ...refTo(task), permission: 'commands' })
+    expect(failed(more).code).toBe('invalid_input')
+  })
+})
+
+describe('a start', () => {
+  it('begins what was shown, once the server has given the task to this computer', async () => {
+    const task = await given()
+    const ann = desk()
+    ann.state.content = () => contentOf([skill()])
+    const preview = await looked(ann, task)
+    const order: string[] = []
+    world.before = async (request) => {
+      if (request.endsWith('/attempts')) order.push(`asked, ${journal(ann).length} noted`)
+    }
+    ann.host.before = async (method) => {
+      if (method === 'teamIsolation.startRun') order.push(`begun, task ${task.status}`)
+    }
+    const run = done(await starting(ann, task, preview))
+    expect(run).toMatchObject({ attemptNo: 1, phase: 'starting', runId: null, endedAt: null })
+    await world.clock.until(() => last(ann).phase === 'running')
+    expect(order).toEqual(['asked, 1 noted', 'begun, task running'])
+    expect(last(ann)).toMatchObject({ runId: run.attemptId, lease: { state: 'active' } })
+    expect(attempt(task)).toMatchObject({ id: run.attemptId, status: 'running' })
+
+    const [params] = ann.host.did('startRun') as [Record<string, unknown>]
+    expect(params).toMatchObject({
+      ...{ runId: run.attemptId, endWhenDone: true, userChoice: 'commands' },
+      ...{ sourceRepoPath: folder, baseCommit, boundRepoId: repoId },
+      scope: { teamId: world.teamId, taskId: task.id, attempt: 1 },
+      skills: [{ id: 'skill-1', content: 'Look twice.' }],
+      modelDestination: {
+        localProviderId: 'own-models',
+        credentialSource: 'member_local_intranet_api',
+      },
+    })
+    expect(JSON.stringify(params)).not.toContain('localApiKey')
+    expect(ann.host.run.manifest).toEqual(preview.manifest)
+  })
+
+  it('begins nothing that differs from what was shown', async () => {
+    const task = await given()
+    const other = await given()
+    const ann = desk()
+    const refused = async (preview: TeamTaskRunPreview, of = task) =>
+      failed(await starting(ann, of, preview))
+
+    let preview = await looked(ann, task)
+    expect(await refused(preview, other)).toMatchObject({ code: 'preview_outdated' })
+    expect(await refused({ ...preview, revision: 2 })).toMatchObject({ code: 'preview_outdated' })
+    expect(await refused({ ...preview, previewId: generateUuidV4() })).toMatchObject({
+      code: 'preview_outdated',
+    })
+    ann.state.content = () => contentOf([skill()])
+    expect(await refused(preview)).toMatchObject({ code: 'preview_outdated' })
+    preview = await looked(ann, task)
+    ann.host.providers = [
+      testProvider({ endpoints: { chat: 'https://models.shanque.example/v2' } }),
+    ]
+    expect(await refused(preview)).toMatchObject({ code: 'preview_outdated' })
+    ann.host.providers = [testProvider()]
+    ann.host.platform = 'win32'
+    expect(await refused(preview)).toMatchObject({
+      code: 'run_blocked',
+      problems: ['manual_only'],
+    })
+    ann.host.platform = 'linux'
+    world.clock.wall += 11 * 60 * SECOND
+    expect(await refused(preview)).toMatchObject({ code: 'preview_outdated' })
+
+    preview = await looked(ann, task)
+    const reviewerId = world.who('bo').accountId
+    const assigneeId = world.who('ann').accountId
+    const command = { ...refTo(task), requestId: generateUuidV4(), revision: 1 }
+    done(await desk('lead').tasks.assign({ ...command, assigneeId, reviewerId }))
+    expect(await refused(preview)).toMatchObject({
+      code: 'task_changed',
+      current: { status: 'assigned', revision: 2 },
+    })
+    expect([asks('attempts'), ann.host.did('startRun'), turns.size]).toEqual([0, [], 0])
+  })
+
+  it('happens once for a double click', async () => {
+    const task = await given()
+    const ann = desk()
+    const { previewId, revision } = await looked(ann, task)
+    const input = { ...refTo(task), requestId: generateUuidV4(), previewId, revision }
+    const [one, two] = await Promise.all([ann.runner.start(input), ann.runner.start(input)])
+    expect(done(one).attemptId).toBe(done(two).attemptId)
+    expect(task.attempts).toHaveLength(1)
+    const another = { ...input, previewId: generateUuidV4() }
+    expect(failed(await ann.runner.start(another)).code).toBe('invalid_input')
+  })
+
+  it('waits while another task runs here, in this copy of the app or another', async () => {
+    const [first, second] = [await given(), await given()]
+    const ann = desk()
+    const both = [await looked(ann, first), await looked(ann, second)] as const
+    const answers = await Promise.all([
+      starting(ann, first, both[0]),
+      starting(ann, second, both[1]),
+    ])
+    expect(answers.filter((a) => a.ok)).toHaveLength(1)
+    expect(failed(answers.find((a) => !a.ok)!).code).toBe('computer_busy')
+    const waiting = first.status === 'assigned' ? first : second
+    expect((await looked(ann, waiting)).problems).toEqual(['computer_busy'])
+    const copy = desk()
+    const elsewhere = await looked(copy, waiting)
+    expect(failed(await starting(copy, waiting, elsewhere)).code).toBe('computer_busy')
+    expect(asks('attempts')).toBe(1)
+  })
+
+  it('says why the server does not give the task to this computer', async () => {
+    const task = await given()
+    const ann = desk()
+    const preview = await looked(ann, task)
+    let meanwhile = async () => {
+      world.lists.activations = 4
+    }
+    world.before = (request) => (request.endsWith('/attempts') ? meanwhile() : Promise.resolve())
+    expect(failed(await starting(ann, task, preview)).code).toBe('preview_outdated')
+    world.lists.activations = 0
+    meanwhile = async () => {
+      task.status = 'canceled'
+      task.revision++
+    }
+    expect(failed(await starting(ann, task, preview))).toMatchObject({
+      code: 'task_changed',
+      current: { status: 'canceled', revision: 2 },
+    })
+    expect([ann.host.did('startRun'), turns.size, journal(ann)]).toEqual([[], 0, []])
+  })
+
+  it('asks again for what got no answer, and counts the lease from the first time', async () => {
+    const task = await given()
+    const ann = desk()
+    const preview = await looked(ann, task)
+    const fates = ['answer lost', 'lost', 'ok'] as const
+    let tries = 0
+    world.network = (request) => (request.endsWith('/attempts') ? fates[tries++]! : 'ok')
+    const at = world.now
+    const run = done(await world.clock.during(starting(ann, task, preview)))
+    expect([tries, task.attempts.length]).toEqual([3, 1])
+    expect(run.lease.stopsAt).toBe(at + 80 * SECOND)
+  })
+
+  it('gives back a task that it may have got without an answer', async () => {
+    const task = await given()
+    const ann = desk()
+    const preview = await looked(ann, task)
+    world.network = (request) => (request.endsWith('/attempts') ? 'answer lost' : 'ok')
+    const answer = await world.clock.during(starting(ann, task, preview))
+    expect(failed(answer).code).toBe('unconfirmed')
+    await world.clock.until(() => turns.size === 0)
+    expect(attempt(task)).toMatchObject({ status: 'stopped', stopReason: 'user_stop' })
+    expect([task.status, ann.host.did('startRun'), journal(ann)]).toEqual(['assigned', [], []])
+    expect(done(await ann.runner.runs())).toEqual([])
+    world.network = () => 'ok'
+    await begun(ann, task)
+  })
+
+  it('waits for a request that may still arrive before it lets go of the computer', async () => {
+    const task = await given()
+    const ann = desk()
+    const preview = await looked(ann, task)
+    world.network = (request) => (request.endsWith('/attempts') ? 'lost' : 'ok')
+    const at = world.now
+    const answer = await world.clock.during(starting(ann, task, preview))
+    expect(failed(answer).code).toBe('unconfirmed')
+    expect((await looked(ann, task)).problems).toEqual(['computer_busy'])
+    await world.clock.until(() => turns.size === 0)
+    expect(world.now - at).toBeGreaterThan(60 * SECOND)
+    expect([task.attempts.length, journal(ann)]).toEqual([0, []])
+  })
+})
+
+describe('a run that goes on', () => {
+  it('keeps its lease for as long as it takes', async () => {
+    const task = await given()
+    const ann = desk()
+    await begun(ann, task)
+    await world.clock.pass(300 * SECOND)
+    expect(asks('lease')).toBeGreaterThanOrEqual(13)
+    expect(attempt(task).leaseExpiresAt - world.now).toBeGreaterThan(60 * SECOND)
+    expect(ann.host.holds).toEqual([])
+    expect(last(ann).phase).toBe('running')
+  })
+
+  it('waits from the first lease that is not renewed, and goes on with the next', async () => {
+    const task = await given()
+    const ann = desk()
+    await begun(ann, task)
+    world.network = () => 'lost'
+    await world.clock.pass(23 * SECOND)
+    expect(ann.host.holds).toEqual(['all'])
+    expect(last(ann)).toMatchObject({ phase: 'holding', lease: { state: 'retrying' } })
+    world.network = () => 'ok'
+    await world.clock.pass(7 * SECOND)
+    expect(ann.host.holds).toEqual(['all', 'none'])
+    expect(last(ann)).toMatchObject({ phase: 'running', lease: { state: 'active' } })
+  })
+
+  it('ends before its lease does when the server stays away', async () => {
+    const task = await given()
+    const ann = desk()
+    const { startedAt } = await begun(ann, task)
+    world.network = () => 'lost'
+    await world.clock.pass(79 * SECOND)
+    expect(ann.host.did('revoke')).toEqual([])
+    await world.clock.pass(2 * SECOND)
+    expect(ann.host.did('revoke')).toHaveLength(1)
+    expect(world.now).toBeLessThan(startedAt + 90 * SECOND)
+    await world.clock.until(() => turns.size === 0)
+    expect(last(ann)).toMatchObject({ phase: 'stopped', stopReason: 'lease_expired' })
+    await world.clock.pass(60 * SECOND)
+    world.network = () => 'ok'
+    await world.clock.pass(60 * SECOND)
+    // The lease is over, so the server has to go by its own clock.
+    expect(done(await ann.runner.runs())).toMatchObject([{ stopConfirmed: false }])
+    expect(attempt(task).status).toBe('running')
+  })
+
+  it('tells the server of a stop as soon as it is there again', async () => {
+    const task = await given()
+    const ann = desk()
+    const { attemptId } = await begun(ann, task)
+    world.network = () => 'lost'
+    done(await ann.runner.stop({ ...refTo(task), attemptId }))
+    expect(last(ann)).toMatchObject({ phase: 'stopped', stopReason: 'user_stop' })
+    await world.clock.pass(20 * SECOND)
+    expect(last(ann).stopConfirmed).toBe(false)
+    world.network = () => 'ok'
+    await world.clock.until(() => last(ann).stopConfirmed)
+    expect([task.status, attempt(task).status]).toEqual(['assigned', 'stopped'])
+  })
+
+  it.each([
+    ['lead_cancel', 'canceled'],
+    ['reassigned', 'assigned'],
+  ] as const)('ends when the server says so: %s', async (reason, next) => {
+    const task = await given()
+    const ann = desk()
+    await begun(ann, task)
+    const lead = desk('lead')
+    const { revision } = done(await lead.tasks.get(refTo(task))).task
+    const command = { ...refTo(task), requestId: generateUuidV4(), revision }
+    const bo = world.who('bo').accountId
+    done(
+      reason === 'reassigned'
+        ? await lead.tasks.assign({ ...command, assigneeId: bo })
+        : await lead.tasks.cancel(command),
+    )
+    expect(task.status).toBe('stopping')
+    ann.host.dirtyFiles = ['README.md']
+    await world.clock.pass(23 * SECOND)
+    await world.clock.until(() => last(ann).stopConfirmed)
+    expect(last(ann)).toMatchObject({ phase: 'stopped', stopReason: reason })
+    expect(ann.host.run).toMatchObject({ status: 'revoked', processesGone: true })
+    expect(attempt(task)).toMatchObject({ status: 'stopped', hasUncommittedChanges: true })
+    expect([task.status, turns.size]).toEqual([next, 0])
+  })
+
+  it.each([
+    ['member_revoked', () => world.leaveProject('ann')],
+    ['device_revoked', () => world.revokeDevice('ann')],
+  ] as const)('ends when its member may not run it any more: %s', async (reason, take) => {
+    const task = await given()
+    const ann = desk()
+    await begun(ann, task)
+    await take()
+    await world.clock.pass(23 * SECOND)
+    await world.clock.until(() => turns.size === 0)
+    expect(ann.host.did('revoke')).toHaveLength(1)
+    expect(last(ann)).toMatchObject({ phase: 'stopped', stopReason: reason })
+  })
+
+  it('ends when the member has signed out', async () => {
+    const task = await given()
+    const ann = desk()
+    await begun(ann, task)
+    ann.state.signedIn = false
+    // The last sign-in is tried, and the server knows that it was given up.
+    const { ctx } = world.scope('ann', ann.dir)
+    expect(ctx!.bearer).toBe('token-ann')
+    world.signOut('ann')
+    await world.clock.pass(23 * SECOND)
+    await world.clock.until(() => turns.size === 0)
+    expect(last(ann)).toMatchObject({ phase: 'stopped', stopReason: 'reauth_expired' })
+  })
+
+  it('never calls a run stopped of which something is left', async () => {
+    const task = await given()
+    const ann = desk()
+    const { attemptId } = await begun(ann, task)
+    ann.host.dies = false
+    const answer = await ann.runner.stop({ ...refTo(task), attemptId })
+    expect(failed(answer).code).toBe('service')
+    await world.clock.pass(120 * SECOND)
+    expect([asks('stop'), asks('stop-ack')]).toEqual([0, 0])
+    expect(last(ann)).toMatchObject({ phase: 'stopped', stopConfirmed: false })
+    expect((await looked(ann, await given())).problems).toContain('computer_busy')
+  })
+
+  it('does not know what became of a run whose host is gone', async () => {
+    const task = await given()
+    const ann = desk()
+    await begun(ann, task)
+    ann.host.crash()
+    await world.clock.until(() => last(ann).phase === 'stopped')
+    await world.clock.pass(120 * SECOND)
+    expect(last(ann)).toMatchObject({ stopReason: 'adapter_error', stopConfirmed: false })
+    expect([asks('stop'), asks('stop-ack'), turns.size]).toEqual([0, 0, 1])
+  })
+
+  it('may be stopped before it has begun, and then never begins', async () => {
+    const task = await given()
+    const ann = desk()
+    const preview = await looked(ann, task)
+    const open = Promise.withResolvers<void>()
+    ann.host.before = (method) =>
+      method === 'teamIsolation.startRun' ? open.promise : Promise.resolve()
+    const { attemptId } = done(await starting(ann, task, preview))
+    await world.clock.until(() => ann.host.did('startRun').length === 1)
+    done(await ann.runner.stop({ ...refTo(task), attemptId }))
+    open.resolve()
+    await world.clock.until(() => last(ann).stopConfirmed)
+    expect([ann.host.runs.size, task.status, turns.size]).toEqual([0, 'assigned', 0])
+  })
+
+  it('ends with the app', async () => {
+    const task = await given()
+    const ann = desk()
+    await begun(ann, task)
+    await ann.runner.quit()
+    expect(ann.host.run.processesGone).toBe(true)
+    expect([task.status, attempt(task).status]).toEqual(['assigned', 'stopped'])
+    expect(failed(await starting(ann, task, await looked(ann, task))).code).toBe('computer_busy')
+    expect(asks('attempts')).toBe(1)
+  })
+
+  it('does not keep the app from ending while the server stays away', async () => {
+    const ann = desk()
+    await begun(ann, await given())
+    world.network = () => 'lost'
+    const at = world.now
+    await world.clock.during(ann.runner.quit())
+    expect(ann.host.run.processesGone).toBe(true)
+    expect(world.now - at).toBeLessThanOrEqual(3 * SECOND)
+  })
+})
+
+describe('what a run asks of its member', () => {
+  it('is shown to the others as waiting, and answered here', async () => {
+    const task = await given()
+    const ann = desk()
+    const { attemptId: runId } = await begun(ann, task)
+    ann.host.want('tool-1')
+    await world.clock.until(() => task.status === 'awaiting_approval')
+    expect(last(ann)).toMatchObject({
+      phase: 'awaiting_confirmation',
+      run: { pendingConfirmations: [{ requestId: 'tool-1' }] },
+    })
+    const answer = { runId, confirmationId: 'tool-1', decision: 'allow_once' as const }
+    done(await ann.runner.answerConfirmation(answer))
+    await world.clock.until(() => task.status === 'running')
+    expect(last(ann).phase).toBe('running')
+    expect(failed(await ann.runner.answerConfirmation(answer)).code).toBe('not_found')
+  })
+
+  it('cannot be allowed while nobody knows whether the run may go on', async () => {
+    const task = await given()
+    const ann = desk()
+    const { attemptId: runId } = await begun(ann, task)
+    ann.host.want('tool-1')
+    await world.clock.until(() => task.status === 'awaiting_approval')
+    world.network = () => 'lost'
+    await world.clock.pass(23 * SECOND)
+    const answer = { runId, confirmationId: 'tool-1' }
+    const allowed = await ann.runner.answerConfirmation({ ...answer, decision: 'allow_once' })
+    expect(failed(allowed).code).toBe('offline')
+    done(await ann.runner.answerConfirmation({ ...answer, decision: 'reject_once' }))
+    world.network = () => 'ok'
+    await world.clock.pass(30 * SECOND)
+    expect(task.status).toBe('running')
+  })
+
+  it('cannot be allowed until the member has signed in again, and ends with the time for it', async () => {
+    const task = await given()
+    const ann = desk()
+    const { attemptId: runId } = await begun(ann, task)
+    ann.host.want('tool-1')
+    await world.clock.until(() => task.status === 'awaiting_approval')
+    world.graceEndsAt = world.now + 200 * SECOND
+    await world.clock.pass(23 * SECOND)
+    expect(last(ann).lease).toMatchObject({
+      state: 'wrapping_up',
+      graceEndsAt: world.graceEndsAt,
+    })
+    const answer = { runId, confirmationId: 'tool-1', decision: 'allow_once' as const }
+    expect(failed(await ann.runner.answerConfirmation(answer)).code).toBe('reauth_required')
+    expect(ann.host.holds).toEqual(['confirmations'])
+    await world.clock.pass(150 * SECOND)
+    expect(ann.host.did('revoke')).toEqual([])
+    await world.clock.pass(20 * SECOND)
+    expect(ann.host.did('revoke')).toHaveLength(1)
+  })
+})
+
+describe('something that was withdrawn', () => {
+  const withdraw = (mode: 'block-new' | 'security-stop') => {
+    const info = { reason: 'security', mode, fromScope: 'team' } as never
+    return () => contentOf([skill()], new Map([['team:skill-1:2', info]]))
+  }
+
+  it('ends a run that loads it, as soon as the lists are read', async () => {
+    const task = await given()
+    const ann = desk()
+    ann.state.content = () => contentOf([skill()])
+    await begun(ann, task)
+    ann.state.content = () => null
+    world.lists.teamWithdrawals = 1
+    await world.clock.pass(23 * SECOND)
+    expect([ann.host.holds, last(ann).phase]).toEqual([['all'], 'holding'])
+    await world.clock.pass(40 * SECOND)
+    expect(ann.host.holds).toEqual(['all'])
+    expect(last(ann).phase).toBe('holding')
+    ann.state.content = withdraw('security-stop')
+    await world.clock.pass(6 * SECOND)
+    await world.clock.until(() => last(ann).stopConfirmed)
+    expect(last(ann)).toMatchObject({ phase: 'stopped', stopReason: 'security_withdrawal' })
+    expect(ann.host.holds).toEqual(['all'])
+  })
+
+  it('lets a run go on that may still use it, or does not', async () => {
+    const task = await given()
+    const ann = desk()
+    ann.state.content = () => contentOf([skill()])
+    await begun(ann, task)
+    ann.state.content = withdraw('block-new')
+    world.lists.teamWithdrawals = 1
+    await world.clock.pass(30 * SECOND)
+    expect(ann.host.holds).toEqual(['all', 'none'])
+    expect(last(ann).phase).toBe('running')
+    await world.clock.pass(30 * SECOND)
+    expect(ann.host.holds).toEqual(['all', 'none'])
+  })
+})
+
+describe('after a run', () => {
+  it('has its result sent by the member, and its worktree removed', async () => {
+    const task = await given()
+    const ann = desk()
+    const { attemptId } = await begun(ann, task)
+    const early = await ann.runner.removeWorktree({ runId: attemptId })
+    expect(failed(early).code).toBe('not_allowed')
+    ann.host.end('completed')
+    await world.clock.until(() => last(ann).stopConfirmed)
+    expect([last(ann).phase, task.status, turns.size]).toEqual(['finished', 'pending_publish', 0])
+    const { revision } = done(await ann.tasks.get(refTo(task))).task
+    const command = { ...refTo(task), requestId: generateUuidV4(), revision }
+    done(await ann.tasks.deliver({ ...command, attemptId, draft: { summary: 'Both work' } }))
+    expect(task.status).toBe('pending_review')
+
+    ann.host.dirtyFiles = ['README.md']
+    const inspected = done(await ann.runner.inspectWorktree({ runId: attemptId }))
+    expect(inspected).toMatchObject({ baseCommit, dirtyFiles: ['README.md'] })
+    done(await ann.runner.removeWorktree({ runId: attemptId }))
+    expect([done(await ann.runner.runs()), journal(ann)]).toEqual([[], []])
+    await begun(ann, await given())
+  })
+
+  it('says that it failed', async () => {
+    const task = await given()
+    const ann = desk()
+    await begun(ann, task)
+    ann.host.end('failed')
+    await world.clock.until(() => last(ann).stopConfirmed)
+    expect([last(ann).phase, task.status]).toEqual(['failed', 'failed'])
+  })
+
+  it('sends the same report until it is answered', async () => {
+    const task = await given()
+    const ann = desk()
+    await begun(ann, task)
+    let tries = 0
+    world.network = (request) => {
+      if (!request.endsWith('/status')) return 'ok'
+      return ++tries < 3 ? 'answer lost' : 'ok'
+    }
+    ann.host.end('completed')
+    await world.clock.until(() => last(ann).stopConfirmed)
+    expect([tries, attempt(task).reportSeq, task.status]).toEqual([3, 1, 'pending_publish'])
+  })
+
+  it('is stopped for the server when somebody stopped it just before it was done', async () => {
+    const task = await given()
+    const ann = desk()
+    await begun(ann, task)
+    world.askToStop(task, 'lead_cancel', 'canceled')
+    ann.host.end('completed')
+    await world.clock.until(() => last(ann).stopConfirmed)
+    expect(last(ann)).toMatchObject({ phase: 'stopped', stopReason: 'lead_cancel' })
+    expect(task.status).toBe('canceled')
+  })
+})
+
+describe('after the app was gone', () => {
+  it('shows a run that nobody saw end, and does not say that it stopped', async () => {
+    const task = await given()
+    const before = desk()
+    const { attemptId } = await begun(before, task)
+    turns.clear()
+    const after = desk('ann', before.dir)
+    world.requests.length = 0
+    expect(done(await after.runner.runs())).toMatchObject([
+      {
+        ...{ attemptId, runId: attemptId, phase: 'stopped', stopReason: 'adapter_error' },
+        ...{ stopConfirmed: false, run: null, lease: { state: 'ended' } },
+      },
+    ])
+    expect(world.requests).toEqual([])
+    expect(done(await desk('ann', before.dir).runner.runs())).toMatchObject([
+      { attemptId, endedAt: world.now },
+    ])
+  })
+
+  it('gives back what it had asked for and never began', async () => {
+    const task = await given()
+    const before = desk()
+    const preview = await looked(before, task)
+    world.network = (request) => (/\/(attempts|stop)$/.test(request) ? 'answer lost' : 'ok')
+    // The app goes while it still waits for an answer.
+    void starting(before, task, preview)
+    await world.clock.until(() => task.status === 'running')
+    void before.runner.quit()
+    await world.clock.pass(5 * SECOND)
+    expect(journal(before)).toHaveLength(1)
+    world.network = () => 'ok'
+    const after = desk('ann', before.dir)
+    expect(done(await after.runner.runs())).toEqual([])
+    await world.clock.until(() => !journal(after).length)
+    expect([task.status, attempt(task).status]).toEqual(['assigned', 'stopped'])
+    expect(before.host.did('startRun')).toEqual([])
+  })
+})
+
+describe('the others', () => {
+  it('stop a run on another computer of the same member through the server', async () => {
+    const task = await given()
+    const ann = desk()
+    const { attemptId } = await begun(ann, task)
+    const laptop = desk()
+    done(await laptop.runner.stop({ ...refTo(task), attemptId }))
+    expect(task.status).toBe('stopping')
+    await world.clock.pass(23 * SECOND)
+    await world.clock.until(() => last(ann).stopConfirmed)
+    expect(last(ann)).toMatchObject({ phase: 'stopped', stopReason: 'user_stop' })
+  })
+
+  it('see whether this computer can run a task, and hears of a change sooner', async () => {
+    const task = await given()
+    const ann = desk()
+    let next = Promise.withResolvers<{ cursor: number; changes: object[] }>()
+    world.poll = () => next.promise
+    done(await ann.tasks.list({ teamId: world.teamId, projectId: world.projectId }))
+    const { deviceId } = world.who('ann')
+    await world.clock.until(() => world.standing.has(deviceId))
+    expect(world.standing.get(deviceId)).toEqual({ state: 'available', capability: 'isolated' })
+    await begun(ann, task)
+    await world.clock.pass(3 * SECOND)
+    world.askToStop(task, 'lead_cancel', 'canceled')
+    const told = next
+    next = Promise.withResolvers()
+    told.resolve({ cursor: 1, changes: [{ projectId: world.projectId, taskId: task.id }] })
+    await vi.waitFor(async () => {
+      await world.clock.pass(SECOND)
+      expect(ann.host.did('revoke')).toHaveLength(1)
+    })
+    expect(world.now - last(ann).startedAt).toBeLessThan(18 * SECOND)
+  })
+})
+
+describe('off', () => {
+  it('asks neither the server nor the agent host for anything', async () => {
+    const touched: string[] = []
+    const refuse = (name: string) => () => {
+      touched.push(name)
+      throw new Error(name)
+    }
+    const { runner } = desk('ann', undefined, {
+      enabled: false,
+      tasks: { fresh: refuse('fresh'), stopElsewhere: refuse('stopElsewhere') },
+      teams: {
+        openProject: refuse('openProject'),
+        runContent: refuse('runContent'),
+        snapshot: refuse('snapshot'),
+        teamDirs: refuse('teamDirs'),
+      },
+      resolveTransport: refuse('resolveTransport'),
+      connect: refuse('connect'),
+      changed: refuse('changed'),
+      wait: refuse('wait'),
+      takeTurn: refuse('takeTurn'),
+    })
+    const ref = { teamId: world.teamId, projectId: world.projectId, taskId: generateUuidV4() }
+    const id = generateUuidV4()
+    const answers = await Promise.all([
+      runner.preview(ref),
+      runner.start({ ...ref, requestId: id, revision: 1, previewId: id }),
+      runner.runs(),
+      runner.answerConfirmation({ runId: id, confirmationId: id, decision: 'allow_once' }),
+      runner.stop({ ...ref, attemptId: id }),
+      runner.inspectWorktree({ runId: id }),
+      runner.removeWorktree({ runId: id }),
+    ])
+    for (const answer of answers) expect(answer).toEqual({ ok: false, code: 'unsupported' })
+    runner.taskChanged({ ...ref, taskIds: null })
+    runner.resumed()
+    await runner.quit()
+    expect([touched, world.requests]).toEqual([[], []])
+  })
+})

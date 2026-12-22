@@ -262,6 +262,31 @@ export interface TeamProjectScope {
   teamDir: string
 }
 
+/** One of the shared texts a run of a project loads. */
+export interface TeamRunResource {
+  entry: ActivationTableEntry
+  /** Null when this computer could not read it. */
+  resource: DecryptedResourceVersion | null
+  withdrawn: TeamResourceWithdrawalInfo | null
+  newerVersion: number | null
+}
+/** The newest versions of the lists that say what a run loads. 0 without any. */
+export interface TeamListVersions {
+  activations: number
+  teamWithdrawals: number
+  projectWithdrawals: number
+}
+/** What a run of a project loads, as its signed lists stand now. */
+export interface TeamRunContent {
+  policyVersion: number
+  /** The version of the activation table in force, which a rollback may have made an older one. */
+  table: number
+  latest: TeamListVersions
+  resources: TeamRunResource[]
+  /** All that was withdrawn, by `resourceKey`. */
+  withdrawn: ReadonlyMap<string, TeamResourceWithdrawalInfo>
+}
+
 export interface TeamManagerOptions {
   userDataPath: string
   cipher: IdentityCipher
@@ -570,7 +595,7 @@ async function openEnvelopes(
   return damaged
 }
 
-const resourceKey = (r: { scope: TeamResourceScope; resourceId: string; version: number }) =>
+export const resourceKey = (r: { scope: TeamResourceScope; resourceId: string; version: number }) =>
   `${r.scope}:${r.resourceId}:${r.version}`
 
 /** A published record and its versions in force, with a name for exactly these. */
@@ -867,6 +892,16 @@ export class TeamManager {
     draft.seed.fill(0)
     this.recoveryDrafts.delete(draftToken)
     return { ok: true, seed: seedCopy }
+  }
+
+  /** Where this computer keeps what it has of each team it knows. */
+  teamDirs(): string[] {
+    const { userDataPath } = this.options
+    return [...this.details.keys()].flatMap((teamId) => {
+      const account = this.accountOf(teamId)
+      if (!account) return []
+      return [teamDirPath(userDataPath, account.storageKey, account.accountId, teamId)]
+    })
   }
 
   /** The account a team belongs to, for what needs only the files here. */
@@ -6361,6 +6396,74 @@ export class TeamManager {
     // Renewed keys come with a new epoch, so what was read of an older one says nothing.
     else if (shown?.rekeyPending && shown.keyEpoch === epoch) scope.access = 'rekey_pending'
     return scope
+  }
+
+  /**
+   * Reads what a run of a project loads. Null when any part of it is not known to be the newest:
+   * without a list just checked nobody can say that nothing in it was withdrawn.
+   */
+  runContent(teamId: string, projectId: string): Promise<TeamRunContent | null> {
+    return this.exclusive(teamId, async () => {
+      const account = this.accountOf(teamId)
+      const open = await this.resolveTeamContext(teamId)
+      if (!account || open?.ctx.accountId !== account.accountId) return null
+      const { ctx, http } = open
+      const listed = await http.listTeams()
+      if (!listed.ok) return null
+      const { teams } = listed.data
+      const policyVersion = teams.find((team) => team.id === teamId)?.policyVersion
+      if (!policyVersion) return null
+      const synced = await this.syncTeam(account.instanceId, teamId, teams)
+      if (!synced.ok) return null
+      const { secrets, localState } = await this.readLocal(account, teamId)
+      const lists = secrets?.offlineCache
+      const read = await this.pullProject(ctx, http, teamId, projectId, localState)
+      if (!lists || !read.team || !read.project || isLocked(localState, projectId)) return null
+      const team = { state: read.team.state }
+      const project = { state: read.project.state, versions: read.project.effective?.versions }
+      const active = entriesInForce(lists.activations[projectId], project, 4, projectId)
+      const byTeam = entriesInForce(lists.withdrawals.team, team, 5, teamId)
+      const byProject = entriesInForce(lists.withdrawals[projectId], project, 5, projectId)
+      if (!active || !byTeam || !byProject) return null
+
+      const withdrawn = new Map<string, TeamResourceWithdrawalInfo>()
+      for (const [entries, fromScope] of [
+        [byTeam, 'team'],
+        [byProject, 'project'],
+      ] as const) {
+        for (const { reason, mode, ...version } of entries) {
+          const key = resourceKey(version)
+          if (withdrawn.has(key) && mode !== 'security-stop') continue
+          withdrawn.set(key, { reason, mode, fromScope })
+        }
+      }
+      const table = publishedAt(project, 4, projectId)
+      return {
+        policyVersion,
+        table: Math.max(0, ...(table?.inForce ?? [])),
+        latest: {
+          activations: table?.latest.version ?? 0,
+          teamWithdrawals: publishedAt(team, 5, teamId)?.latest.version ?? 0,
+          projectWithdrawals: publishedAt(project, 5, projectId)?.latest.version ?? 0,
+        },
+        withdrawn,
+        resources: active.map((entry) => {
+          const versions = synced.data.resources.filter(
+            (r) => r.scope === entry.scope && r.resourceId === entry.resourceId,
+          )
+          const newest = Math.max(0, ...versions.map((r) => r.version))
+          return {
+            entry,
+            resource:
+              versions.find(
+                (r) => r.version === entry.version && r.digestHex === entry.digestHex,
+              ) ?? null,
+            withdrawn: withdrawn.get(resourceKey(entry)) ?? null,
+            newerVersion: newest > entry.version ? newest : null,
+          }
+        }),
+      }
+    })
   }
 
   /** The chains as saved. One that no longer checks out is left to the next sync to report. */

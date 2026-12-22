@@ -11,6 +11,7 @@ import {
   type TeamTaskCommand,
   type TeamTaskLock,
   type TeamTaskRef,
+  type TeamTaskRun,
 } from '@shared/teams'
 import { writeFileAtomic } from '../json-file'
 import { readTeamFile, teamTasksPath } from '../teams/storage'
@@ -71,6 +72,16 @@ export interface StoredSubmission extends TeamTaskRef {
   step: { seq: number; hash: string }
   since: number
   lastSentAt: number
+}
+
+/** A run of this computer, from before the server is asked for it until its worktree is gone. */
+export interface StoredRun extends Omit<TeamTaskRun, 'runId' | 'lease' | 'run'> {
+  version: 1
+  /**
+   * Whether the executor was ever asked to start it. It is written first, so that without it
+   * nothing of the run can be left, whatever happened to the app.
+   */
+  launched: boolean
 }
 
 const FILE_MODE = 0o600
@@ -189,16 +200,25 @@ export class TaskStore {
     await this.write(join(this.dir, uuidSegment(projectId), 'list.json'), list)
   }
 
-  async readSubmissions(): Promise<StoredSubmission[]> {
-    const out: StoredSubmission[] = []
-    for (const id of await this.ids('outbox')) {
-      const value = await readTeamFile(
-        this.file('outbox', id),
-        ({ requestId, write, step }) => requestId === id && Boolean(write) && Boolean(step),
-      )
-      if (typeof value === 'object') out.push(value as unknown as StoredSubmission)
+  /** Every file in a folder that is what its name says. */
+  private async readAll(
+    folder: string,
+    valid: (id: string, value: Record<string, unknown>) => boolean,
+  ): Promise<unknown[]> {
+    const out: unknown[] = []
+    for (const id of await this.ids(folder)) {
+      const value = await readTeamFile(this.file(folder, id), (value) => valid(id, value))
+      if (typeof value === 'object') out.push(value)
     }
     return out
+  }
+
+  async readSubmissions(): Promise<StoredSubmission[]> {
+    const all = await this.readAll(
+      'outbox',
+      (id, { requestId, write, step }) => requestId === id && Boolean(write) && Boolean(step),
+    )
+    return all as StoredSubmission[]
   }
 
   async writeSubmission(submission: StoredSubmission): Promise<void> {
@@ -207,5 +227,22 @@ export class TaskStore {
 
   async removeSubmission(requestId: string): Promise<void> {
     await rm(this.file('outbox', requestId), { force: true })
+  }
+
+  async readRuns(): Promise<StoredRun[]> {
+    const all = await this.readAll(
+      'runs',
+      (id, { attemptId, taskId, phase }) =>
+        attemptId === id && typeof taskId === 'string' && typeof phase === 'string',
+    )
+    return all as StoredRun[]
+  }
+
+  async writeRun(run: StoredRun): Promise<void> {
+    await this.write(this.file('runs', run.attemptId), run)
+  }
+
+  async removeRun(attemptId: string): Promise<void> {
+    await rm(this.file('runs', attemptId), { force: true })
   }
 }

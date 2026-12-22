@@ -38,8 +38,69 @@ import {
   type TeamTaskStatus,
 } from '@shared/teams'
 import type { TeamAccount, TeamProjectScope, TeamTransportContext } from '../teams/manager'
+import type { LeaseClock, Moment } from './lease'
 
 type Json = Record<string, unknown>
+
+/** Time for a server and its computers, which passes only when a test lets it. */
+export class WorldClock implements LeaseClock {
+  wall = 1_800_000_000_000
+  /** Stands still while the computer sleeps, and cannot be set. */
+  steady = 5_000
+  private readonly timers = new Set<{ next: number; every: number | null; run: () => void }>()
+
+  now(): Moment {
+    return { wall: this.wall, steady: this.steady }
+  }
+  every(ms: number, run: () => void): () => void {
+    const timer = { next: this.steady + ms, every: ms, run }
+    this.timers.add(timer)
+    return () => this.timers.delete(timer)
+  }
+  readonly wait = (ms: number): Promise<void> =>
+    new Promise((run) => this.timers.add({ next: this.steady + ms, every: null, run }))
+
+  /** Lets time pass, a second at a time, and what was asked for be answered in between. */
+  async pass(ms: number): Promise<void> {
+    for (let left = ms; left > 0; left -= 1_000) {
+      this.wall += Math.min(left, 1_000)
+      this.steady += Math.min(left, 1_000)
+      for (const timer of [...this.timers]) {
+        if (this.steady < timer.next) continue
+        if (timer.every === null) this.timers.delete(timer)
+        else timer.next = this.steady + timer.every
+        timer.run()
+      }
+      for (let i = 0; i < 10; i++) await this.turn()
+    }
+  }
+  /** Lets time pass only while something waits for it, until that is done which is asked for. */
+  async until(done: () => boolean): Promise<void> {
+    const deadline = Date.now() + 5_000
+    while (!done()) {
+      if (Date.now() > deadline) throw new Error('It never happened')
+      if ([...this.timers].some(({ every }) => every === null)) await this.pass(1_000)
+      else await this.turn()
+    }
+  }
+  /** What comes of a promise that may wait for time to pass. */
+  async during<T>(answer: Promise<T>): Promise<T> {
+    let over = false
+    const end = () => {
+      over = true
+    }
+    answer.then(end, end)
+    await this.until(() => over)
+    return answer
+  }
+  /** Only one of the clocks goes on, and nothing rings. */
+  sleep(ms: number): void {
+    this.wall += ms
+  }
+  private turn(): Promise<void> {
+    return new Promise((resolve) => setImmediate(resolve))
+  }
+}
 
 export interface Person {
   name: string
@@ -59,9 +120,12 @@ interface FakeAttempt {
   startedAt: string
   endedAt?: string
   leaseGen: number
+  /** Once it is to stop: until when the computer can say that it did. */
   leaseExpiresAt: number
+  graceEndsAt?: number
   assignmentGen: number
   reportSeq: number
+  hasUncommittedChanges?: boolean
 }
 
 export interface FakeTask {
@@ -117,9 +181,16 @@ export class TaskWorld {
   team!: State
   project!: State
   policyVersion = 1
-  now = 1_800_000_000_000
+  /** The newest versions of the project's lists, which every lease names. */
+  lists = { activations: 0, teamWithdrawals: 0, projectWithdrawals: 0 }
+  /** Until when somebody whose sign-in ran out may still finish what runs. */
+  graceEndsAt: number | null = null
+  readonly allowedModelEndpoints = ['https://models.shanque.example']
+  readonly clock = new WorldClock()
   /** What was asked, in order, as `POST /tasks/query`. */
   readonly requests: string[] = []
+  /** What computers have said of themselves, by device. */
+  readonly standing = new Map<string, Json>()
   /** Decides how the next requests fare: no answer before or after the server did its part. */
   network: (request: string) => 'ok' | 'lost' | 'answer lost' = () => 'ok'
   /** Runs before the server takes a request, for what others do meanwhile. */
@@ -130,6 +201,11 @@ export class TaskWorld {
   tamper: (request: string, answer: Json) => Json = (_request, answer) => answer
   private readonly answers = new Map<string, { body: string; status: number; answer: Json }>()
   private readonly nonces = new Set<string>()
+  private readonly signedOut = new Set<string>()
+
+  get now(): number {
+    return this.clock.wall
+  }
 
   static async create(...members: string[]): Promise<TaskWorld> {
     const world = new TaskWorld()
@@ -260,6 +336,10 @@ export class TaskWorld {
   renewReceiptKey(): void {
     this.receiptSeeds.push(randomBytes(32))
   }
+  /** The server takes this person's sign-in no more, and ends what runs with it. */
+  signOut(name: string): void {
+    this.signedOut.add(name)
+  }
   /** As after a day: a request that was answered before is a new one. */
   forgetAnswers(): void {
     this.answers.clear()
@@ -285,6 +365,8 @@ export class TaskWorld {
       egress: 'internal',
       recovery: 'members-only',
       receiptPk: toBase64(this.receiptKeys.at(-1)!),
+      allowedGitHosts: ['git.shanque.example'],
+      allowedModelEndpoints: this.allowedModelEndpoints,
       accountName: name,
       instanceAdmin: false,
       bearer: `token-${name}`,
@@ -359,7 +441,8 @@ export class TaskWorld {
       return known
     }
     try {
-      if (headers.get('authorization') !== `Bearer token-${name}`) refuse(401, 'invalid_token')
+      if (headers.get('authorization') !== `Bearer token-${name}` || this.signedOut.has(name))
+        refuse(401, 'invalid_token')
       const input = body ? (JSON.parse(body) as Json) : {}
       const { status, answer } = this.route(this.who(name), method, path, input, body, headers)
       if (key)
@@ -389,6 +472,13 @@ export class TaskWorld {
     const ok = (answer: Json, status = 200) => ({ status, answer })
     const project = `/api/v1/teams/${this.teamId}/projects/${this.projectId}`
     const account = hex(uuidToBytes(me.accountId))
+    const [, device] = /\/devices\/([^/]+)\/presence$/.exec(path) ?? []
+    if (device) {
+      strict(input, ['state', 'capability'])
+      if (device !== me.deviceId) refuse(403, 'device_not_allowed')
+      this.standing.set(device, input)
+      return ok({ expiresAt: this.iso(this.now + 75_000) })
+    }
     if (!active(this.project, this.team, account)) refuse(404, 'not_found')
     if (path === '/api/v1/teams/inbox') return ok({ updatedAt: this.iso(), items: this.inbox(me) })
     if (!path.startsWith(project)) refuse(404, 'not_found')
@@ -740,10 +830,12 @@ export class TaskWorld {
       ...(input.mode === 'agent' ? ['execAuth'] : ['manualEvent']),
     ])
     const { revision, status, assignmentGen } = task
+    if (task.assigneeId !== me.accountId) refuse(403, 'forbidden')
+    if (['running', 'awaiting_approval', 'manual_active'].includes(status))
+      refuse(409, 'already_claimed', { revision, status, assignmentGen })
     if (input.expectedRevision !== revision || input.expectedAssignmentGen !== assignmentGen)
       refuse(409, 'revision_conflict', { revision, status, assignmentGen })
     if (task.status !== 'assigned') refuse(409, 'team_conflict')
-    if (task.assigneeId !== me.accountId) refuse(403, 'forbidden')
     const attempt: FakeAttempt = {
       id: input.id as string,
       attemptNo: task.attempts.length + 1,
@@ -784,8 +876,17 @@ export class TaskWorld {
       auth.contentVersion === task.contentVersion &&
       auth.assignmentGen === assignmentGen &&
       auth.revision === revision &&
-      auth.policyVersion === this.policyVersion
+      auth.policyVersion === this.policyVersion &&
+      auth.latestResources === this.lists.activations
     if (!same) refuse(400, 'invalid_exec_auth')
+    const busy = [...this.tasks.values()].some(({ attempts }) =>
+      attempts.some(
+        (a) =>
+          a.deviceId === me.deviceId &&
+          ['running', 'awaiting_approval', 'stopping'].includes(a.status),
+      ),
+    )
+    if (busy) refuse(409, 'device_busy')
     this.freshNonce(auth.nonce)
     task.attempts.push(attempt)
     task.activeAttemptId = attempt.id
@@ -832,11 +933,16 @@ export class TaskWorld {
     if (part === 'stop') {
       strict(input, ['leaseGen', 'reasonCode'])
       if (['stopping', 'stopped'].includes(attempt.status)) return shown()
-      if (!['running', 'awaiting_approval'].includes(attempt.status)) refuse(409, 'attempt_ended')
+      if (!['running', 'awaiting_approval'].includes(attempt.status)) refuse(409, 'team_conflict')
+      if (input.leaseGen !== undefined && input.leaseGen !== attempt.leaseGen)
+        refuse(409, 'lease_expired')
+      if (attempt.leaseExpiresAt <= this.now) refuse(409, 'lease_expired')
       this.askToStop(task, 'user_stop', 'assigned')
       task.revision++
       return shown()
     }
+    const device = this.team.devices.get(sent.headers.get('yuyu-device')!.replaceAll('-', ''))
+    if (!device || device.revoked) refuse(403, 'device_not_allowed')
     const [body, signature] = (sent.headers.get('yuyu-device-signature') ?? '').split('.')
     const proof = verifyDeviceRequest(
       this.project,
@@ -850,12 +956,16 @@ export class TaskWorld {
     this.freshNonce(proof.nonce)
     if (part === 'stop-ack') {
       strict(input, ['stoppedLeaseGen', 'worktreePreserved', 'hasUncommittedChanges'])
+      if (input.worktreePreserved !== true) refuse(400, 'invalid_request')
       if (attempt.status === 'stopped' && input.stoppedLeaseGen === attempt.leaseGen - 1)
         return shown()
-      if (attempt.status !== 'stopping') refuse(409, 'lease_expired')
+      if (attempt.status === 'lost') refuse(409, 'lease_expired')
+      if (attempt.status !== 'stopping') refuse(409, 'team_conflict')
       if (input.stoppedLeaseGen !== attempt.leaseGen - 1) refuse(409, 'lease_expired')
+      if (attempt.leaseExpiresAt <= this.now) refuse(409, 'lease_expired')
       attempt.status = 'stopped'
       attempt.endedAt = this.iso()
+      attempt.hasUncommittedChanges = input.hasUncommittedChanges as boolean
       task.status = task.stopTargetStatus!
       if (attempt.stopReason === 'reassigned') {
         task.assigneeId = task.pendingAssigneeId
@@ -867,26 +977,56 @@ export class TaskWorld {
       task.revision++
       return shown()
     }
-    if (attempt.status === 'stopping')
-      refuse(409, 'attempt_revoked', { action: 'stop', reason: attempt.stopReason })
-    if (attempt.leaseExpiresAt <= this.now) refuse(409, 'lease_expired')
-    if (input.leaseGen !== attempt.leaseGen) refuse(409, 'lease_expired')
+    const next = input.status as TeamTaskStatus
+    const live = ['running', 'awaiting_approval'].includes(attempt.status)
+    const inGrace = this.graceEndsAt !== null
+    if (inGrace && this.graceEndsAt! <= this.now) {
+      if (live) this.askToStop(task, 'reauth_expired', 'assigned')
+      refuse(401, 'reauth_required')
+    }
+    if (inGrace && ['running', 'awaiting_approval'].includes(next)) refuse(401, 'reauth_required')
+    const revoked = (reason = 'attempt_revoked') =>
+      refuse(409, 'attempt_revoked', { action: 'stop', reason })
+    if (['stopping', 'revoked'].includes(attempt.status)) revoked(attempt.stopReason)
+    if (attempt.status === 'lost') refuse(409, 'lease_expired')
     if (part === 'lease') {
       strict(input, ['leaseGen'])
-      attempt.leaseExpiresAt = this.now + 90_000
+      if (!live) revoked('attempt_ended')
+    } else {
+      strict(input, ['leaseGen', 'reportSeq', 'status', 'reasonCode'])
+      if ((input.reportSeq as number) <= attempt.reportSeq) return shown()
+      if (!live) refuse(409, 'team_conflict')
+    }
+    if (input.leaseGen !== attempt.leaseGen) refuse(409, 'lease_expired')
+    if (attempt.leaseExpiresAt <= this.now) refuse(409, 'lease_expired')
+    if (part === 'lease') {
+      const until = Math.min(this.now + 90_000, this.graceEndsAt ?? Infinity)
+      attempt.leaseExpiresAt = until
+      const { activations, teamWithdrawals, projectWithdrawals } = this.lists
+      const hint = (version: number) => (version ? { version, digest: 'AAAA' } : undefined)
+      const digests = { team: hint(teamWithdrawals), project: hint(projectWithdrawals) }
       return {
         leaseGen: attempt.leaseGen,
-        leaseExpiresAt: this.iso(attempt.leaseExpiresAt),
+        leaseExpiresAt: this.iso(until),
         taskStatus: task.status,
-        latestActivationVersion: 0,
+        latestActivationVersion: activations,
+        ...(digests.team || digests.project ? { latestWithdrawalDigests: digests } : {}),
+        ...(inGrace
+          ? {
+              reauthRequired: true,
+              graceEndsAt: this.iso(this.graceEndsAt!),
+              graceReason: 'renewal_off_expiry',
+            }
+          : {}),
       }
     }
-    strict(input, ['leaseGen', 'reportSeq', 'status', 'reasonCode'])
-    if ((input.reportSeq as number) <= attempt.reportSeq) return shown()
     attempt.reportSeq = input.reportSeq as number
-    const next = input.status as TeamTaskStatus
-    if (attempt.status !== next) task.revision++
     attempt.status = task.status = next
+    // Only the end of a run is a new state of the task.
+    if (next === 'pending_publish' || next === 'failed') {
+      attempt.endedAt = this.iso()
+      task.revision++
+    }
     if (next === 'failed') {
       attempt.stopReason = 'adapter_error'
       task.activeAttemptId = undefined

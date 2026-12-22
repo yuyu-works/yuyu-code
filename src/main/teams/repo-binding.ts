@@ -221,7 +221,7 @@ export async function inspectLocalFolderForRepo(
   }
 
   // Verify default branch or required baseline commit when specified.
-  if (options?.baselineCommit && /^[0-9a-f]{7,40}$/i.test(options.baselineCommit)) {
+  if (options?.baselineCommit && /^[0-9a-f]{7,64}$/i.test(options.baselineCommit)) {
     const hasCommit = await runReadOnlyGit(repoRoot, [
       'cat-file',
       '-e',

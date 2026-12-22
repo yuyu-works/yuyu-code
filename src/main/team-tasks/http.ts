@@ -20,6 +20,7 @@ import {
   type TeamTaskStopReason,
 } from '@shared/teams'
 import { TeamHttpClient, type TeamHttpResult } from '../teams/http'
+import type { TeamListVersions } from '../teams/manager'
 import type { TaskObjectRecord } from './history'
 
 export interface ServerAttempt {
@@ -84,13 +85,24 @@ export interface ServerDetail {
 }
 
 export interface ServerLease {
-  leaseGen: number
   expiresAt: number | null
-  taskStatus: TeamTaskStatus | null
-  latestActivationVersion: number | null
-  withdrawals: string
   reauthRequired: boolean
   graceEndsAt: number | null
+  /** Which versions of the project's lists are the newest, for the run to notice another one. */
+  latest: TeamListVersions
+}
+
+/** A run that the server lets this computer begin. */
+export interface ServerStart {
+  attemptNo: number
+  leaseGen: number
+  leaseExpiresAt: number
+}
+
+/** What a team sees of one of its computers. */
+export interface DeviceStanding {
+  state: 'available' | 'busy'
+  capability: 'isolated' | 'manual_only'
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -235,14 +247,17 @@ function readDetail(value: Json): ServerDetail {
 }
 
 function readLease(value: Json): ServerLease {
+  const withdrawals = optional(value.latestWithdrawalDigests, json) ?? {}
+  const version = (list: unknown) => optional(list, (v) => int(json(v).version, 1)) ?? 0
   return {
-    leaseGen: int(value.leaseGen, 1),
     expiresAt: optional(value.leaseExpiresAt, time),
-    taskStatus: optional(value.taskStatus, status),
-    latestActivationVersion: optional(value.latestActivationVersion, (v) => int(v)),
-    withdrawals: JSON.stringify(value.latestWithdrawalDigests ?? {}),
     reauthRequired: value.reauthRequired === true,
     graceEndsAt: optional(value.graceEndsAt, time),
+    latest: {
+      activations: int(value.latestActivationVersion),
+      teamWithdrawals: version(withdrawals.team),
+      projectWithdrawals: version(withdrawals.project),
+    },
   }
 }
 
@@ -331,6 +346,15 @@ export class TaskHttpClient extends TeamHttpClient {
     return this.ask(write.method, write.path, write.body, json, { headers })
   }
 
+  startAttempt({ method, path, body, key }: TaskWrite): Promise<TeamHttpResult<ServerStart>> {
+    const read = (v: Json) => ({
+      attemptNo: int(v.attemptNo, 1),
+      leaseGen: int(v.leaseGen, 1),
+      leaseExpiresAt: time(v.leaseExpiresAt),
+    })
+    return this.ask(method, path, body, read, { headers: { 'idempotency-key': key } })
+  }
+
   /** Only the member's own session, and the computer's proof that it is the one that runs it. */
   renewLease(path: string, body: string, proof: Record<string, string>, timeoutMs: number) {
     return this.ask('POST', path, body, readLease, { headers: proof, timeoutMs })
@@ -394,7 +418,7 @@ export class TaskHttpClient extends TeamHttpClient {
   sendPresence(
     teamId: string,
     deviceId: string,
-    body: { state: 'available' | 'busy'; capability: 'isolated' | 'manual_only' },
+    body: DeviceStanding,
   ): Promise<TeamHttpResult<Json>> {
     return this.ask('POST', `/api/v1/teams/${teamId}/devices/${deviceId}/presence`, body, json)
   }
