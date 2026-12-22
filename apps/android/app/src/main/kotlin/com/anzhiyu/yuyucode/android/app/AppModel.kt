@@ -164,6 +164,7 @@ import com.anzhiyu.yuyucode.kit.model.RunningSendMode
 import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
+import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.SessionView
 import com.anzhiyu.yuyucode.kit.model.SiteIconStore
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
@@ -3524,10 +3525,16 @@ class AppModel(val context: Context) {
         val keepAliveEnabled = notifications.keepAliveInBackgroundEnabled
         val manuallyStopped = keepAliveManuallyStoppedInBackground
 
+        // A question a Bot's chat asks for its work is one question, so the work itself counts as running.
+        val askedInChats = allHosts.flatMapTo(HashSet()) { it.state.value.workAskedInChats }
+        fun sessionsOf(h: HostModel): List<SessionSummary> = h.state.value.sessions.map { s ->
+            if ("${h.id}/${s.id}" !in askedInChats) s else s.copy(status = SessionStatus.RUNNING, permissionCount = 0)
+        }
+
         val waitingSessions = allHosts.flatMap { h ->
             val hostState = h.state.value
             val archivedTaskIds = hostState.tasks.filter { it.archivedAt != null }.mapTo(HashSet()) { it.id }
-            hostState.sessions
+            sessionsOf(h)
                 .filter {
                     it.permissionCount > 0 &&
                         it.prepared == null &&
@@ -3539,7 +3546,7 @@ class AppModel(val context: Context) {
         val runningSessions = allHosts.flatMap { h ->
             val hostState = h.state.value
             val archivedTaskIds = hostState.tasks.filter { it.archivedAt != null }.mapTo(HashSet()) { it.id }
-            hostState.sessions
+            sessionsOf(h)
                 .filter {
                     it.status.isRunning &&
                         it.prepared == null &&
@@ -3551,7 +3558,7 @@ class AppModel(val context: Context) {
         val keepAliveRunningSessions = allHosts.flatMap { h ->
             val hostState = h.state.value
             val archivedTaskIds = hostState.tasks.filter { it.archivedAt != null }.mapTo(HashSet()) { it.id }
-            hostState.sessions
+            sessionsOf(h)
                 .filter {
                     (it.status.isRunning || it.status == SessionStatus.STARTING) &&
                         it.prepared == null &&
@@ -3624,7 +3631,7 @@ class AppModel(val context: Context) {
             val hostHasLive = h.hasLiveListsSnapshot
             val hostDisconnectedAt = hostState.disconnectedAtMs
             val hostLastSyncAt = h.lastLiveSyncTimestampMs
-            for (s in hostState.sessions) {
+            for (s in sessionsOf(h)) {
                 val key = "${h.id}:${s.id}"
                 val isSessionWaiting = s.permissionCount > 0 || s.status == SessionStatus.AWAITING_PERMISSION
                 if (isSessionWaiting) {

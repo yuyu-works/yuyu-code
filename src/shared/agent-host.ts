@@ -293,6 +293,7 @@ import type {
 } from './host-dispatch'
 import type { HostLoad, HostLoadWatch } from './host-load'
 import type { HostShortageState, ShortageStopResult } from './yuyu/host-shortage' // yuyu: ours
+import type { LetterClaim, LetterMark, LetterState, LetterYear } from './yuyu/letter' // yuyu: ours
 import type { IdleReleaseState } from './idle-release'
 import type { ModeRank, WorkflowPermissionMode } from './permission-modes'
 import type { ProjectGroup } from './project-groups'
@@ -4495,6 +4496,14 @@ export interface HostContract {
   'star.dismiss': { params: void; result: void }
   // The repository page opened in place of a star, so the prompts end.
   'star.opened': { params: void; result: void }
+  // yuyu: the letter New session's pet brings, as far as YUYU.API said there is one; `providerId`
+  // is the provider in use, whose key is asked with first. Changes come as `letter.changed`.
+  'letter.state': { params: { providerId?: string }; result: LetterState }
+  // yuyu: takes it with a key the user stored; a repeated call takes nothing twice
+  'letter.claim': { params: { id: string }; result: LetterClaim }
+  'letter.mark': { params: { id: string; mark: LetterMark }; result: void }
+  // yuyu: the letter's year on this computer; null when there is little to look back on
+  'letter.year': { params: { id: string }; result: LetterYear | null }
   // A draft's attachment, kept until it is sent or removed; see attachments in the session model.
   // `grantId`: a file or folder main granted for a pick or a drop. `projectPath` and `path`: one
   // an `@` mention named, relative to the project and checked as `files.read` checks a path.
@@ -5952,6 +5961,10 @@ export const HOST_METHODS = [
   'star.add',
   'star.dismiss',
   'star.opened',
+  'letter.state', // yuyu: ours
+  'letter.claim', // yuyu: ours
+  'letter.mark', // yuyu: ours
+  'letter.year', // yuyu: ours
   'attachments.add',
   'attachments.read',
   'attachments.update',
@@ -6225,6 +6238,7 @@ export type HostEvent =
   // To the ports watching the project's files, by the path each named it: list and read them again.
   | { type: 'files.changed'; projectPath: string }
   | { type: 'star.changed'; state: GitHubStarState }
+  | { type: 'letter.changed'; state: LetterState } // yuyu: ours
   | { type: 'usage.changed' } // the figures changed; a page showing them reads again
   | { type: 'usage.externalQuotasChanged' } // external quota sources or cached cards changed
   | { type: 'market.discoveryChanged' }

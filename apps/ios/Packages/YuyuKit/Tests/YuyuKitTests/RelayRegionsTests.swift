@@ -1325,7 +1325,9 @@ private final class FakeRegionRelays: Sendable {
     #expect(await !service.isCoolingDown(hkOrigin))
     try await waitFor { origins().count == 2 }
 
-    // One that ends after it never does.
+    // One that ends after it never does. The host answers the ping that the connection begins with
+    // before this request, so no answer is still on its way.
+    #expect(try await channel.request("echo", 0) == 0)
     await setup.host.silence()
     await channel.networkChanged()
     await setup.host.drop()

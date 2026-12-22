@@ -118,6 +118,23 @@ export interface PairedHost {
   lastRelayOwn?: boolean;
   /** Per-host relay route preference (`auto` | `own` | `official`), defaulting to `auto`. */
   relayPreference?: HostRelayRoutePreference;
+  /** The name this device alone uses for the computer, given while the computer could not be reached. */
+  localName?: string;
+}
+
+/** The name this device shows for a computer. */
+export function shownHostName(host: PairedHost): string {
+  return host.localName ?? host.name;
+}
+
+/** Pairing again with a computer keeps what was set for it on this device. */
+export function keepDeviceLocalState(host: PairedHost, previous: PairedHost | undefined): void {
+  if (previous === undefined || previous.hostKey !== host.hostKey) return;
+  if (host.localName === undefined && previous.localName !== undefined) host.localName = previous.localName;
+  if (host.relayPreference === undefined && previous.relayPreference !== undefined) {
+    host.relayPreference = previous.relayPreference;
+  }
+  if (host.relay === undefined && previous.relay !== undefined) host.relay = previous.relay;
 }
 
 export interface LiveHostOptions {
@@ -392,6 +409,9 @@ export function parseHostWelcome(raw: unknown, endpoint: PairedHost): PairedHost
   const routePreference = parseHostRelayRoutePreference(endpoint.relayPreference);
   if (routePreference !== 'follow') {
     out.relayPreference = routePreference;
+  }
+  if (endpoint.localName !== undefined) {
+    out.localName = endpoint.localName;
   }
   return out;
 }
@@ -1484,6 +1504,9 @@ export class HostConnection {
       }
       if (endpoint.relayPreference !== undefined && endpoint.relayPreference !== 'follow') {
         reached.relayPreference = endpoint.relayPreference;
+      }
+      if (endpoint.localName !== undefined) {
+        reached.localName = endpoint.localName;
       }
       this.endpoint = reached;
       const channel = new EncryptedChannel(await handshake.split(), {

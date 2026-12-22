@@ -336,7 +336,8 @@ class PendingBotShareDispatcher(
     /**
      * Submits a new share directly when online, or queues it in [store] when offline. Enqueueing
      * and immediate delivery happen inside the per-host mutex so a concurrent [flushHost] cannot
-     * steal the item and cause a false [SubmitBotShareOutcome.QueuedOffline].
+     * steal the item and cause a false [SubmitBotShareOutcome.QueuedOffline]. The outcome goes to the
+     * caller, which tells the user, and not to [onDelivered] or [onFailed].
      */
     suspend fun submit(
         hostId: String,
@@ -362,7 +363,7 @@ class PendingBotShareDispatcher(
         if (!isHostOnline(hostId)) {
             return@withLock SubmitBotShareOutcome.QueuedOffline(item)
         }
-        when (val res = deliverOne(item.id)) {
+        when (val res = deliverOne(item.id, announce = false)) {
             is SingleOutcome.Sent -> SubmitBotShareOutcome.Sent(res.sessionId)
             is SingleOutcome.Queued -> SubmitBotShareOutcome.QueuedOffline(res.item)
             is SingleOutcome.Failed -> SubmitBotShareOutcome.Failed(res.item, res.reason)
@@ -495,7 +496,7 @@ class PendingBotShareDispatcher(
         data object Missing : SingleOutcome()
     }
 
-    private suspend fun deliverOne(id: String): SingleOutcome {
+    private suspend fun deliverOne(id: String, announce: Boolean = true): SingleOutcome {
         val current = store.markSending(id) ?: return SingleOutcome.Missing
         val outcome = try {
             deliver(current)
@@ -514,7 +515,7 @@ class PendingBotShareDispatcher(
             is PendingBotShareDeliveryResult.Sent -> {
                 store.remove(id)
                 discardFiles(current.sharedFiles)
-                onDelivered(current, outcome.sessionId)
+                if (announce) onDelivered(current, outcome.sessionId)
                 SingleOutcome.Sent(outcome.sessionId)
             }
             is PendingBotShareDeliveryResult.RetryWhenOnline -> {
@@ -523,7 +524,7 @@ class PendingBotShareDispatcher(
             }
             is PendingBotShareDeliveryResult.PermanentFailure -> {
                 val updated = store.markFailed(id, error = outcome.reason) ?: current
-                onFailed(updated, outcome.reason)
+                if (announce) onFailed(updated, outcome.reason)
                 SingleOutcome.Failed(updated, outcome.reason)
             }
         }

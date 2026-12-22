@@ -47,6 +47,24 @@ describe('createValidators', () => {
     }
   })
 
+  it('takes a letter only by the name of one, and nothing about where to ask', () => {
+    const id = 'letter-2030'
+    const other = { url: 'https://relay.example.test', apiKey: 'sk-test' }
+    expect(posix['letter.state']({ ...other })).toEqual({})
+    expect(posix['letter.state']({ providerId: 'p1', ...other })).toEqual({ providerId: 'p1' })
+    rejects(() => posix['letter.state']({ providerId: '../p' }))
+    expect(posix['letter.claim']({ id, ...other })).toEqual({ id })
+    expect(posix['letter.year']({ id, ...other })).toEqual({ id })
+    expect(posix['letter.mark']({ id, mark: 'hidden', ...other })).toEqual({ id, mark: 'hidden' })
+    rejects(() => posix['letter.mark']({ id, mark: 'gone' }))
+    for (const wrong of [undefined, 1, 'letter', 'letter-20300', 'letter-2030"}', 'card-2030']) {
+      for (const method of ['letter.claim', 'letter.year'] as const) {
+        rejects(() => posix[method]({ id: wrong }))
+      }
+      rejects(() => posix['letter.mark']({ id: wrong, mark: 'read' }))
+    }
+  })
+
   it('keeps a sign-in attempt id for matching and cancellation without taking a URL', () => {
     const target = { agentId: 'codex', signInId: 'test-attempt' }
     const start = { ...target, methodId: 'chat-gpt-device-code' }

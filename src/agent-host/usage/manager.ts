@@ -37,7 +37,7 @@ import {
 import type { DbSummaryFilter, SourceMap, SourceStats, UsageDbStatus } from './db'
 import { deduplicateReaderLocations, type RealpathFn } from './locations'
 import { PRICES, type LogReader, type UsageRow } from './model'
-import type { ScanResult } from './protocol'
+import type { OwnTurn, ScanResult } from './protocol'
 import { storedCosts } from './record'
 import type { UsageStore } from './store'
 import { UsageLogWatcher } from './watcher'
@@ -530,6 +530,12 @@ export class UsageManager {
       )
       return {}
     }
+  }
+
+  /** yuyu: The turns this app itself recorded in [from, to); null while its record is not open. */
+  async ownTurns(from: number, to: number): Promise<OwnTurn[] | null> {
+    const { store } = this.deps
+    return store && !this.unavailable ? store.ownTurns(from, to) : null
   }
 
   /**

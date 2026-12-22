@@ -2435,6 +2435,7 @@ export struct SessionDetailPage {
                   status: this.store.activeThread.status, entries: this.store.activeThread.entries,
                   startedAt: this.store.activeThread.startedAt ?? 0, tokens: this.store.activeThread.tokensUsed ?? 0,
                   palette: this.palette, language: this.strings.language, textSizeIndex: this.store.textSizeIndex,
+                  reduceMotion: this.store.reduceMotion,
                 });
               }
               if (this.swarmThreadMemberApprovals().length > 0) {

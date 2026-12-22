@@ -2003,9 +2003,17 @@ data class BotWorkRequestEntry(
     val after: String? = null,
     /** What [toolTitle] says when Kettu wrote it. */
     val toolTitleTemplate: HostMessage? = null,
+    /** The Bot whose work asks, in the chat of the assistant that handed the work out. */
+    val askedBy: AskingBot? = null,
 ) {
     val waits: Boolean get() = permission != null && permissionResult == null
 }
+
+@Serializable
+data class AskingBot(
+    val botId: String = "",
+    val botName: String = "",
+)
 
 /** External group reply review card or settled status line (`kind: "bot_channel_reply"`). */
 @Serializable

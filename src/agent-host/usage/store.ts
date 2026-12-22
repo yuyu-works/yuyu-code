@@ -8,7 +8,7 @@ import { t } from '../i18n'
 import { notifyStorageWrite, type LogFn } from '../storage'
 import type { DbSummary, DbSummaryFilter, SourceMap, SourceStats, UsageDbStatus } from './db'
 import type { StoredCost, UsageRow } from './model'
-import type { ScanRequest, UsageReply, UsageRequest } from './protocol'
+import type { OwnTurn, ScanRequest, UsageReply, UsageRequest } from './protocol'
 import type { ScanOutcome } from './service'
 
 /** What the store needs of a worker, so tests can run the service in their own thread. */
@@ -179,6 +179,11 @@ export class UsageStore {
 
   projects(): Promise<string[]> {
     return this.request({ op: 'projects' })
+  }
+
+  /** yuyu: The turns this app itself recorded in [from, to). */
+  ownTurns(from: number, to: number): Promise<OwnTurn[]> {
+    return this.request({ op: 'ownTurns', from, to })
   }
 
   totals(

@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import https from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { ed25519 } from '@noble/curves/ed25519.js'
+import { randomBytes } from '@noble/hashes/utils.js'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   createInstanceEgressFetch,
@@ -16,6 +18,7 @@ import { BrowserExtensionUpdater } from '../browser/extension-updates'
 import { SiteIcons } from '../browser/site-icons'
 import { ClientNativePluginHost } from '../native-plugins/host'
 import { readRelayFeatures } from '../relay-token'
+import type { TeamReceiptKeys } from '../teams/manager'
 import { guardedMarketCall } from '../yuyu/market'
 import { InstanceManager, type InstanceManagerOptions } from './manager'
 import {
@@ -32,6 +35,7 @@ interface MockCompanyServer {
   origin: string
   certSha256: string
   policy?: Record<string, unknown>
+  receiptKeys?: TeamReceiptKeys
   minimumClientVersion: string
   tokenStatus: number
   meInstanceIdOverride: string | null
@@ -142,6 +146,7 @@ async function createMockCompanyServer(options: {
             egress: 'internal',
             recovery: 'company-optional',
             ...(state.policy ? { policy: state.policy } : {}),
+            ...state.receiptKeys,
           }),
         )
         return
@@ -319,6 +324,33 @@ async function loadWithTrustedServers() {
   const trust = (n: number, activate = false) =>
     manager.trustAndAddServer({ origin: originOf(n), instanceId: idOf(n), activate })
   return { manager, userDataPath, inspectCertificate, idOf, probe, trust }
+}
+
+/** A registry with one company server, which this computer is signed in to. */
+async function signedInTo(server: MockCompanyServer, userDataPath: string) {
+  const { origin, instanceId, certSha256: expectedSha256 } = server
+  const manager = await InstanceManager.load({
+    userDataPath,
+    clientVersion: '0.2.5',
+    officialAccountOrigin: ACCOUNT_URL,
+    openBrowser: async (url) => {
+      const query = new URL(url).searchParams
+      const back = `${query.get('redirect_uri')}?code=test-code&state=${query.get('state')}`
+      void fetch(back).catch(() => {})
+    },
+    bringToFront: () => {},
+    failureText: () => 'failed',
+    changed: () => {},
+    log: silentLog as never,
+    managedPolicyPath: join(userDataPath, 'no-managed.json'),
+  })
+  await manager.probeServer(origin)
+  await manager.trustAndAddServer({ origin, instanceId, expectedSha256 })
+  await manager.signIn(instanceId)
+  await vi.waitFor(() => expect(manager.snapshot().accounts[instanceId]?.state).toBe('signed-in'), {
+    timeout: 5_000,
+  })
+  return manager
 }
 
 /** Makes every save of the server list fail until the returned function runs. */
@@ -1076,33 +1108,8 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
     })
     const { instanceId } = server
     const userDataPath = mkdtempSync(join(rootTmp, 'ud-unsaved-'))
-    const manager = await InstanceManager.load({
-      userDataPath,
-      clientVersion: '0.2.5',
-      officialAccountOrigin: ACCOUNT_URL,
-      openBrowser: async (url) => {
-        const query = new URL(url).searchParams
-        const back = `${query.get('redirect_uri')}?code=test-code&state=${query.get('state')}`
-        void fetch(back).catch(() => {})
-      },
-      bringToFront: () => {},
-      failureText: () => 'failed',
-      changed: () => {},
-      log: silentLog as never,
-      managedPolicyPath: join(userDataPath, 'no-managed.json'),
-    })
+    const manager = await signedInTo(server, userDataPath)
     try {
-      await manager.probeServer(server.origin)
-      await manager.trustAndAddServer({
-        origin: server.origin,
-        instanceId,
-        expectedSha256: server.certSha256,
-      })
-      await manager.signIn(instanceId)
-      await vi.waitFor(
-        () => expect(manager.snapshot().accounts[instanceId]?.state).toBe('signed-in'),
-        { timeout: 5_000 },
-      )
       const { storageKey } = manager.snapshot().instances[0]!
       const account = instanceAccountFilePath(userDataPath, storageKey)
 
@@ -1119,6 +1126,36 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
       expect(manager.getAccessToken(instanceId)).toBeNull()
       expect(server.revokedTokens).toEqual(['yca_acct-unsaved_token'])
       expect(existsSync(account)).toBe(false)
+    } finally {
+      manager.stop()
+      await server.close()
+    }
+  })
+
+  it('takes over the receipt keys that a server names now, and nothing else it says', async () => {
+    const server = await createMockCompanyServer({
+      instanceId: 'ffffffff-6666-4666-8666-ffffffffffff',
+      name: 'Receipts Corp',
+      accountId: 'acct-receipts',
+    })
+    const { instanceId } = server
+    const newKey = () => Buffer.from(ed25519.getPublicKey(randomBytes(32))).toString('base64')
+    const first = { receiptPk: newKey() }
+    server.receiptKeys = first
+    const manager = await signedInTo(server, mkdtempSync(join(rootTmp, 'ud-receipts-')))
+    try {
+      expect(await manager.resolveTeamTransport(instanceId)).toMatchObject(first)
+      const changed = { receiptPk: newKey(), receiptVerifyKeys: [first.receiptPk] }
+      server.receiptKeys = changed
+      server.minimumClientVersion = '9.0.0'
+      expect(await manager.readReceiptKeys(instanceId)).toEqual(changed)
+      expect(await manager.resolveTeamTransport(instanceId)).toMatchObject(changed)
+
+      // Another installation that answers at this address has no say in it.
+      server.receiptKeys = { receiptPk: newKey() }
+      server.instanceId = 'aaaaaaaa-6666-4666-8666-ffffffffffff'
+      expect(await manager.readReceiptKeys(instanceId)).toBeNull()
+      expect(await manager.resolveTeamTransport(instanceId)).toMatchObject(changed)
     } finally {
       manager.stop()
       await server.close()

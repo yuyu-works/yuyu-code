@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 270" width="420" height="270">
+  <!-- The envelope's front below the flap: two sides under the bottom fold. -->
+  <defs>
+    <linearGradient id="cream" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fdf6e6" />
+      <stop offset="1" stop-color="#efe1c5" />
+    </linearGradient>
+    <linearGradient id="side" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#f3e7ce" />
+      <stop offset=".5" stop-color="#e6d5b3" />
+      <stop offset="1" stop-color="#f3e7ce" />
+    </linearGradient>
+    <filter id="soft" x="-10%" y="-10%" width="120%" height="130%">
+      <feGaussianBlur stdDeviation="4" />
+    </filter>
+    <filter id="grain" x="0" y="0" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency=".75" numOctaves="2" seed="4" />
+      <feColorMatrix values="0 0 0 0 .42 0 0 0 0 .3 0 0 0 0 .14 0 0 0 .2 0" />
+      <feComposite in2="SourceGraphic" operator="in" />
+    </filter>
+    <clipPath id="edge">
+      <rect width="420" height="270" rx="9" />
+    </clipPath>
+  </defs>
+  <g clip-path="url(#edge)">
+    <path d="M-2 0L203 147L-2 300Z" fill="url(#side)" />
+    <path d="M422 0L217 147L422 300Z" fill="url(#side)" />
+    <path d="M-6 274L187 126Q210 109 233 126L426 274Z" fill="#5b3b10" opacity=".4" filter="url(#soft)" />
+    <path d="M-10 276L186 129Q210 112 234 129L430 276Z" fill="url(#cream)" />
+    <path d="M-10 276L186 129Q210 112 234 129L430 276" fill="none" stroke="#fffdf6" stroke-width="1.4" />
+    <g filter="url(#grain)">
+      <path d="M-2 0L203 147L-2 300Z" />
+      <path d="M422 0L217 147L422 300Z" />
+      <path d="M-10 276L186 129Q210 112 234 129L430 276Z" />
+    </g>
+    <path d="M0 269H420" stroke="#b99a63" stroke-opacity=".5" stroke-width="1.6" />
+  </g>
+</svg>

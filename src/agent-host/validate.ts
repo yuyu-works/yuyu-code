@@ -427,6 +427,7 @@ import { checkIncludeEntry } from './worktrees/copy'
 import { branchFromTemplate, checkWorktreeBranch } from './worktrees/names'
 import { SHEET_LIMITS, type SheetResults } from '@shared/artifact-sheet'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
+import { LETTER_MARKS, letterYear } from '@shared/yuyu/letter' // yuyu: ours
 import {
   validateApiKeyValue,
   validateEndpoints,
@@ -2565,6 +2566,12 @@ function stepAllowedPaths(value: unknown, max: number): string[] {
 
 function sessionId(o: Fields): string {
   return string(o, 'sessionId', SESSION_ID_CHARS)
+}
+
+/** yuyu: Only a letter this version knows, so no other text reaches YUYU.API. */
+function letterId(o: Fields): string {
+  if (letterYear(o.id) === null) throw invalidParams('id must name a letter')
+  return o.id as string
 }
 
 function permissionResponseParams(params: unknown): HostParams<'permissions.respond'> {
@@ -7847,6 +7854,19 @@ export function createValidators(
     'star.add': none,
     'star.dismiss': none,
     'star.opened': none,
+    // yuyu: the letter New session's pet brings
+    'letter.state': (params) => {
+      const { providerId } = fields(params)
+      return providerId === undefined ? {} : { providerId: validateProviderId(providerId) }
+    },
+    'letter.claim': (params) => ({ id: letterId(fields(params)) }),
+    'letter.mark': (params) => {
+      const o = fields(params)
+      const mark = LETTER_MARKS.find((known) => known === o.mark)
+      if (!mark) throw invalidParams('mark must be read, hidden or shown')
+      return { id: letterId(o), mark }
+    },
+    'letter.year': (params) => ({ id: letterId(fields(params)) }),
     'media.open': (params) => {
       const o = fields(params)
       return { ...mediaFile(o), sessionId: sessionId(o) }

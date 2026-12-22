@@ -3,6 +3,7 @@
 
 import { fileIo } from '@kit.CoreFileKit';
 import { media } from '@kit.MediaKit';
+import { common } from '@kit.AbilityKit';
 import {
   isHarmonyPlayableAudio,
   NOTIFICATION_SOUND_SCENARIOS,
@@ -54,11 +55,6 @@ class ThemeSoundPlayer {
     return p !== undefined && p.length > 0 ? p : null;
   }
 
-  /** Plays the active theme's custom cue for a finished subagent, task, or scheduled routine. */
-  async playSubtask(): Promise<boolean> {
-    return this.playScenario('subtask');
-  }
-
   /**
    * Plays the active theme's custom cue for `scenario`.
    * Returns true if playback initialized cleanly, or false to fall back to default system sound.
@@ -75,37 +71,55 @@ class ThemeSoundPlayer {
       await this.releaseCurrent();
       const fdFile = fileIo.openSync(localPath, fileIo.OpenMode.READ_ONLY);
       const fd = fdFile.fd;
-      const player = await media.createAVPlayer();
-      this.currentPlayer = player;
+      const player = await this.newPlayer();
       this.currentFd = fd;
-
-      player.on('stateChange', (state: string): void => {
-        if (state === 'initialized') {
-          void player.prepare().catch((): void => {
-            void this.releaseIfMatch(player);
-          });
-        } else if (state === 'prepared') {
-          if (player.duration > MAX_CUE_DURATION_MS) {
-            void this.releaseIfMatch(player);
-            return;
-          }
-          void player.play().catch((): void => {
-            void this.releaseIfMatch(player);
-          });
-        } else if (state === 'completed' || state === 'stopped' || state === 'error') {
-          void this.releaseIfMatch(player);
-        }
-      });
-      player.on('error', (): void => {
-        void this.releaseIfMatch(player);
-      });
-
       player.url = `fd://${fd}`;
       return true;
     } catch {
       await this.releaseCurrent();
       return false;
     }
+  }
+
+  /** Plays one of the app's own tones from `rawfile`. */
+  async playAppTone(context: common.Context, file: string): Promise<boolean> {
+    try {
+      await this.releaseCurrent();
+      const source = await context.resourceManager.getRawFd(file);
+      const player = await this.newPlayer();
+      player.fdSrc = { fd: source.fd, offset: source.offset, length: source.length };
+      return true;
+    } catch {
+      await this.releaseCurrent();
+      return false;
+    }
+  }
+
+  private async newPlayer(): Promise<media.AVPlayer> {
+    const player = await media.createAVPlayer();
+    this.currentPlayer = player;
+
+    player.on('stateChange', (state: string): void => {
+      if (state === 'initialized') {
+        void player.prepare().catch((): void => {
+          void this.releaseIfMatch(player);
+        });
+      } else if (state === 'prepared') {
+        if (player.duration > MAX_CUE_DURATION_MS) {
+          void this.releaseIfMatch(player);
+          return;
+        }
+        void player.play().catch((): void => {
+          void this.releaseIfMatch(player);
+        });
+      } else if (state === 'completed' || state === 'stopped' || state === 'error') {
+        void this.releaseIfMatch(player);
+      }
+    });
+    player.on('error', (): void => {
+      void this.releaseIfMatch(player);
+    });
+    return player;
   }
 
   private async releaseIfMatch(player: media.AVPlayer): Promise<void> {

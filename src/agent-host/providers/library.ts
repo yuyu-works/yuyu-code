@@ -66,10 +66,12 @@ import {
   keyOriginsOf,
   type HeldProviderQueries,
 } from '@shared/yuyu/key-origins'
+import type { ListedLetter } from '@shared/yuyu/letter'
 import { orderProviderModels } from '@shared/yuyu/model-order'
 import { hasSameDetails, modelsHere } from '@shared/yuyu/provider-choices'
 import { HostError } from '../errors'
 import { t } from '../i18n'
+import { markingFetch, type RequestMarker } from '../letter/marker' // yuyu: ours
 import type { Fetch } from '../proxy-fetch'
 import { detectProviderBalance, readProviderBalance } from './balance'
 import { clientProvider, clientTestResult, resolveProviderUrl } from './client-view'
@@ -177,6 +179,8 @@ export interface ProviderLibraryDeps {
   ): Promise<void>
   saveHeldQueries?(providerId: string, queries: HeldProviderQueries): Promise<void>
   fetch?: Fetch
+  /** yuyu: Adds the header that tells YUYU.API a request comes from Yuyu Code. */
+  markRequests?: RequestMarker
   userAgent?: string
   manifestUrl?: string
   manifestKeys?: readonly string[]
@@ -971,6 +975,12 @@ export class ProviderLibrary implements ProviderLibraryService {
       return { manifest: this.cachedManifest, source: 'cached' }
     }
     return { manifest: this.bundledManifest, source: 'bundled' }
+  }
+
+  /** yuyu: The letter the list tells of; null until it is known which providers and keys are here. */
+  listedLetter(): ListedLetter | null {
+    if (!this.secretKeysHydrated || this.fileProblem) return null
+    return this.activeManifest().manifest.letter ?? null
   }
 
   findPreset(presetId: string): ProviderPreset | null {
@@ -2138,7 +2148,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       modelId: input.modelId,
       ...(!overridesConnection && reusable ? { preferredModels: reusable.models } : {}),
       probeMode: input.probeMode,
-      fetch: this.fetchFn,
+      fetch: markingFetch(this.fetchFn, this.deps.markRequests), // yuyu: ours
     })
 
     // Optionally read balance on a passing non-local connection test so Add dialog / Detail view show it immediately.
