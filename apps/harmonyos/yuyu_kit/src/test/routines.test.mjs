@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  canGrantRoutineAccess,
+  parseRoutine,
+  encodeRoutineUpdateChanges,
+} from '../../../entry/src/main/ets/state/RoutineProtocol.ts';
+import {
   isRoutineAgentAllowed,
   isRunActive,
   isRunFailed,
@@ -16,6 +21,40 @@ import {
   schedulesEqual,
   standardRoutineSchedule,
 } from '../main/ets/index.ts';
+
+test('Full access requires the same live Bot routine, commands and a supporting host', () => {
+  const rt = parseRoutine({ id: 'daily', botId: 'review', scope: { level: 'commands' } }, 'host');
+  const features = ['bot-routine-full-access'];
+  assert.equal(canGrantRoutineAccess(rt, rt, features), true);
+  assert.equal(canGrantRoutineAccess(rt, rt, []), false);
+  for (const botId of [undefined, '', ' ']) {
+    const plain = { ...rt, botId };
+    assert.equal(canGrantRoutineAccess(plain, plain, features), false);
+  }
+  for (const patch of [{ hostId: 'two' }, { id: 'later' }, { updatedAt: 42 }, { botId: 'other' },
+    { scope: { level: 'edit' } }, { botFullAccess: true }]) {
+    assert.equal(canGrantRoutineAccess(rt, { ...rt, ...patch }, features), false);
+  }
+});
+
+test('Bot routine grants survive decoding and unrelated patches omit the grant', () => {
+  const scope = { level: 'commands', web: true };
+  const raw = { id: 'daily', botId: 'review', scope, botFullAccess: true };
+  assert.equal(parseRoutine(raw, 'host').botFullAccess, true);
+  assert.equal(parseRoutine({ ...raw, botFullAccess: false }, 'host').botFullAccess, false);
+  assert.equal(parseRoutine({ ...raw, botFullAccess: 'true' }, 'host').botFullAccess, undefined);
+  for (const patch of [{ name: 'New' }, { enabled: false }, { scope: { ...scope, web: false } }]) {
+    assert.deepEqual(encodeRoutineUpdateChanges(patch), patch);
+  }
+  assert.deepEqual(encodeRoutineUpdateChanges({ scope, botFullAccess: true }), { scope, botFullAccess: true });
+  for (const level of ['commands', 'edit', 'read']) {
+    const patch = { scope: { level, web: true }, botFullAccess: false };
+    assert.deepEqual(encodeRoutineUpdateChanges(patch), patch);
+    if (level !== 'commands') {
+      assert.deepEqual(encodeRoutineUpdateChanges({ ...patch, botFullAccess: true }), patch);
+    }
+  }
+});
 
 test('Schedule cron parsing, macros, validation, and next runs match iOS Schedule.swift', () => {
   const daily = parseCron('@daily');

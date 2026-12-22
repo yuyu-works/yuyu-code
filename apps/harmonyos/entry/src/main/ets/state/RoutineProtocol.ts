@@ -283,6 +283,17 @@ function parseRoutineUnseen(value: unknown): RoutineUnseen {
   };
 }
 
+export function supportsRoutineFullAccess(rt: Routine, features: string[]): boolean {
+  return (rt.botId ?? '').trim().length > 0 && features.includes('bot-routine-full-access');
+}
+
+export function canGrantRoutineAccess(target: Routine, current: Routine | undefined, features: string[]): boolean {
+  return current !== undefined && current.id === target.id && current.hostId === target.hostId &&
+    current.botId === target.botId && current.updatedAt === target.updatedAt &&
+    current.scope.level === 'commands' && current.botFullAccess !== true &&
+    supportsRoutineFullAccess(current, features);
+}
+
 export function parseRoutine(value: unknown, hostId: string): Routine | undefined {
   const raw = asObj(value);
   if (raw === undefined) return undefined;
@@ -314,6 +325,7 @@ export function parseRoutine(value: unknown, hostId: string): Routine | undefine
   const lastRun = parseRoutineRun(raw.lastRun);
   if (projectPath !== undefined) routine.projectPath = projectPath;
   if (botId !== undefined) routine.botId = botId;
+  if (typeof raw.botFullAccess === 'boolean') routine.botFullAccess = raw.botFullAccess;
   if (nextRunAt !== undefined) routine.nextRunAt = nextRunAt;
   if (pause !== undefined) routine.pause = pause;
   if (activeRun !== undefined) routine.activeRun = activeRun;
@@ -396,6 +408,9 @@ export function encodeRoutineUpdateChanges(patch: RoutineUpdatePatch): WireObj {
   }
   if (patch.scope !== undefined) {
     changes.scope = { level: patch.scope.level, web: patch.scope.web };
+    if (patch.botFullAccess !== undefined) {
+      changes.botFullAccess = patch.botFullAccess && patch.scope.level === 'commands';
+    }
   }
   if (patch.timeLimitMinutes !== undefined) changes.timeLimitMinutes = patch.timeLimitMinutes;
   if (patch.enabled !== undefined) changes.enabled = patch.enabled;

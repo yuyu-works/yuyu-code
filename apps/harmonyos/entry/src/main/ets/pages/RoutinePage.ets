@@ -17,7 +17,13 @@ import type {
 } from '@yuyu/kit';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import type { HostWireEvent } from '../state/LiveSessions';
-import { buildRoutineRunsParams, parseRoutineRunPage } from '../state/RoutineProtocol';
+import {
+  buildRoutineRunsParams,
+  canGrantRoutineAccess,
+  parseRoutineRunPage,
+  supportsRoutineFullAccess,
+} from '../state/RoutineProtocol';
+import { securityLock } from '../state/SecurityLockStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import {
@@ -131,6 +137,7 @@ export struct RoutinePage {
   @State cancellingRunId: string = '';
   @State confirmDelete: boolean = false;
   @State deleting: boolean = false;
+  @State savingScope: boolean = false;
   @State errorText: string = '';
   private unsubEvents: HostEventUnsubscribe | null = null;
 
@@ -242,6 +249,46 @@ export struct RoutinePage {
       this.errorText = (e as Error).message;
     } finally {
       this.loadingEarlierRuns = false;
+    }
+  }
+
+  private supportsFullAccess(rt: Routine): boolean {
+    return this.hostOnline() && supportsRoutineFullAccess(rt, this.store.hostWelcomeFeatures(this.hostId));
+  }
+
+  private requestFullAccess(): void {
+    const rt = this.routine();
+    if (rt === undefined || this.savingScope || rt.botFullAccess === true ||
+      !this.supportsFullAccess(rt) || rt.scope.level !== 'commands') return;
+    const copy = routineCopy(this.lang);
+    this.getUIContext().showAlertDialog({
+      title: copy.fullAccessQuestion,
+      message: copy.fullAccessWarning,
+      primaryButton: { value: copy.cancel, action: (): void => {} },
+      secondaryButton: {
+        value: copy.allowFullAccess,
+        fontColor: this.palette.dangerStrong,
+        action: (): void => { void this.saveScope(rt, rt.scope, true); },
+      },
+    });
+  }
+
+  private async saveScope(target: Routine, scope: PermissionScope, full?: boolean): Promise<void> {
+    if (this.savingScope || !this.hostOnline() || this.unsubEvents === null) return;
+    this.savingScope = true;
+    try {
+      if (full === true) {
+        if (!await securityLock.confirmRoutineFullAccess(routineCopy(this.lang).allowFullAccess)) return;
+        if (this.unsubEvents === null || !this.hostOnline() ||
+          !canGrantRoutineAccess(target, this.routine(), this.store.hostWelcomeFeatures(this.hostId))) return;
+      }
+      const patch: RoutineUpdatePatch = { scope };
+      if (full !== undefined && this.supportsFullAccess(target)) patch.botFullAccess = full;
+      await this.patchRoutine(patch);
+    } catch (e) {
+      this.errorText = (e as Error).message;
+    } finally {
+      this.savingScope = false;
     }
   }
 
@@ -765,13 +812,25 @@ export struct RoutinePage {
 
             RoutineScopeRows({
               scope: rt.scope,
-              disabled: !this.hostOnline(),
+              disabled: !this.hostOnline() || this.savingScope,
+              showFullAccess: this.supportsFullAccess(rt),
+              fullAccess: this.supportsFullAccess(rt) && rt.scope.level === 'commands' && rt.botFullAccess === true,
+              onRequestFullAccess: (): void => this.requestFullAccess(),
               palette: this.palette,
               lang: this.lang,
-              onChange: (nextScope: PermissionScope): void => {
-                void this.patchRoutine({ scope: nextScope });
+              onChange: (nextScope: PermissionScope, revoke?: boolean): void => {
+                const current = this.routine();
+                if (current !== undefined) {
+                  void this.saveScope(current, nextScope, revoke ? false : undefined);
+                }
               },
             });
+            if (this.supportsFullAccess(rt) && rt.scope.level === 'commands') {
+              Text(routineCopy(this.lang).fullAccessLimits)
+                .fontSize(12)
+                .fontColor(this.palette.ink3)
+                .padding({ left: 4, right: 4 });
+            }
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start);

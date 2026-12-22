@@ -2968,6 +2968,7 @@ export class AppStore {
       agentId: routine.agentId,
       projectPath: routine.projectPath,
       botId: routine.botId,
+      botFullAccess: routine.botFullAccess,
       options: routine.options,
       trigger: routine.trigger,
       scope: routine.scope,

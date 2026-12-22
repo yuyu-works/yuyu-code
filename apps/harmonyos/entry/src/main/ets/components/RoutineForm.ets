@@ -471,15 +471,18 @@ export struct RoutineWhereRows {
 @Component
 export struct RoutineScopeRows {
   @Prop scope: PermissionScope;
+  @Prop showFullAccess: boolean = false;
+  @Prop fullAccess: boolean = false;
+  onRequestFullAccess?: () => void;
   @Prop disabled: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
-  onChange?: (next: PermissionScope) => void;
+  onChange?: (next: PermissionScope, revoke?: boolean) => void;
 
   private pickLevel(level: PermissionScopeLevel): void {
     if (this.disabled) return;
     if (this.onChange !== undefined) {
-      this.onChange({ level, web: this.scope.web });
+      this.onChange({ level, web: this.scope.web }, this.showFullAccess);
     }
   }
 
@@ -512,7 +515,7 @@ export struct RoutineScopeRows {
               .alignItems(HorizontalAlign.Start)
               .layoutWeight(1);
 
-              if (this.scope.level === lvl) {
+              if (this.scope.level === lvl && !this.fullAccess) {
                 YuyuIcon({ icon: 'check', iconSize: 16, tint: this.palette.control });
               }
             }
@@ -525,6 +528,39 @@ export struct RoutineScopeRows {
         },
         (lvl: PermissionScopeLevel): string => lvl,
       );
+
+      if (this.showFullAccess && this.scope.level === 'commands') {
+        Divider().color(this.palette.lineSubtle).margin({ left: 14 });
+        Row({ space: 10 }) {
+          Column({ space: 2 }) {
+            Text(routineCopy(this.lang).fullAccess)
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink);
+            Text(routineCopy(this.lang).fullAccessDetail)
+              .fontSize(12)
+              .fontColor(this.palette.ink3);
+            if (this.fullAccess) {
+              Text(routineCopy(this.lang).fullAccessWarning)
+                .fontSize(12)
+                .fontColor(this.palette.dangerStrong);
+            }
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1);
+          if (this.fullAccess) {
+            YuyuIcon({ icon: 'check', iconSize: 16, tint: this.palette.control });
+          }
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+        .alignItems(VerticalAlign.Center)
+        .onClick((): void => {
+          if (!this.disabled && !this.fullAccess && this.onRequestFullAccess !== undefined) {
+            this.onRequestFullAccess();
+          }
+        });
+      }
 
       Divider().color(this.palette.lineSubtle).margin({ left: 14 });
 
