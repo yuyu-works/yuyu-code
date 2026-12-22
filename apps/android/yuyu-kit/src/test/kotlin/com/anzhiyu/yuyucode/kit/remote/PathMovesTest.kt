@@ -14,6 +14,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Test
 
 /**
@@ -31,7 +32,7 @@ class PathMovesTest {
         var dials = 0
 
         /** The computer's end of its last connection. */
-        lateinit var end: Transport
+        lateinit var end: MemoryTransport
 
         fun takes(): Long = heldUp.removeFirstOrNull() ?: ms
     }
@@ -182,6 +183,33 @@ class PathMovesTest {
     }
 
     @Test
+    fun `leaves a relay that goes out of service while a comparison waits for a check`() = onTestClock {
+        here.heldUp += listOf(8_000L, NEVER)
+        connect()
+        delay(4_000)
+        assertEquals(0, there.dials)
+        here.end.send(OUT_OF_SERVICE)
+
+        delay(50)
+        assertEquals(1, there.dials)
+        // The session moves, so it keeps this connection until the other relay has answered.
+        assertFalse(here.end.isClosed)
+        delay(500)
+        assertEquals(there.name, path())
+    }
+
+    @Test
+    fun `leaves a relay that does not answer while a comparison waits for a check`() = onTestClock {
+        here.heldUp += listOf(8_000L, NEVER)
+        connect()
+        backgroundScope.launch { runCatching { channel.request("sessions.list", JsonObject(emptyMap())) } }
+        delay(4_900)
+        assertEquals(0, there.dials)
+        delay(600)
+        assertEquals(there.name, path())
+    }
+
+    @Test
     fun `a slow ping has no say once its connection has ended`() = onTestClock {
         connect()
         delay(300_000)
@@ -219,7 +247,14 @@ class PathMovesTest {
                 staggerMs = 60_000L,
                 open = { url, _ ->
                     val line = if (REGION.substringAfter("//") in url) here else there
-                    RemoteChannelReconnectTest.MemoryRelaySocket(serve(line, relay, addresses.toList()))
+                    val socket = RemoteChannelReconnectTest.MemoryRelaySocket(serve(line, relay, addresses.toList()))
+                    object : RelaySocket by socket {
+                        override suspend fun receive(): RelaySocketMessage {
+                            val message = socket.receive()
+                            val isNotice = (message as? RelaySocketMessage.Data)?.data?.isEmpty() == true
+                            return if (isNotice) RelaySocketMessage.Text("""{"type":"drain"}""") else message
+                        }
+                    }
                 },
             ),
             nowMonotonicMs = { testScheduler.currentTime },
@@ -268,6 +303,9 @@ class PathMovesTest {
     private companion object {
         const val REGION = "https://hk.yuyu-code-relay.anzhiyu.com"
         const val NEVER = Long.MAX_VALUE
+
+        /** Stands for the word of a relay that it goes out of service. */
+        val OUT_OF_SERVICE = ByteArray(0)
         val ADDRESS = DirectAddress("192.0.2.8", 4545)
     }
 }

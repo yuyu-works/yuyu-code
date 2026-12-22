@@ -4409,6 +4409,7 @@ class RemoteChannel private constructor(
                 if (earlyLimit != null && !pingEarlyCompared && elapsed >= earlyLimit) {
                     pingEarlyCompared = true
                     earlyCompareConnectionId = connId
+                    pings?.stopWaiting()
                     compareSoonLocked(0L)
                 }
                 if (earlyLimit != null && !pingEarlyCompared) {

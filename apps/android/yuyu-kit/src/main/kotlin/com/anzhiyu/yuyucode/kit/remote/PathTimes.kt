@@ -311,6 +311,11 @@ internal class PathPings(
         if (times.isSlow(key, ms)) check(RoundTrip(sentAt, ms)) else times.sample(key, ms)
     }
 
+    /** Lets a comparison that waits for the check go ahead, as the path may be failing. */
+    fun stopWaiting() {
+        first?.checked?.complete(Unit)
+    }
+
     /** Times nothing more until the next ping. */
     fun stop() {
         val checked = first
