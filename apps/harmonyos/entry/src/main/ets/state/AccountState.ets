@@ -24,11 +24,13 @@ const ACCOUNT_LOG_TAG: string = 'YuyuAccount';
 export const SIGN_OUT_CANCEL_COLOR: string = '#666666';
 export const SIGN_OUT_CONFIRM_COLOR: string = '#D92D20';
 
+export type AccountOutboundContext = 'account_api' | 'account_revoke' | 'oidc_browser' | 'external_link';
+
 export interface AccountInstanceBinding {
   scopeKey: string;
   filesDir?: string;
   config: AccountInstanceConfig;
-  isOutboundAllowed: (url: string, context: 'account_api' | 'oidc_browser') => boolean;
+  isOutboundAllowed: (url: string, context: AccountOutboundContext) => boolean;
   pinnedRequest?: (
     path: string,
     method: string,
@@ -52,7 +54,9 @@ class HarmonyAccountTransport implements AccountTransport {
     const binding = this.boundBinding;
     const gate = binding !== null ? binding : activeAccountBinding;
     const origin = binding !== null ? binding.config.origin : ACCOUNT_ORIGIN;
-    if (gate !== null && !gate.isOutboundAllowed(origin + path, 'account_api')) {
+    const context: AccountOutboundContext =
+      binding !== null && path === binding.config.revokePath ? 'account_revoke' : 'account_api';
+    if (gate !== null && !gate.isOutboundAllowed(origin + path, context)) {
       throw new AccountError('policy_blocked');
     }
     if (binding !== null && binding.config.mode === 'self-hosted') {
@@ -342,24 +346,24 @@ export async function confirmAccountSignOut(
   });
 }
 
-export async function openAccountDevices(context: common.Context | undefined, zh: boolean): Promise<void> {
-  if (isActiveAccountSelfHosted()) {
+/** Opens a page of the official account, unless the server in use, or the lack of one, rules that out. */
+async function openOfficialAccountPage(context: common.Context | undefined, url: string): Promise<void> {
+  if (isActiveAccountSelfHosted() ||
+    (activeAccountBinding !== null && !activeAccountBinding.isOutboundAllowed(url, 'external_link'))) {
     throw new AccountError('policy_blocked');
   }
   if (context === undefined) {
     throw new AccountError('browser');
   }
-  await (context as common.UIAbilityContext).openLink(yuyuSiteUrl('/account/devices/', zh));
+  await (context as common.UIAbilityContext).openLink(url);
+}
+
+export async function openAccountDevices(context: common.Context | undefined, zh: boolean): Promise<void> {
+  await openOfficialAccountPage(context, yuyuSiteUrl('/account/devices/', zh));
 }
 
 export async function openAccountManage(context: common.Context | undefined, zh: boolean): Promise<void> {
-  if (isActiveAccountSelfHosted()) {
-    throw new AccountError('policy_blocked');
-  }
-  if (context === undefined) {
-    throw new AccountError('browser');
-  }
-  await (context as common.UIAbilityContext).openLink(yuyuSiteUrl('/account/', zh));
+  await openOfficialAccountPage(context, yuyuSiteUrl('/account/', zh));
 }
 
 export function accountMessage(state: AccountViewState, zh: boolean): string {

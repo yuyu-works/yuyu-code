@@ -25,7 +25,7 @@ import { initializeDrafts } from '../state/DraftStore';
 import { initializeAppearancePrefs, loadAppearancePrefs } from '../state/AppearancePrefs';
 import { effectiveAppLanguageTag, preferredSystemLanguageTag } from '../state/LanguagePreferenceSync';
 import { appUpdateStore } from '../state/AppUpdateStore';
-import { initializeInstanceStore } from '../state/InstanceStore';
+import { initializeInstanceStore, instanceStore } from '../state/InstanceStore';
 import { readManagedDevicePolicy } from '../state/ManagedPolicySource';
 import { inlineMathStore } from '../state/InlineMathStore';
 import { initializeOwnRelayDiscovery } from '../state/OwnRelayDiscoveryStore';
@@ -144,6 +144,7 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate<boolean>(APP_INACTIVE_PRIVACY_KEY, false);
     securityLock.onForeground();
     void notificationController.refreshPermission();
+    instanceStore.refreshPolicy();
     void refreshAccount();
     relayRegions.setForeground(true);
   }

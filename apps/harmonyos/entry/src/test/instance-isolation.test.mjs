@@ -886,6 +886,8 @@ function createWiredInstances() {
     prefs: new Map(),
     prefsUnreadable: false,
     hostScope: '',
+    laterMs: 0,
+    bundle: () => ({ appInfo: { metadataArray: [] } }),
     pinnedRequests: [],
     hostedRequests: [],
     probeQueue: [],
@@ -906,10 +908,27 @@ function createWiredInstances() {
     },
   };
 
+  const managedSrc = readFileSync(new URL('../main/ets/state/ManagedPolicySource.ets', import.meta.url), 'utf8')
+    .replace(/^import[\s\S]*?from '[^']+';\r?\n/gm, '')
+    .replace(/^export /gm, '');
+  const managedSource = new Function(
+    'bundleManager', 'parseManagedDevicePolicyJson',
+    stripTypeScriptTypes(managedSrc) + '\nreturn { readManagedDevicePolicy, unmanagedPolicyResult, validManagedPolicyResult };',
+  )(
+    {
+      BundleFlag: { GET_BUNDLE_INFO_WITH_APPLICATION: 1, GET_BUNDLE_INFO_WITH_METADATA: 32 },
+      getBundleInfoForSelfSync: () => wired.bundle(),
+    },
+    kit.parseManagedDevicePolicyJson,
+  );
+  wired.readManagedPolicy = managedSource.readManagedDevicePolicy;
+  const clock = { now: () => Date.now() + wired.laterMs };
+
   const acctSrc = readFileSync(new URL('../main/ets/state/AccountState.ets', import.meta.url), 'utf8')
     .replace(/^import[\s\S]*?from '[^']+';\r?\n/gm, '')
     .replace(/^export /gm, '');
   const acctBindings = {
+    Date: clock,
     AccountService: kit.AccountService,
     AccountSession: kit.AccountSession,
     AccountError: kit.AccountError,
@@ -958,6 +977,7 @@ function createWiredInstances() {
     .replace(/^export /gm, '');
   const instBindings = {
     ...kit,
+    Date: clock,
     TEAM_INSTANCES: true,
     preferences: {
       getPreferencesSync: () => {
@@ -994,8 +1014,8 @@ function createWiredInstances() {
     setDeviceCacheScope: () => {},
     LiveHost: { purgeScopeHosts: async () => {} },
     setHostStorageScope: (scope) => { wired.hostScope = scope; },
-    unmanagedPolicyResult: () => ({ kind: 'unmanaged', policy: null, reason: '' }),
-    validManagedPolicyResult: (policy) => ({ kind: 'valid', policy, reason: '' }),
+    unmanagedPolicyResult: managedSource.unmanagedPolicyResult,
+    validManagedPolicyResult: managedSource.validManagedPolicyResult,
     ownRelayDiscoveryStore: { switchScope() {}, purgeScope: async () => {} },
     relayRegions: {
       setOfficialRelayAllowed(fn) { wired.gates.officialRelay = fn; },
@@ -1293,6 +1313,200 @@ test('a damaged server list keeps every server closed until the user picks one',
   assert.equal(current.activeInstance().id, kit.OFFICIAL_INSTANCE_ID);
 });
 
+/** The app package as the system describes it, carrying `value` as the company's settings for this device. */
+const managedBundle = (value) => () => ({
+  appInfo: { metadataArray: [{ moduleName: 'entry', metadata: [{ name: 'yuyu.managed_policy', value }] }] },
+});
+const managedSettings = (fields) => managedBundle(JSON.stringify({ schemaVersion: 1, policyVersion: 3, ...fields }));
+
+test('company settings for this device close every server unless they can be read and kept', async (t) => {
+  const { dir, wired, company, probe } = await wiredWithCompany(t, 'yuyu-managed-');
+  const start = (bundle) => {
+    wired.bundle = bundle;
+    return restart(wired, dir, wired.readManagedPolicy());
+  };
+  const official = (store) => ({
+    account: kit.isOutboundUrlAllowed(`${kit.ACCOUNT_ORIGIN}/api/v1/me`, 'account_api', store.activePolicy()).allowed,
+    relay: wired.gates.officialRelay(),
+    updates: wired.gates.updateCheck(),
+  });
+  const open = { account: true, relay: true, updates: true };
+  const closed = { account: false, relay: false, updates: false };
+
+  for (const [label, bundle] of [
+    ['no settings', () => ({ appInfo: { metadataArray: [] } })],
+    ['only other entries', () => ({ appInfo: { metadataArray: [{ moduleName: 'entry', metadata: [{ name: 'x', value: '1' }] }] } })],
+  ]) {
+    const store = start(bundle);
+    assert.equal(store.isManagedLocked(), false, label);
+    assert.deepEqual(official(store), open, label);
+  }
+
+  const wrongKinds = {
+    disallowPersonalSpace: null,
+    allowPublicEgress: 'no',
+    allowPublicUpdates: 0,
+    allowOfficialMarketplace: 'false',
+    allowOfficialRelay: [],
+    allowCloudSync: 1,
+    allowPublicSharing: {},
+    allowExternalAvatars: 'x',
+    allowSiteIcons: null,
+    allowNativePluginDownloads: 'x',
+    expiresAt: 4_102_444_800_000,
+    minimumClientVersion: '1.2',
+    requiredCapabilities: 'cert-pinning',
+    allowedModelEndpoints: {},
+    allowedGitHosts: [1],
+    retentionDays: 30,
+    lockedInstanceOrigin: 'http://yuyu.shanque.example',
+    lockedInstanceId: 'yuyu.shanque.example',
+    lockedInstanceName: ' ',
+    lockedCertificateSha256: 'ab:cd',
+  };
+  for (const [label, bundle] of [
+    ['the read fails', () => { throw new Error('busy'); }],
+    ['the system leaves the app out', () => ({})],
+    ['an entry without a value', managedBundle(undefined)],
+    ['an empty entry', managedBundle('')],
+    ['not JSON', managedBundle('{')],
+    ['no schema version', managedSettings({ schemaVersion: undefined })],
+    ['a newer schema', managedSettings({ schemaVersion: 2 })],
+    ['no policy version', managedSettings({ policyVersion: undefined })],
+    ['policy version 0', managedSettings({ policyVersion: 0 })],
+    ...Object.entries(wrongKinds).map(([field, value]) => [`${field} of the wrong kind`, managedSettings({ [field]: value })]),
+  ]) {
+    const store = start(bundle);
+    assert.equal(store.isManagedCorrupted(), true, label);
+    assert.deepEqual(official(store), closed, label);
+    assert.notEqual(wired.hostScope, kit.OFFICIAL_INSTANCE_ID, label);
+    assert.equal(store.policyForInstance(company).policyBlocked, true, label);
+    assert.equal(store.switchInstance(company.id).ok, false, label);
+    assert.equal(store.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, false, label);
+    assert.equal((await store.probeCompanyServer(COMPANY_A_ORIGIN)).error, 'managed_locked', label);
+  }
+
+  // Each limit holds when it is the only one, for the official service and for a company server.
+  const intact = wired.prefs.get('registryJson');
+  for (const [fields, expected, companyBlocked] of [
+    [{}, open, false],
+    [{ requiredCapabilities: ['cert-pinning', 'min-client-version'], minimumClientVersion: '0.1.0', expiresAt: '2100-01-01T00:00:00Z' }, open, false],
+    [{ allowOfficialRelay: false }, { ...open, relay: false }, false],
+    [{ allowPublicUpdates: false }, { ...open, updates: false }, false],
+    [{ allowPublicEgress: false }, closed, false],
+    [{ disallowPersonalSpace: true }, closed, false],
+    [{ requiredCapabilities: ['a-later-limit'] }, closed, true],
+    [{ requiredCapabilities: ['tls-pinning'] }, closed, true],
+    [{ expiresAt: '2020-01-01T00:00:00Z' }, closed, true],
+    // An app that is too old may still look for the update it needs.
+    [{ minimumClientVersion: '99.0.0' }, { ...closed, updates: true }, true],
+  ]) {
+    const label = JSON.stringify(fields);
+    wired.prefs.set('registryJson', intact);
+    const store = start(managedSettings(fields));
+    assert.equal(store.isManagedCorrupted(), false, label);
+    assert.deepEqual(official(store), expected, label);
+    assert.equal(store.policyForInstance(company).policyBlocked, companyBlocked, label);
+    wired.probeQueue.push(() => probe);
+    const outcome = await store.probeCompanyServer(COMPANY_A_ORIGIN);
+    assert.equal(store.confirmAndSelectCompanyServer(outcome, probe.certificate.fingerprintSha256).ok, !companyBlocked, label);
+    if (fields.disallowPersonalSpace) {
+      assert.equal(store.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, false, label);
+    } else if (!companyBlocked) {
+      assert.equal(store.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, true, label);
+    }
+  }
+
+  // A device meant for one server takes no other, whether it is named by its address or by its number.
+  const other = await companyProbe(dir, 'managed-b', COMPANY_B_ORIGIN, COMPANY_B_ID);
+  for (const fields of [{ lockedInstanceId: COMPANY_B_ID }, { lockedInstanceOrigin: COMPANY_B_ORIGIN }]) {
+    const label = JSON.stringify(fields);
+    const store = start(managedSettings(fields));
+    assert.equal(store.isManagedLocked(), true, label);
+    assert.deepEqual(official(store), closed, label);
+    assert.equal(store.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, false, label);
+    assert.equal(store.switchInstance(company.id).ok, false, label);
+    wired.probeQueue.length = 0;
+    wired.probeQueue.push(() => probe);
+    assert.equal((await store.probeCompanyServer(COMPANY_A_ORIGIN)).error, 'managed_locked', label);
+    wired.probeQueue.length = 0;
+    const saved = await addCompany(wired, store, other, COMPANY_B_ORIGIN);
+    assert.equal(store.activeInstance().id, saved.id, label);
+    assert.equal(await store.removeCompanyServer(saved.id), false, label);
+    // The lock ends with the settings that set it.
+    const lifted = start(managedSettings({}));
+    assert.equal(lifted.isManagedLocked(), false, label);
+    assert.equal(await lifted.removeCompanyServer(saved.id), true, label);
+    assert.deepEqual(official(lifted), open, label);
+  }
+
+  // Reading them again, once that works, opens the app without a restart.
+  const store = start(() => { throw new Error('busy'); });
+  wired.bundle = managedSettings({});
+  assert.equal(store.recheckManagedPolicy(wired.readManagedPolicy()), true);
+  assert.deepEqual(official(store), open);
+  assert.equal(wired.hostScope, kit.OFFICIAL_INSTANCE_ID);
+});
+
+test('settings that run out while in use stop sign-ins, and signing out still reaches the server', async (t) => {
+  const { dir, wired, store, session } = await wiredWithCompany(t, 'yuyu-expiry-');
+  const probe = await companyProbe(dir, 'expiry', COMPANY_B_ORIGIN, COMPANY_B_ID, {
+    policy: { policyVersion: 1, expiresAt: new Date(Date.now() + 5 * 60_000).toISOString() },
+  });
+  await addCompany(wired, store, probe, COMPANY_B_ORIGIN);
+  const answer = wired.company;
+  wired.company = async (request) => (request.path === '/api/v1/me'
+    ? { status: 200, body: JSON.stringify({ instanceId: COMPANY_B_ID, account: { id: 'emp-1', instanceAdmin: false, name: 'Lin' } }) }
+    : answer(request));
+  assert.equal(await session.completeSignIn(await openSignIn(session)), true);
+  assert.equal(session.state.status, 'signedIn');
+
+  wired.laterMs = 6 * 60_000;
+  wired.pinnedRequests.length = 0;
+  await wired.account.refreshAccount();
+  assert.deepEqual(wired.pinnedRequests, []);
+  await session.signOut();
+  assert.deepEqual(wired.pinnedRequests.map((request) => request.path), ['/api/oauth/revoke']);
+  assert.equal(session.state.error, '');
+
+  const opened = [];
+  await wired.account.signInAccount({ openLink: async (url) => { opened.push(url); } }, 'en');
+  assert.deepEqual(opened, []);
+  assert.equal(session.state.error, 'policy_blocked');
+
+  // A server whose certificate is in doubt gets nothing at all.
+  wired.laterMs = 0;
+  assert.equal(await session.completeSignIn(await openSignIn(session)), true);
+  store.reportRuntimeCertificateChange(store.activeInstance(), null, 'certificate_changed');
+  wired.pinnedRequests.length = 0;
+  await session.signOut();
+  assert.deepEqual(wired.pinnedRequests, []);
+});
+
+test('the official account pages stay closed while no server may be used', async (t) => {
+  const { dir, wired, store } = await wiredWithCompany(t, 'yuyu-pages-');
+  const opened = [];
+  const context = { openLink: async (url) => { opened.push(url); } };
+  await wired.account.openAccountDevices(context, true);
+  await wired.account.openAccountManage(context, true);
+  assert.equal(opened.length, 2);
+  assert.equal(store.activeInstance().id, kit.OFFICIAL_INSTANCE_ID);
+
+  const intact = wired.prefs.get('registryJson');
+  for (const [label, saved, bundle] of [
+    ['a damaged server list', '{', managedSettings({})],
+    ['unreadable company settings', intact, managedBundle('{')],
+    ['no public network', intact, managedSettings({ allowPublicEgress: false })],
+  ]) {
+    wired.prefs.set('registryJson', saved);
+    wired.bundle = bundle;
+    restart(wired, dir, wired.readManagedPolicy());
+    await assert.rejects(wired.account.openAccountDevices(context, true), (e) => e.code === 'policy_blocked', label);
+    await assert.rejects(wired.account.openAccountManage(context, true), (e) => e.code === 'policy_blocked', label);
+  }
+  assert.equal(opened.length, 2);
+});
+
 test('a company server on a port of its own can be checked and saved', async (t) => {
   const { dir, wired, store } = await wiredWithCompany(t, 'yuyu-port-');
   const origin = 'https://yuyu.other.example:8443';
@@ -1433,10 +1647,7 @@ test('InstanceStore + AccountState actually send POST /api/oauth/revoke on switc
   const managedStore = new InstanceStore();
   managedStore.initialize({}, dir, {
     kind: 'valid',
-    policy: {
-      lockedToInstanceId: null,
-      lockedInstanceOrigin: COMPANY_A_ORIGIN,
-    },
+    policy: { policyVersion: 1, lockedInstanceOrigin: COMPANY_A_ORIGIN },
     reason: '',
   });
   assert.equal(managedStore.isManagedLocked(), true);

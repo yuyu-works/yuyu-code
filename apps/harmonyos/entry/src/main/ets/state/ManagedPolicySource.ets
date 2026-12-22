@@ -4,13 +4,13 @@
 // installs, valid managed policies, and unreadable/corrupted managed configurations (fail-closed).
 
 import { bundleManager } from '@kit.AbilityKit';
-import { LocalManagedPolicyOverride, parseManagedDevicePolicyJson } from '@yuyu/kit';
+import { ManagedDevicePolicy, parseManagedDevicePolicyJson } from '@yuyu/kit';
 
 export type ManagedPolicyLoadKind = 'unmanaged' | 'valid' | 'corrupted';
 
 export interface ManagedPolicyLoadResult {
   kind: ManagedPolicyLoadKind;
-  policy: LocalManagedPolicyOverride | null;
+  policy: ManagedDevicePolicy | null;
   reason: string;
 }
 
@@ -20,7 +20,7 @@ export function unmanagedPolicyResult(): ManagedPolicyLoadResult {
   return { kind: 'unmanaged', policy: null, reason: '' };
 }
 
-export function validManagedPolicyResult(policy: LocalManagedPolicyOverride): ManagedPolicyLoadResult {
+export function validManagedPolicyResult(policy: ManagedDevicePolicy): ManagedPolicyLoadResult {
   return { kind: 'valid', policy, reason: '' };
 }
 
@@ -28,17 +28,9 @@ export function corruptedManagedPolicyResult(reason: string): ManagedPolicyLoadR
   return { kind: 'corrupted', policy: null, reason };
 }
 
-/**
- * Parses a raw read-only managed policy string into a tri-state load result:
- * - null / absent -> unmanaged
- * - valid JSON matching schema -> valid
- * - empty-but-present or malformed -> corrupted (fail-closed)
- */
+/** Resolves the settings entry found in the bundle. An entry without a readable value is damaged, not absent. */
 export function resolveManagedPolicyRaw(raw: string | null | undefined): ManagedPolicyLoadResult {
-  if (raw === undefined || raw === null) {
-    return unmanagedPolicyResult();
-  }
-  const trimmed = raw.trim();
+  const trimmed = raw === undefined || raw === null ? '' : raw.trim();
   if (trimmed.length === 0) {
     return corruptedManagedPolicyResult('empty_managed_policy');
   }
@@ -51,7 +43,8 @@ export function resolveManagedPolicyRaw(raw: string | null | undefined): Managed
 
 /**
  * Reads read-only enterprise managed policy metadata from the signed application bundle.
- * Never reads from writable app storage or environment variables.
+ * Never reads from writable app storage or environment variables. Only a bundle that was read and carries
+ * no settings entry is unmanaged: a read that fails says nothing about what the company set.
  */
 export function readManagedDevicePolicy(): ManagedPolicyLoadResult {
   try {
@@ -59,13 +52,15 @@ export function readManagedDevicePolicy(): ManagedPolicyLoadResult {
       bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_METADATA |
       bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION,
     );
-    const metaArray = info?.appInfo?.metadataArray;
+    if (info?.appInfo === undefined || info.appInfo === null) {
+      return corruptedManagedPolicyResult('bundle_info_unavailable');
+    }
+    const metaArray = info.appInfo.metadataArray;
     if (metaArray === undefined || metaArray === null) {
       return unmanagedPolicyResult();
     }
     for (let i = 0; i < metaArray.length; i++) {
-      const modMeta = metaArray[i];
-      const items = modMeta?.metadata;
+      const items = metaArray[i]?.metadata;
       if (items === undefined || items === null) {
         continue;
       }
@@ -78,7 +73,6 @@ export function readManagedDevicePolicy(): ManagedPolicyLoadResult {
     }
     return unmanagedPolicyResult();
   } catch {
-    // Standard consumer builds without MDM metadata query support remain unmanaged.
-    return unmanagedPolicyResult();
+    return corruptedManagedPolicyResult('bundle_info_unavailable');
   }
 }

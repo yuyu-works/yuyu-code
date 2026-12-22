@@ -206,7 +206,7 @@ const HOSTNAME_RE: RegExp = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](
 const IPV4_RE: RegExp = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 const IPV6_BRACKET_RE: RegExp = /^\[([0-9a-f:]+)\]$/;
 
-function hasControlChars(text: string): boolean {
+export function hasControlChars(text: string): boolean {
   for (let i = 0; i < text.length; i++) {
     const code = text.charCodeAt(i);
     if (code <= 0x1f || code === 0x7f) {
@@ -517,6 +517,10 @@ export function parseStableVersionParts(raw: string): number[] | null {
 /** Strictly checks `major.minor.patch` matching cloud's `validVersion`. */
 export function isValidStableVersion(raw: string): boolean {
   return STABLE_VERSION_RE.test(raw.trim());
+}
+
+export function isValidInstanceId(raw: string): boolean {
+  return UUID_RE.test(raw);
 }
 
 /** Compares two three-part numeric versions: < 0 if a < b, 0 if equal, > 0 if a > b. */
@@ -1163,10 +1167,17 @@ export class InstanceRegistry {
     if (this.managedOrigin !== null) {
       return this.managedOrigin;
     }
-    if (this.managedInstanceId !== null) {
-      const target = this.findById(this.managedInstanceId);
-      if (target !== null) {
-        return target.origin;
+    const target = this.lockedInstance();
+    return target !== null ? target.origin : null;
+  }
+
+  private lockedInstance(): SavedInstanceRecord | null {
+    if (!this.isManagedLocked()) {
+      return null;
+    }
+    for (let i = 0; i < this.instances.length; i++) {
+      if (this.matchesManagedLock(this.instances[i])) {
+        return this.instances[i];
       }
     }
     return null;
@@ -1188,6 +1199,11 @@ export class InstanceRegistry {
       return false;
     }
     return true;
+  }
+
+  /** Whether a server that is not saved yet may be added on this device. */
+  allowsServer(record: SavedInstanceRecord): boolean {
+    return this.matchesManagedLock(record);
   }
 
   canSelect(id: string): boolean {
@@ -1358,25 +1374,9 @@ export class InstanceRegistry {
       }
       canonicalOrigin = (parsed as CanonicalOriginOk).origin;
     }
-    let matched: SavedInstanceRecord | null = null;
-    if (cleanId.length > 0) {
-      matched = this.findById(cleanId);
-      if (matched === null) {
-        for (let i = 0; i < this.instances.length; i++) {
-          if (this.instances[i].instanceId === cleanId) {
-            matched = cloneInstanceRecord(this.instances[i]);
-            break;
-          }
-        }
-      }
-    } else if (canonicalOrigin !== null) {
-      matched = this.findByOrigin(canonicalOrigin);
-    }
-    if (matched !== null && matched.mode !== 'self-hosted') {
-      return false;
-    }
-    this.managedInstanceId = matched !== null ? matched.id : (cleanId.length > 0 ? cleanId : null);
-    this.managedOrigin = canonicalOrigin !== null ? canonicalOrigin : (matched !== null ? matched.origin : null);
+    this.managedInstanceId = cleanId.length > 0 ? cleanId : null;
+    this.managedOrigin = canonicalOrigin;
+    const matched = this.lockedInstance();
     if (matched !== null) {
       // The company already picked the server.
       this.activeId = matched.id;

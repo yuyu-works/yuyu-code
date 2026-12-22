@@ -15,7 +15,11 @@ import {
 } from './CertificateVerification';
 import {
   canonicalizeCompanyServerOrigin,
+  compareStableVersion,
+  hasControlChars,
   isClientVersionBelowMinimum,
+  isValidInstanceId,
+  isValidStableVersion,
   OFFICIAL_INSTANCE_ID,
   OFFICIAL_INSTANCE_ORIGIN,
 } from './InstanceModels';
@@ -34,12 +38,14 @@ export type PolicyBlockReason =
   | 'policy_missing_fields'
   | 'policy_unsupported_capability'
   | 'instance_id_mismatch'
+  | 'managed_instance_mismatch'
   | 'certificate_changed'
   | 'managed_policy_corrupted'
   | 'registry_recovery_required';
 
 export type OutboundRequestContext =
   | 'account_api'
+  | 'account_revoke'
   | 'oidc_browser'
   | 'update_check'
   | 'official_relay'
@@ -50,24 +56,35 @@ export type OutboundRequestContext =
   | 'push'
   | 'external_link';
 
-export interface LocalManagedPolicyOverride {
-  lockedToInstanceId: string | null;
-  lockedInstanceOrigin?: string | null;
-  lockedCertificateSha256?: string | null;
-  allowPersonalMode?: boolean;
+/** What the company set for this device, in the schema the desktop app reads (`src/shared/instances/protocol.ts`). */
+export interface ManagedDevicePolicy {
+  policyVersion: number;
+  expiresAtMs?: number;
+  minimumClientVersion?: string;
+  requiredCapabilities?: string[];
+  lockedInstanceOrigin?: string;
+  lockedInstanceId?: string;
+  lockedInstanceName?: string;
+  lockedCertificateSha256?: string;
+  disallowPersonalSpace?: boolean;
+  allowPublicEgress?: boolean;
+  allowPublicUpdates?: boolean;
+  allowOfficialMarketplace?: boolean;
   allowOfficialRelay?: boolean;
-  allowPublicMarketplace?: boolean;
-  allowPublicUpdateCheck?: boolean;
+  allowCloudSync?: boolean;
+  allowPublicSharing?: boolean;
   allowExternalAvatars?: boolean;
-  allowExternalSiteIcons?: boolean;
-  allowVendorPush?: boolean;
+  allowSiteIcons?: boolean;
 }
+
+/** Why the company's settings for this device let no server be used, whichever it is. */
+export type ManagedPolicyHold = '' | 'expired' | 'unsupported_capability' | 'client_too_old';
 
 export interface PolicyEvaluationOptions {
   /** Highest previously observed policy version for this instance (detects rollback). */
   previousPolicyVersion?: number;
-  /** Local managed device policy (always takes precedence and can only narrow). */
-  localOverride?: LocalManagedPolicyOverride;
+  /** The company's settings for this device (always take precedence and can only narrow). */
+  managedPolicy?: ManagedDevicePolicy;
   /** True during first-run onboarding before the user selects Official Hosted. */
   onboardingPending?: boolean;
   /** True if the runtime detected a server certificate mismatch on this instance. */
@@ -78,8 +95,6 @@ export interface PolicyEvaluationOptions {
   managedPolicyCorrupted?: boolean;
   /** True if registry restore failed to recover the previously active company instance. */
   registryRecoveryPending?: boolean;
-  /** True if device is managed-locked to a company target not yet added locally. */
-  managedTargetUnregistered?: boolean;
 }
 
 export interface EffectiveInstancePolicy {
@@ -100,6 +115,8 @@ export interface EffectiveInstancePolicy {
   allowOfficialRelay: boolean;
   allowPublicUpdateCheck: boolean;
   allowPublicMarketplace: boolean;
+  allowCloudSync: boolean;
+  allowPublicSharing: boolean;
   allowExternalAvatars: boolean;
   allowExternalSiteIcons: boolean;
   allowVendorPush: boolean;
@@ -115,7 +132,7 @@ export interface OutboundDecision {
   reason: string;
 }
 
-/** Capabilities enforced by this HarmonyOS client version. */
+/** Limits this version keeps, by the names the desktop app uses. A name that is not here closes every server. */
 export const SUPPORTED_HARMONYOS_POLICY_CAPABILITIES: ReadonlyArray<string> = [
   'egress-internal',
   'disallow-personal-space',
@@ -129,15 +146,27 @@ export const SUPPORTED_HARMONYOS_POLICY_CAPABILITIES: ReadonlyArray<string> = [
   'disable-external-avatars',
   'disable-site-icons',
   'disable-native-plugin-downloads',
-  'internal-egress',
-  'tls-pinning',
-  'instance-isolation',
-  'no-public-updates',
-  'no-official-relay',
-  'no-public-marketplace',
-  'no-vendor-push',
-  'no-external-avatars',
-  'no-external-site-icons',
+];
+
+const MANAGED_FLAGS: ReadonlyArray<string> = [
+  'disallowPersonalSpace',
+  'allowPublicEgress',
+  'allowPublicUpdates',
+  'allowOfficialMarketplace',
+  'allowOfficialRelay',
+  'allowCloudSync',
+  'allowPublicSharing',
+  'allowExternalAvatars',
+  'allowSiteIcons',
+  'allowNativePluginDownloads',
+];
+
+/** The company's sign-in may still be revoked at its own server when only these keep that server from being used. */
+const LAPSED_POLICY_REASONS: ReadonlyArray<PolicyBlockReason> = [
+  'client_upgrade_required',
+  'policy_expired',
+  'policy_version_rollback',
+  'policy_unsupported_capability',
 ];
 
 const PUBLIC_FALLBACK_DOMAINS: ReadonlyArray<string> = [
@@ -256,8 +285,33 @@ function narrowBool(base: boolean, serverFlag: boolean | null, localFlag: boolea
   return result;
 }
 
-/** Strictly parses a read-only enterprise managed policy JSON payload; returns null on any malformed field. */
-export function parseManagedDevicePolicyJson(rawJson: string): LocalManagedPolicyOverride | null {
+function readTextList(value: Object | undefined, maxLength: number): string[] | null {
+  if (!Array.isArray(value) || value.length > 64) {
+    return null;
+  }
+  const out: string[] = [];
+  for (let i = 0; i < value.length; i++) {
+    if (typeof value[i] !== 'string') {
+      return null;
+    }
+    const text = (value[i] as string).trim();
+    if (text.length === 0 || text.length > maxLength || hasControlChars(text)) {
+      return null;
+    }
+    out.push(text);
+  }
+  return out;
+}
+
+function isWholeDays(value: Object | undefined): boolean {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
+}
+
+/**
+ * Parses the company's settings for this device by the desktop app's rules. One value of the wrong kind makes the
+ * whole document unreadable (null), so that a limit is never dropped unnoticed.
+ */
+export function parseManagedDevicePolicyJson(rawJson: string): ManagedDevicePolicy | null {
   let parsed: Object;
   try {
     parsed = JSON.parse(rawJson) as Object;
@@ -268,92 +322,138 @@ export function parseManagedDevicePolicyJson(rawJson: string): LocalManagedPolic
     return null;
   }
   const obj = parsed as Record<string, Object>;
-  if (obj['schemaVersion'] !== 1) {
+  const policyVersion = obj['policyVersion'];
+  if (obj['schemaVersion'] !== 1 || typeof policyVersion !== 'number' ||
+    !Number.isSafeInteger(policyVersion) || policyVersion < 1) {
     return null;
   }
-  const ver = obj['policyVersion'];
-  if (ver !== undefined && (typeof ver !== 'number' || !Number.isSafeInteger(ver) || ver < 1)) {
-    return null;
+  for (let i = 0; i < MANAGED_FLAGS.length; i++) {
+    const flag = obj[MANAGED_FLAGS[i]];
+    if (flag !== undefined && typeof flag !== 'boolean') {
+      return null;
+    }
   }
-  let lockedToInstanceId: string | null = null;
-  if (obj['lockedToInstanceId'] !== undefined && obj['lockedToInstanceId'] !== null) {
-    if (typeof obj['lockedToInstanceId'] !== 'string') {
-      return null;
-    }
-    const cleanId = (obj['lockedToInstanceId'] as string).trim();
-    if (cleanId.length === 0 || cleanId === OFFICIAL_INSTANCE_ID) {
-      return null;
-    }
-    lockedToInstanceId = cleanId;
-  }
-  let lockedInstanceOrigin: string | null = null;
-  if (obj['lockedInstanceOrigin'] !== undefined && obj['lockedInstanceOrigin'] !== null) {
-    if (typeof obj['lockedInstanceOrigin'] !== 'string') {
-      return null;
-    }
-    const canon = canonicalizeCompanyServerOrigin(obj['lockedInstanceOrigin'] as string);
-    if (canon.ok === false) {
-      return null;
-    }
-    lockedInstanceOrigin = (canon as CanonicalOriginOk).origin;
-  }
-  let lockedCertificateSha256: string | null = null;
-  if (obj['lockedCertificateSha256'] !== undefined && obj['lockedCertificateSha256'] !== null) {
-    if (typeof obj['lockedCertificateSha256'] !== 'string') {
-      return null;
-    }
-    const normFp = normalizeFingerprintInput(obj['lockedCertificateSha256'] as string);
-    if (normFp === null) {
-      return null;
-    }
-    lockedCertificateSha256 = normFp;
-  }
-  const out: LocalManagedPolicyOverride = {
-    lockedToInstanceId,
-    lockedInstanceOrigin,
-    lockedCertificateSha256,
+  const out: ManagedDevicePolicy = {
+    policyVersion,
+    disallowPersonalSpace: obj['disallowPersonalSpace'] === true,
+    allowPublicEgress: obj['allowPublicEgress'] !== false,
+    allowPublicUpdates: obj['allowPublicUpdates'] !== false,
+    allowOfficialMarketplace: obj['allowOfficialMarketplace'] !== false,
+    allowOfficialRelay: obj['allowOfficialRelay'] !== false,
+    allowCloudSync: obj['allowCloudSync'] !== false,
+    allowPublicSharing: obj['allowPublicSharing'] !== false,
+    allowExternalAvatars: obj['allowExternalAvatars'] !== false,
+    allowSiteIcons: obj['allowSiteIcons'] !== false,
   };
-  const readStrictBool = (key: string): boolean | undefined | 'invalid' => {
-    const val = obj[key];
-    if (val === undefined) return undefined;
-    return typeof val === 'boolean' ? val : 'invalid';
-  };
-  const personal = readStrictBool('allowPersonalMode');
-  const disallowPersonal = readStrictBool('disallowPersonalSpace');
-  const officialRelay = readStrictBool('allowOfficialRelay');
-  const market = readStrictBool('allowPublicMarketplace');
-  const officialMarket = readStrictBool('allowOfficialMarketplace');
-  const updates = readStrictBool('allowPublicUpdateCheck');
-  const publicUpdates = readStrictBool('allowPublicUpdates');
-  const avatars = readStrictBool('allowExternalAvatars');
-  const siteIcons = readStrictBool('allowExternalSiteIcons');
-  const shortIcons = readStrictBool('allowSiteIcons');
-  const push = readStrictBool('allowVendorPush');
-  if (personal === 'invalid' || disallowPersonal === 'invalid' || officialRelay === 'invalid' ||
-    market === 'invalid' || officialMarket === 'invalid' || updates === 'invalid' ||
-    publicUpdates === 'invalid' || avatars === 'invalid' || siteIcons === 'invalid' ||
-    shortIcons === 'invalid' || push === 'invalid') {
+
+  const expiresAt = obj['expiresAt'];
+  if (expiresAt !== undefined) {
+    const time = typeof expiresAt === 'string' ? Date.parse(expiresAt) : NaN;
+    if (!Number.isFinite(time)) {
+      return null;
+    }
+    out.expiresAtMs = time;
+  }
+  const minimum = obj['minimumClientVersion'];
+  if (minimum !== undefined) {
+    if (typeof minimum !== 'string' || !isValidStableVersion(minimum)) {
+      return null;
+    }
+    out.minimumClientVersion = minimum.trim();
+  }
+  if (obj['requiredCapabilities'] !== undefined) {
+    const capabilities = readTextList(obj['requiredCapabilities'], 64);
+    if (capabilities === null) {
+      return null;
+    }
+    out.requiredCapabilities = capabilities;
+  }
+
+  // Agents, Git and stored tasks live on computers, which keep these limits themselves. Nothing here uses them.
+  if (obj['allowedModelEndpoints'] !== undefined && readTextList(obj['allowedModelEndpoints'], 256) === null) {
     return null;
   }
-  if (disallowPersonal === true || personal === false) out.allowPersonalMode = false;
-  else if (personal === true) out.allowPersonalMode = true;
-  if (officialRelay !== undefined) out.allowOfficialRelay = officialRelay;
-  if (officialMarket === false || market === false) out.allowPublicMarketplace = false;
-  else if (officialMarket === true || market === true) out.allowPublicMarketplace = true;
-  if (publicUpdates === false || updates === false) out.allowPublicUpdateCheck = false;
-  else if (publicUpdates === true || updates === true) out.allowPublicUpdateCheck = true;
-  if (avatars !== undefined) out.allowExternalAvatars = avatars;
-  if (shortIcons === false || siteIcons === false) out.allowExternalSiteIcons = false;
-  else if (shortIcons === true || siteIcons === true) out.allowExternalSiteIcons = true;
-  if (push !== undefined) out.allowVendorPush = push;
+  if (obj['allowedGitHosts'] !== undefined && readTextList(obj['allowedGitHosts'], 256) === null) {
+    return null;
+  }
+  const retention = obj['retentionDays'];
+  if (retention !== undefined) {
+    if (retention === null || typeof retention !== 'object' || Array.isArray(retention)) {
+      return null;
+    }
+    const days = retention as Record<string, Object>;
+    if (!isWholeDays(days['tasks']) || !isWholeDays(days['audit'])) {
+      return null;
+    }
+  }
+
+  const lockedOrigin = obj['lockedInstanceOrigin'];
+  if (lockedOrigin !== undefined) {
+    const canonical = typeof lockedOrigin === 'string' ? canonicalizeCompanyServerOrigin(lockedOrigin) : null;
+    if (canonical === null || canonical.ok === false) {
+      return null;
+    }
+    out.lockedInstanceOrigin = (canonical as CanonicalOriginOk).origin;
+  }
+  const lockedId = obj['lockedInstanceId'];
+  if (lockedId !== undefined) {
+    if (typeof lockedId !== 'string' || !isValidInstanceId(lockedId)) {
+      return null;
+    }
+    out.lockedInstanceId = lockedId;
+  }
+  const lockedName = obj['lockedInstanceName'];
+  if (lockedName !== undefined) {
+    const name = typeof lockedName === 'string' ? lockedName.trim() : '';
+    if (name.length === 0 || name.length > 120 || hasControlChars(name)) {
+      return null;
+    }
+    out.lockedInstanceName = name;
+  }
+  const lockedCertificate = obj['lockedCertificateSha256'];
+  if (lockedCertificate !== undefined) {
+    const fingerprint = typeof lockedCertificate === 'string' ? normalizeFingerprintInput(lockedCertificate) : null;
+    if (fingerprint === null) {
+      return null;
+    }
+    out.lockedCertificateSha256 = fingerprint;
+  }
   return out;
+}
+
+function unsupportedCapabilitiesOf(required: string[] | undefined): string[] {
+  return (required ?? []).filter((name: string): boolean => !SUPPORTED_HARMONYOS_POLICY_CAPABILITIES.includes(name));
+}
+
+function hasRunOut(expiresAtMs: number | null | undefined, nowMs: number): boolean {
+  return expiresAtMs !== null && expiresAtMs !== undefined && (!Number.isFinite(nowMs) || nowMs >= expiresAtMs);
+}
+
+export function managedPolicyHold(policy: ManagedDevicePolicy, clientVersion: string, nowMs: number): ManagedPolicyHold {
+  if (hasRunOut(policy.expiresAtMs, nowMs)) {
+    return 'expired';
+  }
+  if (unsupportedCapabilitiesOf(policy.requiredCapabilities).length > 0) {
+    return 'unsupported_capability';
+  }
+  if (policy.minimumClientVersion !== undefined &&
+    isClientVersionBelowMinimum(clientVersion, policy.minimumClientVersion)) {
+    return 'client_too_old';
+  }
+  return '';
+}
+
+/** Whether the company's settings for this device rule out the official service and the user's own computers. */
+export function managedPolicyForbidsPersonalUse(policy: ManagedDevicePolicy): boolean {
+  return policy.disallowPersonalSpace === true || policy.lockedInstanceOrigin !== undefined ||
+    policy.lockedInstanceId !== undefined;
 }
 
 /**
  * Evaluates the effective client policy for an instance by intersecting:
  * 1) Hard product invariants (private/self-hosted/internal => zero public egress)
  * 2) Server-delivered instance discovery & policy fields
- * 3) Local managed-device lock/narrowing overrides (local lock always wins and only narrows)
+ * 3) The company's settings for this device (its lock always wins and it only narrows)
  */
 export function evaluateInstancePolicy(
   instance: SavedInstanceRecord,
@@ -364,10 +464,11 @@ export function evaluateInstancePolicy(
   const onboardingPending = options?.onboardingPending === true;
   const managedPolicyCorrupted = options?.managedPolicyCorrupted === true;
   const registryRecoveryPending = options?.registryRecoveryPending === true;
-  const managedTargetUnregistered = options?.managedTargetUnregistered === true;
+  const managed = options?.managedPolicy;
+  const managedHold = managed !== undefined ? managedPolicyHold(managed, clientVersion, nowMs) : '';
+  const forbidsPersonalUse = managed !== undefined && managedPolicyForbidsPersonalUse(managed);
   const isPrivateInstance = instance.mode === 'self-hosted' || instance.egress === 'internal';
   const blockReasons: PolicyBlockReason[] = [];
-  const unsupportedCapabilities: string[] = [];
 
   if (managedPolicyCorrupted) {
     blockReasons.push('managed_policy_corrupted');
@@ -382,41 +483,34 @@ export function evaluateInstancePolicy(
     blockReasons.push('instance_id_mismatch');
   }
 
-  // Required fields & managed certificate/origin pin checks (non-empty invalid locked cert always fails closed).
-  const local = options?.localOverride;
-  if (local !== undefined && local.lockedCertificateSha256 !== undefined && local.lockedCertificateSha256 !== null &&
-    local.lockedCertificateSha256.trim().length > 0 && normalizeFingerprintInput(local.lockedCertificateSha256) === null) {
-    if (!blockReasons.includes('managed_policy_corrupted')) {
-      blockReasons.push('managed_policy_corrupted');
-    }
-    if (!blockReasons.includes('certificate_changed')) {
-      blockReasons.push('certificate_changed');
-    }
-  }
+  // Required fields and the server and certificate the company named for this device.
   if (isPrivateInstance) {
     if (instance.instanceId.trim().length === 0 || instance.origin.trim().length === 0 ||
       instance.oidcStartPath.trim().length === 0 || instance.certificate === null) {
       blockReasons.push('policy_missing_fields');
     }
-    if (local !== undefined && local.lockedInstanceOrigin !== undefined && local.lockedInstanceOrigin !== null &&
-      local.lockedInstanceOrigin.trim().length > 0 && instance.origin !== local.lockedInstanceOrigin.trim().toLowerCase()) {
-      if (!blockReasons.includes('instance_id_mismatch')) {
-        blockReasons.push('instance_id_mismatch');
-      }
+    if (managed !== undefined &&
+      ((managed.lockedInstanceOrigin !== undefined && managed.lockedInstanceOrigin !== instance.origin) ||
+        (managed.lockedInstanceId !== undefined && managed.lockedInstanceId !== instance.instanceId))) {
+      blockReasons.push('managed_instance_mismatch');
     }
-    if (local !== undefined && local.lockedCertificateSha256 !== undefined && local.lockedCertificateSha256 !== null &&
-      local.lockedCertificateSha256.trim().length > 0) {
-      const normalizedLocked = normalizeFingerprintInput(local.lockedCertificateSha256);
+    if (managed !== undefined && managed.lockedCertificateSha256 !== undefined) {
+      const lockedFp = normalizeFingerprintInput(managed.lockedCertificateSha256);
       const savedFp = instance.certificate !== null ? instance.certificate.fingerprintSha256.trim().toLowerCase() : '';
-      if (normalizedLocked === null || savedFp.length === 0 || !constantTimeHexEqual(savedFp, normalizedLocked)) {
-        if (!blockReasons.includes('certificate_changed')) {
-          blockReasons.push('certificate_changed');
-        }
+      if ((lockedFp === null || savedFp.length === 0 || !constantTimeHexEqual(savedFp, lockedFp)) &&
+        !blockReasons.includes('certificate_changed')) {
+        blockReasons.push('certificate_changed');
       }
     }
+  } else if (forbidsPersonalUse) {
+    blockReasons.push('managed_instance_mismatch');
   }
 
-  const clientUpgradeRequired = isClientVersionBelowMinimum(clientVersion, instance.minimumClientVersion);
+  const minimumClientVersion = managed?.minimumClientVersion !== undefined &&
+    compareStableVersion(managed.minimumClientVersion, instance.minimumClientVersion) > 0
+    ? managed.minimumClientVersion
+    : instance.minimumClientVersion;
+  const clientUpgradeRequired = isClientVersionBelowMinimum(clientVersion, minimumClientVersion);
   if (clientUpgradeRequired) {
     blockReasons.push('client_upgrade_required');
   }
@@ -426,71 +520,64 @@ export function evaluateInstancePolicy(
     blockReasons.push('policy_version_rollback');
   }
 
-  if (instance.policy.policyExpiresAtMs !== null &&
-    (!Number.isFinite(nowMs) || nowMs >= instance.policy.policyExpiresAtMs)) {
+  if (hasRunOut(instance.policy.policyExpiresAtMs, nowMs) || managedHold === 'expired') {
     blockReasons.push('policy_expired');
   }
 
-  for (let i = 0; i < instance.policy.requiredCapabilities.length; i++) {
-    const cap = instance.policy.requiredCapabilities[i];
-    if (!SUPPORTED_HARMONYOS_POLICY_CAPABILITIES.includes(cap)) {
-      unsupportedCapabilities.push(cap);
-    }
-  }
+  const unsupportedCapabilities = unsupportedCapabilitiesOf(
+    instance.policy.requiredCapabilities.concat(managed?.requiredCapabilities ?? []),
+  );
   if (unsupportedCapabilities.length > 0) {
     blockReasons.push('policy_unsupported_capability');
   }
 
-  const lockedOutOfOfficial = managedPolicyCorrupted || registryRecoveryPending || managedTargetUnregistered;
-  const basePublic = !isPrivateInstance && !onboardingPending && !lockedOutOfOfficial;
+  // The official service and everything public that comes with it.
+  const allowOfficialAccount = !isPrivateInstance && !managedPolicyCorrupted && !registryRecoveryPending &&
+    !forbidsPersonalUse && managed?.allowPublicEgress !== false &&
+    (managedHold === '' || managedHold === 'client_too_old');
+  const allowPublic = allowOfficialAccount && !onboardingPending && !clientUpgradeRequired;
   const hasRelayModule = !isPrivateInstance || instance.modules.includes('relay');
   const hasMarketModule = !isPrivateInstance || instance.modules.includes('marketplace');
   const hasPushModule = !isPrivateInstance || instance.modules.includes('push');
 
-  const allowOfficialAccount = !isPrivateInstance && !lockedOutOfOfficial;
   const allowOfficialRelay = narrowBool(
-    basePublic && hasRelayModule,
+    allowPublic && hasRelayModule,
     instance.policy.allowOfficialRelay,
-    local?.allowOfficialRelay,
+    managed?.allowOfficialRelay,
   );
+  // An app that is too old may still look for the update it needs.
   const allowPublicUpdateCheck = narrowBool(
-    basePublic,
+    allowOfficialAccount && !onboardingPending,
     instance.policy.allowPublicUpdateCheck,
-    local?.allowPublicUpdateCheck,
+    managed?.allowPublicUpdates,
   );
   const allowPublicMarketplace = narrowBool(
-    basePublic && hasMarketModule,
+    allowPublic && hasMarketModule,
     instance.policy.allowPublicMarketplace,
-    local?.allowPublicMarketplace,
+    managed?.allowOfficialMarketplace,
   );
+  const allowCloudSync = narrowBool(allowPublic, null, managed?.allowCloudSync);
+  const allowPublicSharing = narrowBool(allowPublic, null, managed?.allowPublicSharing);
   const allowExternalAvatars = narrowBool(
-    basePublic,
+    allowPublic,
     instance.policy.allowExternalAvatars,
-    local?.allowExternalAvatars,
+    managed?.allowExternalAvatars,
   );
   const allowExternalSiteIcons = narrowBool(
-    basePublic,
+    allowPublic,
     instance.policy.allowExternalSiteIcons,
-    local?.allowExternalSiteIcons,
+    managed?.allowSiteIcons,
   );
-  const allowVendorPush = narrowBool(
-    basePublic && hasPushModule,
-    instance.policy.allowVendorPush,
-    local?.allowVendorPush,
-  );
-  const allowOfficialWebsiteLinks = !isPrivateInstance && !lockedOutOfOfficial;
-  const hasManagedLock = local !== undefined &&
-    ((local.lockedToInstanceId !== null && local.lockedToInstanceId.trim().length > 0) ||
-      (local.lockedInstanceOrigin !== undefined && local.lockedInstanceOrigin !== null &&
-        local.lockedInstanceOrigin.trim().length > 0));
+  const allowVendorPush = narrowBool(allowPublic && hasPushModule, instance.policy.allowVendorPush, undefined);
+  const allowOfficialWebsiteLinks = allowOfficialAccount;
   const allowPersonalMode = narrowBool(
-    !hasManagedLock && !managedPolicyCorrupted,
+    !forbidsPersonalUse && !managedPolicyCorrupted,
     instance.policy.allowPersonalMode,
-    local?.allowPersonalMode,
+    undefined,
   );
   // Self-hosted instances expose account OIDC + /api/v1/me only (no daemon handoff or /me/clients).
-  const allowDaemonDelegation = !isPrivateInstance && !lockedOutOfOfficial;
-  const allowDeviceListManagement = !isPrivateInstance && !lockedOutOfOfficial;
+  const allowDaemonDelegation = allowOfficialAccount;
+  const allowDeviceListManagement = allowOfficialAccount;
 
   const issuerParsed = instance.oidcIssuer.trim().length > 0
     ? extractUrlHostAndOrigin(instance.oidcIssuer)
@@ -504,7 +591,7 @@ export function evaluateInstancePolicy(
     recovery: instance.recovery,
     isPrivateInstance,
     onboardingPending,
-    minimumClientVersion: instance.minimumClientVersion,
+    minimumClientVersion,
     clientUpgradeRequired,
     policyBlocked: blockReasons.length > 0,
     policyBlockReasons: blockReasons,
@@ -513,6 +600,8 @@ export function evaluateInstancePolicy(
     allowOfficialRelay,
     allowPublicUpdateCheck,
     allowPublicMarketplace,
+    allowCloudSync,
+    allowPublicSharing,
     allowExternalAvatars,
     allowExternalSiteIcons,
     allowVendorPush,
@@ -540,9 +629,16 @@ export function isOutboundUrlAllowed(
 
   // Fail-closed: when policy is blocked (certificate change, corrupted managed config,
   // version floor, expiry, rollback, unsupported capability, or registry recovery), block account
-  // API and OIDC browser sign-in requests uniformly.
-  if (policy.policyBlocked && (context === 'account_api' || context === 'oidc_browser')) {
-    return { allowed: false, reason: 'policy_blocked' };
+  // API and OIDC browser sign-in requests uniformly. Ending a sign-in still reaches the server that
+  // issued it unless that server itself is in doubt.
+  if (policy.policyBlocked) {
+    if (context === 'account_api' || context === 'oidc_browser') {
+      return { allowed: false, reason: 'policy_blocked' };
+    }
+    if (context === 'account_revoke' &&
+      policy.policyBlockReasons.some((reason: PolicyBlockReason): boolean => !LAPSED_POLICY_REASONS.includes(reason))) {
+      return { allowed: false, reason: 'policy_blocked' };
+    }
   }
 
   // First-run before user chooses Official: block background official update checks, relays,
@@ -573,7 +669,7 @@ export function isOutboundUrlAllowed(
     if (context === 'marketplace' && !policy.allowPublicMarketplace) {
       return { allowed: false, reason: 'marketplace_disabled_by_policy' };
     }
-    if (context === 'account_api' || context === 'oidc_browser') {
+    if (context === 'account_api' || context === 'oidc_browser' || context === 'account_revoke') {
       if (!policy.isPrivateInstance || parsed.origin !== policy.origin) {
         return { allowed: false, reason: 'cross_origin_account_request' };
       }
@@ -589,7 +685,7 @@ export function isOutboundUrlAllowed(
       if (!policy.isPrivateInstance) {
         return { allowed: false, reason: 'blocked_by_private_policy' };
       }
-      if (policy.allowedRelayOrigins.length > 0 && !policy.allowedRelayOrigins.includes(parsed.origin)) {
+      if (!policy.allowedRelayOrigins.includes(parsed.origin)) {
         return { allowed: false, reason: 'relay_origin_not_in_allowlist' };
       }
       return { allowed: true, reason: '' };
@@ -606,7 +702,7 @@ export function isOutboundUrlAllowed(
   }
 
   // Hosted mode checks
-  if (context === 'account_api' && parsed.origin !== OFFICIAL_INSTANCE_ORIGIN) {
+  if ((context === 'account_api' || context === 'account_revoke') && parsed.origin !== OFFICIAL_INSTANCE_ORIGIN) {
     return { allowed: false, reason: 'cross_origin_account_request' };
   }
   if (context === 'update_check' && !policy.allowPublicUpdateCheck) {

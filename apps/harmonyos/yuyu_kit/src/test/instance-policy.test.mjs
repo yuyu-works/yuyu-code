@@ -123,11 +123,11 @@ test('policy evaluator enforces minimumClientVersion, expiry, rollback, unsuppor
   // Local managed override narrows official hosted mode
   const official = createOfficialInstanceRecord();
   const narrowed = evaluateInstancePolicy(official, '0.1.21', NOW_MS, {
-    localOverride: {
-      lockedToInstanceId: null,
-      allowPublicMarketplace: false,
-      allowPublicUpdateCheck: false,
-      allowExternalSiteIcons: false,
+    managedPolicy: {
+      policyVersion: 1,
+      allowOfficialMarketplace: false,
+      allowPublicUpdates: false,
+      allowSiteIcons: false,
     },
   });
   assert.equal(narrowed.allowPublicMarketplace, false);
@@ -174,6 +174,12 @@ test('outbound URL firewall guarantees ZERO requests to official or public fallb
   assert.equal(isOutboundUrlAllowed(`${COMPANY_ORIGIN}/api/auth/oidc/start`, 'oidc_browser', privatePolicy).allowed, true);
   assert.equal(isOutboundUrlAllowed(`${COMPANY_ORIGIN}/avatars/me.png`, 'avatar', privatePolicy).allowed, true);
   assert.equal(isOutboundUrlAllowed('https://relay.shanque.example', 'own_relay', privatePolicy).allowed, true);
+
+  // A company that lists no relay of its own allows none, whether the list is missing or empty.
+  for (const overrides of [{}, { policy: { version: 1 } }, { policy: { version: 1, allowedRelayOrigins: [] } }]) {
+    const unlisted = evaluateInstancePolicy(makeCompanyRecord(overrides), '0.1.21', NOW_MS);
+    assert.equal(isOutboundUrlAllowed('https://relay.shanque.example', 'own_relay', unlisted).allowed, false);
+  }
 });
 
 test('first-launch pre-choice onboarding blocks background official requests until user selects Official', () => {
@@ -216,8 +222,9 @@ test('first-launch pre-choice onboarding blocks background official requests unt
   // Managed lockedCertificateSha256 and lockedInstanceOrigin enforce fail-closed policy blocks
   const company = makeCompanyRecord();
   const matchedPin = evaluateInstancePolicy(company, '0.1.21', NOW_MS, {
-    localOverride: {
-      lockedToInstanceId: company.id,
+    managedPolicy: {
+      policyVersion: 1,
+      lockedInstanceId: INSTANCE_UUID,
       lockedInstanceOrigin: COMPANY_ORIGIN,
       lockedCertificateSha256: 'a'.repeat(64),
     },
@@ -225,8 +232,9 @@ test('first-launch pre-choice onboarding blocks background official requests unt
   assert.equal(matchedPin.policyBlocked, false);
 
   const mismatchedPin = evaluateInstancePolicy(company, '0.1.21', NOW_MS, {
-    localOverride: {
-      lockedToInstanceId: company.id,
+    managedPolicy: {
+      policyVersion: 1,
+      lockedInstanceId: INSTANCE_UUID,
       lockedInstanceOrigin: COMPANY_ORIGIN,
       lockedCertificateSha256: 'b'.repeat(64),
     },
@@ -253,10 +261,7 @@ test('first-launch pre-choice onboarding blocks background official requests unt
   assert.equal(isOutboundUrlAllowed(`${COMPANY_ORIGIN}/api/auth/oidc/start`, 'oidc_browser', mismatchedPin).allowed, false);
 
   const malformedFpPolicy = evaluateInstancePolicy(company, '0.1.21', NOW_MS, {
-    localOverride: {
-      lockedToInstanceId: company.id,
-      lockedCertificateSha256: 'not-valid-hex',
-    },
+    managedPolicy: { policyVersion: 1, lockedCertificateSha256: 'not-valid-hex' },
   });
   assert.equal(malformedFpPolicy.policyBlocked, true);
   assert.equal(isOutboundUrlAllowed(`${COMPANY_ORIGIN}/api/v1/me`, 'account_api', malformedFpPolicy).allowed, false);
@@ -275,9 +280,7 @@ test('first-launch pre-choice onboarding blocks background official requests unt
   // Strict read-only managed policy JSON parsing
   assert.equal(parseManagedDevicePolicyJson('not-json'), null);
   assert.equal(parseManagedDevicePolicyJson(JSON.stringify({ schemaVersion: 2 })), null);
-  assert.equal(parseManagedDevicePolicyJson(JSON.stringify({ schemaVersion: 1, lockedCertificateSha256: 'bad' })), null);
-  assert.equal(parseManagedDevicePolicyJson(JSON.stringify({ schemaVersion: 1, lockedInstanceOrigin: 'http://insecure.example' })), null);
-  assert.equal(parseManagedDevicePolicyJson(JSON.stringify({ schemaVersion: 1, allowPublicUpdates: 'no' })), null);
+  assert.equal(parseManagedDevicePolicyJson(JSON.stringify({ schemaVersion: 1 })), null);
   const validMdm = parseManagedDevicePolicyJson(JSON.stringify({
     schemaVersion: 1,
     policyVersion: 2,
@@ -288,5 +291,5 @@ test('first-launch pre-choice onboarding blocks background official requests unt
   assert.ok(validMdm !== null);
   assert.equal(validMdm.lockedInstanceOrigin, COMPANY_ORIGIN);
   assert.equal(validMdm.lockedCertificateSha256, 'a'.repeat(64));
-  assert.equal(validMdm.allowPersonalMode, false);
+  assert.equal(validMdm.disallowPersonalSpace, true);
 });

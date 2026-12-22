@@ -28,8 +28,9 @@ import {
   InstanceRegistry,
   InstanceSwitchTransition,
   isOutboundUrlAllowed,
-  LocalManagedPolicyOverride,
-  normalizeFingerprintInput,
+  ManagedDevicePolicy,
+  managedPolicyForbidsPersonalUse,
+  managedPolicyHold,
   OFFICIAL_INSTANCE_ID,
   OutboundRequestContext,
   parseCompanyServerInput,
@@ -52,14 +53,19 @@ import {
   setOfficialDiscoveryAllowed,
   setOwnRelayAllowed,
 } from './AccountComputers';
-import { AccountInstanceBinding, applyAccountInstanceBinding, leaveActiveSelfHostedAccount } from './AccountState';
+import {
+  AccountInstanceBinding,
+  AccountOutboundContext,
+  applyAccountInstanceBinding,
+  leaveActiveSelfHostedAccount,
+} from './AccountState';
 import { SecureAccountVault } from './AccountVault';
 import { appUpdateStore } from './AppUpdateStore';
 import { getAppVersionName } from './AppVersion';
 import { botAvatarImageStore } from './BotAvatarImageStore';
 import { purgeInstanceCache, setDeviceCacheScope } from './DeviceCacheStore';
 import { LiveHost, setHostStorageScope } from './LiveHost';
-import { ManagedPolicyLoadResult, unmanagedPolicyResult, validManagedPolicyResult } from './ManagedPolicySource';
+import { ManagedPolicyLoadResult, unmanagedPolicyResult } from './ManagedPolicySource';
 import { ownRelayDiscoveryStore } from './OwnRelayDiscoveryStore';
 import { relayRegions } from './RelayRegionStore';
 import { siteIcons } from './SiteIconStore';
@@ -107,6 +113,21 @@ export interface RuntimeCertificateAlert {
   detectedAtMs: number;
 }
 
+/**
+ * Why the app opens no server, for the page that says so:
+ * - `recovery`: which server was in use is not known; the user picks one
+ * - `managed_server`: the company wants its own server used on this device, and none is in use yet
+ * - `managed_*`: the company's settings for this device cannot be read, ran out, or ask for more than this version has
+ */
+export type InstanceGate =
+  | ''
+  | 'recovery'
+  | 'managed_server'
+  | 'managed_unreadable'
+  | 'managed_expired'
+  | 'managed_capability'
+  | 'managed_version';
+
 export type CompanyServerReachability = 'unknown' | 'reachable' | 'offline' | 'server_error';
 
 export interface InstanceViewSnapshot {
@@ -116,9 +137,13 @@ export interface InstanceViewSnapshot {
   activeInstance: SavedInstanceRecord;
   instances: SavedInstanceRecord[];
   policy: EffectiveInstancePolicy;
+  gate: InstanceGate;
+  /** This device may only use the server its company named. */
   managedLocked: boolean;
-  managedCorrupted: boolean;
-  registryRecoveryPending: boolean;
+  managedOrigin: string;
+  managedName: string;
+  /** The official service, and with it the user's own computers, may be picked. */
+  personalAllowed: boolean;
   serverReachability: CompanyServerReachability;
   certAlert: RuntimeCertificateAlert | null;
   rev: number;
@@ -180,9 +205,11 @@ export function emptyInstanceSnapshot(): InstanceViewSnapshot {
     activeInstance: official,
     instances: [official],
     policy,
+    gate: '',
     managedLocked: false,
-    managedCorrupted: false,
-    registryRecoveryPending: false,
+    managedOrigin: '',
+    managedName: '',
+    personalAllowed: true,
     serverReachability: 'unknown',
     certAlert: null,
     rev: 0,
@@ -209,42 +236,18 @@ export class InstanceStore {
   private filesDir: string = '';
   private initialized: boolean = false;
   private onboardingPending: boolean = TEAM_INSTANCES;
-  private managedOverride: LocalManagedPolicyOverride | null = null;
+  private managedPolicy: ManagedDevicePolicy | null = null;
   private managedCorrupted: boolean = false;
-  private managedTargetUnregistered: boolean = false;
+  private openScopeKey: string = OFFICIAL_INSTANCE_ID;
   private serverReachability: CompanyServerReachability = 'unknown';
   private certAlert: RuntimeCertificateAlert | null = null;
   private readonly observedPolicyVersions: Map<string, number> = new Map();
   private rev: number = 0;
 
-  private normalizeManagedInput(
-    managedInput: ManagedPolicyLoadResult | LocalManagedPolicyOverride | null,
-  ): ManagedPolicyLoadResult {
-    if (managedInput === null) {
-      return unmanagedPolicyResult();
-    }
-    const asLoad = managedInput as ManagedPolicyLoadResult;
-    if (asLoad.kind === 'unmanaged' || asLoad.kind === 'valid' || asLoad.kind === 'corrupted') {
-      return asLoad;
-    }
-    return validManagedPolicyResult(managedInput as LocalManagedPolicyOverride);
-  }
-
-  private hasValidManagedCertFormat(override: LocalManagedPolicyOverride | null): boolean {
-    if (override === null || override.lockedCertificateSha256 === undefined || override.lockedCertificateSha256 === null) {
-      return true;
-    }
-    const raw = override.lockedCertificateSha256.trim();
-    if (raw.length === 0) {
-      return true;
-    }
-    return normalizeFingerprintInput(raw) !== null;
-  }
-
   initialize(
     context: common.Context,
     filesDir: string,
-    managedPolicy: ManagedPolicyLoadResult | LocalManagedPolicyOverride | null = null,
+    managedPolicy: ManagedPolicyLoadResult | null = null,
   ): void {
     if (this.initialized) {
       return;
@@ -256,9 +259,6 @@ export class InstanceStore {
     // with zero behavioral change to existing onboarding, updates, relays, or account storage.
     if (!TEAM_INSTANCES) {
       this.onboardingPending = false;
-      this.managedOverride = null;
-      this.managedCorrupted = false;
-      this.managedTargetUnregistered = false;
       this.installStoreGates();
       this.publish();
       return;
@@ -271,36 +271,7 @@ export class InstanceStore {
     }
     this.restoreRegistry();
 
-    // Managed policy comes ONLY from a caller-provided read-only enterprise config,
-    // never from locally writable app preferences or environment overrides.
-    const managedLoad = this.normalizeManagedInput(managedPolicy);
-    if (managedLoad.kind === 'corrupted') {
-      this.managedOverride = null;
-      this.managedCorrupted = true;
-    } else if (managedLoad.kind === 'valid' && managedLoad.policy !== null) {
-      this.managedOverride = managedLoad.policy;
-      if (!this.hasValidManagedCertFormat(this.managedOverride)) {
-        // Non-empty malformed lockedCertificateSha256 fails closed rather than acting as unset.
-        this.managedCorrupted = true;
-      }
-      const wantsLock = (this.managedOverride.lockedToInstanceId !== null &&
-        this.managedOverride.lockedToInstanceId.trim().length > 0) ||
-        (this.managedOverride.lockedInstanceOrigin !== undefined &&
-          this.managedOverride.lockedInstanceOrigin !== null &&
-          this.managedOverride.lockedInstanceOrigin.trim().length > 0);
-      if (wantsLock) {
-        const lockOk = this.registry.setManagedLock(
-          this.managedOverride.lockedToInstanceId,
-          this.managedOverride.lockedInstanceOrigin ?? null,
-        );
-        if (!lockOk) {
-          this.managedCorrupted = true;
-        }
-      }
-    } else {
-      this.managedOverride = null;
-      this.managedCorrupted = false;
-    }
+    this.applyManagedPolicy(managedPolicy ?? unmanagedPolicyResult());
 
     const savedInstances = this.registry.listInstances();
     for (let i = 0; i < savedInstances.length; i++) {
@@ -308,51 +279,98 @@ export class InstanceStore {
       this.observedPolicyVersions.set(item.id, item.policy.policyVersion);
     }
 
-    const activeAtStart = this.registry.activeInstance();
-    // If managed-locked to a company target not yet registered on this device (including upgrades
-    // with a pre-existing legacy official vault), stay locked out of Official until verified.
-    if (this.registry.isManagedLocked() && activeAtStart.mode !== 'self-hosted') {
-      this.managedTargetUnregistered = true;
-    }
-
-    // Enforce managed lockedCertificateSha256 at startup (fail-closed if saved cert mismatches).
-    const lockedFp = this.normalizedLockedCertSha256();
-    if ((this.managedCorrupted || lockedFp !== null) &&
-      activeAtStart.mode === 'self-hosted' && activeAtStart.certificate !== null) {
-      if (this.managedCorrupted || lockedFp === null ||
-        !constantTimeHexEqual(activeAtStart.certificate.fingerprintSha256.trim().toLowerCase(), lockedFp)) {
-        this.certAlert = {
-          instanceId: activeAtStart.instanceId,
-          recordId: activeAtStart.id,
-          instanceName: activeAtStart.name,
-          origin: activeAtStart.origin,
-          previous: activeAtStart.certificate,
-          observed: null,
-          reason: 'certificate_changed',
-          detectedAtMs: Date.now(),
-        };
-      }
-    }
-
     const chosen = this.readBool(KEY_SERVER_CHOSEN, false);
     const hasCompanyServer = savedInstances.length > 1;
     const hasLegacyOfficialVault = fileExistsSync(`${filesDir}/account-v1.sealed`);
-    if (this.managedCorrupted || this.managedTargetUnregistered || this.registry.isRecoveryPending()) {
-      // Never clear onboarding/recovery lock when managed config is corrupted, target is missing,
-      // or persisted registry failed to restore.
-      this.onboardingPending = true;
-    } else if (chosen || hasCompanyServer || hasLegacyOfficialVault) {
-      this.onboardingPending = false;
-      if (!chosen) {
-        this.writePref(KEY_SERVER_CHOSEN, true);
-      }
-    } else {
-      this.onboardingPending = true;
+    this.onboardingPending = !chosen && !hasCompanyServer && !hasLegacyOfficialVault;
+    if (!chosen && !this.onboardingPending) {
+      this.writePref(KEY_SERVER_CHOSEN, true);
     }
 
     this.installStoreGates();
     this.applyActiveScope(false);
     this.publish();
+  }
+
+  /**
+   * Takes over what the company set for this device. It comes only from the read-only configuration the caller read,
+   * never from app storage, so a lock ends with the settings that set it.
+   */
+  private applyManagedPolicy(load: ManagedPolicyLoadResult): void {
+    this.managedPolicy = load.kind === 'valid' ? load.policy : null;
+    this.managedCorrupted = load.kind === 'corrupted' || (load.kind === 'valid' && load.policy === null);
+    if (!this.registry.setManagedLock(
+      this.managedPolicy?.lockedInstanceId ?? null,
+      this.managedPolicy?.lockedInstanceOrigin ?? null,
+    )) {
+      this.managedCorrupted = true;
+    }
+    const active = this.registry.activeInstance();
+    const lockedFp = this.lockedCertSha256();
+    if (lockedFp !== null && active.certificate !== null &&
+      !constantTimeHexEqual(active.certificate.fingerprintSha256.trim().toLowerCase(), lockedFp)) {
+      this.certAlert = {
+        instanceId: active.instanceId,
+        recordId: active.id,
+        instanceName: active.name,
+        origin: active.origin,
+        previous: active.certificate,
+        observed: null,
+        reason: 'certificate_changed',
+        detectedAtMs: Date.now(),
+      };
+    }
+  }
+
+  /** Takes over the company's settings again after they could not be read. True once they can be. */
+  recheckManagedPolicy(load: ManagedPolicyLoadResult): boolean {
+    if (this.managedCorrupted) {
+      this.applyManagedPolicy(load);
+    }
+    this.refreshPolicy();
+    return !this.managedCorrupted;
+  }
+
+  /** Looks again at what time changes on its own, such as settings that ran out while the app was away. */
+  refreshPolicy(): void {
+    if (!this.initialized || !TEAM_INSTANCES) {
+      return;
+    }
+    if (this.openScopeKey !== this.activeScopeKey()) {
+      this.applyActiveScope(true);
+    }
+    this.publish();
+  }
+
+  gate(nowMs: number = Date.now()): InstanceGate {
+    if (!TEAM_INSTANCES) {
+      return '';
+    }
+    if (this.managedCorrupted) {
+      return 'managed_unreadable';
+    }
+    const active = this.registry.activeInstance();
+    const usesCompanyServer = active.mode === 'self-hosted' && this.registry.canSelect(active.id) &&
+      !this.registry.isRecoveryPending();
+    if (usesCompanyServer) {
+      return ''; // Its own page says what is wrong.
+    }
+    if (this.managedPolicy !== null) {
+      switch (managedPolicyHold(this.managedPolicy, getAppVersionName(), nowMs)) {
+        case 'expired':
+          return 'managed_expired';
+        case 'unsupported_capability':
+          return 'managed_capability';
+        case 'client_too_old':
+          return 'managed_version';
+        default:
+          break;
+      }
+      if (managedPolicyForbidsPersonalUse(this.managedPolicy)) {
+        return 'managed_server';
+      }
+    }
+    return this.registry.isRecoveryPending() ? 'recovery' : '';
   }
 
   /** A list that cannot be read is not an empty one: every server stays closed until the user picks one. */
@@ -374,12 +392,16 @@ export class InstanceStore {
     }
   }
 
-  private normalizedLockedCertSha256(): string | null {
-    const raw = this.managedOverride?.lockedCertificateSha256;
-    if (raw === undefined || raw === null || raw.trim().length === 0) {
-      return null;
+  private lockedCertSha256(): string | null {
+    return this.managedPolicy?.lockedCertificateSha256 ?? null;
+  }
+
+  /** The company may rule out personal use for this device or, while its server is in use, for whoever uses it. */
+  private isPersonalAllowed(): boolean {
+    if (this.managedCorrupted || this.registry.isManagedLocked() || this.managedPolicy?.disallowPersonalSpace === true) {
+      return false;
     }
-    return normalizeFingerprintInput(raw);
+    return this.registry.isRecoveryPending() || this.activePolicy().allowPersonalMode;
   }
 
   private installStoreGates(): void {
@@ -399,9 +421,9 @@ export class InstanceStore {
     return this.registry.activeInstance();
   }
 
-  /** In recovery neither the official service's nor a company's saved data is opened. */
+  /** While no server may be used, neither the official service's nor a company's saved data is opened. */
   activeScopeKey(): string {
-    return this.registry.isRecoveryPending()
+    return this.gate() !== ''
       ? RECOVERY_INSTANCE_ID
       : storageScopeKeyForInstance(this.registry.activeInstance());
   }
@@ -467,12 +489,11 @@ export class InstanceStore {
     const hasCertAlert = this.certAlert !== null && this.certAlert.recordId === active.id;
     return evaluateInstancePolicy(active, getAppVersionName(), nowMs, {
       previousPolicyVersion: this.observedPolicyVersions.get(active.id),
-      localOverride: this.managedOverride ?? undefined,
+      managedPolicy: this.managedPolicy ?? undefined,
       onboardingPending: this.onboardingPending,
       certificateChanged: hasCertAlert,
       managedPolicyCorrupted: this.managedCorrupted,
       registryRecoveryPending: this.registry.isRecoveryPending(),
-      managedTargetUnregistered: this.managedTargetUnregistered,
     });
   }
 
@@ -480,12 +501,11 @@ export class InstanceStore {
     const hasCertAlert = this.certAlert !== null && this.certAlert.recordId === record.id;
     return evaluateInstancePolicy(record, getAppVersionName(), nowMs, {
       previousPolicyVersion: this.observedPolicyVersions.get(record.id),
-      localOverride: this.managedOverride ?? undefined,
+      managedPolicy: this.managedPolicy ?? undefined,
       onboardingPending: this.onboardingPending && record.id === OFFICIAL_INSTANCE_ID,
       certificateChanged: hasCertAlert,
       managedPolicyCorrupted: this.managedCorrupted,
       registryRecoveryPending: this.registry.isRecoveryPending(),
-      managedTargetUnregistered: this.managedTargetUnregistered && record.id === OFFICIAL_INSTANCE_ID,
     });
   }
 
@@ -495,10 +515,7 @@ export class InstanceStore {
 
   /** Ends the first onboarding on the official service. Picks no server, so it does not end recovery. */
   markServerChosen(): void {
-    if (this.managedCorrupted || this.managedTargetUnregistered || this.registry.isManagedLocked()) {
-      return;
-    }
-    if (!this.onboardingPending || this.registry.isRecoveryPending()) {
+    if (!this.onboardingPending || this.gate() !== '') {
       return;
     }
     this.onboardingPending = false;
@@ -592,7 +609,7 @@ export class InstanceStore {
     const probe: InstanceProbeResult = await probeInstanceServer(validOrigin, 15000);
     const previousTrust = existing?.certificate ?? null;
     const host = certificateHostOfOrigin(validOrigin);
-    const lockedCertFp = this.managedOverride?.lockedCertificateSha256 ?? null;
+    const lockedCertFp = this.lockedCertSha256();
 
     if (!probe.ok) {
       const cert = probe.certificate;
@@ -674,9 +691,24 @@ export class InstanceStore {
       nowMs,
     );
     const previewRecord = buildCompanyInstanceRecord(doc, previewCert, nowMs, existing?.addedAtMs);
+    if (!this.registry.allowsServer(previewRecord)) {
+      return {
+        ok: false,
+        error: 'managed_locked',
+        httpStatus: probe.httpStatus,
+        origin: validOrigin,
+        suggestedFingerprint: '',
+        certificate: cert,
+        trustedBySystem: probe.trustedBySystem,
+        discovery: null,
+        existing,
+        trust: null,
+        policy: null,
+      };
+    }
     const policy = evaluateInstancePolicy(previewRecord, getAppVersionName(), nowMs, {
       previousPolicyVersion: existing?.policy.policyVersion,
-      localOverride: this.managedOverride ?? undefined,
+      managedPolicy: this.managedPolicy ?? undefined,
       onboardingPending: false,
     });
 
@@ -718,7 +750,7 @@ export class InstanceStore {
       trustedBySystem: probe.trustedBySystem,
       previous: existing?.certificate ?? null,
       userEnteredFingerprint: userItFingerprint,
-      lockedCertificateSha256: this.managedOverride?.lockedCertificateSha256 ?? null,
+      lockedCertificateSha256: this.lockedCertSha256(),
     });
     if (!evaluation.canConfirmTrust) {
       return {
@@ -737,7 +769,7 @@ export class InstanceStore {
     const record = buildCompanyInstanceRecord(probe.discovery, trustedCert, nowMs, existing?.addedAtMs);
     const policy = evaluateInstancePolicy(record, getAppVersionName(), nowMs, {
       previousPolicyVersion: existing?.policy.policyVersion,
-      localOverride: this.managedOverride ?? undefined,
+      managedPolicy: this.managedPolicy ?? undefined,
       onboardingPending: false,
       managedPolicyCorrupted: this.managedCorrupted,
     });
@@ -772,7 +804,6 @@ export class InstanceStore {
     }
 
     this.onboardingPending = false;
-    this.managedTargetUnregistered = false;
     this.serverReachability = 'reachable';
     this.writePref(KEY_SERVER_CHOSEN, true);
     if (this.certAlert !== null && this.certAlert.recordId === okUpsert.record.id) {
@@ -800,7 +831,7 @@ export class InstanceStore {
       trustedBySystem: probe.trustedBySystem,
       previous: existing.certificate,
       userEnteredFingerprint: '',
-      lockedCertificateSha256: this.managedOverride?.lockedCertificateSha256 ?? null,
+      lockedCertificateSha256: this.lockedCertSha256(),
     });
     if (evaluation.hardBlocked || evaluation.changeStatus !== 'unchanged') {
       return false;
@@ -836,7 +867,7 @@ export class InstanceStore {
   /** Switches active server instance (Official Hosted or a saved Company Server). */
   switchInstance(id: string): InstanceSwitchTransition {
     const previousActive = this.registry.activeInstance();
-    if (this.managedCorrupted) {
+    if (this.managedCorrupted || (id === OFFICIAL_INSTANCE_ID && !this.isPersonalAllowed())) {
       return {
         ok: false,
         error: 'managed_locked',
@@ -943,15 +974,16 @@ export class InstanceStore {
     const config = this.buildAccountConfig(instance);
     const boundRecord = instance;
     const boundCert = instance.certificate;
-    const boundPolicy = this.policyForInstance(instance);
     const binding: AccountInstanceBinding = {
       scopeKey,
       filesDir: this.filesDir,
       config,
-      // Evaluate against THIS instance's captured policy so leaving/removing a server can still
-      // deliver POST /api/oauth/revoke to its own origin after the active instance switches.
-      isOutboundAllowed: (url: string, context: 'account_api' | 'oidc_browser'): boolean =>
-        isOutboundUrlAllowed(url, context, boundPolicy).allowed,
+      // Always this instance's own policy as it stands now: leaving or removing a server can still revoke at its
+      // own origin after the active instance switches, and settings that ran out stop new requests at once.
+      isOutboundAllowed: (url: string, context: AccountOutboundContext): boolean => {
+        const record = this.registry.findById(boundRecord.id) ?? boundRecord;
+        return isOutboundUrlAllowed(url, context, this.policyForInstance(record)).allowed;
+      },
     };
     if (boundRecord.mode === 'self-hosted') {
       binding.pinnedRequest = async (
@@ -972,7 +1004,7 @@ export class InstanceStore {
         if (this.managedCorrupted) {
           throw new AccountError('policy_blocked');
         }
-        const lockedFp = this.normalizedLockedCertSha256();
+        const lockedFp = this.lockedCertSha256();
         if (lockedFp !== null &&
           !constantTimeHexEqual(cert.fingerprintSha256.trim().toLowerCase(), lockedFp)) {
           this.reportRuntimeCertificateChange(targetRecord, null, 'certificate_changed');
@@ -1015,6 +1047,7 @@ export class InstanceStore {
   private applyActiveScope(isSwitch: boolean): void {
     const active = this.registry.activeInstance();
     const scopeKey = this.activeScopeKey();
+    this.openScopeKey = scopeKey;
     setHostStorageScope(scopeKey);
     setDeviceCacheScope(scopeKey);
     if (isSwitch) {
@@ -1063,9 +1096,11 @@ export class InstanceStore {
       activeInstance: active,
       instances: this.registry.listInstances(),
       policy: this.activePolicy(),
+      gate: this.gate(),
       managedLocked: this.isManagedLocked(),
-      managedCorrupted: this.managedCorrupted,
-      registryRecoveryPending: this.registry.isRecoveryPending(),
+      managedOrigin: this.registry.managedLockedOrigin() ?? '',
+      managedName: this.managedPolicy?.lockedInstanceName ?? '',
+      personalAllowed: this.isPersonalAllowed(),
       serverReachability: this.serverReachability,
       certAlert: this.certAlert,
       rev: this.rev,
@@ -1083,7 +1118,7 @@ export const instanceStore: InstanceStore = new InstanceStore();
 export function initializeInstanceStore(
   context: common.Context,
   filesDir: string,
-  managedPolicy: ManagedPolicyLoadResult | LocalManagedPolicyOverride | null = null,
+  managedPolicy: ManagedPolicyLoadResult | null = null,
 ): void {
   instanceStore.initialize(context, filesDir, managedPolicy);
 }
