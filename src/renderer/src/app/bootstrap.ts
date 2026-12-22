@@ -212,6 +212,7 @@ import { forgetViewers, receiveViewers } from '@renderer/stores/viewers'
 import { initUpdates } from '@renderer/stores/updates'
 import { initBrowserExtensionUpdates } from '@renderer/stores/browser-extension-updates'
 import { initDebug } from '@renderer/stores/debug'
+import { initKeyring } from '@renderer/stores/keyring'
 import {
   followUsageHosts,
   loadToday,
@@ -965,6 +966,7 @@ export function bootstrap(): Promise<unknown> {
   if (!isWeb) {
     window.kettu.app.onFullScreen?.(setWindowFullScreen)
     initDebug().catch((error: unknown) => console.error('Could not read debug mode', error))
+    initKeyring().catch((error: unknown) => console.error('Could not read the keyring', error))
     initHosts()
     const knowsRemoteHost = (id: string) =>
       otherHosts(useHostsStore.getState()).some((h) => h.id === id)

@@ -10,10 +10,13 @@ import { useClock } from '@renderer/lib/use-now'
 import { hasUsableBoundProvider, useHostModelProviders } from '@renderer/stores/agent-providers'
 import { useAgentsStore } from '@renderer/stores/agents'
 import { useFleetSidebarSummary, type FleetSidebarState } from '@renderer/stores/fleet-updates'
+import { useKeyringNotice } from '@renderer/stores/keyring'
 import { clearSignInDismissed, useSignInNotice } from '@renderer/stores/sign-in-notice'
 
 /** What the footer's notices show, each empty while it has nothing to say. */
 export interface Notices {
+  /** Linux's keyring refuses the saved secrets, and that notice has not been closed. */
+  keyring: boolean
   /** The agents that need sign-in and have not been dismissed. */
   signIn: AgentStatus[]
   /** The one update card, for Kettu and the harnesses alike. */
@@ -45,8 +48,14 @@ export function signInLabel(
 }
 
 /** The notices' words and their sentence; null while no notice shows. */
-export function noticeSummary({ signIn, update, fleetLabel }: Notices): NoticeSummary | null {
+export function noticeSummary({
+  keyring,
+  signIn,
+  update,
+  fleetLabel,
+}: Notices): NoticeSummary | null {
   const labels = [
+    keyring ? i18n.t('sidebar:keyring.title') : null,
     signIn.length > 0 ? signInLabel(signIn) : null,
     fleetLabel ?? (update ? updateCardLabel(update) : null),
   ].filter((label) => label !== null)
@@ -69,7 +78,7 @@ function fleetNoticeLabel(fleet: FleetSidebarState | null, now: number): string 
   }).sidebarTitle
 }
 
-/** The sign-in and update notices, from the agents and the updater, and their summary. */
+/** The keyring, sign-in and update notices, and their summary. */
 export function useNotices(): Notices & { summary: NoticeSummary | null } {
   const requiredSignIn = useAgentsStore(
     useShallow((s) =>
@@ -101,6 +110,7 @@ export function useNotices(): Notices & { summary: NoticeSummary | null } {
   const now = useClock((at) => Math.floor(at / MINUTE)) * MINUTE
   const fleet = useFleetSidebarSummary()
   const notices: Notices = {
+    keyring: useKeyringNotice(),
     signIn,
     update: useUpdates().card,
     fleetLabel: fleetNoticeLabel(fleet, now),

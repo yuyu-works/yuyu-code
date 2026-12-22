@@ -92231,6 +92231,16 @@
           }
         }
       }
+    },
+    "Waiting for ^[%lld sub-agent](inflect: true)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待 %lld 个子智能体"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

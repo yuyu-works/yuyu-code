@@ -364,7 +364,7 @@ import {
   type VersionChoice,
 } from './harness-versions'
 import { HostedRun, type HostedRunHooks, type Served } from './hosted-run'
-import { t, tYuyu, type HostKey, type YuyuKey } from './i18n'
+import { t, tCatalog, tYuyu } from './i18n'
 import {
   installOffer,
   installsOnStart,
@@ -580,6 +580,12 @@ export interface AgentSessionHooks {
   ): void
   /** Drops un-adopted prepared draft sessions for `agentId` before restarting an idle runtime. */
   dropPrepared?(agentId: AgentId): Promise<void>
+  /**
+   * Detaches the sessions of `agentId` from its process, which is about to be replaced; false,
+   * with none detached, while one attached to it is busy. One still waiting for a process, such as
+   * the session being retried, is not attached.
+   */
+  leaveProcess?(agentId: AgentId): boolean
   /** The agent's configuration folder was changed in Settings; it applies from its next start. */
   configChanged(agentId: AgentId): void
 }
@@ -842,6 +848,8 @@ class Slot {
   detail: string | null = null
   init: AgentInit | null = null
   runtime: AgentRuntime | null = null
+  /** The process that last refused a session for want of a sign-in. */
+  refusedBy: AgentRuntime | null = null
   launched: AgentRun | null = null
   starting: Promise<AgentRuntime> | null = null
   stopping: Promise<void> | null = null
@@ -2339,6 +2347,11 @@ export class AgentManager {
     if (h.installing) await h.installing.catch(() => {})
     this.registeredSlot(agentId)
     this.assertEnabled(agentId)
+    if (this.keepsRefusal(agentId) && this.hooks.leaveProcess?.(agentId)) {
+      await this.stopProcess(slot)
+      this.registeredSlot(agentId)
+      this.assertEnabled(agentId)
+    }
     if (slot.runtime) return slot.runtime
     if (slot.starting) return slot.starting
     if (slot.state === 'failed') {
@@ -4660,7 +4673,7 @@ export class AgentManager {
         if (launch.kind !== 'package' || !adapter?.npm) {
           throw new HostError(
             'agent_unavailable',
-            t('detect.npmMissing', { agent, hint: t(h.def.install.hint) }),
+            t('detect.npmMissing', { agent, hint: tCatalog(h.def.install.hint) }),
           )
         }
         diagnostics.event(harnessId, 'update', `${launch.package}@${target.version}`)
@@ -4766,7 +4779,7 @@ export class AgentManager {
     if (launch.kind !== 'package' || !adapter || !npm) {
       throw new HostError(
         'agent_unavailable',
-        t('detect.npmMissing', { agent: h.def.name, hint: t(h.def.install.hint) }),
+        t('detect.npmMissing', { agent: h.def.name, hint: tCatalog(h.def.install.hint) }),
       )
     }
     const { platform, diagnostics } = this.deps
@@ -4887,7 +4900,8 @@ export class AgentManager {
       'update',
       plan.command,
       async (signal, onOutput) => {
-        if (platform === 'win32') {
+        // Doubao CLI's installer needs a lock that its running processes hold, on every platform.
+        if (platform === 'win32' || h.def.id === 'doubao') {
           await this.stopRunningForWindowsCliUpdate(h)
           if (signal.aborted) return
         }
@@ -5205,7 +5219,7 @@ export class AgentManager {
     if (!uvx) {
       throw new HostError(
         'agent_unavailable',
-        t('detect.commandMissing', { command: 'uvx', hint: t(h.def.install.hint) }),
+        t('detect.commandMissing', { command: 'uvx', hint: tCatalog(h.def.install.hint) }),
         { agentId: harnessId, state: 'not-installed' },
       )
     }
@@ -11470,6 +11484,7 @@ export class AgentManager {
   authRequired(agentId: AgentId, options?: { credentialExpired?: boolean }): void {
     const slot = this.slots.get(agentId)
     if (!slot || slot.signInCheck) return
+    slot.refusedBy = slot.runtime
     const expired =
       options?.credentialExpired === true ||
       slot.signIn === 'signed-in' ||
@@ -11486,6 +11501,15 @@ export class AgentManager {
     slot.credentialExpired = nextExpired
     this.clearAntigravityLimitsDeferred(slot)
     this.emit(slot)
+  }
+
+  /**
+   * Whether the agent's process goes on refusing sessions once the user has signed in: Doubao CLI
+   * reads its sign-in once, as a process starts.
+   */
+  keepsRefusal(agentId: AgentId): boolean {
+    const slot = this.slots.get(agentId)
+    return slot?.def.id === 'doubao' && slot.runtime !== null && slot.refusedBy === slot.runtime
   }
 
   /**
@@ -12880,8 +12904,8 @@ export class AgentManager {
         .filter((login) => !authMethods.some((item) => item.id === login.id))
         .map((login) => ({
           id: login.id,
-          name: t(login.name),
-          description: t(login.description),
+          name: tCatalog(login.name),
+          description: tCatalog(login.description),
           type: 'terminal',
           command: formatCommand(
             {
@@ -13295,11 +13319,7 @@ export class AgentManager {
         : {}),
       reason:
         unavailable(slot.state) && detection?.state !== 'available' ? detection?.reason : null,
-      installNotice: slot.def.install.notice
-        ? slot.def.install.notice.startsWith('yuyu:')
-          ? tYuyu(slot.def.install.notice.slice('yuyu:'.length) as YuyuKey)
-          : t(slot.def.install.notice as HostKey)
-        : null,
+      installNotice: slot.def.install.notice ? tCatalog(slot.def.install.notice) : null,
       installUrl: unavailable(slot.state) ? slot.def.install.url : null,
       progress:
         slot.state === 'starting' || slot.state === 'installing' ? slot.progress.lastLines(5) : [],

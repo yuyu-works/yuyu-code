@@ -7543,8 +7543,8 @@ export class AppStore {
     if (returning) {
       this.notifyHostAvailabilityChanged('');
       const toReload: Set<string> = new Set(this.failedListHosts);
-      for (const [id, client] of this.clients.entries()) {
-        if (client.wire.needsSessionsSync === true) toReload.add(id);
+      for (const id of this.clients.keys()) {
+        if (this.clients.get(id)?.wire.needsSessionsSync === true) toReload.add(id);
       }
       for (const id of toReload) {
         const client = this.clients.get(id);
