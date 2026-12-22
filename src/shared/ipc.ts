@@ -714,6 +714,9 @@ export interface IpcInvokeContract {
     args: [project: string | null, kind: ArtifactImportKind]
     result: ArtifactImportResult
   }
+  'result:copy-files': { args: [files: readonly ResultFile[]]; result: void }
+  'result:ready-drag': { args: [file: ResultFile]; result: void }
+  'result:drag': { args: []; result: void }
   'account:status': { args: []; result: AccountStatus }
   // Reads the account again, refreshing the tokens when needed.
   'account:check': { args: []; result: AccountStatus }
@@ -1574,6 +1577,10 @@ export interface WebLockApi {
 }
 
 /** API the preload script exposes to the renderer as `window.kettu`. */
+/** A file of a Bot's result: an artifact's version, or a file in a Bot's folder on this computer. */
+export type ResultFile =
+  { kind: 'artifact'; id: string; version: number } | { kind: 'file'; botId: string; path: string }
+
 export interface YuyuApi {
   pluginProfiles: {
     read(pluginId: string): Promise<ProfileView>
@@ -1702,6 +1709,15 @@ export interface YuyuApi {
     ): Promise<string | null>
   }
   /** Desktop isolated frames for Tier-2 GenUI HTML micro-apps; absent in the web client. */
+  /** Hands the files of a Bot's result on as files, which only the desktop app can. */
+  results?: {
+    /** Puts the files on the clipboard as the file manager does, so a chat app pastes them. */
+    copyFiles(files: readonly ResultFile[]): Promise<void>
+    /** Finds or makes the file, so that a drag of it can start at once. */
+    readyDrag(file: ResultFile): Promise<void>
+    /** Starts the system's drag of the file made ready last, while the button is still down. */
+    drag(): Promise<void>
+  }
   genui?: {
     /** Registers an isolated HTML document bound to this window and returns its `kettu-genui://` URL. */
     openFrame(html: string): Promise<string>

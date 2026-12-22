@@ -4641,6 +4641,20 @@ export class BotManager {
     }
   }
 
+  /** Where a file in the Bot's folder lies, checked, for the app on this computer to hand on. */
+  async workspaceFilePath(botId: string, relPath: string): Promise<string> {
+    await this.load()
+    const bot = this.bots.get(botId)
+    if (!bot) throw notFound(`Bot ${botId} not found`)
+    const target = await this.storage.resolveWorkspaceRevealTarget(
+      bot.id,
+      relPath,
+      this.deps.platform,
+    )
+    if (target.isDirectory) throw invalidParams('Workspace path is not a file')
+    return target.absolutePath
+  }
+
   /** The three parts of a Bot's space, for its panel. */
   /** Pre-warms a blank Bot chat session so the first send adopts it without cold-start blocking. */
   async prepareChat(

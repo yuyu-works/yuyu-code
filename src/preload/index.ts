@@ -396,6 +396,11 @@ const api: YuyuApi = {
     onFrameFailed: onArtifactFrameFailed,
     onNavigated: onArtifactNavigated,
   },
+  results: {
+    copyFiles: (files) => invoke('result:copy-files', files),
+    readyDrag: (file) => invoke('result:ready-drag', file),
+    drag: () => invoke('result:drag'),
+  },
   genui: {
     openFrame: (html) => invoke('genui:open-frame', html),
     closeFrame: (url) => invoke('genui:close-frame', url),

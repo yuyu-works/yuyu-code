@@ -160,6 +160,7 @@ import type { Artifacts } from './artifacts'
 import type { GenUiFrames } from './genui/frames'
 import type { Avatars } from './avatars'
 import { ReportError, type Reports } from './report'
+import type { ResultFiles } from './result-files'
 import type { BrowserViews } from './browser/views'
 import type { ExternalBrowserManager } from './browser/external'
 import type { SiteIcons } from './browser/site-icons'
@@ -287,6 +288,7 @@ export interface IpcDeps {
   deviceHost: DeviceHost
   connectRemoteDesktop(sender: WebContents): void
   artifacts: Artifacts
+  resultFiles: ResultFiles
   genUiFrames: GenUiFrames
   browserViews: BrowserViews
   externalBrowser: ExternalBrowserManager
@@ -1059,6 +1061,7 @@ export function registerIpcHandlers({
   deviceHost,
   connectRemoteDesktop,
   artifacts,
+  resultFiles,
   genUiFrames,
   browserViews,
   externalBrowser,
@@ -1670,6 +1673,10 @@ export function registerIpcHandlers({
   handle('artifact:import', 2, ({ window }, project, kind) =>
     artifacts.import(window, project, kind),
   )
+
+  handle('result:copy-files', 1, (_, files) => resultFiles.copy(files))
+  handle('result:ready-drag', 1, ({ event }, file) => resultFiles.readyDrag(event.sender, file))
+  handle('result:drag', 0, ({ event }) => resultFiles.drag(event.sender))
 
   handle('account:status', 0, () => account.status())
   handle('account:check', 0, () => account.check())
