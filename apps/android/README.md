@@ -2,48 +2,40 @@
 
 <img src="../../src/renderer/src/assets/yuyu-icon.svg" alt="" width="96">
 
-<h1>Yuyu Code for Android</h1>
+<h1>鱼鱼 Code Android 版</h1>
 
 <p>
-  The native Kotlin and Jetpack Compose companion to Yuyu Code: follow and steer the coding agents
-  on your own computers from your phone, end-to-end encrypted.
+  鱼鱼 Code 的原生 Kotlin 与 Jetpack Compose 手机端：在手机上跟进、指挥你自己电脑上的编码 Agent，全程端到端加密。
 </p>
 
 <p>
-  <a href="https://code.anzhiyu.com/en/">Website</a> &nbsp;·&nbsp;
-  <a href="../../README.md">Desktop app</a> &nbsp;·&nbsp;
-  <a href="./README.zh-CN.md">简体中文</a>
+  <a href="https://code.anzhiyu.com/">官网</a> &nbsp;·&nbsp;
+  <a href="../../README.md">桌面端</a> &nbsp;·&nbsp;
+  <a href="./README.en.md">English</a>
 </p>
 
 </div>
 
 > [!NOTE]
-> Yuyu Code for Android has no release yet. Build it from source to try it.
-> Its application ID is `com.anzhiyu.yuyucode.android`.
+> 鱼鱼 Code Android 版尚未发布，可从源码构建体验。应用 ID 为 `com.anzhiyu.yuyucode.android`。
 
-## Based on Kettu for Android
+## 基于 Kettu Android 版
 
-This app is a modified version of [Kettu for Android](https://github.com/KettuAI/android) by
-Amigoer. It pairs with Yuyu Code on your computer, the desktop app or the daemon.
+这个 App 是在 Amigoer 的 [Kettu Android 版](https://github.com/KettuAI/android) 基础上修改的版本。它和你电脑上的鱼鱼 Code（桌面端或守护进程）配对。
 
-## Development
+## 开发
 
-It needs JDK 17 (`JAVA_HOME`) and the Android SDK (`ANDROID_HOME`), and runs on Android 8.0 (API
-26) or later. [docs/development.md](./docs/development.md) covers the modules, the offline demo
-mode and the asset generators. Read [AGENTS.md](./AGENTS.md) before changing the app.
+需要 JDK 17（`JAVA_HOME`）和 Android SDK（`ANDROID_HOME`），App 支持 Android 8.0（API 26）及以上。模块结构、离线演示模式和素材生成见 [docs/development.md](./docs/development.md)；改代码前先读 [AGENTS.md](./AGENTS.md)。
 
 ```sh
-# Unit tests, a debug APK and lint
+# 单元测试、调试版 APK 和 lint
 ./gradlew :yuyu-kit:test :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
 ```
 
-## Feedback and security
+## 反馈与安全
 
-Open an issue in [yuyu-works/yuyu-code](https://github.com/yuyu-works/yuyu-code/issues/new/choose).
-Report a vulnerability privately, as [SECURITY.md](./SECURITY.md) says.
+在 [yuyu-works/yuyu-code](https://github.com/yuyu-works/yuyu-code/issues/new/choose) 提 issue。安全漏洞请按 [SECURITY.md](./SECURITY.md) 私下报告。
 
-## License
+## 许可
 
-[AGPL-3.0](./LICENSE), with the additional permission for app stores and Android's platform SDKs
-in [LICENSE-EXCEPTION](./LICENSE-EXCEPTION). The license covers the code. It grants no rights to
-the names Yuyu Code and Kettu, or to their logos.
+采用 [AGPL-3.0](./LICENSE) 许可，另有应用商店分发与 Android 平台 SDK 的附加许可，见 [LICENSE-EXCEPTION](./LICENSE-EXCEPTION)。许可只管代码，不授予「鱼鱼 Code」「Kettu」这两个名字及其 logo 的任何权利。

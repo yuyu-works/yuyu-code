@@ -893,7 +893,7 @@ extension BotRoutingReceiptCard.JobPresentation {
         request?.routingReason ?? job.routingReason, reassignedFrom: request?.reassignedFrom ?? job.reassignedFrom),
       sessionId: request?.sessionId?.nilIfEmpty ?? job.sessionId?.nilIfEmpty,
       failure: status.isTerminal && status != .delivered
-        ? BotJobWords.failure(request?.error?.nilIfEmpty ?? job.error) : nil,
+        ? BotJobWords.failure(request?.error?.nilIfEmpty ?? job.error, worded: request?.shownError) : nil,
       reassignedTo: request?.reassignedTo ?? job.reassignedTo,
       level: request.flatMap { BotWorkApprovalRouting.executionLevel(agentId: $0.agentId, request: $0) } ?? job.level,
       summary: nil,
@@ -928,7 +928,9 @@ extension BotRoutingReceiptCard.JobPresentation {
     )
     let request = state.request
     let dispatch = entry.dispatches?.first
-    let reasons = [request?.error, live?.error, entry.error, summary]
+    let reasons: [(text: String?, worded: String?)] = [
+      (request?.error, request?.shownError), (live?.error, nil), (entry.error, nil), (summary, nil),
+    ]
     self.init(
       id: entry.id,
       requestId: request?.id ?? dispatch?.requestId,
@@ -951,7 +953,7 @@ extension BotRoutingReceiptCard.JobPresentation {
         live?.routingReason ?? entry.routingReason, reassignedFrom: live?.reassignedFrom ?? entry.reassignedFrom),
       sessionId: request?.sessionId?.nilIfEmpty ?? entry.botSessionId?.nilIfEmpty,
       failure: state.status.isTerminal && state.status != .delivered
-        ? reasons.lazy.compactMap { BotJobWords.failure($0) }.first : nil,
+        ? reasons.lazy.compactMap { BotJobWords.failure($0.text, worded: $0.worded) }.first : nil,
       reassignedTo: live?.reassignedTo ?? entry.reassignedTo,
       level: request.flatMap { BotWorkApprovalRouting.executionLevel(agentId: $0.agentId, request: $0) },
       summary: state.status == .delivered && BotJobEnding(summary) == nil ? summary : nil,

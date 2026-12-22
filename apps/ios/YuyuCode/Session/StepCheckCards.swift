@@ -157,7 +157,7 @@ struct StepCheckCard: View {
   }
 
   private func reportText(_ line: CheckLine, outcome: String?) -> String {
-    if !line.ok, let detail = line.detail { return detail }
+    if !line.ok, let detail = line.shownDetail { return detail }
     switch line.check {
     case "step_open": return String(localized: "The step was open for its report")
     case "outcome":
@@ -247,7 +247,7 @@ struct StepCheckCard: View {
   }
 
   private func pickText(_ line: CheckLine, _ item: Pick) -> String {
-    if !line.ok, let detail = line.detail { return detail }
+    if !line.ok, let detail = line.shownDetail { return detail }
     let who = host.agentName(item.pick.agentId)
     let names = host.pickNames(item.pick)
     switch line.check {

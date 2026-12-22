@@ -2,70 +2,61 @@
 
 <img src="../../src/renderer/src/assets/yuyu-icon.svg" alt="" width="96">
 
-<h1>Yuyu Code for HarmonyOS</h1>
+<h1>鱼鱼 Code 鸿蒙版</h1>
 
 <p>
-  The native ArkTS and ArkUI companion to Yuyu Code: follow and steer the coding agents on your own
-  computers from your HarmonyOS phone or tablet, end-to-end encrypted.
+  鱼鱼 Code 的原生 ArkTS 与 ArkUI 鸿蒙端：在鸿蒙手机或平板上跟进、指挥你自己电脑上的编码 Agent，全程端到端加密。
 </p>
 
 <p>
-  <a href="https://code.anzhiyu.com/en/">Website</a> &nbsp;·&nbsp;
-  <a href="../../README.md">Desktop app</a> &nbsp;·&nbsp;
-  <a href="./README.zh-CN.md">简体中文</a>
+  <a href="https://code.anzhiyu.com/">官网</a> &nbsp;·&nbsp;
+  <a href="../../README.md">桌面端</a> &nbsp;·&nbsp;
+  <a href="./README.en.md">English</a>
 </p>
 
 </div>
 
 > [!NOTE]
-> Yuyu Code for HarmonyOS is a **community preview** for HarmonyOS NEXT 6.1.0 (API 23) or later.
-> It is distributed outside AppGallery. Use developer mode and sign for your own device.
-> Remote Desktop is included as a preview, though hardware decoding, input and clipboard are not yet verified on physical devices.
-> Huawei Push Kit and App Linking are unavailable; for pairing, scan or paste the link inside the app.
-> You can also use the web client without installing a HAP.
+> **鸿蒙社区预览版**支持 HarmonyOS NEXT 6.1.0（API 23）及以上。不在华为应用市场提供，需开启开发者模式并自行签名安装。也可以直接使用网页版。
+> 远程桌面已随预览版接入，但硬件解码、输入和剪贴板尚未在真机上验证。本版不支持华为推送和 App Linking，配对时请在应用内扫码或粘贴链接。
 
-## Install on a device
+<a id="install-on-a-device"></a>
 
-Enable [developer mode](https://developer.huawei.com/consumer/cn/doc/harmonyos-Guides/ide-developer-mode/) and USB debugging on your phone or tablet. Connect it by USB and authorize your computer. On a Mac, choose one of these methods.
+## 在设备上安装
 
-- **Community tool**. When an unsigned HAP is available, check its SHA-256 against the [download page](https://code.anzhiyu.com/en/download/) before signing. In Terminal, type `shasum -a 256` followed by a space, drag in the HAP and press Return. Stop if the hashes differ. Review the risks of third-party tools. If you trust the open-source [HapSign](https://github.com/guantw/HapSign), drag in the HAP, choose **Sign and install** and authorize your Huawei account yourself. Never share your password or verification codes.
-- **From source**. Open `apps/harmonyos` in DevEco Studio with SDK API 23 or later. Select your device, enable [automatic signing](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/ide-signing-auto/) with your own Huawei account and run `entry`.
-- **Command line**. Use the [local signing and installation guide](./docs/development.md#sideload-an-unsigned-hap).
+在手机或平板上开启[开发者模式](https://developer.huawei.com/consumer/cn/doc/harmonyos-Guides/ide-developer-mode/)和 USB 调试，用数据线连接电脑并允许调试。以 Mac 为例，以下三种方式任选一种。
 
-Keep the original bundle name `com.anzhiyu.yuyucode.harmonyos`. The debug profile must include your device's UDID. Back up your data and update in place with the same signing identity. Keep the existing app installed.
+- **用社区工具安装**。下载未签名 HAP 后，在终端输入 `shasum -a 256` 和一个空格，拖入 HAP，按回车。结果与[下载页](https://code.anzhiyu.com/download/)上的 SHA-256 一致再继续。请自行评估第三方工具的风险。如果你信任开源的 [HapSign](https://github.com/guantw/HapSign)，把 HAP 拖进去，选「签名并安装」，本人完成华为账号授权。别把密码或验证码交给别人。
+- **从源码运行**。用 DevEco Studio 和 API 23 或更高版本的 SDK 打开 `apps/harmonyos`，选中设备，用自己的华为账号开启[自动签名](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/ide-signing-auto/)，运行 `entry`。
+- **用命令行**。按[本地签名安装指南](./docs/development.md#sideload-an-unsigned-hap)操作。
 
-[Huawei's debug certificates](https://developer.huawei.com/consumer/cn/doc/app/agc-help-cert-faq-0000002329508280/) last **14 days** without identity verification or **one year** with it. Check the profile's own expiry date too. An invalid certificate also invalidates its profiles. When the certificate expires, get a new certificate and profile, sign again and reinstall.
+保留原包名 `com.anzhiyu.yuyucode.harmonyos`，调试 Profile 要包含这台真机的 UDID。升级先备份数据，沿用原签名身份覆盖安装，不要先卸载。
 
-We used the SDK in DevEco Studio 26.0.1.450 to sign the HAP automatically, verified its signature with `hap-sign-tool.jar` 1.0.0 and installed it with `hdc` 3.2.0f on a HarmonyOS 7.0.0.130 emulator (API 26). HapSign 0.3.0 installed the already signed HAP over the existing app on the same emulator and preserved the language setting. We tested the command-line signing prompts only with a mock signer and did not test manual signing, physical devices or account authorization through a third-party tool.
+[华为调试证书](https://developer.huawei.com/consumer/cn/doc/app/agc-help-cert-faq-0000002329508280/)的有效期取决于账号是否实名。未实名 **14 天**，已实名 **1 年**。Profile 以实际有效期为准，关联证书失效时也会失效。证书到期后需重新申请证书和 Profile，再签名安装。
 
-## Based on Kettu for HarmonyOS
+我们用 DevEco Studio 26.0.1.450 的 SDK 自动签名，用 `hap-sign-tool.jar` 1.0.0 验签，再用 `hdc` 3.2.0f 安装到 HarmonyOS 7.0.0.130 模拟器（API 26）。用 HapSign 0.3.0 将已签名的 HAP 覆盖安装到同一模拟器后，语言设置保留。命令行签名交互只用模拟程序测试过，尚未验证实际手动签名、真机安装或通过第三方工具授权账号。
 
-This app is a modified version of [Kettu for HarmonyOS](https://github.com/KettuAI/harmonyos) by
-Amigoer. It pairs with Yuyu Code on your computer, the desktop app or the daemon.
+## 基于 Kettu 鸿蒙版
 
-## Development
+这个 App 是在 Amigoer 的 [Kettu 鸿蒙版](https://github.com/KettuAI/harmonyos) 基础上修改的版本。它和你电脑上的鱼鱼 Code（桌面端或守护进程）配对。
 
-It targets HarmonyOS NEXT API 23 (HarmonyOS 6.1.0) or later and builds with DevEco Studio, `ohpm`
-and `hvigorw`. Pure TypeScript protocol and model tests run directly on Node.js 24. See
-[docs/development.md](./docs/development.md) for setup, commands and offline demo mode. Read
-[AGENTS.md](./AGENTS.md) before changing the app.
+## 开发
+
+支持 HarmonyOS NEXT API 23（HarmonyOS 6.1.0）及以上，使用 DevEco Studio、`ohpm` 与 `hvigorw` 构建。纯 TypeScript 协议与模型单元测试可直接在 Node.js 24 上运行。环境配置、命令与离线演示模式见 [docs/development.md](./docs/development.md)；改代码前先读 [AGENTS.md](./AGENTS.md)。
 
 ```sh
-# Pure TypeScript protocol & model tests (no DevEco Studio needed)
+# 纯 TypeScript 协议与模型单元测试（无需 DevEco Studio）
 npm test --prefix yuyu_kit
 
-# Full HarmonyOS app build (requires DevEco Studio / ohpm / hvigorw)
+# 完整鸿蒙应用构建（需要 DevEco Studio / ohpm / hvigorw）
 ohpm install --all
 hvigorw assembleHap --mode module -p product=default -p buildMode=debug --no-daemon
 ```
 
-## Feedback and security
+## 反馈与安全
 
-Open an issue in [yuyu-works/yuyu-code](https://github.com/yuyu-works/yuyu-code/issues/new/choose).
-Report a vulnerability privately, as [SECURITY.md](./SECURITY.md) says.
+在 [yuyu-works/yuyu-code](https://github.com/yuyu-works/yuyu-code/issues/new/choose) 提 issue。安全漏洞请按 [SECURITY.md](./SECURITY.md) 私下报告。
 
-## License
+## 许可
 
-[AGPL-3.0](./LICENSE), with the additional permission for Huawei AppGallery and HarmonyOS platform
-SDKs in [LICENSE-EXCEPTION](./LICENSE-EXCEPTION). The license covers the code. It grants no rights
-to the names Yuyu Code and Kettu, or to their logos.
+采用 [AGPL-3.0](./LICENSE) 许可，另有华为应用市场分发与 HarmonyOS 平台 SDK 的附加许可，见 [LICENSE-EXCEPTION](./LICENSE-EXCEPTION)。许可只管代码，不授予「鱼鱼 Code」「Kettu」这两个名字及其 logo 的任何权利。

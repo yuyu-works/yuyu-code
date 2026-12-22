@@ -384,7 +384,7 @@ enum BotDisplay {
       if let summary = latest.summary, !summary.isEmpty {
         return (nil, summary, false)
       }
-      if latest.status == .failed, let error = latest.error, !error.isEmpty {
+      if latest.status == .failed, let error = latest.shownError, !error.isEmpty {
         return (String(localized: "Failed"), error, true)
       }
       if !latest.title.isEmpty {
