@@ -101,6 +101,7 @@ function plain(source) {
   }
   return (out + source.slice(from))
     .replace(/^import\b[\s\S]*?;$/gm, '')
+    .replace(/^export type \{[^}]*\};$/gm, '')
     .replace(/^export /gm, '')
     .replace(/@[A-Z]\w*(?:\([^)]*\))?\s+/g, '')
     .replaceAll('$$this', 'this')

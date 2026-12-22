@@ -157,6 +157,7 @@ import {
   threadHasGrantedSshLease,
   undoReassignParams,
   wireBotAvatarForHost,
+  isPictureAvatar,
   withBotUnread,
   buildHarmonyHello,
   buildHomeGroups,
@@ -1437,17 +1438,20 @@ export class AppStore {
 
   attachBotAvatarImages(bridge: BotAvatarImageBridge): void {
     this.botAvatarImages = bridge;
-    bridge.setFetcher(async (hostId: string, botId: string): Promise<BotAvatarFetchResult> => {
+    bridge.setFetcher(async (hostId: string, botId: string, file: string): Promise<BotAvatarFetchResult> => {
       const client = this.clients.get(hostId);
       if (!client || !this.hostOnline(hostId)) {
         const offline: BotAvatarFetchResult = { kind: 'transient' };
         return offline;
       }
       try {
-        const res = await client.call(client.wire.readBotAvatar(botId));
+        // The computer reads the main picture unless it is asked for one of a pack's others.
+        const avatar = this.botById(hostId, botId)?.avatar;
+        const other = avatar?.kind === 'pack' && file.length > 0 && file !== avatar.file;
+        const res = await client.call(client.wire.readBotAvatar(botId, other ? file : undefined));
         if (typeof res.botAvatarDataUrl === 'string' && res.botAvatarDataUrl.length > 0) {
           const key = `${hostId}/${botId}`;
-          if (this.botAvatars[key] !== res.botAvatarDataUrl) {
+          if (!other && this.botAvatars[key] !== res.botAvatarDataUrl) {
             this.botAvatars = recordSet(this.botAvatars, key, res.botAvatarDataUrl);
           }
           const ok: BotAvatarFetchResult = { kind: 'ok', dataUrl: res.botAvatarDataUrl };
@@ -1467,7 +1471,7 @@ export class AppStore {
   }
 
   private syncBotAvatarForBot(bot: BotView): void {
-    if (bot.avatar.kind === 'image') {
+    if (isPictureAvatar(bot.avatar)) {
       this.botAvatarImages?.prefetch(bot.hostId, bot.id, bot.avatar.file ?? '', bot.updatedAt);
     } else {
       this.botAvatarImages?.evictBot(bot.hostId, bot.id);
@@ -5048,7 +5052,7 @@ export class AppStore {
             const liveImageBotIds: string[] = [];
             for (let i = 0; i < normalizedBots.length; i++) {
               liveBotIds.add(normalizedBots[i].id);
-              if (normalizedBots[i].avatar.kind === 'image') {
+              if (isPictureAvatar(normalizedBots[i].avatar)) {
                 liveImageBotIds.push(normalizedBots[i].id);
               }
             }
@@ -10836,7 +10840,7 @@ export class AppStore {
       this.bots = sortBotsHomeOrder(this.bots.concat(cached.bots));
       for (let i = 0; i < cached.bots.length; i++) {
         const bot = cached.bots[i];
-        if (bot.avatar.kind === 'image') {
+        if (isPictureAvatar(bot.avatar)) {
           this.botAvatarImages?.warmFromDisk(bot.hostId, bot.id, bot.avatar.file ?? '', bot.updatedAt);
         }
       }

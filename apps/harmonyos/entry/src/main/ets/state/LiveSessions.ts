@@ -2992,8 +2992,10 @@ export class LiveSessions {
       webhookId: identifier(webhookId),
     });
   }
-  readBotAvatar(botId: string): LiveSessionRequest {
-    return this.request('bots.readAvatar', { botId: identifier(botId) });
+  readBotAvatar(botId: string, file?: string): LiveSessionRequest {
+    const params: WireObject = { botId: identifier(botId) };
+    if (file !== undefined) params.file = file;
+    return this.request('bots.readAvatar', params);
   }
   getSshVault(): LiveSessionRequest {
     return this.request('sshVault.get');
