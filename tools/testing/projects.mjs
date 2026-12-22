@@ -157,6 +157,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/features/files/preview-chat-model.test.ts',
   'src/renderer/src/features/files/use-preview-chat-resize.test.ts',
   'src/renderer/src/features/git/gh-reference-data.test.ts',
+  'src/renderer/src/features/git/pane/git-pane.test.ts',
   'src/renderer/src/features/git/use-git-data.test.ts',
   'src/renderer/src/features/marketplace/plugin-permission-dialog.test.ts',
   'src/renderer/src/features/marketplace/theme-tweak-preview.test.ts',
