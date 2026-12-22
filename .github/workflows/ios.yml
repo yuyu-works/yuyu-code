@@ -13,6 +13,7 @@ on:
       - tools/yuyu/ios-strings.mjs
       - tools/yuyu/ios-strings.json
       - src/renderer/src/components/agents/marks/LICENSES.txt
+      - LICENSE-EXCEPTION
       - .github/workflows/ios.yml
   # Also runs on pushes to dev so the shared SwiftPM dependency cache stays warm for pull requests.
   push:
@@ -23,6 +24,7 @@ on:
       - tools/yuyu/ios-strings.mjs
       - tools/yuyu/ios-strings.json
       - src/renderer/src/components/agents/marks/LICENSES.txt
+      - LICENSE-EXCEPTION
       - .github/workflows/ios.yml
 
 permissions:
