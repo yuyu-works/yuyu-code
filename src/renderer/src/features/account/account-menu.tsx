@@ -1,35 +1,43 @@
+import { useEffect, type ReactNode } from 'react'
 import { AccountPicture } from '@renderer/components/avatar-picture'
-import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { ACCOUNT_POINTS, PAID_PLANS } from '@shared/yuyu/features'
 import {
-  Add01Icon,
+  Award01Icon,
   Book02Icon,
   Building03Icon,
-  ComputerIcon,
-  HelpCircleIcon,
+  CloudIcon,
   KeyboardIcon,
-  Login01Icon,
+  LaptopPhoneSyncIcon,
   Logout01Icon,
-  Moon02Icon,
   News01Icon,
-  PaintBoardIcon,
   ServerStack01Icon,
-  Settings01Icon,
   SquareLock02Icon,
-  Sun03Icon,
   UserIcon,
 } from '@hugeicons/core-free-icons'
+import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { useTeamText } from '@renderer/features/team/team-i18n'
+import type { AccountPlan, AccountStatus } from '@shared/account'
+import { accountValues, isPaidPlan, UNLIMITED, type UsageValue } from '@shared/account-usage'
 import { RELEASES_URL, resolveUpdateStatusReleaseNotesTarget } from '@shared/updates'
 import { siteUrl } from '@shared/yuyu/brand'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ProfileMenu, type ProfileMenuItem } from '@renderer/components/affect/profile-menu'
-import { SegmentedControl } from '@renderer/components/affect/segmented-control'
+import { RingSpinner } from '@renderer/components/ui/spinner'
+import { connectionText } from '@renderer/features/settings/host-text'
 import { useCloudOff } from '@renderer/lib/cloud'
+import { storageBytes } from '@renderer/lib/format'
 import { formatShortcut, isHosted, isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useAppInfo } from '@renderer/lib/use-app-info'
-import { cancelSignIn, signIn, signOut, useAccountStore } from '@renderer/stores/account'
+import { useClock } from '@renderer/lib/use-now'
+import {
+  cancelSignIn,
+  checkAccount,
+  signIn,
+  signOut,
+  useAccountStore,
+} from '@renderer/stores/account'
 import {
   cancelInstanceSignIn,
   signInInstance,
@@ -41,7 +49,8 @@ import {
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openReleaseNotes, useUpdatesStore } from '@renderer/stores/updates'
-import { openSettings, openTeamServerInfo, showShortcuts } from '@renderer/stores/view'
+import { openSettingsRow, openTeamServerInfo, showShortcuts } from '@renderer/stores/view'
+import { useWebHostStore } from '@renderer/stores/web-host'
 import { triggerWebLock, useWebLockStore } from '@renderer/stores/web-lock'
 import { systemName, type Identity } from './model'
 import { useMenuClose } from './menu-close'
@@ -55,12 +64,13 @@ function openPage(url: string): void {
 
 /**
  * The account menu on affectUI's Profile Menu, opened from the account row: who you are, which
- * edits the profile, adding a host, then color mode, Settings, Help on a second card, and signing
- * in or out. The hosts are the switcher's at the sidebar's top; the plan limits the ring's.
+ * edits the profile, what the account uses of its plan, help, and signing in or out. The rows of
+ * the plan only show it and open Settings › Account, where it is managed.
  */
 export function AccountMenu({ identity, close }: { identity: Identity; close: () => void }) {
   const { t } = useTranslation('sidebar')
   const { t: ty } = useTeamText()
+  const { t: ts } = useTranslation('settings')
   const status = useAccountStore((s) => s.status)
   const webLockEnabled = useWebLockStore((s) => s.enabled)
   const activeCompany = useActiveCompanyInstance()
@@ -69,210 +79,177 @@ export function AccountMenu({ identity, close }: { identity: Identity; close: ()
   const hidden = useSettingsStore((s) => s.settings.privacy.hideAccount)
   const cloudOff = useCloudOff()
   const selfName = useThisComputerName()
+  // The served web client signs in to no account: the card names the host it shows, as the row does.
+  const plain = isWeb && !isHosted
+  const noAccount = plain || cloudOff
+  const webHost = useWebHostStore((s) => s.host)
+  const connection = useClock((now) => (webHost ? connectionText(ts, webHost, now) : ''))
   const info = useAppInfo()
   const help = useHelpItems(close, policy.allowPublicEgress)
   useOverlayPresence(true, { dismissible: true })
   useMenuClose(close)
+  useEffect(() => {
+    if (!noAccount) void checkAccount()
+  }, [noAccount])
 
   const then = (run: () => void) => () => {
     close()
     run()
   }
-  const settingsShortcut = useFormattedShortcut('settings')
+  const lock: ProfileMenuItem[] = []
+  if (isWeb && webLockEnabled) {
+    lock.push({
+      id: 'web-lock',
+      label: t('account.lockWeb'),
+      icon: <MenuIcon icon={SquareLock02Icon} />,
+      shortcut: formatShortcut('Mod+Shift+L'),
+      onSelect: then(() => triggerWebLock()),
+    })
+  }
+
+  const signedIn = !noAccount && status?.state === 'signed-in' ? status : null
+  const signingIn = !noAccount && status?.state === 'signing-in'
+  const signedOut = !noAccount && status?.state === 'signed-out'
+  const usage = useUsageItems(signedIn, close)
+
+  // The one thing to do without an account, under the header.
+  const prompt: ProfileMenuItem[] = signedOut
+    ? [
+        { id: 'sign-in-note', label: t('account.signedOutNote'), heading: true },
+        {
+          id: 'sign-in',
+          label: t('account.signIn'),
+          button: 'primary',
+          onSelect: then(() => void signIn()),
+        },
+      ]
+    : signingIn
+      ? [
+          {
+            id: 'cancel-sign-in',
+            label: t('account.cancelSignIn'),
+            icon: <RingSpinner aria-hidden className="size-3.5 border-t-(--control-on)" />,
+            button: 'soft',
+            onSelect: then(() => void cancelSignIn()),
+          },
+        ]
+      : []
 
   if (activeCompany) {
     const companySignedIn = companySession?.state === 'signed-in'
     const companySigningIn = companySession?.state === 'signing-in'
-    const displayName = companySignedIn
-      ? hidden
-        ? '•'.repeat(8)
-        : companySession.account?.name?.trim() || ty('teamInstances.account.companyAccount')
-      : ty('teamInstances.account.companyAccount')
-    const subtitle = ty('teamInstances.account.menuSubtitle', { server: activeCompany.name })
-    const companyItems: ProfileMenuItem[] = [
+    const companyAccount = ty('teamInstances.account.companyAccount')
+    const companyName = !companySignedIn
+      ? companyAccount
+      : hidden
+        ? MASK
+        : companySession.account?.name?.trim() || companyAccount
+    const server: ProfileMenuItem[] = [
       {
         id: 'server-info',
         label: ty('teamInstances.account.serverInfo', { server: activeCompany.name }),
         icon: <MenuIcon icon={ServerStack01Icon} />,
         onSelect: then(() => openTeamServerInfo(activeCompany.id)),
       },
-      {
-        id: 'mode',
-        label: t('account.theme'),
-        control: <ColorMode />,
-        divider: true,
-      },
-      {
-        id: 'settings',
-        label: t('account.settings'),
-        icon: <MenuIcon icon={Settings01Icon} />,
-        shortcut: settingsShortcut,
-        divider: true,
-        onSelect: then(() => openSettings()),
-      },
-      {
-        id: 'help',
-        label: t('account.help'),
-        icon: <MenuIcon icon={HelpCircleIcon} />,
-        submenu: help,
-      },
-      ...(companySignedIn
-        ? [
-            {
-              id: 'company-sign-out',
-              label: ty('teamInstances.account.signOut'),
-              icon: <MenuIcon icon={Logout01Icon} />,
-              divider: true,
-              onSelect: then(() => void signOutInstance(activeCompany.id)),
-            },
-          ]
-        : !isWeb
-          ? [
-              {
-                id: 'company-sign-in',
-                label: companySigningIn
-                  ? ty('teamInstances.account.cancelSignIn')
-                  : ty('teamInstances.account.signIn'),
-                icon: <MenuIcon icon={Login01Icon} />,
-                divider: true,
-                onSelect: then(
-                  () =>
-                    void (companySigningIn
-                      ? cancelInstanceSignIn(activeCompany.id)
-                      : signInInstance(activeCompany.id)),
-                ),
-              },
-            ]
-          : []),
     ]
+    // The web client signs in to no company server.
+    const session: ProfileMenuItem[] = companySignedIn
+      ? [
+          {
+            id: 'company-sign-out',
+            label: ty('teamInstances.account.signOut'),
+            icon: <MenuIcon icon={Logout01Icon} />,
+            onSelect: then(() => void signOutInstance(activeCompany.id)),
+          },
+        ]
+      : isWeb
+        ? []
+        : [
+            companySigningIn
+              ? {
+                  id: 'company-cancel-sign-in',
+                  label: ty('teamInstances.account.cancelSignIn'),
+                  icon: <RingSpinner aria-hidden className="size-3.5 border-t-(--control-on)" />,
+                  button: 'soft',
+                  onSelect: then(() => void cancelInstanceSignIn(activeCompany.id)),
+                }
+              : {
+                  id: 'company-sign-in',
+                  label: ty('teamInstances.account.signIn'),
+                  button: 'primary',
+                  onSelect: then(() => void signInInstance(activeCompany.id)),
+                },
+          ]
     return (
-      <div role="presentation" className="kettu-account">
+      <div
+        role="presentation"
+        className="kettu-account"
+        data-prompt={!companySignedIn && session.length > 0 ? '' : undefined}
+      >
         <ProfileMenu
           className="kettu-account__card"
-          name={displayName}
-          email={subtitle}
+          name={companyName}
+          email={ty('teamInstances.account.menuSubtitle', { server: activeCompany.name })}
           avatar={
             <span className="kettu-account__avatar">
               <Icon icon={Building03Icon} size={18} />
             </span>
           }
-          items={companyItems}
+          items={
+            companySignedIn
+              ? inGroups(server, help, lock, session)
+              : inGroups(session, server, help, lock)
+          }
           labels={{ menu: t('account.menuLabel') }}
         />
       </div>
     )
   }
-  const manageUrl = status?.state === 'signed-in' ? status.manageUrl : null
+
+  const leave: ProfileMenuItem[] = [...lock]
+  if (signedIn) {
+    leave.push({
+      id: 'sign-out',
+      label: t('account.signOut'),
+      icon: <MenuIcon icon={Logout01Icon} />,
+      onSelect: then(() => void signOut()),
+    })
+  }
+
   // The header edits the profile; not while signed out, self-hosted or with the account hidden.
-  const editProfile =
-    manageUrl && !cloudOff && !hidden ? then(() => openPage(manageUrl)) : undefined
-  const account: ProfileMenuItem[] =
-    (isWeb && !isHosted) || cloudOff || !status
-      ? []
-      : status.state === 'signed-in'
-        ? [
-            {
-              id: 'sign-out',
-              label: t(isHosted ? 'account.signOutHosted' : 'account.signOut'),
-              icon: <MenuIcon icon={Logout01Icon} />,
-              divider: true,
-              onSelect: then(() => void signOut()),
-            },
-          ]
-        : [
-            {
-              id: 'sign-in',
-              label:
-                status.state === 'signing-in' ? t('account.cancelSignIn') : t('account.signIn'),
-              icon: <MenuIcon icon={Login01Icon} />,
-              divider: true,
-              onSelect: then(
-                () => void (status.state === 'signing-in' ? cancelSignIn() : signIn()),
-              ),
-            },
-          ]
+  const editProfile = signedIn && !hidden ? then(() => openPage(signedIn.manageUrl)) : undefined
 
-  // The web client controls the one host that serves it.
-  const addHost: ProfileMenuItem[] = isWeb
-    ? []
-    : [
-        {
-          id: 'add-host',
-          label: t('account.addHost'),
-          icon: <MenuIcon icon={Add01Icon} />,
-          tone: 'quiet',
-          onSelect: then(() => openSettings('hosts')),
-        },
-      ]
-
-  const lockItems: ProfileMenuItem[] =
-    isWeb && webLockEnabled
-      ? [
-          {
-            id: 'web-lock',
-            label: t('account.lockWeb'),
-            icon: <MenuIcon icon={SquareLock02Icon} />,
-            shortcut: formatShortcut('Mod+Shift+L'),
-            divider: true,
-            onSelect: then(() => triggerWebLock()),
-          },
-        ]
-      : []
-  const items: ProfileMenuItem[] = [
-    ...addHost,
-    {
-      id: 'mode',
-      label: t('account.theme'),
-      control: <ColorMode />,
-      divider: addHost.length > 0,
-    },
-    {
-      id: 'settings',
-      label: t('account.settings'),
-      icon: <MenuIcon icon={Settings01Icon} />,
-      shortcut: settingsShortcut,
-      divider: true,
-      onSelect: then(() => openSettings()),
-    },
-    {
-      id: 'help',
-      label: t('account.help'),
-      icon: <MenuIcon icon={HelpCircleIcon} />,
-      submenu: help,
-    },
-    ...lockItems,
-    ...account,
-  ]
-
-  const email = identity.email
-    ? hidden
-      ? '•'.repeat(8)
-      : identity.email
-    : status?.state === 'signing-in'
-      ? t('account.signingIn')
-      : t('account.signedOutLine')
-
-  // Self-hosted, the card names this computer and its system in place of the account.
-  const selfHosted = info
-    ? t('account.selfHostedLine', { system: systemName(info.system) })
-    : t('account.selfHosted')
+  let name: string
+  let line: string
+  if (noAccount) {
+    name = selfName
+    // Self-hosted, the card names this computer and its system in place of the account.
+    line = plain
+      ? connection
+      : info
+        ? t('account.selfHostedLine', { system: systemName(info.system) })
+        : t('account.selfHosted')
+  } else if (signingIn) {
+    name = t('account.signingInShort')
+    line = t('account.signingIn')
+  } else {
+    name = !identity.name ? t('account.signedOut') : hidden ? MASK : identity.name
+    line = !identity.email ? t('account.signedOutLine') : hidden ? MASK : identity.email
+  }
 
   return (
-    <div role="presentation" className="kettu-account">
+    <div
+      role="presentation"
+      className="kettu-account"
+      data-prompt={prompt.length > 0 ? '' : undefined}
+    >
       <ProfileMenu
         className="kettu-account__card"
-        name={
-          cloudOff
-            ? selfName
-            : !identity.name
-              ? t('account.signedOut')
-              : hidden
-                ? '•'.repeat(8)
-                : identity.name
-        }
-        email={cloudOff ? selfHosted : email}
-        avatar={<Avatar identity={identity} hidden={hidden} />}
-        items={items}
+        name={name}
+        tag={PAID_PLANS && signedIn?.plan ? <PlanTag plan={signedIn.plan} /> : undefined}
+        email={line}
+        avatar={<Avatar identity={identity} hidden={hidden || noAccount} />}
+        items={inGroups(prompt.length > 0 ? prompt : usage, help, leave)}
         labels={{ menu: t('account.menuLabel') }}
         onUser={editProfile}
         userLabel={t('account.editProfile')}
@@ -281,11 +258,98 @@ export function AccountMenu({ identity, close }: { identity: Identity; close: ()
   )
 }
 
+// A hidden account's name and email, as the masked values elsewhere show them.
+const MASK = '•'.repeat(8)
+
+/** The groups that have rows, with a divider between each two. */
+function inGroups(...groups: ProfileMenuItem[][]): ProfileMenuItem[] {
+  return groups
+    .filter((group) => group.length > 0)
+    .flatMap((group, at) =>
+      group.map((item, i) => (at > 0 && i === 0 ? { ...item, divider: true } : item)),
+    )
+}
+
+function PlanTag({ plan }: { plan: AccountPlan }) {
+  return (
+    <span className="kettu-account__plan" data-paid={isPaidPlan(plan) ? '' : undefined}>
+      {plan.name}
+    </span>
+  )
+}
+
+/** Devices and cloud storage, and points where accounts earn them; a row stays with a dash until its value is read. */
+function useUsageItems(
+  status: Extract<AccountStatus, { state: 'signed-in' }> | null,
+  close: () => void,
+): ProfileMenuItem[] {
+  const { t } = useTranslation('sidebar')
+  const { t: ts } = useTranslation('settings')
+  if (!status) return []
+  const { devices, storage, points } = accountValues(status, storageBytes)
+
+  const row = (
+    id: 'devices' | 'storage' | 'points',
+    icon: IconSvgElement,
+    value: ReactNode,
+    say: (label: string) => string | undefined,
+  ): ProfileMenuItem => {
+    const label = ts(`account.${id}.name`)
+    return {
+      id,
+      label,
+      icon: <MenuIcon icon={icon} />,
+      value: value ?? (
+        <span className="kettu-account__value" data-unread="">
+          —
+        </span>
+      ),
+      ariaLabel: say(label),
+      onSelect: () => {
+        close()
+        openSettingsRow('account', null, id)
+      },
+    }
+  }
+  const usageRow = (id: 'devices' | 'storage', icon: IconSvgElement, value: UsageValue | null) =>
+    row(
+      id,
+      icon,
+      value && (
+        <span className="kettu-account__value" data-level={value.level}>
+          {value.used}
+          <span> / {value.limit}</span>
+        </span>
+      ),
+      (label) =>
+        !value
+          ? undefined
+          : value.limit === UNLIMITED
+            ? t('account.usedUnlimited', { label, used: value.used })
+            : t('account.usedOf', { label, used: value.used, limit: value.limit }),
+    )
+  const balance = points === null ? null : t('account.points', { points })
+  return [
+    usageRow('devices', LaptopPhoneSyncIcon, devices),
+    usageRow('storage', CloudIcon, storage),
+    ...(ACCOUNT_POINTS
+      ? [
+          row(
+            'points',
+            Award01Icon,
+            balance && <span className="kettu-account__value">{balance}</span>,
+            (label) => (balance ? t('account.valueOf', { label, value: balance }) : undefined),
+          ),
+        ]
+      : []),
+  ]
+}
+
 function MenuIcon({ icon }: { icon: Parameters<typeof Icon>[0]['icon'] }) {
   return <Icon icon={icon} size={16} />
 }
 
-/** The account's picture or initial, or a person while signed out or hidden. */
+/** The account's picture or initial, or a person without an account or with it hidden. */
 function Avatar({ identity, hidden }: { identity: Identity; hidden: boolean }) {
   return (
     <AccountPicture account={hidden ? null : identity.account}>
@@ -296,32 +360,23 @@ function Avatar({ identity, hidden }: { identity: Identity; hidden: boolean }) {
   )
 }
 
-/** Help's card: the keyboard shortcuts, what's new, the docs, and the version and computer. */
+/** Help, laid open: what's new with the version, the keyboard shortcuts, the docs and the star. */
 function useHelpItems(close: () => void, allowPublicEgress = true): ProfileMenuItem[] {
   const { t, i18n } = useTranslation('sidebar')
   const status = useUpdatesStore((s) => s.status)
   const info = useAppInfo()
-  const name = useThisComputerName()
   const state = status?.state
-  const latest = state && 'version' in state ? state.version : (status?.current ?? null)
+  const latest =
+    state && 'version' in state ? state.version : (status?.current ?? info?.version ?? null)
   const star = useStarMenuItem()
   const showShortcutsKey = useFormattedShortcut('showShortcuts')
   return [
     {
-      id: 'shortcuts',
-      label: t('account.shortcuts'),
-      icon: <MenuIcon icon={KeyboardIcon} />,
-      shortcut: showShortcutsKey,
-      onSelect: () => {
-        close()
-        showShortcuts(true)
-      },
-    },
-    {
       id: 'whats-new',
       label: t('account.whatsNew'),
       icon: <MenuIcon icon={News01Icon} />,
-      shortcut: latest ?? undefined,
+      // Not a shortcut, which phones hide.
+      note: latest ?? undefined,
       onSelect: () => {
         close()
         const target = resolveUpdateStatusReleaseNotesTarget(status)
@@ -332,12 +387,23 @@ function useHelpItems(close: () => void, allowPublicEgress = true): ProfileMenuI
         }
       },
     },
+    {
+      id: 'shortcuts',
+      label: t('account.shortcuts'),
+      icon: <MenuIcon icon={KeyboardIcon} />,
+      shortcut: showShortcutsKey,
+      onSelect: () => {
+        close()
+        showShortcuts(true)
+      },
+    },
     ...(allowPublicEgress
       ? [
           {
             id: 'docs',
             label: t('account.docs'),
             icon: <MenuIcon icon={Book02Icon} />,
+            note: '↗',
             onSelect: () => {
               close()
               openPage(siteUrl('/docs/', i18n.language))
@@ -346,51 +412,5 @@ function useHelpItems(close: () => void, allowPublicEgress = true): ProfileMenuI
           star,
         ]
       : []),
-    ...(info
-      ? [
-          {
-            id: 'version',
-            label: `${PRODUCT_NAME} ${info.version} · ${name} · ${systemName(info.system)}`,
-            heading: true,
-            divider: true,
-          },
-        ]
-      : []),
   ]
-}
-
-const THEMES = ['system', 'light', 'dark'] as const
-type Theme = (typeof THEMES)[number]
-
-const THEME_ICONS = { system: ComputerIcon, light: Sun03Icon, dark: Moon02Icon } as const
-
-/** System, Light or Dark: a menu row with the choices as icons at its end. */
-function ColorMode() {
-  const { t } = useTranslation('sidebar')
-  const theme = useSettingsStore((s) => s.settings.appearance.theme)
-  const choose = (next: Theme) =>
-    void useSettingsStore
-      .getState()
-      .update({ appearance: { theme: next } })
-      .catch((error: unknown) => console.warn('Could not change the theme', error))
-  return (
-    <div className="kettu-theme-row">
-      <span className="ui-pmc__icon">
-        <MenuIcon icon={PaintBoardIcon} />
-      </span>
-      <span className="kettu-theme-row__label">{t('account.theme')}</span>
-      <SegmentedControl<Theme>
-        aria-label={t('account.theme')}
-        variant="tray"
-        size="sm"
-        value={theme}
-        onChange={choose}
-        options={THEMES.map((value) => ({
-          value,
-          icon: <Icon icon={THEME_ICONS[value]} size={14} />,
-          ariaLabel: t(`account.themes.${value}`),
-        }))}
-      />
-    </div>
-  )
 }

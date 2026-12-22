@@ -754,6 +754,39 @@ export function resolveBinaryUrls(
   return out
 }
 
+/** Reads a manifest body as UTF-8 text, giving up as soon as it passes `MAX_MANIFEST_BYTES`. */
+async function readManifestText(
+  response: NativePluginFetchResponse,
+  signal: AbortSignal,
+  tooLarge: NativePluginMessage,
+): Promise<string> {
+  if (!response.body) {
+    const text = await raceWithAbort(response.text(), signal)
+    if (Buffer.byteLength(text, 'utf8') > MAX_MANIFEST_BYTES) {
+      throw new NativePluginError('invalid', tooLarge)
+    }
+    return text
+  }
+  const reader = response.body.getReader()
+  const chunks: Uint8Array[] = []
+  let receivedBytes = 0
+  try {
+    while (true) {
+      const { done, value } = await raceWithAbort(reader.read(), signal)
+      if (done) break
+      receivedBytes += value.byteLength
+      if (receivedBytes > MAX_MANIFEST_BYTES) {
+        throw new NativePluginError('invalid', tooLarge)
+      }
+      chunks.push(value)
+    }
+  } catch (error) {
+    void reader.cancel().catch(() => {})
+    throw error
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks))
+}
+
 /** 按双线路策略拉取并严格验签原生插件发版清单。 */
 export async function fetchSignedReleaseManifest(options: {
   kettuVersion: string
@@ -801,15 +834,12 @@ export async function fetchSignedReleaseManifest(options: {
         throw abortReasonError(attempt.signal)
       }
       if (!response.ok) {
+        void response.body?.cancel().catch(() => {})
         lastError = new Error(`HTTP ${response.status} (${candidate.url})`)
         continue
       }
-      const text = await raceWithAbort(response.text(), attempt.signal)
+      const text = await readManifestText(response, attempt.signal, { key: 'manifestTooLarge' })
       throwIfAborted(attempt.signal)
-      if (Buffer.byteLength(text, 'utf8') > MAX_MANIFEST_BYTES) {
-        lastError = new NativePluginError('invalid', { key: 'manifestTooLarge' })
-        continue
-      }
       let parsed: unknown
       try {
         parsed = JSON.parse(text)
@@ -1068,15 +1098,12 @@ export async function fetchSignedChannelManifest(options: {
         throw abortReasonError(attempt.signal)
       }
       if (!response.ok) {
+        void response.body?.cancel().catch(() => {})
         lastError = new Error(`HTTP ${response.status} (${candidate.url})`)
         continue
       }
-      const text = await raceWithAbort(response.text(), attempt.signal)
+      const text = await readManifestText(response, attempt.signal, { key: 'channelTooLarge' })
       throwIfAborted(attempt.signal)
-      if (Buffer.byteLength(text, 'utf8') > MAX_MANIFEST_BYTES) {
-        lastError = new NativePluginError('invalid', { key: 'channelTooLarge' })
-        continue
-      }
       let parsed: unknown
       try {
         parsed = JSON.parse(text)
@@ -1225,6 +1252,8 @@ export interface DownloadToTempFileOptions {
   signal?: AbortSignal
   /** 相邻分片之间的最大停滞时间（毫秒）；超时抛出 `NativePluginError('network')`。 */
   stallTimeoutMs?: number
+  /** Aborts the underlying request when the download stalls, before the body is cancelled. */
+  abortRequest?: (reason: Error) => void
 }
 
 /** 将 HTTP 响应流式写入临时文件，同时实时计算 SHA-256 并执行体积上限保护。 */
@@ -1337,9 +1366,9 @@ export async function downloadToTempFile(
           stallTimer = setTimeout(() => {
             stallTimer = null
             if (activeWaiterReject === rejectOnStreamError) activeWaiterReject = null
-            rejectOnStreamError(
-              new NativePluginError('network', '下载连接超时（长时间未收到数据）'),
-            )
+            const stalled = new NativePluginError('network', '下载连接超时（长时间未收到数据）')
+            rejectOnStreamError(stalled)
+            options?.abortRequest?.(stalled)
           }, stallTimeoutMs)
         }
         activeWaiterReject = rejectOnStreamError
@@ -1477,7 +1506,8 @@ export async function downloadToTempFile(
     } catch (error) {
       activeWaiterReject = null
       await destroyStreamAndWaitClose(out)
-      await reader.cancel().catch(() => {})
+      // Not awaited: on a half-open connection it may never settle, which would block the fallback.
+      void reader.cancel().catch(() => {})
       throw error
     } finally {
       signal?.removeEventListener('abort', onAbort)
@@ -1878,7 +1908,11 @@ export async function installNativePluginBinary(
         entry.sizeBytes,
         entry.id,
         options.onProgress,
-        { signal: attempt.signal, stallTimeoutMs },
+        {
+          signal: attempt.signal,
+          stallTimeoutMs,
+          abortRequest: (reason) => attempt.abort(reason),
+        },
       )
       finished = true
       return await finalizeTempBinary(stagingDir, tempBinary, actual, candidate.source, false)

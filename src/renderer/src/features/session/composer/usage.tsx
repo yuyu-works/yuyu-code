@@ -18,7 +18,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import type { AgentAccount, ContextList, PlanLimit } from '@shared/agent-host'
-import { selectActiveModelLimit } from '@shared/plan-limits'
+import { selectActiveModelLimit, showsPlanLimitsForAccount } from '@shared/plan-limits'
 import {
   CONTEXT_REFRESH_MS,
   type ContextDefinitionEstimate,
@@ -102,6 +102,8 @@ import { limitPercent, shownPercent, type LimitView } from '@renderer/lib/plan-l
 import { menuCollisionPadding } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
+import { rowGlide } from '@renderer/lib/row-glide'
+import { refreshExternalQuotas } from '@renderer/stores/external-quotas'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { loadContext, refreshLimits, useUsageStore } from '@renderer/stores/usage'
@@ -125,6 +127,8 @@ import {
   type PlanLimitGroup,
   type PlanLimitItem,
 } from './plan-limit-groups'
+
+const glideServers = rowGlide('.kettu-ctx__mcp-row', ':has(.kettu-ctx__mcp-more[data-popup-open])')
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -398,6 +402,7 @@ export function ContextButton({
   sessionId,
   agentId,
   limitAgentId,
+  externalSourceKey,
   agentName,
   idle,
   closed,
@@ -417,6 +422,8 @@ export function ContextButton({
   agentId: AgentId
   /** 待切换智能体时用于刷新套餐限额的目标智能体 ID；未传时默认跟随 agentId，为 null 时跳过刷新。 */
   limitAgentId?: AgentId | null
+  /** External quota source key refreshed when opening the popover on a custom Model API session. */
+  externalSourceKey?: string | null
   /** Display name of the current agent, used in context estimate notes. */
   agentName?: string
   /** No turn runs. */
@@ -449,8 +456,7 @@ export function ContextButton({
   // The review dialog lives outside the popover, which would otherwise stack over it.
   const [reviewing, setReviewing] = useState<SessionMcpServer | null>(null)
   const now = useNow()
-  // An account of another kind has no plan; an unknown one shows the limits the agent reports.
-  const subscribed = account ? account.kind === 'account' : limits.length > 0
+  const subscribed = showsPlanLimitsForAccount(account, limits)
   const activeLimit = subscribed ? activeModelLimit(holding, now) : null
   const showContext = indicators.includes('context')
   const showQuota = indicators.includes('quota')
@@ -543,6 +549,11 @@ export function ContextButton({
     if (targetLimitAgentId) {
       refreshLimits(targetLimitAgentId, sessionHost(sessionId)).catch((error: unknown) =>
         console.warn(`Could not read the plan limits: ${errorMessage(error)}`),
+      )
+    } else if (externalSourceKey) {
+      refreshExternalQuotas(sessionHost(sessionId), { sourceKey: externalSourceKey }).catch(
+        (error: unknown) =>
+          console.warn(`Could not read the external quotas: ${errorMessage(error)}`),
       )
     }
     if (pending) return
@@ -760,8 +771,8 @@ function McpServersPart({
     const hostId = sessionHost(sessionId)
     openMarketplace(
       server
-        ? { item: itemKey({ kind: 'mcp', id: server.serverId }), hostId }
-        : { tab: 'mcp', hostId },
+        ? { item: itemKey({ kind: 'mcp', id: server.serverId }), tab: 'installed', hostId }
+        : { tab: 'installed', subtab: 'mcp', hostId },
     )
   }
   if (changed.length === 0 && (servers === null || servers.length === 0)) return null
@@ -814,7 +825,7 @@ function McpServersPart({
         <Collapsible open={expanded} className="kettu-ctx__mcp-panel">
           <CollapsibleContent className="kettu-ctx__collapse">
             <div className="kettu-ctx__collapse-inner">
-              <ul id={listId} className="kettu-ctx__mcp-list">
+              <ul ref={glideServers} id={listId} className="kettu-ctx__mcp-list">
                 {servers.map((server) => (
                   <McpServerRow
                     key={server.serverId}

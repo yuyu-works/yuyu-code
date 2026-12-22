@@ -55,6 +55,8 @@ export interface MarketKeysPush {
   providerKeys?: Record<string, string>
   /** Held credentials stay local, separate from the API keys eligible for sync. */
   providerQueries?: Record<string, HeldProviderQueries>
+  /** The addresses each provider key was entered for; one without an entry predates them. */
+  providerKeyAddresses?: Record<string, string[]>
   /** True when provider keys are stored in an unencrypted owner-only file (e.g. daemon). */
   providerKeysPlainText?: boolean
 }
@@ -76,6 +78,8 @@ const WEBHOOK_ID = /^[A-Za-z0-9_-]{16,64}$/
 const MAX_CHANNEL_CONNECTIONS = 1000
 /** The most credentials one connection keeps. */
 const MAX_CHANNEL_FIELDS = 16
+/** The most addresses one model provider key is kept for. */
+const MAX_KEY_ADDRESSES = 64
 const MAX_SEALED_CHARS = 64 * 1024 * 1024
 /** The most a server's OAuth sign-in may hold, in UTF-8 bytes. */
 export const MAX_OAUTH_BYTES = 64 * 1024
@@ -110,6 +114,7 @@ interface Contents {
   backupKey: string | null
   providerKeys: Map<string, string>
   providerQueries: Map<string, HeldProviderQueries>
+  providerKeyAddresses: Map<string, string[]>
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -310,6 +315,26 @@ function parseProviderQueries(raw: unknown): Map<string, HeldProviderQueries> | 
   return queries
 }
 
+/** A valid list of addresses, or an empty one, which leaves the key to be confirmed. */
+function keyAddresses(raw: unknown): string[] {
+  if (!Array.isArray(raw) || raw.length > MAX_KEY_ADDRESSES) return []
+  const texts = raw.filter((each): each is string => typeof each === 'string' && each.length > 0)
+  if (texts.length !== raw.length || texts.some((each) => each.length > MAX_KEY_BYTES)) return []
+  return [...new Set(texts)].sort()
+}
+
+function parseKeyAddresses(
+  raw: unknown,
+  providerKeys: ReadonlyMap<string, string>,
+): Map<string, string[]> {
+  const addresses = new Map<string, string[]>()
+  if (!isRecord(raw)) return addresses
+  for (const [id, list] of Object.entries(raw)) {
+    if (providerKeys.has(id)) addresses.set(id, keyAddresses(list))
+  }
+  return addresses
+}
+
 function parseChannelSecrets(raw: unknown): Keys | null {
   const secrets = parseValues(raw, MAX_CHANNEL_CONNECTIONS)
   if (!secrets) return null
@@ -346,6 +371,7 @@ function parseContents(raw: unknown, version: 1 | 2 | 3): Contents | null {
         backupKey: null,
         providerKeys: new Map(),
         providerQueries: new Map(),
+        providerKeyAddresses: new Map(),
       }
     )
   }
@@ -385,6 +411,7 @@ function parseContents(raw: unknown, version: 1 | 2 | 3): Contents | null {
       backupKey,
       providerKeys,
       providerQueries,
+      providerKeyAddresses: parseKeyAddresses(raw.providerKeyAddresses, providerKeys),
     }
   )
 }
@@ -405,6 +432,7 @@ function contentsObject({
   backupKey,
   providerKeys,
   providerQueries,
+  providerKeyAddresses,
 }: Contents): MarketKeysPush {
   return {
     values: toObject(keys),
@@ -423,6 +451,9 @@ function contentsObject({
             [...providerQueries].map(([id, held]) => [id, { ...held }]),
           ),
         }
+      : {}),
+    ...(providerKeyAddresses.size > 0
+      ? { providerKeyAddresses: Object.fromEntries(providerKeyAddresses) }
       : {}),
   }
 }
@@ -453,6 +484,7 @@ function pruned(
     backupKey,
     providerKeys,
     providerQueries,
+    providerKeyAddresses,
   }: Contents,
   servers: readonly MarketServer[],
 ): Contents {
@@ -466,6 +498,7 @@ function pruned(
     backupKey,
     providerKeys,
     providerQueries,
+    providerKeyAddresses,
   }
   for (const server of servers) {
     const inputs = keys.get(server.id)
@@ -511,6 +544,25 @@ interface KeysFile {
   contents: string | MarketKeysPush
 }
 
+/**
+ * How long the keys and sign-in of an uninstalled server are held, in memory only, so Undo of the
+ * uninstall brings the server back as it was.
+ */
+export const UNINSTALL_HOLD_MS = 10 * 60_000
+
+/** The keys and sign-in of an uninstalled server, held for Undo. */
+interface HeldServer {
+  /** The server's spec as it was, so only that same server takes them back. */
+  spec: string
+  keys: Map<string, string> | undefined
+  oauth: string | undefined
+  at: number
+}
+
+function specOf(server: MarketServer): string {
+  return JSON.stringify(server.spec)
+}
+
 export interface MarketKeysOptions {
   file: string
   cipher: IdentityCipher
@@ -521,6 +573,7 @@ export interface MarketKeysOptions {
   /** The contents changed, for the agent host, which is sent them whole. */
   changed(contents: MarketKeysPush): void
   log: Logger
+  now?: () => number
 }
 
 function changedInputs(
@@ -557,6 +610,10 @@ export class MarketKeys {
   // Local to the vault. A missing, unreadable or quarantined file proves no deletion.
   private clearedPlugins = new Set<string>()
   private clearRevision?: string
+  /** The servers the settings kept at the last prune, by id, with their specs. */
+  private known = new Map<string, string>()
+  /** The keys and sign-in of servers uninstalled lately, by id. */
+  private readonly held = new Map<string, HeldServer>()
 
   private constructor(
     private readonly options: MarketKeysOptions,
@@ -581,6 +638,7 @@ export class MarketKeys {
       backupKey: null,
       providerKeys: new Map(),
       providerQueries: new Map(),
+      providerKeyAddresses: new Map(),
     }
     let storedPlainText = false
     let readOnly: ReadOnly | null = null
@@ -872,9 +930,10 @@ export class MarketKeys {
 
   /**
    * A provider's API key and its held query credentials change independently.
-   * A null key clears the API key only. Removing the provider clears both in one write.
+   * A null key clears the API key and the addresses it was entered for only. Removing the
+   * provider clears both in one write.
    */
-  async setProviderKey(providerId: unknown, value: unknown): Promise<void> {
+  async setProviderKey(providerId: unknown, value: unknown, addresses?: unknown): Promise<void> {
     if (typeof providerId !== 'string' || !PROVIDER_ID_RE.test(providerId)) {
       throw invalid('Not a model provider')
     }
@@ -901,6 +960,7 @@ export class MarketKeys {
     await this.run(async () => {
       if (this.readOnly) throw new MarketKeysError('unavailable', readOnlyText(this.readOnly))
       const providerKeys = new Map(this.contents.providerKeys)
+      const providerKeyAddresses = new Map(this.contents.providerKeyAddresses)
       if (key === null) {
         const providerQueries = new Map(this.contents.providerQueries)
         const cleared = removing && providerQueries.delete(providerId)
@@ -909,8 +969,12 @@ export class MarketKeys {
           if (this.pendingProviderRemovals.has(providerId)) await this.save(this.contents)
           return
         }
+        providerKeyAddresses.delete(providerId)
         this.pendingProviderRemovals.add(providerId)
-        return this.commit({ ...this.contents, providerKeys, providerQueries }, false)
+        return this.commit(
+          { ...this.contents, providerKeys, providerKeyAddresses, providerQueries },
+          false,
+        )
       }
       const trimmed = key.trim()
       const problem = valueProblem(trimmed, true)
@@ -919,7 +983,8 @@ export class MarketKeys {
         throw invalid('Too many model providers keep keys')
       }
       providerKeys.set(providerId, trimmed)
-      await this.commit({ ...this.contents, providerKeys }, true)
+      providerKeyAddresses.set(providerId, keyAddresses(addresses))
+      await this.commit({ ...this.contents, providerKeys, providerKeyAddresses }, true)
     })
   }
 
@@ -1082,6 +1147,8 @@ export class MarketKeys {
   async applySyncSecrets(
     patch: {
       providerKeys?: Record<string, string | null>
+      /** The addresses the synced keys were entered for, left out for one that came without them. */
+      providerKeyAddresses?: Record<string, string[]>
       mcpValues?: Record<string, Record<string, string> | null>
       mcpOauth?: Record<string, string | null>
       agentEnv?: Record<string, Record<string, string> | null>
@@ -1197,6 +1264,8 @@ export class MarketKeys {
         }
       }
 
+      const providerKeyAddresses = new Map(this.contents.providerKeyAddresses)
+
       const isServerId = (id: string): boolean => id.length > 0 && id.length <= MAX_SERVER_ID
       applyFlat(
         'providerKeys',
@@ -1210,6 +1279,18 @@ export class MarketKeys {
         PROVIDER_MAX_COUNT,
         true,
       )
+      for (const id of Object.keys(patch.providerKeys ?? {})) {
+        const key = providerKeys.get(id)
+        const synced = patch.providerKeyAddresses?.[id]
+        if (key === undefined) {
+          providerKeyAddresses.delete(id)
+        } else if (key !== this.contents.providerKeys.get(id)) {
+          providerKeyAddresses.set(id, keyAddresses(synced))
+        } else if (synced && providerKeyAddresses.has(id)) {
+          const both = new Set([...providerKeyAddresses.get(id)!, ...keyAddresses(synced)])
+          providerKeyAddresses.set(id, [...both].sort().slice(0, MAX_KEY_ADDRESSES))
+        }
+      }
       applyNested('mcpValues', keys, patch.mcpValues, isServerId, MAX_MARKET_SERVERS, MAX_INPUTS)
       applyFlat(
         'mcpOauth',
@@ -1285,6 +1366,7 @@ export class MarketKeys {
         backupKey: this.contents.backupKey,
         providerKeys,
         providerQueries: this.contents.providerQueries,
+        providerKeyAddresses,
       }
       if (!sameContents(next, this.contents)) {
         await this.commit(next, true)
@@ -1292,11 +1374,16 @@ export class MarketKeys {
     })
   }
 
-  /** Drops the keys of servers and inputs the settings no longer have, as after an uninstall. */
+  /**
+   * Drops the keys of servers and inputs the settings no longer have, as after an uninstall. Those
+   * of a server that is gone are held for a while, and come back if the same server does.
+   */
   prune(): void {
     if (this.awaitsServers) return
     void this.run(async () => {
-      const next = pruned(this.contents, this.options.servers())
+      const servers = this.options.servers()
+      const next = pruned(this.withHeld(servers), servers)
+      this.hold(servers)
       if (!sameContents(next, this.contents)) await this.commit(next, false)
     }).catch((error: unknown) => {
       this.options.log.error(`Could not write ${this.options.file}`, error)
@@ -1308,6 +1395,55 @@ export class MarketKeys {
     if (!this.awaitsServers) return
     this.awaitsServers = false
     this.prune()
+  }
+
+  /** The contents with the held keys of the servers that came back as they were. */
+  private withHeld(servers: readonly MarketServer[]): Contents {
+    const now = (this.options.now ?? Date.now)()
+    let keys: Keys | null = null
+    let oauth: Map<string, string> | null = null
+    for (const server of servers) {
+      const held = this.held.get(server.id)
+      if (!held) continue
+      this.held.delete(server.id)
+      if (now - held.at >= UNINSTALL_HOLD_MS || held.spec !== specOf(server)) continue
+      if (held.keys && !this.contents.keys.has(server.id)) {
+        keys ??= new Map(this.contents.keys)
+        keys.set(server.id, held.keys)
+      }
+      if (held.oauth !== undefined && !this.contents.oauth.has(server.id)) {
+        oauth ??= new Map(this.contents.oauth)
+        oauth.set(server.id, held.oauth)
+      }
+    }
+    if (!keys && !oauth) return this.contents
+    return {
+      ...this.contents,
+      keys: keys ?? this.contents.keys,
+      oauth: oauth ?? this.contents.oauth,
+    }
+  }
+
+  /** Holds the keys and sign-in of the servers that left the settings since the last prune. */
+  private hold(servers: readonly MarketServer[]): void {
+    const now = (this.options.now ?? Date.now)()
+    const ids = new Set(servers.map((server) => server.id))
+    for (const [id, spec] of this.known) {
+      if (ids.has(id)) continue
+      const keys = this.contents.keys.get(id)
+      const oauth = this.contents.oauth.get(id)
+      if (keys === undefined && oauth === undefined) continue
+      const entry: HeldServer = { spec, keys, oauth, at: now }
+      this.held.set(id, entry)
+      // Lets go of the values once Undo can no longer take them, prune or not.
+      setTimeout(() => {
+        if (this.held.get(id) === entry) this.held.delete(id)
+      }, UNINSTALL_HOLD_MS).unref?.()
+    }
+    for (const [id, held] of this.held) {
+      if (now - held.at >= UNINSTALL_HOLD_MS) this.held.delete(id)
+    }
+    this.known = new Map(servers.map((server) => [server.id, specOf(server)]))
   }
 
   /** Resolves once every change asked for so far is written. */

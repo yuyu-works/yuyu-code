@@ -70,13 +70,13 @@ export type BrowserToolDeps = {
 export interface BrowserAccessDeps {
   /** Full access uses a tab of the user's without asking (also true for relaxed surface access). */
   fullAccess(sessionId: string): boolean
-  /** Whether owner-direct Full access permits uploading without a card. */
-  isFullAccess?(sessionId: string): boolean
+  /** Whether Kettu's shared gate lets the session upload local files without a card (Full access). */
+  uploadDirect?(sessionId: string): boolean
   /** Asks the user in the thread whether the agent may use their tab. */
   ask(sessionId: string, tab: { id: string; title: string }): Promise<SurfaceAccessAnswer>
   /** 在会话流中发起交互审批卡，确认是否允许首次跨 Profile 切换至指定外部浏览器目标。 */
   askTarget?(sessionId: string, target: { id: string; name: string }): Promise<SurfaceAccessAnswer>
-  /** Asks the user to approve the site and files for this upload. */
+  /** Asks in the thread whether the page may get these local files (every mode below Full access). */
   askUpload?(sessionId: string, upload: BrowserUploadApprovalRequest): Promise<SurfaceAccessAnswer>
   /** Full access let the agent use a tab of the user's without asking. */
   used(sessionId: string, title: string): void
@@ -1363,13 +1363,18 @@ export class BrowserTools {
     return { ...args, paths: resolved }
   }
 
-  /** Retries share a pending card, and each approval covers one upload. */
+  /**
+   * The gate for local files leaving the machine through a web page: Full access uploads with a
+   * line in the thread; every other mode, Auto included, asks in a card. An answer covers this
+   * one upload only, and a retry while the card is still open shows no second card (calls return
+   * after CONTROL_WAIT_MS).
+   */
   private async allowedUpload(
     sessionId: string,
     upload: BrowserUploadApprovalRequest,
   ): Promise<SurfaceAccessAnswer | 'waiting'> {
     const access = this.deps.access
-    if (access?.isFullAccess?.(sessionId)) {
+    if (access?.uploadDirect?.(sessionId)) {
       access.used(sessionId, upload.site)
       return 'allow'
     }

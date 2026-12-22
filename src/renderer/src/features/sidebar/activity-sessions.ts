@@ -3,6 +3,7 @@ import { collectWorkflowStepSessions, hasWorkflowSessionWaiting } from '@shared/
 import {
   isActivelyRunning,
   isWaitingBackground,
+  showsFailure,
   type Project,
   type SessionSummary,
 } from '@shared/agent-host'
@@ -16,7 +17,13 @@ import {
   type BotRequest,
   type BotView,
 } from '@shared/bots'
+import {
+  activityVisibleOrder,
+  completedKey,
+  type ActivityOrderNode,
+} from '@shared/completed-selection'
 import { canArchiveSession } from '@shared/session-archive'
+import { resolveParentRowExpansion } from '@shared/sidebar-collapsed'
 import { getProjectOwnershipIndex, type ProjectOwnershipIndex } from '@shared/project-ownership'
 import type { TaskSummary } from '@shared/workflow'
 import { projectNameHints } from '@renderer/features/session/project-names'
@@ -332,8 +339,8 @@ function isUnreadCompletedSummary(
   return (
     summary.archivedAt == null &&
     summary.attention === 'unread' &&
-    summary.status !== 'failed' &&
-    !isNodeShown(summary, subagents, activeIds)
+    !showsFailure(summary) &&
+    (summary.manualUnread === true || !isNodeShown(summary, subagents, activeIds))
   )
 }
 
@@ -854,6 +861,7 @@ function sameBackground(a: Background | null, b: Background | null): boolean {
     a.commands === b.commands &&
     a.subagents === b.subagents &&
     (a.monitors ?? 0) === (b.monitors ?? 0) &&
+    (a.workflows ?? 0) === (b.workflows ?? 0) &&
     (a.scheduled ?? 0) === (b.scheduled ?? 0) &&
     Boolean(a.unnamed) === Boolean(b.unnamed)
   )
@@ -934,27 +942,34 @@ export function sameActivityCounts(a: ActivityCounts, b: ActivityCounts): boolea
   )
 }
 
-/** Collects all non-archived unread session IDs (top-level, sub-sessions, and task step sessions) across `items`. */
+/**
+ * Collects all non-archived unread session IDs (top-level, sub-sessions, and task step sessions)
+ * across `items`; `keepMarked` leaves out those the user marked unread themselves.
+ */
 export function collectUnreadSessionIds(
   items: readonly (Pick<ActivitySession, 'node'> | ActivityItem)[],
   activeIds?: ReadonlySet<string>,
+  keepMarked = false,
 ): string[] {
   const ids: string[] = []
+  const collected = (summary: SessionSummary, subagents?: readonly SessionSummary[]): boolean =>
+    isUnreadCompletedSummary(summary, subagents, activeIds) &&
+    !(keepMarked && summary.manualUnread === true)
   for (const item of items) {
     if ('kind' in item && item.kind === 'task') {
       for (const session of item.stepSessions) {
-        if (isUnreadCompletedSummary(session, undefined, activeIds)) {
+        if (collected(session)) {
           ids.push(session.id)
         }
       }
       continue
     }
     const { node } = item
-    if (isUnreadCompletedSummary(node.summary, node.subagents, activeIds)) {
+    if (collected(node.summary, node.subagents)) {
       ids.push(node.summary.id)
     }
     for (const child of node.children) {
-      if (isUnreadCompletedSummary(child.summary, child.subagents, activeIds)) {
+      if (collected(child.summary, child.subagents)) {
         ids.push(child.summary.id)
       }
     }
@@ -970,7 +985,9 @@ export function collectUnreadTaskIds(
   const ids: string[] = []
   for (const item of items) {
     if (item.kind !== 'task') continue
-    if (item.task.archivedAt === null && item.task.unread && !activeTaskIds?.has(item.task.id)) {
+    const { task } = item
+    const shown = !task.manualUnread && activeTaskIds?.has(task.id)
+    if (task.archivedAt === null && task.unread && !shown) {
       ids.push(item.task.id)
     }
   }
@@ -989,7 +1006,7 @@ export function unreadIdsForOpen(
 ): string[] {
   if (opened.attention === 'unread') return [opened.id]
   if (opened.id === item.node.summary.id) {
-    return collectUnreadSessionIds([item], activeIds)
+    return collectUnreadSessionIds([item], activeIds, true)
   }
   return []
 }
@@ -1066,6 +1083,46 @@ export function collectArchivableCompletedTargets(
     taskIds,
     total: sessionIds.length + taskIds.length,
   }
+}
+
+/** The keys of the rows Completed's selection may pick: the ones Archive all takes, as listed. */
+export function completedPickOrder(items: readonly ActivityItem[]): string[] {
+  const { sessionIds, taskIds } = collectArchivableCompletedTargets(items)
+  const keys = new Set([
+    ...sessionIds.map((id) => completedKey('session', id)),
+    ...taskIds.map((id) => completedKey('task', id)),
+  ])
+  return items.map((item) => completedKey(item.kind, item.id)).filter((key) => keys.has(key))
+}
+
+/**
+ * The session rows of Activity's list as shown, with the sub-sessions of expanded ones. Rows that
+ * Completed's own selection picks, and Bot chats, stay out: a session row's menu never acts on
+ * them together with others.
+ */
+export function activityRangeOrder(
+  items: readonly ActivityItem[],
+  expandedParents: Readonly<Record<string, boolean>>,
+): string[] {
+  const picks = new Set(completedPickOrder(items))
+  const toNode = (node: SessionNode): ActivityOrderNode => {
+    const { expanded } = resolveParentRowExpansion({
+      hasChildren: node.children.length > 0,
+      userExpanded: expandedParents[node.summary.id],
+      childActive: node.children.some((child) => child.running || child.permissionCount > 0),
+      swarmActive: false,
+    })
+    return { id: node.summary.id, children: expanded ? node.children.map(toNode) : [] }
+  }
+  return activityVisibleOrder(
+    items.flatMap((item) =>
+      item.kind === 'session' &&
+      item.botRole !== 'main' &&
+      !picks.has(completedKey('session', item.id))
+        ? [toNode(item.node)]
+        : [],
+    ),
+  )
 }
 
 /** Counts activity items (sessions + workflow tasks) per bucket and overall. */

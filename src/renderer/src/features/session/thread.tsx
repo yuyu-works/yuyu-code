@@ -52,6 +52,7 @@ import { allPanes } from '@renderer/features/split/layout'
 import { Entry } from './entries/entry'
 import { ReplyFooter } from './entries/message-actions'
 import { RunGroup } from './entries/run-group'
+import { SshRunGroup } from './entries/ssh-run-group'
 import { ToolGroup } from './entries/tool-group'
 import { TurnStepsGroup } from './entries/turn-steps-group'
 import { resetTurnStepsExpanded } from './entries/turn-steps-model'
@@ -84,6 +85,7 @@ import {
   buildItems,
   estimateOf,
   findItemForEntry,
+  isSshRun,
   gapSplitIndex,
   lastSent,
   replyKeys,
@@ -347,6 +349,13 @@ const ThreadItem = memo(function ThreadItem({
           toolIds={item.toolIds}
           endId={item.endId}
           latest={item.latest}
+        />
+      ) : item.type === 'run' && isSshRun(item.signature) ? (
+        <SshRunGroup
+          sessionId={sessionId}
+          entryIds={item.ids}
+          projectPath={projectPath}
+          agentName={agentName}
         />
       ) : item.type === 'run' ? (
         <RunGroup

@@ -17,6 +17,7 @@ import { boot, bootStyles, startBoot } from '@renderer/boot/boot'
 import { devicePlatform, pageAddress } from './browser-env'
 import { installStaleChunkReload, stripRefreshQueryParam } from './cache-refresh'
 import { browserDevice, deviceName } from './device-name'
+import { followKeyboard } from './keyboard-inset'
 import { channelUrl, dialWebSocket } from '@shared/remote/link'
 import type { Paired, PairProgress } from '@shared/remote/pair'
 import type { PairingNotice } from './pairing-page'
@@ -39,6 +40,7 @@ function storage(kind: 'localStorage' | 'sessionStorage'): Storage | null {
 
 stripRefreshQueryParam()
 installStaleChunkReload()
+followKeyboard()
 
 const settings = new WebSettings(storage('localStorage'))
 const lockManager = new WebLockManager()

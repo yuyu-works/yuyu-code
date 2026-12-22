@@ -4,17 +4,23 @@ import { isSortable } from '@dnd-kit/react/sortable'
 import { ArrowRight01Icon, PieChartIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus, ProviderBalance } from '@shared/agent-host'
-import { resolveAgentDefaultProviderView, resolveBotActiveProvider } from '@shared/agent-providers'
+import {
+  decodeProviderModelChoice,
+  resolveAgentDefaultProviderView,
+  resolveBotActiveProvider,
+} from '@shared/agent-providers'
 import { harnessOf } from '@shared/agents'
 import {
   reconcileExternalQuotas,
   selectDenoisedExternalCards,
+  selectPlanRingExternalCardKey,
   type HostExternalQuotaCard,
   type HostExternalQuotaSource,
   type NativeDedupCardInput,
 } from '@shared/external-quotas'
 import { limitsForModel, modelOptionForValue } from '@shared/plan-limits'
-import type { AgentId, ConfigOption } from '@shared/thread'
+import { planAccountKeys } from '@shared/plan-accounts'
+import type { AgentId, ConfigOption, SessionProviderView } from '@shared/thread'
 import { Icon, Popover } from '@renderer/components/affect/app-shell'
 import { LimitViewSwitch } from '@renderer/components/plan-limit-view'
 import { PlanRings } from '@renderer/components/plan-rings'
@@ -31,7 +37,6 @@ import { shownPercent } from '@renderer/lib/plan-limit'
 import {
   accountAgents,
   accountCardKey,
-  accountKey,
   focusUnidentifiedAccounts,
   ownKey,
   type AccountAgent,
@@ -208,8 +213,9 @@ interface ShownPlanTarget extends ShownAgentTarget {
 }
 
 /**
- * Resolves the viewed session, Bot chat, or New session's target agent, account card key, and
- * active model option so the sidebar PlanRing stays aligned with the composer tray.
+ * Resolves the viewed session, Bot chat, or New session's target agent, active Model API provider,
+ * account card key, and active model option so the sidebar PlanRing stays aligned with the
+ * composer tray.
  */
 function useShownPlanTarget(): ShownPlanTarget {
   const main = useViewStore((s) => s.main)
@@ -289,38 +295,59 @@ function useShownPlanTarget(): ShownPlanTarget {
     ],
   )
 
+  const shownHosts = useShownHostAgents()
+  const targetHostId = target.agent?.hostId ?? null
+  const targetAgentId = target.agent?.agentId ?? null
   const status = useAgentsStore((s) =>
-    target.agent ? agentsOn(s, target.agent.hostId).byId[target.agent.agentId] : undefined,
+    targetAgentId ? agentsOn(s, targetHostId).byId[targetAgentId] : undefined,
   )
-  const { config: providerConfig, providers } = useAgentProviderConfig(
-    target.agent?.hostId ?? null,
-    target.agent?.agentId ?? null,
-  )
+  const { config: providerConfig, providers } = useAgentProviderConfig(targetHostId, targetAgentId)
+  const providersByHost = useAgentProvidersStore((s) => s.byHost)
   const cachedEntry = useAgentOptionsStore((s) =>
-    target.agent ? optionsOn(s, target.agent.hostId)[target.agent.agentId] : undefined,
+    targetAgentId ? optionsOn(s, targetHostId)[targetAgentId] : undefined,
   )
+
+  const newSessionConfig = useStartConfig(
+    main.kind === 'new' && targetAgentId ? targetAgentId : null,
+    undefined,
+    targetHostId,
+  )
+
   // A New session or unsent Bot chat starts on what its composer shows: the provider picked there,
   // else the Bot's model or the agent's default provider.
   const unsentBot =
     main.kind === 'bot' && bot && botChat.activeChat?.sessionId === null ? bot : null
-  const providerId = useMemo(() => {
+  const provider = useMemo<SessionProviderView | null>(() => {
+    const newModel = newSessionConfig?.find((o) => o.category === 'model' && isSelect(o))?.value
+    const decoded = typeof newModel === 'string' ? decodeProviderModelChoice(newModel) : null
+    // The model that goes with a provider only its composer names, when it can be told.
+    const named = (providerId: string | null): SessionProviderView | null =>
+      providerId === null
+        ? null
+        : target.provider?.providerId === providerId
+          ? target.provider
+          : decoded?.providerId === providerId
+            ? { providerId, model: decoded.modelId }
+            : { providerId, model: '' }
     // What the composer shows wins, unless a switch to another agent names its own provider.
-    if (composerProviderId !== undefined && !pendingSwitch) return composerProviderId
-    if (!target.agent || (main.kind !== 'new' && !unsentBot)) return target.providerId
+    if (composerProviderId !== undefined && !pendingSwitch) return named(composerProviderId)
+    if (!targetAgentId || (main.kind !== 'new' && !unsentBot)) return target.provider
     // A session being started runs on the provider its first message named, else the default.
     if (starting) {
-      if (starting.provider !== undefined) return starting.provider?.providerId ?? null
-    } else if (draft?.agentId === target.agent.agentId && draft.hostId === target.agent.hostId) {
-      return draft.providerId
+      if (starting.provider !== undefined) return starting.provider
+    } else if (draft?.agentId === targetAgentId && draft.hostId === targetHostId) {
+      return named(draft.providerId)
+    } else if (main.kind === 'new' && decoded) {
+      return named(decoded.providerId)
     }
     const route = {
-      harnessId: harnessOf(target.agent.agentId),
+      harnessId: harnessOf(targetAgentId),
       providerConfig,
       providers,
       missingNativeSignIn:
         status !== undefined && (status.signIn === 'required' || status.account?.kind === 'none'),
     }
-    const view = unsentBot
+    return unsentBot
       ? resolveBotActiveProvider({
           ...route,
           botModel: resolveBotEmptyStart(unsentBot, emptyStart).model,
@@ -329,16 +356,17 @@ function useShownPlanTarget(): ShownPlanTarget {
             ?.choices?.map((choice) => choice.value),
         })
       : resolveAgentDefaultProviderView(route)
-    return view?.providerId ?? null
   }, [
     composerProviderId,
     pendingSwitch,
-    target.agent,
-    target.providerId,
+    targetAgentId,
+    targetHostId,
+    target.provider,
     main.kind,
     unsentBot,
     starting,
     draft,
+    newSessionConfig,
     providerConfig,
     providers,
     status,
@@ -346,27 +374,17 @@ function useShownPlanTarget(): ShownPlanTarget {
     cachedEntry,
   ])
 
-  const providersByHost = useAgentProvidersStore((s) => s.byHost)
-  const key = useAgentsStore((s) => {
-    if (!target.agent || providerId !== null) return null
-    const status = agentsOn(s, target.agent.hostId).byId[target.agent.agentId]
-    if (!status || isAgentOfficialDisabled(providersByHost, target.agent.hostId, status)) {
-      return null
-    }
-    const account = accountKey(status)
-    return account === null
-      ? ownKey(target.agent.hostId, target.agent.agentId)
-      : accountCardKey(account)
-  })
-
-  const newSessionConfig = useStartConfig(
-    main.kind === 'new' && target.agent ? target.agent.agentId : null,
-    undefined,
-    target.agent?.hostId ?? null,
-  )
+  const key = useMemo(() => {
+    if (!targetAgentId || provider || !status) return null
+    if (isAgentOfficialDisabled(providersByHost, targetHostId, status)) return null
+    const keys = planAccountKeys(shownHosts.flatMap(({ agents }) => agents))
+    const account = keys.of(status)
+    return account === null ? ownKey(targetHostId, targetAgentId) : accountCardKey(account)
+  }, [targetAgentId, provider, status, providersByHost, targetHostId, shownHosts])
 
   const model = useMemo<ConfigOption | undefined>(() => {
-    if (!target.agent || providerId !== null) return undefined
+    if (!targetAgentId) return undefined
+    if (provider) return modelOptionForValue(undefined, provider.model)
     const cachedModel = cachedEntry?.config.find((o) => o.category === 'model' && isSelect(o))
     if (main.kind === 'new') {
       return newSessionConfig?.find((o) => o.category === 'model' && isSelect(o)) ?? cachedModel
@@ -396,8 +414,8 @@ function useShownPlanTarget(): ShownPlanTarget {
     const fallbackModelValue = summary?.model ?? (main.kind === 'bot' ? (bot?.model ?? null) : null)
     return modelOptionForValue(cachedModel, fallbackModelValue)
   }, [
-    target.agent,
-    providerId,
+    targetAgentId,
+    provider,
     cachedEntry,
     main.kind,
     newSessionConfig,
@@ -409,7 +427,7 @@ function useShownPlanTarget(): ShownPlanTarget {
     summary?.model,
   ])
 
-  return { ...target, providerId, key, model, status }
+  return { ...target, provider, key, model, status }
 }
 
 /** Rings that fit 20 px, by how many there are. */
@@ -436,7 +454,8 @@ function sameRingCardRef(a: RingCardRef | null, b: RingCardRef | null): boolean 
     a.hostId === b.hostId &&
     a.agentId === b.agentId &&
     a.email === b.email &&
-    a.providerId === b.providerId
+    a.providerId === b.providerId &&
+    Boolean(a.external) === Boolean(b.external)
   )
 }
 
@@ -500,7 +519,15 @@ function useReconciledPlanCards(
 
     const nativeCards = rawNative.map((card) => {
       const overlay = reconciled.nativeOverlays.get(card.key)
-      return overlay ? applyLimitsToPlanCard(card, overlay.limits, overlay.balances, now) : card
+      return overlay
+        ? applyLimitsToPlanCard(
+            card,
+            overlay.limits,
+            overlay.balances,
+            now,
+            overlay.inheritedRoutes,
+          )
+        : card
     })
 
     const hasNative = nativeCards.length > 0
@@ -560,10 +587,10 @@ export function PlanRing({
   const shownTarget = useShownPlanTarget()
   const {
     hasAgent,
-    key: shownKey,
+    key: nativeShownKey,
     agent: shownAgent,
     model: activeModel,
-    providerId,
+    provider: activeProvider,
     status: shownStatus,
   } = shownTarget
   const activeModelValue = typeof activeModel?.value === 'string' ? activeModel.value : null
@@ -571,6 +598,28 @@ export function PlanRing({
     now,
     shownAgent ? shownAgent.hostId : undefined,
   )
+  const shownKey = useMemo(() => {
+    if (activeProvider && shownAgent) {
+      return selectPlanRingExternalCardKey({
+        cards: cards.map((card) => ({
+          key: card.key,
+          hostId: card.hostId,
+          hostIds: card.hostIds,
+          name: card.name,
+          externalSourceTitle: card.externalSourceTitle,
+          externalPooled: card.externalPooled,
+          externalRoutes: card.externalRoutes,
+          limits: card.limits,
+          hasBalances: balanceTotal(card.balances) !== null,
+          hasDisplay: hasRingDisplay(card),
+        })),
+        hostId: shownAgent.hostId,
+        providerId: activeProvider.providerId,
+        model: activeModel,
+      })
+    }
+    return nativeShownKey
+  }, [activeProvider, shownAgent, cards, activeModel, nativeShownKey])
   const windowHost = useWindowHost()
   const hostName = useHostName()
   const view = useLimitView()
@@ -582,10 +631,13 @@ export function PlanRing({
   useOverlayPresence(open, { dismissible: true })
 
   // The custom API the ring follows: the shown session's, else on a page without an agent the one
-  // it showed last. Its balance is the one Settings reads and refreshes.
+  // it showed last. Its balance is the one Settings reads and refreshes. An external source that
+  // reports this API's limits says more, so its card shows instead.
   const api =
-    providerId !== null && shownAgent
-      ? { ...shownAgent, providerId }
+    activeProvider && shownAgent
+      ? shownKey === null
+        ? { ...shownAgent, providerId: activeProvider.providerId }
+        : null
       : !hasAgent && kept?.providerId !== undefined
         ? { hostId: kept.hostId, agentId: kept.agentId, providerId: kept.providerId }
         : null
@@ -612,8 +664,10 @@ export function PlanRing({
   const keptKey = card?.key ?? null
 
   const expiredKey = expiredWindowKey(card, now)
+  const externalSourceKey = card?.externalSourceKey ?? null
+  const cardHostId = card?.hostId ?? null
   const cardRefreshable = useAgentsStore((s) =>
-    card
+    card && !externalSourceKey
       ? card.hostIds.some((hostId) =>
           canRefreshExpiredAgent(agentsOn(s, hostId).byId[card.agentId], hostId),
         )
@@ -625,17 +679,23 @@ export function PlanRing({
       lastExpiredRef.current = null
       return
     }
-    if (!cardRefreshable || lastExpiredRef.current === expiredKey) return
+    if (lastExpiredRef.current === expiredKey) return
+    if (externalSourceKey) {
+      lastExpiredRef.current = expiredKey
+      void refreshExternalQuotas(cardHostId, { sourceKey: externalSourceKey })
+      return
+    }
+    if (!cardRefreshable) return
     if (refreshExpiredCard(keptKey)) {
       lastExpiredRef.current = expiredKey
     }
-  }, [expiredKey, keptKey, cardRefreshable])
+  }, [expiredKey, keptKey, cardRefreshable, externalSourceKey, cardHostId])
 
   const matchesShownAgent =
     card !== null &&
     shownAgent !== null &&
     shownKey !== null &&
-    (card.key === shownKey || card.key.startsWith(`${shownKey}:`))
+    (card.key === shownKey || (!shownKey.includes('\0ext:') && card.key.startsWith(`${shownKey}:`)))
   const activeRingSummary =
     card && matchesShownAgent && activeModel && card.harnessId !== 'opencode'
       ? ringSummaryFor(card.harnessId, card.limits, card.windows, now, activeModel)

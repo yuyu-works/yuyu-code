@@ -97,7 +97,9 @@ export function linuxLine(status: ComputerUseStatus, t: TFunction<'settings'>): 
 
 export interface ComputerSectionInput {
   t: TFunction<'settings'>
-  /** 是否正在远程管理另一台主机（系统级权限授权仍需在目标主机本机完成，设置项可远程编辑） */
+  /** Whether computer use is currently turned on for this host. */
+  enabled?: boolean
+  /** Whether managing a remote host (system permission dialogs stay local, settings edit remotely). */
   remote: boolean
   support: ComputerSupport
   hostName: string
@@ -115,6 +117,7 @@ export interface ComputerSectionInput {
 /** 构建「设置 › Computer use」分区：本机与支持桌面控制的远程主机均支持编辑设置，仅系统权限弹窗限定在本机执行 */
 export function buildComputerUseSection({
   t,
+  enabled = true,
   remote,
   support,
   hostName,
@@ -169,7 +172,7 @@ export function buildComputerUseSection({
 
   const main = group('computer-use', t('computer.groups.use'), {
     unlabeled: true,
-    note: (
+    note: enabled ? (
       <>
         {remote && statusFailed && (
           <GroupNote>
@@ -184,7 +187,7 @@ export function buildComputerUseSection({
         {status && !status.driver && <GroupNote>{t('computer.noDriver')}</GroupNote>}
         <GroupNote>{t('computer.blocked')}</GroupNote>
       </>
-    ),
+    ) : undefined,
   })
   const permissions = group(
     'permissions',
@@ -209,37 +212,43 @@ export function buildComputerUseSection({
       group: main,
       render: () => <ComputerSwitch label={t('computer.enabled.name')} />,
     },
-    {
-      id: 'allow-remote-agent-automation',
-      setting: 'computer-use.allow-remote-agent-automation',
-      params: hostParams,
-      ...(remote
-        ? {
-            description: hostName
-              ? t('computer.allowRemoteAgentAutomation.localOnlyNote', { host: hostName })
-              : t('computer.allowRemoteAgentAutomation.localOnlyNoteGeneric'),
-          }
-        : {}),
-      group: main,
-      render: () => (
-        <RemoteAgentAutomationControl
-          label={t('computer.allowRemoteAgentAutomation.name')}
-          remote={remote}
-        />
-      ),
-    },
-    {
-      id: 'pause-on-use',
-      setting: 'computer-use.pause-on-use',
-      group: main,
-      render: () => <ComputerSwitch label={t('computer.pauseOnUse.name')} setting="pauseOnUse" />,
-    },
-    {
-      id: 'stop-shortcut',
-      setting: 'computer-use.stop-shortcut',
-      group: main,
-      render: () => <StopShortcut targetPlatform={targetPlatform} />,
-    },
+    ...(enabled
+      ? ([
+          {
+            id: 'allow-remote-agent-automation',
+            setting: 'computer-use.allow-remote-agent-automation',
+            params: hostParams,
+            ...(remote
+              ? {
+                  description: hostName
+                    ? t('computer.allowRemoteAgentAutomation.localOnlyNote', { host: hostName })
+                    : t('computer.allowRemoteAgentAutomation.localOnlyNoteGeneric'),
+                }
+              : {}),
+            group: main,
+            render: () => (
+              <RemoteAgentAutomationControl
+                label={t('computer.allowRemoteAgentAutomation.name')}
+                remote={remote}
+              />
+            ),
+          },
+          {
+            id: 'pause-on-use',
+            setting: 'computer-use.pause-on-use',
+            group: main,
+            render: () => (
+              <ComputerSwitch label={t('computer.pauseOnUse.name')} setting="pauseOnUse" />
+            ),
+          },
+          {
+            id: 'stop-shortcut',
+            setting: 'computer-use.stop-shortcut',
+            group: main,
+            render: () => <StopShortcut targetPlatform={targetPlatform} />,
+          },
+        ] satisfies RowDef[])
+      : []),
     ...(showMacPermissions
       ? ([
           {
@@ -347,6 +356,7 @@ export function useComputerUseSection(): SectionDef {
           ? 'unsupported'
           : 'older'
   const { status, failed, reload } = useComputerStatus(support === 'supported')
+  const enabled = scope.useSettingsStore((s) => s.settings.computerUse.enabled)
   const allowedApps = scope.useSettingsStore((s) => s.settings.computerUse.allowedApps)
   const webPlatform = useWebHostStore((s) => s.host?.platform ?? null)
   const otherPlatform = useOtherHost(scope.hostId)?.platform ?? null
@@ -365,6 +375,7 @@ export function useComputerUseSection(): SectionDef {
 
   return buildComputerUseSection({
     t,
+    enabled,
     remote,
     support,
     hostName,

@@ -1,3 +1,4 @@
+import { gateFor } from '../permission-gates'
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentOptions, AgentStatus } from '@shared/agent-host'
 import { resolveBotAgentSwitchSelection } from './agent-switch'
@@ -2383,7 +2384,7 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
     const tools = new BotTools({
       ...h.deps,
       botIdOfSession: () => 'bot-dev-1',
-      fullAccess: () => true,
+      gate: (_sid, action) => gateFor('full', action),
       canAutoApplyBotChange: () => false,
       canAutoApproveTargetAccess: () => false,
       askTargetAccess: askTargetSpy,
@@ -2438,7 +2439,7 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
     const recordApplied = vi.fn()
     const tools = new BotTools({
       ...h.deps,
-      fullAccess: () => true,
+      gate: (_sid, action) => gateFor('full', action),
       canAutoApplyBotChange: () => true,
       recordApplied,
     })
@@ -2452,48 +2453,51 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
     expect(recordApplied).not.toHaveBeenCalled()
   })
 
-  it('always shows a create_bot confirmation card when mustConfirmCreateBot is true, even with Strict permissions off or Full access (#5226)', async () => {
-    const h = createHarness()
-    const createSpy = vi.fn(async (draft: BotDraft) =>
-      makeBotView({ id: 'bot-created-5226', name: draft.name, handle: draft.handle }),
-    )
-    const asks: BotAsk[] = []
-    let answerCard!: (answer: BotAnswer) => void
-    const tools = new BotTools({
-      ...h.deps,
-      create: createSpy,
-      canCreateBot: () => true,
-      mustConfirmCreateBot: () => true,
-      fullAccess: () => true,
-      canAutoApplyBotChange: () => true,
-      ask: (_sid, ask) => {
-        asks.push(ask)
-        return {
-          entryId: 'card-5226',
-          answer: new Promise<BotAnswer>((resolve) => {
-            answerCard = resolve
-          }),
-        }
-      },
-    })
+  it.each(['full', 'ask'] as const)(
+    'always shows a create_bot confirmation card when mustConfirmCreateBot is true in %s, even with Strict permissions off (#5226)',
+    async (tier) => {
+      const h = createHarness()
+      const createSpy = vi.fn(async (draft: BotDraft) =>
+        makeBotView({ id: 'bot-created-5226', name: draft.name, handle: draft.handle }),
+      )
+      const asks: BotAsk[] = []
+      let answerCard!: (answer: BotAnswer) => void
+      const tools = new BotTools({
+        ...h.deps,
+        create: createSpy,
+        canCreateBot: () => true,
+        mustConfirmCreateBot: () => true,
+        gate: (_sid, action) => gateFor(tier, action),
+        canAutoApplyBotChange: () => true,
+        ask: (_sid, ask) => {
+          asks.push(ask)
+          return {
+            entryId: 'card-5226',
+            answer: new Promise<BotAnswer>((resolve) => {
+              answerCard = resolve
+            }),
+          }
+        },
+      })
 
-    const pending = tools.call({ sessionId: 'derived-1', project: '/tmp/ws' }, CREATE_BOT, {
-      name: 'Release Helper',
-      handle: 'release-helper',
-      roleMarkdown: 'Coordinate release checklists.',
-    })
+      const pending = tools.call({ sessionId: 'derived-1', project: '/tmp/ws' }, CREATE_BOT, {
+        name: 'Release Helper',
+        handle: 'release-helper',
+        roleMarkdown: 'Coordinate release checklists.',
+      })
 
-    await vi.waitFor(() => expect(asks).toHaveLength(1))
-    expect(asks[0]?.action).toBe('create')
-    expect(asks[0]?.bot.name).toBe('Release Helper')
-    expect(createSpy).not.toHaveBeenCalled()
+      await vi.waitFor(() => expect(asks).toHaveLength(1))
+      expect(asks[0]?.action).toBe('create')
+      expect(asks[0]?.bot.name).toBe('Release Helper')
+      expect(createSpy).not.toHaveBeenCalled()
 
-    answerCard({ decision: 'confirm' })
-    const res = await pending
-    expect(res.isError).toBeUndefined()
-    expect(createSpy).toHaveBeenCalledTimes(1)
-    expect(res.structuredContent).toMatchObject({ outcome: 'done' })
-  })
+      answerCard({ decision: 'confirm' })
+      const res = await pending
+      expect(res.isError).toBeUndefined()
+      expect(createSpy).toHaveBeenCalledTimes(1)
+      expect(res.structuredContent).toMatchObject({ outcome: 'done' })
+    },
+  )
 
   it('validates, updates, inspects, and clears flat inactivityLimitMinutes on Bots (#7708)', async () => {
     const h = createHarness()

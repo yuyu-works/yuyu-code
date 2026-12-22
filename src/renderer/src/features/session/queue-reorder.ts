@@ -1,7 +1,6 @@
 import type { HostParams, HostResult } from '@shared/agent-host'
 import type { HostConnection, HostStatus } from '@shared/remote/hosts'
 import { QUEUE_REORDER_FEATURE } from '@shared/remote/protocol'
-import { isPointWithinSortableDropBounds, type SortableRect } from '@shared/sidebar-sortable'
 import { errorMessage, host } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostsStore } from '@renderer/stores/hosts'
@@ -15,18 +14,6 @@ export interface QueueMovePlan {
   itemId: string
   beforeItemId: string | null
   toIndex: number
-}
-
-export interface QueueDropSlot extends QueueMovePlan {
-  targetItemId: string
-  position: 'before' | 'after'
-}
-
-export interface QueueRowRect {
-  id: string
-  top: number
-  bottom: number
-  height: number
 }
 
 export interface QueueReorderKeyEvent {
@@ -53,116 +40,9 @@ export interface OptimisticQueueState {
   inFlight: boolean
 }
 
-export interface ActiveQueueDragState {
-  draggingId: string | null
-  dropTarget: QueueDropSlot | null
-}
-
-export interface MovedQueueHighlight {
-  sessionId: string
-  itemId: string
-  seq: number
-  token: number
-}
-
-/**
- * Identifies dnd-kit's built-in DOM Accessibility plugin without relying on function names that
- * minification can mangle. Queue reorder is pointer-only on the drag handle and provides its own
- * localized keyboard shortcuts, menu, and aria-live announcements, so dnd-kit's English live
- * region and Space-bar instructions are filtered out.
- */
-export function isDndAccessibilityPlugin(entry: unknown): boolean {
-  const ctor =
-    typeof entry === 'function'
-      ? entry
-      : entry && typeof entry === 'object' && 'plugin' in entry
-        ? (entry as { plugin?: unknown }).plugin
-        : null
-  if (typeof ctor !== 'function') return false
-  const source = Function.prototype.toString.call(ctor)
-  return source.includes('aria-describedby') && source.includes('aria-roledescription')
-}
-
-/**
- * Resolves the 0-based index displayed inside the drag overlay pill: shows the live landing slot
- * number while hovering a valid insertion slot, falling back to the dragged item's current index.
- */
-export function resolveDragOverlayIndex(
-  draggedIndex: number,
-  dropTarget: QueueDropSlot | null,
-): number {
-  return dropTarget ? dropTarget.toIndex : draggedIndex
-}
-
-/**
- * Computes FLIP vertical translation offsets (`fromTop - nextTop`) for rows whose content-relative
- * Y position changed after a reorder. For pointer drops, `dropOrigin` lets the landed row glide
- * from the overlay's release point instead of its pre-drag slot.
- */
-export function computeQueueSettleOffsets(params: {
-  prevTops: ReadonlyMap<string, number>
-  nextTops: ReadonlyMap<string, number>
-  dropOrigin?: { itemId: string; top: number } | null
-}): Map<string, number> {
-  const { prevTops, nextTops, dropOrigin } = params
-  const offsets = new Map<string, number>()
-  for (const [id, nextTop] of nextTops) {
-    const fromTop = dropOrigin && dropOrigin.itemId === id ? dropOrigin.top : prevTops.get(id)
-    if (fromTop === undefined) continue
-    const deltaY = fromTop - nextTop
-    if (Math.abs(deltaY) < 0.5) continue
-    offsets.set(id, deltaY)
-  }
-  return offsets
-}
-
 /** Stable sequence key for comparing a queue's item order across server pushes. */
 export function queueIdsKey(queue: readonly { id: string }[]): string {
   return queue.map((item) => item.id).join('\0')
-}
-
-/**
- * Reconciles the post-move row highlight against the current session, list visibility, and queue.
- * Keeps the highlight alive across the host's confirmation push, clearing it only when switching
- * sessions, closing/disabling reorder, or removing the moved item.
- */
-export function reconcileMovedHighlight(
-  highlight: MovedQueueHighlight | null,
-  sessionId: string,
-  ids: readonly string[],
-  visible: boolean,
-): MovedQueueHighlight | null {
-  if (!highlight || !visible) return null
-  if (highlight.sessionId !== sessionId || ids.length < 2 || !ids.includes(highlight.itemId)) {
-    return null
-  }
-  return highlight
-}
-
-/**
- * Returns true only when `prevIds` and `nextIds` contain the exact same items in a different order.
- * Dispatches, removals, and newly queued items return false so settle animations never fire when
- * the list merely grows or shrinks.
- */
-export function isQueueReorderOnly(
-  prevIds: readonly string[],
-  nextIds: readonly string[],
-): boolean {
-  if (prevIds.length !== nextIds.length || prevIds.length < 2) return false
-  let orderChanged = false
-  const prevCounts = new Map<string, number>()
-  for (let i = 0; i < prevIds.length; i += 1) {
-    const id = prevIds[i]!
-    if (id !== nextIds[i]) orderChanged = true
-    prevCounts.set(id, (prevCounts.get(id) ?? 0) + 1)
-  }
-  if (!orderChanged) return false
-  for (const id of nextIds) {
-    const remaining = prevCounts.get(id) ?? 0
-    if (remaining <= 0) return false
-    prevCounts.set(id, remaining - 1)
-  }
-  return true
 }
 
 /**
@@ -238,7 +118,7 @@ export interface QueueFocusContainerLike<TNode = Node> {
 /**
  * Whether `node` is inside the queue container or a portaled `[data-tray-popover]` owned by this
  * queue. Used on unmount so draining a queue while a row menu is open still hands focus back to
- * the composer instead of dropping it to `document.body`, and by `QueueList` pointer/blur guards.
+ * the composer instead of dropping it to `document.body`.
  */
 export function isFocusWithinQueue<TNode extends QueueFocusNodeLike = Node>(
   root: QueueFocusContainerLike<TNode> | null,
@@ -254,49 +134,6 @@ export function isFocusWithinQueue<TNode extends QueueFocusNodeLike = Node>(
   if (!popover) return false
   if (popoverOwnerId === undefined) return true
   return popover.getAttribute('data-queue-popover') === popoverOwnerId
-}
-
-/**
- * Updates whether the queue list owns focus when a portaled row menu opens or closes.
- * Opening a menu marks the list as owning focus even on WebKit/Safari where clicking a `<button>`
- * trigger does not focus the button inside the list. Closing due to `focus-out` (such as pressing
- * `Tab` or `Shift+Tab` out of the portaled popover) clears the flag; if the target that receives
- * focus afterward is still inside the list, `listRef`'s `onFocusCapture` restores it to `true`.
- */
-export function nextQueueListFocusAfterMenuChange(
-  hadFocusInList: boolean,
-  nextOpen: boolean,
-  reason?: string,
-): boolean {
-  if (nextOpen) return true
-  if (reason === 'focus-out') return false
-  return hadFocusInList
-}
-
-/**
- * Reconciles active drag state (`draggingId`, `dropTarget`) against live queue IDs.
- * Clears drag state immediately if fewer than two items remain or the dragged item was removed,
- * and otherwise re-resolves `dropTarget` against `ids` so sibling removals or reorders keep
- * `beforeItemId` aligned with the painted insertion slot (or clear a now-invalid/no-op slot).
- */
-export function reconcileActiveDrag(
-  ids: readonly string[],
-  draggingId: string | null,
-  dropTarget: QueueDropSlot | null,
-): ActiveQueueDragState {
-  if (!draggingId || ids.length < 2 || !ids.includes(draggingId)) {
-    return { draggingId: null, dropTarget: null }
-  }
-  if (!dropTarget) {
-    return { draggingId, dropTarget: null }
-  }
-  const nextDrop = resolveQueueDropPlan(
-    ids,
-    draggingId,
-    dropTarget.targetItemId,
-    dropTarget.position,
-  )
-  return { draggingId, dropTarget: nextDrop }
 }
 
 /** Whether a single host connection is online and advertises `QUEUE_REORDER_FEATURE`. */
@@ -370,62 +207,12 @@ export function computeQueueMoveBeforeId(
   return { itemId, beforeItemId, toIndex: targetIndex }
 }
 
-/**
- * Resolves dropping `draggedId` before or after `targetId` into a `sessions.moveQueued` anchor.
- * Returns `null` when dropping onto a no-op slot adjacent to `draggedId`.
- */
-export function resolveQueueDropPlan(
-  ids: readonly string[],
-  draggedId: string,
-  targetId: string,
-  position: 'before' | 'after',
-): QueueDropSlot | null {
-  if (ids.length < 2) return null
-  const fromIndex = ids.indexOf(draggedId)
-  const targetIndex = ids.indexOf(targetId)
-  if (fromIndex < 0 || targetIndex < 0) return null
-  const insertSlot = position === 'before' ? targetIndex : targetIndex + 1
-  if (insertSlot === fromIndex || insertSlot === fromIndex + 1) return null
-  const beforeItemId = insertSlot < ids.length ? ids[insertSlot]! : null
-  const toIndex = insertSlot > fromIndex ? insertSlot - 1 : insertSlot
-  return {
-    itemId: draggedId,
-    beforeItemId,
-    toIndex,
-    targetItemId: targetId,
-    position,
-  }
-}
-
-/**
- * Resolves the active insertion slot for a pointer position over the rendered queue rows, or
- * `null` when the pointer is outside the drop bounds or over a no-op slot.
- */
-export function resolveQueueDropAtPoint(params: {
-  ids: readonly string[]
-  draggedId: string
-  point: { x: number; y: number }
-  listRect: SortableRect | null
-  rows: readonly QueueRowRect[]
-}): QueueDropSlot | null {
-  const { ids, draggedId, point, listRect, rows } = params
-  if (rows.length < 2) return null
-  if (!isPointWithinSortableDropBounds({ point, listRect, isPointerEvent: true })) {
-    return null
-  }
-  let targetId = rows[rows.length - 1]!.id
-  let position: 'before' | 'after' = 'after'
-  for (const row of rows) {
-    const midY = row.top + row.height / 2
-    if (point.y < midY) {
-      targetId = row.id
-      position = 'before'
-      break
-    }
-    targetId = row.id
-    position = 'after'
-  }
-  return resolveQueueDropPlan(ids, draggedId, targetId, position)
+/** The place item `index` shows in while the one at `from` is held over `to`. */
+export function queueIndexWhileDragging(index: number, from: number, to: number): number {
+  if (index === from) return to
+  if (from < index && index <= to) return index - 1
+  if (to <= index && index < from) return index + 1
+  return index
 }
 
 /** Resolves a row menu reorder action (`up`, `down`, `front`) into a move plan, or `null`. */

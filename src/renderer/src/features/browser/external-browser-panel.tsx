@@ -45,6 +45,9 @@ import { useBrowserProfileHostName } from '@renderer/stores/hosts'
 import { loadSources } from '@renderer/stores/sign-ins'
 import { openSettings } from '@renderer/stores/view'
 import './external-browser.css'
+import { rowGlide } from '@renderer/lib/row-glide'
+
+const TABS_GLIDE = rowGlide('.k-ext-tab')
 
 export function BrowserEngineSwitcher({
   engine,
@@ -528,7 +531,7 @@ export function ExternalBrowserPanel({
               </span>
               <span className="k-ext-sec-sub">{t('external.kettuTabsHint')}</span>
             </div>
-            <div className="k-ext-list">
+            <div ref={TABS_GLIDE} className="k-ext-list">
               {ownedTabs.map((tab) => (
                 <div key={tab.id} className="k-ext-tab">
                   <span className="k-ext-tab__icon">
@@ -569,7 +572,7 @@ export function ExternalBrowserPanel({
               </span>
               <span className="k-ext-sec-sub">{t('external.sharedTabsHint')}</span>
             </div>
-            <div className="k-ext-list">
+            <div ref={TABS_GLIDE} className="k-ext-list">
               {sharedTabs.map((tab) => (
                 <div key={tab.id} className="k-ext-tab">
                   <span className="k-ext-tab__icon">

@@ -22,6 +22,7 @@ import { useSessionView } from '@renderer/features/session/use-thread'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { duration } from '@renderer/lib/format'
 import { isMac } from '@renderer/lib/platform'
+import { rowGlide } from '@renderer/lib/row-glide'
 import { agentName } from '@renderer/stores/agents'
 import { hostOfSession, sessionTitle } from '@renderer/stores/sessions'
 import { setShowFinishedSubagents, useViewStore } from '@renderer/stores/view'
@@ -29,6 +30,8 @@ import { SessionMenuItems } from './session-menu'
 import { runSessionMenuAccelerator } from './session-menu-model'
 import { SubagentStatus } from './subagent-status'
 import { listedSubagents, subagentFailed } from './subagents'
+
+const glideSubagents = rowGlide('li > button', '[data-popup-open]')
 
 const nothing = () => {}
 
@@ -81,6 +84,7 @@ export function SubagentBadge({
           // As an image, its label goes into the name of the row's button around it.
           <span
             role="img"
+            data-kettu-slot="row-badge"
             data-subagent-badge=""
             className="inline-flex h-[18px] shrink-0 items-center gap-1 rounded-full bg-subtle pr-[5px] pl-1 text-[11px] font-medium text-secondary tabular-nums shadow-[inset_0_0_0_var(--hairline)_var(--border-subtle)] hover:bg-selected data-popup-open:bg-selected"
           />
@@ -88,7 +92,9 @@ export function SubagentBadge({
       >
         <Glyph icon={SUBAGENT_ICON} size={11} className="size-[11px]! text-tertiary" />
         {count}
-        {running > 0 && <RingSpinner aria-hidden className="size-[9px] border-[1.25px]" />}
+        {running > 0 && (
+          <RingSpinner data-running-mark aria-hidden className="size-[9px] border-[1.25px]" />
+        )}
       </HoverCardTrigger>
       {mounted && (
         <HoverCardContent
@@ -107,7 +113,10 @@ export function SubagentBadge({
               </span>
             )}
           </div>
-          <ul className="flex flex-col">
+          <ul
+            ref={glideSubagents}
+            className="relative isolate flex flex-col [--glide-fill-bg:var(--bg-selected)]"
+          >
             {listed.map((child) => (
               <li key={child.id}>
                 <SubagentItem parent={parent} child={child} />
@@ -152,7 +161,7 @@ function SubagentItem({ parent, child }: { parent: SessionSummary; child: Sessio
           <button
             type="button"
             onClick={() => revealSubagent(parent.id, child.id)}
-            className="flex min-h-10 w-full items-center gap-[9px] rounded-lg px-2 py-[5px] text-left outline-none hover:bg-selected focus-ring data-popup-open:bg-selected"
+            className="flex min-h-10 w-full items-center gap-[9px] rounded-lg px-2 py-[5px] text-left outline-none focus-ring data-popup-open:bg-selected"
           />
         }
       >

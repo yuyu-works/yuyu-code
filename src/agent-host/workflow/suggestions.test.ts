@@ -74,6 +74,8 @@ async function setupSuggestions(archivedAt: number | null = 1200, errors: Error[
   let seq = 0
   const changed: WorkflowSuggestion[] = []
   const startedCalls: TaskStart[] = []
+  const startedFrom: { sessionId: string; outside: boolean }[] = []
+  const outsideTurns = new Set<string>()
 
   const cancellations: { taskId: string; sessionId: string }[] = []
   const suggestions = new WorkflowSuggestions({
@@ -100,8 +102,9 @@ async function setupSuggestions(archivedAt: number | null = 1200, errors: Error[
       install: async () => {},
     },
     tasks: {
-      start: async (params) => {
+      start: async (params, from) => {
         startedCalls.push(params)
+        startedFrom.push(from)
         return { id: `t-${String(startedCalls.length).padStart(12, '0')}` } as TaskView
       },
       cancel: async (taskId, sessionId) => {
@@ -115,6 +118,7 @@ async function setupSuggestions(archivedAt: number | null = 1200, errors: Error[
     sessions: {
       agentOf: (sessionId) => (sessionId.startsWith('s-') ? 'claude-code' : null),
       projectOf: () => '/repo',
+      fromOutside: (sessionId) => outsideTurns.has(sessionId),
       tell: async () => {},
     },
     isRepo: async () => true,
@@ -157,6 +161,8 @@ async function setupSuggestions(archivedAt: number | null = 1200, errors: Error[
     changed,
     startedCalls,
     cancellations,
+    startedFrom,
+    outsideTurns,
     getSavedFile: () => savedFile,
   }
 }
@@ -1095,5 +1101,37 @@ steps:
     })
     expect(forbiddenTask.isError).toBe(true)
     expect(forbiddenTask.structuredContent).toMatchObject({ code: 'not_allowed' })
+  })
+
+  it('starts a task with the origin of the turn that suggested it or wrote its draft', async () => {
+    const ctx = await setupSuggestions()
+    const start = async (written: boolean, suggested: boolean) => {
+      const turn = (outside: boolean) =>
+        outside ? ctx.outsideTurns.add('s-1') : ctx.outsideTurns.delete('s-1')
+      turn(written)
+      const draft = await ctx.suggestions.draft('s-1', FLOW_V1)
+      if (!('draftId' in draft)) throw new Error('Draft should parse')
+      turn(suggested)
+      const card = await ctx.suggestions.suggest('s-1', {
+        workflowId: draft.draftId,
+        task: 'Refactor auth',
+        title: 'Auth',
+        pace: 'balanced',
+        paceReason: null,
+      })
+      // Whatever the session does before the card is answered changes nothing.
+      turn(!written && !suggested)
+      await (
+        await ctx.suggestions.start(card.id, {})
+      ).done
+      return ctx.startedFrom.at(-1)
+    }
+    expect(await start(false, true)).toEqual({ sessionId: 's-1', outside: true })
+    expect(await start(true, false)).toEqual({ sessionId: 's-1', outside: true })
+    expect(await start(false, false)).toEqual({ sessionId: 's-1', outside: false })
+    const saved = parseSuggestionsFile(JSON.parse(JSON.stringify(ctx.getSavedFile())))
+    if (typeof saved === 'string') throw new Error(saved)
+    const marks = Object.values(saved.suggestions).map((item) => item.outside)
+    expect(marks.sort()).toEqual([false, true, true])
   })
 })

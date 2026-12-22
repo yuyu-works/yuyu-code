@@ -389,7 +389,7 @@ describe('settings changed here since the last sync', () => {
       username: 'ann',
       tier: 'standard',
     })
-    a.settings.update({ appearance: { theme: 'light', textSize: 'large' } })
+    a.settings.update({ appearance: { theme: 'light', textSize: 16 } })
     await sync(a, 'dev-a').sync()
     await sync(b, 'dev-b').sync()
     expect(look(b)).toEqual(look(a))
@@ -405,7 +405,7 @@ describe('settings changed here since the last sync', () => {
     after = await started(after)
     expect((await sync(after, 'dev-b').sync()).conflicts).toEqual([])
     await sync(a, 'dev-a').sync()
-    const expected = { theme: 'dark', alwaysOnTop: true, textSize: 'large', lan: !isSettings }
+    const expected = { theme: 'dark', alwaysOnTop: true, textSize: 16, lan: !isSettings }
     expect([look(a), look(after)]).toEqual([expected, expected])
     expect(hosts(after)).toEqual(['box'])
     expect((await sync(after, 'dev-b').sync()).pushed).toBe(0)

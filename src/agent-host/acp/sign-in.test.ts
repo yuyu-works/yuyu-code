@@ -347,10 +347,7 @@ describe('signing in through the client', () => {
     })
     try {
       await connection.initialize('1.0.0')
-      await expect(connection.newSession('/repo')).rejects.toMatchObject({
-        kind: 'agent_error',
-        message: expect.stringContaining('deveco auth login'),
-      })
+      await expect(connection.newSession('/repo')).rejects.toMatchObject({ kind: 'auth_required' })
       expect(closed).toEqual(['empty'])
     } finally {
       connection.close()

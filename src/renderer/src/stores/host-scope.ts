@@ -47,7 +47,7 @@ import type {
 } from '@shared/themes'
 import type { UsageStatus } from '@shared/usage'
 import { copyPath } from '@renderer/lib/copy-path'
-import { host, hostAt, type HostRequest } from '@renderer/lib/host'
+import { errorMessage, host, hostAt, type HostRequest } from '@renderer/lib/host'
 import { folderOf, homeStart } from '@renderer/web/host-path'
 import { askHostPath, type HostPathPurpose } from '@renderer/web/host-path-request'
 import {
@@ -75,7 +75,7 @@ import { useRemoteStore, type RemoteStore } from './remote'
 import { useSettingsStore, type SettingsStore } from './settings'
 import { createSharing, localSharing, type Sharing } from './sharing'
 import { receiveSshForwards, receiveSshLeases, receiveSshVault } from './ssh-vault'
-import { receiveProvidersChanged } from './providers'
+import { providersHostOpened, receiveProvidersChanged } from './providers'
 import { notifyProjectConfigConsentsChanged } from './project-config-events'
 import {
   loadLocalThemes,
@@ -348,6 +348,17 @@ export function subscribeHostThemes(hostId: string | null, listener: () => void)
   return other.themes.subscribe(() => listener())
 }
 
+/** Subscribes to changes in usage scan status on `hostId`, initializing its remote scope if needed. */
+export function subscribeHostUsageStatus(hostId: string | null, listener: () => void): () => void {
+  if (hostId === null) {
+    return useUsageStore.subscribe((next, prev) => {
+      if (next.status !== prev.status) listener()
+    })
+  }
+  const other = ensureScope(hostId)
+  return other.usage.subscribe(() => listener())
+}
+
 /** Loads a host's installed themes list once (deduplicating concurrent reads). */
 export async function loadHostThemes(hostId: string | null, force = false): Promise<void> {
   if (hostId === null) {
@@ -607,6 +618,13 @@ export function hostScopeOpened(hostId: string): void {
     marketPublishedChanged(hostId, true)
     void load(other)
   }
+  providersHostOpened(hostId)
+}
+
+/** Reads another host's settings again after they could not be read. */
+export async function retryHostScope(hostId: string): Promise<void> {
+  const other = scopes.get(hostId)
+  if (other) await load(other)
 }
 
 function adminEvent(other: OtherScope, event: HostAdminEvent): void {
@@ -633,8 +651,10 @@ async function load(other: OtherScope): Promise<void> {
     admin('settings.get').then(
       (part) => other.part.setState({ part }),
       (error: unknown) => {
-        // Settings shows the defaults, as before it waited, rather than wait for good.
-        scope.useSettingsStore.setState({ loaded: true })
+        // Settings says why instead of showing the defaults as what the host has.
+        if (other.part.getState().part === null) {
+          scope.useSettingsStore.setState({ loaded: true, error: errorMessage(error) })
+        }
         throw error
       },
     ),
@@ -811,6 +831,7 @@ function createScope(hostId: string): OtherScope {
     settings.setState({
       settings: nextSettings,
       loaded: part.getState().part !== null || settings.getState().loaded,
+      ...(part.getState().part !== null ? { error: null } : {}),
     })
     if (hasRemoteSettings) {
       agents.getState().setAgentOrder(nextSettings.agentOrder)
@@ -946,6 +967,9 @@ function createScope(hostId: string): OtherScope {
       Promise.reject(new Error('Native folder picker is only available on the host itself')),
     openInboxDir: () =>
       Promise.reject(new Error('Opening file manager is only available on the host itself')),
+    // Only the windows of the receiving computer itself are asked.
+    pendingInboxAsks: () => Promise.resolve([]),
+    answerInboxAsk: () => Promise.reject(new Error('Answered on the host itself')),
     listHostPorts: () => admin('forwards.listPorts').catch(() => []),
     downloadFile: (input) => window.kettu.remote.downloadFile(input),
     downloadArchive: (input) => window.kettu.remote.downloadArchive(input),
@@ -960,6 +984,7 @@ function createScope(hostId: string): OtherScope {
     onUserForwardsChanged: (listener) =>
       listen('forwards.changed', (event) => listener(event.status)),
     onInboxChanged: (listener) => listen('inbox.changed', (event) => listener(event.status)),
+    onInboxAsks: () => () => {},
     onTransferEvent: (listener) => window.kettu.remote.onTransferEvent(listener),
     onPairing: (listener) => listen('remote.pairing', (event) => listener(event.event)),
   }

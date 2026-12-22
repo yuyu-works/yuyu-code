@@ -1,24 +1,20 @@
-import {
-  access,
-  mkdir,
-  mkdtemp,
-  readFile,
-  realpath,
-  rm,
-  symlink,
-  writeFile,
-} from 'node:fs/promises'
-import os from 'node:os'
+import { access, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, HostEvent, Project } from '@shared/agent-host'
 import type { AgentId } from '@shared/agents'
 import { DEFAULT_BOT_LIMITS, type Bot, type BotRemoteAnswer, type BotView } from '@shared/bots'
-import { botWorktreeForLevel } from '@shared/bot-grants'
+import { botWorktreeForLevel, removeBotMcpToolGrant } from '@shared/bot-grants'
 import { KETTU_ALLOW_BOT_MCP_OPTION_ID } from '@shared/permission-modes'
 import type { Routine } from '@shared/routines'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
-import type { PermissionOption, StopReason, ToolEntry } from '@shared/thread'
+import type {
+  ConfigOption,
+  PermissionOption,
+  StopReason,
+  ToolEntry,
+  ToolKind,
+} from '@shared/thread'
 import type { AgentManager } from '../agents'
 import type { PermissionRequest, PromptBlock, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
@@ -26,7 +22,9 @@ import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SESSION_TIMINGS, SessionManager, type SessionEvents } from '../sessions'
 import { returnedFile, sessionsFile } from '../storage'
-import { BotManager, type BotManagerDeps, type BotSessionBridge } from './manager'
+import { QuietBotManager } from '../testing/bot-manager'
+import { tempFolder } from '../testing/temp'
+import type { BotManager, BotManagerDeps, BotSessionBridge } from './manager'
 import {
   BotTools,
   REGISTER_PROJECT,
@@ -126,18 +124,44 @@ function fakeAgentStatus(id: AgentId, name: string): AgentStatus {
   }
 }
 
+/** The mode an agent offers and is in, as its sessions share it. */
+function modeOption(modes: readonly string[]) {
+  let mode = modes[0]!
+  const config = (): ConfigOption[] => [
+    {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: mode,
+      choices: modes.map((value) => ({ value, name: value })),
+    },
+  ]
+  const set = async (_session: string, id: string, value: string | boolean) => {
+    if (id === 'mode') mode = String(value)
+    return config()
+  }
+  return { config, set }
+}
+
+const CLAUDE_MODES = ['default', 'acceptEdits', 'auto', 'plan']
+const CODEX_MODES = ['read-only', 'workspace-write', 'agent']
+
 function makeMcpPermissionRequest(params: {
   id: string
   server: string
   tool: string
+  /** `other`, as Claude Code and Codex report MCP tools, is in no level a Bot can be granted. */
+  toolKind?: ToolKind
   rawInput?: Record<string, unknown>
   elicitation?: PermissionRequest['elicitation']
+  options?: PermissionOption[]
 }): PermissionRequest {
   const entry: ToolEntry = {
     kind: 'tool',
     id: params.id,
     title: `mcp__${params.server}__${params.tool}`,
-    toolKind: 'other',
+    toolKind: params.toolKind ?? 'other',
     status: 'pending',
     content: [],
     locations: [],
@@ -148,7 +172,7 @@ function makeMcpPermissionRequest(params: {
   return {
     toolCallId: `call-${params.id}`,
     toolEntryId: params.id,
-    options: ALLOW_AND_DENY,
+    options: params.options ?? ALLOW_AND_DENY,
     mcpTool: {
       server: params.server,
       tool: params.tool,
@@ -191,20 +215,21 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
   const botManagers: BotManager[] = []
 
   beforeEach(async () => {
-    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-bot-mcp-'))
+    tmpDir = await tempFolder('kettu-bot-mcp-')
     fakeHome = path.join(tmpDir, 'home')
     await mkdir(fakeHome, { recursive: true })
   })
 
   afterEach(async () => {
+    // The Bot managers first: until disposed, they still open and change sessions, which a
+    // session manager already flushed would write again as the folder goes.
+    for (const bm of botManagers.splice(0)) {
+      await bm.dispose()
+    }
     for (const sm of sessionManagers.splice(0)) {
       sm.shutdown()
       await sm.flush()
     }
-    for (const bm of botManagers.splice(0)) {
-      await bm.dispose()
-    }
-    await rm(tmpDir, { recursive: true, force: true })
   })
 
   async function createBotManager(options?: {
@@ -270,7 +295,7 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       },
       log: () => {},
     }
-    const manager = new BotManager(deps)
+    const manager = new QuietBotManager(deps)
     await manager.load()
     botManagers.push(manager)
     return { manager, projectList, addProject, removeProject, events }
@@ -287,12 +312,15 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       target: SessionTarget,
     ) => Promise<{ stopReason: StopReason; tokens: null; models: [] }>
     strictPermissions?: boolean
+    /** The modes its agents offer; none by default. */
+    modes?: readonly string[]
   }) {
     const targetsByAcp = new Map<string, SessionTarget>()
     const prompts: Array<{ agentId: AgentId; acpSessionId: string; text: string }> = []
     let acpSeq = 1
 
     const makeRuntime = (agentId: AgentId) => {
+      const mode = options.modes ? modeOption(options.modes) : null
       const connection = {
         isClosed: false,
         ownInstructions: options.ownInstructions ?? false,
@@ -306,14 +334,14 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         reopen: () => {},
         newSession: async () => ({
           sessionId: `acp-${agentId}-${acpSeq++}`,
-          config: [],
+          config: mode?.config() ?? [],
           commands: [{ name: 'compact', description: 'Compact context' }],
         }),
         loadSession: async () => ({
-          config: [],
+          config: mode?.config() ?? [],
           commands: [{ name: 'compact', description: 'Compact context' }],
         }),
-        setConfigOption: async () => [],
+        setConfigOption: mode?.set ?? (async () => []),
         setMode: async () => {},
         prompt: async (acpSessionId: string, blocks: PromptBlock[]) => {
           const text = blocks.map((b) => (b.type === 'text' ? b.text : '')).join('')
@@ -2202,5 +2230,897 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
         (g) => g.kind === 'project' && g.hostId === null && g.path === repoB,
       ),
     ).toBe(true)
+  })
+
+  it('persists, surfaces, reloads, and immediately revokes Bot MCP tool grants from bot_work approval cards (#8541)', async () => {
+    const projectDir = path.join(fakeHome, 'workspace', 'app')
+    await mkdir(projectDir, { recursive: true })
+    // Work that changes files waits for earlier work in the same folder, so later work has its own.
+    const laterDir = path.join(fakeHome, 'workspace', 'later')
+    await mkdir(laterDir, { recursive: true })
+    const userDataPath = path.join(tmpDir, 'user-data-8541')
+    const events: HostEvent[] = []
+    const settledEscalations: Array<{
+      sessionId: string
+      requestId: string
+      result: NonNullable<ToolEntry['permissionResult']>
+    }> = []
+
+    const createWiredStack = async (stackDir: string) => {
+      const targetsByAcp = new Map<string, SessionTarget>()
+      let acpSeq = 1
+      let botManagerRef: BotManager | null = null
+
+      const makeRuntime = (agentId: AgentId) => {
+        const mode = modeOption(agentId === 'codex' ? CODEX_MODES : CLAUDE_MODES)
+        const connection = {
+          isClosed: false,
+          ownInstructions: false,
+          closed: new Promise<void>(() => {}),
+          register: (acpId: string, target: SessionTarget) => {
+            targetsByAcp.set(acpId, target)
+          },
+          unregister: (acpId: string) => {
+            targetsByAcp.delete(acpId)
+          },
+          reopen: () => {},
+          newSession: async () => ({
+            sessionId: `acp-8541-${agentId}-${acpSeq++}`,
+            config: mode.config(),
+            commands: [],
+          }),
+          loadSession: async () => ({ config: mode.config(), commands: [] }),
+          setConfigOption: mode.set,
+          setMode: async () => {},
+          prompt: async () => ({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
+          cancel: async () => {},
+          closeSession: async () => {},
+        }
+        return {
+          agentId,
+          init: {
+            version: '1.0.0',
+            capabilities: {
+              loadSession: true,
+              closeSession: true,
+              steering: true,
+              prompt: { image: false, audio: false, embeddedContext: false },
+            },
+          },
+          connection,
+        }
+      }
+
+      const runtimes = new Map<AgentId, ReturnType<typeof makeRuntime>>()
+      const runtimeOf = (agentId: AgentId) => {
+        let rt = runtimes.get(agentId)
+        if (!rt) {
+          rt = makeRuntime(agentId)
+          runtimes.set(agentId, rt)
+        }
+        return rt
+      }
+
+      const sessions = new SessionManager({
+        platform: process.platform === 'win32' ? 'win32' : 'darwin',
+        agents: {
+          has: () => true,
+          isDisabled: () => false,
+          assertEnabled: () => {},
+          runningConfig: () => null,
+          sessionsChanged: () => {},
+          restoreConfig: (_agentId: string, config: unknown[]) => config,
+          status: (agentId: AgentId) => ({
+            capabilities: runtimeOf(agentId).init.capabilities,
+            limits: [],
+          }),
+          whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+          runtime: (agentId: AgentId) => runtimeOf(agentId),
+          ensureReady: async (agentId: AgentId) => runtimeOf(agentId),
+          name: (agentId: AgentId) => (agentId === 'codex' ? 'Codex' : 'Claude Code'),
+          signedIn: () => {},
+          authRequired: () => {},
+          hasContext: () => false,
+          refreshLimits: async () => {},
+        } as unknown as AgentManager,
+        projects: {
+          list: () => [{ path: projectDir, name: 'app', missing: false, lastOpenedAt: 1 }],
+          resolveDirectory: async (folder: string) => folder,
+          add: async () => {},
+        } as unknown as Projects,
+        scratch: { contains: () => false } as unknown as ScratchFolders,
+        file: sessionsFile(path.join(stackDir, 'sessions'), () => {}),
+        returned: returnedFile(path.join(stackDir, 'sessions'), () => {}),
+        portOpen: () => false,
+        threads: null,
+        reportsDir: path.join(stackDir, 'reports'),
+        diagnostics: new Diagnostics(),
+        git: () => null,
+        events: new Proxy({} as SessionEvents, { get: () => () => {} }),
+        settings: () => makeHostSettings({ strictPermissions: true }),
+        timings: { ...SESSION_TIMINGS, checkpointMs: 60_000 },
+        botHasMcpToolGrant: (botId, server, tool) =>
+          botManagerRef?.hasMcpToolGrant(botId, server, tool) ?? false,
+        grantBotMcpTool: (botId, server, tool) =>
+          botManagerRef?.grantMcpTool(botId, server, tool) ?? Promise.resolve(false),
+        botWorkPermissionRequested: (snapshot) => {
+          void botManagerRef?.onWorkPermissionRequested(snapshot)
+        },
+        botWorkPermissionSettled: (workSessionId, requestId, result) => {
+          void botManagerRef?.onWorkPermissionSettled(workSessionId, requestId, result)
+        },
+        botWorkRequestAnswered: (mainSessionId, requestId, answer, device) =>
+          botManagerRef!.answerEscalatedWorkRequest(mainSessionId, requestId, answer, device),
+      })
+      await sessions.load()
+      sessionManagers.push(sessions)
+
+      const manager = new QuietBotManager({
+        userDataPath: stackDir,
+        platform: process.platform === 'win32' ? 'win32' : 'darwin',
+        homeDir: fakeHome,
+        hostName: () => 'Win11 Box',
+        locale: () => 'en',
+        settings: () => makeHostSettings({ strictPermissions: true }),
+        projects: () => [
+          { path: projectDir, name: 'app', missing: false, lastOpenedAt: 1 },
+          { path: laterDir, name: 'later', missing: false, lastOpenedAt: 1 },
+        ],
+        agents: () => [
+          fakeAgentStatus('claude-code', 'Claude Code'),
+          fakeAgentStatus('codex', 'Codex'),
+        ],
+        sessions: {
+          ...makeSessionBridge(),
+          createMainSession: (params) => sessions.createBotMainSession(params),
+          createWorkSession: (params) => sessions.createBotWorkSession(params),
+          sendMessage: async () => {},
+          addBotWorkRequestEntry: (mainSessionId, entry) =>
+            sessions.addBotWorkRequestEntry(mainSessionId, entry),
+          settleBotWorkRequestEntry: (mainSessionId, requestId, result) => {
+            settledEscalations.push({ sessionId: mainSessionId, requestId, result })
+            return sessions.settleBotWorkRequestEntry(mainSessionId, requestId, result)
+          },
+          respondWorkPermission: (workSessionId, requestId, answer, device) =>
+            sessions.respondFromBot(workSessionId, requestId, answer, device),
+          pendingWorkPermissions: (workSessionId) => sessions.pendingWorkPermissions(workSessionId),
+          hasActiveMainSession: (sessionId, botId) => {
+            if (!sessions.has(sessionId)) return false
+            const summary = sessions.summary(sessionId)
+            return (
+              summary.origin === 'bot_main' &&
+              summary.archivedAt === null &&
+              summary.bot?.botId === botId
+            )
+          },
+          countBotWorkSessions: (botId) => sessions.countBotWorkSessions(botId),
+          countBotMainSessions: (botId) => sessions.countBotMainSessions(botId),
+        },
+        remote: async () => ({ ok: true, data: [] }),
+        emit: (event) => {
+          events.push(event)
+        },
+        log: () => {},
+      })
+      botManagerRef = manager
+      await manager.load()
+      botManagers.push(manager)
+      return { manager, sessions, targetsByAcp }
+    }
+
+    const first = await createWiredStack(userDataPath)
+    const bot = await first.manager.create({
+      name: 'Ops Bot',
+      handle: 'ops-8541',
+      agentId: 'claude-code',
+      grants: [
+        { kind: 'project', hostId: null, path: projectDir, name: 'app', level: 'commands' },
+        { kind: 'project', hostId: null, path: laterDir, name: 'later', level: 'commands' },
+      ],
+    })
+    const { sessionId: mainId } = await first.manager.sendMain({ botId: bot.id, text: 'Start' })
+    const workReq = await first.manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: projectDir,
+      title: 'Inspect local MCP',
+      prompt: 'Call local MCP',
+      source: { kind: 'main', sessionId: mainId },
+    })
+    const workId = workReq.sessionId!
+    const workTarget = [...first.targetsByAcp.values()].at(-1)!
+
+    // 1. Local MCP tool call in bot_work strips Claude's persistent allow-with-updates, stamps
+    //    permission.mcpTool, offers KETTU_ALLOW_BOT_MCP_OPTION_ID, and escalates.
+    const claudeOptions: PermissionOption[] = [
+      { id: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+      { id: 'allow-with-updates', name: 'Always allow mcp__localdb__query', kind: 'allow_always' },
+      { id: 'reject-once', name: 'Deny', kind: 'reject_once' },
+    ]
+    const req1 = makeMcpPermissionRequest({
+      id: 'tool:8541-1',
+      server: 'localdb',
+      tool: 'query_tables',
+      toolKind: 'fetch',
+      rawInput: { sql: 'SELECT 1' },
+      options: claudeOptions,
+    })
+    const answer1Promise = workTarget.requestPermission(req1, new AbortController().signal)
+    const entry1 = await findToolEntry(first.sessions, workId, 'tool:8541-1')
+    expect(entry1.permission).not.toBeNull()
+    expect(entry1.permission!.options.map((o) => o.id)).toEqual([
+      'allow-once',
+      KETTU_ALLOW_BOT_MCP_OPTION_ID,
+      'reject-once',
+    ])
+    expect(entry1.permission!.mcpTool).toEqual({ server: 'localdb', tool: 'query_tables' })
+
+    // Wait for BotManager to track & escalate the work permission into bot_main.
+    await vi.waitFor(async () => {
+      const snap = await first.sessions.snapshot(mainId)
+      const hasCard = snap.entries.some(
+        (e) =>
+          e.kind === 'bot_work_request' && e.permission?.requestId === entry1.permission!.requestId,
+      )
+      if (!hasCard) {
+        await first.manager.escalateWorkRequestFromBot({
+          botId: bot.id,
+          workSessionId: workId,
+          requestId: entry1.permission!.requestId,
+        })
+      }
+      const nextSnap = await first.sessions.snapshot(mainId)
+      expect(
+        nextSnap.entries.some(
+          (e) =>
+            e.kind === 'bot_work_request' &&
+            e.permission?.requestId === entry1.permission!.requestId,
+        ),
+      ).toBe(true)
+    })
+
+    // 2. Approve "Always allow for this Bot" on the escalated card -> surfaces in BotView, list,
+    //    bot.changed (including after settlement), and bots/<botId>/bot.json.
+    events.length = 0
+    await first.sessions.respond(mainId, entry1.permission!.requestId, {
+      optionId: KETTU_ALLOW_BOT_MCP_OPTION_ID,
+    })
+    await expect(answer1Promise).resolves.toEqual({ optionId: 'allow-once' })
+    expect(settledEscalations).toContainEqual(
+      expect.objectContaining({
+        sessionId: mainId,
+        requestId: entry1.permission!.requestId,
+      }),
+    )
+
+    // Every emitted bot.changed event after approval carries the new mcp_tool grant (never clobbered by settlement).
+    const changedAfterGrant = events.filter(
+      (e): e is Extract<HostEvent, { type: 'bot.changed' }> =>
+        e.type === 'bot.changed' && e.bot.id === bot.id,
+    )
+    expect(changedAfterGrant.length).toBeGreaterThan(0)
+    for (const ev of changedAfterGrant) {
+      expect(ev.bot.grants).toContainEqual(
+        expect.objectContaining({
+          kind: 'mcp_tool',
+          server: 'localdb',
+          tool: 'query_tables',
+        }),
+      )
+    }
+
+    const viewAfterGrant = await first.manager.get(bot.id)
+    expect(viewAfterGrant.grants).toContainEqual(
+      expect.objectContaining({ kind: 'mcp_tool', server: 'localdb', tool: 'query_tables' }),
+    )
+    const listAfterGrant = await first.manager.list()
+    expect(listAfterGrant.bots.find((b) => b.id === bot.id)?.grants).toContainEqual(
+      expect.objectContaining({ kind: 'mcp_tool', server: 'localdb', tool: 'query_tables' }),
+    )
+    const botJsonAfterGrant = JSON.parse(
+      await readFile(path.join(userDataPath, 'bots', bot.id, 'bot.json'), 'utf8'),
+    ) as { grants: Array<{ kind: string; server?: string; tool?: string }> }
+    expect(botJsonAfterGrant.grants).toContainEqual(
+      expect.objectContaining({ kind: 'mcp_tool', server: 'localdb', tool: 'query_tables' }),
+    )
+
+    // 3. Inline approval directly in bot_work (answerWorkPermissionFromUser) also persists & surfaces.
+    const req2 = makeMcpPermissionRequest({
+      id: 'tool:8541-2',
+      server: 'localdb',
+      tool: 'describe_schema',
+      toolKind: 'fetch',
+      rawInput: { table: 'users' },
+    })
+    const answer2Promise = workTarget.requestPermission(req2, new AbortController().signal)
+    const entry2 = await findToolEntry(first.sessions, workId, 'tool:8541-2')
+    await vi.waitFor(async () => {
+      const handled = await first.manager.answerWorkPermissionFromUser(
+        workId,
+        entry2.permission!.requestId,
+        { optionId: KETTU_ALLOW_BOT_MCP_OPTION_ID },
+      )
+      expect(handled).not.toBeNull()
+    })
+    await expect(answer2Promise).resolves.toEqual({ optionId: 'allow-once' })
+    expect((await first.manager.get(bot.id)).grants).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'mcp_tool', server: 'localdb', tool: 'query_tables' }),
+        expect.objectContaining({ kind: 'mcp_tool', server: 'localdb', tool: 'describe_schema' }),
+      ]),
+    )
+
+    // 4. Full restart simulation: reload BotManager & SessionManager from the same userDataPath.
+    first.sessions.shutdown()
+    await first.sessions.flush()
+    await first.manager.dispose()
+
+    const reloaded = await createWiredStack(userDataPath)
+    const reloadedView = await reloaded.manager.get(bot.id)
+    expect(reloadedView.grants).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'project',
+          hostId: null,
+          path: projectDir,
+          level: 'commands',
+        }),
+        expect.objectContaining({ kind: 'mcp_tool', server: 'localdb', tool: 'query_tables' }),
+        expect.objectContaining({ kind: 'mcp_tool', server: 'localdb', tool: 'describe_schema' }),
+      ]),
+    )
+
+    // New bot_work session after restart auto-approves the persisted grant without prompting.
+    const workReqAfterRestart = await reloaded.manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: laterDir,
+      title: 'Post-restart MCP check',
+      prompt: 'Call local MCP again',
+      source: { kind: 'main' },
+    })
+    const workId2 = workReqAfterRestart.sessionId!
+    const workTarget2 = [...reloaded.targetsByAcp.values()].at(-1)!
+    const autoAnswer = await workTarget2.requestPermission(
+      makeMcpPermissionRequest({
+        id: 'tool:8541-reloaded-auto',
+        server: 'localdb',
+        tool: 'query_tables',
+        toolKind: 'fetch',
+      }),
+      new AbortController().signal,
+    )
+    expect(autoAnswer).toEqual({ optionId: 'allow-once' })
+    const autoEntry = await findToolEntry(reloaded.sessions, workId2, 'tool:8541-reloaded-auto')
+    expect(autoEntry.permission).toBeNull()
+    expect(autoEntry.permissionResult).toMatchObject({ kind: 'allow_once', by: 'bot' })
+
+    // A call above the level the user granted asks each time, whatever the Bot may use.
+    const abovePromise = workTarget2.requestPermission(
+      makeMcpPermissionRequest({
+        id: 'tool:8541-above',
+        server: 'localdb',
+        tool: 'query_tables',
+      }),
+      new AbortController().signal,
+    )
+    const aboveEntry = await findToolEntry(reloaded.sessions, workId2, 'tool:8541-above')
+    expect(aboveEntry.permission?.options.map((o) => o.id)).toEqual(['allow-once', 'reject-once'])
+    await reloaded.sessions.respond(workId2, aboveEntry.permission!.requestId, {
+      optionId: 'reject-once',
+    })
+    await expect(abovePromise).resolves.toEqual({ optionId: 'reject-once' })
+
+    // 5. Revoke via bots.update (exact Bot Settings revocation path) -> removes from BotView and
+    //    bot.json AND immediately forces re-prompt in BOTH the already-open session and new sessions.
+    const nextGrants = removeBotMcpToolGrant(reloadedView.grants, 'localdb', 'query_tables')
+    const afterRevokeView = await reloaded.manager.update(bot.id, { grants: nextGrants })
+    expect(
+      afterRevokeView.grants.some(
+        (g) => g.kind === 'mcp_tool' && g.server === 'localdb' && g.tool === 'query_tables',
+      ),
+    ).toBe(false)
+    expect(afterRevokeView.grants).toContainEqual(
+      expect.objectContaining({ kind: 'mcp_tool', server: 'localdb', tool: 'describe_schema' }),
+    )
+    const botJsonAfterRevoke = JSON.parse(
+      await readFile(path.join(userDataPath, 'bots', bot.id, 'bot.json'), 'utf8'),
+    ) as { grants: Array<{ kind: string; server?: string; tool?: string }> }
+    expect(
+      botJsonAfterRevoke.grants.some(
+        (g) => g.kind === 'mcp_tool' && g.server === 'localdb' && g.tool === 'query_tables',
+      ),
+    ).toBe(false)
+
+    const rePromptPromise = workTarget2.requestPermission(
+      makeMcpPermissionRequest({
+        id: 'tool:8541-after-revoke',
+        server: 'localdb',
+        tool: 'query_tables',
+        toolKind: 'fetch',
+      }),
+      new AbortController().signal,
+    )
+    const rePromptEntry = await findToolEntry(reloaded.sessions, workId2, 'tool:8541-after-revoke')
+    expect(rePromptEntry.permission).not.toBeNull()
+    await reloaded.sessions.respond(workId2, rePromptEntry.permission!.requestId, {
+      optionId: 'reject-once',
+    })
+    await expect(rePromptPromise).resolves.toEqual({ optionId: 'reject-once' })
+  })
+
+  it('persists remote/WSL2 bot_work MCP grants on Home Host via permission.mcpTool without polluting worker replicas (#8541)', async () => {
+    const remoteHostId = 'wsl-ubuntu-host'
+    const remoteProject = '/home/dev/repo'
+    const homeDataDir = path.join(tmpDir, 'home-host-data')
+    const workerDataDir = path.join(tmpDir, 'worker-host-data')
+    await mkdir(homeDataDir, { recursive: true })
+    await mkdir(workerDataDir, { recursive: true })
+
+    // Worker host has a synced replica Bot with the same ID as the Home Host Bot.
+    const workerEvents: HostEvent[] = []
+    const workerManager = new QuietBotManager({
+      userDataPath: workerDataDir,
+      platform: 'linux',
+      homeDir: fakeHome,
+      hostName: () => 'WSL Ubuntu',
+      locale: () => 'en',
+      settings: () => makeHostSettings({ strictPermissions: true }),
+      projects: () => [],
+      agents: () => [fakeAgentStatus('codex', 'Codex')],
+      sessions: makeSessionBridge(),
+      remote: async () => ({ ok: true, data: [] }),
+      emit: (event) => {
+        workerEvents.push(event)
+      },
+      log: () => {},
+    })
+    await workerManager.load()
+    botManagers.push(workerManager)
+
+    const { sessions: workerSessions, targetsByAcp: workerTargets } = await createSessionHarness({
+      botManager: workerManager,
+      strictPermissions: true,
+      modes: CODEX_MODES,
+    })
+
+    // Home Host owns the Bot and dispatches remote work to `remoteHostId`.
+    const homeEvents: HostEvent[] = []
+    let remoteWorkSessionId: string | null = null
+    const escalatedCards: Array<{ mainSessionId: string; requestId: string }> = []
+
+    const homeManager = new QuietBotManager({
+      userDataPath: homeDataDir,
+      platform: 'win32',
+      homeDir: fakeHome,
+      hostName: () => 'Win11 Home',
+      locale: () => 'en',
+      settings: () => makeHostSettings({ strictPermissions: true }),
+      projects: () => [],
+      agents: () => [fakeAgentStatus('codex', 'Codex')],
+      sessions: {
+        ...makeSessionBridge(),
+        addBotWorkRequestEntry: async (mainSessionId, entry) => {
+          if (entry.permission) {
+            escalatedCards.push({ mainSessionId, requestId: entry.permission.requestId })
+          }
+          return `card-${escalatedCards.length}`
+        },
+        settleBotWorkRequestEntry: () => true,
+      },
+      remote: async (call): Promise<BotRemoteAnswer> => {
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: remoteHostId,
+                name: 'WSL Ubuntu',
+                platform: 'linux',
+                online: true,
+                projects: [{ path: remoteProject, name: 'repo' }],
+              },
+            ],
+          }
+        }
+        if (call.kind === 'dispatch_session') {
+          const created = await workerSessions.createBotWorkSession({
+            projectPath: remoteProject,
+            agentId: 'codex',
+            model: null,
+            prompt: call.prompt,
+            title: call.title,
+            level: 'commands',
+            bot: {
+              ...call.bot,
+              homeHostId: 'win11-home-id',
+            },
+          })
+          remoteWorkSessionId = created.sessionId
+          return { ok: true, data: { sessionId: created.sessionId, branch: null, worktree: false } }
+        }
+        if (call.kind === 'read_work_requests') {
+          const { entries } = await workerSessions.requests(call.sessionId)
+          return { ok: true, data: entries }
+        }
+        if (call.kind === 'respond_permission') {
+          const permissionResult = await workerSessions.respondFromBot(
+            call.sessionId,
+            call.requestId,
+            call.answer,
+          )
+          return { ok: true, data: { permissionResult } }
+        }
+        return { ok: true, data: null }
+      },
+      emit: (event) => {
+        homeEvents.push(event)
+      },
+      log: () => {},
+    })
+    await homeManager.load()
+    botManagers.push(homeManager)
+
+    const bot = await homeManager.create({
+      name: 'CrossHost Bot',
+      handle: 'crosshost',
+      agentId: 'codex',
+      grants: [
+        {
+          kind: 'project',
+          hostId: remoteHostId,
+          hostName: 'WSL Ubuntu',
+          path: remoteProject,
+          name: 'repo',
+          level: 'commands',
+        },
+      ],
+    })
+
+    // Seed a replica Bot with the exact same ID on the worker host (and even grant it locally to
+    // prove workerSessions with homeHostId != null ignores worker-local replica grants!).
+    await workerManager.syncUpsertPersona({
+      kind: 'bot_persona',
+      id: bot.id,
+      name: bot.name,
+      handle: bot.handle,
+      description: '',
+      avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+      agentId: 'codex',
+      model: null,
+      effort: null,
+      limits: bot.limits,
+      roleMarkdown: '',
+      syncMode: 'replica',
+    })
+    await workerManager.grantMcpTool(bot.id, 'localops', 'stale_replica_tool')
+
+    const { sessionId: mainId } = await homeManager.sendMain({ botId: bot.id, text: 'Start' })
+    const remoteReq = await homeManager.dispatch({
+      botId: bot.id,
+      targetHostId: remoteHostId,
+      projectPath: remoteProject,
+      title: 'Remote MCP task',
+      prompt: 'Run remote MCP tool',
+      source: { kind: 'main', sessionId: mainId },
+    })
+    expect(remoteReq.sessionId).toBe(remoteWorkSessionId)
+    const workId = remoteWorkSessionId!
+    const workerTarget = [...workerTargets.values()].at(-1)!
+
+    // 1. Even if worker replica has a grant, remote bot_work (homeHostId != null) must NOT
+    //    auto-approve from worker-local BotManager.
+    const staleReplicaPromise = workerTarget.requestPermission(
+      {
+        toolCallId: 'tool:stale-replica',
+        toolEntryId: 'tool:stale-replica',
+        output: {
+          patches: [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'tool',
+                id: 'tool:stale-replica',
+                title: 'Run mcp_localops_stale_replica_tool',
+                toolKind: 'fetch',
+                status: 'pending',
+                locations: [],
+                content: [],
+                permission: null,
+                permissionResult: null,
+              },
+            },
+          ],
+          effects: [],
+        },
+        options: [
+          { id: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+          { id: 'allow_session', name: 'Allow for session', kind: 'allow_always' },
+          { id: 'allow_always', name: 'Always allow', kind: 'allow_always' },
+          { id: 'decline', name: 'Decline', kind: 'reject_once' },
+        ],
+        mcpTool: { server: 'localops', tool: 'stale_replica_tool' },
+      },
+      new AbortController().signal,
+    )
+    const staleEntry = await findToolEntry(workerSessions, workId, 'tool:stale-replica')
+    expect(staleEntry.permission).not.toBeNull()
+    // Codex persistent allow_always is stripped; session-scoped allow_session stays.
+    expect(staleEntry.permission!.options.map((o) => o.id)).toEqual([
+      'allow_once',
+      KETTU_ALLOW_BOT_MCP_OPTION_ID,
+      'allow_session',
+      'decline',
+    ])
+    expect(staleEntry.permission!.mcpTool).toEqual({
+      server: 'localops',
+      tool: 'stale_replica_tool',
+    })
+    // Direct worker-host respond (bypassing Home Host) must NOT write to worker replica and rolls back to allow_once.
+    await workerSessions.respond(workId, staleEntry.permission!.requestId, {
+      optionId: KETTU_ALLOW_BOT_MCP_OPTION_ID,
+    })
+    await expect(staleReplicaPromise).resolves.toEqual({ optionId: 'allow_once' })
+    const afterDirectEntry = await findToolEntry(workerSessions, workId, 'tool:stale-replica')
+    expect(afterDirectEntry.permissionResult).toMatchObject({
+      optionId: 'allow_once',
+      kind: 'allow_once',
+    })
+
+    // 2. Non-canonical Antigravity/Codex-style remote MCP tool (title 'Run mcp_...')
+    //    syncs permission.mcpTool to Home Host -> approval persists on Home Host bot.json ONLY!
+    const remoteCall1 = workerTarget.requestPermission(
+      {
+        toolCallId: 'tool:remote-1',
+        toolEntryId: 'tool:remote-1',
+        output: {
+          patches: [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'tool',
+                id: 'tool:remote-1',
+                title: 'Run mcp_localops_query_status',
+                toolKind: 'fetch',
+                status: 'pending',
+                locations: [],
+                content: [],
+                permission: null,
+                permissionResult: null,
+              },
+            },
+          ],
+          effects: [],
+        },
+        options: [
+          { id: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+          { id: 'allow_always', name: 'Always allow', kind: 'allow_always' },
+          { id: 'decline', name: 'Decline', kind: 'reject_once' },
+        ],
+        mcpTool: { server: 'localops', tool: 'query_status' },
+      },
+      new AbortController().signal,
+    )
+    const remoteEntry1 = await findToolEntry(workerSessions, workId, 'tool:remote-1')
+    expect(remoteEntry1.permission!.mcpTool).toEqual({
+      server: 'localops',
+      tool: 'query_status',
+    })
+
+    // Trigger Home Host remote permission sync via session_update event.
+    homeEvents.length = 0
+    workerEvents.length = 0
+    await homeManager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: remoteHostId,
+      sessionId: workId,
+      status: 'awaiting_permission',
+      permissionCount: 1,
+      error: null,
+      branch: null,
+    })
+    // It asks the other computer once more before it shows a card.
+    const cardsAre = (count: number) =>
+      vi.waitFor(() => expect(escalatedCards).toHaveLength(count), { timeout: 10_000 })
+    await cardsAre(1)
+
+    const escalated = escalatedCards.at(-1)!
+    await homeManager.answerEscalatedWorkRequest(escalated.mainSessionId, escalated.requestId, {
+      optionId: KETTU_ALLOW_BOT_MCP_OPTION_ID,
+    })
+    await expect(remoteCall1).resolves.toEqual({ optionId: 'allow_once' })
+
+    // Home Host emitted bot.changed and persisted the grant in Home Host's bot.json and BotView.
+    const homeBotChanged = homeEvents.filter(
+      (event): event is Extract<HostEvent, { type: 'bot.changed' }> =>
+        event.type === 'bot.changed' && event.bot.id === bot.id,
+    )
+    expect(homeBotChanged.length).toBeGreaterThan(0)
+    expect(homeBotChanged.at(-1)!.bot.grants).toContainEqual(
+      expect.objectContaining({ kind: 'mcp_tool', server: 'localops', tool: 'query_status' }),
+    )
+    expect((await homeManager.get(bot.id)).grants).toContainEqual(
+      expect.objectContaining({ kind: 'mcp_tool', server: 'localops', tool: 'query_status' }),
+    )
+    const homeBotJson = JSON.parse(
+      await readFile(path.join(homeDataDir, 'bots', bot.id, 'bot.json'), 'utf8'),
+    ) as { grants: Array<{ kind: string; server?: string; tool?: string }> }
+    expect(homeBotJson.grants).toContainEqual(
+      expect.objectContaining({ kind: 'mcp_tool', server: 'localops', tool: 'query_status' }),
+    )
+
+    // Worker replica was NOT polluted with localops/query_status and emitted no grant change.
+    expect(workerManager.hasMcpToolGrant(bot.id, 'localops', 'query_status')).toBe(false)
+    expect(workerEvents.some((event) => event.type === 'bot.changed')).toBe(false)
+
+    // 3. Work on another computer has the user allow each call, whatever the Bot may use here; a
+    //    command with no text to judge offers nothing lasting either.
+    const remoteCall2 = workerTarget.requestPermission(
+      makeMcpPermissionRequest({
+        id: 'tool:remote-2',
+        server: 'localops',
+        tool: 'query_status',
+        toolKind: 'execute',
+        options: [
+          { id: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+          { id: 'decline', name: 'Decline', kind: 'reject_once' },
+        ],
+      }),
+      new AbortController().signal,
+    )
+    const remoteEntry2 = await findToolEntry(workerSessions, workId, 'tool:remote-2')
+    expect(remoteEntry2.permission?.options.map((o) => o.id)).toEqual(['allow_once', 'decline'])
+    await homeManager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: remoteHostId,
+      sessionId: workId,
+      status: 'awaiting_permission',
+      permissionCount: 1,
+      error: null,
+      branch: null,
+    })
+    await cardsAre(2)
+    const second = escalatedCards.at(-1)!
+    await homeManager.answerEscalatedWorkRequest(second.mainSessionId, second.requestId, {
+      optionId: 'allow_once',
+    })
+    await expect(remoteCall2).resolves.toEqual({ optionId: 'allow_once' })
+
+    // 4. Revoking on Home Host immediately takes effect on the next remote call.
+    const homeView = await homeManager.get(bot.id)
+    await homeManager.update(bot.id, {
+      grants: removeBotMcpToolGrant(homeView.grants, 'localops', 'query_status'),
+    })
+    const remoteCall3 = workerTarget.requestPermission(
+      {
+        toolCallId: 'tool:remote-3',
+        toolEntryId: 'tool:remote-3',
+        output: {
+          patches: [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'tool',
+                id: 'tool:remote-3',
+                title: 'Run mcp_localops_query_status',
+                toolKind: 'fetch',
+                status: 'pending',
+                locations: [],
+                content: [],
+                permission: null,
+                permissionResult: null,
+              },
+            },
+          ],
+          effects: [],
+        },
+        options: [
+          { id: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+          { id: 'decline', name: 'Decline', kind: 'reject_once' },
+        ],
+        mcpTool: { server: 'localops', tool: 'query_status' },
+      },
+      new AbortController().signal,
+    )
+    const remoteEntry3 = await findToolEntry(workerSessions, workId, 'tool:remote-3')
+    await homeManager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: remoteHostId,
+      sessionId: workId,
+      status: 'awaiting_permission',
+      permissionCount: 1,
+      error: null,
+      branch: null,
+    })
+    // Wait until Home Host has pulled and tracked remote-3 (still pending because grant was revoked).
+    await cardsAre(3)
+    expect((await findToolEntry(workerSessions, workId, 'tool:remote-3')).permission).not.toBeNull()
+    await workerSessions.respond(workId, remoteEntry3.permission!.requestId, {
+      optionId: 'decline',
+    })
+    await expect(remoteCall3).resolves.toEqual({ optionId: 'decline' })
+  })
+
+  it('serializes concurrent grantMcpTool and update writes without losing grants, and rolls back card when persistence returns false (#8541)', async () => {
+    const { manager } = await createBotManager()
+    const bot = await manager.create({
+      name: 'Race Bot',
+      handle: 'race-8541',
+      agentId: 'claude-code',
+      grants: [],
+    })
+
+    // 1. Concurrent grantMcpTool calls + non-grant update must all survive in memory and bot.json.
+    await Promise.all([
+      manager.grantMcpTool(bot.id, 'alpha', 'read_item'),
+      manager.update(bot.id, { description: 'Concurrent metadata edit' }),
+      manager.grantMcpTool(bot.id, 'beta', 'list_items'),
+    ])
+
+    const view = await manager.get(bot.id)
+    expect(view.description).toBe('Concurrent metadata edit')
+    expect(view.grants).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'mcp_tool', server: 'alpha', tool: 'read_item' }),
+        expect.objectContaining({ kind: 'mcp_tool', server: 'beta', tool: 'list_items' }),
+      ]),
+    )
+    const persisted = JSON.parse(
+      await readFile(path.join(tmpDir, 'user-data', 'bots', bot.id, 'bot.json'), 'utf8'),
+    ) as { description: string; grants: Array<{ kind: string; server?: string; tool?: string }> }
+    expect(persisted.description).toBe('Concurrent metadata edit')
+    expect(persisted.grants).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'mcp_tool', server: 'alpha', tool: 'read_item' }),
+        expect.objectContaining({ kind: 'mcp_tool', server: 'beta', tool: 'list_items' }),
+      ]),
+    )
+
+    // 2. When grantBotMcpTool resolves to false (e.g. deleted Bot), SessionManager.respond rolls
+    //    the folded permissionResult back truthfully to allow_once.
+    const { sessions, targetsByAcp } = await createSessionHarness({
+      botManager: manager,
+      strictPermissions: true,
+    })
+    const ws = path.join(tmpDir, 'ws-missing-bot')
+    await mkdir(ws, { recursive: true })
+    const { sessionId } = await sessions.createBotMainSession({
+      bot: {
+        id: 'bot-deleted99',
+        name: 'Ghost Bot',
+        handle: 'ghost',
+        description: '',
+        avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+        agentId: 'claude-code',
+        model: null,
+        effort: null,
+        grants: [],
+        limits: bot.limits,
+        paused: false,
+        mainSessionId: null,
+        createdAt: bot.createdAt,
+        updatedAt: bot.updatedAt,
+      },
+      workspaceDir: ws,
+      workspaceScoped: true,
+      title: 'Ghost Bot',
+    })
+    const target = [...targetsByAcp.values()][0]!
+    const req = makeMcpPermissionRequest({
+      id: 'tool:ghost-1',
+      server: 'alpha',
+      tool: 'read_item',
+    })
+    const answerPromise = target.requestPermission(req, new AbortController().signal)
+    const entry = await findToolEntry(sessions, sessionId, 'tool:ghost-1')
+    await sessions.respond(sessionId, entry.permission!.requestId, {
+      optionId: KETTU_ALLOW_BOT_MCP_OPTION_ID,
+    })
+    await expect(answerPromise).resolves.toEqual({ optionId: 'allow-once' })
+    const settled = await findToolEntry(sessions, sessionId, 'tool:ghost-1')
+    expect(settled.permissionResult).toMatchObject({
+      optionId: 'allow-once',
+      kind: 'allow_once',
+    })
   })
 })

@@ -1,7 +1,7 @@
 import type { SessionSummary } from '@shared/agent-host'
 import { botChats, type BotChat, type BotView } from '@shared/bots'
 import { resolveEffectiveProvider } from '@shared/provider-switch-policy'
-import type { AgentId, SessionView } from '@shared/thread'
+import type { AgentId, SessionProviderView, SessionView } from '@shared/thread'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import type { PendingSwitch } from '@renderer/stores/agent-switch'
 import type { PendingSession } from '@renderer/stores/pending-sessions'
@@ -15,7 +15,7 @@ export interface ShownAgentTarget {
    * The custom third-party API provider the viewed session or started Bot chat is routed to; null
    * on the agent's own sign-in. A New session or unsent Bot chat leaves it to the caller.
    */
-  providerId: string | null
+  provider: SessionProviderView | null
 }
 
 /** Active Bot chat target and associated session or empty-chat draft identifier. */
@@ -88,23 +88,26 @@ export interface ResolveShownAgentInput {
   pendingSwitch?: Pick<PendingSwitch, 'agentId' | 'provider'> | null
 }
 
-function sessionProviderId(
+function resolveSessionActiveProvider(
   pendingSwitch: Pick<PendingSwitch, 'agentId' | 'provider'> | null | undefined,
+  sessionAgentId: AgentId | undefined,
   threadSession: Pick<SessionView, 'provider' | 'pendingProvider'> | undefined,
   summary: Pick<SessionSummary, 'provider'> | undefined,
-): string | null {
-  if (pendingSwitch) return pendingSwitch.provider?.providerId ?? null
-  return (
-    resolveEffectiveProvider({
-      optimistic: undefined,
-      pendingProvider: threadSession?.pendingProvider,
-      localSwitch: null,
-      // A live session back on the agent's own sign-in says null, which an older summary must not
-      // undo.
-      sessionProvider:
-        threadSession?.provider === undefined ? summary?.provider : threadSession.provider,
-    })?.providerId ?? null
-  )
+): SessionProviderView | null {
+  const effective = resolveEffectiveProvider({
+    optimistic: undefined,
+    pendingProvider: threadSession?.pendingProvider,
+    localSwitch: null,
+    // A live session back on the agent's own sign-in says null, which an older summary must not
+    // undo.
+    sessionProvider:
+      threadSession?.provider === undefined ? summary?.provider : threadSession.provider,
+  })
+  if (pendingSwitch) {
+    if (pendingSwitch.provider !== undefined) return pendingSwitch.provider
+    return sessionAgentId && pendingSwitch.agentId === sessionAgentId ? effective : null
+  }
+  return effective
 }
 
 /**
@@ -136,20 +139,26 @@ export function resolveShownAgent(input: ResolveShownAgentInput): ShownAgentTarg
     const sessionAgentId = threadSession?.agentId ?? summary?.agentId
     const agentId = resolvedPendingAgentId ?? sessionAgentId
     if (!agentId || project === undefined) {
-      return { hasAgent: true, agent: null, providerId: null }
+      return { hasAgent: true, agent: null, provider: null }
     }
+    const provider = resolveSessionActiveProvider(
+      pendingSwitch,
+      sessionAgentId,
+      threadSession,
+      summary,
+    )
     return {
       hasAgent: true,
       agent: {
         hostId: hostOfPath(project),
         agentId,
       },
-      providerId: sessionProviderId(pendingSwitch, threadSession, summary),
+      provider,
     }
   }
 
   if (main.kind === 'bot') {
-    if (!bot) return { hasAgent: true, agent: null, providerId: null }
+    if (!bot) return { hasAgent: true, agent: null, provider: null }
     if (botChat?.activeChat && botChat.activeChat.sessionId === null) {
       return {
         hasAgent: true,
@@ -157,12 +166,17 @@ export function resolveShownAgent(input: ResolveShownAgentInput): ShownAgentTarg
           hostId: botHostId,
           agentId: botEmptyAgentId ?? bot.agentId,
         },
-        providerId: null,
+        provider: null,
       }
     }
     const project = threadSession?.projectPath ?? summary?.projectPath
     const sessionAgentId = threadSession?.agentId ?? summary?.agentId
-    const providerId = sessionProviderId(pendingSwitch, threadSession, summary)
+    const provider = resolveSessionActiveProvider(
+      pendingSwitch,
+      sessionAgentId,
+      threadSession,
+      summary,
+    )
     if (project !== undefined && sessionAgentId) {
       return {
         hasAgent: true,
@@ -170,7 +184,7 @@ export function resolveShownAgent(input: ResolveShownAgentInput): ShownAgentTarg
           hostId: hostOfPath(project),
           agentId: resolvedPendingAgentId ?? sessionAgentId,
         },
-        providerId,
+        provider,
       }
     }
     return {
@@ -179,22 +193,22 @@ export function resolveShownAgent(input: ResolveShownAgentInput): ShownAgentTarg
         hostId: botHostId,
         agentId: resolvedPendingAgentId ?? bot.agentId,
       },
-      providerId,
+      provider,
     }
   }
 
   if (main.kind === 'new') {
     if (startingSession) {
       const { hostId = null, agentId } = startingSession
-      return { hasAgent: true, agent: { hostId, agentId }, providerId: null }
+      return { hasAgent: true, agent: { hostId, agentId }, provider: null }
     }
-    if (!main.agentId) return { hasAgent: true, agent: null, providerId: null }
+    if (!main.agentId) return { hasAgent: true, agent: null, provider: null }
     return {
       hasAgent: true,
       agent: { hostId: newSessionHostId, agentId: main.agentId },
-      providerId: null,
+      provider: null,
     }
   }
 
-  return { hasAgent: false, agent: null, providerId: null }
+  return { hasAgent: false, agent: null, provider: null }
 }

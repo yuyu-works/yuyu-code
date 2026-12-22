@@ -407,7 +407,7 @@ export class OwnRelayAccessKeysStore {
 
   /**
    * Reads keys for config sync. When previously unreadable, retries `loadAccessKeys()` so sync
-   * either stays guarded by `secrets.ownRelay` (on throw) or resumes automatically once OS
+   * either stays guarded by `secrets.ownRelayKeys` (on throw) or resumes automatically once OS
    * keychain/DPAPI decryption recovers.
    */
   async readForSync(

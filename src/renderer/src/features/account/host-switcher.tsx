@@ -1,28 +1,17 @@
 import { useEffect, useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
-  Add01Icon,
   Building03Icon,
-  Layers01Icon,
   Link01Icon,
   PlusSignIcon,
   ServerStack01Icon,
-  Settings02Icon,
   UnfoldMoreIcon,
   UserGroupIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { useShallow } from 'zustand/react/shallow'
-import type { SessionSummary } from '@shared/agent-host'
-import { workspaceFilterOf } from '@shared/host-workspaces'
 import { OFFICIAL_INSTANCE_ID, type SavedInstanceRecord } from '@shared/instances'
 import { TEAM_INSTANCES } from '@shared/yuyu/features'
-import { listed } from '@shared/session-groups'
 import { Icon, MenuList, Popover, type MenuItem } from '@renderer/components/affect/app-shell'
-import { connectionText, routeName } from '@renderer/features/settings/host-text'
-import {
-  openHostWorkspacesSettings,
-  openNewHostWorkspaceSettings,
-} from '@renderer/features/settings/host-workspaces-nav'
+import { connectionText } from '@renderer/features/settings/host-text'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { systemLogoOf } from '@renderer/features/settings/remote-text'
 import {
@@ -38,10 +27,8 @@ import {
   teamStatusText,
 } from '@renderer/features/team/team-status-format'
 import { mediumAgo } from '@renderer/lib/format'
-import { formatShortcut, isHosted, isMod, isWeb, platform } from '@renderer/lib/platform'
+import { hostPlatform, isHosted, isWeb } from '@renderer/lib/platform'
 import { useClock, useNow } from '@renderer/lib/use-now'
-import { switchHost } from '@renderer/stores/host-switch'
-import { useHostsStore, useOtherHosts, type OtherHost } from '@renderer/stores/hosts'
 import {
   selectActiveCompanyInstance,
   switchActiveInstance,
@@ -49,23 +36,10 @@ import {
 } from '@renderer/stores/instances'
 import { useTeamsStore } from '@renderer/stores/teams'
 import { useOverlayPresence } from '@renderer/stores/overlays'
-import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
-import { useSettingsStore } from '@renderer/stores/settings'
-import {
-  ONLINE_HOSTS,
-  openSettings,
-  openTeamCreate,
-  openTeamInvite,
-  openTeamServerAdd,
-  THIS_COMPUTER,
-  useViewStore,
-} from '@renderer/stores/view'
+import { openTeamCreate, openTeamInvite, openTeamServerAdd } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import {
-  buildDesktopHostMenuPlan,
-  resolveDesktopSwitcherState,
   resolveHostedHostBadge,
-  resolveHostShortcutChoice,
   resolveHostSwitcherMode,
   type HostDotState,
   type HostNoteKind,
@@ -90,21 +64,21 @@ function useComputerOffline(): boolean {
 }
 
 /**
- * Top sidebar switcher for computers, company servers, and team invites (shared desktop & web).
+ * The top of the sidebar. With company servers it switches between this computer and them, on the
+ * desktop and on the web; without them it is the hosted web client's read-only mark: the computer
+ * it reaches, its system and whether it is connected. The desktop app picks computers in the bar
+ * at the sidebar's foot instead, and the direct web client names its host in the account row.
  */
 export function HostSwitcher() {
   const hasInstancesApi = TEAM_INSTANCES && Boolean(window.kettu?.instances)
   const mode = resolveHostSwitcherMode({ isWeb, isHosted, otherHostCount: 0 })
-  if (isWeb) {
-    if (hasInstancesApi) return <WebSpaceSwitcher />
-    if (mode === 'hidden') return null
-    return <HostedHostBadge />
-  }
-  return <DesktopHostSwitcher />
+  if (hasInstancesApi) return <SpaceSwitcher />
+  if (mode !== 'hosted-readonly') return null
+  return <HostedHostBadge />
 }
 
-/** Web switcher: shows connected host plus company servers and invite/add actions. */
-function WebSpaceSwitcher() {
+/** Shows this computer, or the host a web client reaches, plus company servers and invite/add actions. */
+function SpaceSwitcher() {
   const { t } = useTranslation('sidebar')
   const { t: ts } = useTranslation('settings')
   const { t: ty } = useTeamText()
@@ -123,11 +97,13 @@ function WebSpaceSwitcher() {
   const [open, setOpen] = useState(false)
   const close = () => setOpen(false)
 
-  const badge = resolveHostedHostBadge({
+  const hostBadge = resolveHostedHostBadge({
     host: webHost,
     fallbackName,
     statusText,
   })
+  // The desktop app is on this computer, which no web host describes.
+  const badge = isWeb ? hostBadge : { ...hostBadge, platform: hostPlatform() }
   const companyNote = activeCompany
     ? companyTopNoteOf(activeCompany, snapshot, computerOffline, ty)
     : undefined
@@ -180,7 +156,7 @@ function WebSpaceSwitcher() {
         <Icon icon={UnfoldMoreIcon} size={14} />
       </button>
       <Popover open={open} onClose={close} className="ui-as-menu kettu-host-menu">
-        <WebSpaceMenu
+        <SpaceMenu
           hostName={badge.name}
           hostPlatform={badge.platform}
           hostState={badge.indicator.dotState}
@@ -195,7 +171,7 @@ function WebSpaceSwitcher() {
   )
 }
 
-function WebSpaceMenu({
+function SpaceMenu({
   hostName,
   hostPlatform,
   hostState,
@@ -255,7 +231,7 @@ function WebSpaceMenu({
     managedLocked,
     lockedServerName,
     computerOffline,
-    isWebClient: true,
+    isWebClient: isWeb,
     now,
     ty,
     tw,
@@ -306,340 +282,6 @@ function HostedHostBadge() {
         {!note && statusText && <span className="sr-only">{statusText}</span>}
       </div>
     </span>
-  )
-}
-
-function DesktopHostSwitcher() {
-  const hosts = useOtherHosts()
-  return <Switcher hosts={hosts} />
-}
-
-function Switcher({ hosts }: { hosts: OtherHost[] }) {
-  const { t } = useTranslation('sidebar')
-  const { t: ts } = useTranslation('settings')
-  const { t: ty } = useTeamText()
-  const { t: tw } = useTeamWorkspaceText()
-  const filter = useViewStore((s) => s.hostFilter)
-  const workspaces = useSettingsStore((s) => s.settings.hostWorkspaces)
-  const selfName = useThisComputerName()
-  const snapshot = useInstancesStore((s) => s.snapshot)
-  const teamsSnapshot = useTeamsStore((s) => s.snapshot)
-  const activeTeam = teamsSnapshot?.activeTeamId
-    ? (teamsSnapshot.teams.find((item) => item.teamId === teamsSnapshot.activeTeamId) ?? null)
-    : null
-  const activeCompany = selectActiveCompanyInstance(snapshot)
-  const allowPersonalSpace = snapshot?.effectivePolicy.allowPersonalSpace ?? true
-  const computerOffline = useComputerOffline()
-  const [open, setOpen] = useState(false)
-  const close = () => setOpen(false)
-
-  const state = resolveDesktopSwitcherState({
-    hosts,
-    filter,
-    workspaces,
-    selfName,
-    localPlatform: platform,
-    allHostsLabel: t('hosts.all'),
-    onlineHostsLabel: (count) => t('hosts.onlineCount', { count }),
-  })
-  const { selectedRemote, selectedWorkspace, indicator } = state
-  const awayText = useClock((now) =>
-    selectedRemote && indicator.away ? connectionText(ts, selectedRemote, now) : '',
-  )
-  const memberSep = t('account.workspaceMemberSep')
-
-  const hostTitle = selectedWorkspace
-    ? state.workspaceMemberNames.length > 0
-      ? t('account.workspaceTooltip', {
-          label: state.name,
-          names: state.workspaceMemberNames.join(memberSep),
-        })
-      : state.name
-    : state.isAllSelected
-      ? t('account.allHostsLine', { count: hosts.length + 1 })
-      : state.isOnlineSelected
-        ? t('account.onlineHostsTooltip', {
-            label: state.name,
-            names: state.onlineHostNames.join(' · '),
-          })
-        : awayText
-          ? `${state.name} · ${awayText}`
-          : state.name
-
-  const companyNote = activeCompany
-    ? companyTopNoteOf(activeCompany, snapshot, computerOffline, ty)
-    : undefined
-  const teamNote = activeTeam ? teamTopNoteOf(activeTeam, teamsSnapshot, tw, ty) : undefined
-  const hostNote = noteTextOf(ts, indicator.noteKind)
-  const displayName = activeTeam ? activeTeam.name : activeCompany ? activeCompany.name : state.name
-  const displayNote = activeTeam ? teamNote : activeCompany ? companyNote : hostNote
-  const title = activeTeam
-    ? `${activeTeam.name} · ${activeTeam.instanceName}${teamNote ? ` · ${teamNote}` : ''}`
-    : activeCompany
-      ? `${activeCompany.name} · ${activeCompany.origin}${companyNote ? ` · ${companyNote}` : ''}`
-      : hostTitle
-
-  const tile = activeTeam ? (
-    <TeamTile />
-  ) : activeCompany ? (
-    <CompanyTile />
-  ) : selectedWorkspace ? (
-    <HostTile icon={<Icon icon={Layers01Icon} size={13} />} workspace />
-  ) : state.isAllSelected || state.isOnlineSelected ? (
-    <HostTile icon={<Icon icon={Layers01Icon} size={13} />} state={indicator.dotState} />
-  ) : (
-    <HostTile platform={state.platform ?? platform} state={indicator.dotState} />
-  )
-
-  const onKeyDown = (event: KeyboardEvent<HTMLSpanElement>) => {
-    if (!open) {
-      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
-      event.preventDefault()
-      setOpen(true)
-      return
-    }
-    if (
-      !allowPersonalSpace ||
-      activeTeam ||
-      activeCompany ||
-      !state.isMultiHost ||
-      !isMod(event) ||
-      event.shiftKey ||
-      event.altKey
-    ) {
-      return
-    }
-    const choice = resolveHostShortcutChoice(event.code, hosts)
-    if (choice === undefined) return
-    event.preventDefault()
-    event.stopPropagation()
-    close()
-    choose(choice, hosts)
-  }
-
-  return (
-    <span
-      className="ui-as-anchor kettu-host-switcher"
-      data-away={!activeTeam && !activeCompany && indicator.away ? '' : undefined}
-      data-team={activeTeam || activeCompany ? '' : undefined}
-      onKeyDown={onKeyDown}
-    >
-      <button
-        type="button"
-        className="ui-as-side__workspace"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        title={title}
-        onClick={() => setOpen((o) => !o)}
-      >
-        {tile}
-        <span className="ui-as-side__name">{displayName}</span>
-        {displayNote && <span className="kettu-host-switcher__note">{displayNote}</span>}
-        <Icon icon={UnfoldMoreIcon} size={14} />
-      </button>
-      <Popover open={open} onClose={close} className="ui-as-menu kettu-host-menu">
-        <HostMenu
-          hosts={hosts}
-          value={state.value}
-          computerOffline={computerOffline}
-          close={close}
-        />
-      </Popover>
-    </span>
-  )
-}
-
-function HostMenu({
-  hosts,
-  value,
-  computerOffline,
-  close,
-}: {
-  hosts: OtherHost[]
-  value: string | null
-  computerOffline: boolean
-  close: () => void
-}) {
-  const { t } = useTranslation('sidebar')
-  const { t: ts } = useTranslation('settings')
-  const { t: ty } = useTeamText()
-  const { t: tw } = useTeamWorkspaceText()
-  const selfName = useThisComputerName()
-  const workspaces = useSettingsStore((s) => s.settings.hostWorkspaces)
-  const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
-  const counts = useSessionsStore(useShallow((s) => countByHost(s.byId)))
-  const snapshot = useInstancesStore((s) => s.snapshot)
-  const teamsSnapshot = useTeamsStore((s) => s.snapshot)
-  const activeTeamId = teamsSnapshot?.activeTeamId ?? null
-  const activeCompany = selectActiveCompanyInstance(snapshot)
-  const allowPersonalSpace = snapshot?.effectivePolicy.allowPersonalSpace ?? true
-  const managedLocked = snapshot?.effectivePolicy.managedLocked ?? false
-  const lockedServerName = lockedServerNameOf(snapshot)
-  const now = useNow()
-  useOverlayPresence(true, { dismissible: true })
-
-  const inTeamOrCompany = activeCompany !== null || activeTeamId !== null
-  const memberSep = t('account.workspaceMemberSep')
-  const pickHost = (choice: string | null) => async () => {
-    if (inTeamOrCompany && (!(await openServer(OFFICIAL_INSTANCE_ID)) || hosts.length === 0)) return
-    choose(choice, hosts)
-  }
-
-  const plan = buildDesktopHostMenuPlan({ hosts, value, workspaces, selfName })
-  const computerItems: MenuItem[] = allowPersonalSpace
-    ? plan
-        .filter((entry) => entry.kind !== 'add')
-        .map((entry): MenuItem => {
-          switch (entry.kind) {
-            case 'self':
-              return {
-                label: selfName,
-                description: t('account.hostLine', {
-                  route: t('hosts.thisComputer'),
-                  count: counts[SELF] ?? 0,
-                }),
-                logo: <HostTile platform={platform} />,
-                checked: !inTeamOrCompany && entry.checked,
-                shortcut:
-                  !inTeamOrCompany && entry.shortcut ? formatShortcut(entry.shortcut) : undefined,
-                onSelect: inTeamOrCompany || entry.selectable ? pickHost(THIS_COMPUTER) : undefined,
-              }
-            case 'remote': {
-              const { host, indicator } = entry
-              return {
-                label: host.name,
-                description:
-                  indicator.away || indicator.connecting
-                    ? connectionText(ts, host, now)
-                    : t('account.hostLine', {
-                        route: routeName(ts, host, relayNodes),
-                        count: counts[host.id] ?? 0,
-                      }),
-                logo: (
-                  <HostTile
-                    platform={host.platform}
-                    state={indicator.dotState}
-                    away={indicator.away}
-                  />
-                ),
-                checked: !inTeamOrCompany && entry.checked,
-                shortcut:
-                  !inTeamOrCompany && entry.shortcut ? formatShortcut(entry.shortcut) : undefined,
-                onSelect: pickHost(host.id),
-              }
-            }
-            case 'workspaces-heading':
-              return {
-                label: t('account.workspaces'),
-                heading: true,
-                divider: entry.divider,
-              }
-            case 'workspace':
-              return {
-                label: entry.workspace.name,
-                description:
-                  entry.memberNames.length > 0
-                    ? entry.memberNames.join(memberSep)
-                    : t('account.workspaceEmptyMembers'),
-                logo: <HostTile icon={<Icon icon={Layers01Icon} size={13} />} workspace />,
-                checked: !inTeamOrCompany && entry.checked,
-                disabled: entry.disabled,
-                onSelect: entry.disabled
-                  ? undefined
-                  : pickHost(workspaceFilterOf(entry.workspace.id)),
-              }
-            case 'manage-workspaces':
-              return {
-                label: t('account.manageWorkspaces'),
-                icon: Settings02Icon,
-                divider: entry.divider,
-                onSelect: () => openHostWorkspacesSettings(),
-              }
-            case 'new-workspace':
-              return {
-                label: t('account.newWorkspace'),
-                icon: Layers01Icon,
-                divider: entry.divider,
-                onSelect: () => openNewHostWorkspaceSettings(),
-              }
-            case 'all':
-              return {
-                label: t('hosts.all'),
-                description: t('account.allHostsLine', { count: entry.totalHosts }),
-                logo: <HostTile icon={<Icon icon={Layers01Icon} size={13} />} />,
-                checked: !inTeamOrCompany && entry.checked,
-                divider: entry.divider,
-                onSelect: pickHost(null),
-              }
-            case 'online':
-              return {
-                label: t('hosts.onlineCount', { count: entry.onlineHosts }),
-                description: t('account.onlineHostsLine'),
-                logo: <HostTile icon={<Icon icon={Layers01Icon} size={13} />} state="online" />,
-                checked: !inTeamOrCompany && entry.checked,
-                divider: entry.divider,
-                onSelect: pickHost(ONLINE_HOSTS),
-              }
-            default:
-              return { label: '' }
-          }
-        })
-    : [
-        {
-          label: selfName,
-          description: lockedServerName
-            ? ty('teamInstances.switcher.managedComputerDesc', { server: lockedServerName })
-            : ty('teamInstances.switcher.managedComputerFallback'),
-          logo: <HostTile platform={platform} away />,
-          focusableDisabled: true,
-        },
-      ]
-
-  const teamEnabled = TEAM_INSTANCES && Boolean(window.kettu?.instances)
-  const teamItems = teamEnabled
-    ? buildTeamSectionItems({
-        snapshot,
-        teamsSnapshot,
-        activeCompany,
-        managedLocked,
-        lockedServerName,
-        computerOffline,
-        isWebClient: false,
-        now,
-        ty,
-        tw,
-      })
-    : []
-
-  const addHostItem: MenuItem = allowPersonalSpace
-    ? {
-        label: t('account.addHost'),
-        icon: Add01Icon,
-        divider: true,
-        onSelect: () => openSettings('hosts'),
-      }
-    : {
-        label: t('account.addHost'),
-        description: ty('teamInstances.switcher.managedAddHostDesc'),
-        icon: Add01Icon,
-        divider: true,
-        focusableDisabled: true,
-      }
-
-  const items: MenuItem[] = teamEnabled
-    ? [
-        ...computerItems,
-        { label: ty('teamInstances.switcher.teamsTitle'), heading: true, divider: true },
-        ...teamItems,
-        addHostItem,
-      ]
-    : [...computerItems, addHostItem]
-
-  return (
-    <>
-      <span className="ui-as-menu__title">{t('account.hosts')}</span>
-      <MenuList items={items} onPick={close} restOnChecked />
-    </>
   )
 }
 
@@ -894,21 +536,4 @@ function noteTextOf(
   if (kind === 'connecting') return ts('hosts.state.connecting')
   if (kind === 'offline') return ts('hosts.state.offline')
   return undefined
-}
-
-function choose(choice: string | null, hosts: readonly OtherHost[]): void {
-  const host = hosts.find((h) => h.id === choice)
-  switchHost(choice, host?.connection.state === 'connecting')
-}
-
-const SELF = ''
-
-function countByHost(byId: Record<string, SessionSummary>): Record<string, number> {
-  const counts: Record<string, number> = {}
-  for (const summary of Object.values(byId)) {
-    if (!listed(summary)) continue
-    const key = hostOfSession(summary) ?? SELF
-    counts[key] = (counts[key] ?? 0) + 1
-  }
-  return counts
 }

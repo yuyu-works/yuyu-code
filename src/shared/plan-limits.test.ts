@@ -35,6 +35,7 @@ import {
   selectActiveModelLimit,
   shortLimitScope,
   shownPercent,
+  showsPlanLimitsForAccount,
   summarizeAgentPlanLimits,
   windowParts,
   type CompactWindowTextCatalog,
@@ -1407,6 +1408,12 @@ describe('formatPlanPoolTitle and groupPlanCardModelPools', () => {
       windowKind: null,
     })
     expect(
+      parseAntigravityQuotaError(
+        'Your usage limit has been reached. Contact your administrator to enable overages.',
+        NOW,
+      ),
+    ).toEqual({ resetsAt: null, windowKind: null })
+    expect(
       parseAgentQuotaError(
         'HTTP 429: RESOURCE_EXHAUSTED. Quota reached. Resets in 1d 2h 30m.',
         NOW,
@@ -1529,6 +1536,11 @@ describe('classifyTurnError (#7359)', () => {
     expect(
       classifyTurnError(
         'API Error: 403 https://gateway.example: {"error":{"code":"group_daily_quota_exceeded","type":"quota_exceeded"}} (HTTP 403)',
+      ),
+    ).toEqual({ kind: 'quota_exhausted', allowAccountSwitch: true })
+    expect(
+      classifyTurnError(
+        'Your usage limit has been reached. Contact your administrator to enable overages.',
       ),
     ).toEqual({ kind: 'quota_exhausted', allowAccountSwitch: true })
     expect(classifyTurnError("You've hit your 5-hour limit · resets 7pm (Asia/Shanghai)")).toEqual({
@@ -1813,5 +1825,30 @@ describe('resource_pack and org_resource_pack windows (#5793)', () => {
       'org_resource_pack',
     )
     expect(holdingLimit([coveredMonthly, oldDepletedPack, orgPack], undefined, NOW)).toBeNull()
+  })
+})
+
+describe('showsPlanLimitsForAccount', () => {
+  const budgetLimit = makeLimit({
+    window: 'budget',
+    label: 'Budget',
+    usedPercent: 24.08,
+    resetsAt: null,
+    amount: { used: 72.24, total: 300, unit: 'CNY' },
+  })
+
+  it('shows external quota accounts that carry limits and hides limit-less external accounts', () => {
+    expect(showsPlanLimitsForAccount({ kind: 'external' }, [budgetLimit])).toBe(true)
+    expect(showsPlanLimitsForAccount({ kind: 'external' }, [])).toBe(false)
+  })
+
+  it('preserves native account, non-subscription, and unknown account rules', () => {
+    expect(showsPlanLimitsForAccount({ kind: 'account' }, [budgetLimit])).toBe(true)
+    expect(showsPlanLimitsForAccount({ kind: 'account' }, [])).toBe(true)
+    expect(showsPlanLimitsForAccount({ kind: 'api_key' }, [budgetLimit])).toBe(false)
+    expect(showsPlanLimitsForAccount({ kind: 'gateway' }, [budgetLimit])).toBe(false)
+    expect(showsPlanLimitsForAccount({ kind: 'none' }, [budgetLimit])).toBe(false)
+    expect(showsPlanLimitsForAccount(null, [budgetLimit])).toBe(true)
+    expect(showsPlanLimitsForAccount(null, [])).toBe(false)
   })
 })

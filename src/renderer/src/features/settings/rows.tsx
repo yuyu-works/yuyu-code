@@ -1,9 +1,10 @@
 import {
+  useCallback,
   useContext,
   type ComponentProps,
   type KeyboardEventHandler,
   type ReactNode,
-  type Ref,
+  type RefObject,
 } from 'react'
 import {
   Alert02Icon,
@@ -16,6 +17,7 @@ import {
 import { Icon } from '@renderer/components/affect/app-shell'
 import { cn } from '@renderer/lib/utils'
 import { Skel } from './loading'
+import { attachCardGlide } from './settings-glide'
 import { FlashContext, rowText, type GroupDef, type RowDef, type SectionDef } from './model'
 
 /** A section's title and its one line under it, as the settings screens draw a page's head. */
@@ -48,11 +50,23 @@ export function RowGroup({
   children: ReactNode
   label?: string
   rowId?: string
-  ref?: Ref<HTMLDivElement>
+  ref?: RefObject<HTMLDivElement | null>
 }) {
+  const attach = useCallback(
+    (card: HTMLDivElement) => {
+      if (ref) ref.current = card
+      const detach = attachCardGlide(card)
+      return () => {
+        if (ref) ref.current = null
+        detach?.()
+      }
+    },
+    [ref],
+  )
   return (
     <div
-      ref={ref}
+      ref={attach}
+      data-kettu-slot="card"
       data-setting-row={rowId}
       className="ui-sg-card"
       role={label ? 'group' : undefined}
@@ -254,7 +268,7 @@ export function EmptyRow({
 /** An empty row on a card of its own, for a section with nothing to list. */
 export function EmptyCard(props: { title: ReactNode; hint?: ReactNode; action?: ReactNode }) {
   return (
-    <div className="ui-sg-card k-empty-card">
+    <div data-kettu-slot="card" className="ui-sg-card k-empty-card">
       <RowShell>
         <EmptyRow {...props} />
       </RowShell>
@@ -293,7 +307,7 @@ export function PendingItemRow({
 /** A pending item row on its own card, in place of a section's content while it loads. */
 export function PendingCard(props: ComponentProps<typeof PendingItemRow>) {
   return (
-    <div className="ui-sg-card k-pending">
+    <div data-kettu-slot="card" className="ui-sg-card k-pending">
       <PendingItemRow {...props} />
     </div>
   )
@@ -501,6 +515,7 @@ export function Notice({
   return (
     <div
       role={variant === 'error' ? 'alert' : undefined}
+      data-kettu-slot="callout"
       className={cn('k-notice', className)}
       data-tone={variant}
     >

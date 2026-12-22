@@ -12,6 +12,7 @@ import {
   type TerminalCommand,
   type TerminalEvent,
   type TerminalInfo,
+  type TerminalOwner,
 } from '@shared/terminal-host'
 import { findLocalUrl } from '@shared/terminal-text'
 import { emitAppEvent } from '@renderer/app/events'
@@ -38,9 +39,13 @@ import {
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { foldSurface } from '@renderer/stores/surface-tabs'
 import {
+  agentOpenedTerminals,
   clearTerminalOpenRequest,
+  closeAgentOpenedPanel,
   consumeTerminalOpenRequest,
+  keepSidePanelOpen,
   newSessionPanel,
+  openAgentTerminal,
   panelSession,
   shownLayoutSessions,
   toggleTerminal,
@@ -228,7 +233,7 @@ function upsert(info: TerminalInfo, announceArrival = true): void {
   })
   if (!known && showOnArrival.delete(panel)) showTerminal(panel, info.id)
   else if (!known && info.owner && (announceArrival || info.control.kind !== 'idle')) {
-    agentTerminalArrived(panel, info.id, info.owner.sessionId)
+    agentTerminalArrived(panel, info.id, info.owner)
   }
   if (isAgentPasswordWaiting(info) && (!before || !isAgentPasswordWaiting(before))) {
     passwordAsked(panel, info)
@@ -280,11 +285,14 @@ function isSessionShownOnScreen(sessionId: string): boolean {
  * An agent's new terminal: in a session on screen the pane opens on its tab, without taking the
  * keyboard; elsewhere it only joins the tabs.
  */
-function agentTerminalArrived(panel: string, id: string, sessionId: string): void {
-  if (!isSessionShownOnScreen(sessionId)) return
+function agentTerminalArrived(panel: string, id: string, owner: TerminalOwner): void {
+  if (!isSessionShownOnScreen(owner.sessionId)) return
   useTerminalsStore.setState((s) =>
     s.split[panel] === id ? s : { active: { ...s.active, [panel]: id } },
   )
+  if (!owner.fromReply) return openAgentTerminal(panel)
+  // A code block of a reply is the user's to run.
+  keepSidePanelOpen(panel)
   toggleTerminal(panel, true, { explicit: false })
 }
 
@@ -295,7 +303,7 @@ function agentTerminalArrived(panel: string, id: string, sessionId: string): voi
 function passwordAsked(panel: string, info: TerminalInfo): void {
   const sessionId = info.owner?.sessionId ?? info.sessionId
   if (!sessionId || !isSessionShownOnScreen(sessionId)) return
-  toggleTerminal(panel, true, { explicit: false })
+  openAgentTerminal(panel)
   showTerminal(panel, info.id)
 }
 
@@ -325,6 +333,7 @@ export function revealTerminal(id: string): void {
   const t = useTerminalsStore.getState().byId[id]
   if (!t) return
   const panel = terminalPanel(t)
+  keepSidePanelOpen(panel)
   toggleTerminal(panel, true, { explicit: false })
   showTerminal(panel, id)
 }
@@ -362,7 +371,8 @@ export interface TerminalOpenState {
 }
 
 /**
- * Whether this open of the pane was the user's. Consumes any explicit open request bound to
+ * Whether this open of the pane was the user's, which moves the keyboard to it; an agent's terminal
+ * that opened it never does. Consumes any explicit open request bound to
  * `now.panel` (so switching off a retained split side panel preserves the user's open intent),
  * keeps `opening` set for a second run of the same open, and clears when the panel changes
  * passively or the pane closes so a restored or switched session is not taken for one just opened.
@@ -374,7 +384,9 @@ export function trackTerminalOpen(
 ): { opening: boolean; explicitOpen: boolean } {
   if (!now.open) return { opening: false, explicitOpen: false }
   const requested = consumeTerminalOpenRequest(now.panel)
-  const nextOpening = requested || (before.panel === now.panel ? opening || !before.open : false)
+  const nextOpening =
+    requested ||
+    (before.panel === now.panel && !agentOpenedTerminals(now.panel) && (opening || !before.open))
   return { opening: nextOpening, explicitOpen: nextOpening }
 }
 
@@ -442,9 +454,10 @@ export function forgetTerminal(id: string): void {
     return { byId, active, order, controls }
   })
   if (!removedFrom || createInFlight(removedFrom)) return
-  if (terminalsOf(useTerminalsStore.getState().byId, removedFrom).length === 0) {
-    foldSurface(removedFrom, 'terminal')
-  }
+  const left = terminalsOf(useTerminalsStore.getState().byId, removedFrom)
+  const agents = left.some((t) => t.owner && !t.owner.fromReply)
+  if (!agents && closeAgentOpenedPanel(removedFrom)) return
+  if (left.length === 0) foldSurface(removedFrom, 'terminal')
 }
 
 function unsplit(s: TerminalsStore, panel: string): Pick<TerminalsStore, 'split' | 'focusedSide'> {
@@ -575,6 +588,7 @@ async function startTerminal(
   options?: CreateTerminalOptions & { split?: boolean },
 ): Promise<TerminalInfo | null> {
   clearTerminalOpenRequest(panel)
+  keepSidePanelOpen(panel)
   beginCreate(panel)
   setError([panel], null)
   const sessionId = panelSession(panel)
@@ -890,7 +904,9 @@ export async function reattachTerminals(hostId: string): Promise<void> {
   try {
     const list = await terminalsAt(hostId, 'terminals.list', {})
     const alive = new Set(list.map((t) => t.id))
-    markStale((id) => terminalHost(id) === hostId && !alive.has(id))
+    // Only those known before the request: the list may predate a terminal started meanwhile.
+    const asked = new Set(known.map((t) => t.id))
+    markStale((id) => asked.has(id) && !alive.has(id))
     for (const info of list) upsert(info)
     await Promise.all(
       known.map(async ({ id }) => {
@@ -910,10 +926,16 @@ export async function reattachTerminals(hostId: string): Promise<void> {
 
 /** After connecting to the terminal host, marks the terminals it no longer has as stale. */
 async function reconcileTerminals(): Promise<void> {
+  // Only those known before the request: the list may predate a terminal started meanwhile.
+  const asked = new Set(
+    Object.values(useTerminalsStore.getState().byId)
+      .filter((t) => !t.stale && terminalHost(t.id) === null)
+      .map((t) => t.id),
+  )
   try {
     const list = await terminals('terminals.list', {})
     const alive = new Set(list.map((t) => t.id))
-    markStale((id) => terminalHost(id) === null && !alive.has(id))
+    markStale((id) => asked.has(id) && !alive.has(id))
     for (const info of list) upsert(info, false)
   } catch (error) {
     setError(

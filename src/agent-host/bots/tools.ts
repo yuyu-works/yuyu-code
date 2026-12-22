@@ -6,6 +6,7 @@
 import { PERSONAL_AGENT_V1_DISABLED_MESSAGE } from '@shared/remote/protocol'
 import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
+import type { GateAction, GateDecision } from '../permission-gates'
 import type { AgentStatus, Project } from '@shared/agent-host'
 import { isAgentId, START_MODE_CHARS, type AgentId } from '@shared/agents'
 import {
@@ -137,7 +138,7 @@ export const BOT_AUTO_ALLOW_TOOLS = BOT_TOOL_NAMES.filter(
   (name) => !(BOT_GUARDED_TOOLS as readonly string[]).includes(name),
 )
 
-/** Tools that always show a mandatory confirmation card regardless of permission mode. */
+/** Tools backed by Kettu's own confirmation cards (passed directly in Full access). */
 export const BOT_ASKING_TOOLS = [
   REQUEST_BOT_TARGET_ACCESS,
   REGISTER_PROJECT,
@@ -900,7 +901,7 @@ export const BOT_TOOLS: Tool[] = [
     description:
       "Updates or proposes updating an existing Bot's configuration or ROLE.md when the user asks. " +
       'grants replaces the whole list; limits are flat top-level arguments: maxConcurrent, ' +
-      'maxDaily and timeLimitMinutes (not nested objects). Unknown keys, invalid field types, and ' +
+      'maxDaily, timeLimitMinutes and inactivityLimitMinutes (not nested objects). Unknown keys, invalid field types, and ' +
       'no-op updates with no effective changes are refused. ' +
       `${WAITS}`,
     inputSchema: {
@@ -1226,8 +1227,12 @@ export interface BotToolsDeps {
     waitMs: number,
   ): { entryId: string; answer: Promise<BotAnswer> } | null
   settle(sessionId: string, entryId: string, outcome: BotChangeOutcome): void
-  /** True when `sessionId` is in Full access mode. */
-  fullAccess?(sessionId: string): boolean
+  /**
+   * Kettu's shared gate for the session (`gateFor`): `allow` applies Bot changes and project
+   * registration directly; `default` keeps the rules of the other deps. Deleting a Bot, and
+   * creating one from a child or derived session, ask whatever it says.
+   */
+  gate?(sessionId: string, action: GateAction): GateDecision
   /**
    * True when `sessionId` may create or update any Bot directly without a blocking confirmation
    * card (interactive user session or owner-direct `bot_main` when Strict permissions is off).
@@ -1751,6 +1756,11 @@ export class BotTools {
 
   constructor(private readonly deps: BotToolsDeps) {}
 
+  /** Whether Kettu's shared gate lets `action` through without a card in `sessionId`. */
+  private passes(sessionId: string, action: GateAction): boolean {
+    return this.deps.gate?.(sessionId, action) === 'allow'
+  }
+
   /**
    * The session's turn ended: resets per-turn `open_bot_chat` and `send_bot_channel_message`
    * quotas, keeps any pending target authorization card open for its own wait window, and reports
@@ -2268,7 +2278,7 @@ export class BotTools {
         : undefined)
 
     if (
-      this.deps.fullAccess?.(caller.sessionId) ||
+      this.passes(caller.sessionId, 'bot.change') ||
       this.deps.canAutoApproveTargetAccess?.(caller.sessionId)
     ) {
       const projectMode: BotHostProjectMode =
@@ -2426,7 +2436,7 @@ export class BotTools {
     }
     const askedLevel = card.level ?? level ?? 'read'
     if (
-      this.deps.fullAccess?.(caller.sessionId) ||
+      this.passes(caller.sessionId, 'project.register') ||
       this.deps.canAutoApproveTargetAccess?.(caller.sessionId)
     ) {
       const applied = await this.deps.applyTargetAccessGrant({
@@ -2576,7 +2586,7 @@ export class BotTools {
     }
 
     const { card, notRegistered } = inspected
-    if (this.deps.fullAccess?.(caller.sessionId)) {
+    if (this.passes(caller.sessionId, 'project.register')) {
       const targetPaths = card.availableProjects.map((p) => p.path)
       const applied = await this.deps.applyUnregisterProjects({
         botId,
@@ -3106,6 +3116,7 @@ export class BotTools {
         `kind=${kind}`,
         ...(t.threadId ? [`threadId=${t.threadId}`] : []),
         ...(t.chatTitle ? [`title=${t.chatTitle}`] : []),
+        ...(t.peerId ? [`peerId=${t.peerId}`] : []),
         ...(t.sendAs ? [`sendAs=${t.sendAs}`] : []),
         `active=${t.active}`,
         ...(t.proactiveSend !== null ? [`proactiveSend=${t.proactiveSend}`] : []),
@@ -3357,7 +3368,7 @@ export class BotTools {
     const mustConfirmCreate = this.deps.mustConfirmCreateBot?.(caller.sessionId) === true
     if (
       !mustConfirmCreate &&
-      (this.deps.fullAccess?.(caller.sessionId) ||
+      (this.passes(caller.sessionId, 'bot.change') ||
         this.deps.canAutoApplyBotChange?.(caller.sessionId))
     ) {
       const created = await this.deps.create(draft)
@@ -3525,7 +3536,7 @@ export class BotTools {
     }
     const callerBotId = this.deps.botIdOfSession(caller.sessionId)
     if (
-      this.deps.fullAccess?.(caller.sessionId) ||
+      this.passes(caller.sessionId, 'bot.change') ||
       this.deps.canAutoApplyBotChange?.(caller.sessionId) ||
       (this.deps.canAutoApplySelfUpdate?.(caller.sessionId) &&
         isNonPrivilegeSelfUpdate(callerBotId, existing, changes))

@@ -393,7 +393,9 @@ export function YuyuEventLine({
   className?: string
 }) {
   const { t } = useTranslation('session')
-  const sender = useSender(event.kind === 'work_asks' ? from.sessionId : '')
+  const sender = useSender(
+    event.kind === 'work_asks' || event.kind === 'work_stall' ? from.sessionId : '',
+  )
   if (event.kind === 'resumed') {
     return (
       <div className={cn('ks-botevent', className)} data-selectable="">
@@ -467,23 +469,28 @@ export function YuyuEventLine({
   }
   const title = sender?.title ?? from.title
   const displayTitle = from.hostName ? `${from.hostName} · ${title}` : title
+  const label = event.kind === 'work_asks' ? event.label : ''
   const icon =
-    event.ask === 'plan'
-      ? Task01Icon
-      : event.ask === 'question' || event.ask === 'elicitation'
-        ? HelpCircleIcon
-        : SquareLock02Icon
+    event.kind === 'work_stall'
+      ? AlertCircleIcon
+      : event.ask === 'plan'
+        ? Task01Icon
+        : event.ask === 'question' || event.ask === 'elicitation'
+          ? HelpCircleIcon
+          : SquareLock02Icon
   const sentence =
-    event.ask === 'plan'
-      ? t('kettuEvent.workAsks.plan')
-      : event.label
-        ? t(`kettuEvent.workAsks.${event.ask}`, {
-            label:
-              event.ask === 'permission'
-                ? displayToolTitle(event.label, currentLocale())
-                : event.label,
-          })
-        : t(`kettuEvent.workAsks.${event.ask}Bare`)
+    event.kind === 'work_stall'
+      ? t('kettuEvent.workStall', { count: event.minutes })
+      : event.ask === 'plan'
+        ? t('kettuEvent.workAsks.plan')
+        : event.label
+          ? t(`kettuEvent.workAsks.${event.ask}`, {
+              label:
+                event.ask === 'permission'
+                  ? displayToolTitle(event.label, currentLocale())
+                  : event.label,
+            })
+          : t(`kettuEvent.workAsks.${event.ask}Bare`)
   return (
     <div className={cn('ks-botevent', className)} data-selectable="">
       <HugeiconsIcon icon={icon} strokeWidth={1.9} aria-hidden className="size-3.5" />
@@ -500,7 +507,7 @@ export function YuyuEventLine({
       ) : (
         <b className="max-w-[60%] shrink-0 truncate">{displayTitle}</b>
       )}
-      <span className="min-w-0 truncate" title={event.label || undefined}>
+      <span className="min-w-0 truncate" title={label || undefined}>
         {sentence}
       </span>
     </div>

@@ -17,7 +17,8 @@ import { toolLabel } from '@renderer/features/session/entries/helpers'
 import { ansiRuns, extractCommandContent, exitOf } from '@renderer/features/session/entries/shell'
 import { toolTime } from '@renderer/features/session/tool-times'
 
-export type CommandRunKind = 'monitor' | 'shell' | 'timer' | 'cron' | 'other'
+export type CommandRunKind = 'monitor' | 'shell' | 'workflow' | 'timer' | 'cron' | 'other'
+
 /** Returns the localized schedule mode label for a timer or cron command run. */
 export function scheduleModeLabel(kind: CommandRunKind, t: TFunction<'board'>): string {
   return t(kind === 'cron' ? 'logs.scheduleModeCron' : 'logs.scheduleModeTimer')
@@ -146,6 +147,7 @@ function backgroundKindOf(task: BackgroundTaskView): CommandRunKind {
   if (task.schedule?.mode === 'cron') return 'cron'
   if (task.kind === 'monitor') return 'monitor'
   if (task.kind === 'shell') return 'shell'
+  if (task.kind === 'workflow') return 'workflow'
   return 'other'
 }
 

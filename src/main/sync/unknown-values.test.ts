@@ -5,6 +5,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { MarketServer } from '@shared/marketplace'
+import { DEFAULT_TEXT_SIZE } from '@shared/settings'
 import { SettingsStore } from '../settings'
 import { FakeSyncGateway } from './fake-gateway'
 import { DesktopLocalSyncAdapter } from './local-adapter'
@@ -35,6 +36,7 @@ function newer(of: TestDevice, values: Record<string, unknown>): TestDevice {
     },
     applyRemoteChanges: async ({ settings, ...batch }) => {
       const rest = structuredClone(settings)
+      const upserts = structuredClone(batch.upserts)
       for (const key of Object.keys(held)) {
         const [section = '', field = ''] = key.split('.')
         const fields = rest[section] as Record<string, unknown> | undefined
@@ -42,8 +44,12 @@ function newer(of: TestDevice, values: Record<string, unknown>): TestDevice {
         else if (fields && Object.hasOwn(fields, field)) held[key] = fields[field]
         delete rest[key]
         delete fields?.[field]
+        for (const { domain, value } of upserts) {
+          if (domain !== 'client-prefs') continue
+          delete (value as { fields?: Record<string, unknown> }).fields?.[key]
+        }
       }
-      return adapter.applyRemoteChanges({ ...batch, settings: rest })
+      return adapter.applyRemoteChanges({ ...batch, upserts, settings: rest })
     },
     restoreBackupState: (state, context) => adapter.restoreBackupState(state, context),
   }
@@ -152,7 +158,7 @@ describe('a value of a newer version', () => {
   it('gives way only to a value chosen here afterwards', async () => {
     const { gateway, b, newA, syncA, syncB } = await joined({ 'appearance.textSize': undefined })
     await syncA.sync()
-    b.settings.update({ appearance: { textSize: 'small' } })
+    b.settings.update({ appearance: { textSize: 14 } })
     await syncB.sync()
     await syncA.sync()
     valuesOf(newA)['appearance.textSize'] = 'huge'
@@ -161,17 +167,35 @@ describe('a value of a newer version', () => {
     expect(await syncB.sync()).toMatchObject({ status: 'ok' })
     expect(uploads(gateway)).toEqual(uploaded)
 
-    b.settings.update({ appearance: { textSize: 'large' } })
+    b.settings.update({ appearance: { textSize: 16 } })
     await syncB.sync()
     await syncA.sync()
-    expect(valuesOf(newA)['appearance.textSize']).toBe('large')
+    expect(valuesOf(newA)['appearance.textSize']).toBe(16)
+  })
+
+  it('is not cleared by a state from before clears were synced', async () => {
+    const key = 'terminal.fontFamily'
+    const value = ['Fira Code', 'Menlo']
+    const { gateway, a, b, syncA, syncB } = await joined({ [key]: value })
+    await syncA.sync()
+    expect(await syncB.sync()).toMatchObject({ status: 'ok' })
+    const path = join(b.dir, 'sync', 'acc', 'state.json')
+    const state = JSON.parse(await readFile(path, 'utf8')) as { held: Record<string, unknown> }
+    expect(state.held).toHaveProperty([key])
+    state.held[key] = null
+    await writeFile(path, JSON.stringify(state))
+
+    const uploaded = uploads(gateway)
+    expect(await sync(b, gateway, 'dev-b').sync()).toMatchObject({ status: 'ok' })
+    expect(uploads(gateway)).toEqual(uploaded)
+    expect(await inCloud(gateway, a, key)).toEqual(value)
   })
 
   it('is taken once this computer has a version that accepts it', async () => {
     const { gateway, b, syncA, syncB } = await joined({ 'appearance.textSize': 'huge' })
     await syncA.sync()
     expect(await syncB.sync()).toMatchObject({ status: 'ok' })
-    const updated = newer(b, { 'appearance.textSize': 'default' })
+    const updated = newer(b, { 'appearance.textSize': DEFAULT_TEXT_SIZE })
     const accepting = { ...updated.adapter, settingHere: (_key: string, value: unknown) => value }
     await sync({ ...updated, adapter: accepting as never }, gateway, 'dev-b').sync()
     expect(valuesOf(updated)['appearance.textSize']).toBe('huge')
