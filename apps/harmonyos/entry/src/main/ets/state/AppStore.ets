@@ -7429,9 +7429,13 @@ export class AppStore {
     for (const link of this.connections.values()) link.setForeground(foreground);
     if (returning) {
       this.notifyHostAvailabilityChanged('');
-      for (const id of this.failedListHosts) {
+      const toReload: Set<string> = new Set(this.failedListHosts);
+      for (const [id, client] of this.clients.entries()) {
+        if (client.wire.hasSessionsSyncGap === true) toReload.add(id);
+      }
+      for (const id of toReload) {
         const client = this.clients.get(id);
-        if (client && !this.listRequests.has(id) && this.hostOnline(id)) void this.loadHostList(id, client);
+        if (client && (this.listRequests.get(id) ?? 0) === 0 && this.hostOnline(id)) void this.loadHostList(id, client);
       }
     }
     const active = this.activeSessionId;
@@ -9655,11 +9659,15 @@ export class AppStore {
           return;
         }
         const active = this.activeSessionId;
-        if (value['type'] === 'resync' && active?.startsWith(id + '/')) {
+        if (value['type'] === 'resync') {
           const sessionId = value['sessionId'];
           const seq = value['seq'];
-          if (sessionId === undefined) this.requestResync(active);
-          else if (typeof sessionId === 'string' && typeof seq === 'number' && Number.isSafeInteger(seq) && seq >= 0) {
+          if (sessionId === undefined) {
+            const client = this.clients.get(id);
+            client?.wire.markSessionsNeedSync?.(true);
+            if (client && this.hostOnline(id)) void this.loadHostList(id, client);
+            if (active?.startsWith(id + '/')) this.requestResync(active);
+          } else if (active?.startsWith(id + '/') && typeof sessionId === 'string' && typeof seq === 'number' && Number.isSafeInteger(seq) && seq >= 0) {
             this.requestResync(id + '/' + sessionId, seq);
           }
         } else {
@@ -9825,7 +9833,10 @@ export class AppStore {
         this.scheduleHeld(active);
       }
     }
-    if (!resumed || (!wasOnline && !this.listRequests.has(host.id))) void this.loadHostList(host.id, client);
+    if (!resumed || (!wasOnline && !this.listRequests.has(host.id)) ||
+        (client.wire.hasSessionsSyncGap === true && (this.listRequests.get(host.id) ?? 0) === 0)) {
+      void this.loadHostList(host.id, client);
+    }
     void this.refreshTasks(host.id);
     void this.refreshRoutines(host.id);
     void this.refreshWorkflows(host.id);

@@ -81,6 +81,10 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var homeTotals = HomeTotals()
   /// The cache's revision of the summaries last published.
   @ObservationIgnored private var summaryRevision = 0
+  /// Monotonic counters guarding snapshot-to-summary reconciliation against newer live events.
+  @ObservationIgnored private var summaryMutationSeq = 0
+  @ObservationIgnored private var summaryBaselineSeq = 0
+  @ObservationIgnored private var summaryMutationById: [String: Int] = [:]
   /// The requests Home's parents hold, as a scalar the notifications' tidying follows without
   /// reading every summary.
   private(set) var cachedNeedsYouCount = 0
@@ -160,6 +164,10 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var task: Task<Void, Never>?
   /// Active full reload triggered by a non-resumed connection; cancelled when a newer connect or disconnect occurs.
   @ObservationIgnored private var reloadTask: Task<Void, Never>?
+  /// Lightweight coalesced `sessions.list` refresh used on foreground return, resumed reconnect, or global resync.
+  @ObservationIgnored private var sessionsRefreshTask: Task<Void, Never>?
+  @ObservationIgnored private var sessionsRefreshPending = false
+  @ObservationIgnored private var sessionsRefreshForceFull = false
   /// Coordinates displayed connection state, monotonic reload generations, and retry recovery.
   @ObservationIgnored private var connectionRecovery = HostConnectionRecovery()
   /// Coalesces deferred off-screen thread release onto the next main-actor turn.
@@ -256,6 +264,14 @@ final class HostModel: Identifiable {
         summaryById[id] = summaries[id]
         touched.insert(id)
         if HomeTreeIndex.moves(before[id], summaries[id]) { moved = true }
+      }
+      if changed == nil {
+        summaryMutationSeq += 1
+        summaryBaselineSeq = summaryMutationSeq
+        summaryMutationById.removeAll()
+      } else if !touched.isEmpty {
+        summaryMutationSeq += 1
+        for id in touched { summaryMutationById[id] = summaryMutationSeq }
       }
       if !touched.isEmpty {
         for model in sessionModels.values { model.summaryChanged(summaries[model.id]) }
@@ -803,6 +819,9 @@ final class HostModel: Identifiable {
         sessionModels.values.forEach { $0.bumpMediaGeneration() }
       }
       followers.values.forEach { $0.yield(.foreground) }
+      if state == .connected {
+        scheduleSessionsRefresh(forceFull: false)
+      }
     }
     references.setForeground(foreground)
     guard let remote else { return }
@@ -832,6 +851,8 @@ final class HostModel: Identifiable {
     connectionRecovery.stop()
     reloadTask?.cancel()
     reloadTask = nil
+    cancelSessionsRefresh()
+    cache.markSessionsNeedSync()
     sessionModels.values.forEach { $0.cancelOpening() }
     daemonBackfillTask?.cancel()
     daemonBackfillTask = nil
@@ -1911,6 +1932,8 @@ final class HostModel: Identifiable {
       if state != .connected {
         reloadTask?.cancel()
         reloadTask = nil
+        cancelSessionsRefresh()
+        cache.markSessionsNeedSync()
         viewers = [:]
         browserTabs.clear()
         clearSshLeases()
@@ -1963,6 +1986,8 @@ final class HostModel: Identifiable {
         }
         if let reloadGeneration {
           startReload(generation: reloadGeneration)
+        } else {
+          scheduleSessionsRefresh(forceFull: false)
         }
         maybeBackfillDaemonAccount()
         resuming = false
@@ -1983,12 +2008,17 @@ final class HostModel: Identifiable {
       } else {
         screens.releaseKept()
         for id in screens.sessionIds { sessionModels[id]?.resync() }
+        cache.markSessionsNeedSync(resetRevision: true)
+        scheduleSessionsRefresh(forceFull: true)
       }
     case .features(let features):
       // Quiet resumes and route changes deliver a welcome without a connection state change.
-      if state.isConnected { screens.resumed() }
       welcomeGeneration += 1
       self.features = features
+      if state.isConnected {
+        screens.resumed()
+        scheduleSessionsRefresh(forceFull: false)
+      }
     case .terminal(let allowed):
       terminalAllowed = allowed
       terminalFeed?.yield(.terminal(allowed: allowed))
@@ -2253,41 +2283,123 @@ final class HostModel: Identifiable {
     }
   }
 
+  /// Current mutation version of `sessionId`'s summary, used to guard snapshot reconciliation.
+  func summaryVersion(for sessionId: String) -> Int {
+    max(summaryBaselineSeq, summaryMutationById[sessionId] ?? 0)
+  }
+
+  /// Reconciles the cached summary for `view.id` from a freshly opened live snapshot when no newer
+  /// summary event touched that session while loading.
+  func reconcileSessionSummary(from view: SessionView, expectedVersion: Int) {
+    guard state == .connected, summaryVersion(for: view.id) == expectedVersion else { return }
+    if cache.reconcileSummary(from: view) {
+      saveLists()
+    }
+  }
+
+  private func cancelSessionsRefresh() {
+    sessionsRefreshTask?.cancel()
+    sessionsRefreshTask = nil
+    sessionsRefreshPending = false
+    sessionsRefreshForceFull = false
+  }
+
+  /// Schedules a coalesced `sessions.list` sync (delta when supported, or full after a global
+  /// `resync`), deferring cleanly while a full `reload()` is in flight.
+  private func scheduleSessionsRefresh(forceFull: Bool) {
+    guard state == .connected else { return }
+    if reloadTask != nil || sessionsRefreshTask != nil {
+      sessionsRefreshPending = true
+      if forceFull { sessionsRefreshForceFull = true }
+      return
+    }
+    sessionsRefreshPending = false
+    sessionsRefreshForceFull = false
+    let initialFull = forceFull
+    sessionsRefreshTask = Task { [weak self] in
+      guard let self else { return }
+      var runFull = initialFull
+      while !Task.isCancelled, self.state == .connected {
+        await self.refreshSessionsOnce(forceFull: runFull)
+        guard !Task.isCancelled, self.state == .connected, self.sessionsRefreshPending else { break }
+        runFull = self.sessionsRefreshForceFull
+        self.sessionsRefreshPending = false
+        self.sessionsRefreshForceFull = false
+      }
+      self.sessionsRefreshTask = nil
+    }
+  }
+
+  private func refreshSessionsOnce(forceFull: Bool) async {
+    let supportsDelta = features.contains(sessionListDeltaFeature)
+    let syncToken = cache.beginSessionsSync(
+      supportsDelta: supportsDelta,
+      forceFull: forceFull || !hasLiveSessionSync || !cache.loaded
+    )
+    do {
+      let synced = try await client.sessionsSync(since: syncToken.since)
+      guard !Task.isCancelled, state == .connected else {
+        cache.cancelSessionsSync(syncToken)
+        return
+      }
+      if cache.finishSessionsSync(syncToken, sync: synced, clearPrepared: false) {
+        hasLiveSessionSync = true
+        if synced.runState {
+          reportsRunState = true
+        } else if synced.delta?.full != false {
+          reportsRunState = false
+        }
+        saveLists()
+      }
+    } catch {
+      cache.cancelSessionsSync(syncToken)
+    }
+  }
+
   /// Starts a full reload for `generation`, cancelling any superseded reload first.
   private func startReload(generation: Int) {
+    cancelSessionsRefresh()
     reloadTask?.cancel()
     reloadTask = Task { [weak self] in
       guard let self else { return }
       await self.reload(generation: generation)
-      if self.connectionRecovery.reloadGeneration == generation { self.reloadTask = nil }
+      if self.connectionRecovery.reloadGeneration == generation {
+        self.reloadTask = nil
+        if self.sessionsRefreshPending, self.state == .connected {
+          let forceFull = self.sessionsRefreshForceFull
+          self.sessionsRefreshPending = false
+          self.sessionsRefreshForceFull = false
+          self.scheduleSessionsRefresh(forceFull: forceFull)
+        }
+      }
     }
   }
 
   private func reload(generation: Int) async {
     // The sessions on screen are read beside the lists, not after them.
     async let screensBack: Void = reopenScreens(generation: generation)
+    let supportsDelta = features.contains(sessionListDeltaFeature)
+    let syncToken = cache.beginSessionsSync(
+      supportsDelta: supportsDelta,
+      forceFull: !hasLiveSessionSync || !cache.loaded
+    )
     do {
-      // When the host supports `session-list-delta`, send the last revision when we already have a
-      // live baseline; otherwise pass since=0 to obtain the initial full list and revision.
-      let supportsDelta = features.contains(sessionListDeltaFeature)
-      let since: Int? =
-        supportsDelta ? (hasLiveSessionSync && cache.loaded ? (cache.sessionsRevision ?? 0) : 0) : nil
-      async let sessions = client.sessionsSync(since: since)
+      // When the host supports `session-list-delta`, send the last contiguous revision once we have
+      // a live baseline; otherwise pass since=0 to obtain the initial full list and revision.
+      async let sessions = client.sessionsSync(since: syncToken.since)
       async let projects = client.projects()
       async let agents = client.agents()
       async let options = client.agentOptions()
       let lists = try await (sessions, projects, agents, options)
       guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else {
+        cache.cancelSessionsSync(syncToken)
         await screensBack
         return
       }
-      if let delta = lists.0.delta {
-        cache.load(sessions: delta, projects: lists.1, agents: lists.2, agentOptions: lists.3)
-      } else {
-        cache.resetSessionsRevision()
-        cache.load(sessions: lists.0.sessions, projects: lists.1, agents: lists.2, agentOptions: lists.3)
+      if cache.finishSessionsSync(syncToken, sync: lists.0, clearPrepared: true) {
+        hasLiveSessionSync = true
       }
-      hasLiveSessionSync = true
+      cache.loadMetadata(projects: lists.1, agents: lists.2, agentOptions: lists.3)
       if lists.0.runState {
         reportsRunState = true
       } else if lists.0.delta?.full != false {
@@ -2327,6 +2439,7 @@ final class HostModel: Identifiable {
       listsDropped = false
       saveLists()
     } catch {
+      cache.cancelSessionsSync(syncToken)
       guard !Task.isCancelled, connectionRecovery.reloadFailed(generation: generation) else {
         await screensBack
         return

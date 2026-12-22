@@ -911,6 +911,7 @@ final class SessionModel {
       }
     }
     do {
+      let summaryVersion = host.summaryVersion(for: id)
       guard let snapshot = try await read(self) else {
         guard !Task.isCancelled, readGeneration == generation else { return false }
         needsRead = true
@@ -946,6 +947,7 @@ final class SessionModel {
       optimisticQueueReorder.clear()
       self.thread = thread
       threadChanged(.whole)
+      host.reconcileSessionSummary(from: thread.session, expectedVersion: summaryVersion)
       threadGeneration += 1
       invalidateSessionMedia(immediate: true)
       older = snapshot.older

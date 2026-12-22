@@ -767,6 +767,127 @@ describe('Outbox 按字节流控与高优插队调度', () => {
     ])
   })
 
+  it('never lets a high-priority permission summary or session.removed overtake an earlier session.summary revision', async () => {
+    const conn = fakeConnection(0)
+    const outbox = new Outbox({
+      acks: true,
+      limits: {
+        inFlight: 16,
+        inFlightBytes: 1024,
+        highPriorityReserveBytes: 4096,
+        smallMessageBytes: 256,
+      },
+      dropped: () => {},
+      overflowed: () => {},
+    })
+    outbox.attach(conn.connection, 0)
+
+    // Occupy the normal byte window so queued messages compete for the high-priority reserve.
+    await outbox.push({ kind: 'bytes', stream: 1, data: new Uint8Array(2048) })
+    expect(conn.sent).toHaveLength(1)
+
+    // Enqueue a normal-priority session.summary (exceeds smallMessageBytes) with rev 100 (session A finished -> closed).
+    const endedA = {
+      type: 'event',
+      event: {
+        type: 'session.summary',
+        rev: 100,
+        summary: {
+          id: 'sA',
+          status: 'closed',
+          permissionCount: 0,
+          attention: 'none',
+          title: 'x'.repeat(300),
+        },
+      },
+    }
+    // Enqueue a permission-waiting summary (rev 101) and a session.removed (rev 102) after rev 100.
+    const permB = {
+      type: 'event',
+      event: {
+        type: 'session.summary',
+        rev: 101,
+        summary: {
+          id: 'sB',
+          status: 'awaiting_permission',
+          permissionCount: 1,
+          attention: 'permission',
+        },
+      },
+    }
+    const removedC = {
+      type: 'event',
+      event: { type: 'session.removed', rev: 102, sessionId: 'sC' },
+    }
+
+    await outbox.push({ kind: 'json', value: endedA })
+    await outbox.push({ kind: 'json', value: permB })
+    await outbox.push({ kind: 'json', value: removedC })
+
+    // Neither rev 101 nor rev 102 may jump ahead of rev 100, or a disconnect would poison the client's delta cursor.
+    expect(conn.sent).toHaveLength(1)
+
+    // Once the normal window opens, all three list events arrive in strict rev order: 100 -> 101 -> 102.
+    outbox.ack(1)
+    expect(conn.sent.slice(1).map((item) => item.message)).toEqual([
+      { kind: 'json', value: endedA },
+      { kind: 'json', value: permB },
+      { kind: 'json', value: removedC },
+    ])
+  })
+
+  it('lets small turn-end session.summary and permission summary bypass bulk snapshots in rev order', async () => {
+    const conn = fakeConnection(0)
+    const outbox = new Outbox({
+      acks: true,
+      limits: {
+        inFlight: 16,
+        inFlightBytes: 1024,
+        highPriorityReserveBytes: 4096,
+        smallMessageBytes: 512,
+      },
+      dropped: () => {},
+      overflowed: () => {},
+    })
+    outbox.attach(conn.connection, 0)
+
+    await outbox.push({ kind: 'bytes', stream: 1, data: new Uint8Array(2048) })
+    const bulkSnapshot = { type: 'response', id: 2, result: { blob: 'y'.repeat(2000) } }
+    const closedA = {
+      type: 'event',
+      event: {
+        type: 'session.summary',
+        rev: 200,
+        summary: { id: 'sA', status: 'closed', permissionCount: 0, attention: 'none' },
+      },
+    }
+    const permB = {
+      type: 'event',
+      event: {
+        type: 'session.summary',
+        rev: 201,
+        summary: {
+          id: 'sB',
+          status: 'awaiting_permission',
+          permissionCount: 1,
+          attention: 'permission',
+        },
+      },
+    }
+
+    await outbox.push(
+      { kind: 'json', value: bulkSnapshot },
+      { kind: 'answer', method: 'sessions.open', sessionId: 's-other', startedAt: 100 },
+    )
+    await outbox.push({ kind: 'json', value: closedA })
+    await outbox.push({ kind: 'json', value: permB })
+
+    expect(conn.sent.slice(1).map((item) => item.message)).toEqual([
+      { kind: 'json', value: closedA },
+      { kind: 'json', value: permB },
+    ])
+  })
+
   it('coalesces queued providers.changed and per-agent agentProviders.changed events', async () => {
     const conn = fakeConnection(0)
     const dropped: number[] = []

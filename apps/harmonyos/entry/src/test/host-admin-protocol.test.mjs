@@ -142,6 +142,50 @@ test('LiveSessions tracks session-list-delta revisions across listSessions(since
   assert.equal(wire.listRevision, undefined);
 });
 
+test('LiveSessions does not skip missed session transitions when a higher rev arrives out of order or before reconnect sync', () => {
+  const wire = new LiveSessions('h1', 'Mac');
+  const fullReq = wire.listSessions();
+  wire.receive({
+    type: 'response',
+    id: fullReq.id,
+    result: {
+      revision: 10,
+      full: true,
+      changed: [{ id: 's1', agentId: 'claude', status: 'running', updatedAt: 100 }],
+      removed: [],
+    },
+  });
+  assert.equal(wire.listRevision, 10);
+
+  // s1 finished at rev 11 (missed), while s2 update at rev 12 arrives first.
+  wire.receive({
+    type: 'event',
+    event: {
+      type: 'session.summary',
+      rev: 12,
+      summary: { id: 's2', agentId: 'codex', status: 'running', updatedAt: 200 },
+    },
+  });
+  // Cursor must stay at 10 so the next sessions.list(since: 10) recovers rev 11.
+  assert.equal(wire.listRevision, 10);
+
+  // Reconnect delta using since: 10 brings s1 back to closed (idle).
+  const deltaReq = wire.listSessions(wire.listRevision);
+  assert.deepEqual(deltaReq.params, { since: 10 });
+  const deltaRes = wire.receive({
+    type: 'response',
+    id: deltaReq.id,
+    result: {
+      revision: 12,
+      full: false,
+      changed: [{ id: 's1', agentId: 'claude', status: 'closed', updatedAt: 150 }],
+      removed: [],
+    },
+  });
+  assert.equal(wire.listRevision, 12);
+  assert.equal(deltaRes.sessions.find(s => s.id === 's1')?.phase, 'idle');
+});
+
 test('LiveSessions decodes diagnostics, report, computer, updates, host.load, sharing, plugins, remote, notifications, agents, and repo folders', () => {
   const wire = new LiveSessions('h1', 'Mac');
 

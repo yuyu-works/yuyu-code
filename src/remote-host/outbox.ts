@@ -128,6 +128,8 @@ interface Entry {
   sessionId: string | null
   /** 是否为针对设备请求的回答（response/error）。 */
   isAnswer: boolean
+  /** Whether this entry carries a session-list revision (`session.summary` / `session.removed`). */
+  listEvent: boolean
   /** Its number once written, counted from 1. */
   seq: number
   /** A `session.patches` event's batch, which later ones of its session may merge into. */
@@ -663,6 +665,9 @@ export class Outbox {
       }
       // 相同状态键（例如同一会话的两条 session.summary）严格保序，防止旧状态覆盖新状态
       if (entry.key !== null && earlier.key === entry.key) return false
+      // Keep session-list events (`session.summary` / `session.removed`) strictly ordered so a
+      // higher `rev` never arrives before an earlier list transition and skips it on delta sync.
+      if (entry.listEvent && earlier.listEvent) return false
       // resync 屏障不越过它前面的高优控制消息
       if (entry.resync && earlier.priority === 'high') return false
     }
@@ -750,6 +755,7 @@ function entryOf(
     priority: classifyPriority(message, size, batch, smallMessageBytes),
     sessionId,
     isAnswer,
+    listEvent: isSessionListEvent(value),
     seq: 0,
     batch,
     key: stateKey(value),
@@ -810,6 +816,7 @@ function classifyPriority(
     const ev = event as Record<string, unknown>
     if (ev.type === 'workflows.suggestion' || ev.type === 'session.removed') return 'high'
     if (ev.type === 'session.summary' && typeof ev.summary === 'object' && ev.summary !== null) {
+      if (size <= smallMessageBytes) return 'high'
       const summary = ev.summary as { permissionCount?: unknown; attention?: unknown }
       if (
         (typeof summary.permissionCount === 'number' && summary.permissionCount > 0) ||
@@ -820,6 +827,15 @@ function classifyPriority(
     }
   }
   return size > BULK_MESSAGE_BYTES ? 'bulk' : 'normal'
+}
+
+/** Whether a channel message carries a monotonically numbered session-list event. */
+function isSessionListEvent(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false
+  const { type, event } = value as { type?: unknown; event?: unknown }
+  if (type !== 'event' || typeof event !== 'object' || event === null) return false
+  const kind = (event as { type?: unknown }).type
+  return kind === 'session.summary' || kind === 'session.removed'
 }
 
 /** 提取事件体中绑定的会话 ID（供未显式传入 trace 时兜底保持同会话顺序）。 */

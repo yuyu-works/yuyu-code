@@ -82,4 +82,162 @@ private func listed(_ sessions: [SessionSummary]) -> HostCache {
     #expect(cache.summaryRevision > start)
     #expect(cache.changedSessions(since: start) == nil)
   }
+
+  @Test func doesNotAdvanceSessionsRevisionAcrossMissedUpdates() throws {
+    let runningA: SessionSummary = try JSONValue.object([
+      "id": "a", "agentId": "codex", "projectPath": "/tmp/project", "scratch": false, "title": "A",
+      "status": "running", "attention": "none", "permissionCount": 0, "createdAt": 1, "updatedAt": 2,
+      "parentId": nil, "origin": "user", "description": nil, "missing": false, "branch": nil, "pr": nil,
+      "model": nil, "pinnedAt": nil, "archivedAt": nil,
+    ]).decode()
+    let closedA: SessionSummary = try JSONValue.object([
+      "id": "a", "agentId": "codex", "projectPath": "/tmp/project", "scratch": false, "title": "A",
+      "status": "closed", "attention": "none", "permissionCount": 0, "createdAt": 1, "updatedAt": 3,
+      "parentId": nil, "origin": "user", "description": nil, "missing": false, "branch": nil, "pr": nil,
+      "model": nil, "pinnedAt": nil, "archivedAt": nil,
+    ]).decode()
+    let runningB: SessionSummary = try JSONValue.object([
+      "id": "b", "agentId": "codex", "projectPath": "/tmp/project", "scratch": false, "title": "B",
+      "status": "running", "attention": "none", "permissionCount": 0, "createdAt": 1, "updatedAt": 4,
+      "parentId": nil, "origin": "user", "description": nil, "missing": false, "branch": nil, "pr": nil,
+      "model": nil, "pinnedAt": nil, "archivedAt": nil,
+    ]).decode()
+
+    var cache = HostCache()
+    cache.load(
+      sessions: SessionListDelta(revision: 50, full: true, changed: [runningA], removed: []),
+      projects: [], agents: [], agentOptions: []
+    )
+    #expect(cache.sessionsRevision == 50)
+    #expect(cache.summaries["a"]?.working == true)
+
+    // Session A finished at rev 51, which was missed or delayed; rev 52 for session B arrives first.
+    cache.apply(.sessionSummary(runningB, rev: 52))
+    // The UI shows B right away, but the delta cursor must stay at 50 so reconnect/foreground sync fetches rev 51.
+    #expect(cache.summaries["b"]?.status == .running)
+    #expect(cache.sessionsRevision == 50)
+
+    // Once the missing rev 51 arrives (or is returned by sessions.list(since: 50)), A turns idle and the cursor catches up.
+    cache.apply(.sessionSummary(closedA, rev: 51))
+    #expect(cache.summaries["a"]?.status == .closed)
+    #expect(cache.summaries["a"]?.working == false)
+    #expect(cache.sessionsRevision == 52)
+  }
+
+  @Test func reconnectLiveEventBeforeSyncDoesNotSkipFinishedSessions() throws {
+    func makeSummary(_ id: String, status: String, updatedAt: Double) throws -> SessionSummary {
+      try JSONValue.object([
+        "id": .string(id), "agentId": "codex", "projectPath": "/tmp/project", "scratch": false, "title": .string(id),
+        "status": .string(status), "attention": "none", "permissionCount": 0, "createdAt": 1,
+        "updatedAt": .double(updatedAt), "parentId": nil, "origin": "user", "description": nil, "missing": false,
+        "branch": nil, "pr": nil, "model": nil, "pinnedAt": nil, "archivedAt": nil,
+      ]).decode()
+    }
+
+    var cache = HostCache()
+    cache.load(
+      sessions: SessionListDelta(
+        revision: 50, full: true, changed: [try makeSummary("a", status: "running", updatedAt: 10)], removed: []
+      ),
+      projects: [], agents: [], agentOptions: []
+    )
+    #expect(cache.sessionsRevision == 50)
+    #expect(cache.summaries["a"]?.working == true)
+
+    // Connection drops; while offline, session A finishes (rev 51 -> ready, rev 52 -> closed).
+    cache.markSessionsNeedSync()
+
+    // On non-resumed reconnect, a live summary for active session B arrives with rev 53 BEFORE reload() calls sessions.list.
+    cache.apply(.sessionSummary(try makeSummary("b", status: "running", updatedAt: 20), rev: 53))
+    #expect(cache.summaries["b"]?.working == true)
+    // Cursor must stay frozen at 50 until sessions.list completes.
+    #expect(cache.sessionsRevision == 50)
+
+    let token = cache.beginSessionsSync(supportsDelta: true)
+    #expect(token.since == 50)
+
+    let delta = SessionListDelta(
+      revision: 53,
+      full: false,
+      changed: [
+        try makeSummary("a", status: "closed", updatedAt: 15),
+        try makeSummary("b", status: "running", updatedAt: 20),
+      ],
+      removed: []
+    )
+    let finished = cache.finishSessionsSync(
+      token,
+      sync: SessionListSync(delta: delta, sessions: delta.changed, runState: true)
+    )
+    #expect(finished)
+    #expect(cache.summaries["a"]?.status == .closed)
+    #expect(cache.summaries["a"]?.working == false)
+    #expect(cache.sessionsRevision == 53)
+    #expect(cache.needsSessionsBaselineSync == false)
+  }
+
+  @Test func concurrentSummaryFinishingDuringSessionsListIsNotClobberedBackToRunning() throws {
+    func makeSummary(_ id: String, status: String, updatedAt: Double) throws -> SessionSummary {
+      try JSONValue.object([
+        "id": .string(id), "agentId": "codex", "projectPath": "/tmp/project", "scratch": false, "title": .string(id),
+        "status": .string(status), "attention": "none", "permissionCount": 0, "createdAt": 1,
+        "updatedAt": .double(updatedAt), "parentId": nil, "origin": "user", "description": nil, "missing": false,
+        "branch": nil, "pr": nil, "model": nil, "pinnedAt": nil, "archivedAt": nil,
+      ]).decode()
+    }
+
+    var cache = HostCache()
+    cache.load(
+      sessions: SessionListDelta(
+        revision: 50, full: true, changed: [try makeSummary("a", status: "running", updatedAt: 10)], removed: []
+      ),
+      projects: [], agents: [], agentOptions: []
+    )
+
+    // Begin reload sync; host snapshots delta at rev 60 while session A is still running.
+    let token = cache.beginSessionsSync(supportsDelta: true)
+    #expect(token.since == 50)
+
+    // Before reload finishes awaiting all base lists, session A completes at rev 61.
+    cache.apply(.sessionSummary(try makeSummary("a", status: "ready", updatedAt: 30), rev: 61))
+    #expect(cache.summaries["a"]?.status == .ready)
+
+    // Stale delta (rev 60, A still running) now completes. Replaying buffered rev 61 keeps A idle.
+    let staleDelta = SessionListDelta(
+      revision: 60,
+      full: false,
+      changed: [try makeSummary("a", status: "running", updatedAt: 25)],
+      removed: []
+    )
+    let finished = cache.finishSessionsSync(
+      token,
+      sync: SessionListSync(delta: staleDelta, sessions: staleDelta.changed, runState: true)
+    )
+    #expect(finished)
+    #expect(cache.summaries["a"]?.status == .ready)
+    #expect(cache.summaries["a"]?.working == false)
+    #expect(cache.sessionsRevision == 61)
+  }
+
+  @Test func reconcileSummaryFromOpenedSnapshotClearsStaleRunning() throws {
+    let staleRunning: SessionSummary = try JSONValue.object([
+      "id": "a", "agentId": "codex", "projectPath": "/tmp/project", "scratch": false, "title": "A",
+      "status": "running", "attention": "none", "permissionCount": 0, "createdAt": 1, "updatedAt": 10,
+      "turnStartedAt": 5, "parentId": nil, "origin": "user", "description": nil, "missing": false,
+      "branch": nil, "pr": nil, "model": nil, "pinnedAt": nil, "archivedAt": nil,
+    ]).decode()
+    let closedView: SessionView = try JSONValue.object([
+      "id": "a", "agentId": "codex", "projectPath": "/tmp/project", "status": "closed", "title": "A",
+      "config": [], "commands": [], "createdAt": 1, "updatedAt": 15, "origin": "user",
+      "queue": [], "queuePaused": false,
+    ]).decode()
+
+    var cache = listed([staleRunning])
+    #expect(cache.summaries["a"]?.working == true)
+    let reconciled = cache.reconcileSummary(from: closedView)
+    #expect(reconciled == true)
+    #expect(cache.summaries["a"]?.status == .closed)
+    #expect(cache.summaries["a"]?.working == false)
+    #expect(cache.summaries["a"]?.turnStartedAt == nil)
+  }
 }

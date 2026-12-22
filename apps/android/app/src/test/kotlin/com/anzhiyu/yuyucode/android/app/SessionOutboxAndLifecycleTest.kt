@@ -22,6 +22,7 @@ import org.junit.jupiter.api.io.TempDir
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import com.anzhiyu.yuyucode.kit.core.long
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
@@ -357,6 +358,7 @@ class SessionOutboxAndLifecycleTest {
                     }
                 }
             }
+            .handle("sessions.show") { JsonNull }
             .handle("projects.list") { buildJsonArray {} }
             .handle("projects.noProject") { JsonNull }
             .handle("agents.list") { buildJsonArray {} }
@@ -636,6 +638,110 @@ class SessionOutboxAndLifecycleTest {
             firstSwitchGate.complete(Unit)
             assertTrue(session.state.value.pendingConfigPicks.isEmpty())
             assertFalse(session.state.value.hasOptimisticProvider)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `foreground recovery refreshes missed session transition after out-of-order revision gap`() = runBlocking {
+        val seenSince = mutableListOf<Long?>()
+        val channel = FixtureChannel(features = setOf("session-list-delta"))
+            .handle("sessions.list") { params ->
+                val since = params.long("since")
+                seenSince.add(since)
+                if (seenSince.size == 1) {
+                    buildJsonObject {
+                        put("full", true)
+                        put("revision", 10)
+                        put(
+                            "changed",
+                            buildJsonArray {
+                                add(
+                                    buildJsonObject {
+                                        put("id", "s-ended")
+                                        put("agentId", "claude-code")
+                                        put("projectPath", "/work/demo")
+                                        put("title", "Ended Session")
+                                        put("status", "running")
+                                        put("attention", "none")
+                                        put("createdAt", 1_000.0)
+                                        put("updatedAt", 1_000.0)
+                                    },
+                                )
+                            },
+                        )
+                        put("removed", buildJsonArray {})
+                    }
+                } else {
+                    buildJsonObject {
+                        put("full", false)
+                        put("revision", 12)
+                        put(
+                            "changed",
+                            buildJsonArray {
+                                add(
+                                    buildJsonObject {
+                                        put("id", "s-ended")
+                                        put("agentId", "claude-code")
+                                        put("projectPath", "/work/demo")
+                                        put("title", "Ended Session")
+                                        put("status", "closed")
+                                        put("attention", "none")
+                                        put("createdAt", 1_000.0)
+                                        put("updatedAt", 2_000.0)
+                                    },
+                                )
+                            },
+                        )
+                        put("removed", buildJsonArray {})
+                    }
+                }
+            }
+            .handle("sessions.show") { JsonNull }
+            .handle("projects.list") { buildJsonArray {} }
+            .handle("projects.noProject") { JsonNull }
+            .handle("agents.list") { buildJsonArray {} }
+            .handle("agents.options") { buildJsonArray {} }
+            .handle("tasks.list") { buildJsonArray {} }
+            .handle("bots.list") { buildJsonArray {} }
+            .handle("providers.list") { buildJsonArray {} }
+            .handle("agentProviders.listAll") { buildJsonObject {} }
+
+        val host = sampleHost(channel)
+        try {
+            assertEquals(10L, host.sessionsRevision)
+            assertEquals(1, host.state.value.runningCount)
+
+            // Simulate a missed rev 11 (s-ended -> closed) while a higher rev 12 for another session arrives.
+            channel.emitEvent(
+                "session.summary",
+                buildJsonObject {
+                    put("rev", 12)
+                    put(
+                        "summary",
+                        buildJsonObject {
+                            put("id", "s-other")
+                            put("agentId", "claude-code")
+                            put("projectPath", "/work/demo")
+                            put("title", "Other")
+                            put("status", "ready")
+                            put("attention", "none")
+                            put("createdAt", 1_000.0)
+                            put("updatedAt", 3_000.0)
+                        },
+                    )
+                },
+            )
+            // Revision cursor must stay at 10 so rev 11 is not permanently skipped.
+            assertEquals(10L, host.sessionsRevision)
+
+            // Returning to foreground must refresh because a revision gap was observed.
+            host.onEnterForeground()
+            assertEquals(listOf(0L, 10L), seenSince)
+            assertEquals(12L, host.sessionsRevision)
+            assertEquals(SessionStatus.CLOSED, host.state.value.session("s-ended")?.status)
+            assertEquals(0, host.state.value.runningCount)
         } finally {
             host.stop()
         }
