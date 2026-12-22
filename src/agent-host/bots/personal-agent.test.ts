@@ -155,6 +155,7 @@ describe('Personal Agent configuration, Bot.routing and bots.reassign', () => {
   let sendMessageSpy: ReturnType<typeof vi.fn<BotSessionBridge['sendMessage']>>
   let stopSessionSpy: ReturnType<typeof vi.fn<NonNullable<BotSessionBridge['stopSession']>>>
   let deliverReportSpy: ReturnType<typeof vi.fn<NonNullable<BotSessionBridge['deliverReport']>>>
+  let awaitsTurnSpy: ReturnType<typeof vi.fn<NonNullable<BotSessionBridge['awaitsTurn']>>>
   let upsertReceiptJobSpy: ReturnType<typeof vi.fn<BotSessionBridge['upsertReceiptJob']>>
   let addHandoffEntrySpy: ReturnType<typeof vi.fn<BotSessionBridge['addHandoffEntry']>>
   let updateHandoffEntrySpy: ReturnType<typeof vi.fn<BotSessionBridge['updateHandoffEntry']>>
@@ -177,6 +178,7 @@ describe('Personal Agent configuration, Bot.routing and bots.reassign', () => {
     sendMessageSpy = vi.fn<BotSessionBridge['sendMessage']>(async () => {})
     stopSessionSpy = vi.fn<NonNullable<BotSessionBridge['stopSession']>>(async () => {})
     deliverReportSpy = vi.fn<NonNullable<BotSessionBridge['deliverReport']>>(async () => true)
+    awaitsTurnSpy = vi.fn<NonNullable<BotSessionBridge['awaitsTurn']>>(() => false)
     upsertReceiptJobSpy = vi.fn<BotSessionBridge['upsertReceiptJob']>()
     addHandoffEntrySpy = vi.fn<BotSessionBridge['addHandoffEntry']>(() => `handoff-entry-${seq++}`)
     updateHandoffEntrySpy = vi.fn<BotSessionBridge['updateHandoffEntry']>()
@@ -192,6 +194,7 @@ describe('Personal Agent configuration, Bot.routing and bots.reassign', () => {
       createWorkSession: vi.fn(async () => ({ sessionId: `work-${seq++}`, branch: null })),
       sendMessage: sendMessageSpy,
       deliverReport: deliverReportSpy,
+      awaitsTurn: awaitsTurnSpy,
       readLatestReply: vi.fn(async () => 'done'),
       stopSession: stopSessionSpy,
       archiveSession: vi.fn(async () => {}),
@@ -1235,6 +1238,89 @@ describe('Personal Agent configuration, Bot.routing and bots.reassign', () => {
       botId: personal.id,
       botName: 'My Assistant',
     })
+  })
+
+  it('names a finished job in the notice of the turn that reports it, not of the turn still running', async () => {
+    const personal = await manager.create({
+      name: 'My Assistant',
+      handle: 'me',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: projectDir, level: 'full' }],
+    })
+    const helper = await manager.create({
+      name: 'Quotes',
+      handle: 'quotes',
+      agentId: 'claude-code',
+    })
+    const main = await manager.sendMain({ botId: personal.id, text: 'Quote January for East' })
+    const finish = async (sessionId: string, artifactId: string): Promise<void> => {
+      await manager.recordWorkArtifact(sessionId, {
+        artifactId,
+        action: 'create',
+        version: 1,
+        title: artifactId,
+      })
+      await manager.onLocalSessionUpdate({
+        sessionId,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurnEndedAt: Date.now(),
+      })
+    }
+    const nothing = { botId: personal.id, botName: 'My Assistant' }
+
+    // The user has written again, so what comes back waits in line behind the turn that answers.
+    awaitsTurnSpy.mockReturnValue(true)
+    const handed = await manager.handoff({
+      botId: helper.id,
+      sessionId: main.sessionId,
+      title: 'January quote',
+      text: 'Write the January quote.',
+    })
+    const job = (await manager.list()).requests.find((r) => r.id === handed.requestId)!
+    await finish(job.sessionId!, 'art_quote')
+    await vi.waitFor(() => expect(deliverReportSpy).toHaveBeenCalledOnce())
+    const own = await manager.dispatch({
+      botId: personal.id,
+      targetHostId: null,
+      projectPath: projectDir,
+      title: 'Weekly report',
+      prompt: 'Write the weekly report.',
+      source: { kind: 'main', sessionId: main.sessionId },
+    })
+    const sent = sendMessageSpy.mock.calls.length
+    await finish(own.sessionId!, 'art_weekly')
+    await vi.waitFor(() => expect(sendMessageSpy.mock.calls.length).toBeGreaterThan(sent))
+    await manager.recordWorkArtifact(main.sessionId, {
+      artifactId: 'art_answer',
+      action: 'create',
+      version: 1,
+      title: 'art_answer',
+    })
+
+    // The turn still running ends: its notice names only what that turn made itself.
+    expect(manager.consumeTurnEndedPushMeta(personal.id, main.sessionId)).toMatchObject({
+      deliverableCount: 1,
+      primaryDeliverable: { artifactId: 'art_answer' },
+    })
+    // A turn that fails or is muted takes nothing from the reports behind it either.
+    manager.clearPendingPushDeliveries(main.sessionId)
+
+    // The quote's report gets its turn while the weekly report's still waits.
+    const quoteText = deliverReportSpy.mock.calls[0]![1]
+    awaitsTurnSpy.mockImplementation((_, text) => text !== quoteText)
+    expect(manager.consumeTurnEndedPushMeta(personal.id, main.sessionId)).toMatchObject({
+      requestId: job.id,
+      deliverableCount: 1,
+      primaryDeliverable: { artifactId: 'art_quote' },
+    })
+    awaitsTurnSpy.mockReturnValue(false)
+    expect(manager.consumeTurnEndedPushMeta(personal.id, main.sessionId)).toMatchObject({
+      requestId: own.id,
+      deliverableCount: 1,
+      primaryDeliverable: { artifactId: 'art_weekly' },
+    })
+    expect(manager.consumeTurnEndedPushMeta(personal.id, main.sessionId)).toEqual(nothing)
   })
 
   it('refuses bots.reassign to non-whitelisted private Bots or Bots rejecting handoffs without cancelling source work', async () => {

@@ -9,6 +9,10 @@ enum JumpState: Equatable {
 
 /// The round button that returns to the latest entry once the user scrolled up.
 struct JumpButton: View {
+  /// How far it stays above what is under the thread, and the height it takes with that.
+  static let gap: CGFloat = 12
+  static let room: CGFloat = 44 + gap
+
   let state: JumpState
   let action: () -> Void
   /// Bumped to nudge the arrow or shake the !, once each time the state calls for it.
@@ -85,6 +89,9 @@ struct PressScale: ButtonStyle {
 
 /// Over the dock while the user reads further up: who waits below, and a tap back to its card.
 struct WaitingBelowChip: View {
+  /// As the round button's, from the tap area, which reaches 4 pt past the capsule.
+  static let gap = JumpButton.gap - 4
+
   let agentName: String
   let action: () -> Void
 
@@ -99,7 +106,8 @@ struct WaitingBelowChip: View {
       .padding(.horizontal, 14)
       .frame(height: 36)
       .raised(.popover, in: Capsule())
-      .contentShape(Capsule())
+      .frame(height: 44)
+      .contentShape(Rectangle())
     }
     .buttonStyle(PressScale(scale: 0.95))
     .accessibilityHint(Text("Goes to the request"))

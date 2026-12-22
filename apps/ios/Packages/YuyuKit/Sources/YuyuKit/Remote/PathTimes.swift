@@ -121,6 +121,12 @@ struct PathTimes: Sendable {
     }
   }
 
+  /// Forgets every failure, as once this device is on another network, where a path may do better.
+  mutating func clearFailures() {
+    failures = [:]
+    repeatedCooldownUntil = [:]
+  }
+
   /// The median of the path's samples in milliseconds, or nil before the first.
   func rtt(_ key: String) -> Double? {
     guard let kept = times[key], !kept.isEmpty else { return nil }

@@ -1079,6 +1079,51 @@ class HostModelRefreshConflictTest {
     }
 
     @Test
+    fun `sessions stay pending until their own list is read since the computer connected`() = runTest {
+        val channel = ControlledHostChannel()
+            .handle("sessions.list") { call, _ ->
+                check(call != 1) { "The first read of the sessions fails" }
+                YuyuJson.encodeToJsonElement(listOf(sampleSession("s-new")))
+            }
+        val host = HostModel(
+            knownHost = testKnownHost(),
+            channel = channel,
+            deviceCache = null,
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        try {
+            assertTrue(host.sessionsPending)
+            runCurrent()
+
+            // Every other list came, which says nothing about the sessions.
+            assertTrue(host.hasLiveListsSnapshot)
+            assertTrue(host.sessionsPending)
+
+            // Asking twice reads them once.
+            host.refreshIfIdle()
+            host.refreshIfIdle()
+            runCurrent()
+            assertEquals(2, channel.count("sessions.list"))
+            assertFalse(host.sessionsPending)
+            assertEquals(listOf("s-new"), host.state.value.sessions.map { it.id })
+
+            // Nothing is on its way from a computer that is off.
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Offline()))
+            assertFalse(host.sessionsPending)
+
+            // Back again, it may have sessions the list from before does not show.
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Reconnecting))
+            assertTrue(host.sessionsPending)
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
+            assertTrue(host.sessionsPending)
+            runCurrent()
+            assertFalse(host.sessionsPending)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
     fun `resumed connection continues pending conflict retry and stale refreshOnce does not clobber ProvidersChanged`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val round1TasksGate = CompletableDeferred<List<TaskSummary>>()

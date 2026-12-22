@@ -2,7 +2,7 @@
 // artifacts open in the right-side Artifact Viewer drawer, workspace files (including specialist
 // Bots' files) preview in-place in the right column, and code changes open their session/diff.
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   ArrowDown01Icon,
   Copy01Icon,
@@ -50,7 +50,7 @@ import { botHost, errorMessage, hintArtifactHost } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
-import { useArtifactsStore } from '@renderer/stores/artifacts'
+import { artifactListShown, useArtifactsStore } from '@renderer/stores/artifacts'
 import { openBotArtifactPreview, openBotSpaceFile, openBotTask } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
@@ -63,6 +63,30 @@ const ARTIFACT_TYPE_ICON: Record<BotDeliverableArtifactType, typeof File01Icon> 
   sheet: TableIcon,
   slides: PresentationLineChart01Icon,
   canvas: Layers01Icon,
+}
+
+/** The job's files that are still there by the artifact lists, which stay read while they show. */
+function useVisibleDeliverables(
+  items: readonly BotDeliverable[],
+  botHome: string | null,
+): readonly BotDeliverable[] {
+  const hasArtifacts = items.some((item) => item.kind === 'artifact')
+  useEffect(() => {
+    if (!hasArtifacts) return
+    artifactListShown(true)
+    return () => artifactListShown(false)
+  }, [hasArtifacts])
+  const list = useArtifactsStore((s) => s.list)
+  const deleted = useArtifactsStore((s) => s.deleted)
+  const hidden = useArtifactsStore((s) => s.hidden)
+  const hostsRead = useArtifactsStore((s) => s.hostsRead)
+  const behind = useArtifactsStore((s) => s.behind)
+  return useMemo(() => {
+    const state = { list, deleted, hidden, hostsRead, behind }
+    return items.filter(
+      (item) => item.kind !== 'artifact' || isDeliverableArtifactVisible(item, state, botHome),
+    )
+  }, [items, list, deleted, hidden, hostsRead, behind, botHome])
 }
 
 function ArtifactDeliverableRow({
@@ -293,21 +317,7 @@ export function PersonalDeliverablesList({
 }) {
   const { t } = useTranslation('yuyu')
   const botHome = useBotsStore((s) => s.homes[botId] ?? null) ?? botHost(botId)
-  const artifactsList = useArtifactsStore((s) => s.list)
-  const artifactsDeleted = useArtifactsStore((s) => s.deleted)
-  const artifactsHidden = useArtifactsStore((s) => s.hidden)
-  const artifactsHostsRead = useArtifactsStore((s) => s.hostsRead)
-  const visibleItems = useMemo(() => {
-    const state = {
-      list: artifactsList,
-      deleted: artifactsDeleted,
-      hidden: artifactsHidden,
-      hostsRead: artifactsHostsRead,
-    }
-    return items.filter(
-      (item) => item.kind !== 'artifact' || isDeliverableArtifactVisible(item, state, botHome),
-    )
-  }, [items, artifactsList, artifactsDeleted, artifactsHidden, artifactsHostsRead, botHome])
+  const visibleItems = useVisibleDeliverables(items, botHome)
 
   if (loading) {
     return (
@@ -400,23 +410,11 @@ export function PersonalResultFooter({
   const botHome = useBotsStore((s) => s.homes[botId] ?? null) ?? botHost(botId)
   const ownerHome = useBotsStore((s) => s.homes[ownerBotId] ?? null) ?? botHost(ownerBotId)
   const revealWorkspace = useBotsStore((s) => s.revealWorkspace)
-  const artifactsList = useArtifactsStore((s) => s.list)
-  const artifactsDeleted = useArtifactsStore((s) => s.deleted)
-  const artifactsHidden = useArtifactsStore((s) => s.hidden)
-  const artifactsHostsRead = useArtifactsStore((s) => s.hostsRead)
+  const visible = useVisibleDeliverables(deliverables, botHome)
 
-  const primaryArtifact = useMemo(() => {
-    const state = {
-      list: artifactsList,
-      deleted: artifactsDeleted,
-      hidden: artifactsHidden,
-      hostsRead: artifactsHostsRead,
-    }
-    return deliverables.find(
-      (item): item is Extract<BotDeliverable, { kind: 'artifact' }> =>
-        item.kind === 'artifact' && isDeliverableArtifactVisible(item, state, botHome),
-    )
-  }, [deliverables, artifactsList, artifactsDeleted, artifactsHidden, artifactsHostsRead, botHome])
+  const primaryArtifact = visible.find(
+    (item): item is Extract<BotDeliverable, { kind: 'artifact' }> => item.kind === 'artifact',
+  )
 
   const primaryFile = useMemo(
     () =>

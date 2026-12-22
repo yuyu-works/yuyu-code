@@ -8661,8 +8661,13 @@ describe('installs and updates by the package manager a program came from', () =
   /** OpenCode from npm or pnpm, or none yet, and what `after` says each install leaves. */
   async function openCodeFrom(options: {
     manager?: 'npm' | 'pnpm'
+    /** Another agent whose package holds its program the same way. */
+    agent?: AgentDefinition
     installed?: string
-    after(spec: string): CliVersion
+    /** What the one there answers instead of a version. */
+    broken?: CliVersion
+    /** Null for an install that fails. */
+    after(spec: string): CliVersion | null
     skipsScripts?: boolean
     /** What `pnpm config get minimumReleaseAge` prints. */
     waits?: string
@@ -8670,12 +8675,14 @@ describe('installs and updates by the package manager a program came from', () =
     released?: string
   }) {
     const manager = options.manager ?? 'npm'
+    const { id, cli, installs: ways } = options.agent ?? OPENCODE
+    const npmPackage = ways!.npm!
     const root = await realpath(await tempFolder('yuyu-npm-scripts-'))
     const pnpmDir = path.join(root, 'pnpm/global')
     const modules =
       manager === 'npm' ? path.join(root, 'lib') : path.join(pnpmDir, 'v11', PNPM_HASH)
-    const file = path.join(modules, 'node_modules/@opencode/cli/bin/opencode.exe')
-    const program = path.join(root, 'bin/opencode')
+    const file = path.join(modules, 'node_modules', npmPackage, `bin/${cli!.command}.exe`)
+    const program = path.join(root, 'bin', cli!.command)
     const pnpm = path.join(root, 'bin/pnpm')
     if (manager === 'pnpm') {
       await mkdir(path.dirname(pnpm), { recursive: true })
@@ -8691,11 +8698,12 @@ describe('installs and updates by the package manager a program came from', () =
       }
       answer = says
     }
-    if (options.installed) await put({ version: options.installed })
+    const there = options.broken ?? (options.installed ? { version: options.installed } : null)
+    if (there) await put(there)
     const installs: string[] = []
     const nodeRuntime = { command: process.execPath, env: {} }
     const agents = new AgentManager({
-      catalog: [OPENCODE],
+      catalog: [options.agent ?? OPENCODE],
       platform: 'linux',
       nodeRuntime,
       appVersion: '0.0.0-test',
@@ -8722,24 +8730,28 @@ describe('installs and updates by the package manager a program came from', () =
           throw new Error('not launched in this test')
         },
       },
-      settings: () => makeSettings({ agents: { opencode: { enabled: true } } }),
+      settings: () => makeSettings({ agents: { [id]: { enabled: true } } }),
       reportsDir: path.join(root, 'reports'),
       adaptersDir: path.join(root, 'harnesses'),
       probeCli: async (asked) => (asked === pnpm ? { version: '12.30.1' } : answer),
       fetchLatest: async () => ({ adapterVersion: '2.6.7', cliVersion: null }),
       runProgram: async ({ args }) => {
         let stdout = ''
+        let code = 0
         if (args[2] === 'ignore-scripts') stdout = `${options.skipsScripts ?? false}\n`
         else if (args[2] === 'minimumReleaseAge') stdout = `${options.waits ?? 'undefined'}\n`
         else if (args[0] === 'view') stdout = options.released ?? ''
         else if (args[0] === 'prefix') stdout = `${root}\n`
         else {
-          const spec = args.find((arg) => arg.startsWith('@opencode/cli'))!
+          const spec = args.find((arg) => arg.startsWith(npmPackage))!
           installs.push(args.slice(0, args.indexOf(spec) + 1).join(' '))
-          await put(options.after(spec))
+          const left = args[0] === 'remove' ? null : options.after(spec)
+          if (left) await put(left)
+          else if (args[0] === 'remove') await rm(program, { force: true })
+          else code = 1
         }
         const output = new TextRing(1024)
-        return { code: 0, signal: null, output, stdout, timedOut: false, aborted: false }
+        return { code, signal: null, output, stdout, timedOut: false, aborted: false }
       },
       status: () => {},
       processes: () => {},
@@ -8753,9 +8765,14 @@ describe('installs and updates by the package manager a program came from', () =
     }
     const command = (version: string) =>
       manager === 'npm'
-        ? `install -g --prefix ${root} --allow-scripts=@opencode/cli @opencode/cli@${version}`
-        : `add -g --global-dir ${pnpmDir} --allow-build=@opencode/cli @opencode/cli@${version}`
-    return { agents, installs, program, command }
+        ? `install -g --prefix ${root} --allow-scripts=${npmPackage} ${npmPackage}@${version}`
+        : `add -g --global-dir ${pnpmDir} --allow-build=${npmPackage} ${npmPackage}@${version}`
+    /** What installs it again when it does not run. */
+    const again =
+      manager === 'npm'
+        ? [command('latest')]
+        : [`remove -g --global-dir ${pnpmDir} ${npmPackage}`, command('latest')]
+    return { agents, installs, program, command, again }
   }
 
   it('puts the earlier version back when an update leaves a program that does not run', async () => {
@@ -8889,5 +8906,180 @@ describe('installs and updates by the package manager a program came from', () =
       'The update command reported no error, but the version is 2.6.6, not 2.6.7.',
     )
     expect(agents.status('opencode').updateSkipped).toBe(true)
+  })
+
+  it.each([
+    ['npm', OPENCODE],
+    ['pnpm', OPENCODE],
+    ['npm', CLAUDE_CODE],
+  ] as const)(
+    'installs a program that does not run again the way %s did (#776)',
+    async (manager, agent) => {
+      const { agents, installs, program, again } = await openCodeFrom({
+        manager,
+        agent,
+        broken: { error: NOT_RUN },
+        after: () => ({ version: '2.6.7' }),
+      })
+      expect(agents.status(agent.id)).toMatchObject({
+        state: 'not-installed',
+        cli: { method: manager, canReinstall: true },
+      })
+      expect((await agents.installOffer(agent.id)).routes).toMatchObject([
+        {
+          id: manager,
+          command: again.map((args) => `${manager} ${args}`).join('; '),
+          available: true,
+          details: { folder: path.dirname(program) },
+        },
+      ])
+      await agents.install(agent.id, manager)
+      expect(installs).toEqual(again)
+      const status = agents.status(agent.id)
+      expect(status.state).toBe('available')
+      expect(status.cli?.installed?.version).toBe('2.6.7')
+      expect(status.cli?.canReinstall).toBeUndefined()
+    },
+  )
+
+  it('says why a program installed again still does not run, and offers it still (#776)', async () => {
+    const { agents } = await openCodeFrom({
+      broken: { error: NOT_RUN },
+      after: () => ({ error: NOT_RUN }),
+    })
+    await expect(agents.install('opencode', 'npm')).rejects.toThrow(
+      `but it does not work: ${NOT_RUN}`,
+    )
+    expect(agents.status('opencode').cli?.canReinstall).toBe(true)
+  })
+
+  it('tries again the same way when the program was removed but not installed (#776)', async () => {
+    let online = false
+    const { agents, installs, again } = await openCodeFrom({
+      manager: 'pnpm',
+      broken: { error: NOT_RUN },
+      after: () => (online ? { version: '2.6.7' } : null),
+    })
+    await expect(agents.install('opencode', 'pnpm')).rejects.toThrow('pnpm')
+    expect(agents.status('opencode').cli?.installed).toBeNull()
+    online = true
+    await agents.install('opencode', 'pnpm')
+    expect(installs).toEqual([...again, ...again])
+    expect(agents.status('opencode').state).toBe('available')
+  })
+
+  it('offers no such install for a program that did not answer in time (#776)', async () => {
+    const { agents } = await openCodeFrom({
+      broken: { error: 'opencode did not finish within 10 s.', inconclusive: true },
+      after: () => null,
+    })
+    const { state, cli } = agents.status('opencode')
+    expect(state).toBe('not-installed')
+    expect(cli?.canReinstall).toBeUndefined()
+  })
+})
+
+describe('the package manager that put a program on Windows (#775)', () => {
+  const LOCAL = 'C:\\Users\\alice\\AppData\\Local'
+  const YARN = `${LOCAL}\\Yarn\\Data\\global\\node_modules\\.bin\\opencode.cmd`
+  const PNPM = `${LOCAL}\\pnpm\\global\\v11\\4338a4e7d98e831766bcf8d513efac415f3d82d16dfed3588477056ca57fbe58`
+  const DOUBAO_FILE = 'node_modules\\@bytedance\\doubao-cli\\scripts\\run.cjs'
+
+  // The launchers are what bun 1.3.14, Yarn 1.22.22 and pnpm 12.30.1 write.
+  it.each<{
+    manager: string
+    agent: AgentDefinition
+    launcher: string
+    /** What the launcher starts, and where that really is, when detection looked through it. */
+    starts?: { file: string; real: string }
+    files: Record<string, string | Buffer>
+  }>([
+    {
+      manager: 'bun',
+      agent: OPENCODE,
+      launcher: 'C:\\Users\\alice\\.bun\\bin\\opencode.exe',
+      files: {
+        'C:\\Users\\alice\\.bun\\bin\\opencode.bunx': Buffer.from(
+          'install\\global\\node_modules\\@opencode\\cli\\bin\\opencode.exe"\0',
+          'utf16le',
+        ),
+      },
+    },
+    {
+      manager: 'yarn',
+      agent: OPENCODE,
+      launcher: `${LOCAL}\\npm\\bin\\opencode.cmd`,
+      files: {
+        [`${LOCAL}\\npm\\bin\\opencode.cmd`]:
+          '@"%~dp0\\..\\..\\Yarn\\Data\\global\\node_modules\\.bin\\opencode.cmd"   %*\r\n',
+        [YARN]: '@"%~dp0\\..\\@opencode\\cli\\bin\\opencode.exe"   %*\r\n',
+      },
+    },
+    {
+      manager: 'pnpm',
+      agent: buildCatalog(null, 'win32', 'x64').find((def) => def.id === 'doubao')!,
+      launcher: `${LOCAL}\\pnpm\\bin\\doubao.cmd`,
+      starts: {
+        file: `${PNPM}\\${DOUBAO_FILE}`,
+        real: `${LOCAL}\\pnpm\\store\\v11\\links\\@bytedance\\doubao-cli\\2.40.2\\108384a0\\${DOUBAO_FILE}`,
+      },
+      files: {
+        [`${LOCAL}\\pnpm\\bin\\doubao.cmd`]: `  node  "%~dp0\\..\\${PNPM.slice(PNPM.indexOf('global'))}\\${DOUBAO_FILE}" %*\r\n`,
+      },
+    },
+  ])('is known to be $manager', async ({ manager, agent, launcher, starts, files }) => {
+    const root = await tempFolder('yuyu-win-managers-')
+    const program = starts?.file ?? launcher
+    const nodeRuntime = { command: 'C:\\Program Files\\nodejs\\node.exe', env: {} }
+    const agents = new AgentManager({
+      catalog: [agent],
+      platform: 'win32',
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env: new EnvironmentService({
+        platform: 'win32',
+        nodeRuntime,
+        baseEnv: { PATH: '' },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('not launched in this test')
+        },
+      },
+      settings: () => makeSettings({ agents: { [agent.id]: { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => ({
+        ...availableBinaryDetection(program),
+        cli: { path: program, version: '1.0.0', variable: null, problem: null },
+        ...(starts ? { cliLauncher: launcher } : {}),
+      }),
+      readShim: async (file) => (files[file] ? Buffer.from(files[file]) : null),
+      windowsNvmProxy: {
+        fs: {
+          isDir: async () => false,
+          isFile: async () => false,
+          readDir: async () => [],
+          readText: async () => null,
+          realpath: async (file) => (file === starts?.file ? starts.real : file),
+        },
+        readRegistry: async () => null,
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+    onTestFinished(() => agents.stopAll())
+    await agents.list()
+    expect(agents.status(agent.id).cli?.method).toBe(manager)
   })
 })

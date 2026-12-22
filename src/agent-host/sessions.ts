@@ -158,7 +158,7 @@ import {
   type FileAccessStatus,
 } from '@shared/file-access'
 import type { FileAccessAskInfo, FileAccessSettleInfo } from './file-access/service'
-import { CONTEXT_REFRESH_MS, type ContextEstimates } from '@shared/context'
+import { CONTEXT_REFRESH_MS, type ContextEstimates, type ContextReport } from '@shared/context'
 import {
   hasAgentOutput,
   isEditablePrompt,
@@ -30875,7 +30875,7 @@ export class SessionManager {
         if (live && this.contextCurrent(live)) {
           live.contextFailures++
           const previous = live.thread.session.context
-          this.update(live, {
+          this.showRead(live, {
             context: {
               key: previous?.key ?? '',
               breakdown: previous?.breakdown ?? null,
@@ -30914,7 +30914,13 @@ export class SessionManager {
     if (status === 'starting') throw busyError(status)
     const revision = live?.contextRevision
     const usageVersionAtStart = live?.usageVersion
-    if (live && this.contextCurrent(live)) {
+    // A running session is read every second or two, so what its viewers have stands until an
+    // answer differs from it. Any other read may take a while, and says that it has begun.
+    if (
+      live &&
+      this.contextCurrent(live) &&
+      !(this.contextActive(live) && live.connection?.readContext)
+    ) {
       const previous = live.thread.session.context
       this.update(live, {
         context: {
@@ -30981,11 +30987,11 @@ export class SessionManager {
         )
       }
     }
-    if (breakdown) {
+    if (breakdown && breakdown.size > 0) {
       this.applyContextUsage(live, breakdown, revision, usageVersionAtStart)
     } else if (live && this.contextCurrent(live)) {
       const previous = live.thread.session.context
-      this.update(live, {
+      this.showRead(live, {
         context: {
           key: previous?.key ?? '',
           breakdown: previous?.breakdown ?? null,
@@ -30995,6 +31001,16 @@ export class SessionManager {
       })
     }
     return breakdown
+  }
+
+  /**
+   * Sends the session's viewers what a read of its context found. A report is several kilobytes,
+   * so one that differs from theirs only in when it was read is left out.
+   */
+  private showRead(live: Live, changes: Partial<SessionView>): void {
+    const { context, ...rest } = changes
+    if (!sameContextReport(live.thread.session.context, context)) this.update(live, changes)
+    else if (Object.keys(rest).length > 0) this.update(live, rest)
   }
 
   private assertRegistered(sessionId: string): void {
@@ -31065,7 +31081,7 @@ export class SessionManager {
         ...(usage?.cache ? { cache: usage.cache } : {}),
       }
     }
-    this.update(live, changes)
+    this.showRead(live, changes)
     if (harnessOf(live.record.agentId) === 'antigravity' && live.proactiveCompact === null) {
       observeAgyAutoCompactUsage(live.agyAutoCompact, breakdown)
       if (live.agyAutoCompact.eligibleTurn !== null) {
@@ -49069,6 +49085,14 @@ export class SessionManager {
     return [...(this.records.get(sessionId)?.pendingInterSession ?? [])]
   }
 
+  /** Whether `text` sent to a session still waits for a later turn, so its agent has not read it. */
+  awaitsTurn(sessionId: string, text: string): boolean {
+    const queue = this.live.get(sessionId)?.thread.session.queue ?? []
+    return [...this.pendingInterSessionOf(sessionId), ...queue].some(({ content }) =>
+      content.some((item) => item.type === 'text' && item.text === text),
+    )
+  }
+
   /** Projects queued inter-session items into read-only task previews for SessionView. */
   private pendingInterSessionTasksFor(
     items: readonly QueuedPrompt[] | undefined,
@@ -56183,6 +56207,13 @@ function sameContextBreakdown(a: ContextBreakdown, b: ContextBreakdown): boolean
       category.name === b.categories[index]?.name &&
       category.tokens === b.categories[index]?.tokens,
   )
+}
+
+/** Whether two reports look the same to a viewer, whenever each was read. */
+function sameContextReport(a: ContextReport | undefined, b: ContextReport | undefined): boolean {
+  const untimed = (report: ContextReport | undefined): unknown =>
+    report && { ...report, breakdown: report.breakdown && { ...report.breakdown, observedAt: 0 } }
+  return isDeepStrictEqual(untimed(a), untimed(b))
 }
 
 const preparedImageRefCache = new WeakMap<object, { data: string; hash: string }>()

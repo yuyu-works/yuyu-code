@@ -3,10 +3,10 @@ import { create, type StoreApi, type UseBoundStore } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import type {
   AgentDetails,
-  AgentInstallMethod,
   AgentStatus,
   AgentTask,
   EnvironmentInfo,
+  ProgramMethod,
 } from '@shared/agent-host'
 import { CODEX_DEVICE_CODE, CODEX_DEVICE_PAGE, isCodexLoginLink } from '@shared/codex-login'
 import { filterValidAgentStatuses, hasValidAgentId } from '@shared/agents'
@@ -89,7 +89,7 @@ export interface AgentsStore extends HostAgents {
   update(agentId: AgentId): Promise<void>
   /** Updates the user's own program the way it was installed. */
   updateCli(agentId: AgentId): Promise<void>
-  install(agentId: AgentId, method?: AgentInstallMethod['id']): Promise<void>
+  install(agentId: AgentId, method?: ProgramMethod): Promise<void>
   /** Stops a running install or update, or dismisses one that failed. */
   cancelTask(agentId: AgentId): Promise<void>
 }

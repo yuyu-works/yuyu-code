@@ -100,7 +100,7 @@ function InstallDialog({
   onOpenChange: (open: boolean) => void
 }) {
   const { useAgentsStore, useSettingsStore } = useHostScope()
-  const { t } = useTranslation(['settings', 'common'])
+  const { t } = useTranslation(['settings', 'common', 'yuyu'])
   const status = useAgentsStore((s) => s.byId[harness])
   const { offer, error: offerError } = useOffer(harness, open)
   const [picked, setPicked] = useState<InstallRoute['id'] | null>(null)
@@ -109,7 +109,10 @@ function InstallDialog({
   const routes = offer?.routes ?? []
   const route = routes.find((r) => r.id === picked) ?? routes.find(installable) ?? routes[0] ?? null
   const ready = !!route && installable(route)
-  const body = introText(t, status, offer)
+  // yuyu: The program is there and does not run, so its own way is the only one offered.
+  const again = !!status.cli?.canReinstall
+  const name = status.harnessName
+  const body = again ? t('yuyu:harnesses.reinstall.body', { name }) : introText(t, status, offer)
   // A missing program or Node.js sends the user to its page; otherwise the vendor's own guide.
   const guide = status.installUrl ?? offer?.guide ?? null
   const detail = statusDetail(status)
@@ -117,7 +120,9 @@ function InstallDialog({
     <Dialog protected surface="install" open={open} onOpenChange={onOpenChange}>
       {/* The body scrolls between the title and the actions in a short window. */}
       <SettingsDialogContent className="flex flex-col overflow-y-hidden sm:max-w-125">
-        <SettingsDialogHeader title={t('harnesses.install.title', { name: status.harnessName })}>
+        <SettingsDialogHeader
+          title={t(again ? 'yuyu:harnesses.reinstall.title' : 'harnesses.install.title', { name })}
+        >
           {body}
         </SettingsDialogHeader>
         <SettingsDialogBody className="min-h-0 overflow-y-auto">
@@ -171,7 +176,7 @@ function InstallDialog({
           )}
           {route && <Facts route={route} />}
           {route?.command && <CommandField route={route} />}
-          {route && route.id !== 'copy' && status.installNotice && (
+          {route && route.id !== 'copy' && !again && status.installNotice && (
             <p className="kettu-sd__text" data-selectable="">
               {status.installNotice}
             </p>
@@ -204,7 +209,7 @@ function InstallDialog({
                 onOpenChange(false)
               }}
             >
-              {t('agents.install.button')}
+              {t(again ? 'agents.reinstall' : 'agents.install.button')}
             </SetButton>
           ) : (
             (offer || offerError) &&

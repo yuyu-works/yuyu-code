@@ -110,8 +110,8 @@ Platform `1` remains the default for packages with only the original fields. To 
 platform `2`, use [the trial types](../packages/plugin-api/v2.d.ts) and keep the script's
 `format` and `api` at `1`. The capability `yuyu.manifest@1` covers negotiation, review
 and permission requests, and `yuyu.pages@1` covers declarative pages. Desktop hosts also
-offer `yuyu.profiles@1` for local settings and `yuyu.jobs@1` for managed jobs. No release
-includes this trial yet.
+offer `yuyu.profiles@1` for local settings and `yuyu.jobs@1` for managed jobs. The manifest
+arrived in 0.2.5, profiles in 0.2.6, and pages and jobs in 0.2.7.
 
 This example targets a development host with no release version. The deliberately high `app`
 minimum keeps version-aware released hosts from installing it. Before publishing, set the
@@ -645,6 +645,8 @@ node plugin.cjs pack my-studio
 The `development.reload` policy requires review and reinstallation when a local folder adds a
 script, requests more access or changes a privileged server or native component. The watcher
 accepts only unchanged declarations and uses disposable storage, fake services and QuickJS.
+The kit plays the desktop app: pages, services and paid jobs run against fixtures, and no request
+leaves the computer.
 Review changes with `check --against` and restart the watcher. Optional grants expire with each
 script instance. See the [kit guide](../packages/plugin-api/kit.md) for the replay format and
 the limits of this trial. Packing creates a local bundle and inventory and never publishes it.
