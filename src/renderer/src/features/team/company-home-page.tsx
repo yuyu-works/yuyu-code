@@ -12,11 +12,12 @@ import {
   UserGroupIcon,
   WifiOff01Icon,
 } from '@hugeicons/core-free-icons'
-import { useTeamText, useTeamWorkspaceText } from './team-i18n'
+import { useTeamText, useTeamWorkspaceText, type TeamTextKey } from './team-i18n'
 import {
   OFFICIAL_INSTANCE_ID,
   markPageFingerprint,
   normalizeFingerprintInput,
+  type InstanceSignInFailure,
   type ServerProbeResult,
 } from '@shared/instances'
 import type { TeamSummary } from '@shared/teams'
@@ -58,9 +59,23 @@ import {
   TeamMono,
   TeamPageLayout,
 } from './team-parts'
-import { teamStatusText } from './team-status-format'
+import { companySignInProblem } from './server-sign-in'
+import { SignInEndsSoon } from './team-connection'
+import { isKeptSignIn, teamStatusText } from './team-status-format'
 import { openServer, openTeam } from './team-landing'
 import { teamSwitcherStatusKind } from './team-ui-model'
+
+/** Sign-ins a server ended, turned down or cannot confirm: the bar's note and what helps first. */
+const ACCESS_PAGES: Partial<
+  Record<InstanceSignInFailure, { note: TeamTextKey; first: 'leave' | 'sign-in' | 'wait' }>
+> = {
+  'not-provisioned': { note: 'teamInstances.switcher.noteSignedOut', first: 'sign-in' },
+  'no-access': { note: 'teamInstances.switcher.noteNoAccess', first: 'leave' },
+  'signed-out-for-safety': { note: 'teamInstances.switcher.noteExpired', first: 'sign-in' },
+  'signed-out-elsewhere': { note: 'teamInstances.switcher.noteExpired', first: 'sign-in' },
+  'signed-out-by-admin': { note: 'teamInstances.switcher.noteExpired', first: 'sign-in' },
+  'sign-in-unconfirmed': { note: 'teamInstances.switcher.noteUnconfirmed', first: 'wait' },
+}
 
 /** The teams of a server, each with a way in. What was saved of them opens without the server too. */
 function TeamRows({ teams, saved = false }: { teams: readonly TeamSummary[]; saved?: boolean }) {
@@ -134,14 +149,16 @@ export default function CompanyHomePage() {
     return () => window.clearTimeout(timer)
   }, [isLoading])
 
+  // A sign-in the app keeps going has its own pauses between tries.
+  const kept = isKeptSignIn(session)
   // Auto-retry periodically when unreachable (Section 6: "会自己隔一会儿再试").
   useEffect(() => {
-    if (!instance || session?.failure !== 'network' || offline) return
+    if (!instance || kept || session?.failure !== 'network' || offline) return
     const timer = window.setInterval(() => {
       void checkInstanceSession(instance.id)
     }, 30_000)
     return () => window.clearInterval(timer)
-  }, [instance, offline, session?.failure])
+  }, [instance, kept, offline, session?.failure])
 
   // Refresh probe metadata automatically when certificate changed so "Trust new certificate" has a live probe.
   const isCertChanged = Boolean(
@@ -221,7 +238,7 @@ export default function CompanyHomePage() {
       }
       applyInstancesSnapshot(result.snapshot)
       setExpectedFp('')
-      void signInInstance(instance.id)
+      if (!kept) void signInInstance(instance.id)
     } catch {
       setCertError(t('teamInstances.common.notSaved'))
     } finally {
@@ -518,7 +535,69 @@ export default function CompanyHomePage() {
     )
   }
 
-  // 8. Unreachable (explicitly states "won't switch to public internet")
+  // 8. The server ended the sign-in, turned it down, or cannot confirm it for now
+  const access = session?.failure ? ACCESS_PAGES[session.failure] : undefined
+  const problem = companySignInProblem(t, instance, session, snapshot?.clientVersion ?? '')
+  if (session && access && problem) {
+    const leave = canBackToPersonal && access.first !== 'sign-in'
+    return (
+      <TeamPageLayout
+        glyph={Building03Icon}
+        title={instance.name}
+        state={<span>{t(access.note)}</span>}
+        tone={access.first === 'leave' ? 'fail' : 'warn'}
+        fadeKey={`${instance.id}-${session.failure}-${switchEpoch}`}
+      >
+        <TeamCard>
+          <div className="yy-team-status-hero">
+            <div
+              className="yy-team-status-hero__head"
+              data-tone={access.first === 'leave' ? 'bad' : 'warn'}
+            >
+              <TeamIcon icon={access.first === 'sign-in' ? Login01Icon : Alert02Icon} size={18} />
+              <h1>{problem.title}</h1>
+            </div>
+            <p className="yy-team-status-hero__body">{problem.body}</p>
+            <div className="yy-team-buttons">
+              {access.first === 'wait' && (
+                <Button
+                  size="md"
+                  icon={<TeamIcon icon={RefreshIcon} size={14} />}
+                  onClick={() => void checkInstanceSession(instance.id)}
+                >
+                  {t('teamInstances.common.retry')}
+                </Button>
+              )}
+              {access.first === 'leave' && leave && (
+                <Button size="md" onClick={() => void backToMyComputer()}>
+                  {t('teamInstances.common.backToMyComputer')}
+                </Button>
+              )}
+              <Button
+                size="md"
+                variant={access.first === 'wait' || leave ? 'secondary' : 'primary'}
+                onClick={() => void signInInstance(instance.id)}
+              >
+                {session.failure === 'not-provisioned'
+                  ? t('teamInstances.common.retry')
+                  : access.first === 'sign-in'
+                    ? t('teamInstances.common.signIn')
+                    : t('teamInstances.common.signInAgain')}
+              </Button>
+              {access.first === 'wait' && leave && (
+                <Button size="md" variant="secondary" onClick={() => void backToMyComputer()}>
+                  {t('teamInstances.common.backToMyComputer')}
+                </Button>
+              )}
+            </div>
+          </div>
+        </TeamCard>
+        {access.first !== 'leave' && savedTeams}
+      </TeamPageLayout>
+    )
+  }
+
+  // 9. Unreachable (explicitly states "won't switch to public internet")
   if (session?.failure === 'network') {
     return (
       <TeamPageLayout
@@ -565,7 +644,7 @@ export default function CompanyHomePage() {
     )
   }
 
-  // 9. Browser sign-in in flight or failed to open browser (Section 4)
+  // 10. Browser sign-in in flight or failed to open browser (Section 4)
   if (session?.state === 'signing-in' || session?.failure === 'local') {
     return (
       <TeamPageLayout
@@ -593,7 +672,7 @@ export default function CompanyHomePage() {
     )
   }
 
-  // 10. Sign-in timed out or server error
+  // 11. Sign-in timed out or server error
   if (session?.failure === 'timeout' || session?.failure === 'service') {
     return (
       <TeamPageLayout
@@ -619,7 +698,12 @@ export default function CompanyHomePage() {
                 : t('teamInstances.home.serverErrorBody')}
             </p>
             <div className="yy-team-buttons">
-              <Button size="md" onClick={() => void signInInstance(instance.id)}>
+              <Button
+                size="md"
+                onClick={() =>
+                  void (kept ? checkInstanceSession(instance.id) : signInInstance(instance.id))
+                }
+              >
                 {t('teamInstances.common.retry')}
               </Button>
             </div>
@@ -630,7 +714,7 @@ export default function CompanyHomePage() {
     )
   }
 
-  // 11. Sign-in expired (never auto-pops browser; user clicks Sign in)
+  // 12. Sign-in expired (never auto-pops browser; user clicks Sign in)
   if (session?.state === 'expired') {
     return (
       <TeamPageLayout
@@ -665,7 +749,7 @@ export default function CompanyHomePage() {
     )
   }
 
-  // 12. Signed out
+  // 13. Signed out
   if (!session || session.state === 'signed-out') {
     return (
       <TeamPageLayout
@@ -699,7 +783,7 @@ export default function CompanyHomePage() {
     )
   }
 
-  // 13. Signed in — company server home with joined teams list & create/join actions
+  // 14. Signed in — company server home with joined teams list & create/join actions
   return (
     <TeamPageLayout
       glyph={Building03Icon}
@@ -796,6 +880,7 @@ export default function CompanyHomePage() {
           </div>
         </TeamCard>
       )}
+      <SignInEndsSoon className="mt-4 px-5" instanceId={instance.id} server={instance.name} />
     </TeamPageLayout>
   )
 }

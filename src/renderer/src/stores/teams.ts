@@ -4,6 +4,7 @@ import { useEffect, useMemo } from 'react'
 import { create } from 'zustand'
 import type { TeamDetailSnapshot, TeamsSnapshot, TeamSummary } from '@shared/teams'
 import { isPageHidden } from '@renderer/lib/page-visibility'
+import { retryInstanceAccess } from './instances'
 
 const EMPTY_TEAMS: TeamSummary[] = []
 
@@ -89,6 +90,7 @@ export async function syncSingleTeam(instanceId: string, teamId: string): Promis
   if (!api) return false
   useTeamsStore.setState({ syncing: true, error: null })
   try {
+    await retryInstanceAccess(instanceId)
     const res = await api.syncTeam(instanceId, teamId)
     if (!res.ok) {
       useTeamsStore.setState({ error: res.message ?? res.code })

@@ -63,6 +63,11 @@ export function applyInstancesSnapshot(snapshot: InstancesSnapshot): void {
   }))
 }
 
+/** Whether a sign-in the app keeps going has no access for now, whatever its page says. */
+function isWaiting(session: InstanceAccountSession | undefined): boolean {
+  return session?.sessionEndsAt != null && session.failure !== null
+}
+
 /** Loads initial instances snapshot and subscribes to main/web updates. */
 export async function initInstances(): Promise<void> {
   const api = window.kettu?.instances
@@ -75,16 +80,16 @@ export async function initInstances(): Promise<void> {
     api.onChanged((snapshot) => {
       applyInstancesSnapshot(snapshot)
     })
-    const recheckActive = () => {
+    const recheck = () => {
       const snap = useInstancesStore.getState().snapshot
-      if (!snap || snap.activeInstanceId === OFFICIAL_INSTANCE_ID) return
-      const session = snap.accounts[snap.activeInstanceId]
-      if (session?.state === 'signed-in') {
-        void checkInstanceSession(snap.activeInstanceId)
+      for (const session of Object.values(snap?.accounts ?? {})) {
+        const { instanceId } = session
+        const isActive = instanceId === snap?.activeInstanceId && session.state === 'signed-in'
+        if (isActive || isWaiting(session)) void checkInstanceSession(instanceId, { quiet: true })
       }
     }
-    window.addEventListener('focus', recheckActive)
-    window.addEventListener('online', recheckActive)
+    window.addEventListener('focus', recheck)
+    window.addEventListener('online', recheck)
   }
   try {
     const snapshot = await api.snapshot()
@@ -130,20 +135,32 @@ export async function switchActiveInstance(targetId: string): Promise<boolean> {
   }
 }
 
-export async function checkInstanceSession(instanceId: string): Promise<void> {
+/** `quiet` keeps the page as it is until there is an answer, for a check nobody asked for. */
+export async function checkInstanceSession(
+  instanceId: string,
+  { quiet = false }: { quiet?: boolean } = {},
+): Promise<void> {
   const api = window.kettu?.instances
   if (!api) return
-  useInstancesStore.setState({ checkingInstanceId: instanceId })
+  if (!quiet) useInstancesStore.setState({ checkingInstanceId: instanceId })
   try {
     const snap = await api.checkSession(instanceId)
     applyInstancesSnapshot(snap)
   } catch (error) {
     console.warn('Could not check server session', error)
   } finally {
-    useInstancesStore.setState((s) =>
-      s.checkingInstanceId === instanceId ? { checkingInstanceId: null } : s,
-    )
+    if (!quiet) {
+      useInstancesStore.setState((s) =>
+        s.checkingInstanceId === instanceId ? { checkingInstanceId: null } : s,
+      )
+    }
   }
+}
+
+/** For a user who asks again: a sign-in that waits between two tries does not make them wait too. */
+export async function retryInstanceAccess(instanceId: string): Promise<void> {
+  const session = useInstancesStore.getState().snapshot?.accounts[instanceId]
+  if (isWaiting(session)) await checkInstanceSession(instanceId, { quiet: true })
 }
 
 export async function signInInstance(instanceId: string): Promise<void> {

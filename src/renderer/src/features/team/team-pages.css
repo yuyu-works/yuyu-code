@@ -405,6 +405,15 @@
   color: var(--muted);
 }
 
+.yy-team-ends-soon {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: var(--text-small);
+  line-height: 19px;
+  color: var(--muted);
+}
+
 .yy-team-steps {
   display: grid;
   margin: 0;

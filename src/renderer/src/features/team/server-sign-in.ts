@@ -83,6 +83,36 @@ export function companySignInProblem(
         title: t('teamInstances.home.disabledTitle', { server: name }),
         body: t('teamInstances.home.disabledBody'),
       }
+    case 'not-provisioned':
+      return {
+        title: t('teamInstances.browserSignIn.notProvisionedTitle'),
+        body: t('teamInstances.browserSignIn.notProvisionedBody'),
+      }
+    case 'no-access':
+      return {
+        title: t('teamInstances.home.noAccessTitle', { server: name }),
+        body: t('teamInstances.home.noAccessBody'),
+      }
+    case 'signed-out-for-safety':
+      return {
+        title: t('teamInstances.home.signedOutForSafetyTitle', { server: name }),
+        body: t('teamInstances.home.signedOutForSafetyBody'),
+      }
+    case 'signed-out-elsewhere':
+      return {
+        title: t('teamInstances.home.signedOutElsewhereTitle', { server: name }),
+        body: t('teamInstances.home.signedOutElsewhereBody'),
+      }
+    case 'signed-out-by-admin':
+      return {
+        title: t('teamInstances.home.signedOutByAdminTitle', { server: name }),
+        body: t('teamInstances.home.signedOutByAdminBody'),
+      }
+    case 'sign-in-unconfirmed':
+      return {
+        title: t('teamInstances.home.unconfirmedTitle'),
+        body: t('teamInstances.home.unconfirmedBody', { server: name }),
+      }
     case 'network':
       return {
         title: t('teamInstances.home.unreachableTitle', { server: name }),

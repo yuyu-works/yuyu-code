@@ -708,6 +708,10 @@ function buildTeamSectionItems(options: {
           return ty('teamInstances.switcher.rowPolicyPaused')
         case 'disabled':
           return ty('teamInstances.switcher.rowDisabled')
+        case 'no-access':
+          return ty('teamInstances.switcher.rowNoAccess')
+        case 'unconfirmed':
+          return ty('teamInstances.switcher.rowUnconfirmed')
         case 'connecting':
           return ty('teamInstances.switcher.rowConnecting')
         case 'unreachable':
@@ -840,6 +844,10 @@ function companyTopNoteOf(
       return ty('teamInstances.switcher.notePolicyPaused')
     case 'disabled':
       return ty('teamInstances.switcher.noteDisabled')
+    case 'no-access':
+      return ty('teamInstances.switcher.noteNoAccess')
+    case 'unconfirmed':
+      return ty('teamInstances.switcher.noteUnconfirmed')
     case 'connecting':
       return ty('teamInstances.switcher.noteConnecting')
     case 'unreachable':
