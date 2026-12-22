@@ -1014,6 +1014,64 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
     }
   })
 
+  it.each(['before', 'after'])(
+    'signs out of a server that moved to the address of one added %s it, and out of that one',
+    async (added) => {
+      const [moving, gone] = await Promise.all([
+        createMockCompanyServer({
+          instanceId: 'cccccccc-7777-4777-8777-ffffffffffff',
+          name: 'Moving Corp',
+          accountId: 'acct-moving',
+        }),
+        createMockCompanyServer({
+          instanceId: 'dddddddd-7777-4777-8777-ffffffffffff',
+          name: 'Gone Corp',
+          accountId: 'acct-gone',
+        }),
+      ])
+      const { instanceId } = moving
+      const { instanceId: goneId, origin } = gone
+      const userDataPath = mkdtempSync(join(rootTmp, 'ud-two-'))
+      const [first, second] = added === 'before' ? [gone, moving] : [moving, gone]
+      const manager = await signedInTo(first, userDataPath)
+      const add = async (server: MockCompanyServer, activate: boolean) => {
+        const { origin, instanceId, certSha256: expectedSha256 } = server
+        await manager.probeServer(origin)
+        return manager.trustAndAddServer({ origin, instanceId, expectedSha256, activate })
+      }
+      try {
+        const saved = () => manager.snapshot().instances.map((item) => [item.id, item.origin])
+        const tokens = () => [instanceId, goneId].map((id) => manager.getAccessToken(id))
+        const both = ['yca_acct-moving_token', 'yca_acct-gone_token']
+        await add(second, false)
+        await manager.signIn(second.instanceId)
+        await vi.waitFor(() => expect(tokens()).toEqual(both), { timeout: 5_000 })
+        const servers = saved()
+
+        gone.instanceId = instanceId
+        gone.bearers = []
+        const allowSaving = blockSaving(userDataPath)
+        await expect(add(gone, true)).rejects.toThrow()
+        expect(saved()).toEqual(servers)
+        expect(tokens()).toEqual(both)
+        allowSaving()
+
+        expect(await add(gone, true)).toMatchObject({ ok: true })
+        expect(saved()).toEqual([[instanceId, origin]])
+        expect(tokens()).toEqual([null, null])
+        expect(manager.snapshot().accounts).toMatchObject({ [instanceId]: { state: 'signed-out' } })
+        expect(manager.snapshot().accounts).not.toHaveProperty(goneId)
+        await Promise.all([manager.checkSession(instanceId), manager.checkSession(goneId)])
+        expect(gone.bearers).toEqual([])
+        expect(gone.revokedTokens).toEqual([])
+        expect(moving.revokedTokens).toEqual(['yca_acct-moving_token'])
+      } finally {
+        manager.stop()
+        await Promise.all([moving.close(), gone.close()])
+      }
+    },
+  )
+
   it('learns which company recovery key a server names now, and only from that server', async () => {
     const newKey = () => {
       const { sign, kem } = generateDevice()

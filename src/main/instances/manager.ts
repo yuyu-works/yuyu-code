@@ -710,10 +710,11 @@ export class InstanceManager {
       return { ok: false, code: 'not-probed' }
     }
 
+    // The same one as in the check, whose comparison the user has seen.
     const existing =
-      this.instances.find(
-        (item) => item.id === probe.discovery.instanceId || item.origin === normalizedOrigin,
-      ) ?? null
+      this.instances.find((item) => item.origin === normalizedOrigin) ??
+      this.instances.find((item) => item.id === probe.discovery.instanceId) ??
+      null
     if (!existing && this.instances.length >= MAX_COMPANY_SERVERS) {
       return { ok: false, code: 'server-limit' }
     }
@@ -827,39 +828,40 @@ export class InstanceManager {
       lastVerifiedAt: now,
     }
 
-    const index = this.instances.findIndex(
+    // Two when one saved server took the address of another.
+    const replaced = this.instances.filter(
       (item) => item.id === record.id || item.origin === record.origin,
     )
-    const replaced = index >= 0 ? this.instances[index]! : null
     const previousActiveId = this.activeInstanceId
     // Another installation or address must never get what signs in to the one before it.
-    const outgoing =
-      replaced && (replaced.id !== record.id || replaced.origin !== record.origin) ? replaced : null
-    const token = outgoing ? this.tokens.get(outgoing.id) : undefined
-    if (outgoing) this.tokens.delete(outgoing.id)
-    if (replaced) this.instances[index] = record
-    else this.instances.push(record)
+    const outgoing = replaced
+      .filter((item) => item.id !== record.id || item.origin !== record.origin)
+      .map((item) => ({ item, token: this.tokens.get(item.id) }))
+    for (const { item } of outgoing) this.tokens.delete(item.id)
+    const index = replaced[0] ? this.instances.indexOf(replaced[0]) : this.instances.length
+    this.instances = this.instances
+      .filter((item) => !replaced.includes(item))
+      .toSpliced(index, 0, record)
     if (input.activate !== false) this.activeInstanceId = record.id
     try {
       await this.persistRegistry()
     } catch (error) {
       // Not saved, so not added either. The probe stays, so that trying again can work.
-      this.instances = this.instances.flatMap((item) =>
-        item !== record ? [item] : replaced ? [replaced] : [],
-      )
+      this.instances = this.instances.flatMap((item) => (item === record ? replaced : [item]))
       if (this.activeInstanceId === record.id) this.activeInstanceId = previousActiveId
-      if (outgoing && token) this.tokens.set(outgoing.id, token)
+      for (const { item, token } of outgoing) if (token) this.tokens.set(item.id, token)
       throw error
     }
     this.probes.delete(normalizedOrigin)
 
-    if (outgoing) {
-      this.cancelSignIn(outgoing.id)
+    for (const { item, token } of outgoing) {
+      this.cancelSignIn(item.id)
       if (token?.timer) clearTimeout(token.timer)
-      this.accounts.delete(outgoing.id)
-      if (token && outgoing.origin !== record.origin) {
-        await this.revokeTokenBestEffort(outgoing, token.accessToken, 2_000)
-      }
+      this.accounts.delete(item.id)
+    }
+    for (const { item, token } of outgoing) {
+      if (!token || item.origin === record.origin) continue
+      await this.revokeTokenBestEffort(item, token.accessToken, 2_000)
     }
     if (!this.accounts.has(record.id)) {
       this.accounts.set(record.id, emptySession(record.id))
