@@ -529,6 +529,7 @@ export struct CloudSyncPage {
               `${index} ${issue.domain} ${issue.itemId} ${issue.title} ${issue.reason}`)
           }
           .width('100%')
+          .padding({ bottom: Math.max(24, this.bottomInset + 16) })
         }
         .width('100%')
         .layoutWeight(1)
@@ -538,7 +539,7 @@ export struct CloudSyncPage {
     }
     .width('100%')
     .height('100%')
-    .padding({ left: 20, right: 20, top: 20, bottom: Math.max(24, this.bottomInset + 16) })
+    .padding({ left: 20, right: 20, top: 20 })
     .backgroundColor(this.palette.card)
   }
 
