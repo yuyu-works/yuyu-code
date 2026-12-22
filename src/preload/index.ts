@@ -615,8 +615,6 @@ const api: YuyuApi = {
           registerProjectRepo: (input) => invoke('teams:repo-register', input),
           inspectLocalRepoFolder: (teamId, projectId, folderPath) =>
             invoke('teams:repo-inspect', teamId, projectId, folderPath),
-          scanLocalRepoCandidates: (teamId, projectId, searchRoots) =>
-            invoke('teams:repo-scan', teamId, projectId, searchRoots),
           bindLocalRepoFolder: (teamId, projectId, folderPath) =>
             invoke('teams:repo-bind', teamId, projectId, folderPath),
           unbindLocalRepoFolder: (teamId, projectId) =>

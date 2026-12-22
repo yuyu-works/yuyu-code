@@ -688,8 +688,6 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
             registerProjectRepo: (input) => teams.registerProjectRepo(input),
             inspectLocalRepoFolder: (teamId, projectId, folderPath) =>
               teams.inspectLocalRepoFolder(teamId, projectId, folderPath),
-            scanLocalRepoCandidates: (teamId, projectId, searchRoots) =>
-              teams.scanLocalRepoCandidates(teamId, projectId, searchRoots),
             bindLocalRepoFolder: (teamId, projectId, folderPath) =>
               teams.bindLocalRepoFolder(teamId, projectId, folderPath),
             unbindLocalRepoFolder: (teamId, projectId) =>

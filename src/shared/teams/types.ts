@@ -266,15 +266,6 @@ export interface LocalRepoBindingRecord {
   checkedAt: number
 }
 
-export interface LocalRepoCandidate {
-  localPath: string
-  remoteName: string | null
-  remoteUrl: string | null
-  branch: string | null
-  status: 'match' | 'fork' | 'host-disallowed' | 'needs-sync' | 'mismatch' | 'no-remote'
-  detail?: string
-}
-
 export interface TeamProjectMemberRecord {
   accountId: string
   displayName: string | null
@@ -611,11 +602,6 @@ export interface TeamsApi {
     projectId: string,
     folderPath: string,
   ): Promise<TeamActionResult<LocalRepoBindingRecord>>
-  scanLocalRepoCandidates(
-    teamId: string,
-    projectId: string,
-    searchRoots: readonly string[],
-  ): Promise<TeamActionResult<LocalRepoCandidate[]>>
   bindLocalRepoFolder(
     teamId: string,
     projectId: string,

@@ -122,7 +122,6 @@ import {
   type CreateTeamInput,
   type DecryptedResourceVersion,
   type LocalRepoBindingRecord,
-  type LocalRepoCandidate,
   type MyPendingEnrollmentView,
   type PreparedRecoveryCode,
   type ProjectRole,
@@ -169,7 +168,7 @@ import {
   type WireTeamSummary,
   type WireTransferAccept,
 } from './http'
-import { inspectLocalFolderForRepo, scanCandidateFoldersForRepo } from './repo-binding'
+import { inspectLocalFolderForRepo } from './repo-binding'
 import {
   deleteTeamLocalDirectory,
   emptyTeamSecrets,
@@ -5845,23 +5844,6 @@ export class TeamManager {
       allowedGitHosts: resolved.ctx.allowedGitHosts,
     })
     return { ok: true, data: { projectId, ...inspected } }
-  }
-
-  /** Scans parent directories read-only for local folders matching or forking the project repo. */
-  async scanLocalRepoCandidates(
-    teamId: string,
-    projectId: string,
-    searchRoots: readonly string[],
-  ): Promise<TeamActionResult<LocalRepoCandidate[]>> {
-    const resolved = await this.resolveTeamContext(teamId)
-    if (!resolved) return { ok: false, code: 'unauthorized' }
-    const detail = this.details.get(teamId)
-    const proj = detail?.projects.find((p) => p.projectId === projectId)
-    if (!proj?.repo) return { ok: false, code: 'not_found' }
-    const candidates = await scanCandidateFoldersForRepo(searchRoots, proj.repo, {
-      allowedGitHosts: resolved.ctx.allowedGitHosts,
-    })
-    return { ok: true, data: candidates }
   }
 
   /** Binds a verified local folder to a project repository (stored strictly on this computer). */

@@ -561,7 +561,6 @@ export class WebTeamManager implements Omit<TeamsApi, 'onChanged' | 'snapshot'> 
   rotateProjectRecoveryCode: TeamsApi['rotateProjectRecoveryCode'] = () => desktopOnly()
   registerProjectRepo: TeamsApi['registerProjectRepo'] = () => desktopOnly()
   inspectLocalRepoFolder: TeamsApi['inspectLocalRepoFolder'] = () => desktopOnly()
-  scanLocalRepoCandidates: TeamsApi['scanLocalRepoCandidates'] = () => desktopOnly()
   bindLocalRepoFolder: TeamsApi['bindLocalRepoFolder'] = () => desktopOnly()
   unbindLocalRepoFolder: TeamsApi['unbindLocalRepoFolder'] = () => desktopOnly()
   publishResourceVersion: TeamsApi['publishResourceVersion'] = () => desktopOnly()
