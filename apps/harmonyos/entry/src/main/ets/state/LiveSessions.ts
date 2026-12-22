@@ -42,10 +42,11 @@ import {
   buildAgentInboxLaterParams, buildAgentInboxListParams, buildAgentInboxMarkReadParams,
   botRoutineTitle, buildMoveQueuedParams,
   DEFAULT_WORKTREE_BRANCH_TEMPLATE, encodeProjectIcon, MOVE_QUEUED_METHOD, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
-  parseAgentInboxItemResult, parseAgentInboxListResult, parseExtensionChangeEntry, parseMoveQueuedResult, parsePermissionRisk, parseProjectIcon,
+  parseAgentInboxItemResult, parseAgentInboxListResult, parseExtensionChangeEntry, parseMoveQueuedResult, parseNoticeMessages, parsePermissionRisk,
+  parsePermissionRuleMeta, parseProjectIcon,
   parseSessionBrowserTabs, parseSessionComputerUseState, parseSshBuiltInTool, registerDecisionEntry, registerKettuEvent, registerSessionContinuesAt,
   registerSessionSwarm, registerStepCheckData, registerSwarmReceiptEntry, registerUnknownEntryKind,
-  sanitizeOutlineEntries, sessionSwarmOf, stepCheckKindOfTitle, unknownEntryMarker,
+  sanitizeOutlineEntries, sessionSwarmOf, shownLanguage, stepCheckKindOfTitle, unknownEntryMarker,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import {
   MAX_DISCOVERY_DEVICE_NAME_LENGTH,
@@ -409,6 +410,10 @@ export interface LiveSessionError {
   code: string;
   message: string;
   reason?: string;
+  /** What fills in the words that the reason names. */
+  params?: unknown;
+  /** Why the Marketplace refused, where the host passes that on: its `data.code`. */
+  marketCode?: string;
   serverMessage?: string;
   requestId?: number;
   method?: string;
@@ -1952,6 +1957,7 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
               preferred: option.preferred === true ? true : undefined,
               tone: kind.startsWith('reject') ? 'danger' : kind === 'allow_once' || option.preferred === true ? 'primary' : 'secondary',
               takesNote: option.note === true,
+              ruleMeta: parsePermissionRuleMeta(option.ruleMeta),
             };
           }),
           resolvedOptionId,
@@ -2050,6 +2056,7 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
       text: [noticeTitle ?? '', noticeDescription ?? ''].filter(Boolean).join('\n'),
       noticeTitle,
       noticeDescription,
+      noticeMessages: parseNoticeMessages(raw),
       noticeCause,
       noticeAfter,
       severity: raw.severity === 'warning' || raw.severity === 'error' ? raw.severity : 'info',
@@ -2384,11 +2391,15 @@ export class LiveSessions {
   }
 
   request(method: string, params: Object | null = {}): LiveSessionRequest {
+    const wire = params as WireObject | null;
     const request: LiveSessionRequest = {
       type: 'request',
       id: this.nextId++,
       method,
-      params: params === null ? null : params as WireObject,
+      // The Marketplace answers in the language it is asked for. An older host takes no params with
+      // a request that needs none.
+      params: wire !== null && method.startsWith('market.') && Object.keys(wire).length > 0
+        ? { ...wire, locale: shownLanguage() } : wire,
     };
     this.pending.set(request.id, { request, listEvents: [], removed: false, listSyncEpoch: this.sessionsSyncEpoch });
     return request;
@@ -4290,7 +4301,8 @@ export class LiveSessions {
           const error = object(raw.error);
           const data = error.data === undefined || error.data === null ? {} : object(error.data);
           return { error: { requestId: id, method: request.method, sessionId,
-            code: text(error.code) || 'internal', message: text(error.message) || 'Host request failed', reason: text(data.reason) || undefined } };
+            code: text(error.code) || 'internal', message: text(error.message) || 'Host request failed', reason: text(data.reason) || undefined,
+            params: data.params, marketCode: text(data.code) || undefined } };
         }
         if (pending.removed) return { ack: { requestId: id, method: request.method, sessionId } };
         if (readsThread(request)) resyncSessionId = sessionId;

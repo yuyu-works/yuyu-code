@@ -5,6 +5,7 @@
 import {
   diffPlanLines,
   planDiffStats,
+  wordedText,
   workflowAwaitsApproval,
   workflowEntryShownDescription,
   workflowEntryShownName,
@@ -110,6 +111,11 @@ export struct WorkflowDetailPage {
 
   private diffStats(): PlanDiffStats {
     return planDiffStats(this.diffLines());
+  }
+
+  private problemText(problem: WorkflowProblem): string {
+    const text = wordedText(problem.hostMessage, problem.message, this.lang);
+    return problem.at.length > 0 ? `${problem.at}: ${text}` : text;
   }
 
   private formatStamp(ms: number): string {
@@ -567,7 +573,7 @@ export struct WorkflowDetailPage {
               (prob: WorkflowProblem, idx: number) => {
                 Row({ space: 8 }) {
                   YuyuIcon({ icon: 'alert-circle', iconSize: 14, tint: this.palette.danger });
-                  Text(prob.at.length > 0 ? `${prob.at}: ${prob.message}` : prob.message)
+                  Text(this.problemText(prob))
                     .fontSize(12.5)
                     .fontColor(this.palette.danger)
                     .layoutWeight(1);

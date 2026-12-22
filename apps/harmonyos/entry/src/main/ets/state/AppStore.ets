@@ -31,6 +31,7 @@ import {
   selectDoneAgentInboxItems,
   selectOpenAgentInboxItems,
   selectPendingBotWorktreeDeliveries,
+  setShownLanguage,
   AccountComputer,
   AccountError,
   AccountHost,
@@ -1547,6 +1548,7 @@ export class AppStore {
       this.languagePreference = prefs.language;
     }
     this.applyPreferredSystemLanguage(this.languagePreference);
+    setShownLanguage(this.effectiveAppLanguage());
     themeStore.refreshLanguage(this.effectiveAppLanguage());
     const steps = TEXT_SCALE_STEPS.length;
     // Following the system always draws at the neutral step; the fp scale carries the size alone.
@@ -3500,6 +3502,7 @@ export class AppStore {
 
   private syncLanguageDerivedState(): void {
     const effectiveLang = this.effectiveAppLanguage();
+    setShownLanguage(effectiveLang);
     accountSession.setLanguage(effectiveLang);
     if (accountSession.state.status === 'signedIn') {
       void refreshAccount(effectiveLang);
