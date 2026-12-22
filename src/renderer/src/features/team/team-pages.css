@@ -511,6 +511,10 @@
   color: var(--muted);
 }
 
+.yy-team-remove-box > .yy-team-remove-box__keys {
+  color: var(--ink);
+}
+
 .yy-team-details {
   font-size: var(--text-small);
   color: var(--muted);

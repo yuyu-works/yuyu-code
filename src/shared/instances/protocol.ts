@@ -614,6 +614,12 @@ export function normalizeFingerprintInput(raw: string): string | null {
   return SHA256_HEX_RE.test(stripped) ? stripped : null
 }
 
+/** The 30 digits of a company recovery key's fingerprint, in whatever way they were written down. */
+export function companyFingerprintDigits(raw: string): string | null {
+  const digits = raw.replace(/\D+/g, '')
+  return digits.length === 30 ? digits : null
+}
+
 /** The line that marks copied text as coming from a page that shows the server's fingerprint. */
 const PAGE_FINGERPRINT_MARK = 'Copied from Yuyu Code, not a fingerprint from IT'
 

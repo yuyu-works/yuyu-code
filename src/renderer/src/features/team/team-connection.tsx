@@ -51,12 +51,7 @@ export function TeamConnectionNotice({
     ? null
     : official
       ? ownSignInProblem(ty, ts, ownStatus)
-      : companySignInProblem(
-          ty,
-          { id: instanceId, name: server, origin: instanceOrigin },
-          session,
-          clientVersion,
-        )
+      : companySignInProblem(ty, { name: server, origin: instanceOrigin }, session, clientVersion)
   const body = ((): string | null => {
     if (connection === 'partial') return showsSaved ? t('teamWorkspace.common.partlyRead') : null
     if (waiting) {
