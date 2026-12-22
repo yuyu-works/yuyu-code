@@ -9,7 +9,7 @@ import {
   type SessionUpdate,
 } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ANTIGRAVITY_FULL_ACCESS } from '@shared/agents'
+import { ANTIGRAVITY_FULL_ACCESS, type AgentId } from '@shared/agents'
 import { DEFAULT_BOT_LIMITS, type Bot, type BotGrantLevel } from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import {
@@ -428,7 +428,13 @@ describe("A Bot main chat's permissions in its workspace", () => {
     await outside
   })
 
-  it.each([
+  it.each<{
+    work: string
+    agentId: AgentId
+    sourceKind: 'main' | 'webhook'
+    next?: AgentId
+    answer: string
+  }>([
     { work: 'OpenCode', agentId: 'opencode', sourceKind: 'main', answer: 'waits' },
     { work: 'Claude Code', agentId: 'claude-code', sourceKind: 'webhook', answer: 'allow-once' },
     {
@@ -438,9 +444,9 @@ describe("A Bot main chat's permissions in its workspace", () => {
       next: 'opencode',
       answer: 'allow-once',
     },
-  ] as const)(
+  ])(
     'answers a command of $work work the same once a restart reopens it',
-    async ({ agentId, sourceKind, answer, ...rest }) => {
+    async ({ agentId, sourceKind, next, answer }) => {
       const answerOf = async (
         { sessions, getTarget }: ReturnType<typeof createHarness>,
         id: string,
@@ -476,10 +482,10 @@ describe("A Bot main chat's permissions in its workspace", () => {
         },
       })
       await vi.waitFor(() => expect(first.sessions.summary(sessionId).status).toBe('ready'))
-      if ('next' in rest) {
+      if (next) {
         await first.sessions.switchAgent({
           sessionId,
-          agentId: rest.next,
+          agentId: next,
           content: [{ type: 'text', text: 'Carry on' }],
         })
         await vi.waitFor(() => expect(first.sessions.summary(sessionId).status).toBe('ready'))
@@ -488,7 +494,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       first.sessions.shutdown()
       await first.sessions.flush()
 
-      const second = createHarness({ agentId: 'next' in rest ? rest.next : agentId })
+      const second = createHarness({ agentId: next ?? agentId })
       await second.sessions.load()
       await second.sessions.open(sessionId)
       expect(await answerOf(second, sessionId)).toEqual(expected)
