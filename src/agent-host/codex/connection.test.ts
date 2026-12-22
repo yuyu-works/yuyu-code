@@ -5272,6 +5272,48 @@ describe('limits and subagents', () => {
     expect(parent.effects.filter((e) => e.kind === 'subagent')).toHaveLength(4)
   })
 
+  it('does not give the model of a child whose turn came first to another unknown thread', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const parent = threadTarget()
+    connection.register('thread-1', parent.target)
+
+    // The first child's turn is reported before the notification that names its model.
+    server.notify('turn/started', { threadId: 'child-first', turn: turn('cf-1') })
+    server.notify('thread/started', {
+      thread: {
+        ...threadResponse('child-first').thread,
+        parentThreadId: 'thread-1',
+        model: 'gpt-6.3-astra',
+      },
+    })
+    // The second one ends its turn before anything says whose child it is, or on what model.
+    server.notify('turn/started', { threadId: 'child-second', turn: turn('cs-1') })
+    server.notify('thread/tokenUsage/updated', {
+      threadId: 'child-second',
+      turnId: 'cs-1',
+      tokenUsage: {
+        total: usage(5_000, 5_000, 0, 200),
+        last: usage(5_000, 5_000, 0, 200),
+        modelContextWindow: 272_000,
+      },
+    })
+    server.notify('turn/completed', { threadId: 'child-second', turn: turn('cs-1', 'completed') })
+    server.notify('thread/started', {
+      thread: { ...threadResponse('child-second').thread, parentThreadId: 'thread-1', model: null },
+    })
+
+    const ended = () =>
+      parent.effects.flatMap((e) =>
+        e.kind === 'subagent' && e.sessionId === 'child-second' && e.state?.kind === 'idle'
+          ? [e.state]
+          : [],
+      )
+    await until(() => ended().length > 0)
+    expect(ended()[0]!.tokens).not.toBeNull()
+    expect(ended()[0]).not.toHaveProperty('model')
+  })
+
   it('shows live subagent prompts and Codex-native subagent notifications while suppressing host inter-session echoes', async () => {
     const { server, connection } = await connect()
     await connection.newSession('/project')
