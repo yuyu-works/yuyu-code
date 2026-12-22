@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 import YuyuKit
 
-/// Full-page flow for adding a company server (D-29 one step per screen):
+/// Full-page flow for adding a company server (one step per screen):
 /// 1. Enter HTTPS address (or scan QR / paste IT setup text) — reads only public server info.
 /// 2. Verify leaf TLS certificate when unrecognized or changed — exact IT fingerprint match required.
 /// 3. Review company info, internet-off guarantee, and team recovery policy before saving & signing in.
@@ -44,6 +44,7 @@ struct AddCompanyServerView: View {
 
   @State private var stage: Stage
   @State private var addressInput = ""
+  @FocusState private var addressFocused: Bool
   @State private var loading = false
   @State private var loadingHost = ""
   @State private var slowConnection = false
@@ -208,6 +209,7 @@ struct AddCompanyServerView: View {
             text: $addressInput
           )
           .font(Typography.mono(15, relativeTo: .callout))
+          .focused($addressFocused)
           .keyboardType(.URL)
           .textContentType(.URL)
           .autocorrectionDisabled()
@@ -295,6 +297,7 @@ struct AddCompanyServerView: View {
       }
     }
     .formPage(Text("Add company server", tableName: "Yuyu"))
+    .scrollDismissesKeyboard(.interactively)
     .safeAreaInset(edge: .bottom, spacing: 0) {
       VStack(spacing: 8) {
         Text(
@@ -331,7 +334,7 @@ struct AddCompanyServerView: View {
     }
   }
 
-  // MARK: - Stage 3: Review Server & Settings (B1)
+  // MARK: - Stage 3: Review Server & Settings
 
   private func reviewForm(
     origin: String,
@@ -399,6 +402,8 @@ struct AddCompanyServerView: View {
             Text(verbatim: origin)
               .font(Typography.mono(13.5, relativeTo: .footnote))
               .foregroundStyle(Palette.ink)
+              .lineLimit(1)
+              .minimumScaleFactor(0.8)
             Button {
               withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
                 stage = .enterAddress
@@ -434,6 +439,8 @@ struct AddCompanyServerView: View {
               Text(verbatim: oidcHost)
                 .font(Typography.mono(12.5, relativeTo: .caption))
                 .foregroundStyle(Palette.ink3)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
             }
           }
         }
@@ -487,7 +494,7 @@ struct AddCompanyServerView: View {
         }
       }
 
-      // Card 2: Internet use (B1 Aside 1)
+      // Card 2: Internet use
       Section {
         policyMarkRow(
           icon: .globe,
@@ -503,7 +510,7 @@ struct AddCompanyServerView: View {
         }
       }
 
-      // Card 3: Who can recover team content (B1 Aside 2 — C1 recovery policy)
+      // Card 3: Who can recover team content
       Section {
         if discovery.recovery == .companyOptional {
           policyMarkRow(
@@ -606,6 +613,14 @@ struct AddCompanyServerView: View {
     .safeAreaInset(edge: .bottom, spacing: 0) {
       VStack(spacing: 8) {
         if let signInDomain = oidcHost ?? CanonicalOrigin.host(of: origin), policy.canSignIn {
+          Text(
+            "Signing in switches you to \(discovery.name). Your own computers keep running, and you can switch back any time.",
+            tableName: "Yuyu"
+          )
+          .font(Typography.scaled(12.5, relativeTo: .caption))
+          .foregroundStyle(Palette.ink3)
+          .multilineTextAlignment(.center)
+          .fixedSize(horizontal: false, vertical: true)
           Text(
             "Next, your phone asks to use \(signInDomain) to sign in. Choose Continue.",
             tableName: "Yuyu"

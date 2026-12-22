@@ -253,6 +253,7 @@ struct OnboardingChoose: View {
   let choice: OnboardingWay?
   let pick: (OnboardingWay) -> Void
   let next: () -> Void
+  var addCompanyServer: (() -> Void)? = nil
 
   var body: some View {
     OnboardingContent(
@@ -291,6 +292,13 @@ struct OnboardingChoose: View {
       .padding(.top, 12)
     } actions: {
       Button("Continue", action: next).buttonStyle(.primary(.large, fill: true)).disabled(choice == nil)
+      if let addCompanyServer {
+        Button(action: addCompanyServer) {
+          Text(LocalizedStringResource("Add company server menu", defaultValue: "Add company server…", table: "Yuyu"))
+            .font(Typography.scaled(14, .medium, relativeTo: .footnote))
+        }
+        .buttonStyle(.startText)
+      }
     }
   }
 }

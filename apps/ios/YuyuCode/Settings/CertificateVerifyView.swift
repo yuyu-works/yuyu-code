@@ -48,6 +48,7 @@ struct CertificateVerifyView: View {
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var expectedFingerprint: String
+  @FocusState private var fingerprintFocused: Bool
   @State private var showDetails = false
   @State private var showNoFingerprintHelp = false
   @State private var copiedDetails = false
@@ -219,6 +220,7 @@ struct CertificateVerifyView: View {
     }
     .formPage(pageTitle)
     .yuyuProtectedSurface()
+    .scrollDismissesKeyboard(.interactively)
     .interactiveDismissDisabled(isInteractiveTrustFlow)
     .safeAreaInset(edge: .bottom, spacing: 0) {
       dockBar
@@ -477,6 +479,7 @@ struct CertificateVerifyView: View {
           axis: .vertical
         )
         .font(Typography.mono(13.5, relativeTo: .footnote))
+        .focused($fingerprintFocused)
         .autocorrectionDisabled()
         .textInputAutocapitalization(.never)
         .lineLimit(2...4)
@@ -492,7 +495,11 @@ struct CertificateVerifyView: View {
           Button {
             if let pasted = UIPasteboard.general.string {
               let extracted = CertificateVerifier.extractSetupInput(pasted)
-              expectedFingerprint = extracted.fingerprint ?? pasted.trimmingCharacters(in: .whitespacesAndNewlines)
+              if let fp = extracted.fingerprint {
+                expectedFingerprint = CertificateVerifier.formatFingerprintPhoneLines(fp).joined(separator: "\n")
+              } else {
+                expectedFingerprint = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
+              }
             }
           } label: {
             Label {
@@ -811,7 +818,7 @@ struct CertificateVerifyView: View {
           QRScanner(scans: scanCount) { payload in
             let extracted = CertificateVerifier.extractSetupInput(payload)
             if let fp = extracted.fingerprint {
-              expectedFingerprint = fp
+              expectedFingerprint = CertificateVerifier.formatFingerprintPhoneLines(fp).joined(separator: "\n")
               scanningQR = false
             } else {
               scanCount += 1
@@ -829,7 +836,11 @@ struct CertificateVerifyView: View {
             Button {
               if let pasted = UIPasteboard.general.string {
                 let extracted = CertificateVerifier.extractSetupInput(pasted)
-                expectedFingerprint = extracted.fingerprint ?? pasted.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let fp = extracted.fingerprint {
+                  expectedFingerprint = CertificateVerifier.formatFingerprintPhoneLines(fp).joined(separator: "\n")
+                } else {
+                  expectedFingerprint = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
               }
               scanningQR = false
             } label: {

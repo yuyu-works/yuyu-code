@@ -106,10 +106,15 @@ import Testing
   @Test func parsesValidSelfHostedDiscoveryDocument() throws {
     let data = Self.discoveryJSON(
       extraFields: """
-        "policyVersion": 4,
-        "policyExpiresAt": "2028-01-01T00:00:00Z",
-        "policy": {"allowOfficialRelay": true, "allowPublicMarket": true},
-        "requiredCapabilities": ["account", "oidc"]
+        "policy": {
+          "policyVersion": 4,
+          "expiresAt": "2028-01-01T00:00:00Z",
+          "allowOfficialRelay": true,
+          "allowOfficialMarketplace": true,
+          "allowSiteIcons": true,
+          "minimumClientVersion": "1.2.0",
+          "requiredCapabilities": ["egress-internal", "cert-pinning"]
+        }
         """)
     let parsed = try InstanceDiscovery.parse(data: data, expectedOrigin: Self.origin)
     #expect(parsed.schemaVersion == 1)
@@ -118,10 +123,10 @@ import Testing
     #expect(parsed.name == "Shanque Intranet")
     #expect(parsed.egress == .internalOnly)
     #expect(parsed.recovery == .companyOptional)
-    #expect(parsed.minimumClientVersion == SemanticVersion(major: 1, minor: 0, patch: 0))
+    #expect(parsed.minimumClientVersion == SemanticVersion(major: 1, minor: 2, patch: 0))
     #expect(parsed.policyVersion == 4)
     #expect(parsed.policyExpiresAt != nil)
-    #expect(parsed.requiredCapabilities == ["account", "oidc"])
+    #expect(parsed.requiredCapabilities == ["egress-internal", "cert-pinning"])
     #expect(parsed.identityProviders.first?.start == "/api/auth/oidc/start")
   }
 
@@ -162,6 +167,14 @@ import Testing
     }
     #expect(throws: InstanceDiscoveryError.invalidVersion("1.0")) {
       try InstanceDiscovery.parse(data: Self.discoveryJSON(minVersion: "1.0"), expectedOrigin: Self.origin)
+    }
+    #expect(throws: InstanceDiscoveryError.invalidJSON) {
+      try InstanceDiscovery.parse(
+        data: Self.discoveryJSON(extraFields: #""policy": "not-an-object""#), expectedOrigin: Self.origin)
+    }
+    #expect(throws: InstanceDiscoveryError.invalidJSON) {
+      try InstanceDiscovery.parse(
+        data: Self.discoveryJSON(extraFields: #""policy": {"policyVersion": 0}"#), expectedOrigin: Self.origin)
     }
   }
 }
@@ -224,6 +237,7 @@ import Testing
     let altered = "b1d40e976c2f83a51c7a08f25db3e6c14a9072ee3f18c5d7b06a29e481fd570d"
 
     #expect(CertificateVerifier.normalizeFingerprint(spacedUpper) == hex)
+    #expect(CertificateVerifier.normalizeFingerprint("SHA256 Fingerprint=\(spacedUpper)") == hex)
     #expect(CertificateVerifier.normalizeFingerprint("abcd") == nil)
     #expect(CertificateVerifier.normalizeFingerprint(String(repeating: "z", count: 64)) == nil)
 
@@ -239,8 +253,9 @@ import Testing
     #expect(diff.last?.changed == true)
     #expect(diff.first?.changed == false)
 
-    // QR / IT setup text extraction handles URL, JSON, and multi-line text.
-    let jsonInput = #"{"origin":"https://yuyu.shanque.example","fingerprint":"\#(spacedUpper)"}"#
+    // QR / IT setup text extraction handles URL, JSON, and multi-line wrapped fingerprints.
+    let singleLineSpaced = spacedUpper.replacingOccurrences(of: "\n", with: " ")
+    let jsonInput = #"{"origin":"https://yuyu.shanque.example","fingerprint":"\#(singleLineSpaced)"}"#
     let fromJSON = CertificateVerifier.extractSetupInput(jsonInput)
     #expect(fromJSON.origin == "https://yuyu.shanque.example")
     #expect(fromJSON.fingerprint == hex)
@@ -617,17 +632,30 @@ import Testing
     let dirPerms = (try FileManager.default.attributesOfItem(atPath: root.path)[.posixPermissions] as? NSNumber)?.intValue
     #expect(dirPerms == 0o700)
 
-    // Tamper with persisted JSON so oidc.start points to an external phishing URL -> must be dropped on reload!
+    // Tamper with persisted JSON so oidc.start points to an external phishing URL -> must be dropped on reload,
+    // and active selection MUST fail closed instead of silently switching back to official!
     let rawText = try String(contentsOf: file, encoding: .utf8)
-    let tampered = rawText.replacingOccurrences(of: "/api/auth/oidc/start", with: "https://evil.example/phish")
+    let tampered = rawText
+      .replacingOccurrences(of: #"\/api\/auth\/oidc\/start"#, with: "https://evil.example/phish")
+      .replacingOccurrences(of: "/api/auth/oidc/start", with: "https://evil.example/phish")
+    #expect(tampered != rawText)
     try tampered.write(to: file, atomically: true, encoding: .utf8)
 
     let reloaded = InstanceStore(file: file, managedConfig: nil)
     #expect(reloaded.companyInstances.isEmpty)
-    #expect(reloaded.activeInstance.isOfficial)
+    #expect(reloaded.isRecoveryBlocked)
+    #expect(!reloaded.activeInstance.isOfficial)
+    #expect(reloaded.activeInstance.isPrivate)
+    let recoveryPolicy = InstancePolicy.evaluate(instance: reloaded.activeInstance, appVersion: "1.2.0")
+    #expect(!recoveryPolicy.allowsOfficialDomains)
+
+    // Only explicit user selection restores the official hosted instance.
+    let official = try reloaded.select(id: ServerInstance.officialId)
+    #expect(official.isOfficial)
+    #expect(!reloaded.isRecoveryBlocked)
   }
 
-  @Test func teamInstancesFeatureFlagDefaultsOffBeforeC3b() {
+  @Test func teamInstancesFeatureFlagDefaultsOff() {
     #expect(YuyuBrand.TEAM_INSTANCES == false)
   }
 }
@@ -740,13 +768,24 @@ import Testing
       return (Data(), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
     }
 
+    #expect(InstanceEgressGuard.isOfficialHost(YuyuBrand.host))
+    #expect(InstanceEgressGuard.isOfficialHost("yuyu-code-relay.anzhiyu.com"))
+    #expect(InstanceEgressGuard.isOfficialHost("yuyu-code-push.anzhiyu.com"))
+    #expect(InstanceEgressGuard.isOfficialHost("kettu.sh"))
+    #expect(!InstanceEgressGuard.isOfficialHost("yuyu.shanque.example"))
+
+    let officialDecision = InstanceEgressGuard.evaluateAccountRequest(
+      url: URL(string: "https://\(YuyuBrand.host)/api/v1/me")!, instance: company, policy: policy)
+    #expect(officialDecision == .blocked(.officialDomainBlocked(host: YuyuBrand.host)))
+
     let forbiddenURLs = [
-      "https://yuyucode.com/api/v1/me",
-      "https://www.yuyucode.com/api/v1/reports",
-      "https://relay.yuyucode.com/v1/ping",
+      "https://\(YuyuBrand.host)/api/v1/me",
+      "https://yuyu-code-relay.anzhiyu.com/v1/ping",
+      "https://yuyu-code-push.anzhiyu.com/v1/register",
       "https://kettu.sh/api/v1/me",
       "https://relay.kettu.sh/v1/regions",
       "https://www.google.com/s2/favicons?domain=example.com",
+      "https://gravatar.com/avatar/abc",
       "https://api.github.com/repos/yuyu-works/yuyu-code",
       "https://other.company.example/api/v1/me",
       "http://yuyu.shanque.example/api/v1/me",
@@ -758,6 +797,13 @@ import Testing
       }
     }
     #expect(contacted.withLock { $0.isEmpty })
+
+    // Policy-blocked instances fail closed on account requests as well.
+    let blockedDecision = InstanceEgressGuard.evaluateAccountRequest(
+      url: URL(string: "\(Self.companyOrigin)/api/v1/me")!,
+      instance: company,
+      policy: InstancePolicy.evaluate(instance: company, appVersion: "1.2.0", certificateChanged: true, at: Self.now))
+    #expect(!blockedDecision.isAllowed)
 
     // Same-origin HTTPS to the selected company server is allowed.
     let okURL = URL(string: "\(Self.companyOrigin)/api/v1/me")!
@@ -790,7 +836,7 @@ import Testing
     #expect(!externalAvatar.isAllowed)
   }
 
-  @Test func selfHostedOIDCSignInFlowEnforcesC1ProtocolAndMakesZeroOfficialRequests() async throws {
+  @Test func selfHostedOIDCSignInFlowEnforcesProtocolAndMakesZeroOfficialRequests() async throws {
     let company = Self.companyInstance()
     let policy = InstancePolicy.evaluate(instance: company, appVersion: "1.2.0", at: Self.now)
     let clock = Mutex<Date>(Self.now)
@@ -825,7 +871,7 @@ import Testing
       case "/api/v1/me":
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer yca_shanque_01")
         let id = meInstanceId.withLock { $0 }
-        let body = #"{"instanceId":"\#(id)","account":{"id":"emp_42","instanceAdmin":true}}"#
+        let body = #"{"instanceId":"\#(id)","account":{"id":"emp_42","instanceAdmin":true,"name":"Lin Xiao"}}"#
         return (Data(body.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
 
       case "/api/oauth/revoke":
@@ -872,9 +918,28 @@ import Testing
       return
     }
     #expect(signedIn.profile.id == "emp_42")
+    #expect(signedIn.profile.name == "Lin Xiao")
     #expect(signedIn.instanceId == Self.companyUUID)
     #expect(signedIn.isInstanceAdmin)
     #expect(!signedIn.profile.displayName.contains("invalid"))
+
+    // Verify AccountReading strips bidi/control chars and rejects email-shaped names before truncation.
+    let longEmail = String(repeating: "a", count: 105) + "@shanque.example"
+    let emailShapedJSON: JSONValue = [
+      "instanceId": .string(Self.companyUUID),
+      "account": ["id": "emp_43", "instanceAdmin": false, "name": .string(longEmail)],
+    ]
+    let emailReading = try #require(
+      AccountReading(json: emailShapedJSON, base: URL(string: Self.companyOrigin)!, expectedInstanceId: Self.companyUUID))
+    #expect(emailReading.account.profile.name == nil)
+
+    let bidiJSON: JSONValue = [
+      "instanceId": .string(Self.companyUUID),
+      "account": ["id": "emp_44", "instanceAdmin": false, "name": "\u{202E}Lin Xiao\u{0007}"],
+    ]
+    let bidiReading = try #require(
+      AccountReading(json: bidiJSON, base: URL(string: Self.companyOrigin)!, expectedInstanceId: Self.companyUUID))
+    #expect(bidiReading.account.profile.name == "Lin Xiao")
 
     // Lifetime capped at 15 minutes even though server said 1800s.
     let expiresAt = await account.accessExpiresAt
@@ -927,6 +992,19 @@ import Testing
     #expect(mismatchedResult.account == nil)
     #expect(try companyStore.read(now: Self.now) == nil)
     meInstanceId.withLock { $0 = Self.companyUUID }
+
+    // Native OIDC error callbacks verify state and map fixed error codes cleanly.
+    let notAllowedResult = await account.signIn { startURL in
+      let query = Self.parseQuery(startURL.query)
+      return URL(string: "\(AccountService.redirectURI)?state=\(query["state"] ?? "")&error=group_not_allowed")!
+    }
+    #expect(notAllowedResult == .signedOut(reason: nil, failure: .notAllowed))
+
+    let disabledResult = await account.signIn { startURL in
+      let query = Self.parseQuery(startURL.query)
+      return URL(string: "\(AccountService.redirectURI)?state=\(query["state"] ?? "")&error=account_disabled")!
+    }
+    #expect(disabledResult == .signedOut(reason: nil, failure: .disabled))
 
     // HTTP 426 upgrade required maps directly to .upgradeRequired.
     exchangeStatus.withLock { $0 = 426 }

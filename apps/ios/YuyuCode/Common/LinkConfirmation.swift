@@ -1,6 +1,7 @@
 import YuyuKit
 import Observation
 import SwiftUI
+import UIKit
 
 /// A web link tapped in a reply, asked about before it opens: the site large, the whole address
 /// under it with the site in bold. Only http and https ask; the page names where it really goes when
@@ -44,10 +45,18 @@ private struct LinkConfirmationHost: ViewModifier {
 
 private struct LinkConfirmationSheet: View {
   let url: URL
+  @Environment(AppModel.self) private var app: AppModel?
   @Environment(\.dismiss) private var dismiss
   @Environment(\.openURL) private var openURL
   @State private var height: CGFloat = 260
   @ScaledMetric(relativeTo: .title2) private var domainSize: CGFloat = 22
+
+  /// True when the active company server blocks opening public internet links in an external browser.
+  private var blockedByPrivateServer: Bool {
+    guard let app, !app.instancePolicy.allowsPublicLinks else { return false }
+    guard url.scheme == "http" || url.scheme == "https" else { return false }
+    return !CanonicalOrigin.isSameOrigin(url, as: app.activeInstance.origin)
+  }
 
   /// The site, without a leading www.
   private var site: String {
@@ -82,9 +91,15 @@ private struct LinkConfirmationSheet: View {
             .foregroundStyle(Palette.ink)
             .lineLimit(1)
             .truncationMode(.middle)
-          Text("Open this link?")
-            .font(.footnote)
-            .foregroundStyle(Palette.ink3)
+          if blockedByPrivateServer {
+            Text("This is a public link, so it wasn’t opened.", tableName: "Yuyu")
+              .font(.footnote)
+              .foregroundStyle(Palette.ink3)
+          } else {
+            Text("Open this link?")
+              .font(.footnote)
+              .foregroundStyle(Palette.ink3)
+          }
         }
       }
       Text(address)
@@ -110,11 +125,21 @@ private struct LinkConfirmationSheet: View {
       HStack(spacing: 10) {
         Button("Cancel") { dismiss() }
           .buttonStyle(.secondary(.large, fill: true))
-        Button("Open") {
-          dismiss()
-          openURL(url)
+        if blockedByPrivateServer {
+          Button {
+            UIPasteboard.general.string = url.absoluteString
+            dismiss()
+          } label: {
+            Text("Copy link", tableName: "Yuyu")
+          }
+          .buttonStyle(.primary(.large, fill: true))
+        } else {
+          Button("Open") {
+            dismiss()
+            openURL(url)
+          }
+          .buttonStyle(.primary(.large, fill: true))
         }
-        .buttonStyle(.primary(.large, fill: true))
       }
       .padding(.top, 16)
     }

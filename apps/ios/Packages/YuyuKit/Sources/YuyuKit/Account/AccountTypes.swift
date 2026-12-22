@@ -161,6 +161,8 @@ public enum SignInFailure: String, Hashable, Sendable {
   case upgradeRequired = "upgrade-required"
   /// Instance policy (expired policy, unsupported capability, or managed lock) blocks sign-in.
   case policyBlocked = "policy-blocked"
+  /// Company account is not in an allowed directory group (`group_not_allowed`).
+  case notAllowed = "not-allowed"
   /// The server's TLS certificate changed since it was last trusted.
   case certificateChanged = "certificate-changed"
   /// The server's TLS certificate failed validation or has not been trusted.
@@ -180,6 +182,8 @@ public enum SignInFailure: String, Hashable, Sendable {
         self = .upgradeRequired
       } else if error.code == "device_limit" {
         self = .deviceLimit
+      } else if error.code == "group_not_allowed" {
+        self = .notAllowed
       } else if error.code == "account_disabled" || error.reason == "account_disabled" {
         self = .disabled
       } else {
@@ -196,7 +200,7 @@ public struct AccountReading: Hashable, Sendable {
   public var account: SignedInAccount
 
   init?(json: JSONValue, base: URL, expectedInstanceId: String? = nil) {
-    // Self-hosted C1 `/api/v1/me`: `{"instanceId": "<uuid>", "account": {"id": "<uid>", "instanceAdmin": <bool>}}`
+    // Self-hosted `/api/v1/me`: `{"instanceId": "<uuid>", "account": {"id": "<uid>", "instanceAdmin": <bool>, "name"?: "<displayName>"}}`
     if let expectedInstanceId {
       guard let returnedInstanceId = json["instanceId"]?.stringValue,
         returnedInstanceId.lowercased() == expectedInstanceId.lowercased(),
@@ -204,7 +208,7 @@ public struct AccountReading: Hashable, Sendable {
         let id = account["id"]?.stringValue, !id.isEmpty,
         case .bool(let admin)? = account["instanceAdmin"]
       else { return nil }
-      let rawName = account["name"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
+      let rawName = account["name"]?.stringValue.flatMap { Self.sanitizeSelfHostedDisplayName($0) }
       self.account = SignedInAccount(
         profile: AccountProfile(id: id, email: "", name: rawName, avatarURL: nil),
         subscription: "none",
@@ -235,6 +239,24 @@ public struct AccountReading: Hashable, Sendable {
         id: id, email: email, name: name?.stringValue.flatMap { $0.isEmpty ? nil : $0 }, avatarURL: avatarURL),
       subscription: subscription, plan: Self.plan(json["plan"]), usage: Self.usage(json["usage"]),
       relayGroups: normalizedRelayGroups)
+  }
+
+  /// Strips control and bidirectional formatting characters, rejects email-shaped values before
+  /// truncating, and clamps to 100 characters.
+  private static func sanitizeSelfHostedDisplayName(_ raw: String) -> String? {
+    let cleanedScalars = raw.unicodeScalars.filter { scalar in
+      let v = scalar.value
+      if v < 0x20 || v == 0x7f || (0x80...0x9f).contains(v) { return false }
+      if (0x200e...0x200f).contains(v) || (0x202a...0x202e).contains(v) || (0x2066...0x2069).contains(v)
+        || v == 0x061c || v == 0xfeff
+      {
+        return false
+      }
+      return true
+    }
+    let trimmed = String(String.UnicodeScalarView(cleanedScalars)).trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, !trimmed.contains("@") else { return nil }
+    return trimmed.count > 100 ? String(trimmed.prefix(100)) : trimmed
   }
 
   private static func count(_ value: JSONValue?) -> Int64? {

@@ -30,6 +30,17 @@ public struct InstancePolicy: Equatable, Sendable {
     "instance-discovery-v1",
     "cert-pinning",
     "internal-egress",
+    "egress-internal",
+    "disallow-personal-space",
+    "min-client-version",
+    "disable-public-updates",
+    "disable-official-marketplace",
+    "disable-official-relay",
+    "disable-cloud-sync",
+    "disable-public-sharing",
+    "disable-external-avatars",
+    "disable-site-icons",
+    "disable-native-plugin-downloads",
   ]
 
   public var instanceId: String?
@@ -90,8 +101,15 @@ public struct InstancePolicy: Equatable, Sendable {
     }
 
     let versionCheck: ClientVersionCheck
+    let effectiveMinVersionString: String = {
+      guard let mdmMinRaw = managed?.minimumClientVersion,
+        let mdmMin = SemanticVersion(strict: mdmMinRaw)
+      else { return instance.minimumClientVersion }
+      guard let instMin = SemanticVersion(strict: instance.minimumClientVersion) else { return mdmMin.description }
+      return mdmMin > instMin ? mdmMin.description : instMin.description
+    }()
     if let current = SemanticVersion.fromBundleVersion(appVersion),
-      let minimum = SemanticVersion(strict: instance.minimumClientVersion)
+      let minimum = SemanticVersion(strict: effectiveMinVersionString)
     {
       if current < minimum {
         versionCheck = .upgradeRequired(current: current, minimum: minimum)
@@ -102,15 +120,19 @@ public struct InstancePolicy: Equatable, Sendable {
     } else {
       versionCheck = .invalidVersion
       if instance.isPrivate {
-        blocks.append(.clientUpgradeRequired(current: appVersion, minimum: instance.minimumClientVersion))
+        blocks.append(.clientUpgradeRequired(current: appVersion, minimum: effectiveMinVersionString))
       }
     }
 
+    if let managedExpiresAt = managed?.expiresAt, managedExpiresAt <= now {
+      blocks.append(.policyExpired(managedExpiresAt))
+    }
     if let expiresAt = instance.policyExpiresAt, expiresAt <= now {
       blocks.append(.policyExpired(expiresAt))
     }
 
-    let unsupported = instance.requiredCapabilities.filter { !Self.supportedCapabilities.contains($0) }.sorted()
+    let combinedCapabilities = Set(instance.requiredCapabilities + (managed?.requiredCapabilities ?? []))
+    let unsupported = combinedCapabilities.filter { !Self.supportedCapabilities.contains($0) }.sorted()
     if !unsupported.isEmpty {
       blocks.append(.unsupportedCapabilities(unsupported))
     }
@@ -214,6 +236,8 @@ public enum InstanceEgressGuard {
   public static let publicAuxiliaryHosts: Set<String> = [
     "www.google.com",
     "google.com",
+    "googleusercontent.com",
+    "gravatar.com",
     "github.com",
     "api.github.com",
     "raw.githubusercontent.com",
@@ -251,6 +275,14 @@ public enum InstanceEgressGuard {
     }
     guard let actualOrigin = CanonicalOrigin.origin(of: url, allowLoopbackHTTP: allowLoopbackHTTP) else {
       return .blocked(.insecureScheme)
+    }
+    if policy.blockingReasons.contains(where: {
+      switch $0 {
+      case .blockedByManagedPolicy, .certificateChanged, .policyExpired: true
+      default: false
+      }
+    }) {
+      return .blocked(.policyBlocked(policy.blockingReasons))
     }
     if !policy.allowsOfficialDomains {
       if isOfficialHost(host) {

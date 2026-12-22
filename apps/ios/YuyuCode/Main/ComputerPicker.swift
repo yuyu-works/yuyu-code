@@ -121,7 +121,7 @@ struct ComputerMenuItems: View {
           app.open(.you(.addCompanyServer))
         } label: {
           Label {
-            Text("Add company server…", tableName: "Yuyu")
+            Text(LocalizedStringResource("Add company server menu", defaultValue: "Add company server…", table: "Yuyu"))
           } icon: {
             Image(icon: .serverStack, tint: ink)
           }
@@ -235,7 +235,9 @@ struct ComputerPickerSheet: View {
                       Text(verbatim: instance.displayTitle).foregroundStyle(Palette.ink).lineLimit(1)
                       Text(
                         verbatim: instance.isOfficial
-                          ? instance.displayHost
+                          ? (!current && app.activeInstance.isPrivate
+                            ? String(localized: "Switch back to use it", table: "Yuyu")
+                            : instance.displayHost)
                           : (current
                             ? (app.account.isSignedIn
                               ? String(localized: "Company server · Signed in", table: "Yuyu")
@@ -264,7 +266,7 @@ struct ComputerPickerSheet: View {
               close(then: .you(.addCompanyServer))
             } label: {
               Label {
-                Text("Add company server…", tableName: "Yuyu")
+                Text(LocalizedStringResource("Add company server menu", defaultValue: "Add company server…", table: "Yuyu"))
               } icon: {
                 Image(icon: .serverStack)
               }

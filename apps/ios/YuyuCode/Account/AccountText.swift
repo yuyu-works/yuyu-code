@@ -22,6 +22,10 @@ extension SignInFailure {
       String(
         localized: "Your company’s settings need an update before you can sign in.",
         table: "Yuyu")
+    case .notAllowed:
+      String(
+        localized: "Your company account isn’t set up for Yuyu Code. Ask IT to give your account access, then try again.",
+        table: "Yuyu")
     case .certificateChanged:
       String(
         localized: "This server’s certificate changed. Check the new fingerprint with IT before signing in.",

@@ -195,10 +195,18 @@ public enum CertificateTrustDecision: Equatable, Sendable {
 /// Pure certificate verification, fingerprint normalization/comparison, hostname matching,
 /// and trust evaluation logic. Never allows ignoring expired or hostname-mismatched certificates.
 public enum CertificateVerifier {
-  /// Normalizes a SHA-256 fingerprint entered or pasted by the user (strips spaces, colons, hyphens,
-  /// and newlines; lowercases). Returns nil unless the cleaned input is exactly 64 hex characters.
+  /// Normalizes a SHA-256 fingerprint entered or pasted by the user (accepts raw hex, spaces,
+  /// colons, hyphens, newlines, and OpenSSL `SHA256 Fingerprint=...` prefixes).
+  /// Returns nil unless the cleaned input is exactly 64 hex characters.
   public static func normalizeFingerprint(_ input: String) -> String? {
-    let cleaned = input.unicodeScalars.filter { scalar in
+    var source = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let eq = source.firstIndex(of: "=") {
+      let prefix = source[..<eq].lowercased()
+      if prefix.contains("sha") || prefix.contains("fingerprint") {
+        source = String(source[source.index(after: eq)...])
+      }
+    }
+    let cleaned = source.unicodeScalars.filter { scalar in
       !(CharacterSet.whitespacesAndNewlines.contains(scalar) || scalar == ":" || scalar == "-")
     }
     let text = String(String.UnicodeScalarView(cleaned)).lowercased()
@@ -291,27 +299,38 @@ public enum CertificateVerifier {
       }
     }
 
-    // Multi-line setup text: extract first https:// origin and first 64-hex fingerprint token/line.
+    // Multi-line setup text: extract first https:// origin and first 64-hex fingerprint (even if wrapped across lines).
     var foundOrigin: String?
     var foundFP: String?
+    var remainingLines: [String] = []
     for line in trimmed.components(separatedBy: .newlines) {
       let clean = line.trimmingCharacters(in: .whitespacesAndNewlines)
       if foundOrigin == nil, let range = clean.range(of: #"https://[^\s,"'<>]+"#, options: .regularExpression) {
         let candidate = String(clean[range]).trimmingCharacters(in: CharacterSet(charactersIn: ".,;)"))
         if let parsed = CanonicalOrigin.normalize(candidate) {
           foundOrigin = parsed
+          continue
         }
       }
       if foundFP == nil {
         if let fp = normalizeFingerprint(clean) {
           foundFP = fp
-        } else if let colon = clean.firstIndex(of: ":") {
+        } else if let colon = clean.firstIndex(of: ":"),
+          clean[..<colon].contains(where: { !($0.isHexDigit || $0.isWhitespace) })
+        {
           let after = String(clean[clean.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
           if let fp = normalizeFingerprint(after) {
             foundFP = fp
+          } else {
+            remainingLines.append(after)
           }
+        } else {
+          remainingLines.append(clean)
         }
       }
+    }
+    if foundFP == nil && !remainingLines.isEmpty {
+      foundFP = normalizeFingerprint(remainingLines.joined(separator: " "))
     }
     return (foundOrigin, foundFP)
   }

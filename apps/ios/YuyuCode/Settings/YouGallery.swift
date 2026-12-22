@@ -84,7 +84,7 @@
         ].compactMapValues { $0 })
       app.star.galleryShown = signedIn
       let teamPages = [
-        "team-you", "servers", "add-server", "company-review", "company-review-members",
+        "team-you", "servers", "add-server", "company-review", "company-review-members", "company-review-upgrade",
         "cert-verify", "cert-verify-match", "cert-verify-mismatch", "cert-changed", "company-you",
       ]
       if teamPages.contains(page ?? "") {
@@ -103,6 +103,7 @@
       case "add-server": app.open(.you(.addCompanyServer))
       case "company-review": app.open(.you(.galleryCompanyReview))
       case "company-review-members": app.open(.you(.galleryCompanyReviewMembers))
+      case "company-review-upgrade": app.open(.you(.galleryCompanyReviewUpgrade))
       case "cert-verify": app.open(.you(.galleryCertVerify))
       case "cert-verify-match": app.open(.you(.galleryCertVerifyMatch))
       case "cert-verify-mismatch": app.open(.you(.galleryCertVerifyMismatch))
@@ -179,7 +180,10 @@
         isSelfSigned: true)
     }
 
-    private static func sampleDiscovery(recovery: InstanceRecovery = .companyOptional) -> InstanceDiscovery {
+    private static func sampleDiscovery(
+      recovery: InstanceRecovery = .companyOptional,
+      minVersion: SemanticVersion = SemanticVersion(major: 0, minor: 0, patch: 1)
+    ) -> InstanceDiscovery {
       InstanceDiscovery(
         schemaVersion: 1,
         instanceId: "7f3a21c9-4e82-4b10-9c3d-0123456789ab",
@@ -189,7 +193,7 @@
           InstanceIdentityProvider(type: "oidc", issuer: "https://login.shanque.example", start: "/api/auth/oidc/start")
         ],
         endpoints: InstanceEndpoints(account: sampleOrigin),
-        minimumClientVersion: SemanticVersion(major: 1, minor: 0, patch: 0),
+        minimumClientVersion: minVersion,
         modules: ["account"],
         egress: .internalOnly,
         recovery: recovery)
@@ -201,7 +205,10 @@
       return ServerInstance.company(from: sampleDiscovery(), origin: sampleOrigin, pinnedCertificate: pin)
     }
 
-    @MainActor static func companyReviewView(recovery: InstanceRecovery = .companyOptional) -> some View {
+    @MainActor static func companyReviewView(
+      recovery: InstanceRecovery = .companyOptional,
+      minVersion: SemanticVersion = SemanticVersion(major: 0, minor: 0, patch: 1)
+    ) -> some View {
       let cert = sampleCertificate()
       let pin = cert.pinned(forOrigin: sampleOrigin, host: sampleHost)
       return AddCompanyServerView(
@@ -210,17 +217,18 @@
           certificate: cert,
           pinnedCertificate: pin,
           systemTrusted: false,
-          discovery: sampleDiscovery(recovery: recovery)))
+          discovery: sampleDiscovery(recovery: recovery, minVersion: minVersion)))
     }
 
     @MainActor static func certVerifyView(prefill: String = "") -> some View {
-      CertificateVerifyView(
+      let formatted = prefill.isEmpty ? "" : CertificateVerifier.formatFingerprintPhoneLines(prefill).joined(separator: "\n")
+      return CertificateVerifyView(
         mode: .firstTrust(
           origin: sampleOrigin,
           host: sampleHost,
           serverName: "山雀内网",
           certificate: sampleCertificate(),
-          initialExpectedFingerprint: prefill,
+          initialExpectedFingerprint: formatted,
           onTrust: { _ in },
           onCancel: {}))
     }

@@ -8,8 +8,8 @@ enum YouPage: Hashable {
   case account, servers, addCompanyServer, name, notifications, lock, input, voice, appearance, appIcon, storage,
     connection, help, whatsNew, about, acknowledgements
   #if DEBUG
-    case galleryCompanyReview, galleryCompanyReviewMembers, galleryCertVerify, galleryCertVerifyMatch,
-      galleryCertVerifyMismatch, galleryCertChanged
+    case galleryCompanyReview, galleryCompanyReviewMembers, galleryCompanyReviewUpgrade,
+      galleryCertVerify, galleryCertVerifyMatch, galleryCertVerifyMismatch, galleryCertChanged
   #endif
 
   @MainActor @ViewBuilder var view: some View {
@@ -33,6 +33,9 @@ enum YouPage: Hashable {
     #if DEBUG
       case .galleryCompanyReview: YouGallery.companyReviewView(recovery: .companyOptional)
       case .galleryCompanyReviewMembers: YouGallery.companyReviewView(recovery: .membersOnly)
+      case .galleryCompanyReviewUpgrade:
+        YouGallery.companyReviewView(
+          recovery: .companyOptional, minVersion: SemanticVersion(major: 1, minor: 0, patch: 0))
       case .galleryCertVerify: YouGallery.certVerifyView(prefill: "")
       case .galleryCertVerifyMatch: YouGallery.certVerifyView(prefill: YouGallery.sampleCertHex)
       case .galleryCertVerifyMismatch: YouGallery.certVerifyView(prefill: YouGallery.sampleNewCertHex)

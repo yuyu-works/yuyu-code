@@ -28,8 +28,8 @@ public enum CanonicalOrigin {
       return nil
     }
 
-    let host = rawHost.lowercased()
-    guard !host.hasSuffix("."), !host.contains(".."), isValidHost(host) else { return nil }
+    let host = rawHost.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+    guard !host.isEmpty, !host.hasSuffix("."), !host.contains(".."), isValidHost(host) else { return nil }
 
     switch scheme {
     case "https":
@@ -507,16 +507,27 @@ public struct InstanceDiscovery: Equatable, Sendable {
       throw InstanceDiscoveryError.missingOIDCProvider
     }
 
+    let rawPolicyObj: JSONValue?
+    if let rawPolicy = json["policy"], rawPolicy != .null {
+      guard rawPolicy.objectValue != nil else {
+        throw InstanceDiscoveryError.invalidJSON
+      }
+      rawPolicyObj = rawPolicy
+    } else {
+      rawPolicyObj = nil
+    }
+
     var policyVersion: Int?
-    if let pv = json["policyVersion"], pv != .null {
-      guard let intVal = pv.intValue, intVal >= 0 else {
+    if let pv = rawPolicyObj?["policyVersion"] ?? json["policyVersion"], pv != .null {
+      let minAllowed = rawPolicyObj?["policyVersion"] != nil ? 1 : 0
+      guard let intVal = pv.intValue, intVal >= minAllowed else {
         throw InstanceDiscoveryError.invalidJSON
       }
       policyVersion = intVal
     }
 
     var policyExpiresAt: Date?
-    if let rawExpiry = json["policyExpiresAt"], rawExpiry != .null {
+    if let rawExpiry = rawPolicyObj?["expiresAt"] ?? json["policyExpiresAt"], rawExpiry != .null {
       guard let text = rawExpiry.stringValue,
         let parsed = Self.parseISO8601(text)
       else {
@@ -525,22 +536,32 @@ public struct InstanceDiscovery: Equatable, Sendable {
       policyExpiresAt = parsed
     }
 
+    var effectiveMinVersion = minVersion
+    if let rawPolicyMin = rawPolicyObj?["minimumClientVersion"]?.stringValue {
+      guard let parsedPolicyMin = SemanticVersion(strict: rawPolicyMin) else {
+        throw InstanceDiscoveryError.invalidVersion(rawPolicyMin)
+      }
+      if parsedPolicyMin > effectiveMinVersion {
+        effectiveMinVersion = parsedPolicyMin
+      }
+    }
+
     var policyFlags: InstancePolicyFlags?
-    if let rawPolicy = json["policy"], rawPolicy.objectValue != nil {
+    if let rawPolicy = rawPolicyObj {
       policyFlags = InstancePolicyFlags(
         allowOfficialRelay: rawPolicy["allowOfficialRelay"]?.boolValue,
-        allowPublicMarket: rawPolicy["allowPublicMarket"]?.boolValue,
-        allowVendorPush: rawPolicy["allowVendorPush"]?.boolValue,
+        allowPublicMarket: rawPolicy["allowOfficialMarketplace"]?.boolValue ?? rawPolicy["allowPublicMarket"]?.boolValue,
+        allowVendorPush: rawPolicy["allowVendorPush"]?.boolValue ?? rawPolicy["allowPublicEgress"]?.boolValue,
         allowExternalAvatars: rawPolicy["allowExternalAvatars"]?.boolValue,
-        allowPublicSiteIcons: rawPolicy["allowPublicSiteIcons"]?.boolValue,
+        allowPublicSiteIcons: rawPolicy["allowSiteIcons"]?.boolValue ?? rawPolicy["allowPublicSiteIcons"]?.boolValue,
         allowPublicUpdates: rawPolicy["allowPublicUpdates"]?.boolValue,
-        allowPublicLinks: rawPolicy["allowPublicLinks"]?.boolValue,
-        allowedModelHosts: Self.stringArray(rawPolicy["allowedModelHosts"]),
+        allowPublicLinks: rawPolicy["allowPublicLinks"]?.boolValue ?? rawPolicy["allowPublicEgress"]?.boolValue,
+        allowedModelHosts: Self.stringArray(rawPolicy["allowedModelEndpoints"]) ?? Self.stringArray(rawPolicy["allowedModelHosts"]),
         allowedGitHosts: Self.stringArray(rawPolicy["allowedGitHosts"]))
     }
 
     var requiredCapabilities: [String] = []
-    if let rawReq = json["requiredCapabilities"], rawReq != .null {
+    if let rawReq = rawPolicyObj?["requiredCapabilities"] ?? json["requiredCapabilities"], rawReq != .null {
       guard case .array(let items) = rawReq else { throw InstanceDiscoveryError.invalidJSON }
       let strings = items.compactMap(\.stringValue)
       guard strings.count == items.count else { throw InstanceDiscoveryError.invalidJSON }
@@ -554,7 +575,7 @@ public struct InstanceDiscovery: Equatable, Sendable {
       name: name,
       identityProviders: providers,
       endpoints: endpoints,
-      minimumClientVersion: minVersion,
+      minimumClientVersion: effectiveMinVersion,
       modules: modules,
       egress: egress,
       recovery: recovery,
@@ -930,10 +951,18 @@ public struct ServerInstance: Codable, Hashable, Sendable, Identifiable {
 public struct ManagedInstanceConfig: Codable, Hashable, Sendable {
   /// Optional canonical HTTPS origin locked by the organization.
   public var lockedOrigin: String?
+  /// Optional immutable server UUID locked by the organization.
+  public var lockedInstanceId: String?
   /// Optional display name hint shown before first discovery completes.
   public var lockedName: String?
   /// Optional leaf TLS SHA-256 certificate fingerprint enforced on startup and every request.
   public var lockedCertificateSHA256: String?
+  /// Optional minimum client version enforced by device management.
+  public var minimumClientVersion: String?
+  /// Optional expiration timestamp of the managed policy.
+  public var expiresAt: Date?
+  /// Optional required capability names enforced fail-closed.
+  public var requiredCapabilities: [String]
   /// When false, the official hosted instance cannot be selected or contacted.
   public var allowOfficial: Bool
   /// True when a managed configuration profile is present on the device but malformed (fail closed).
@@ -943,36 +972,80 @@ public struct ManagedInstanceConfig: Codable, Hashable, Sendable {
 
   public init(
     lockedOrigin: String? = nil,
+    lockedInstanceId: String? = nil,
     lockedName: String? = nil,
     lockedCertificateSHA256: String? = nil,
+    minimumClientVersion: String? = nil,
+    expiresAt: Date? = nil,
+    requiredCapabilities: [String] = [],
     allowOfficial: Bool = true,
     isMalformed: Bool = false,
     forcedPolicyFlags: InstancePolicyFlags? = nil
   ) {
     self.lockedOrigin = lockedOrigin.flatMap { CanonicalOrigin.normalize($0) }
+    self.lockedInstanceId = lockedInstanceId.flatMap { UUID(uuidString: $0)?.uuidString.lowercased() }
     self.lockedName = lockedName?.trimmingCharacters(in: .whitespacesAndNewlines)
     self.lockedCertificateSHA256 = lockedCertificateSHA256.flatMap { CertificateVerifier.normalizeFingerprint($0) }
+    self.minimumClientVersion = minimumClientVersion
+    self.expiresAt = expiresAt
+    self.requiredCapabilities = requiredCapabilities
     self.allowOfficial = isMalformed ? false : allowOfficial
     self.isMalformed = isMalformed
     self.forcedPolicyFlags = forcedPolicyFlags
   }
 
   /// Parses an Apple Managed App Configuration dictionary (`UserDefaults` key `com.apple.configuration.managed`).
-  /// Fails closed (`isMalformed = true`, `allowOfficial = false`) if managed server keys are present but invalid.
+  /// Supports the cross-platform managed policy schema (`lockedInstanceOrigin`, `lockedInstanceId`,
+  /// `lockedCertificateSha256`, `disallowPersonalSpace`, etc.). Fails closed (`isMalformed = true`,
+  /// `allowOfficial = false`) if managed server keys are present but invalid.
   public init?(managedDictionary dict: [String: Any]?) {
     guard let dict, !dict.isEmpty else { return nil }
-    let hasRawOrigin = dict["serverOrigin"] != nil || dict["instanceOrigin"] != nil
-    let rawOrigin = (dict["serverOrigin"] as? String) ?? (dict["instanceOrigin"] as? String)
+    let hasRawOrigin =
+      dict["lockedInstanceOrigin"] != nil || dict["serverOrigin"] != nil || dict["instanceOrigin"] != nil
+    let rawOrigin =
+      (dict["lockedInstanceOrigin"] as? String)
+      ?? (dict["serverOrigin"] as? String)
+      ?? (dict["instanceOrigin"] as? String)
     let normalizedOrigin = rawOrigin.flatMap { CanonicalOrigin.normalize($0) }
+
+    let hasRawInstanceId = dict["lockedInstanceId"] != nil
+    let rawInstanceId = dict["lockedInstanceId"] as? String
+    let normalizedInstanceId = rawInstanceId.flatMap { UUID(uuidString: $0)?.uuidString.lowercased() }
 
     let hasRawCert = dict["lockedCertificateSha256"] != nil || dict["certificateSha256"] != nil
     let rawCert = (dict["lockedCertificateSha256"] as? String) ?? (dict["certificateSha256"] as? String)
     let normalizedCert = rawCert.flatMap { CertificateVerifier.normalizeFingerprint($0) }
 
-    if (hasRawOrigin && normalizedOrigin == nil) || (hasRawCert && normalizedCert == nil) {
+    let hasRawMinVer = dict["minimumClientVersion"] != nil
+    let rawMinVer = dict["minimumClientVersion"] as? String
+    let validMinVer = rawMinVer.flatMap { SemanticVersion(strict: $0)?.description }
+
+    let hasRawExpires = dict["expiresAt"] != nil
+    let rawExpires = dict["expiresAt"] as? String
+    let parsedExpires = rawExpires.flatMap {
+      (try? Date($0, strategy: .iso8601))
+        ?? (try? Date($0, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
+    }
+
+    let reqCaps = (dict["requiredCapabilities"] as? [String]) ?? []
+
+    let name =
+      ((dict["lockedInstanceName"] as? String) ?? (dict["serverName"] as? String))?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+
+    if (hasRawOrigin && normalizedOrigin == nil)
+      || (hasRawInstanceId && normalizedInstanceId == nil)
+      || (hasRawCert && normalizedCert == nil)
+      || (hasRawMinVer && validMinVer == nil)
+      || (hasRawExpires && parsedExpires == nil)
+    {
       self.lockedOrigin = normalizedOrigin
-      self.lockedName = (dict["serverName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+      self.lockedInstanceId = normalizedInstanceId
+      self.lockedName = name?.isEmpty == true ? nil : name
       self.lockedCertificateSHA256 = normalizedCert
+      self.minimumClientVersion = validMinVer
+      self.expiresAt = parsedExpires
+      self.requiredCapabilities = reqCaps
       self.allowOfficial = false
       self.isMalformed = true
       self.forcedPolicyFlags = nil
@@ -980,36 +1053,45 @@ public struct ManagedInstanceConfig: Codable, Hashable, Sendable {
     }
 
     let allowOfficial: Bool
-    if let explicit = dict["allowOfficialInstance"] as? Bool {
+    if let disallowPersonal = dict["disallowPersonalSpace"] as? Bool {
+      allowOfficial = !disallowPersonal
+    } else if let explicit = dict["allowOfficialInstance"] as? Bool {
       allowOfficial = explicit
     } else if let companyOnly = dict["companyOnly"] as? Bool {
       allowOfficial = !companyOnly
     } else {
-      allowOfficial = normalizedOrigin == nil && normalizedCert == nil
+      allowOfficial = normalizedOrigin == nil && normalizedCert == nil && normalizedInstanceId == nil
     }
-    let name = (dict["serverName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard normalizedOrigin != nil || normalizedCert != nil || !allowOfficial else { return nil }
+    guard normalizedOrigin != nil || normalizedInstanceId != nil || normalizedCert != nil
+      || validMinVer != nil || parsedExpires != nil || !reqCaps.isEmpty || !allowOfficial
+    else { return nil }
     self.lockedOrigin = normalizedOrigin
+    self.lockedInstanceId = normalizedInstanceId
     self.lockedName = name?.isEmpty == true ? nil : name
     self.lockedCertificateSHA256 = normalizedCert
+    self.minimumClientVersion = validMinVer
+    self.expiresAt = parsedExpires
+    self.requiredCapabilities = reqCaps
     self.allowOfficial = allowOfficial
     self.isMalformed = false
+    let publicEgress = dict["allowPublicEgress"] as? Bool
     self.forcedPolicyFlags = InstancePolicyFlags(
-      allowOfficialRelay: dict["allowOfficialRelay"] as? Bool,
-      allowPublicMarket: dict["allowPublicMarket"] as? Bool,
-      allowVendorPush: dict["allowVendorPush"] as? Bool,
-      allowExternalAvatars: dict["allowExternalAvatars"] as? Bool,
-      allowPublicSiteIcons: dict["allowPublicSiteIcons"] as? Bool,
-      allowPublicUpdates: dict["allowPublicUpdates"] as? Bool,
-      allowPublicLinks: dict["allowPublicLinks"] as? Bool)
+      allowOfficialRelay: dict["allowOfficialRelay"] as? Bool ?? publicEgress,
+      allowPublicMarket: (dict["allowOfficialMarketplace"] as? Bool) ?? (dict["allowPublicMarket"] as? Bool) ?? publicEgress,
+      allowVendorPush: dict["allowVendorPush"] as? Bool ?? publicEgress,
+      allowExternalAvatars: dict["allowExternalAvatars"] as? Bool ?? publicEgress,
+      allowPublicSiteIcons: (dict["allowSiteIcons"] as? Bool) ?? (dict["allowPublicSiteIcons"] as? Bool) ?? publicEgress,
+      allowPublicUpdates: dict["allowPublicUpdates"] as? Bool ?? publicEgress,
+      allowPublicLinks: dict["allowPublicLinks"] as? Bool ?? publicEgress)
   }
 
   /// Whether `instance` is permitted under this managed device configuration.
   public func allows(_ instance: ServerInstance) -> Bool {
     if isMalformed { return false }
     if instance.isOfficial && !allowOfficial { return false }
-    if let lockedOrigin, !instance.isOfficial {
-      return instance.origin == lockedOrigin
+    if !instance.isOfficial {
+      if let lockedOrigin, instance.origin != lockedOrigin { return false }
+      if let lockedInstanceId, instance.instanceId?.lowercased() != lockedInstanceId.lowercased() { return false }
     }
     return true
   }
@@ -1038,7 +1120,10 @@ public final class InstanceStore: Sendable {
     var activeInstanceId: String
     var hasSelectedInstance: Bool
     var companyInstances: [ServerInstance]
+    var recoveryBlocked: Bool = false
   }
+
+  public static let recoveryBlockedId = "recovery-blocked"
 
   public static var defaultFile: URL {
     URL.applicationSupportDirectory.appending(path: "server-instances.json")
@@ -1058,9 +1143,14 @@ public final class InstanceStore: Sendable {
     self.file = file
     self.officialOrigin = CanonicalOrigin.normalize(officialOrigin, allowLoopbackHTTP: true) ?? YuyuBrand.site
     self.managedConfig = managedConfig
-    var loaded = State(activeInstanceId: ServerInstance.officialId, hasSelectedInstance: false, companyInstances: [])
-    if let data = try? Data(contentsOf: file) {
+    var loaded = State(
+      activeInstanceId: ServerInstance.officialId,
+      hasSelectedInstance: false,
+      companyInstances: [],
+      recoveryBlocked: false)
+    if FileManager.default.fileExists(atPath: file.path) {
       do {
+        let data = try Data(contentsOf: file)
         let decoded = try JSONDecoder().decode(Persisted.self, from: data)
         var validCompanies: [ServerInstance] = []
         for candidate in decoded.companyInstances {
@@ -1070,20 +1160,30 @@ public final class InstanceStore: Sendable {
             Logger.account.error("Discarding invalid persisted server record: \(candidate.id, privacy: .public)")
           }
         }
-        let validActive: String
         if decoded.activeInstanceId == ServerInstance.officialId
           || validCompanies.contains(where: { $0.id == decoded.activeInstanceId })
         {
-          validActive = decoded.activeInstanceId
+          loaded = State(
+            activeInstanceId: decoded.activeInstanceId,
+            hasSelectedInstance: decoded.hasSelectedInstance,
+            companyInstances: validCompanies,
+            recoveryBlocked: false)
         } else {
-          validActive = ServerInstance.officialId
+          // Previously active company server could not be restored; fail closed without enabling official egress.
+          Logger.account.error("Active server record could not be restored; entering fail-closed recovery state.")
+          loaded = State(
+            activeInstanceId: Self.recoveryBlockedId,
+            hasSelectedInstance: decoded.hasSelectedInstance,
+            companyInstances: validCompanies,
+            recoveryBlocked: true)
         }
-        loaded = State(
-          activeInstanceId: validActive,
-          hasSelectedInstance: decoded.hasSelectedInstance,
-          companyInstances: validCompanies)
       } catch {
-        Logger.account.error("server-instances.json is invalid: \(error.localizedDescription)")
+        Logger.account.error("server-instances.json is unreadable; entering fail-closed recovery state: \(error.localizedDescription)")
+        loaded = State(
+          activeInstanceId: Self.recoveryBlockedId,
+          hasSelectedInstance: true,
+          companyInstances: [],
+          recoveryBlocked: true)
       }
     }
     if let managedConfig, !managedConfig.allowOfficial, loaded.activeInstanceId == ServerInstance.officialId {
@@ -1121,11 +1221,33 @@ public final class InstanceStore: Sendable {
     state.withLock { $0.hasSelectedInstance }
   }
 
+  /// True when a persisted non-official selection could not be restored cleanly and official egress is held closed.
+  public var isRecoveryBlocked: Bool {
+    state.withLock { $0.recoveryBlocked }
+  }
+
   /// The currently active server instance.
-  /// If MDM forbids the official server and no company server is configured yet, returns a
-  /// locked placeholder self-hosted instance so the app never contacts official domains.
+  /// If registry recovery failed or MDM forbids the official server with no valid company server configured,
+  /// returns an internal-only fail-closed placeholder so the app never silently contacts official domains.
   public var activeInstance: ServerInstance {
     state.withLock { current in
+      if current.recoveryBlocked || current.activeInstanceId == Self.recoveryBlockedId {
+        let lockedOrigin = managedConfig?.lockedOrigin ?? "https://unconfigured.invalid"
+        return ServerInstance(
+          id: Self.recoveryBlockedId,
+          instanceId: nil,
+          origin: lockedOrigin,
+          mode: .selfHosted,
+          name: managedConfig?.lockedName ?? "Company Server",
+          egress: .internalOnly,
+          recovery: .membersOnly,
+          minimumClientVersion: "0.0.0",
+          modules: [],
+          identityProviders: [],
+          endpoints: InstanceEndpoints(account: lockedOrigin),
+          pinnedCertificate: nil,
+          addedAt: Date(timeIntervalSince1970: 0))
+      }
       let official = ServerInstance.official(origin: officialOrigin)
       if current.activeInstanceId == ServerInstance.officialId, managedConfig?.allowOfficial != false {
         return official
@@ -1177,6 +1299,7 @@ public final class InstanceStore: Sendable {
         }
         current.activeInstanceId = ServerInstance.officialId
         current.hasSelectedInstance = true
+        current.recoveryBlocked = false
         return official
       }
       guard let match = current.companyInstances.first(where: { $0.id == id }) else {
@@ -1187,6 +1310,7 @@ public final class InstanceStore: Sendable {
       }
       current.activeInstanceId = match.id
       current.hasSelectedInstance = true
+      current.recoveryBlocked = false
       return match
     }
   }

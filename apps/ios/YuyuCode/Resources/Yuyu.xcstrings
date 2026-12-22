@@ -4657,17 +4657,6 @@
         }
       }
     },
-    "Add company server…": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "添加公司服务器…"
-          }
-        }
-      }
-    },
     "Add your company’s server to sign in with your company account while staying off the public internet.": {
       "extractionState": "manual",
       "localizations": {
@@ -6380,6 +6369,100 @@
           "stringUnit": {
             "state": "translated",
             "value": "公司已在这部手机上固定了指定证书。已经停下，什么都没发送，请联系公司 IT。"
+          }
+        }
+      }
+    },
+    "Your company account isn’t set up for Yuyu Code. Ask IT to give your account access, then try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的公司账号还没开通鱼鱼 Code。找 IT 给你的账号开通，再试一次。"
+          }
+        }
+      }
+    },
+    "This is a public link, so it wasn’t opened.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这是公网链接，没有自动打开。"
+          }
+        }
+      }
+    },
+    "Copy link": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制链接"
+          }
+        }
+      }
+    },
+    "Signing in switches you to %@. Your own computers keep running, and you can switch back any time.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录后会切到 %@。你自己的电脑照常运行，随时能切回来。"
+          }
+        }
+      }
+    },
+    "Switch back to use it": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切回去就能用"
+          }
+        }
+      }
+    },
+    "Certificate unchanged": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "证书没变"
+          }
+        }
+      }
+    },
+    "Checked on %@. Valid until %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 核对过，%@ 到期。"
+          }
+        }
+      }
+    },
+    "Add company server menu": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add company server…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加公司服务器…"
           }
         }
       }

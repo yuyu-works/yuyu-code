@@ -14,6 +14,7 @@ struct ServerListView: View {
   @State private var removingTarget: ServerInstance?
   @State private var refreshingPolicy = false
   @State private var policyError: String?
+  @State private var certUnchangedNotice: String?
   @State private var inspectingCert: ServerInstance?
   @State private var changedCertChallenge: (instance: ServerInstance, previous: PinnedCertificate, presented: X509CertificateInfo)?
   @State private var showingAddServer = false
@@ -29,6 +30,18 @@ struct ServerListView: View {
 
       if !policy.canSignIn {
         policyWarningSection
+      }
+
+      if let certUnchangedNotice {
+        Section {
+          Banner(tone: .ok, icon: .shieldCheck) {
+            VStack(alignment: .leading, spacing: 4) {
+              Text("Certificate unchanged", tableName: "Yuyu").fontWeight(.semibold)
+              Text(verbatim: certUnchangedNotice).fixedSize(horizontal: false, vertical: true)
+            }
+          }
+          .formBareRow()
+        }
       }
 
       if let policyError {
@@ -139,7 +152,7 @@ struct ServerListView: View {
           showingAddServer = true
         } label: {
           Label {
-            Text("Add company server…", tableName: "Yuyu")
+            Text(LocalizedStringResource("Add company server menu", defaultValue: "Add company server…", table: "Yuyu"))
           } icon: {
             Image(icon: .serverStack)
           }
@@ -511,6 +524,7 @@ struct ServerListView: View {
     guard !active.isOfficial else { return }
     let target = active
     policyError = nil
+    certUnchangedNotice = nil
     refreshingPolicy = true
     Task {
       defer { refreshingPolicy = false }
@@ -520,11 +534,18 @@ struct ServerListView: View {
           previousPin: target.pinnedCertificate,
           managedLockedSHA256: app.instanceStore.managedConfig?.lockedCertificateSHA256)
         switch result {
-        case .verified(_, let discovery, _):
-          _ = try app.addAndActivateCompanyServer(
+        case .verified(let cert, let discovery, _):
+          let updated = try app.addAndActivateCompanyServer(
             discovery: discovery,
             origin: target.origin,
             pinnedCertificate: target.pinnedCertificate)
+          let checkedDate = (updated.pinnedCertificate?.trustedAt ?? .now)
+            .formatted(date: .abbreviated, time: .omitted)
+          let validUntil = (cert.notAfter ?? updated.pinnedCertificate?.notAfter ?? .now)
+            .formatted(date: .abbreviated, time: .omitted)
+          certUnchangedNotice = String(
+            localized: "Checked on \(checkedDate). Valid until \(validUntil).",
+            table: "Yuyu")
         case .needsTrust(let presented, let previousPin, let isChanged):
           if isChanged, let previousPin {
             changedCertChallenge = (target, previousPin, presented)

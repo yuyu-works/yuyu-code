@@ -44,6 +44,7 @@ struct WelcomeView: View {
   @State private var forward = true
   @State private var failure: SignInFailure?
   @State private var pairing: PairingStart?
+  @State private var addingCompanyServer = false
   @State private var restored = false
 
   private var step: OnboardingStep { steps.last ?? .welcome }
@@ -104,6 +105,19 @@ struct WelcomeView: View {
       Text(failure.notice)
     }
     .modifier(PairingCover(request: $pairing, onboarding: way ?? .local, close: pairingClosed))
+    .sheet(isPresented: $addingCompanyServer) {
+      NavigationStack {
+        AddCompanyServerView { _ in
+          addingCompanyServer = false
+          finish()
+        }
+        .toolbar {
+          ToolbarItem(placement: .cancellationAction) {
+            Button("Cancel") { addingCompanyServer = false }
+          }
+        }
+      }
+    }
     .onOpenURL { app.openPairing($0) }
     .onChange(of: app.lock.locked && app.pairingLinks.hasTarget ? nil : app.openedPairing?.id, initial: true) { _, id in
       // A link opened from another app takes the place of a pairing page already open.
@@ -138,7 +152,11 @@ struct WelcomeView: View {
     case .welcome:
       OnboardingWelcome { go(.choose) }
     case .choose:
-      OnboardingChoose(choice: choice, pick: pick, next: chosen)
+      OnboardingChoose(
+        choice: choice,
+        pick: pick,
+        next: chosen,
+        addCompanyServer: app.teamInstancesEnabled ? { addingCompanyServer = true } : nil)
     case .signIn:
       OnboardingSignIn(progress: progress(2), signIn: signIn)
     case .deviceLimit:

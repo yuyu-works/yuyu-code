@@ -366,6 +366,7 @@ public actor YuyuAccount {
     case "device_limit": return set(.signedOut(reason: nil, failure: .deviceLimit))
     case "client_upgrade_required": return set(.signedOut(reason: nil, failure: .upgradeRequired))
     case "account_disabled": return set(.signedOut(reason: nil, failure: .disabled))
+    case "group_not_allowed": return set(.signedOut(reason: nil, failure: .notAllowed))
     case let error?:
       Logger.account.error("The sign-in came back with \(error)")
       return set(.signedOut(reason: nil, failure: .service))
