@@ -77,6 +77,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import type { AttachmentSource } from '../state/AttachmentPicker';
 import { ATTACHMENT_COUNT } from '../state/AttachmentDraft';
 import type { AppStore } from '../state/AppStore';
+import { ThreadPlace } from '../state/ThreadPlace';
 import { usageLimitsBarName } from '../state/UsageLimitsFormat';
 import type { UsageLimitsCardWindow, UsageLimitsWindow } from '../state/UsageLimitsModel';
 import { resolveLimitBackupAccount } from '../state/LimitBackupAccount';
@@ -272,6 +273,7 @@ export struct SessionDetailPage {
     this.pendingRev++;
   });
   private scroller: Scroller = new Scroller();
+  private place: ThreadPlace = new ThreadPlace();
   private scrollTimer: number = -1;
   private searchTimer: number = -1;
   private findTimer: number = -1;
@@ -364,6 +366,7 @@ export struct SessionDetailPage {
     this.seenArtifactsCount = -1;
     this.suppressedDockSignature = '';
     this.hasNewBelow = false;
+    this.place = new ThreadPlace();
     this.outlineEntries = [];
     this.editFromTargetId = '';
     this.editFromFacts = null;
@@ -670,19 +673,51 @@ export struct SessionDetailPage {
     clearTimeout(this.scrollTimer);
     const generation = this.scrollGeneration;
     this.scrollTimer = setTimeout((): void => {
-      if (generation === this.scrollGeneration && this.followReplies && !this.searching) this.scroller.scrollEdge(Edge.Bottom);
+      if (generation !== this.scrollGeneration || !this.followReplies || this.searching) return;
+      // Not scrollEdge: it glides, which looks like a scroll by hand and stops the following.
+      this.scroller.scrollTo({ xOffset: 0, yOffset: this.contentHeight });
     }, 16);
   }
 
+  private toPlace(offset: number): void {
+    clearTimeout(this.scrollTimer);
+    const generation = this.scrollGeneration;
+    this.scrollTimer = setTimeout((): void => {
+      if (generation === this.scrollGeneration && !this.searching) this.scroller.scrollTo({ xOffset: 0, yOffset: offset });
+    }, 16);
+  }
+
+  private listLaidOut(): void {
+    // The keyboard makes the list lower, which leaves its end out of sight.
+    if (this.followReplies) this.toBottom();
+  }
+
+  private contentLaidOut(old: Area, next: Area): void {
+    const width = Number(next.width);
+    const height = Number(next.height);
+    // Text wrapped anew for another width is not a new reply.
+    const grew = width === Number(old.width) && height > this.contentHeight + 4;
+    this.contentHeight = height;
+    const back = this.place.laidOut(width, this.scroller.currentOffset().yOffset);
+    if (this.followReplies) {
+      this.toBottom();
+    } else if (back !== undefined) {
+      this.toPlace(back);
+    } else if (grew) {
+      this.hasNewBelow = true;
+    }
+  }
+
   private didScroll(y: number, state: ScrollState): void {
+    const atEnd = this.scroller.isAtEnd();
+    const moved = this.place.scrolled(y, state !== ScrollState.Idle, atEnd);
     if (this.searching) return;
     if (state !== ScrollState.Idle) {
       this.cancelSearch();
       clearTimeout(this.revealTimer);
-      const atEnd = this.scroller.isAtEnd();
       this.followReplies = atEnd;
       if (atEnd) this.hasNewBelow = false;
-    } else if (y < 0) {
+    } else if (y < 0 && moved) {
       this.followReplies = false;
     }
   }
@@ -2436,20 +2471,12 @@ export struct SessionDetailPage {
                 top: planStripVisible(this.store.activeThread.plan ?? [], this.isThreadRunning()) ? 52 : 16,
                 bottom: 18,
               })
-              .onAreaChange((_old: Area, next: Area): void => {
-                const nextHeight = Number(next.height);
-                const grew = nextHeight > this.contentHeight + 4;
-                this.contentHeight = nextHeight;
-                if (this.followReplies) {
-                  this.toBottom();
-                } else if (grew) {
-                  this.hasNewBelow = true;
-                }
-              });
+              .onAreaChange((old: Area, next: Area): void => this.contentLaidOut(old, next));
           }.id(`transcript:${encodeURIComponent(this.sessionId)}`).width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
             .onTouch((event: TouchEvent): void => {
               if (event.type === TouchType.Down) this.cancelSearch();
             })
+            .onAreaChange((_old: Area, _next: Area): void => this.listLaidOut())
             .onDidScroll((_x: number, y: number, state: ScrollState): void => this.didScroll(y, state));
           Column().width('100%').height(18)
             .linearGradient({ angle: 180, colors: [[this.palette.app, 0], ['#00' + this.palette.app.substring(1), 1]] })
