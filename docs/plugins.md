@@ -109,7 +109,8 @@ Platform `1` remains the default for packages with only the original fields. To 
 platform `2`, use [the trial types](../packages/plugin-api/v2.d.ts) and keep the script's
 `format` and `api` at `1`. The capability `yuyu.manifest@1` covers negotiation, review
 and permission requests, and `yuyu.pages@1` covers declarative pages. Desktop hosts also
-offer `yuyu.profiles@1` for local settings. No release includes this trial yet.
+offer `yuyu.profiles@1` for local settings and `yuyu.jobs@1` for managed jobs. No release
+includes this trial yet.
 
 This example targets a development host with no release version. The deliberately high `app`
 minimum keeps version-aware released hosts from installing it. Before publishing, set the
@@ -134,15 +135,15 @@ minimum to the first release that provides every required capability.
   access asks the user. Refusal leaves the permission out of `granted`. An approval lasts
   until the plugin is disabled, reloaded or updated.
 - A host may recognize a declaration for review before it implements its feature. Today
-  `yuyu.files.pick`, `yuyu.library`, `yuyu.jobs.submit`, `yuyu.media.export` and
-  `yuyu.sessions.attach` describe access in the preview. Each required permission
-  must also name its capability in
+  `yuyu.files.pick`, `yuyu.library`, `yuyu.media.export` and `yuyu.sessions.attach` describe
+  access in the preview. Each required permission must also name its capability in
   `requires`, as listed in the [contract](../packages/plugin-api/contract.json). Requiring
   one of those unavailable capabilities blocks installation.
 
 The installer checks the following declarations even when the capability is optional.
 Keep them inside the Yuyu extension so a host that understands only API 1 cannot register them.
-They do not create runtime tools or network operations in this trial.
+Declared `tools` create no runtime tools in this trial, and only managed jobs send the
+`operations` of a profile.
 
 - `pages` declare an `id`, `title` and optional `icon`. Each `sidebar` entry links its `id` to
   a declared `page` and can specify a `title` and `icon`. Name `yuyu.pages@1` in the capability
@@ -219,7 +220,10 @@ long-running remote operations backed by a profile's injected credential.
 - **Restart recovery**: jobs interrupted before receiving a server job ID become `unknown` on
   restart rather than auto-retrying a potentially billed POST. Pollable operations with a saved
   `poll` descriptor and server job ID resume polling; pending item downloads resume while their
-  cached URLs remain valid.
+  cached URLs remain valid. A status check that fails also leaves a job `unknown`, since the
+  service may still finish it, and the user can check again from its card.
+- **Temporary results**: without a `collection`, results are kept for 15 minutes after the job
+  finishes. Their items then become `missing`.
 
 ### Localized Settings Example
 
