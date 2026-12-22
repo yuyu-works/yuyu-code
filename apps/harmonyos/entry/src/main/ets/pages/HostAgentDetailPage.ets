@@ -735,7 +735,7 @@ export struct HostAgentDetailPage {
                       .height(40).padding({ left: 12, right: 12 }).borderRadius(12)
                       .fontSize(scaledFont(13, this.store.textSizeIndex))
                       .fontColor(this.palette.ink2).backgroundColor(this.palette.subtle)
-                      .onClick((): void => { void this.store.skipHostAgentUpdate(this.hostId, this.agentId, this.agent()!.latestVersion!); });
+                      .onClick((): void => { void this.store.skipHostAgentUpdate(this.hostId, this.agentId); });
                   }
                 }.width('100%');
               }
