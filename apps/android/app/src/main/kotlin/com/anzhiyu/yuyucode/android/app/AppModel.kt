@@ -1975,7 +1975,11 @@ class AppModel(val context: Context) {
         scope.launch {
             when (val res = pendingBotShareDispatcher.retry(shareId)) {
                 is SubmitBotShareOutcome.QueuedOffline -> {
-                    showToast(YuyuStrings.t("Computer is offline. Will send automatically once it is back."))
+                    showToast(
+                        YuyuStrings.t(
+                            "Computers are offline. It will send next time you open Yuyu Code when a computer is online.",
+                        ),
+                    )
                 }
                 is SubmitBotShareOutcome.Failed -> {
                     showToast(res.reason)
@@ -2095,14 +2099,22 @@ class AppModel(val context: Context) {
             throw e
         } catch (e: Throwable) {
             if (!sendMainDispatched && isTransientShareError(e, host.isOnline)) {
-                PendingBotShareDeliveryResult.RetryWhenOnline(e.message)
+                PendingBotShareDeliveryResult.RetryWhenOnline(
+                    com.anzhiyu.yuyucode.android.ui.bots.localizePersonalAgentError(
+                        e,
+                        YuyuStrings.t("The computer did not respond. Check its connection and try again."),
+                    ),
+                )
             } else if (sendMainDispatched && isAmbiguousPostSendError(e, host.isOnline)) {
                 PendingBotShareDeliveryResult.PermanentFailure(
                     YuyuStrings.t("May have already been sent. Check the conversation before retrying."),
                 )
             } else {
                 PendingBotShareDeliveryResult.PermanentFailure(
-                    e.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Failed to send message"),
+                    com.anzhiyu.yuyucode.android.ui.bots.localizePersonalAgentError(
+                        e,
+                        YuyuStrings.t("Failed to send message"),
+                    ),
                 )
             }
         }
@@ -3657,7 +3669,38 @@ internal fun resolveBotDeliveryDeepLinkTarget(
     val resolvedBotId = resolvedBot?.id ?: botId?.takeIf { it.isNotBlank() }
 
     if (openArtifactDirectly && !artifactId.isNullOrBlank()) {
-        val remoteHost = deliverableHostId?.trim()?.takeIf { it.isNotEmpty() && it != cleanHostId }
+        val inferredHostId = deliverableHostId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: run {
+                val matchingReq = requestId?.takeIf { it.isNotBlank() }?.let { rid ->
+                    hostState?.botRequests?.firstOrNull { it.id == rid || it.source?.handoffId == rid }
+                }
+                val fromReq = matchingReq?.let { req ->
+                    req.deliverables.orEmpty()
+                        .filterIsInstance<com.anzhiyu.yuyucode.kit.model.BotDeliverable.Artifact>()
+                        .firstOrNull { it.artifactId == artifactId }
+                        ?.hostId?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: req.targetHostId?.trim()?.takeIf { it.isNotEmpty() }
+                }
+                val fromAnyReq = fromReq ?: hostState?.botRequests.orEmpty().firstNotNullOfOrNull { req ->
+                    val art = req.deliverables.orEmpty()
+                        .filterIsInstance<com.anzhiyu.yuyucode.kit.model.BotDeliverable.Artifact>()
+                        .firstOrNull { it.artifactId == artifactId }
+                        ?: return@firstNotNullOfOrNull null
+                    art.hostId?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: req.targetHostId?.trim()?.takeIf { it.isNotEmpty() }
+                }
+                val handoffsToSearch = resolvedBot?.handoffs
+                    ?: hostState?.bots.orEmpty().flatMap { it.handoffs.orEmpty() }
+                fromAnyReq ?: handoffsToSearch.firstNotNullOfOrNull { ho ->
+                    val art = ho.deliverables.orEmpty()
+                        .filterIsInstance<com.anzhiyu.yuyucode.kit.model.BotDeliverable.Artifact>()
+                        .firstOrNull { it.artifactId == artifactId }
+                        ?: return@firstNotNullOfOrNull null
+                    art.hostId?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: ho.targetHostId?.trim()?.takeIf { it.isNotEmpty() }
+                }
+            }
+        val remoteHost = inferredHostId?.takeIf { it != cleanHostId }
         return if (remoteHost != null && remoteHost in onlineHostIds) {
             BotDeliveryDeepLinkTarget.OpenArtifact(
                 viewerHostId = remoteHost,

@@ -9,6 +9,13 @@ import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.resolveBotDeliveryDeepLinkTarget
 import com.anzhiyu.yuyucode.kit.model.BotChat
 import com.anzhiyu.yuyucode.kit.model.BotChatKind
+import com.anzhiyu.yuyucode.kit.model.BotDeliverable
+import com.anzhiyu.yuyucode.kit.model.BotHandoffStatus
+import com.anzhiyu.yuyucode.kit.model.BotHandoffView
+import com.anzhiyu.yuyucode.kit.model.BotRequest
+import com.anzhiyu.yuyucode.kit.model.BotRequestSource
+import com.anzhiyu.yuyucode.kit.model.BotRequestSourceKind
+import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.PushPrimaryDeliverable
 
@@ -148,5 +155,98 @@ class DeliveryNotificationDeepLinkTest {
             legacy,
         )
         assertNull((chatTarget as? BotDeliveryDeepLinkTarget.OpenArtifact)?.artifactId)
+    }
+
+    @Test
+    fun `infers remote deliverable hostId from botRequests or handoffs when push payload omits it`() {
+        val assistant = BotView(
+            id = "bot-assist1",
+            name = "My Assistant",
+            mainSessionId = "sess-main-1",
+            handoffs = listOf(
+                BotHandoffView(
+                    id = "ho-2",
+                    toBotId = "bot-quote",
+                    targetHostId = "host-office",
+                    title = "Q2 quote",
+                    status = BotHandoffStatus.COMPLETED,
+                    deliverables = listOf(
+                        BotDeliverable.Artifact(
+                            artifactId = "art-from-handoff",
+                            title = "Quote.xlsx",
+                            hostId = "host-office",
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val linkedReq = BotRequest(
+            id = "req-1",
+            botId = "bot-quote",
+            title = "Q2 quote",
+            targetHostId = "host-remote",
+            status = BotRequestStatus.Delivered,
+            source = BotRequestSource(kind = BotRequestSourceKind.Handoff, handoffId = "ho-1"),
+            deliverables = listOf(
+                BotDeliverable.Artifact(
+                    artifactId = "art-from-req",
+                    title = "Summary.md",
+                    hostId = "host-remote",
+                ),
+            ),
+        )
+        val homeState = HostUiState(
+            id = "host-home",
+            name = "MacBook",
+            bots = listOf(assistant),
+            botRequests = listOf(linkedReq),
+            supportsPersonalAgent = true,
+            personalBotId = "bot-assist1",
+        )
+        val states = mapOf("host-home" to homeState)
+
+        // Push omits deliverableHostId -> resolves via botRequests (proxies via home host when remote offline).
+        val fromRequest = resolveBotDeliveryDeepLinkTarget(
+            hostId = "host-home",
+            botId = "bot-assist1",
+            sessionId = "sess-main-1",
+            requestId = "req-1",
+            artifactId = "art-from-req",
+            deliverableHostId = null,
+            openArtifactDirectly = true,
+            hostStatesById = states,
+            onlineHostIds = setOf("host-home"),
+        )
+        assertEquals(
+            BotDeliveryDeepLinkTarget.OpenArtifact(
+                viewerHostId = "host-home",
+                artifactId = "art-from-req",
+                proxySourceHostId = "host-remote",
+                sourceBotId = "bot-assist1",
+            ),
+            fromRequest,
+        )
+
+        // Push omits deliverableHostId -> resolves via bot.handoffs (opens directly when office host online).
+        val fromHandoff = resolveBotDeliveryDeepLinkTarget(
+            hostId = "host-home",
+            botId = "bot-assist1",
+            sessionId = "sess-main-1",
+            requestId = "ho-2",
+            artifactId = "art-from-handoff",
+            deliverableHostId = null,
+            openArtifactDirectly = true,
+            hostStatesById = states,
+            onlineHostIds = setOf("host-home", "host-office"),
+        )
+        assertEquals(
+            BotDeliveryDeepLinkTarget.OpenArtifact(
+                viewerHostId = "host-office",
+                artifactId = "art-from-handoff",
+                proxySourceHostId = null,
+                sourceBotId = "bot-assist1",
+            ),
+            fromHandoff,
+        )
     }
 }

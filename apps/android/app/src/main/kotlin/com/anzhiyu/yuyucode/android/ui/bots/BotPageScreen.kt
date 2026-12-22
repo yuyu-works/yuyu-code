@@ -361,6 +361,8 @@ fun BotPageScreen(
                 bot = bot,
                 isOnline = isOnline,
                 hasMemoryProposals = pendingMemoryProposals.isNotEmpty(),
+                supportsPersonalAgent = hostState.supportsPersonalAgent,
+                isPersonalAgent = hostState.isPersonalBot(bot.id),
                 moreMenuOpen = moreMenuOpen,
                 onMoreMenuChange = { moreMenuOpen = it },
                 onBack = onBack,
@@ -368,6 +370,24 @@ fun BotPageScreen(
                 onNewChat = ::startNewChat,
                 onQuickDispatch = { showQuickDispatch = true },
                 onOpenWorkRecord = { onNavigate(AppRoute.BotWorkRecord(host.id, bot.id)) },
+                onTogglePersonalAgent = {
+                    scope.launch {
+                        val nextId = if (hostState.isPersonalBot(bot.id)) null else bot.id
+                        host.setPersonalBot(nextId)
+                            .onSuccess {
+                                app.showToast(
+                                    if (nextId != null) {
+                                        YuyuStrings.t("Set as your Personal Agent")
+                                    } else {
+                                        YuyuStrings.t("Removed Personal Agent role")
+                                    },
+                                )
+                            }
+                            .onFailure { err ->
+                                app.showToast(localizePersonalAgentError(err, YuyuStrings.t("Action failed")))
+                            }
+                    }
+                },
                 onTogglePause = { host.setBotPaused(bot.id, !bot.paused) },
             )
 
@@ -892,6 +912,8 @@ private fun BotPageTopBar(
     bot: BotView,
     isOnline: Boolean,
     hasMemoryProposals: Boolean,
+    supportsPersonalAgent: Boolean,
+    isPersonalAgent: Boolean,
     moreMenuOpen: Boolean,
     onMoreMenuChange: (Boolean) -> Unit,
     onBack: () -> Unit,
@@ -899,6 +921,7 @@ private fun BotPageTopBar(
     onNewChat: () -> Unit,
     onQuickDispatch: () -> Unit,
     onOpenWorkRecord: () -> Unit,
+    onTogglePersonalAgent: () -> Unit,
     onTogglePause: () -> Unit,
 ) {
     val colors = Palette.colors
@@ -959,6 +982,27 @@ private fun BotPageTopBar(
                             onOpenWorkRecord()
                         },
                     )
+                    if (supportsPersonalAgent) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (isPersonalAgent) {
+                                        YuyuStrings.t("Remove Personal Agent role")
+                                    } else {
+                                        YuyuStrings.t("Set as Personal Agent")
+                                    },
+                                    style = YuyuType.rowTitle.copy(fontSize = 14.5.sp),
+                                    color = colors.ink,
+                                )
+                            },
+                            leadingIcon = { YuyuIconView(icon = YuyuIcon.Sparkles, size = 16.dp, tint = colors.ink) },
+                            enabled = isOnline,
+                            onClick = {
+                                onMoreMenuChange(false)
+                                onTogglePersonalAgent()
+                            },
+                        )
+                    }
                     HorizontalDivider(thickness = 0.5.dp, color = colors.line)
                     DropdownMenuItem(
                         text = {

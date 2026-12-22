@@ -4073,7 +4073,14 @@ class HostModel(
                 hostCache.apply(HostEventMessage.BotRequestUpdated(updated))
                 publishCache()
                 persistLists()
-            }.onFailure { reportActionError(it.message) }
+            }.onFailure {
+                reportActionError(
+                    com.anzhiyu.yuyucode.android.ui.bots.localizePersonalAgentError(
+                        it,
+                        YuyuStrings.t("Action failed"),
+                    ),
+                )
+            }
         }
     }
 
@@ -4085,7 +4092,14 @@ class HostModel(
                 hostCache.apply(HostEventMessage.BotRequestUpdated(updated))
                 publishCache()
                 persistLists()
-            }.onFailure { reportActionError(it.message) }
+            }.onFailure {
+                reportActionError(
+                    com.anzhiyu.yuyucode.android.ui.bots.localizePersonalAgentError(
+                        it,
+                        YuyuStrings.t("Action failed"),
+                    ),
+                )
+            }
         }
     }
 

@@ -791,6 +791,7 @@ function brandTable(source) {
     ['Send to WeChat, Feishu, or another app', '发到微信、飞书或其他应用'],
     ['Plain text without Markdown formatting', '复制纯文本，不带 Markdown 符号'],
     ['Send plain-text summary to another app', '把纯文本总结发到其他应用'],
+    ['Handed over to %@', '已交给 %@'],
     [
       'Queued for %@. It will send next time you open Yuyu Code.',
       '已暂存，下次打开鱼鱼 Code 时发给 %@',

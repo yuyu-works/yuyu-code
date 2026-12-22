@@ -1461,7 +1461,7 @@ fun BotReassignSheet(
                                     YuyuIconView(icon = YuyuIcon.Check, size = 15.dp, tint = colors.control)
                                 }
                             }
-                            else -> YuyuIconView(icon = YuyuIcon.ChevronRight, size = 14.dp, tint = colors.faint)
+                            else -> Unit
                         }
                     }
                 }
@@ -1538,7 +1538,7 @@ fun BotReassignSheet(
                                 YuyuIconView(icon = YuyuIcon.Check, size = 15.dp, tint = colors.control)
                             }
                         }
-                        else -> YuyuIconView(icon = YuyuIcon.ChevronRight, size = 14.dp, tint = colors.faint)
+                        else -> Unit
                     }
                 }
             }
@@ -1629,8 +1629,6 @@ fun PersonalAgentDeliverablesCard(
     val title = entry.title.ifBlank { liveReq?.title.orEmpty() }.ifBlank { YuyuStrings.t("Result") }
     val summaryText = liveDelivery.summary.takeIf { it.isNotBlank() }
         ?: liveReq?.summary?.takeIf { it.isNotBlank() }
-    val replyDraft = entry.replyDraft?.takeIf { it.isNotBlank() } ?: liveReq?.replyDraft?.takeIf { it.isNotBlank() }
-    val replyTo = entry.replyTo?.takeIf { it.isNotBlank() } ?: liveReq?.replyTo?.takeIf { it.isNotBlank() }
     val hasCodeDelivery = !entry.isArtifactOnlyDelivery(liveDelivery) && (
         liveDelivery.steps.isNotEmpty() ||
             liveDelivery.checks.isNotEmpty() ||
@@ -2911,12 +2909,18 @@ fun PendingBotSharesStrip(
                         Text(
                             text = when {
                                 sending -> YuyuStrings.t("Sending…")
-                                failed -> item.lastError?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Failed")
-                                else -> YuyuStrings.tf("Waiting for %@ to come online", item.hostName)
+                                failed -> localizePersonalAgentError(
+                                    item.lastError?.takeIf { it.isNotBlank() }?.let(::RuntimeException),
+                                    YuyuStrings.t("Failed to send message"),
+                                )
+                                else -> YuyuStrings.tf(
+                                    "Waiting for %@ (sends next time you open Yuyu Code)",
+                                    item.hostName,
+                                )
                             },
                             style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
                             color = if (failed) colors.dangerStrong else colors.warning,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(

@@ -933,10 +933,12 @@ private fun ShareSheetScreen(
                     YuyuIconView(icon = YuyuIcon.Clock, size = 15.dp, tint = colors.warning)
                     Text(
                         text = if (onlineHostStates.isEmpty()) {
-                            YuyuStrings.t("Computers are offline. It will be sent automatically once back online.")
+                            YuyuStrings.t(
+                                "Computers are offline. It will send next time you open Yuyu Code when a computer is online.",
+                            )
                         } else {
                             YuyuStrings.tf(
-                                "%@ is offline. It will be sent automatically once back online.",
+                                "%@ is offline. It will send next time you open Yuyu Code when it is online.",
                                 selectedBot.hostName,
                             )
                         },
@@ -1287,23 +1289,31 @@ private fun ShareSheetScreen(
                             ) {
                                 is SubmitBotShareOutcome.Sent -> {
                                     submitting = false
-                                    // `bots.sendMain` always appends to the Bot's main conversation.
-                                    onAddToDraft(AppRoute.BotChat(target.hostId, target.bot.id, "main"))
+                                    android.widget.Toast.makeText(
+                                        appContext,
+                                        YuyuStrings.tf("Handed over to %@", target.bot.name),
+                                        android.widget.Toast.LENGTH_SHORT,
+                                    ).show()
+                                    onHandedOffStayInCaller()
                                 }
                                 is SubmitBotShareOutcome.QueuedOffline -> {
                                     submitting = false
-                                    app.showToast(
+                                    android.widget.Toast.makeText(
+                                        appContext,
                                         YuyuStrings.tf(
-                                            "Queued for %@. It will send once %@ is back online.",
+                                            "Queued for %@. It will send next time you open Yuyu Code.",
                                             target.bot.name,
-                                            target.hostName,
                                         ),
-                                    )
+                                        android.widget.Toast.LENGTH_LONG,
+                                    ).show()
                                     onHandedOffStayInCaller()
                                 }
                                 is SubmitBotShareOutcome.Failed -> {
                                     submitting = false
-                                    submitError = outcome.reason
+                                    submitError = com.anzhiyu.yuyucode.android.ui.bots.localizePersonalAgentError(
+                                        RuntimeException(outcome.reason),
+                                        YuyuStrings.t("Failed to send message"),
+                                    )
                                 }
                             }
                         }
