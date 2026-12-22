@@ -339,6 +339,8 @@ export interface SettingsFile {
     reduceMotion: ReduceMotion
     zoom: ZoomLevel // Chromium's page zoom of the whole window
     alwaysOnTop: boolean // 主窗口是否始终置顶于其他应用窗口之上
+    showPet: boolean // a small pet sits on New session's composer
+    pet: PetChoice // which one, or a different one each day
     sidebarStyle: SidebarStyle // classic list or Activity bar icon column + explorer panel
     sidebarHover: boolean // pointing at the toggle of a collapsed sidebar shows it over the page
     sidebarAutoFollow: boolean // reveal and scroll to the active session in the sidebar on navigation
@@ -799,6 +801,15 @@ export const CONFIG_VARIABLES: Partial<Record<HarnessId, string>> = {
   trae: 'TRAE_HOME',
 }
 
+/** The pets for New session's composer, in the order they are picked from and take turns in. */
+export const PETS = ['yu', 'axo', 'seal', 'bird', 'duck', 'jelly', 'horse', 'pearl'] as const
+export type Pet = (typeof PETS)[number]
+/** `daily` is a different one each day, by the computer's own date. */
+export const PET_CHOICES = [...PETS, 'daily'] as const
+export type PetChoice = (typeof PET_CHOICES)[number]
+export const isPetChoice = (value: unknown): value is PetChoice =>
+  PET_CHOICES.includes(value as PetChoice)
+
 /** The six classic selectable desktop app icons, in picker order. */
 export const CLASSIC_APP_ICONS = [
   'kettu',
@@ -1192,6 +1203,8 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     // 默认 100% 原始缩放，重置（Cmd+0 / 设置页重置）也回到 100%；已保存的自定义缩放（含旧版 110%）保持不变。
     zoom: 1,
     alwaysOnTop: false,
+    showPet: true,
+    pet: 'yu',
     sidebarStyle: DEFAULT_SIDEBAR_STYLE,
     sidebarHover: true,
     sidebarAutoFollow: true,

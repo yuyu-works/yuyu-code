@@ -1378,6 +1378,26 @@
         "weekend": ["Busy weekend?", "Something light today?"]
       }
     },
+    "pet": {
+      "next": "Next pet",
+      "hide": "Hide pet",
+      "choose": "Choose pet…",
+      "hidden": "Pet hidden",
+      "greetings": {
+        "newyear": "Happy New Year!",
+        "eve": "Happy Lunar New Year’s Eve",
+        "spring": "Happy Lunar New Year",
+        "lantern": "Happy Lantern Festival",
+        "dragon": "Happy Dragon Boat Festival",
+        "qixi": "Happy Qixi Festival",
+        "moon": "Happy Mid-Autumn Festival",
+        "moonNational": "Happy Mid-Autumn Festival and National Day",
+        "national": "Happy National Day",
+        "valentine": "Happy Valentine’s Day",
+        "halloween": "Happy Halloween! Trick or treat?",
+        "xmas": "Merry Christmas!"
+      }
+    },
     "branchHint": "The session starts on this branch",
     "commitHint": "The session starts at this commit",
     "missingLine": "This project's folder is missing. Choose another project.",

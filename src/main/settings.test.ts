@@ -27,6 +27,7 @@ import {
   INBOX_MIN_FREE_BYTES_MAX,
   resolveEffectiveAgentProxy,
   stepZoom,
+  PET_CHOICES,
   TOKEN_UNITS,
 } from '@shared/settings'
 import { asksAlways, CATALOG, coerce, lockedNow, mergePatches } from '@shared/settings-catalog'
@@ -35,7 +36,7 @@ import enHostsLocale from '@shared/locales/en/hosts.json'
 import zhHostsLocale from '@shared/locales/zh-CN/hosts.json'
 import enSettingsLocale from '@shared/locales/en/settings.json'
 import zhSettingsLocale from '@shared/locales/zh-CN/settings.json'
-import { applyPortableSettings, extractPortableSettings } from './sync/provider'
+import { applyPortableSettings, CLIENT_PREFS_KEYS, extractPortableSettings } from './sync/provider'
 import { setLocale } from './i18n'
 import { SettingsStore } from './settings'
 import { pathIssue, prepareInstallLocation } from './agent-install-location'
@@ -2726,6 +2727,41 @@ describe('macOS app bundle icon sync opt-in', () => {
     for (const bad of ['yes', 1, null, []]) {
       expect(() => validateSettingsPatch({ appearance: { macSyncAppBundleIcon: bad } })).toThrow()
     }
+  })
+})
+
+describe('the pet on New session', () => {
+  it('is there by default, and a stored choice is kept only when there is such a pet', async () => {
+    const load = async () => {
+      const { showPet, pet } = (await SettingsStore.load(dir)).get().appearance
+      return { showPet, pet }
+    }
+    expect(await load()).toEqual({ showPet: true, pet: 'yu' })
+    for (const pet of PET_CHOICES) {
+      await save({ version: 1, appearance: { showPet: false, pet } })
+      expect(await load()).toEqual({ showPet: false, pet })
+    }
+    for (const bad of ['fox', 1, null, ['axo']]) {
+      await save({ version: 1, appearance: { showPet: bad, pet: bad } })
+      expect(await load()).toEqual({ showPet: true, pet: 'yu' })
+    }
+  })
+
+  it('takes a change to either and refuses a pet there is none of', () => {
+    const patch = { appearance: { showPet: false, pet: 'daily' } }
+    expect(validateSettingsPatch(patch)).toEqual(patch)
+    expect(() => validateSettingsPatch({ appearance: { pet: 'fox' } })).toThrow()
+    expect(() => validateSettingsPatch({ appearance: { showPet: 'yes' } })).toThrow()
+  })
+
+  it('syncs both', () => {
+    const chosen = mergeSettings(DEFAULT_SETTINGS, { appearance: { showPet: false, pet: 'daily' } })
+    const portable = extractPortableSettings(chosen)
+    const elsewhere = applyPortableSettings({ ...DEFAULT_SETTINGS }, portable)
+    expect(elsewhere.appearance).toEqual(chosen.appearance)
+    expect(CLIENT_PREFS_KEYS).toEqual(
+      expect.arrayContaining(['appearance.showPet', 'appearance.pet']),
+    )
   })
 })
 
