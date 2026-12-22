@@ -596,6 +596,7 @@ export class HostLink {
     const adopted = this.options.adopt
     if (adopted) {
       const route = adopted.route ?? this.routes()[0]!
+      this.times.sample(route.key, adopted.opened.channel.handshakeMs)
       this.welcomed(adopted.opened, adopted.welcome, adopted.later, false, route)
     } else void this.connect()
   }
@@ -946,6 +947,7 @@ export class HostLink {
           this.ended(session)
         },
       })
+      pings.begin()
     }
     const resumed = askedResume && welcome.resumed !== undefined
     if (this.keptTimer) clearTimeout(this.keptTimer)
@@ -1060,9 +1062,10 @@ export class HostLink {
     earlySession: Session | undefined,
     again: boolean,
   ): Promise<boolean> {
+    const suspect = failing || earlySession !== undefined
+    if (!suspect) await this.session?.pings?.checked()
     const session = this.session
     if (this.stopped || this.connecting || this.taking || !session) return false
-    const suspect = failing || earlySession !== undefined
     // One off a failing route takes the best there is, whatever was picked.
     if (!suspect) this.asked = false
     if (!resumable(session) || this.resumeToken === null) return false
