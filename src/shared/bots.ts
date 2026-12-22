@@ -2,7 +2,7 @@
 // avatars, cross-computer targets, plugin-provided external channels, Routines,
 // 6-step dispatch ledger, confirmation cards and starter templates.
 
-import type { ErrorTemplate } from './message-templates'
+import type { ErrorTemplate, MessageTemplate } from './message-templates'
 import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from './agents'
 import type { SheetResults } from './artifact-sheet'
 import type { ArtifactExportFormat } from './artifact-types'
@@ -2636,6 +2636,8 @@ export interface BotRequest extends ErrorTemplate {
   inPlace?: true
   /** Concise label of the pending escalated request waiting on the user (for sidebar subtitle). */
   waitingTitle?: string | null
+  /** For a waiting title Kettu wrote, for viewers in another language; counts only beside one. */
+  waitingTitleTemplate?: MessageTemplate
   /** Entry id of the escalated `bot_work_request` card, while waiting. */
   escalatedEntryId?: string | null
   /** The chat session that card is in: the chat the work came from, or else the main chat. */

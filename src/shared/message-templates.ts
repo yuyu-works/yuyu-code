@@ -46,6 +46,8 @@ export const templateRoots = {
     'elicitation.urlTitle',
     'joined',
     'bot.work.waitsForHost',
+    'bot.work.reviewPlan',
+    'bot.work.computerSetup',
     'bot.work.queueExpiredError',
     'bot.channel.needsUpdate',
     'bot.channel.connectFirst',

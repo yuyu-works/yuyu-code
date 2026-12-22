@@ -529,7 +529,8 @@
     "comma": "{{first}}、{{rest}}",
     "pair": "{{first}}和{{last}}",
     "last": "{{first}}和{{last}}",
-    "detail": "{{title}}：{{detail}}"
+    "detail": "{{title}}：{{detail}}",
+    "dot": "{{first}} · {{rest}}"
   },
   "agent": {
     "stoppedBeforeAnswer": "智能体在回复前停止了",
@@ -2624,6 +2625,8 @@
       "queueFull": "{{name}} 排满了（{{max}} 件在排队），这件没收下，稍后再来。",
       "queueExpiredBody": "「{{title}}」排了 24 小时还没轮到，已过期。",
       "waitsForHost": "{{host}} 不在线，上线后自动开始。",
+      "reviewPlan": "审阅计划 · {{title}}",
+      "computerSetup": "设置 Computer use",
       "queueExpiredError": "排了 24 小时还没轮到",
       "startAsk": "开始「{{title}}」"
     },
