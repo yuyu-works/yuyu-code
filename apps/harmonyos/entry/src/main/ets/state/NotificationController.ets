@@ -542,7 +542,7 @@ class NotificationController {
     const plan = this.soundPlan(scenario);
     if (plan.source === 'app') {
       request.sound = plan.file;
-      if (await this.publishRequest(request)) {
+      if (await this.publishRequest(request, true)) {
         if (!silent) this.soundedAt.set(scenario, Date.now());
         return true;
       }
@@ -951,13 +951,17 @@ class NotificationController {
     }
   }
 
-  private async publishRequest(request: notificationManager.NotificationRequest): Promise<boolean> {
+  /** Its buttons stop working once it could not be shown, unless it is about to be published again. */
+  private async publishRequest(
+    request: notificationManager.NotificationRequest,
+    willRetry: boolean = false,
+  ): Promise<boolean> {
     try {
       await notificationManager.publish(request);
       return true;
     } catch (err) {
       const biz = err as BusinessError;
-      if (request.id !== undefined) this.buttons.cancel(request.id);
+      if (request.id !== undefined && !willRetry) this.buttons.cancel(request.id);
       hilog.warn(LOG_DOMAIN, LOG_TAG, 'publish notification %{public}d failed code %{public}d',
         request.id ?? 0, biz.code ?? 0);
       return false;

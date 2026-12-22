@@ -6,6 +6,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../main/ets/index.ts';
 import * as words from '../../../entry/src/main/ets/yuyu/YuyuSoundText.ts';
+import { NotificationButtons } from '../../../entry/src/main/ets/state/NotificationActions.ts';
 import { isNotificationSoundScenario } from '../../../../../src/shared/notification-sounds.ts';
 import { controls, load, open, textOn } from './ets-page.mjs';
 
@@ -17,13 +18,16 @@ function controller({ themed = [], refuse = () => false } = {}) {
   const played = [];
   const stored = new Map();
   const timers = [];
+  let ids = 0;
   const preferences = { getPreferencesSync: () => ({
     getSync: (key, fallback) => stored.get(key) ?? fallback, putSync: (key, value) => stored.set(key, value),
     flush: async () => {},
   }) };
   const parts = {
     ...kit, preferences, canIUse: () => true, hilog: { warn() {} },
-    AppStorage: { setOrCreate() {} }, NotificationButtons: class { cancel() {} },
+    AppStorage: { setOrCreate() {} }, NotificationButtons,
+    util: { generateRandomUUID: () => `button-${ids++}` },
+    wantAgent: { OperationType: {}, WantAgentFlags: {}, getWantAgent: async (info) => info },
     NOTIFICATION_STATE_KEY: 'n',
     notificationManager: {
       addSlot: async () => {}, isNotificationEnabledSync: () => true, SlotType: {}, ContentType: {},
@@ -77,6 +81,19 @@ test('a notification brings the chosen tone, and still shows when the device ref
   other.setSoundChoice('approval', 'glass');
   assert.equal(await other.publishWithSound({}, 'approval', false), true);
   assert.deepEqual(strict.published, [undefined]);
+});
+
+test('the buttons work on a notification shown without its tone, and end when none is shown', async () => {
+  const press = async (refuse) => {
+    const app = controller({ refuse }).start();
+    app.setSoundChoice('approval', 'glass');
+    const agent = await app.createWantAgent({ kind: 'notification_action', action: 'allow', hostId: 'mac',
+      sessionId: 's', requestId: 'r', notificationId: 7 }, 2);
+    const shown = await app.publishWithSound({ id: 7 }, 'approval', false);
+    return [shown, app.buttons.receive(undefined, agent.wants[0].parameters).kind];
+  };
+  assert.deepEqual(await press((request) => request.sound !== undefined), [true, 'notification_action']);
+  assert.deepEqual(await press(() => true), [false, 'session']);
 });
 
 test('a reached plan limit sounds like an error, and news with a notification sounds once', async () => {
