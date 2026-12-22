@@ -1,17 +1,19 @@
 // The rows of Settings › Agents › Sessions agents start.
 
-import { useTranslation } from 'react-i18next'
-import {
-  STARTED_LIMIT_MAX,
-  STARTED_LIMIT_MIN,
-  type StartedLimitKey,
-} from '@shared/started-sessions'
-import { parseStartedLimit, resolveStartedLimitCommit } from '@shared/settings-draft-input'
+import { STARTED_LIMIT_NUMBER_FIELDS } from '@shared/number-field'
+import type { StartedLimitKey } from '@shared/started-sessions'
 import { useHostScope } from '@renderer/stores/host-scope'
+<<<<<<< HEAD
 import { ControlError, SetInput, SettingSwitch } from './controls'
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+import { ControlError, SetInput } from './controls'
+=======
+import { ControlError } from './controls'
+import { NumberField } from './number-field'
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { useApply } from './use-apply'
-import { useBlurCommitDraft } from './use-blur-commit-draft'
 
+<<<<<<< HEAD
 /** Whether the sessions agents start from now on show at the top level. */
 export function TopLevelSwitch({ label }: { label: string }) {
   const { useSettingsStore } = useHostScope()
@@ -30,40 +32,24 @@ export function TopLevelSwitch({ label }: { label: string }) {
 }
 
 /** One optional limit as a number field (empty = unlimited): applies on Enter or blur, Esc reverts. */
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+/** One optional limit as a number field (empty = unlimited): applies on Enter or blur, Esc reverts. */
+=======
+/** One optional limit as a select-or-type number field (empty / No limit = unlimited). */
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 export function LimitField({ limit, label }: { limit: StartedLimitKey; label: string }) {
-  const { t } = useTranslation('settings')
   const { useSettingsStore } = useHostScope()
   const value = useSettingsStore((s) => s.settings.startedSessions[limit])
   const [apply, error] = useApply()
-  const shown = value === null ? '' : String(value)
-  const { draft, inputProps } = useBlurCommitDraft({
-    value: shown,
-    onCommit: (currentDraft) => {
-      const resolved = resolveStartedLimitCommit(currentDraft, value)
-      if (resolved.changed) apply({ startedSessions: { [limit]: resolved.value } })
-      return resolved.outcome
-    },
-  })
-  const invalid = draft !== null && draft.trim() !== '' && parseStartedLimit(draft) === null
   return (
     <>
-      <ControlError
-        error={
-          invalid
-            ? t('agents.started.invalid', { min: STARTED_LIMIT_MIN, max: STARTED_LIMIT_MAX })
-            : error
-        }
-      />
-      <SetInput
-        aria-label={label}
-        aria-invalid={invalid || undefined}
-        placeholder={t('agents.started.unlimited')}
-        inputMode="numeric"
-        maxLength={3}
-        spellCheck={false}
-        autoComplete="off"
-        className="k-input--short"
-        {...inputProps}
+      <ControlError error={error} />
+      <NumberField
+        label={label}
+        value={value}
+        spec={STARTED_LIMIT_NUMBER_FIELDS[limit]}
+        data-number-field={`started-${limit}`}
+        onChange={(next) => apply({ startedSessions: { [limit]: next } })}
       />
     </>
   )

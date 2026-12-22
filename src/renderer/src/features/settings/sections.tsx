@@ -9,20 +9,14 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react'
-import {
-  Copy01Icon,
-  Globe02Icon,
-  MinusSignIcon,
-  PlusSignIcon,
-  RefreshIcon,
-  Tick02Icon,
-} from '@hugeicons/core-free-icons'
+import { Copy01Icon, Globe02Icon, RefreshIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { ChooseModelsItems } from '@renderer/components/providers/choose-models'
 import { Trans } from '@renderer/components/trans'
 import { useShallow } from 'zustand/react/shallow'
 import type { NotificationToggleKey } from '@shared/attention'
 import { originLabel } from '@shared/browser'
-import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from '@shared/autofix'
+import { AUTOFIX_FAILURES_NUMBER_FIELD } from '@shared/number-field'
 import { LOCALES, LOCALE_NAMES, type LanguageSetting } from '@shared/locale'
 import {
   appliesCustomProxyToBrowser,
@@ -30,7 +24,6 @@ import {
   AUTO_EXPAND_DEPTHS,
   AUTO_EXPAND_TOOLS,
   checkCustomProxyUrl,
-  CODE_SIZES,
   DEFAULT_BROWSER_PROXY,
   DEFAULT_SETTINGS,
   MAX_SESSION_TITLE_CONSTRAINTS_CHARS,
@@ -38,18 +31,11 @@ import {
   NEW_SESSION_WORKSPACES,
   normalizeNewSessionWorkspace,
   RUNNING_SENDS,
-  SIDEBAR_BOTS_MODES,
-  SIDEBAR_PINS_MODES,
   THOUGHT_EXPAND_MODES,
-  ZOOM_LEVELS,
-  stepZoom,
   type CustomProxyUrlIssue,
   type LightModel,
   type SettingsFile,
-  type SidebarBotsMode,
-  type SidebarPinsMode,
   type ThinkingTranslationModel,
-  type ZoomStep,
 } from '@shared/settings'
 import type { AgentOptions, AgentStatus, LightAgent } from '@shared/agent-host'
 import { ProxyTestRow } from './proxy-test-row'
@@ -82,12 +68,9 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
-import { Kbd } from '@renderer/components/ui/kbd'
 import { toast } from '@renderer/components/ui/toast'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { harnessReason, shortLabel } from '@renderer/features/agents/harness-problem'
 import { forgetSite } from '@renderer/features/session/link-open'
-import { terminalFontStack } from '@renderer/features/terminal/font-stack'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostPlatform } from '@renderer/lib/host-platform'
 import { systemLocale } from '@renderer/lib/i18n'
@@ -146,13 +129,14 @@ import { resolveDefaultAgentSettingState } from '@shared/agent-availability'
 import { harnessOf } from '@shared/agents'
 import { supportsModelProviders, type AgentProvidersConfig } from '@shared/agent-providers'
 import type { ModelProvider } from '@shared/providers'
-import { useAgentProvidersStore, useHostModelProviders } from '@renderer/stores/agent-providers'
-import { modelGroups, modelName, pinnedValue } from './model-picker-options'
 import {
-  parseAutoFixMaxFailures,
-  resolveAutoFixMaxFailuresCommit,
-  resolveSessionTitleConstraintsCommit,
-} from '@shared/settings-draft-input'
+  clearedBoundProvidersFor,
+  useAgentProvidersStore,
+  useHostModelProviders,
+} from '@renderer/stores/agent-providers'
+import { modelGroups, modelName, pinnedValue } from './model-picker-options'
+import { resolveSessionTitleConstraintsCommit } from '@shared/settings-draft-input'
+import { NumberField } from './number-field'
 import { BlockLine, GroupNote, ItemLine, Notice, PendingItemRow, RowLine, Thing } from './rows'
 import { useApply } from './use-apply'
 import { useBlurCommitDraft } from './use-blur-commit-draft'
@@ -441,6 +425,8 @@ function useLightModelAgents() {
     agents,
     hiddenAgents,
     hiddenAgentsList,
+    /** Read, and no agent can take Kettu's own requests. */
+    noneUsable: agentsState.status === 'loaded' && agentsState.list.length === 0,
     load,
   }
 }
@@ -486,8 +472,13 @@ function PinnedModelMenuGroup({
             config: hostProviderConfigs[agent.agentId],
             officialLabel: t('agents.modelProviders.officialDefault'),
           })
+          const cleared = clearedBoundProvidersFor(
+            agent.agentId,
+            hostProviderConfigs[agent.agentId],
+            hostProviders,
+          )
           const mark = <AgentMark agent={agent.agentId} size={15} hostId={hostId} />
-          if (groups.length === 0) {
+          if (groups.length === 0 && cleared.length === 0) {
             const reading = firstReads[agentKey(hostId, agent.agentId)]?.reading === true
             return (
               <DropdownMenuItem key={agent.agentId} disabled>
@@ -538,6 +529,12 @@ function PinnedModelMenuGroup({
                     </DropdownMenuGroup>
                   ))}
                 </DropdownMenuRadioGroup>
+                {cleared.length > 0 && (
+                  <>
+                    {groups.length > 0 && <DropdownMenuSeparator />}
+                    <ChooseModelsItems providers={cleared} hostId={hostId} />
+                  </>
+                )}
               </DropdownMenuSubContent>
             </DropdownMenuSub>
           )
@@ -774,6 +771,26 @@ export function ThinkingTranslationModelChoice({
           />
         </DropdownMenuContent>
       </DropdownMenu>
+    </>
+  )
+}
+
+export function AutoTranslateThoughts({ label }: { label: string }) {
+  const { t } = useTranslation('settings')
+  const checked =
+    useSettings().thread.autoTranslateThoughts ?? DEFAULT_SETTINGS.thread.autoTranslateThoughts
+  const { noneUsable } = useLightModelAgents()
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError
+        error={error ?? (noneUsable ? t('conversation.autoTranslateThoughts.noAgent') : null)}
+      />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(v) => apply({ thread: { autoTranslateThoughts: v } })}
+      />
     </>
   )
 }
@@ -1078,138 +1095,6 @@ export function ColorMode() {
   )
 }
 
-function StepButton({
-  label,
-  shortcut,
-  disabled,
-  onClick,
-  children,
-}: {
-  label: string
-  shortcut: string
-  disabled: boolean
-  onClick: () => void
-  children: ReactNode
-}) {
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <SetButton aria-label={label} disabled={disabled} onClick={onClick} icon={children} />
-        }
-      />
-      <TooltipContent>
-        {label}
-        <Kbd>{formatShortcut(shortcut)}</Kbd>
-      </TooltipContent>
-    </Tooltip>
-  )
-}
-
-export function Zoom() {
-  const { t } = useTranslation('settings')
-  const zoom = useSettings().appearance.zoom
-  const [apply, error] = useApply()
-  const step = (by: ZoomStep) => apply({ appearance: { zoom: stepZoom(zoom, by) } })
-  return (
-    <>
-      <ControlError error={error} />
-      <span role="group" aria-label={t('appearance.zoom.name')} className="k-end">
-        <StepButton
-          label={t('appearance.zoom.zoomOut')}
-          shortcut="Mod+-"
-          disabled={zoom === ZOOM_LEVELS[0]}
-          onClick={() => step(-1)}
-        >
-          <Icon icon={MinusSignIcon} size={14} />
-        </StepButton>
-        <span aria-live="polite" className="k-zoom k-num">{`${Math.round(zoom * 100)}%`}</span>
-        <StepButton
-          label={t('appearance.zoom.zoomIn')}
-          shortcut="Mod+="
-          disabled={zoom === ZOOM_LEVELS[ZOOM_LEVELS.length - 1]}
-          onClick={() => step(1)}
-        >
-          <Icon icon={PlusSignIcon} size={14} />
-        </StepButton>
-      </span>
-      <SetButton
-        variant="ghost"
-        disabled={zoom === DEFAULT_SETTINGS.appearance.zoom}
-        onClick={() => step(0)}
-      >
-        {t('appearance.zoom.reset')}
-      </SetButton>
-    </>
-  )
-}
-
-/** The row draws its own line, then a paragraph of the thread at the chosen size under it. */
-export function TextSize({ label }: { label: ReactNode }) {
-  const { t } = useTranslation('settings')
-  const value = useSettings().appearance.textSize
-  const [apply, error] = useApply()
-  return (
-    <>
-      <div className="ui-sg-row">
-        {label}
-        <ControlError error={error} />
-        <Segmented
-          label={t('appearance.textSize.name')}
-          value={value}
-          options={[
-            { value: 'small', label: t('appearance.textSize.small') },
-            { value: 'default', label: t('appearance.textSize.default') },
-            { value: 'large', label: t('appearance.textSize.large') },
-          ]}
-          onChange={(v) => apply({ appearance: { textSize: v } })}
-        />
-      </div>
-      <span aria-hidden className="k-preview-label">
-        {t('appearance.textSize.previewLabel')}
-      </span>
-      {/* The thread's own prose rules, its inline code included. */}
-      <p aria-hidden className="markdown k-inset text-prose">
-        <Trans
-          t={t}
-          i18nKey="appearance.textSize.preview"
-          components={{ code: <code data-streamdown="inline-code" /> }}
-        />
-      </p>
-    </>
-  )
-}
-
-/** The row draws its own line, then a short code snippet at the chosen size under it. */
-export function CodeSize({ label }: { label: ReactNode }) {
-  const { t } = useTranslation('settings')
-  const value = useSettings().appearance.codeSize
-  const [apply, error] = useApply()
-  return (
-    <>
-      <div className="ui-sg-row">
-        {label}
-        <ControlError error={error} />
-        <Segmented
-          label={t('appearance.codeSize.name')}
-          value={value}
-          options={CODE_SIZES.map((size) => ({
-            value: size,
-            label: t(`appearance.codeSize.${size}`),
-          }))}
-          onChange={(v) => apply({ appearance: { codeSize: v } })}
-        />
-      </div>
-      <span aria-hidden className="k-preview-label">
-        {t('appearance.codeSize.previewLabel')}
-      </span>
-      <pre aria-hidden className="k-inset k-code-preview" data-testid="code-size-preview">
-        <code>{t('appearance.codeSize.preview')}</code>
-      </pre>
-    </>
-  )
-}
-
 export function ConversationWidth() {
   const { t } = useTranslation('settings')
   const value = useSettings().appearance.conversationWidth
@@ -1460,6 +1345,7 @@ export function CloseSidePanelWithLastTab({ label }: { label: string }) {
   )
 }
 
+<<<<<<< HEAD
 export function SidebarPins({ label }: { label: string }) {
   const { t } = useTranslation('settings')
   const value = useSettings().appearance.sidebarPins
@@ -1544,6 +1430,51 @@ export function SidebarBots({ label }: { label: string }) {
   )
 }
 
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+export function SidebarPins({ label }: { label: string }) {
+  const { t } = useTranslation('settings')
+  const value = useSettings().appearance.sidebarPins
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <Segmented<SidebarPinsMode>
+        label={label}
+        size="md"
+        value={value}
+        options={SIDEBAR_PINS_MODES.map((mode) => ({
+          value: mode,
+          label: t(`appearance.sidebarPins.${mode}`),
+        }))}
+        onChange={(next) => apply({ appearance: { sidebarPins: next } })}
+      />
+    </>
+  )
+}
+
+export function SidebarBots({ label }: { label: string }) {
+  const { t } = useTranslation('settings')
+  const value = useSettings().appearance.sidebarBots
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <Segmented<SidebarBotsMode>
+        label={label}
+        size="md"
+        value={value}
+        options={SIDEBAR_BOTS_MODES.map((mode) => ({
+          value: mode,
+          label: t(`appearance.sidebarBots.${mode}`),
+        }))}
+        onChange={(next) => apply({ appearance: { sidebarBots: next } })}
+      />
+    </>
+  )
+}
+
+=======
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 // ---- Terminal
 
 export function ShellPicker() {
@@ -1580,6 +1511,7 @@ export function ShellPicker() {
   )
 }
 
+<<<<<<< HEAD
 export function FontSize({ label }: { label: ReactNode }) {
   const { t } = useTranslation('settings')
   const { fontSize: value, fontFamily } = useSettings().terminal
@@ -1623,6 +1555,52 @@ export function FontSize({ label }: { label: ReactNode }) {
   )
 }
 
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+export function FontSize({ label }: { label: ReactNode }) {
+  const { t } = useTranslation('settings')
+  const { fontSize: value, fontFamily } = useSettings().terminal
+  const [apply, error] = useApply()
+  return (
+    <>
+      <div className="ui-sg-row">
+        {label}
+        <ControlError error={error} />
+        <Segmented
+          label={t('terminal.fontSize.name')}
+          value={value}
+          options={[
+            { value: 12, label: '12' },
+            { value: 13, label: '13' },
+            { value: 14, label: '14' },
+          ]}
+          onChange={(v) => apply({ terminal: { fontSize: v } })}
+        />
+      </div>
+      <div
+        aria-hidden
+        className="k-term"
+        style={{
+          fontSize: value,
+          fontFamily: fontFamily ? terminalFontStack(fontFamily, 'var(--code-face)') : undefined,
+        }}
+      >
+        <div>
+          <span className="k-term__path">~/code/kettu</span>{' '}
+          <span className="k-term__branch">main</span> $ pnpm vitest run src/usage
+        </div>
+        <div>
+          <span className="k-term__ok">{'\u2713'}</span> 29 passed{' '}
+          <span className="k-term__faint">(1.18s)</span>
+        </div>
+        {/* Powerline branch, folder and code icons: boxes show when the face lacks them. */}
+        {fontFamily && <div className="k-term__faint">{'\ue0a0 \uf07b \uf121'}</div>}
+      </div>
+    </>
+  )
+}
+
+=======
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 export function TerminalCtrlCopyPaste({ label }: { label: string }) {
   const checked = useSettings().terminal.ctrlCopyPaste ?? DEFAULT_SETTINGS.terminal.ctrlCopyPaste
   const [apply, error] = useApply()
@@ -1689,6 +1667,14 @@ export function GhTool() {
     )
   }
   if (gh.state === 'signed-out') {
+    // The row's description says what to do about it.
+    if (gh.invalidTokenVariable) {
+      return (
+        <Pill tone="warning">
+          {t('git.gh.invalidToken', { variable: gh.invalidTokenVariable })}
+        </Pill>
+      )
+    }
     return (
       <>
         <code className="k-code">gh auth login</code>
@@ -1802,38 +1788,18 @@ export function AutoFixMaxFailures() {
   const { t } = useTranslation('settings')
   const value = useSettings().git.autoFixMaxFailures
   const [apply, error] = useApply()
-  const shown = String(value)
-  const { draft, inputProps } = useBlurCommitDraft({
-    value: shown,
-    onCommit: (currentDraft) => {
-      const resolved = resolveAutoFixMaxFailuresCommit(currentDraft, value)
-      if (resolved.changed) apply({ git: { autoFixMaxFailures: resolved.value } })
-      return resolved.outcome
-    },
-  })
-  const invalid = draft !== null && draft.trim() !== '' && parseAutoFixMaxFailures(draft) === null
 
   return (
     <>
-      <ControlError
-        error={
-          invalid
-            ? t('git.autoFixMaxFailures.invalid', {
-                min: AUTOFIX_FAILURES_MIN,
-                max: AUTOFIX_FAILURES_MAX,
-              })
-            : error
-        }
-      />
-      <SetInput
-        aria-label={t('git.autoFixMaxFailures.name')}
-        aria-invalid={invalid || undefined}
-        inputMode="numeric"
-        maxLength={2}
-        spellCheck={false}
-        autoComplete="off"
-        className="k-input--short"
-        {...inputProps}
+      <ControlError error={error} />
+      <NumberField
+        label={t('git.autoFixMaxFailures.name')}
+        value={value}
+        spec={AUTOFIX_FAILURES_NUMBER_FIELD}
+        data-number-field="autofix-max-failures"
+        onChange={(next) => {
+          if (next !== null) apply({ git: { autoFixMaxFailures: next } })
+        }}
       />
     </>
   )
@@ -1980,7 +1946,7 @@ export function Proxy({ label }: { label: ReactNode }) {
   const proxy = settings.proxy
   const browserProxy = settings.browser?.proxy ?? DEFAULT_BROWSER_PROXY
   const browserLinkage = advancedProxyBrowserLinkage(browserProxy)
-  const openBrowserProxy = () => openSettingsRow('browser', null, 'proxy')
+  const openBrowserProxy = () => openSettingsRow('advanced', null, 'browser-proxy')
   const [apply, error] = useApply()
   const [prevProxy, setPrevProxy] = useState(proxy)
   const [url, setUrl] = useState(proxy.mode === 'custom' ? proxy.url : '')
@@ -2584,7 +2550,7 @@ export function ClearBrowsingData() {
       <SetButton loading={busy} onClick={() => setOpen(true)}>
         {t('browser.clearData.button')}
       </SetButton>
-      <AlertDialog open={open} onOpenChange={setOpen}>
+      <AlertDialog protected surface="confirm" open={open} onOpenChange={setOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('browser.clearData.dialogTitle')}</AlertDialogTitle>
@@ -2778,7 +2744,7 @@ export function RemoveAll() {
       <DangerButton busy={busy} disabled={!hasAny} onClick={() => setOpen(true)}>
         {t('advanced.removeSessions.button')}
       </DangerButton>
-      <AlertDialog open={open} onOpenChange={setOpen}>
+      <AlertDialog protected surface="confirm" open={open} onOpenChange={setOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>

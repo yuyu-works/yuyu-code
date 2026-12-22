@@ -1,8 +1,14 @@
 // New Bot: a page in the main area, as New session is. Identity, role and resources; entries
 // and webhooks are added in its settings once the Bot exists.
 
+<<<<<<< HEAD
 import { CLOUD_SYNC } from '@shared/yuyu/features'
 import { useId, useRef, useState, type ReactNode } from 'react'
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+import { useId, useRef, useState, type ReactNode } from 'react'
+=======
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import {
   ArrowDown01Icon,
   Edit02Icon,
@@ -197,6 +203,7 @@ export default function NewBotPage({
   const [syncMode, setSyncMode] = useState<BotSyncMode>(DEFAULT_BOT_SYNC_MODE)
   const [newLevel, setNewLevel] = useState<BotGrantLevel>(() => exampleLevel(start?.id))
   const [avatarOpen, setAvatarOpen] = useState(false)
+  const [homeMenuOpen, setHomeMenuOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const [serverHandleError, setServerHandleError] = useState<{
     hostId: string | null
@@ -213,6 +220,21 @@ export default function NewBotPage({
   const [picked, setPicked] = useState<AgentChoice | null>(
     prefill ? { agentId: prefill.agentId, model: prefill.model, effort: prefill.effort } : null,
   )
+  // Grants and the picked agent belong to the host they were chosen on; the rest of the form
+  // moves with the Bot to another one.
+  const [formHome, setFormHome] = useState(home)
+  const [grantDrops, setGrantDrops] = useState(0)
+  if (formHome !== home) {
+    setFormHome(home)
+    setPicked(null)
+    if (grants.length > 0) {
+      setGrants([])
+      setGrantDrops((n) => n + 1)
+    }
+  }
+  useEffect(() => {
+    if (grantDrops > 0) toast(i18n.t('bots:create.grantsDropped'))
+  }, [grantDrops])
   const pickedDisabled = useAgentsStore((s) =>
     picked ? agentsOn(s, home).byId[picked.agentId]?.disabled === true : false,
   )
@@ -341,7 +363,7 @@ export default function NewBotPage({
               limits,
               roleMarkdown: role,
               ...(syncMode === 'replica' ? { syncMode } : {}),
-              ...(prefill?.createdBy ? { createdBy: prefill.createdBy } : {}),
+              ...(proposal && prefill?.createdBy ? { createdBy: prefill.createdBy } : {}),
             },
             home,
           ),
@@ -379,7 +401,7 @@ export default function NewBotPage({
   }
 
   return (
-    <div className="kbn-page">
+    <div data-kettu-region="bot" className="kbn-page">
       <BotSettingsStyles />
       <TopBar>{null}</TopBar>
       <div className="kbn-scroll">
@@ -495,7 +517,7 @@ export default function NewBotPage({
                     {t('create.livesOn', { host: homeName })}
                   </span>
                 ) : (
-                  <DropdownMenu>
+                  <DropdownMenu open={homeMenuOpen} onOpenChange={setHomeMenuOpen}>
                     <DropdownMenuTrigger
                       render={<button type="button" className="kbn-ident__home" />}
                     >
@@ -510,7 +532,14 @@ export default function NewBotPage({
                       align="start"
                       sideOffset={6}
                       onChoose={(next) => {
-                        if (next !== home) openBotEditor(null, { replace: true, hostId: next })
+                        setHomeMenuOpen(false)
+                        if (next === home) return
+                        openBotEditor(null, {
+                          replace: true,
+                          hostId: next,
+                          ...(example ? { example } : {}),
+                          ...(prefill ? { prefill } : {}),
+                        })
                       }}
                     />
                   </DropdownMenu>
@@ -656,7 +685,7 @@ export default function NewBotPage({
                 grants={grants}
                 targets={targets}
                 servers={servers}
-                tabs={['projects']}
+                kind="projects"
                 level={newLevel}
                 label={t('grants.addProjects')}
                 onAdd={(added) => setGrants((all) => mergeGrants(all, added, targets))}
@@ -673,7 +702,7 @@ export default function NewBotPage({
                 grants={grants}
                 targets={targets}
                 servers={servers}
-                tabs={['ssh']}
+                kind="ssh"
                 label={t('grants.addSsh')}
                 onAdd={(added) => setGrants((all) => mergeGrants(all, added, targets))}
               />

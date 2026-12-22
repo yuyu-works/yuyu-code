@@ -669,7 +669,13 @@ process.stdin.on('end', () => process.exit(0));
       { host: '127.0.0.1', port: 43210 },
       new AbortController().signal,
     )
+<<<<<<< HEAD
     await vi.waitFor(() => expect(readInvocations()).toHaveLength(4))
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+=======
+    // Closing kills the process after a moment, which may be before a slow one wrote its line.
+    await vi.waitFor(() => expect(readInvocations()).toHaveLength(4), { timeout: 5_000 })
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     transport.close()
 
     // 4. WslKeepalive (systemd) -> --exec /bin/sleep infinity (no shell `exec` builtin)

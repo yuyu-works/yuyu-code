@@ -7,12 +7,12 @@ import type { YuyuApi } from '@shared/ipc'
 import type { HostEvent } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
 import type { InstalledYuyuPlugin } from '@shared/plugins'
-import type { WorkflowUpdateRisk } from '@shared/marketplace-updates'
 import {
   MARKET_KEPT_MS,
   type AgentOwnPlugins,
   type BuiltinSkillInfo,
   type CatalogServer,
+  type CatalogSkill,
   type CommandsAndRolesResult,
   type ConnectStart,
   type MarketCatalog,
@@ -77,6 +77,8 @@ export interface CommunityPages {
   error: string | null
   /** Why the last further page could not be read; the rows already shown stay. */
   moreError: string | null
+  /** True when auto-buffering hit the page safety cap or a non-advancing cursor. */
+  capped?: boolean
   /** When the first page was read. */
   at: number
 }
@@ -89,6 +91,7 @@ export interface CommunityListingState {
 
 /** The registry's search shortest and longest query, as the host takes it. */
 export const SEARCH_MIN = 3
+const REPOSITORIES_AT_ONCE = 4
 export const SEARCH_MAX = 100
 
 /** Runtime filter value for Discover > Plugins. */
@@ -179,8 +182,6 @@ export interface MarketplaceStore {
   skillUsage: SkillUsageSnapshot | null
   /** Recent 7-day Skill updates that can be rolled back on the host. */
   recentSkillUpdates: SkillRecentUpdate[]
-  /** Pre-classified update risk for community workflows, indexed by workflow entry ID. */
-  workflowUpdateRisks: Record<string, WorkflowUpdateRisk>
   /** Timestamp (epoch ms) of the last completed Marketplace-wide update check, or null. */
   lastCheckedAt: number | null
   /** True while a manual or combined Marketplace update check is running. */
@@ -195,6 +196,8 @@ export interface MarketplaceStore {
   communityGeneration: number
   /** By listing id. */
   communityListings: Record<string, CommunityListingState>
+  /** What a person at Kettu picked for Discover's Featured, in order; null before it is read. */
+  featuredPicks: CommunityItem[] | null
   /** What was installed from the Kettu Marketplace and where each stands; null until read. */
   communityInstalled: CommunityInstalled | null
   /** What is being installed or changed, by `busyKey`. */
@@ -253,13 +256,15 @@ export interface MarketplaceStore {
   /** Forgets every search's pages. */
   clearCommunitySearch(): void
   loadCommunityListing(id: string, refresh?: boolean): Promise<void>
+  /** Reads Featured's picks; a failed read leaves none, which hides the section. */
+  loadFeatured(refresh?: boolean): Promise<void>
   loadCommunityInstalled(refresh?: boolean): Promise<void>
   /** Checks upstream updates for managed skills in batch. */
   checkSkillUpdates(ids?: string[]): Promise<void>
+  /** Clears a skill's cached update entry and supersedes any earlier in-flight check for it. */
+  clearSkillUpdate(skillId: string): void
   /** Loads per-skill usage timestamps and recent 7-day rollbackable updates from the host. */
   loadSkillUsage(): Promise<void>
-  /** Records or clears pre-inspected update risk for a community workflow entry. */
-  setWorkflowUpdateRisk(workflowId: string, risk: WorkflowUpdateRisk | null): void
   /** Runs a combined update check across plugins, skills, community listings, and optional local native plugins. */
   checkAllUpdates(options?: {
     checkNative?: () => Promise<unknown>
@@ -278,12 +283,20 @@ function withRepository(skills: MarketSkills, read: MarketSkillRepository): Mark
   const repositories = (skills.repositories ?? []).map((r) =>
     r.id === read.repository.id ? read.repository : r,
   )
-  const of = (id: string) => skills.catalog.filter((skill) => skill.id.startsWith(`${id}:`))
+  const byRepository = new Map<string, CatalogSkill[]>()
+  for (const skill of skills.catalog) {
+    const id = skill.id.slice(0, skill.id.indexOf(':'))
+    const listed = byRepository.get(id)
+    if (listed) listed.push(skill)
+    else byRepository.set(id, [skill])
+  }
   const failed = repositories.filter((r) => r.error !== null)
   return {
     ...skills,
     repositories,
-    catalog: repositories.flatMap((r) => (r.id === read.repository.id ? read.skills : of(r.id))),
+    catalog: repositories.flatMap((r) =>
+      r.id === read.repository.id ? read.skills : (byRepository.get(r.id) ?? []),
+    ),
     error: failed.length === 0 ? null : failed.map((r) => `${r.id}: ${r.error ?? ''}`).join('; '),
   }
 }
@@ -323,6 +336,8 @@ export function createMarketplaceStore(
   let ownPluginsRead = 0
   let pluginsRead = 0
   let skillsRead = 0
+  const skillRepoReads = new Map<string, number>()
+  const listingReads = new Map<string, number>()
   // By scope key; a first page read voids any read of the same scope still on its way.
   const communityReads = new Map<string, number>()
   const communityMoreInFlight = new Map<string, Promise<void>>()
@@ -330,7 +345,16 @@ export function createMarketplaceStore(
   let searchKey: string | null = null
   let installedRead = 0
   let installedAt = 0
+  let skillUpdatesRead = 0
+  let fullSkillUpdatesRead = 0
+  let skillUpdatesInFlight = 0
+  // Tracks the latest read or clear version per skill so an older in-flight checkSkillUpdates()
+  // never overwrites a newer targeted check or resurrects a cleared entry.
+  const skillUpdateVersions = new Map<string, number>()
   let skillUpdatesAt = 0
+  let skillUsageRead = 0
+  let commandsAndRolesRead = 0
+  let builtinSkillsRead = 0
   // When each list was last known to be within the host's keeping time.
   const readAt = { catalog: 0, skills: 0 }
   /** Short cache window (ms) for auxiliary state so view switches reuse recent reads without blocking refreshes. */
@@ -424,6 +448,9 @@ export function createMarketplaceStore(
     },
     async setSkillTerminal(agentId, on) {
       const rows = await request('market.setSkillTerminal', { agentId, on })
+      // A read under way would bring back what was there before this change.
+      skillTerminalRead++
+      auxInFlight.delete('skillTerminal')
       auxReadAt.skillTerminal = Date.now()
       set({ skillTerminal: rows, skillTerminalError: false })
       return rows
@@ -538,7 +565,6 @@ export function createMarketplaceStore(
     skillUpdatesLoading: false,
     skillUsage: null,
     recentSkillUpdates: [],
-    workflowUpdateRisks: {},
     lastCheckedAt: null,
     checkingUpdates: false,
     commandsAndRoles: null,
@@ -547,6 +573,7 @@ export function createMarketplaceStore(
     communityPages: {},
     communityGeneration: 0,
     communityListings: {},
+    featuredPicks: null,
     communityInstalled: null,
     busy: [],
     query: '',
@@ -564,7 +591,7 @@ export function createMarketplaceStore(
       }
       if (!s.skillsLoading) {
         if (!s.skills) void s.loadSkills(false, true)
-        else if (s.skills.error || old('skills')) void s.loadSkills()
+        else if (s.skills.error || old('skills')) void s.loadSkills(false, true)
       }
       if (s.plugins === null) void s.loadPlugins()
       s.ensureCommunity({})
@@ -776,6 +803,7 @@ export function createMarketplaceStore(
         loading: true,
         error: null,
         moreError: null,
+        capped: false,
         at: known?.at ?? 0,
       })
       try {
@@ -802,6 +830,7 @@ export function createMarketplaceStore(
           loading: false,
           error: page.error,
           moreError: null,
+          capped: false,
           at: page.error ? 0 : Date.now(),
         })
         // A first page read again starts the section over at its first rows.
@@ -837,7 +866,7 @@ export function createMarketplaceStore(
             : {}
         })
       const run = (async () => {
-        update({ loading: true, moreError: null })
+        update({ loading: true, moreError: null, capped: false })
         try {
           const page = await request('market.community', {
             ...(scope.kind ? { kind: scope.kind } : {}),
@@ -861,11 +890,14 @@ export function createMarketplaceStore(
             typeof page.total === 'number' && Number.isInteger(page.total) && page.total >= 0
               ? page.total
               : (current.total ?? null)
+          // Stop cleanly if the server repeats the exact same cursor without advancing.
+          const next = page.next !== null && page.next === nextCursor ? null : page.next
           update({
             items: [...current.items, ...page.items.filter((item) => !seen.has(item.id))],
-            next: page.next,
+            next,
             total: nextTotal,
             loading: false,
+            capped: false,
           })
         } catch (e) {
           if (communityReads.get(key) === id && (!scope.q || searchKey === key)) {
@@ -882,12 +914,21 @@ export function createMarketplaceStore(
     async ensureCommunityCount(scope, minItems) {
       const key = communityScopeKey(scope)
       const startId = communityReads.get(key) ?? 0
+      const markCapped = () =>
+        set((s) => {
+          const pages = s.communityPages[key]
+          return pages && !pages.capped
+            ? { communityPages: { ...s.communityPages, [key]: { ...pages, capped: true } } }
+            : {}
+        })
       for (let step = 0; step < 20; step += 1) {
         const pending = communityMoreInFlight.get(key)
         if (pending) await pending
         if ((communityReads.get(key) ?? 0) !== startId) return
         const current = get().communityPages[key]
-        if (!current || current.loading || current.error || current.moreError) return
+        if (!current || current.loading || current.error || current.moreError || current.capped) {
+          return
+        }
         if (current.items.length >= minItems || !current.next) return
         const before = current.items.length
         const cursorBefore = current.next
@@ -897,11 +938,26 @@ export function createMarketplaceStore(
           !after ||
           (communityReads.get(key) ?? 0) !== startId ||
           after.moreError ||
-          !after.next ||
-          (after.items.length <= before && after.next === cursorBefore)
+          !after.next
         ) {
           return
         }
+        if (after.items.length <= before && after.next === cursorBefore) {
+          markCapped()
+          return
+        }
+      }
+      if ((communityReads.get(key) ?? 0) !== startId) return
+      const final = get().communityPages[key]
+      if (
+        final &&
+        !final.loading &&
+        !final.error &&
+        !final.moreError &&
+        final.next &&
+        final.items.length < minItems
+      ) {
+        markCapped()
       }
     },
     clearCommunitySearch() {
@@ -915,19 +971,43 @@ export function createMarketplaceStore(
       if (Object.keys(kept).length === Object.keys(pages).length) return
       set({ communityPages: kept })
     },
+    async loadFeatured(refresh = false) {
+      if (get().featuredPicks !== null && !refresh) return
+      try {
+        const picks = await request('market.communityFeatured', refresh ? { refresh } : {})
+        set({ featuredPicks: picks })
+      } catch {
+        set({ featuredPicks: get().featuredPicks ?? [] })
+      }
+    },
+
     async loadCommunityListing(id, refresh = false) {
       const { communityGeneration, communityListings } = get()
       const known = communityListings[id]
       if (known && !refresh && (known.listing || !known.error)) return
+<<<<<<< HEAD
       const put = (state: CommunityListingState) => {
         if (get().communityGeneration !== communityGeneration) return
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+      const put = (state: CommunityListingState) =>
+=======
+      const read = (listingReads.get(id) ?? 0) + 1
+      listingReads.set(id, read)
+      const put = (state: CommunityListingState) =>
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         set((s) => ({ communityListings: { ...s.communityListings, [id]: state } }))
       }
       if (!known?.listing) put({ listing: null, error: null })
       try {
-        put({ listing: await request('market.communityListing', { id }), error: null })
+        const listing = await request('market.communityListing', { id })
+        if (listingReads.get(id) === read) put({ listing, error: null })
       } catch (e) {
-        put({ listing: known?.listing ?? null, error: errorMessage(e) })
+        if (listingReads.get(id) === read) {
+          put({
+            listing: get().communityListings[id]?.listing ?? known?.listing ?? null,
+            error: errorMessage(e),
+          })
+        }
       }
     },
     async loadCommunityInstalled(refresh = false) {
@@ -950,20 +1030,31 @@ export function createMarketplaceStore(
       const id = ++skillsRead
       set({ skillsLoading: true, skillsError: null })
       try {
-        const skills = await request('market.skills', params(refresh, cached))
+        let skills = await request('market.skills', params(false, cached || refresh))
+        // A host that reads no repository on its own reads them all again.
+        if (refresh && !skills.repositories)
+          skills = await request('market.skills', params(true, false))
         if (id !== skillsRead) return
-        set({ skills, skillsLoading: !!skills.stale })
-        if (!skills.stale) {
+        const again = refresh && !!skills.repositories
+        set({ skills, skillsLoading: again || !!skills.stale })
+        if (!again && !skills.stale) {
           readAt.skills = Date.now()
           return
         }
         // Each repository is listed as soon as it is read, instead of once the slowest is.
-        const behind = skills.repositories?.filter((r) => !r.read || r.stale)
+        const behind = skills.repositories?.filter((r) => again || !r.read || r.stale)
         if (!behind) {
           void get().loadSkills()
           return
         }
-        await Promise.all(behind.map((r) => get().loadSkillRepository(r.id)))
+        // As many at once as the host reads, so none waits for its turn past the request's time.
+        const queue = [...behind]
+        const next = async (): Promise<void> => {
+          for (let r = queue.shift(); r && id === skillsRead; r = queue.shift()) {
+            await get().loadSkillRepository(r.id, again)
+          }
+        }
+        await Promise.all(Array.from({ length: REPOSITORIES_AT_ONCE }, next))
         if (id !== skillsRead) return
         set({ skillsLoading: false })
         readAt.skills = Date.now()
@@ -972,74 +1063,131 @@ export function createMarketplaceStore(
       }
     },
     async loadSkillRepository(repositoryId, refresh = false) {
-      let read: MarketSkillRepository
+      const read = (skillRepoReads.get(repositoryId) ?? 0) + 1
+      skillRepoReads.set(repositoryId, read)
+      const skillsVersion = skillsRead
+      let result: MarketSkillRepository
       try {
-        read = await request('market.skillRepository', {
+        result = await request('market.skillRepository', {
           id: repositoryId,
           ...(refresh && { refresh }),
         })
       } catch (e) {
+        if (skillRepoReads.get(repositoryId) !== read || skillsVersion !== skillsRead) return
         const shown = get().skills?.repositories?.find((r) => r.id === repositoryId)
         if (!shown) return
-        read = {
+        result = {
           repository: { ...shown, error: errorMessage(e) },
           skills: (get().skills?.catalog ?? []).filter((s) => s.id.startsWith(`${repositoryId}:`)),
         }
       }
+      if (skillRepoReads.get(repositoryId) !== read || skillsVersion !== skillsRead) return
       const skills = get().skills
-      if (skills) set({ skills: withRepository(skills, read) })
+      if (skills) set({ skills: withRepository(skills, result) })
     },
     async checkSkillUpdates(ids) {
+      const read = ++skillUpdatesRead
+      const isFull = !ids?.length
+      skillUpdatesInFlight++
       set({ skillUpdatesLoading: true })
+      let settled = false
       try {
-        const res = await request('market.checkSkillUpdates', ids?.length ? { ids } : {})
+        const res = await request('market.checkSkillUpdates', isFull ? {} : { ids })
+        skillUpdatesInFlight = Math.max(0, skillUpdatesInFlight - 1)
+        settled = true
+        const done = skillUpdatesInFlight === 0
+        if (read < fullSkillUpdatesRead) {
+          if (done) set({ skillUpdatesLoading: false })
+          return
+        }
         const now = Date.now()
-        skillUpdatesAt = now
-        set((s) => ({
-          skillUpdates: { ...s.skillUpdates, ...res.updates },
-          skillUpdatesLoading: false,
-          lastCheckedAt: s.lastCheckedAt === null ? now : Math.max(s.lastCheckedAt, now),
-        }))
+        if (isFull) {
+          fullSkillUpdatesRead = read
+          skillUpdatesAt = now
+        }
+        set((s) => {
+          let next: Record<string, SkillUpdateInfo> | null = null
+          let hasFreshEntry = isFull
+          const ensureNext = () => (next ??= { ...s.skillUpdates })
+          for (const [skillId, info] of Object.entries(res.updates)) {
+            if ((skillUpdateVersions.get(skillId) ?? 0) > read) continue
+            skillUpdateVersions.set(skillId, read)
+            hasFreshEntry = true
+            ensureNext()[skillId] = info
+          }
+          if (isFull) {
+            for (const skillId of Object.keys(s.skillUpdates)) {
+              if (!(skillId in res.updates) && (skillUpdateVersions.get(skillId) ?? 0) <= read) {
+                skillUpdateVersions.set(skillId, read)
+                delete ensureNext()[skillId]
+              }
+            }
+          } else {
+            for (const skillId of ids) {
+              if (!(skillId in res.updates) && (skillUpdateVersions.get(skillId) ?? 0) <= read) {
+                skillUpdateVersions.set(skillId, read)
+                hasFreshEntry = true
+                if (skillId in s.skillUpdates) delete ensureNext()[skillId]
+              }
+            }
+          }
+          if (!next && !hasFreshEntry) {
+            return done ? { skillUpdatesLoading: false } : s
+          }
+          return {
+            ...(next ? { skillUpdates: next } : {}),
+            ...(done ? { skillUpdatesLoading: false } : {}),
+            ...(hasFreshEntry
+              ? { lastCheckedAt: s.lastCheckedAt === null ? now : Math.max(s.lastCheckedAt, now) }
+              : {}),
+          }
+        })
       } catch {
-        set({ skillUpdatesLoading: false })
+        // Leave existing update entries intact when the check fails.
+      } finally {
+        if (!settled) {
+          skillUpdatesInFlight = Math.max(0, skillUpdatesInFlight - 1)
+          if (skillUpdatesInFlight === 0) set({ skillUpdatesLoading: false })
+        }
       }
     },
+    clearSkillUpdate(skillId) {
+      const version = ++skillUpdatesRead
+      skillUpdateVersions.set(skillId, version)
+      set((s) => {
+        if (!(skillId in s.skillUpdates)) return s
+        const next = { ...s.skillUpdates }
+        delete next[skillId]
+        return { skillUpdates: next }
+      })
+    },
     async loadSkillUsage() {
+      const read = ++skillUsageRead
       auxInFlight.add('skillUsage')
       try {
         const res = await request('market.skillUsage', undefined)
-        auxReadAt.skillUsage = Date.now()
-        set({
-          skillUsage: { trackedSince: res.trackedSince, usage: res.usage },
-          recentSkillUpdates: res.recentUpdates ?? [],
-        })
+        if (read === skillUsageRead) {
+          auxReadAt.skillUsage = Date.now()
+          set({
+            skillUsage: { trackedSince: res.trackedSince, usage: res.usage },
+            recentSkillUpdates: res.recentUpdates ?? [],
+          })
+        }
       } catch {
         // Older remote hosts may not expose `market.skillUsage`; fall back cleanly.
       } finally {
-        auxInFlight.delete('skillUsage')
+        if (read === skillUsageRead) auxInFlight.delete('skillUsage')
       }
-    },
-    setWorkflowUpdateRisk(workflowId, risk) {
-      set((s) => {
-        if (risk === null) {
-          if (!(workflowId in s.workflowUpdateRisks)) return s
-          const next = { ...s.workflowUpdateRisks }
-          delete next[workflowId]
-          return { workflowUpdateRisks: next }
-        }
-        if (s.workflowUpdateRisks[workflowId] === risk) return s
-        return { workflowUpdateRisks: { ...s.workflowUpdateRisks, [workflowId]: risk } }
-      })
     },
     async checkAllUpdates(options) {
       if (get().checkingUpdates) return
       set({ checkingUpdates: true })
       try {
+        const pluginsId = ++pluginsRead
         const tasks: Promise<unknown>[] = [
           request('plugins.checkUpdates', {})
             .then(({ plugins }) => {
-              pluginsRead++
-              set({ plugins, pluginsError: null })
+              if (pluginsId === pluginsRead) set({ plugins, pluginsError: null })
             })
             .catch(() => undefined),
           get().loadCommunityInstalled(true),
@@ -1058,22 +1206,26 @@ export function createMarketplaceStore(
       }
     },
     async loadCommandsAndRoles() {
+      const read = ++commandsAndRolesRead
       auxInFlight.add('commandsAndRoles')
       if (get().commandsAndRoles === null) set({ commandsAndRolesLoading: true })
       try {
         const commandsAndRoles = await request('market.commandsAndRoles', undefined)
-        auxReadAt.commandsAndRoles = Date.now()
-        set({ commandsAndRoles, commandsAndRolesLoading: false })
+        if (read === commandsAndRolesRead) {
+          auxReadAt.commandsAndRoles = Date.now()
+          set({ commandsAndRoles, commandsAndRolesLoading: false })
+        }
       } catch {
-        set({ commandsAndRolesLoading: false })
+        if (read === commandsAndRolesRead) set({ commandsAndRolesLoading: false })
       } finally {
-        auxInFlight.delete('commandsAndRoles')
+        if (read === commandsAndRolesRead) auxInFlight.delete('commandsAndRoles')
       }
     },
     async loadBuiltinSkills() {
+      const read = ++builtinSkillsRead
       try {
         const res = await request('market.builtinSkills', undefined)
-        set({ builtinSkills: res.skills })
+        if (read === builtinSkillsRead) set({ builtinSkills: res.skills })
       } catch {
         // Fall back silently on older hosts where this method is unavailable.
       }

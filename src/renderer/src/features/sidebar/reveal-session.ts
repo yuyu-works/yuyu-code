@@ -17,10 +17,16 @@ import { i18n } from '@renderer/lib/i18n'
 import { awayHosts, isAway, shownHosts, sidebarHosts, useOtherHosts } from '@renderer/stores/hosts'
 import { shownProjectBotIdsKey, parseShownProjectBotIds, useBotsStore } from '@renderer/stores/bots'
 import { noProjectKey, useProjectsStore } from '@renderer/stores/projects'
-import { hostGroup, noProjectGroup, useSessionsStore } from '@renderer/stores/sessions'
+import {
+  childSummaries,
+  hostGroup,
+  noProjectGroup,
+  useSessionsStore,
+} from '@renderer/stores/sessions'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { PINNED_GROUP, useViewStore } from '@renderer/stores/view'
+import { sidebarScroller } from './sidebar-glide'
 
 export type RevealSessionSource = 'manual' | 'auto'
 
@@ -92,7 +98,7 @@ function findSidebarSessionRow(sessionId: string): HTMLElement | null {
 }
 
 function scrollRowIntoSidebar(row: HTMLElement, reducedMotion: boolean): boolean {
-  const container = row.closest<HTMLElement>('.kettu-ab-view__body, .ui-as-side__nav')
+  const container = sidebarScroller(row)
   if (!container || container.clientHeight <= 0) return false
   const containerRect = container.getBoundingClientRect()
   const rowRect = row.getBoundingClientRect()
@@ -188,7 +194,7 @@ export function revealSession(
     hosts,
     away: awayHosts(),
     sessionStatusFilters: viewState.sessionStatusFilters,
-    globalPins: useSettingsStore.getState().settings.appearance.sidebarPins === 'global',
+    flat: useSettingsStore.getState().settings.appearance.sidebarArrangement === 'flat',
     draftedIds: draftedIds(),
     shownBotIds: parseShownProjectBotIds(shownProjectBotIdsKey(useBotsStore.getState().byId)),
     fallbackTitle: i18n.t('app:newSession'),
@@ -211,7 +217,6 @@ export function revealSession(
     if (viewPatch.collapsedProjects) next.collapsedProjects = viewPatch.collapsedProjects
     if (viewPatch.expandedParents) next.expandedParents = viewPatch.expandedParents
     if (viewPatch.allRowsShown) next.allRowsShown = viewPatch.allRowsShown
-    if (viewPatch.expandedSettled) next.expandedSettled = viewPatch.expandedSettled
 
     // Unfold the owning Activity bar explorer view when revealing a session inside it.
     // Top-level Pinned opens via `collapsedProjects[PINNED_GROUP]` above.
@@ -311,6 +316,7 @@ export function useActiveSessionLocateState(): ActiveSessionLocateState {
     return checkSessionRevealAvailability({
       sessionId,
       sessionsById: s.byId,
+      childrenOf: (parentId) => childSummaries(s.byId, parentId),
       projects,
       tasks,
       hosts,

@@ -51,7 +51,11 @@ import {
 } from '@shared/bot-delivery'
 import { effectiveBotRequestLevel } from '@shared/bot-grants'
 import { aggregateBotNeedsYou, type BotNeedsYouAggregation } from '@shared/bot-needs-you'
-import { resolveBotPanelStatus, resolveBotTasksEmptyState } from '@shared/bot-sidebar-state'
+import {
+  resolveBotLiveSidebarState,
+  resolveBotPanelStatus,
+  resolveBotTasksEmptyState,
+} from '@shared/bot-sidebar-state'
 import {
   BOT_SPACE_ADD_MAX_BYTES,
   BOT_TERMINAL_STATUSES,
@@ -63,10 +67,12 @@ import {
   type BotChat,
   type BotHostTarget,
   type BotRequest,
+  type BotStatus,
   type BotView,
   type BotWorkspaceEntry,
 } from '@shared/bots'
 import { resolveSessionEffectiveEffortLabel } from '@shared/effort'
+import type { TaskSummary } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Badge } from '@renderer/components/ui/badge'
@@ -111,12 +117,13 @@ import {
 import { requestsOfBot, useBotsStore, useBotWorkVisibility } from '@renderer/stores/bots'
 import { useResolvedHostLabel, useResolveHostLabel } from '@renderer/stores/hosts'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import { botWorkTrees, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { guardMainNavigation } from '@renderer/stores/unsaved-guard'
 import { openBotManage, openSession, openTask } from '@renderer/stores/view'
 import { CancelTaskDialog } from '@renderer/features/tasks/task-menu'
+import { pageGlide } from '@renderer/lib/row-glide'
 import { BotAvatar } from './bot-avatar'
 import { useBotLastSync } from './bot-last-sync'
 import { useBotChannels } from './bot-page-model'
@@ -141,6 +148,7 @@ import { GroupRow, ReplyRow } from './channel-waits'
 import {
   approvalMinutesLeft,
   botDeliveryOutcome,
+  deliveryBaseName,
   botErrorOneLine,
   botLastLikeRun,
   botNotDoneBuckets,
@@ -159,21 +167,36 @@ import {
   type BotDeliveryOutcome,
 } from './bot-tasks'
 import { CopyWorkSessionDialog } from './copy-work-session-dialog'
+<<<<<<< HEAD
 import { openBotChat } from './open-bot-chat'
 import { formatPersonalActionError, useIsPersonalBot } from './personal-agent'
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+=======
+import { DeliveryMergeButton } from './delivery-merge-button'
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { revealBotRequest } from './reveal-request'
 import { useBotMemoryAccess } from './use-bot-memory-access'
 import { useBotRequestSource } from './use-bot-request-source'
 import type { Scene } from './yuyu/cues'
 
+/** The section's rows; the cards that ask for an answer keep a surface of their own. */
+const glideSection = pageGlide(
+  '.kbp-trow, .kbp-it[data-clickable], .kbp-it--btn, .kbp-grp-v__toggle, .kbp-ask--clickable',
+  '.kbp-ask--clickable',
+)
+const glideNotDone = pageGlide('.kbp-row')
+
 type T = TFunction<'bots'>
 
-type TasksPage = { kind: 'list' } | { kind: 'task'; id: string } | { kind: 'workflow'; id: string }
+type TasksPage =
+  | { kind: 'list' }
+  | { kind: 'task'; id: string; highlight?: number }
+  | { kind: 'workflow'; id: string }
 
 function focusPage(focus: BotTaskFocus | null): TasksPage | null {
   if (!focus) return null
   return focus.kind === 'request'
-    ? { kind: 'task', id: focus.id }
+    ? { kind: 'task', id: focus.id, highlight: focus.highlight }
     : { kind: 'workflow', id: focus.id }
 }
 
@@ -230,6 +253,32 @@ function firstRoleSentence(role: string | null | undefined): string {
     return (match ? match[0] : clean).trim()
   }
   return ''
+}
+
+/** The live status the sidebar's avatar of `bot` shows, so the profile's avatars match it. */
+function useBotAvatarStatus(
+  bot: BotView,
+  workflowTasks: readonly TaskSummary[],
+  away: boolean,
+): BotStatus {
+  const openChats = useMemo(() => botChats(bot).filter((chat) => !chat.archived), [bot])
+  const hasPendingSend = useBotsStore(
+    (s) =>
+      Boolean(s.pendingMain?.[bot.id]) ||
+      openChats.some((chat) => Boolean(s.pendingChat?.[chat.id])),
+  )
+  return useSessionsStore(
+    (s) =>
+      resolveBotLiveSidebarState({
+        bot,
+        openChats,
+        chatSummaries: s.byId,
+        workSummaries: (botWorkTrees(s.byId).get(bot.id) ?? []).map((node) => node.summary),
+        workflowTasks,
+        hasPendingSend,
+        away,
+      }).effectiveStatus,
+  )
 }
 
 /**
@@ -331,6 +380,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   const channels = useBotChannels(bot.id)
   const chatSummaries = useBotOpenChatSummaries(bot)
   const workflowTasks = useBotRunningWorkflowTasks(bot, requests)
+  const avatarStatus = useBotAvatarStatus(bot, workflowTasks, Boolean(offlineHost))
   const now = useNow()
   const extras = useBotTaskExtras(bot)
   const askedHere = useAskedHere(bot)
@@ -626,6 +676,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
                   requests={requests}
                   now={now}
                   offline={offlineHost}
+                  highlight={tasksPage.highlight}
                   onBack={() => setTasksPage({ kind: 'list' })}
                   actions={actions}
                 />
@@ -686,7 +737,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
               name={bot.name}
               botId={bot.id}
               size={22}
-              status={bot.paused ? 'paused' : undefined}
+              status={avatarStatus}
             />
             <span className="kbp-mini__name">{bot.name}</span>
             <span className="kbp-mini__st">{statusNode}</span>
@@ -700,9 +751,15 @@ export const BotProfileColumn = memo(function BotProfileColumn({
                   name={bot.name}
                   botId={bot.id}
                   size={64}
+<<<<<<< HEAD
                   status={bot.paused ? 'paused' : offlineHost ? undefined : bot.status}
                   interactive
                   scene={scene}
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+                  status={bot.paused ? 'paused' : undefined}
+=======
+                  status={avatarStatus}
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
                 />
                 <div className="kbp-id__name">{bot.name}</div>
                 <div className="kbp-id__st">
@@ -747,7 +804,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
                 />
               </div>
 
-              <div className="kbp-body-inner">
+              <div ref={glideSection} className="kbp-body-inner">
                 {view === 'tasks' ? (
                   <TaskGroups
                     bot={bot}
@@ -1627,7 +1684,7 @@ function NotDoneDock({
             </button>
           </span>
         </div>
-        <div className="kbp-dock__sheet-list">
+        <div ref={glideNotDone} className="kbp-dock__sheet-list">
           {requests.map((request) => (
             <NotDoneRow
               key={request.id}
@@ -1831,14 +1888,14 @@ function TaskRow({
               (choosing ? (
                 <>
                   {request.delivery?.base && (
-                    <Button
+                    <DeliveryMergeButton
                       type="button"
                       size="xs"
                       disabled={busy}
                       onClick={() => actions.deliver(request, 'merge')}
-                    >
-                      {t('delivery.merge', { base: request.delivery.base })}
-                    </Button>
+                      base={request.delivery.base}
+                      label={t('delivery.merge', { base: deliveryBaseName(request.delivery.base) })}
+                    />
                   )}
                   <Button
                     type="button"
@@ -2294,7 +2351,7 @@ function deliverySteps(delivery: BotDelivery, project: string, t: T): TimelineSt
       : passed
         ? t('delivery.handledInChat')
         : delivery.choice === 'merge'
-          ? t('delivery.merge', { base: delivery.base ?? '' })
+          ? t('delivery.merge', { base: deliveryBaseName(delivery.base ?? '') })
           : delivery.choice === 'push_pr'
             ? t('delivery.pushPr')
             : delivery.rule !== null
@@ -2417,6 +2474,7 @@ function TaskDetail({
   requests,
   now,
   offline,
+  highlight,
   onBack,
   actions,
 }: {
@@ -2425,6 +2483,7 @@ function TaskDetail({
   requests: readonly BotRequest[]
   now: number
   offline: string | null
+  highlight?: number
   onBack: () => void
   actions: TaskActions
 }) {
@@ -2874,7 +2933,13 @@ function TaskDetail({
 
       <div className="kbp-scroll">
         <div className="kbp-td">
-          <h3 className="kbp-td__title">{request.title}</h3>
+          <h3
+            key={highlight}
+            className="kbp-td__title"
+            data-reveal-pulse={highlight !== undefined ? '' : undefined}
+          >
+            {request.title}
+          </h3>
           <div className="kbp-td__state">
             <span className="kbp-td-state" data-tone={stateTone}>
               {stateTone === 'run' ? (

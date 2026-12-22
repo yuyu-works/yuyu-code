@@ -92,6 +92,7 @@ import { listingRows, readListing, type ListedModel } from './listing'
 import { NO_ROUTES, readRoutes, type Routes } from './routes'
 
 const PENDING_EVENTS = 2_000
+<<<<<<< HEAD
 /**
  * yuyu: dsh answers `initialize` only once every MCP server it mounts has connected or failed. One
  * that never answers takes a minute, which Kettu cannot shorten for the servers in the user's own
@@ -104,6 +105,16 @@ const INITIALIZE_TIMEOUT_MS = 120_000
  * runs itself over, so a command gets the whole minute: with less, a slow one would never connect.
  */
 const MCP_STARTUP_MS = { http: 15_000, stdio: 60_000 } as const
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+const INITIALIZE_TIMEOUT_MS = 60_000
+=======
+const INITIALIZE_TIMEOUT_MS = 60_000
+/**
+ * How long dsh waits for one MCP server to start. dsh answers `initialize` only once every server
+ * settled; it starts them side by side, so several slow ones still fit in `INITIALIZE_TIMEOUT_MS`.
+ */
+const MCP_STARTUP_TIMEOUT_MS = 20_000
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 const SHUTDOWN_WAIT_MS = 5_000
 /** Grace window for a real dsh child to exit via HostedRun's tree stop before direct kill fallback. */
 const STOP_GRACE_MS = 2_500
@@ -543,6 +554,7 @@ export function mcpPatch(servers: readonly McpServer[]): {
     lines.push(`      name: '@deepseek-ai/dsh-mcp-client'`)
     lines.push('      config:')
     lines.push(`        serverName: ${q(name)}`)
+    lines.push(`        startupTimeoutMs: ${MCP_STARTUP_TIMEOUT_MS}`)
     if (server.type === 'http') {
       lines.push(`        transport: streamable-http`)
       lines.push(`        startupTimeoutMs: ${MCP_STARTUP_MS.http}`)
@@ -2137,7 +2149,11 @@ export class DshConnection implements AgentConnection {
     const effort = session.effort === DEFAULT_LEVEL ? null : session.effort
     let initTimer: ReturnType<typeof setTimeout> | null = null
     const timeout = new Promise<never>((_, reject) => {
-      initTimer = setTimeout(() => reject(new Error(t('dsh.didNotStart'))), INITIALIZE_TIMEOUT_MS)
+      initTimer = setTimeout(
+        () =>
+          reject(new Error(t('dsh.initializeTimeout', { seconds: INITIALIZE_TIMEOUT_MS / 1000 }))),
+        INITIALIZE_TIMEOUT_MS,
+      )
       initTimer.unref()
     })
     try {

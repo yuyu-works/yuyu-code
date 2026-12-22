@@ -89,6 +89,10 @@ import { ErrorRow, LineCounts } from '../rows'
 import { projectRelative } from '../sync'
 import { useCommit, useCommitFileDiff } from '../use-git-data'
 import { prepareInlineDiff, toggleExpandedPath } from './inline-diff-model'
+import { rowGlide, virtualGaps } from '@renderer/lib/row-glide'
+
+const COMMITS_GLIDE = rowGlide('[data-graph-commit]', '[data-selected]', virtualGaps)
+const FILES_GLIDE = rowGlide('[data-graph-file]', '[data-expanded]')
 
 const ROW_HEIGHT = 36
 const ROW_MID = ROW_HEIGHT / 2
@@ -657,6 +661,7 @@ const BranchGraphList = memo(function BranchGraphList({
   const { t, i18n } = useTranslation('git')
   const language = i18n.language
   const listRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => COMMITS_GLIDE(listRef.current), [])
   const sentinelRef = useRef<HTMLDivElement>(null)
   const rowRefs = useRef(new Map<string, HTMLButtonElement>())
   const viewportHeightRef = useRef(DEFAULT_VIEWPORT_HEIGHT)
@@ -925,7 +930,7 @@ const BranchGraphList = memo(function BranchGraphList({
       tabIndex={-1}
       onScroll={handleScroll}
       onKeyDown={handleListKeyDown}
-      className="min-h-0 flex-1 overflow-y-auto overscroll-contain outline-none"
+      className="relative isolate [--glide-fill-bg:var(--bg-hover)] min-h-0 flex-1 overflow-y-auto overscroll-contain outline-none"
     >
       <div className="relative" style={{ height: totalTrackHeight }}>
         <div
@@ -1221,7 +1226,7 @@ const GraphCommitRow = memo(function GraphCommitRow({
       onClick={handleClick}
       className={cn(
         'group flex h-9 w-full min-w-0 items-center gap-2 pr-3 pl-2.5 text-left outline-none transition-colors duration-(--duration-fast) focus-visible:focus-ring',
-        selected ? 'bg-selected' : 'hover:bg-hover',
+        selected && 'bg-selected',
       )}
     >
       <span aria-hidden className="shrink-0" style={{ width: graphWidth }} />
@@ -1549,7 +1554,10 @@ const CommitInspector = memo(function CommitInspector({
                 </span>
                 <LineCounts insertions={insertions} deletions={deletions} />
               </div>
-              <div className="flex flex-col gap-1">
+              <div
+                ref={FILES_GLIDE}
+                className="relative isolate [--glide-fill-bg:var(--bg-hover)] flex flex-col gap-1"
+              >
                 {details.data.files.map((file) => (
                   <CommitFileEntry
                     key={`${file.oldPath ?? ''}\0${file.path}`}
@@ -1615,12 +1623,10 @@ function CommitFileEntry({
 
   return (
     <div
+      data-kettu-slot="git-change-row"
       data-graph-file={file.path}
       data-expanded={expanded || undefined}
-      className={cn(
-        'rounded-xl transition-colors',
-        expanded ? 'bg-card shadow-card' : 'hover:bg-hover',
-      )}
+      className={cn('rounded-xl transition-colors', expanded && 'bg-card shadow-card')}
     >
       <div className="flex h-8 items-center gap-2 px-2">
         <button

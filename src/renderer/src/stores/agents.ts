@@ -618,6 +618,7 @@ export async function clearAgentCredentials(
   await hostAt(hostId, 'agents.clearCredentials', { agentId })
 }
 
+<<<<<<< HEAD
 /** A Codex CLI may already have opened a browser. Let the user choose where to open its link. */
 export function receiveSignInLink(
   hostId: string | null,
@@ -626,6 +627,32 @@ export function receiveSignInLink(
   signInId?: string,
   deviceCode?: string,
 ): void {
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+/** `agents.signInLink`: opens the page in this device's browser, if this window asked for it. */
+export function receiveSignInLink(hostId: string | null, agentId: AgentId, url: string): void {
+=======
+/**
+ * The account a sign-in the agent shares with its vendor's apps was changed to outside Kettu; null
+ * when the user knows it, or has accepted it with `accept`. A host that cannot say, as an older
+ * one, never holds a message back.
+ */
+export async function checkSharedAccount(
+  hostId: string | null,
+  agentId: AgentId,
+  accept?: string,
+): Promise<string | null> {
+  return hostAt(hostId, 'agents.checkSharedAccount', {
+    agentId,
+    ...(accept !== undefined ? { accept } : {}),
+  }).then(
+    ({ account }) => account,
+    () => null,
+  )
+}
+
+/** `agents.signInLink`: opens the page in this device's browser, if this window asked for it. */
+export function receiveSignInLink(hostId: string | null, agentId: AgentId, url: string): void {
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   const key = signInKey(hostId, agentId)
   const current = useStartedSignIns.getState().started[key]
   if (!current || current.cancelled || (signInId && signInId !== current.signInId)) return
@@ -675,6 +702,19 @@ async function taskRequest(
     }
     return false
   }
+}
+
+/**
+ * Whether the agent can follow a terminal, as its host says. An older host does not say and tells
+ * the agent of every run, so it counts as able.
+ */
+export function followsTerminals(
+  state: Pick<AgentsStore, 'byId' | 'order' | 'hosts'>,
+  agentId: AgentId | undefined,
+  hostId: string | null,
+): boolean {
+  if (agentId === undefined) return true
+  return agentsOn(state, hostId).byId[agentId]?.followsTerminals !== false
 }
 
 /** The agent's name on the host named; a removed agent's sessions name its harness. */
@@ -750,9 +790,14 @@ export const AGENT_NAMES: Record<HarnessId, string> = {
   zcode: 'ZCode',
   kiro: 'Kiro CLI',
   trae: 'TRAE CLI',
+<<<<<<< HEAD
   doubao: 'Doubao CLI',
   deveco: 'DevEco Code',
   openclaw: 'OpenClaw',
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+=======
+  deveco: 'DevEco Code',
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   'fake-agent': 'Fake agent',
 }
 

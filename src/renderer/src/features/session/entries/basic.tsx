@@ -23,6 +23,7 @@ import { parseReplyRunNotice } from '@shared/terminal-agent'
 import {
   entryTextLineage,
   isYuyuDividerEvent,
+  kettuEventFrom,
   parseAgyInlineWarning,
   sessionReportFrom,
   turnFailedNoticeState,
@@ -66,6 +67,7 @@ import {
 } from './failed-turn'
 import { OutOfCreditEnd } from './out-of-credit'
 import { UpdateResumeBlockedNotice } from './update-resume-notice'
+import { WorkflowApprovedNotice } from './workflow-approved-notice'
 import { splitLinks } from './text-links'
 import { AttachedNote } from './attached-note'
 import { ChannelSource } from './channel-source'
@@ -155,13 +157,14 @@ export const UserEntry = memo(function UserEntry({
     return <ReportLine from={report} ended={report.ended} end={end} className={animation} />
   }
   // Kettu's own nudge to the agent, such as a work session's request, resume, or retry, is an event.
-  if (entry.from?.event) {
+  const event = kettuEventFrom(entry)
+  if (entry.from && event) {
     return (
       <div className={cn('flex flex-col', animation)}>
-        {isYuyuDividerEvent(entry.from.event) ? (
-          <YuyuResumeDivider event={entry.from.event} content={entry.content} />
+        {isYuyuDividerEvent(event) ? (
+          <YuyuResumeDivider event={event} content={entry.content} />
         ) : (
-          <YuyuEventLine from={entry.from} event={entry.from.event} />
+          <YuyuEventLine from={entry.from} event={event} />
         )}
         {end && <TurnEndTag stopReason={end.stopReason} durationMs={end.durationMs} />}
       </div>
@@ -498,6 +501,17 @@ export const NoticeEntry = memo(function NoticeEntry({
       />
     )
   }
+  if (entry.cause === 'workflow_approved' && entry.workflow) {
+    return (
+      <WorkflowApprovedNotice
+        sessionId={sessionId}
+        title={entry.title}
+        description={entry.description}
+        workflow={entry.workflow}
+        className={animation}
+      />
+    )
+  }
   if (entry.configWarning) {
     return (
       <ConfigWarningEntry
@@ -571,7 +585,7 @@ export const CompactionEntry = memo(function CompactionEntry({ sessionId, entryI
     <>
       <MarkerIcon className="grid size-3.5 place-items-center">
         {running ? (
-          <Spinner className="size-3.5 text-info" />
+          <Spinner data-running-mark className="size-3.5 text-info" />
         ) : (
           <HugeiconsIcon icon={Layers01Icon} strokeWidth={1.9} aria-hidden className="size-3.5" />
         )}

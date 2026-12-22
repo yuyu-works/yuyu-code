@@ -203,6 +203,53 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
     await rm(tmpDir, { recursive: true, force: true })
   })
 
+  it('leaves work cut off between two scheduled runs to the user unless an update cut it off', async () => {
+    for (const [reason, resumed] of [
+      ['restart', false],
+      ['crash', false],
+      ['update', true],
+    ] as const) {
+      const first = makeManager()
+      await first.load()
+      const bot = await first.create({
+        name: `Loop Bot ${reason}`,
+        handle: `loop-${reason}`,
+        agentId: 'claude-code',
+        grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+        limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 2 },
+      })
+      const req = await first.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title: `Watch CI ${reason}`,
+        prompt: 'Check CI every 5 minutes',
+      })
+      await first.dispose()
+
+      clock += 5_000
+      fake.workStates.set(req.sessionId!, {
+        status: 'closed',
+        permissionCount: 0,
+        error: null,
+        lastTurnEndedAt: clock - 2_000,
+        workPending: false,
+        interrupted: { at: clock - 1_000, reason, waitingBackground: true, scheduled: true },
+      })
+
+      const second = makeManager()
+      await second.load()
+      await vi.waitFor(() => {
+        const line = resumed ? 'was cut off and resumed' : 'it waits for the user'
+        expect(logs.some((l) => l.message.includes(req.id) && l.message.includes(line))).toBe(true)
+      })
+      expect(logs.some((l) => l.message.includes(`${req.id} was cut off and resumed`))).toBe(
+        resumed,
+      )
+      await second.dispose()
+    }
+  })
+
   it('retries skipped request-failed worktree cleanup once idle and releases bot work hold after cut-off resume', async () => {
     const first = makeManager()
     await first.load()
@@ -822,6 +869,46 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
     expect(reconciled.status).toBe('failed')
     expect(reconciled.error).toBe('Turn failed.')
     expect(reconciled.endedAt).not.toBeNull()
+  })
+
+  it('finishes work once nothing is owed to it and never reopens it for a late result (#7862)', async () => {
+    const manager = makeManager()
+    await manager.load()
+    const bot = await manager.create({
+      name: 'Ops Bot',
+      handle: 'ops',
+      agentId: 'codex',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+      limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 2 },
+    })
+    await manager.sendMain({ botId: bot.id, text: 'Restart nginx' })
+    const request = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Restart nginx',
+      prompt: 'Restart nginx over SSH',
+    })
+    clock += 1_000
+    const update = {
+      sessionId: request.sessionId!,
+      status: 'ready' as const,
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn' as const,
+    }
+    const statusOf = async () =>
+      (await manager.workOf(bot.id)).find((item) => item.id === request.id)?.status
+
+    await manager.onLocalSessionUpdate({ ...update, workPending: true })
+    expect(await statusOf()).toBe('running')
+    await manager.onLocalSessionUpdate({ ...update, workPending: false })
+    expect(await statusOf()).toBe('delivered')
+
+    await manager.onLocalSessionUpdate({ ...update, workPending: true })
+    expect(await statusOf()).toBe('delivered')
+    await manager.onLocalSessionUpdate({ ...update, status: 'running', workPending: false })
+    expect(await statusOf()).toBe('delivered')
   })
 
   it('keeps a Bot-bound routine running on pre-turn ready (lastTurnEndedAt === null) until its first turn finishes (#6943)', async () => {
@@ -2057,7 +2144,11 @@ describe('Bot work hold release and reconciliation (#5864)', () => {
             return {
               ok: false,
               code: 'failed',
-              message: 'Channel frame exceeded 32 MiB limit',
+              // The dispatch's own probe comes first and logs its failure apart from the sweeps'.
+              message:
+                findCalls.length === 1
+                  ? 'Probe after dispatch failed'
+                  : 'Channel frame exceeded 32 MiB limit',
             }
           }
           if (probeMode === 'malformed') {

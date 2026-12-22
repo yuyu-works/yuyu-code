@@ -65,6 +65,7 @@ import {
   type RemoteDesktopNoticeCode,
   type RemoteDesktopOpenParams,
   type RemoteDesktopOpenResult,
+  type RemoteDesktopPointerEvent,
   type RemoteDesktopQuality,
   type RemoteDesktopSettings,
   type RemoteDesktopTransportHint,
@@ -143,6 +144,8 @@ export interface RemoteDesktopHostServiceDeps {
   pauseComputerUse?: (sessionId: string) => void | Promise<void>
   /** Notified whenever the top-of-screen indicator pill should show, update, or hide. */
   onIndicatorChange?: (indicator: RemoteDesktopIndicatorState | null) => void
+  /** Notified right before a remote pointer event is injected into this computer. */
+  onPointerInput?: (event: RemoteDesktopPointerEvent, onPrimaryDisplay: boolean) => void
   /** Injectable OS screen lock callback used when `autoLockOnDisconnect` is enabled. */
   lockScreen?: ScreenLocker
   /** Injectable macOS display wake callback used when 0 active displays are reported. */
@@ -221,11 +224,17 @@ interface ViewerRecord {
   pendingStart: Extract<RemoteDesktopHostToPluginControl, { type: 'session.start' }> | null
   /** Key codes sent by this viewer with no matching key-up yet. */
   readonly pressedKeys: Set<string>
+<<<<<<< HEAD
   inputGeneration: number
   /** Active FIFO barrier while a control write waits on an async precondition (wake / handoff). */
   controlWriteBarrier: Promise<void> | null
   /** In-flight plugin control writes awaited before closing the plugin stream. */
   readonly pendingControlWrites: Set<Promise<void>>
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+=======
+  /** True from a `no_active_display` notice until a display is back. */
+  noActiveDisplayNotified?: boolean
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   closing: boolean
 }
 
@@ -278,6 +287,9 @@ const DEFAULT_AGENT_FRAME_TIMEOUT_MS = 8_000
 const DEFAULT_AGENT_IDLE_RELEASE_MS = 2 * 60_000
 const MAX_AGENT_SNAPSHOT_BYTES = 3_145_728
 const DEFAULT_MAC_WAKE_RETRY_DELAYS_MS: readonly number[] = [150, 250, 400, 500, 600, 700]
+// The Windows helper reports display changes every 3 s, so an empty list that outlives one report is
+// not just a display mode switch.
+const NO_ACTIVE_DISPLAY_CONFIRM_MS = 3_500
 const DISPLAY_ASLEEP_NOTICE_MESSAGE = 'Host display is asleep and could not be woken.'
 const NO_ACTIVE_DISPLAY_NOTICE_MESSAGE = 'No active display is available on the host computer.'
 /** Modifier key codes released after regular keys during synthetic key-up flushes. */
@@ -412,6 +424,7 @@ export class RemoteDesktopHostService {
   private hasProbedState: boolean
   private initialProbeInFlight: Promise<boolean> | null = null
   private displayWakeInFlight: Promise<MacDisplayWakeResult> | null = null
+  private noActiveDisplayTimer: ReturnType<typeof setTimeout> | null = null
   private displaySleepBlockerId: number | null = null
   private probeEpoch = 0
   private openingViewers = 0
@@ -458,6 +471,7 @@ export class RemoteDesktopHostService {
       if (state.version !== null) {
         this.hasProbedState = true
       }
+      this.syncNoActiveDisplayNotice()
       this.broadcastStatus()
     })
     this.unsubBridgeRunState = this.bridge.onRunStateChange((runState) => {
@@ -687,12 +701,23 @@ export class RemoteDesktopHostService {
 
   /** Notified by main when `settings.remoteDesktop` changes. */
   onSettingsChanged(next: RemoteDesktopSettings): void {
+<<<<<<< HEAD
     if (!next.enabled) {
       if (this.viewers.size > 0 || this.agentOpenInFlight.size > 0 || this.agentSessions.size > 0) {
         void this.disconnectAll('disabled')
       } else {
         this.revokeComputerLive('remote_disabled')
       }
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+    if (!next.enabled && this.viewers.size > 0) {
+      void this.disconnectAll('disabled')
+=======
+    if (
+      !next.enabled &&
+      (this.viewers.size > 0 || this.agentOpenInFlight.size > 0 || this.agentSessions.size > 0)
+    ) {
+      void this.disconnectAll('disabled')
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     }
     for (const viewer of this.viewers.values()) {
       if (!viewer.ownModifierMap && viewer.mapPrimaryModifier !== next.smartModifierMap) {
@@ -1087,9 +1112,16 @@ export class RemoteDesktopHostService {
         y: parsed.actPoint?.y ?? null,
       }
       for (const event of parsed.events) {
+<<<<<<< HEAD
         if (this.activeControllerId !== viewer.viewerId || this.userHoldsWindow())
           return agentFailure('busy', 'Desktop control changed.')
         await this.sendPluginControl(viewer, { type: 'input', event })
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+        await viewer.pluginStreams.sendControl({ type: 'input', event })
+=======
+        this.announcePointerInput(viewer, event)
+        await viewer.pluginStreams.sendControl({ type: 'input', event })
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       }
 
       const content: RemoteComputerCallResult['content'] = [
@@ -1491,6 +1523,7 @@ export class RemoteDesktopHostService {
     this.probeEpoch++
     this.initialProbeInFlight = null
     this.displayWakeInFlight = null
+    this.clearNoActiveDisplayTimer()
     await this.disconnectAll('plugin_stopped')
     this.syncDisplaySleepBlocker()
     this.unsubBridgeState?.()
@@ -1746,7 +1779,18 @@ export class RemoteDesktopHostService {
           return { ok: true }
         }
         this.assertDesktopControlPermission()
+<<<<<<< HEAD
         await this.forwardViewerInput(viewer, sanitized)
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+        this.trackViewerInput(viewer, sanitized)
+        await this.pauseAgentComputerUseIfNeeded()
+        await viewer.pluginStreams.sendControl({ type: 'input', event: sanitized })
+=======
+        this.trackViewerInput(viewer, sanitized)
+        await this.pauseAgentComputerUseIfNeeded()
+        this.announcePointerInput(viewer, sanitized)
+        await viewer.pluginStreams.sendControl({ type: 'input', event: sanitized })
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         return { ok: true }
       }
 
@@ -2186,7 +2230,22 @@ export class RemoteDesktopHostService {
     switch (parsed.type) {
       case 'input': {
         if (viewer.mode !== 'control' || !this.hasDesktopControlPermission()) return
+<<<<<<< HEAD
         await this.forwardViewerInput(viewer, parsed.event).catch(() => {})
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+        this.trackViewerInput(viewer, parsed.event)
+        await this.pauseAgentComputerUseIfNeeded()
+        await viewer.pluginStreams
+          .sendControl({ type: 'input', event: parsed.event })
+          .catch(() => {})
+=======
+        this.trackViewerInput(viewer, parsed.event)
+        await this.pauseAgentComputerUseIfNeeded()
+        this.announcePointerInput(viewer, parsed.event)
+        await viewer.pluginStreams
+          .sendControl({ type: 'input', event: parsed.event })
+          .catch(() => {})
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         break
       }
       case 'input.releaseAll': {
@@ -2549,6 +2608,7 @@ export class RemoteDesktopHostService {
     }
     viewer.pendingStart = startMsg
 
+    this.syncNoActiveDisplayNotice()
     this.syncIndicator()
     this.broadcastStatus()
 
@@ -2788,6 +2848,8 @@ export class RemoteDesktopHostService {
             activeDisplayIndex: msg.activeDisplayIndex,
           })
           this.sendDataLaneControl(viewer, msg)
+          if (msg.displays.length > 0) viewer.noActiveDisplayNotified = false
+          this.syncNoActiveDisplayNotice()
           break
         }
 
@@ -3519,11 +3581,16 @@ export class RemoteDesktopHostService {
         return agentFailure('unavailable', `Remote Desktop session on “${hostLabel}” ended.`)
       }
       return null
+<<<<<<< HEAD
     }
 
     const preOpenAborted = abortFailure()
     if (preOpenAborted) {
       return { ok: false, failure: preOpenAborted }
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+      return this.checkAgentCallAllowed(key, isCrossHost, hostLabel)
+=======
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     }
 
     const displays = this.pluginState.displays
@@ -4025,6 +4092,12 @@ export class RemoteDesktopHostService {
     await this.sendPluginControl(viewer, { type: 'input', event })
   }
 
+  private announcePointerInput(viewer: ViewerRecord, event: RemoteDesktopInputEvent): void {
+    if (event.kind === 'key' || event.kind === 'text') return
+    const display = this.pluginState.displays.find((d) => d.index === viewer.displayIndex)
+    this.deps.onPointerInput?.(event, display?.primary ?? viewer.displayIndex === 0)
+  }
+
   private async releaseViewerInputs(viewer: ViewerRecord): Promise<void> {
     const release = this.releaseTrackedKeys(viewer)
     const releaseAll = pluginSupportsRemoteDesktopInputReleaseAll(this.pluginState.version)
@@ -4233,11 +4306,60 @@ export class RemoteDesktopHostService {
     this.rejectAgentFrameWaiters(viewer.viewerId, originalMessage)
   }
 
+  /**
+   * Tells viewers of a Windows host that it has no active display, and every notified viewer when
+   * one is back. Only the helper's display list counts: it still names the displays while capture
+   * fails for another reason, such as the lock screen or a permission prompt.
+   */
+  private syncNoActiveDisplayNotice(): void {
+    const { displays } = this.pluginState
+    if (displays.length > 0) {
+      this.clearNoActiveDisplayTimer()
+      for (const viewer of this.viewers.values()) {
+        if (!viewer.noActiveDisplayNotified || viewer.closing) continue
+        viewer.noActiveDisplayNotified = false
+        // The helper skips `displays.changed` when a probe was first to see the new display.
+        const active = displays.find((d) => d.index === viewer.displayIndex) ?? displays[0]!
+        viewer.displayIndex = active.index
+        const change = {
+          displays: structuredClone(displays),
+          activeDisplayIndex: active.index,
+        }
+        this.emitToViewer(viewer, {
+          type: 'remoteDesktop.displays',
+          viewerId: viewer.viewerId,
+          ...change,
+        })
+        this.sendDataLaneControl(viewer, { type: 'displays.changed', ...change })
+      }
+      return
+    }
+
+    if (this.platform !== 'win32' || this.disposed || this.noActiveDisplayTimer) return
+    if (![...this.viewers.values()].some((v) => !v.noActiveDisplayNotified)) return
+    this.noActiveDisplayTimer = setTimeout(() => {
+      this.noActiveDisplayTimer = null
+      if (this.disposed || this.pluginState.displays.length > 0) return
+      for (const viewer of this.viewers.values()) {
+        if (viewer.noActiveDisplayNotified || viewer.closing) continue
+        this.emitNoticeToViewer(viewer, 'no_active_display', NO_ACTIVE_DISPLAY_NOTICE_MESSAGE)
+      }
+    }, NO_ACTIVE_DISPLAY_CONFIRM_MS)
+    this.noActiveDisplayTimer.unref?.()
+  }
+
+  private clearNoActiveDisplayTimer(): void {
+    if (!this.noActiveDisplayTimer) return
+    clearTimeout(this.noActiveDisplayTimer)
+    this.noActiveDisplayTimer = null
+  }
+
   private emitNoticeToViewer(
     viewer: ViewerRecord,
     code: RemoteDesktopNoticeCode,
     message: string,
   ): void {
+    if (code === 'no_active_display') viewer.noActiveDisplayNotified = true
     this.emitToViewer(viewer, {
       type: 'remoteDesktop.notice',
       viewerId: viewer.viewerId,

@@ -25,11 +25,13 @@ import {
   presetDescription,
   presetDisplayName,
 } from './helpers'
+import { attachProviderCatalogGlide, attachProviderTableGlide } from './providers-glide'
 
 export function ProviderStatusDot({ provider }: { provider: ModelProvider }) {
   const { t } = useTranslation('settings')
   const st = provider.status.state
 
+<<<<<<< HEAD
   const needsKey = needsHeldKey(provider)
   if (needsKey || provider.key.headersHeld) {
     const label = needsKey
@@ -39,6 +41,14 @@ export function ProviderStatusDot({ provider }: { provider: ModelProvider }) {
       <span className="kmp-st" data-tone="warn" title={label}>
         <i />
         <span>{label}</span>
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+=======
+  if (provider.key.unconfirmed) {
+    return (
+      <span className="kmp-st" data-tone="warn">
+        <i />
+        {t('providers.list.statusKeyUnconfirmed')}
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       </span>
     )
   }
@@ -134,7 +144,12 @@ export function ProviderListTable({
   const { t } = useTranslation('settings')
 
   return (
-    <div className="kmp-table" role="table" aria-label={t('sections.providers')}>
+    <div
+      ref={attachProviderTableGlide}
+      className="kmp-table kmp-glide"
+      role="table"
+      aria-label={t('sections.providers')}
+    >
       <div className="kmp-tr kmp-th" role="row">
         <span role="columnheader">{t('providers.list.colProvider')}</span>
         <span role="columnheader">{t('providers.list.colStatus')}</span>
@@ -319,8 +334,90 @@ export function EmptyProvidersCatalog({
   const common = presets.filter((p) => catalogGroupOf(p) === 'common')
 
   return (
+<<<<<<< HEAD
     <div className="kmp-empty-page">
       <PartnersGroup presets={presets} onPickPreset={onPickPreset} />
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+    <div className="kmp-empty-page">
+      {partners.length > 0 && (
+        <section className="kmp-cat-grp">
+          <h3>
+            <span>{t('providers.catalog.groupPartners')}</span>
+            <small>{t('providers.catalog.groupPartnersHint')}</small>
+            <span className="kmp-cat-grp__end">
+              <button
+                type="button"
+                className="kmp-link"
+                onClick={() => openExternalUrl(PARTNER_APPLY_URL)}
+              >
+                {t('providers.catalog.becomePartner')}
+              </button>
+            </span>
+          </h3>
+          <div className="kmp-cat-ads">
+            {partners.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                className="kmp-cat-ad"
+                onClick={() => onPickPreset(preset)}
+              >
+                <ProviderMark
+                  id={preset.icon || preset.id}
+                  name={preset.name}
+                  size={28}
+                  boxSize={28}
+                />
+                <span className="kmp-cat-ad__t">
+                  <b>{presetDisplayName(preset)}</b>
+                  {presetDescription(preset) && <small>{presetDescription(preset)}</small>}
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+=======
+    <div ref={attachProviderCatalogGlide} className="kmp-empty-page kmp-glide">
+      {partners.length > 0 && (
+        <section className="kmp-cat-grp">
+          <h3>
+            <span>{t('providers.catalog.groupPartners')}</span>
+            <small>{t('providers.catalog.groupPartnersHint')}</small>
+            <span className="kmp-cat-grp__end">
+              <button
+                type="button"
+                className="kmp-link"
+                onClick={() => openExternalUrl(PARTNER_APPLY_URL)}
+              >
+                {t('providers.catalog.becomePartner')}
+              </button>
+            </span>
+          </h3>
+          <div className="kmp-cat-ads">
+            {partners.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                className="kmp-cat-ad"
+                onClick={() => onPickPreset(preset)}
+              >
+                <ProviderMark
+                  id={preset.icon || preset.id}
+                  name={preset.name}
+                  size={28}
+                  boxSize={28}
+                />
+                <span className="kmp-cat-ad__t">
+                  <b>{presetDisplayName(preset)}</b>
+                  {presetDescription(preset) && <small>{presetDescription(preset)}</small>}
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 
       {common.length > 0 && (
         <section className="kmp-cat-grp">

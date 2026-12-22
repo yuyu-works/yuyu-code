@@ -1449,6 +1449,23 @@ export class ArtifactService {
     }
   }
 
+  /**
+   * Whether none of `tools` is a built-in one the user can turn off: the tools always listed, the
+   * plugins' and the user's own MCP servers do not count.
+   */
+  private noBuiltins(tools: readonly Tool[]): boolean {
+    return tools.every(
+      (tool) => INFRA_TOOLS.has(tool.name) || this.deps.plugins?.has(tool.name) === true,
+    )
+  }
+
+  /** Whether every built-in tool is off for the session, which is then told only `DIAGRAM_HINT`. */
+  builtinsOff(sessionId: string): boolean {
+    const key = this.sessions.get(sessionId)
+    const grant = key === undefined ? undefined : this.grants.get(key)
+    return this.noBuiltins(this.allTools(grant, sessionId))
+  }
+
   /** The features that are on, which decide what agents are told and which skills they get. */
   get guideFlags(): GuideFlags {
     return this.guideFlagsFor(null)
@@ -1481,7 +1498,7 @@ export class ArtifactService {
     const grant = key === undefined ? undefined : this.grants.get(key)
     const tools = this.allTools(grant, resolvedSessionId)
     const hasGated = (grant?.gated.size ?? 0) > 0
-    const hasTools = tools.length > 0 || hasGated
+    const hasTools = !this.noBuiltins(tools)
     const hasGatewayTools =
       listing === 'core'
         ? gatewayHasHidden(tools, hasGated)
@@ -1495,6 +1512,7 @@ export class ArtifactService {
       (resolvedSessionId !== null
         ? Boolean(this.skillTools?.listed(resolvedSessionId))
         : this.skillTools !== null)
+<<<<<<< HEAD
     const text = brandText(
       guidePrompt(flags, skills, listing, {
         hasTools,
@@ -1502,6 +1520,20 @@ export class ArtifactService {
         hasSkillsTool,
       }),
     )
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+    const text = guidePrompt(flags, skills, listing, {
+      hasTools,
+      hasGatewayTools,
+      hasSkillsTool,
+    })
+=======
+    const text = guidePrompt(flags, skills, listing, {
+      hasTools,
+      hasGatewayTools,
+      hasSkillsTool,
+    })
+    if (!hasTools) return text
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     // set_plan 的描述不再携带规则，所以凡是列出它的会话都在这里收到完整的 plan 规则（plan 组或 set_plan 关闭时同步省略）。
     const planActive = plan && !this.isToolDisabledForSession(PLAN_TOOL, resolvedSessionId)
     const withPlan = planActive ? `${text}\n\n${PLAN_PROMPT}` : text
@@ -2920,14 +2952,27 @@ export class ArtifactService {
     const hasTieredHeld =
       grant.tiered &&
       this.allTools(grant).some((tool) => this.heldBack(grant, tool.name, grantSessionId))
-    const instructions = serviceInstructions(flags, effectivePlan, {
-      skills: grant.skills,
-      tiered: hasTieredHeld,
-      sessionScopeNote,
-    })
+    const instructions = this.noBuiltins(this.allTools(grant))
+      ? undefined
+      : serviceInstructions(flags, effectivePlan, {
+          skills: grant.skills,
+          tiered: hasTieredHeld,
+          sessionScopeNote,
+        })
     const server = new sdk.Server(
+<<<<<<< HEAD
       { name: SERVICE_NAME, title: PRODUCT_NAME, version: this.deps.appVersion },
       { capabilities: { tools: { listChanged: true } }, instructions: brandText(instructions) },
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+      { name: SERVICE_NAME, title: 'Kettu', version: this.deps.appVersion },
+      { capabilities: { tools: { listChanged: true } }, instructions },
+=======
+      { name: SERVICE_NAME, title: 'Kettu', version: this.deps.appVersion },
+      {
+        capabilities: { tools: { listChanged: true } },
+        ...(instructions ? { instructions } : {}),
+      },
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     )
     server.setRequestHandler(ListToolsRequestSchema, async () => ({
       tools: brandTools(await this.answeredTools(grant)),

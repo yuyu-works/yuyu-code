@@ -344,7 +344,13 @@ function Head({
   pill: ReactNode
   when: string | null
 }) {
+<<<<<<< HEAD
   const { t } = useTranslation('git')
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+=======
+  // A transferred issue is named by where it lives now, not by the link that led to it.
+  const place = data?.kind === 'issue' ? data.issue : reference
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   return (
     <div className="flex min-w-0 items-center gap-2">
       {pill ?? (
@@ -353,7 +359,17 @@ function Head({
         </Pill>
       )}
       <span className="min-w-0 truncate text-xs text-tertiary">
+<<<<<<< HEAD
         {referenceHeadLabel(reference, t)}
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+        {reference.kind === 'stack'
+          ? `${reference.owner}/${reference.repo} · Stack #${reference.number}`
+          : `${reference.owner}/${reference.repo} #${reference.number}`}
+=======
+        {reference.kind === 'stack'
+          ? `${reference.owner}/${reference.repo} · Stack #${reference.number}`
+          : `${place.owner}/${place.repo} #${place.number}`}
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       </span>
       {when && (
         <span className="ml-auto shrink-0 text-xs whitespace-nowrap text-tertiary tabular">

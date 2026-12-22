@@ -75,6 +75,8 @@
     "chooseMcpbFile": "Choose MCP Bundle (.mcpb)",
     "chooseExtensionFile": "Choose Extension File (.zip, .json, .yaml, .mcpb)",
     "choosePublishZip": "Choose Archive (.zip)",
+    "chooseMigrationFolder": "Choose External Tool Folder",
+    "chooseMigrationPackage": "Choose Migration Folder or Bot Export (.zip)",
     "chooseEditor": "Choose Editor",
     "chooseSshKey": "Choose SSH Key File",
     "chooseInboxDir": "Choose File Inbox Folder",
@@ -126,6 +128,8 @@
     "quit": "Quit"
   },
   "notifications": {
+    "stillRunning_one": "{{count}} background task still running · {{body}}",
+    "stillRunning_other": "{{count}} background tasks still running · {{body}}",
     "testTitle": "Kettu",
     "testBody": "Notifications are on. This is how an agent that needs you will reach you.",
     "onHost": "{{host}} · {{title}}",
@@ -253,6 +257,7 @@
     "noPreviews": "This host does not capture previews",
     "noRender": "This host does not render pages",
     "noPrint": "This host does not print",
+    "pdfTooLarge": "The PDF is too large to send to this device",
     "noReports": "This host makes no reports",
     "noSubmit": "This host submits no reports",
     "noReverseHost": "This computer could not keep the other one as a host",
@@ -288,7 +293,8 @@
     "hostExportFailed": "Export failed",
     "hostSentNoFiles": "The host sent no files",
     "printNotReady": "Printing is not ready",
-    "printClosed": "The print window closed"
+    "printClosed": "The print window closed",
+    "printTimedOut": "The page took too long to print"
   },
   "media": {
     "goneHere": "The file is no longer available here",
@@ -311,6 +317,7 @@
     "openFailed": "Could not open it in {{editor}}: {{reason}}"
   },
   "shell": {
+    "gone": "“{{name}}” is no longer there. It may have been moved or deleted.",
     "notFound": "Could not open “{{name}}”: the file no longer exists",
     "notFile": "Could not open “{{name}}”: only files can be opened with the default app",
     "executable": "Could not open “{{name}}”: executable files and scripts can’t be opened directly",
@@ -338,6 +345,7 @@
     "nothingToDownload": "There is no update to download",
     "nothingReady": "No update is ready to install",
     "readOnlyVolume": "The app is in an Applications folder on a read-only volume",
+    "moveByHand": "Kettu is in an Applications folder on another disk. Quit it, move it in Finder to Applications on this Mac’s startup disk, then update.",
     "stalled": "The download made no progress for {{seconds}} s",
     "corruptPackage": "The update package failed its check and was not installed. Try again later, or download it from the website.",
     "noDiskImage": "This update has no installer for this Mac",

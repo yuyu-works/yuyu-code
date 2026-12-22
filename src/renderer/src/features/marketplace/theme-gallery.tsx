@@ -1,9 +1,19 @@
+<<<<<<< HEAD
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 // Appearance > Themes gallery: three-wide cards with 150px preview images when supplied (falling
 // back to mini-window previews split diagonally on light/dark), publisher-zero meta, mode filter
 // chips, and the dashed "Make your own" card at the end.
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+// Appearance > Themes gallery: three-wide cards with 150px preview images when supplied (falling
+// back to mini-window previews split diagonally on light/dark), publisher-zero meta, mode filter
+// chips, and the dashed "Make your own" card at the end.
+=======
+// Appearance > Themes gallery: two columns of large cards, each previewing the theme in the app's
+// current color mode (the package's image for that mode, else the interface drawn in its colors),
+// publisher-zero meta, mode filter chips, and the dashed "Make your own" card at the end.
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 
-import { useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useMemo, useRef, type KeyboardEvent } from 'react'
 import { AiMagicIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { communityName, type CommunityItem } from '@shared/market-community'
@@ -21,7 +31,6 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { BUILTIN_COLORS, themeColors } from '@renderer/features/settings/theme-colors'
-import { useThemeAssetUrl } from '@renderer/lib/theme-assets'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useThemesStore } from '@renderer/stores/themes'
 import { openMarketplace } from '@renderer/stores/view'
@@ -41,6 +50,7 @@ import { useMarketPagination } from './pagination-model'
 import { askAgent } from './published-model'
 import { SummaryContrastBadge } from './theme-cards'
 import { useMarketplaceThemeAction } from './theme-hooks'
+import { useColorMode, useFirstLoadable, useThemePreviewImages } from './theme-preview-image'
 
 interface MiniPalette {
   side: string
@@ -118,28 +128,33 @@ function MiniWindowHalf({ palette }: { palette: MiniPalette }) {
   )
 }
 
+const NO_IMAGES: readonly string[] = []
+
 /** 150px preview: renders the theme's promo image when available, falling back to a mini-window preview. */
 export function ThemeGalleryPreview({
-  image,
+  images = NO_IMAGES,
   modes,
   lightColors,
   darkColors,
   fullTheme,
+  mode,
 }: {
-  /** Promo / preview image URL (data URL from Marketplace or local theme asset URL). */
-  image?: string | null
+  /** Preview image URLs in the order to try them; the mini window shows once all have failed. */
+  images?: readonly string[]
   modes: readonly ('light' | 'dark')[]
   lightColors?: ThemeColors
   darkColors?: ThemeColors
   /** Pass `null` for built-in Kettu or a full `Theme` when installed. */
   fullTheme?: Theme | null
+  /** Draw only this color mode (the app's current one), not light and dark side by side. */
+  mode?: ThemeMode
 }) {
-  const [failedImage, setFailedImage] = useState<string | null>(null)
+  const { image, onError } = useFirstLoadable(images)
   const hasLight = modes.includes('light')
   const hasDark = modes.includes('dark')
-  const hasBoth = hasLight && hasDark
+  const hasBoth = hasLight && hasDark && !mode
 
-  const primaryMode: ThemeMode = hasLight ? 'light' : 'dark'
+  const primaryMode: ThemeMode = mode && modes.includes(mode) ? mode : hasLight ? 'light' : 'dark'
   const primaryPalette = useMemo(
     () =>
       resolveMiniPalette(
@@ -157,7 +172,7 @@ export function ThemeGalleryPreview({
     [hasBoth, darkColors, fullTheme],
   )
 
-  if (image && failedImage !== image) {
+  if (image) {
     return (
       <div className="mk4-tc__pv mk4-tc__pv--img" aria-hidden="true">
         <img
@@ -166,7 +181,7 @@ export function ThemeGalleryPreview({
           loading="lazy"
           decoding="async"
           className="mk4-tc__img"
-          onError={() => setFailedImage(image)}
+          onError={onError}
         />
       </div>
     )
@@ -201,6 +216,7 @@ function BuiltinThemeGalleryCard() {
   const active =
     scope.hostId === null && themesState.chosen === BUILTIN_THEME_ID && !themesState.failed
   const effectiveTheme = resolveEffectiveTheme(themesState, BUILTIN_THEME_ID)
+  const colorMode = useColorMode()
   const open = () =>
     openMarketplace({
       item: itemKey({ kind: 'theme', id: BUILTIN_THEME_ID }),
@@ -216,7 +232,7 @@ function BuiltinThemeGalleryCard() {
       onClick={open}
       onKeyDown={cardKeyDown(open)}
     >
-      <ThemeGalleryPreview modes={['light', 'dark']} fullTheme={effectiveTheme} />
+      <ThemeGalleryPreview modes={['light', 'dark']} fullTheme={effectiveTheme} mode={colorMode} />
       <div className="mk4-tc__b">
         <div className="mk4-tc__id">
           <div className="mk4-tc__n">{PRODUCT_NAME}</div>
@@ -257,6 +273,7 @@ function MarketplaceThemeGalleryCard({
   modes: readonly ('light' | 'dark')[]
 }) {
   const { t, i18n } = useTranslation('marketplace')
+  const scope = useHostScope()
   const name = communityName(item, i18n.language)
   const publisher = formatPublisherLabel(item.handle, item.official)
   const installsLabel = useInstallsLabel()
@@ -265,14 +282,13 @@ function MarketplaceThemeGalleryCard({
     openMarketplace({ item: itemKey({ kind: 'community', id: item.id }), tab: 'themes' })
 
   const summary = item.theme
-  const revision = useThemesStore((s) => s.revision)
+  const colorMode = useColorMode()
   const installedTheme = action.installed?.theme
-  const localPreviewImage = useThemeAssetUrl(
+  const previewImages = useThemePreviewImages(
     action.installed?.id ?? null,
-    installedTheme?.preview,
-    revision,
+    installedTheme,
+    item.themeImage,
   )
-  const previewImage = item.themeImage ?? localPreviewImage
   const lightColors =
     summary?.preview.light ??
     (installedTheme ? themeVariant(installedTheme, 'light')?.colors : undefined)
@@ -302,11 +318,12 @@ function MarketplaceThemeGalleryCard({
         onKeyDown={cardKeyDown(open)}
       >
         <ThemeGalleryPreview
-          image={previewImage}
+          images={previewImages}
           modes={modes}
           lightColors={lightColors}
           darkColors={darkColors}
           fullTheme={installedTheme}
+          mode={colorMode}
         />
         <div className="mk4-tc__b">
           <div className="mk4-tc__id">
@@ -337,18 +354,27 @@ function MarketplaceThemeGalleryCard({
                 onClick={() => void action.install({ update: true })}
               />
             ) : action.installed ? (
-              <GetPill
-                state="done"
-                label={t('listing.installed')}
-                ariaLabel={t('mcp.openNamed', { name })}
-                onClick={open}
-              />
+              scope.hostId === null ? (
+                <GetPill
+                  state={action.busy === 'use' ? 'busy' : 'install'}
+                  label={t('get.verb.use')}
+                  ariaLabel={t('row.action', { action: t('get.verb.use'), name })}
+                  onClick={() => void action.useTheme()}
+                />
+              ) : (
+                <GetPill
+                  state="done"
+                  label={t('listing.installed')}
+                  ariaLabel={t('mcp.openNamed', { name })}
+                  onClick={open}
+                />
+              )
             ) : (
               <GetPill
                 state={action.busy === 'install' ? 'busy' : 'install'}
-                label={action.busy === 'install' ? t('row.installing') : t('row.install')}
-                ariaLabel={t('row.action', { action: t('row.install'), name })}
-                onClick={() => void action.install({ use: false })}
+                label={action.busy === 'install' ? t('row.installing') : t('get.verb.use')}
+                ariaLabel={t('row.action', { action: t('get.verb.use'), name })}
+                onClick={() => void action.install()}
               />
             )}
           </div>
@@ -396,7 +422,7 @@ const MODE_CHIPS: readonly { id: ThemeModeFilter; labelKey: string }[] = [
   { id: 'dark', labelKey: 'themes.gallery.filterDark' },
 ]
 
-/** Three-wide Themes gallery with Light and dark / Light / Dark filter chips and Make your own. */
+/** Two-column Themes gallery with Light and dark / Light / Dark filter chips and Make your own. */
 export function ThemesGalleryView({
   src,
   sort,
@@ -430,6 +456,8 @@ export function ThemesGalleryView({
     totalCount: model.totalCount,
     totalIsOpen: model.totalIsOpen,
     hasMorePages: model.hasMorePages,
+    nextCursor: model.nextCursor,
+    needsFullBuffer: model.needsFullBuffer,
     loadingMore: model.loadingMore,
     moreError: model.moreError,
     pageSize: THEMES_PAGE_SIZE,
@@ -441,7 +469,7 @@ export function ThemesGalleryView({
 
   // Hide mode chips when every theme supports both light and dark (Light and dark just repeats All).
   const showModeChips = mode !== 'all' || model.modeCounts.light > 0 || model.modeCounts.dark > 0
-  const skeletonCount = model.pending ? 3 : pager.pendingSlots
+  const skeletonCount = model.pending ? 4 : pager.pendingSlots
   const allOpen = mode === 'all' && model.totalIsOpen
 
   return (
@@ -485,7 +513,7 @@ export function ThemesGalleryView({
         </div>
       )}
 
-      <div className="mk4-themes">
+      <div className="mk4-themes mk4-themes--gallery">
         {pager.shown.map((entry) =>
           entry.kind === 'builtin' ? (
             <BuiltinThemeGalleryCard key={entry.key} />

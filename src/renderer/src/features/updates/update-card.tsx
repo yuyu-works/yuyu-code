@@ -490,6 +490,7 @@ function AppCard({
           text.title
         )
       }
+<<<<<<< HEAD
       note={
         notice.kind === 'ready' && notice.waiting ? (
           <RestartWaitNote>{text.note}</RestartWaitNote>
@@ -497,6 +498,11 @@ function AppCard({
           text.note
         )
       }
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+      note={text.note}
+=======
+      note={<span title={text.note}>{text.note}</span>}
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       action={<AppAction notice={notice} />}
       below={updated > 0 && <UpdatedLine text={t('batch.updated', { count: updated })} />}
       hit={hitButton(text.actionLabel, hit)}

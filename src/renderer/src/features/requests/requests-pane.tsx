@@ -1,7 +1,7 @@
 // The Requests pane: each request the session made to its model, by turn, as the agent recorded
 // it. A row opens in place to its parameters, tokens, what it sent and received, and its records.
 
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
   ArrowDown01Icon,
@@ -63,9 +63,18 @@ import {
 import { cn } from '@renderer/lib/utils'
 import { panelSession } from '@renderer/stores/view'
 import { REQUESTS_ICON } from './icon'
+<<<<<<< HEAD
 import { formatRawJson } from './raw-json'
 import { useModelRequests, useRequestRaw } from './use-model-requests'
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+import { useModelRequests, useRequestRaw } from './use-model-requests'
+=======
+import { useModelRequests, useOlderInView, useRequestRaw } from './use-model-requests'
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import './requests-pane.css'
+import { rowGlide } from '@renderer/lib/row-glide'
+
+const REQUESTS_GLIDE = rowGlide('.kr-row', '[data-open]')
 
 const ACTION_GLYPH: Record<RequestActionKind, IconSvgElement> = {
   thinking: KIND_GLYPH.think,
@@ -160,6 +169,7 @@ export default function RequestsPane({ panel }: { panel: string }) {
         requests={count}
         more={data.more}
         loadingOlder={data.loadingOlder}
+        olderFailed={data.olderFailed}
         onOlder={data.loadOlder}
       />
     )
@@ -204,6 +214,7 @@ function RequestList({
   requests,
   more,
   loadingOlder,
+  olderFailed,
   onOlder,
 }: {
   sessionId: string
@@ -217,6 +228,7 @@ function RequestList({
   requests: number | null
   more: boolean
   loadingOlder: boolean
+  olderFailed: boolean
   onOlder: () => void
 }) {
   const { t } = useTranslation('requests')
@@ -237,22 +249,38 @@ function RequestList({
     scroller.current.scrollTop = scroller.current.scrollHeight
   }, [turns])
 
-  useEffect(() => {
+  // Older turns go in above the rows in view, which stay where they are. The browser's own scroll
+  // anchoring does not do this at the top of the list, or while what is above the turns shows.
+  const lastTop = useRef(0)
+  const firstRow = useRef<{ element: Element; offset: number } | null>(null)
+  useLayoutEffect(() => {
     const root = scroller.current
-    const target = sentinel.current
-    if (!root || !target || !more) return
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) onOlder()
-      },
-      { root, rootMargin: '200px 0px 0px 0px' },
-    )
-    observer.observe(target)
-    return () => observer.disconnect()
-  }, [more, onOlder])
+    const start = sentinel.current
+    if (!root || !start) return
+    const offsetOf = (element: Element) =>
+      element.getBoundingClientRect().top - start.getBoundingClientRect().bottom
+    // A page cut within a turn adds rows inside it, so an open turn is followed by its first row.
+    const turn = root.querySelector('.kr-turn')
+    const element = turn?.querySelector('.kr-row') ?? turn
+    const last = firstRow.current
+    if (last?.element.isConnected && last.element !== element) {
+      const added = offsetOf(last.element) - last.offset
+      if (added > 0) root.scrollTop = lastTop.current + added
+    }
+    lastTop.current = root.scrollTop
+    firstRow.current = element ? { element, offset: offsetOf(element) } : null
+  }, [turns, folded])
+
+  useOlderInView(scroller, sentinel, { more, loadingOlder, olderFailed, loadOlder: onOlder })
 
   return (
-    <div ref={scroller} className="kr-scroll">
+    <div
+      ref={scroller}
+      className="kr-scroll"
+      onScroll={(event) => {
+        lastTop.current = event.currentTarget.scrollTop
+      }}
+    >
       {source === 'acp' && (
         <AcpBody
           sessionId={sessionId}
@@ -281,7 +309,22 @@ function RequestList({
             />
           )}
           <div ref={sentinel} className="kr-older">
-            {more ? (loadingOlder ? t('loadingOlder') : t('older')) : t('start')}
+            {olderFailed ? (
+              <span role="alert" className="kr-older__error">
+                {t('olderFailed')}
+                <Button size="xs" variant="outline" onClick={onOlder}>
+                  {t('error.retry')}
+                </Button>
+              </span>
+            ) : more ? (
+              loadingOlder ? (
+                t('loadingOlder')
+              ) : (
+                t('older')
+              )
+            ) : (
+              t('start')
+            )}
           </div>
           {turns.map((turn) => {
             const open = !isFolded(turn)
@@ -295,7 +338,7 @@ function RequestList({
                   onToggle={() => setFolded({ ...folded, [turn.id]: open })}
                 />
                 {open && (
-                  <div className="kr-table-wrap">
+                  <div ref={REQUESTS_GLIDE} className="kr-table-wrap">
                     <div className="kr-cols" aria-hidden>
                       <span />
                       <span />
@@ -386,7 +429,7 @@ function AcpBody({
         {cell(t('acp.took'), spent > 0 ? shortDuration(spent) : null)}
         {cell(t('acp.tokens'), usedTokens === null ? null : tokens(usedTokens, tokenUnit))}
       </div>
-      <div className="kr-table-wrap">
+      <div ref={REQUESTS_GLIDE} className="kr-table-wrap">
         <div className="kr-cols" aria-hidden>
           <span />
           <span />

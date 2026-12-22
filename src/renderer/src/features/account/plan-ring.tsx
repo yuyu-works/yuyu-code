@@ -7,14 +7,23 @@ import type { AgentStatus, ProviderBalance } from '@shared/agent-host'
 import { resolveAgentDefaultProviderView, resolveBotActiveProvider } from '@shared/agent-providers'
 import { harnessOf } from '@shared/agents'
 import {
+  decodeProviderModelChoice,
+  resolveAgentDefaultProviderView,
+  resolveBotActiveProvider,
+} from '@shared/agent-providers'
+import { harnessOf } from '@shared/agents'
+import {
   reconcileExternalQuotas,
   selectDenoisedExternalCards,
+  selectPlanRingExternalCardKey,
   type HostExternalQuotaCard,
   type HostExternalQuotaSource,
   type NativeDedupCardInput,
 } from '@shared/external-quotas'
 import { limitsForModel, modelOptionForValue } from '@shared/plan-limits'
-import type { AgentId, ConfigOption } from '@shared/thread'
+import { planAccountKeys } from '@shared/plan-accounts'
+import type { ModelProvider } from '@shared/providers'
+import type { AgentId, ConfigOption, SessionProviderView } from '@shared/thread'
 import { Icon, Popover } from '@renderer/components/affect/app-shell'
 import { LimitViewSwitch } from '@renderer/components/plan-limit-view'
 import { PlanRings } from '@renderer/components/plan-rings'
@@ -31,7 +40,6 @@ import { shownPercent } from '@renderer/lib/plan-limit'
 import {
   accountAgents,
   accountCardKey,
-  accountKey,
   focusUnidentifiedAccounts,
   ownKey,
   type AccountAgent,
@@ -50,10 +58,19 @@ import { useStartConfig } from '@renderer/features/session/new-session/use-start
 import { focusedPane } from '@renderer/features/split/layout'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import {
+<<<<<<< HEAD
   isAgentOfficialDisabled,
   useAgentProviderConfig,
   useAgentProvidersStore,
   useHostModelProviders,
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+import { isAgentOfficialDisabled, useAgentProvidersStore } from '@renderer/stores/agent-providers'
+=======
+  ensureHostModelProviders,
+  hostProviderStateOf,
+  isAgentOfficialDisabled,
+  useAgentProvidersStore,
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 } from '@renderer/stores/agent-providers'
 import { useAgentSwitchStore } from '@renderer/stores/agent-switch'
 import {
@@ -200,6 +217,8 @@ function useAccountsWithLimits(focusHost?: string | null): AccountAgent[] {
   }, [shown, readings, targetHost])
 }
 
+const NO_PROVIDERS: readonly ModelProvider[] = []
+
 interface ShownPlanTarget extends ShownAgentTarget {
   key: string | null
   model: ConfigOption | undefined
@@ -208,8 +227,9 @@ interface ShownPlanTarget extends ShownAgentTarget {
 }
 
 /**
- * Resolves the viewed session, Bot chat, or New session's target agent, account card key, and
- * active model option so the sidebar PlanRing stays aligned with the composer tray.
+ * Resolves the viewed session, Bot chat, or New session's target agent, active Model API provider,
+ * account card key, and active model option so the sidebar PlanRing stays aligned with the
+ * composer tray.
  */
 function useShownPlanTarget(): ShownPlanTarget {
   const main = useViewStore((s) => s.main)
@@ -289,6 +309,7 @@ function useShownPlanTarget(): ShownPlanTarget {
     ],
   )
 
+<<<<<<< HEAD
   const status = useAgentsStore((s) =>
     target.agent ? agentsOn(s, target.agent.hostId).byId[target.agent.agentId] : undefined,
   )
@@ -358,15 +379,140 @@ function useShownPlanTarget(): ShownPlanTarget {
       ? ownKey(target.agent.hostId, target.agent.agentId)
       : accountCardKey(account)
   })
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  const providersByHost = useAgentProvidersStore((s) => s.byHost)
+  const key = useAgentsStore((s) => {
+    if (!target.agent || target.customProvider) return null
+    const status = agentsOn(s, target.agent.hostId).byId[target.agent.agentId]
+    if (!status || isAgentOfficialDisabled(providersByHost, target.agent.hostId, status)) {
+      return null
+    }
+    const account = accountKey(status)
+    return account === null
+      ? ownKey(target.agent.hostId, target.agent.agentId)
+      : accountCardKey(account)
+  })
+=======
+  const shownHosts = useShownHostAgents()
+  const targetHostId = target.agent?.hostId ?? null
+  const targetAgentId = target.agent?.agentId ?? null
+  const hasTargetAgent = target.agent !== null
+  useEffect(() => {
+    if (hasTargetAgent) ensureHostModelProviders(targetHostId)
+  }, [hasTargetAgent, targetHostId])
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 
+<<<<<<< HEAD
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  const cachedEntry = useAgentOptionsStore((s) =>
+    target.agent ? optionsOn(s, target.agent.hostId)[target.agent.agentId] : undefined,
+  )
+=======
+  const providersByHost = useAgentProvidersStore((s) => s.byHost)
+  const hostProviderState = hasTargetAgent
+    ? hostProviderStateOf(providersByHost, targetHostId)
+    : undefined
+  const targetStatus = useAgentsStore((s) =>
+    targetAgentId ? agentsOn(s, targetHostId).byId[targetAgentId] : undefined,
+  )
+  const cachedEntry = useAgentOptionsStore((s) =>
+    targetAgentId ? optionsOn(s, targetHostId)[targetAgentId] : undefined,
+  )
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   const newSessionConfig = useStartConfig(
-    main.kind === 'new' && target.agent ? target.agent.agentId : null,
+    main.kind === 'new' && targetAgentId ? targetAgentId : null,
     undefined,
-    target.agent?.hostId ?? null,
+    targetHostId,
   )
 
+  const activeProvider = useMemo<SessionProviderView | null>(() => {
+    if (!targetAgentId) return null
+    if (target.provider) return target.provider
+    const agentProviderConfig = hostProviderState?.configs[targetAgentId]
+    const hostProviders = hostProviderState?.providers ?? NO_PROVIDERS
+    const missingNativeSignIn = Boolean(
+      targetStatus && (targetStatus.signIn === 'required' || targetStatus.account?.kind === 'none'),
+    )
+    if (main.kind === 'new') {
+      const newModel = newSessionConfig?.find((o) => o.category === 'model' && isSelect(o))
+      const decodedNew =
+        typeof newModel?.value === 'string' ? decodeProviderModelChoice(newModel.value) : null
+      if (decodedNew) {
+        return { providerId: decodedNew.providerId, model: decodedNew.modelId }
+      }
+      return resolveAgentDefaultProviderView({
+        harnessId: harnessOf(targetAgentId),
+        providerConfig: agentProviderConfig,
+        providers: hostProviders,
+        missingNativeSignIn,
+      })
+    }
+    if (main.kind === 'bot' && bot) {
+      const cachedModel = cachedEntry?.config.find((o) => o.category === 'model' && isSelect(o))
+      const officialModelValues = cachedModel?.choices?.map((c) => c.value)
+      if (botChat.activeChat && botChat.activeChat.sessionId === null) {
+        const resolvedEmpty = resolveBotEmptyStart(bot, emptyStart)
+        return resolveBotActiveProvider({
+          harnessId: harnessOf(targetAgentId),
+          botModel: resolvedEmpty.model,
+          providerConfig: agentProviderConfig,
+          providers: hostProviders,
+          officialModelValues,
+          missingNativeSignIn,
+        })
+      }
+      if (!threadSession && !summary && !pendingSwitch) {
+        return resolveBotActiveProvider({
+          harnessId: harnessOf(targetAgentId),
+          botModel: bot.model,
+          providerConfig: agentProviderConfig,
+          providers: hostProviders,
+          officialModelValues,
+          missingNativeSignIn,
+        })
+      }
+    }
+    return null
+  }, [
+    targetAgentId,
+    target.provider,
+    hostProviderState,
+    targetStatus,
+    main.kind,
+    newSessionConfig,
+    bot,
+    cachedEntry,
+    botChat.activeChat,
+    emptyStart,
+    threadSession,
+    summary,
+    pendingSwitch,
+  ])
+
+  const isCustomProvider = target.customProvider || activeProvider !== null
+
+  const key = useMemo(() => {
+    if (!targetAgentId || isCustomProvider) return null
+    if (!targetStatus || isAgentOfficialDisabled(providersByHost, targetHostId, targetStatus)) {
+      return null
+    }
+    const keys = planAccountKeys(shownHosts.flatMap(({ agents }) => agents))
+    const account = keys.of(targetStatus)
+    return account === null ? ownKey(targetHostId, targetAgentId) : accountCardKey(account)
+  }, [targetAgentId, isCustomProvider, targetStatus, providersByHost, targetHostId, shownHosts])
+
   const model = useMemo<ConfigOption | undefined>(() => {
+<<<<<<< HEAD
     if (!target.agent || providerId !== null) return undefined
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+    if (!target.agent || target.customProvider) return undefined
+=======
+    if (!targetAgentId) return undefined
+    if (activeProvider) {
+      return modelOptionForValue(undefined, activeProvider.model)
+    }
+    if (target.customProvider) return undefined
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     const cachedModel = cachedEntry?.config.find((o) => o.category === 'model' && isSelect(o))
     if (main.kind === 'new') {
       return newSessionConfig?.find((o) => o.category === 'model' && isSelect(o)) ?? cachedModel
@@ -396,8 +542,17 @@ function useShownPlanTarget(): ShownPlanTarget {
     const fallbackModelValue = summary?.model ?? (main.kind === 'bot' ? (bot?.model ?? null) : null)
     return modelOptionForValue(cachedModel, fallbackModelValue)
   }, [
+<<<<<<< HEAD
     target.agent,
     providerId,
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+    target.agent,
+    target.customProvider,
+=======
+    targetAgentId,
+    activeProvider,
+    target.customProvider,
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     cachedEntry,
     main.kind,
     newSessionConfig,
@@ -409,7 +564,13 @@ function useShownPlanTarget(): ShownPlanTarget {
     summary?.model,
   ])
 
+<<<<<<< HEAD
   return { ...target, providerId, key, model, status }
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  return { ...target, key, model }
+=======
+  return { ...target, customProvider: isCustomProvider, provider: activeProvider, key, model }
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 }
 
 /** Rings that fit 20 px, by how many there are. */
@@ -436,7 +597,13 @@ function sameRingCardRef(a: RingCardRef | null, b: RingCardRef | null): boolean 
     a.hostId === b.hostId &&
     a.agentId === b.agentId &&
     a.email === b.email &&
+<<<<<<< HEAD
     a.providerId === b.providerId
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  return a.key === b.key && a.hostId === b.hostId && a.agentId === b.agentId && a.email === b.email
+=======
+    Boolean(a.external) === Boolean(b.external)
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   )
 }
 
@@ -500,7 +667,15 @@ function useReconciledPlanCards(
 
     const nativeCards = rawNative.map((card) => {
       const overlay = reconciled.nativeOverlays.get(card.key)
-      return overlay ? applyLimitsToPlanCard(card, overlay.limits, overlay.balances, now) : card
+      return overlay
+        ? applyLimitsToPlanCard(
+            card,
+            overlay.limits,
+            overlay.balances,
+            now,
+            overlay.inheritedRoutes,
+          )
+        : card
     })
 
     const hasNative = nativeCards.length > 0
@@ -560,17 +735,48 @@ export function PlanRing({
   const shownTarget = useShownPlanTarget()
   const {
     hasAgent,
+<<<<<<< HEAD
     key: shownKey,
     agent: shownAgent,
     model: activeModel,
     providerId,
     status: shownStatus,
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  const { hasAgent, key: shownKey, agent: shownAgent, model: activeModel } = shownTarget
+=======
+    key: nativeShownKey,
+    agent: shownAgent,
+    model: activeModel,
+    provider: activeProvider,
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   } = shownTarget
   const activeModelValue = typeof activeModel?.value === 'string' ? activeModel.value : null
   const { ringCards: cards } = useReconciledPlanCards(
     now,
     shownAgent ? shownAgent.hostId : undefined,
   )
+  const shownKey = useMemo(() => {
+    if (activeProvider && shownAgent) {
+      return selectPlanRingExternalCardKey({
+        cards: cards.map((card) => ({
+          key: card.key,
+          hostId: card.hostId,
+          hostIds: card.hostIds,
+          name: card.name,
+          externalSourceTitle: card.externalSourceTitle,
+          externalPooled: card.externalPooled,
+          externalRoutes: card.externalRoutes,
+          limits: card.limits,
+          hasBalances: balanceTotal(card.balances) !== null,
+          hasDisplay: hasRingDisplay(card),
+        })),
+        hostId: shownAgent.hostId,
+        providerId: activeProvider.providerId,
+        model: activeModel,
+      })
+    }
+    return nativeShownKey
+  }, [activeProvider, shownAgent, cards, activeModel, nativeShownKey])
   const windowHost = useWindowHost()
   const hostName = useHostName()
   const view = useLimitView()
@@ -612,8 +818,10 @@ export function PlanRing({
   const keptKey = card?.key ?? null
 
   const expiredKey = expiredWindowKey(card, now)
+  const externalSourceKey = card?.externalSourceKey ?? null
+  const cardHostId = card?.hostId ?? null
   const cardRefreshable = useAgentsStore((s) =>
-    card
+    card && !externalSourceKey
       ? card.hostIds.some((hostId) =>
           canRefreshExpiredAgent(agentsOn(s, hostId).byId[card.agentId], hostId),
         )
@@ -625,17 +833,23 @@ export function PlanRing({
       lastExpiredRef.current = null
       return
     }
-    if (!cardRefreshable || lastExpiredRef.current === expiredKey) return
+    if (lastExpiredRef.current === expiredKey) return
+    if (externalSourceKey) {
+      lastExpiredRef.current = expiredKey
+      void refreshExternalQuotas(cardHostId, { sourceKey: externalSourceKey })
+      return
+    }
+    if (!cardRefreshable) return
     if (refreshExpiredCard(keptKey)) {
       lastExpiredRef.current = expiredKey
     }
-  }, [expiredKey, keptKey, cardRefreshable])
+  }, [expiredKey, keptKey, cardRefreshable, externalSourceKey, cardHostId])
 
   const matchesShownAgent =
     card !== null &&
     shownAgent !== null &&
     shownKey !== null &&
-    (card.key === shownKey || card.key.startsWith(`${shownKey}:`))
+    (card.key === shownKey || (!shownKey.includes('\0ext:') && card.key.startsWith(`${shownKey}:`)))
   const activeRingSummary =
     card && matchesShownAgent && activeModel && card.harnessId !== 'opencode'
       ? ringSummaryFor(card.harnessId, card.limits, card.windows, now, activeModel)

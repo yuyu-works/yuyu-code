@@ -135,6 +135,11 @@ export interface GitStatus {
      */
     untrackedExact?: boolean
     conflicted: number
+    /**
+     * Distinct changed files, conflicts included: one with staged and unstaged changes counts
+     * once. Absent on older hosts; read it through `changedFileCount`.
+     */
+    changed?: number
     insertions: number
     deletions: number
   }
@@ -498,6 +503,13 @@ export interface GlabHostAuthState {
   account: string | null
 }
 
+/**
+ * The variables gh takes a github.com token from, before any account it stores. Its
+ * `*_ENTERPRISE_TOKEN` ones only reach other hosts, which Kettu never asks gh about.
+ */
+export const GH_TOKEN_VARIABLES = ['GH_TOKEN', 'GITHUB_TOKEN'] as const
+export type GhTokenVariable = (typeof GH_TOKEN_VARIABLES)[number]
+
 /** Whether git and the GitHub/GitLab CLIs are usable, for Settings > Git and the popover. */
 export interface GitTools {
   git: { found: boolean; version: string | null }
@@ -505,6 +517,11 @@ export interface GitTools {
     state: 'not-installed' | 'signed-out' | 'ready'
     version: string | null
     account: string | null
+    /**
+     * With `signed-out`, the variable whose invalid token hides an account gh stores that works.
+     * Older hosts never send it.
+     */
+    invalidTokenVariable?: GhTokenVariable
   }
   glab?: {
     state: 'not-installed' | 'signed-out' | 'ready'
@@ -1003,6 +1020,11 @@ export interface SessionWorktree {
   kept?: WorktreeKeptRepository[]
   state: WorktreeState
   failure?: WorktreeFailure // with state 'setup-failed'
+  /**
+   * True when this worktree was imported from an external CLI session rather than created by Kettu.
+   * Kettu never includes external worktrees in automatic cleanup or deletion.
+   */
+  externalWorktree?: true
 }
 
 /** 判断工作树元数据是否损坏不可读（存储层空路径/空分支兜底占位，绝不可自动恢复或回落项目目录）。 */
@@ -1058,6 +1080,12 @@ export interface ProjectWorktreeSettings {
   repositories?: 'all' | string[]
   /** Project-level override for new sessions' default workspace; omitted or 'inherit' follows global. */
   defaultWorkspace?: ProjectNewSessionWorkspace
+  /**
+   * Lets a Bot start work that changes files on the project's current branch, without a worktree,
+   * when it asks for that. Hosts that know it always answer it; when a client leaves it out of a
+   * save, the host keeps what it has.
+   */
+  botsOnCurrentBranch?: boolean
 }
 
 export const DEFAULT_BRANCH_TEMPLATE = `${BRANCH_PREFIX}/{slug}`
@@ -1178,6 +1206,13 @@ export function isSamePullRequestBranch(
   return trimmedBase === trimmedHead
 }
 
+/** Distinct changed files, or the sum of the counts from an older host that sends no total. */
+export function changedFileCount(changes: GitStatus['changes']): number {
+  return (
+    changes.changed ?? changes.staged + changes.unstaged + changes.untracked + changes.conflicted
+  )
+}
+
 export interface DefaultBranchPendingWork {
   dirtyCount: number
   committableCount: number
@@ -1190,9 +1225,9 @@ export interface DefaultBranchPendingWork {
 export function defaultBranchPendingWork(
   status: Pick<GitStatus, 'changes' | 'upstream' | 'base' | 'operation'>,
 ): DefaultBranchPendingWork {
-  const { staged, unstaged, untracked, conflicted } = status.changes
-  const committableCount = staged + unstaged + untracked
-  const dirtyCount = committableCount + conflicted
+  const { conflicted } = status.changes
+  const dirtyCount = changedFileCount(status.changes)
+  const committableCount = dirtyCount - conflicted
   const aheadCount = status.upstream?.ahead ?? status.base?.ahead ?? 0
   return {
     dirtyCount,

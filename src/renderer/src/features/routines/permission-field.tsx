@@ -39,9 +39,20 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { basename } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
+import { pageGlide } from '@renderer/lib/row-glide'
 import { isWeb } from '@renderer/lib/platform'
 import { Row, Toggle } from './kit'
 
+<<<<<<< HEAD
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+const LEVELS: readonly PermissionScope['level'][] = ['read', 'edit', 'commands']
+
+=======
+const glideRoots = pageGlide('.k-roots__item:not([data-disabled])')
+
+const LEVELS: readonly PermissionScope['level'][] = ['read', 'edit', 'commands']
+
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 const CAPTIONS = {
   'claude-code': true,
   codex: true,
@@ -285,7 +296,11 @@ export function PermissionField({
               </form>
             )}
             {readRoots.length > 0 && (
-              <ul className="k-roots__list" aria-label={t('permission.readRoots.name')}>
+              <ul
+                ref={glideRoots}
+                className="k-roots__list"
+                aria-label={t('permission.readRoots.name')}
+              >
                 {readRoots.map((folder) => {
                   const label = basename(folder) || folder
                   return (

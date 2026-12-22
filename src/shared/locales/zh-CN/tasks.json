@@ -14,6 +14,7 @@
     "step": "{{task}} 的步骤：{{step}}"
   },
   "card": {
+    "project": "项目",
     "agents": "智能体",
     "branch": "分支",
     "lastActivity": "最近的动静"
@@ -150,7 +151,7 @@
     "no_kettu": "{{agent}} 没有 Kettu 的工具，步骤要用它上报。",
     "not_ready": "{{agent}} 还没准备好。",
     "tools": "它要用 {{tools}}，这台电脑上没装或已关掉。在市场里装好后重试。",
-    "noAgent": "没有允许 Auto 选的智能体。到「设置 › 智能体」里打开一个，或者固定一个。",
+    "noAgent": "没有允许 Auto 选的智能体。到「设置 › 工作流」里打开一个，或者固定一个。",
     "noPicker": "没有步骤交棒给它，需要你固定一个智能体。",
     "picking": "它在等前一步选人。",
     "hostOffline": "主机“{{host}}”当前离线，重新连上后自动开始。",
@@ -182,12 +183,13 @@
   "stuckTitle": "{{step}} 卡住了",
   "stuck": {
     "send_back_limit": "{{step}} 已经退回了工作流允许的次数。",
-    "no_report": "提醒过一次之后，它的会话还是没上报就停了。",
-    "no_pick": "提醒过一次之后，它的会话还是没给下一步选人就停了。",
+    "no_report": "它的会话没上报就停了。",
+    "no_pick": "它的会话没给下一步选人就停了。",
     "picks_refused": "连续三次选人都不成立。",
     "session_gone": "它的会话被删除了。",
     "start_failed": "它的会话启动失败。",
     "merge_failed": "汇合时合并分支失败。",
+    "paths_outside": "它改动了允许路径之外的文件：",
     "extendLimit": "允许再退回 1 轮",
     "reopenRound": "重开此轮次",
     "switchModel": "切换模型…"

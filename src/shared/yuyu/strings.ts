@@ -80,6 +80,9 @@ export const YUYU_STRINGS: Strings = {
         'Your self-hosted relay does not advertise webhook support. Update yuyu-relay and serve it on an HTTPS domain (or set KETTU_RELAY_WEBHOOKS=on).',
     },
     host: {
+      // Yuyu Code downloads no program of Kettu's to run; see WORKBENCH_MIGRATION.
+      'migration.helperNotTrusted':
+        'Yuyu Code does not download a migration helper. You can still import a migration folder or a Bot export (.zip).',
       'plugins.kettuVersion':
         'it needs Kettu {{range}}, and this app is built on Kettu {{version}}.',
       'detect.cliFailed': '{{agent}} found {{path}}, but it does not work: {{reason}}',
@@ -152,11 +155,11 @@ export const YUYU_STRINGS: Strings = {
       'remote.keywords':
         'remote access phone iphone ipad android harmonyos tablet device devices pair pairing qr code scan connect',
       'remote.devices.emptyHint':
-        'Scan the code with Yuyu Code on iPhone, iPad, Android or HarmonyOS (community preview). On another computer, paste the link in Settings › Hosts › Add computer…',
+        'Scan the code with Yuyu Code on iPhone, iPad, Android or HarmonyOS (community preview). On another computer, paste the link in Settings › Computers › Add computer…',
       'remote.pair.scan':
         'Scan with Yuyu Code on iPhone, iPad, Android or HarmonyOS (community preview).',
       'remote.pair.otherComputer':
-        'Or enter the 8-character code or paste the link in the app or under Settings › Hosts › Add computer.',
+        'Or enter the 8-character code or paste the link in the app or under Settings › Computers › Add computer.',
       'remote.relay.note.pinned':
         'The desktop, iPhone, iPad, Android and HarmonyOS (community preview) apps support pinned certificates. Browsers need a relay with a domain.',
       ...(!CLOUD_SYNC && {
@@ -264,6 +267,23 @@ export const YUYU_STRINGS: Strings = {
       'remote.relay.combo.communitySignedOut': 'Sign in to Yuyu Code to use the official relay.',
       'remote.relay.combo.freeBadge': 'Official',
       'remote.relay.combo.freeUnlimitedBadge': 'Official',
+      'remote.topology.path.official': 'Dedicated relay',
+      'remote.topology.path.community': 'Official relay',
+      'remote.topology.short.official': 'Dedicated',
+      'remote.topology.short.community': 'Official',
+      'remote.topology.pool.official': 'Dedicated',
+      'remote.topology.pool.community': 'Official',
+      'remote.topology.legend.official': 'Dedicated relay',
+      'remote.topology.legend.community': 'Official relay',
+      'remote.topology.breakdown.official': 'Dedicated relay',
+      'remote.topology.breakdown.community': 'Official relay',
+      'remote.topology.how.official':
+        'Forwarded by the dedicated relay, which sees only ciphertext.',
+      'remote.topology.how.community':
+        'Forwarded by an official or a sponsored node, which sees only ciphertext.',
+      'remote.topology.rule.official': 'Remote Desktop may use it.',
+      'remote.topology.rule.community':
+        'Free. Official nodes do not carry Remote Desktop video; a sponsored node marked “Remote Desktop” may.',
       'appearance.trayIcon.descriptionMac':
         'Shown in the macOS menu bar. Follows the wallpaper by default, or switch to the colored fish or a custom color.',
       'appearance.trayIcon.keywords':
@@ -304,6 +324,8 @@ export const YUYU_STRINGS: Strings = {
           'viewer.p2p.guidanceOwnRelay': '启用自建中继即可跨网传输远程桌面画面。',
         },
     host: {
+      'migration.helperNotTrusted':
+        '鱼鱼 Code 不下载迁移脚本。你仍可以导入标准迁移文件夹或 Bot 导出包（.zip）。',
       'plugins.kettuVersion': '它需要 Kettu {{range}}，这个应用基于 Kettu {{version}}。',
       'detect.cliFailed': '{{agent}} 找到了 {{path}}，但它无法正常运行：{{reason}}',
       'marketPublish.failure.storage_full':
@@ -476,6 +498,21 @@ export const YUYU_STRINGS: Strings = {
       'remote.relay.combo.communitySignedOut': '登录鱼鱼 Code 账号后即可使用官方中继。',
       'remote.relay.combo.freeBadge': '官方',
       'remote.relay.combo.freeUnlimitedBadge': '官方',
+      'remote.topology.path.official': '专属中继',
+      'remote.topology.path.community': '官方中继',
+      'remote.topology.short.official': '专属',
+      'remote.topology.short.community': '官方',
+      'remote.topology.pool.official': '专属',
+      'remote.topology.pool.community': '官方',
+      'remote.topology.legend.official': '专属中继',
+      'remote.topology.legend.community': '官方中继',
+      'remote.topology.breakdown.official': '专属中继',
+      'remote.topology.breakdown.community': '官方中继',
+      'remote.topology.how.official': '经专属中继转发，中继只看得到密文。',
+      'remote.topology.how.community': '经官方节点或赞助节点转发，中继只看得到密文。',
+      'remote.topology.rule.official': '远程桌面可以走。',
+      'remote.topology.rule.community':
+        '免费。官方节点不传输远程桌面画面，标有「远程桌面」的赞助节点可以。',
       'appearance.trayIcon.descriptionMac':
         '显示在系统顶部菜单栏。默认由系统随壁纸着色，也可切换彩色鱼鱼或自定义颜色。',
       'appearance.trayIcon.keywords':

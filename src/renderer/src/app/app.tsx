@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { MenuLook } from '@renderer/components/ui/menu-look'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -18,11 +19,13 @@ import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { ArtifactConsentDialog } from '@renderer/features/artifacts/consent-dialog'
 import { useBoardStore } from '@renderer/stores/board'
 import { useFileDragStore } from '@renderer/features/files/file-drag'
+import { InboxAskPrompt } from '@renderer/features/files/inbox-ask'
 import { TransferTray } from '@renderer/features/files/transfer-tray'
 import { LinkConfirmHost } from '@renderer/features/session/link-confirm'
 import { useViewerStore } from '@renderer/stores/viewer'
 import { DebugRestartDialog } from '@renderer/features/shell/debug-mode'
 import { HostBanner } from '@renderer/features/shell/host-banner'
+import { useHostNoticeShift } from '@renderer/features/shell/host-notice'
 import { LaunchCover } from '@renderer/features/shell/launch-cover'
 import { useLaunchCoverShown } from '@renderer/features/shell/use-launch-cover'
 import { SplitDragProvider } from '@renderer/features/split/session-drag'
@@ -32,8 +35,6 @@ import {
   CornerDragHole,
   DrawerDragHole,
   PeekDragHole,
-  TitleBand,
-  TitleBandActions,
 } from '@renderer/features/shell/top-bar'
 import { NARROW_WINDOW_MAX_WIDTH, usePhoneWindow } from '@renderer/features/shell/narrow'
 import { SIDEBAR_WIDTH_STORAGE_KEY, useToolbarStore } from '@renderer/features/shell/toolbar-model'
@@ -45,9 +46,12 @@ import { QuitConfirm } from '@renderer/features/updates/quit-confirm'
 import { useCommandQuestion } from '@renderer/features/updates/command-confirm-model'
 import { useInstallWindow } from '@renderer/features/settings/harness-install'
 import { useAccountShell } from '@renderer/features/account/account-row'
+import { HostFootBar } from '@renderer/features/account/host-foot-bar'
 import { HostSwitcher } from '@renderer/features/account/host-switcher'
+import { CompletedSelectionBar } from '@renderer/features/sidebar/completed-pick'
 import { ActivitySidebarBody } from '@renderer/features/sidebar/activity-sidebar'
 import { SidebarList, SidebarNotices } from '@renderer/features/sidebar/app-sidebar'
+import { GroupFolderDialog } from '@renderer/features/sidebar/group-folder-dialog'
 import { SidebarHeadActions } from '@renderer/features/sidebar/sidebar-head-actions'
 import { useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
 import { useArchiveQuestion } from '@renderer/features/sidebar/archive-confirm-model'
@@ -58,7 +62,7 @@ import { AddApprovalDialog } from '@renderer/features/settings/add-approval-dial
 import { DiscoveryRequestDialog } from '@renderer/features/settings/discovery-request'
 import { useMarketInboxMonitor } from '@renderer/features/marketplace/needs-inbox-data'
 import { useReportNotices } from '@renderer/features/report/report-notices'
-import { hasBand, isWeb } from '@renderer/lib/platform'
+import { isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import {
   SIDEBAR_WIDTH_DEFAULT,
@@ -71,12 +75,23 @@ import { readJson, writeJson } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useGitStore } from '@renderer/stores/git'
+import { isBotOnlyMigrationPlan } from '@shared/migration-contract'
+import { registerOfflineBotPackageHandler } from '@renderer/features/migration/offline-hook'
+import { hostAt } from '@renderer/lib/host'
+import { openImportBotDialog, useImportBotStore } from '@renderer/stores/import-bot'
+import { useMigrationStore } from '@renderer/stores/migration'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { usePluginProjectAddsStore } from '@renderer/stores/plugin-project-adds'
+<<<<<<< HEAD
 import { usePluginPermissions } from '@renderer/stores/plugin-permissions'
 import { usePluginJobs } from '@renderer/stores/plugin-jobs'
 import { openPluginProfiles, usePluginProfiles } from '@renderer/stores/plugin-profiles'
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+=======
+import { useFolderLinkStore } from '@renderer/stores/folder-link'
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { useReportStore } from '@renderer/stores/report'
+import { useTopologyStore } from '@renderer/stores/topology'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
 import { useSharingStore } from '@renderer/stores/sharing'
 import { useSignInsStore } from '@renderer/stores/sign-ins'
@@ -85,12 +100,17 @@ import { useThemesStore } from '@renderer/stores/themes'
 import { useBrowserExtensionUpdatesStore } from '@renderer/stores/browser-extension-updates'
 import { useUpdatesStore } from '@renderer/stores/updates'
 import { UnsavedGuardHost } from '@renderer/components/unsaved-prompt'
+import {
+  installSessionImportEventBridge,
+  useSessionImportStore,
+} from '@renderer/stores/session-import'
 import { showSearch, useViewStore } from '@renderer/stores/view'
 import { usePathRequest } from '@renderer/web/host-path-request'
 import { useKeyboardShortcuts } from './shortcuts'
 import { useAttentionNotices } from './attention-notices'
 import { useActionLog, useAppCommands } from './commands'
 import { QuitHint } from './quit-hint'
+import { ZoomHint } from './zoom-hint'
 
 let settingsPageModule: Promise<typeof import('@renderer/features/settings/settings-page')> | null =
   null
@@ -151,6 +171,21 @@ const ShortcutsDialog = lazy(() =>
 const SearchDialog = lazy(() =>
   import('@renderer/features/search/search-dialog').then((m) => ({ default: m.SearchDialog })),
 )
+const ImportSessionsDialog = lazy(() =>
+  import('@renderer/features/sidebar/import-sessions').then((m) => ({
+    default: m.ImportSessionsDialog,
+  })),
+)
+const MigrationWizardHost = lazy(() =>
+  import('@renderer/features/migration/migration-wizard').then((m) => ({
+    default: m.MigrationWizardHost,
+  })),
+)
+const ImportBotDialogHost = lazy(() =>
+  import('@renderer/features/migration/import-bot-dialog').then((m) => ({
+    default: m.ImportBotDialogHost,
+  })),
+)
 const ArchiveConfirmDialog = lazy(() =>
   import('@renderer/features/sidebar/archive-confirm').then((m) => ({
     default: m.ArchiveConfirmDialog,
@@ -169,6 +204,11 @@ const RemoveWorktreeDialog = lazy(() =>
 const WorktreeSettingsDialog = lazy(() =>
   import('@renderer/features/worktrees/worktree-settings-dialog').then((m) => ({
     default: m.WorktreeSettingsDialog,
+  })),
+)
+const TopologyOverlay = lazy(() =>
+  import('@renderer/features/topology/topology-overlay').then((m) => ({
+    default: m.TopologyOverlay,
   })),
 )
 const ReportDialog = lazy(() =>
@@ -191,6 +231,11 @@ const FileDragOverlay = lazy(() =>
 const ThemeFailureNotice = lazy(() =>
   import('@renderer/features/marketplace/theme-failure-notice').then((m) => ({
     default: m.ThemeFailureNotice,
+  })),
+)
+const FolderLinkDialog = lazy(() =>
+  import('@renderer/features/files/folder-link-dialog').then((m) => ({
+    default: m.FolderLinkDialog,
   })),
 )
 const PluginProjectAddDialog = lazy(() =>
@@ -261,6 +306,7 @@ export function App() {
   const mediaViewerMounted = useMountedOnce(useViewerStore((s) => s.request !== null))
   const shortcutsMounted = useMountedOnce(useViewStore((s) => s.shortcutsOpen))
   const searchMounted = useMountedOnce(useViewStore((s) => s.searchOpen))
+  const sessionImportMounted = useMountedOnce(useSessionImportStore((s) => s.open))
   const archiveConfirmMounted = useMountedOnce(useArchiveQuestion((s) => s.question !== null))
   const closeTerminalsMounted = useMountedOnce(
     useCloseAllTerminalsQuestion((s) => s.question !== null),
@@ -268,8 +314,33 @@ export function App() {
   const removeWorktreeMounted = useMountedOnce(useWorktreeRemoval((s) => s.question !== null))
   const worktreeSettingsMounted = useMountedOnce(useWorktreeSettings((s) => s.shown !== null))
   const reportDialogMounted = useMountedOnce(useReportStore((s) => s.dialog !== null))
+  const topologyMounted = useMountedOnce(useTopologyStore((s) => s.open))
   const signInsMounted = useMountedOnce(useSignInsStore((s) => !isWeb && s.dialog !== null))
   const gitDialogsMounted = useMountedOnce(useGitStore((s) => Object.keys(s.dialogs).length > 0))
+  const migrationWizardMounted = useMountedOnce(useMigrationStore((s) => s.wizard !== null))
+  const importBotMounted = useMountedOnce(useImportBotStore((s) => s.open))
+
+  useEffect(() => {
+    return registerOfflineBotPackageHandler(async ({ hostId: targetHostId, targetPath }) => {
+      const lower = targetPath.toLowerCase()
+      if (lower.endsWith('/kettu-migration.json') || lower.endsWith('\\kettu-migration.json')) {
+        return false
+      }
+      try {
+        const preview = await hostAt(targetHostId, 'migration.inspectOffline', {
+          scanId: `bot-hook-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+          targetPath,
+        })
+        if (!isBotOnlyMigrationPlan(preview.plan)) {
+          return false
+        }
+        openImportBotDialog(targetHostId, { targetPath, preview })
+        return true
+      } catch {
+        return false
+      }
+    })
+  }, [])
   const boardDragMounted = useMountedOnce(
     useBoardStore((s) => s.desktopDrag !== null || s.mobileDrag !== null),
   )
@@ -277,6 +348,7 @@ export function App() {
     useFileDragStore((s) => s.dragging !== null || s.settling !== null),
   )
   const themeFailureMounted = useMountedOnce(useThemesStore((s) => s.state.failed !== null))
+  const folderLinkMounted = useMountedOnce(useFolderLinkStore((s) => s.ask !== null))
   const pluginProjectAddMounted = useMountedOnce(
     usePluginProjectAddsStore((s) => s.asks.length > 0),
   )
@@ -287,6 +359,7 @@ export function App() {
     if (!isWeb) return window.kettu.pluginProfiles?.onManage(openPluginProfiles)
   }, [])
   useEffect(loadSiteIcons, [])
+  useEffect(installSessionImportEventBridge, [])
   // Prefetch the Settings JS chunk once startup settles so the first open does not wait on parse,
   // without mounting the modal or injecting Settings stylesheets ahead of time.
   useEffect(() => {
@@ -395,6 +468,7 @@ export function App() {
           </Suspense>
         )}
         <ArtifactConsentDialog />
+<<<<<<< HEAD
         {!isWeb && pluginPermissionPending && (
           <Suspense fallback={null}>
             <PluginPermissionDialog />
@@ -411,6 +485,12 @@ export function App() {
               {...profilePrompt}
               onClose={() => usePluginProfiles.setState({ prompt: null })}
             />
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+=======
+        {folderLinkMounted && (
+          <Suspense fallback={null}>
+            <FolderLinkDialog />
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
           </Suspense>
         )}
         {pluginProjectAddMounted && (
@@ -438,6 +518,11 @@ export function App() {
             <SearchDialog />
           </Suspense>
         )}
+        {sessionImportMounted && (
+          <Suspense fallback={null}>
+            <ImportSessionsDialog />
+          </Suspense>
+        )}
         {archiveConfirmMounted && (
           <Suspense fallback={null}>
             <ArchiveConfirmDialog />
@@ -463,6 +548,11 @@ export function App() {
             <ReportDialog />
           </Suspense>
         )}
+        {topologyMounted && (
+          <Suspense fallback={null}>
+            <TopologyOverlay />
+          </Suspense>
+        )}
         {/* Kettu's browser, which sign-ins are brought into, runs in the desktop app alone. */}
         {!isWeb && signInsMounted && (
           <Suspense fallback={null}>
@@ -482,6 +572,16 @@ export function App() {
             <GitDialogsHost />
           </Suspense>
         )}
+        {migrationWizardMounted && (
+          <Suspense fallback={null}>
+            <MigrationWizardHost />
+          </Suspense>
+        )}
+        {importBotMounted && (
+          <Suspense fallback={null}>
+            <ImportBotDialogHost />
+          </Suspense>
+        )}
         <LinkConfirmHost />
         <UnsavedGuardHost />
         {boardDragMounted && (
@@ -494,7 +594,17 @@ export function App() {
             <FileDragOverlay />
           </Suspense>
         )}
+        <GroupFolderDialog />
         <TransferTray />
+        {/* The web client asks nobody: offers are answered on the computer that receives them. */}
+        {!isWeb && (
+          <div
+            inert={shellInert}
+            data-protected-suppressed={shellProtectedSuppressed ? '' : undefined}
+          >
+            <InboxAskPrompt />
+          </div>
+        )}
         {themeFailureMounted && (
           <div
             inert={shellInert}
@@ -507,8 +617,9 @@ export function App() {
         )}
         <Toaster />
         <QuitHint />
+        <ZoomHint />
         {/* Mounted after Workbench and LaunchCover so Electron's document-order drag regions
-            (TitleBand, TopBar, LaunchCover) never override the banner's no-drag hit area. */}
+            (TopBar, LaunchCover) never override the banner's no-drag hit area. */}
         <HostBanner />
       </div>
     </TooltipProvider>
@@ -522,9 +633,23 @@ const SIDEBAR_WIDTH_ACTIVITY = `${SIDEBAR_WIDTH_STORAGE_KEY}-activity`
 // Made once, so the frame's renders for its own props pass over them; each follows its stores.
 const SIDEBAR_HEAD_ACTIONS = <SidebarHeadActions />
 const HOST_SWITCHER = <HostSwitcher />
-const SIDEBAR_LIST = <SidebarList />
-const SIDEBAR_NOTICES = <SidebarNotices />
-const ACTIVITY_SIDEBAR_BODY = <ActivitySidebarBody />
+const SIDEBAR_LIST = (
+  <MenuLook value="kettu">
+    <SidebarList />
+  </MenuLook>
+)
+const SIDEBAR_NOTICES = (
+  <>
+    <CompletedSelectionBar />
+    <SidebarNotices />
+    <HostFootBar />
+  </>
+)
+const ACTIVITY_SIDEBAR_BODY = (
+  <MenuLook value="kettu">
+    <ActivitySidebarBody />
+  </MenuLook>
+)
 const EMPTY_NAV: ShellNavItem[] = []
 const CORNER = <CornerControls />
 
@@ -567,6 +692,7 @@ function WorkbenchFrame({
   useSidebarPeek(frame)
   useToolbarLayout(frame)
   useMobilePanelSwipe(frame)
+  useHostNoticeShift(frame)
   // Desktop narrow drawer suspends window drag regions and freezes native browser views under it.
   useOverlayPresence(!isWeb && drawer, { dismissible: true })
   const [classicInitial, setClassicInitial] = useState(() =>
@@ -608,13 +734,8 @@ function WorkbenchFrame({
       }
   return (
     <div ref={frame} data-kettu-region="workbench" className="relative h-full">
-      <TitleBand />
       <AppShell
-        className={cn(
-          'kettu-frame',
-          hasBand && 'kettu-band',
-          peek === 'closing' && 'kettu-peek-out',
-        )}
+        className={cn('kettu-frame', peek === 'closing' && 'kettu-peek-out')}
         chrome="mac"
         lights={false}
         workspacePlacement="none"
@@ -664,7 +785,6 @@ function WorkbenchFrame({
         {MAIN_FRAME}
       </AppShell>
       <CornerDragHole />
-      <TitleBandActions />
       {!isWeb && drawer && <DrawerDragHole />}
       {peek && <PeekDragHole />}
     </div>

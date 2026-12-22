@@ -101,6 +101,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       clineHostPath: message.clineHostPath,
       mcpBridgePath: message.mcpBridgePath ?? null,
       mcpCommandPath: message.mcpCommandPath ?? null,
+      appImagePath: message.appImagePath ?? null,
       settings: message.settings,
       baseEnv: process.env,
       // A development run keeps its installs apart from the installed app's.
@@ -179,7 +180,12 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
             message.botChannelSecrets,
             message.providerKeys,
             message.providerKeysPlainText,
+<<<<<<< HEAD
             message.providerQueries,
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+=======
+            message.providerKeyAddresses,
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
           ),
         )
         break

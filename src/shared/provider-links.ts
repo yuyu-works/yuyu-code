@@ -156,7 +156,10 @@ export function redactYuyuDeepLink(raw: string): string {
     const parsed = new URL(trimmed)
     const host = parsed.hostname.toLowerCase()
     const pathname = parsed.pathname.replace(/\/+$/, '') || ''
-    return `${YUYU_URL_PREFIX}${host}${pathname}`
+    // A session link can name a computer before the id, which logs leave out like `?host=`.
+    const safePath =
+      host === 'session' ? pathname.replace(/^\/+.*\/(?=[^/]+$)/, '/[host]/') : pathname
+    return `${YUYU_URL_PREFIX}${host}${safePath}`
   } catch {
     return `${YUYU_URL_PREFIX}[invalid]`
   }

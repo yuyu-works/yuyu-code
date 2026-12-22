@@ -3,6 +3,7 @@ import type { HostToMain } from '@shared/host-control'
 import type { DiscoveryRequestEvent } from '@shared/remote/discovery'
 import {
   ATTENTION_SETTING,
+  attentionBackgroundTasks,
   attentionNotice,
   attentionSoundScenario,
   attentionTarget,
@@ -19,6 +20,7 @@ import type { HostAttention } from '@shared/remote/host-admin'
 import type { SettingsFile } from '@shared/settings'
 import { sendCommand, sendEvent } from './events'
 import { t } from './i18n'
+import { liveContents } from './live-contents'
 import { createLogger } from './log'
 import { notificationSoundPlayer } from './notification-sound'
 import { appFocused, currentWindow } from './window'
@@ -119,8 +121,7 @@ export async function previewNotificationSound(
 function focusedAppWindow(): BrowserWindow | null {
   if (!appFocused()) return null
   const window = currentWindow()
-  if (!window || window.isDestroyed() || window.webContents.isDestroyed()) return null
-  return window
+  return liveContents(window) ? window : null
 }
 
 /**
@@ -149,7 +150,7 @@ export function notifyAttention(
   const window = focusedAppWindow()
   if (window) {
     const notice = attentionNotice(message, title)
-    if (notice) sendEvent(window.webContents, 'app:attention', notice)
+    if (notice) sendEvent(liveContents(window), 'app:attention', notice)
     playScenarioSound(attentionSoundScenario(message), settings, { focused: true })
     return
   }
@@ -160,9 +161,16 @@ export function notifyAttention(
   // Agent ids repeat across hosts, so a pause on one never replaces another's.
   const key = host ? `${host.id}:${target.key}` : target.key
   const answer = message.kind === 'permission' ? validAnswer(message.allowOnce) : null
+  const text = attentionText({ ...message, title })
+  const background = attentionBackgroundTasks(message)
   shown.get(key)?.close()
   const notification = new Notification({
-    ...attentionText({ ...message, title }),
+    title: text.title,
+    // First, since the system cuts a long body at its end.
+    body:
+      background > 0
+        ? t('notifications.stillRunning', { count: background, body: text.body })
+        : text.body,
     // Custom per-scenario audio plays through notificationSoundPlayer; keep OS chime silent.
     silent: true,
     ...(answer

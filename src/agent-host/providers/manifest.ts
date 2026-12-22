@@ -659,6 +659,7 @@ export function mergePresetIntoProvider(
     (provider.isLocal || options?.endpointsModified === true) &&
     !hasLegacyYuyuEndpoints(provider.endpoints)
 
+<<<<<<< HEAD
   // yuyu: an address the preset gained is taken only on a host the user already sends the key to.
   const ownHosts = new Set(
     PROVIDER_PROTOCOLS.map((protocol) => endpointHostOf(provider.endpoints[protocol])),
@@ -667,11 +668,23 @@ export function mergePresetIntoProvider(
     (protocol) =>
       targetBaseEndpoints[protocol] && ownHosts.has(endpointHostOf(targetBaseEndpoints[protocol])),
   )
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+=======
+  // Addresses of the user's own stay as they are: the preset's would point the rest elsewhere.
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   const endpoints: ProviderEndpoints = preserveExistingEndpoints
+<<<<<<< HEAD
     ? {
         ...Object.fromEntries(added.map((protocol) => [protocol, targetBaseEndpoints[protocol]])),
         ...provider.endpoints,
       }
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+    ? { ...targetBaseEndpoints, ...provider.endpoints }
+=======
+    ? options?.endpointsModified === true
+      ? { ...provider.endpoints }
+      : { ...targetBaseEndpoints, ...provider.endpoints }
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     : { ...targetBaseEndpoints }
 
   const existingById = new Map(provider.models.map((model) => [model.id, model]))

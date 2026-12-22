@@ -319,10 +319,42 @@ function SyncKeyDialogBody({
   const fingerprint = formatKeyFingerprint(
     latestRecovery?.fingerprint ?? state?.keyFingerprint ?? null,
   )
+<<<<<<< HEAD
   const handoff = state?.handoff ?? null
   // Only the receiver reads the code out; the sender answers the incoming card above.
   const outgoing = receiving && handoff?.direction === 'outgoing' ? handoff : null
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  const handoffView = resolveSyncHandoffDialogView(state, handoffRole)
+  const pendingIncoming = handoffView.pendingIncomingHandoff
+  const outgoingHandoff = handoffView.outgoingHandoff
+=======
+  // A transfer that ended before the dialog opened says nothing about replacing the key now.
+  const [endedHandoffId] = useState(() =>
+    state?.keyInitialized && state.handoff?.status !== 'pending' ? state.handoff?.requestId : null,
+  )
+  const handoffView = resolveSyncHandoffDialogView(
+    state?.handoff && state.handoff.requestId === endedHandoffId
+      ? { ...state, handoff: null }
+      : state,
+    handoffRole,
+  )
+  const pendingIncoming = handoffView.pendingIncomingHandoff
+  const outgoingHandoff = handoffView.outgoingHandoff
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   const onlinePeers = state?.onlinePeers ?? []
+
+  const showReceive = () => {
+    setActionError(null)
+    setRestoreInput('')
+    setHandoffRole('receive')
+    setMode('handoff')
+  }
+
+  const showRestore = () => {
+    setActionError(null)
+    setRestoreInput('')
+    setMode('restore')
+  }
 
   const copyRecovery = async () => {
     if (!latestRecovery?.recoveryCode) return
@@ -388,6 +420,35 @@ function SyncKeyDialogBody({
               <Icon icon={Alert02Icon} size={15} />
               <span>{t('sync.dialogs.key.zeroKnowledgeWarn')}</span>
             </div>
+<<<<<<< HEAD
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+            {!isWeb && (
+              <div className="ks-handoff-actions">
+                <SetButton
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setActionError(null)
+                    setRestoreInput('')
+                    setMode('restore')
+                  }}
+                >
+                  {t('sync.dialogs.key.replaceWithRecoveryCode')}
+                </SetButton>
+              </div>
+            )}
+=======
+            <div className="ks-handoff-actions">
+              <SetButton variant="ghost" size="sm" onClick={showReceive}>
+                {t('sync.onboarding.handoffFromPeer')}
+              </SetButton>
+              {!isWeb && (
+                <SetButton variant="ghost" size="sm" onClick={showRestore}>
+                  {t('sync.dialogs.key.replaceWithRecoveryCode')}
+                </SetButton>
+              )}
+            </div>
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
           </div>
         )}
 
@@ -406,6 +467,48 @@ function SyncKeyDialogBody({
               onChange={(e) => setRestoreInput(e.target.value)}
             />
             <div className="ks-handoff-actions">
+<<<<<<< HEAD
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+              {keyInitialized && (
+                <SetButton
+                  variant="ghost"
+                  size="sm"
+                  disabled={busy === 'restore-code'}
+                  onClick={() => {
+                    setActionError(null)
+                    setRestoreInput('')
+                    setMode('recovery')
+                  }}
+                >
+                  {t('sync.dialogs.key.backToRecovery')}
+                </SetButton>
+              )}
+=======
+              {keyInitialized && (
+                <SetButton
+                  variant="ghost"
+                  size="sm"
+                  disabled={busy === 'restore-code'}
+                  onClick={() => {
+                    setActionError(null)
+                    setRestoreInput('')
+                    setMode('recovery')
+                  }}
+                >
+                  {t('sync.dialogs.key.backToRecovery')}
+                </SetButton>
+              )}
+              {keyInitialized && (
+                <SetButton
+                  variant="ghost"
+                  size="sm"
+                  disabled={busy === 'restore-code'}
+                  onClick={showReceive}
+                >
+                  {t('sync.onboarding.handoffFromPeer')}
+                </SetButton>
+              )}
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
               <SetButton
                 variant="primary"
                 size="sm"
@@ -484,7 +587,20 @@ function SyncKeyDialogBody({
               )}
             </div>
 
+<<<<<<< HEAD
             {outgoing && (
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+            {outgoingHandoff && (
+=======
+            {keyInitialized && handoffView.showPeerList && (
+              <div className="ks-key-warn">
+                <Icon icon={Alert02Icon} size={15} />
+                <span>{t('sync.dialogs.key.receiveWarn')}</span>
+              </div>
+            )}
+
+            {outgoingHandoff && (
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
               <div className="ks-handoff-sas-row">
                 <span className="ks-handoff-sas-hint">
                   {outgoing.status === 'pending'
@@ -545,6 +661,14 @@ function SyncKeyDialogBody({
 
             {!receiving && handoff?.direction !== 'incoming' && (
               <div className="ks-empty-note">{t('sync.dialogs.key.waitingNewDeviceHint')}</div>
+            )}
+
+            {keyInitialized && handoffView.showPeerList && !isWeb && (
+              <div className="ks-handoff-actions">
+                <SetButton variant="ghost" size="sm" onClick={showRestore}>
+                  {t('sync.dialogs.key.switchToRestore')}
+                </SetButton>
+              </div>
             )}
           </div>
         )}
@@ -849,6 +973,8 @@ function SyncResetVaultDialog({ open, onClose }: { open: boolean; onClose: () =>
 
   return (
     <AlertDialog
+      protected
+      surface="confirm"
       open={open}
       onOpenChange={(next) => {
         if (!next && !resetting) onClose()

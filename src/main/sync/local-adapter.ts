@@ -17,7 +17,10 @@ import {
   type SyncOptionalDomains,
 } from '@shared/config-sync'
 import {
+  isPortableAgent,
   normalizeLocalCustomSkillId,
+  withLocalAgentIds,
+  withLocalAgents,
   type HostConfigSyncBridge,
   type HostSyncApplyRequest,
   type HostSyncBotPersonaItem,
@@ -33,6 +36,7 @@ import {
 } from '@shared/config-sync-bridge'
 import type { HostRelayRoute } from '@shared/remote/hosts'
 import { isRelayRoutingMode } from '@shared/remote/relay'
+import { encodeProviderModelChoice, moveProviderRefs } from '@shared/agent-providers'
 import { normalizeMemoryProvidersConfig } from '@shared/plugin-memory'
 import {
   isPortableAgent,
@@ -74,6 +78,7 @@ import type {
 import {
   applyPortableSettings,
   exportPortableWorkspace,
+  isAddedAgentEnv,
   PORTABLE_SETTINGS_KEYS,
   THEME_TWEAK_SYNC_PREFIX,
   type ExportedSyncItems,
@@ -280,7 +285,7 @@ function mergeSyncedRelayOrder(
 }
 
 /** 按稳定 id 更新或新增市场条目，并在出现不同 id 的同名冲突时跳过告警以防整批设置校验失败。 */
-function upsertMarketEntryById<T extends { id: string; name: string }>(
+function upsertMarketEntryById<T extends Pick<MarketServer, 'id' | 'name' | 'agents'>>(
   list: T[],
   entry: T,
   kind: 'mcp' | 'skill',
@@ -292,6 +297,7 @@ function upsertMarketEntryById<T extends { id: string; name: string }>(
     log?.warn(`Skipped synced ${kind} because another local entry has its name`)
     return false
   }
+<<<<<<< HEAD
   if (existingIdx >= 0) list[existingIdx] = entry
   else list.push(entry)
   return true
@@ -318,6 +324,16 @@ async function readListedFile(file: string): Promise<string | null> {
     // A link whose target is gone still stands in the folder.
     if (await lstat(file).catch(() => null)) throw error
     return null
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  if (existingIdx >= 0) list[existingIdx] = entry
+  else list.push(entry)
+=======
+  const existing = list[existingIdx]
+  if (existing) {
+    list[existingIdx] = { ...entry, agents: withLocalAgents(entry.agents, existing.agents) }
+  } else {
+    list.push(entry)
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   }
 }
 
@@ -550,6 +566,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     return this.botSyncContext?.isBackupOnly() ?? false
   }
 
+<<<<<<< HEAD
   /** The host's warnings name items, so the log gets only how many there were. */
   private logHostWarnings(warnings: readonly string[]): void {
     if (warnings.length > 0) {
@@ -651,6 +668,65 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         this.deps.log?.warn(`Could not reload ${name}: ${syncErrorKind(error)}`)
       }
     }
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  async readLocalInput(): Promise<LocalSyncInput> {
+=======
+  async moveModelProvider(fromId: string, toId: string): Promise<void> {
+    // With the key store unreadable, the key would stay behind for whichever provider comes next.
+    if (!this.deps.marketKeys || this.deps.marketKeys.isReadOnly()) {
+      throw new Error('market_keys_unavailable')
+    }
+    const result = await this.deps.agentHost?.applyChanges({ providerMoves: [{ fromId, toId }] })
+    const outcome = result?.outcomes?.providerMoves?.[0]
+    if (outcome?.status !== 'applied') {
+      throw new Error(outcome?.reason ?? 'agent_host_unavailable')
+    }
+    this.moveSettingsProvider(fromId, toId)
+    if (await this.moveWorkflowsProvider(fromId, toId)) {
+      await this.deps.agentHost?.applyChanges({ refreshWorkflows: true })
+    }
+  }
+
+  private moveSettingsProvider(fromId: string, toId: string): void {
+    for (const [section, value] of Object.entries(this.deps.settings.get())) {
+      if (!isRecord(value)) continue
+      for (const [key, before] of Object.entries(value)) {
+        const after = moveProviderRefs(before, fromId, toId)
+        if (after === before) continue
+        try {
+          this.deps.settings.update({ [section]: { [key]: after } })
+        } catch (error) {
+          this.deps.log?.warn(
+            `Could not point ${section}.${key} at the moved provider: ${errorMessage(error)}`,
+          )
+        }
+      }
+    }
+  }
+
+  private async moveWorkflowsProvider(fromId: string, toId: string): Promise<boolean> {
+    const from = encodeProviderModelChoice(fromId, '')
+    let moved = false
+    for (const name of await readdir(this.workflowsDir).catch((): string[] => [])) {
+      if (!/\.(?:ya?ml|md)$/.test(name) || !SAFE_NAME_RE.test(name)) continue
+      const file = join(this.workflowsDir, name)
+      try {
+        const content = await readFile(file, 'utf8')
+        if (!content.includes(from)) continue
+        const next = content.replaceAll(from, encodeProviderModelChoice(toId, ''))
+        await writeFileAtomic(file, next, FILE_MODE)
+        moved = true
+      } catch (error) {
+        this.deps.log?.warn(
+          `Could not point workflow "${name}" at the moved provider: ${errorMessage(error)}`,
+        )
+      }
+    }
+    return moved
+  }
+
+  async readLocalInput(): Promise<LocalSyncInput> {
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     const file = this.deps.settings.get()
     const themes: LocalThemeInput[] = this.deps.themes ? await this.deps.themes.syncInputs() : []
     const themeTweaks: LocalThemeTweakInput[] = this.deps.themes
@@ -733,6 +809,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         } else {
           const push = this.deps.marketKeys.contentsForHost()
           if (push.providerKeys) vault.providerKeys = push.providerKeys
+          if (push.providerKeyAddresses) vault.providerKeyAddresses = push.providerKeyAddresses
           vault.mcpValues = push.values
           vault.mcpOauth = push.oauth
           vault.agentEnv = push.agentEnv
@@ -1027,6 +1104,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     const sshBookmarkDeletes: string[] = []
     const marketSecretsPatch: {
       providerKeys: Record<string, string | null>
+      providerKeyAddresses: Record<string, string[]>
       mcpValues: Record<string, Record<string, string> | null>
       mcpOauth: Record<string, string | null>
       agentEnv: Record<string, Record<string, string> | null>
@@ -1035,6 +1113,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       botChannelSecrets: Record<string, Record<string, string> | null>
     } = {
       providerKeys: {},
+      providerKeyAddresses: {},
       mcpValues: {},
       mcpOauth: {},
       agentEnv: {},
@@ -1139,7 +1218,13 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         if (mcpItem.kind === 'kettu_builtin') {
           const kettuMcp = {
             kettu: {
+<<<<<<< HEAD
               off: [...mcpItem.off, ...current.mcp.kettu.off.filter((id) => !isPortableAgent(id))],
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+              off: [...mcpItem.off],
+=======
+              off: withLocalAgentIds(mcpItem.off, current.mcp.kettu.off),
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
               disabledGroups: [...mcpItem.disabledGroups],
               disabledTools: [...mcpItem.disabledTools],
             },
@@ -1372,7 +1457,20 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           marketSecretUpsertIds.push(upsert.itemId)
         }
         if (sec.kind === 'provider_key') {
+<<<<<<< HEAD
           providerKeyUpserts.push({ itemId: upsert.itemId, id: sec.providerId, key: sec.apiKey })
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+          marketSecretsPatch.providerKeys[sec.providerId] = sec.apiKey
+          marketSecretsUpsertIds.push(upsert.itemId)
+          hasMarketSecretsChange = true
+=======
+          marketSecretsPatch.providerKeys[sec.providerId] = sec.apiKey
+          if (Array.isArray(sec.addresses)) {
+            marketSecretsPatch.providerKeyAddresses[sec.providerId] = sec.addresses
+          }
+          marketSecretsUpsertIds.push(upsert.itemId)
+          hasMarketSecretsChange = true
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         } else if (sec.kind === 'mcp_values') {
           marketSecretsPatch.mcpValues[sec.serverId] = { ...sec.values }
           hasMarketSecretsChange = true
@@ -1380,6 +1478,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           marketSecretsPatch.mcpOauth[sec.serverId] = sec.state
           hasMarketSecretsChange = true
         } else if (sec.kind === 'agent_env') {
+          if (!isPortableAgent(sec.agentId)) continue
           marketSecretsPatch.agentEnv[sec.agentId] = { ...sec.env }
           hasMarketSecretsChange = true
         } else if (sec.kind === 'plugin_secret') {
@@ -1664,6 +1763,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           marketSecretsPatch.mcpOauth[itemId.slice('mcp-oauth:'.length)] = null
           hasMarketSecretsChange = true
         } else if (itemId.startsWith('agent-env:')) {
+          if (isAddedAgentEnv(itemId)) continue
           marketSecretsPatch.agentEnv[itemId.slice('agent-env:'.length)] = null
           hasMarketSecretsChange = true
         } else if (itemId.startsWith('plugin-secret:')) {
@@ -1797,7 +1897,27 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       try {
         this.deps.settings.removeOwnRelay(relayId)
       } catch (error: unknown) {
+<<<<<<< HEAD
         this.deps.log?.warn(`Failed to remove synced own relay: ${syncErrorKind(error)}`)
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+        const reason = errorMessage(error)
+        this.deps.log?.warn(`Failed to remove synced own relay "${relayId}": ${reason}`)
+        deleteOutcomes.push({
+          domain: 'hosts-network',
+          itemId,
+          status: 'failed',
+          reason,
+        })
+=======
+        const reason = errorMessage(error)
+        this.deps.log?.warn(`Failed to remove a synced own relay: ${reason}`)
+        deleteOutcomes.push({
+          domain: 'hosts-network',
+          itemId,
+          status: 'failed',
+          reason,
+        })
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       }
     }
     if (ownRelayUpserts.length > 0) {
@@ -2272,16 +2392,268 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       }
     }
     if (this.deps.ownRelayKeys) {
+<<<<<<< HEAD
       for (const [relayId, { itemId, key }] of ownRelayKeyUpserts) {
         await this.deps.ownRelayKeys.set(relayId, key).catch((error: unknown) => {
           this.deps.log?.warn(`Failed to apply synced own-relay key: ${syncErrorKind(error)}`)
           failSecrets([itemId])
         })
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+      for (const [relayId, entry] of ownRelayKeyUpserts) {
+        try {
+          await this.deps.ownRelayKeys.set(relayId, entry.key)
+        } catch (error: unknown) {
+          const reason = errorMessage(error)
+          this.deps.log?.warn(`Failed to apply synced own-relay key "${relayId}": ${reason}`)
+          for (const itemId of entry.itemIds) {
+            upsertOutcomes.push({
+              domain: 'secrets',
+              itemId,
+              status: 'failed',
+              reason,
+            })
+          }
+        }
+=======
+      for (const [relayId, entry] of ownRelayKeyUpserts) {
+        try {
+          await this.deps.ownRelayKeys.set(relayId, entry.key)
+        } catch (error: unknown) {
+          const reason = errorMessage(error)
+          this.deps.log?.warn(`Failed to apply a synced own-relay key: ${reason}`)
+          for (const itemId of entry.itemIds) {
+            upsertOutcomes.push({
+              domain: 'secrets',
+              itemId,
+              status: 'failed',
+              reason,
+            })
+          }
+        }
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       }
+<<<<<<< HEAD
       for (const relayId of ownRelayKeyDeletes) {
         await this.deps.ownRelayKeys.delete(relayId).catch((error: unknown) => {
           this.deps.log?.warn(`Failed to delete synced own-relay key: ${syncErrorKind(error)}`)
         })
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+      for (const [relayId, itemIds] of ownRelayKeyDeletes) {
+        try {
+          await this.deps.ownRelayKeys.delete(relayId)
+          for (const itemId of itemIds) {
+            deleteOutcomes.push({ domain: 'secrets', itemId, status: 'applied' })
+          }
+        } catch (error: unknown) {
+          const reason = errorMessage(error)
+          this.deps.log?.warn(`Failed to delete synced own-relay key "${relayId}": ${reason}`)
+          for (const itemId of itemIds) {
+            deleteOutcomes.push({
+              domain: 'secrets',
+              itemId,
+              status: 'failed',
+              reason,
+            })
+          }
+        }
+      }
+    } else if (this.deps.ownRelayKey) {
+      if (nextOwnRelayKey !== undefined) {
+        try {
+          await this.deps.ownRelayKey.write(nextOwnRelayKey)
+          for (const itemId of legacyOwnRelayKeyDeleteIds) {
+            deleteOutcomes.push({ domain: 'secrets', itemId, status: 'applied' })
+          }
+        } catch (error: unknown) {
+          const reason = errorMessage(error)
+          this.deps.log?.warn(`Failed to apply synced own-relay key: ${reason}`)
+          for (const itemId of legacyOwnRelayKeyUpsertIds) {
+            upsertOutcomes.push({
+              domain: 'secrets',
+              itemId,
+              status: 'failed',
+              reason,
+            })
+          }
+          for (const itemId of legacyOwnRelayKeyDeleteIds) {
+            deleteOutcomes.push({
+              domain: 'secrets',
+              itemId,
+              status: 'failed',
+              reason,
+            })
+          }
+        }
+      }
+      const legacyHandled = new Set(legacyOwnRelayKeyUpsertIds)
+      for (const [relayId, entry] of ownRelayKeyUpserts) {
+        for (const itemId of entry.itemIds) {
+          if (legacyHandled.has(itemId)) continue
+          this.deps.log?.warn(
+            `Skipped synced own-relay key "${relayId}" because per-ID ownRelayKeys storage is unavailable`,
+          )
+          upsertOutcomes.push({
+            domain: 'secrets',
+            itemId,
+            status: 'failed',
+            reason: 'own_relay_keys_unavailable',
+          })
+        }
+      }
+      const legacyHandledDeletes = new Set(legacyOwnRelayKeyDeleteIds)
+      for (const [relayId, itemIds] of ownRelayKeyDeletes) {
+        for (const itemId of itemIds) {
+          if (legacyHandledDeletes.has(itemId)) continue
+          this.deps.log?.warn(
+            `Skipped synced own-relay key deletion "${relayId}" because per-ID ownRelayKeys storage is unavailable`,
+          )
+          deleteOutcomes.push({
+            domain: 'secrets',
+            itemId,
+            status: 'failed',
+            reason: 'own_relay_keys_unavailable',
+          })
+        }
+      }
+    } else {
+      if (ownRelayKeyUpserts.size > 0) {
+        this.deps.log?.warn(
+          `Skipped ${ownRelayKeyUpserts.size} synced own-relay key update(s) because ownRelayKeys storage is unavailable`,
+        )
+        for (const entry of ownRelayKeyUpserts.values()) {
+          for (const itemId of entry.itemIds) {
+            upsertOutcomes.push({
+              domain: 'secrets',
+              itemId,
+              status: 'failed',
+              reason: 'own_relay_keys_unavailable',
+            })
+          }
+        }
+      }
+      if (ownRelayKeyDeletes.size > 0) {
+        this.deps.log?.warn(
+          `Skipped ${ownRelayKeyDeletes.size} synced own-relay key deletion(s) because ownRelayKeys storage is unavailable`,
+        )
+        for (const itemIds of ownRelayKeyDeletes.values()) {
+          for (const itemId of itemIds) {
+            deleteOutcomes.push({
+              domain: 'secrets',
+              itemId,
+              status: 'failed',
+              reason: 'own_relay_keys_unavailable',
+            })
+          }
+        }
+=======
+      for (const [relayId, itemIds] of ownRelayKeyDeletes) {
+        try {
+          await this.deps.ownRelayKeys.delete(relayId)
+          for (const itemId of itemIds) {
+            deleteOutcomes.push({ domain: 'secrets', itemId, status: 'applied' })
+          }
+        } catch (error: unknown) {
+          const reason = errorMessage(error)
+          this.deps.log?.warn(`Failed to delete a synced own-relay key: ${reason}`)
+          for (const itemId of itemIds) {
+            deleteOutcomes.push({
+              domain: 'secrets',
+              itemId,
+              status: 'failed',
+              reason,
+            })
+          }
+        }
+      }
+    } else if (this.deps.ownRelayKey) {
+      if (nextOwnRelayKey !== undefined) {
+        try {
+          await this.deps.ownRelayKey.write(nextOwnRelayKey)
+          for (const itemId of legacyOwnRelayKeyDeleteIds) {
+            deleteOutcomes.push({ domain: 'secrets', itemId, status: 'applied' })
+          }
+        } catch (error: unknown) {
+          const reason = errorMessage(error)
+          this.deps.log?.warn(`Failed to apply synced own-relay key: ${reason}`)
+          for (const itemId of legacyOwnRelayKeyUpsertIds) {
+            upsertOutcomes.push({
+              domain: 'secrets',
+              itemId,
+              status: 'failed',
+              reason,
+            })
+          }
+          for (const itemId of legacyOwnRelayKeyDeleteIds) {
+            deleteOutcomes.push({
+              domain: 'secrets',
+              itemId,
+              status: 'failed',
+              reason,
+            })
+          }
+        }
+      }
+      const legacyHandled = new Set(legacyOwnRelayKeyUpsertIds)
+      for (const [relayId, entry] of ownRelayKeyUpserts) {
+        for (const itemId of entry.itemIds) {
+          if (legacyHandled.has(itemId)) continue
+          this.deps.log?.warn(
+            `Skipped synced own-relay key "${relayId}" because per-ID ownRelayKeys storage is unavailable`,
+          )
+          upsertOutcomes.push({
+            domain: 'secrets',
+            itemId,
+            status: 'failed',
+            reason: 'own_relay_keys_unavailable',
+          })
+        }
+      }
+      const legacyHandledDeletes = new Set(legacyOwnRelayKeyDeleteIds)
+      for (const [relayId, itemIds] of ownRelayKeyDeletes) {
+        for (const itemId of itemIds) {
+          if (legacyHandledDeletes.has(itemId)) continue
+          this.deps.log?.warn(
+            `Skipped synced own-relay key deletion "${relayId}" because per-ID ownRelayKeys storage is unavailable`,
+          )
+          deleteOutcomes.push({
+            domain: 'secrets',
+            itemId,
+            status: 'failed',
+            reason: 'own_relay_keys_unavailable',
+          })
+        }
+      }
+    } else {
+      if (ownRelayKeyUpserts.size > 0) {
+        this.deps.log?.warn(
+          `Skipped ${ownRelayKeyUpserts.size} synced own-relay key update(s) because ownRelayKeys storage is unavailable`,
+        )
+        for (const entry of ownRelayKeyUpserts.values()) {
+          for (const itemId of entry.itemIds) {
+            upsertOutcomes.push({
+              domain: 'secrets',
+              itemId,
+              status: 'failed',
+              reason: 'own_relay_keys_unavailable',
+            })
+          }
+        }
+      }
+      if (ownRelayKeyDeletes.size > 0) {
+        this.deps.log?.warn(
+          `Skipped ${ownRelayKeyDeletes.size} synced own-relay key deletion(s) because ownRelayKeys storage is unavailable`,
+        )
+        for (const itemIds of ownRelayKeyDeletes.values()) {
+          for (const itemId of itemIds) {
+            deleteOutcomes.push({
+              domain: 'secrets',
+              itemId,
+              status: 'failed',
+              reason: 'own_relay_keys_unavailable',
+            })
+          }
+        }
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       }
     } else if (nextOwnRelayKey !== undefined && this.deps.ownRelayKey) {
       await this.deps.ownRelayKey.write(nextOwnRelayKey).catch((error: unknown) => {

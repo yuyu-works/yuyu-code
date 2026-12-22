@@ -118,7 +118,12 @@ export const AGENT_MARKS: Record<HarnessId, AgentMarkModule> = {
   zcode,
   kiro,
   trae,
+<<<<<<< HEAD
   doubao,
   openclaw: fakeAgent,
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+=======
+  deveco,
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   'fake-agent': fakeAgent,
 }

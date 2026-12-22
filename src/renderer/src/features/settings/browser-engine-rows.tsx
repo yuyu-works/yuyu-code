@@ -223,9 +223,9 @@ function ExtensionProfileRow({
   )
 }
 
-type ExtensionDownloadVariant = 'empty' | 'connected' | 'autoconnect'
+type ExtensionDownloadVariant = 'empty' | 'connected'
 
-/** 展示官方浏览器扩展的官网下载、安装指南以及离线扩展就地更新入口行。 */
+/** Official browser extension download, setup guide, and offline in-place update row. */
 function ExtensionDownloadRow({
   variant,
   updateVersion,
@@ -245,9 +245,7 @@ function ExtensionDownloadRow({
     ? t('browser.engine.extensionUpdateAvailableHint')
     : variant === 'connected'
       ? t('browser.engine.extensionDownloadConnectedHint')
-      : variant === 'autoconnect'
-        ? t('browser.engine.extensionDownloadAutoconnectHint')
-        : t('browser.engine.extensionDownloadHint')
+      : t('browser.engine.extensionDownloadHint')
   return (
     <div className="ui-sg-row">
       <Thing
@@ -435,7 +433,8 @@ export function BrowserExternalConnectionRow() {
       : t('browser.engine.errors.unknown', { detail: testError })
     : null
   const extInstances = status?.extensionInstances ?? []
-  const showExtension = mode !== 'autoconnect'
+  if (mode === 'builtin') return null
+  const showExtension = mode === 'extension'
   const outdatedByInstance = new Map(
     (extUpdateStatus?.outdatedInstances ?? []).map((item) => [item.instanceId, item]),
   )
@@ -631,14 +630,15 @@ export function BrowserExternalConnectionRow() {
           upToDateVersion={upToDateVersion}
         />
       )}
-      {mode === 'autoconnect' && <ExtensionDownloadRow variant="autoconnect" />}
 
-      <div className="k-ext-card-note">
-        <span className="inline-flex h-4.5 shrink-0 items-center" aria-hidden>
-          <Icon icon={InformationCircleIcon} size={14} />
-        </span>
-        <span className="min-w-0 leading-normal">{t('browser.engine.chromiumNote')}</span>
-      </div>
+      {showExtension && (
+        <div className="k-ext-card-note">
+          <span className="inline-flex h-4.5 shrink-0 items-center" aria-hidden>
+            <Icon icon={InformationCircleIcon} size={14} />
+          </span>
+          <span className="min-w-0 leading-normal">{t('browser.engine.chromiumNote')}</span>
+        </div>
+      )}
     </>
   )
 }

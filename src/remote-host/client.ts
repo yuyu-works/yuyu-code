@@ -907,6 +907,9 @@ const OWN: ReadonlySet<unknown> = new Set([
   'direct-session-learned',
 ])
 
+/** How often at most a path's changing round trip sends the hosts' status again. */
+const RTT_REPORT_MS = 5_000
+
 /** The connection to one known host, tried again with backoff until it is forgotten. */
 class HostLink {
   connection: HostConnection = { state: 'connecting' }
@@ -938,6 +941,9 @@ class HostLink {
   private lastRelay: string | null = null
   /** Each path's round trips and failures, which moving to the fastest goes by. */
   private readonly times: PathTimes
+  /** The round trip Settings last heard of, and when. */
+  private reportedRtt: number | null = null
+  private rttReportedAt = 0
   /** Timestamp of the last initial connect or route move, for 60s anti-flap failback. */
   private lastMoveAt = 0
   /** Scheduled anti-flap failback timer when running on a lower-priority relay tier. */
@@ -1535,6 +1541,23 @@ class HostLink {
       via,
       options.log,
       options.keepalive,
+<<<<<<< HEAD
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+      (ms) => {
+        // A ping far slower than before: another path may do better now.
+        if (this.times.sample(key, ms) && this.session === session && !this.closed) {
+          this.compares.slow()
+        }
+      },
+=======
+      (ms) => {
+        // A ping far slower than before: another path may do better now.
+        if (this.times.sample(key, ms) && this.session === session && !this.closed) {
+          this.compares.slow()
+        }
+        if (this.session === session && !this.closed) this.timedPath(key)
+      },
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       () => {
         if (this.session === session && session.open && !this.closed) {
           void this.compareEarly(session)
@@ -2729,8 +2752,24 @@ class HostLink {
       // Counted from the first drop, which a promotion or a move after it does not put off.
       if (!this.keptTimer) {
         const resumeMs = this.client.options.resumeMs ?? RESUME_MS
+<<<<<<< HEAD
         this.keptUntil = performance.now() + resumeMs
         this.scheduleKeptExpiry(resumeMs)
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+        this.keptUntil = Date.now() + resumeMs
+        this.keptTimer = setTimeout(() => {
+          this.keptTimer = null
+          this.expireKept()
+        }, resumeMs)
+=======
+        this.keptUntil = Date.now() + resumeMs
+        this.keptTimer = setTimeout(() => {
+          this.keptTimer = null
+          // A timer may fire a moment before `Date.now()` gets there, and nothing would try again.
+          this.keptUntil = 0
+          this.expireKept()
+        }, resumeMs)
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       }
       // The connection a move left, or the standby, takes the session over at once.
       const aside = this.aside?.open ? this.aside : this.standby?.standby ? this.standby : null
@@ -2988,6 +3027,37 @@ class HostLink {
   private set(connection: HostConnection): void {
     this.connection = connection
     this.client.options.changed()
+  }
+
+  /**
+   * The path's round trip moved enough to tell Settings, at most every few seconds: the status
+   * carries it, and nothing else would send the status again.
+   */
+  private timedPath(key: string): void {
+    const rtt = this.times.rtt(key)
+    if (rtt === null) return
+    const now = Date.now()
+    const before = this.reportedRtt
+    const moved = before === null || Math.abs(rtt - before) >= Math.max(5, before * 0.2)
+    if (!moved || now - this.rttReportedAt < RTT_REPORT_MS) return
+    this.reportedRtt = rtt
+    this.rttReportedAt = now
+    this.client.options.changed()
+  }
+
+  /** The connection with what this side measured of its path: the round trip and the standby. */
+  timedConnection(): HostConnection {
+    const connection = this.connection
+    if (connection.state !== 'online') return connection
+    const rtt = this.times.rtt(pathKey(viaOf(connection)))
+    const standby = this.standby?.via
+    const standbyRelay = standby && 'relay' in standby ? standby.relay : null
+    if (rtt === null && standbyRelay === null) return connection
+    return {
+      ...connection,
+      ...(rtt !== null ? { rtt: Math.round(rtt) } : {}),
+      ...(standbyRelay !== null ? { standbyRelay } : {}),
+    }
   }
 
   /** Online through `via`, naming the relay's region when the signed list names it. */
@@ -8052,7 +8122,7 @@ export class HostClient {
     const fallback: HostConnection = host.removed
       ? { state: 'stopped', reason: 'removed' }
       : { state: 'offline' }
-    return { ...host, connection: this.links.get(host.id)?.connection ?? fallback }
+    return { ...host, connection: this.links.get(host.id)?.timedConnection() ?? fallback }
   }
 }
 

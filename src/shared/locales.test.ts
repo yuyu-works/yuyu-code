@@ -89,6 +89,11 @@ const PLACEHOLDER_MISMATCH_ALLOWLIST: Readonly<Record<string, PlaceholderExcepti
     zhCN: ['cost', 'count'],
     reason: 'Caller passes { cost, count, more }; en uses remaining count, zh-CN uses total.',
   },
+  'settings:migration.wizard.reviewSubtitle': {
+    en: [],
+    zhCN: ['tool'],
+    reason: 'Caller passes { tool }; zh-CN names the app whose folders stay untouched.',
+  },
 }
 
 function listNamespaces(locale: string): string[] {

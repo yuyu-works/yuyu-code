@@ -37,6 +37,7 @@ import { highestGrantLevel } from '@shared/bot-grants'
 import { resolveBotHomeHostId } from '@shared/bot-memory-access'
 import { shouldAnchorBotToastToChatColumn } from '@shared/bot-open-targets'
 import {
+  botAccessOfLevel,
   BOT_WORKING_STATUSES,
   botChatCeiling,
   botChatLevel,
@@ -64,6 +65,7 @@ import { botDraftSlashCommands } from '@shared/slash'
 import type { UserContent } from '@shared/thread'
 import { onAppEvent } from '@renderer/app/events'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
+import { GlideList } from '@renderer/components/glide-list'
 import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -110,6 +112,7 @@ import {
   usePromptStash,
 } from '@renderer/features/session/composer/use-prompt-stash'
 import { SendButton } from '@renderer/features/session/composer/send-button'
+import { dropUngrantedDraftMentions } from '@renderer/features/session/composer/session-mentions'
 import { useBlockedEnter } from '@renderer/features/session/composer/use-blocked-enter'
 import { useBoxText, usePromptBox } from '@renderer/features/session/composer/use-prompt-box'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
@@ -129,9 +132,12 @@ import {
   StartingComposer,
   ThreadSkeleton,
 } from '@renderer/features/session/session-states'
+import { SessionFamilyMenu } from '@renderer/features/session/session-family-menu'
+import { useSessionFamily } from '@renderer/features/session/session-header-hooks'
 import { SessionView } from '@renderer/features/session/session-view'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
+import { RowEndContext } from '@renderer/features/shell/corner'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { isPhoneWindow } from '@renderer/features/shell/narrow'
 import { OverlayBoundaryContext } from '@renderer/features/shell/overlay-boundary'
@@ -388,7 +394,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     return () => observer.disconnect()
   }, [botId, hasBot, preferredWidth])
 
-  const { floating, dockedWidth, floatWidth } = sheetLayout
+  const { floating, drawerFloating, dockedWidth, floatWidth } = sheetLayout
   const columnOpen = floating ? overlayOpen : dockedOpen
   const showColumnArea = settingsPage === null && memoryDoc === null && !recordShown
   const browserOpen = useViewStore(
@@ -404,6 +410,10 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const artifactOpen = artifactPreview !== null
   const rightDrawerOpen = browserOpen || swarmOpen || artifactOpen
   const showProfileArea = showColumnArea && !rightDrawerOpen
+  // A docked column has the title row's right end; a floating one lies below the row.
+  const columnDocked = rightDrawerOpen
+    ? !drawerFloating
+    : showProfileArea && !floating && dockedOpen
   useToastArea(
     'content',
     chatColRef,
@@ -686,6 +696,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   if (!bot || !chat) {
     return (
       <div
+        data-kettu-region="bot"
         className={cn(
           'flex h-full flex-col items-center justify-center gap-3 p-6 text-center',
           SHEET,
@@ -851,6 +862,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   return (
     <div
       ref={sheetRef}
+      data-kettu-region="bot"
       className={cn(
         'kbw-chat-sheet',
         SHEET,
@@ -861,21 +873,23 @@ export default function BotWorkbench({ botId }: { botId: string }) {
       <div ref={oneRef} className={cn('kbp-one', floating && 'kbp-one--float')}>
         <div ref={setChatColNode} className="kbp-chat">
           <OverlayBoundaryContext value={rightDrawerOpen ? chatColEl : null}>
-            <div className="kbp-chat__body">
-              <ErrorBoundary
-                label="bot-workbench"
-                resetKey={bodyResetKey}
-                fallback={({ error, reset }) => (
-                  <div className="ks-session relative flex h-full min-h-0 flex-col">
-                    {topBar}
-                    {banner}
-                    <ErrorBoundaryFallback error={error} onRetry={reset} />
-                  </div>
-                )}
-              >
-                {content}
-              </ErrorBoundary>
-            </div>
+            <RowEndContext value={!columnDocked}>
+              <div className="kbp-chat__body">
+                <ErrorBoundary
+                  label="bot-workbench"
+                  resetKey={bodyResetKey}
+                  fallback={({ error, reset }) => (
+                    <div className="ks-session relative flex h-full min-h-0 flex-col">
+                      {topBar}
+                      {banner}
+                      <ErrorBoundaryFallback error={error} onRetry={reset} />
+                    </div>
+                  )}
+                >
+                  {content}
+                </ErrorBoundary>
+              </div>
+            </RowEndContext>
           </OverlayBoundaryContext>
           {showBottomTerminal && projectPath && (
             <Suspense fallback={null}>
@@ -1093,6 +1107,7 @@ export function BotTopBar({
                 onToggle={onToggleSwarm}
               />
             )}
+            {chatSessionId && <BotTopBarFamilyMenu sessionId={chatSessionId} />}
             {!isWeb && chatSessionId && onToggleBrowser && (
               <BotTopBarBrowserButton
                 sessionId={chatSessionId}
@@ -1160,6 +1175,22 @@ export function BotTopBar({
         )}
       </NoDrag>
     </TopBar>
+  )
+}
+
+/** The shown chat's sub-sessions, as the session header lists them; nothing while it has none. */
+function BotTopBarFamilyMenu({ sessionId }: { sessionId: string }) {
+  const family = useSessionFamily(sessionId)
+  if (!family || family.parent) return null
+  return (
+    <GlideList
+      rows=".ks-chip"
+      // A narrow bar keeps the icon and its dot, as its other buttons drop their labels.
+      className="ks-glide-zone ks-header-chips @max-[520px]/top-bar:[&_.ks-chip\\_\\_dim]:hidden @max-[520px]/top-bar:[&_.ks-chip\\_\\_text]:hidden"
+      glideClassName="rounded-[7px]"
+    >
+      <SessionFamilyMenu family={family} variant="chip" />
+    </GlideList>
   )
 }
 
@@ -2441,6 +2472,12 @@ export function BotEmptyComposer({
 
   const submitFirstPrompt = async () => {
     if (!canSend || sendingRef.current) return
+    const left = dropUngrantedDraftMentions(
+      draft,
+      editor.current?.text() ?? box.source.text,
+      bot.id,
+    )
+    if (left !== null) box.update(left)
     const taken = box.take()
     const { text, content } = buildBotFirstPromptContent(taken)
     if (content.length === 0) return
@@ -2795,7 +2832,7 @@ export function BotEmptyComposer({
                     <Glyph icon={Shield01Icon} size={13} />
                     <span>
                       {t('workbench.maxGrantLevel', {
-                        level: t(`grants.levels.${highestGrant}`),
+                        level: t(`grants.access.${botAccessOfLevel(highestGrant)}`),
                       })}
                     </span>
                   </span>

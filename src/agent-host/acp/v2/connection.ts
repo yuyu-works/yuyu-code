@@ -56,6 +56,7 @@ import {
   type ModelTokens,
   type OpenedSession,
   type PermissionAnswer,
+  type PermissionRequest,
   type PromptBlock,
   type PromptResult,
   ForkSubagentUnsupportedError,
@@ -86,6 +87,7 @@ import {
   addTokenTotals,
   findMessageEntryId,
   findToolEntryId,
+  hasToolContent,
   isStopReason,
   mergeConfig,
   type MapperOutput,
@@ -119,7 +121,7 @@ import {
   WAIT_EXIT_META,
   type AgySessionCleaner,
 } from '../agy-clean'
-import { agySkillCommandNames, scanAgySkillsOnDisk } from '../agy-context'
+import { agySkillCommandNames, readAgyMcpConfig, scanAgySkillsOnDisk } from '../agy-context'
 import {
   AGY_FORK_MIN_VERSION,
   acpDeclaresForkAtMessage,
@@ -136,7 +138,14 @@ import {
 import { agyStore, agyStoreFile, agyStoreFileInGeminiDir } from '../agy-subagents'
 import { AgyStreamRetryWatcher, type ModelRetryEffect } from '../agy-stream-retry'
 import { AgySystemMessageStripper, stripAgySystemMessage } from '../agy-system-message'
-import { fromAgy, unwrapAgyMcpTool } from '../agy-tools'
+import {
+  fromAgy,
+  mcpServerNames,
+  permissionMcpTool,
+  resolveAgyMcpIdentity,
+  titledMcpTool,
+  unwrapAgyMcpTool,
+} from '../agy-tools'
 import { addModels } from '../agy-steering'
 import {
   AGY_APP_DATA_DIR_FLAG,
@@ -148,6 +157,8 @@ import {
   SESSION_ARGS_META,
 } from '../agy-store'
 import {
+  CODEBUDDY_CLIENT_META,
+  codebuddyCallSpeed,
   codebuddyModelSelection,
   isCodebuddyModelDependentOption,
   type CodebuddyInitialModel,
@@ -161,6 +172,7 @@ import {
 } from '../cursor-config'
 import { runWithCursorWorkspaceTrust } from '../cursor-trust'
 import { resolveCrowMcpSessionError } from '../crow-mcp'
+import { nameDevinModels } from '../devin-models'
 import { forkPointMeta, forksAtMessage } from '../fork-point'
 import {
   describeHiddenDeniedTool,
@@ -256,6 +268,11 @@ const V2_CURSOR_CLIENT_CAPABILITIES = {
   },
 }
 
+const V2_CODEBUDDY_CLIENT_CAPABILITIES = {
+  ...V2_CLIENT_CAPABILITIES,
+  _meta: { ...V2_CLIENT_CAPABILITIES._meta, ...CODEBUDDY_CLIENT_META },
+}
+
 /** Client capabilities advertised during an ACP v2 `initialize` handshake for `agentId`. */
 export function v2ClientCapabilities(agentId?: AgentId): Record<string, unknown> {
   const harness = agentId ? harnessOf(agentId) : undefined
@@ -264,17 +281,26 @@ export function v2ClientCapabilities(agentId?: AgentId): Record<string, unknown>
   if (harness === 'droid') return V2_DROID_CLIENT_CAPABILITIES
   if (harness === 'goose') return V2_GOOSE_CLIENT_CAPABILITIES
   if (harness === 'cursor') return V2_CURSOR_CLIENT_CAPABILITIES
+  if (harness === 'codebuddy') return V2_CODEBUDDY_CLIENT_CAPABILITIES
   return V2_CLIENT_CAPABILITIES
 }
 
 type IdleOutcome =
   { kind: 'ok'; result: PromptResult } | { kind: 'error'; error: AgentRequestError }
 
+/** Quiet time after which an idle that repeats the pre-prompt state ends the turn anyway. */
+const REPEATED_IDLE_QUIET_MS = 2_000
+
+/** The longer quiet time once output followed an idle, since the turn may still be working. */
+const ACTIVITY_AFTER_IDLE_QUIET_MS = 15_000
+
 interface DeferredIdle {
   update: IdleStateUpdate & { state: 'idle' }
   receivedAt: number
-  signature: string | null
-  recordSignature: boolean
+  /** Whether foreground progress preceded it, so later updates can only be trailing ones. */
+  afterProgress: boolean
+  /** How long the session must stay quiet before it ends the turn; 0 ends it at once. */
+  quietMs: number
 }
 
 interface PendingPrompt {
@@ -285,13 +311,15 @@ interface PendingPrompt {
 }
 
 interface ActivePrompt {
+  /** The session's prompt count, which tells this turn's tool calls from earlier ones. */
+  turn: number
   accepted: boolean
   sawActive: boolean
   sawActivity: boolean
   cancelRequested: boolean
   prePromptIdleSignature: string | null
-  prePromptToolCalls: ReadonlySet<string>
   deferredIdle: DeferredIdle | null
+  settleTimer: ReturnType<typeof setTimeout> | undefined
   resolve(result: PromptResult): void
   reject(error: unknown): void
 }
@@ -307,12 +335,14 @@ interface SessionRunState {
   activePrompt: ActivePrompt | null
   agentTurnActive: boolean
   agentTurnStartedAt: number | null
+  /** Prompts sent in this session so far. */
+  turn: number
   /** Canonical completion signature of the last observed non-bare idle snapshot. */
   lastIdleSignature: string | null
-  /** Tool call IDs currently listed in the latest `state_update.background` snapshot. */
+  /** Tool call IDs listed in the latest `state_update` that reported background work. */
   backgroundToolCalls: Set<string>
-  /** Live non-terminal tool call IDs seen before a prompt starts, excluding background work from foreground activity. */
-  openToolCalls: Set<string>
+  /** The turn each tool call first appeared in, replayed history included. */
+  toolCallTurns: Map<string, number>
   /** Message IDs submitted by Kettu in the current live session, to avoid duplicate user rows. */
   echoedUserMessages: Set<string>
   /** Commands received in `session/new` / `session/resume` before `register` ran. */
@@ -336,9 +366,10 @@ function newRunState(): SessionRunState {
     activePrompt: null,
     agentTurnActive: false,
     agentTurnStartedAt: null,
+    turn: 0,
     lastIdleSignature: null,
     backgroundToolCalls: new Set(),
-    openToolCalls: new Set(),
+    toolCallTurns: new Map(),
     echoedUserMessages: new Set(),
     setupCommands: null,
     cancelableTools: new Set(),
@@ -395,6 +426,13 @@ function idleCompletionSignature(update: IdleStateUpdate & { state: 'idle' }): s
   return JSON.stringify(normalized)
 }
 
+function isTerminalToolCallUpdate(update: SessionUpdate): boolean {
+  return (
+    SessionUpdate.isToolCallUpdate(update) &&
+    (update.status === 'completed' || update.status === 'failed' || update.status === 'cancelled')
+  )
+}
+
 function isForegroundActivityUpdate(
   run: SessionRunState,
   active: ActivePrompt,
@@ -414,7 +452,7 @@ function isForegroundActivityUpdate(
   if (SessionUpdate.isToolCallUpdate(update) || SessionUpdate.isToolCallContentChunk(update)) {
     return (
       !run.backgroundToolCalls.has(update.toolCallId) &&
-      !active.prePromptToolCalls.has(update.toolCallId)
+      run.toolCallTurns.get(update.toolCallId) === active.turn
     )
   }
   return false
@@ -651,6 +689,8 @@ export class AcpV2Connection implements AgentConnection {
   private readonly agyHidden = new Set<string>()
   private readonly agyDirtyHidden = new Set<string>()
   private readonly cursorBooleanSelects = new Map<string, CursorBooleanSelectEncoding>()
+  /** The effort options of Devin's models, by model id, as its sessions showed them. */
+  private readonly devinEfforts = new Map<string, ConfigOption>()
   private readonly agyCleaner: AgySessionCleaner | null = null
   private readonly agyAppDataDirs = new Map<string, string>()
   private readonly agyListedAppDataDirs = new Map<string, string>()
@@ -663,6 +703,8 @@ export class AcpV2Connection implements AgentConnection {
   private readonly agySkillCwds = new Map<string, string>()
   /** Configured MCP server names per agy session for accurate `mcp_<server>_<tool>` splitting. */
   private readonly agyMcpServers = new Map<string, readonly string[]>()
+  /** Servers seen in agy's own configuration, kept once seen since a running agy keeps them. */
+  private readonly agyConfigServers = new Set<string>()
   /** Skill names discovered on disk per agy working directory, to tag skills as stackable. */
   private readonly agySkillNames = new Map<
     string,
@@ -829,25 +871,32 @@ export class AcpV2Connection implements AgentConnection {
             ? baseContext
             : { ...baseContext, platform: this.hooks.platform }
         let permissionParams = ctx.params
-        if (
-          this.agy &&
-          ctx.params.subject &&
-          RequestPermissionSubject.isToolCall(ctx.params.subject)
-        ) {
-          const shapedTool = fromAgy(
-            unwrapAgyMcpTool(
-              ctx.params.subject.toolCall as unknown as V1ToolCallUpdate,
-              context.scope,
-            ),
-            this.agyMcpServersFor(ctx.params.sessionId),
-          )
-          permissionParams = {
-            ...ctx.params,
-            subject: {
-              ...ctx.params.subject,
-              toolCall: shapedTool as unknown as typeof ctx.params.subject.toolCall,
-            },
+        let unwrappedTool: V1ToolCallUpdate | null = null
+        if (this.agy) await this.readAgyConfigServers()
+        if (ctx.params.subject && RequestPermissionSubject.isToolCall(ctx.params.subject)) {
+          const rawTool = ctx.params.subject.toolCall as unknown as V1ToolCallUpdate
+          if (this.agy) {
+            unwrappedTool = unwrapAgyMcpTool(rawTool, context.scope)
+            const shapedTool = fromAgy(unwrappedTool, this.agyMcpServersFor(ctx.params.sessionId))
+            permissionParams = {
+              ...ctx.params,
+              subject: {
+                ...ctx.params.subject,
+                toolCall: shapedTool as unknown as typeof ctx.params.subject.toolCall,
+              },
+            }
+          } else {
+            unwrappedTool = rawTool
           }
+        }
+        let mcpTool: PermissionRequest['mcpTool']
+        if (unwrappedTool) {
+          mcpTool = this.agy
+            ? permissionMcpTool(
+                unwrappedTool,
+                resolveAgyMcpIdentity(unwrappedTool, this.agyMcpServersFor(ctx.params.sessionId)),
+              )
+            : titledMcpTool(unwrappedTool, unwrappedTool.title)
         }
         const mapped = mapV2PermissionRequest(permissionParams, context, {
           sessionId: ctx.params.sessionId,
@@ -902,6 +951,7 @@ export class AcpV2Connection implements AgentConnection {
         const askRequest = pluginChecked ? { ...request, pluginChecked: true as const } : request
         let answer: PermissionAnswer
         try {
+<<<<<<< HEAD
           answer = traeEdit
             ? await requestTraeEdit(
                 target,
@@ -910,6 +960,30 @@ export class AcpV2Connection implements AgentConnection {
                 () => this.targets.get(ctx.params.sessionId) === target,
               )
             : await target.requestPermission(askRequest, ctx.signal)
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+          answer = await target.requestPermission(
+            {
+              toolCallId: mapped.toolCallId,
+              toolEntryId: mapped.entryId,
+              output: mapped.output,
+              options: mapped.options,
+              ...(mapped.reason ? { reason: mapped.reason } : {}),
+            },
+            ctx.signal,
+          )
+=======
+          answer = await target.requestPermission(
+            {
+              toolCallId: mapped.toolCallId,
+              toolEntryId: mapped.entryId,
+              output: mapped.output,
+              options: mapped.options,
+              ...(mcpTool !== undefined ? { mcpTool } : {}),
+              ...(mapped.reason ? { reason: mapped.reason } : {}),
+            },
+            ctx.signal,
+          )
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         } catch {
           return { outcome: { outcome: 'cancelled' as const } }
         }
@@ -1085,6 +1159,10 @@ export class AcpV2Connection implements AgentConnection {
     return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'cursor'
   }
 
+  private get devin(): boolean {
+    return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'devin'
+  }
+
   private get gemini(): boolean {
     return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'gemini'
   }
@@ -1128,6 +1206,7 @@ export class AcpV2Connection implements AgentConnection {
     const mapped = mapV2Config(options)
     if (this.cursor) return normalizeCursorConfig(mapped, this.cursorBooleanSelects)
     if (this.agy) return sanitizeAgyModelChoices(mapped)
+    if (this.devin) return nameDevinModels(mapped, this.devinEfforts)
     return mapped
   }
 
@@ -1236,6 +1315,9 @@ export class AcpV2Connection implements AgentConnection {
       const shaped = fromAgy(
         unwrapAgyMcpTool(effectiveUpdate as unknown as V1ToolCallUpdate, context.scope),
         this.agyMcpServersFor(sessionId),
+        // A null content clears the call's, so only an omitted one keeps it.
+        effectiveUpdate.content === undefined &&
+          hasToolContent(context, effectiveUpdate.toolCallId),
       ) as unknown as typeof effectiveUpdate
       if (typeof shaped.title === 'string' && shaped.title !== '') {
         run.toolTitles.set(shaped.toolCallId, shaped.title)
@@ -1467,6 +1549,7 @@ export class AcpV2Connection implements AgentConnection {
       run.agyTurnNotice = null
       if (active) {
         run.activePrompt = null
+        clearTimeout(active.settleTimer)
         active.reject(closedError)
       }
       if (run.agentTurnActive) {
@@ -1505,6 +1588,13 @@ export class AcpV2Connection implements AgentConnection {
     const run = this.runOf(sessionId)
     const replaying = this.isReplayInProgress(sessionId, run)
 
+    if (
+      (SessionUpdate.isToolCallUpdate(update) || SessionUpdate.isToolCallContentChunk(update)) &&
+      !run.toolCallTurns.has(update.toolCallId)
+    ) {
+      run.toolCallTurns.set(update.toolCallId, run.turn)
+    }
+
     // Track entity metadata needed for cancellation, background task labels and subagents.
     if (SessionUpdate.isToolCallUpdate(update)) {
       if (typeof update.title === 'string' && update.title !== '') {
@@ -1520,14 +1610,11 @@ export class AcpV2Connection implements AgentConnection {
         update.status === 'cancelled'
       ) {
         run.cancelableTools.delete(update.toolCallId)
-        if (!replaying) run.openToolCalls.delete(update.toolCallId)
         this.openAsks.ended(sessionId, {
           sessionUpdate: 'tool_call_update',
           toolCallId: update.toolCallId,
           status: update.status === 'cancelled' ? 'failed' : update.status,
         })
-      } else if (!replaying) {
-        run.openToolCalls.add(update.toolCallId)
       }
     } else if (SessionUpdate.isTerminalUpdate(update)) {
       if (update.capabilities !== undefined) {
@@ -1556,8 +1643,7 @@ export class AcpV2Connection implements AgentConnection {
       !this.subagentParents.has(sessionId) &&
       isForegroundActivityUpdate(run, run.activePrompt, update)
     ) {
-      run.activePrompt.sawActivity = true
-      run.activePrompt.deferredIdle = null
+      this.noteForegroundActivity(sessionId, run, run.activePrompt, update)
     }
 
     const collector = this.collectors.get(sessionId)
@@ -1589,6 +1675,13 @@ export class AcpV2Connection implements AgentConnection {
           SessionUpdate.isCompactionSummaryChunk(update)
         ) {
           this.agyStreamRetry?.onActivity(sessionId)
+        } else if (
+          this.codebuddy &&
+          SessionUpdate.isUsageUpdate(update) &&
+          (run.activePrompt || run.agentTurnActive)
+        ) {
+          const call = codebuddyCallSpeed(update)
+          if (call) this.acpMetrics.onTimedCall(sessionId, call)
         }
       }
       return
@@ -1644,8 +1737,8 @@ export class AcpV2Connection implements AgentConnection {
 
     // Sync tracked background tool calls and emit background work snapshot whenever reported.
     const background = (update as { background?: readonly unknown[] | null }).background
-    run.backgroundToolCalls.clear()
     if (Array.isArray(background)) {
+      run.backgroundToolCalls.clear()
       for (const raw of background) {
         if (typeof raw !== 'object' || raw === null) continue
         const item = raw as { type?: unknown; toolCallId?: unknown }
@@ -1669,6 +1762,7 @@ export class AcpV2Connection implements AgentConnection {
       if (run.activePrompt) {
         run.activePrompt.sawActive = true
         run.activePrompt.deferredIdle = null
+        clearTimeout(run.activePrompt.settleTimer)
       } else if (!run.agentTurnActive && !this.collectors.has(sessionId)) {
         run.agentTurnActive = true
         run.agentTurnStartedAt = Date.now()
@@ -1683,48 +1777,12 @@ export class AcpV2Connection implements AgentConnection {
     if (!StateUpdate.isIdle(update)) return
 
     const signature = idleCompletionSignature(update)
-    const isBare = signature === null
-    const hasBackground = Array.isArray(background) && background.length > 0
+    if (signature !== null) run.lastIdleSignature = signature
 
     const active = run.activePrompt
     if (active) {
-      const hadProgress =
-        active.sawActive || active.sawActivity || (this.agy && run.agyTurnNotice !== null)
-      const cancelledByUser = active.cancelRequested && IdleStateUpdate.isCancelled(update)
-      const isStaleRepeat =
-        !hadProgress &&
-        !cancelledByUser &&
-        signature !== null &&
-        active.prePromptIdleSignature !== null &&
-        signature === active.prePromptIdleSignature
-      const completesTurn = hadProgress || (!isBare && !isStaleRepeat)
-      const recordSignature = hadProgress || hasBackground
-
-      if (active.accepted) {
-        // Settle once foreground progress occurred or a fresh explicit stopReason arrives.
-        // Ignore bare/background-only snapshots and exact repeats of the pre-prompt idle state.
-        if (completesTurn) {
-          run.activePrompt = null
-          this.recordCompletedIdleSignature(run, signature, recordSignature)
-          this.settleActive(active, this.idleOutcome(sessionId, update))
-        }
-      } else if (completesTurn && active.deferredIdle === null) {
-        // Before `session/prompt` responds, defer completions after foreground progress as well
-        // as fresh explicit stopReason completions when a peer omits `running`. Ignore bare
-        // snapshots and exact repeats of the pre-prompt idle state, and do not overwrite an
-        // already buffered completion with subsequent repeated idle snapshots.
-        active.deferredIdle = {
-          update,
-          receivedAt: performance.now(),
-          signature,
-          recordSignature,
-        }
-      }
+      this.noteIdle(sessionId, run, active, update, signature)
       return
-    }
-
-    if (signature !== null) {
-      run.lastIdleSignature = signature
     }
 
     // Repeated idle snapshots are idempotent and do not signal another completion.
@@ -1815,12 +1873,68 @@ export class AcpV2Connection implements AgentConnection {
     }
   }
 
-  private recordCompletedIdleSignature(
+  /**
+   * Takes an `idle` snapshot as the active prompt's completion, or as a possible one.
+   *
+   * ACP v2 gives idle snapshots no turn identity and lets a repeated one carry the last stop
+   * reason, so a repeat of the pre-prompt state reads the same as a peer that omits `running` and
+   * fails the same way twice. Such an idle is kept rather than dropped: `running` discards it, and
+   * otherwise it ends the turn once the session stays quiet, so the turn never waits forever.
+   */
+  private noteIdle(
+    sessionId: string,
     run: SessionRunState,
+    active: ActivePrompt,
+    update: IdleStateUpdate & { state: 'idle' },
     signature: string | null,
-    shouldRecord: boolean,
   ): void {
-    run.lastIdleSignature = shouldRecord && signature !== null ? signature : null
+    const afterProgress =
+      active.sawActive || active.sawActivity || (this.agy && run.agyTurnNotice !== null)
+    // Without progress, an idle that names no stop reason does not claim to end anything.
+    if (signature === null && !afterProgress) return
+
+    const cancelledByUser = active.cancelRequested && IdleStateUpdate.isCancelled(update)
+    const fresh = afterProgress || cancelledByUser || signature !== active.prePromptIdleSignature
+    // The first certain completion wins; repeated snapshots must not replace its outcome.
+    if (active.deferredIdle && (active.deferredIdle.quietMs === 0 || !fresh)) return
+    active.deferredIdle = {
+      update,
+      receivedAt: performance.now(),
+      afterProgress,
+      quietMs: fresh ? 0 : REPEATED_IDLE_QUIET_MS,
+    }
+    this.settleDeferredIdle(sessionId, run, active)
+  }
+
+  /** Records foreground output, which casts doubt on a buffered idle that came before any. */
+  private noteForegroundActivity(
+    sessionId: string,
+    run: SessionRunState,
+    active: ActivePrompt,
+    update: SessionUpdate,
+  ): void {
+    active.sawActivity = true
+    const deferred = active.deferredIdle
+    if (!deferred || deferred.afterProgress) return
+    // A tool call's end is a trailing update, not a sign that the turn is only starting.
+    if (deferred.quietMs === 0 && isTerminalToolCallUpdate(update)) return
+    deferred.quietMs = ACTIVITY_AFTER_IDLE_QUIET_MS
+    this.settleDeferredIdle(sessionId, run, active)
+  }
+
+  /** Ends the turn with its buffered idle once `session/prompt` was accepted, at once or when quiet. */
+  private settleDeferredIdle(sessionId: string, run: SessionRunState, active: ActivePrompt): void {
+    clearTimeout(active.settleTimer)
+    const deferred = active.deferredIdle
+    if (!active.accepted || !deferred || run.activePrompt !== active) return
+    const settle = (): void => {
+      if (run.activePrompt !== active) return
+      run.activePrompt = null
+      active.deferredIdle = null
+      this.settleActive(active, this.idleOutcome(sessionId, deferred.update, deferred.receivedAt))
+    }
+    if (deferred.quietMs === 0) settle()
+    else active.settleTimer = setTimeout(settle, deferred.quietMs)
   }
 
   private settleActive(active: ActivePrompt, outcome: IdleOutcome): void {
@@ -2255,6 +2369,7 @@ export class AcpV2Connection implements AgentConnection {
       raw: init.capabilities ?? null,
     }
     this.version = result.version
+    if (this.agy) await this.readAgyConfigServers()
     this.canCloseSession = result.capabilities.closeSession
     this.initCapabilities = {
       closeSession: result.capabilities.closeSession,
@@ -2626,21 +2741,25 @@ export class AcpV2Connection implements AgentConnection {
     return { additionalDirectories: [...options.additionalDirectories] }
   }
 
-  private agyMcpServersFor(sessionId: string): readonly string[] | undefined {
-    const direct = this.agyMcpServers.get(sessionId)
-    if (direct) return direct
-    const root = this.rootOf(sessionId)
-    return root !== sessionId ? this.agyMcpServers.get(root) : undefined
+  /** The names of every MCP server configured for an agy session. */
+  private agyMcpServersFor(sessionId: string): readonly string[] {
+    return [
+      ...new Set([
+        ...(this.agyMcpServers.get(sessionId) ?? []),
+        ...(this.agyMcpServers.get(this.rootOf(sessionId)) ?? []),
+        ...this.agyConfigServers,
+      ]),
+    ]
   }
 
-  private rememberAgyMcpServers(
-    sessionId: string,
-    servers: readonly McpServer[] | undefined,
-  ): void {
-    if (!this.agy) return
-    const names = [...new Set((servers ?? []).map((s) => s.name).filter(Boolean))]
-    if (names.length > 0) this.agyMcpServers.set(sessionId, names)
-    else this.agyMcpServers.delete(sessionId)
+  /** Adds the servers agy's own configuration declares, which it runs beside Kettu's. */
+  private async readAgyConfigServers(): Promise<void> {
+    const servers = await readAgyMcpConfig(this.hooks.home ?? os.homedir())
+    for (const server of servers) this.agyConfigServers.add(server.name)
+  }
+
+  private rememberAgyMcpServers(sessionId: string, options: SessionOptions): void {
+    if (this.agy) this.agyMcpServers.set(sessionId, mcpServerNames(options))
   }
 
   private agySkillCwdOf(sessionId: string): string | undefined {
@@ -2832,7 +2951,7 @@ export class AcpV2Connection implements AgentConnection {
       ),
     )
     this.recordSessionProcess(response.sessionId, response._meta)
-    this.rememberAgyMcpServers(response.sessionId, options.mcpServers)
+    this.rememberAgyMcpServers(response.sessionId, options)
     if (options.hidden) {
       this.hiddenCwds.set(response.sessionId, cwd)
       if (!this.hiddenSessions) this.unprompted.add(response.sessionId)
@@ -2882,12 +3001,11 @@ export class AcpV2Connection implements AgentConnection {
     const run = this.runOf(sessionId)
     run.lastIdleSignature = null
     run.backgroundToolCalls.clear()
-    run.openToolCalls.clear()
     run.replay = { expected: true, sawComplete: false }
     const hadSkillCwd = this.agySkillCwds.has(sessionId)
     if (this.agy) {
       this.agySkillCwds.set(sessionId, cwd)
-      this.rememberAgyMcpServers(sessionId, options.mcpServers)
+      this.rememberAgyMcpServers(sessionId, options)
     }
     const skillScan = this.agy ? this.ensureAgySkills(cwd) : null
     let response
@@ -2951,11 +3069,10 @@ export class AcpV2Connection implements AgentConnection {
     const run = this.runOf(sessionId)
     run.lastIdleSignature = null
     run.backgroundToolCalls.clear()
-    run.openToolCalls.clear()
     const hadSkillCwd = this.agySkillCwds.has(sessionId)
     if (this.agy) {
       this.agySkillCwds.set(sessionId, cwd)
-      this.rememberAgyMcpServers(sessionId, options.mcpServers)
+      this.rememberAgyMcpServers(sessionId, options)
     }
     const skillScan = this.agy ? this.ensureAgySkills(cwd) : null
     let response
@@ -3096,7 +3213,7 @@ export class AcpV2Connection implements AgentConnection {
       }
     }
     this.recordSessionProcess(response.sessionId, response._meta)
-    this.rememberAgyMcpServers(response.sessionId, options.mcpServers)
+    this.rememberAgyMcpServers(response.sessionId, options)
     if (options.hidden) this.hiddenCwds.set(response.sessionId, cwd)
     if (this.agy) {
       if (options.hidden) {
@@ -3220,6 +3337,7 @@ export class AcpV2Connection implements AgentConnection {
     if (run?.activePrompt) {
       const active = run.activePrompt
       run.activePrompt = null
+      clearTimeout(active.settleTimer)
       active.resolve({ stopReason: 'cancelled', tokens: null, models: [] })
     }
     this.runs.delete(sessionId)
@@ -3419,16 +3537,16 @@ export class AcpV2Connection implements AgentConnection {
     turnDone.catch(() => {})
 
     const alreadyActive = run.state === 'running' || run.state === 'requires_action'
+    run.turn += 1
     const active: ActivePrompt = {
+      turn: run.turn,
       accepted: false,
       sawActive: alreadyActive,
       sawActivity: false,
       cancelRequested: false,
-      prePromptIdleSignature: alreadyActive ? null : run.lastIdleSignature,
-      prePromptToolCalls: alreadyActive
-        ? new Set()
-        : new Set([...run.backgroundToolCalls, ...run.openToolCalls]),
+      prePromptIdleSignature: run.lastIdleSignature,
       deferredIdle: null,
+      settleTimer: undefined,
       resolve: resolveTurn,
       reject: rejectTurn,
     }
@@ -3446,26 +3564,10 @@ export class AcpV2Connection implements AgentConnection {
       run.echoedUserMessages.add(response.messageId)
       sent?.(response.messageId)
       active.accepted = true
-      if (active.deferredIdle) {
-        const deferred = active.deferredIdle
-        active.deferredIdle = null
-        if (run.activePrompt === active) {
-          run.activePrompt = null
-          this.recordCompletedIdleSignature(run, deferred.signature, deferred.recordSignature)
-          this.settleActive(
-            active,
-            this.idleOutcome(sessionId, deferred.update, deferred.receivedAt),
-          )
-        }
-      }
+      this.settleDeferredIdle(sessionId, run, active)
     } catch (error) {
       this.finishAgySystem(sessionId, this.targets.get(sessionId), 'abort')
-      if (run.activePrompt === active) {
-        run.activePrompt = null
-        if (active.deferredIdle?.signature) {
-          run.lastIdleSignature = active.deferredIdle.signature
-        }
-      }
+      if (run.activePrompt === active) run.activePrompt = null
       run.agyTurnNotice = null
       this.agyStreamRetry?.onPromptEnd(sessionId)
       if (this.agy && isAgyPoisonedModelError(error)) {

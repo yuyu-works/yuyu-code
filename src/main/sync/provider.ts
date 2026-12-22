@@ -15,6 +15,7 @@ import {
 } from '@shared/bots'
 import {
   disambiguatedPortableProjectKey,
+  isPortableAgent,
   normalizePortableProjectLabel,
   normalizePortableRepoId,
   type HostSyncInstalledPlugin,
@@ -27,7 +28,14 @@ import {
   type SyncUnavailableScope,
 } from '@shared/config-sync-bridge'
 import {
+<<<<<<< HEAD
   CONFIG_SYNC_COLLECTION_DOMAINS,
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  CONFIG_SYNC_DOMAINS,
+=======
+  CONFIG_SYNC_DOMAINS,
+  decodeSyncItemId,
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   DEFAULT_SYNC_OPTIONAL_DOMAINS,
   type SyncOptionalDomains,
 } from '@shared/config-sync'
@@ -156,6 +164,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.effortGlow',
   'appearance.textSize',
   'appearance.codeSize',
+  'appearance.codeLigatures',
   'appearance.conversationWidth',
   'appearance.codeBlockWrap',
   'appearance.codeBlockExpand',
@@ -169,8 +178,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.sidebarAutoFollow',
   'appearance.sidebarActivityTime',
   'appearance.closeSidePanelWithLastTab',
-  'appearance.sidebarPins',
-  'appearance.sidebarBots',
+  'appearance.sidebarArrangement',
   'appearance.projectSort',
   'appearance.thisComputerName',
   'appearance.sidebarOrder',
@@ -180,6 +188,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   // Note: appearance.agentIconImages stays local-only: it holds the user's own pictures.
   'appearance.agentIcons',
   'thread.outlineSummaries',
+  'thread.autoTranslateThoughts',
   'thread.promptCacheExpiryNotice',
   'thread.promptCacheDropNotice',
   'thread.guidedQuestions',
@@ -245,6 +254,20 @@ export const PORTABLE_SETTINGS_SECTIONS: ReadonlySet<string> = new Set([
 
 export type PortableSettingKey = (typeof PORTABLE_SETTINGS_KEYS)[number]
 const PORTABLE_SETTINGS_SET = new Set<string>(PORTABLE_SETTINGS_KEYS)
+
+/** Portable settings without a default: clearing one removes its key from the settings. */
+const CLEARABLE_SETTINGS_KEYS: ReadonlySet<string> = new Set<PortableSettingKey>([
+  'terminal.fontFamily',
+])
+
+/**
+ * Whether a synced value marks its setting as cleared. The mark is `null` rather than a `deleted`
+ * record because 0.1.94 and earlier apply it, while they would answer a `deleted` one by uploading
+ * their own value again.
+ */
+export function isClearedSetting(key: string, value: unknown): boolean {
+  return value === null && CLEARABLE_SETTINGS_KEYS.has(key)
+}
 
 const BINARY_EXTENSIONS = new Set([
   '.exe',
@@ -595,12 +618,18 @@ export interface PortableModelProviderItem {
   providerKind: ProviderKind
   presetId: string | null
   followPresetUpdates: boolean
+  /** Whether the addresses are the user's own and not the preset's; 0.1.94 and earlier omit it. */
+  endpointsModified?: boolean
+  /** The preset's route the user chose. */
+  routeId?: string
   endpoints: ProviderEndpoints
   authKind: ProviderAuthKind
   headers: Record<string, string>
   currency: string | null
   budget: ProviderBudget | null
   models: PortableProviderModel[]
+  /** True once the user has ticked or unticked a model (see `ModelProvider.modelsPicked`). */
+  modelsPicked?: boolean
   needsCredentials: boolean
 }
 
@@ -636,8 +665,16 @@ export const CLIENT_PREFS_KEYS = [
 
 export type PortableMemoryItem = HostSyncMemoryEntry
 
+export interface PortableProviderKeyItem {
+  kind: 'provider_key'
+  providerId: string
+  apiKey: string
+  /** The addresses the key was entered for; absent when unknown, as from 0.1.94 and earlier. */
+  addresses?: string[]
+}
+
 export type PortableSecretItem =
-  | { kind: 'provider_key'; providerId: string; apiKey: string }
+  | PortableProviderKeyItem
   | { kind: 'mcp_values'; serverId: string; values: Record<string, string> }
   | { kind: 'mcp_oauth'; serverId: string; state: string }
   | { kind: 'agent_env'; agentId: string; env: Record<string, string> }
@@ -686,6 +723,8 @@ export interface PortableClientPrefsItem {
 /** 仅允许经显式 `secrets` 域端到端加密（HKDF 独立子密钥）的凭据库输入。 */
 export interface LocalSecretsVaultInput {
   providerKeys?: Record<string, string>
+  /** The addresses each provider key was entered for, where known. */
+  providerKeyAddresses?: Record<string, string[]>
   mcpValues?: Record<string, Record<string, string>>
   mcpOauth?: Record<string, string>
   agentEnv?: Record<string, Record<string, string>>
@@ -828,6 +867,7 @@ export interface ExportedSyncItems {
   readRanges?: HostSyncReadRanges
   /** 仅当本地存在加载失败的主题文件时附带，用于跳过对应主题的删除墓碑判定。 */
   failedThemeIds?: string[]
+<<<<<<< HEAD
   /** Only in a snapshot on this computer: the items that export without their keys, as they were. */
   originals?: LocalOriginals
 }
@@ -849,6 +889,13 @@ export function localOriginals(input: LocalSyncInput): LocalOriginals {
       headers,
     })),
   })
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  /** Items skipped due to secret-like content so sync never tombstones remote copies. */
+  skippedSensitiveItems?: SkippedSensitiveSyncItem[]
+=======
+  /** Items on disk that cannot be exported (secret-like content or size) so sync never tombstones remote copies. */
+  skippedSensitiveItems?: SkippedSensitiveSyncItem[]
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -866,13 +913,62 @@ function defaultProjectNormalizer(absolutePath: string): PortableProjectRef | nu
   return { kind: 'name', value: name }
 }
 
+const AGENT_ENV_PREFIX = 'agent-env:'
+
+/** Whether a secret is the environment of an agent added on some device, which never syncs. */
+export function isAddedAgentEnv(itemId: string): boolean {
+  const logical = decodeSyncItemId(itemId) ?? itemId
+  return (
+    logical.startsWith(AGENT_ENV_PREFIX) && !isPortableAgent(logical.slice(AGENT_ENV_PREFIX.length))
+  )
+}
+
 function filterPortableAgents(agents: 'all' | AgentId[]): 'all' | HarnessId[] {
+<<<<<<< HEAD
   if (agents === 'all') return 'all'
   const out: HarnessId[] = []
   for (const id of agents) {
     if (isPortableAgent(id) && !out.includes(harnessOf(id))) out.push(harnessOf(id))
   }
   return out
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  if (agents === 'all') return 'all'
+  const out: HarnessId[] = []
+  for (const id of agents) {
+    if (isDefaultAgent(id) && isHarnessId(id) && !out.includes(id)) {
+      out.push(id)
+    }
+  }
+  return out
+=======
+  return agents === 'all' ? 'all' : [...new Set(agents.filter(isPortableAgent))]
+}
+
+function agentOfModelKey(key: string): string {
+  const colon = key.indexOf(':')
+  return colon < 0 ? key : key.slice(0, colon)
+}
+
+/** The settings kept as one item per agent, with how an item's key names its agent. */
+const AGENT_KEYED_SETTINGS: ReadonlyMap<string, (itemKey: string) => string> = new Map<
+  PortableSettingKey,
+  (itemKey: string) => string
+>([
+  ['startModes', (itemKey) => itemKey],
+  ['workflow.customModels', (itemKey) => itemKey],
+  ['workflow.customModelTiers', agentOfModelKey],
+])
+
+/** The items of an agent-keyed setting that sync (`portable`), or those that stay on this device. */
+function agentItems(
+  value: Record<string, unknown>,
+  agentOf: (itemKey: string) => string,
+  portable: boolean,
+): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(value).filter(([itemKey]) => isPortableAgent(agentOf(itemKey)) === portable),
+  )
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 }
 
 function sanitizePinnedAgentObject(value: unknown): unknown {
@@ -923,7 +1019,16 @@ export function extractPortableSettings(
 
   for (const key of PORTABLE_SETTINGS_KEYS) {
     const raw = getNestedValue(settings, key)
-    if (raw === undefined) continue
+    if (raw === undefined) {
+      // Only a missing key is cleared: a value that cannot leave this device is left out instead.
+      if (
+        CLEARABLE_SETTINGS_KEYS.has(key) &&
+        isRecord(getNestedValue(settings, key.slice(0, key.lastIndexOf('.'))))
+      ) {
+        out[key] = null
+      }
+      continue
+    }
 
     if (key === 'general.defaultAgent') {
       if (raw === null) {
@@ -944,25 +1049,9 @@ export function extractPortableSettings(
       continue
     }
 
-    if (key === 'workflow.customModels' || key === 'startModes') {
-      if (!isRecord(raw)) continue
-      const filtered: Record<string, unknown> = {}
-      for (const [agentKey, val] of Object.entries(raw)) {
-        if (isHarnessId(agentKey)) filtered[agentKey] = cloneJson(val)
-      }
-      out[key] = filtered
-      continue
-    }
-
-    if (key === 'workflow.customModelTiers') {
-      if (!isRecord(raw)) continue
-      const filtered: Record<string, unknown> = {}
-      for (const [compoundKey, val] of Object.entries(raw)) {
-        const colon = compoundKey.indexOf(':')
-        const agentKey = colon >= 0 ? compoundKey.slice(0, colon) : compoundKey
-        if (isHarnessId(agentKey)) filtered[compoundKey] = cloneJson(val)
-      }
-      out[key] = filtered
+    const agentOf = AGENT_KEYED_SETTINGS.get(key)
+    if (agentOf) {
+      if (isRecord(raw)) out[key] = cloneJson(agentItems(raw, agentOf, true))
       continue
     }
 
@@ -1006,6 +1095,7 @@ export function applyPortableSettings<T extends Record<string, unknown>>(
   const next = cloneJson(currentSettings)
   for (const [key, value] of Object.entries(portable)) {
     if (!PORTABLE_SETTINGS_SET.has(key) || value === undefined) continue
+<<<<<<< HEAD
     if (key === 'bots' && isRecord(value)) {
       const currentBots = getNestedValue(currentSettings, 'bots')
       const merged: Record<string, unknown> = {}
@@ -1017,6 +1107,16 @@ export function applyPortableSettings<T extends Record<string, unknown>>(
         merged.personalBotId = cloneJson(currentBots.personalBotId)
       }
       setNestedValue(next, 'bots', merged)
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+=======
+    const agentOf = AGENT_KEYED_SETTINGS.get(key)
+    if (agentOf && isRecord(value)) {
+      const current = getNestedValue(next, key)
+      setNestedValue(next, key, {
+        ...agentItems(value, agentOf, true),
+        ...(isRecord(current) ? agentItems(current, agentOf, false) : {}),
+      })
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       continue
     }
     setNestedValue(next, key, value)
@@ -1729,10 +1829,30 @@ export function sanitizeOwnRelay(entry: OwnRelayConfig): PortableOwnRelayItem | 
 }
 
 /** 导出模型服务商结构（仅在用户显式开启可选开关时调用；仅保留端点/模型/价格，绝不携带 API Key）。 */
+<<<<<<< HEAD
 export function sanitizeModelProviderStructure(
   provider: ModelProvider,
   apiKey?: string,
 ): PortableModelProviderItem {
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+export function sanitizeModelProviderStructure(provider: ModelProvider): PortableModelProviderItem {
+=======
+export function portableProviderKey(
+  vault: LocalSecretsVaultInput,
+  providerId: string,
+  apiKey: string,
+): PortableProviderKeyItem {
+  const addresses = vault.providerKeyAddresses?.[providerId] ?? []
+  return {
+    kind: 'provider_key',
+    providerId,
+    apiKey,
+    ...(addresses.length > 0 ? { addresses: [...addresses] } : {}),
+  }
+}
+
+export function sanitizeModelProviderStructure(provider: ModelProvider): PortableModelProviderItem {
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   const endpoints: ProviderEndpoints = {}
   for (const protocol of PROVIDER_PROTOCOLS) {
     const raw = provider.endpoints[protocol]
@@ -1770,12 +1890,15 @@ export function sanitizeModelProviderStructure(
     providerKind: provider.kind,
     presetId: provider.presetId,
     followPresetUpdates: Boolean(provider.followPresetUpdates),
+    ...(provider.presetId ? { endpointsModified: provider.endpointsModified === true } : {}),
+    ...(provider.presetId && provider.routeId ? { routeId: provider.routeId } : {}),
     endpoints,
     authKind: provider.authKind,
     headers,
     currency: provider.currency,
     budget: provider.budget ? cloneJson(provider.budget) : null,
     models,
+    ...(provider.modelsPicked ? { modelsPicked: true } : {}),
     needsCredentials: provider.authKind !== 'none',
   }
 }
@@ -2027,13 +2150,91 @@ export function exportPortableWorkspace(
           : 'invalid',
         custom.name,
       )
+<<<<<<< HEAD
       continue
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+      if (checked) skills['_builtin-disabled'] = checked
+    }
+    for (const ref of input.skills?.refs ?? []) {
+      if (ref.source === 'plugin' || ref.source === 'local') {
+        warnings.push(`Skipped non-portable skill ref (${ref.source}): ${ref.id}`)
+        continue
+      }
+      const { url: cleanOrigin } =
+        ref.source === 'github' ? sanitizeUrlSecrets(ref.origin) : { url: ref.origin }
+      const itemId = `ref:${ref.id}`
+      const candidate: PortableSkillItem = {
+        kind: 'ref',
+        id: ref.id,
+        name: ref.name,
+        description: ref.description,
+        source: ref.source,
+        origin: cleanOrigin,
+        version: ref.version,
+        agents: filterPortableAgents(ref.agents),
+        on: Boolean(ref.on),
+      }
+      const checked = acceptExportedItem('skills', itemId, candidate, 'skill ref')
+      if (checked) skills[itemId] = checked
+    }
+    for (const custom of input.skills?.custom ?? []) {
+      const clean = sanitizeCustomSkill(custom, {
+        maxFileBytes: options.maxSkillFileBytes,
+        maxTotalBytes: options.maxSkillTotalBytes,
+      })
+      if (!clean) {
+        warnings.push(`Skipped unsafe or oversized custom skill: ${custom.id}`)
+        continue
+      }
+      const itemId = `custom:${clean.id}`
+      const checked = acceptExportedItem('skills', itemId, clean, 'custom skill')
+      if (checked) skills[itemId] = checked
+=======
+      if (checked) skills['_builtin-disabled'] = checked
+    }
+    for (const ref of input.skills?.refs ?? []) {
+      if (ref.source === 'plugin' || ref.source === 'local') {
+        warnings.push(`Skipped non-portable skill ref (${ref.source}): ${ref.id}`)
+        continue
+      }
+      const { url: cleanOrigin } =
+        ref.source === 'github' ? sanitizeUrlSecrets(ref.origin) : { url: ref.origin }
+      const itemId = `ref:${ref.id}`
+      const candidate: PortableSkillItem = {
+        kind: 'ref',
+        id: ref.id,
+        name: ref.name,
+        description: ref.description,
+        source: ref.source,
+        origin: cleanOrigin,
+        version: ref.version,
+        agents: filterPortableAgents(ref.agents),
+        on: Boolean(ref.on),
+      }
+      const checked = acceptExportedItem('skills', itemId, candidate, 'skill ref')
+      if (checked) skills[itemId] = checked
+    }
+    for (const custom of input.skills?.custom ?? []) {
+      const clean = sanitizeCustomSkill(custom, {
+        maxFileBytes: options.maxSkillFileBytes,
+        maxTotalBytes: options.maxSkillTotalBytes,
+      })
+      if (!clean) {
+        skippedSensitiveItems.push({ domain: 'skills', itemId: `custom:${custom.id}` })
+        warnings.push(`Skipped unsafe or oversized custom skill: ${custom.id}`)
+        continue
+      }
+      const itemId = `custom:${clean.id}`
+      const checked = acceptExportedItem('skills', itemId, clean, 'custom skill')
+      if (checked) skills[itemId] = checked
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     }
     skills[`custom:${clean.id}`] = clean
   }
 
   // 4. mcp 域
   const mcp: Record<string, PortableMcpItem> = {}
+<<<<<<< HEAD
   if (input.mcp?.kettuBuiltin) {
     const builtin = input.mcp.kettuBuiltin
     mcp['_kettu-builtin'] = {
@@ -2041,6 +2242,33 @@ export function exportPortableWorkspace(
       off: (builtin.off ?? []).filter((id): id is HarnessId => isPortableAgent(id)),
       disabledGroups: [...new Set(builtin.disabledGroups ?? [])],
       disabledTools: [...new Set(builtin.disabledTools ?? [])],
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  if (enabledDomains.has('mcp')) {
+    if (input.mcp?.kettuBuiltin) {
+      const builtin = input.mcp.kettuBuiltin
+      const candidate: PortableMcpItem = {
+        kind: 'kettu_builtin',
+        off: (builtin.off ?? []).filter(
+          (id): id is HarnessId => isDefaultAgent(id) && isHarnessId(id),
+        ),
+        disabledGroups: [...new Set(builtin.disabledGroups ?? [])],
+        disabledTools: [...new Set(builtin.disabledTools ?? [])],
+      }
+      const checked = acceptExportedItem('mcp', '_kettu-builtin', candidate, 'built-in MCP config')
+      if (checked) mcp['_kettu-builtin'] = checked
+=======
+  if (enabledDomains.has('mcp')) {
+    if (input.mcp?.kettuBuiltin) {
+      const builtin = input.mcp.kettuBuiltin
+      const candidate: PortableMcpItem = {
+        kind: 'kettu_builtin',
+        off: (builtin.off ?? []).filter(isPortableAgent),
+        disabledGroups: [...new Set(builtin.disabledGroups ?? [])],
+        disabledTools: [...new Set(builtin.disabledTools ?? [])],
+      }
+      const checked = acceptExportedItem('mcp', '_kettu-builtin', candidate, 'built-in MCP config')
+      if (checked) mcp['_kettu-builtin'] = checked
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     }
   }
   for (const server of input.mcp?.servers ?? []) {
@@ -2054,6 +2282,7 @@ export function exportPortableWorkspace(
 
   // 5. workflows 域
   const workflows: Record<string, PortableWorkflowItem> = {}
+<<<<<<< HEAD
   for (const wf of input.workflows ?? []) {
     if (wf.content.includes('\0') || Buffer.byteLength(wf.content, 'utf8') > maxWorkflowBytes) {
       warnings.push(`Skipped oversized or binary workflow: ${wf.id}`)
@@ -2071,11 +2300,56 @@ export function exportPortableWorkspace(
       content: wf.content,
       ...(wf.source ? { source: cloneJson(wf.source) } : {}),
       ...(defaultStepAgent ? { defaultStepAgent } : {}),
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  if (enabledDomains.has('workflows')) {
+    for (const wf of input.workflows ?? []) {
+      if (wf.content.includes('\0') || Buffer.byteLength(wf.content, 'utf8') > maxWorkflowBytes) {
+        warnings.push(`Skipped oversized or binary workflow: ${wf.id}`)
+        continue
+      }
+      const defaultStepAgent = wf.defaultStepAgent
+        ? (sanitizePinnedAgentObject(wf.defaultStepAgent) as WorkflowDefaultStepAgent | undefined)
+        : undefined
+      const candidate: PortableWorkflowItem = {
+        id: wf.id,
+        name: wf.name,
+        description: wf.description ?? '',
+        format: wf.format ?? 1,
+        content: wf.content,
+        ...(wf.source ? { source: cloneJson(wf.source) } : {}),
+        ...(defaultStepAgent ? { defaultStepAgent } : {}),
+      }
+      const checked = acceptExportedItem('workflows', wf.id, candidate, 'workflow')
+      if (checked) workflows[wf.id] = checked
+=======
+  if (enabledDomains.has('workflows')) {
+    for (const wf of input.workflows ?? []) {
+      if (wf.content.includes('\0') || Buffer.byteLength(wf.content, 'utf8') > maxWorkflowBytes) {
+        skippedSensitiveItems.push({ domain: 'workflows', itemId: wf.id })
+        warnings.push(`Skipped oversized or binary workflow: ${wf.id}`)
+        continue
+      }
+      const defaultStepAgent = wf.defaultStepAgent
+        ? (sanitizePinnedAgentObject(wf.defaultStepAgent) as WorkflowDefaultStepAgent | undefined)
+        : undefined
+      const candidate: PortableWorkflowItem = {
+        id: wf.id,
+        name: wf.name,
+        description: wf.description ?? '',
+        format: wf.format ?? 1,
+        content: wf.content,
+        ...(wf.source ? { source: cloneJson(wf.source) } : {}),
+        ...(defaultStepAgent ? { defaultStepAgent } : {}),
+      }
+      const checked = acceptExportedItem('workflows', wf.id, candidate, 'workflow')
+      if (checked) workflows[wf.id] = checked
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     }
   }
 
   // 6. commands-roles 域
   const commandsRoles: Record<string, PortableCommandRoleItem> = {}
+<<<<<<< HEAD
   for (const entry of input.commandsRoles ?? []) {
     if (
       entry.content.includes('\0') ||
@@ -2095,6 +2369,49 @@ export function exportPortableWorkspace(
       kind: entry.kind,
       name: entry.name,
       content: entry.content,
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  if (enabledDomains.has('commands-roles')) {
+    for (const entry of input.commandsRoles ?? []) {
+      if (
+        entry.content.includes('\0') ||
+        Buffer.byteLength(entry.content, 'utf8') > maxCommandRoleBytes
+      ) {
+        warnings.push(`Skipped oversized or binary ${entry.kind}: ${entry.id}`)
+        continue
+      }
+      const itemId = `${entry.kind}:${entry.id}`
+      const candidate: PortableCommandRoleItem = {
+        id: entry.id,
+        kind: entry.kind,
+        name: entry.name,
+        content: entry.content,
+      }
+      const checked = acceptExportedItem('commands-roles', itemId, candidate, entry.kind)
+      if (checked) commandsRoles[itemId] = checked
+=======
+  if (enabledDomains.has('commands-roles')) {
+    for (const entry of input.commandsRoles ?? []) {
+      if (
+        entry.content.includes('\0') ||
+        Buffer.byteLength(entry.content, 'utf8') > maxCommandRoleBytes
+      ) {
+        skippedSensitiveItems.push({
+          domain: 'commands-roles',
+          itemId: `${entry.kind}:${entry.id}`,
+        })
+        warnings.push(`Skipped oversized or binary ${entry.kind}: ${entry.id}`)
+        continue
+      }
+      const itemId = `${entry.kind}:${entry.id}`
+      const candidate: PortableCommandRoleItem = {
+        id: entry.id,
+        kind: entry.kind,
+        name: entry.name,
+        content: entry.content,
+      }
+      const checked = acceptExportedItem('commands-roles', itemId, candidate, entry.kind)
+      if (checked) commandsRoles[itemId] = checked
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     }
   }
 
@@ -2237,7 +2554,7 @@ export function exportPortableWorkspace(
     const vault = input.secretsVault
     for (const [providerId, apiKey] of Object.entries(vault.providerKeys ?? {})) {
       if (providerId && apiKey) {
-        secrets[`provider-key:${providerId}`] = { kind: 'provider_key', providerId, apiKey }
+        secrets[`provider-key:${providerId}`] = portableProviderKey(vault, providerId, apiKey)
       }
     }
     for (const [serverId, values] of Object.entries(vault.mcpValues ?? {})) {
@@ -2255,8 +2572,8 @@ export function exportPortableWorkspace(
       }
     }
     for (const [agentId, env] of Object.entries(vault.agentEnv ?? {})) {
-      if (agentId && Object.keys(env).length > 0) {
-        secrets[`agent-env:${agentId}`] = { kind: 'agent_env', agentId, env: { ...env } }
+      if (isPortableAgent(agentId) && Object.keys(env).length > 0) {
+        secrets[`${AGENT_ENV_PREFIX}${agentId}`] = { kind: 'agent_env', agentId, env: { ...env } }
       }
     }
     for (const [pluginId, values] of Object.entries(vault.pluginSecrets ?? {})) {

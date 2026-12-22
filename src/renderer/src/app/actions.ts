@@ -5,6 +5,11 @@ import {
   type SessionPinScope,
   type SessionSummary,
 } from '@shared/agent-host'
+import {
+  appendSessionMentionTokens,
+  splitSessionMentionsPrompt,
+  type SessionMentionRef,
+} from '@shared/bot-session-mentions'
 import { hostOfScopedBotId } from '@shared/bot-sidebar-dedupe'
 import type { BrowserElementAnnotation } from '@shared/browser'
 import { queuedAttachmentOverflow } from '@shared/composer-attachments'
@@ -85,6 +90,9 @@ import {
 import {
   draftSessionMentions,
   hydrateDraftSessionMentions,
+  noteSessionMentionDeleted,
+  restoreDraftSessionMentions,
+  restoreEditableSessionMentions,
   setDraftSessionMentions,
 } from '@renderer/features/session/composer/session-mentions'
 import {
@@ -101,6 +109,7 @@ import {
 } from '@renderer/features/session/composer/attachments'
 import { composeNewSessionDraftText } from '@renderer/features/session/new-session/first-prompt'
 import { loadMarkdown, preloadRenderers } from '@renderer/features/session/markdown/preload'
+import { refreshQueue, settleQueuedRequest } from '@renderer/features/session/queue-request'
 import { toast } from '@renderer/components/ui/toast'
 import {
   errorCode,
@@ -423,12 +432,20 @@ function splitRestorablePrompt(
   text: string
   artifacts: AttachedArtifact[]
   browserAnnotations: BrowserElementAnnotation[]
+  sessionMentions: SessionMentionRef[]
 } {
   const cleaned = stripLegacyBotContext(raw)
   const parsedArtifacts = splitAttachedArtifactsPrompt(cleaned)
   const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : cleaned
   const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
-  const text = parsedBrowser ? parsedBrowser.text : afterArtifacts
+  const afterBrowser = parsedBrowser ? parsedBrowser.text : afterArtifacts
+  const parsedSessions = splitSessionMentionsPrompt(afterBrowser)
+  const restoredSessions = parsedSessions
+    ? restoreEditableSessionMentions(parsedSessions.text, parsedSessions.sessions, hostId)
+    : null
+  const text = restoredSessions
+    ? appendSessionMentionTokens(restoredSessions.text, restoredSessions.unplaced)
+    : afterBrowser
   const artifacts = (parsedArtifacts?.artifacts ?? []).map((artifact) =>
     hostId && !artifact.hostId ? { ...artifact, hostId } : artifact,
   )
@@ -436,6 +453,7 @@ function splitRestorablePrompt(
     text,
     artifacts,
     browserAnnotations: parsedBrowser?.annotations ?? [],
+    sessionMentions: restoredSessions?.refs ?? [],
   }
 }
 
@@ -474,12 +492,14 @@ function draftIsPrompt(
   expectedText: string = promptText(prompt),
 ): boolean {
   hydrateDraftQuotes(draft)
+  hydrateDraftSessionMentions(draft)
   hydrateDraftModelMentions(draft)
   const ids = contentAttachments(prompt).map((a) => a.id)
   const items = draftAttachments(draft).filter((item) => item.status !== 'failed')
   const composed = composeNewSessionDraftText({
     text: readDraft(draft),
     quotes: draftQuotes(draft),
+    sessionMentions: draftSessionMentions(draft),
     modelMentions: draftModelMentions(draft),
     browserAnnotations: draftBrowserAnnotations(draft),
     artifacts: draftArtifactAttachments(draft),
@@ -532,12 +552,14 @@ export async function createSession(
 ): Promise<void> {
   const hostId =
     projectPath !== null ? hostOfPath(projectPath) : parentId ? sessionHost(parentId) : targetHostId
+  const startFolder = projectPath ?? (parentId ? null : (submittedDraft?.scratchFolder ?? null))
   const requestedWorktree = clonePendingWorktree(worktree)
   const draftKey =
     submittedDraft?.draft ??
     newSessionDraftId({
       projectPath,
       noProject: !parentId && projectPath === null,
+      scratchFolder: submittedDraft?.scratchFolder,
       hostId,
       parentId,
     })
@@ -594,6 +616,7 @@ export async function createSession(
   let heldArtifacts: readonly AttachedArtifact[] = []
   let heldMentions: readonly PluginMentionRef[] = []
   let heldQuotes: readonly DraftQuote[] = []
+  let heldSessionMentions: readonly SessionMentionRef[] = []
   let heldModelMentions: readonly ModelMentionRef[] = []
   let heldBrowserAnnotations: readonly BrowserElementAnnotation[] = []
   let heldDelegateTarget: DelegateTarget | null = null
@@ -603,6 +626,7 @@ export async function createSession(
     heldArtifacts = draftArtifactAttachments(draftKey)
     heldMentions = draftMentions(draftKey)
     heldQuotes = draftQuotes(draftKey)
+    heldSessionMentions = draftSessionMentions(draftKey)
     heldModelMentions = draftModelMentions(draftKey)
     heldBrowserAnnotations = draftBrowserAnnotations(draftKey)
     heldDelegateTarget = draftDelegateTarget(draftKey)
@@ -610,6 +634,7 @@ export async function createSession(
     setDraftArtifactAttachments(draftKey, [])
     setDraftMentions(draftKey, [])
     setDraftQuotes(draftKey, [])
+    setDraftSessionMentions(draftKey, [])
     setDraftModelMentions(draftKey, [])
     setDraftBrowserAnnotations(draftKey, [])
     setDraftDelegateTarget(draftKey, null)
@@ -620,7 +645,7 @@ export async function createSession(
     const language = i18n.language || undefined
     const createParams = {
       agentId,
-      projectPath,
+      projectPath: startFolder,
       ...(parentId ? { parentId } : {}),
       ...(options && Object.keys(options).length > 0 ? { options } : {}),
       ...(provider !== undefined ? { provider } : {}),
@@ -629,7 +654,7 @@ export async function createSession(
       ...(requestedWorktree ? { worktree: requestedWorktree } : {}),
       ...(role ? { role } : {}),
     }
-    const summary = await (projectPath === null && !parentId && hostId !== null
+    const summary = await (startFolder === null && !parentId && hostId !== null
       ? hostAt(hostId, 'sessions.create', createParams)
       : host('sessions.create', createParams))
     // 仅清理仍属于本次启动请求的预热会话与临时草稿选项，避免误伤并发新建会话的配置。
@@ -656,6 +681,7 @@ export async function createSession(
         heldText,
         heldMentions,
         heldQuotes,
+        heldSessionMentions,
         heldModelMentions,
         heldArtifacts,
         heldBrowserAnnotations,
@@ -723,6 +749,7 @@ export async function createSession(
     // pixel sizes; a retry that left a draft written since alone puts back only into an empty one.
     if (prompt !== null && held) {
       restoreDraftQuotes(draftKey, heldQuotes)
+      restoreDraftSessionMentions(draftKey, heldSessionMentions)
       restoreDraftModelMentions(draftKey, heldModelMentions)
       putBackDraft(draftKey, heldText, held)
       restoreDraftMentions(draftKey, heldMentions)
@@ -741,6 +768,7 @@ export async function createSession(
       if (parsed.browserAnnotations.length > 0) {
         restoreDraftBrowserAnnotations(draftKey, parsed.browserAnnotations)
       }
+      restoreDraftSessionMentions(draftKey, parsed.sessionMentions)
       restoreAttachments(draftKey, prompt, hostId)
       flushDraft(draftKey)
       emitAppEvent({ kind: 'draft-written', draft: draftKey })
@@ -839,6 +867,9 @@ export async function editFromMessage(sessionId: string, entryId: string): Promi
   if (parsed.browserAnnotations.length > 0) {
     restoreDraftBrowserAnnotations(sessionId, parsed.browserAnnotations)
   }
+  if (parsed.sessionMentions.length > 0) {
+    restoreDraftSessionMentions(sessionId, parsed.sessionMentions)
+  }
   const items = draftAttachments(sessionId)
   restoreAttachments(sessionId, content, hostId)
   // The message's attachments go in front of those the composer held.
@@ -889,7 +920,8 @@ async function rollbackQueuedEdit(
  * browser element annotation chips into the originating session's draft (even if the user switched
  * sessions while the unqueue request was in flight). Checks attachment capacity both before and
  * after unqueue so queued attachments and host cache files are never deleted on overflow.
- * Returns how many attachments did not fit under the composer limit.
+ * A message that already left the queue leaves the draft as it is. Returns how many attachments did
+ * not fit under the composer limit.
  */
 export async function editQueuedMessage(
   sessionId: string,
@@ -918,8 +950,12 @@ export async function editQueuedMessage(
   let unqueued = false
   let finalized = false
   try {
-    await host('sessions.unqueue', { sessionId, itemId: item.id, holdForEdit: true })
-    unqueued = true
+    unqueued = await settleQueuedRequest(
+      sessionId,
+      item.id,
+      host('sessions.unqueue', { sessionId, itemId: item.id, holdForEdit: true }),
+    )
+    if (!unqueued) return 0
 
     // Release our own reservation before checking live capacity against any attachments added
     // while `sessions.unqueue` was in flight.
@@ -928,6 +964,7 @@ export async function editQueuedMessage(
     if (postOverflow > 0) {
       await rollbackQueuedEdit(sessionId, item)
       finalized = true
+      await refreshQueue(sessionId)
       return postOverflow
     }
 
@@ -944,6 +981,10 @@ export async function editQueuedMessage(
     if (parsed.browserAnnotations.length > 0) {
       hydrateDraftBrowserAnnotations(sessionId)
       restoreDraftBrowserAnnotations(sessionId, parsed.browserAnnotations)
+    }
+    if (parsed.sessionMentions.length > 0) {
+      hydrateDraftSessionMentions(sessionId)
+      restoreDraftSessionMentions(sessionId, parsed.sessionMentions)
     }
     const body = parsed.text.trim() ? parsed.text.trimEnd() : ''
     const links = item.content.flatMap((c) =>
@@ -966,6 +1007,7 @@ export async function editQueuedMessage(
   } catch (error) {
     if (unqueued && !finalized) {
       await rollbackQueuedEdit(sessionId, item).catch(() => {})
+      await refreshQueue(sessionId)
     }
     throw error
   } finally {
@@ -1131,6 +1173,10 @@ export async function takeReturnedMessages(
     if (parsed.browserAnnotations.length > 0) {
       restoreDraftBrowserAnnotations(draft, parsed.browserAnnotations)
     }
+    if (parsed.sessionMentions.length > 0) {
+      hydrateDraftSessionMentions(draft)
+      restoreDraftSessionMentions(draft, parsed.sessionMentions)
+    }
     restoreAttachments(draft, content, messageHostId)
     flushDraft(draft)
     emitAppEvent({ kind: 'draft-written', draft })
@@ -1266,6 +1312,7 @@ export async function pinSession(
   }
 }
 
+<<<<<<< HEAD
 /** Marks or unmarks a session as manually settled on its host. */
 export async function settleSession(sessionId: string, settled: boolean): Promise<void> {
   await host('sessions.settle', { sessionId, settled })
@@ -1276,6 +1323,14 @@ export async function setSessionTopLevel(sessionId: string, topLevel: boolean): 
   await host('sessions.setTopLevel', { sessionId, topLevel })
 }
 
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+/** Marks or unmarks a session as manually settled on its host. */
+export async function settleSession(sessionId: string, settled: boolean): Promise<void> {
+  await host('sessions.settle', { sessionId, settled })
+}
+
+=======
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 /**
  * Closes the session with its sub-sessions, or without them when `subSessions` is false, leaving
  * them in the list on their own, and takes it off the list; Settings lists it.
@@ -1626,6 +1681,7 @@ function cleanupArchivedSession(sessionId: string): void {
 
 /** Releases all renderer caches, drafts, attachments, and split panes for a deleted/removed session. */
 function cleanupDeletedSession(sessionId: string): void {
+  noteSessionMentionDeleted(sessionId)
   forgetSession(sessionId)
   clearSideChatSession(sessionId)
   clearFileReviewsSession(sessionId)

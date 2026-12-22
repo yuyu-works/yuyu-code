@@ -49,6 +49,7 @@ import {
   resolveActiveRepository,
   sameRepoPath,
   statusChangedCount,
+  taskRepositoryBranch,
   type MergedRepositoryItem,
 } from '@renderer/stores/project-repos'
 import { useProjectsStore } from '@renderer/stores/projects'
@@ -130,7 +131,7 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
           : { kind: 'relative', text: '' },
         branch: liveReady
           ? (live.head.branch ?? (live.head.detached ? (live.head.oid?.slice(0, 7) ?? null) : null))
-          : (summary?.branch ?? taskWorktree.branch),
+          : taskRepositoryBranch(summary, taskWorktree.branch),
         upstream: liveReady ? (live.upstream?.name ?? null) : (summary?.upstream ?? null),
         ahead: liveReady ? (live.upstream?.ahead ?? 0) : (summary?.ahead ?? 0),
         behind: liveReady ? (live.upstream?.behind ?? 0) : (summary?.behind ?? 0),
@@ -538,9 +539,10 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                   onHandOff={handOff}
                 />
               </TabsContent>
+              {/* Siblings need distinct keys, or React loses track of one and leaves its bar behind. */}
               {tab === 'changes' && (
                 <StashSection
-                  key={status.projectPath}
+                  key={`stash:${status.projectPath}`}
                   status={status}
                   files={files}
                   changesError={changes.error}
@@ -549,7 +551,7 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
               )}
               {tab === 'changes' && tickable > 0 && (
                 <CommitBox
-                  key={status.projectPath}
+                  key={`commit:${status.projectPath}`}
                   status={status}
                   files={files}
                   changesError={changes.error}

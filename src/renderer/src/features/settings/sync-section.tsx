@@ -13,7 +13,15 @@ import { Tooltip, TooltipTrigger, TooltipContent } from '@renderer/components/ui
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
+<<<<<<< HEAD
 import { isWeb } from '@renderer/lib/platform'
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { isWeb } from '@renderer/lib/platform'
+=======
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { isHosted, isWeb } from '@renderer/lib/platform'
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { useNow } from '@renderer/lib/use-now'
 import {
   buildSyncBackendOptions,
@@ -59,8 +67,13 @@ export function SyncMasterStatusRow() {
   const actionError = useSyncActionError()
   const syncNow = useConfigSyncStore((s) => s.syncNow)
   const setEnabled = useConfigSyncStore((s) => s.setEnabled)
+<<<<<<< HEAD
   const { t: own } = useTranslation('yuyu')
   const failure = useSyncFailure(state)
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+=======
+  const openKey = useSyncDialogStore((s) => s.openKey)
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   const now = useNow()
 
   if (!state) return null
@@ -78,6 +91,7 @@ export function SyncMasterStatusRow() {
             : t('sync.status.neverSynced')
 
   const rowView = resolveSyncMasterStatusRowView(state, { busy })
+<<<<<<< HEAD
   const { isSyncing } = rowView
   const isError = state.status === 'error'
   const isWaiting = syncWaitsFor(state) !== null
@@ -104,6 +118,34 @@ export function SyncMasterStatusRow() {
                 device: notice.deviceName || own('sync.anotherComputerSubject'),
               })
             : state.relayPushEnabled
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  const dotTone = rowView.dotTone === 'muted' ? undefined : rowView.dotTone
+  const statusHeadline =
+    rowView.headline === 'error'
+      ? t('sync.status.error', { message: state.error ?? '' })
+      : rowView.headline === 'generation_mismatch'
+        ? t('sync.status.generationMismatch')
+        : rowView.headline === 'syncing'
+          ? t('sync.status.syncing')
+          : rowView.headline === 'paused'
+            ? t('sync.status.paused')
+            : rowView.headline === 'synced_with_relay'
+=======
+  const dotTone = rowView.dotTone === 'muted' ? undefined : rowView.dotTone
+  const keyMismatch = rowView.headline === 'error' && state.errorCode === 'key_mismatch'
+  const statusHeadline =
+    rowView.headline === 'error'
+      ? keyMismatch
+        ? t('sync.status.keyMismatch')
+        : t('sync.status.error', { message: state.error ?? '' })
+      : rowView.headline === 'generation_mismatch'
+        ? t('sync.status.generationMismatch')
+        : rowView.headline === 'syncing'
+          ? t('sync.status.syncing')
+          : rowView.headline === 'paused'
+            ? t('sync.status.paused')
+            : rowView.headline === 'synced_with_relay'
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
               ? t('sync.status.syncedWithRelay', { age: ageText })
               : t('sync.status.syncedCloudOnly', { age: ageText })
 
@@ -128,7 +170,7 @@ export function SyncMasterStatusRow() {
           {state.plan === 'pro' && <Pill className="ks-badge-pro">{t('sync.badges.pro')}</Pill>}
         </b>
         <small>
-          <span className="ks-meta-line">
+          <span className="ks-meta-line ks-meta-line--status">
             <span data-kettu-slot="status-dot" className="ks-dot" data-tone={dotTone} aria-hidden />
             <span>{statusHeadline}</span>
           </span>
@@ -137,6 +179,16 @@ export function SyncMasterStatusRow() {
       <span className="ui-sg-control">
         <ControlError error={actionError} />
         <span className="ks-inline-actions">
+          {keyMismatch && (
+            <SetButton
+              variant="primary"
+              size="sm"
+              icon={<Icon icon={Key01Icon} size={14} />}
+              onClick={() => (isWeb ? openKey('handoff', 'receive') : openKey('restore'))}
+            >
+              {t('sync.status.replaceKey')}
+            </SetButton>
+          )}
           {rowView.syncNowDisabledReason === 'paused' ? (
             <Tooltip>
               {/* A disabled button receives no pointer events, so a wrapper holds the tooltip. */}
@@ -682,6 +734,8 @@ export function SyncOnboardingHeroCard({ mode }: { mode: 'onboarding' | 'resume'
 /** 未登录态引导卡片：引导登录免费启用官方 E2EE 云同步（Free 1 GB / Pro 20 GB），或直接切换自建 Relay / 第三方插件后端。 */
 export function SyncFreeHeroCard() {
   const { t } = useTranslation('settings')
+  // A self-hosted web client has no account of its own: the host signs in.
+  const canSignIn = !isWeb || isHosted
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
   const actionError = useSyncActionError('set-backend:own-relay')
@@ -709,9 +763,11 @@ export function SyncFreeHeroCard() {
           </div>
         </div>
         <div className="ks-onboard__actions">
-          <SetButton variant="primary" size="md" onClick={() => openSettings('account')}>
-            {t('sync.free.signInAction')}
-          </SetButton>
+          {canSignIn && (
+            <SetButton variant="primary" size="md" onClick={() => openSettings('account')}>
+              {t('sync.free.signInAction')}
+            </SetButton>
+          )}
           {ownRelayBackend && (
             <SetButton
               variant="secondary"
@@ -736,6 +792,7 @@ export function SyncFreeHeroCard() {
             </SetButton>
           )}
         </div>
+        {!canSignIn && <p className="ks-onboard__desc">{t('account.signInOnHost')}</p>}
         {ownRelayUnavailableReason && (
           <p className="ks-onboard__desc">{ownRelayUnavailableReason}</p>
         )}

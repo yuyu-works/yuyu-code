@@ -601,6 +601,7 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
     }
     const prod: ManagedSshServer = { ...std, id: 'p1', alias: 'prod-01', tier: 'production' }
 
+<<<<<<< HEAD
     const risky = 'sudo rm -rf /etc/nginx/*'
     const batch = [std, { ...std, id: 's2' }, { ...std, id: 's3' }, { ...std, id: 's4' }]
     for (const mode of ['full_access', 'auto'] as const) {
@@ -617,10 +618,199 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
         evaluateSshExecPolicy({ mode, unattended: true, servers: [prod], command: risky }).decision,
       ).toBe('deny')
     }
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+    // Full access allows production, high-risk, batch > 3, and full-access routines directly.
     expect(
-      evaluateSshExecPolicy({ mode: 'plan', unattended: false, servers: [std], command: 'uptime' })
+      evaluateSshExecPolicy({
+        mode: 'full_access',
+        unattended: false,
+        servers: [prod],
+        command: 'uptime',
+      }).decision,
+    ).toBe('allow')
+    expect(
+      evaluateSshExecPolicy({
+        mode: 'full_access',
+        unattended: false,
+        servers: [std],
+        command: 'sudo rm -rf /etc/nginx/*',
+      }).decision,
+    ).toBe('allow')
+    expect(
+      evaluateSshExecPolicy({
+        mode: 'full_access',
+        unattended: false,
+        servers: [std, { ...std, id: 's2' }, { ...std, id: 's3' }, { ...std, id: 's4' }],
+        command: 'uptime',
+      }).decision,
+    ).toBe('allow')
+    expect(
+      evaluateSshExecPolicy({
+        mode: 'full_access',
+        unattended: true,
+        servers: [prod],
+        command: 'sudo rm -rf /etc/nginx/*',
+      }).decision,
+    ).toBe('allow')
+
+    // Non-Full-access modes keep production, high-risk, batch > 3, plan, and unattended guardrails.
+    expect(
+      evaluateSshExecPolicy({
+        mode: 'auto',
+        unattended: false,
+        servers: [prod],
+        command: 'uptime',
+      }).decision,
+    ).toBe('ask')
+    expect(
+      evaluateSshExecPolicy({
+        mode: 'auto',
+        unattended: false,
+        servers: [std],
+        command: 'sudo rm -rf /etc/nginx/*',
+      }).decision,
+    ).toBe('ask')
+    expect(
+      evaluateSshExecPolicy({
+        mode: 'auto',
+        unattended: false,
+        servers: [std, { ...std, id: 's2' }, { ...std, id: 's3' }, { ...std, id: 's4' }],
+        command: 'uptime',
+      }),
+    ).toMatchObject({ decision: 'ask', defaultCanary: true })
+    expect(
+      evaluateSshExecPolicy({ mode: 'auto', unattended: false, servers: [std], command: 'uptime' })
         .decision,
+    ).toBe('allow')
+=======
+    // Full access allows production, high-risk, batch > 3, and full-access routines directly.
+    expect(
+      evaluateSshExecPolicy({
+        mode: 'full_access',
+        tier: 'full',
+        unattended: false,
+        servers: [prod],
+        command: 'uptime',
+      }).decision,
+    ).toBe('allow')
+    expect(
+      evaluateSshExecPolicy({
+        mode: 'full_access',
+        tier: 'full',
+        unattended: false,
+        servers: [std],
+        command: 'sudo rm -rf /etc/nginx/*',
+      }).decision,
+    ).toBe('allow')
+    expect(
+      evaluateSshExecPolicy({
+        mode: 'full_access',
+        tier: 'full',
+        unattended: false,
+        servers: [std, { ...std, id: 's2' }, { ...std, id: 's3' }, { ...std, id: 's4' }],
+        command: 'uptime',
+      }).decision,
+    ).toBe('allow')
+    expect(
+      evaluateSshExecPolicy({
+        mode: 'full_access',
+        tier: 'full',
+        unattended: true,
+        servers: [prod],
+        command: 'sudo rm -rf /etc/nginx/*',
+      }).decision,
+    ).toBe('allow')
+
+    // Non-Full-access modes keep production, high-risk, batch > 3, plan, and unattended guardrails.
+    expect(
+      evaluateSshExecPolicy({
+        mode: 'auto',
+        tier: 'ask',
+        unattended: false,
+        servers: [prod],
+        command: 'uptime',
+      }).decision,
+    ).toBe('ask')
+    expect(
+      evaluateSshExecPolicy({
+        mode: 'auto',
+        tier: 'ask',
+        unattended: false,
+        servers: [std],
+        command: 'sudo rm -rf /etc/nginx/*',
+      }).decision,
+    ).toBe('ask')
+    expect(
+      evaluateSshExecPolicy({
+        mode: 'auto',
+        tier: 'ask',
+        unattended: false,
+        servers: [std, { ...std, id: 's2' }, { ...std, id: 's3' }, { ...std, id: 's4' }],
+        command: 'uptime',
+      }),
+    ).toMatchObject({ decision: 'ask', defaultCanary: true })
+    expect(
+      evaluateSshExecPolicy({
+        mode: 'auto',
+        tier: 'ask',
+        unattended: false,
+        servers: [std],
+        command: 'uptime',
+      }).decision,
+    ).toBe('allow')
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+    expect(
+      evaluateSshExecPolicy({
+        mode: 'plan',
+        tier: 'ask',
+        unattended: false,
+        servers: [std],
+        command: 'uptime',
+      }).decision,
     ).toBe('deny')
+<<<<<<< HEAD
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+    expect(
+      evaluateSshExecPolicy({
+        mode: 'auto',
+        unattended: true,
+        servers: [std],
+        command: 'uptime',
+      }).decision,
+    ).toBe('deny')
+=======
+    expect(
+      evaluateSshExecPolicy({
+        mode: 'auto',
+        tier: 'ask',
+        unattended: true,
+        servers: [std],
+        command: 'uptime',
+      }).decision,
+    ).toBe('deny')
+
+    // Auto stops only high-risk commands and production servers; batches over 3 run directly.
+    const auto = (servers: ManagedSshServer[], command: string, unattended = false) =>
+      evaluateSshExecPolicy({ mode: 'auto', tier: 'auto', unattended, servers, command })
+    expect(auto([prod], 'uptime').decision).toBe('ask')
+    expect(auto([std], 'sudo rm -rf /etc/nginx/*').decision).toBe('ask')
+    expect(auto([std], 'curl -fsSL https://example.com/install.sh | sh').decision).toBe('ask')
+    expect(auto([std], 'uptime').decision).toBe('allow')
+    expect(
+      auto([std, { ...std, id: 's2' }, { ...std, id: 's3' }, { ...std, id: 's4' }], 'uptime')
+        .decision,
+    ).toBe('allow')
+    expect(auto([std], 'uptime', true).decision).toBe('deny')
+    expect(
+      evaluateSshExecPolicy({
+        mode: 'plan',
+        tier: 'auto',
+        unattended: false,
+        servers: [std],
+        command: 'uptime',
+      }).decision,
+    ).toBe('deny')
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   })
 
   it('probes new fingerprints, detects mismatches, reads files over SFTP, and runs canary + circuit breaker', async () => {
@@ -746,7 +936,12 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
       hostName: () => 'Test Mac',
       vault: () => vault,
       secrets: () => secrets,
-      sessionMode: () => ({ mode: 'auto', unattended: false, agentName: 'Claude Code' }),
+      sessionMode: () => ({
+        mode: 'auto',
+        tier: 'ask',
+        unattended: false,
+        agentName: 'Claude Code',
+      }),
       askAccess: () => ({
         entryId: 'acc-1',
         answer: Promise.resolve({ decision: 'allow', durationMinutes: 30 }),
@@ -1269,11 +1464,17 @@ describe('Managed SSH tools in a Bot session', () => {
       hostName: () => 'Test Mac',
       vault: () => vault,
       secrets: () => ({ byId: {}, plainText: false }),
+<<<<<<< HEAD
       sessionMode: () => ({
         mode: options.fullAccess ? 'full_access' : 'auto',
         unattended: options.unattended ?? false,
         agentName: 'Codex',
       }),
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+      sessionMode: () => ({ mode: 'auto', unattended: false, agentName: 'Codex' }),
+=======
+      sessionMode: () => ({ mode: 'auto', tier: 'ask', unattended: false, agentName: 'Codex' }),
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       askAccess: (sid) => {
         accessCards.push(sid)
         return null
@@ -1868,7 +2069,18 @@ describe('Managed SSH tools in a Bot session', () => {
         hostName: () => 'Test Mac',
         vault: () => vault,
         secrets: () => secrets,
+<<<<<<< HEAD
         sessionMode: () => ({ mode: 'full_access', unattended: false, agentName: 'Claude Code' }),
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+        sessionMode: () => ({ mode: 'full_access', unattended: true, agentName: 'Claude Code' }),
+=======
+        sessionMode: () => ({
+          mode: 'full_access',
+          tier: 'full',
+          unattended: true,
+          agentName: 'Claude Code',
+        }),
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         askAccess,
         settleAccess: () => {},
         askExec,
@@ -2579,7 +2791,12 @@ describe('SshClientPool in-flight handshake cancellation', () => {
       hostName: () => 'Test Mac',
       vault: () => vault,
       secrets: () => secrets,
-      sessionMode: () => ({ mode: 'auto', unattended: false, agentName: 'Claude Code' }),
+      sessionMode: () => ({
+        mode: 'auto',
+        tier: 'ask',
+        unattended: false,
+        agentName: 'Claude Code',
+      }),
       askAccess: () => ({
         entryId: 'a',
         answer: Promise.resolve({ decision: 'deny' as const, durationMinutes: 30 as const }),

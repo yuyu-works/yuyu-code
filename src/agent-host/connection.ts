@@ -56,9 +56,10 @@ export interface PermissionRequest {
   autoReview?: ToolAutoReview
   /**
    * Authoritative MCP origin when this permission request is for a concrete MCP tool call
-   * (used for Bot-level persistent MCP tool authorization across harnesses).
+   * (used for Bot-level persistent MCP tool authorization across harnesses). Null when the call
+   * has no single configured server: no lasting grant is offered or applied.
    */
-  mcpTool?: { server: string; tool: string; rawInput?: unknown }
+  mcpTool?: { server: string; tool: string; rawInput?: unknown } | null
   /**
    * The agent does not wait for the answer, so its turn goes on or ends and the card stays until
    * the user answers it or the session closes.
@@ -200,6 +201,12 @@ export interface ConnectionHooks {
   limitsObserved?(limits: PlanLimit[], now: number): void
   /** Observed an administrator-managed quota summary with no numeric buckets (e.g. Workspace Team `/usage`). */
   limitsAdminManaged?(now: number): void
+  /**
+   * Called when a shared agent process is confirmed unresponsive (for example, a liveness probe
+   * timed out while a control-plane RPC stayed wedged) and should be terminated and replaced.
+   * Returns whether that was done; a report nothing acted on is made again.
+   */
+  unresponsive?(reason: string): boolean
   log(level: 'info' | 'warn' | 'error', message: string, data?: Record<string, unknown>): void
 }
 
@@ -730,6 +737,8 @@ export interface SessionOptions {
   botContext?: string
   /** Extra authorized directories outside `cwd` granted to this session. */
   additionalDirectories?: readonly string[]
+  /** Remote session ID carried by a Tier B imported session (for example ZCode `zcodeSid`). */
+  importedRemoteSessionId?: string
   /**
    * Kettu's guide and memory worded for an agent with `systemPromptAppend`, which adds them to the
    * system prompt of a session it starts; the agent keeps them with the session, so only
@@ -1181,4 +1190,9 @@ export interface AgentConnection {
    * used to reconcile a turn whose thread ended with `agent_stopped` before its reply reached Kettu.
    */
   readLatestTurnReplies?(sessionId: string): Promise<LatestTurnReply[] | null>
+  /**
+   * Actively probes whether a shared agent process still answers lightweight local control-plane
+   * requests. Returns `true` when alive (or already closed) and `false` when the probe timed out.
+   */
+  probeLiveness?(timeoutMs?: number): Promise<boolean>
 }

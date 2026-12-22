@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
+import { encodeProviderModelChoice } from '@shared/agent-providers'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { TaskPermissionPolicy } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
@@ -19,6 +20,7 @@ import {
   materializeStepAttachment,
   readMaterializedAttachmentText,
 } from '../attachments'
+import { HostError } from '../errors'
 import { createExec } from '../git/exec'
 import { agentInboxFile, AgentInboxStore } from '../inbox/store'
 import { createWorktreeGit } from '../worktrees/git'
@@ -350,6 +352,8 @@ async function harness(
       return (await options.merge?.(branch)) ?? { merged: true, conflicts: [], error: null }
     },
     contains: async () => false,
+    snapshot: async () => 'before',
+    changedSince: async () => [],
     ...options.git,
   }
   const deps: TaskEngineDeps = {
@@ -620,6 +624,36 @@ describe('the task engine', () => {
     const task = await h.start('reviewed', undefined, { sessionId: 'source-session' })
 
     expect(h.store.get(task.id)?.title).toBe('Reviewed')
+  })
+
+  it("follows a model provider's new id, but not in what runs on another computer (#9003)", async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const { id } = await h.start('parallel')
+    const from = encodeProviderModelChoice('openai', 'gpt-5')
+    const to = encodeProviderModelChoice('openai-moved', 'gpt-5')
+    const pick = { agentId: 'claude-code' as const, model: from, effort: null }
+    // What the store holds is a copy, so a second engine starts from the changed record.
+    const record = structuredClone(h.store.get(id)!)
+    record.first.options.model = from
+    record.origin = { ...pick }
+    record.stepModel = { mode: 'follow', pick: { ...pick } }
+    record.autoPool = [{ agentId: 'claude-code', model: from }]
+    record.pins = { split: { ...pick }, away: { ...pick, host: 'office' } }
+    record.rounds[0]!.by = { ...pick }
+    const updatedAt = record.updatedAt
+
+    const moved = await harness({ workflows: { parallel: PARALLEL }, stored: [record] })
+    await moved.engine.moveProvider('openai', 'openai-moved')
+    await settle()
+    const stored = moved.store.get(id)!
+    expect(stored.first.options.model).toBe(to)
+    expect(stored.origin?.model).toBe(to)
+    expect(stored.stepModel).toEqual({ mode: 'follow', pick: { ...pick, model: to } })
+    expect(stored.autoPool).toEqual([{ agentId: 'claude-code', model: to }])
+    expect(stored.pins.split?.model).toBe(to)
+    expect(stored.pins.away?.model).toBe(from)
+    expect(stored.rounds[0]?.by?.model).toBe(to)
+    expect(stored.updatedAt).toBe(updatedAt)
   })
 
   it('refuses a report that is not complete, and says what is missing', async () => {
@@ -933,6 +967,86 @@ describe('the task engine', () => {
     await h.engine.retry(task.id, 'split', 'Please finish')
     expect(h.engine.get(task.id).rounds[0]!.state).toBe('working')
     expect(h.sent.at(-1)!.text).toContain('Please finish')
+  })
+
+  it('waits with the error of a failed turn, without a reminder or using it up', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const task = await h.start('parallel')
+    const session = h.sessionOf(task.id, 'split')
+    const round = () => h.engine.get(task.id).rounds[0]!
+    const error = 'exceeded retry limit, last status: 429 Too Many Requests'
+    const before = h.sent.length
+    h.engine.turnEnded(session, { byUser: false, error })
+    await h.settle()
+    expect(h.sent).toHaveLength(before)
+    expect(round()).toMatchObject({ state: 'stuck', stuck: { reason: 'no_report', detail: error } })
+
+    // Once it carries on, a turn that does end without a report still gets its one reminder.
+    await h.engine.retry(task.id, 'split', 'Go on')
+    const retried = h.sent.length
+    h.engine.turnEnded(session, { byUser: false })
+    await h.settle()
+    expect(h.sent).toHaveLength(retried + 1)
+    expect(round().state).toBe('working')
+
+    // The same while it owes its picks.
+    await h.engine.report(session, done)
+    expect(round().state).toBe('picking')
+    const picking = h.sent.length
+    h.engine.turnEnded(session, { byUser: false, error })
+    await h.settle()
+    expect(h.sent).toHaveLength(picking)
+    expect(round()).toMatchObject({ state: 'stuck', stuck: { reason: 'no_pick', detail: error } })
+  })
+
+  it('stops a step whose session is closing with that reason (#9258)', async () => {
+    let refusal = new HostError('busy', 'The session is starting', { status: 'starting' })
+    const h = await harness({
+      workflows: { parallel: PARALLEL },
+      send: async () => {
+        throw refusal
+      },
+    })
+    const task = await h.start('parallel')
+    const round = () => h.engine.get(task.id).rounds[0]!
+    // Busy for another reason, it goes on once that has passed.
+    await h.engine.note(task.id, 'A note')
+    await h.settle()
+    expect(round().state).toBe('working')
+
+    refusal = new HostError('busy', 'The session is being closed', { reason: 'closing' })
+    h.engine.turnEnded(h.sessionOf(task.id, 'split'), { byUser: false })
+    await h.settle()
+    expect(round()).toMatchObject({
+      state: 'stuck',
+      stuck: { reason: 'start_failed', detail: 'The session is being closed' },
+    })
+  })
+
+  it('takes a whole structured report from a failed turn, and else waits with its error', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const error = 'stream disconnected'
+    const failed = await h.start('parallel')
+    const before = h.sent.length
+    h.engine.turnEnded(h.sessionOf(failed.id, 'split'), {
+      byUser: false,
+      structuredReport: true,
+      output: 'Still working on it.',
+      error,
+    })
+    await h.settle()
+    expect(h.sent).toHaveLength(before)
+    expect(h.engine.get(failed.id).rounds[0]!.stuck).toEqual({ reason: 'no_report', detail: error })
+
+    const finished = await h.start('parallel')
+    h.engine.turnEnded(h.sessionOf(finished.id, 'split'), {
+      byUser: false,
+      structuredReport: true,
+      output: '```kettu-step-report\n{"outcome":"Done","note":"Split"}\n```',
+      error,
+    })
+    await h.settle()
+    expect(h.engine.get(finished.id).rounds[0]!.outcome).toBe('Done')
   })
 
   it('holds a step a used-up plan limit stopped, without a reminder, until its session goes on', async () => {
@@ -9768,6 +9882,7 @@ steps:
         now?: () => number
         stored?: TaskRecord[]
         inspectReply?: string
+        inspectError?: string
       } = {},
     ) => {
       const h = await harness({
@@ -9842,7 +9957,9 @@ steps:
                     status: 'ready',
                     permissionCount: 0,
                     projectPath: '/remote/repo',
-                    lastTurn: { reason: 'completed', endedAt: 2_000 },
+                    lastTurn: extra.inspectError
+                      ? { reason: 'failed', endedAt: 2_000, error: extra.inspectError }
+                      : { reason: 'completed', endedAt: 2_000 },
                   },
                   lastReply:
                     extra.inspectReply ??
@@ -9858,6 +9975,38 @@ steps:
         },
       })
       return h
+    }
+
+    // 0. A remote turn that failed waits with its error, and no reminder is sent.
+    {
+      const sends: string[] = []
+      const h = await makeHarnessWithRemote(
+        async (call) => {
+          sends.push(call.sessionId)
+          return { ok: true, data: null }
+        },
+        { inspectReply: 'No report block here', inspectError: '429 Too Many Requests' },
+      )
+      const remoteTask = await h.start('remoteFlow')
+      await h.settle()
+      h.engine.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'host-mini',
+        summary: {
+          id: 'remote-s-1',
+          status: 'ready',
+          permissionCount: 0,
+          projectPath: '/remote/repo',
+          lastTurn: { reason: 'failed', endedAt: 2_000, error: '429 Too Many Requests' },
+        } as unknown as SessionSummary,
+      })
+      await h.settle()
+      expect(h.engine.get(remoteTask.id).rounds[0]!.stuck).toEqual({
+        reason: 'no_report',
+        detail: '429 Too Many Requests',
+      })
+      expect(sends).toEqual([])
+      h.engine.close()
     }
 
     // 1. retry() on stuck(no_report) remote round when send_session returns conflict.

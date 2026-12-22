@@ -43,12 +43,16 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { SortableGroup, SortableList } from '@renderer/features/sidebar/sortable-list'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostContext, useHostHas } from '@renderer/lib/host-features'
-import { isWeb } from '@renderer/lib/platform'
+import { isHosted, isWeb } from '@renderer/lib/platform'
 import { useTextFieldLabels } from '@renderer/lib/text-field-labels'
 import { DialogSub } from '@renderer/components/ui/dialog-parts'
 import { toast } from '@renderer/components/ui/toast'
 import { useAccountStore } from '@renderer/stores/account'
+import { shouldShowSyncRelayPushRow, useConfigSyncStore } from '@renderer/stores/config-sync'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { useHostsStore } from '@renderer/stores/hosts'
+import { useWebHostStore } from '@renderer/stores/web-host'
+import { ClientRelayNodesSummary, ClientRelayNodesSummaryFromStore } from './client-relay-nodes'
 import {
   ControlError,
   IconAction,
@@ -59,6 +63,7 @@ import {
   SettingSwitch,
 } from './controls'
 import { relayLatencyTier } from './relay-latency'
+import { RelayOverridesRow, WebhookRelayRow } from './relay-overrides'
 import { RemoteBooleanPill } from './remote-parts'
 import { PRO_RELAY } from '@shared/yuyu/features'
 import { hasRelayRegionChoice, showRelayRegions } from '@shared/remote/relay-ui-model'
@@ -66,6 +71,7 @@ import { RelayNodeDrawer, RelayRegions, RelaySignIn, RetryRelay } from './remote
 import { RemoteCliGuide, type CliGuideCommand } from './remote-cli-guide'
 import { useWebRemoteAdmin } from './remote-web-admin'
 import { BlockLine, GroupNote, Notice, RowGroup, RowLine, RowShell, RowText } from './rows'
+import { SyncRelayPushRow } from './sync-section'
 import { errorGroup, relayHostName } from './relay-text'
 import { useApply } from './use-apply'
 import {
@@ -117,15 +123,113 @@ function useKeptKeyEnd(): string | null {
   return kept !== undefined ? kept : (own?.keyEnd ?? null)
 }
 
+/** Outgoing relay rows ("When this computer connects to other computers") inside the Relay card. */
+function OutgoingRelayRows({ showSubhead }: { showSubhead: boolean }) {
+  const { t } = useTranslation('settings')
+  const { hostId } = useHostScope()
+  const cloudOff = useCloudOffHere()
+  const desktopNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
+  const webNodes = useWebHostStore((s) => s.relayNodes)
+  const setWebRelayPreference = useWebHostStore((s) => s.setRelayPreference)
+  const measureWebRelays = useWebHostStore((s) => s.measureRelays)
+
+  const isLocalDesktop = !isWeb && hostId === null
+  const showDesktopNodes = isLocalDesktop && !cloudOff && (desktopNodes?.official.length ?? 0) > 0
+  const showWebNodes = isWeb && isHosted && webNodes !== null && webNodes.official.length > 0
+  if (!isLocalDesktop && !showWebNodes) return null
+
+  return (
+    <>
+      {showSubhead && (
+        <div className="k-relay-subhead">
+          {t(isWeb ? 'remote.relay.outgoing.headingWeb' : 'remote.relay.outgoing.heading')}
+        </div>
+      )}
+      {showDesktopNodes && (
+        <RowShell id="relay-nodes">
+          <ClientRelayNodesSummaryFromStore />
+        </RowShell>
+      )}
+      {showWebNodes && (
+        <RowShell id="relay-nodes">
+          <ClientRelayNodesSummary
+            nodes={webNodes}
+            onSelect={(next) => {
+              setWebRelayPreference?.(next)
+            }}
+            onMeasure={measureWebRelays ?? undefined}
+          />
+        </RowShell>
+      )}
+      {isLocalDesktop && (
+        <RowShell id="relay-overrides">
+          <RelayOverridesRow />
+        </RowShell>
+      )}
+    </>
+  )
+}
+
+/** Extra rows appended inside the unified Relay card: webhook relay, sync push, and outgoing relay. */
+function RelayCardExtras({ enabled, showSync }: { enabled: boolean; showSync: boolean }) {
+  const { hostId, useSettingsStore } = useHostScope()
+  const ownRelays = useSettingsStore((s) => s.settings.remote.ownRelays)
+  const webhookRelayId = useSettingsStore((s) => s.settings.remote.webhookRelayId)
+  const syncState = useConfigSyncStore((s) => s.state)
+  const isLocalDesktop = !isWeb && hostId === null
+  const showWebhookRelay =
+    enabled && isLocalDesktop && (ownRelays.length >= 2 || webhookRelayId !== null)
+  const showSyncPush =
+    enabled && isLocalDesktop && showSync && shouldShowSyncRelayPushRow(syncState)
+
+  return (
+    <>
+      {showWebhookRelay && (
+        <RowShell id="webhook-relay">
+          <WebhookRelayRow />
+        </RowShell>
+      )}
+      {showSyncPush && (
+        <RowShell id="relay-push">
+          <SyncRelayPushRow />
+        </RowShell>
+      )}
+      <OutgoingRelayRows showSubhead />
+    </>
+  )
+}
+
 /** Settings › Remote access › Relay card: unified multi-relay chain or legacy fallback for older hosts. */
-export function RelayCard() {
+export function RelayCard({
+  enabled = true,
+  showSync = false,
+}: {
+  enabled?: boolean
+  showSync?: boolean
+}) {
   const multiRelay = useHostHas('multiRelay') !== false
-  return multiRelay ? <MultiRelayCard /> : <LegacyRelayCard />
+  if (!enabled) {
+    return (
+      <RowGroup>
+        <OutgoingRelayRows showSubhead />
+      </RowGroup>
+    )
+  }
+  const extras = <RelayCardExtras enabled={enabled} showSync={showSync} />
+  return multiRelay ? <MultiRelayCard extras={extras} /> : <LegacyRelayCard extras={extras} />
 }
 
 /** Unified sortable multi-relay combination & failover card. */
+<<<<<<< HEAD
 function MultiRelayCard() {
   const { t, i18n } = useTranslation(['settings', 'common', 'yuyu'])
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+function MultiRelayCard() {
+  const { t } = useTranslation(['settings', 'common'])
+=======
+function MultiRelayCard({ extras }: { extras?: ReactNode }) {
+  const { t } = useTranslation(['settings', 'common'])
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   const { api, hostId, useSettingsStore, useRemoteStore } = useHostScope()
   const webRemoteAdmin = useWebRemoteAdmin()
   const remoteSwitch = useHostHas('remoteSwitch')
@@ -623,6 +727,7 @@ function MultiRelayCard() {
             <RemoteCliGuide summary={relayFooterSummary} commands={relayFooterCommands} />
           </RowShell>
         )}
+        {extras}
       </RowGroup>
 
       {!readOnly && (
@@ -690,6 +795,8 @@ function MultiRelayCard() {
 
       {!readOnly && (
         <AlertDialog
+          protected
+          surface="confirm"
           open={confirmRemove !== null}
           onOpenChange={(open) => !open && settleRemove(false)}
         >
@@ -828,7 +935,9 @@ function RelayChainRow({
                   : `#${entry.rank}`}
             </span>
           )}
-          <span className="k-name">{title}</span>
+          <span className="k-name" title={title}>
+            {title}
+          </span>
           {entry.kind === 'official' && (
             <Pill className="ks-badge-pro">{t('remote.relay.combo.proBadge')}</Pill>
           )}
@@ -842,9 +951,9 @@ function RelayChainRow({
               )}
             </Pill>
           )}
-          <RelayEntryStatusPill entry={entry} />
         </b>
         <small className="k-relay-chain-row__meta">
+          <RelayEntryStatusPill entry={entry} />
           <RelayEntrySubtitle entry={entry} />
         </small>
       </span>
@@ -1044,7 +1153,7 @@ function RelayEntrySubtitle({ entry }: { entry: RelayChainEntry }) {
   }
   const keyEnd = entry.ownReport?.keyEnd ?? null
   return (
-    <span className="k-relay-own-meta">
+    <>
       {entry.url && (
         <span data-selectable="" className="k-mono">
           {relayHostLabel(entry.url)}
@@ -1052,13 +1161,13 @@ function RelayEntrySubtitle({ entry }: { entry: RelayChainEntry }) {
       )}
       {keyEnd && (
         <>
-          <span aria-hidden>·</span>
+          <span aria-hidden> · </span>
           <span className="k-mono">krk_••••{keyEnd}</span>
         </>
       )}
-      <span aria-hidden>·</span>
+      <span aria-hidden> · </span>
       <span>{t('remote.relay.combo.supportsRd')}</span>
-    </span>
+    </>
   )
 }
 
@@ -1285,8 +1394,10 @@ function MultiOwnRelayForm({
 }
 
 /** What shows under the group: what switching does, what stays, or what Local mode keeps. */
-export function RelayNote() {
-  return <GroupNote>{useRelayNote()}</GroupNote>
+export function RelayNote({ enabled = true }: { enabled?: boolean }) {
+  const text = useRelayNote()
+  if (!enabled) return null
+  return <GroupNote>{text}</GroupNote>
 }
 
 function useRelayNote(): string {
@@ -1332,7 +1443,7 @@ function useRelayNote(): string {
 /**
  * Legacy 2-switch relay card kept for older remote hosts that do not advertise `multiRelay`.
  */
-function LegacyRelayCard() {
+function LegacyRelayCard({ extras }: { extras?: ReactNode }) {
   const { t } = useTranslation(['settings', 'common'])
   const { hostId, useSettingsStore, useRemoteStore } = useHostScope()
   const webRemoteAdmin = useWebRemoteAdmin()
@@ -1553,6 +1664,7 @@ function LegacyRelayCard() {
             <RemoteCliGuide summary={relayFooterSummary} commands={relayFooterCommands} />
           </RowShell>
         )}
+        {extras}
       </RowGroup>
       {!readOnly && (
         <AlertDialog open={confirm !== null} onOpenChange={(open) => !open && settle(false)}>

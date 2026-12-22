@@ -203,6 +203,8 @@ export interface AgentDefinition {
   preferred?: PreferredProtocol
   launch: LaunchKind
   requiresNode?: string
+  /** The platforms and architectures it has a program for; every one when not given. */
+  builds?: Partial<Record<Platform, readonly string[]>>
   /** The oldest uv that resolves a uvx agent's dependencies, as a version. */
   requiresUv?: string
   /** Variables every launch adds. */
@@ -336,6 +338,8 @@ export interface TerminalLogin {
   name: CatalogKey
   description: CatalogKey
   args: readonly string[]
+  /** The methods its ACP mode declares that this one stands in for. */
+  replaces?: readonly string[]
 }
 
 export interface MovedAccounts {
@@ -466,9 +470,14 @@ export function buildCatalog(
     ZCODE,
     KIRO,
     TRAE,
+<<<<<<< HEAD
     supportsDoubao(platform, arch)
       ? { ...DOUBAO, installs: { npm: '@bytedance/doubao-cli', needsInstallScript: true } }
       : DOUBAO,
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+=======
+    DEVECO,
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   ]
   if (fakeAgentPath) catalog.push(fakeAgent(fakeAgentPath))
   return catalog
@@ -1210,7 +1219,16 @@ function chosenDesktopApp(def: AgentDefinition, chosen: string): Unavailable {
 }
 
 /** No version of the harness fits this computer. */
-function noVersion(def: AgentDefinition): Unavailable {
+/** Whether the harness has a program for this computer, so Kettu may offer to install it. */
+export function hasBuild(
+  def: Pick<AgentDefinition, 'builds'>,
+  platform: Platform,
+  arch: string = process.arch,
+): boolean {
+  return !def.builds || (def.builds[platform]?.includes(arch) ?? false)
+}
+
+export function noVersion(def: AgentDefinition): Unavailable {
   return {
     state: 'not-installed',
     detail: t('detect.noVersion', { agent: def.name }),
@@ -1667,6 +1685,7 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
           }
         }
       }
+      if (!hasBuild(def, ctx.platform)) return noVersion(def)
       return {
         state: 'not-installed',
         detail: t('detect.commandMissing', {

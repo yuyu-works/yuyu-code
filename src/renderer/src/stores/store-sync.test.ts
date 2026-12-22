@@ -26,7 +26,7 @@ import type {
   ToolEntry,
   UserContent,
 } from '@shared/thread'
-import type { TaskView } from '@shared/workflow'
+import type { TaskSummary, TaskView } from '@shared/workflow'
 
 const hostMock = vi.fn()
 const hostAtMock = vi.fn()
@@ -38,8 +38,6 @@ const toastMock = vi.fn()
 const attachmentHosts = new Map<string, string>()
 const terminalHosts = new Map<string, string>()
 const sessionHosts = new Map<string, string>()
-const routineHosts = new Map<string, string>()
-const ownRoutines = new Set<string>()
 const taskHosts = new Map<string, string>()
 const ownBots = new Set<string>()
 const remoteBotHosts = new Map<string, Set<string>>()
@@ -108,17 +106,7 @@ vi.mock('@renderer/lib/host', () => ({
   learnArtifactHost: () => {},
   sessionHost: (id: string) => sessionHosts.get(id) ?? null,
   learnSessionHosts: () => {},
-  routineHost: (id: string) => routineHosts.get(id) ?? null,
-  learnRoutineHost: (id: string, hostId: string | null) => {
-    if (hostId === null) {
-      ownRoutines.add(id)
-      routineHosts.delete(id)
-      return true
-    }
-    if (ownRoutines.has(id)) return false
-    routineHosts.set(id, hostId)
-    return true
-  },
+  routineHost: (id: string) => mockHostOfBotKey(id),
   learnAgentInboxHost: () => {},
   botHost: (id: string) => mockBotHost(id),
   botWorkspaceHost: () => null,
@@ -126,6 +114,7 @@ vi.mock('@renderer/lib/host', () => ({
   hintArtifactHost: (id: string, hostId: string | null) => hintArtifactHostMock(id, hostId),
   botKey: (hostId: string | null, rawId: string) => mockBotKey(hostId, rawId),
   botRequestHost: (id: string) => botRequestHosts.get(id) ?? null,
+  relinkBotWork: () => [],
   learnBotRequestHost: (id: string, hostId: string | null) => {
     if (hostId === null) botRequestHosts.delete(id)
     else botRequestHosts.set(id, hostId)
@@ -191,7 +180,8 @@ vi.mock('@renderer/lib/platform', () => ({
   isWeb: false,
   platform: 'darwin',
   hostPlatform: () => 'darwin',
-  hasBand: false,
+  hasCaptionButtons: false,
+  TITLE_ROW: 44,
   formatShortcut: (shortcut: string) => shortcut,
 }))
 
@@ -317,8 +307,6 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     attachmentHosts.clear()
     terminalHosts.clear()
     sessionHosts.clear()
-    routineHosts.clear()
-    ownRoutines.clear()
     taskHosts.clear()
     ownBots.clear()
     remoteBotHosts.clear()
@@ -338,7 +326,10 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
-  afterEach(() => {
+  afterEach(async () => {
+    // An import a test left loading never ends once the next test resets the modules, and the next
+    // import of the same modules then waits for it.
+    await vi.dynamicImportSettled()
     vi.clearAllTimers()
     vi.useRealTimers()
     vi.unstubAllGlobals()
@@ -1683,7 +1674,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(orderNext).toEqual(orderNextFresh)
     })
 
-    it('keeps globally pinned sessions in project and No-project trees alongside Pinned while deduplicating visibleOrder', async () => {
+    it('moves globally pinned sessions out of project and No-project trees into Pinned while keeping project-pinned sessions in their project', async () => {
       const sessionsMod = await import('./sessions')
       const store = sessionsMod.useSessionsStore.getState()
       const projA: Project = {
@@ -1741,13 +1732,12 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         'gp-scratch',
       ])
       expect(sessionsMod.sessionTree(byId, '/proj-a').map((n) => n.summary.id)).toEqual([
-        'gp-proj',
         'plain-proj',
         'pp-proj',
       ])
       expect(
         sessionsMod.projectSessionTree(byId, projA, projects).map((n) => n.summary.id),
-      ).toEqual(['gp-proj', 'gp-extra', 'plain-proj', 'pp-proj'])
+      ).toEqual(['plain-proj', 'pp-proj'])
       expect(
         sessionsMod
           .groupSessionTree(
@@ -1757,16 +1747,15 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             projects,
           )
           .map((n) => n.summary.id),
-      ).toEqual(['gp-proj', 'gp-extra', 'plain-proj', 'pp-proj'])
+      ).toEqual(['plain-proj', 'pp-proj'])
       expect(sessionsMod.sessionTree(byId, null, null).map((n) => n.summary.id)).toEqual([
-        'gp-scratch',
         'plain-scratch',
       ])
       expect(
         sessionsMod
           .groupSessionTree(sessionsMod.projectGroupSummaries(byId, null, null), null, null)
           .map((n) => n.summary.id),
-      ).toEqual(['gp-scratch', 'plain-scratch'])
+      ).toEqual(['plain-scratch'])
 
       // visibleOrder visits globally pinned sessions once at their canonical Pinned position.
       const order = sessionsMod.visibleOrder(
@@ -1788,8 +1777,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         'plain-proj',
       ])
 
-      // Tab stop follows the canonical Pinned row when Pinned is open and falls back to the
-      // collapsed Pinned header (not the project duplicate) when Pinned is collapsed.
+      // Tab stop follows the canonical Pinned row; pins have no heading that could fold them.
       expect(
         sessionsMod.sidebarTabStop(
           {
@@ -1802,18 +1790,6 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           projects,
         ),
       ).toEqual({ kind: 'session', id: 'gp-proj' })
-      expect(
-        sessionsMod.sidebarTabStop(
-          {
-            main: { kind: 'session', sessionId: 'gp-proj' },
-            collapsedProjects: { pinned: true },
-            expandedParents: {},
-            hosts: null,
-          },
-          byId,
-          projects,
-        ),
-      ).toEqual({ kind: 'group', key: 'pinned' })
     })
 
     it('applies activeSessionsFirst and multi-select status filters across Pinned, projects, No project, and multi-host visibleOrder/sidebarTabStop (#3380)', async () => {
@@ -1951,21 +1927,14 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           expandedParents: {},
           hosts: [null, remoteHost],
           away: [],
-          globalPins: true,
+          flat: true,
           activeSessionsFirst: true,
           sessionStatusFilters: ['running', 'unread'],
         },
         byId,
         projects,
       )
-      expect(filteredOrder).toEqual([
-        'a-wait', // surfaced in multi-host NeedsYouGroup
-        'pin-unread',
-        'np-run',
-        'a-run',
-        'a-start',
-        'r-run',
-      ])
+      expect(filteredOrder).toEqual(['pin-unread', 'np-run', 'a-run', 'a-start', 'r-run'])
 
       // When remoteHost is away, its running session does not match live status filters.
       const filteredAwayOrder = sessionsMod.visibleOrder(
@@ -1975,14 +1944,14 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           expandedParents: {},
           hosts: [null, remoteHost],
           away: [remoteHost],
-          globalPins: true,
+          flat: true,
           activeSessionsFirst: true,
           sessionStatusFilters: ['running'],
         },
         byId,
         projects,
       )
-      expect(filteredAwayOrder).toEqual(['a-wait', 'np-run', 'a-run', 'a-start'])
+      expect(filteredAwayOrder).toEqual(['np-run', 'a-run', 'a-start'])
 
       // Tab stop skips filtered-out active session and lands on the first visible group header.
       expect(
@@ -1998,6 +1967,147 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           projects,
         ),
       ).toEqual({ kind: 'group', key: 'no-project' })
+    })
+
+    it('keeps the tab stop on a task or step row that matches the filter through its origin (#8467)', async () => {
+      const { sidebarTabStop, visibleOrder } = await import('./sessions')
+      const project: Project = {
+        path: '/repo/alpha',
+        name: 'alpha',
+        missing: false,
+        lastOpenedAt: 100,
+        pinnedAt: null,
+        archivedAt: null,
+      }
+      const session = (id: string, extra: Partial<SessionSummary> = {}): SessionSummary => ({
+        id,
+        agentId: 'codex',
+        projectPath: project.path,
+        scratch: false,
+        title: id,
+        status: 'ready',
+        attention: 'none',
+        permissionCount: 0,
+        createdAt: 100,
+        updatedAt: 100,
+        parentId: null,
+        origin: 'user',
+        routine: null,
+        description: null,
+        missing: false,
+        branch: null,
+        pr: null,
+        cache: null,
+        model: null,
+        pinnedAt: null,
+        archivedAt: null,
+        acpSessionId: null,
+        ...extra,
+      })
+      const task = (id: string, extra: Partial<TaskSummary> = {}): TaskSummary => ({
+        id,
+        projectPath: project.path,
+        title: id,
+        workflowId: 'wf-1',
+        workflowName: 'Deploy',
+        status: 'done',
+        end: 'done',
+        steps: [
+          {
+            id: 'review',
+            title: 'Review',
+            state: 'done',
+            rounds: 1,
+            startedAt: 100,
+            sessionId: `${id}-step`,
+            agentId: null,
+          } as unknown as TaskSummary['steps'][number],
+        ],
+        at: 1,
+        needsYou: false,
+        error: false,
+        running: false,
+        branch: null,
+        worktreePath: null,
+        agents: ['codex'],
+        pinnedAt: null,
+        archivedAt: null,
+        unread: false,
+        createdAt: 200,
+        updatedAt: 200,
+        from: { sessionId: 'origin' },
+        ...extra,
+      })
+
+      for (const pins of [{}, { pinnedAt: 10, pinScope: 'global' as const }]) {
+        const pinnedAt = 'pinnedAt' in pins ? 10 : null
+        const byId = { origin: session('origin', { status: 'running', phase: 'working', ...pins }) }
+        const tasks = {
+          newer: task('newer', { pinnedAt }),
+          // Started from the same session earlier, so it did not take the session's row.
+          older: task('older', { pinnedAt, createdAt: 150 }),
+        }
+        const view = (id: string, filter: 'running' | 'unread') => ({
+          main: id.endsWith('-step')
+            ? { kind: 'session' as const, sessionId: id }
+            : { kind: 'task' as const, taskId: id },
+          collapsedProjects: {},
+          expandedParents: { newer: true, older: true },
+          hosts: null,
+          sessionStatusFilters: [filter],
+        })
+        const stop = (id: string, filter: 'running' | 'unread' = 'running') =>
+          sidebarTabStop(view(id, filter), byId, [project], tasks)
+
+        expect(visibleOrder(view('newer', 'running'), byId, [project], tasks)).toEqual([
+          'newer',
+          'origin',
+          'newer-step',
+        ])
+        expect(stop('newer')).toEqual({ kind: 'session', id: 'newer' })
+        expect(stop('newer-step')).toEqual({ kind: 'session', id: 'newer-step' })
+        expect(stop('older')).not.toEqual({ kind: 'session', id: 'older' })
+        expect(stop('older-step')).not.toEqual({ kind: 'session', id: 'older-step' })
+        expect(stop('newer', 'unread')).toBeNull()
+      }
+    })
+
+    it('keeps scratch and foreign sessions out of a single-folder project group (#8473)', async () => {
+      const sessionsMod = await import('./sessions')
+      const project = (path: string, folders?: string[]): Project => ({
+        path,
+        name: path,
+        ...(folders ? { folders } : {}),
+        missing: false,
+        lastOpenedAt: 1,
+        pinnedAt: null,
+        archivedAt: null,
+      })
+      const solo = project('/solo')
+      const clean = project('/clean')
+      const outer = project('/outer', ['/outer', '/shared'])
+      // Not registered itself: its folder belongs to `outer`.
+      const shared = project('/shared')
+      const projects = [solo, clean, outer]
+      const summaries = [
+        makeSummary('solo-1', { projectPath: '/solo' }),
+        makeSummary('solo-scratch', { projectPath: '/solo', scratch: true }),
+        makeSummary('clean-1', { projectPath: '/clean' }),
+        makeSummary('shared-1', { projectPath: '/shared' }),
+      ]
+      const byId = Object.fromEntries(summaries.map((s) => [s.id, s]))
+      const ids = (of: Project, all?: Project[]) =>
+        sessionsMod.projectGroupSummaries(byId, of, null, all).map((s) => s.id)
+
+      expect(ids(solo, projects)).toEqual(['solo-1'])
+      expect(ids(solo)).toEqual(['solo-1'])
+      expect(ids(shared, projects)).toEqual([])
+      expect(ids(shared)).toEqual(['shared-1'])
+      expect(ids(outer, projects)).toEqual(['shared-1'])
+      // Without either, the indexed list itself comes back, so selectors see one reference.
+      expect(sessionsMod.projectGroupSummaries(byId, clean, null, projects)).toBe(
+        sessionsMod.projectSummaries(byId, '/clean'),
+      )
     })
 
     it('enforces primary-path precedence across sidebar grouping, tasks, activity sort, Activity view, and multi-host isolation (#8361)', async () => {
@@ -3787,6 +3897,71 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       await expect(preparedMod.settleOptions(null, 'pi')).resolves.toBeUndefined()
     })
 
+    it("keeps Kimi Code's own models usable while the prepared session runs on a provider (#8499)", async () => {
+      const optionsMod = await import('./agent-options')
+      const preparedMod = await import('@renderer/features/session/new-session/prepared')
+      const startOptionsMod = await import('@renderer/features/session/new-session/start-options')
+
+      const models = (...values: string[]): ConfigOption => ({
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: values[0]!,
+        choices: values.map((value) => ({ value, name: value })),
+      })
+      const own = models('kimi-code/k3.1-pro', 'kimi-code/k3')
+      const entry = {
+        agentId: 'kimi' as const,
+        config: [own],
+        levels: {},
+        remembered: {},
+        observedAt: 1,
+      }
+      const live = [models('kettu-model')]
+      expect(startOptionsMod.withOwnModels(live, entry)).toEqual([own])
+      expect(startOptionsMod.withOwnModels(live, undefined)).toEqual(live)
+
+      optionsMod.useAgentOptionsStore.setState({
+        loaded: true,
+        byId: { kimi: entry },
+        picks: {},
+        prepared: null,
+      })
+      hostMock.mockClear()
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'sessions.prepare') {
+          return Promise.resolve({
+            ...makePreparedSummary('prep-kimi', 'kimi', live),
+            provider: { providerId: 'gateway', model: 'gpt-6.3-astra' },
+          })
+        }
+        if (method === 'sessions.setConfigOption') return Promise.reject(new Error('not a choice'))
+        return Promise.resolve(undefined)
+      })
+      await preparedMod.prepare({
+        hostId: null,
+        agentId: 'kimi',
+        projectPath: '/project',
+        parentId: null,
+      })
+
+      // The provider's process would refuse the model, which must not hold back the send.
+      preparedMod.setOption(null, 'kimi', 'model', 'kimi-code/k3')
+      await expect(preparedMod.settleOptions(null, 'kimi')).resolves.toBeUndefined()
+      const picks = optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'kimi')
+      expect(
+        startOptionsMod.startValues(entry, picks, { startMode: true, prepared: live }),
+      ).toEqual({ model: 'kimi-code/k3' })
+
+      // Back on the provider, the model no longer stands.
+      preparedMod.dropPick(null, 'kimi', 'model')
+      expect(
+        optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'kimi')?.model,
+      ).toBeUndefined()
+      preparedMod.sessionStarted(null, 'kimi', 'final-session')
+    })
+
     it('keeps unpicked Codex speed defaults out of startValues and picks while preserving explicit picks (#7270)', async () => {
       const optionsMod = await import('./agent-options')
       const preparedMod = await import('@renderer/features/session/new-session/prepared')
@@ -4526,6 +4701,51 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(state?.changedOnDisk).toBe(false)
       expect(state?.diskKind).toBeNull()
       expect(state?.saveError).toBeNull()
+    })
+  })
+
+  describe('files store save-as copy failure (#8719)', () => {
+    it.each([
+      ['a version conflict', Object.assign(new Error('changed on disk'), { code: 'conflict' })],
+      ['an unknown write result', new Error('connection lost')],
+    ])('never deletes the copy after %s', async (_name, failure) => {
+      const filesMod = await import('./files')
+
+      const project = '/project'
+      const path = 'a.txt'
+      const calls: string[] = []
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'files.read') return Promise.resolve(makeTextContent(path, 'A', 'v0'))
+        calls.push(method)
+        if (method === 'files.write') return Promise.reject(failure)
+        return Promise.resolve(undefined)
+      })
+
+      filesMod.notePanel('s1', project)
+      filesMod.showOpenFile(project, { kind: 'file', id: path, preview: false })
+      await flushMicrotasks()
+      filesMod.putBuffer(project, {
+        path,
+        version: 'v0',
+        base: EditorState.create({ doc: 'A' }).doc,
+        state: EditorState.create({ doc: 'local edit' }),
+        scroll: null,
+        jumped: 0,
+      })
+      filesMod.setDirty(project, path, true)
+
+      expect(await filesMod.saveEditsAsCopy(project, path)).toBeNull()
+      await flushMicrotasks()
+
+      expect(calls).toContain('files.write')
+      expect(calls).not.toContain('files.delete')
+      expect(filesMod.useFilesStore.getState().open[project]?.[0]).toMatchObject({
+        path,
+        dirty: true,
+        saving: false,
+        saveError: failure.message,
+      })
+      expect(filesMod.getBuffer(project, path)?.state.sliceDoc()).toBe('local edit')
     })
   })
 
@@ -5514,6 +5734,58 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(filesMod.useFilesStore.getState().pending).toBeNull()
     })
 
+    it.each(['saved', 'failed'])(
+      'keeps an unsaved file reopened at a path whose original moved away while its save %s (#8720)',
+      async (outcome) => {
+        const filesMod = await import('./files')
+        const viewMod = await import('./view')
+
+        const project = '/project'
+        const panel = 's1'
+        const write = deferred<{ version: string; size: number }>()
+        hostMock.mockImplementation((method: string, params?: { path?: string }) => {
+          if (method === 'files.read') {
+            return Promise.resolve(makeTextContent(params?.path ?? 'x', 'v0', 'v0'))
+          }
+          if (method === 'files.write') return write.promise
+          return Promise.resolve(undefined)
+        })
+
+        const openDirty = async (path: string, doc: string) => {
+          viewMod.openFileTab(panel, { kind: 'file', id: path })
+          filesMod.showOpenFile(project, { kind: 'file', id: path, preview: false })
+          await flushMicrotasks()
+          filesMod.putBuffer(project, {
+            path,
+            version: 'v0',
+            base: EditorState.create({ doc: 'v0' }).doc,
+            state: EditorState.create({ doc }),
+            scroll: null,
+            jumped: 0,
+          })
+          filesMod.setDirty(project, path, true)
+        }
+
+        filesMod.notePanel(panel, project)
+        await openDirty('a.ts', 'original edit')
+        const batch = filesMod.closeFileTabsBatch(panel, project, ['a.ts'])
+        filesMod.followMoves(project, [{ from: 'a.ts', to: 'b.ts' }])
+        await openDirty('a.ts', 'new edit')
+
+        if (outcome === 'saved') write.resolve({ version: 'v1', size: 13 })
+        else write.reject(new Error('disk full'))
+
+        expect(await batch).toEqual({ closed: [], blocked: [], focused: null, prompted: null })
+        expect(viewMod.useViewStore.getState().sideDocs[panel]?.map((t) => t.id)).toEqual([
+          'b.ts',
+          'a.ts',
+        ])
+        expect(filesMod.getBuffer(project, 'a.ts')?.state.sliceDoc()).toBe('new edit')
+        expect(filesMod.getBuffer(project, 'b.ts')?.state.sliceDoc()).toBe('original edit')
+        expect(filesMod.useFilesStore.getState().pending).toBeNull()
+      },
+    )
+
     it('appends to pendingQueue without clobbering an already-open confirmation dialog', async () => {
       const filesMod = await import('./files')
       const viewMod = await import('./view')
@@ -5657,6 +5929,66 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(liveReplay).toHaveBeenCalledTimes(1)
       expect(liveReplay).toHaveBeenCalledWith('replay:t-live')
     })
+
+    it.each(['remote-host-1', null])(
+      'keeps a terminal started while the list was on its way running (#8722, host %s)',
+      async (hostId) => {
+        const termsMod = await import('./terminals')
+        const makeInfo = (id: string, busy: boolean) => ({
+          id,
+          projectPath: '/proj',
+          sessionId: 's1',
+          shell: '/bin/zsh',
+          title: 'zsh',
+          name: null,
+          namedBy: null,
+          createdAt: 1,
+          busy,
+          exitCode: null,
+          owner: null,
+          agentAllowed: false,
+          control: { kind: 'idle' as const },
+          waiting: null,
+          localUrl: null,
+        })
+        if (hostId) for (const id of ['t-kept', 't-ended', 't-new']) terminalHosts.set(id, hostId)
+        for (const id of ['t-kept', 't-ended']) {
+          termsMod.takeTerminalEvent({ type: 'terminal.info', info: makeInfo(id, true) })
+        }
+
+        const list = deferred<unknown[]>()
+        if (hostId) {
+          terminalsAtMock.mockReturnValue(list.promise)
+          void termsMod.reattachTerminals(hostId)
+        } else {
+          terminalsMock.mockReturnValue(list.promise)
+          let connected: (state: 'connected') => void = () => {}
+          Object.assign(window.kettu, {
+            terminals: {
+              onEvent: () => {},
+              onConnection: (listener: typeof connected) => {
+                connected = listener
+              },
+            },
+          })
+          termsMod.initTerminals()
+          connected('connected')
+        }
+        const agentControl = { kind: 'agent' as const, acting: true }
+        termsMod.takeTerminalEvent({
+          type: 'terminal.info',
+          info: { ...makeInfo('t-new', true), control: agentControl },
+        })
+        list.resolve([makeInfo('t-kept', true)])
+        await flushMicrotasks()
+
+        const { byId, controls } = termsMod.useTerminalsStore.getState()
+        expect(byId['t-kept']).toMatchObject({ stale: false, busy: true })
+        expect(byId['t-ended']).toMatchObject({ stale: true, busy: false })
+        expect(byId['t-new']).toMatchObject({ stale: false, busy: true })
+        expect(controls['t-new']).toEqual(agentControl)
+      },
+    )
 
     it('clears instance.visible on disposeInstance and aborts in-flight loadWebgl without leaking WebGL2 contexts', async () => {
       let webglConstructed = 0
@@ -7564,6 +7896,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       return { base, routinesMod, updateCalls, mountPage }
     }
 
+    // Slow, not racing: as the first test here to load the settings pages it transforms them all,
+    // which takes seconds, and many times longer on a runner busy with the rest of the suite.
     it('saveName clears draft on success, preserves draft on failure across remount and allows retry, and cancels cleanly on Escape', async () => {
       const { base, routinesMod, updateCalls, mountPage } = await setupBotRoutineTest()
       const view = mountPage()
@@ -7659,7 +7993,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       } finally {
         remounted.unmount()
       }
-    })
+    }, 60_000)
 
     it('savePrompt deduplicates blur + button click, preserves draft and Save button on failure, and clears on retry success', async () => {
       const { base, routinesMod, updateCalls, mountPage } = await setupBotRoutineTest()
@@ -9172,6 +9506,85 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(calls).toBe(1)
       expect(sessionsMod.useSessionsStore.getState().byId['remote-1']).toEqual(remoteSummary)
     })
+
+    it('keeps mentions of archived sessions on any host when sending and drops only deleted ones (#8833)', async () => {
+      const actionsMod = await import('../app/actions')
+      const hostsMod = await import('./hosts')
+      const sessionsMod = await import('./sessions')
+      const mentionsMod = await import('../features/session/composer/session-mentions')
+      const { serializeSessionMentionsPrompt } = await import('@shared/bot-session-mentions')
+
+      hostsMod.useHostsStore.setState({
+        status: {
+          self: { id: 'self', name: 'Local', platform: 'darwin', version: '0.1.0' },
+          hosts: [
+            {
+              id: 'host-lazy',
+              name: 'Lazy Box',
+              platform: 'linux',
+              connection: { state: 'online', relay: 'self', features: ['archived-sessions-lazy'] },
+            },
+          ],
+        } as never,
+      })
+      const archived: Record<string, SessionSummary> = {
+        'arch-local': makeHydratedSummary('arch-local'),
+        'arch-remote': makeHydratedSummary('arch-remote', {
+          projectPath: 'kettu-host:host-lazy:/proj',
+        }),
+      }
+      const homes: Record<string, string | null> = {
+        'arch-local': null,
+        'arch-remote': 'host-lazy',
+      }
+      hostAtMock.mockImplementation(
+        (hostId: string | null, method: string, params?: { sessionId: string }) => {
+          if (method !== 'sessions.summary') return Promise.resolve(undefined)
+          const id = params!.sessionId
+          return Promise.resolve({ summary: homes[id] === hostId ? archived[id] : null })
+        },
+      )
+      sessionsMod.useSessionsStore
+        .getState()
+        .setAll([makeHydratedSummary('active-1', { archivedAt: null })])
+      await flushMicrotasks()
+
+      const ref = (id: string, sessionId: string, clientHostId: string | null) => ({
+        kind: 'session' as const,
+        id,
+        sessionId,
+        hostId: clientHostId,
+        clientHostId,
+        projectPath: '/proj',
+        projectName: 'proj',
+        title: `Title ${sessionId}`,
+      })
+      const local = ref('s1', 'arch-local', null)
+      const remote = ref('s2', 'arch-remote', 'host-lazy')
+      const gone = ref('s3', 'gone-mention', null)
+      const refs = [local, remote, gone]
+      const deleted = () => [...mentionsMod.deletedSessionMentionIds(refs)]
+
+      // An unloaded session is not a deleted one before its host has answered.
+      expect(deleted()).toEqual([])
+      await Promise.all(refs.map((item) => mentionsMod.resolveSessionMention(item)))
+      expect(deleted()).toEqual(['gone-mention'])
+      const sent = serializeSessionMentionsPrompt(
+        'Compare [[session:s1]] [[session:s2]] [[session:s3]]',
+        refs,
+        { omitSessionIds: mentionsMod.deletedSessionMentionIds(refs) },
+      )
+      expect(sent).toContain('arch-local')
+      expect(sent).toContain('arch-remote')
+      expect(sent).not.toContain('gone-mention')
+
+      // Leaving the loaded list keeps the mention; the host removing the session does not.
+      sessionsMod.useSessionsStore.getState().evictArchivedSubtree('arch-local')
+      expect(sessionsMod.useSessionsStore.getState().byId['arch-local']).toBeUndefined()
+      expect(deleted()).toEqual(['gone-mention'])
+      actionsMod.sessionRemoved('arch-local')
+      expect(deleted()).toEqual(['arch-local', 'gone-mention'])
+    })
   })
 
   describe('changes that come while a session list is being read (#657)', () => {
@@ -9565,6 +9978,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         permissionCount: 0,
         running: false,
         own: { permissionCount: 0, running: false },
+        latestAt: 0,
       }
       expect(activityMod.classifyActivityNode(archivedNode)).toBeNull()
 
@@ -9581,6 +9995,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         permissionCount: 0,
         running: false,
         own: { permissionCount: 0, running: false },
+        latestAt: 0,
       }
       expect(activityMod.classifyActivityNode(botWorkWaitingNode)).toMatchObject({
         bucket: 'background',
@@ -10938,7 +11353,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         ...s,
         chatShown: { ...s.chatShown, [botId]: 'main' },
       }))
-      viewMod.useViewStore.setState({ botManage: { botId, page: 'brain' } })
+      viewMod.useViewStore.setState({ botManage: { botId, page: 'role' } })
       termsMod.takeTerminalEvent({
         type: 'terminal.info',
         info: makeTerminalInfo('t-bot-main-settings', mainChatSessionId),
@@ -11489,6 +11904,146 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
     })
 
+    it('checks media again only after a tool that may have written it (#9367)', async () => {
+      const filesMod = await import('./files')
+      const grantsMod = await import('@renderer/features/session/media/grants')
+      const namedMod = await import('@renderer/features/session/media/named')
+      const sessionsMod = await import('./sessions')
+      const threadsMod = await import('./threads')
+
+      const id = 'S-media'
+      const opened: string[] = []
+      const onDisk = new Set<string>()
+      hostMock.mockImplementation(async (method: string, params: { path: string }) => {
+        if (method === 'sessions.open' || method === 'sessions.snapshot') {
+          return {
+            session: { id, projectPath: '/project', status: 'running', title: 'T' },
+            entries: [],
+            seq: 1,
+            older: null,
+            plan: null,
+          }
+        }
+        if (method !== 'media.open') return undefined
+        opened.push(params.path)
+        return onDisk.has(params.path)
+          ? {
+              kind: 'granted',
+              grant: {
+                url: `kettu-media://tok/${params.path}?v=1`,
+                kind: 'image',
+                mimeType: 'image/png',
+                size: 1,
+                version: '1',
+              },
+            }
+          : { kind: 'not_found' }
+      })
+      const takeOpened = async () => {
+        await vi.advanceTimersByTimeAsync(400)
+        return opened.splice(0).sort()
+      }
+
+      const running = { ...makeSummary(id), status: 'running' as const }
+      sessionsMod.useSessionsStore.setState({ byId: { [id]: running } })
+      threadsMod.keepWatched([id])
+      await threadsMod.focusSession(id)
+
+      let seq = 1
+      const send = (...patches: import('@shared/thread').Patch[]) =>
+        threadsMod.receiveBatch({ sessionId: id, seq: ++seq, patches })
+      const say = (markdown: string) =>
+        send({
+          op: 'entry.add',
+          entry: { kind: 'agent', id: `a-${seq}`, markdown, attachments: [], streaming: false },
+        })
+      const run = (toolKind: ToolEntry['toolKind'], title: string, path?: string) => {
+        const toolId = `t-${seq}`
+        send({
+          op: 'entry.add',
+          entry: {
+            kind: 'tool',
+            id: toolId,
+            title,
+            toolKind,
+            status: 'in_progress',
+            content: [],
+            locations: path ? [{ path }] : [],
+            permission: null,
+            permissionResult: null,
+          },
+        })
+        send({ op: 'entry.update', id: toolId, changes: { status: 'completed' } })
+      }
+      const setStatus = (status: 'running' | 'ready') =>
+        send({ op: 'session.update', changes: { status } })
+
+      const shown = new Map<string, string>()
+      const names = ['dark.png', 'light.mp4', 'late.png']
+      const unsubs = names.map((name) =>
+        grantsMod.subscribeMedia('/project', name, id, (result) => shown.set(name, result.kind)),
+      )
+      try {
+        say('See `dark.png`, `light.mp4` and `late.png`')
+        for (const name of names) void grantsMod.openMedia('/project', name, id)
+        expect(await takeOpened()).toEqual([...names].sort())
+
+        // Replies, read-only tools and the end of such a turn ask for nothing.
+        const perRound: number[] = []
+        for (let round = 0; round < 4; round++) {
+          say('Only text')
+          run('read', 'Read notes.md', '/project/notes.md')
+          run('search', 'grep png')
+          run('execute', 'git log --oneline | head -5 2>/dev/null')
+          run('edit', 'Edit main.ts', '/project/main.ts')
+          perRound.push((await takeOpened()).length)
+        }
+        expect(perRound).toEqual([0, 0, 0, 0])
+        setStatus('ready')
+        filesMod.sessionTurnEnded(id, ['/project'], true)
+        expect(await takeOpened()).toEqual([])
+
+        // An edit checks its own file alone.
+        setStatus('running')
+        onDisk.add('dark.png')
+        run('edit', 'Write dark.png', '/project/dark.png')
+        expect(await takeOpened()).toEqual(['dark.png'])
+        expect(shown.get('dark.png')).toBe('granted')
+
+        // Commands that may write anything check what they name, and the rest once, at the end.
+        run('execute', 'python make.py light.mp4')
+        expect(await takeOpened()).toEqual(['light.mp4'])
+        onDisk.add('late.png')
+        for (let i = 0; i < 5; i++) run('execute', 'python make.py')
+        filesMod.filesChanged('/project')
+        expect(await takeOpened()).toEqual([])
+
+        // A reply that names the file again sees it at once, in every block that names it.
+        const again = await grantsMod.openMedia('/project', 'late.png', id)
+        expect(again.kind).toBe('granted')
+        expect(shown.get('late.png')).toBe('granted')
+        expect(await takeOpened()).toEqual(['late.png'])
+
+        setStatus('ready')
+        filesMod.sessionTurnEnded(id, ['/project'], true)
+        expect(await takeOpened()).toEqual(['dark.png', 'light.mp4'])
+        filesMod.sessionTurnEnded(id, ['/project'], true)
+        expect(await takeOpened()).toEqual([])
+
+        // An extension alone names no file.
+        expect(['.png', '.mp4', '.mp3', '/tmp/.png'].map(namedMod.mediaReference)).toEqual([
+          null,
+          null,
+          null,
+          null,
+        ])
+        expect(namedMod.mediaReference('shots/a.png')).toBe('shots/a.png')
+      } finally {
+        for (const unsub of unsubs) unsub()
+        grantsMod.clearMediaGrantCache()
+      }
+    })
+
     it('guards in-flight confirmArchive calls against duplicate RPCs, overlapping batches, and stacked dialogs', async () => {
       const terminalsRunning = vi.fn().mockResolvedValue(false)
       vi.stubGlobal('window', {
@@ -11640,6 +12195,100 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         subQuestion!.answer({ subSessions: true })
         archiveMod.useArchiveQuestion.setState({ question: null })
         expect(await busyParentFlow).toEqual({ subSessions: true })
+        expect(archiveMod.useArchiveQuestion.getState().checkingIds.size).toBe(0)
+      } finally {
+        archiveMod.resetArchiveConfirmState()
+      }
+    })
+
+    it('guards the whole archived tree and checks sessions that join it before confirming', async () => {
+      vi.stubGlobal('window', {
+        kettu: {
+          client: 'desktop',
+          app: { setUnsaved: setUnsavedMock },
+          terminals: { running: vi.fn().mockResolvedValue(false) },
+        },
+      })
+
+      const { useSessionsStore } = await import('./sessions')
+      const archiveMod = await import('@renderer/features/sidebar/archive-confirm-model')
+      const question = () => archiveMod.useArchiveQuestion.getState().question
+      const answer = (value: { subSessions: boolean }) => {
+        question()!.answer(value)
+        archiveMod.useArchiveQuestion.setState({ question: null })
+      }
+      const join = (id: string, parentId: string, overrides: Partial<SessionSummary> = {}) =>
+        useSessionsStore.setState((s) => ({
+          byId: { ...s.byId, [id]: { ...makeSummary(id, parentId), ...overrides } },
+        }))
+      const running = (sessionId: string): import('@shared/agent-host').RunningWork => ({
+        sessionId,
+        agentId: 'claude-code',
+        title: `Session ${sessionId}`,
+        turn: true,
+        waiting: 0,
+        commands: [],
+        tasks: [],
+        subagents: [],
+        scheduled: 0,
+        unnamed: false,
+      })
+      type Work = { sessions: import('@shared/agent-host').RunningWork[] }
+      let checks: ReturnType<typeof deferred<Work>>[] = []
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method !== 'sessions.runningWork') return Promise.resolve(undefined)
+        const check = deferred<Work>()
+        checks.push(check)
+        return check.promise
+      })
+      const reset = () => {
+        checks = []
+        useSessionsStore.setState({ byId: { 's-p': makeSummary('s-p') } })
+      }
+
+      try {
+        // A grandchild goes with the tree, so it cannot start a check of its own.
+        reset()
+        join('s-c', 's-p')
+        join('s-g', 's-c')
+        const tree = archiveMod.confirmArchive(['s-p'], true)
+        expect(archiveMod.isArchiveChecking(['s-g'])).toBe(true)
+        expect(await archiveMod.confirmArchive(['s-g'])).toBeNull()
+        expect(checks).toHaveLength(1)
+        checks[0]!.resolve({ sessions: [] })
+        expect(await tree).toEqual({ subSessions: true })
+        expect(archiveMod.useArchiveQuestion.getState().checkingIds.size).toBe(0)
+
+        // Archiving the parent alone leaves its sub-sessions free.
+        const alone = archiveMod.confirmArchive(['s-p'], false)
+        expect(archiveMod.isArchiveChecking(['s-c', 's-g'])).toBe(false)
+        checks[1]!.resolve({ sessions: [] })
+        expect(await alone).toEqual({ subSessions: false })
+
+        // A sub-session that joins during the check is checked too, and its work asks.
+        reset()
+        const grown = archiveMod.confirmArchive(['s-p'])
+        join('s-new', 's-p')
+        checks[0]!.resolve({ sessions: [] })
+        await vi.advanceTimersByTimeAsync(0)
+        expect(checks).toHaveLength(2)
+        expect(archiveMod.isArchiveChecking(['s-new'])).toBe(true)
+        checks[1]!.resolve({ sessions: [running('s-new')] })
+        await vi.advanceTimersByTimeAsync(0)
+        expect(question()?.kind).toBe('subSessions')
+
+        // One that joins while the question is open is checked after the answer; a subagent is not.
+        join('s-late', 's-p')
+        answer({ subSessions: true })
+        await vi.advanceTimersByTimeAsync(0)
+        expect(checks).toHaveLength(3)
+        checks[2]!.resolve({ sessions: [running('s-late')] })
+        await vi.advanceTimersByTimeAsync(0)
+        expect(question()?.kind).toBe('subSessions')
+        join('s-agent', 's-p', { origin: 'subagent' })
+        answer({ subSessions: true })
+        expect(await grown).toEqual({ subSessions: true })
+        expect(checks).toHaveLength(3)
         expect(archiveMod.useArchiveQuestion.getState().checkingIds.size).toBe(0)
       } finally {
         archiveMod.resetArchiveConfirmState()
@@ -15138,6 +15787,289 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
+  describe('queue stack scroll and error ownership (#8745, #8746)', () => {
+    it('pulls the scroll target back when the queue shrinks during an animation', async () => {
+      const { tightenQueueScroll } = await import('@renderer/features/session/queue-stack-state')
+
+      const moving = { target: 3, current: 1.4, raf: 7 }
+      expect(tightenQueueScroll(moving, 1)).toBe(false)
+      expect(moving).toEqual({ target: 1, current: 1.4, raf: 7 })
+
+      const resting = { target: 3, current: 3, raf: 0 }
+      expect(tightenQueueScroll(resting, 1)).toBe(true)
+      expect(resting).toEqual({ target: 1, current: 1, raf: 0 })
+
+      const inRange = { target: 1, current: 1, raf: 0 }
+      expect(tightenQueueScroll(inRange, 2)).toBe(false)
+      expect(inRange.target).toBe(1)
+    })
+
+    it('ignores a queue error that settles after another session is shown', async () => {
+      const { reportQueueError } = await import('@renderer/features/session/queue-stack-state')
+
+      const shown = { sessionId: 'b', shape: '1:q1', message: 'error of b' }
+      expect(reportQueueError(shown, 'a', '1:q1', 'late error of a')).toBe(shown)
+      expect(reportQueueError(shown, 'a', '1:q1', null)).toBe(shown)
+      expect(reportQueueError(shown, 'b', '1:q1', null)).toEqual({
+        sessionId: 'b',
+        shape: '1:q1',
+        message: null,
+      })
+    })
+  })
+
+  describe('queue actions on a message that left the queue (#9314)', () => {
+    const queued = (id: string) => ({
+      id,
+      content: [{ type: 'text' as const, text: `text of ${id}` }],
+      at: 1,
+    })
+    const snapshotWith = (sessionId: string, seq: number, ids: string[]): SessionSnapshot => {
+      const snapshot = makeSnapshot(sessionId, seq)
+      return { ...snapshot, session: { ...snapshot.session, queue: ids.map(queued) } }
+    }
+    const portError = (code: string, data?: unknown) =>
+      Object.assign(new Error('worded by the host'), { code, data })
+
+    /** Opens a session holding `before`; the action then fails and the host's queue is `after`. */
+    async function failing(
+      sessionId: string,
+      error: Error,
+      before: string[],
+      after: string[] | null,
+    ) {
+      const threads = await import('./threads')
+      const { settleQueuedRequest } = await import('@renderer/features/session/queue-request')
+      hostMock.mockImplementation((method: string) =>
+        Promise.resolve(
+          method === 'sessions.open' ? snapshotWith(sessionId, 1, before) : undefined,
+        ),
+      )
+      await threads.focusSession(sessionId)
+      hostMock.mockImplementation((method: string) => {
+        if (method === 'sessions.unqueue') return Promise.reject(error)
+        if (method !== 'sessions.snapshot') return Promise.resolve(undefined)
+        return after === null
+          ? Promise.reject(portError('not_found'))
+          : Promise.resolve(snapshotWith(sessionId, 2, after))
+      })
+      return {
+        settle: () => settleQueuedRequest(sessionId, before[0]!, Promise.reject(error)),
+        replica: () => threads.useThreadsStore.getState().replicas[sessionId],
+        ids: () =>
+          threads.useThreadsStore
+            .getState()
+            .replicas[sessionId]?.state?.session.queue.map((item) => item.id),
+      }
+    }
+
+    it('refreshes the queue without an error when the host says it left', async () => {
+      const gone = portError('not_found', { reason: 'not_queued' })
+      const h = await failing('gone', gone, ['q1', 'q2'], ['q2'])
+      await expect(h.settle()).resolves.toBe(false)
+      expect(h.ids()).toEqual(['q2'])
+
+      // Being sent, it is still listed until the agent takes it.
+      const sending = await failing('sending', gone, ['q1'], ['q1'])
+      await expect(sending.settle()).resolves.toBe(false)
+    })
+
+    it('tells a sent message from other failures on a host that gives no reason', async () => {
+      const bare = portError('not_found')
+      const gone = await failing('old-gone', bare, ['q1', 'q2'], ['q2'])
+      await expect(gone.settle()).resolves.toBe(false)
+
+      const listed = await failing('old-listed', bare, ['q1'], ['q1'])
+      await expect(listed.settle()).rejects.toBe(bare)
+    })
+
+    it('keeps a missing session and other failures as errors', async () => {
+      const bare = portError('not_found')
+      const missing = await failing('missing', bare, ['q1'], null)
+      await expect(missing.settle()).rejects.toBe(bare)
+      expect(missing.replica()?.status).toBe('ready')
+
+      // The host moved the message to the front before it failed: shown over the queue as it is.
+      const failed = portError('agent_error')
+      const moved = await failing('moved', failed, ['q1', 'q2'], ['q2', 'q1'])
+      await expect(moved.settle()).rejects.toBe(failed)
+      expect(moved.ids()).toEqual(['q2', 'q1'])
+    })
+
+    it('leaves the draft alone when the edited message was sent', async () => {
+      const { editQueuedMessage } = await import('@renderer/app/actions')
+      const { readDraft, writeDraft } = await import('@renderer/features/session/composer/drafts')
+      const gone = portError('not_found', { reason: 'not_queued' })
+      await failing('edit-gone', gone, ['q1'], [])
+      writeDraft('edit-gone', 'my draft')
+      await expect(editQueuedMessage('edit-gone', queued('q1'), null)).resolves.toBe(0)
+      expect(readDraft('edit-gone')).toBe('my draft')
+    })
+
+    it('drops an error once the queue or the session changes', async () => {
+      const { currentQueueError, queueShape } =
+        await import('@renderer/features/session/queue-stack-state')
+      const shape = queueShape([queued('q1'), queued('q2')])
+      const shown = { sessionId: 'a', shape, message: 'failed' }
+      expect(currentQueueError(shown, 'a', shape)).toBe(shown)
+      const shapes = [[queued('q2'), queued('q1')], [queued('q1')], []].map(queueShape)
+      for (const next of shapes) expect(currentQueueError(shown, 'a', next).message).toBeNull()
+      expect(currentQueueError(shown, 'b', shape).message).toBeNull()
+    })
+  })
+
+  describe('side-chat queued images with a full draft (#8725)', () => {
+    const queuedWith = (count: number) => ({
+      id: 'q1',
+      question: 'queued question',
+      quote: null,
+      queuedAt: 1,
+      images: Array.from({ length: count }, (_, i) => ({
+        id: `img-${i}`,
+        blob: `blob-${i}`,
+        name: `queued-${i}.png`,
+        mimeType: 'image/png',
+        size: 10,
+        thumb: null,
+      })),
+    })
+    const draftImages = (count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        key: `d${i}`,
+        name: `draft-${i}.png`,
+        status: 'ready' as const,
+        mimeType: 'image/png',
+        size: 10,
+        thumb: null,
+        pixels: null,
+        scaled: null,
+        data: 'AA==',
+        blob: null,
+        error: null,
+      }))
+
+    it('keeps the question queued when its images do not fit the draft', async () => {
+      const { SIDE_IMAGE_LIMIT } = await import('@shared/attachments')
+      const side = await import('./side-chat')
+      side.setSideDraft('s1', { text: 'mine', images: draftImages(SIDE_IMAGE_LIMIT) })
+
+      await expect(side.editQueuedSide('s1', queuedWith(1))).resolves.toBe('full')
+      expect(hostMock).not.toHaveBeenCalled()
+      expect(side.sideDraft('s1').text).toBe('mine')
+    })
+
+    it('holds image slots while the question leaves the queue', async () => {
+      const { SIDE_IMAGE_LIMIT } = await import('@shared/attachments')
+      const side = await import('./side-chat')
+      side.setSideDraft('s1', { images: draftImages(SIDE_IMAGE_LIMIT - 1) })
+      let settle: (result: { removed: boolean }) => void = () => {}
+      hostMock.mockReturnValue(
+        new Promise<{ removed: boolean }>((resolve) => {
+          settle = resolve
+        }),
+      )
+
+      const edit = side.editQueuedSide('s1', queuedWith(1))
+      const pasted = new File(['x'], 'pasted.png', { type: 'image/png' })
+      expect(side.attachSideImages('s1', [pasted])).toMatchObject({ added: 0, overflow: 1 })
+      settle({ removed: true })
+
+      await expect(edit).resolves.toBe('restored')
+      expect(side.sideDraft('s1').images).toHaveLength(SIDE_IMAGE_LIMIT)
+      expect(side.sideDraft('s1').images.at(-1)?.blob).toBe('blob-0')
+      expect(side.sideDraft('s1').text).toBe('queued question')
+    })
+
+    it('releases the held slots when the question cannot leave the queue', async () => {
+      const { SIDE_IMAGE_LIMIT } = await import('@shared/attachments')
+      const side = await import('./side-chat')
+      hostMock.mockRejectedValueOnce(new Error('offline'))
+      await expect(side.editQueuedSide('s1', queuedWith(SIDE_IMAGE_LIMIT))).rejects.toThrow()
+
+      hostMock.mockResolvedValueOnce({ removed: true })
+      await expect(side.editQueuedSide('s1', queuedWith(SIDE_IMAGE_LIMIT))).resolves.toBe(
+        'restored',
+      )
+    })
+
+    it('restores a removed question whole or not at all, so undo can be retried', async () => {
+      const { SIDE_IMAGE_LIMIT } = await import('@shared/attachments')
+      const side = await import('./side-chat')
+      side.setSideDraft('s1', { text: 'mine', images: draftImages(SIDE_IMAGE_LIMIT - 1) })
+      const before = side.sideDraft('s1')
+
+      expect(side.restoreQueuedSide('s1', queuedWith(2))).toBe(false)
+      expect(side.sideDraft('s1')).toBe(before)
+
+      side.removeSideImage('s1', 'd0')
+      expect(side.restoreQueuedSide('s1', queuedWith(2))).toBe(true)
+      expect(side.sideDraft('s1').images).toHaveLength(SIDE_IMAGE_LIMIT)
+      expect(side.sideDraft('s1').text).toBe('queued question\nmine')
+    })
+  })
+
+  describe('side-chat queued quotes with a quoted draft (#8726)', () => {
+    const queuedQuote = (quote: string | null) => ({
+      id: 'q1',
+      question: 'queued question',
+      quote,
+      queuedAt: 1,
+    })
+
+    it('keeps both quotes, the queued one first, and equal ones once', async () => {
+      const side = await import('./side-chat')
+      hostMock.mockResolvedValue({ removed: true })
+      side.setSideDraft('both', { text: 'mine', quote: 'new quote' })
+      await expect(side.editQueuedSide('both', queuedQuote('old quote'))).resolves.toBe('restored')
+      expect(side.sideDraft('both')).toMatchObject({
+        text: 'queued question\nmine',
+        quote: 'old quote\n\nnew quote',
+      })
+
+      side.setSideDraft('same', { quote: 'one quote' })
+      await expect(side.editQueuedSide('same', queuedQuote('one quote'))).resolves.toBe('restored')
+      expect(side.sideDraft('same').quote).toBe('one quote')
+
+      side.setSideDraft('own', { quote: 'new quote' })
+      expect(side.restoreQueuedSide('own', queuedQuote(null))).toBe(true)
+      expect(side.sideDraft('own').quote).toBe('new quote')
+    })
+
+    it('leaves the draft and the queue alone when the joined quotes are over the limit', async () => {
+      const { SIDE_QUOTE_CHARS } = await import('@shared/attachments')
+      const side = await import('./side-chat')
+      side.setSideDraft('s1', { text: 'mine', quote: 'd' })
+      const before = side.sideDraft('s1')
+      const over = queuedQuote('q'.repeat(SIDE_QUOTE_CHARS - 2))
+
+      await expect(side.editQueuedSide('s1', over)).resolves.toBe('quoteTooLong')
+      expect(hostMock).not.toHaveBeenCalled()
+      expect(side.restoreQueuedSide('s1', over)).toBe(false)
+      expect(side.sideDraft('s1')).toBe(before)
+
+      const fits = queuedQuote('q'.repeat(SIDE_QUOTE_CHARS - 3))
+      expect(side.restoreQueuedSide('s1', fits)).toBe(true)
+      expect(side.sideDraft('s1').quote).toHaveLength(SIDE_QUOTE_CHARS)
+    })
+
+    it('counts a passage quoted while the question leaves the queue', async () => {
+      const { SIDE_QUOTE_CHARS } = await import('@shared/attachments')
+      const side = await import('./side-chat')
+      let settle: (result: { removed: boolean }) => void = () => {}
+      hostMock.mockReturnValue(
+        new Promise<{ removed: boolean }>((resolve) => {
+          settle = resolve
+        }),
+      )
+      const edit = side.editQueuedSide('s1', queuedQuote('q'.repeat(SIDE_QUOTE_CHARS)))
+      side.setSideDraft('s1', { quote: 'new quote' })
+      settle({ removed: true })
+
+      await expect(edit).resolves.toBe('displaced')
+      expect(side.sideDraft('s1')).toMatchObject({ text: '', quote: 'new quote' })
+    })
+  })
+
   describe('session delete, remove, and archive cache cleanup (#7720)', () => {
     function makeSession(id: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
       return {
@@ -16628,6 +17560,243 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           freshQuotes.draftQuotes(sessionId),
         ),
       ).toBe('> ORIGINAL PASSAGE')
+    })
+
+    it('never takes an unknown granted host for this computer when a remote Bot references a local session', async () => {
+      const { onHost } = await import('@renderer/lib/host-paths')
+      const { useBotsStore } = await import('./bots')
+      const { useHostsStore } = await import('./hosts')
+      const { checkComposerSessionEligibility } =
+        await import('@renderer/features/session/composer/session-mentions')
+      const homeId = 'a'.repeat(32)
+      const goneId = 'b'.repeat(32)
+      const selfId = 'c'.repeat(32)
+      const summary = (projectPath: string) =>
+        ({
+          id: `sess-${projectPath}`,
+          projectPath,
+          title: 'Work',
+          origin: 'user',
+          parentId: null,
+          status: 'ready',
+          archivedAt: null,
+          scratch: false,
+          missing: false,
+          updatedAt: 1,
+        }) as unknown as SessionSummary
+      const setSelf = (hostId?: string) =>
+        useHostsStore.setState({
+          status: {
+            self: { name: 'Mac', platform: 'linux', version: '1', model: '', hostId },
+            hosts: [
+              { id: homeId, name: 'Home', platform: 'linux', connection: { state: 'online' } },
+            ],
+          } as never,
+        })
+      const setGrant = (hostId: string) =>
+        useBotsStore.setState({
+          byId: {
+            'bot-far': {
+              id: 'bot-far',
+              name: 'Far',
+              grants: [{ kind: 'computer', hostId, level: 'read' }],
+            } as never,
+          },
+          homes: { 'bot-far': homeId },
+        })
+      const check = (projectPath: string, botId: string | null) =>
+        checkComposerSessionEligibility(
+          summary(projectPath),
+          { botId, hostId: homeId, currentSessionId: null, draft: 'd' },
+          (key) => key,
+        )
+
+      setGrant(goneId)
+      for (const self of [undefined, selfId]) {
+        setSelf(self)
+        expect(check('/repo', 'bot-far')).toMatchObject({ ok: false, reason: 'ungranted' })
+      }
+      setGrant(selfId)
+      expect(check('/repo', 'bot-far')).toMatchObject({ ok: true, ref: { hostId: selfId } })
+
+      // A regular composer on that host names hosts the same way.
+      expect(check('/repo', null)).toMatchObject({
+        ok: true,
+        ref: { hostId: selfId, clientHostId: null },
+      })
+      expect(check(onHost(homeId, '/srv'), null)).toMatchObject({
+        ok: true,
+        ref: { hostId: null, clientHostId: homeId },
+      })
+      setSelf(undefined)
+      expect(check('/repo', null)).toMatchObject({ ok: false, reason: 'unsupported' })
+    })
+
+    it('drops stored references no longer in the draft once those in use fill the limit, never the new one', async () => {
+      const sessionsMod = await import('@renderer/features/session/composer/session-mentions')
+      const modelsMod = await import('@renderer/features/session/composer/model-mentions')
+      const quotesMod = await import('@renderer/features/session/composer/draft-quotes')
+      const session = {
+        hostId: null,
+        projectPath: '/repo',
+        projectName: 'repo',
+        title: 'Work',
+      }
+      const model = {
+        agentId: 'codex' as const,
+        agentName: 'Codex',
+        harnessId: 'codex' as const,
+        modelId: 'm',
+        modelName: 'M',
+      }
+      const ids = (prefix: string, count: number) =>
+        Array.from({ length: count }, (_, i) => `${prefix}${i}`)
+      const textOf = (kind: string, used: readonly string[]) =>
+        used.map((id) => `[[${kind}:${id}]]`).join(' ')
+
+      // At the limit, below it by one, and one stale item dropped at a time.
+      for (const [inUse, keptStale] of [
+        [32, []],
+        [31, []],
+        [30, ['old1']],
+      ] as const) {
+        const used = ids('s', inUse)
+        const draft = `prune-session-${inUse}`
+        sessionsMod.setDraftSessionMentions(
+          draft,
+          ['old0', 'old1', ...used].map((id, i) => ({
+            kind: 'session' as const,
+            id,
+            sessionId: `sess-${i % 8}`,
+            ...session,
+          })),
+        )
+        const token = sessionsMod.addDraftSessionMention(draft, textOf('session', used), {
+          sessionId: 'sess-new',
+          ...session,
+        })
+        const stored = sessionsMod.draftSessionMentions(draft)
+        expect(stored.map((item) => item.id)).toEqual([...keptStale, ...used, stored.at(-1)!.id])
+        expect(token).toBe(`[[session:${stored.at(-1)!.id}]]`)
+      }
+
+      const usedQuotes = ids('q', 64)
+      quotesMod.setDraftQuotes(
+        'prune-quote',
+        ['old0', ...usedQuotes].map((id) => ({ id, text: id })),
+      )
+      const quote = quotesMod.addDraftQuote('prune-quote', textOf('quote', usedQuotes), {
+        text: 'new',
+      })!
+      expect(quotesMod.draftQuotes('prune-quote').map((item) => item.id)).toEqual([
+        ...usedQuotes,
+        quote.id,
+      ])
+
+      const staleModels = ids('m', 32)
+      modelsMod.setDraftModelMentions(
+        'prune-model',
+        staleModels.map((id) => ({ kind: 'model' as const, id, ...model })),
+      )
+      modelsMod.addDraftModelMention('prune-model', textOf('model', ['m0']), model)
+      const storedModels = modelsMod.draftModelMentions('prune-model').map((item) => item.id)
+      expect(storedModels).toHaveLength(32)
+      expect(storedModels.slice(0, -1)).toEqual(['m0', ...staleModels.slice(2)])
+    })
+
+    it('keeps every session reference when queued messages return to the draft or a first turn is cancelled', async () => {
+      const actionsMod = await import('@renderer/app/actions')
+      const draftsMod = await import('@renderer/features/session/composer/drafts')
+      const sessionsMod = await import('@renderer/features/session/composer/session-mentions')
+      const cancelMod = await import('@renderer/features/session/composer/cancel-restore')
+      const threadsMod = await import('./threads')
+      const { referencedSessionMentions, serializeSessionMentionsPrompt } =
+        await import('@shared/bot-session-mentions')
+      const ref = (id: string, sessionId: string, title: string) => ({
+        kind: 'session' as const,
+        id,
+        sessionId,
+        hostId: null,
+        clientHostId: null,
+        projectPath: '/repo',
+        projectName: 'repo',
+        title,
+      })
+      const wire = (sessionId: string, title: string): UserContent[] => [
+        {
+          type: 'text',
+          text: serializeSessionMentionsPrompt('See [[session:s1]]', [ref('s1', sessionId, title)]),
+        },
+      ]
+      const referenced = (draft: string) =>
+        referencedSessionMentions(
+          draftsMod.readDraft(draft),
+          sessionsMod.draftSessionMentions(draft),
+        ).map((item) => item.sessionId)
+      hostMock.mockResolvedValue(undefined)
+      const { useSettingsStore } = await import('./settings')
+      useSettingsStore.setState((s) => ({
+        settings: {
+          ...s.settings,
+          thread: { ...s.settings.thread, restorePromptOnCancel: true },
+        },
+      }))
+
+      await actionsMod.editQueuedMessage('sess-refs', { id: 'q1', content: wire('one', 'One') })
+      await actionsMod.editQueuedMessage('sess-refs', { id: 'q2', content: wire('two', 'Two') })
+      expect(referenced('sess-refs')).toEqual(['one', 'two'])
+
+      const cancelFirstTurn = async (
+        id: string,
+        prompt: UserContent[],
+        held: Partial<Parameters<typeof cancelMod.trackNewSessionSend>[1]>,
+      ) => {
+        cancelMod.trackNewSessionSend(id, {
+          prompt,
+          hostId: null,
+          held: null,
+          heldText: '',
+          heldMentions: [],
+          heldQuotes: [],
+          heldArtifacts: [],
+          heldBrowserAnnotations: [],
+          ...held,
+        })
+        threadsMod.useThreadsStore.setState({
+          replicas: {
+            [id]: {
+              state: {
+                order: ['u1'],
+                byId: { u1: { id: 'u1', kind: 'user', content: prompt } },
+                session: { status: 'running', turnStartedAt: 1 },
+              },
+            },
+          } as never,
+        })
+        cancelMod.cancelTurnWithRestore({
+          sessionId: id,
+          hostId: null,
+          projectPath: '/repo',
+          sessionActive: true,
+          onError: (error) => {
+            throw error
+          },
+        })
+        await flushMicrotasks()
+        return referenced(id)
+      }
+      expect(
+        await cancelFirstTurn('sess-held', wire('one', 'One'), {
+          held: [],
+          heldText: 'See [[session:s1]]',
+          heldSessionMentions: [ref('s1', 'one', 'One')],
+        }),
+      ).toEqual(['one'])
+      // The body no longer quotes the title, so the reference has no place in it.
+      const unplaced = wire('two', 'Two').map((c) =>
+        c.type === 'text' ? { ...c, text: c.text.replace('See "Two"', 'See it') } : c,
+      )
+      expect(await cancelFirstTurn('sess-unplaced', unplaced, {})).toEqual(['two'])
     })
 
     it('preserves full rich unsent draft (quotes, model/session/plugin mentions, artifacts, browser annotations, attachments, delegate target) and discards rewound-message items on Put back', async () => {
@@ -18492,6 +19661,124 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(toastMock).toHaveBeenCalledTimes(1)
     })
 
+    it('opens the restart dialog when Retry follows a failed install of a ready update (#8491)', async () => {
+      installKettuBridge(vi.fn())
+      const { useHostsStore } = await import('./hosts')
+      const { useUpdatesStore } = await import('./updates')
+      const { computeFleetSummary, retryFleetNode, useFleetUpdatesStore } =
+        await import('./fleet-updates')
+      useFleetUpdatesStore.setState({
+        batchActive: false,
+        batchMembers: {},
+        batchSkipped: {},
+        localErrors: {},
+      })
+      useHostsStore.setState({
+        status: {
+          self: { deviceId: 'local-mac', name: 'MacBook', platform: 'darwin', version: '0.1.85' },
+          hosts: [],
+        } as never,
+        sshUpdates: {},
+      })
+      useUpdatesStore.setState({
+        dialogOpen: false,
+        status: makeUpdateStatus({
+          phase: 'failed',
+          state: { kind: 'ready', version: '0.1.86' },
+          outcome: { kind: 'failed', code: 'install_failed', message: 'Not started', at: NOW },
+        }),
+      })
+      expect(computeFleetSummary(NOW).nodes.find((n) => n.isSelf)?.phase).toBe('failed')
+
+      await retryFleetNode(null)
+
+      expect(useUpdatesStore.getState().dialogOpen).toBe(true)
+      expect(useFleetUpdatesStore.getState().batchActive).toBe(false)
+      expect(window.kettu.updates.download).not.toHaveBeenCalled()
+    })
+
+    it('lists no update of a turned-off agent unless it is running, queued or waiting (#6022)', async () => {
+      const { deriveFleetHarnessSummary, fleetHarnessKey } =
+        await import('@shared/fleet-harness-updates')
+      const { collectLocalPendingUpdates } = await import('@shared/open-updates')
+      const key = fleetHarnessKey(null, 'codex')
+      const agent = (overrides: Partial<AgentStatus> = {}): AgentStatus =>
+        ({
+          id: 'codex',
+          harnessId: 'codex',
+          harnessName: 'Codex',
+          isDefault: true,
+          registered: true,
+          disabled: true,
+          hidden: false,
+          state: 'ready',
+          version: '0.30.0',
+          package: null,
+          release: null,
+          update: null,
+          updateSkipped: false,
+          task: null,
+          cli: {
+            command: 'codex',
+            installed: { path: '/bin/codex', version: '0.30.0', variable: null, problem: null },
+            method: 'npm',
+            update: { version: '0.31.0', command: 'npm install -g @openai/codex@latest' },
+          },
+          ...overrides,
+        }) as unknown as AgentStatus
+      const summaryOf = (
+        status: AgentStatus,
+        queue: { waiting?: string[]; queued?: string[]; installing?: string[] } = {},
+      ) =>
+        deriveFleetHarnessSummary({
+          hosts: [
+            {
+              hostId: null,
+              hostName: 'Mac',
+              platform: 'darwin',
+              isSelf: true,
+              online: true,
+              statuses: [status],
+            },
+          ],
+          waiting: [],
+          queued: [],
+          installing: [],
+          batch: [],
+          ...queue,
+        })
+      const manual = {
+        cli: {
+          command: 'codex',
+          installed: { path: '/bin/codex', version: '0.30.0', variable: null, problem: null },
+          method: null,
+          update: null,
+          newerVersion: '0.31.0',
+        },
+      } as unknown as Partial<AgentStatus>
+      const task = (state: 'running' | 'failed') =>
+        ({
+          task: { kind: 'update', state, command: 'npm', method: 'npm', progress: [], error: null },
+        }) as unknown as Partial<AgentStatus>
+
+      for (const off of [agent(), agent(manual), agent(task('failed'))]) {
+        const summary = summaryOf(off)
+        expect(summary.items).toEqual([])
+        expect(summary.triggerableItems).toEqual([])
+        expect(summary.counts).toMatchObject({ total: 0, triggerable: 0, manual: 0, failed: 0 })
+        expect(
+          collectLocalPendingUpdates({ status: null, statuses: [off] } as never).activeHarnessIds,
+        ).toEqual([])
+      }
+      expect(summaryOf(agent({ disabled: false })).counts.triggerable).toBe(1)
+      expect(summaryOf(agent({ ...manual, disabled: false })).counts.manual).toBe(1)
+
+      expect(summaryOf(agent(task('running'))).items[0]?.phase).toBe('installing')
+      expect(summaryOf(agent(), { installing: [key] }).items[0]?.phase).toBe('installing')
+      expect(summaryOf(agent(), { queued: [key] }).items[0]?.phase).toBe('queued')
+      expect(summaryOf(agent(), { waiting: [key] }).items[0]?.phase).toBe('waiting')
+    })
+
     it('shows a beta remote host as updatable to 0.1.86-beta and triggers remote download cleanly', async () => {
       const requestMock = vi.fn(async (_hostId: string, method: string) => {
         if (method === 'updates.download') {
@@ -18693,6 +19980,514 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         (window as unknown as { kettu: { hosts: { updateSsh: ReturnType<typeof vi.fn> } } }).kettu
           .hosts.updateSsh,
       ).not.toHaveBeenCalled()
+    })
+
+    describe('local WSL host that cannot reach the release servers (#8934)', () => {
+      type UpdateStatus = import('@shared/updates').UpdateStatus
+      const WSL_ID = 'wsl-ubuntu'
+
+      async function setupWsl(
+        version: string,
+        checked: Partial<UpdateStatus>,
+        work: { sessions: unknown[]; terminals: unknown[] } = { sessions: [], terminals: [] },
+      ) {
+        const requestMock = vi.fn(async (_hostId: string, method: string) => {
+          if (method === 'updates.check') {
+            return makeUpdateStatus({ current: version, channel: 'stable', ...checked })
+          }
+          if (method === 'updates.runningWork') return work
+          if (method === 'updates.download') {
+            return makeUpdateStatus({
+              current: version,
+              channel: 'stable',
+              phase: 'accepted',
+              state: { kind: 'available', version: '0.1.91', mode: 'install' },
+            })
+          }
+          throw new Error(`unexpected RPC ${method}`)
+        })
+        installKettuBridge(requestMock)
+        const updateWsl = vi.fn(async () => ({ ok: true }))
+        Object.assign((window as unknown as { kettu: { hosts: object } }).kettu.hosts, {
+          updateWsl,
+        })
+
+        const { useHostsStore } = await import('./hosts')
+        const { useUpdatesStore } = await import('./updates')
+        const fleet = await import('./fleet-updates')
+        useHostsStore.setState({
+          status: {
+            self: {
+              deviceId: 'local-windows',
+              name: 'Windows PC',
+              platform: 'win32',
+              version: '0.1.91',
+            },
+            hosts: [
+              {
+                ...makeRemoteHost(WSL_ID, 'Ubuntu', version),
+                wsl: { distro: 'Ubuntu', port: 4500, startup: 'on_launch' },
+              },
+            ],
+          } as never,
+          sshUpdates: {},
+          wslUpdates: {},
+        })
+        useUpdatesStore.setState({
+          status: makeUpdateStatus({
+            current: '0.1.91',
+            channel: 'stable',
+            state: { kind: 'idle', checkedAt: NOW },
+          }),
+        })
+        fleet.useFleetUpdatesStore.setState({
+          hostInfos: { [WSL_ID]: makeHostInfo('Ubuntu', version, true) },
+          remoteStatuses: {
+            [WSL_ID]: makeUpdateStatus({ current: version, channel: 'stable', ...checked }),
+          },
+        })
+        const node = () => fleet.computeFleetSummary(NOW).nodes.find((n) => n.id === WSL_ID)
+        return { ...fleet, node, requestMock, updateWsl }
+      }
+
+      const unreachable: Partial<UpdateStatus> = {
+        phase: 'failed',
+        state: { kind: 'error', message: 'fetch failed', manual: true },
+        outcome: { kind: 'failed', code: 'check_failed', message: 'fetch failed', at: NOW },
+      }
+
+      it('shows it as up to date when it matches this computer', async () => {
+        const { node, updateWsl } = await setupWsl('0.1.91', unreachable)
+        expect(node()).toMatchObject({ phase: 'uptodate', error: null, canTrigger: false })
+        expect(updateWsl).not.toHaveBeenCalled()
+      })
+
+      it('updates an older one through this computer', async () => {
+        const { node, requestMock, updateFleetNode, updateWsl } = await setupWsl(
+          '0.1.90',
+          unreachable,
+        )
+        expect(node()).toMatchObject({
+          phase: 'available',
+          targetVersion: '0.1.91',
+          canTrigger: true,
+        })
+        await updateFleetNode(WSL_ID)
+        expect(updateWsl).toHaveBeenCalledExactlyOnceWith(WSL_ID)
+        expect(requestMock).not.toHaveBeenCalledWith(WSL_ID, 'updates.download', undefined)
+        expect(node()).toMatchObject({ phase: 'updated', currentVersion: '0.1.91' })
+      })
+
+      it('surfaces why the update through this computer failed', async () => {
+        const { node, updateFleetNode, updateWsl } = await setupWsl('0.1.90', unreachable)
+        updateWsl.mockResolvedValue({
+          ok: false,
+          reason: 'wsl_install',
+          detail: 'no space left',
+        } as never)
+        await updateFleetNode(WSL_ID)
+        expect(node()).toMatchObject({
+          phase: 'failed',
+          error: 'no space left',
+          targetVersion: '0.1.91',
+          canTrigger: true,
+        })
+      })
+
+      it('waits for running work before it restarts the daemon', async () => {
+        const { node, restartFleetNodeNow, updateFleetNode, updateWsl } = await setupWsl(
+          '0.1.90',
+          unreachable,
+          { sessions: [{}], terminals: [] },
+        )
+        await updateFleetNode(WSL_ID)
+        expect(updateWsl).not.toHaveBeenCalled()
+        expect(node()).toMatchObject({ phase: 'waiting_idle', busySessions: 1 })
+        await restartFleetNodeNow(WSL_ID)
+        expect(updateWsl).toHaveBeenCalledExactlyOnceWith(WSL_ID)
+      })
+
+      it('follows the strategy of a batch and ignores it for one host (#9100)', async () => {
+        const busyWork = { sessions: [{}], terminals: [] }
+        const { node, updateFleetNode, updateWsl, useFleetUpdatesStore } = await setupWsl(
+          '0.1.90',
+          unreachable,
+          busyWork,
+        )
+        useFleetUpdatesStore.setState({ strategy: 'downloadOnly' })
+        await updateFleetNode(WSL_ID, { joinBatch: true })
+        expect(updateWsl).not.toHaveBeenCalled()
+        expect(node()?.phase).toBe('available')
+
+        useFleetUpdatesStore.setState({ strategy: 'now' })
+        await updateFleetNode(WSL_ID)
+        expect(updateWsl).not.toHaveBeenCalled()
+        expect(node()?.phase).toBe('waiting_idle')
+        await updateFleetNode(WSL_ID, { joinBatch: true })
+        expect(updateWsl).toHaveBeenCalledExactlyOnceWith(WSL_ID)
+      })
+
+      it('says when another change already runs on the host (#9100)', async () => {
+        const { node, updateFleetNode, updateWsl } = await setupWsl('0.1.90', unreachable)
+        updateWsl.mockResolvedValue({ ok: false, reason: 'busy' } as never)
+        await updateFleetNode(WSL_ID)
+        expect(node()).toMatchObject({ phase: 'failed', error: 'busy', canTrigger: true })
+      })
+
+      it('counts background terminals in what it waits for (#9111)', async () => {
+        const { node, updateFleetNode, updateWsl } = await setupWsl('0.1.90', unreachable, {
+          sessions: [],
+          terminals: [{ background: true }, { background: false }],
+        })
+        await updateFleetNode(WSL_ID)
+        expect(updateWsl).not.toHaveBeenCalled()
+        expect(node()).toMatchObject({
+          phase: 'waiting_idle',
+          progress: null,
+          busyTerminals: 2,
+          backgroundTerminals: 1,
+        })
+      })
+
+      it('fails with a retry when it cannot check what runs there (#9111)', async () => {
+        const { configureSshAutoUpdateForTesting, node, updateFleetNode, updateWsl } =
+          await setupWsl('0.1.90', unreachable)
+        configureSshAutoUpdateForTesting({ busyProbe: async () => ({ ok: false }) })
+        const update = updateFleetNode(WSL_ID)
+        await vi.advanceTimersByTimeAsync(2_000)
+        await update
+        expect(node()).toMatchObject({
+          phase: 'failed',
+          error: 'work_check_failed',
+          canTrigger: true,
+        })
+        configureSshAutoUpdateForTesting({ busyProbe: null })
+        await updateFleetNode(WSL_ID)
+        expect(updateWsl).toHaveBeenCalledExactlyOnceWith(WSL_ID)
+      })
+
+      it('stops waiting when the check keeps failing or an update has started', async () => {
+        const { configureSshAutoUpdateForTesting, node, updateFleetNode, updateWsl } =
+          await setupWsl('0.1.90', unreachable)
+        const { useHostsStore } = await import('./hosts')
+        let ok = true
+        const busyProbe = vi.fn(async () =>
+          ok ? { ok: true as const, sessions: 1, terminals: 0 } : { ok: false as const },
+        )
+        configureSshAutoUpdateForTesting({ busyProbe })
+        await updateFleetNode(WSL_ID)
+        expect(node()?.phase).toBe('waiting_idle')
+        ok = false
+        await vi.advanceTimersByTimeAsync(3_000)
+        expect(node()?.phase).toBe('waiting_idle')
+        await vi.advanceTimersByTimeAsync(6_000)
+        expect(node()).toMatchObject({ phase: 'failed', error: 'work_check_failed' })
+
+        ok = true
+        await updateFleetNode(WSL_ID)
+        expect(node()?.phase).toBe('waiting_idle')
+        useHostsStore.setState({
+          wslUpdates: { [WSL_ID]: { state: 'updating', version: '0.1.91' } },
+        })
+        busyProbe.mockClear()
+        await vi.advanceTimersByTimeAsync(9_000)
+        expect(busyProbe).not.toHaveBeenCalled()
+        useHostsStore.setState({ wslUpdates: {} })
+        expect(node()?.phase).not.toBe('waiting_idle')
+        expect(updateWsl).not.toHaveBeenCalled()
+      })
+
+      it('retries through this computer after its own download failed', async () => {
+        const { node, updateFleetNode, updateWsl } = await setupWsl('0.1.90', {
+          ...unreachable,
+          outcome: { kind: 'failed', code: 'download_failed', message: 'fetch failed', at: NOW },
+        })
+        expect(node()).toMatchObject({ phase: 'failed', canTrigger: true })
+        await updateFleetNode(WSL_ID)
+        expect(updateWsl).toHaveBeenCalledExactlyOnceWith(WSL_ID)
+      })
+
+      it('still updates by itself when it reaches the release servers', async () => {
+        const { node, requestMock, updateFleetNode, updateWsl } = await setupWsl('0.1.90', {
+          phase: 'available',
+          state: { kind: 'available', version: '0.1.91', mode: 'install' },
+        })
+        expect(node()?.phase).toBe('available')
+        await updateFleetNode(WSL_ID)
+        expect(requestMock).toHaveBeenCalledWith(WSL_ID, 'updates.download', undefined)
+        expect(updateWsl).not.toHaveBeenCalled()
+      })
+    })
+
+    describe('a failed check of running work before a restart (#9257)', () => {
+      const HOST_ID = 'box'
+      const idle = { sessions: [], terminals: [] }
+      const background = { sessions: [], terminals: [{ background: true }] }
+      const coded = (code: string) => Object.assign(new Error(code), { code })
+
+      /** An SSH host updated with nobody watching, or a WSL host the user updates. */
+      async function setupHost(kind: 'ssh' | 'wsl', readWork: () => unknown) {
+        const unreachable = makeUpdateStatus({
+          current: '0.1.90',
+          phase: 'failed',
+          state: { kind: 'error', message: 'fetch failed', manual: true },
+          outcome: { kind: 'failed', code: 'check_failed', message: 'fetch failed', at: NOW },
+        })
+        const read = vi.fn(readWork)
+        installKettuBridge(
+          vi.fn(async (_hostId: string, method: string) => {
+            if (method === 'updates.runningWork') return read()
+            if (method === 'updates.check') return unreachable
+            throw new Error(`unexpected RPC ${method}`)
+          }),
+        )
+        const restart = vi.fn(async () => ({ ok: true }))
+        Object.assign((window as unknown as { kettu: { hosts: object } }).kettu.hosts, {
+          updateSsh: restart,
+          updateWsl: restart,
+        })
+        // What a host too old to know background terminals lists: nothing busy.
+        hostAtMock.mockResolvedValue([])
+        terminalsAtMock.mockResolvedValue([])
+
+        const { DEFAULT_SETTINGS } = await import('@shared/settings')
+        const { useSettingsStore } = await import('./settings')
+        const { useHostsStore } = await import('./hosts')
+        const { useUpdatesStore } = await import('./updates')
+        const fleet = await import('./fleet-updates')
+        const settings = structuredClone(DEFAULT_SETTINGS)
+        settings.remote.autoUpdateSshDaemons = true
+        useSettingsStore.setState({ settings, loaded: true })
+        useHostsStore.setState({
+          status: {
+            self: { deviceId: 'local', name: 'PC', platform: 'win32', version: '0.1.91' },
+            hosts: [
+              {
+                ...makeRemoteHost(HOST_ID, 'Box', '0.1.90'),
+                connection: { state: 'online', relay: 'self', terminal: true },
+                ...(kind === 'ssh'
+                  ? { ssh: { target: 'dev@box' } }
+                  : { wsl: { distro: 'Ubuntu', port: 4500, startup: 'on_launch' } }),
+              },
+            ],
+          } as never,
+          sshUpdates: {},
+          wslUpdates: {},
+        })
+        useUpdatesStore.setState({ status: makeUpdateStatus({ current: '0.1.91' }) })
+        fleet.useFleetUpdatesStore.setState({
+          hostInfos: { [HOST_ID]: makeHostInfo('Box', '0.1.90', kind === 'wsl') },
+          remoteStatuses: kind === 'wsl' ? { [HOST_ID]: unreachable } : {},
+        })
+        const settle = async (update: Promise<void>) => {
+          await vi.advanceTimersByTimeAsync(2_500)
+          await update
+        }
+        return {
+          ...fleet,
+          node: () => fleet.computeFleetSummary(NOW).nodes.find((n) => n.id === HOST_ID),
+          read,
+          restart,
+          settle,
+          start: () =>
+            settle(
+              kind === 'ssh'
+                ? fleet.evaluateAutoUpdateSshHosts(HOST_ID)
+                : fleet.updateFleetNode(HOST_ID),
+            ),
+        }
+      }
+
+      describe.each(['ssh', 'wsl'] as const)('on a computer reached over %s', (kind) => {
+        it('asks an older version, which does not know the request, for its lists', async () => {
+          const { read, restart, start } = await setupHost(kind, () => {
+            throw coded('unknown_method')
+          })
+          await start()
+          expect(read).toHaveBeenCalledOnce()
+          expect(hostAtMock).toHaveBeenCalledWith(HOST_ID, 'sessions.list', {})
+          expect(terminalsAtMock).toHaveBeenCalledWith(HOST_ID, 'terminals.list', {})
+          expect(restart).toHaveBeenCalledOnce()
+        })
+
+        it.each([
+          ['a timeout', () => Promise.reject(coded('timeout'))],
+          ['a dropped connection', () => Promise.reject(coded('host_offline'))],
+          ['an answer it cannot read', () => ({ sessions: 'none' })],
+          ['no answer', () => undefined],
+        ])('never restarts after %s, and says so', async (_name, readWork) => {
+          const { node, read, restart, start } = await setupHost(kind, readWork)
+          await start()
+          expect(read).toHaveBeenCalledTimes(3)
+          expect(hostAtMock).not.toHaveBeenCalled()
+          expect(restart).not.toHaveBeenCalled()
+          expect(node()).toMatchObject({
+            phase: 'failed',
+            error: 'work_check_failed',
+            canTrigger: true,
+          })
+        })
+
+        it('goes on when trying again succeeds', async () => {
+          let failures = 1
+          const { node, restart, start } = await setupHost(kind, () => {
+            if (failures-- > 0) throw coded('timeout')
+            return idle
+          })
+          await start()
+          expect(restart).toHaveBeenCalledOnce()
+          expect(node()?.error).toBeNull()
+        })
+
+        it('checks again on a retry, whatever the strategy of a batch', async () => {
+          let work: unknown = null
+          const { node, restart, retryFleetNode, settle, start, useFleetUpdatesStore } =
+            await setupHost(kind, () => work)
+          useFleetUpdatesStore.setState({ strategy: 'now' })
+          await start()
+          await settle(retryFleetNode(HOST_ID))
+          expect(node()?.error).toBe('work_check_failed')
+
+          work = background
+          await settle(retryFleetNode(HOST_ID))
+          expect(node()).toMatchObject({ phase: 'waiting_idle', backgroundTerminals: 1 })
+          await vi.advanceTimersByTimeAsync(9_000)
+          expect(restart).not.toHaveBeenCalled()
+
+          work = idle
+          await vi.advanceTimersByTimeAsync(6_000)
+          expect(restart).toHaveBeenCalledOnce()
+        })
+
+        it('shows a check that keeps failing while it waits', async () => {
+          let work: unknown = { sessions: [{}], terminals: [] }
+          const { node, restart, start } = await setupHost(kind, () => work)
+          await start()
+          expect(node()?.phase).toBe('waiting_idle')
+          work = null
+          await vi.advanceTimersByTimeAsync(9_000)
+          expect(node()).toMatchObject({ phase: 'failed', error: 'work_check_failed' })
+          expect(restart).not.toHaveBeenCalled()
+        })
+      })
+
+      it('leaves an SSH host with background work alone when nobody asked', async () => {
+        const { node, restart, start } = await setupHost('ssh', () => background)
+        await start()
+        await vi.advanceTimersByTimeAsync(9_000)
+        expect(restart).not.toHaveBeenCalled()
+        expect(node()).toMatchObject({ phase: 'available', error: null })
+      })
+    })
+
+    describe('what an uninstall would stop (#9277)', () => {
+      const HOST_ID = 'box'
+      const coded = (code: string) => Object.assign(new Error(code), { code })
+      const nothing = {
+        turns: [],
+        terminals: [],
+        backgroundProcesses: [],
+        systemdCgroupKill: false,
+      }
+
+      async function setupHost(kind: 'ssh' | 'wsl', readWork: () => unknown) {
+        const read = vi.fn(readWork)
+        installKettuBridge(
+          vi.fn(async (_hostId: string, method: string) => {
+            if (method === 'updates.runningWork') return read()
+            throw new Error(`unexpected RPC ${method}`)
+          }),
+        )
+        // What a host too old to know background terminals lists: nothing busy.
+        hostAtMock.mockResolvedValue([])
+        terminalsAtMock.mockResolvedValue([])
+        const { useHostsStore } = await import('./hosts')
+        const setConnection = (connection: object) =>
+          useHostsStore.setState({
+            status: {
+              self: { deviceId: 'local', name: 'PC', platform: 'win32', version: '0.1.91' },
+              hosts: [
+                {
+                  ...makeRemoteHost(HOST_ID, 'Box', '0.1.90'),
+                  connection,
+                  ...(kind === 'ssh'
+                    ? { ssh: { target: 'dev@box' } }
+                    : { wsl: { distro: 'Ubuntu', port: 4500, startup: 'on_launch' } }),
+                },
+              ],
+            } as never,
+          })
+        setConnection({ state: 'online', relay: 'self', terminal: true })
+        const { readHostWork } = await import('@renderer/features/settings/host-work')
+        const t = ((key: string, values?: { command?: string }) => values?.command ?? key) as never
+        return {
+          read,
+          setConnection,
+          check: async () => {
+            const work = readHostWork(t, HOST_ID)
+            await vi.advanceTimersByTimeAsync(2_500)
+            return work
+          },
+        }
+      }
+
+      describe.each(['ssh', 'wsl'] as const)('on a computer reached over %s', (kind) => {
+        it('asks an older version, which does not know the request, for its lists', async () => {
+          const { check, read } = await setupHost(kind, () => {
+            throw coded('unknown_method')
+          })
+          hostAtMock.mockResolvedValue([{ title: 'Fix it', status: 'running', archivedAt: null }])
+          terminalsAtMock.mockResolvedValue([
+            { id: 't', title: 'make', projectPath: '/app', busy: true, exitCode: null },
+          ])
+          expect(await check()).toEqual({ ...nothing, turns: ['Fix it'], terminals: ['make'] })
+          expect(read).toHaveBeenCalledOnce()
+        })
+
+        it('never reads failed lists of an older version as idle', async () => {
+          const { check } = await setupHost(kind, () => {
+            throw coded('unknown_method')
+          })
+          terminalsAtMock.mockRejectedValue(coded('timeout'))
+          expect(await check()).toBeNull()
+        })
+
+        it.each([
+          ['a timeout', () => Promise.reject(coded('timeout'))],
+          ['a dropped connection', () => Promise.reject(coded('host_offline'))],
+          ['an answer it cannot read', () => ({ sessions: 'none' })],
+        ])('says it could not check after %s, until a later check works', async (_name, fail) => {
+          let work: unknown = null
+          const { check, read } = await setupHost(kind, () => work ?? fail())
+          expect(await check()).toBeNull()
+          expect(read).toHaveBeenCalledTimes(3)
+          expect(hostAtMock).not.toHaveBeenCalled()
+
+          work = { sessions: [], terminals: [] }
+          expect(await check()).toEqual(nothing)
+        })
+
+        it('names a background terminal once trying again succeeds', async () => {
+          let failures = 1
+          const { check } = await setupHost(kind, () => {
+            if (failures-- > 0) throw coded('timeout')
+            return {
+              sessions: [],
+              terminals: [{ id: 't', projectPath: '/app', title: 'serve', background: true }],
+            }
+          })
+          expect(await check()).toEqual({ ...nothing, backgroundProcesses: ['serve'] })
+        })
+
+        it('never reads a computer that is not connected as idle', async () => {
+          const { check, setConnection } = await setupHost(kind, () => ({
+            sessions: [],
+            terminals: [],
+          }))
+          setConnection({ state: 'connecting' })
+          expect(await check()).toBeNull()
+        })
+      })
     })
   })
 
@@ -23348,6 +25143,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const { PanoramaView } = await import('@renderer/features/overview/panorama-view')
 
       const remoteHostId = 'b'.repeat(32)
+      const remoteProjId = mockBotKey(remoteHostId, 'r-remote-proj')
+      const remoteScratchId = mockBotKey(remoteHostId, 'r-remote-scratch')
       hostsMod.useHostsStore.setState({
         status: {
           self: {
@@ -23386,14 +25183,14 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
 
       const remoteRoutine = makeRunningRoutine(
-        'r-remote-proj',
+        remoteProjId,
         'Remote Nightly Check',
         'run-remote-starting',
         onHost(remoteHostId, '/work/remote-repo'),
         'starting',
       )
       const remoteScratchRoutine = makeRunningRoutine(
-        'r-remote-scratch',
+        remoteScratchId,
         'Remote Scratch Job',
         'run-remote-scratch',
         null,
@@ -23414,16 +25211,16 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const jobsHook = mountComponent(() => usePanoramaLiveJobs(null))
       const liveJobs = jobsHook.current
       const jobByRoutine = new Map(liveJobs.map((j) => [j.targetId, j]))
-      expect(jobByRoutine.get('r-remote-proj')).toMatchObject({
+      expect(jobByRoutine.get(remoteProjId)).toMatchObject({
         kind: 'routine',
-        targetId: 'r-remote-proj',
+        targetId: remoteProjId,
         runId: 'run-remote-starting',
         hostId: remoteHostId,
         canStop: true,
       })
-      expect(jobByRoutine.get('r-remote-scratch')).toMatchObject({
+      expect(jobByRoutine.get(remoteScratchId)).toMatchObject({
         kind: 'routine',
-        targetId: 'r-remote-scratch',
+        targetId: remoteScratchId,
         runId: 'run-remote-scratch',
         hostId: remoteHostId,
         canStop: true,
@@ -23465,7 +25262,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         hostAtMock.mockClear()
 
         // 1. Stopping a remote project routine routes routines.cancelRun to remoteHostId.
-        const remoteStopBtn = findStopButtonFor(jobByRoutine.get('r-remote-proj')!.id)
+        const remoteStopBtn = findStopButtonFor(jobByRoutine.get(remoteProjId)!.id)
         ;(remoteStopBtn.props.onClick as () => void)()
         await flushMicrotasks()
 
@@ -23481,7 +25278,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
         // 2. Stopping a remote scratch routine (projectPath: null) also routes to remoteHostId.
         hostAtMock.mockClear()
-        const remoteScratchStopBtn = findStopButtonFor(jobByRoutine.get('r-remote-scratch')!.id)
+        const remoteScratchStopBtn = findStopButtonFor(jobByRoutine.get(remoteScratchId)!.id)
         ;(remoteScratchStopBtn.props.onClick as () => void)()
         await flushMicrotasks()
 
@@ -23515,7 +25312,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         })
         toastMock.mockClear()
         hostAtMock.mockClear()
-        ;(findStopButtonFor(jobByRoutine.get('r-remote-proj')!.id).props.onClick as () => void)()
+        ;(findStopButtonFor(jobByRoutine.get(remoteProjId)!.id).props.onClick as () => void)()
         await flushMicrotasks()
 
         expect(toastMock).toHaveBeenCalledWith('Remote host busy')
@@ -23524,7 +25321,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         ])
 
         hostAtMock.mockClear()
-        ;(findStopButtonFor(jobByRoutine.get('r-remote-proj')!.id).props.onClick as () => void)()
+        ;(findStopButtonFor(jobByRoutine.get(remoteProjId)!.id).props.onClick as () => void)()
         await flushMicrotasks()
 
         expect(hostAtMock.mock.calls.filter((call) => call[1] === 'routines.cancelRun')).toEqual([
@@ -25542,6 +27339,102 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const afterClosedBack = viewMod.useViewStore.getState()
       expect(layoutMod.allPanes(afterClosedBack.layout)).toHaveLength(1)
       expect(afterClosedBack.main).toEqual({ kind: 'session', sessionId: 'A' })
+    })
+
+    it("steps back and forward through the pages of a Bot's settings (#9096)", async () => {
+      stubWideWindow()
+      const [viewMod, panelMod, botsMod, historyMod, layoutMod] = await Promise.all([
+        import('./view'),
+        import('./bot-panel'),
+        import('./bots'),
+        import('@renderer/app/history'),
+        import('@renderer/features/split/layout'),
+      ])
+      const { useViewStore, openBot, openBotManage, closeBotManage, openSession } = viewMod
+      const botId = 'bot-history'
+      const place = () => viewMod.placeOf(useViewStore.getState())
+      const settingsAt = (page: string) => ({ kind: 'bot-settings', botId, page })
+      const chat = { kind: 'bot', botId }
+      const session = { kind: 'session', sessionId: 'A' }
+      const backPlaces = () => useViewStore.getState().history.back.map((step) => step.place)
+      const alwaysShow = () => true
+      const reset = () => {
+        viewMod.restoreLayout(
+          layoutMod.createLayout({ kind: 'session', sessionId: 'A', projectPath: PROJECT }),
+        )
+        useViewStore.setState({ history: { back: [], forward: [] }, botManage: null })
+      }
+
+      // View files leaves the settings: Back returns to their page, Forward to the chat.
+      reset()
+      openBot(botId)
+      openBotManage(botId, 'role')
+      openBotManage(botId, 'space')
+      openBotManage(botId, 'space')
+      panelMod.openBotColumn(botId, 'space')
+      expect(place()).toEqual(chat)
+      expect(backPlaces()).toEqual([session, chat, settingsAt('role'), settingsAt('space')])
+      const shown = [settingsAt('space'), settingsAt('role'), chat, session]
+      for (const expected of shown) {
+        viewMod.goBack(alwaysShow)
+        expect(place()).toEqual(expected)
+      }
+      for (const expected of [...shown.slice(0, -1).reverse(), chat]) {
+        viewMod.goForward(alwaysShow)
+        expect(place()).toEqual(expected)
+      }
+      expect(useViewStore.getState().history.forward).toEqual([])
+
+      // Opened from elsewhere, closed, and left for a session: one step each.
+      reset()
+      openBotManage(botId, 'limits')
+      expect(backPlaces()).toEqual([session])
+      openSession('B', PROJECT)
+      expect(backPlaces()).toEqual([session, settingsAt('limits')])
+      // A page's own Back to the Bot's chat does not land on its settings.
+      expect(viewMod.stepBackTo({ kind: 'bot', botId }, alwaysShow)).toBe(false)
+      viewMod.goBack(alwaysShow)
+      expect(place()).toEqual(settingsAt('limits'))
+      closeBotManage()
+      expect(place()).toEqual(chat)
+
+      // Settings over a Bot's settings closes back onto them.
+      reset()
+      openBotManage(botId, 'limits')
+      viewMod.openSettings('general')
+      openBotManage(botId, 'space')
+      expect(backPlaces()).toEqual([
+        session,
+        settingsAt('limits'),
+        { kind: 'settings', section: 'general', item: null },
+      ])
+      viewMod.goBack(alwaysShow)
+      viewMod.closeSettings()
+      expect(place()).toEqual(settingsAt('limits'))
+
+      // A memory document opened since does not stay over the settings Back shows.
+      reset()
+      openBotManage(botId, 'space')
+      panelMod.openBotColumn(botId, 'memory')
+      panelMod.openBotMemoryDoc({ botId, mode: 'create', from: 'chat' })
+      viewMod.goBack(alwaysShow)
+      expect(place()).toEqual(settingsAt('space'))
+      expect(panelMod.useBotPanelStore.getState().memoryDoc).toBeNull()
+
+      // The steps of a deleted Bot are skipped and not listed.
+      reset()
+      const before = botsMod.useBotsStore.getState()
+      botsMod.useBotsStore.setState({ byId: {}, loaded: true })
+      useViewStore.setState((s) => ({ layout: s.layout, main: { kind: 'usage' } }))
+      openBotManage(botId, 'space')
+      closeBotManage()
+      viewMod.openOverview()
+      expect(historyMod.historyPlaces(useViewStore.getState().history, 'back')).toEqual([
+        expect.objectContaining({ place: { kind: 'usage' } }),
+      ])
+      historyMod.back()
+      expect(place()).toEqual({ kind: 'usage' })
+      botsMod.useBotsStore.setState(before, true)
     })
 
     it('creates a terminal on first explicit open for split session B while session A retains a side panel (#7165)', async () => {
@@ -27800,6 +29693,174 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(paneAfter?.view.kind === 'new' ? paneAfter.view.botId : undefined).toBeUndefined()
     })
 
+    describe('session references a Bot is not granted (#9134)', () => {
+      const PROJECT = '/repo/refs-a'
+      const setup = async (grants: import('@shared/bots').BotGrant[]) => {
+        const bots = await import('./bots')
+        const sessions = await import('./sessions')
+        const drafts = await import('@renderer/features/session/composer/drafts')
+        const mentions = await import('@renderer/features/session/composer/session-mentions')
+        const transfer = await import('@renderer/features/session/new-session/draft-transfer')
+        const { startNewSessionBotChat } =
+          await import('@renderer/features/session/new-session/send-bot-chat')
+
+        const bot = makeBotView('bot-refs', { name: 'Refs', grants })
+        bots.useBotsStore.getState().receiveBot(bot, null)
+        const session = (id: string, overrides: Partial<SessionSummary>): SessionSummary => ({
+          id,
+          agentId: 'claude-code',
+          projectPath: PROJECT,
+          scratch: false,
+          title: `Title ${id}`,
+          status: 'ready',
+          attention: 'none',
+          permissionCount: 0,
+          createdAt: 100,
+          updatedAt: 100,
+          parentId: null,
+          origin: 'user',
+          routine: null,
+          description: null,
+          missing: false,
+          branch: null,
+          pr: null,
+          cache: null,
+          model: null,
+          pinnedAt: null,
+          archivedAt: null,
+          acpSessionId: null,
+          ...overrides,
+        })
+        const all = [
+          session('refs-a', {}),
+          session('refs-b', { projectPath: '/repo/refs-b' }),
+          session('refs-scratch', { projectPath: `${PROJECT}/scratch`, scratch: true }),
+          session('refs-archived', { projectPath: '/repo/refs-b', archivedAt: 200 }),
+        ]
+        sessions.useSessionsStore.setState((s) => ({
+          byId: { ...s.byId, ...Object.fromEntries(all.map((item) => [item.id, item])) },
+        }))
+
+        const projectKey = drafts.newSessionDraftId({ projectPath: PROJECT })
+        const botKey = drafts.newSessionDraftId({ botId: bot.id })
+        // The last one is a session this window has not loaded.
+        const ids = [...all.map((item) => item.id), 'refs-unknown']
+        const token = (id: string) => `[[session:${id}]]`
+        const text = `Compare ${ids.map(token).join(', ')} now`
+        const fill = (key: string) => {
+          mentions.setDraftSessionMentions(
+            key,
+            ids.map((id) => ({
+              kind: 'session' as const,
+              id,
+              sessionId: id,
+              hostId: null,
+              clientHostId: null,
+              projectPath: PROJECT,
+              projectName: 'refs',
+              title: `Title ${id}`,
+            })),
+          )
+          drafts.writeDraft(key, text)
+          drafts.flushDraft(key)
+        }
+        const move = (from: string, to: string, toBotId: string | null) =>
+          transfer.transferNewSessionDraft({
+            fromDraftKey: from,
+            fromHostId: null,
+            toDraftKey: to,
+            toHostId: null,
+            toBotId,
+          })
+        const refIds = (key: string) => mentions.draftSessionMentions(key).map((ref) => ref.id)
+        return {
+          bots,
+          bot,
+          drafts,
+          projectKey,
+          botKey,
+          ids,
+          text,
+          token,
+          fill,
+          move,
+          refIds,
+          startNewSessionBotChat,
+        }
+      }
+      const grantA = {
+        kind: 'project' as const,
+        hostId: null,
+        path: PROJECT,
+        level: 'read' as const,
+      }
+
+      it('removes every reference for a Bot without grants and restores them on the way back', async () => {
+        const s = await setup([])
+        s.fill(s.projectKey)
+        const moved = s.move(s.projectKey, s.botKey, s.bot.id)
+        expect(moved.withheldMentions?.tokens).toHaveLength(5)
+        expect(s.drafts.readDraft(s.botKey)).toBe('Compare , , , ,  now')
+        expect(s.refIds(s.botKey)).toEqual([])
+
+        s.move(s.botKey, s.projectKey, null)
+        expect(s.drafts.readDraft(s.projectKey)).toBe(s.text)
+        expect(s.refIds(s.projectKey)).toEqual(s.ids)
+      })
+
+      it('keeps only the granted project and brings the others back after an edit', async () => {
+        const s = await setup([grantA])
+        s.fill(s.projectKey)
+        s.move(s.projectKey, s.botKey, s.bot.id)
+        expect(s.drafts.readDraft(s.botKey)).toBe('Compare [[session:refs-a]], , , ,  now')
+        expect(s.refIds(s.botKey)).toEqual(['refs-a'])
+
+        s.drafts.writeDraft(s.botKey, `${s.drafts.readDraft(s.botKey)} please`)
+        s.move(s.botKey, s.projectKey, null)
+        expect(s.drafts.readDraft(s.projectKey)).toBe(`${s.text} please`)
+        expect([...s.refIds(s.projectKey)].sort()).toEqual([...s.ids].sort())
+      })
+
+      it('checks again before the first message is sent', async () => {
+        const s = await setup([grantA])
+        s.fill(s.botKey)
+        const sent: string[] = []
+        hostAtMock.mockImplementation((_host: string | null, method: string, params?: unknown) => {
+          if (method === 'bots.newChat') {
+            // The grant is withdrawn while the chat opens.
+            const bot = makeBotView(s.bot.id, {
+              name: 'Refs',
+              grants: [],
+              chats: [
+                ...s.bot.chats!,
+                {
+                  id: 'chat-refs',
+                  kind: 'user',
+                  sessionId: null,
+                  title: '',
+                  archived: false,
+                  createdAt: 2_000,
+                  updatedAt: 2_000,
+                },
+              ],
+            })
+            return Promise.resolve({ chatId: 'chat-refs', bot })
+          }
+          if (method === 'bots.sendChat') {
+            sent.push(JSON.stringify(params))
+            return Promise.resolve({ sessionId: 'sess-refs', bot: s.bot })
+          }
+          return Promise.resolve(undefined)
+        })
+        await s.startNewSessionBotChat({ botId: s.bot.id, draftKey: s.botKey, paneId: null })
+        expect(sent).toHaveLength(1)
+        expect(sent[0]).toContain('Compare')
+        expect(sent[0]).not.toContain('Title refs-')
+        expect(sent[0]).not.toContain('/repo/refs-')
+        expect(sent[0]).not.toContain('session:')
+      })
+    })
+
     it('routes remote Bot chats through their home host and preserves moved draft on sendChat failure', async () => {
       const viewMod = await import('./view')
       const botsMod = await import('./bots')
@@ -27962,14 +30023,17 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     }
 
     it('places newInWorktree after fork in sessionMenuGroups when enabled and hides it on older hosts', async () => {
-      const { sessionMenuGroups } = await import('@renderer/features/sidebar/session-menu-model')
+      const { rowWorktreeItems, sessionMenuGroups } =
+        await import('@renderer/features/sidebar/session-menu-model')
       const summary = {
         status: 'ready' as const,
         parentId: null,
         origin: 'user' as const,
         pr: null,
       }
+      const forkGroup = (groups: string[][]) => groups.find((group) => group.includes('fork'))
 
+      // The row menu keeps the worktree choices in its Worktree submenu, after the fork.
       const withForkAndWorktree = sessionMenuGroups(summary, {
         canFork: true,
         local: true,
@@ -27979,46 +30043,250 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         newInWorktree: true,
         removeWorktree: true,
       })
-      const rowForkGroup = withForkAndWorktree.find((group) => group.includes('fork'))
+      const rowForkGroup = forkGroup(withForkAndWorktree)
       expect(rowForkGroup).toBeDefined()
-      expect(rowForkGroup!.indexOf('newInWorktree')).toBeGreaterThan(rowForkGroup!.indexOf('fork'))
-      expect(rowForkGroup).toEqual(['fork', 'forkSame', 'newInWorktree', 'newSubSession'])
+      expect(rowForkGroup!.indexOf('worktreeMenu')).toBeGreaterThan(rowForkGroup!.indexOf('fork'))
+      expect(
+        rowWorktreeItems({
+          topLevel: true,
+          canFork: true,
+          worktree: true,
+          newInWorktree: true,
+          removeWorktree: true,
+        }),
+      ).toEqual(['forkSame', 'newInWorktree', 'removeWorktree'])
+
+      // The top bar More menu lists it right after the forks.
+      const moreForkGroup = forkGroup(
+        sessionMenuGroups(summary, {
+          canFork: true,
+          local: true,
+          terminal: true,
+          resume: false,
+          place: 'more',
+          worktree: true,
+          newInWorktree: true,
+        }),
+      )
+      expect(moreForkGroup).toBeDefined()
+      expect(moreForkGroup!.indexOf('newInWorktree')).toBe(moreForkGroup!.indexOf('forkSame') + 1)
 
       // Still offered for agents without forkSession capability.
-      const withoutFork = sessionMenuGroups(summary, {
-        canFork: false,
-        local: true,
-        terminal: true,
-        resume: false,
-        worktree: true,
-        newInWorktree: true,
-      })
-      expect(withoutFork.flat()).toContain('newInWorktree')
-
-      // Hidden on older hosts (newInWorktree: false).
-      const olderHost = sessionMenuGroups(summary, {
-        canFork: true,
-        local: true,
-        terminal: true,
-        resume: false,
-        worktree: true,
-        newInWorktree: false,
-      })
-      expect(olderHost.flat()).not.toContain('newInWorktree')
-
-      // Hidden on sub-sessions even if flag were passed.
-      const subSession = sessionMenuGroups(
-        { ...summary, parentId: 'parent-1' },
-        {
-          canFork: true,
+      expect(
+        sessionMenuGroups(summary, {
+          canFork: false,
           local: true,
           terminal: true,
           resume: false,
           worktree: true,
           newInWorktree: true,
+        }).flat(),
+      ).toContain('worktreeMenu')
+      expect(
+        rowWorktreeItems({
+          topLevel: true,
+          canFork: false,
+          worktree: true,
+          newInWorktree: true,
+          removeWorktree: false,
+        }),
+      ).toEqual(['newInWorktree'])
+      expect(
+        sessionMenuGroups(summary, {
+          canFork: false,
+          local: true,
+          terminal: true,
+          resume: false,
+          place: 'more',
+          worktree: true,
+          newInWorktree: true,
+        }).flat(),
+      ).toContain('newInWorktree')
+
+      // Hidden on older hosts (newInWorktree: false).
+      expect(
+        rowWorktreeItems({
+          topLevel: true,
+          canFork: true,
+          worktree: true,
+          newInWorktree: false,
+          removeWorktree: false,
+        }),
+      ).not.toContain('newInWorktree')
+      expect(
+        sessionMenuGroups(summary, {
+          canFork: true,
+          local: true,
+          terminal: true,
+          resume: false,
+          place: 'more',
+          worktree: true,
+          newInWorktree: false,
+        }).flat(),
+      ).not.toContain('newInWorktree')
+
+      // Hidden on sub-sessions even if flag were passed.
+      expect(
+        rowWorktreeItems({
+          topLevel: false,
+          canFork: true,
+          worktree: true,
+          newInWorktree: true,
+          removeWorktree: false,
+        }),
+      ).not.toContain('newInWorktree')
+      expect(
+        sessionMenuGroups(
+          { ...summary, parentId: 'parent-1' },
+          {
+            canFork: true,
+            local: true,
+            terminal: true,
+            resume: false,
+            place: 'more',
+            worktree: true,
+            newInWorktree: true,
+          },
+        ).flat(),
+      ).not.toContain('newInWorktree')
+    })
+
+    it('places referenceInConversation first in the Open in split view group for row menus only, enforces dedupe & 12-session limit, and strips block in outlineText', async () => {
+      const { multiSessionMenuGroups, sessionMenuGroups } =
+        await import('@renderer/features/sidebar/session-menu-model')
+      const sessionMentionsMod =
+        await import('@renderer/features/session/composer/session-mentions')
+      const { SESSION_MENTION_LIMIT, serializeSessionMentionsPrompt } =
+        await import('@shared/bot-session-mentions')
+      const { outlineText } = await import('@shared/outline')
+
+      const base = { status: 'ready' as const, parentId: null, origin: 'user' as const, pr: null }
+      const rowGroups = sessionMenuGroups(base, {
+        canFork: false,
+        local: true,
+        terminal: true,
+        resume: false,
+        place: 'row',
+        current: false,
+      })
+      const splitGroup = rowGroups.find((g) => g.includes('openInSplit'))
+      expect(splitGroup?.[0]).toBe('referenceInConversation')
+      expect(splitGroup?.[1]).toBe('openInSplit')
+
+      // Hidden on the current session's own row and in the top bar More menu.
+      expect(
+        sessionMenuGroups(base, {
+          canFork: false,
+          local: true,
+          terminal: true,
+          resume: false,
+          place: 'row',
+          current: true,
+        }).flat(),
+      ).not.toContain('referenceInConversation')
+      expect(
+        sessionMenuGroups(base, {
+          canFork: false,
+          local: true,
+          terminal: true,
+          resume: false,
+          place: 'more',
+          current: false,
+        }).flat(),
+      ).not.toContain('referenceInConversation')
+
+      // Included for project-visible bot_work, hidden for bot_private, subagent, and bot_main.
+      expect(
+        sessionMenuGroups(
+          { ...base, origin: 'bot_work' },
+          {
+            canFork: false,
+            local: true,
+            terminal: false,
+            resume: false,
+            place: 'row',
+            botWorkVisibility: 'project',
+          },
+        ).flat(),
+      ).toContain('referenceInConversation')
+      expect(
+        sessionMenuGroups(
+          { ...base, origin: 'bot_work' },
+          {
+            canFork: false,
+            local: true,
+            terminal: false,
+            resume: false,
+            place: 'row',
+            botWorkVisibility: 'bot_private',
+          },
+        ).flat(),
+      ).not.toContain('referenceInConversation')
+      expect(
+        sessionMenuGroups(
+          { ...base, origin: 'subagent' },
+          { canFork: false, local: true, terminal: false, resume: false, place: 'row' },
+        ).flat(),
+      ).not.toContain('referenceInConversation')
+      expect(
+        sessionMenuGroups(
+          { ...base, origin: 'bot_main' },
+          { canFork: false, local: true, terminal: false, resume: false, place: 'row' },
+        ).flat(),
+      ).not.toContain('referenceInConversation')
+
+      // Multi-select offers referenceInConversation for top-level sessions.
+      const multi = multiSessionMenuGroups([
+        { ...base, attention: 'none', pinnedAt: null },
+        { ...base, attention: 'none', pinnedAt: null },
+      ])
+      expect(multi[0]).toEqual(['referenceInConversation'])
+
+      // Draft dedupe & 12-session limit.
+      const draftId = `test-session-mention-limit-${Date.now()}`
+      let text = ''
+      for (let i = 0; i < SESSION_MENTION_LIMIT; i++) {
+        const token = sessionMentionsMod.addDraftSessionMention(draftId, text, {
+          sessionId: `sess_${i}`,
+          hostId: null,
+          projectPath: '/Users/dev/kettu',
+          projectName: 'kettu',
+          title: `Session ${i}`,
+          status: 'ready',
+        })
+        expect(token).not.toBeNull()
+        text = `${text}${text ? ' ' : ''}${token}`
+      }
+      // 13th distinct session is rejected by the limit.
+      expect(
+        sessionMentionsMod.addDraftSessionMention(draftId, text, {
+          sessionId: 'sess_overflow',
+          hostId: null,
+          projectPath: '/Users/dev/kettu',
+          projectName: 'kettu',
+          title: 'Overflow',
+        }),
+      ).toBeNull()
+      // Existing session is located by findExistingSessionMentionEnd for caret movement.
+      const endPos = sessionMentionsMod.findExistingSessionMentionEnd(draftId, text, 'sess_0')
+      expect(endPos).not.toBeNull()
+      expect(text.slice(0, endPos!)).toMatch(/^\[\[session:[A-Za-z0-9_-]+\]\]$/)
+      sessionMentionsMod.setDraftSessionMentions(draftId, [])
+
+      // Outline strips the appended referenced-sessions block.
+      const serialized = serializeSessionMentionsPrompt('Compare [[session:s1]]', [
+        {
+          kind: 'session',
+          id: 's1',
+          sessionId: 'sess_outline',
+          hostId: null,
+          projectPath: '/Users/dev/kettu',
+          projectName: 'kettu',
+          title: 'Push retry',
+          status: 'running',
         },
-      )
-      expect(subSession.flat()).not.toContain('newInWorktree')
+      ])
+      expect(outlineText([{ type: 'text', text: serialized }])).toBe('Compare "Push retry"')
     })
 
     it('pre-selects an existing worktree via openNewSessionInWorktree, allows switching away and back, and restores on failed create', async () => {
@@ -28765,193 +31033,810 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         ;(window as unknown as { kettu?: unknown }).kettu = prevKettu
       }
     })
+  })
 
-    it('keeps settled sessions out of Needs you, Pinned, and Activity Completed while persisting expandedSettled per project (#3439)', async () => {
-      localStorage.setItem(
-        'view:v1',
-        JSON.stringify({
-          expandedSettled: {
-            '/workspace/alpha': true,
-            '/workspace/bad': false,
-          },
-        }),
-      )
-
-      vi.resetModules()
-      const sessionsMod = await import('@renderer/stores/sessions')
-      const viewMod = await import('@renderer/stores/view')
-
-      // Restores per-project expandedSettled cleanly and updates/persists toggles per project.
-      expect(viewMod.useViewStore.getState().expandedSettled).toEqual({
-        '/workspace/alpha': true,
-      })
-      viewMod.toggleSettledExpanded('/workspace/beta')
-      expect(viewMod.useViewStore.getState().expandedSettled).toEqual({
-        '/workspace/alpha': true,
-        '/workspace/beta': true,
-      })
-      viewMod.toggleSettledExpanded('/workspace/alpha')
-      expect(viewMod.useViewStore.getState().expandedSettled).toEqual({
-        '/workspace/beta': true,
-      })
-      viewMod.flushPersistedView()
-      const persisted = JSON.parse(localStorage.getItem('view:v1') ?? '{}') as {
-        expandedSettled?: Record<string, true>
-      }
-      expect(persisted.expandedSettled).toEqual({ '/workspace/beta': true })
-
-      const activeError: SessionSummary = {
-        id: 'active-error',
-        agentId: 'claude-code',
-        projectPath: '/workspace/alpha',
-        scratch: false,
-        title: 'Active Error',
-        status: 'failed',
-        attention: 'error',
-        permissionCount: 0,
-        createdAt: 100,
-        updatedAt: 200,
-        parentId: null,
-        origin: 'user',
-        routine: null,
-        description: null,
-        missing: false,
-        branch: null,
-        pr: null,
-        cache: null,
-        model: null,
-        pinnedAt: null,
-        archivedAt: null,
-        settledAt: null,
-        acpSessionId: null,
-      }
-      const settledError: SessionSummary = {
-        ...activeError,
-        id: 'settled-error',
-        title: 'Settled Error',
-        pinnedAt: 300,
-        settledAt: 500,
-      }
-      const settledDone: SessionSummary = {
-        ...activeError,
-        id: 'settled-done',
-        title: 'Settled Done',
-        status: 'closed',
-        attention: 'none',
-        settledAt: 600,
-      }
-
-      sessionsMod.useSessionsStore.getState().setAll([activeError, settledError, settledDone])
-      await flushMicrotasks()
-      let byId = sessionsMod.useSessionsStore.getState().byId
-      expect(sessionsMod.needsYouTree(byId).map((n) => n.summary.id)).toEqual(['active-error'])
-      expect(sessionsMod.pinnedTree(byId)).toEqual([])
-      expect(sessionsMod.isPersistentCompletedSummary(settledDone)).toBe(false)
-
-      // Settling active-error removes it from Needs you immediately; unsettling brings it back.
-      sessionsMod.useSessionsStore.getState().upsert({ ...activeError, settledAt: 900 })
-      await flushMicrotasks()
-      byId = sessionsMod.useSessionsStore.getState().byId
-      expect(sessionsMod.needsYouTree(byId)).toEqual([])
-
-      sessionsMod.useSessionsStore.getState().upsert({ ...activeError, settledAt: null })
-      await flushMicrotasks()
-      byId = sessionsMod.useSessionsStore.getState().byId
-      expect(sessionsMod.needsYouTree(byId).map((n) => n.summary.id)).toEqual(['active-error'])
+  describe('marketplace store checkAllUpdates stale-response guards (#8405)', () => {
+    const makeInstalledPlugin = (
+      id: string,
+      title: string,
+      overrides: Partial<import('@shared/plugins').InstalledYuyuPlugin> = {},
+    ): import('@shared/plugins').InstalledYuyuPlugin => ({
+      id,
+      source: { kind: 'kettu', id: `listing-${id}` },
+      development: false,
+      enabled: true,
+      installedAt: 1_000,
+      updatedAt: 1_000,
+      revision: '1.0.0',
+      origin: `@kettu/${id}`,
+      contents: {
+        name: id,
+        title,
+        description: `${title} description`,
+        version: '1.0.0',
+        author: 'kettu',
+        homepage: null,
+        repository: null,
+        license: 'MIT',
+        titles: {},
+        descriptions: {},
+        kettu: null,
+        icon: null,
+        skills: [],
+        servers: [],
+        commands: [],
+        roles: [],
+        workflows: [],
+        themes: [],
+        templates: [],
+        script: null,
+        permissions: [],
+        events: [],
+        settings: [],
+        tools: [],
+        views: [],
+        mentions: [],
+        links: [],
+        hooks: false,
+        warnings: [],
+      },
+      kept: { skills: [], servers: [], workflows: [] },
+      previous: null,
+      held: null,
+      updateError: null,
+      ...overrides,
     })
 
-    it('places settle right before archive in row and More menus and hides it on older hosts (#3439)', async () => {
-      const { sessionMenuGroups, multiSessionMenuGroups } =
-        await import('@renderer/features/sidebar/session-menu-model')
-      const base = {
-        status: 'ready' as const,
-        parentId: null,
-        origin: 'user' as const,
-        attention: 'none' as const,
-        pinnedAt: null,
-        archivedAt: null,
-        settledAt: null,
-        pr: null,
-        prs: [],
-      }
-      const rowWithSettle = sessionMenuGroups(base, {
-        canFork: false,
-        place: 'row',
-        local: true,
-        terminal: false,
-        resume: false,
-        canSettle: true,
-      }).flat()
-      expect(rowWithSettle.indexOf('settle')).toBeGreaterThan(-1)
-      expect(rowWithSettle.indexOf('settle')).toBe(rowWithSettle.indexOf('archive') - 1)
+    const makeSkillUpdate = (
+      id: string,
+      hasUpdate: boolean,
+      latest: string | null = hasUpdate ? '2.0.0' : '1.0.0',
+    ): import('@shared/marketplace').SkillUpdateInfo => ({
+      id,
+      current: '1.0.0',
+      latest,
+      hasUpdate,
+    })
 
-      const moreWithSettle = sessionMenuGroups(base, {
-        canFork: false,
-        place: 'more',
-        local: true,
-        terminal: false,
-        resume: false,
-        canSettle: true,
-      }).flat()
-      expect(moreWithSettle.indexOf('settle')).toBe(moreWithSettle.indexOf('archive') - 1)
+    const emptyCommunityInstalled = (): import('@shared/market-community').CommunityInstalled => ({
+      plugins: [],
+      standings: {},
+    })
 
-      // Older host (canSettle: false) hides settle cleanly.
-      const olderHost = sessionMenuGroups(base, {
-        canFork: false,
-        place: 'row',
-        local: true,
-        terminal: false,
-        resume: false,
-        canSettle: false,
-      }).flat()
-      expect(olderHost).not.toContain('settle')
-      expect(olderHost).toContain('archive')
+    it('writes fresh plugins and clears pluginsError when no concurrent mutation occurs during checkAllUpdates', async () => {
+      const marketMod = await import('./marketplace')
+      const pluginA = makeInstalledPlugin('plugin-a', 'Alpha')
+      const pluginAWithUpdate = makeInstalledPlugin('plugin-a', 'Alpha', {
+        availableUpdate: { version: '1.1.0', revision: '1.1.0', foundAt: 2_000 },
+      })
 
-      // Sub-sessions do not expose settle.
-      const subSession = sessionMenuGroups(
-        { ...base, parentId: 'parent-1' },
-        {
-          canFork: false,
-          place: 'row',
-          local: true,
-          terminal: false,
-          resume: false,
-          canSettle: true,
+      let listCalls = 0
+      const request = vi.fn((method: string) => {
+        if (method === 'plugins.list') {
+          listCalls++
+          return listCalls === 1
+            ? Promise.reject(new Error('transient read error'))
+            : Promise.resolve({ plugins: [pluginA] })
+        }
+        if (method === 'plugins.checkUpdates') {
+          return Promise.resolve({ plugins: [pluginAWithUpdate] })
+        }
+        if (method === 'market.communityInstalled') {
+          return Promise.resolve(emptyCommunityInstalled())
+        }
+        if (method === 'market.checkSkillUpdates') {
+          return Promise.resolve({ updates: {} })
+        }
+        if (method === 'market.skillUsage') {
+          return Promise.resolve({ trackedSince: 100, usage: {}, recentUpdates: [] })
+        }
+        return Promise.resolve(undefined)
+      })
+      const store = marketMod.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      await store.getState().loadPlugins()
+      expect(store.getState().pluginsError).toBe('transient read error')
+
+      await store.getState().checkAllUpdates()
+      expect(store.getState().plugins).toEqual([pluginAWithUpdate])
+      expect(store.getState().pluginsError).toBeNull()
+      expect(store.getState().checkingUpdates).toBe(false)
+    })
+
+    it('does not let stale checkAllUpdates overwrite putPlugin mutations (toggle or install) made while in flight', async () => {
+      const marketMod = await import('./marketplace')
+      const pluginA = makeInstalledPlugin('plugin-a', 'Alpha', { enabled: true })
+      const pluginADisabled = makeInstalledPlugin('plugin-a', 'Alpha', { enabled: false })
+      const pluginB = makeInstalledPlugin('plugin-b', 'Beta', { enabled: true })
+      const checkDeferred = deferred<{
+        plugins: import('@shared/plugins').InstalledYuyuPlugin[]
+      }>()
+
+      const request = vi.fn((method: string) => {
+        if (method === 'plugins.checkUpdates') return checkDeferred.promise
+        if (method === 'market.communityInstalled') {
+          return Promise.resolve(emptyCommunityInstalled())
+        }
+        if (method === 'market.checkSkillUpdates') {
+          return Promise.resolve({ updates: {} })
+        }
+        if (method === 'market.skillUsage') {
+          return Promise.resolve({ trackedSince: 100, usage: {}, recentUpdates: [] })
+        }
+        return Promise.resolve(undefined)
+      })
+      const store = marketMod.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      store.getState().putPlugin(pluginA)
+
+      const pendingCheck = store.getState().checkAllUpdates()
+      // User disables Alpha and installs Beta while checkAllUpdates() is still waiting.
+      store.getState().putPlugin(pluginADisabled)
+      store.getState().putPlugin(pluginB)
+
+      // Stale snapshot captured before the mutations resolves afterwards.
+      checkDeferred.resolve({ plugins: [pluginA] })
+      await pendingCheck
+
+      expect(store.getState().plugins).toEqual([pluginADisabled, pluginB])
+      expect(store.getState().checkingUpdates).toBe(false)
+    })
+
+    it('does not let stale checkAllUpdates resurrect a plugin removed via removePlugin while in flight', async () => {
+      const marketMod = await import('./marketplace')
+      const pluginA = makeInstalledPlugin('plugin-a', 'Alpha')
+      const pluginB = makeInstalledPlugin('plugin-b', 'Beta')
+      const checkDeferred = deferred<{
+        plugins: import('@shared/plugins').InstalledYuyuPlugin[]
+      }>()
+
+      const request = vi.fn((method: string) => {
+        if (method === 'plugins.checkUpdates') return checkDeferred.promise
+        if (method === 'market.communityInstalled') {
+          return Promise.resolve(emptyCommunityInstalled())
+        }
+        if (method === 'market.checkSkillUpdates') {
+          return Promise.resolve({ updates: {} })
+        }
+        if (method === 'market.skillUsage') {
+          return Promise.resolve({ trackedSince: 100, usage: {}, recentUpdates: [] })
+        }
+        return Promise.resolve(undefined)
+      })
+      const store = marketMod.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      store.getState().putPlugin(pluginA)
+      store.getState().putPlugin(pluginB)
+
+      const pendingCheck = store.getState().checkAllUpdates()
+      // User uninstalls Alpha while checkAllUpdates() is still running.
+      store.getState().removePlugin('plugin-a')
+      expect(store.getState().plugins).toEqual([pluginB])
+
+      checkDeferred.resolve({ plugins: [pluginA, pluginB] })
+      await pendingCheck
+
+      expect(store.getState().plugins).toEqual([pluginB])
+    })
+
+    it('guards checkAllUpdates against overlapping loadPlugins in every resolution order', async () => {
+      const marketMod = await import('./marketplace')
+      const stalePlugin = makeInstalledPlugin('plugin-a', 'Alpha', { revision: '1.0.0' })
+      const freshPlugin = makeInstalledPlugin('plugin-a', 'Alpha', { revision: '2.0.0' })
+      const newerPlugin = makeInstalledPlugin('plugin-a', 'Alpha', { revision: '3.0.0' })
+
+      // Case 1: loadPlugins starts mid-flight and resolves BEFORE checkAllUpdates resolves.
+      const check1 = deferred<{ plugins: import('@shared/plugins').InstalledYuyuPlugin[] }>()
+      const load1 = deferred<{ plugins: import('@shared/plugins').InstalledYuyuPlugin[] }>()
+      const request1 = vi.fn((method: string) => {
+        if (method === 'plugins.checkUpdates') return check1.promise
+        if (method === 'plugins.list') return load1.promise
+        if (method === 'market.communityInstalled') {
+          return Promise.resolve(emptyCommunityInstalled())
+        }
+        if (method === 'market.checkSkillUpdates') return Promise.resolve({ updates: {} })
+        if (method === 'market.skillUsage') {
+          return Promise.resolve({ trackedSince: 100, usage: {}, recentUpdates: [] })
+        }
+        return Promise.resolve(undefined)
+      })
+      const store1 = marketMod.createMarketplaceStore(
+        request1 as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      const pendingCheck1 = store1.getState().checkAllUpdates()
+      const pendingLoad1 = store1.getState().loadPlugins()
+      load1.resolve({ plugins: [freshPlugin] })
+      await pendingLoad1
+      expect(store1.getState().plugins).toEqual([freshPlugin])
+
+      check1.resolve({ plugins: [stalePlugin] })
+      await pendingCheck1
+      expect(store1.getState().plugins).toEqual([freshPlugin])
+
+      // Case 2: loadPlugins starts mid-flight and resolves AFTER checkAllUpdates resolves.
+      // checkAllUpdates must neither overwrite nor bump pluginsRead and drop the newer loadPlugins.
+      const check2 = deferred<{ plugins: import('@shared/plugins').InstalledYuyuPlugin[] }>()
+      const load2 = deferred<{ plugins: import('@shared/plugins').InstalledYuyuPlugin[] }>()
+      const request2 = vi.fn((method: string) => {
+        if (method === 'plugins.checkUpdates') return check2.promise
+        if (method === 'plugins.list') return load2.promise
+        if (method === 'market.communityInstalled') {
+          return Promise.resolve(emptyCommunityInstalled())
+        }
+        if (method === 'market.checkSkillUpdates') return Promise.resolve({ updates: {} })
+        if (method === 'market.skillUsage') {
+          return Promise.resolve({ trackedSince: 100, usage: {}, recentUpdates: [] })
+        }
+        return Promise.resolve(undefined)
+      })
+      const store2 = marketMod.createMarketplaceStore(
+        request2 as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+      store2.getState().putPlugin(freshPlugin)
+
+      const pendingCheck2 = store2.getState().checkAllUpdates()
+      const pendingLoad2 = store2.getState().loadPlugins()
+
+      check2.resolve({ plugins: [stalePlugin] })
+      await pendingCheck2
+      // Stale checkAllUpdates did not overwrite freshPlugin.
+      expect(store2.getState().plugins).toEqual([freshPlugin])
+
+      // Still-in-flight loadPlugins was not invalidated and writes newerPlugin when it resolves.
+      load2.resolve({ plugins: [newerPlugin] })
+      await pendingLoad2
+      expect(store2.getState().plugins).toEqual([newerPlugin])
+
+      // Case 3: an earlier loadPlugins started BEFORE checkAllUpdates must not overwrite checkAllUpdates.
+      const earlyLoad = deferred<{ plugins: import('@shared/plugins').InstalledYuyuPlugin[] }>()
+      const check3 = deferred<{ plugins: import('@shared/plugins').InstalledYuyuPlugin[] }>()
+      const request3 = vi.fn((method: string) => {
+        if (method === 'plugins.list') return earlyLoad.promise
+        if (method === 'plugins.checkUpdates') return check3.promise
+        if (method === 'market.communityInstalled') {
+          return Promise.resolve(emptyCommunityInstalled())
+        }
+        if (method === 'market.checkSkillUpdates') return Promise.resolve({ updates: {} })
+        if (method === 'market.skillUsage') {
+          return Promise.resolve({ trackedSince: 100, usage: {}, recentUpdates: [] })
+        }
+        return Promise.resolve(undefined)
+      })
+      const store3 = marketMod.createMarketplaceStore(
+        request3 as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      const pendingEarlyLoad = store3.getState().loadPlugins()
+      const pendingCheck3 = store3.getState().checkAllUpdates()
+
+      check3.resolve({ plugins: [newerPlugin] })
+      await pendingCheck3
+      expect(store3.getState().plugins).toEqual([newerPlugin])
+
+      earlyLoad.resolve({ plugins: [stalePlugin] })
+      await pendingEarlyLoad
+      expect(store3.getState().plugins).toEqual([newerPlugin])
+    })
+
+    it('guards checkSkillUpdates and clearSkillUpdate against stale checkAllUpdates responses and preserves loading state', async () => {
+      const marketMod = await import('./marketplace')
+      const fullCheck1 = deferred<import('@shared/marketplace').SkillUpdatesResult>()
+      const targetedCheck = deferred<import('@shared/marketplace').SkillUpdatesResult>()
+      const fullCheck2 = deferred<import('@shared/marketplace').SkillUpdatesResult>()
+      const fullCheck3 = deferred<import('@shared/marketplace').SkillUpdatesResult>()
+      let skillCalls = 0
+
+      const request = vi.fn((method: string, params?: unknown) => {
+        if (method === 'market.checkSkillUpdates') {
+          skillCalls++
+          if (skillCalls === 1) return fullCheck1.promise
+          if (skillCalls === 2) {
+            expect(params).toEqual({ ids: ['skill-a'] })
+            return targetedCheck.promise
+          }
+          if (skillCalls === 3) return fullCheck2.promise
+          return fullCheck3.promise
+        }
+        if (method === 'plugins.checkUpdates') return Promise.resolve({ plugins: [] })
+        if (method === 'market.communityInstalled') {
+          return Promise.resolve(emptyCommunityInstalled())
+        }
+        if (method === 'market.skillUsage') {
+          return Promise.resolve({ trackedSince: 100, usage: {}, recentUpdates: [] })
+        }
+        return Promise.resolve(undefined)
+      })
+      const store = marketMod.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      // Start full checkAllUpdates (calls checkSkillUpdates() with no ids).
+      const pendingAll = store.getState().checkAllUpdates()
+      expect(store.getState().skillUpdatesLoading).toBe(true)
+
+      // Mid-flight: user updates/clears skill-c and runs a targeted check on skill-a.
+      store.getState().clearSkillUpdate('skill-c')
+      const pendingTargeted = store.getState().checkSkillUpdates(['skill-a'])
+
+      targetedCheck.resolve({
+        updates: { 'skill-a': makeSkillUpdate('skill-a', false, '2.0.0') },
+      })
+      await pendingTargeted
+
+      // Full check is still in flight, so skillUpdatesLoading stays true.
+      expect(store.getState().skillUpdatesLoading).toBe(true)
+      expect(store.getState().skillUpdates).toEqual({
+        'skill-a': makeSkillUpdate('skill-a', false, '2.0.0'),
+      })
+
+      // Stale full check finishes with old skill-a, fresh skill-b, and stale cleared skill-c.
+      fullCheck1.resolve({
+        updates: {
+          'skill-a': makeSkillUpdate('skill-a', true, '2.0.0'),
+          'skill-b': makeSkillUpdate('skill-b', true, '1.2.0'),
+          'skill-c': makeSkillUpdate('skill-c', true, '3.0.0'),
         },
-      ).flat()
-      expect(subSession).not.toContain('settle')
+      })
+      await pendingAll
 
-      // Multi-select menu places settle / unsettle right before archive when all hosts support it.
-      const multiSettle = multiSessionMenuGroups(
-        [base, { ...base }],
-        () => false,
-        () => false,
-        () => true,
-      ).flat()
-      expect(multiSettle.indexOf('settle')).toBe(multiSettle.indexOf('archive') - 1)
+      // Newer targeted skill-a wins, cleared skill-c stays absent, and untouched skill-b applies.
+      expect(store.getState().skillUpdatesLoading).toBe(false)
+      expect(store.getState().skillUpdates).toEqual({
+        'skill-a': makeSkillUpdate('skill-a', false, '2.0.0'),
+        'skill-b': makeSkillUpdate('skill-b', true, '1.2.0'),
+      })
 
-      const multiUnsettle = multiSessionMenuGroups(
-        [
-          { ...base, settledAt: 100 },
-          { ...base, settledAt: 200 },
+      // Overlapping full checks: newer fullCheck3 resolves before older fullCheck2.
+      const pendingOlderFull = store.getState().checkSkillUpdates()
+      const pendingNewerFull = store.getState().checkSkillUpdates()
+
+      fullCheck3.resolve({
+        updates: { 'skill-b': makeSkillUpdate('skill-b', false, '1.2.0') },
+      })
+      await pendingNewerFull
+      // Older full check is still running, and uninstalled skill-a was pruned by newer full check.
+      expect(store.getState().skillUpdatesLoading).toBe(true)
+      expect(store.getState().skillUpdates).toEqual({
+        'skill-b': makeSkillUpdate('skill-b', false, '1.2.0'),
+      })
+
+      // Stale fullCheck2 resolving late must be discarded completely.
+      fullCheck2.resolve({
+        updates: {
+          'skill-a': makeSkillUpdate('skill-a', true, '2.0.0'),
+          'skill-b': makeSkillUpdate('skill-b', true, '1.2.0'),
+        },
+      })
+      await pendingOlderFull
+      expect(store.getState().skillUpdatesLoading).toBe(false)
+      expect(store.getState().skillUpdates).toEqual({
+        'skill-b': makeSkillUpdate('skill-b', false, '1.2.0'),
+      })
+    })
+
+    it('guards loadSkillUsage, loadCommunityInstalled, loadCommandsAndRoles, loadBuiltinSkills, loadCommunityListing, and setSkillTerminal against stale out-of-order responses', async () => {
+      const marketMod = await import('./marketplace')
+
+      const usage1 = deferred<{
+        trackedSince: number
+        usage: Record<string, number>
+        recentUpdates: import('@shared/marketplace').SkillRecentUpdate[]
+      }>()
+      const usage2 = deferred<{
+        trackedSince: number
+        usage: Record<string, number>
+        recentUpdates: import('@shared/marketplace').SkillRecentUpdate[]
+      }>()
+      const installed1 = deferred<import('@shared/market-community').CommunityInstalled>()
+      const installed2 = deferred<import('@shared/market-community').CommunityInstalled>()
+      const cmdRoles1 = deferred<import('@shared/marketplace').CommandsAndRolesResult>()
+      const cmdRoles2 = deferred<import('@shared/marketplace').CommandsAndRolesResult>()
+      const builtin1 = deferred<{ skills: import('@shared/marketplace').BuiltinSkillInfo[] }>()
+      const builtin2 = deferred<{ skills: import('@shared/marketplace').BuiltinSkillInfo[] }>()
+      const listing1 = deferred<import('@shared/market-community').CommunityListing>()
+      const listing2 = deferred<import('@shared/market-community').CommunityListing>()
+      const skillTermRead = deferred<import('@shared/skill-terminal').SkillTerminalRow[]>()
+      const skillTermWrite = deferred<import('@shared/skill-terminal').SkillTerminalRow[]>()
+
+      let usageCalls = 0
+      let installedCalls = 0
+      let cmdRolesCalls = 0
+      let builtinCalls = 0
+      let listingCalls = 0
+
+      const request = vi.fn((method: string) => {
+        if (method === 'plugins.checkUpdates') return Promise.resolve({ plugins: [] })
+        if (method === 'market.checkSkillUpdates') return Promise.resolve({ updates: {} })
+        if (method === 'market.skillUsage') {
+          usageCalls++
+          return usageCalls === 1 ? usage1.promise : usage2.promise
+        }
+        if (method === 'market.communityInstalled') {
+          installedCalls++
+          return installedCalls === 1 ? installed1.promise : installed2.promise
+        }
+        if (method === 'market.commandsAndRoles') {
+          cmdRolesCalls++
+          return cmdRolesCalls === 1 ? cmdRoles1.promise : cmdRoles2.promise
+        }
+        if (method === 'market.builtinSkills') {
+          builtinCalls++
+          return builtinCalls === 1 ? builtin1.promise : builtin2.promise
+        }
+        if (method === 'market.communityListing') {
+          listingCalls++
+          return listingCalls === 1 ? listing1.promise : listing2.promise
+        }
+        if (method === 'market.skillTerminal') return skillTermRead.promise
+        if (method === 'market.setSkillTerminal') return skillTermWrite.promise
+        return Promise.resolve(undefined)
+      })
+
+      const store = marketMod.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      // checkAllUpdates kicks off usage1 and installed1; newer reads resolve first.
+      const pendingAll = store.getState().checkAllUpdates()
+      const pendingUsage2 = store.getState().loadSkillUsage()
+      const pendingInstalled2 = store.getState().loadCommunityInstalled(true)
+
+      const freshRecent: import('@shared/marketplace').SkillRecentUpdate[] = [
+        {
+          id: 'skill-a',
+          name: 'Skill A',
+          fromVersion: '1.0.0',
+          toVersion: '2.0.0',
+          updatedAt: 5_000,
+        },
+      ]
+      usage2.resolve({ trackedSince: 200, usage: { 'skill-a': 5_000 }, recentUpdates: freshRecent })
+      await pendingUsage2
+      installed2.resolve({
+        plugins: [],
+        standings: { 'listing-1': { state: 'listed', current: '2.0.0', versions: ['2.0.0'] } },
+      })
+      await pendingInstalled2
+
+      // Older checkAllUpdates responses resolve afterwards and must not overwrite newer snapshots.
+      usage1.resolve({ trackedSince: 100, usage: { 'skill-a': 1_000 }, recentUpdates: [] })
+      installed1.resolve({
+        plugins: [],
+        standings: { 'listing-1': { state: 'listed', current: '1.0.0', versions: ['1.0.0'] } },
+      })
+      await pendingAll
+
+      expect(store.getState().skillUsage).toEqual({
+        trackedSince: 200,
+        usage: { 'skill-a': 5_000 },
+      })
+      expect(store.getState().recentSkillUpdates).toEqual(freshRecent)
+      expect(store.getState().communityInstalled).toEqual({
+        plugins: [],
+        standings: { 'listing-1': { state: 'listed', current: '2.0.0', versions: ['2.0.0'] } },
+      })
+
+      // Sibling readers: loadCommandsAndRoles, loadBuiltinSkills, loadCommunityListing, setSkillTerminal.
+      const pendingCmd1 = store.getState().loadCommandsAndRoles()
+      const pendingCmd2 = store.getState().loadCommandsAndRoles()
+      cmdRoles2.resolve({
+        commands: [{ name: 'fresh', description: '', source: 'user', file: '' }],
+        roles: [],
+      } as unknown as import('@shared/marketplace').CommandsAndRolesResult)
+      await pendingCmd2
+      cmdRoles1.resolve({
+        commands: [{ name: 'stale', description: '', source: 'user', file: '' }],
+        roles: [],
+      } as unknown as import('@shared/marketplace').CommandsAndRolesResult)
+      await pendingCmd1
+      expect(store.getState().commandsAndRoles?.commands.map((c) => c.name)).toEqual(['fresh'])
+
+      const pendingBuiltin1 = store.getState().loadBuiltinSkills()
+      const pendingBuiltin2 = store.getState().loadBuiltinSkills()
+      builtin2.resolve({
+        skills: [
+          { name: 'kettu-fresh' } as unknown as import('@shared/marketplace').BuiltinSkillInfo,
         ],
-        () => false,
-        () => false,
-        () => true,
-      ).flat()
-      expect(multiUnsettle.indexOf('unsettle')).toBe(multiUnsettle.indexOf('archive') - 1)
+      })
+      await pendingBuiltin2
+      builtin1.resolve({
+        skills: [
+          { name: 'kettu-stale' } as unknown as import('@shared/marketplace').BuiltinSkillInfo,
+        ],
+      })
+      await pendingBuiltin1
+      expect(store.getState().builtinSkills?.map((s) => s.name)).toEqual(['kettu-fresh'])
 
-      const multiOlderHost = multiSessionMenuGroups(
-        [base, { ...base }],
-        () => false,
-        () => false,
-        (index) => index === 0,
-      ).flat()
-      expect(multiOlderHost).not.toContain('settle')
-      expect(multiOlderHost).not.toContain('unsettle')
+      const pendingListing1 = store.getState().loadCommunityListing('listing-x')
+      const pendingListing2 = store.getState().loadCommunityListing('listing-x', true)
+      listing2.resolve({ state: 'gone' })
+      await pendingListing2
+      listing1.resolve({ state: 'taken-down' })
+      await pendingListing1
+      expect(store.getState().communityListings['listing-x']).toEqual({
+        listing: { state: 'gone' },
+        error: null,
+      })
+
+      const pendingTermRead = store.getState().loadSkillTerminal()
+      const freshRows: import('@shared/skill-terminal').SkillTerminalRow[] = [
+        {
+          agentId: 'claude-code',
+          dir: '/tmp/claude',
+          on: true,
+          syncedCount: 1,
+          conflicts: [],
+          error: null,
+        },
+      ]
+      const staleRows: import('@shared/skill-terminal').SkillTerminalRow[] = [
+        {
+          agentId: 'claude-code',
+          dir: '/tmp/claude',
+          on: false,
+          syncedCount: 0,
+          conflicts: [],
+          error: null,
+        },
+      ]
+      const pendingTermWrite = store.getState().setSkillTerminal('claude-code', true)
+      skillTermWrite.resolve(freshRows)
+      await pendingTermWrite
+      skillTermRead.resolve(staleRows)
+      await pendingTermRead
+      expect(store.getState().skillTerminal).toEqual(freshRows)
     })
   })
 
+  describe('defensive renderer guards for null entry IDs (#8539)', () => {
+    it('does not throw startsWith TypeError on null entry IDs in forkEntry, showSending, or endedOnRejection', async () => {
+      vi.resetModules()
+      const { useThreadsStore, showSending } = await import('@renderer/stores/threads')
+      const { forkEntry, isCarriedForkEntry } =
+        await import('@renderer/features/session/entries/helpers')
+      const { endedOnRejection } = await import('@renderer/features/session/turn-phase')
+
+      // Historical or older-host corrupted state containing null in `order` / `agentIds`.
+      const nullId = null as unknown as string
+      const caps = { forkSession: true, forkAtMessage: true, forkAtMessageFallback: true }
+      expect(forkEntry({ latest: false, agentIds: [nullId] }, caps)).toBeNull()
+      expect(forkEntry({ latest: true, agentIds: [nullId] }, caps)).toBeNull()
+      expect(isCarriedForkEntry({ latest: false, agentIds: [nullId] }, caps)).toBe(false)
+      expect(forkEntry({ latest: false, agentIds: ['m:msg-1'] }, caps)).toBe('m:msg-1')
+
+      const session = {
+        id: 's-null-order',
+        agentId: 'claude-code' as const,
+        projectPath: '/tmp/project',
+        acpSessionId: 'claude-1',
+        status: 'ready' as const,
+        title: null,
+        config: [],
+        commands: [],
+        usage: null,
+        error: null,
+        turnStartedAt: null,
+        turnStartUsed: null,
+        createdAt: 0,
+        updatedAt: 0,
+        parentId: null,
+        origin: 'user' as const,
+        subagent: null,
+        routine: null,
+        queue: [],
+        queuePaused: false,
+      }
+      const toolWithNullKind = {
+        kind: 'tool' as const,
+        id: 't:1',
+        title: 'Bash',
+        toolKind: 'execute' as const,
+        status: 'failed' as const,
+        content: [],
+        locations: [],
+        permission: null,
+        permissionResult: { optionId: 'opt-1', kind: null as unknown as 'reject_once' },
+      }
+      const corruptedState = {
+        session,
+        order: ['u:1', nullId, 't:1'],
+        byId: {
+          'u:1': {
+            kind: 'user' as const,
+            id: 'u:1',
+            content: [{ type: 'text' as const, text: 'hi' }],
+          },
+          't:1': toolWithNullKind,
+        },
+      }
+      expect(endedOnRejection(corruptedState)).toBe(false)
+
+      useThreadsStore.setState({
+        replicas: {
+          [session.id]: {
+            state: corruptedState,
+            seq: 1,
+            status: 'ready',
+            error: null,
+            older: null,
+            loadingOlder: false,
+            olderFailure: null,
+            gap: null,
+            plan: null,
+            writingStalled: false,
+          },
+        },
+      })
+
+      const cancelSending = showSending(session.id, [{ type: 'text', text: 'follow-up' }])
+      const afterOrder = useThreadsStore.getState().replicas[session.id]?.state?.order ?? []
+      expect(afterOrder.at(-1)).toMatch(/^sending-/)
+      cancelSending()
+    })
+  })
+
+  describe('session browser tabs stale answers (#8721)', () => {
+    it.each(['archive', 'reconnect'] as const)(
+      'ignores an answer that arrives after an %s cleared the cache',
+      async (cause) => {
+        const mod = await import('./session-browser-tabs')
+        const answers: ((result: unknown) => void)[] = []
+        hostMock.mockImplementation(() => new Promise((resolve) => answers.push(resolve)))
+        const tab = { id: 't1', url: 'https://old.example/', title: 'Old' }
+
+        const stale = mod.loadSessionBrowserTabs('s')
+        if (cause === 'archive') mod.forgetSessionBrowserTabs('s')
+        else mod.hostBrowserTabsOpened(null)
+        answers[0]!({ tabs: [tab] })
+        await stale
+        expect(mod.useSessionBrowserTabsStore.getState().bySession).toEqual({})
+
+        // The session is still unsynced, so the next read asks the host again.
+        mod.ensureSessionBrowserTabs('s')
+        expect(hostMock).toHaveBeenCalledTimes(2)
+      },
+    )
+
+    it('does not mark a reconnected host unsupported by an answer of the old connection', async () => {
+      const mod = await import('./session-browser-tabs')
+      let reject: (error: unknown) => void = () => {}
+      hostMock.mockImplementationOnce(() => new Promise((_, fail) => (reject = fail)))
+      const stale = mod.loadSessionBrowserTabs('s')
+      mod.hostBrowserTabsOpened(null)
+      reject({ code: 'unknown_method' })
+      await stale
+      hostMock.mockResolvedValue({ tabs: [] })
+      mod.ensureSessionBrowserTabs('s')
+      expect(hostMock).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  describe('saved browser pages restore (#8723, #8724, #8728)', () => {
+    const PAGES_KEY = 'browser-pages:v1'
+    const A = 'https://a.example/'
+    const B = 'https://b.example/'
+
+    /** The store over a fake main that keeps one session's tabs and reports each change. */
+    async function setup() {
+      localStorage.setItem(
+        PAGES_KEY,
+        JSON.stringify({
+          s: {
+            pages: [
+              { id: 't1', url: A },
+              { id: 't2', url: B },
+            ],
+            selected: 1,
+          },
+        }),
+      )
+      // An import an earlier test left running may load the store before the pages are saved, or
+      // mark this run as loaded: start from a fresh store that always takes this for a first load.
+      vi.stubGlobal('sessionStorage', { getItem: () => null, setItem: () => {} })
+      vi.resetModules()
+      const tabs: { id: string; url: string }[] = []
+      let selected: string | null = null
+      let report: (state: unknown) => void = () => {}
+      const emit = (): void =>
+        report({ sessionId: 's', tabs: [...tabs], selected, agentTab: null, url: null })
+      const add = (url: string): string => {
+        const id = `t${tabs.length + 1}`
+        tabs.push({ id, url })
+        selected ??= id
+        emit()
+        return id
+      }
+      const select = (id: string): void => {
+        selected = id
+        emit()
+      }
+      const restoreTab = vi.fn(async (_id: string, url: string): Promise<string | null> => add(url))
+      const listen = (): void => {}
+      Object.assign(window, { addEventListener: listen })
+      Object.assign(window.kettu, {
+        browser: {
+          restoreTab,
+          setActiveSession: listen,
+          selectTab: vi.fn(async (_id: string, tab: string) => select(tab)),
+          setSessions: listen,
+          onState: (callback: typeof report) => (report = callback),
+          onExternalState: listen,
+          onExternalNotice: listen,
+          onAnnotated: listen,
+          onConsoleErrors: listen,
+          onOpened: listen,
+        },
+      })
+      const browser = await import('./browser')
+      const view = await import('./view')
+      browser.initBrowser()
+      return {
+        ...browser,
+        view,
+        restoreTab,
+        tabs,
+        add,
+        select,
+        selected: () => selected,
+        saved: () =>
+          (
+            JSON.parse(localStorage.getItem(PAGES_KEY) ?? '{}') as Record<
+              string,
+              { pages: { url: string }[]; selected: number }
+            >
+          ).s,
+      }
+    }
+
+    it('keeps the pages it could not open and opens only them on the next try', async () => {
+      const { restorePages, restoreTab, tabs, add, selected, saved } = await setup()
+      restoreTab.mockImplementationOnce(async (_, url) => add(url)).mockResolvedValueOnce(null)
+      await restorePages('s')
+      expect(tabs.map((tab) => tab.url)).toEqual([A])
+      expect(saved()?.pages.map((page) => page.url)).toEqual([A, B])
+      expect(saved()?.selected).toBe(1)
+
+      await restorePages('s')
+      expect(restoreTab.mock.calls.map(([, url]) => url)).toEqual([A, B, B])
+      expect(tabs.map((tab) => tab.url)).toEqual([A, B])
+      expect(selected()).toBe('t2')
+      expect(saved()).toEqual({ pages: tabs, selected: 1 })
+
+      await restorePages('s')
+      expect(restoreTab).toHaveBeenCalledTimes(3)
+    })
+
+    it('leaves the tab and the panel the user chose meanwhile', async () => {
+      const { restorePages, restoreTab, view, add, select, selected } = await setup()
+      view.toggleSidePane('s', 'files', true)
+      restoreTab.mockImplementationOnce(async (_, url) => {
+        const id = add(url)
+        select(add('https://user.example/'))
+        view.toggleSidePane('s', 'terminal', true)
+        return id
+      })
+      await restorePages('s')
+      expect(selected()).toBe('t2')
+      expect(view.useViewStore.getState().sidePane.s).toBe('terminal')
+    })
+  })
+
+<<<<<<< HEAD
   describe('Personal Assistant capability gate, ordering, and reassign candidates (#408)', () => {
     it('hides Personal Assistant UI when personal-agent-v1 is absent and isolates private Bots from candidates', async () => {
       const botsMod = await import('./bots')
@@ -31109,5 +33994,769 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         'New',
       )
     })
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+=======
+  describe('project group and move races across hosts (#8768, #8769, #8770)', () => {
+    const REMOTE = '0123456789abcdef0123456789abcdef'
+    const remotePath = (name: string): string => `kettu-host:${REMOTE}:/${name}`
+    const makeProject = (path: string, groupId?: string): Project => ({
+      path,
+      name: path,
+      missing: false,
+      lastOpenedAt: 1,
+      pinnedAt: null,
+      archivedAt: null,
+      ...(groupId === undefined ? {} : { groupId }),
+    })
+    const group = (id: string, order: number, name = id) => ({ id, name, order })
+
+    it('restores only the group a failed delete took away', async () => {
+      const { useProjectsStore } = await import('./projects')
+      useProjectsStore.setState({
+        projects: [makeProject('/a', 'a'), makeProject('/b'), makeProject(remotePath('c'))],
+        projectGroups: { '': [group('a', 0), group('b', 1)], [REMOTE]: [] },
+      })
+      const reply = deferred<void>()
+      hostAtMock.mockReturnValueOnce(reply.promise)
+      const deleting = useProjectsStore.getState().deleteGroup(null, 'a')
+      expect(useProjectsStore.getState().projects[0]?.groupId).toBeUndefined()
+
+      const store = useProjectsStore.getState()
+      store.setAll([makeProject(remotePath('c')), makeProject(remotePath('d'))], REMOTE)
+      store.setProjectGroups(REMOTE, [group('r', 0)])
+      reply.reject(new Error('offline'))
+      await expect(deleting).rejects.toThrow('offline')
+
+      const state = useProjectsStore.getState()
+      expect(state.projects.map((p) => [p.path, p.groupId])).toEqual([
+        ['/a', 'a'],
+        ['/b', undefined],
+        [remotePath('c'), undefined],
+        [remotePath('d'), undefined],
+      ])
+      expect(state.projectGroups).toEqual({
+        '': [group('a', 0), group('b', 1)],
+        [REMOTE]: [group('r', 0)],
+      })
+    })
+
+    it('keeps groups that changed while a reorder was being saved', async () => {
+      const { useProjectsStore } = await import('./projects')
+      useProjectsStore.setState({ projectGroups: { '': [group('a', 0), group('b', 1)] } })
+      const reply = deferred<unknown>()
+      hostAtMock.mockReturnValueOnce(reply.promise)
+      const reordering = useProjectsStore.getState().reorderGroups(null, ['b', 'a'])
+
+      const current = [group('b', 0, 'renamed'), group('a', 1), group('c', 2)]
+      useProjectsStore.getState().setProjectGroups(null, current)
+      reply.resolve([group('b', 0), group('a', 1)])
+      await reordering
+
+      expect(useProjectsStore.getState().projectGroups['']).toEqual(current)
+    })
+
+    it('rereads a host after its failed move even when another host changed', async () => {
+      const { useProjectsStore } = await import('./projects')
+      useProjectsStore.setState({
+        projects: [makeProject('/a'), makeProject('/b'), makeProject(remotePath('c'))],
+      })
+      const reply = deferred<void>()
+      hostMock.mockReturnValueOnce(reply.promise)
+      hostAtMock.mockResolvedValueOnce([makeProject('/a'), makeProject('/b')])
+      const moving = useProjectsStore.getState().move('/b', '/a')
+
+      useProjectsStore
+        .getState()
+        .setAll([makeProject(remotePath('c')), makeProject(remotePath('d'))], REMOTE)
+      reply.reject(new Error('offline'))
+      await expect(moving).rejects.toThrow('offline')
+      await flushMicrotasks()
+
+      expect(hostAtMock).toHaveBeenCalledWith(null, 'projects.list', undefined)
+      expect(useProjectsStore.getState().projects.map((p) => p.path)).toEqual([
+        '/a',
+        '/b',
+        remotePath('c'),
+        remotePath('d'),
+      ])
+    })
+
+    it('leaves a later move on the same host alone when an earlier one fails', async () => {
+      const { useProjectsStore } = await import('./projects')
+      useProjectsStore.setState({
+        projects: [makeProject('/a'), makeProject('/b'), makeProject('/c')],
+      })
+      const first = deferred<void>()
+      const second = deferred<void>()
+      hostMock.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+      const failing = useProjectsStore.getState().move('/b', '/a')
+      const later = useProjectsStore.getState().move('/c', '/a')
+      first.reject(new Error('offline'))
+      await expect(failing).rejects.toThrow('offline')
+      second.resolve()
+      await later
+
+      expect(hostAtMock).not.toHaveBeenCalled()
+      expect(useProjectsStore.getState().projects.map((p) => p.path)).toEqual(['/b', '/c', '/a'])
+    })
+  })
+
+  describe('saved side panels and background splits (#8767, #8781, #8783, #8787)', () => {
+    const PROJECT = '/project'
+
+    async function openSplit(left: string, right: string) {
+      const [viewMod, layoutMod] = await Promise.all([
+        import('./view'),
+        import('@renderer/features/split/layout'),
+      ])
+      const split = layoutMod.openBeside(
+        layoutMod.createLayout({ kind: 'session', sessionId: left, projectPath: PROJECT }),
+        { kind: 'session', sessionId: right, projectPath: PROJECT },
+        'right',
+        { width: 1600, height: 900 },
+      )!
+      viewMod.restoreLayout(split)
+      return viewMod
+    }
+
+    it('keeps the workflow editor when a session of the split behind it closes (#8767)', async () => {
+      const viewMod = await openSplit('A', 'B')
+      const editor = { kind: 'workflow-editor' as const, workflowId: 'w' }
+      viewMod.useViewStore.setState({ main: editor })
+
+      viewMod.closeLayoutSession('A')
+      expect(viewMod.useViewStore.getState().main).toEqual(editor)
+      expect(viewMod.layoutSessions(viewMod.useViewStore.getState().layout)).toEqual(['B'])
+    })
+
+    it('follows the pane that takes the focus while sessions show (#8767)', async () => {
+      const viewMod = await openSplit('A', 'B')
+      expect(viewMod.useViewStore.getState().main).toEqual({ kind: 'session', sessionId: 'B' })
+
+      viewMod.closeLayoutSession('B')
+      expect(viewMod.useViewStore.getState().main).toEqual({ kind: 'session', sessionId: 'A' })
+    })
+
+    it('saves whole panels of the most recently used sessions, across restarts (#8781)', async () => {
+      const layoutMod = await import('@renderer/features/split/layout')
+      let viewMod = await import('./view')
+      const show = (sessionId: string) =>
+        viewMod.restoreLayout(
+          layoutMod.createLayout({ kind: 'session', sessionId, projectPath: PROJECT }),
+        )
+      const readSaved = () => {
+        viewMod.flushPersistedView()
+        return JSON.parse(localStorage.getItem('view:v1')!) as Record<
+          'sidePanes' | 'sideTabs' | 'sideDocs' | 'sideFile',
+          Record<string, unknown>
+        >
+      }
+      for (let index = 0; index <= 200; index++) {
+        show(`s${index}`)
+        viewMod.openFileTab(`s${index}`, { kind: 'file', id: 'b' })
+        viewMod.openFileTab(`s${index}`, { kind: 'file', id: 'a' })
+      }
+
+      show('s0')
+      viewMod.selectFileTab('s0', 'file:b')
+      let persisted = readSaved()
+      expect(persisted.sideFile['s0']).toBe('file:b')
+      expect(persisted.sideDocs['s0']).toHaveLength(2)
+      for (const map of [persisted.sidePanes, persisted.sideTabs, persisted.sideDocs]) {
+        expect(Object.keys(map).sort()).toEqual(Object.keys(persisted.sideFile).sort())
+        expect(Object.keys(map)).toHaveLength(200)
+        expect(map).not.toHaveProperty('s1')
+      }
+
+      // Only looking at a session counts as use, and a restart keeps the order.
+      show('s2')
+      viewMod.flushPersistedView()
+      vi.resetModules()
+      viewMod = await import('./view')
+      show('new')
+      viewMod.openFileTab('new', { kind: 'file', id: 'a' })
+      persisted = readSaved()
+      expect(persisted.sideFile).toHaveProperty('s0')
+      expect(persisted.sideFile).toHaveProperty('s2')
+      expect(persisted.sideFile).toHaveProperty('new')
+      expect(persisted.sideFile).not.toHaveProperty('s3')
+    })
+
+    it('skips damaged side panel records and restores the others (#8783)', async () => {
+      const file = { kind: 'file', id: 'a.ts', preview: false }
+      localStorage.setItem(
+        'view:v1',
+        JSON.stringify({
+          sidePanes: { bad: 7, unknown: 'nope', ok: 'files' },
+          sideLast: { bad: null },
+          sideTabs: { bad: 7, mixed: [null, 'git'], ok: ['files'] },
+          sideOrder: { bad: 'files:', mixed: [null, 'git:'], ok: ['files:'] },
+          sideDocs: {
+            bad: [
+              null,
+              7,
+              {},
+              { kind: 'file' },
+              { kind: 'other', id: 'x' },
+              { kind: 'diff', id: 'd' },
+            ],
+            mixed: [null, file],
+            ok: [file],
+          },
+          sideDoc: { bad: 7 },
+          sideFile: { bad: {}, ok: 'file:a.ts' },
+          sideArtifact: { bad: 7 },
+          panelOrder: [null, 'ok'],
+        }),
+      )
+      const { useViewStore } = await import('./view')
+
+      const state = useViewStore.getState()
+      expect(state.sidePane).toEqual({ ok: 'files' })
+      expect(state.sideLast).toEqual({})
+      expect(state.sideTabs).toEqual({ mixed: ['git'], ok: ['files'] })
+      expect(state.sideOrder).toEqual({ mixed: ['git:'], ok: ['files:'] })
+      expect(state.sideDocs).toEqual({ mixed: [file], ok: [file] })
+      expect(state.sideDoc).toEqual({})
+      expect(state.sideFile).toEqual({ ok: 'file:a.ts' })
+    })
+
+    it('docks every open floating board without taking the front from another tab (#8787)', async () => {
+      const { setBoardPlacement, useViewStore } = await import('./view')
+      useViewStore.setState({
+        boardPlacement: 'floating',
+        floatingBoardOpen: { a: true, b: true, c: true },
+        sidePane: { a: 'files', c: 'surfaces' },
+        sideTabs: { a: ['files'] },
+      })
+
+      setBoardPlacement('side')
+      const state = useViewStore.getState()
+      expect(state.sideTabs).toEqual({ a: ['files', 'board'], b: ['board'], c: ['board'] })
+      expect(state.sidePane).toEqual({ a: 'files', b: 'board', c: 'board' })
+      expect(state.floatingBoardOpen).toEqual({})
+    })
+  })
+
+  describe('tasks store read races (#8683)', () => {
+    const taskView = (title: string, updatedAt: number): TaskView =>
+      ({ id: 't1', title, updatedAt, steps: [], agents: [] }) as unknown as TaskView
+
+    /** Starts a read of the task that answers when `answer` is called. */
+    async function pendingRead() {
+      const { useTasksStore } = await import('./tasks')
+      let answer!: (view: TaskView) => void
+      hostAtMock.mockReturnValueOnce(new Promise<TaskView>((resolve) => (answer = resolve)))
+      const read = useTasksStore.getState().read('t1')
+      return { useTasksStore, read, answer }
+    }
+
+    it.each([
+      ['older', 200],
+      ['equally old', 300],
+    ])('keeps a task.changed over an %s tasks.get answer', async (_name, updatedAt) => {
+      const { useTasksStore, read, answer } = await pendingRead()
+      const live = taskView('live', 300)
+      useTasksStore.getState().receive(live, null)
+      answer(taskView('stale', updatedAt))
+
+      expect(await read).toBe(live)
+      expect(useTasksStore.getState().views.t1).toBe(live)
+      expect(useTasksStore.getState().summaries.t1?.title).toBe('live')
+    })
+
+    it('stores a tasks.get answer newer than the event', async () => {
+      const { useTasksStore, read, answer } = await pendingRead()
+      useTasksStore.getState().receive(taskView('live', 300), null)
+      answer(taskView('newer', 400))
+      await read
+      expect(useTasksStore.getState().views.t1?.title).toBe('newer')
+    })
+
+    it('does not bring back a task removed while it was read', async () => {
+      const { useTasksStore, read, answer } = await pendingRead()
+      useTasksStore.getState().removed('t1')
+      answer(taskView('stale', 200))
+      await read
+      expect(useTasksStore.getState().views).toEqual({})
+      expect(useTasksStore.getState().summaries).toEqual({})
+    })
+
+    it('ignores the view of another host with the same task id', async () => {
+      taskHosts.set('t1', 'host-a')
+      const { useTasksStore, read, answer } = await pendingRead()
+      useTasksStore.getState().receive(taskView('other host', 300), 'host-b')
+      answer(taskView('own host', 200))
+      await read
+      expect(useTasksStore.getState().views.t1?.title).toBe('own host')
+      expect(useTasksStore.getState().hosts.t1).toBe('host-a')
+    })
+  })
+
+  describe('tasks store list and action races (#8953)', () => {
+    const taskView = (
+      id: string,
+      title: string,
+      updatedAt: number,
+      archivedAt?: number,
+    ): TaskView =>
+      ({ id, title, updatedAt, archivedAt, steps: [], agents: [] }) as unknown as TaskView
+
+    /** Starts a list read that answers when `answer` is called. */
+    async function pendingList(hostId: string | null = null) {
+      const { useTasksStore } = await import('./tasks')
+      let answer!: (list: TaskView[]) => void
+      hostAtMock.mockReturnValueOnce(new Promise<TaskView[]>((resolve) => (answer = resolve)))
+      return { useTasksStore, load: useTasksStore.getState().load(hostId), answer }
+    }
+
+    it('keeps changes pushed while the list was read, even with the same updatedAt', async () => {
+      const { useTasksStore } = await import('./tasks')
+      useTasksStore.getState().receive(taskView('t1', 'task', 300), null)
+      const { load, answer } = await pendingList()
+      useTasksStore.getState().receive(taskView('t1', 'task', 300, 310), null)
+      useTasksStore.getState().receive(taskView('t2', 'live', 300), null)
+      useTasksStore.getState().receive(taskView('t3', 'created', 300), null)
+      answer([taskView('t1', 'task', 300), taskView('t2', 'stale', 200)])
+      await load
+
+      const { summaries, hosts } = useTasksStore.getState()
+      expect(summaries.t1?.archivedAt).toBe(310)
+      expect(summaries.t2?.title).toBe('live')
+      expect(summaries.t3?.title).toBe('created')
+      expect(hosts).toEqual({ t1: null, t2: null, t3: null })
+    })
+
+    it('takes newer list entries and drops tasks the host no longer lists', async () => {
+      const { useTasksStore } = await import('./tasks')
+      useTasksStore.getState().receive(taskView('gone', 'gone', 100), null)
+      const { load, answer } = await pendingList()
+      useTasksStore.getState().receive(taskView('t1', 'live', 300), null)
+      answer([taskView('t1', 'newer', 400)])
+      await load
+      expect(Object.keys(useTasksStore.getState().summaries)).toEqual(['t1'])
+      expect(useTasksStore.getState().summaries.t1?.title).toBe('newer')
+    })
+
+    it('does not bring back a task removed while the list was read', async () => {
+      const { useTasksStore, load, answer } = await pendingList()
+      useTasksStore.getState().removed('t1')
+      answer([taskView('t1', 'stale', 200), taskView('t2', 'kept', 200)])
+      await load
+      expect(Object.keys(useTasksStore.getState().summaries)).toEqual(['t2'])
+      expect(useTasksStore.getState().hosts).toEqual({ t2: null })
+    })
+
+    /** Starts an action on the task that answers when `answer` is called. */
+    async function pendingAction() {
+      const { useTasksStore } = await import('./tasks')
+      useTasksStore.getState().receive(taskView('t1', 'before', 100), null)
+      let answer!: (view: TaskView) => void
+      const sent = new Promise<TaskView>((resolve) => (answer = resolve))
+      return { useTasksStore, action: useTasksStore.getState().request(null, () => sent), answer }
+    }
+
+    it.each([
+      ['older', 200],
+      ['equally old', 300],
+    ])('keeps a task.changed over an %s action result', async (_name, updatedAt) => {
+      const { useTasksStore, action, answer } = await pendingAction()
+      const live = taskView('t1', 'live', 300)
+      useTasksStore.getState().receive(live, null)
+      answer(taskView('t1', 'stale', updatedAt))
+      expect(await action).toBe(live)
+      expect(useTasksStore.getState().views.t1).toBe(live)
+      expect(useTasksStore.getState().summaries.t1?.title).toBe('live')
+    })
+
+    it('stores an action result when no event came', async () => {
+      const { useTasksStore, action, answer } = await pendingAction()
+      answer(taskView('t1', 'result', 100))
+      await action
+      expect(useTasksStore.getState().views.t1?.title).toBe('result')
+    })
+
+    it('does not bring back a task removed while the action ran', async () => {
+      const { useTasksStore, action, answer } = await pendingAction()
+      useTasksStore.getState().removed('t1')
+      answer(taskView('t1', 'stale', 400))
+      await action
+      expect(useTasksStore.getState().views).toEqual({})
+      expect(useTasksStore.getState().summaries).toEqual({})
+    })
+
+    it.each([
+      ['this computer', null],
+      ['another host', 'host-a'],
+    ])('drops a task %s no longer lists and its late answer (#9110)', async (_name, hostId) => {
+      const { useTasksStore } = await import('./tasks')
+      useTasksStore.getState().receive(taskView('t1', 'before', 100), hostId)
+      useTasksStore.getState().receive(taskView('t2', 'kept', 100), hostId)
+      useTasksStore.getState().receive(taskView('t3', 'elsewhere', 100), 'host-b')
+      let answerAction!: (view: TaskView) => void
+      const sent = new Promise<TaskView>((resolve) => (answerAction = resolve))
+      const action = useTasksStore.getState().request(hostId, () => sent)
+      const { load, answer } = await pendingList(hostId)
+      answer([taskView('t2', 'kept', 100)])
+      await load
+      expect(Object.keys(useTasksStore.getState().views)).toEqual(['t2', 't3'])
+
+      answerAction(taskView('t1', 'stale', 400))
+      await action
+      const { summaries, views, hosts } = useTasksStore.getState()
+      expect(Object.keys(summaries)).toEqual(['t2', 't3'])
+      expect(Object.keys(views)).toEqual(['t2', 't3'])
+      expect(hosts).toEqual({ t2: hostId, t3: 'host-b' })
+    })
+
+    it('does not bring back a task whose host disconnected while the action ran', async () => {
+      const { tasksHostClosed, useTasksStore } = await import('./tasks')
+      useTasksStore.getState().receive(taskView('t1', 'before', 100), 'host-a')
+      let answer!: (view: TaskView) => void
+      const sent = new Promise<TaskView>((resolve) => (answer = resolve))
+      const action = useTasksStore.getState().request('host-a', () => sent)
+      tasksHostClosed('host-a')
+      answer(taskView('t1', 'stale', 400))
+      await action
+      expect(useTasksStore.getState().summaries).toEqual({})
+    })
+  })
+
+  describe('New session from an artifact opens where the artifact is (#9000)', () => {
+    const REMOTE_HOST = '0123456789abcdef0123456789abcdef'
+
+    const setup = async () => {
+      const view = await import('./view')
+      const projects = await import('./projects')
+      const drafts = await import('@renderer/features/session/composer/drafts')
+      const actions = await import('@renderer/app/actions')
+      const targets = await import('@renderer/features/artifacts/send-targets')
+      const other: Project = { path: '/repo/other', name: 'Other', lastOpenedAt: 2, missing: false }
+      projects.useProjectsStore.setState({ projects: [other], loaded: true })
+      const shownDraft = () => drafts.readDraft(actions.currentNewSessionDraft())
+      return { view, projects, actions, targets, other, shownDraft }
+    }
+
+    it('lists an archived project again and drafts the text in it', async () => {
+      const { view, projects, targets, other, shownDraft } = await setup()
+      const own: Project = {
+        path: '/repo/own',
+        name: 'Own',
+        lastOpenedAt: 1,
+        missing: false,
+        archivedAt: 5,
+      }
+      projects.useProjectsStore.setState({ projects: [other, own] })
+      hostMock.mockImplementation((method: string) =>
+        Promise.resolve(method === 'projects.add' ? { ...own, archivedAt: null } : undefined),
+      )
+
+      await expect(targets.sendToSession(own.path, targets.NEW_SESSION, 'Ask')).resolves.toBe(
+        'drafted',
+      )
+      expect(hostMock).toHaveBeenCalledWith('projects.add', { path: own.path })
+      expect(view.useViewStore.getState().projectPath).toBe(own.path)
+      expect(shownDraft()).toBe('Ask')
+    })
+
+    it.each([
+      ['this computer', null, '/data/scratch/scratch-2026-12-01-abcdef'],
+      [
+        'another host',
+        REMOTE_HOST,
+        `kettu-host:${REMOTE_HOST}:/data/scratch/scratch-2026-12-01-abcdef`,
+      ],
+    ])('starts with No project in the scratch folder on %s', async (_name, hostId, folder) => {
+      const { view, actions, targets, shownDraft } = await setup()
+      const artifacts = await import('./artifacts')
+      artifacts.useArtifactsStore.setState({
+        list: [{ id: 'a1', project: folder, scratch: true }] as never,
+      })
+
+      await targets.sendToSession(folder, targets.NEW_SESSION, 'Ask')
+      expect(view.useViewStore.getState().main).toMatchObject({
+        kind: 'new',
+        noProject: true,
+        hostId,
+        scratchFolder: folder,
+      })
+      expect(shownDraft()).toBe('Ask')
+
+      hostMock.mockReset()
+      hostMock.mockRejectedValue(new Error('stop here'))
+      await actions.createSession(
+        'claude-code',
+        null,
+        null,
+        [{ type: 'text', text: 'Ask' }],
+        null,
+        null,
+        undefined,
+        null,
+        null,
+        hostId,
+        { draft: actions.currentNewSessionDraft(), text: 'Ask', scratchFolder: folder },
+      )
+      expect(hostMock).toHaveBeenCalledWith(
+        'sessions.create',
+        expect.objectContaining({ projectPath: folder }),
+      )
+
+      // Choosing No project again asks for a folder of its own.
+      view.chooseNewSessionProject(null, hostId)
+      expect(view.useViewStore.getState().main).not.toHaveProperty('scratchFolder')
+    })
+
+    it.each([
+      ['this computer', 'bot-1', '/data/bots/bot-1/workspace'],
+      [
+        'another host',
+        `kettu-host:${REMOTE_HOST}:bot-1`,
+        `kettu-host:${REMOTE_HOST}:C:\\data\\bots\\bot-1\\workspace`,
+      ],
+    ])('chooses the Bot whose space it is on %s', async (_name, botId, folder) => {
+      const { view, targets, shownDraft } = await setup()
+      const bots = await import('./bots')
+      bots.useBotsStore.setState({ byId: { [botId]: { id: botId } } as never })
+
+      await targets.sendToSession(folder, targets.NEW_SESSION, 'Ask')
+      expect(view.useViewStore.getState().main).toMatchObject({ kind: 'new', botId })
+      expect(shownDraft()).toBe('Ask')
+      expect(hostMock).not.toHaveBeenCalledWith('projects.add', expect.anything())
+    })
+  })
+
+  describe('side chat reading place (#8973)', () => {
+    const place = { item: 'e3', entry: 'e3', offset: -12, from: null, older: null }
+
+    it('keeps the place apart from the thread, drops it for a new question or a gone session', async () => {
+      const rp = await import('@renderer/features/session/reading-position')
+      const side = await import('./side-chat')
+      const threads = await import('./threads')
+      const key = rp.sideChatPlace('s1')
+      const thread = { ...place, item: 't1', entry: 't1' }
+
+      rp.leaveThread('s1', thread)
+      rp.leaveThread(key, place)
+      expect(rp.readingPosition(key)).toEqual(place)
+      expect(rp.readingPosition('s1')).toEqual(thread)
+
+      hostMock.mockResolvedValue({ outcome: 'asked' })
+      await side.askSide('s1', 'Why?', null)
+      expect(rp.readingPosition(key)).toBeNull()
+      expect(rp.readingPosition('s1')).toEqual(thread)
+
+      rp.leaveThread(key, place)
+      threads.forgetSession('s1')
+      expect(rp.readingPosition(key)).toBeNull()
+      expect(rp.readingPosition('s1')).toBeNull()
+    })
+  })
+
+  describe('side panel an agent terminal opened (#8935)', () => {
+    const S = 's-8935'
+
+    const setup = async (placement: 'side' | 'bottom' = 'side') => {
+      const view = await import('./view')
+      const terms = await import('./terminals')
+      const settings = await import('./settings')
+      settings.useSettingsStore.setState((s) => ({
+        settings: {
+          ...s.settings,
+          appearance: { ...s.settings.appearance, closeSidePanelWithLastTab: false },
+        },
+      }))
+      terms.useTerminalsStore.setState({ byId: {}, active: {}, order: {}, split: {} })
+      view.openSession(S, '/repo')
+      view.useViewStore.setState({
+        terminalPlacement: placement,
+        sidePane: {},
+        sideOrder: {},
+        sideTabs: {},
+        sideDocs: {},
+        bottomTerminalOpen: {},
+      })
+      const arrive = (id: string, by: 'agent' | 'user' | 'reply' = 'agent') =>
+        terms.takeTerminalEvent({
+          type: 'terminal.info',
+          info: {
+            id,
+            projectPath: '/repo',
+            sessionId: S,
+            shell: 'zsh',
+            title: 'zsh',
+            name: null,
+            namedBy: null,
+            createdAt: 1,
+            busy: false,
+            exitCode: null,
+            owner:
+              by === 'user'
+                ? null
+                : {
+                    agentId: 'claude-code',
+                    sessionId: S,
+                    ...(by === 'reply' ? { fromReply: true as const } : {}),
+                  },
+            agentAllowed: false,
+            control: { kind: 'idle' },
+            waiting: null,
+            waitingSource: null,
+            localUrl: null,
+          },
+        })
+      const remove = (id: string) => terms.takeTerminalEvent({ type: 'terminal.removed', id })
+      const shown = () => view.useViewStore.getState().sidePane[S]
+      return { view, terms, arrive, remove, shown }
+    }
+
+    it('closes with the last such terminal, also while another session shows', async () => {
+      const { view, arrive, remove, shown } = await setup()
+      arrive('a')
+      arrive('b')
+      remove('a')
+      expect(shown()).toBe('terminal')
+      remove('b')
+      expect(shown()).toBeUndefined()
+
+      arrive('c')
+      expect(shown()).toBe('terminal')
+      view.openSession('s-other', '/repo')
+      remove('c')
+      expect(shown()).toBeUndefined()
+    })
+
+    it('stays once the user used it, opened it, or ran a code block in it', async () => {
+      const { view, arrive, remove, shown } = await setup()
+      arrive('a')
+      view.keepSidePanelOpen(S)
+      remove('a')
+      expect(shown()).toBe('surfaces')
+
+      arrive('b')
+      remove('b')
+      expect(shown()).toBe('surfaces')
+
+      view.closeSidePanel(S)
+      arrive('c')
+      view.closeSidePanel(S)
+      view.toggleTerminal(S, true)
+      remove('c')
+      expect(shown()).toBe('surfaces')
+
+      view.closeSidePanel(S)
+      arrive('d', 'reply')
+      remove('d')
+      expect(shown()).toBe('surfaces')
+    })
+
+    it('goes back to closed with the tabs it had, and stays on one the user picked', async () => {
+      const { view, terms, arrive, remove, shown } = await setup()
+      view.toggleSidePane(S, 'git', true)
+      view.closeSidePanel(S)
+      arrive('own', 'user')
+      arrive('a')
+      remove('a')
+      expect(shown()).toBeUndefined()
+      expect(view.useViewStore.getState().sideTabs[S]).toEqual(['git'])
+      expect(view.useViewStore.getState().sideLast[S]).toBe('git')
+      expect(terms.useTerminalsStore.getState().byId['own']).toBeDefined()
+
+      arrive('b')
+      view.toggleSidePane(S, 'git', true)
+      remove('b')
+      expect(shown()).toBe('git')
+    })
+
+    it('folds the bottom dock and leaves the side panel alone', async () => {
+      const { view, arrive, remove, shown } = await setup('bottom')
+      view.toggleSidePane(S, 'git', true)
+      arrive('a')
+      expect(view.useViewStore.getState().bottomTerminalOpen[S]).toBe(true)
+      remove('a')
+      expect(view.useViewStore.getState().bottomTerminalOpen[S]).toBeUndefined()
+      expect(shown()).toBe('git')
+    })
+
+    // What the panel's effect does each time the terminal pane or its panel changes.
+    const loadPane = (
+      terms: typeof import('./terminals'),
+      before: { panel: string; open: boolean } = { panel: S, open: false },
+      opening = false,
+    ) => {
+      const tracked = terms.trackTerminalOpen(before, { panel: S, open: true }, opening)
+      terms.finishTerminalLoad('/repo', S, {
+        explicitOpen: tracked.explicitOpen,
+        stale: false,
+        loaded: true,
+      })
+      return tracked.opening
+    }
+
+    it.each(['side', 'bottom'] as const)(
+      'leaves the keyboard where it is when an agent opens the %s terminal (#9247)',
+      async (placement) => {
+        const { view, terms, arrive, remove } = await setup(placement)
+        const focusing = () => terms.useTerminalsStore.getState().focusing
+        terms.useTerminalsStore.setState({ focusing: null })
+        terminalsMock.mockClear()
+
+        arrive('a')
+        const opening = loadPane(terms)
+        arrive('b')
+        loadPane(terms, { panel: S, open: true }, opening)
+        expect(terms.useTerminalsStore.getState().active[S]).toBe('b')
+        expect(focusing()).toBeNull()
+
+        // Used by the user, hidden and shown again, or back from another session.
+        view.keepSidePanelOpen(S)
+        loadPane(terms)
+        loadPane(terms, { panel: 's-other', open: true })
+        expect(focusing()).toBeNull()
+
+        // Picking a tab is the user's.
+        terms.showTerminal(S, 'a')
+        expect(focusing()).toBe('a')
+
+        // Over another pane, and gone before the list came back: no terminal starts in its place.
+        terms.useTerminalsStore.setState({ focusing: null })
+        remove('a')
+        remove('b')
+        view.toggleSidePane(S, 'git', true)
+        arrive('c')
+        loadPane(terms)
+        expect(focusing()).toBeNull()
+        terms.useTerminalsStore.setState({ byId: {}, active: {} })
+        loadPane(terms)
+        expect(terminalsMock).not.toHaveBeenCalledWith('terminals.create', expect.anything())
+      },
+    )
+
+    it.each(['side', 'bottom'] as const)(
+      'gives the keyboard to the %s terminal the user opens (#9247)',
+      async (placement) => {
+        const { view, terms, arrive } = await setup(placement)
+        const focusing = () => terms.useTerminalsStore.getState().focusing
+        terms.useTerminalsStore.setState({ focusing: null })
+
+        arrive('a')
+        loadPane(terms)
+        expect(focusing()).toBeNull()
+
+        view.toggleTerminal(S, false)
+        view.toggleTerminal(S, true)
+        loadPane(terms)
+        expect(focusing()).toBe('a')
+
+        // The panel's own button shows the pane without asking for the terminal.
+        if (placement === 'bottom') return
+        terms.useTerminalsStore.setState({ focusing: null })
+        view.closeSidePanel(S)
+        view.toggleSidePane(S, 'terminal', true)
+        loadPane(terms)
+        expect(focusing()).toBe('a')
+      },
+    )
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   })
 })

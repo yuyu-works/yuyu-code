@@ -53,8 +53,14 @@ export interface MarketKeysPush {
   backupKey?: string
   /** Model provider API keys by provider id, left out with none; agent host memory only. */
   providerKeys?: Record<string, string>
+<<<<<<< HEAD
   /** Held credentials stay local, separate from the API keys eligible for sync. */
   providerQueries?: Record<string, HeldProviderQueries>
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+=======
+  /** The addresses each provider key was entered for; one without an entry predates them. */
+  providerKeyAddresses?: Record<string, string[]>
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   /** True when provider keys are stored in an unencrypted owner-only file (e.g. daemon). */
   providerKeysPlainText?: boolean
 }
@@ -76,6 +82,8 @@ const WEBHOOK_ID = /^[A-Za-z0-9_-]{16,64}$/
 const MAX_CHANNEL_CONNECTIONS = 1000
 /** The most credentials one connection keeps. */
 const MAX_CHANNEL_FIELDS = 16
+/** The most addresses one model provider key is kept for. */
+const MAX_KEY_ADDRESSES = 64
 const MAX_SEALED_CHARS = 64 * 1024 * 1024
 /** The most a server's OAuth sign-in may hold, in UTF-8 bytes. */
 export const MAX_OAUTH_BYTES = 64 * 1024
@@ -109,7 +117,12 @@ interface Contents {
   botChannelSecrets: Keys
   backupKey: string | null
   providerKeys: Map<string, string>
+<<<<<<< HEAD
   providerQueries: Map<string, HeldProviderQueries>
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+=======
+  providerKeyAddresses: Map<string, string[]>
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -297,6 +310,7 @@ function parseProviderKeys(raw: unknown): Map<string, string> | null {
   return secrets
 }
 
+<<<<<<< HEAD
 function parseProviderQueries(raw: unknown): Map<string, HeldProviderQueries> | null {
   if (!isRecord(raw)) return null
   const entries = Object.entries(raw)
@@ -308,6 +322,27 @@ function parseProviderQueries(raw: unknown): Map<string, HeldProviderQueries> | 
     queries.set(id, { ...held })
   }
   return queries
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+=======
+/** A valid list of addresses, or an empty one, which leaves the key to be confirmed. */
+function keyAddresses(raw: unknown): string[] {
+  if (!Array.isArray(raw) || raw.length > MAX_KEY_ADDRESSES) return []
+  const texts = raw.filter((each): each is string => typeof each === 'string' && each.length > 0)
+  if (texts.length !== raw.length || texts.some((each) => each.length > MAX_KEY_BYTES)) return []
+  return [...new Set(texts)].sort()
+}
+
+function parseKeyAddresses(
+  raw: unknown,
+  providerKeys: ReadonlyMap<string, string>,
+): Map<string, string[]> {
+  const addresses = new Map<string, string[]>()
+  if (!isRecord(raw)) return addresses
+  for (const [id, list] of Object.entries(raw)) {
+    if (providerKeys.has(id)) addresses.set(id, keyAddresses(list))
+  }
+  return addresses
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 }
 
 function parseChannelSecrets(raw: unknown): Keys | null {
@@ -345,7 +380,12 @@ function parseContents(raw: unknown, version: 1 | 2 | 3): Contents | null {
         botChannelSecrets: new Map(),
         backupKey: null,
         providerKeys: new Map(),
+<<<<<<< HEAD
         providerQueries: new Map(),
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+=======
+        providerKeyAddresses: new Map(),
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       }
     )
   }
@@ -384,7 +424,12 @@ function parseContents(raw: unknown, version: 1 | 2 | 3): Contents | null {
       botChannelSecrets,
       backupKey,
       providerKeys,
+<<<<<<< HEAD
       providerQueries,
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+=======
+      providerKeyAddresses: parseKeyAddresses(raw.providerKeyAddresses, providerKeys),
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     }
   )
 }
@@ -404,7 +449,12 @@ function contentsObject({
   botChannelSecrets,
   backupKey,
   providerKeys,
+<<<<<<< HEAD
   providerQueries,
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+=======
+  providerKeyAddresses,
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 }: Contents): MarketKeysPush {
   return {
     values: toObject(keys),
@@ -417,12 +467,18 @@ function contentsObject({
     ...(botChannelSecrets.size > 0 ? { botChannelSecrets: toObject(botChannelSecrets) } : {}),
     ...(backupKey ? { backupKey } : {}),
     ...(providerKeys.size > 0 ? { providerKeys: Object.fromEntries(providerKeys) } : {}),
+<<<<<<< HEAD
     ...(providerQueries.size > 0
       ? {
           providerQueries: Object.fromEntries(
             [...providerQueries].map(([id, held]) => [id, { ...held }]),
           ),
         }
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+=======
+    ...(providerKeyAddresses.size > 0
+      ? { providerKeyAddresses: Object.fromEntries(providerKeyAddresses) }
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       : {}),
   }
 }
@@ -452,7 +508,12 @@ function pruned(
     botChannelSecrets,
     backupKey,
     providerKeys,
+<<<<<<< HEAD
     providerQueries,
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+=======
+    providerKeyAddresses,
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   }: Contents,
   servers: readonly MarketServer[],
 ): Contents {
@@ -465,7 +526,12 @@ function pruned(
     botChannelSecrets,
     backupKey,
     providerKeys,
+<<<<<<< HEAD
     providerQueries,
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+=======
+    providerKeyAddresses,
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   }
   for (const server of servers) {
     const inputs = keys.get(server.id)
@@ -511,6 +577,25 @@ interface KeysFile {
   contents: string | MarketKeysPush
 }
 
+/**
+ * How long the keys and sign-in of an uninstalled server are held, in memory only, so Undo of the
+ * uninstall brings the server back as it was.
+ */
+export const UNINSTALL_HOLD_MS = 10 * 60_000
+
+/** The keys and sign-in of an uninstalled server, held for Undo. */
+interface HeldServer {
+  /** The server's spec as it was, so only that same server takes them back. */
+  spec: string
+  keys: Map<string, string> | undefined
+  oauth: string | undefined
+  at: number
+}
+
+function specOf(server: MarketServer): string {
+  return JSON.stringify(server.spec)
+}
+
 export interface MarketKeysOptions {
   file: string
   cipher: IdentityCipher
@@ -521,6 +606,7 @@ export interface MarketKeysOptions {
   /** The contents changed, for the agent host, which is sent them whole. */
   changed(contents: MarketKeysPush): void
   log: Logger
+  now?: () => number
 }
 
 function changedInputs(
@@ -550,6 +636,7 @@ function changedInputs(
 /** Owns `market-keys.json`. Every change runs in turn, so none is lost to another. */
 export class MarketKeys {
   private queue: Promise<unknown> = Promise.resolve()
+<<<<<<< HEAD
   private readonly pendingProviderRemovals = new Set<string>()
   private readonly previewVersions = new Map<string, string>()
   private writingPlugin: string | undefined
@@ -557,6 +644,13 @@ export class MarketKeys {
   // Local to the vault. A missing, unreadable or quarantined file proves no deletion.
   private clearedPlugins = new Set<string>()
   private clearRevision?: string
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+=======
+  /** The servers the settings kept at the last prune, by id, with their specs. */
+  private known = new Map<string, string>()
+  /** The keys and sign-in of servers uninstalled lately, by id. */
+  private readonly held = new Map<string, HeldServer>()
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 
   private constructor(
     private readonly options: MarketKeysOptions,
@@ -580,7 +674,12 @@ export class MarketKeys {
       botChannelSecrets: new Map(),
       backupKey: null,
       providerKeys: new Map(),
+<<<<<<< HEAD
       providerQueries: new Map(),
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+=======
+      providerKeyAddresses: new Map(),
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     }
     let storedPlainText = false
     let readOnly: ReadOnly | null = null
@@ -871,10 +970,18 @@ export class MarketKeys {
   }
 
   /**
+<<<<<<< HEAD
    * A provider's API key and its held query credentials change independently.
    * A null key clears the API key only. Removing the provider clears both in one write.
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+   * Keeps or, with a null value, clears a model provider's API key. Settles once the file holds
+   * the change; a clearing takes effect immediately.
+=======
+   * Keeps or, with a null value, clears a model provider's API key and the addresses it was entered
+   * for. Settles once the file holds the change; a clearing takes effect immediately.
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
    */
-  async setProviderKey(providerId: unknown, value: unknown): Promise<void> {
+  async setProviderKey(providerId: unknown, value: unknown, addresses?: unknown): Promise<void> {
     if (typeof providerId !== 'string' || !PROVIDER_ID_RE.test(providerId)) {
       throw invalid('Not a model provider')
     }
@@ -901,6 +1008,7 @@ export class MarketKeys {
     await this.run(async () => {
       if (this.readOnly) throw new MarketKeysError('unavailable', readOnlyText(this.readOnly))
       const providerKeys = new Map(this.contents.providerKeys)
+<<<<<<< HEAD
       if (key === null) {
         const providerQueries = new Map(this.contents.providerQueries)
         const cleared = removing && providerQueries.delete(providerId)
@@ -908,10 +1016,39 @@ export class MarketKeys {
           // The host already dropped these credentials, but the last write may have failed.
           if (this.pendingProviderRemovals.has(providerId)) await this.save(this.contents)
           return
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+      if (value === null) {
+        if (!providerKeys.delete(providerId)) return
+      } else {
+        const trimmed = value.trim()
+        const problem = valueProblem(trimmed, true)
+        if (problem) throw invalid(valueProblemText(problem, providerId))
+        if (!providerKeys.has(providerId) && providerKeys.size >= PROVIDER_MAX_COUNT) {
+          throw invalid('Too many model providers keep keys')
+=======
+      const providerKeyAddresses = new Map(this.contents.providerKeyAddresses)
+      if (value === null) {
+        if (!providerKeys.delete(providerId)) return
+        providerKeyAddresses.delete(providerId)
+      } else {
+        const trimmed = value.trim()
+        const problem = valueProblem(trimmed, true)
+        if (problem) throw invalid(valueProblemText(problem, providerId))
+        if (!providerKeys.has(providerId) && providerKeys.size >= PROVIDER_MAX_COUNT) {
+          throw invalid('Too many model providers keep keys')
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         }
+<<<<<<< HEAD
         this.pendingProviderRemovals.add(providerId)
         return this.commit({ ...this.contents, providerKeys, providerQueries }, false)
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+        providerKeys.set(providerId, trimmed)
+=======
+        providerKeys.set(providerId, trimmed)
+        providerKeyAddresses.set(providerId, keyAddresses(addresses))
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       }
+<<<<<<< HEAD
       const trimmed = key.trim()
       const problem = valueProblem(trimmed, true)
       if (problem) throw invalid(valueProblemText(problem, providerId))
@@ -920,6 +1057,11 @@ export class MarketKeys {
       }
       providerKeys.set(providerId, trimmed)
       await this.commit({ ...this.contents, providerKeys }, true)
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+      await this.commit({ ...this.contents, providerKeys }, value !== null)
+=======
+      await this.commit({ ...this.contents, providerKeys, providerKeyAddresses }, value !== null)
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     })
   }
 
@@ -1079,6 +1221,7 @@ export class MarketKeys {
   }
 
   /** Applies E2EE synced secrets (upserts & deletes) atomically without ever touching `backupKey`. */
+<<<<<<< HEAD
   async applySyncSecrets(
     patch: {
       providerKeys?: Record<string, string | null>
@@ -1095,6 +1238,29 @@ export class MarketKeys {
       conflicts: Set<string>
     },
   ): Promise<void> {
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  async applySyncSecrets(patch: {
+    providerKeys?: Record<string, string | null>
+    mcpValues?: Record<string, Record<string, string> | null>
+    mcpOauth?: Record<string, string | null>
+    agentEnv?: Record<string, Record<string, string> | null>
+    pluginSecrets?: Record<string, Record<string, string> | null>
+    botWebhookSecrets?: Record<string, string | null>
+    botChannelSecrets?: Record<string, Record<string, string> | null>
+  }): Promise<void> {
+=======
+  async applySyncSecrets(patch: {
+    providerKeys?: Record<string, string | null>
+    /** The addresses the synced keys were entered for, left out for one that came without them. */
+    providerKeyAddresses?: Record<string, string[]>
+    mcpValues?: Record<string, Record<string, string> | null>
+    mcpOauth?: Record<string, string | null>
+    agentEnv?: Record<string, Record<string, string> | null>
+    pluginSecrets?: Record<string, Record<string, string> | null>
+    botWebhookSecrets?: Record<string, string | null>
+    botChannelSecrets?: Record<string, Record<string, string> | null>
+  }): Promise<void> {
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     await this.run(async () => {
       if (this.readOnly) throw new MarketKeysError('unavailable', readOnlyText(this.readOnly))
       const keys: Keys = new Map(Array.from(this.contents.keys, ([k, v]) => [k, new Map(v)]))
@@ -1197,6 +1363,8 @@ export class MarketKeys {
         }
       }
 
+      const providerKeyAddresses = new Map(this.contents.providerKeyAddresses)
+
       const isServerId = (id: string): boolean => id.length > 0 && id.length <= MAX_SERVER_ID
       applyFlat(
         'providerKeys',
@@ -1210,6 +1378,18 @@ export class MarketKeys {
         PROVIDER_MAX_COUNT,
         true,
       )
+      for (const id of Object.keys(patch.providerKeys ?? {})) {
+        const key = providerKeys.get(id)
+        const synced = patch.providerKeyAddresses?.[id]
+        if (key === undefined) {
+          providerKeyAddresses.delete(id)
+        } else if (key !== this.contents.providerKeys.get(id)) {
+          providerKeyAddresses.set(id, keyAddresses(synced))
+        } else if (synced && providerKeyAddresses.has(id)) {
+          const both = new Set([...providerKeyAddresses.get(id)!, ...keyAddresses(synced)])
+          providerKeyAddresses.set(id, [...both].sort().slice(0, MAX_KEY_ADDRESSES))
+        }
+      }
       applyNested('mcpValues', keys, patch.mcpValues, isServerId, MAX_MARKET_SERVERS, MAX_INPUTS)
       applyFlat(
         'mcpOauth',
@@ -1284,7 +1464,12 @@ export class MarketKeys {
         botChannelSecrets,
         backupKey: this.contents.backupKey,
         providerKeys,
+<<<<<<< HEAD
         providerQueries: this.contents.providerQueries,
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+=======
+        providerKeyAddresses,
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       }
       if (!sameContents(next, this.contents)) {
         await this.commit(next, true)
@@ -1292,22 +1477,78 @@ export class MarketKeys {
     })
   }
 
-  /** Drops the keys of servers and inputs the settings no longer have, as after an uninstall. */
+  /**
+   * Drops the keys of servers and inputs the settings no longer have, as after an uninstall. Those
+   * of a server that is gone are held for a while, and come back if the same server does.
+   */
   prune(): void {
     if (this.awaitsServers) return
     void this.run(async () => {
-      const next = pruned(this.contents, this.options.servers())
+      const servers = this.options.servers()
+      const next = pruned(this.withHeld(servers), servers)
+      this.hold(servers)
       if (!sameContents(next, this.contents)) await this.commit(next, false)
     }).catch((error: unknown) => {
       this.options.log.error(`Could not write ${this.options.file}`, error)
     })
   }
 
+<<<<<<< HEAD
   /** The servers that a lost settings file held are back, as far as sync has them. */
   serversReturned(): void {
     if (!this.awaitsServers) return
     this.awaitsServers = false
     this.prune()
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+=======
+  /** The contents with the held keys of the servers that came back as they were. */
+  private withHeld(servers: readonly MarketServer[]): Contents {
+    const now = (this.options.now ?? Date.now)()
+    let keys: Keys | null = null
+    let oauth: Map<string, string> | null = null
+    for (const server of servers) {
+      const held = this.held.get(server.id)
+      if (!held) continue
+      this.held.delete(server.id)
+      if (now - held.at >= UNINSTALL_HOLD_MS || held.spec !== specOf(server)) continue
+      if (held.keys && !this.contents.keys.has(server.id)) {
+        keys ??= new Map(this.contents.keys)
+        keys.set(server.id, held.keys)
+      }
+      if (held.oauth !== undefined && !this.contents.oauth.has(server.id)) {
+        oauth ??= new Map(this.contents.oauth)
+        oauth.set(server.id, held.oauth)
+      }
+    }
+    if (!keys && !oauth) return this.contents
+    return {
+      ...this.contents,
+      keys: keys ?? this.contents.keys,
+      oauth: oauth ?? this.contents.oauth,
+    }
+  }
+
+  /** Holds the keys and sign-in of the servers that left the settings since the last prune. */
+  private hold(servers: readonly MarketServer[]): void {
+    const now = (this.options.now ?? Date.now)()
+    const ids = new Set(servers.map((server) => server.id))
+    for (const [id, spec] of this.known) {
+      if (ids.has(id)) continue
+      const keys = this.contents.keys.get(id)
+      const oauth = this.contents.oauth.get(id)
+      if (keys === undefined && oauth === undefined) continue
+      const entry: HeldServer = { spec, keys, oauth, at: now }
+      this.held.set(id, entry)
+      // Lets go of the values once Undo can no longer take them, prune or not.
+      setTimeout(() => {
+        if (this.held.get(id) === entry) this.held.delete(id)
+      }, UNINSTALL_HOLD_MS).unref?.()
+    }
+    for (const [id, held] of this.held) {
+      if (now - held.at >= UNINSTALL_HOLD_MS) this.held.delete(id)
+    }
+    this.known = new Map(servers.map((server) => [server.id, specOf(server)]))
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   }
 
   /** Resolves once every change asked for so far is written. */

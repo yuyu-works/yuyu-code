@@ -5,7 +5,12 @@ import type {
   ModelProvider,
   ProviderBalance,
   ProviderCreateInput,
+<<<<<<< HEAD
   ProviderPreset,
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+=======
+  ProviderEndpoints,
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   ProviderPresetsState,
   ProviderRefreshModelsInput,
   ProviderRefreshModelsResult,
@@ -46,6 +51,8 @@ export interface ProviderLibraryService {
   create(input: ProviderCreateInput): Promise<ModelProvider>
   update(providerId: string, patch: ProviderUpdatePatch): Promise<ModelProvider>
   setKey(providerId: string, apiKey: string): Promise<ModelProvider>
+  /** Uses the saved key with `endpoints`, the addresses the user was shown. */
+  confirmKey(providerId: string, endpoints: ProviderEndpoints): Promise<ModelProvider>
   clearKey(providerId: string): Promise<ModelProvider>
   remove(providerId: string): Promise<void>
   test(input: ProviderTestInput): Promise<ProviderTestResult>

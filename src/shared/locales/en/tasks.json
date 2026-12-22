@@ -14,6 +14,7 @@
     "step": "{{step}}, a step of {{task}}"
   },
   "card": {
+    "project": "Project",
     "agents": "Agents",
     "branch": "Branch",
     "lastActivity": "Last activity"
@@ -152,7 +153,7 @@
     "no_kettu": "{{agent}} doesn’t have Kettu’s tools, which a step reports with.",
     "not_ready": "{{agent}} isn’t ready yet.",
     "tools": "It needs {{tools}}, which this computer doesn’t have installed and on. Add it in the Marketplace, then retry.",
-    "noAgent": "No agent is allowed for Auto. Turn one on in Settings › Agents, or pin someone.",
+    "noAgent": "No agent is allowed for Auto. Turn one on in Settings › Workflows, or pin someone.",
     "noPicker": "No step handed off to it, so it needs someone pinned.",
     "picking": "It waits for the step before it to pick who does it.",
     "hostOffline": "Host “{{host}}” is offline. The step starts once it reconnects.",
@@ -184,12 +185,13 @@
   "stuckTitle": "{{step}} is stuck",
   "stuck": {
     "send_back_limit": "{{step}} was sent back as often as the workflow allows.",
-    "no_report": "Its session stopped without reporting, after one reminder.",
-    "no_pick": "Its session stopped without picking who does the next step, after one reminder.",
+    "no_report": "Its session stopped without reporting.",
+    "no_pick": "Its session stopped without picking who does the next step.",
     "picks_refused": "Three picks in a row didn’t hold.",
     "session_gone": "Its session was deleted.",
     "start_failed": "Its session couldn’t start.",
     "merge_failed": "Merging the branches at the join failed.",
+    "paths_outside": "It changed files outside the paths it may change:",
     "extendLimit": "Allow 1 more round",
     "reopenRound": "Reopen round",
     "switchModel": "Switch model…"

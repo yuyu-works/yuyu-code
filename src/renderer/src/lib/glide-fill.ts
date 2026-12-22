@@ -11,6 +11,8 @@ export interface GlideFillOptions {
   rest?: () => Element | null
   /** Follow keyboard focus as well, as a menu's arrow keys move it. */
   followFocus?: boolean
+  /** Point at a row as soon as the list slides under a resting pointer, as a page's scrolling does. */
+  followEnter?: boolean
 }
 
 // A row gains or loses its own fill without moving, such as when a click makes it the current one.
@@ -41,11 +43,11 @@ export function supportsFineHover(): boolean {
 
 /**
  * One fill behind the rows of `container` that glides to the row under the pointer, as the model
- * picker's does, and follows it while the container scrolls. The container must hold absolutely
- * positioned children and be a stacking context, so the fill sits under the rows; it is marked
- * `data-glide-fill`, and `data-pointing` while something is pointed at. The element the fill is on
- * is marked `data-glide-active`, and `data-glide-covered` while the fill shows there, so its own
- * hover fill can give way. Returns the cleanup.
+ * picker's does, and follows it while the container or the page around it scrolls. The container
+ * must hold absolutely positioned children and be a stacking context, so the fill sits under the
+ * rows; it is marked `data-glide-fill`, and `data-pointing` while something is pointed at. The
+ * element the fill is on is marked `data-glide-active`, and `data-glide-covered` while the fill
+ * shows there, so its own hover fill can give way. Returns the cleanup.
  */
 export function attachGlideFill(container: HTMLElement, options: GlideFillOptions): () => void {
   const fill = document.createElement('span')
@@ -76,11 +78,25 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     container.toggleAttribute('data-pointing', pointing)
   }
 
+  // Its box is cleared only once it is unseen, since a left one could stretch the scroll height.
+  const fadeOut = () => {
+    fill.dataset.glide = 'false'
+    fill.style.opacity = '0'
+    void Promise.allSettled(fill.getAnimations().map((animation) => animation.finished)).then(
+      () => {
+        if (!shown) resetGlideFillBox(fill)
+      },
+    )
+  }
+
   const place = (target: Element | null, pointing: boolean, measuredRect?: DOMRect) => {
     if (!target?.isConnected) {
+      // Over a heading or empty space it fades out where it was; with its row gone it leaves at once.
+      const fades = shown && Boolean(current?.isConnected)
       mark(null, pointing, false)
-      resetGlideFillBox(fill)
       shown = false
+      if (fades) fadeOut()
+      else resetGlideFillBox(fill)
       lastPointing = pointing
       lastCovered = false
       lastTargetTop = Number.NaN
@@ -112,9 +128,15 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     dirty = false
   }
 
+  // A protected dialog renders in a shadow root, which the document sees only as its host.
+  const elementAt = (x: number, y: number): Element | null => {
+    const root = container.getRootNode()
+    return (root instanceof ShadowRoot ? root : document).elementFromPoint(x, y)
+  }
+
   const atPointer = () => {
     if (!pointer) return
-    const target = document.elementFromPoint(pointer.x, pointer.y)
+    const target = elementAt(pointer.x, pointer.y)
     if (!target || !container.contains(target)) return place(options.rest?.() ?? null, false)
     const row = options.resolve(target)
     if (row !== undefined) {
@@ -153,10 +175,7 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     pointer = { x: event.clientX, y: event.clientY }
     if (!(event.target instanceof Element)) return
     // Disabled buttons may retarget pointermove to the parent list; inspect the hit element directly.
-    const hit =
-      event.target === container
-        ? document.elementFromPoint(event.clientX, event.clientY)
-        : event.target
+    const hit = event.target === container ? elementAt(event.clientX, event.clientY) : event.target
     const target = hit && container.contains(hit) ? hit : event.target
     const row = options.resolve(target)
     if (row !== undefined) {
@@ -194,6 +213,14 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     dirty = true
     if (pointer) resync()
   }
+  // A list with no scroller of its own, such as a table on a page, moves with what is around it.
+  const root = container.getRootNode()
+  const onOuterScroll = (event: Event) => {
+    const { target } = event
+    if (target !== container && target instanceof Node && target.contains(container)) onScroll()
+  }
+  // A protected card is laid over the page from outside it and moved along as the page scrolls.
+  const page = root instanceof ShadowRoot ? root.host.ownerDocument : null
   const onFocus = (event: FocusEvent) => {
     if (!(event.target instanceof Element) || !event.target.matches(':focus-visible')) return
     const row = options.resolve(event.target)
@@ -215,6 +242,10 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
   container.addEventListener('pointermove', onMove, { passive: true })
   container.addEventListener('pointerleave', onLeave)
   container.addEventListener('scroll', onScroll, { passive: true, capture: true })
+  root.addEventListener('scroll', onOuterScroll, { passive: true, capture: true })
+  page?.addEventListener('scroll', onScroll, { passive: true, capture: true })
+  // Scrolling moves the pointer into a list without a pointermove.
+  if (options.followEnter) container.addEventListener('pointerenter', onMove)
   // A row's menu opening on a click gives it its own fill.
   container.addEventListener('click', resync)
   container.addEventListener('contextmenu', resync)
@@ -235,6 +266,9 @@ export function attachGlideFill(container: HTMLElement, options: GlideFillOption
     container.removeEventListener('pointermove', onMove)
     container.removeEventListener('pointerleave', onLeave)
     container.removeEventListener('scroll', onScroll, { capture: true })
+    root.removeEventListener('scroll', onOuterScroll, { capture: true })
+    page?.removeEventListener('scroll', onScroll, { capture: true })
+    container.removeEventListener('pointerenter', onMove)
     container.removeEventListener('focusin', onFocus)
     container.removeEventListener('focusout', onBlur)
     container.removeEventListener('click', resync)

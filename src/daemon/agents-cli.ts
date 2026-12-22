@@ -1138,7 +1138,13 @@ export async function runAgentsCli(
   if (command.kind === 'toggle') {
     if (!deps.toggleDaemonCliAgents) {
       writeErr(
+<<<<<<< HEAD
         `${CLI_NAME} agents: toggling via CLI requires a running ${PRODUCT_NAME} daemon; on desktop, update \`cli.agents.enabled\` in ${PRODUCT_NAME} settings.\n`,
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+        'kettu agents: toggling via CLI requires a running Kettu daemon; on desktop, update `cli.agents.enabled` in Kettu settings.\n',
+=======
+        'kettu agents: this can only be turned on or off in the Kettu app: "Command line" under Marketplace > Installed > Built into Kettu.\n',
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       )
       return 1
     }

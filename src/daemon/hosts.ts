@@ -103,6 +103,7 @@ import {
   type RelayReport,
   type RemoteStatus,
 } from '@shared/remote/status'
+import { withSessions } from '@shared/remote/sessions'
 import { accessKeyEnd, relayComboInit } from '@shared/remote/own-relay'
 import type { MarketAccount, MarketCall, MarketCallAnswer } from '@shared/market-publish'
 import { reportBuildResult, type ReportBuildResult } from '@shared/report'
@@ -282,7 +283,7 @@ export interface HostsOptions {
   /** Keeps a Bot webhook entry's secret in the key store, or clears it; null once it holds it. */
   botWebhookSecret?(entryId: unknown, value: unknown): Promise<string | null>
   botChannelSecret?(connectionId: unknown, values: unknown): Promise<string | null>
-  providerKey?(providerId: unknown, value: unknown): Promise<string | null>
+  providerKey?(providerId: unknown, value: unknown, addresses: unknown): Promise<string | null>
   /** The agent host's first start found the programs of these harnesses; the daemon adds their agents. */
   firstStart?(harnesses: unknown): void
   /** The themes plugins bring changed, so the daemon reads them again. */
@@ -909,6 +910,7 @@ export class Hosts {
       systemName: this.options.hostName,
       devices: status?.devices ?? [],
       online: status?.online ?? [],
+      ...withSessions(status?.sessions),
       plainTextKey: true,
       service: true,
       direct: status?.direct ?? { state: 'off' },
@@ -1470,6 +1472,7 @@ export class Hosts {
       isCustomDir: customDir !== null,
       freeBytes,
       requireConfirm: inbox.requireConfirm,
+      canAsk: false,
       minFreeBytes: inbox.minFreeBytes,
       activeTransfers: 0,
       recent: [...this.recentInboxItems],
@@ -3026,7 +3029,7 @@ export class Hosts {
           const run = this.options.providerKey
           void (
             run
-              ? run(message.providerId, message.value)
+              ? run(message.providerId, message.value, message.addresses)
               : Promise.resolve('The daemon keeps no API keys for model providers.')
           ).then((error) => this.agent.post({ type: 'provider-key-result', callId, error }))
         }

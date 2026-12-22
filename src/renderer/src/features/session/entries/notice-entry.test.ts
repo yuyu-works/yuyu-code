@@ -196,7 +196,7 @@ describe('NoticeEntry persisted host notice language switching', () => {
     const zhProviderError = findElement(zhProviderTree, (el) => el.type === FailedTurnActions)
       ?.props.error as string
     expect(zhProviderError).toContain('检查网络或代理')
-    expect(zhProviderError).toContain('也可以在「设置 › 模型 API › Relay」里换一条线路')
+    expect(zhProviderError).toContain('也可以在「设置 › 模型服务商 › Relay」里换一条线路')
     expect(zhProviderError).toContain('ECONNREFUSED')
     expect(providerNotice).toEqual(originalSnapshot)
 

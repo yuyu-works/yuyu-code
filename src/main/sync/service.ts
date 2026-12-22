@@ -2369,11 +2369,30 @@ export class ConfigSyncService {
       handoff: acct.handoff ? { ...acct.handoff } : null,
       onlinePeers: this.deps.listOnlinePeers?.() ?? [],
       managePlanUrl,
+<<<<<<< HEAD
       issues: summary?.issues ?? [],
       error: failure?.message ?? unavailable ?? acct.lastError ?? summary?.error ?? null,
       errorCode: failure?.code ?? summary?.errorCode ?? null,
       ...(pendingResetId ? { pendingResetId } : {}),
       ...(keyInitialized && acct.config.resumeAfterReset ? { resumeAfterReset: true } : {}),
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+      error:
+        (this.config.enabled ? backendUnavailableError : null) ??
+        this.lastError ??
+        summary?.error ??
+        backupListError ??
+        null,
+=======
+      error:
+        (this.config.enabled ? backendUnavailableError : null) ??
+        this.lastError ??
+        summary?.error ??
+        backupListError ??
+        null,
+      ...(derivedStatus === 'error' && backendUnavailableError === null && summary?.errorCode
+        ? { errorCode: summary.errorCode }
+        : {}),
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     }
   }
 

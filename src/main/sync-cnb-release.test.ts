@@ -1,5 +1,11 @@
 import { createHash } from 'node:crypto'
+<<<<<<< HEAD
 import { afterEach, describe, expect, it, vi } from 'vitest'
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+import { describe, expect, it } from 'vitest'
+=======
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { syncReleaseToCnb } from '../../tools/workflow/sync-cnb-release.mjs'
 
 let earlyTimeouts: string[] = []
@@ -18,6 +24,16 @@ function jsonResponse(body: unknown, status = 200): Response {
   })
 }
 
+// Only a stalled request runs into its time limit: on a busy machine real time would also cut off
+// one that is being answered, and count one retry too many.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
 function stalledRequest(signal?: AbortSignal | null): Promise<Response> {
   return new Promise<Response>((_resolve, reject) => {
     const rejectAbort = (): void => {
@@ -28,6 +44,7 @@ function stalledRequest(signal?: AbortSignal | null): Promise<Response> {
       return
     }
     signal?.addEventListener('abort', rejectAbort, { once: true })
+    vi.runOnlyPendingTimers()
   })
 }
 
@@ -247,8 +264,14 @@ describe('syncReleaseToCnb upload timeouts and retries (#5355)', () => {
       if (url.startsWith('https://cos.cnb.test/upload/') && method === 'PUT') {
         putAttempts++
         // Intentionally never resolves even if a transport ignores AbortSignal.
+<<<<<<< HEAD
         advanceToTimeout(25, init?.signal)
         return new Promise<Response>(() => {})
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+        return new Promise<Response>(() => {})
+=======
+        return new Promise<Response>(() => vi.runOnlyPendingTimers())
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       }
       if (method === 'PATCH') {
         patchCalled = true

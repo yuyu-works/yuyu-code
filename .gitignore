@@ -13,3 +13,6 @@ dist
 resources/cua-driver/
 # Single-window capture helper, built from native/computer-window on macOS
 resources/computer-window/
+
+# Screenshots and reports of local GUI smoke runs (tools/gui-smoke/run.mjs)
+gui-smoke-results/

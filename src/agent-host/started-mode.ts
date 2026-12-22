@@ -23,11 +23,24 @@ import {
   type ModeRank,
   type RankedHarness,
 } from '@shared/permission-modes'
+<<<<<<< HEAD
 import type { DelegateModeOption } from '@shared/agent-host'
 import type { HostTemplateKey } from '@shared/message-templates'
 import type { ConfigOption } from '@shared/thread'
 import { availableModes, isClaudeMode } from './claude/config'
 import { DEFAULT_MODE as CODEX_DEFAULT, MODES as CODEX_MODES } from './codex/config'
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+import { availableModes, modeDescription, modeName } from './claude/config'
+import { DEFAULT_MODE as CODEX_DEFAULT, MODES as CODEX_MODES, type ModeId } from './codex/config'
+=======
+import { availableModes, modeDescription, modeName } from './claude/config'
+import {
+  DEFAULT_MODE as CODEX_DEFAULT,
+  MODES as CODEX_MODES,
+  modeOf as codexModeOf,
+  type ModeId,
+} from './codex/config'
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import {
   DEFAULT_PRESET as DSH_DEFAULT,
   MODE_KEYS as DSH_KEYS,
@@ -344,6 +357,7 @@ function modeKeys(
 ): { name: HostTemplateKey; description: HostTemplateKey } | null {
   switch (harness) {
     case 'claude-code':
+<<<<<<< HEAD
       return isClaudeMode(mode)
         ? { name: `claude.mode.${mode}.name`, description: `claude.mode.${mode}.description` }
         : null
@@ -353,6 +367,31 @@ function modeKeys(
         ? { name: `codex.mode.${known}.name`, description: `codex.mode.${known}.description` }
         : null
     }
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+      return {
+        name: modeName(mode, tEnglish),
+        description: modeDescription(mode, tEnglish) ?? '',
+      }
+    case 'codex':
+      return CODEX_MODES.some((known) => known.id === mode)
+        ? {
+            name: tEnglish(`codex.mode.${mode as ModeId}.name`),
+            description: tEnglish(`codex.mode.${mode as ModeId}.description`),
+          }
+        : { name: mode, description: '' }
+=======
+      return {
+        name: modeName(mode, tEnglish),
+        description: modeDescription(mode, tEnglish) ?? '',
+      }
+    case 'codex':
+      return codexModeOf(mode) !== null
+        ? {
+            name: tEnglish(`codex.mode.${mode as ModeId}.name`),
+            description: tEnglish(`codex.mode.${mode as ModeId}.description`),
+          }
+        : { name: mode, description: '' }
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     case 'deepseek': {
       if (!Object.hasOwn(DSH_KEYS, mode)) return null
       const key = DSH_KEYS[mode as DshMode]

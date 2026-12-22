@@ -39,6 +39,7 @@ import type { DeviceActivity, PairedVia } from './remote/activity'
 import type { ComputerLiveReason } from './remote/computer-live'
 import type { ComputerLiveBinding } from './remote/computer-live-port'
 import type { NewDevice, PairedDevice, PortDevice } from './remote/device'
+import type { DeviceSessionReport } from './remote/sessions'
 import type {
   DiscoveredHosts,
   DiscoveryRequestEvent,
@@ -75,7 +76,7 @@ import type {
 import type { ClientForwardTunnel, RemoteTransferItem } from './remote/transfers'
 import type { TwoWayPrompt, TwoWayResult, TwoWayTarget } from './remote/two-way'
 import type { ActiveUserForwardTunnel, DiscoveredLoopbackPort } from './remote/user-forwards'
-import type { InboxRecentItem } from './remote/inbox'
+import type { InboxAsk, InboxRecentItem } from './remote/inbox'
 import type { PairingState } from './remote/pairing'
 import type { DirectAddress, WelcomeDaemonClientInfo } from './remote/protocol'
 import type { ReportBuildResult, ReportRequest } from './report'
@@ -175,6 +176,8 @@ export type MainToHost =
       mcpBridgePath?: string | null
       // The daemon's own `kettu`, which its entries in agents' files run; absent in the desktop app.
       mcpCommandPath?: string | null
+      // The AppImage the desktop app runs from, whose own files move at every start.
+      appImagePath?: string | null
       settings: HostSettings
       // Under Node.js, the local socket the host takes its ports on; the desktop app hands them over.
       socketPath?: string
@@ -223,6 +226,8 @@ export type MainToHost =
       // 模型服务商 API Key 映射（按服务商 ID 索引），仅驻留 agent-host 内存。
       providerKeys?: Record<string, string>
       providerQueries?: Record<string, HeldProviderQueries>
+      // The addresses each of those keys was entered for; a key without them predates them.
+      providerKeyAddresses?: Record<string, string[]>
       // 为 true 表示密钥保存在仅本人可读的明文文件中（如 daemon 模式）。
       providerKeysPlainText?: boolean
     }
@@ -483,10 +488,13 @@ export interface SettingsSnapshot {
 
 /** `plugins`: the change is the plugin service's own, the only one that may remove a plugin's items. */
 export type SettingsCall =
-  { kind: 'read' } | { kind: 'change'; patch: SettingsPatch; plugins?: true }
+  | { kind: 'read' }
+  | { kind: 'change'; patch: SettingsPatch; plugins?: true }
+  | { kind: 'addAgent'; harnessId: HarnessId; name: string; configDir: string }
 
 /** The snapshot after the call, or why the owner refused the change, which changed nothing. */
-export type SettingsCallAnswer = { result: SettingsSnapshot } | { error: string }
+export type SettingsCallAnswer =
+  { result: SettingsSnapshot; addedAgentId?: AgentId } | { error: string }
 
 /** Summary of an installed theme returned by main/daemon to agent-host extension tools. */
 export interface HostThemeSummary {
@@ -711,6 +719,8 @@ export type HostToMain =
       agentId?: AgentId
       /** 回合完成时改动的文件总数，供移动端通知副标题精炼呈现。 */
       changedFiles?: number
+      /** Tasks and sub-agents still running after the turn ended, which a notification adds. */
+      backgroundTasks?: number
       /** Optional sound scenario override (for example, Bot or subtask turn completion). */
       soundScenario?: NotificationSoundScenario
       /** Optional Personal Agent / Bot metadata aggregated on Bot turn-ended notifications. */
@@ -884,6 +894,8 @@ export type HostToMain =
       callId: number
       providerId: string
       value: string | null | { heldQueries: HeldProviderQueries } | { removeProvider: true }
+      // The addresses the key was entered for.
+      addresses?: string[]
     }
   // An agent's settings tool reads the settings, or changes them through the same checks as the
   // Settings page, from whoever keeps the file: main or the daemon. Answered by settings-result.
@@ -1284,6 +1296,8 @@ export type MainToRemoteHost =
   | { type: 'remote-host:list-ports'; requestId: number }
   // 主机更新内置流式文件收件箱配置。
   | { type: 'remote-host:inbox'; inbox: RemoteInboxSettings }
+  // The user's answer to a remote-host:inbox-ask.
+  | { type: 'remote-host:inbox-answer'; askId: string; receive: boolean }
   // 主进程向在线配对主机广播配置同步热推通知。
   | { type: 'remote-host:sync-notify'; notification: RemoteSyncPeerNotificationWire }
   // 主进程请求经 Noise 数据面向在线源主机拉取同步主密钥交接信封；由 remote-host:sync-handoff-result 应答。
@@ -1645,6 +1659,8 @@ export interface RemoteHostStatus {
   devices: PairedDevice[]
   /** The ids of the devices with a session open now. */
   online: string[]
+  /** Each connected device's session: its path, relay, round trip and standby. */
+  sessions?: DeviceSessionReport[]
   /**
    * Connections refused since the remote host started: at their first message, or by the limits
    * on direct connections' handshakes.
@@ -1851,6 +1867,10 @@ export type RemoteHostToMain =
     }
   // 收件箱成功校验并原子落盘一个新文件后上报给主进程。
   | { type: 'remote-host:inbox-received'; item: InboxRecentItem }
+  // An offer waits for the user, in the desktop app alone; answered by remote-host:inbox-answer.
+  | { type: 'remote-host:inbox-ask'; ask: InboxAsk }
+  // It needs no answer any more: the sender cancelled, or its time ran out.
+  | { type: 'remote-host:inbox-ask-closed'; askId: string }
   // 收到同账号其他在线配对主机推送的配置同步变更通知。
   | { type: 'remote-host:sync-peer-notify'; notification: RemoteSyncPeerNotificationWire }
   // 源主机收到新设备的 Noise 密钥交接请求，等待主进程主人确认 6 位安全码。

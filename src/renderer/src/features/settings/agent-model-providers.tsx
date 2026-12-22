@@ -38,7 +38,21 @@ import {
   applyProviderModelsBatchSet,
 } from '@shared/provider-mutation-queue'
 import {
+<<<<<<< HEAD
   testSavedProvider,
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+import type {
+  ModelProvider,
+  ProviderImportInput,
+  ProviderImportResult,
+  ProviderModel,
+  ProviderProtocol,
+  ProviderSyncModelsResult,
+=======
+  freeProviderName,
+  offeredProviderModels,
+  providerModelsCleared,
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   type ModelProvider,
   type ProviderImportInput,
   type ProviderImportResult,
@@ -66,6 +80,7 @@ import {
   AGENT_OFFICIAL_ROW_ID,
   bindAgentProvidersSelection,
   getAgentProviderConfig,
+  loadHostModelProviders,
   patchAgentProviderBinding,
   refreshHostProviderModels,
   reloadAgentProviderConfig,
@@ -84,7 +99,7 @@ import {
 } from '@renderer/stores/providers'
 import { VENDORS } from './agent-helpers'
 import { ProtocolBridgeRowStatus } from './agent-protocol-bridge-status'
-import { ControlError, Pill, SetButton, SettingSelect, SettingSwitch } from './controls'
+import { ControlError, Pill, SetButton, SettingSelect, SettingSwitch, Skel } from './controls'
 import { openHostSettingsItem } from './host-sections'
 import { AddProviderDialog, type AddProviderStart } from './providers/add-provider-dialog'
 import {
@@ -101,8 +116,9 @@ import {
   SyncModelsDialog,
   UpdateKeyDialog,
 } from './providers/provider-detail-dialogs'
+import { attachProviderCatalogGlide } from './providers/providers-glide'
 import { ProviderStatusDot } from './providers/providers-rows'
-import { GroupLabel } from './rows'
+import { GroupLabel, Notice } from './rows'
 import {
   DIALOG_FIELD,
   SettingsDialogBody,
@@ -111,6 +127,7 @@ import {
   SettingsDialogHeader,
   SettingsField,
 } from './settings-dialog'
+import { attachAgentProvidersGlide } from './settings-glide'
 
 const FOLLOW_SESSION = '__follow_session__'
 const CONTEXT_AUTO = '__context_auto__'
@@ -144,10 +161,7 @@ function terminalCommandName(harnessId: HarnessId): string {
 }
 
 function selectableModelsFor(provider: ModelProvider, currentModel?: string | null): string[] {
-  const available = provider.models.filter((m) => !m.missingUpstream)
-  const enabled = available.filter((m) => m.enabled).map((m) => m.id)
-  const base = enabled.length > 0 ? enabled : available.map((m) => m.id)
-  const list = [...base]
+  const list = offeredProviderModels(provider).map((m) => m.id)
   if (currentModel && !list.includes(currentModel)) {
     list.unshift(currentModel)
   }
@@ -175,9 +189,10 @@ function ModelApiReasonLine({ status }: { status: AgentStatus }) {
 }
 
 export function AgentModelProvidersSection({ status }: { status: AgentStatus }) {
-  const { t } = useTranslation('settings')
+  const { t } = useTranslation(['settings', 'common'])
   const { hostId, request } = useHostScope()
-  const { providers, config } = useAgentProviderConfig(hostId, status.id)
+  const sources = useAgentProviderConfig(hostId, status.id)
+  const { providers, config } = sources
   const pendingRows = useAgentProviderPendingRows(hostId, status.id)
   const libraryState = useHostProviders(hostId)
   const providerActions = useProvidersActions()
@@ -466,6 +481,49 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
             .filter(Boolean)
             .join(' · ') || t('agents.modelProviders.officialRow.signedInSubtitle')
 
+  if (!sources.loaded) {
+    return (
+      <section className="kmp-sec" aria-label={t('agents.modelProviders.title')}>
+        <div className="kmp-sec__h">
+          <h2>{t('agents.modelProviders.title')}</h2>
+        </div>
+        {sources.error && !sources.loading ? (
+          <Notice
+            variant={sources.unsupported ? 'info' : 'error'}
+            title={t('agents.modelProviders.readFailed.title')}
+            action={
+              <SetButton
+                size="sm"
+                onClick={() => void loadHostModelProviders(hostId, { force: true })}
+              >
+                {t('common:actions.retry')}
+              </SetButton>
+            }
+          >
+            {sources.unsupported ? t('agents.modelProviders.readFailed.tooOld') : sources.error}
+          </Notice>
+        ) : (
+          <div className="kmp-card" role="status" aria-label={t('agents.modelProviders.reading')}>
+            {[officialTitle, null, null].map((title, row) => (
+              <div key={row} className="kmp-arow">
+                <div className="kmp-arow__main kmp-arow__main--compact">
+                  <Skel shape="mark" />
+                  {title ? <b>{title}</b> : <Skel width={120} />}
+                  <span className="kmp-arow__models">
+                    {title && t('agents.modelProviders.reading')}
+                  </span>
+                  <span className="kmp-arow__end">
+                    <Skel shape="switch" />
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    )
+  }
+
   const officialRow = (
     <div
       key={AGENT_OFFICIAL_ROW_ID}
@@ -563,11 +621,11 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
         )}
 
         {providers.length === 0 ? (
-          <div className="kmp-card">
+          <div ref={attachAgentProvidersGlide} className="kmp-card kmp-glide">
             {officialRow}
             <div className="kmp-agent-empty kmp-agent-empty--under">
               <p>{t('agents.modelProviders.emptyCatalogLead')}</p>
-              <div className="kmp-cat-grid">
+              <div ref={attachProviderCatalogGlide} className="kmp-cat-grid kmp-glide">
                 {quick6Presets.map((preset) => (
                   <button
                     key={preset.id}
@@ -608,7 +666,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
           </div>
         ) : (
           <>
-            <div className="kmp-card">
+            <div ref={attachAgentProvidersGlide} className="kmp-card kmp-glide">
               {officialRow}
               {providers.map((provider) => {
                 const binding = bindingById.get(provider.id) ?? null
@@ -631,7 +689,9 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
                 const modelsSummary =
                   totalCount === 0
                     ? t('agents.modelProviders.noModelsHint')
-                    : `${t('agents.modelProviders.modelCount', { count: enabledCount })} · ${previewModels.join(', ')}${enabledCount > previewModels.length ? '…' : ''}`
+                    : providerModelsCleared(provider)
+                      ? t('agents.modelProviders.noneTicked')
+                      : `${t('agents.modelProviders.modelCount', { count: enabledCount })} · ${previewModels.join(', ')}${enabledCount > previewModels.length ? '…' : ''}`
                 const balance = provider.isLocal
                   ? null
                   : formatProviderBalance(provider.balance, t('providers.detail.balance.unlimited'))
@@ -1217,8 +1277,10 @@ export function ImportConfigProviderDialog({
   const liveHostIdRef = useRef<string | null>(hostId)
   const mountedRef = useRef(true)
   const nameId = useId()
+  const { providers } = useHostProviders(hostId)
   const defaultName =
-    entry.matchedProviderName ?? entry.matchedPresetName ?? entry.configKey ?? entry.hostLabel
+    entry.matchedProviderName ??
+    freeProviderName(entry.matchedPresetName ?? entry.configKey ?? entry.hostLabel, providers)
   const [name, setName] = useState(defaultName)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)

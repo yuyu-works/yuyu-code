@@ -365,10 +365,16 @@ describe('a paired device', () => {
         'session-scope',
         'session-authorized-root',
         'session-existing-worktree',
+<<<<<<< HEAD
         'session-settle',
         'session-top-level',
         'queue-reorder',
         'bot-routine-full-access',
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+        'session-settle',
+=======
+        'manual-unread',
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         'response-stream',
         'data-lane',
         'file-transfer',
@@ -634,10 +640,16 @@ describe("a device's notifications", () => {
         'session-scope',
         'session-authorized-root',
         'session-existing-worktree',
+<<<<<<< HEAD
         'session-settle',
         'session-top-level',
         'queue-reorder',
         'bot-routine-full-access',
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+        'session-settle',
+=======
+        'manual-unread',
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         'response-stream',
         'data-lane',
         'file-transfer',
@@ -685,10 +697,16 @@ describe("a device's notifications", () => {
         'session-scope',
         'session-authorized-root',
         'session-existing-worktree',
+<<<<<<< HEAD
         'session-settle',
         'session-top-level',
         'queue-reorder',
         'bot-routine-full-access',
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+        'session-settle',
+=======
+        'manual-unread',
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         'response-stream',
         'data-lane',
         'file-transfer',
@@ -713,10 +731,16 @@ describe("a device's notifications", () => {
         'session-scope',
         'session-authorized-root',
         'session-existing-worktree',
+<<<<<<< HEAD
         'session-settle',
         'session-top-level',
         'queue-reorder',
         'bot-routine-full-access',
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+        'session-settle',
+=======
+        'manual-unread',
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         'response-stream',
         'data-lane',
         'file-transfer',
@@ -3172,8 +3196,14 @@ describe('control lane file.read and file.archive', () => {
         'session-scope',
         'session-authorized-root',
         'session-existing-worktree',
+<<<<<<< HEAD
         'session-settle',
         'session-top-level',
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+        'session-settle',
+=======
+        'manual-unread',
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       ]),
     )
 

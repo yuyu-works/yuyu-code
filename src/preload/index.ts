@@ -275,6 +275,7 @@ const onSshVaultChanged = subscribe('ssh-vault:changed')
 const onRemoteChanged = subscribe('remote:changed')
 const onRemoteUserForwardsChanged = subscribe('remote:user-forwards-changed')
 const onRemoteInboxChanged = subscribe('remote:inbox-changed')
+const onRemoteInboxAsks = subscribe('remote:inbox-asks')
 const onRemoteTransferEvent = subscribe('remote:transfer-event')
 const onConfigSyncChanged = subscribe('config-sync:changed')
 const onIslandChanged = subscribe('island:changed')
@@ -369,6 +370,7 @@ const api: YuyuApi = {
     setUnsavedGuards: (names) => send('app:set-unsaved-guards', names),
     setPageVisibility: (hidden) => send('app:page-visibility', Boolean(hidden)),
     syncColorMode: (mode) => send('window:color-mode', mode),
+    reportContent: (main, side) => send('window:content', main, side),
     closeWindow: () => send('app:close-window'),
     reloadWindow: () => send('app:reload-window'),
     quitByShortcut: () => send('app:quit-shortcut'),
@@ -433,6 +435,8 @@ const api: YuyuApi = {
     inboxStatus: () => invoke('remote:inbox-status'),
     chooseInboxDir: () => invoke('remote:inbox-choose-dir'),
     openInboxDir: () => invoke('remote:inbox-open-dir'),
+    pendingInboxAsks: () => invoke('remote:inbox-asks-pending'),
+    answerInboxAsk: (askId, receive) => invoke('remote:inbox-answer', askId, receive),
     listHostPorts: () => invoke('remote:list-host-ports'),
     downloadFile: (input) => invoke('remote:download-file', input),
     downloadArchive: (input) => invoke('remote:download-archive', input),
@@ -446,6 +450,7 @@ const api: YuyuApi = {
     onChanged: onRemoteChanged,
     onUserForwardsChanged: onRemoteUserForwardsChanged,
     onInboxChanged: onRemoteInboxChanged,
+    onInboxAsks: onRemoteInboxAsks,
     onTransferEvent: onRemoteTransferEvent,
     onPairing: onRemotePairing,
   },
@@ -675,6 +680,9 @@ const api: YuyuApi = {
     chooseMcpbFile: () => invoke('dialog:choose-mcpb-file'),
     chooseExtensionFile: () => invoke('dialog:choose-extension-file'),
     choosePublishZip: () => invoke('dialog:choose-publish-zip'),
+    chooseMigrationFolder: (defaultPath = null) =>
+      invoke('dialog:choose-migration-folder', defaultPath),
+    chooseMigrationPackage: (mode = 'auto') => invoke('dialog:choose-migration-package', mode),
     chooseShell: () => invoke('dialog:choose-shell'),
     agentInstallLocation: (action) => invoke('dialog:agent-install-location', action),
     exportConversation: (title, markdown) => invoke('dialog:export-conversation', title, markdown),
@@ -712,6 +720,7 @@ const api: YuyuApi = {
   shell: {
     showDataFolder: () => invoke('shell:show-data-folder'),
     showItem: (path, withinRoot) => invoke('shell:show-item', path, withinRoot),
+    locateItem: (path) => invoke('shell:locate-item', path),
     openFile: (path, withinRoot) => invoke('shell:open-file', path, withinRoot),
   },
   editors: {
@@ -765,6 +774,8 @@ const api: YuyuApi = {
   },
   fileAccess: {
     status: () => invoke('file-access:status'),
+    startRecovery: (error) => invoke('file-access:start-recovery', error),
+    restart: () => invoke('file-access:restart'),
     openSettings: () => invoke('file-access:open-settings'),
     startAppDrag: () => invoke('file-access:start-app-drag'),
   },
@@ -773,10 +784,13 @@ const api: YuyuApi = {
     hide: (id) => invoke('browser:hide', id),
     close: (id) => invoke('browser:close', id),
     newTab: (id) => invoke('browser:new-tab', id),
+    openTab: (id, url) => invoke('browser:open-tab', id, url),
+    restoreTab: (id, url) => invoke('browser:restore-tab', id, url),
     selectTab: (id, tab) => invoke('browser:select-tab', id, tab),
     closeTab: (id, tab) => invoke('browser:close-tab', id, tab),
     revokeTab: (id, tab) => invoke('browser:revoke-tab', id, tab),
     setBounds: (id, bounds) => invoke('browser:bounds', id, bounds),
+    setResizing: (resizing) => invoke('browser:resizing', resizing),
     navigate: (id, url) => invoke('browser:navigate', id, url),
     openLink: (id, url) => invoke('browser:open-link', id, url),
     back: (id) => invoke('browser:back', id),
@@ -911,6 +925,8 @@ const api: YuyuApi = {
     create: (input) => requestHost('providers.create', input),
     update: (providerId, patch) => requestHost('providers.update', { providerId, patch }),
     setKey: (providerId, apiKey) => requestHost('providers.setKey', { providerId, apiKey }),
+    confirmKey: (providerId, endpoints) =>
+      requestHost('providers.confirmKey', { providerId, endpoints }),
     clearKey: (providerId) => requestHost('providers.clearKey', { providerId }),
     remove: (providerId) => requestHost('providers.remove', { providerId }),
     test: (input) => requestHost('providers.test', input),

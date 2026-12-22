@@ -1708,6 +1708,78 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
     expect(internal.requests.get('req-timeout')?.delivery?.cleanedAt).toBe(clock)
   })
 
+  it('runs one recheck per project at a time, with one more pass for those asked meanwhile (#8965)', async () => {
+    const clock = 1_500_000_000
+    let release = (): void => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const removeCalls: string[] = []
+    h.bridge.removeBotWorktree = vi.fn(async (sessionId: string) => {
+      removeCalls.push(sessionId)
+      await gate
+      return 'kept' as const
+    })
+    const manager = h.makeManager({ now: () => clock })
+    const bot = await manager.create({ name: 'Recheck', handle: 'recheck', agentId: 'claude-code' })
+    const internal = manager as unknown as {
+      requests: Map<string, BotRequest>
+      recheckProjectDeliveries: (
+        projectPath: string,
+        targetHostId: string | null,
+        excludeRequestId?: string,
+      ) => Promise<void>
+    }
+    for (const id of ['one', 'two']) {
+      internal.requests.set(id, {
+        id,
+        botId: bot.id,
+        title: id,
+        prompt: 'test',
+        source: { kind: 'main' },
+        targetHostId: null,
+        targetHostName: 'Test Mac',
+        targetPlatform: 'darwin',
+        projectPath: '/Users/dev/busy-repo',
+        projectName: 'busy-repo',
+        agentId: 'claude-code',
+        model: null,
+        scope: { level: 'edit', web: true },
+        worktree: true,
+        branch: `bot/${id}`,
+        sessionId: `sess-${id}`,
+        status: 'delivered',
+        summary: 'done',
+        error: null,
+        dedupKey: null,
+        createdAt: clock - 10_000,
+        updatedAt: clock - 5_000,
+        startedAt: clock - 9_000,
+        endedAt: clock - 5_000,
+        archivedAt: null,
+        delivery: {
+          summary: 'done',
+          checks: [],
+          checksMs: null,
+          rule: null,
+          steps: [],
+          base: 'main',
+          added: 1,
+          removed: 0,
+          files: 1,
+          reportedAt: clock - 5_000,
+        },
+      })
+    }
+    const recheck = () => internal.recheckProjectDeliveries('/Users/dev/busy-repo', null)
+    const passes = [recheck(), recheck(), recheck()]
+    await vi.waitFor(() => expect(removeCalls.length).toBeGreaterThan(0))
+    expect(removeCalls).toEqual(['sess-one'])
+    release()
+    await Promise.all(passes)
+    expect(removeCalls).toEqual(['sess-one', 'sess-two', 'sess-one', 'sess-two'])
+  })
+
   it('stops retrying immediately on permanent errors while healthy projects continue sweeping', async () => {
     let clock = 2_000_000_000
     const fetched: string[] = []
@@ -1870,7 +1942,7 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
         id: bot.id,
         name: 'Github Issue',
         avatar: { kind: 'preset', preset: 'owl', palette: 'indigo' },
-        level: 'commands',
+        level: 'full',
       },
     })
 
@@ -1943,7 +2015,7 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
             id: bot.id,
             name: 'Github Issue',
             avatar: { kind: 'preset', preset: 'owl', palette: 'indigo' },
-            level: 'write',
+            level: 'full',
           },
         },
       },
@@ -3711,7 +3783,7 @@ describe('BotManager remote work permission answer race (#8140)', () => {
       name: 'Remote Ops',
       handle: 'remote-ops-8140',
       agentId: 'codex',
-      grants: [{ kind: 'computer', hostId: 'host-remote', level: 'write' }],
+      grants: [{ kind: 'computer', hostId: 'host-remote', level: 'read' }],
     })
     const mainId = await manager.ensureMainSession(bot.id)
     const req = await manager.dispatch({
@@ -3901,7 +3973,7 @@ describe('BotManager remote work permission answer race (#8140)', () => {
       name: 'Fast Turn Bot',
       handle: 'fast-turn-8140',
       agentId: 'codex',
-      grants: [{ kind: 'computer', hostId: 'host-remote', level: 'write' }],
+      grants: [{ kind: 'computer', hostId: 'host-remote', level: 'read' }],
     })
     const mainId = await manager.ensureMainSession(bot.id)
 
@@ -4124,7 +4196,7 @@ describe('BotManager remote work permission answer race (#8140)', () => {
       name: 'Reconcile Bot',
       handle: 'reconcile-8140',
       agentId: 'codex',
-      grants: [{ kind: 'computer', hostId: 'host-remote', level: 'write' }],
+      grants: [{ kind: 'computer', hostId: 'host-remote', level: 'read' }],
     })
     const mainId = await manager.ensureMainSession(bot.id)
 

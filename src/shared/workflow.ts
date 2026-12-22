@@ -5,6 +5,7 @@
 import type { ContinuePausedInfo } from './agent-host'
 import type { ErrorTemplate, ReviewReason, TemplateKey, TemplateParams } from './message-templates'
 import { HARNESS_IDS, harnessOf, isAgentId } from './agents'
+import { pickLocalized } from './listing-locale'
 import type { CatalogServer, SkillSource } from './marketplace'
 import {
   isWorkflowPermissionMode,
@@ -141,6 +142,10 @@ export const STEP_PERMISSION_CAPS = ['read-only', 'ask', 'accept-edits', 'auto']
 export type StepPermissionCap = (typeof STEP_PERMISSION_CAPS)[number]
 export const MAX_STEP_ALLOWED_PATHS = 20
 export const STEP_ALLOWED_PATH_CHARS = 260
+/** Entries one check of a step's files takes: its own and those of steps in the same folder. */
+export const MAX_CHECKED_STEP_PATHS = 200
+/** Files listed of those a step changed outside its `allowed_paths`; the rest are counted. */
+export const MAX_OUTSIDE_LISTED = 50
 
 /** Optional input widget configuration for a `mode: 'input'` step. */
 export interface StepInputConfig {
@@ -248,6 +253,10 @@ export interface Workflow {
   shortName?: string
   description: string
   when?: string
+  /** The Marketplace category it is listed under, such as `dev`. */
+  category?: string
+  /** Words it is found by in the Marketplace. */
+  tags?: string[]
   locales: Record<string, WorkflowLocale>
   sendBackLimit: number
   /** Optional global circuit breaker: max total step rounds across a task; omitted = unlimited. */
@@ -335,6 +344,35 @@ export interface WorkflowEntry {
   pins: Record<string, StepPick>
   /** 是否启用（缺省为 true）；关闭后新建会话与 Agent 建议列表自动隐藏该工作流。 */
   enabled?: boolean
+  /**
+   * A newer version that arrived while this one is approved: kept beside it until the user
+   * approves it, while tasks keep using the approved file. Absent from an older host.
+   */
+  pending?: PendingWorkflowVersion | null
+}
+
+/** A new version of an approved workflow, waiting for the user's approval. */
+export interface PendingWorkflowVersion {
+  /** SHA-256 of the waiting file, hex; what approving it names. */
+  hash: string
+  /** The listing's version for one from the Kettu Marketplace; null for other sources. */
+  version: string | null
+  /** When it arrived. */
+  at: number
+  /**
+   * Whether the user edited the file, so approving this replaces their changes. Absent from an
+   * older host, and when the host cannot tell.
+   */
+  edited?: boolean
+}
+
+/** The waiting version as read, for the approval view to draw beside the approved one. */
+export interface PendingWorkflowRead extends PendingWorkflowVersion {
+  text: string
+  /** Null when it no longer reads. */
+  workflow: Workflow | null
+  /** What keeps it from being approved, empty when nothing does. Absent from an older host. */
+  problems?: WorkflowProblem[]
 }
 
 /**
@@ -375,6 +413,15 @@ export interface WireWorkflowEntry extends Omit<
   approvedAt?: number | null
   /** Absent from an older host. */
   changedAt?: number | null
+}
+
+/** What an approval answers. */
+export type ApprovedWorkflowEntry<T = WorkflowEntry> = T & {
+  /**
+   * The copy kept of the user's own file the approval replaced, which `workflows.undoApprove`
+   * puts back. Absent when nothing of theirs was replaced, and from an older host.
+   */
+  replacedCopy?: string
 }
 
 /**
@@ -502,12 +549,13 @@ export type RoundState =
 
 export type StuckReason =
   | 'send_back_limit' // an arrow back was taken as often as it may be
-  | 'no_report' // the session stopped without reporting, once after a reminder
-  | 'no_pick' // the session stopped without picking, once after a reminder
+  | 'no_report' // the session stopped without reporting: after a reminder, cancelled, or on an error
+  | 'no_pick' // the session stopped without picking, in the same ways
   | 'picks_refused' // three picks in a row did not hold
   | 'session_gone' // its session was deleted
   | 'start_failed' // its session could not start
   | 'merge_failed' // merging a branch at the end conflicted or failed
+  | 'paths_outside' // it changed files outside its `allowed_paths`, which the detail lists
 
 /** What a round was sent back with, shown on top of its session and given to its agent. */
 export interface SentBack {
@@ -780,6 +828,8 @@ export interface TaskSummary {
   pinnedAt: number | null
   archivedAt: number | null
   unread: boolean
+  /** The user marked it unread, until they open it again; absent otherwise and from older hosts. */
+  manualUnread?: true
   createdAt: number
   updatedAt: number
   /** When it ended, done, dropped or cancelled; absent from an older host. */
@@ -1022,6 +1072,7 @@ export type ReportCheck =
   | 'deliverables'
   | 'committed'
   | 'merged'
+  | 'allowed_paths'
   | 'picks'
 
 export type PickCheck =
@@ -1098,6 +1149,19 @@ function ownEntry<T>(map: Record<string, T> | undefined, key: string | undefined
   return map !== undefined && key !== undefined && Object.hasOwn(map, key) ? map[key] : undefined
 }
 
+/**
+ * The workflow's locale for `locale` in the listing fallback order: that language, then another
+ * region of it, then English; none when it has no such locale, so each field falls back to the
+ * file's own.
+ */
+function localeEntry(
+  locales: Record<string, WorkflowLocale> | undefined,
+  locale: string | undefined,
+): WorkflowLocale | undefined {
+  if (!locales || !locale) return undefined
+  return pickLocalized(locales, locale)?.value
+}
+
 /** Canonical execution mode of a step, safely derived for both v2 and pre-v2 stored steps. */
 export function stepModeOf(
   step: Pick<WorkflowStep, 'by' | 'youReview' | 'interactive' | 'mode'>,
@@ -1120,7 +1184,7 @@ export function workflowText(
   workflow: Pick<Workflow, 'name' | 'shortName' | 'description' | 'when' | 'locales'>,
   locale: string,
 ): { name: string; shortName: string; description: string; when?: string } {
-  const own = ownEntry(workflow.locales, locale)
+  const own = localeEntry(workflow.locales, locale)
   const when = own?.when ?? workflow.when
   const name = own?.name ?? workflow.name
   const shortName = own?.shortName ?? workflow.shortName ?? name
@@ -1137,7 +1201,7 @@ export function workflowShortName(
   workflow: Pick<Workflow, 'name' | 'shortName' | 'locales'>,
   locale?: string,
 ): string {
-  const own = ownEntry(workflow.locales, locale)
+  const own = localeEntry(workflow.locales, locale)
   return (own?.shortName ?? workflow.shortName ?? own?.name ?? workflow.name).trim()
 }
 
@@ -1146,7 +1210,7 @@ export function stepName(
   stepId: string,
   locale?: string,
 ): string {
-  const own = ownEntry(ownEntry(workflow.locales, locale)?.steps, stepId)
+  const own = ownEntry(localeEntry(workflow.locales, locale)?.steps, stepId)
   return own ?? workflow.steps.find((step) => step.id === stepId)?.name ?? stepId
 }
 
@@ -1161,7 +1225,7 @@ export function stepPrefixOf(
 ): string {
   const idx = workflow.steps.findIndex((step) => step.id === stepId)
   const step = idx >= 0 ? workflow.steps[idx] : undefined
-  const localizedPrefix = ownEntry(ownEntry(workflow.locales, locale)?.prefixes, stepId)?.trim()
+  const localizedPrefix = ownEntry(localeEntry(workflow.locales, locale)?.prefixes, stepId)?.trim()
   if (localizedPrefix) return localizedPrefix
   if (step?.prefix?.trim()) return step.prefix.trim()
   const label = stepName(workflow, stepId, locale)
@@ -1212,7 +1276,7 @@ export function outcomeName(
   outcome: string,
   locale?: string,
 ): string {
-  const step = ownEntry(ownEntry(workflow.locales, locale)?.outcomes, stepId)
+  const step = ownEntry(localeEntry(workflow.locales, locale)?.outcomes, stepId)
   return ownEntry(step, outcome) ?? outcome
 }
 
@@ -1369,6 +1433,56 @@ export function normalizeStepAllowedPath(value: unknown): string | null {
     return null
   }
   return normalized.endsWith('/') ? `${segments.join('/')}/` : segments.join('/')
+}
+
+/**
+ * Whether a normalized `allowed_paths` entry uses pattern syntax that is not supported, a leading
+ * `!` or a `{a,b}` list, which would otherwise be read as a plain name that matches nothing.
+ */
+export function hasUnsupportedPathPattern(entry: string): boolean {
+  return entry.startsWith('!') || /\{[^{}/]*,[^{}/]*\}/.test(entry)
+}
+
+/** Greedy wildcard match in at most `pattern.length * value.length` steps. */
+function wildcardMatch(
+  pattern: readonly string[],
+  value: readonly string[],
+  star: string,
+  same: (pattern: string, value: string) => boolean,
+): boolean {
+  let p = 0
+  let v = 0
+  let starAt = -1
+  let resume = 0
+  while (v < value.length) {
+    if (p < pattern.length && pattern[p] === star) {
+      starAt = p++
+      resume = v
+    } else if (p < pattern.length && same(pattern[p]!, value[v]!)) {
+      p++
+      v++
+    } else if (starAt >= 0) {
+      p = starAt + 1
+      v = ++resume
+    } else return false
+  }
+  while (pattern[p] === star) p++
+  return p === pattern.length
+}
+
+/**
+ * Whether a file, relative to the project with `/` separators, is covered by an `allowed_paths`
+ * entry. A plain entry covers that file or everything in that folder. In a pattern, `*` and `?`
+ * match within one name and `**` matches any number of folders; every other character is literal.
+ */
+export function matchesStepAllowedPath(entry: string, file: string): boolean {
+  const segments = entry.split('/').filter(Boolean)
+  const last = segments.at(-1)
+  if (last === undefined) return false
+  if (entry.endsWith('/') || !/[*?]/.test(last)) segments.push('**')
+  return wildcardMatch(segments, file.split('/'), '**', (pattern, name) =>
+    wildcardMatch([...pattern], [...name], '*', (a, b) => a === '?' || a === b),
+  )
 }
 
 /**

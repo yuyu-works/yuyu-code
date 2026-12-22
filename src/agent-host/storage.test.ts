@@ -617,6 +617,15 @@ describe('the host files', () => {
         sessions: [sourced],
       })
     }
+    const constrained = {
+      ...session,
+      titleSource: 'agent' as const,
+      titleConstrained: true as const,
+    }
+    expect(parseSessionsFile({ sessions: [constrained] })).toEqual({
+      version: 1,
+      sessions: [constrained],
+    })
     expect(parseSessionsFile({ sessions: [{ ...session, titleSource: 'other' }] })).toEqual({
       version: 1,
       sessions: [session],
@@ -969,6 +978,7 @@ describe('the host files', () => {
     })
   })
 
+<<<<<<< HEAD
   it('keeps the parent a session left for the top level, and drops a malformed one (#735)', () => {
     const moved: SessionRecord = { ...session, parentId: null, formerParentId: 'p1' }
     expect(parseSessionsFile({ sessions: [moved] })).toEqual({ version: 1, sessions: [moved] })
@@ -1001,6 +1011,32 @@ describe('the host files', () => {
     })
   })
 
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  it('persists valid settledAt timestamps and drops invalid or archived settledAt values (#3439)', () => {
+    expect(parseSessionsFile({ sessions: [{ ...session, settledAt: 1234 }] })).toEqual({
+      version: 1,
+      sessions: [{ ...session, settledAt: 1234 }],
+    })
+    expect(parseSessionsFile({ sessions: [{ ...session, settledAt: -1 }] })).toEqual({
+      version: 1,
+      sessions: [session],
+    })
+    expect(
+      parseSessionsFile({ sessions: [{ ...session, settledAt: 'not-a-time' as never }] }),
+    ).toEqual({
+      version: 1,
+      sessions: [session],
+    })
+    expect(
+      parseSessionsFile({ sessions: [{ ...session, archivedAt: 50, settledAt: 100 }] }),
+    ).toEqual({
+      version: 1,
+      sessions: [{ ...session, archivedAt: 50 }],
+    })
+  })
+
+=======
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   it('heals persisted workflow step sessions whose origin drifted to user (#6237)', () => {
     const taskRef = {
       taskId: 't-step3',
@@ -2641,6 +2677,18 @@ describe('the host files', () => {
       version: 1,
       agents: { 'claude-code': { account: { ...account, tier: '5x' }, limits: [] } },
     })
+    // The account accepted for a shared sign-in outlives a sign-out; only an email is taken.
+    expect(
+      parseAgentsFile({
+        agents: {
+          antigravity: { account: null, limits: [], acceptedEmail: 'a@example.com' },
+          codex: { account: null, limits: [], acceptedEmail: 'not an email' },
+        },
+      }),
+    ).toEqual({
+      version: 1,
+      agents: { antigravity: { account: null, limits: [], acceptedEmail: 'a@example.com' } },
+    })
     // Legacy signInEnds fields from older state files are dropped on read.
     const ends = Date.parse('2026-12-02T13:46:01.033Z')
     expect(
@@ -3308,6 +3356,89 @@ describe('the host files', () => {
     if (typeof parsed !== 'string') {
       expect(parsed.sessions[0]?.codexStuckCompactionModel).toBe('gpt-6.3-astra')
       expect(parsed.sessions[1]?.codexStuckCompactionModel).toBeUndefined()
+    }
+  })
+
+  it('preserves externalWorktree and Session Import 2.0 importInfo across sessions.json persistence', () => {
+    const parsed = parseSessionsFile({
+      version: 1,
+      sessions: [
+        {
+          id: 'sess-ext-wt',
+          agentId: 'claude-code',
+          acpSessionId: 'claude-ext-1',
+          projectPath: '/repo/main',
+          title: 'External worktree session',
+          createdAt: 1_750_000_000_000,
+          updatedAt: 1_750_000_000_000,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: 'feat/wt',
+          externalWorktree: true,
+          worktree: {
+            path: '/repo-wt/feat',
+            branch: 'feat/wt',
+            base: '',
+            baseOid: '',
+            externalWorktree: true,
+          },
+          importInfo: {
+            tier: 'native',
+            sourceHarness: 'claude-code',
+            sourceSessionId: 'claude-ext-1',
+            forked: true,
+            sourceConfigDir: '/Users/dev/.claude',
+            externalWorktree: true,
+          },
+        },
+        {
+          id: 'sess-zcode-b',
+          agentId: 'zcode',
+          acpSessionId: 'zcode-sid-7',
+          projectPath: '/repo/main',
+          title: 'ZCode resumable',
+          createdAt: 1_750_000_000_000,
+          updatedAt: 1_750_000_000_000,
+          lastViewedAt: null,
+          parentId: null,
+          origin: 'user',
+          description: null,
+          branch: null,
+          importInfo: {
+            tier: 'resumable',
+            sourceHarness: 'zcode',
+            sourceSessionId: 'z-local-7',
+            historyInOriginalTool: true,
+          },
+        },
+      ],
+    })
+    expect(typeof parsed).not.toBe('string')
+    if (typeof parsed !== 'string') {
+      expect(parsed.sessions[0]?.externalWorktree).toBe(true)
+      expect(parsed.sessions[0]?.worktree).toEqual({
+        path: '/repo-wt/feat',
+        branch: 'feat/wt',
+        base: '',
+        baseOid: '',
+        externalWorktree: true,
+      })
+      expect(parsed.sessions[0]?.importInfo).toEqual({
+        tier: 'native',
+        sourceHarness: 'claude-code',
+        sourceSessionId: 'claude-ext-1',
+        forked: true,
+        sourceConfigDir: '/Users/dev/.claude',
+        externalWorktree: true,
+      })
+      expect(parsed.sessions[1]?.importInfo).toEqual({
+        tier: 'resumable',
+        sourceHarness: 'zcode',
+        sourceSessionId: 'z-local-7',
+        historyInOriginalTool: true,
+      })
     }
   })
 })

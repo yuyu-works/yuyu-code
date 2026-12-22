@@ -30,28 +30,13 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
-import { errorMessage, host } from '@renderer/lib/host'
-import { i18n } from '@renderer/lib/i18n'
+import { errorMessage, host, taskHost } from '@renderer/lib/host'
+import { useRenameCaret, type CaretPoint } from '@renderer/lib/rename-caret'
 import { cn } from '@renderer/lib/utils'
+import { useHostKeepsUnreadMarks } from '@renderer/stores/hosts'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { openTask, useViewStore } from '@renderer/stores/view'
-import { updateTask } from './actions'
-
-/** Archives with a toast that undoes it. */
-function archiveTask(task: TaskSummary): void {
-  void updateTask(task.id, { archived: true }).then(
-    () =>
-      toast(
-        i18n.t('tasks:menu.archived', { title: task.title }),
-        {
-          label: i18n.t('sidebar:row.undo'),
-          onClick: () => void updateTask(task.id, { archived: false }).catch(() => {}),
-        },
-        { icon: Archive01Icon },
-      ),
-    () => {},
-  )
-}
+import { archiveTask, updateTask } from './actions'
 
 /**
  * A task's actions, for its row's context and More menus and its page's More menu: open, pin,
@@ -74,6 +59,8 @@ export function TaskMenuItems({
   const inFront = useViewStore(
     (s) => !s.settings.open && s.main.kind === 'task' && s.main.taskId === task.id,
   )
+  // An older host drops the mark of a task in view at once.
+  const canMarkShown = useHostKeepsUnreadMarks(taskHost(task.id))
   const running = task.status === 'running'
   return (
     <>
@@ -91,7 +78,7 @@ export function TaskMenuItems({
           {task.pinnedAt ? t('sidebar:row.unpin') : t('sidebar:row.pin')}
         </DropdownMenuItem>
         <DropdownMenuItem
-          disabled={inFront}
+          disabled={inFront && !canMarkShown}
           onClick={() => void updateTask(task.id, { unread: !task.unread }).catch(() => {})}
         >
           <MenuGlyph icon={ViewIcon} />
@@ -162,6 +149,7 @@ export function CancelTaskDialog({
     inFlightIdsRef.current.add(target.id)
     onOpenChange(false)
     try {
+<<<<<<< HEAD
       const originHostId = useTasksStore.getState().hosts[target.id] ?? null
       const view = await host('tasks.cancel', {
         taskId: target.id,
@@ -173,6 +161,20 @@ export function CancelTaskDialog({
           useTasksStore.getState().receive(view, currentHosts[target.id] ?? originHostId)
         }
       }
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+      const originHostId = useTasksStore.getState().hosts[target.id] ?? null
+      const view = await host('tasks.cancel', { taskId: target.id })
+      if (view) {
+        const currentHosts = useTasksStore.getState().hosts
+        if (originHostId === null || target.id in currentHosts) {
+          useTasksStore.getState().receive(view, currentHosts[target.id] ?? originHostId)
+        }
+      }
+=======
+      await useTasksStore
+        .getState()
+        .request(taskHost(target.id), () => host('tasks.cancel', { taskId: target.id }))
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       onCancelled?.(target)
     } catch (error) {
       toast(errorMessage(error))
@@ -231,7 +233,7 @@ export function DeleteTaskDialog({
     }
   }
   return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
+    <AlertDialog protected surface="confirm" open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('menu.deleteTitle', { title: task.title })}</AlertDialogTitle>
@@ -269,11 +271,14 @@ export function DeleteTaskDialog({
 /** The task's title as a text field: Enter or a blur saves it, Esc leaves it as it was. */
 export function TaskTitleField({
   task,
+  caretAt,
   onDone,
   className,
   style,
 }: {
   task: TaskSummary
+  /** Where the title was pressed to rename it. */
+  caretAt: CaretPoint | null
   onDone: (restoreFocus: boolean) => void
   className?: string
   style?: CSSProperties
@@ -281,6 +286,7 @@ export function TaskTitleField({
   const { t } = useTranslation('tasks')
   const [error, setError] = useState<string | null>(null)
   const field = useRef<HTMLInputElement>(null)
+  useRenameCaret(field, caretAt)
   // Enter, Esc and the blur that follows can all land on one edit; only the first counts.
   const settled = useRef(false)
   const finish = async (value: string | null, restoreFocus: boolean) => {
@@ -310,7 +316,6 @@ export function TaskTitleField({
       spellCheck={false}
       className={cn('min-w-0 outline-none', className)}
       style={style}
-      onFocus={(event) => event.currentTarget.select()}
       onChange={() => setError(null)}
       onBlur={(event) => void finish(error ? null : event.currentTarget.value, false)}
       onKeyDown={(event) => {

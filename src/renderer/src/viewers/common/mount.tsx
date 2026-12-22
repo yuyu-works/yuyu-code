@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client'
 import i18next from 'i18next'
 import type { ViewerConfig, ViewerView } from '@shared/artifact-types'
 import { Empty, EmptyDescription, EmptyHeader } from '@renderer/components/ui/empty'
+import { installScrollbars } from '@renderer/lib/scrollbars'
 import { followColorMode, readConfig, readView, startI18n } from './boot'
 
 class ViewerBoundary extends Component<
@@ -56,6 +57,7 @@ export function mount(
   if (!root || !config) return
   startI18n(config)
   followColorMode(light)
+  installScrollbars()
   createRoot(root).render(
     <StrictMode>
       <ViewerBoundary>{render(config, readView())}</ViewerBoundary>

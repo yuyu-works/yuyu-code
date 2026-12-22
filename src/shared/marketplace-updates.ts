@@ -1,6 +1,7 @@
 // Pure Marketplace extension update & attention aggregation shared across Sidebar, Marketplace,
 // and Settings › Updates. Separates blocking/review items (orange attention count) from routine
-// available updates (quiet blue dot / updates count) and classifies workflow update risk.
+// available updates (quiet blue dot / updates count). Every new workflow version waits for the
+// user's approval, so it always counts as held.
 
 import { listingIdOf, type CommunityStanding } from './market-community'
 import { compareVersions } from './market-publish'
@@ -24,7 +25,6 @@ import {
 } from './plugins'
 import type { ThemeMarketplaceInstallResult } from './themes'
 import { workflowText, type WireWorkflowEntry } from './workflow'
-import type { WorkflowSecurityDiff } from './workflow-diff'
 
 export type MarketplaceUpdateKind = 'plugins' | 'skills' | 'mcp' | 'workflows' | 'themes'
 
@@ -59,8 +59,6 @@ export interface BatchUpdateRunResult {
 export type SidebarMarketplaceSignal =
   { kind: 'attention'; count: number } | { kind: 'updates'; count: number } | null
 
-export type WorkflowUpdateRisk = 'low' | 'review'
-
 export interface MarketplaceKindCounts {
   attention: number
   updates: number
@@ -85,8 +83,6 @@ export interface MarketplaceUpdateSummaryInput {
   nativePlugins?: readonly NativePluginRecord[]
   includeLocalNative?: boolean
   workflows?: readonly WireWorkflowEntry[]
-  /** Optional pre-classified workflow update risk by workflow entry ID. */
-  workflowUpdateRisks?: Readonly<Record<string, WorkflowUpdateRisk>>
   standings?: Readonly<Record<string, CommunityStanding>> | null
   installedThemes?: readonly MarketplaceThemeUpdateItem[]
   themeFailed?: boolean
@@ -228,23 +224,6 @@ export function marketplaceSummaryNames(
   return { shown, hidden: names.length - shown.length, foldable }
 }
 
-/**
- * Classifies a workflow security diff as `'review'` (high-risk: requires explicit pre-update
- * review dialog and holds the current version) vs `'low'` (safe 1-step update & approve).
- */
-export function classifyWorkflowUpdateRisk(diff: WorkflowSecurityDiff): WorkflowUpdateRisk {
-  if (!diff.hasBaseline) return 'review'
-  if (diff.toolsAdded.mcp.length > 0 || diff.toolsAdded.skills.length > 0) return 'review'
-  if (
-    diff.riskFlags.includes('new_tools') ||
-    diff.riskFlags.includes('review_gate_removed') ||
-    diff.riskFlags.includes('remote_host_changed')
-  ) {
-    return 'review'
-  }
-  return 'low'
-}
-
 /** Aggregates blocking attention counts and routine update counts across all 6 extension kinds. */
 export function deriveMarketplaceUpdateSummary(
   input: MarketplaceUpdateSummaryInput,
@@ -261,7 +240,6 @@ export function deriveMarketplaceUpdateSummary(
   const plugins = input.plugins ?? []
   const nativePlugins = input.includeLocalNative ? (input.nativePlugins ?? []) : []
   const workflows = input.workflows ?? []
-  const workflowUpdateRisks = input.workflowUpdateRisks ?? {}
   const installedThemes = input.includeLocalThemes ? (input.installedThemes ?? []) : []
 
   const updates: MarketplaceSummaryItem[] = []
@@ -386,7 +364,7 @@ export function deriveMarketplaceUpdateSummary(
 
   let workflowsAttention = 0
   let workflowsHeld = 0
-  let workflowsUpdates = 0
+  const workflowsUpdates = 0
   for (const entry of workflows) {
     const key = `wf:${entry.id}`
     const name = entry.workflow ? workflowText(entry.workflow, locale).name : entry.name
@@ -400,25 +378,16 @@ export function deriveMarketplaceUpdateSummary(
       needsReview(key, name)
       continue
     }
-    if (entry.origin?.kind === 'community') {
-      const nextVer = communityUpdateVersion(
-        standings?.[entry.origin.listingId],
-        entry.origin.version,
-      )
-      if (nextVer) {
-        if (workflowUpdateRisks[entry.id] === 'review') {
-          workflowsAttention++
-          workflowsHeld++
-          needsReview(key, name)
-        } else {
-          workflowsUpdates++
-          updates.push({
-            key,
-            name,
-            versions: versionsText(entry.origin.version, nextVer, release),
-          })
-        }
-      }
+    const nextVer =
+      entry.origin?.kind === 'community'
+        ? communityUpdateVersion(standings?.[entry.origin.listingId], entry.origin.version)
+        : null
+    // A new version, waiting beside the approved one or still on its listing, runs only once the
+    // user approves it.
+    if (entry.pending || nextVer) {
+      workflowsAttention++
+      workflowsHeld++
+      needsReview(key, name)
     }
   }
 

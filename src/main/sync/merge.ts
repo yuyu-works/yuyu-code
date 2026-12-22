@@ -41,6 +41,20 @@ export function computeSyncChecksum(value: unknown): string {
   return createHash('sha256').update(canonicalJson(value)).digest('hex')
 }
 
+/** Fields 0.1.94 and earlier drop from an item before they send it back. */
+const LATER_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  model_provider: ['endpointsModified', 'routeId'],
+  provider_key: ['addresses'],
+}
+
+/** The item as an earlier version keeps it, so what it only left out is no change of the user's. */
+export function withoutLaterFields(value: unknown): unknown {
+  if (typeof value !== 'object' || value === null) return value
+  const fields = LATER_FIELDS[(value as { kind?: string }).kind ?? '']
+  if (!fields?.some((field) => field in value)) return value
+  return Object.fromEntries(Object.entries(value).filter(([key]) => !fields.includes(key)))
+}
+
 /** 单个标量偏好字段的 LWW 版本记录。 */
 export interface ScalarFieldRecord {
   value: unknown
@@ -271,7 +285,83 @@ export function mergeCollectionItem<T = unknown>(
       live.checksum !== null &&
       (live.checksum === tomb.baseChecksum || live.checksum === live.baseChecksum)
 
+<<<<<<< HEAD
     if (liveUnchangedSinceBase) {
+||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+    if (tombActive) {
+      // 若存活侧相对公共祖先并未修改，或墓碑时钟更新且存活侧不是明确的新建/并发改动，则墓碑胜出防止复活
+      const liveUnchangedSinceBase =
+        live.checksum !== null &&
+        (live.checksum === tomb.baseChecksum || live.checksum === live.baseChecksum)
+      const tombIsNewer = compareLwwClock(tomb, live) > 0
+
+      if (liveUnchangedSinceBase || (tombIsNewer && live.baseChecksum === null)) {
+        return {
+          winner: tomb === r ? 'remote' : 'local',
+          record: {
+            ...structuredClone(tomb),
+            baseChecksum: null,
+            tombstoneExpiresAt:
+              tomb.tombstoneExpiresAt ?? (tomb.deletedAt ?? tomb.updatedAt) + ttlMs,
+          },
+          conflict: null,
+        }
+      }
+
+      // 存活侧存在明确并发编辑，而另一端删除 -> 保留存活内容不静默丢数据，同时记录冲突副本
+      const conflict: SyncConflictCopy = {
+        id: `conflict_${randomUUID()}`,
+        domain: l.domain,
+        itemId: l.itemId,
+        detectedAt: now,
+        localUpdatedAt: l.updatedAt,
+        remoteUpdatedAt: r.updatedAt,
+        localDeviceId: l.deviceId,
+        remoteDeviceId: r.deviceId,
+        localValue: structuredClone(l.value),
+        remoteValue: structuredClone(r.value),
+        localChecksum: l.checksum ?? 'deleted',
+        remoteChecksum: r.checksum ?? 'deleted',
+        resolved: false,
+      }
+=======
+    if (tombActive) {
+      // The deletion only wins over the very content it deleted. A live item without a common
+      // ancestor was never part of that deletion, whatever the clocks say.
+      const liveUnchangedSinceBase =
+        live.checksum !== null &&
+        (live.checksum === tomb.baseChecksum || live.checksum === live.baseChecksum)
+
+      if (liveUnchangedSinceBase) {
+        return {
+          winner: tomb === r ? 'remote' : 'local',
+          record: {
+            ...structuredClone(tomb),
+            baseChecksum: null,
+            tombstoneExpiresAt:
+              tomb.tombstoneExpiresAt ?? (tomb.deletedAt ?? tomb.updatedAt) + ttlMs,
+          },
+          conflict: null,
+        }
+      }
+
+      // 存活侧存在明确并发编辑，而另一端删除 -> 保留存活内容不静默丢数据，同时记录冲突副本
+      const conflict: SyncConflictCopy = {
+        id: `conflict_${randomUUID()}`,
+        domain: l.domain,
+        itemId: l.itemId,
+        detectedAt: now,
+        localUpdatedAt: l.updatedAt,
+        remoteUpdatedAt: r.updatedAt,
+        localDeviceId: l.deviceId,
+        remoteDeviceId: r.deviceId,
+        localValue: structuredClone(l.value),
+        remoteValue: structuredClone(r.value),
+        localChecksum: l.checksum ?? 'deleted',
+        remoteChecksum: r.checksum ?? 'deleted',
+        resolved: false,
+      }
+>>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       return {
         winner: tomb === r ? 'remote' : 'local',
         record: {
@@ -341,6 +431,20 @@ export function mergeCollectionItem<T = unknown>(
     return {
       winner: 'local',
       record: structuredClone(l),
+      conflict: null,
+    }
+  }
+
+  // They differ only in what an earlier version leaves out: nothing for the user to choose between.
+  if (
+    l.value !== null &&
+    r.value !== null &&
+    computeSyncChecksum(withoutLaterFields(l.value)) ===
+      computeSyncChecksum(withoutLaterFields(r.value))
+  ) {
+    return {
+      winner: 'remote',
+      record: { ...structuredClone(r), baseChecksum: r.checksum },
       conflict: null,
     }
   }
