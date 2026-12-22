@@ -645,6 +645,8 @@ node plugin.cjs pack my-studio
 The `development.reload` policy requires review and reinstallation when a local folder adds a
 script, requests more access or changes a privileged server or native component. The watcher
 accepts only unchanged declarations and uses disposable storage, fake services and QuickJS.
+The kit plays the desktop app: pages, services and paid jobs run against fixtures, and no request
+leaves the computer.
 Review changes with `check --against` and restart the watcher. Optional grants expire with each
 script instance. See the [kit guide](../packages/plugin-api/kit.md) for the replay format and
 the limits of this trial. Packing creates a local bundle and inventory and never publishes it.
