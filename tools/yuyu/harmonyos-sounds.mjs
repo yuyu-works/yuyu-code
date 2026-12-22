@@ -7,13 +7,12 @@
 //   node --experimental-strip-types tools/yuyu/harmonyos-sounds.mjs
 
 import { writeFileSync } from 'node:fs'
-import {
-  encodeWavPcm16,
-  PLAYABLE_NOTIFICATION_SOUND_PRESETS,
-  synthesizeNotificationSoundWav,
-} from '../../src/shared/notification-sounds.ts'
 
-const out = new URL('../../apps/harmonyos/entry/src/main/resources/rawfile/', import.meta.url)
+const ROOT = new URL('../../', import.meta.url)
+const { encodeWavPcm16, PLAYABLE_NOTIFICATION_SOUND_PRESETS, synthesizeNotificationSoundWav } =
+  await import(`${ROOT}src/shared/notification-sounds.ts`)
+
+const out = new URL('apps/harmonyos/entry/src/main/resources/rawfile/', ROOT)
 const write = (name, wav) => writeFileSync(new URL(`yuyu_sound_${name}.wav`, out), wav)
 
 for (const preset of PLAYABLE_NOTIFICATION_SOUND_PRESETS) {
