@@ -13,9 +13,11 @@ import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import type { YuyuStrings } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
+import { HostSwitch } from '../components/HostSwitch';
 import { PageTitleBar } from '../components/PageTitleBar';
-import { showAppToast } from '../components/ToastOverlay';
+import { showAppToast, toastFailure } from '../components/ToastOverlay';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 @Component
@@ -72,6 +74,10 @@ export struct HostGeneralSettingsPage {
     return out;
   }
 
+  private save(request: Promise<HostSettings | undefined>): void {
+    toastFailure(request.then((): void => {}), this.strings.language);
+  }
+
   private async saveTextFields(): Promise<void> {
     if (this.saving) return;
     this.saving = true;
@@ -87,8 +93,8 @@ export struct HostGeneralSettingsPage {
         },
       });
       showAppToast(hostAdminStrings(this.strings.language).save, '', undefined, 'check-circle');
-    } catch {
-      // Ignore error.
+    } catch (err) {
+      showAppToast(rpcFailureWords(err, this.strings.language, yuyuUiCopy(this.strings.language).saveFailed));
     } finally {
       this.saving = false;
     }
@@ -117,13 +123,15 @@ export struct HostGeneralSettingsPage {
                   Text(hostAdminStrings(this.strings.language).generalPromptSuggestionsHint)
                     .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
                 }.alignItems(HorizontalAlign.Start).layoutWeight(1);
-                Toggle({ type: ToggleType.Switch, isOn: this.settings()!.general.promptSuggestions !== false })
-                  .selectedColor(this.palette.switchOn)
-                  .onChange((isOn: boolean): void => {
-                    if (isOn !== (this.settings()!.general.promptSuggestions !== false)) {
-                      void this.store.updateHostSettingsPatch(this.hostId, { general: { promptSuggestions: isOn } });
-                    }
-                  });
+                HostSwitch({
+                  on: this.settings()!.general.promptSuggestions !== false,
+                  palette: this.palette,
+                  language: this.strings.language,
+                  current: (): boolean => this.settings()!.general.promptSuggestions !== false,
+                  change: async (isOn: boolean): Promise<void> => {
+                    await this.store.updateHostSettingsPatch(this.hostId, { general: { promptSuggestions: isOn } });
+                  },
+                });
               }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
 
               Divider().color(this.palette.lineSubtle).margin({ left: 14 });
@@ -135,13 +143,15 @@ export struct HostGeneralSettingsPage {
                   Text(providersThemesStrings(this.strings.language).sessionTitlesSub)
                     .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
                 }.alignItems(HorizontalAlign.Start).layoutWeight(1);
-                Toggle({ type: ToggleType.Switch, isOn: this.settings()!.general.sessionTitles !== false })
-                  .selectedColor(this.palette.switchOn)
-                  .onChange((isOn: boolean): void => {
-                    if (isOn !== (this.settings()!.general.sessionTitles !== false)) {
-                      void this.store.updateHostSettingsPatch(this.hostId, { general: { sessionTitles: isOn } });
-                    }
-                  });
+                HostSwitch({
+                  on: this.settings()!.general.sessionTitles !== false,
+                  palette: this.palette,
+                  language: this.strings.language,
+                  current: (): boolean => this.settings()!.general.sessionTitles !== false,
+                  change: async (isOn: boolean): Promise<void> => {
+                    await this.store.updateHostSettingsPatch(this.hostId, { general: { sessionTitles: isOn } });
+                  },
+                });
               }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
 
               Divider().color(this.palette.lineSubtle).margin({ left: 14 });
@@ -149,13 +159,15 @@ export struct HostGeneralSettingsPage {
               Row() {
                 Text(hostAdminStrings(this.strings.language).generalUsageAlerts)
                   .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
-                Toggle({ type: ToggleType.Switch, isOn: this.settings()!.usage.alert })
-                  .selectedColor(this.palette.switchOn)
-                  .onChange((isOn: boolean): void => {
-                    if (isOn !== this.settings()!.usage.alert) {
-                      void this.store.updateHostSettingsPatch(this.hostId, { usage: { alert: isOn } });
-                    }
-                  });
+                HostSwitch({
+                  on: this.settings()!.usage.alert,
+                  palette: this.palette,
+                  language: this.strings.language,
+                  current: (): boolean => this.settings()!.usage.alert,
+                  change: async (isOn: boolean): Promise<void> => {
+                    await this.store.updateHostSettingsPatch(this.hostId, { usage: { alert: isOn } });
+                  },
+                });
               }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
 
               if (this.settings()!.workflow !== undefined) {
@@ -163,13 +175,15 @@ export struct HostGeneralSettingsPage {
                 Row() {
                   Text(hostAdminStrings(this.strings.language).generalWorkflowsEnabled)
                     .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
-                  Toggle({ type: ToggleType.Switch, isOn: this.settings()!.workflow!.enabled })
-                    .selectedColor(this.palette.switchOn)
-                    .onChange((isOn: boolean): void => {
-                      if (isOn !== this.settings()!.workflow!.enabled) {
-                        void this.store.updateHostSettingsPatch(this.hostId, { workflow: { enabled: isOn } });
-                      }
-                    });
+                  HostSwitch({
+                    on: this.settings()!.workflow!.enabled,
+                    palette: this.palette,
+                    language: this.strings.language,
+                    current: (): boolean => this.settings()!.workflow!.enabled,
+                    change: async (isOn: boolean): Promise<void> => {
+                      await this.store.updateHostSettingsPatch(this.hostId, { workflow: { enabled: isOn } });
+                    },
+                  });
                 }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
               }
 
@@ -178,13 +192,15 @@ export struct HostGeneralSettingsPage {
                 Row() {
                   Text(hostAdminStrings(this.strings.language).generalCloudEnabled)
                     .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
-                  Toggle({ type: ToggleType.Switch, isOn: this.settings()!.cloud!.enabled })
-                    .selectedColor(this.palette.switchOn)
-                    .onChange((isOn: boolean): void => {
-                      if (isOn !== this.settings()!.cloud!.enabled) {
-                        void this.store.updateHostSettingsPatch(this.hostId, { cloud: { enabled: isOn } });
-                      }
-                    });
+                  HostSwitch({
+                    on: this.settings()!.cloud!.enabled,
+                    palette: this.palette,
+                    language: this.strings.language,
+                    current: (): boolean => this.settings()!.cloud!.enabled,
+                    change: async (isOn: boolean): Promise<void> => {
+                      await this.store.updateHostSettingsPatch(this.hostId, { cloud: { enabled: isOn } });
+                    },
+                  });
                 }.padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
               }
             }
@@ -205,7 +221,7 @@ export struct HostGeneralSettingsPage {
                     .backgroundColor((this.settings()?.general.defaultAgent ?? '').length === 0 ? this.palette.control : this.palette.card)
                     .border({ width: 0.5, color: this.palette.line })
                     .onClick((): void => {
-                      void this.store.updateHostSettingsPatch(this.hostId, { general: { defaultAgent: '' } });
+                      this.save(this.store.updateHostSettingsPatch(this.hostId, { general: { defaultAgent: '' } }));
                     });
                   ForEach(this.enabledAgents(), (agent: RichAgentStatus) => {
                     Button(agent.name)
@@ -215,7 +231,7 @@ export struct HostGeneralSettingsPage {
                       .backgroundColor(this.settings()?.general.defaultAgent === agent.id ? this.palette.control : this.palette.card)
                       .border({ width: 0.5, color: this.palette.line })
                       .onClick((): void => {
-                        void this.store.updateHostSettingsPatch(this.hostId, { general: { defaultAgent: agent.id } });
+                        this.save(this.store.updateHostSettingsPatch(this.hostId, { general: { defaultAgent: agent.id } }));
                       });
                   }, (agent: RichAgentStatus): string => `def-agent-${agent.id}`);
                 }
@@ -240,9 +256,9 @@ export struct HostGeneralSettingsPage {
                         .fontColor(this.settings()?.general.lightModel?.agent === choice.id ? '#FFFFFF' : this.palette.ink2)
                         .backgroundColor(this.settings()?.general.lightModel?.agent === choice.id ? this.palette.control : this.palette.card)
                         .onClick((): void => {
-                          void this.store.updateHostSettingsPatch(this.hostId, {
+                          this.save(this.store.updateHostSettingsPatch(this.hostId, {
                             general: { lightModel: { agent: choice.id, model: choice.models[0] } },
-                          });
+                          }));
                         });
                     }, (choice: LightAgentChoice): string => choice.id);
                   }
@@ -266,11 +282,15 @@ export struct HostGeneralSettingsPage {
                         .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
                     }
                   }.alignItems(HorizontalAlign.Start).layoutWeight(1);
-                  Toggle({ type: ToggleType.Switch, isOn: this.settings()!.idleSessions?.enabled ?? this.idleState?.enabled ?? true })
-                    .selectedColor(this.palette.switchOn)
-                    .onChange((isOn: boolean): void => {
-                      void this.store.updateHostSettingsPatch(this.hostId, { idleSessions: { enabled: isOn } });
-                    });
+                  HostSwitch({
+                    on: this.settings()!.idleSessions?.enabled ?? this.idleState?.enabled ?? true,
+                    palette: this.palette,
+                    language: this.strings.language,
+                    current: (): boolean => this.settings()!.idleSessions?.enabled ?? this.idleState?.enabled ?? true,
+                    change: async (isOn: boolean): Promise<void> => {
+                      await this.store.updateHostSettingsPatch(this.hostId, { idleSessions: { enabled: isOn } });
+                    },
+                  });
                 }.width('100%');
               }
               .padding(14).borderRadius(14).backgroundColor(this.palette.card)

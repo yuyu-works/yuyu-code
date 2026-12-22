@@ -20,6 +20,7 @@ import type { YuyuStrings } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from '../components/YuyuIcon';
+import { HostSwitch } from '../components/HostSwitch';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
@@ -276,13 +277,15 @@ export struct HostUpdatesPage {
                 Row() {
                   Text(hostAdminStrings(this.strings.language).updateAutoDownload)
                     .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
-                  Toggle({ type: ToggleType.Switch, isOn: this.settings()!.updates.autoDownload })
-                    .selectedColor(this.palette.switchOn)
-                    .onChange((isOn: boolean): void => {
-                      if (isOn !== this.settings()!.updates.autoDownload) {
-                        void this.store.updateHostSettingsPatch(this.hostId, { updates: { autoDownload: isOn } });
-                      }
-                    });
+                  HostSwitch({
+                    on: this.settings()!.updates.autoDownload,
+                    palette: this.palette,
+                    language: this.strings.language,
+                    current: (): boolean => this.settings()!.updates.autoDownload,
+                    change: async (isOn: boolean): Promise<void> => {
+                      await this.store.updateHostSettingsPatch(this.hostId, { updates: { autoDownload: isOn } });
+                    },
+                  });
                 }
                 .padding({ left: 14, right: 14, top: 10, bottom: 10 }).width('100%');
               }

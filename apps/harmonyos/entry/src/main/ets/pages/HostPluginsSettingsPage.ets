@@ -26,6 +26,7 @@ import type { YuyuStrings } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from '../components/YuyuIcon';
+import { HostSwitch } from '../components/HostSwitch';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { showAppToast } from '../components/ToastOverlay';
 import { TurnDots } from '../components/TurnDots';
@@ -68,6 +69,11 @@ export struct HostPluginsSettingsPage {
     const _rev = this.store.hostAdminRevision;
     void _rev;
     return this.store.hostPluginsByHost[this.hostId] ?? [];
+  }
+
+  /** The plugin as the computer has it now; a row keeps the one it was made with. */
+  private pluginNow(plugin: InstalledYuyuPlugin): InstalledYuyuPlugin {
+    return this.plugins().find((now: InstalledYuyuPlugin): boolean => now.id === plugin.id) ?? plugin;
   }
 
   private draftKey(pluginId: string, key: string): string {
@@ -125,14 +131,16 @@ export struct HostPluginsSettingsPage {
                 .fontSize(scaledFont(11.5, this.store.textSizeIndex)).fontColor(this.palette.ink3);
             }
           }.alignItems(HorizontalAlign.Start).layoutWeight(1);
-          Toggle({
-            type: ToggleType.Switch,
-            isOn: plugin.values[setting.key]?.boolValue ?? setting.defaultBool ?? false,
-          })
-            .selectedColor(this.palette.switchOn)
-            .onChange((isOn: boolean): void => {
-              void this.store.setHostPluginSetting(this.hostId, plugin.id, setting.key, isOn);
-            });
+          HostSwitch({
+            on: plugin.values[setting.key]?.boolValue ?? setting.defaultBool ?? false,
+            palette: this.palette,
+            language: this.strings.language,
+            current: (): boolean =>
+              this.pluginNow(plugin).values[setting.key]?.boolValue ?? setting.defaultBool ?? false,
+            change: async (isOn: boolean): Promise<void> => {
+              await this.store.setHostPluginSetting(this.hostId, plugin.id, setting.key, isOn);
+            },
+          });
         }.width('100%');
       } else if (setting.type === 'select' && setting.options !== undefined) {
         Column({ space: 6 }) {
@@ -288,13 +296,15 @@ export struct HostPluginsSettingsPage {
                     this.expandedPluginId = this.expandedPluginId === plugin.id ? '' : plugin.id;
                   });
 
-                  Toggle({ type: ToggleType.Switch, isOn: plugin.enabled })
-                    .selectedColor(this.palette.switchOn)
-                    .onChange((isOn: boolean): void => {
-                      if (isOn !== plugin.enabled) {
-                        void this.store.setHostPluginEnabled(this.hostId, plugin.id, isOn);
-                      }
-                    });
+                  HostSwitch({
+                    on: plugin.enabled,
+                    palette: this.palette,
+                    language: this.strings.language,
+                    current: (): boolean => this.pluginNow(plugin).enabled,
+                    change: async (isOn: boolean): Promise<void> => {
+                      await this.store.setHostPluginEnabled(this.hostId, plugin.id, isOn);
+                    },
+                  });
                 }.width('100%');
 
                 if (plugin.held !== undefined) {

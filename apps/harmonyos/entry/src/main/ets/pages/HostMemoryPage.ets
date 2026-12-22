@@ -62,6 +62,7 @@ import {
   memoryStateSuffix,
   memoryStatusDotColor,
 } from '../components/MemoryProviderParts';
+import { HostSwitch } from '../components/HostSwitch';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { showAppToast } from '../components/ToastOverlay';
 import { TurnDots } from '../components/TurnDots';
@@ -321,12 +322,8 @@ export struct HostMemoryPage {
   }
 
   private async toggleEnabled(next: boolean): Promise<void> {
-    try {
-      await this.store.setMemoryEnabled(this.hostId, next);
-      await this.reloadAll();
-    } catch {
-      // Ignore error.
-    }
+    await this.store.setMemoryEnabled(this.hostId, next);
+    await this.reloadAll();
   }
 
   private async applyProvidersConfig(nextConfig: MemoryProvidersConfig, toastText?: string): Promise<void> {
@@ -713,13 +710,13 @@ export struct HostMemoryPage {
                   .fontSize(scaledFont(15, this.store.textSizeIndex))
                   .fontColor(this.palette.ink)
                   .layoutWeight(1);
-                Toggle({ type: ToggleType.Switch, isOn: this.overview?.enabled === true })
-                  .selectedColor(this.palette.switchOn)
-                  .onChange((isOn: boolean): void => {
-                    if (this.overview !== null && isOn !== this.overview.enabled) {
-                      void this.toggleEnabled(isOn);
-                    }
-                  });
+                HostSwitch({
+                  on: this.overview?.enabled === true,
+                  palette: this.palette,
+                  language: this.strings.language,
+                  current: (): boolean => this.overview?.enabled === true,
+                  change: (isOn: boolean): Promise<void> => this.toggleEnabled(isOn),
+                });
               }
               .padding({ left: 14, right: 14, top: 10, bottom: 10 })
               .width('100%');
