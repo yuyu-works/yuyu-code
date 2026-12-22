@@ -29,6 +29,7 @@ import {
   previewableDeliverables,
   resolveBotWorkExecutionLevel,
   resolveEffectiveDeliverables,
+  botNoticeDisplay,
 } from '@yuyu/kit';
 import type {
   ArtifactSummary,
@@ -55,6 +56,7 @@ import type {
   PermissionOption,
   SessionSummary,
   SessionThread,
+  BotNoticeDisplay,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
@@ -427,6 +429,10 @@ export struct BotNoticeCard {
   @Prop isDark: boolean = false;
   onOpenSession: (fullSessionId: string) => void = () => {};
 
+  private shown(): BotNoticeDisplay {
+    return botNoticeDisplay(this.entry, botV2Strings(this.lang).sourceRoutine);
+  }
+
   private liveReq(): BotRequest | undefined {
     return this.store.botRequests.find((r: BotRequest): boolean =>
       r.hostId === this.hostId && r.id === this.entry.requestId);
@@ -446,15 +452,16 @@ export struct BotNoticeCard {
       Row({ space: 6 }) {
         BotSourceBadge({
           kind: this.entry.sourceKind,
-          label: this.entry.sourceLabel,
+          label: this.shown().badge,
           compact: true,
+          widest: this.shown().sender.length > 0 ? 120 : 180,
           palette: this.palette,
           lang: this.lang,
           isDark: this.isDark,
           textSizeIndex: this.store.textSizeIndex,
         });
-        if (this.entry.senderLabel !== undefined && this.entry.senderLabel.length > 0) {
-          Text(this.entry.senderLabel)
+        if (this.shown().sender.length > 0) {
+          Text(this.shown().sender)
             .fontSize(scaledFont(12.5, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink2)
@@ -465,13 +472,15 @@ export struct BotNoticeCard {
         Blank();
         Text(botV2Strings(this.lang).visibleOnlyToYou)
           .fontSize(scaledFont(11, this.store.textSizeIndex))
-          .fontColor(this.palette.ink3);
+          .fontColor(this.palette.ink3)
+          .maxLines(1)
+          .flexShrink(0);
       }
       .width('100%')
       .alignItems(VerticalAlign.Center);
 
-      if (this.entry.asked.length > 0) {
-        Text(this.entry.asked)
+      if (this.shown().asked.length > 0) {
+        Text(this.shown().asked)
           .fontSize(scaledFont(13.5, this.store.textSizeIndex))
           .fontColor(this.palette.ink)
           .maxLines(3)
@@ -490,7 +499,7 @@ export struct BotNoticeCard {
         } else {
           YuyuIcon({ icon: 'task-daily', iconSize: 13, tint: this.palette.ink2 });
         }
-        Text(this.entry.job.title.length > 0 ? this.entry.job.title : this.entry.job.projectName)
+        Text(this.shown().jobTitle)
           .fontSize(scaledFont(13, this.store.textSizeIndex))
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.ink)
