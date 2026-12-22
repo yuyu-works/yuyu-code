@@ -109,16 +109,21 @@ test('a failure with a code is told in the language shown, and not as what the B
       { id: 'r-1', botId: 'b-1', status: 'failed', source: { kind: 'handoff', handoffId: 'ho-1' }, error, ...more }, 'h1')],
   });
   const told = (error, more, language) =>
-    [botJobFailureWords(jobOf(error, more), language), botResultWords(error, jobOf(error, more), language)];
+    [botJobFailureWords(jobOf(error, more), language), botResultWords(error, jobOf(error, more))];
 
-  assert.deepEqual(told('Routine interrupted', { errorCode: 'bot_routine_interrupted' }, 'zh-CN'), ['例行任务已中断', '']);
+  const interrupted = { errorCode: 'bot_routine_interrupted' };
+  assert.deepEqual(told('Routine interrupted', interrupted, 'zh-CN'), ['例行任务已中断', '']);
+  assert.deepEqual(told('Routine interrupted', interrupted, 'en'), ['Routine interrupted', '']);
+  // An older computer sends no code, and the app says this one in the same words.
+  assert.deepEqual(
+    told('No one answered within 24 hours.', {}, 'en'), ['No one answered within 24 hours.', '']);
   // A sentence reworded since this version, from a computer in another language.
   assert.deepEqual(
     told('24 小时里没有人回应', { errorCode: 'bot_no_answer', errorParams: { hours: 24 } }, 'en'),
     ['No one answered within 24 hours.', '']);
-  // Nobody names what an agent or a Bot wrote, or what is newer than this version.
+  // A code newer than this version still tells that the computer wrote it; an agent's words have none.
+  assert.deepEqual(told('It melted.', { errorCode: 'bot_melted' }, 'zh-CN'), ['It melted.', '']);
   assert.deepEqual(told('No quota left.', {}, 'zh-CN'), ['No quota left.', 'No quota left.']);
-  assert.deepEqual(told('It melted.', { errorCode: 'bot_melted' }, 'zh-CN'), ['It melted.', 'It melted.']);
 });
 
 test('a refused share keeps its reason for the language it is read in', () => {

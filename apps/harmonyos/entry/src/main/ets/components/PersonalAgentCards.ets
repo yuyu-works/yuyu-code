@@ -688,7 +688,7 @@ export struct PersonalAgentResultCard {
   }
 
   private words(): string {
-    return botResultWords(this.result.result, this.job, this.lang);
+    return botResultWords(this.result.result, this.job);
   }
 
   private failure(): string {

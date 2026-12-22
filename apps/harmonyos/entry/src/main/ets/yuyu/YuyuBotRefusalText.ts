@@ -280,8 +280,12 @@ export function botJobFailureWords(job: BotJob, language: string): string {
 }
 
 /** What the Bot said in its result, so nothing that the computer wrote because it said nothing. */
-export function botResultWords(result: string, job: BotJob, language: string): string {
+export function botResultWords(result: string, job: BotJob): string {
   const said = result.trim();
-  const named = job.failures.find((failure: BotJobFailure): boolean => failure.text === said);
-  return botJobFailureText(said, language, named?.message) === said ? said : '';
+  // The computer names only sentences of its own.
+  const named = job.failures.some((failure: BotJobFailure): boolean =>
+    failure.message !== undefined && failure.text === said);
+  // Those this app knows without a name are worded differently in one language at least.
+  const known = botJobFailureText(said, 'zh-CN') !== said || botJobFailureText(said, 'en') !== said;
+  return named || known ? '' : said;
 }
