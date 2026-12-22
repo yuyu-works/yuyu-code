@@ -149,6 +149,7 @@ import { broadcast, sendCommand, sendEvent } from './events'
 import { GlobalToggleShortcut, toggleMainWindow } from './global-shortcut'
 import { HostAdmin } from './host-admin'
 import { HostMedia } from './host-media'
+import { HostPort } from './host-port'
 import { HostSessions } from './host-sessions'
 import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
@@ -161,10 +162,9 @@ import {
 import type { PortChannel } from '@shared/port-channel'
 import { locale as currentLocale, islandHelperStrings, islandT, setLocale, t } from './i18n'
 import { IslandBridge } from './island/bridge'
-import { ISLAND_HOST_EVENTS } from './island/host-feed'
+import { ISLAND_HOST_EVENTS, ISLAND_HOST_METHODS } from './island/host-feed'
 import { appUpdate } from './island/notices'
 import { bundledIslandHelperFile, spawnIslandHelper } from './island/helper'
-import { IslandHostPort } from './island/host-port'
 import { IslandSnapshotWriter, islandSnapshotPath } from './island/snapshot'
 import { ClientNativePluginHost, resolveRemoteDesktopDevBinary } from './native-plugins/host'
 import { mirrorSourcesFromSignedList, type NativePluginFetcher } from './native-plugins/manifest'
@@ -1388,7 +1388,7 @@ async function start(): Promise<void> {
     connectLocal: (onEvent, onClose) => {
       const port = agentHost.connectMain(ISLAND_HOST_EVENTS)
       if (!port) return null
-      const client = new IslandHostPort(port, onEvent, onClose)
+      const client = new HostPort(port, ISLAND_HOST_METHODS, onEvent, onClose)
       return {
         request: (method, params) => client.request(method, params),
         close: () => client.close(),
