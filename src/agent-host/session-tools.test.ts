@@ -3116,15 +3116,16 @@ describe('unified hop limit, cross-project listing, and Bot main dispatch', () =
   })
 
   it('routes Bot workspace Routine start_session and list_targets through Bot grants/dispatch while blocking cross-project hops from project Bot Routines (#6588)', async () => {
-    const defaultStartTool = sessionToolsForRole({
+    const disabledStartTool = sessionToolsForRole({
       origin: 'routine',
       isDerived: false,
       routineAllowSubsessions: true,
       isBotRoutine: true,
+      personalAgentV1: false,
     }).find((tool) => tool.name === 'start_session')
-    expect(defaultStartTool?.inputSchema.properties).toHaveProperty('visibility')
-    expect(defaultStartTool?.inputSchema.properties).toHaveProperty('after')
-    expect(defaultStartTool?.inputSchema.properties).not.toHaveProperty('routing_reason')
+    expect(disabledStartTool?.inputSchema.properties).toHaveProperty('visibility')
+    expect(disabledStartTool?.inputSchema.properties).toHaveProperty('after')
+    expect(disabledStartTool?.inputSchema.properties).not.toHaveProperty('routing_reason')
 
     const startTool = sessionToolsForRole({
       origin: 'routine',
@@ -3212,6 +3213,7 @@ describe('unified hop limit, cross-project listing, and Bot main dispatch', () =
           return { path: hit?.path ?? raw, name: hit?.name ?? raw }
         },
       },
+      personalAgentV1: () => false,
     } as unknown as SessionToolsDeps)
 
     // 1. list_targets inside Bot routine returns ONLY Bot-granted targets (never /Users/dev/secret).

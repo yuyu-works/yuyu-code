@@ -2,7 +2,6 @@
 
 import { afterEach, describe, expect, it } from 'vitest'
 import { PERSONAL_AGENT_V1_DISABLED_MESSAGE } from '@shared/remote/protocol'
-import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import { startTestHost, type TestHost } from '../testing/harness'
 
 describe('Personal Agent v1 unified local-host gate and real-dispatch reassign contract', () => {
@@ -26,9 +25,8 @@ describe('Personal Agent v1 unified local-host gate and real-dispatch reassign c
     expect((caught as { data?: unknown }).data).toBeUndefined()
   }
 
-  it('defaults local AgentHost to personal-agent-v1 disabled, preserves legacy Bots, and enforces identical minimal refusal on real-dispatch bots.reassign without touching active work', async () => {
-    expect(PERSONAL_AGENT_V1).toBe(false)
-    const host = await startTestHost()
+  it('keeps a local AgentHost with personal-agent-v1 off to its minimal refusal, preserves legacy Bots, and enforces identical minimal refusal on real-dispatch bots.reassign without touching active work', async () => {
+    const host = await startTestHost({ personalAgentV1: false })
     hosts.push(host)
     const window = host.connect()
     await window.request('projects.add', { path: host.project })
