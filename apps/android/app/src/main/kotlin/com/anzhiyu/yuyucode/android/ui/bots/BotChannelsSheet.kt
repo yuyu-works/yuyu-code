@@ -731,7 +731,7 @@ private fun BotPluginChannelCard(
                             text = if (testResult.ok) {
                                 testResult.label?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Connection verified")
                             } else {
-                                testResult.error?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Connection test failed")
+                                testResult.shownError?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Connection test failed")
                             },
                             style = YuyuType.tag,
                             color = if (testResult.ok) colors.success else colors.danger,
