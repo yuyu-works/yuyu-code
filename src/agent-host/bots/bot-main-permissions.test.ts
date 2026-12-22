@@ -428,6 +428,73 @@ describe("A Bot main chat's permissions in its workspace", () => {
     await outside
   })
 
+  it.each([
+    { work: 'OpenCode', agentId: 'opencode', sourceKind: 'main', answer: 'waits' },
+    { work: 'Claude Code', agentId: 'claude-code', sourceKind: 'webhook', answer: 'allow-once' },
+    {
+      work: 'taken-over',
+      agentId: 'claude-code',
+      sourceKind: 'webhook',
+      next: 'opencode',
+      answer: 'allow-once',
+    },
+  ] as const)(
+    'answers a command of $work work the same once a restart reopens it',
+    async ({ agentId, sourceKind, answer, ...rest }) => {
+      const answerOf = async (
+        { sessions, getTarget }: ReturnType<typeof createHarness>,
+        id: string,
+      ): Promise<unknown> => {
+        const abort = new AbortController()
+        const asked = getTarget()!.requestPermission(
+          makeToolPermissionRequest('export', 'execute', [], 'python3 export.py --month 11'),
+          abort.signal,
+        )
+        if (sessions.summary(id).permissionCount === 0) return asked
+        abort.abort(new Error('test cleanup'))
+        await asked.catch(() => {})
+        return 'waits'
+      }
+      const expected = answer === 'waits' ? answer : { optionId: answer }
+      const first = createHarness({ agentId })
+      await first.sessions.load()
+      const bot = makeBot({ agentId })
+      const { sessionId } = await first.sessions.createBotWorkSession({
+        projectPath: projectDir,
+        agentId,
+        model: null,
+        prompt: 'Export the orders',
+        title: 'Export the orders',
+        level: 'commands',
+        worktree: false,
+        bot: {
+          botId: bot.id,
+          role: 'work',
+          botName: bot.name,
+          botHandle: bot.handle,
+          sourceKind,
+        },
+      })
+      await vi.waitFor(() => expect(first.sessions.summary(sessionId).status).toBe('ready'))
+      if ('next' in rest) {
+        await first.sessions.switchAgent({
+          sessionId,
+          agentId: rest.next,
+          content: [{ type: 'text', text: 'Carry on' }],
+        })
+        await vi.waitFor(() => expect(first.sessions.summary(sessionId).status).toBe('ready'))
+      }
+      expect(await answerOf(first, sessionId)).toEqual(expected)
+      first.sessions.shutdown()
+      await first.sessions.flush()
+
+      const second = createHarness({ agentId: 'next' in rest ? rest.next : agentId })
+      await second.sessions.load()
+      await second.sessions.open(sessionId)
+      expect(await answerOf(second, sessionId)).toEqual(expected)
+    },
+  )
+
   it('个人 Antigravity 对话默认以原生 auto 模式启动，支持显式 mode，并允许自由切换解除 routineScope', async () => {
     const modeOption: ConfigOption = {
       id: 'mode',

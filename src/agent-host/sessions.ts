@@ -2998,6 +2998,21 @@ function isIgnoredCodexTitle(agentId: AgentId, title: string | null | undefined)
   return harnessOf(agentId) === 'codex' && typeof title === 'string' && isReservedCodexTitle(title)
 }
 
+/**
+ * The scope Kettu answers a reopened Bot work session within, the one it had before. An agent Kettu
+ * does not gate asks the user about work dispatched to it here, and the stored scope only bounds an
+ * agent that takes the work over, which leaves a permission policy as well.
+ */
+function reopenedWorkScope(record: SessionRecord): PermissionScope | null {
+  const harness = harnessOf(record.agentId)
+  const asksUser =
+    !BOT_GATED_HARNESSES.has(harness) &&
+    !isRanked(harness) &&
+    !record.bot?.homeHostId &&
+    !record.permissionPolicy
+  return asksUser ? null : (record.botWorkScope ?? null)
+}
+
 function isExternalBotSource(kind: BotSessionRef['sourceKind']): boolean {
   return kind === 'channel' || kind === 'routine' || kind === 'webhook'
 }
@@ -16361,7 +16376,7 @@ export class SessionManager {
       routineMode: null,
       routineScope:
         record.origin === 'bot_work' && !record.botModeChosen
-          ? (record.botWorkScope ?? null)
+          ? reopenedWorkScope(record)
           : record.origin === 'bot_main' && record.bot?.botId && !record.botModeChosen
             ? (this.deps.botMainScope?.(record.bot.botId, record.agentId, record.id) ?? null)
             : null,
