@@ -88,6 +88,7 @@ export struct WorkLine {
   onEnsureBlob: (hash: string) => void = () => {};
   onHydrateEntry: (entryId: string) => void = () => {};
   onOpenMedia?: (item: MediaItem) => void;
+  onOpenArtifactLink?: (rawUrl: string) => void;
   @State now: number = 0;
   @State private expandedOutputIds: string[] = [];
   private clock: number = -1;
@@ -151,6 +152,7 @@ export struct WorkLine {
           palette: this.palette,
           textSizeIndex: this.textSizeIndex,
           language: this.language,
+          onOpenArtifactLink: this.onOpenArtifactLink,
         });
       } else {
         MarkdownText({
@@ -158,6 +160,7 @@ export struct WorkLine {
           palette: this.palette,
           textSizeIndex: this.textSizeIndex,
           language: this.language,
+          onOpenArtifactLink: this.onOpenArtifactLink,
         });
         if (this.isOutputFull(entryId) && this.truncatedOutputText(rawText, 14).hiddenLines > 0) {
           Text(sessionStrings(this.language).showLess)

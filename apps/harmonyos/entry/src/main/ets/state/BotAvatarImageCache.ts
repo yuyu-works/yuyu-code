@@ -47,6 +47,12 @@ export interface ParsedImageDataUrl {
   base64: string;
 }
 
+export interface DiskCacheFileEntry {
+  name: string;
+  size: number;
+  mtime: number;
+}
+
 interface BotAvatarEntry<T> {
   hostId: string;
   botId: string;
@@ -58,6 +64,8 @@ interface BotAvatarEntry<T> {
 export const BOT_AVATAR_MAX_MEMORY: number = 48;
 export const BOT_AVATAR_MAX_INLINE_MEMORY: number = 8;
 export const BOT_AVATAR_MAX_BYTES: number = 4 * 1024 * 1024;
+export const BOT_AVATAR_MAX_DISK_FILES: number = 64;
+export const BOT_AVATAR_MAX_DISK_BYTES: number = 32 * 1024 * 1024;
 /** Max decode edge for Bot photo avatars (up to 64-80 vp with crop zoom up to 4x). */
 export const BOT_AVATAR_DECODE_MAX_PX: number = 512;
 
@@ -110,6 +118,56 @@ export function botAvatarBotPrefix(hostId: string, botId: string): string {
 
 export function botAvatarDiskFileName(hostId: string, botId: string, version: string): string {
   return `${botAvatarBotPrefix(hostId, botId)}${fnv1a64Hex(botAvatarVersionKey(hostId, botId, version))}.img`;
+}
+
+/**
+ * Selects stray temp files and oldest-mtime Bot avatar disk files to prune when the directory
+ * exceeds global file count or total byte quotas. Never removes `keepFileName`.
+ */
+export function selectBotAvatarDiskPrune(
+  entries: ReadonlyArray<DiskCacheFileEntry>,
+  keepFileName: string,
+  maxFiles: number = BOT_AVATAR_MAX_DISK_FILES,
+  maxBytes: number = BOT_AVATAR_MAX_DISK_BYTES,
+): string[] {
+  const safeMaxFiles = Math.max(1, maxFiles);
+  const safeMaxBytes = Math.max(0, maxBytes);
+  const removals: string[] = [];
+  const evictable: DiskCacheFileEntry[] = [];
+  let totalFiles = 0;
+  let totalBytes = 0;
+
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (entry.name !== keepFileName && entry.name.includes('.tmp.')) {
+      removals.push(entry.name);
+      continue;
+    }
+    totalFiles++;
+    totalBytes += entry.size > 0 ? entry.size : 0;
+    if (entry.name !== keepFileName) {
+      evictable.push(entry);
+    }
+  }
+
+  if (totalFiles <= safeMaxFiles && totalBytes <= safeMaxBytes) {
+    return removals;
+  }
+
+  evictable.sort((a: DiskCacheFileEntry, b: DiskCacheFileEntry): number => {
+    if (a.mtime !== b.mtime) return a.mtime - b.mtime;
+    return a.name < b.name ? -1 : (a.name > b.name ? 1 : 0);
+  });
+
+  for (let i = 0; i < evictable.length; i++) {
+    if (totalFiles <= safeMaxFiles && totalBytes <= safeMaxBytes) break;
+    const victim = evictable[i];
+    removals.push(victim.name);
+    totalFiles--;
+    totalBytes -= victim.size > 0 ? victim.size : 0;
+  }
+
+  return removals;
 }
 
 export function parseImageDataUrl(raw: string): ParsedImageDataUrl | null {
@@ -613,10 +671,35 @@ export class InlineAvatarCache<T> {
   private readonly maxEntries: number;
   private readonly onEvict: ((image: T) => void) | undefined;
   private readonly memory: Map<string, T> = new Map<string, T>();
+  private readonly loading: Set<string> = new Set<string>();
+  private readonly failed: Set<string> = new Set<string>();
+  // `generation` only increments on clear() to invalidate in-flight decodes; `revision` increments
+  // on UI-visible state transitions so concurrent decodes of distinct data URLs never cancel each other.
+  private generation: number = 0;
+  private revision: number = 0;
 
   constructor(maxEntries: number = BOT_AVATAR_MAX_INLINE_MEMORY, onEvict?: (image: T) => void) {
     this.maxEntries = Math.max(1, maxEntries);
     this.onEvict = onEvict;
+  }
+
+  getGeneration(): number {
+    return this.generation;
+  }
+
+  getRevision(): number {
+    return this.revision;
+  }
+
+  isGenerationCurrent(gen: number): boolean {
+    return gen === this.generation;
+  }
+
+  private safeEvict(image: T | undefined): void {
+    if (image === undefined || this.onEvict === undefined) return;
+    try {
+      this.onEvict(image);
+    } catch {}
   }
 
   get(key: string): T | undefined {
@@ -632,8 +715,10 @@ export class InlineAvatarCache<T> {
     const prev = this.memory.get(key);
     this.memory.delete(key);
     this.memory.set(key, image);
-    if (prev !== undefined && prev !== image && this.onEvict !== undefined) {
-      try { this.onEvict(prev); } catch {}
+    this.loading.delete(key);
+    this.failed.delete(key);
+    if (prev !== undefined && prev !== image) {
+      this.safeEvict(prev);
     }
     while (this.memory.size > this.maxEntries) {
       const keys = Array.from(this.memory.keys());
@@ -641,22 +726,67 @@ export class InlineAvatarCache<T> {
       const oldestKey = keys[0];
       const evicted = this.memory.get(oldestKey);
       this.memory.delete(oldestKey);
-      if (evicted !== undefined && this.onEvict !== undefined) {
-        try { this.onEvict(evicted); } catch {}
-      }
+      this.safeEvict(evicted);
     }
   }
 
+  resolve(key: string): BotAvatarDisplay<T> {
+    const hit = this.get(key);
+    if (hit !== undefined) {
+      const ready: BotAvatarDisplay<T> = { kind: 'ready', image: hit, stale: false };
+      return ready;
+    }
+    if (this.failed.has(key)) {
+      const fb: BotAvatarDisplay<T> = { kind: 'fallback', image: undefined, stale: false };
+      return fb;
+    }
+    const loading: BotAvatarDisplay<T> = { kind: 'loading', image: undefined, stale: false };
+    return loading;
+  }
+
+  markInvalid(key: string): void {
+    this.loading.delete(key);
+    this.failed.add(key);
+  }
+
+  beginLoad(key: string): number | null {
+    if (this.memory.has(key) || this.loading.has(key) || this.failed.has(key)) {
+      return null;
+    }
+    this.loading.add(key);
+    return this.generation;
+  }
+
+  finishLoad(key: string, gen: number, image: T): boolean {
+    if (gen !== this.generation) {
+      this.safeEvict(image);
+      return false;
+    }
+    this.set(key, image);
+    this.revision++;
+    return true;
+  }
+
+  failLoad(key: string, gen: number): boolean {
+    if (gen !== this.generation) return false;
+    this.loading.delete(key);
+    this.failed.add(key);
+    this.revision++;
+    return true;
+  }
+
   clear(): void {
+    this.generation++;
     const items: T[] = [];
     this.memory.forEach((value: T): void => {
       if (!items.includes(value)) items.push(value);
     });
     this.memory.clear();
-    if (this.onEvict !== undefined) {
-      for (let i = 0; i < items.length; i++) {
-        try { this.onEvict(items[i]); } catch {}
-      }
+    this.loading.clear();
+    this.failed.clear();
+    for (let i = 0; i < items.length; i++) {
+      this.safeEvict(items[i]);
     }
+    this.revision++;
   }
 }

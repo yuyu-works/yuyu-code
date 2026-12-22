@@ -1,5 +1,5 @@
 import type { DiscoveryAnswerResult, DiscoveryRequestEvent } from '../../../../../yuyu_kit/src/main/ets/index';
-import { LiveSessions } from './LiveSessions';
+import { LiveSessions, ReportNotSubmittedError } from './LiveSessions';
 import type { LiveSessionRequest, LiveSessionUpdate } from './LiveSessions';
 
 interface PendingCall {
@@ -71,8 +71,17 @@ export class HostSessions {
       if (!call) return;
       clearTimeout(call.timer);
       this.calls.delete(id);
-      if (update.error) call.reject(new HostCallError(update.error.code, update.error.message, update.error.reason));
-      else call.resolve(update);
+      if (update.error) {
+        if (update.error.code === 'report_not_submitted') {
+          call.reject(new ReportNotSubmittedError(
+            update.error.reason ?? 'failed',
+            update.error.serverMessage,
+            update.error.message,
+          ));
+        } else {
+          call.reject(new HostCallError(update.error.code, update.error.message, update.error.reason));
+        }
+      } else call.resolve(update);
     }
     if (update.thread !== undefined && update.ack === undefined && update.error === undefined) {
       const id = update.thread.sessionId;
@@ -91,6 +100,7 @@ export class HostSessions {
       update.diagnosticsStatus !== undefined || update.updateStatus !== undefined ||
       update.hostLoad !== undefined || update.pluginsChanged === true ||
       update.installedPlugins !== undefined || update.richAgentChanged !== undefined ||
+      update.agentSignInLink !== undefined ||
       update.hostEnvironment !== undefined || update.memoryChanged === true ||
       update.pairingEvent !== undefined || update.sharingStatus !== undefined ||
       update.agentInboxEvent !== undefined || update.hostEvent !== undefined) {

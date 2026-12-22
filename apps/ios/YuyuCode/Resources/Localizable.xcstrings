@@ -12820,6 +12820,16 @@
         }
       }
     },
+    "Allow edits, commands and reads outside the project without asking where the Bot has Full access.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 Bot 获得完全访问授权的目标上，允许直接编辑、运行命令和读取项目外的文件。"
+          }
+        }
+      }
+    },
     "Allow for this session": {
       "localizations": {
         "zh-Hans": {
@@ -27198,6 +27208,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "每个新版本在装了它的人下次更新时送到。"
+          }
+        }
+      }
+    },
+    "Each project session uses the lower of this Routine’s permissions and the Bot’s grant for that target. The Bot’s own workspace is limited to editing and running commands.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每个项目会话都按本任务的权限和 Bot 对该目标的授权中较低的一档运行。Bot 自己的工作目录最高只允许编辑并运行命令。"
           }
         }
       }
@@ -59700,6 +59720,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "分配给此 Bot 的定时任务将按其角色执行并在此汇报结果。"
+          }
+        }
+      }
+    },
+    "Scheduled runs and Run now can use Full access. Requests that require your approval still wait for you.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "定时运行和「立即运行」均可使用完全访问。需要你本人确认的请求仍会等待你审批。"
           }
         }
       }

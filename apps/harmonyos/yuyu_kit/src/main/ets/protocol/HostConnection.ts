@@ -10,7 +10,7 @@ import { linkPairingCode } from './Pairing';
 import type { PairingPayload } from './Pairing';
 import {
   ACCOUNT_ATTACH_FEATURE, buildHarmonyHello, BYTES_FEATURE, LOAD_FEATURE, MAX_UPLOAD_BYTES, MIN_PROTOCOL_VERSION,
-  PROTOCOL_VERSION, PUSH_FEATURE, RESUME_VERSION, SESSION_LIST_DELTA_FEATURE, STANDBY_FEATURE,
+  PROTOCOL_VERSION, PUSH_FEATURE, QUEUE_REORDER_FEATURE, RESUME_VERSION, SESSION_LIST_DELTA_FEATURE, STANDBY_FEATURE,
 } from './ProtocolTypes';
 import type {
   AckMessage, DeviceDescriptor, DirectAddress, HostRelay, HostRelayRoutePreference, OwnRelayEndpoint, PaceMessage,
@@ -432,6 +432,7 @@ export class HostConnection {
   private daemonInfo: DaemonClientInfo | null = null;
   private loadPermitted: boolean = false;
   private sessionListDeltaPermitted: boolean = false;
+  private queueReorderPermitted: boolean = false;
   private hostFeatures: string[] = [];
   private nextStream: number = 1;
   private uploads: Map<number, HostUpload> = new Map();
@@ -544,6 +545,10 @@ export class HostConnection {
 
   get sessionListDeltaSupported(): boolean {
     return this.online && this.sessionListDeltaPermitted;
+  }
+
+  get queueReorderSupported(): boolean {
+    return this.online && this.queueReorderPermitted;
   }
 
   get welcomeFeatures(): string[] {
@@ -1019,7 +1024,7 @@ export class HostConnection {
           ? ep.tier
           : relaySlotTierIndex(ep.origin, isOwnEp, isOwnEp ? 'community' : cloudGroupOf(ep.origin), effective.order);
         const coolingDown = ep.coolingDown === true || (this.pathTimes?.isCoolingDown(`relay ${ep.origin}`) ?? false);
-        return {
+        const out: RelayEndpoint = {
           origin: ep.origin,
           pin: ep.pin,
           sendsToken: ep.sendsToken,
@@ -1028,6 +1033,10 @@ export class HostConnection {
           tier,
           coolingDown: coolingDown ? true : undefined,
         };
+        if (ep.isSponsor === true) out.isSponsor = true;
+        if (ep.proPool !== undefined) out.proPool = ep.proPool;
+        if (ep.isPicked === true) out.isPicked = true;
+        return out;
       };
 
       const buildTargets = (includeOfficial: boolean): RelayEndpoint[] => {
@@ -1064,14 +1073,18 @@ export class HostConnection {
                 const penaltyMs = item.penaltyMs !== undefined
                   ? item.penaltyMs
                   : (this.options.getRelayPenalty?.(item.origin) ?? 0);
-                out.push(annotateTier({
+                const candidate: RelayEndpoint = {
                   origin: item.origin,
                   pin: verifiedPin,
                   sendsToken: true,
                   penaltyMs,
                   tier: item.tier,
                   coolingDown: item.coolingDown,
-                }));
+                };
+                if (item.isSponsor === true) candidate.isSponsor = true;
+                if (item.proPool !== undefined) candidate.proPool = item.proPool;
+                if (item.isPicked === true) candidate.isPicked = true;
+                out.push(annotateTier(candidate));
               }
             }
           }
@@ -1281,6 +1294,11 @@ export class HostConnection {
     entries.sort((a: FallbackEndpointEntry, b: FallbackEndpointEntry): number => {
       if (a.cooling !== b.cooling) {
         return a.cooling ? 1 : -1;
+      }
+      const aFallback = a.endpoint.proPool === 'sponsor';
+      const bFallback = b.endpoint.proPool === 'sponsor';
+      if (aFallback !== bFallback) {
+        return aFallback ? 1 : -1;
       }
       if (a.penalty !== b.penalty) {
         return a.penalty - b.penalty;
@@ -1703,6 +1721,7 @@ export class HostConnection {
       }
       this.loadPermitted = featureList.includes(LOAD_FEATURE);
       this.sessionListDeltaPermitted = featureList.includes(SESSION_LIST_DELTA_FEATURE);
+      this.queueReorderPermitted = featureList.includes(QUEUE_REORDER_FEATURE);
       this.standbySupported = this.protocol >= 3 && featureList.includes(STANDBY_FEATURE);
       this.resumeToken = undefined;
       this.received = 0;

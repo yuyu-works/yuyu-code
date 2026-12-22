@@ -1,0 +1,111 @@
+name: iOS
+
+# Tests YuyuKit, builds the iOS app for the simulator unsigned, and checks the iOS string catalogs
+# when a pull request or push to dev changes them. No signing credentials or secrets are used.
+on:
+  pull_request:
+    branches: [dev, main]
+    paths:
+      - apps/ios/**
+      - tools/yuyu/ios-strings.mjs
+      - tools/yuyu/ios-strings.json
+      - src/renderer/src/components/agents/marks/LICENSES.txt
+      - src/shared/locales/en/bots.json
+      - src/shared/locales/zh-CN/bots.json
+      - src/shared/locales/en/yuyu.json
+      - src/shared/locales/zh-CN/yuyu.json
+      - .github/workflows/ios.yml
+  # Also runs on pushes to dev so the shared SwiftPM dependency cache stays warm for pull requests.
+  push:
+    branches: [dev]
+    paths:
+      - apps/ios/**
+      - tools/yuyu/ios-strings.mjs
+      - tools/yuyu/ios-strings.json
+      - src/renderer/src/components/agents/marks/LICENSES.txt
+      - src/shared/locales/en/bots.json
+      - src/shared/locales/zh-CN/bots.json
+      - src/shared/locales/en/yuyu.json
+      - src/shared/locales/zh-CN/yuyu.json
+      - .github/workflows/ios.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: iOS
+    # The image with the Xcode that release builds use, so what builds for release builds here.
+    runs-on: xcode-27
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Check iOS strings
+        run: node tools/yuyu/ios-strings.mjs --check
+      # Release builds use Xcode 27.2. Pick it when the image has it; otherwise pick the newest
+      # stable Xcode 26 or later (the Icon Composer app icon and Swift 6.2 package need 26).
+      - name: Select Xcode
+        id: xcode
+        run: |
+          xcode=/Applications/Xcode_27.2.app
+          if [ ! -d "$xcode" ]; then
+            xcode=""
+            while IFS= read -r candidate; do
+              [ -d "$candidate" ] || continue
+              ver="${candidate#/Applications/Xcode_}"
+              ver="${ver%.app}"
+              if [[ "$ver" =~ ^[0-9]+(\.[0-9]+)*$ ]] && [ "${ver%%.*}" -ge 26 ]; then
+                xcode="$candidate"
+              fi
+            done < <(printf '%s\n' /Applications/Xcode_*.app | sort -V)
+          fi
+          if [ -z "$xcode" ]; then
+            echo '::error::Xcode 26 or later is not installed on this runner.'
+            exit 1
+          fi
+          sudo xcode-select -s "$xcode"
+          xcodebuild -version
+      - name: Cache SwiftPM dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            ~/Library/Caches/yuyu-ios-spm
+          key: ios-spm-${{ runner.os }}-${{ hashFiles('apps/ios/Packages/YuyuKit/Package.resolved', 'apps/ios/YuyuCode.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          restore-keys: |
+            ios-spm-${{ runner.os }}-
+      # Run serially with Swift Build so .xcstrings catalogs compile into .lproj bundles on Xcode 26
+      # and timing-sensitive relay and channel tests are not starved on 3-vCPU runners.
+      - name: Test YuyuKit
+        timeout-minutes: 15
+        run: swift test --build-system swiftbuild --no-parallel --package-path apps/ios/Packages/YuyuKit
+      # Run even if YuyuKit tests fail so a single run reports both package and app build issues.
+      - name: Build for iOS Simulator
+        if: ${{ !cancelled() && steps.xcode.outcome == 'success' }}
+        run: >-
+          xcodebuild
+          -project apps/ios/YuyuCode.xcodeproj
+          -scheme YuyuCode
+          -configuration Debug
+          -destination "generic/platform=iOS Simulator"
+          -derivedDataPath "$RUNNER_TEMP/DerivedData"
+          -clonedSourcePackagesDirPath "$HOME/Library/Caches/yuyu-ios-spm"
+          ARCHS=arm64
+          ONLY_ACTIVE_ARCH=YES
+          CODE_SIGN_IDENTITY=-
+          CODE_SIGNING_ALLOWED=NO
+          CODE_SIGNING_REQUIRED=NO
+          build

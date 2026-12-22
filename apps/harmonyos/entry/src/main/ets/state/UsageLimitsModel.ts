@@ -171,7 +171,7 @@ export function usageLimitsAccountKey(agent: UsageLimitsAgent): string | null {
   return [agent.harnessId ?? agent.id.split('~')[0], email, account.label, account.tier ?? ''].join('\n');
 }
 
-function planTier(account: UsageLimitsAccount | null | undefined): string | null {
+export function usageLimitsPlanTier(account: UsageLimitsAccount | null | undefined): string | null {
   if (account?.kind !== 'account') return null;
   const plan = account.label.trim().split(/\s+/).slice(1).join(' ');
   if (!plan) return null;
@@ -182,6 +182,10 @@ function planTier(account: UsageLimitsAccount | null | undefined): string | null
     return max[1] + (multiplier === '5x' ? 'Max' : 'Ultra');
   }
   return !extra || plan.toLowerCase().includes(extra.toLowerCase()) || /\bultra$/i.test(plan) ? plan : `${plan} ${extra}`;
+}
+
+function planTier(account: UsageLimitsAccount | null | undefined): string | null {
+  return usageLimitsPlanTier(account);
 }
 
 function lastRead(limits: UsageLimitsWindow[]): number | null {

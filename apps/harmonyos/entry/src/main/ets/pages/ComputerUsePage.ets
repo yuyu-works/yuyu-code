@@ -6,15 +6,23 @@
 // - Active session emergency controls (Hand back control / Stop Computer Use)
 // - Graceful states for headless daemon hosts and older hosts without computer.status
 
+import { systemDateTime } from '@kit.BasicServicesKit';
+import { image } from '@kit.ImageKit';
 import {
+  COMPUTER_LIVE_MAX_TEXT_BYTES,
   computerUseShortcutKeys,
   defaultHostComputerUseSettings,
   detectComputerHostOS,
+  mapWindowTapToNormalized,
   resolveComputerUsePlatformDisplay,
   resolveComputerUseSupport,
+  utf8Encode,
 } from '@yuyu/kit';
 import type {
   ComputerHostOS,
+  ComputerLiveConnection,
+  ComputerLiveFrame,
+  ComputerLiveStatus,
   ComputerPermission,
   ComputerUseAllowedApp,
   ComputerUsePlatformDisplay,
@@ -26,18 +34,14 @@ import type {
   SessionComputerUseState,
 } from '@yuyu/kit';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
+import { ComputerWindowState, ComputerWindowStream } from '../state/ComputerWindowStream';
 import { HostCallError } from '../state/HostSessions';
 import type { HostWireEvent } from '../state/LiveSessions';
-import { mediaBytesToDataUrl } from '../state/MediaProtocol';
 import {
-  buildComputerSessionParams,
-  buildComputerTypeParams,
   buildComputerUseTogglePatch,
   extractComputerFromHostEvent,
-  parseComputerFromSessionSnapshot,
-  parseLiveScreenshotFrame,
 } from '../state/MobileDeviceProtocol';
-import { buildSessionsSnapshotParams } from '../state/SwarmProtocol';
+import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
@@ -56,20 +60,76 @@ import {
 import { PageTitleBar } from '../components/PageTitleBar';
 import { showAppToast } from '../components/ToastOverlay';
 import { TurnDots } from '../components/TurnDots';
-import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { APP_INACTIVE_PRIVACY_KEY, BOTTOM_INSET_KEY, HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
+import {
+  computerLiveDiagnosticsLines,
+  computerLiveReasonText,
+  computerLiveRouteLabel,
+  computerLiveUiStrings,
+} from '../yuyu/YuyuComputerLiveText';
+import type { ComputerLiveUiStrings } from '../yuyu/YuyuComputerLiveText';
 
 function rawIdFromFullSession(fullSessionId: string): string {
   const idx = fullSessionId.indexOf('/');
   return idx >= 0 ? fullSessionId.slice(idx + 1) : fullSessionId;
 }
 
-// MARK: - Session Live Computer Surface (D4, 1:1 parity with iOS `ComputerLiveView.swift`)
+const OFFICIAL_RELAY_BLOCKED_REASONS: ReadonlyArray<string> = [
+  'policy',
+  'no_rd_node',
+  'signed-out',
+  'account_mismatch',
+  'busy',
+  'account-limit',
+];
+
+async function decodeComputerLivePixelMap(frame: ComputerLiveFrame): Promise<image.PixelMap | null> {
+  const bytes = frame.jpeg;
+  let source: image.ImageSource | undefined = undefined;
+  try {
+    const data = bytes.byteOffset === 0 && bytes.length === bytes.buffer.byteLength
+      ? bytes.buffer as ArrayBuffer
+      : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+    source = image.createImageSource(data);
+    const info = await source.getImageInfo(0);
+    if (info.mimeType !== 'image/jpeg' || info.size.width !== frame.width || info.size.height !== frame.height) {
+      return null;
+    }
+    const pixels = await source.createPixelMap({ desiredDynamicRange: image.DecodingDynamicRange.SDR });
+    const pixelInfo = await pixels.getImageInfo();
+    if (pixelInfo.size.width !== frame.width || pixelInfo.size.height !== frame.height) {
+      void pixels.release().catch((): void => {});
+      return null;
+    }
+    return pixels;
+  } catch {
+    return null;
+  } finally {
+    if (source !== undefined) void source.release().catch((): void => {});
+  }
+}
+
+function releasePixelMap(pixels: image.PixelMap, published: boolean): void {
+  if (!published) {
+    try { void pixels.release().catch((): void => {}); } catch { /* ignore already-disposed PixelMap */ }
+    return;
+  }
+  // Defer release after ArkUI drops its reference on the next render pass (matching BotAvatarImageStore).
+  setTimeout((): void => {
+    try { void pixels.release().catch((): void => {}); } catch { /* ignore already-disposed PixelMap */ }
+  }, 200);
+}
+
+// MARK: - Session Live Computer Surface (D4, aligned with #427 computer-live-v1 protocol)
 
 @Component
 export struct ComputerLiveView {
+  @StorageProp(HOST_FOREGROUND_KEY) @Watch('handleVisibilityChange') foreground: boolean = true;
+  @StorageProp(APP_INACTIVE_PRIVACY_KEY) @Watch('handleVisibilityChange') inactive: boolean = false;
+  @StorageProp(SECURITY_LOCK_STATE_KEY) @Watch('handleVisibilityChange') security: SecurityLockSnapshot = emptySecuritySnapshot();
   @ObjectLink store: AppStore;
-  @Prop hostId: string = '';
-  @Prop sessionId: string = '';
+  @Prop @Watch('handleSessionPropChange') hostId: string = '';
+  @Prop @Watch('handleSessionPropChange') sessionId: string = '';
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop isDark: boolean = false;
@@ -79,36 +139,131 @@ export struct ComputerLiveView {
   @State private loading: boolean = true;
   @State private computer: SessionComputerUseState | null = null;
   @State private lastApp: string = '';
-  @State private frameDataUrl: string = '';
+  @State private windowState: ComputerWindowState<image.PixelMap> = new ComputerWindowState<image.PixelMap>();
+  @State private framePixels: image.PixelMap | undefined = undefined;
+  @State private showDiagnostics: boolean = false;
   @State private tapGuardOpen: boolean = false;
   @State private controlBusy: boolean = false;
   @State private toggleBusy: boolean = false;
   @State private typeDraft: string = '';
   private unsub: HostEventUnsubscribe | null = null;
-  private pollTimer: number = -1;
-  private screenshotUnsupported: boolean = false;
+  private unsubConn: (() => void) | null = null;
+  private unsubComputer: (() => void) | null = null;
+  private windowStream: ComputerWindowStream<image.PixelMap> | null = null;
+  private visible: boolean = false;
+  private frameWidthVp: number = 0;
+  private frameHeightVp: number = 0;
+  private lastEpoch: string = '';
+  private lastAckedSeq: number = 0;
+  private lastAckedReq: string = '';
+  private ackTimer: number = -1;
+  private sessionLoadSeq: number = 0;
 
   aboutToAppear(): void {
+    this.visible = true;
+    this.windowStream = new ComputerWindowStream<image.PixelMap>({
+      host: {
+        isOnline: (): boolean => this.store.hostOnline(this.hostId),
+        isVisible: (): boolean => this.canWatchWindow(),
+        welcomeFeatures: (): readonly string[] => this.store.hostWelcomeFeatures(this.hostId),
+        connectionGeneration: (): number => this.store.hostConnectionGeneration(this.hostId),
+        confirmShowing: (): Promise<boolean> => this.store.confirmShowingSession(this.hostId, this.rawSessionId()),
+        connect: (
+          requestId: string,
+          onStatus: (status: ComputerLiveStatus) => void,
+          onDisconnect: () => void,
+        ): ComputerLiveConnection | undefined => this.store.computerLiveConnection(
+          this.hostId,
+          requestId,
+          this.rawSessionId(),
+          onStatus,
+          onDisconnect,
+        ),
+      },
+      language: (): string => this.language,
+      decodeFrame: (frame: ComputerLiveFrame): Promise<image.PixelMap | null> => decodeComputerLivePixelMap(frame),
+      releaseImage: (pixels: image.PixelMap, published: boolean): void => releasePixelMap(pixels, published),
+      nowMs: (): number => systemDateTime.getUptime(systemDateTime.TimeType.STARTUP),
+      onState: (next: ComputerWindowState<image.PixelMap>): void => {
+        this.applyWindowState(next);
+      },
+    });
     this.unsub = this.store.onHostEvent((hId: string, ev: HostWireEvent): void => {
       if (hId !== this.hostId) return;
       this.handleHostEvent(ev);
     });
-    void this.loadState();
-    this.pollTimer = setInterval((): void => {
-      void this.refreshLiveFrame();
-    }, 2000);
+    this.unsubConn = this.store.onHostConnectionChange((changedHostId: string): void => {
+      if (changedHostId.length === 0 || changedHostId === this.hostId) {
+        this.syncWindowStream();
+      }
+    });
+    this.unsubComputer = this.store.onSessionComputerChange((fullSessionId: string, state: SessionComputerUseState | null): void => {
+      if (fullSessionId === this.sessionId) {
+        this.applyComputerState(state);
+      }
+    });
+    const cached = this.store.sessionComputerState(this.sessionId);
+    if (cached !== null) {
+      this.applyComputerState(cached);
+      this.loading = false;
+    }
+    void this.loadState(cached === null);
   }
 
   aboutToDisappear(): void {
-    clearInterval(this.pollTimer);
+    this.visible = false;
+    this.clearAckTimer();
+    this.windowStream?.stop();
+    this.windowStream = null;
     if (this.unsub !== null) {
       this.unsub();
       this.unsub = null;
     }
+    if (this.unsubConn !== null) {
+      this.unsubConn();
+      this.unsubConn = null;
+    }
+    if (this.unsubComputer !== null) {
+      this.unsubComputer();
+      this.unsubComputer = null;
+    }
+  }
+
+  private clearAckTimer(): void {
+    if (this.ackTimer >= 0) {
+      clearTimeout(this.ackTimer);
+      this.ackTimer = -1;
+    }
+  }
+
+  private handleSessionPropChange(): void {
+    if (!this.visible) return;
+    this.clearAckTimer();
+    this.windowStream?.stop();
+    this.computer = null;
+    this.lastApp = '';
+    this.typeDraft = '';
+    this.tapGuardOpen = false;
+    this.showDiagnostics = false;
+    this.frameWidthVp = 0;
+    this.frameHeightVp = 0;
+    this.lastEpoch = '';
+    this.lastAckedReq = '';
+    this.lastAckedSeq = 0;
+    const cached = this.store.sessionComputerState(this.sessionId);
+    if (cached !== null) {
+      this.applyComputerState(cached);
+      this.loading = false;
+    }
+    void this.loadState(cached === null);
   }
 
   private copy(): TerminalDevicesCopy {
     return terminalDevicesCopy(this.language);
+  }
+
+  private ui(): ComputerLiveUiStrings {
+    return computerLiveUiStrings(this.language);
   }
 
   private rawSessionId(): string {
@@ -131,16 +286,28 @@ export struct ComputerLiveView {
     return this.store.hostSettingsByHost[this.hostId]?.computerUse?.enabled ?? false;
   }
 
+  private canWatchWindow(): boolean {
+    return this.visible && this.foreground && !this.inactive && !this.security.locked;
+  }
+
   private isLive(): boolean {
     return this.computer !== null;
   }
 
-  private agentOperating(): boolean {
-    return this.computer !== null && !this.computer.heldByYou;
+  private heldByYou(): boolean {
+    return this.windowState.hasControl;
   }
 
-  private userControls(): boolean {
-    return this.computer !== null && this.computer.heldByYou;
+  private paused(): boolean {
+    return this.heldByYou() || (this.computer?.heldByYou === true);
+  }
+
+  private agentOperating(): boolean {
+    return this.computer !== null && !this.paused();
+  }
+
+  private pausedWithoutControl(): boolean {
+    return this.paused() && !this.heldByYou();
   }
 
   private activeAppName(): string {
@@ -148,16 +315,91 @@ export struct ComputerLiveView {
     return this.hostName();
   }
 
+  private draftBytes(): number {
+    return this.typeDraft.length === 0 ? 0 : utf8Encode(this.typeDraft).length;
+  }
+
+  private isOfficialOnlyBlocked(): boolean {
+    if (!this.windowState.isOfficialRelay || this.windowState.reason === undefined) return false;
+    return OFFICIAL_RELAY_BLOCKED_REASONS.includes(this.windowState.reason);
+  }
+
+  private applyWindowState(next: ComputerWindowState<image.PixelMap>): void {
+    const nextEpoch = next.frame?.epoch ?? '';
+    if ((nextEpoch.length > 0 && this.lastEpoch.length > 0 && nextEpoch !== this.lastEpoch) || !next.hasControl) {
+      this.typeDraft = '';
+    }
+    if (nextEpoch.length > 0) this.lastEpoch = nextEpoch;
+    if (next.stale && !this.windowState.stale) {
+      this.store.showToast(
+        computerLiveReasonText('stale_frame', undefined, true, next.hasControl, this.language),
+      );
+    }
+    if (next.failed || !next.canTakeOver) {
+      this.tapGuardOpen = false;
+    }
+    if (!next.failed) {
+      this.showDiagnostics = false;
+    }
+    this.windowState = next;
+    this.framePixels = next.image;
+    if (next.frame === undefined || next.image === undefined) {
+      this.clearAckTimer();
+      return;
+    }
+    const seq = next.frame.seq;
+    const reqId = next.requestId;
+    if (this.lastAckedReq === reqId && this.lastAckedSeq === seq) {
+      this.clearAckTimer();
+      return;
+    }
+    this.clearAckTimer();
+    this.ackTimer = setTimeout((): void => {
+      this.ackTimer = -1;
+      this.notifyFrameDisplayed(seq, reqId);
+    }, 16);
+  }
+
+  private notifyFrameDisplayed(seq: number, requestId: string): void {
+    if (!this.visible || requestId.length === 0) return;
+    if (this.lastAckedReq === requestId && this.lastAckedSeq === seq) return;
+    this.lastAckedReq = requestId;
+    this.lastAckedSeq = seq;
+    this.windowStream?.displayed(seq, requestId);
+  }
+
+  private handleVisibilityChange(): void {
+    this.syncWindowStream();
+  }
+
+  private syncWindowStream(): void {
+    const stream = this.windowStream;
+    if (stream === null) return;
+    stream.sync(this.canWatchWindow() && this.isLive() && this.rawSessionId().length > 0);
+  }
+
   private applyComputerState(next: SessionComputerUseState | null): void {
+    const previous = this.computer;
     this.computer = next;
     if (next !== null && (next.app ?? '').length > 0) {
       this.lastApp = next.app!;
     }
+    if (previous?.heldByYou === true && next?.heldByYou !== true) {
+      if (this.windowState.hasControl) {
+        this.windowStream?.beginRelease();
+        this.windowStream?.refresh();
+      } else if (!this.controlBusy && this.windowState.image === undefined) {
+        this.windowStream?.refresh();
+      }
+    }
     if (!this.agentOperating()) {
       this.tapGuardOpen = false;
     }
-    if (this.isLive()) {
-      void this.refreshLiveFrame();
+    if (previous === null && next !== null) {
+      this.syncWindowStream();
+    } else if (previous !== null && next === null) {
+      this.typeDraft = '';
+      this.windowStream?.stop();
     }
   }
 
@@ -168,69 +410,62 @@ export struct ComputerLiveView {
     }
   }
 
-  private async loadState(): Promise<void> {
-    this.loading = true;
+  private async loadState(showSpinner: boolean): Promise<void> {
+    const loadSeq = ++this.sessionLoadSeq;
+    const targetHostId = this.hostId;
+    const targetSessionId = this.sessionId;
+    const targetRawId = this.rawSessionId();
+    if (showSpinner) this.loading = true;
     try {
-      void this.store.loadHostAdminCore(this.hostId).catch((): void => {});
-      if (this.rawSessionId().length > 0) {
-        const snap = await this.store.requestHost(
-          this.hostId,
-          'sessions.snapshot',
-          buildSessionsSnapshotParams(this.rawSessionId()),
-        );
-        this.applyComputerState(parseComputerFromSessionSnapshot(snap));
+      void this.store.loadHostAdminCore(targetHostId).catch((): void => {});
+      if (targetRawId.length > 0) {
+        const nextState = await this.store.refreshSessionComputer(targetHostId, targetRawId);
+        if (this.visible && loadSeq === this.sessionLoadSeq && this.sessionId === targetSessionId) {
+          this.applyComputerState(nextState);
+        }
       }
     } catch {
       // Fall back gracefully to idle view.
     } finally {
-      this.loading = false;
+      if (showSpinner && loadSeq === this.sessionLoadSeq) {
+        this.loading = false;
+      }
     }
   }
 
-  private async refreshLiveFrame(): Promise<void> {
-    if (this.screenshotUnsupported || !this.isLive() || this.rawSessionId().length === 0) return;
+  private async refreshComputerState(): Promise<void> {
+    const targetHostId = this.hostId;
+    const targetSessionId = this.sessionId;
+    const targetRawId = this.rawSessionId();
+    if (targetRawId.length === 0) return;
     try {
-      const raw = await this.store.requestHost(
-        this.hostId,
-        'computer.screenshot',
-        buildComputerSessionParams(this.rawSessionId()),
-      );
-      const frame = parseLiveScreenshotFrame(raw);
-      if (frame !== null) {
-        this.frameDataUrl = mediaBytesToDataUrl(frame.data, frame.mime);
+      const nextState = await this.store.refreshSessionComputer(targetHostId, targetRawId);
+      if (this.visible && this.sessionId === targetSessionId) {
+        this.applyComputerState(nextState);
       }
-    } catch (err) {
-      if (err instanceof HostCallError && err.code === 'unknown_method') {
-        this.screenshotUnsupported = true;
-      }
+    } catch {
+      // Keep live stream running even if metadata snapshot fails.
     }
   }
 
-  private async handleTakeOver(): Promise<void> {
+  private handleTakeOver(): void {
     if (this.controlBusy) return;
-    this.controlBusy = true;
     this.tapGuardOpen = false;
-    try {
-      await this.store.requestHost(this.hostId, 'computer.takeOver', buildComputerSessionParams(this.rawSessionId()));
-      await this.loadState();
-    } catch (err) {
-      if (err instanceof HostCallError && err.code === 'unknown_method') {
-        this.store.showToast(formatLiveCopy(this.copy().liveControlNeedsNewer, 'host', this.hostName()));
-      } else {
-        this.store.showToast(err instanceof Error ? err.message : String(err));
-      }
-    } finally {
-      this.controlBusy = false;
-    }
+    this.windowStream?.takeOver();
   }
 
   private async handleHandBack(): Promise<void> {
     if (this.controlBusy) return;
     this.controlBusy = true;
+    this.typeDraft = '';
+    this.tapGuardOpen = false;
+    const onFailed = this.windowStream?.beginRelease();
     try {
       await this.store.computerHandBack(this.hostId, this.rawSessionId());
-      await this.loadState();
+      this.windowStream?.refresh();
+      await this.refreshComputerState();
     } catch (err) {
+      onFailed?.();
       this.store.showToast(err instanceof Error ? err.message : String(err));
     } finally {
       this.controlBusy = false;
@@ -240,30 +475,62 @@ export struct ComputerLiveView {
   private async handleStopUsing(): Promise<void> {
     if (this.controlBusy) return;
     this.controlBusy = true;
+    this.typeDraft = '';
+    this.tapGuardOpen = false;
+    const onFailed = this.windowStream?.beginRelease();
     try {
       await this.store.computerStop(this.hostId, this.rawSessionId());
-      await this.loadState();
+      await this.refreshComputerState();
     } catch (err) {
+      onFailed?.();
       this.store.showToast(err instanceof Error ? err.message : String(err));
     } finally {
       this.controlBusy = false;
     }
   }
 
-  private async handleSendType(): Promise<void> {
+  private handleSendType(): void {
     const text = this.typeDraft;
-    if (text.length === 0 || this.controlBusy) return;
-    this.typeDraft = '';
-    try {
-      await this.store.requestHost(this.hostId, 'computer.type', buildComputerTypeParams(this.rawSessionId(), text));
-      setTimeout((): void => { void this.refreshLiveFrame(); }, 250);
-    } catch (err) {
-      if (err instanceof HostCallError && err.code === 'unknown_method') {
-        this.store.showToast(formatLiveCopy(this.copy().liveControlNeedsNewer, 'host', this.hostName()));
-      } else {
-        this.store.showToast(err instanceof Error ? err.message : String(err));
-      }
+    if (text.length === 0 || this.controlBusy || !this.windowState.canType) return;
+    if (utf8Encode(text).length > COMPUTER_LIVE_MAX_TEXT_BYTES) return;
+    if (this.windowStream?.type(text) === true) {
+      this.typeDraft = '';
     }
+  }
+
+  private handleRefresh(): void {
+    if (this.windowState.failed) {
+      this.windowStream?.start();
+    } else {
+      this.windowStream?.refresh();
+    }
+  }
+
+  private handleFrameTap(x: number, y: number): void {
+    const frame = this.windowState.frame;
+    if (frame === undefined || this.windowState.image === undefined) return;
+    if (this.heldByYou()) {
+      if (this.controlBusy || !this.windowState.canClick) return;
+      const pt = mapWindowTapToNormalized(x, y, this.frameWidthVp, this.frameHeightVp);
+      if (pt !== null) {
+        this.windowStream?.click(frame.seq, pt.u, pt.v);
+      }
+      return;
+    }
+    if (this.agentOperating() && this.windowState.canTakeOver) {
+      this.tapGuardOpen = true;
+    }
+  }
+
+  private operatorSubtitleText(): string {
+    if (this.pausedWithoutControl()) {
+      return formatLiveCopy(this.ui().pausedWaitingSubtitle, 'agent', this.agentName());
+    }
+    if (this.heldByYou()) return this.ui().tapHandBackWhenDone;
+    if (this.windowState.pending) return this.ui().waitingForControl;
+    if (this.windowState.image === undefined) return this.ui().takeoverRequiresImage;
+    if (!this.windowState.canTakeOver && this.windowState.reason !== undefined) return this.ui().viewingOnly;
+    return this.copy().tapToTakeOverComputerDetail;
   }
 
   private async toggleHostComputerUse(enabled: boolean): Promise<void> {
@@ -277,6 +544,118 @@ export struct ComputerLiveView {
     } finally {
       this.toggleBusy = false;
     }
+  }
+
+  @Builder
+  private WindowNoticeCard() {
+    Scroll() {
+      Column({ space: 12 }) {
+        if (this.windowState.pendingNodeName.length > 0) {
+          YuyuIcon({ icon: 'relay', iconSize: 28, tint: this.palette.control });
+          Text(formatLiveCopy(this.ui().approveNodeTitle, 'name', this.windowState.pendingNodeName))
+            .fontSize(16).fontWeight(600).fontColor(this.palette.ink).textAlign(TextAlign.Center);
+          Text(this.ui().approveNodePrivacy)
+            .fontSize(13).lineHeight(19).fontColor(this.palette.ink2).textAlign(TextAlign.Center);
+          Text(this.ui().approveNodeHint)
+            .fontSize(12).lineHeight(17).fontColor(this.palette.ink3).textAlign(TextAlign.Center);
+          Row({ space: 10 }) {
+            Button(this.ui().cancel)
+              .layoutWeight(1).height(38).fontSize(13.5).fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink).backgroundColor(this.palette.subtle).borderRadius(999)
+              .onClick((): void => { this.windowStream?.resolveNode(false); });
+            Button(this.ui().useNode)
+              .layoutWeight(1).height(38).fontSize(13.5).fontWeight(600)
+              .fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(999)
+              .onClick((): void => { this.windowStream?.resolveNode(true); });
+          }.width('100%').padding({ top: 4 });
+        } else if (this.windowState.olderHost) {
+          // Older host fallback: preserve the classic status card without an endless spinner.
+          YuyuIcon({ icon: 'computer', iconSize: 30, tint: this.agentOperating() ? this.palette.fox : this.palette.control });
+          Text(formatLiveCopy(formatLiveCopy(this.copy().computerWorkingInApp, 'agent', this.agentName()), 'app', this.activeAppName()))
+            .fontSize(15).fontWeight(600).fontColor(this.palette.ink).textAlign(TextAlign.Center);
+          Text(formatLiveCopy(this.copy().computerWindowRunsLive, 'host', this.hostName()))
+            .fontSize(12.5).fontColor(this.palette.ink3).textAlign(TextAlign.Center);
+          Text(computerLiveReasonText('update_host', undefined, false, false, this.language))
+            .fontSize(13).lineHeight(19).fontColor(this.palette.ink2).textAlign(TextAlign.Center);
+          Text('update_host')
+            .fontSize(11.5).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink3);
+        } else if (this.windowState.failed) {
+          YuyuIcon({ icon: 'computer', iconSize: 26, tint: this.palette.ink3 });
+          Text(this.windowState.reason === 'host_offline'
+            ? this.ui().disconnectedFromComputer
+            : this.ui().windowUnavailable)
+            .fontSize(16).fontWeight(600).fontColor(this.palette.ink).textAlign(TextAlign.Center);
+          if (this.isOfficialOnlyBlocked()) {
+            Text(this.ui().officialOnlyHint)
+              .fontSize(13).lineHeight(19).fontColor(this.palette.ink2).textAlign(TextAlign.Center);
+          }
+          Text(computerLiveReasonText(
+            this.windowState.reason,
+            this.windowState.stage,
+            this.windowState.connected,
+            this.windowState.hasControl,
+            this.language,
+          ))
+            .fontSize(13.5).lineHeight(20).fontColor(this.palette.ink2).textAlign(TextAlign.Center);
+          if (this.windowState.reason !== undefined) {
+            Text(this.isOfficialOnlyBlocked()
+              ? `relay_restricted · ${this.windowState.reason}`
+              : this.windowState.reason)
+              .fontSize(11.5).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink3);
+          }
+          if (this.windowState.failure !== undefined) {
+            Row({ space: 4 }) {
+              Text(this.ui().streamDiagnostics)
+                .fontSize(12.5).fontWeight(FontWeight.Medium).fontColor(this.palette.control);
+              YuyuIcon({
+                icon: this.showDiagnostics ? 'chevron-up' : 'chevron-down',
+                iconSize: 13,
+                tint: this.palette.control,
+              });
+            }
+            .padding({ top: 4, bottom: 2 })
+            .onClick((): void => { this.showDiagnostics = !this.showDiagnostics; });
+            if (this.showDiagnostics) {
+              Column({ space: 4 }) {
+                ForEach(computerLiveDiagnosticsLines(this.windowState.failure!, this.language), (line: string) => {
+                  Text(line).fontSize(12).lineHeight(17).fontColor(this.palette.ink3).width('100%');
+                }, (line: string): string => line);
+              }
+              .width('100%').padding(10).borderRadius(10).backgroundColor(this.palette.subtle);
+            }
+          }
+          if (this.windowState.retryable && !this.controlBusy && this.store.hostOnline(this.hostId)) {
+            Button(this.ui().retry)
+              .height(34).padding({ left: 18, right: 18 }).fontSize(13).fontWeight(600)
+              .fontColor(this.palette.ink).backgroundColor(this.palette.subtle).borderRadius(999)
+              .onClick((): void => { this.handleRefresh(); });
+          }
+        } else {
+          if (this.windowState.reason === undefined) {
+            TurnDots({ phase: 'chase', color: this.palette.fox, dotGridSize: 20 });
+          } else {
+            YuyuIcon({ icon: 'computer', iconSize: 26, tint: this.palette.ink3 });
+          }
+          Text(computerLiveReasonText(
+            this.windowState.reason,
+            this.windowState.stage,
+            this.windowState.connected,
+            this.windowState.hasControl,
+            this.language,
+          ))
+            .fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.palette.ink).textAlign(TextAlign.Center);
+        }
+      }
+      .width('100%')
+      .padding(20)
+      .alignItems(HorizontalAlign.Center);
+    }
+    .width('92%')
+    .constraintSize({ minHeight: 168, maxHeight: 360 })
+    .borderRadius(16)
+    .backgroundColor(this.palette.card)
+    .border({ width: 0.5, color: this.palette.line })
+    .shadow({ radius: 10, color: '#14000000', offsetY: 3 });
   }
 
   build() {
@@ -300,12 +679,21 @@ export struct ComputerLiveView {
             }
           }.alignItems(HorizontalAlign.Start).layoutWeight(1);
 
-          if (this.isLive()) {
+          if (this.isLive() && this.windowState.image !== undefined) {
+            if (computerLiveRouteLabel(this.windowState.route, this.language).length > 0) {
+              Text(computerLiveRouteLabel(this.windowState.route, this.language))
+                .fontSize(11).fontColor(this.palette.ink3).maxLines(1);
+            }
             LiveStatusPill({
               label: this.copy().livePill,
               agentActive: this.agentOperating(),
               palette: this.palette,
             });
+            Row() { YuyuIcon({ icon: 'refresh', iconSize: 15, tint: this.palette.control }); }
+              .width(30).height(30).borderRadius(15).backgroundColor(this.palette.subtle)
+              .justifyContent(FlexAlign.Center)
+              .enabled(!this.windowState.pending && !this.controlBusy)
+              .onClick((): void => { this.handleRefresh(); });
           }
         }
         .width('100%')
@@ -325,62 +713,79 @@ export struct ComputerLiveView {
           SurfaceDiagonalTray({ palette: this.palette, isDark: this.isDark });
 
           Column({ space: 10 }) {
-            // Active status capsule
-            Row({ space: 8 }) {
-              if (this.agentOperating()) {
-                TurnDots({ phase: 'chase', color: this.palette.fox, dotGridSize: 12 });
-              } else {
-                YuyuIcon({ icon: 'hand', iconSize: 13, tint: this.palette.control });
-              }
-              Text(this.agentOperating()
-                ? (this.computer?.action === 'reading' ? this.copy().computerReadingWindow : this.copy().computerUsingApp)
-                : formatLiveCopy(formatLiveCopy(this.copy().computerYouControl, 'app', this.activeAppName()), 'host', this.hostName()))
-                .fontSize(12).fontWeight(FontWeight.Medium).fontColor(this.palette.ink)
-                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
-            }
-            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-            .borderRadius(999)
-            .backgroundColor(this.palette.card)
-            .border({ width: 0.5, color: this.agentOperating() ? this.palette.attRing : this.palette.line });
-
-            // Window preview frame with outer fox-orange halo
-            Stack({ alignContent: Alignment.TopEnd }) {
-              if (this.frameDataUrl.length > 0) {
-                Image(this.frameDataUrl)
-                  .width('100%').height('100%').objectFit(ImageFit.Contain);
-              } else {
-                Column({ space: 10 }) {
-                  YuyuIcon({ icon: 'computer', iconSize: 32, tint: this.agentOperating() ? this.palette.fox : this.palette.control });
-                  Text(formatLiveCopy(formatLiveCopy(this.copy().computerWorkingInApp, 'agent', this.agentName()), 'app', this.activeAppName()))
-                    .fontSize(15).fontWeight(600).fontColor(this.palette.ink).textAlign(TextAlign.Center);
-                  Text(formatLiveCopy(this.copy().computerWindowRunsLive, 'host', this.hostName()))
-                    .fontSize(12.5).fontColor(this.palette.ink3).textAlign(TextAlign.Center);
+            if (this.framePixels !== undefined && this.windowState.frame !== undefined) {
+              // Active status capsule (only shown with a live picture; never spins when unavailable)
+              Row({ space: 8 }) {
+                if (this.agentOperating()) {
+                  TurnDots({ phase: 'chase', color: this.palette.fox, dotGridSize: 12 });
+                } else {
+                  YuyuIcon({ icon: 'hand', iconSize: 13, tint: this.palette.control });
                 }
-                .width('100%').height('100%').padding(24).justifyContent(FlexAlign.Center);
+                Text(this.agentOperating()
+                  ? (this.computer?.action === 'reading' || this.computer?.action === 'read'
+                    ? this.copy().computerReadingWindow
+                    : this.copy().computerUsingApp)
+                  : (this.heldByYou()
+                    ? formatLiveCopy(formatLiveCopy(this.copy().computerYouControl, 'app', this.activeAppName()), 'host', this.hostName())
+                    : this.ui().pausedForYou))
+                  .fontSize(12).fontWeight(FontWeight.Medium).fontColor(this.palette.ink)
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
               }
+              .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+              .borderRadius(999)
+              .backgroundColor(this.palette.card)
+              .border({ width: 0.5, color: this.agentOperating() ? this.palette.attRing : this.palette.line });
 
-              if (this.agentOperating()) {
-                Column() {
-                  AgentPointerBadge({ agentName: this.agentName(), palette: this.palette });
-                }.margin({ top: 10, right: 10 });
+              // Fitted window frame with exact aspect ratio so tap coordinates map 1:1 to [0, 1) x [0, 1).
+              Stack({ alignContent: Alignment.TopEnd }) {
+                Image(this.framePixels!)
+                  .width('100%')
+                  .height('100%')
+                  .objectFit(ImageFit.Fill)
+                  .onComplete((): void => {
+                    if (this.windowState.frame !== undefined) {
+                      this.notifyFrameDisplayed(this.windowState.frame.seq, this.windowState.requestId);
+                    }
+                  })
+                  .onAreaChange((_old: Area, next: Area): void => {
+                    const nw = Number(next.width);
+                    const nh = Number(next.height);
+                    if (nw > 0 && nh > 0) {
+                      this.frameWidthVp = nw;
+                      this.frameHeightVp = nh;
+                    }
+                  })
+                  .onClick((event: ClickEvent): void => {
+                    this.handleFrameTap(event.x, event.y);
+                  });
+
+                if (this.agentOperating()) {
+                  Column() {
+                    AgentPointerBadge({ agentName: this.agentName(), palette: this.palette });
+                  }.margin({ top: 10, right: 10 }).hitTestBehavior(HitTestMode.None);
+                }
               }
+              .aspectRatio(this.windowState.frame!.width / Math.max(1, this.windowState.frame!.height))
+              .constraintSize({ maxWidth: '94%', maxHeight: 360 })
+              .borderRadius(this.heldByYou() ? 6 : 12)
+              .clip(true)
+              .backgroundColor(this.palette.card)
+              .border({
+                width: this.agentOperating() ? 2.5 : 1,
+                color: this.agentOperating() ? this.palette.fox : this.palette.lineStrong,
+              })
+              .shadow(this.agentOperating()
+                ? { radius: 22, color: '#59F2581B', offsetY: 0 }
+                : { radius: 14, color: '#1F000000', offsetY: 4 });
+
+              if (this.windowState.reason !== undefined) {
+                Text(`${computerLiveReasonText(this.windowState.reason, undefined, true, this.windowState.hasControl, this.language)} (${this.windowState.reason})`)
+                  .fontSize(12).fontColor(this.palette.ink2).textAlign(TextAlign.Center)
+                  .padding({ left: 18, right: 18 });
+              }
+            } else {
+              this.WindowNoticeCard();
             }
-            .width('92%')
-            .aspectRatio(16 / 10)
-            .constraintSize({ maxHeight: 360 })
-            .borderRadius(16)
-            .clip(true)
-            .backgroundColor(this.palette.card)
-            .border({
-              width: this.agentOperating() ? 2.5 : 1,
-              color: this.agentOperating() ? this.palette.fox : this.palette.lineStrong,
-            })
-            .shadow(this.agentOperating()
-              ? { radius: 22, color: '#59F2581B', offsetY: 0 }
-              : { radius: 14, color: '#1F000000', offsetY: 4 })
-            .onClick((): void => {
-              if (this.agentOperating()) this.tapGuardOpen = true;
-            });
 
             Text(formatLiveCopy(this.copy().computerPrivacyNote, 'agent', this.agentName()))
               .fontSize(11.5).fontColor(this.palette.ink3).textAlign(TextAlign.Center)
@@ -390,10 +795,10 @@ export struct ComputerLiveView {
           .height('100%')
           .justifyContent(FlexAlign.Center)
           .alignItems(HorizontalAlign.Center)
-          .padding({ bottom: 88 });
+          .padding({ bottom: this.heldByYou() ? 132 : 88 });
 
           // Tap-guard popover when touching live window while agent operates
-          if (this.tapGuardOpen && this.agentOperating()) {
+          if (this.tapGuardOpen && this.agentOperating() && this.windowState.canTakeOver) {
             Column() {
               SurfaceTapGuardBubble({
                 title: formatLiveCopy(
@@ -403,10 +808,10 @@ export struct ComputerLiveView {
                 ),
                 detail: this.copy().tapToTakeOverComputerDetail,
                 takeOverLabel: this.copy().takeOver,
-                busy: this.controlBusy,
+                busy: this.controlBusy || this.windowState.pending,
                 palette: this.palette,
                 isDark: this.isDark,
-                onTakeOver: (): void => { void this.handleTakeOver(); },
+                onTakeOver: (): void => { this.handleTakeOver(); },
                 onDismiss: (): void => { this.tapGuardOpen = false; },
               });
             }
@@ -415,22 +820,29 @@ export struct ComputerLiveView {
             .onClick((): void => { this.tapGuardOpen = false; });
           }
 
-          // Bottom operator bar + remote typing input when user controls
+          // Bottom operator bar + remote typing input when user controls a live window frame
           Column({ space: 8 }) {
-            if (this.userControls()) {
+            if (this.heldByYou() && this.windowState.image !== undefined) {
+              if (this.draftBytes() > COMPUTER_LIVE_MAX_TEXT_BYTES) {
+                Text(this.ui().textLimitError)
+                  .fontSize(12).fontColor(this.palette.dangerStrong)
+                  .padding({ left: 16, right: 16 });
+              }
               Row({ space: 8 }) {
                 TextInput({
                   text: this.typeDraft,
-                  placeholder: formatLiveCopy(this.copy().typeIntoWindow, 'app', this.activeAppName()),
+                  placeholder: this.ui().typeInWindowPlaceholder,
                 })
                   .fontSize(13.5).fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
                   .borderRadius(12).padding({ left: 12, right: 12, top: 8, bottom: 8 }).layoutWeight(1)
                   .onChange((v: string): void => { this.typeDraft = v; })
-                  .onSubmit((): void => { void this.handleSendType(); });
-                Button('↵')
-                  .height(36).fontSize(15).fontWeight(600)
+                  .onSubmit((): void => { this.handleSendType(); });
+                Button(this.ui().send)
+                  .height(36).fontSize(13).fontWeight(600)
                   .fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(12)
-                  .onClick((): void => { void this.handleSendType(); });
+                  .enabled(this.windowState.canType && !this.controlBusy &&
+                    this.typeDraft.length > 0 && this.draftBytes() <= COMPUTER_LIVE_MAX_TEXT_BYTES)
+                  .onClick((): void => { this.handleSendType(); });
               }
               .width('94%')
               .padding(8)
@@ -443,26 +855,30 @@ export struct ComputerLiveView {
               .border({ width: 0.5, color: this.palette.line });
             }
 
-            SurfaceOperatorCard({
-              mode: this.agentOperating() ? 'agent' : 'you',
-              title: this.agentOperating()
-                ? formatLiveCopy(formatLiveCopy(this.copy().computerWorkingInApp, 'agent', this.agentName()), 'app', this.activeAppName())
-                : formatLiveCopy(formatLiveCopy(this.copy().computerYouControl, 'app', this.activeAppName()), 'host', this.hostName()),
-              subtitle: this.agentOperating()
-                ? this.copy().tapToTakeOverComputerDetail
-                : formatLiveCopy(this.copy().computerActionsPaused, 'agent', this.agentName()),
-              stopLabel: this.copy().stopUsing,
-              takeOverLabel: this.copy().takeOver,
-              handBackLabel: this.copy().handBack,
-              showStop: this.agentOperating(),
-              showTakeOver: this.agentOperating(),
-              busy: this.controlBusy,
-              palette: this.palette,
-              isDark: this.isDark,
-              onStop: (): void => { void this.handleStopUsing(); },
-              onTakeOver: (): void => { void this.handleTakeOver(); },
-              onHandBack: (): void => { void this.handleHandBack(); },
-            });
+            if (this.windowState.reason !== 'host_offline' || this.paused()) {
+              SurfaceOperatorCard({
+                mode: this.paused() ? 'you' : 'agent',
+                title: this.heldByYou()
+                  ? formatLiveCopy(formatLiveCopy(this.copy().computerYouControl, 'app', this.activeAppName()), 'host', this.hostName())
+                  : (this.pausedWithoutControl()
+                    ? this.ui().pausedForYou
+                    : formatLiveCopy(formatLiveCopy(this.copy().computerWorkingInApp, 'agent', this.agentName()), 'app', this.activeAppName())),
+                subtitle: this.operatorSubtitleText(),
+                stopLabel: this.copy().stopUsing,
+                takeOverLabel: this.copy().takeOver,
+                handBackLabel: this.copy().handBack,
+                showStop: !this.paused(),
+                showTakeOver: !this.paused() && !this.windowState.olderHost,
+                takeOverEnabled: this.windowState.canTakeOver && this.windowState.image !== undefined && !this.controlBusy,
+                showTakeOverWhilePaused: this.pausedWithoutControl() && !this.windowState.olderHost,
+                busy: this.controlBusy || this.windowState.pending,
+                palette: this.palette,
+                isDark: this.isDark,
+                onStop: (): void => { void this.handleStopUsing(); },
+                onTakeOver: (): void => { this.handleTakeOver(); },
+                onHandBack: (): void => { void this.handleHandBack(); },
+              });
+            }
           }
           .width('100%')
           .alignItems(HorizontalAlign.Center)

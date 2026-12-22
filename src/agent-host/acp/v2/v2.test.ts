@@ -683,6 +683,115 @@ describe('ACP v2 connection end-to-end', () => {
     },
   )
 
+  it.each([
+    ['plugin abstains', 'allow'],
+    ['plugin veto', 'deny'],
+    ['mode changed during preflight', 'ask'],
+    ['delegation lost during preflight', 'ask'],
+    ['owner-direct lost during preflight', 'ask'],
+    ['disconnect during preflight', 'cancelled'],
+  ] as const)(
+    'rechecks ACP v2 Full access target, mode, and authorization after plugin preflight (%s)',
+    async (kind, expected) => {
+      let ask!: () => Promise<unknown>
+      const app = v2Agent({ name: 'agy-v2' })
+        .onConnect(({ client }) => {
+          ask = () =>
+            client.request(v2Methods.client.session.requestPermission, {
+              sessionId: 'agy-s1',
+              title: 'Run tests',
+              subject: {
+                type: 'tool_call',
+                toolCall: { toolCallId: 'cmd', title: 'Run tests', kind: 'execute' },
+              },
+              options: [
+                { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+                { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+              ],
+            })
+        })
+        .onRequest(v2Methods.agent.initialize, () => ({
+          protocolVersion: 2,
+          info: { name: 'agy-v2', version: '1.6.1' },
+          capabilities: { session: {} },
+        }))
+        .onRequest(v2Methods.agent.session.new, () => ({
+          sessionId: 'agy-s1',
+          configOptions: [
+            {
+              configId: 'mode',
+              name: 'Mode',
+              category: 'mode' as const,
+              type: 'select' as const,
+              currentValue: 'full-access',
+              options: [
+                { value: 'default', name: 'Default' },
+                { value: 'full-access', name: 'Full access' },
+              ],
+            },
+          ],
+        }))
+        .onRequest(v2Methods.agent.session.setConfigOption, (ctx) => {
+          const { value } = ctx.params as { value: string }
+          return {
+            configOptions: [
+              {
+                configId: 'mode',
+                name: 'Mode',
+                category: 'mode' as const,
+                type: 'select' as const,
+                currentValue: value,
+                options: [
+                  { value: 'default', name: 'Default' },
+                  { value: 'full-access', name: 'Full access' },
+                ],
+              },
+            ],
+          }
+        })
+      const { hooks } = makeHooks({ agentId: 'antigravity' })
+      const conn = AcpV2Connection.connect(inProcessTransport(app), hooks)
+      try {
+        await conn.initialize('1.0.0')
+        const { sessionId } = await conn.newSession('/repo', { fullAccess: true })
+        const state = makeTarget({ onPermission: async () => ({ optionId: 'deny' }) })
+        let direct = kind === 'owner-direct lost during preflight'
+        let delegated = !direct
+        const preflight = vi.fn(async () => {
+          if (kind === 'mode changed during preflight') {
+            await conn.setConfigOption(sessionId, 'mode', 'default')
+          }
+          if (kind === 'delegation lost during preflight') delegated = false
+          if (kind === 'owner-direct lost during preflight') direct = false
+          if (kind === 'disconnect during preflight') conn.unregister(sessionId)
+          return kind === 'plugin veto' ? ({ optionId: 'deny' } as const) : null
+        })
+        conn.register(sessionId, {
+          ...state.target,
+          isOwnerDirect: () => direct,
+          isOwnerDelegatedFullAccess: () => delegated,
+          hasPermissionPlugins: () => true,
+          checkPermissionPlugin: preflight,
+        })
+        const answer = await ask()
+        expect(preflight).toHaveBeenCalledOnce()
+        if (expected === 'cancelled') {
+          expect(answer).toEqual({ outcome: { outcome: 'cancelled' } })
+          expect(state.permissions).toHaveLength(0)
+        } else if (expected === 'ask') {
+          expect(answer).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+          expect(state.permissions).toHaveLength(1)
+          expect(state.permissions[0]?.pluginChecked).toBe(true)
+        } else {
+          expect(answer).toEqual({ outcome: { outcome: 'selected', optionId: expected } })
+          expect(state.permissions).toHaveLength(0)
+        }
+      } finally {
+        conn.close()
+      }
+    },
+  )
+
   it.each(['user', 'bot_work'] as const)(
     'checks the target before skipping Full access command confirmation for %s',
     async (origin) => {

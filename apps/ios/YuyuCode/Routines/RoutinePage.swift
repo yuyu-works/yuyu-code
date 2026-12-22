@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// A routine's page, edited in place with no Save: Home's card for a run waiting for the user,
 /// then the head with its switch, next run and Run now; its prompt, where it runs, its schedule
@@ -23,6 +23,7 @@ struct RoutinePage: View {
   @State private var deleting: (host: HostModel, routine: Routine)?
   @State private var openSession: RoutineRunRef?
   @State private var editingSchedule = false
+  @State private var confirmingAccess: Routine?
 
   private var routine: Routine? { store.routine(host.id, routineId) }
   private var readOnly: Bool { !host.state.isConnected }
@@ -90,16 +91,26 @@ struct RoutinePage: View {
           RoutineScopeRows(
             scope: routine.scope, projectName: routine.projectPath.map(host.projectName),
             timeLimitMinutes: routine.timeLimitMinutes,
-            set: { save(.scope($0)) }, setTimeLimit: { save(.timeLimitMinutes($0)) }
+            botFullAccess: routine.supportsBotFullAccess(features: host.features) ? routine.hasBotFullAccess : nil,
+            set: { scope, full in
+              if full == true { confirmingAccess = routine } else { save(.scope(scope, botFullAccess: full)) }
+            },
+            setTimeLimit: { save(.timeLimitMinutes($0)) }
           )
           .disabled(readOnly)
         } header: {
           Text("Permissions")
         } footer: {
           FormFootnoteMark {
-            Text(
-              "What its runs may do without asking. A run stops at the time limit, not counting the time it waits for you."
-            )
+            if routine.supportsBotFullAccess(features: host.features) {
+              Text(
+                "Each project session uses the lower of this Routine’s permissions and the Bot’s grant for that target. The Bot’s own workspace is limited to editing and running commands."
+              )
+            } else {
+              Text(
+                "What its runs may do without asking. A run stops at the time limit, not counting the time it waits for you."
+              )
+            }
           }
         }
         runsSection(routine)
@@ -125,6 +136,24 @@ struct RoutinePage: View {
     .onChange(of: routine?.prompt) { if !promptFocused, let saved = routine?.prompt { prompt = saved } }
     .onChange(of: promptFocused) { if !promptFocused { savePrompt() } }
     .deleteRoutineAlert($deleting, store: store) { close() }
+    .alert(
+      "Grant Full access?",
+      isPresented: Binding(get: { confirmingAccess != nil }, set: { if !$0 { confirmingAccess = nil } }),
+      presenting: confirmingAccess
+    ) { target in
+      Button("Allow Full access", role: .destructive) {
+        Task {
+          guard await AppLock.mayChooseFullAccess(), !readOnly, let current = routine,
+            current.botId == target.botId, current.updatedAt == target.updatedAt,
+            current.supportsBotFullAccess(features: host.features)
+          else { return }
+          save(.scope(PermissionScope(level: .commands, web: current.scope.web), botFullAccess: true))
+        }
+      }
+      Button("Cancel", role: .cancel) {}
+    } message: { _ in
+      Text(RoutineScopeRows.fullWarning)
+    }
     .alert(
       "Something went wrong",
       isPresented: Binding(get: { store.actionError != nil }, set: { _ in store.actionError = nil })

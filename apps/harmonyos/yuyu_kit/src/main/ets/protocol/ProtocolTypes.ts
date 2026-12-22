@@ -15,6 +15,7 @@ export const STANDBY_FEATURE = 'standby';
 export const PUSH_FEATURE = 'push';
 export const LOAD_FEATURE = 'load';
 export const ACCOUNT_ATTACH_FEATURE = 'account-attach';
+export const QUEUE_REORDER_FEATURE = 'queue-reorder';
 // Upload support is announced by the host's welcome.
 export const BYTES_FEATURE = 'bytes';
 export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;

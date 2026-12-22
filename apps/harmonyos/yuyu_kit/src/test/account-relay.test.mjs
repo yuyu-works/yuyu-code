@@ -16,6 +16,7 @@ import {
   AccountSession,
   buildPreferMessage,
   CancelController,
+  clearRegionListPoolPreference,
   collectAccountHosts,
   collectOwnRelayHosts,
   currentCryptoPrimitives,
@@ -31,7 +32,9 @@ import {
   HostClosedError,
   isOwnRelay,
   isOwnRelayDiscoveredHost,
+  isPoolFallback,
   isRelayDrainMessage,
+  isSponsorRegion,
   localizedRegionName,
   mapOwnRelayHostsToComputers,
   MAX_FORWARDED_SIGNED_LISTS,
@@ -45,6 +48,7 @@ import {
   parseRelayOwnMessage,
   parseRelayPreference,
   parseRelayRegionsMessage,
+  parseRelaySponsorsMessage,
   parseSignedRegionList,
   rankedEndpoints,
   rankRegions,
@@ -53,6 +57,10 @@ import {
   RelayDialCancelledError,
   relayPreferenceRaw,
   serializeRegionCache,
+  SPONSOR_HANDICAP_MS,
+  SPONSOR_LIST_CONTEXT,
+  SPONSOR_START_DELAY_MS,
+  SPONSORS_CHANNEL_FEATURE,
   utf8Encode,
   verifySignedRegionList,
 } from '../main/ets/index.ts';
@@ -2190,4 +2198,322 @@ test('a pending desktop token exchange cannot outlive a sign-out', async () => {
   gate.resolve({ status: 200, body: JSON.stringify({ token: 'kr1.stale', expiresAt: f.now + 50000 }) });
   assert.equal(await pending, null);
   assert.equal(await f.session.rdRelayToken(), null);
+});
+
+// --- Sponsor catalogs, Pro premium pools, and signature verification ---
+
+const nodeVectors = JSON.parse(readFileSync(
+  new URL('../../../../../src/shared/remote/node-vectors.json', import.meta.url), 'utf8'));
+
+test('shared node-vectors verify official and sponsor catalogs with strict signing-context isolation', async () => {
+  const keys = { [nodeVectors.key.id]: nodeVectors.key.publicKey };
+  for (const entry of nodeVectors.lists.cases) {
+    const signed = parseSignedRegionList(entry.signed);
+    assert.ok(signed !== null, entry.name);
+    const list = await verifySignedRegionList(signed, nodeVectors.lists.main, keys, entry.list);
+    if (entry.expect === 'refused') {
+      assert.equal(list, null, entry.name);
+      continue;
+    }
+    assert.ok(list !== null, entry.name);
+    if (entry.expect === 'stale') {
+      assert.ok(list.serial < entry.newestSerial, entry.name);
+      continue;
+    }
+    assert.ok(list.serial >= entry.newestSerial, entry.name);
+    assert.deepEqual(list.regions.map((r) => r.id), entry.regions ?? [], entry.name);
+    for (const region of list.regions) {
+      assert.equal(region.operator, entry.list === 'sponsors' ? 'sponsor' : undefined, entry.name);
+      assert.equal(isSponsorRegion(region), entry.list === 'sponsors', entry.name);
+      assert.equal(region.proPool, undefined, entry.name);
+    }
+  }
+  assert.equal(SPONSORS_CHANNEL_FEATURE, 'relay-sponsors');
+  assert.equal(SPONSOR_HANDICAP_MS, 30);
+  assert.equal(SPONSOR_START_DELAY_MS, 120);
+});
+
+test('signed sponsor pool parsing enforces Ed25519 verification before reading pool/pro and handles Pro, non-Pro, and legacy catalogs', async () => {
+  const crypto = currentCryptoPrimitives();
+  const pair = await crypto.generateEd25519KeyPair();
+  const keys = { test: encodeBase64Url(pair.publicKey) };
+  const pin = encodeBase64Url(new Uint8Array(32).fill(7));
+  const encode = (body) => encodeBase64Url(utf8Encode(JSON.stringify(body)));
+  const sign = async (body, context = SPONSOR_LIST_CONTEXT) => {
+    const payload = encode(body);
+    const signature = encodeBase64Url(await crypto.ed25519Sign(pair.seed, utf8Encode(context + payload)));
+    return { key: 'test', payload, signature };
+  };
+
+  const makePayload = (entries) => ({
+    v: 1,
+    serial: 7,
+    issuedAt: 1763300000000,
+    regions: entries.map((e, i) => ({
+      id: e.id,
+      name: e.id,
+      url: `https://203.0.113.${i + 1}:7443`,
+      pin,
+      state: 'active',
+      group: e.group ?? 'community',
+      operator: 'sponsor',
+      ...(e.pool !== undefined ? { pool: e.pool } : {}),
+      ...(e.pro !== undefined ? { pro: e.pro } : {}),
+    })),
+    stun: ['ignored.invalid:17001'],
+  });
+
+  // Pro signed sponsor view: premium -> 'premium', sponsor/unknown/omitted -> 'sponsor', group coerced to community.
+  const proSigned = await sign(makePayload([
+    { id: 's-prem', pool: 'premium', pro: true, group: 'official' },
+    { id: 's-ord', pool: 'sponsor', pro: true },
+    { id: 's-fut', pool: 'future', pro: true },
+    { id: 's-omit', pro: true },
+  ]));
+  const proList = await verifySignedRegionList(proSigned, MAIN, keys, 'sponsors');
+  assert.ok(proList !== null);
+  assert.equal(proList.stun, undefined);
+  assert.deepEqual(
+    proList.regions.map((r) => [r.id, r.operator, r.group, r.proPool, isPoolFallback(r.proPool)]),
+    [
+      ['s-prem', 'sponsor', 'community', 'premium', false],
+      ['s-ord', 'sponsor', 'community', 'sponsor', true],
+      ['s-fut', 'sponsor', 'community', 'sponsor', true],
+      ['s-omit', 'sponsor', 'community', 'sponsor', true],
+    ],
+  );
+
+  // clearRegionListPoolPreference drops proPool without dropping verified sponsor nodes.
+  const cleared = clearRegionListPoolPreference(proList);
+  assert.notEqual(cleared, proList);
+  assert.equal(cleared.regions.length, 4);
+  assert.ok(cleared.regions.every((r) => r.proPool === undefined && r.operator === 'sponsor'));
+  assert.equal(clearRegionListPoolPreference(cleared), cleared);
+
+  // Non-Pro and legacy catalogs: proPool stays undefined (including non-boolean pro: 'true').
+  const nonProSigned = await sign(makePayload([
+    { id: 's-false', pool: 'premium', pro: false },
+    { id: 's-str', pool: 'premium', pro: 'true' },
+    { id: 's-legacy-pool', pool: 'premium' },
+    { id: 's-legacy' },
+  ]));
+  const nonProList = await verifySignedRegionList(nonProSigned, MAIN, keys, 'sponsors');
+  assert.ok(nonProList !== null);
+  assert.ok(nonProList.regions.every((r) => r.proPool === undefined && r.operator === 'sponsor'));
+
+  // Official list rejects sponsor entries and never sets proPool even if pool/pro appear.
+  const officialWithPool = await sign({
+    v: 1,
+    serial: 8,
+    issuedAt: 1763300000000,
+    regions: [
+      { id: 'hk-1', name: 'HK', url: 'https://hk.yuyu-code-relay.anzhiyu.com', state: 'active', pool: 'premium', pro: true },
+      { id: 's-leak', name: 'Leak', url: 'https://203.0.113.50:7443', pin, state: 'active', operator: 'sponsor', pool: 'premium', pro: true },
+    ],
+  }, REGIONS_CONTEXT);
+  const verifiedOfficial = await verifySignedRegionList(officialWithPool, MAIN, keys, 'regions');
+  assert.ok(verifiedOfficial !== null);
+  assert.deepEqual(verifiedOfficial.regions.map((r) => [r.id, r.operator, r.proPool]), [['hk-1', undefined, undefined]]);
+
+  // Signature failure: tampered payload (upgrading pool to premium), flipped signature, wrong key, prototype key, or wrong context.
+  const tamperedPayload = encode(makePayload([{ id: 's-ord', pool: 'premium', pro: true }]));
+  assert.equal(await verifySignedRegionList({ ...proSigned, payload: tamperedPayload }, MAIN, keys, 'sponsors'), null);
+  const badSig = (proSigned.signature[0] === 'A' ? 'B' : 'A') + proSigned.signature.slice(1);
+  assert.equal(await verifySignedRegionList({ ...proSigned, signature: badSig }, MAIN, keys, 'sponsors'), null);
+  assert.equal(await verifySignedRegionList({ ...proSigned, key: 'constructor' }, MAIN, keys, 'sponsors'), null);
+  assert.equal(await verifySignedRegionList(proSigned, MAIN, keys, 'regions'), null);
+  assert.equal(await verifySignedRegionList(officialWithPool, MAIN, keys, 'sponsors'), null);
+
+  // Sponsor channel messages roundtrip.
+  const sponsorMsg = parseRelaySponsorsMessage({
+    type: 'relay.sponsors',
+    list: proSigned,
+    regions: [{ id: 's-prem', rtt: 12 }, { id: 's-ord', rtt: null }],
+  });
+  assert.ok(sponsorMsg !== null);
+  assert.deepEqual(sponsorMsg.regions, [{ id: 's-prem', rtt: 12 }, { id: 's-ord', rtt: null }]);
+  assert.equal(parseRelaySponsorsMessage({ type: 'relay.regions', list: proSigned, regions: [] }), null);
+  assert.equal(buildPreferMessage(['s-prem'], proSigned, true).type, 'relay.prefer-sponsor');
+});
+
+test('rankRegions, fastestRegions, and rankedEndpoints prefer premium pool for Pro and keep non-Pro behavior unchanged', () => {
+  const pin = encodeBase64Url(new Uint8Array(32).fill(9));
+  const sponsorNode = (id, ip, proPool) => ({
+    id,
+    name: id,
+    names: {},
+    origin: `https://203.0.113.${ip}:7443`,
+    pin,
+    state: 'active',
+    group: 'community',
+    operator: 'sponsor',
+    ...(proPool !== undefined ? { proPool } : {}),
+    penaltyMs: 0,
+  });
+  const officialNode = {
+    id: 'main',
+    name: 'Global',
+    names: {},
+    origin: MAIN,
+    pin: null,
+    state: 'active',
+    penaltyMs: 0,
+  };
+
+  // Pro view: premium sponsor (150ms) beats fast ordinary sponsor (1ms) in fastestRegions and rankRegions.
+  const sPrem = sponsorNode('s-prem', 1, 'premium');
+  const sOrd = sponsorNode('s-ord', 2, 'sponsor');
+  const proList = { serial: 1, regions: [sOrd, sPrem] };
+  const devRtts = { [sOrd.origin]: 1, [sPrem.origin]: 150, [MAIN]: 100 };
+  assert.deepEqual(fastestRegions(proList, (r) => devRtts[r.origin] ?? null), ['s-prem', 's-ord']);
+
+  const proRanked = rankRegions(
+    [
+      { region: sOrd, hostRtt: 1 },
+      { region: officialNode, hostRtt: 10 },
+      { region: sPrem, hostRtt: 5 },
+    ],
+    (r) => ({ [sOrd.origin]: 1, [MAIN]: 80, [sPrem.origin]: 90 }[r.origin] ?? null),
+  );
+  // Preferred pool (main 90ms vs s-prem 95ms, both 0ms handicap) ahead of fast ordinary sponsor (2ms).
+  assert.deepEqual(proRanked.map((r) => r.id), ['main', 's-prem', 's-ord']);
+
+  // Sponsor 30ms handicap: ordinary/non-Pro sponsor needs >30ms advantage to beat official,
+  // whereas premium sponsor has 0ms handicap and wins even by 5ms.
+  const freeSponsor = sponsorNode('s-free', 3, undefined);
+  assert.deepEqual(
+    rankRegions(
+      [{ region: freeSponsor, hostRtt: 10 }, { region: officialNode, hostRtt: 10 }],
+      (r) => (r.id === 's-free' ? 80 : 100),
+    ).map((r) => r.id),
+    ['main', 's-free'],
+  );
+  assert.deepEqual(
+    rankRegions(
+      [{ region: freeSponsor, hostRtt: 10 }, { region: officialNode, hostRtt: 10 }],
+      (r) => (r.id === 's-free' ? 60 : 100),
+    ).map((r) => r.id),
+    ['s-free', 'main'],
+  );
+  assert.deepEqual(
+    rankRegions(
+      [{ region: sPrem, hostRtt: 10 }, { region: officialNode, hostRtt: 10 }],
+      (r) => (r.id === 's-prem' ? 95 : 100),
+    ).map((r) => r.id),
+    ['s-prem', 'main'],
+  );
+
+  // Non-Pro view (no proPool): fastest RTT wins unchanged.
+  const freePrem = sponsorNode('s-prem', 1, undefined);
+  const freeOrd = sponsorNode('s-ord', 2, undefined);
+  assert.deepEqual(
+    fastestRegions({ serial: 1, regions: [freeOrd, freePrem] }, (r) => devRtts[r.origin] ?? null),
+    ['s-ord', 's-prem'],
+  );
+
+  // rankedEndpoints: Pro prefers premium + main over fast ordinary sponsor; draining yields; manual pick wins;
+  // priority policy keeps ordinary sponsor inside community ahead of own.
+  const ownUrl = 'https://own.example';
+  const baseInput = {
+    hostRegions: [
+      { region: sOrd, hostRtt: 1 },
+      { region: sPrem, hostRtt: 40 },
+      { region: officialNode, hostRtt: 60 },
+    ],
+    deviceRtt: (origin) => ({ [sOrd.origin]: 1, [sPrem.origin]: 40, [MAIN]: 60 }[origin] ?? null),
+    hostUrls: [MAIN],
+    main: MAIN,
+    hasRelayToken: true,
+    relayTokensFeature: true,
+    isDrained: () => false,
+    includeOfficial: true,
+    preference: { kind: 'auto' },
+    officialOrigin: (id) => (id === 'main' ? MAIN : id === 's-ord' ? sOrd.origin : id === 's-prem' ? sPrem.origin : null),
+  };
+  assert.deepEqual(rankedEndpoints(baseInput), [sPrem.origin, MAIN, sOrd.origin]);
+  assert.deepEqual(
+    rankedEndpoints({ ...baseInput, isDrained: (o) => o === sPrem.origin }),
+    [MAIN, sOrd.origin, sPrem.origin],
+  );
+  assert.deepEqual(
+    rankedEndpoints({ ...baseInput, preference: { kind: 'official', id: 's-ord' } }),
+    [sOrd.origin, sPrem.origin, MAIN],
+  );
+  assert.deepEqual(
+    rankedEndpoints({
+      ...baseInput,
+      own: { url: ownUrl },
+      ownDeviceRtt: 1,
+      ownHostRtt: 1,
+      hostPolicy: { mode: 'priority', order: ['community', `own:${ownUrl}`] },
+    }),
+    [sPrem.origin, MAIN, sOrd.origin, ownUrl],
+  );
+});
+
+test('dialRelays priority mode orders picked before preferred pool before Pro fallback and only delays non-premium sponsors', async () => {
+  const started = [];
+  const makeTransport = () => ({
+    send: async () => {},
+    onFrame: () => {},
+    onClose: () => {},
+    close: () => {},
+  });
+
+  // Case 1: Within tier 0, picked -> preferred (official + premium) -> Pro ordinary fallback.
+  // Keep preferred nodes pending past SPONSOR_START_DELAY_MS (120ms) to prove Pro fallback sits in
+  // its own sub-tier rather than merely racing 120ms later in the same batch.
+  let preferredFinished = 0;
+  let fallbackSawPreferredFinished = -1;
+  const orderResult = await dialRelays({
+    endpoints: [
+      { origin: 'https://203.0.113.1:7443', pin: 'p1', sendsToken: true, isSponsor: true, proPool: 'sponsor', tier: 0 },
+      { origin: 'https://203.0.113.2:7443', pin: 'p2', sendsToken: true, isSponsor: true, proPool: 'premium', tier: 0 },
+      { origin: MAIN, pin: null, sendsToken: true, tier: 0 },
+      { origin: 'https://203.0.113.3:7443', pin: 'p3', sendsToken: true, isSponsor: true, proPool: 'sponsor', isPicked: true, tier: 0 },
+    ],
+    mode: 'priority',
+    timeoutMs: 2000,
+    tierStaggerMs: 500,
+    open: async (ep) => {
+      started.push(ep.origin);
+      if (ep.origin === 'https://203.0.113.1:7443') {
+        fallbackSawPreferredFinished = preferredFinished;
+        return makeTransport();
+      }
+      if (ep.origin === MAIN || ep.origin === 'https://203.0.113.2:7443') {
+        await new Promise((resolve) => setTimeout(resolve, 180));
+        preferredFinished++;
+      }
+      throw new HostClosedError('offline');
+    },
+  });
+  assert.equal(orderResult.kind, 'joined');
+  assert.equal(fallbackSawPreferredFinished, 2, 'Pro fallback waits for preferred sub-tier');
+  assert.equal(started[0], 'https://203.0.113.3:7443');
+  assert.deepEqual(new Set(started.slice(1, 3)), new Set([MAIN, 'https://203.0.113.2:7443']));
+  assert.equal(started[3], 'https://203.0.113.1:7443');
+
+  // Case 2: Premium sponsor races immediately alongside official (0ms), while non-premium sponsor starts after SPONSOR_START_DELAY_MS.
+  const startTimes = new Map();
+  const t0 = Date.now();
+  const raceResult = await dialRelays({
+    endpoints: [
+      { origin: 'https://203.0.113.10:7443', pin: 'p10', sendsToken: true, isSponsor: true, tier: 0 },
+      { origin: 'https://203.0.113.11:7443', pin: 'p11', sendsToken: true, isSponsor: true, proPool: 'premium', tier: 0 },
+      { origin: MAIN, pin: null, sendsToken: true, tier: 0 },
+    ],
+    mode: 'priority',
+    timeoutMs: 2000,
+    tierStaggerMs: 500,
+    open: async (ep) => {
+      startTimes.set(ep.origin, Date.now() - t0);
+      if (ep.origin === 'https://203.0.113.10:7443') return makeTransport();
+      throw new HostClosedError('offline');
+    },
+  });
+  assert.equal(raceResult.kind, 'joined');
+  assert.ok(startTimes.get('https://203.0.113.11:7443') < 60, 'premium sponsor starts immediately');
+  assert.ok(startTimes.get(MAIN) < 60, 'official node starts immediately');
+  assert.ok(startTimes.get('https://203.0.113.10:7443') >= 90, 'non-premium sponsor waits for start delay');
 });

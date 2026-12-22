@@ -8,12 +8,14 @@ import type {
   DecisionEntry,
   EditFromFacts,
   GitPanelStatus,
+  HostSignal,
   HostSummary,
   MediaItem,
   OpenRequest,
   OutlineEntry,
   QuestionAnswer,
   QueuedMessage,
+  QueueMoveOutcome,
   SessionCommand,
   SessionConfig,
   SessionProviderView,
@@ -35,6 +37,7 @@ import {
   dockOpenRequests,
   editableEntryIds,
   extractMediaReferencesFromMarkdown,
+  filterSessionDockRequests,
   findInLoadedEntries,
   isBooleanOption,
   isBotWorkHostRestrictedRequest,
@@ -44,6 +47,7 @@ import {
   needsRewindConfirmation,
   rawSessionIdOf,
   resolveSessionProviderModelLabel,
+  sanitizeOutlineEntries,
   sessionContinuesAtOf,
   waitingOpenRequests,
 } from '@yuyu/kit';
@@ -64,8 +68,10 @@ import { workbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import { scaledFont } from '../theme/Typography';
 import { botV2Strings } from '../theme/BotV2Strings';
 import type { NewBotPrefill } from '../theme/BotV2Strings';
+import { connectionDroppedUnansweredText } from '../yuyu/YuyuSessionText';
 import { ArchivedBar } from '../components/ArchivedBar';
 import { BotWorkReadOnlyBar } from '../components/BotThreadCardsV2';
+import { CodexDeviceSignInSheet } from '../components/CodexDeviceSignInSheet';
 import { ComposerBar } from '../components/ComposerBar';
 import { ContextSheet } from '../components/ContextSheet';
 import { DecisionCompareSheet } from '../components/DecisionCards';
@@ -98,6 +104,7 @@ import {
 } from '../components/SessionSheets';
 import { SideChatSheet } from '../components/SideChatSheet';
 import { SubagentBar } from '../components/SubagentViews';
+import { artifactLinkNoticeText, artifactLinkSwitchedHostText } from '../yuyu/YuyuArtifactLinkText';
 import { SwarmThreadApprovalRows } from '../components/SwarmMarks';
 import { StoreThreadEntryView, ThreadEntryView } from '../components/ThreadEntryView';
 import { ThreadCarriedRefsView } from '../components/ThreadRichCards';
@@ -111,6 +118,7 @@ import { WorkLine } from '../components/WorkLine';
 import { AudioClipView, LocalFilePreviewSheet, MediaViewerSheet } from '../components/MediaViewerSheet';
 import { ArtifactViewerPage } from './ArtifactViewerPage';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { codexSignInText } from '../yuyu/YuyuCodexSignInText';
 
 const THREAD_HORIZONTAL_INSET_VP: number = 16;
 
@@ -129,7 +137,8 @@ type ActiveSheetKind =
   | 'outline'
   | 'branches'
   | 'export'
-  | 'delegate';
+  | 'delegate'
+  | 'codexSignIn';
 
 @Component
 export struct SessionDetailPage {
@@ -182,6 +191,9 @@ export struct SessionDetailPage {
   @State localPreviewPath: string = '';
   @State localPreviewLine: number = 0;
   @State viewingArtifact: ArtifactSummary | null = null;
+  @State viewingArtifactPlace: string = '';
+  @State viewingArtifactInTrash: boolean = false;
+  @State viewingArtifactOpenLatest: boolean = false;
   @State toastMessage: string = '';
   @State seenChangesKey: string = '';
   @State seenArtifactsCount: number = -1;
@@ -192,8 +204,6 @@ export struct SessionDetailPage {
   @State editFromFacts: EditFromFacts | null = null;
   @State editFromBusy: boolean = false;
   @State editFromError: string = '';
-  @State switchingToAgentId: string = '';
-  @State switchSummarize: boolean = false;
   @State mentionFiles: string[] = [];
   @State pluginMentionGroups: PluginMentionGroupResult[] = [];
   @State mentionSearching: boolean = false;
@@ -291,8 +301,6 @@ export struct SessionDetailPage {
     this.editFromFacts = null;
     this.editFromBusy = false;
     this.editFromError = '';
-    this.switchingToAgentId = '';
-    this.switchSummarize = false;
     this.mentionFiles = [];
     this.pluginMentionGroups = [];
     this.mentionSearching = false;
@@ -345,6 +353,9 @@ export struct SessionDetailPage {
       }
     }
     if (nextHost.length > 0) {
+      if (this.store.hostRichAgents(nextHost).length === 0 && this.store.isHostConnected(nextHost)) {
+        void this.store.refreshHostAgents(nextHost);
+      }
       const artPromise = this.store.refreshArtifacts?.(nextHost);
       if (artPromise !== undefined) {
         void artPromise.then((): void => {
@@ -490,6 +501,14 @@ export struct SessionDetailPage {
     return caps?.steering === true;
   }
 
+  private supportsQueueReorderNow(): boolean {
+    const hostId = this.resolvedHostId();
+    if (this.store.activeHost !== undefined && this.store.activeHost.id === hostId) {
+      return this.store.activeHost.queueReorderSupported === true;
+    }
+    return this.store.isHostQueueReorderSupported(hostId);
+  }
+
   private editableEntryIdSet(): Set<string> {
     if (!this.store.isLive(this.sessionId)) return new Set<string>();
     const caps = this.store.agentCapabilitiesFor(this.resolvedHostId(), this.resolvedAgentId());
@@ -544,21 +563,18 @@ export struct SessionDetailPage {
   }
 
   private async handleSwitchAgentSend(text: string, refs: ContentRefItem[]): Promise<boolean> {
-    const targetAgent = this.switchingToAgentId;
+    const targetAgent = this.store.activeDraft.switchAgentId;
     if (targetAgent.length === 0) return false;
-    const ok = await this.store.switchSessionAgent(
+    return await this.store.switchSessionAgent(
       this.sessionId,
       targetAgent,
       text,
       {},
-      this.switchSummarize,
+      this.store.activeDraft.switchSummarize,
       refs,
+      undefined,
+      true,
     );
-    if (ok) {
-      this.switchingToAgentId = '';
-      this.switchSummarize = false;
-    }
-    return ok;
   }
 
   private async refreshOutline(): Promise<void> {
@@ -567,7 +583,17 @@ export struct SessionDetailPage {
     if (promise === undefined) return;
     const entries = await promise;
     if (this.sessionId === targetSession) {
-      this.outlineEntries = entries;
+      const thread = this.store.activeThread;
+      const summary = this.store.activeSummary;
+      this.outlineEntries = sanitizeOutlineEntries(
+        entries,
+        thread.entries.length > 0 ? thread.entries[0] : undefined,
+        {
+          origin: thread.origin ?? summary?.origin,
+          bot: thread.bot ?? summary?.bot,
+          hasOlder: thread.older !== undefined,
+        },
+      );
     }
   }
 
@@ -1117,8 +1143,11 @@ export struct SessionDetailPage {
       this.store.activeThread.entries,
       this.store.workflowSuggestionsFor(this.sessionId),
     );
-    if (!this.isBotWorkDirectRestricted()) return reqs;
-    return reqs.filter((r: OpenRequest): boolean => !isBotWorkHostRestrictedRequest(r.kind));
+    return filterSessionDockRequests(
+      reqs,
+      this.store.dismissedExtensionChangesFor(this.sessionId),
+      this.isBotWorkDirectRestricted(),
+    );
   }
 
   private dockSignature(): string {
@@ -1182,6 +1211,22 @@ export struct SessionDetailPage {
     const aId = this.resolvedAgentId();
     if (hId.length === 0 || aId.length === 0) return false;
     return this.store.isOfficialDisabled(hId, aId);
+  }
+
+  private resolvedHostSignal(): HostSignal {
+    return this.store.hostSignal(this.store.hostById(this.resolvedHostId()));
+  }
+
+  private canUseCodexDeviceSignIn(): boolean {
+    const _rev = this.store.hostAdminRevision;
+    const _provRev = this.store.providersRevision;
+    void _rev;
+    void _provRev;
+    const hId = this.resolvedHostId();
+    const aId = this.resolvedAgentId();
+    if (hId.length === 0 || aId.length === 0) return false;
+    const status = this.store.hostRichAgent(hId, aId);
+    return this.store.offersCodexDeviceSignInFor(hId, status);
   }
 
   private sessionHasTurns(): boolean {
@@ -1444,9 +1489,29 @@ export struct SessionDetailPage {
     this.showToast(this.strings.language === 'zh-CN' ? '无法在项目中预览此路径' : 'Cannot preview this file path');
   }
 
-  private openArtifactViewer(art: ArtifactSummary): void {
+  private openArtifactViewer(
+    art: ArtifactSummary,
+    initialPlace: string = '',
+    inTrash: boolean = false,
+    openLatest: boolean = false,
+  ): void {
     this.viewingArtifact = art;
+    this.viewingArtifactPlace = initialPlace;
+    this.viewingArtifactInTrash = inTrash;
+    this.viewingArtifactOpenLatest = openLatest;
     this.openSheet('artifact');
+  }
+
+  private async openArtifactLink(rawUrl: string): Promise<void> {
+    const res = await this.store.resolveArtifactLink(rawUrl, this.resolvedHostId());
+    if (res.kind === 'open' && res.artifact !== undefined) {
+      if (res.switchedHost === true && res.hostName !== undefined && res.hostName.length > 0) {
+        this.showToast(artifactLinkSwitchedHostText(res.hostName, this.strings.language));
+      }
+      this.openArtifactViewer(res.artifact, res.placePath ?? '', res.inTrash === true, true);
+      return;
+    }
+    this.showToast(artifactLinkNoticeText(res.noticeCode, res.hostName ?? '', this.strings.language));
   }
 
   private handoffPromptToComposer(prompt: string): void {
@@ -1467,7 +1532,7 @@ export struct SessionDetailPage {
     }
     return kind === 'permission' || kind === 'elicitation' || kind === 'device_access' ||
       kind === 'surface_access' || kind === 'host_request' || kind === 'control_ask' ||
-      kind === 'project_mcp' || kind === 'project_hooks' || kind === 'mcp_change' ||
+      kind === 'project_mcp' || kind === 'project_hooks' || kind === 'extension_change' || kind === 'mcp_change' ||
       kind === 'settings_change' || kind === 'memory' || kind === 'problem_report' ||
       kind === 'market_publish' || kind === 'genui' ||
       kind === 'remote_delegation' || kind === 'file_access' ||
@@ -1649,6 +1714,7 @@ export struct SessionDetailPage {
                       void this.store.hydrateToolEntry(this.sessionId, entryId);
                     },
                     onOpenMedia: (item: MediaItem): void => this.openMediaItem(item),
+                    onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
                   });
                 } else if (this.isStoreBackedRow(row)) {
                   StoreThreadEntryView({
@@ -1678,6 +1744,7 @@ export struct SessionDetailPage {
                     onOpenTask: this.onOpenTask,
                     onOpenTaskDocument: this.onOpenTaskDocument,
                     onOpenArtifact: (art: ArtifactSummary): void => this.openArtifactViewer(art),
+                    onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
                     onOpenMedia: (item: MediaItem): void => this.openMediaItem(item),
                     onOpenMcpServer: this.onOpenMcpServer,
                     onOpenDecisionCompare: (decEntry: DecisionEntry, selectedOptionId: string): void => {
@@ -1707,6 +1774,7 @@ export struct SessionDetailPage {
                     onForkFromEntry: (entryId: string): void => this.openForkFlow(entryId),
                     onOpenSession: (fullSessionId: string): void => this.onOpenSession(fullSessionId),
                     onOpenLocalLink: (rawPath: string): void => this.openLocalFileLink(rawPath),
+                    onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
                     onOpenMedia: (item: MediaItem): void => this.openMediaItem(item),
                     onOpenPullRequestUrl: (url: string): void => {
                       this.activePrUrl = url;
@@ -1860,7 +1928,12 @@ export struct SessionDetailPage {
         if (this.store.sessionIssue.length > 0) {
           Text(this.store.sessionIssue === 'draft' ? sessionStrings(this.strings.language).draftFailed :
             this.store.sessionIssue === 'delivery' ? sessionStrings(this.strings.language).deliveryUnknown :
-            this.store.sessionIssue === 'send' ? this.strings.sendFailed : sessionStrings(this.strings.language).actionFailed)
+            this.store.sessionIssue === 'unanswered'
+              ? connectionDroppedUnansweredText(
+                this.strings.language,
+                this.store.activeSummary?.hostName || this.store.activeHost?.name || '',
+              )
+              : this.store.sessionIssue === 'send' ? this.strings.sendFailed : sessionStrings(this.strings.language).actionFailed)
             .fontColor(this.palette.danger).fontSize(scaledFont(13, this.store.textSizeIndex))
             .padding({ left: 16, right: 16, top: 6, bottom: 2 }).width('100%');
         }
@@ -1882,9 +1955,22 @@ export struct SessionDetailPage {
               .fontSize(scaledFont(16, this.store.textSizeIndex)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
             Text(sessionStrings(this.strings.language).signInHistory)
               .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink3);
-            Text(sessionStrings(this.strings.language).signInOnHost.replace('{host}', this.store.activeSummary.hostName)
-              .replace('{agent}', this.store.activeSummary.agentName))
-              .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink);
+            if (this.canUseCodexDeviceSignIn()) {
+              Button(codexSignInText(this.strings.language).buttonLabel)
+                .height(38)
+                .padding({ left: 16, right: 16 })
+                .borderRadius(12)
+                .fontSize(scaledFont(14, this.store.textSizeIndex))
+                .fontWeight(600)
+                .fontColor(this.store.isHostConnected(this.resolvedHostId()) ? '#FFFFFF' : this.palette.ink3)
+                .backgroundColor(this.store.isHostConnected(this.resolvedHostId()) ? this.palette.control : this.palette.subtle)
+                .enabled(this.store.isHostConnected(this.resolvedHostId()))
+                .onClick((): void => { this.openSheet('codexSignIn'); });
+            } else {
+              Text(sessionStrings(this.strings.language).signInOnHost.replace('{host}', this.store.activeSummary.hostName)
+                .replace('{agent}', this.store.activeSummary.agentName))
+                .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink);
+            }
           }.width('100%').alignItems(HorizontalAlign.Start)
             .padding({ left: 16, right: 16, top: 16, bottom: 16 + this.bottomInset })
             .backgroundColor(this.palette.card);
@@ -1953,6 +2039,8 @@ export struct SessionDetailPage {
               isDark: this.isDark,
               hideReplyInstead: this.isBotWorkSession(),
               onReplyInstead: (): void => { this.suppressedDockSignature = this.dockSignature(); },
+              onAnswered: (): void => { this.suppressedDockSignature = ''; },
+              onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
               onOpenDecisionCompare: (decEntry: DecisionEntry, selectedOptionId: string): void => {
                 this.compareDecision = decEntry;
                 this.compareInitialOptionId = selectedOptionId;
@@ -2095,12 +2183,9 @@ export struct SessionDetailPage {
             returnToSend: this.store.returnToSend,
             runningSendMode: this.store.runningSendMode,
             supportsSteering: this.supportsSteeringNow(),
+            queueReorderSupported: this.supportsQueueReorderNow(),
             promptSuggestionsEnabled: this.store.hostPromptSuggestionsEnabled(this.resolvedHostId()),
-            switchingToAgentId: this.switchingToAgentId,
-            switchingToAgentName: this.switchingToAgentId.length > 0
-              ? this.store.agentNameForHost(this.resolvedHostId(), this.switchingToAgentId)
-              : '',
-            switchSummarize: this.switchSummarize,
+            agentNameFor: (agentId: string): string => this.store.agentNameForHost(this.resolvedHostId(), agentId),
             mentionFiles: this.mentionFiles,
             browserTabs: this.store.browserTabsForSession(this.sessionId),
             sessionTerminals: this.store.sessionTerminalsByHost[this.resolvedHostId()] ?? [],
@@ -2108,16 +2193,15 @@ export struct SessionDetailPage {
             pluginMentionGroups: this.pluginMentionGroups,
             mentionSearching: this.mentionSearching,
             onDraft: (text: string): void => this.store.setDraft(this.sessionId, text),
-            onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[]): Promise<boolean> =>
-              this.store.sendMessage(this.sessionId, text, action, refs),
+            onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[], fromDraft: boolean = true): Promise<boolean> =>
+              this.store.sendMessage(this.sessionId, text, action, refs, fromDraft),
             onSwitchAgentSend: (text: string, refs: ContentRefItem[]): Promise<boolean> =>
               this.handleSwitchAgentSend(text, refs),
             onCancelSwitchAgent: (): void => {
-              this.switchingToAgentId = '';
-              this.switchSummarize = false;
+              this.store.cancelSessionSwitch(this.sessionId);
             },
             onToggleSwitchSummarize: (): void => {
-              this.switchSummarize = !this.switchSummarize;
+              this.store.setSessionSwitchSummarize(this.sessionId, !this.store.activeDraft.switchSummarize);
             },
             onPutBack: (): Promise<void> => this.handlePutBack(),
             onAttachProjectFile: async (path: string): Promise<void> => {
@@ -2130,6 +2214,8 @@ export struct SessionDetailPage {
             onStop: (): Promise<void> => this.store.sessionAction(this.sessionId, 'cancel'),
             onQueue: (item: QueuedMessage, action: 'sendNow' | 'edit' | 'remove'): Promise<void> =>
               this.store.queueAction(this.sessionId, item, action),
+            onMoveQueued: (itemId: string, beforeItemId: string | null): Promise<QueueMoveOutcome> =>
+              this.store.moveQueued(this.sessionId, itemId, beforeItemId),
             onRemoveHeld: (id: string): void => { void this.store.removeHeld(this.sessionId, id); },
             onResume: (): Promise<void> => this.store.sessionAction(this.sessionId, 'resumeQueue'),
             onCardToggle: (kind: ComposerCardKind): void => this.toggleCard(kind),
@@ -2226,8 +2312,7 @@ export struct SessionDetailPage {
           onDetachBotSession: (): void => { void this.handleDetachBotSession(); },
           onOpenParentSession: (fullSessionId: string): void => this.onOpenSession(fullSessionId),
           onSwitchAgent: (agentId: string): void => {
-            this.switchingToAgentId = agentId;
-            this.switchSummarize = false;
+            this.store.stageSessionSwitch(this.sessionId, agentId);
             this.getUIContext().getFocusController().requestFocus('session-reply');
           },
         });
@@ -2393,6 +2478,7 @@ export struct SessionDetailPage {
         isDark: this.isDark,
         onClose: (): void => { this.sheetOpen = false; },
         onQuoteToComposer: (answer: string): void => this.quoteIntoComposer(answer),
+        onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
       });
     } else if (this.activeSheetKind === 'removeWorktree') {
       RemoveWorktreeSheet({
@@ -2491,6 +2577,9 @@ export struct SessionDetailPage {
         hostId: this.resolvedHostId(),
         fullSessionId: this.sessionId,
         entries: this.store.activeThread.entries,
+        origin: this.store.activeThread.origin ?? this.store.activeSummary?.origin,
+        bot: this.store.activeThread.bot ?? this.store.activeSummary?.bot,
+        hasOlder: this.store.activeThread.older !== undefined,
         online: this.store.isLive(this.sessionId),
         palette: this.palette,
         lang: this.strings.language,
@@ -2561,14 +2650,39 @@ export struct SessionDetailPage {
           this.activeSheetKind = 'none';
         },
       });
+    } else if (this.activeSheetKind === 'codexSignIn') {
+      CodexDeviceSignInSheet({
+        store: this.store,
+        hostId: this.resolvedHostId(),
+        hostName: this.resolvedHostName(),
+        agentId: this.resolvedAgentId(),
+        agentName: this.resolvedAgentName(),
+        signal: this.resolvedHostSignal(),
+        palette: this.palette,
+        language: this.strings.language,
+        textSizeIndex: this.store.textSizeIndex,
+        onSignedIn: (): void => {
+          const hId = this.resolvedHostId();
+          if (hId.length > 0) void this.store.refreshHostAgents(hId);
+          void this.store.retrySession(this.sessionId);
+        },
+        onClose: (): void => {
+          this.sheetOpen = false;
+          this.activeSheetKind = 'none';
+        },
+      });
     } else if (this.activeSheetKind === 'artifact' && this.viewingArtifact !== null) {
       ArtifactViewerPage({
         store: this.store,
         art: this.viewingArtifact,
+        inTrash: this.viewingArtifactInTrash,
         palette: this.palette,
         language: this.strings.language,
         isDark: this.isDark,
+        initialPlace: this.viewingArtifactPlace,
+        openLatest: this.viewingArtifactOpenLatest,
         onClose: (): void => { this.sheetOpen = false; },
+        onOpenArtifactLink: (rawUrl: string): void => { void this.openArtifactLink(rawUrl); },
       });
     }
   }
