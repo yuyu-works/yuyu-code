@@ -2045,6 +2045,7 @@
         "maxRequestBytes": 100663296,
         "maxResponseBytes": 100663296,
         "maxOutputs": 4,
+        "consentParameters": 40,
         "maxOutputFileBytes": 20971520,
         "maxOutputTotalBytes": 67108864,
         "maxUrlChars": 4096,
