@@ -16474,7 +16474,10 @@ export class BotManager {
         this.activeRequestStarts.delete(request.id)
       }
     }
-    return this.restartPending(bot, request, { keepWaiting: false })
+    // Work that is over is handed in again: a computer that is away is waited for, as at first.
+    return this.restartPending(bot, request, {
+      keepWaiting: BOT_TERMINAL_STATUSES.has(request.status),
+    })
   }
 
   /** 恢复无审批卡的中断待恢复任务：优先向原工作会话发送继续指令，若原会话已失效则自动重建。 */
@@ -16617,15 +16620,7 @@ export class BotManager {
         request.targetHostId !== null &&
         (verdict.code === 'host_offline_unknown' ||
           (verdict.code === 'host_not_found' && Boolean(this.deps.remote) && !remoteOk))
-      if (transientRemoteUnavailable) {
-        if (request.status !== 'waiting_host') {
-          this.holdForHost(request)
-          await this.persistRequests()
-          this.syncMainDispatchCard(bot, request)
-          this.emitRequest(request)
-        }
-        return request
-      }
+      if (transientRemoteUnavailable) return this.holdAgain(bot, request)
       throw new HostError('forbidden', verdict.reason)
     }
     const authorized = verdict
@@ -16633,13 +16628,7 @@ export class BotManager {
       if (!options.keepWaiting) {
         throw new HostError('conflict', `${request.targetHostName} is still offline.`)
       }
-      if (request.status !== 'waiting_host') {
-        this.holdForHost(request)
-        await this.persistRequests()
-        this.syncMainDispatchCard(bot, request)
-        this.emitRequest(request)
-      }
-      return request
+      return this.holdAgain(bot, request)
     }
     request.projectPath =
       authorized.source === 'extra_folder' && request.targetHostId === null
@@ -16685,6 +16674,19 @@ export class BotManager {
       return queued
     }
     return this.launchRequest(bot, request)
+  }
+
+  /** Holds work for a computer that is away. Work that was over waits a new day for it. */
+  private async holdAgain(bot: Bot, request: BotRequest): Promise<BotRequest> {
+    if (request.status === 'waiting_host') return request
+    this.resetRequestForRestart(request)
+    this.holdForHost(request)
+    await this.persistRequests()
+    this.syncMainDispatchCard(bot, request)
+    this.emitRequest(request)
+    await this.emitBotChanged(bot)
+    await this.reconcileHandoffsForRequest(request, { allowSettle: false })
+    return request
   }
 
   private async queueAgain(bot: Bot, request: BotRequest): Promise<BotRequest> {
