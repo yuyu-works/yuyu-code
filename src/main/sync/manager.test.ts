@@ -3551,6 +3551,94 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
     }
   })
 
+  describe('a round that cannot write the settings it pulled (#7465)', () => {
+    /** Two computers in step, of which the first has then changed its theme three times. */
+    const computers = async () => {
+      const vault = new FakeSyncVaultServer('kettu-cloud')
+      let clock = 1_705_000_000_000
+      const computer = async (deviceId: string) => {
+        const adapter = new InMemoryHostAdapter()
+        const manager = new ConfigSyncManager({
+          accountId: 'acc-7465-write',
+          deviceId,
+          dataDir: await makeTempDir('kettu-sync-7465-write-'),
+          keyStore: new InMemorySyncKeyStore(),
+          backend: vault,
+          adapter,
+          enabledDomains: ['settings'],
+          now: () => (clock += 100),
+        })
+        const set = (theme: string, zoom: number): void => {
+          adapter.settings = { appearance: { theme, zoom } }
+        }
+        set('light', 1)
+        return {
+          adapter,
+          manager,
+          set,
+          appearance: () => adapter.settings.appearance,
+          sync: async () => (await manager.sync()).status,
+        }
+      }
+      const [a, b] = [await computer('dev_a'), await computer('dev_b')]
+      await a.manager.initializeNewKey()
+      await b.manager.acceptKeyHandoff(await a.manager.createKeyHandoff('dev_b'))
+      expect([await a.sync(), await b.sync()]).toEqual(['ok', 'ok'])
+      for (const theme of ['system', 'light', 'dark']) {
+        a.set(theme, 1)
+        expect(await a.sync()).toBe('ok')
+      }
+      return { vault, a, b }
+    }
+
+    it.each([
+      { edit: 'no change', theme: 'light' },
+      { edit: 'a change from before it', theme: 'system' },
+    ])('uploads nothing and takes them once it can, with $edit', async ({ theme }) => {
+      const { vault, a, b } = await computers()
+      b.set(theme, 1.25)
+      const write = vi.spyOn(b.adapter, 'applyRemoteChanges').mockRejectedValue(new Error('full'))
+      const put = vi.spyOn(vault, 'put')
+      expect([await b.sync(), await b.sync()]).toEqual(['error', 'error'])
+      expect(b.appearance()).toEqual({ theme, zoom: 1.25 })
+      expect(put).not.toHaveBeenCalled()
+
+      write.mockRestore()
+      expect([await b.sync(), await a.sync()]).toEqual(['ok', 'ok'])
+      for (const { appearance } of [a, b]) {
+        expect(appearance()).toEqual({ theme: 'dark', zoom: 1.25 })
+      }
+    })
+
+    it('keeps a change made after it', async () => {
+      const { a, b } = await computers()
+      vi.spyOn(b.adapter, 'applyRemoteChanges').mockRejectedValueOnce(new Error('full'))
+      expect(await b.sync()).toBe('error')
+      b.set('system', 1)
+      expect([await b.sync(), await a.sync()]).toEqual(['ok', 'ok'])
+      for (const { appearance } of [a, b]) {
+        expect(appearance()).toEqual({ theme: 'system', zoom: 1 })
+      }
+    })
+
+    it('takes no setting it did write for a change made here', async () => {
+      const { a, b } = await computers()
+      const apply = b.adapter.applyRemoteChanges.bind(b.adapter)
+      vi.spyOn(b.adapter, 'applyRemoteChanges').mockImplementationOnce(async (batch) => {
+        await apply(batch)
+        throw new Error('full')
+      })
+      expect(await b.sync()).toBe('error')
+      expect(b.appearance()).toEqual({ theme: 'dark', zoom: 1 })
+
+      a.set('system', 1)
+      expect([await a.sync(), await b.sync(), await a.sync()]).toEqual(['ok', 'ok', 'ok'])
+      for (const { appearance } of [a, b]) {
+        expect(appearance()).toEqual({ theme: 'system', zoom: 1 })
+      }
+    })
+  })
+
   it('returns retryable error and preserves baseline on collection item etag_mismatch retry exhaustion (#7465)', async () => {
     const dir = await makeTempDir('kettu-sync-7465-item-exhaust-')
     const vault = new FakeSyncVaultServer('kettu-cloud')

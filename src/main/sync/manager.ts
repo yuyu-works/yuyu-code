@@ -1121,6 +1121,8 @@ export class ConfigSyncManager {
   private disposed = false
   private readonly lifetime = new AbortController()
   private writeAbort: AbortController | null = null
+  /** What a failed round left of each setting it was to replace, and the clock it had seen. */
+  private readonly notWritten = new Map<string, { checksum: string | null; lamport: number }>()
   private readonly backend: SyncStorageBackend
   private pendingPeerSync: {
     promise: Promise<SyncRunResult | null>
@@ -2746,7 +2748,13 @@ export class ConfigSyncManager {
       if (incoming.wrongKey) return { result: this.keyMismatch(round), rerun: false }
       this.takeUnsetSettings(round.state, first, incoming.batch)
       this.holdConflictedPreferences(round, incoming)
-      const latest = await this.applyIncoming(round, first, incoming)
+      const settings = Object.keys(incoming.batch.settings)
+      const latest = await this.applyIncoming(round, first, incoming).catch(
+        async (error: unknown) => {
+          await this.noteNotWritten(round.state, settings).catch(() => {})
+          throw error
+        },
+      )
       delete round.state.retaken
 
       // Backup and local writes succeeded: the pulled metadata and the cursor become the state.
@@ -2758,6 +2766,7 @@ export class ConfigSyncManager {
       }
       this.checkLive()
       this.state = round.state
+      this.notWritten.clear()
       if (this.cursorResetVersion === handledCursorResetVersion) this.pendingCursorReset = false
       committed = true
 
@@ -4286,6 +4295,17 @@ export class ConfigSyncManager {
     }
   }
 
+  /** So that a setting changed after this round failed still wins over what the round had seen. */
+  private async noteNotWritten(state: PersistedSyncState, keys: readonly string[]): Promise<void> {
+    if (keys.length === 0 || this.isStopped()) return
+    // Read again, since some of them may have been written before the round failed.
+    const { exported } = await this.readLocal(state)
+    for (const key of keys) {
+      const checksum = checksumOf(exported.settings[key])
+      this.notWritten.set(key, { checksum, lamport: state.lamport })
+    }
+  }
+
   /** A setting changed while the round ran is the newest one, so it wins and is uploaded. */
   private dropChangedSettings(
     round: SyncRound,
@@ -4922,6 +4942,10 @@ export class ConfigSyncManager {
           continue
         }
         const group = (state.settingsGroups[groupId] ??= { etag: null, revision: 0, fields: {} })
+        const noted = this.notWritten.get(fieldKey)
+        if (noted && noted.checksum !== checksumOf(local.exported.settings[fieldKey])) {
+          state.lamport = Math.max(state.lamport, noted.lamport)
+        }
         state.lamport += 1
         group.fields[fieldKey] = {
           value: structuredClone(value),
