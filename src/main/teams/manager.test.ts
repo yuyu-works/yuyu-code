@@ -3190,6 +3190,35 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect(keyFiles(memberDir, memberId, teamId)).toEqual([])
   })
 
+  it('4 does not drop what a complete invite names when the server calls it open', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const invite = await owner.createInvite({ teamId, targetAccountId: memberId })
+    if (!invite.ok) throw new Error('invite failed')
+    const member = makeManager(memberDir, memberId)
+    const { fourPartCode, inviteId } = invite.data
+    const preview = () => member.previewInviteWithChain(fourPartCode!, server.instanceId)
+    expect(await preview()).toMatchObject({ ok: true, data: { method: 3, anchorVerified: true } })
+    server.teams.get(teamId)!.invites.get(inviteId)!.accountId = null
+    expect(await preview()).toEqual({ ok: false, code: 'anchor_mismatch' })
+  })
+
+  it('4 stops reading the record of an invite when a page brings nothing new', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const invite = await owner.createInvite({ teamId })
+    if (!invite.ok) throw new Error('invite failed')
+    const { commits } = server.teams.get(teamId)!
+    let pages = 0
+    between = async (path, forward) =>
+      path.endsWith('/team-invites/chain')
+        ? Response.json({ teamId, commits, hasMore: ++pages < 9 })
+        : forward()
+    const member = makeManager(memberDir, memberId)
+    expect((await member.previewInviteWithChain(invite.data.webLink)).ok).toBe(true)
+    expect(pages).toBe(2)
+  })
+
   it('4 refuses an approval on a record without the entry that the invite named', async () => {
     const owner = makeManager(ownerDir, ownerId)
     const { teamId } = await bootstrapTeam(owner)

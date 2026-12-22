@@ -3529,7 +3529,6 @@ export class TeamManager {
         ctx: TeamTransportContext
         http: TeamHttpClient
         token: string
-        method: 3 | 4
         secretV?: Uint8Array
         anchor?: Head
       }
@@ -3546,7 +3545,6 @@ export class TeamManager {
         ctx,
         http: new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher),
         token: native.token,
-        method: native.method,
         ...(native.method === 3 &&
         native.secret &&
         native.hash !== undefined &&
@@ -3569,7 +3567,6 @@ export class TeamManager {
         ctx,
         http: new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher),
         token: web.token,
-        method: 4,
       }
     }
 
@@ -3591,7 +3588,6 @@ export class TeamManager {
         ctx,
         http: new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher),
         token: parts[0]!,
-        method: parsed.method,
         ...(parsed.method === 3 ? { secretV: parsed.secret, anchor: parsed.anchor } : {}),
       }
     } catch {
@@ -3643,42 +3639,28 @@ export class TeamManager {
   > {
     const resolved = await this.resolveInviteInput(rawInput, explicitInstanceId)
     if (!resolved.ok) return resolved
-    const { ctx, http, token, method, anchor } = resolved
+    const { ctx, http, token, anchor } = resolved
 
     const previewRes = await http.previewInvite(token)
     if (!previewRes.ok) return mapHttpError(previewRes)
     const p = previewRes.data
 
-    // Fetch full invite team chain using `hasMore` pagination.
-    const commits: StoredChainCommit[] = []
     let chainTeamId: string | undefined = p.teamId
-    let fromSeq = 0
-    let hasMore = true
-    while (hasMore) {
-      const chainRes = await http.fetchInviteChain(token, fromSeq)
-      if (!chainRes.ok) return mapHttpError(chainRes)
-      if (!chainTeamId && chainRes.data.teamId) chainTeamId = chainRes.data.teamId
-      for (const c of chainRes.data.commits) {
-        if (c.seq < commits.length) continue
-        commits.push({
-          seq: c.seq,
-          hashB64: c.hash,
-          bodyB64: c.body,
-          signatureB64: c.signature,
-          receiptB64: c.receipt,
-        })
-      }
-      fromSeq = commits.length
-      hasMore = chainRes.data.hasMore && chainRes.data.commits.length > 0
-    }
+    const pulled = await this.pullChain([], async (fromSeq) => {
+      const page = await http.fetchInviteChain(token, fromSeq)
+      if (page.ok) chainTeamId ||= page.data.teamId
+      return page
+    })
+    if (!pulled.ok) return mapHttpError(pulled)
+    const commits = pulled.chain
     if (!chainTeamId) return { ok: false, code: 'service' }
 
     try {
       const replay = this.replayTeamChain(ctx, chainTeamId, commits)
       const isDirected = p.requiresConfirmation === false
-      const effectiveMethod: 3 | 4 = method === 3 && isDirected && anchor ? 3 : 4
-      if (effectiveMethod === 3 && anchor) {
-        const anchoredRow = replay.verified[anchor[0]]
+      if (anchor) {
+        // Only a directed invite has a link that names an entry of the record.
+        const anchoredRow = isDirected ? replay.verified[anchor[0]] : undefined
         if (!anchoredRow || !equalBytes(anchoredRow.hash, anchor[1])) {
           return {
             ok: false,
@@ -3705,8 +3687,8 @@ export class TeamManager {
           companyRecoveryFingerprint: kind5
             ? fingerprint({ sign: kind5.sign, kem: kind5.kem })
             : null,
-          method: effectiveMethod,
-          anchorVerified: effectiveMethod === 3,
+          method: anchor ? 3 : 4,
+          anchorVerified: Boolean(anchor),
           expiresAt: p.expiresAt ?? '',
         },
       }
