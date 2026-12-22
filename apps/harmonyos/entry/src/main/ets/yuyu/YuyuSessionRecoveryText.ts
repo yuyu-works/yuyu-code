@@ -20,6 +20,17 @@ export function worktreeGoneCannotContinueText(language: string): string {
     : "This session's worktree and its branch were removed, so it can't continue.";
 }
 
+export function worktreeGoneTitleText(language: string): string {
+  return isZh(language) ? '原工作树和分支已删除' : 'Worktree and branch removed';
+}
+
+/** Above the composer: what the next message does once the worktree and its branch are gone. */
+export function worktreeGoneNextMessageText(language: string): string {
+  return isZh(language)
+    ? '下一条消息会基于最新默认分支自动新建工作树继续'
+    : 'Your next message creates a new worktree from the latest default branch';
+}
+
 export function archiveActionText(language: string): string {
   return isZh(language) ? '归档' : 'Archive';
 }

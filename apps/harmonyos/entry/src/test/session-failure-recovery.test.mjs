@@ -813,6 +813,74 @@ test('#418: cleaned worktree keeps Retry and explains new worktree; unreadable w
   );
 });
 
+const READABLE_GONE = { path: '/tmp/wt/feat', branch: 'feat/a', base: 'main', baseOid: '', state: 'gone' };
+const UNREADABLE_GONE = [
+  { ...READABLE_GONE, path: '' },
+  { ...READABLE_GONE, branch: '' },
+  { ...READABLE_GONE, path: ' ', branch: ' ' },
+];
+
+function goneSession(wire, worktree, extra = {}) {
+  return openSessionFromWire(wire, {
+    summary: {
+      id: 's-gone',
+      agentId: 'claude-code',
+      projectPath: '/repo',
+      status: 'ready',
+      origin: 'user',
+      updatedAt: NOW,
+      worktree,
+      ...extra,
+    },
+  });
+}
+
+test('#801: a session whose worktree and branch are gone still takes a message, unless its record is unreadable', () => {
+  const wire = makeWire();
+  const barFor = (worktree, extra) => resolveWorktreeGoneBarState(goneSession(wire, worktree, extra).summary, {}, null);
+
+  for (const extra of [{}, { parentId: 's-parent' }, { origin: 'routine' }, { origin: 'task' }]) {
+    assert.equal(barFor(READABLE_GONE, extra).showBar, false, JSON.stringify(extra));
+  }
+  for (const worktree of UNREADABLE_GONE) {
+    assert.deepEqual(barFor(worktree), { showBar: true, canRetryInNewWorktree: false, canArchive: true });
+    assert.equal(barFor(worktree, { parentId: 's-parent' }).canArchive, false);
+  }
+  // A Bot's work and a sub-agent take no messages, so nothing changes for them.
+  for (const origin of ['bot_work', 'subagent']) {
+    assert.equal(barFor(READABLE_GONE, { origin }).showBar, true, origin);
+  }
+});
+
+test('#801: the limit card and the composer limit stay while the next message starts a new worktree', () => {
+  const wire = makeWire();
+  const reached = {
+    window: 'five_hour',
+    label: '5-hour',
+    usedPercent: 100,
+    resetsAt: NOW + 2 * HOUR,
+    state: 'reached',
+    observedAt: NOW - 5_000,
+  };
+  const hosts = [{
+    id: 'h1',
+    name: 'Work Mac',
+    connected: true,
+    agents: [{ id: 'claude-code', name: 'Claude Code', limits: [reached] }],
+  }];
+  const inputFor = (worktree) => {
+    const { summary, thread } = goneSession(wire, worktree);
+    return { hosts, summary, thread, online: true, hasPendingSwitch: false, effectiveProvider: null, now: NOW };
+  };
+
+  assert.equal(resolveSessionLimitNotice(inputFor(READABLE_GONE))?.limit.window, 'five_hour');
+  assert.equal(resolveComposerTightestLimit(inputFor(READABLE_GONE))?.reached, true);
+  for (const worktree of UNREADABLE_GONE) {
+    assert.equal(resolveSessionLimitNotice(inputFor(worktree)), null);
+    assert.equal(resolveComposerTightestLimit(inputFor(worktree)), null);
+  }
+});
+
 test('notice actions match desktop/iOS/Android for Resume, out_of_credit, bot_work agent_stopped, and historical notices', () => {
   const wire = makeWire();
 
@@ -1217,7 +1285,7 @@ test('#418 & #399: dismissed notices, paged threads, update_resume_blocked, sub-
     {},
   );
 
-  // Sub-session with gone worktree cannot archive directly (parent owns archive).
+  // Sub-session with an unreadable worktree cannot archive directly (parent owns archive).
   const subGone = openSessionFromWire(wire, {
     summary: {
       id: 's-sub-gone',
@@ -1227,7 +1295,7 @@ test('#418 & #399: dismissed notices, paged threads, update_resume_blocked, sub-
       status: 'closed',
       origin: 'user',
       updatedAt: NOW,
-      worktree: { path: '/tmp/wt/sub', branch: 'feat/sub', base: 'main', baseOid: '', state: 'gone' },
+      worktree: { path: '/tmp/wt/sub', branch: '', base: 'main', baseOid: '', state: 'gone' },
     },
   });
   assert.deepEqual(resolveWorktreeGoneBarState(subGone.summary, {}, null), {

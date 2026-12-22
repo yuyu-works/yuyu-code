@@ -836,6 +836,8 @@ export interface BotSessionBridge {
    * Returns false when the report was dropped (e.g. session archived or at its report limit).
    */
   deliverReport?(sessionId: string, text: string, from: FromSession): Promise<boolean | void>
+  /** Whether `text` sent to a local session still waits for a later turn of it. */
+  awaitsTurn?(sessionId: string, text: string): boolean
   /** Shows a report in a session's thread without waking its agent, as when reports are paused. */
   showReport?(sessionId: string, text: string, from: FromSession): Promise<void>
   /**
@@ -1868,11 +1870,8 @@ export class BotManager {
   private readonly endedHandoffPrompts = new Map<string, string>()
   /** Per-source serialization locks preventing concurrent bots.reassign calls from double-running. */
   private readonly reassignLocks = new Map<string, Promise<void>>()
-  /** Delivered work/handoff deliverables queued for the next Bot chat `turn-ended` push notice. */
-  private readonly pendingPushDeliveries = new Map<
-    string,
-    { requestId?: string; deliverables: BotDeliverable[] }
-  >()
+  /** What the coming `turn-ended` push notices of each Bot chat name, oldest first. */
+  private readonly pendingPushDeliveries = new Map<string, PendingPushDelivery[]>()
   /** FIFO main-conversation turn slots per Bot for attributing dispatches and replies. */
   private readonly mainTurnQueues = new WatchedMap<string, MainTurnSlot[]>(() =>
     this.saveRuntimeSoon(),
@@ -23735,8 +23734,7 @@ export class BotManager {
     if (this.disposed) return
     const pushedOther = this.enqueueMainTurn(currentBot.id, mainSessionId, { kind: 'other' })
     this.mainTurnArmed.add(currentBot.id)
-    const prevPendingPush = this.snapshotPendingPushDeliveries(mainSessionId)
-    const writtenPendingPush = this.notePendingPushDeliveriesFromRequests(mainSessionId, items)
+    const pendingPush = this.notePendingPushOfRequests(mainSessionId, items, reportText)
     await this.deps.sessions
       .sendMessage(mainSessionId, [{ type: 'text', text: reportText }], {
         kettu: true,
@@ -23744,7 +23742,7 @@ export class BotManager {
       })
       .catch((error: unknown) => {
         this.rollbackUnattendedRound(currentBot.id, resetGen)
-        this.rollbackPendingPushDeliveries(mainSessionId, writtenPendingPush, prevPendingPush)
+        this.dropPendingPush(mainSessionId, [pendingPush])
         this.deps.log('warn', `Failed to deliver report to bot ${currentBot.id}: ${String(error)}`)
         this.rollbackMainOtherTurn(currentBot.id, mainSessionId, pushedOther)
       })
@@ -23785,19 +23783,15 @@ export class BotManager {
     }
     const resetGen = this.unattendedRoundsResetGen.get(currentBot.id) ?? 0
     this.unattendedRounds.set(currentBot.id, rounds + 1)
-    const prevPendingPush = this.snapshotPendingPushDeliveries(chatSessionId)
-    const writtenPendingPush = this.notePendingPushDeliveriesFromRequests(chatSessionId, items)
+    const reportText = workReportText(items)
+    const pendingPush = this.notePendingPushOfRequests(chatSessionId, items, reportText)
     try {
-      await this.deps.sessions.sendMessage(
-        chatSessionId,
-        [{ type: 'text', text: workReportText(items) }],
-        {
-          kettu: true,
-          from: this.mainReportFrom(currentBot, items),
-        },
-      )
+      await this.deps.sessions.sendMessage(chatSessionId, [{ type: 'text', text: reportText }], {
+        kettu: true,
+        from: this.mainReportFrom(currentBot, items),
+      })
     } catch (error: unknown) {
-      this.rollbackPendingPushDeliveries(chatSessionId, writtenPendingPush, prevPendingPush)
+      this.dropPendingPush(chatSessionId, [pendingPush])
       if (this.disposed) {
         this.rollbackUnattendedRound(currentBot.id, resetGen)
         return
@@ -23905,8 +23899,7 @@ export class BotManager {
     const reportFrom = this.mainReportFrom(bot, items)
     const pushedOther = this.enqueueMainTurn(bot.id, fallbackSessionId, { kind: 'other' })
     this.mainTurnArmed.add(bot.id)
-    const prevPendingPush = this.snapshotPendingPushDeliveries(fallbackSessionId)
-    const writtenPendingPush = this.notePendingPushDeliveriesFromRequests(fallbackSessionId, items)
+    const pendingPush = this.notePendingPushOfRequests(fallbackSessionId, items, reportText)
     try {
       await this.deps.sessions.sendMessage(
         fallbackSessionId,
@@ -23923,7 +23916,7 @@ export class BotManager {
       return true
     } catch (error: unknown) {
       this.rollbackUnattendedRound(bot.id, resetGen)
-      this.rollbackPendingPushDeliveries(fallbackSessionId, writtenPendingPush, prevPendingPush)
+      this.dropPendingPush(fallbackSessionId, [pendingPush])
       this.rollbackMainOtherTurn(bot.id, fallbackSessionId, pushedOther)
       this.deps.log(
         'warn',
@@ -24548,18 +24541,14 @@ export class BotManager {
     }
 
     if (directChatBotId) {
-      const prev = this.pendingPushDeliveries.get(sessionId)
-      const updated = nextArtifact
-        ? mergeBotDeliverables(prev?.deliverables, [nextArtifact])
-        : removeLocalArtifact(prev?.deliverables)
-      if (updated.length > 0 || prev?.requestId) {
-        this.pendingPushDeliveries.set(sessionId, {
-          ...(prev?.requestId ? { requestId: prev.requestId } : {}),
-          deliverables: updated,
-        })
-      } else {
-        this.pendingPushDeliveries.delete(sessionId)
+      const kept: PendingPushDelivery[] = []
+      for (const item of this.pendingPushDeliveries.get(sessionId) ?? []) {
+        item.deliverables = removeLocalArtifact(item.deliverables)
+        if (item.requestId || item.deliverables.length > 0) kept.push(item)
       }
+      if (nextArtifact) kept.push({ deliverables: [nextArtifact] })
+      if (kept.length > 0) this.pendingPushDeliveries.set(sessionId, kept)
+      else this.pendingPushDeliveries.delete(sessionId)
       return
     }
 
@@ -25392,37 +25381,25 @@ export class BotManager {
       this.mainTurnArmed.add(sourceMainBotId)
     }
 
-    let prevPendingPush: { requestId?: string; deliverables: BotDeliverable[] } | undefined
-    let writtenPendingPush: { requestId?: string; deliverables: BotDeliverable[] } | undefined
-    if (this.botIdOfChat(handoff.sourceSessionId)) {
-      const linkedRequestId = handoff.requestId ?? handoff.requestIds[handoff.requestIds.length - 1]
-      prevPendingPush = this.snapshotPendingPushDeliveries(handoff.sourceSessionId)
-      writtenPendingPush = this.notePendingPushDeliveries(
-        handoff.sourceSessionId,
-        linkedRequestId,
-        deliverables,
-      )
-    }
+    const pendingPush = this.botIdOfChat(handoff.sourceSessionId)
+      ? this.notePendingPush(handoff.sourceSessionId, {
+          requestId: handoff.requestId ?? handoff.requestIds.at(-1),
+          deliverables,
+          report: text,
+        })
+      : undefined
     let delivered: boolean
     try {
       const res = await deliver(handoff.sourceSessionId, text, from)
       delivered = res !== false
       if (!delivered) {
-        this.rollbackPendingPushDeliveries(
-          handoff.sourceSessionId,
-          writtenPendingPush,
-          prevPendingPush,
-        )
+        this.dropPendingPush(handoff.sourceSessionId, [pendingPush])
         // Reports paused there still show the result to the user, without waking the agent.
         await this.deps.sessions.showReport?.(handoff.sourceSessionId, text, from)
       }
     } catch (error) {
       delivered = false
-      this.rollbackPendingPushDeliveries(
-        handoff.sourceSessionId,
-        writtenPendingPush,
-        prevPendingPush,
-      )
+      this.dropPendingPush(handoff.sourceSessionId, [pendingPush])
       this.deps.log(
         'warn',
         `Could not report hand-off ${handoff.id} to session ${handoff.sourceSessionId}: ${String(error)}`,
@@ -25738,60 +25715,55 @@ export class BotManager {
     }
   }
 
-  private snapshotPendingPushDeliveries(
-    sessionId: string,
-  ): { requestId?: string; deliverables: BotDeliverable[] } | undefined {
-    const prev = this.pendingPushDeliveries.get(sessionId)
-    return prev ? { ...prev, deliverables: [...prev.deliverables] } : undefined
-  }
-
-  private rollbackPendingPushDeliveries(
-    sessionId: string,
-    written: { requestId?: string; deliverables: BotDeliverable[] } | undefined,
-    previous: { requestId?: string; deliverables: BotDeliverable[] } | undefined,
-  ): void {
-    if (written === undefined || this.pendingPushDeliveries.get(sessionId) !== written) return
-    if (previous) this.pendingPushDeliveries.set(sessionId, previous)
-    else this.pendingPushDeliveries.delete(sessionId)
-  }
-
-  /** Drops queued deliverable push metadata for a Bot chat (e.g. muted notification or error turn). */
-  clearPendingPushDeliveries(sessionId: string): void {
-    this.pendingPushDeliveries.delete(sessionId)
-  }
-
-  /** Records finished work deliverables waiting to be aggregated onto the chat's next `turn-ended` push. */
-  private notePendingPushDeliveries(
+  /**
+   * Records what `report` brings a Bot chat, for the notice of the turn that reads it. Returns it so
+   * that a failed delivery can take it back.
+   */
+  private notePendingPush(
     chatSessionId: string,
-    requestId: string | undefined,
-    deliverables: readonly BotDeliverable[],
-  ): { requestId?: string; deliverables: BotDeliverable[] } | undefined {
-    const prev = this.pendingPushDeliveries.get(chatSessionId)
-    const merged = mergeBotDeliverables(prev?.deliverables, deliverables)
-    const resolvedRequestId = requestId ?? prev?.requestId
-    if (!resolvedRequestId && merged.length === 0) return undefined
-    const next = {
-      ...(resolvedRequestId ? { requestId: resolvedRequestId } : {}),
-      deliverables: merged,
-    }
-    this.pendingPushDeliveries.set(chatSessionId, next)
-    return next
+    item: PendingPushDelivery,
+  ): PendingPushDelivery | undefined {
+    if (!item.requestId && item.deliverables.length === 0) return undefined
+    const pending = this.pendingPushDeliveries.get(chatSessionId) ?? []
+    this.pendingPushDeliveries.set(chatSessionId, [...pending, item])
+    return item
   }
 
-  private notePendingPushDeliveriesFromRequests(
+  private notePendingPushOfRequests(
     chatSessionId: string,
     items: readonly BotRequest[],
-  ): { requestId?: string; deliverables: BotDeliverable[] } | undefined {
-    const deliverables: BotDeliverable[] = []
-    let latestRequestId: string | undefined
-    for (const item of items) {
-      if (item.status === 'delivered') latestRequestId = item.id
-      if (item.deliverables && item.deliverables.length > 0) {
-        deliverables.push(...item.deliverables)
-      }
-    }
-    if (!latestRequestId && items.length > 0) latestRequestId = items[items.length - 1]!.id
-    return this.notePendingPushDeliveries(chatSessionId, latestRequestId, deliverables)
+    report: string,
+  ): PendingPushDelivery | undefined {
+    const latest = items.findLast((item) => item.status === 'delivered') ?? items.at(-1)
+    return this.notePendingPush(chatSessionId, {
+      ...(latest ? { requestId: latest.id } : {}),
+      deliverables: items.flatMap((item) => item.deliverables ?? []),
+      report,
+    })
+  }
+
+  private dropPendingPush(
+    chatSessionId: string,
+    items: readonly (PendingPushDelivery | undefined)[],
+  ): void {
+    const rest = (this.pendingPushDeliveries.get(chatSessionId) ?? []).filter(
+      (item) => !items.includes(item),
+    )
+    if (rest.length > 0) this.pendingPushDeliveries.set(chatSessionId, rest)
+    else this.pendingPushDeliveries.delete(chatSessionId)
+  }
+
+  /** What the turn that ends now had: a report still in line belongs to the notice of a later one. */
+  private duePushDeliveries(chatSessionId: string): PendingPushDelivery[] {
+    return (this.pendingPushDeliveries.get(chatSessionId) ?? []).filter(
+      ({ report }) =>
+        report === undefined || this.deps.sessions.awaitsTurn?.(chatSessionId, report) !== true,
+    )
+  }
+
+  /** Drops what the turn that ends now would name (e.g. muted notification or error turn). */
+  clearPendingPushDeliveries(sessionId: string): void {
+    this.dropPendingPush(sessionId, this.duePushDeliveries(sessionId))
   }
 
   private buildTurnEndedPushMeta(
@@ -25814,14 +25786,18 @@ export class BotManager {
         ...(primary ? { primaryDeliverable: primary } : {}),
       }
     }
-    const batch = this.pendingPushDeliveries.get(sessionId)
-    if (consume && batch) this.pendingPushDeliveries.delete(sessionId)
-    const deliverables = batch?.deliverables ?? []
+    const due = this.duePushDeliveries(sessionId)
+    if (consume) this.dropPendingPush(sessionId, due)
+    const deliverables = mergeBotDeliverables(
+      undefined,
+      due.flatMap((item) => item.deliverables),
+    )
+    const requestId = due.findLast((item) => item.requestId)?.requestId
     const primary = primaryPushDeliverableOf(deliverables)
     return {
       botId: bot.id,
       botName: bot.name,
-      ...(batch?.requestId ? { requestId: batch.requestId } : {}),
+      ...(requestId ? { requestId } : {}),
       ...(deliverables.length > 0 ? { deliverableCount: deliverables.length } : {}),
       ...(primary ? { primaryDeliverable: primary } : {}),
     }
@@ -25871,6 +25847,14 @@ function primaryPushDeliverableOf(
     }
   }
   return undefined
+}
+
+/** What a Bot chat got or made, until the notice of the turn that had it. */
+interface PendingPushDelivery {
+  requestId?: string
+  deliverables: BotDeliverable[]
+  /** The report that brings it; none when the chat made it itself. */
+  report?: string
 }
 
 interface TrackedWorkPermission {

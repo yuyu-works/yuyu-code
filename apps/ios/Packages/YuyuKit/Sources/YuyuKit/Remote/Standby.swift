@@ -185,6 +185,9 @@ final class AsideConnection: Sendable {
 
   var isOpen: Bool { state.withLock { !$0.done } }
 
+  /// When the host was last heard on it, while it was kept aside.
+  var heardAt: ContinuousClock.Instant { state.withLock { $0.heardAt } }
+
   /// 网络变化时以短计时（例如 2 秒发 ping，再 3 秒无回即放下）快速验证待命连接是否仍存活。
   func verify(quiet: Duration, answer: Duration) {
     let now = ContinuousClock.now

@@ -227,6 +227,7 @@ function setup(
     attachments?: unknown
     botWorkReportsTo?: (workSessionId: string, callerSessionId: string) => boolean
     modeChoices?: Array<{ value: string; name: string }>
+    attention?: SessionEvents['attention']
   },
   agentId: 'codex' | 'antigravity' = 'codex',
 ) {
@@ -275,6 +276,7 @@ function setup(
       patches(batch: PatchBatch) {
         patchBatches.push(batch)
       },
+      ...(extra?.attention ? { attention: extra.attention } : {}),
     },
     {
       get(target, prop) {
@@ -704,6 +706,46 @@ describe('independent inter-session communication channel', () => {
     // User's queued message stays safely in session.queue without being lost or overwritten.
     expect((await sessions.open(childId)).session.queue).toHaveLength(1)
     fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
+  })
+
+  it('tells a report still waiting for a later turn from one its agent has, as a turn ends', async () => {
+    const atNotice: string[][] = []
+    const waiting = (sessionId: string): string[] =>
+      ['Quote report', 'Weekly report'].filter((text) => sessions.awaitsTurn(sessionId, text))
+    const { sessions, fake } = setup(false, undefined, {
+      attention: (sessionId, kind) => {
+        if (kind === 'turn-ended') atNotice.push(waiting(sessionId))
+      },
+    })
+    await sessions.load()
+
+    const caller = await sessions.create({ agentId: 'codex', projectPath: '/repo' })
+    await sessions.prompt(caller.id, [{ type: 'text', text: 'Answer me' }])
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+    const from = (title: string) => ({
+      sessionId: title,
+      title,
+      ended: { agent: 'Codex', stopReason: 'end_turn' as const, completedAt: 1 },
+    })
+    await sessions.deliverBotReport(caller.id, 'Quote report', from('Quote'))
+    await sessions.queue(
+      caller.id,
+      [{ type: 'text', text: 'Weekly report' }],
+      undefined,
+      undefined,
+      undefined,
+      { kettu: true, from: from('Weekly') },
+    )
+    expect(waiting(caller.id)).toEqual(['Quote report', 'Weekly report'])
+
+    fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
+    expect(fake.prompts[1]!.text).toContain('Quote report')
+    expect(fake.prompts[1]!.text).toContain('Weekly report')
+    expect(waiting(caller.id)).toEqual([])
+    fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(atNotice).toHaveLength(2))
+    expect(atNotice).toEqual([['Quote report', 'Weekly report'], []])
   })
 
   it('never marks human user prompts or user steers as interSession', async () => {

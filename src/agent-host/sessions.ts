@@ -49069,6 +49069,14 @@ export class SessionManager {
     return [...(this.records.get(sessionId)?.pendingInterSession ?? [])]
   }
 
+  /** Whether `text` sent to a session still waits for a later turn, so its agent has not read it. */
+  awaitsTurn(sessionId: string, text: string): boolean {
+    const queue = this.live.get(sessionId)?.thread.session.queue ?? []
+    return [...this.pendingInterSessionOf(sessionId), ...queue].some(({ content }) =>
+      content.some((item) => item.type === 'text' && item.text === text),
+    )
+  }
+
   /** Projects queued inter-session items into read-only task previews for SessionView. */
   private pendingInterSessionTasksFor(
     items: readonly QueuedPrompt[] | undefined,

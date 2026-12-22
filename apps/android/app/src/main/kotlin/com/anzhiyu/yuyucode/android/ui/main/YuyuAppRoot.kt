@@ -362,6 +362,7 @@ fun YuyuAppRoot(
     // 顶部悬浮 Toast 自动消失（带操作按钮停留 4.5 秒，普通提示停留 2.6 秒）
     LaunchedEffect(ui.toast?.id) {
         val t = ui.toast ?: return@LaunchedEffect
+        if (t.staysUp) return@LaunchedEffect
         val durationMs = if (t.actionLabel != null && t.onAction != null) 4500L else 2600L
         delay(durationMs)
         if (app.state.value.toast?.id == t.id) {

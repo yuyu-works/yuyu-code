@@ -28,6 +28,20 @@ export const DESKTOP_ICON_PATHS: Map<string, IconPathData[]> = new Map<string, I
     { d: 'M9 3.5H7A3.5 3.5 0 0 0 3.5 7V9M15 3.5H17A3.5 3.5 0 0 1 20.5 7V9M9 20.5H7A3.5 3.5 0 0 1 3.5 17V15M15 20.5H17A3.5 3.5 0 0 0 20.5 17V15', strokeWidth: 1.5, filled: false },
     { d: 'M10 9H14A1 1 0 0 1 15 10V14A1 1 0 0 1 14 15H10A1 1 0 0 1 9 14V10A1 1 0 0 1 10 9Z', strokeWidth: 1.5, filled: false },
   ]],
+  // The keys of a Mac, which fonts draw at very different sizes.
+  ['mac-meta', [
+    { d: 'M9 9H15V15H9V9Z', strokeWidth: 1.7, filled: false },
+    { d: 'M9 9V6.5A2.5 2.5 0 1 0 6.5 9H9M15 9H17.5A2.5 2.5 0 1 0 15 6.5V9M15 15V17.5A2.5 2.5 0 1 0 17.5 15H15M9 15H6.5A2.5 2.5 0 1 0 9 17.5V15', strokeWidth: 1.7, filled: false },
+  ]],
+  ['mac-alt', [
+    { d: 'M4 7H9L15 17H20M14 7H20', strokeWidth: 1.7, filled: false },
+  ]],
+  ['mac-ctrl', [
+    { d: 'M6 14.5L12 8.5L18 14.5', strokeWidth: 1.7, filled: false },
+  ]],
+  ['mac-shift', [
+    { d: 'M12 4.5L4.5 12H8.5V18.5H15.5V12H19.5L12 4.5Z', strokeWidth: 1.7, filled: false },
+  ]],
 ]);
 
 // A mouse seen from above, with one button marked.

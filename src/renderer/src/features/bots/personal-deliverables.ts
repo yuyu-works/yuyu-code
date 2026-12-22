@@ -485,6 +485,7 @@ export interface DeliverableArtifactListState {
   deleted: readonly { id: string }[] | null
   hidden?: ReadonlySet<string>
   hostsRead: readonly string[]
+  behind?: ReadonlySet<string | null>
 }
 
 /**
@@ -495,7 +496,8 @@ export interface DeliverableArtifactListState {
  * - Explicitly `deleted` or `hidden` artifacts are always hidden.
  * - Absence from `list` only hides the deliverable when we hold the authoritative lists for the
  *   artifact's true owning host (never hiding remote/offline deliverables on web, 2-hop remote
- *   Bots, or unread/offline paired hosts).
+ *   Bots, or unread/offline paired hosts), read since its artifacts last changed: a job hands back
+ *   what it has just made.
  */
 export function isDeliverableArtifactVisible(
   item: Extract<BotDeliverable, { kind: 'artifact' }>,
@@ -512,14 +514,10 @@ export function isDeliverableArtifactVisible(
     if (botHomeHostId !== null) return true
     // On web or when the remote paired host is offline/unread, keep visible so offline hints show.
     if (!state.hostsRead.includes(item.hostId)) return true
-    return !(state.list && state.deleted)
+  } else if (botHomeHostId !== null && !state.hostsRead.includes(botHomeHostId)) {
+    return true
   }
-
-  if (botHomeHostId !== null) {
-    if (!state.hostsRead.includes(botHomeHostId)) return true
-    return !(state.list && state.deleted)
-  }
-
+  if (state.behind?.has(item.hostId ?? botHomeHostId)) return true
   return !(state.list && state.deleted)
 }
 
