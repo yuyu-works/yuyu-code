@@ -4,14 +4,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { botJobEnding } from '../../../yuyu_kit/src/main/ets/index.ts';
+import { botJobEnding, botJobOfResult, shareAfterFailure } from '../../../yuyu_kit/src/main/ets/index.ts';
+import { parseBotRequest } from '../main/ets/state/BotProtocol.ts';
 import { HostCallError } from '../main/ets/state/HostSessions.ts';
 import {
   botActionErrorText,
   botActionErrorWords,
   botJobFailureText,
+  botJobFailureWords,
+  botResultWords,
   readBotRefusal,
+  shareRefusal,
 } from '../main/ets/yuyu/YuyuBotRefusalText.ts';
+import { shareFailureReason } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 
 test('a refusal is read from its reason, then from its sentence', () => {
   const kind = (code, reason, sentence) => readBotRefusal(code, reason, sentence)?.kind;
@@ -72,6 +77,9 @@ test('no refusal leaves its English sentence or its reason in the Chinese interf
     botActionErrorWords(caught, '', '改派失败，请重试。', 'zh-CN'),
     said('conflict', 'daily_limit', 'Bot "周报" reached its daily dispatch limit (5).'),
   );
+  // A reason this version has a message for is told by that.
+  const archived = new HostCallError('restricted', "This session's project is archived", 'session.projectArchived');
+  assert.equal(botActionErrorWords(archived, '', '改派失败，请重试。', 'zh-CN'), '这个会话所属的项目已归档');
 });
 
 test('the sentence a computer closes a job with is only how it ended', () => {
@@ -91,4 +99,40 @@ test('the sentence a computer closes a job with is only how it ended', () => {
   assert.equal(botJobFailureText('Waited in line for 24 hours without its turn.', 'zh-CN'), '排了 24 小时还没轮到。');
   assert.equal(botJobFailureText('排了 24 小时还没轮到', 'en'), 'It waited in line for 24 hours without its turn.');
   assert.equal(botJobFailureText('The numbers do not add up.', 'zh-CN'), 'The numbers do not add up.');
+});
+
+test('a failure with a code is told in the language shown, and not as what the Bot said', () => {
+  const result = { id: 'ho-1', botId: 'b-1', name: 'Writer', title: 'Weekly report', failed: true, tookMs: 0 };
+  const jobOf = (error, more) => botJobOfResult({ ...result, result: error }, [], {
+    hostId: 'h1', bots: [], chatBotId: 'b-pa', personalBotId: 'b-pa', sessionId: 's-main',
+    requests: [parseBotRequest(
+      { id: 'r-1', botId: 'b-1', status: 'failed', source: { kind: 'handoff', handoffId: 'ho-1' }, error, ...more }, 'h1')],
+  });
+  const told = (error, more, language) =>
+    [botJobFailureWords(jobOf(error, more), language), botResultWords(error, jobOf(error, more), language)];
+
+  assert.deepEqual(told('Routine interrupted', { errorCode: 'bot_routine_interrupted' }, 'zh-CN'), ['例行任务已中断', '']);
+  // A sentence reworded since this version, from a computer in another language.
+  assert.deepEqual(
+    told('24 小时里没有人回应', { errorCode: 'bot_no_answer', errorParams: { hours: 24 } }, 'en'),
+    ['No one answered within 24 hours.', '']);
+  // Nobody names what an agent or a Bot wrote, or what is newer than this version.
+  assert.deepEqual(told('No quota left.', {}, 'zh-CN'), ['No quota left.', 'No quota left.']);
+  assert.deepEqual(told('It melted.', { errorCode: 'bot_melted' }, 'zh-CN'), ['It melted.', 'It melted.']);
+});
+
+test('a refused share keeps its reason for the language it is read in', () => {
+  const refused = (sentence, reason, params) => {
+    const error = new HostCallError('restricted', sentence, reason, params);
+    const item = { id: 'a', fileUris: [], status: 'sending' };
+    return JSON.parse(JSON.stringify(shareAfterFailure(item, shareRefusal(error), true)));
+  };
+  const archived = refused("This session's project is archived", 'session.projectArchived');
+  assert.equal(shareFailureReason(archived, 'Writer', 'zh-CN'), '这个会话所属的项目已归档');
+  const busy = refused('会话当前状态：正在运行', 'session.busy', { status: 'running' });
+  assert.equal(shareFailureReason(busy, 'Writer', 'en'), 'The session is running');
+  // What this version cannot word is not shown in another language, as before.
+  const newer = refused('The session is melting', 'session.melting');
+  assert.doesNotMatch(shareFailureReason(newer, 'Writer', 'zh-CN'), /melting/);
+  assert.equal(shareFailureReason(newer, 'Writer', 'en'), 'The session is melting');
 });

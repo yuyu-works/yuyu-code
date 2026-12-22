@@ -88,6 +88,8 @@ test("an app cannot share this app's own files", () => {
     'file://media/Photo/1/IMG_1/a.jpg',
     'file://docs/storage/Users/currentUser/Download/a.pdf',
     'file://com.example.chat/data/storage/el2/base/files/a.pdf',
+    `file://docs/storage/Users/currentUser/Download/${own}/a%20b..c/100%.pdf`,
+    'file://docs/storage/Users/currentUser/Documents/a.pdf?networkid=1a2b',
   ]) {
     assert.equal(isForeignShareUri(uri, own), true, uri);
   }
@@ -101,6 +103,18 @@ test("an app cannot share this app's own files", () => {
     'data/storage/el2/base/files/a.pdf',
     'file://%/a.pdf',
     '',
+    // The system opens the path behind `docs` as it stands, and follows `..` in any of them.
+    'file://docs/data/storage/el2/base/files/a.pdf',
+    'file://docs/%64ata/storage/el2/base/files/a.pdf',
+    'file://docs//data/storage/el2/base/files/a.pdf',
+    'file://docs\\/data/storage/el2/base/files/a.pdf',
+    'file://docs/proc/self/root/data/storage/el2/base/files/a.pdf',
+    `file://docs/storage/Users/currentUser/appdata/el2/base/${own}/files/a.pdf`,
+    'file://docs/storage/Users/../../data/storage/el2/base/files/a.pdf',
+    'file://docs/storage/%2e%2E/data/storage/el2/base/files/100%.pdf',
+    'file://com.example.chat/data/storage/el2/base/../../../../base/files/a.pdf',
+    'file://../data/storage/el2/base/files/a.pdf',
+    'file://docs/storage/a.pdf?networkid=../../base',
   ]) {
     assert.equal(isForeignShareUri(uri, own), false, uri);
   }

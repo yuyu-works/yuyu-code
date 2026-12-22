@@ -404,7 +404,7 @@ export function PersonalWorkTicket({
   }
 
   const waitHours = request ? expiryHoursLeft(request, now) : null
-  const failText = request?.error ? botErrorOneLine(request.error) : null
+  const failText = request ? botErrorOneLine(request) : null
   const destName = reassignedTo
     ? (byId[reassignedTo.botId]?.name ?? reassignedTo.botName ?? '')
     : ''
@@ -854,8 +854,7 @@ export function PersonalHandoffTicket({
   }
 
   const waitHours = linkedRequest ? expiryHoursLeft(linkedRequest, now) : null
-  const failText =
-    (linkedRequest?.error ? botErrorOneLine(linkedRequest.error) : null) ?? entry.summary ?? null
+  const failText = (linkedRequest ? botErrorOneLine(linkedRequest) : null) ?? entry.summary ?? null
   const destName = reassignedTo
     ? (byId[reassignedTo.botId]?.name ?? reassignedTo.botName ?? '')
     : ''

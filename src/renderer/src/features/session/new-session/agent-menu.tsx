@@ -85,6 +85,7 @@ import { tightestLimit } from '@shared/session-groups'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
 import { limitLabel } from '@renderer/lib/format'
 import { errorMessage, hostAt } from '@renderer/lib/host'
+import { statusDetail } from '@renderer/lib/host-words'
 import { LIMIT_TEXT, limitLevel, limitPercent, type LimitLevel } from '@renderer/lib/plan-limit'
 import { newestLimits } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
@@ -1523,7 +1524,7 @@ function Pane({
     } else if (need === 'failed') {
       notice = (
         <Notice
-          text={status.detail ?? t('newSession.agentMenu.failedLong', { agent: name })}
+          text={statusDetail(status) ?? t('newSession.agentMenu.failedLong', { agent: name })}
           tone="danger"
         >
           <Button

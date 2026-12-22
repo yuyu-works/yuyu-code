@@ -1483,7 +1483,8 @@ fun BotTaskDetailScreen(
             }
 
             // Error card with copy button
-            if (!req.error.isNullOrBlank()) {
+            val errorText = req.shownError
+            if (!errorText.isNullOrBlank()) {
                 item(key = "detail_err") {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
@@ -1514,7 +1515,7 @@ fun BotTaskDetailScreen(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
                                         .clickable {
-                                            clipboard.setText(AnnotatedString(req.error!!))
+                                            clipboard.setText(AnnotatedString(errorText))
                                             app.showToast(YuyuStrings.t("Copied"))
                                         }
                                         .padding(horizontal = 6.dp, vertical = 2.dp),
@@ -1522,7 +1523,7 @@ fun BotTaskDetailScreen(
                             }
                             SelectionContainer {
                                 Text(
-                                    text = req.error!!,
+                                    text = errorText,
                                     style = YuyuType.code.copy(fontSize = 12.sp),
                                     color = colors.dangerStrong,
                                 )

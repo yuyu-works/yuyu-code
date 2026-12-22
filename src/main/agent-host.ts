@@ -102,7 +102,8 @@ import sessionRouterPath from '../agent-host/session-router/router?modulePath'
 import agyWorkerPath from '../agent-host/acp/agy-worker?modulePath'
 import threadWorkerPath from '../agent-host/threads/worker?modulePath'
 import usageWorkerPath from '../agent-host/usage/worker?modulePath'
-import { processControl, stopTrees, type ProcessId } from '../agent-host/process-tree'
+import { stopAgentTrees, treeRoot } from '../agent-host/doubao-service'
+import { processControl, type TreeRoot } from '../agent-host/process-tree'
 import { ContentCache } from './artifacts/content-cache'
 import { computerHostOptions } from './computer-use'
 import { copyProtectedAttachmentInMain, fullDiskAccessStatus, pickAndCopyFile } from './file-access'
@@ -527,7 +528,7 @@ function isBackgroundWork(value: unknown): value is BackgroundWork {
 /** Main's side of the agent host: supervision, ports, and what the host asks main to do. */
 export class AgentHost {
   private readonly host: UtilityHost<MainToHost, HostToMain>
-  private agentProcesses: ProcessId[] = []
+  private agentProcesses: TreeRoot[] = []
   private readonly busyRequests = new Map<number, (result: BusyQueryResult<BusySession>) => void>()
   private nextBusyId = 1
   private readonly deviceLeaseReconcileRequests = new Map<
@@ -1832,7 +1833,7 @@ export class AgentHost {
         if (Array.isArray(message.processes)) {
           this.agentProcesses = message.processes.flatMap((entry) =>
             Number.isSafeInteger(entry?.pid) && entry.pid > 1 && Number.isFinite(entry.startedAt)
-              ? [{ pid: entry.pid, startedAt: entry.startedAt }]
+              ? [treeRoot(entry.agentId, entry)]
               : [],
           )
         }
@@ -2232,7 +2233,9 @@ export class AgentHost {
     // They ran until the host died a moment ago.
     const seenAt = Date.now()
     const trees = roots.map((root) => ({ ...root, seenAt }))
-    stopTrees(processControl(process.platform), trees, GRACE_MS, { excludeDetached: true }).then(
+    stopAgentTrees(processControl(process.platform), trees, GRACE_MS, {
+      excludeDetached: true,
+    }).then(
       ({ failures }) => {
         for (const { target, error } of failures) log.warn(`Could not stop ${target}: ${error}`)
       },

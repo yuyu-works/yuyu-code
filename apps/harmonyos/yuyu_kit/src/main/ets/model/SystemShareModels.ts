@@ -276,18 +276,27 @@ export function sharedDraftState(
 /**
  * True for a file another app shared from its own place. An app can name any address, and this app
  * may open its own files, so a share of those would send them out. A second copy of an app has its
- * number beside the bundle name.
+ * number beside the bundle name. What `docs` names is opened as it stands, so it has to be in the
+ * user's folders.
  */
 export function isForeignShareUri(uri: string, ownBundle: string): boolean {
-  const match = /^file:\/\/([^/?#]+)\//i.exec(uri.trim());
+  const match = /^file:\/\/([^/\\?#]+)(\/.*)$/i.exec(uri.trim());
   if (match === null) return false;
+  const own = ownBundle.toLowerCase();
   let owner = match[1];
   try {
-    owner = decodeURIComponent(owner);
+    owner = decodeURIComponent(owner).toLowerCase();
   } catch {
     return false;
   }
-  return !owner.toLowerCase().includes(ownBundle.toLowerCase());
+  // Byte by byte, since some apps leave a lone `%` in the name of a file.
+  const path = match[2].replace(/%[0-9a-f]{2}/gi, (escape: string): string =>
+    String.fromCharCode(parseInt(escape.slice(1), 16))).toLowerCase();
+  if (/(^|[/=])\.\.([/?#]|$)/.test(`${owner}${path}`)) return false;
+  if (owner === 'docs') {
+    return path.startsWith('/storage/') && !(path.includes('/appdata/') && path.includes(own));
+  }
+  return !owner.includes(own);
 }
 
 /** A share on its way to the sheet, at first without content while its files are copied. */

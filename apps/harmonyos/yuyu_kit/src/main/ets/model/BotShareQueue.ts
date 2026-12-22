@@ -4,6 +4,7 @@
 
 import type { AccountViewState } from '../protocol/AccountClient';
 import type { SharedItemKind } from './SystemShareModels';
+import type { HostMessage } from '../yuyu/HostMessage';
 
 export const BOT_SHARE_QUEUE_MAX: number = 20;
 
@@ -17,10 +18,11 @@ export type ShareFailureKind = 'uncertain' | 'refused' | 'file_missing' | 'not_s
 
 export interface ShareFailure {
   kind: ShareFailureKind;
-  /** The computer's answer, when it gave one. */
+  /** The computer's answer, when it gave one, and the message it names for that. */
   code?: string;
   reason?: string;
   message?: string;
+  words?: HostMessage;
 }
 
 export interface QueuedBotShare {
@@ -45,6 +47,7 @@ export interface ShareAttemptError {
   code?: string;
   reason?: string;
   message?: string;
+  words?: HostMessage;
   fileMissing?: boolean;
 }
 
@@ -120,6 +123,7 @@ export function shareAfterFailure(
     const refused: ShareFailure = { kind: 'refused', code: error.code };
     if (error.reason !== undefined) refused.reason = error.reason;
     if (error.message !== undefined) refused.message = error.message;
+    if (error.words !== undefined) refused.words = error.words;
     return withStatus(item, 'failed', refused);
   }
   return dispatched

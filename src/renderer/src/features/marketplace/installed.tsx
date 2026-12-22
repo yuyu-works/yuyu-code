@@ -70,6 +70,7 @@ import { useReason } from '@renderer/features/settings/theme-reason'
 import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
+import { problemText } from '@renderer/lib/host-words'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import {
@@ -931,7 +932,7 @@ function HostInstalledView({
             title: name,
             marker: t(`marketplace:workflow.state.${wfState}`),
             note:
-              entry.problems[0]?.message ??
+              problemText(entry.problems[0]) ??
               t(`marketplace:workflow.stateTitle.${wfState}`, {
                 defaultValue: t('marketplace:redesign.installed.updateNeedsReview'),
               }),

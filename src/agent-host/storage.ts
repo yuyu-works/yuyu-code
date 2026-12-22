@@ -1158,8 +1158,11 @@ export interface RunningSessionsFile {
 /** Agent processes, and what they left behind, not yet seen gone; the next host stops them. */
 export interface AgentProcessesFile {
   version: 1
-  /** `seenAt`: when each was last known to run; `pgid`: POSIX process group when noted. */
-  processes: { pid: number; startedAt: number; seenAt?: number; pgid?: number }[]
+  /**
+   * `seenAt`: when each was last known to run; `pgid`: POSIX process group when noted; `doubao`: it
+   * is Doubao's or its tree's.
+   */
+  processes: { pid: number; startedAt: number; seenAt?: number; pgid?: number; doubao?: true }[]
 }
 
 /**
@@ -2582,6 +2585,7 @@ export function parseAgentProcessesFile(
       startedAt,
       ...(typeof seenAt === 'number' && Number.isFinite(seenAt) ? { seenAt } : {}),
       ...(Number.isSafeInteger(pgid) && (pgid as number) > 0 ? { pgid: pgid as number } : {}),
+      ...(entry.doubao === true ? { doubao: true } : {}),
     })
   }
   return { version: 1, processes }

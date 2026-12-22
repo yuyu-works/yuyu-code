@@ -451,9 +451,10 @@ test('LiveSessions builds exact iOS RPC payloads for all request actions', () =>
   });
   assert.deepEqual(client.answerPublish('s1', 'e13', 'confirm', 'unlisted', 'v1.1 notes', 'alice').params, {
     sessionId: 's1', entryId: 'e13', decision: 'confirm', visibility: 'unlisted', notes: 'v1.1 notes', handle: 'alice',
+    locale: 'en',
   });
   assert.deepEqual(client.answerPublish('s1', 'e13', 'later', 'public', 'ignored', 'ignored').params, {
-    sessionId: 's1', entryId: 'e13', decision: 'later',
+    sessionId: 's1', entryId: 'e13', decision: 'later', locale: 'en',
   });
   assert.equal(client.listWorkflowSuggestions('s1').method, 'workflows.suggestions');
   assert.deepEqual(client.answerWorkflowSuggestion('wfs-1', 'start', 'claude-code', { model: 'sonnet' }).params, {

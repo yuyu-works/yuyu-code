@@ -171,6 +171,7 @@ test('only the computer’s own sentences are read as how a job ended', () => {
   assert.equal(botJobEnding('Task "Weekly report" failed.'), 'failed');
   assert.equal(botJobEnding('Task "Weekly report" expired.'), 'expired');
   assert.equal(botJobEnding('Task "Weekly report" was cancelled.'), 'cancelled');
+  assert.equal(botJobEnding('Parent task was cancelled.'), 'cancelled');
   assert.equal(botJobEnding('Completed "Weekly report" and "Budget".'), undefined);
   assert.equal(botJobEnding('Completed the weekly report.'), undefined);
   assert.equal(botJobEnding('The task failed.'), undefined);
@@ -248,7 +249,7 @@ test('a handed-off job is told from its request, then its hand-off, then its ent
   assert.equal(job.routingReason, 'Writes reports');
   assert.equal(job.targetHostName, 'Studio');
   assert.equal(job.projectName, 'reports');
-  assert.deepEqual(job.failures, ['The work did not start.']);
+  assert.deepEqual(job.failures.map((failure) => failure.text), ['The work did not start.']);
   // An emptied list says that the files are gone.
   assert.deepEqual(job.deliverables, []);
   // The computer lost the instructions, and no request has them either.
@@ -258,7 +259,7 @@ test('a handed-off job is told from its request, then its hand-off, then its ent
     requests: [request('req-1', 'failed', { prompt: 'Write the weekly report.', error: 'No agent.' })],
   }));
   assert.equal(kept.needsPrompt, false);
-  assert.deepEqual(kept.failures, ['No agent.', 'The work did not start.']);
+  assert.deepEqual(kept.failures.map((failure) => failure.text), ['No agent.', 'The work did not start.']);
 
   // The Bot list and the chat arrive apart; the one that says it ended is the newer.
   const ended = botJobOfHandoff(
@@ -305,7 +306,7 @@ test('the assistant’s own work follows its live request', () => {
   assert.equal(own().deliverables.length, 1);
   const failed = own({ status: 'failed', error: 'No agent.', deliverables: [] });
   assert.equal(failed.status, 'failed');
-  assert.deepEqual(failed.failures, ['No agent.']);
+  assert.deepEqual(failed.failures.map((failure) => failure.text), ['No agent.']);
   assert.deepEqual(failed.deliverables, []);
   assert.equal(canRetryBotJob(failed), true);
   assert.equal(canReassignBotJob(failed), true);
@@ -314,11 +315,20 @@ test('the assistant’s own work follows its live request', () => {
   assert.equal(canRetryBotJob(retried), false);
   assert.equal(canReassignBotJob(retried), false);
   const cancelled = own({ status: 'cancelled', startedAt: 3 });
-  assert.equal(cancelled.started, true);
+  assert.equal(cancelled.stopped, true);
+  assert.equal(own({ status: 'cancelled' }).stopped, false);
   assert.equal(canReassignBotJob(cancelled), false);
-  const calledOff = botJobOfHandoff(handoffEntry({ status: 'failed', summary: 'Task "Quote" was cancelled.' }), context());
-  assert.equal(calledOff.status, 'cancelled');
-  assert.equal(canReassignBotJob(calledOff), false);
+  // One that was handed off is called off, whether the other Bot had begun or not.
+  const begun = botJobOfHandoff(
+    handoffEntry({ status: 'failed' }), context({ requests: [request('req-1', 'cancelled', { startedAt: 3 })] }));
+  assert.equal(begun.status, 'cancelled');
+  assert.equal(begun.stopped, false);
+  // Also when only the work it was handed on from was cancelled.
+  for (const summary of ['Task "Quote" was cancelled.', 'Parent task was cancelled.']) {
+    const calledOff = botJobOfHandoff(handoffEntry({ status: 'failed', summary }), context());
+    assert.equal(calledOff.status, 'cancelled');
+    assert.equal(canReassignBotJob(calledOff), false);
+  }
   // A state this version has no word for is not told as another one.
   assert.equal(own({ status: 'paused_by_admin' }).status, 'unknown');
 });
@@ -339,7 +349,7 @@ test('a result finds its job, also when its receipt is not loaded', () => {
   assert.equal(alone.status, 'failed');
   assert.equal(alone.handoffId, 'ho-1');
   assert.equal(alone.originBotId, PERSONAL);
-  assert.deepEqual(alone.failures, ['No agent.']);
+  assert.deepEqual(alone.failures.map((failure) => failure.text), ['No agent.']);
   assert.equal(canReassignBotJob(alone), true);
   // A hand-off is given to someone else, never started over, although its request is known.
   const retold = botJobOfResult(

@@ -42,6 +42,7 @@ import { IDLE_CONTROL } from '@shared/control'
 import { guardYuyuFetch } from '@shared/yuyu-hosts'
 import { createInstanceEgressFetch } from '@shared/instances'
 import { matchLocale, resolveLocale, type Locale } from '@shared/locale'
+import { alertText } from '@shared/template-text'
 import type { MarketAccount, MarketCall } from '@shared/market-publish'
 import {
   ARTIFACT_RECORDS,
@@ -2219,18 +2220,20 @@ async function start(): Promise<void> {
     browserCall: (hostId, call) => void remoteBrowser.call(hostId, call),
     originDecided: (hostId, event) => remoteBrowser.originDecided(hostId, event),
     browserEvent: (hostId, event) => remoteBrowser.browserEvent(hostId, event),
-    attention: (hostId, attention) => {
+    attention: (hostId, sent) => {
       const host = remoteHost.hosts?.find((known) => known.id === hostId)
-      if (!host || typeof attention !== 'object' || attention === null) return
-      if (repeatedNotices.repeated(attention as HostAttention)) return
+      if (!host || typeof sent !== 'object' || sent === null) return
+      if (repeatedNotices.repeated(sent as HostAttention)) return
+      // Another host writes in its own language.
+      const attention = alertText(sent as HostAttention, currentLocale())
       // While the island runs, it shows another host's too in place of a notification.
       island.remoteAttention(hostId, attention)
-      if (island.shows(attention as HostAttention)) {
-        playAttentionSound(attention as HostAttention, settings.get())
+      if (island.shows(attention)) {
+        playAttentionSound(attention, settings.get())
         return
       }
       notifyAttention(
-        attention as HostAttention,
+        attention,
         settings.get(),
         (sessionId, requestId, optionId) =>
           hostSessions.request(hostId, 'permissions.respond', { sessionId, requestId, optionId }),

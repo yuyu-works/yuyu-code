@@ -575,7 +575,7 @@ export struct SystemShareSheet {
                   if (this.recentSessions().length === 0) {
                     Text(this.store.personalAgentSupportedHostSet().size > 0
                       ? this.copy().shareNoBotsOnSupportedHostBody
-                      : this.copy().shareNoPersonalHostBody)
+                      : this.copy().shareNoSessionsBody)
                       .fontSize(scaledFont(13, this.store.textSizeIndex))
                       .fontColor(this.palette.ink3)
                       .width('100%');

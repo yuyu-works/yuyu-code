@@ -7,6 +7,7 @@ import { createRequire } from 'node:module'
 import type WebSocket from 'ws'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { createRedactor, REDACTED } from '@shared/log/redact'
+import { LOG_LIMITS } from '@shared/log/process-log'
 import {
   PLUGIN_LOG_BUFFER_LIMIT,
   PLUGIN_LOG_LINE_CHARS,
@@ -130,6 +131,7 @@ interface Setup {
 function setup(
   functions: Record<string, PluginApiCall> = {},
   options?: {
+    now?: () => number
     redact?: (pluginId: string, text: string) => string
     askPermission?: (id: string, permission: string) => Promise<boolean>
     limits?: { callMs?: number; answerMs?: number; memoryBytes?: number }
@@ -143,6 +145,7 @@ function setup(
   const startHost = (): void => {
     service = createPluginService({
       engine,
+      ...(options?.now ? { now: options.now } : {}),
       readScript: async (path) => scripts.get(path)!,
       log: (pluginId, level, text) => logs.push(`${pluginId} ${level} ${text}`),
       limits: { callMs: 100, answerMs: 1000, ...options?.limits },
@@ -1332,6 +1335,37 @@ describe('the sample plugin and the published types', () => {
 })
 
 describe('plugin runtime log ring buffer and secret redaction', () => {
+  it('limits forwarded log lines per plugin and resumes after a minute', async () => {
+    let now = 1000
+    const received: string[] = []
+    const { client, add, logs } = setup(
+      {},
+      {
+        now: () => now,
+        redact: (id, text) => {
+          received.push(id)
+          return text
+        },
+      },
+    )
+    const source = 'exports.run = n => { for (let i = 0; i < n; i++) console.log(i) }'
+    add('first', source)
+    add('second', source)
+    await client.activate('first', 'command:run')
+    await client.activate('second', 'command:run')
+    // The host's Loaded line also uses one slot.
+    await client.call('first', 'run', [LOG_LIMITS.linesPerMinute])
+    await client.call('second', 'run', [1])
+    expect(logs.filter((line) => line.startsWith('first '))).toHaveLength(
+      LOG_LIMITS.linesPerMinute + 1,
+    )
+    expect(received.filter((id) => id === 'first')).toHaveLength(LOG_LIMITS.linesPerMinute)
+    expect(received.filter((id) => id === 'second')).toHaveLength(2)
+    now += 60_000
+    await client.call('first', 'run', [1])
+    expect(received.at(-1)).toBe('first')
+  })
+
   it('caps buffered logs at 200 entries per plugin in chronological order and supports clearLogs', async () => {
     const { client, add } = setup()
     add(

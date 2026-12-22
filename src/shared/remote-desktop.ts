@@ -634,6 +634,9 @@ export function isRemoteDesktopErrorReason(value: unknown): value is RemoteDeskt
 export interface RemoteDesktopViewerError {
   code: string
   message: string
+  /** What the message says, for a viewer to word in its own language. */
+  reason?: string
+  params?: unknown
   errorReason?: RemoteDesktopErrorReason
   officialRelayRestricted?: boolean
   p2pReason?: string

@@ -64,11 +64,12 @@ import {
   type HostInfo,
 } from '@shared/remote/host-admin'
 import { parseDiscoveryEvent } from '@shared/remote/discovery'
+import { alertText } from '@shared/template-text'
 import type { TerminalEvent } from '@shared/terminal-host'
 import { compareReleaseVersions, normalizeReleaseVersion } from '@shared/updates'
 import { copyPath } from '@renderer/lib/copy-path'
 import { reduceWebHost, useWebHostStore, type WebHost } from '@renderer/stores/web-host'
-import { devicePlatform, pageAddress } from './browser-env'
+import { devicePlatform, pageAddress, pageLocale } from './browser-env'
 import { exportAs } from './exports'
 import { closeFrame, exportFiles, openFrame } from './frames'
 import { folderOf, homeStart } from './host-path'
@@ -473,8 +474,10 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       return false
     }
   }
-  adminEvent('attention', ({ attention }) => {
+  adminEvent('attention', ({ attention: sent }) => {
     const currentSettings = settings.current()
+    // The host writes in its own language.
+    const attention = alertText(sent, pageLocale(currentSettings.general.language))
     const isPushed =
       document.visibilityState === 'hidden' &&
       context.push?.active === true &&
@@ -1550,6 +1553,7 @@ function webViewerErrorOf(error: unknown): RemoteDesktopViewerError {
     return {
       code: error.code,
       message: error.message,
+      ...(typeof data?.reason === 'string' ? { reason: data.reason, params: data.params } : {}),
       ...(isRemoteDesktopErrorReason(data?.errorReason) ? { errorReason: data.errorReason } : {}),
       ...(data?.officialRelayRestricted === true ? { officialRelayRestricted: true } : {}),
       ...(typeof data?.p2pReason === 'string' ? { p2pReason: data.p2pReason } : {}),

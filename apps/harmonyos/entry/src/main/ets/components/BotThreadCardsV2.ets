@@ -78,6 +78,7 @@ import {
   BotSshLevelPill,
 } from './BotV2Parts';
 import type { BotJobSheetRequest } from './PersonalAgentSheets';
+import { permissionOptionLabel } from './RequestCardParts';
 import { YuyuIcon } from './YuyuIcon';
 import { showAppToast } from './ToastOverlay';
 import { TurnDots } from './TurnDots';
@@ -1455,7 +1456,7 @@ export struct BotWorkRequestCard {
     const rs = requestStrings(this.lang);
     if (opt.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID) return rs.alwaysAllowForBot;
     if (opt.optionId === KETTU_ALLOW_SESSION_OPTION_ID) return rs.allowForSession;
-    return opt.label;
+    return permissionOptionLabel(opt, this.lang);
   }
 
   private visibleWorkOptions(): PermissionOption[] {

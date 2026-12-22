@@ -16,6 +16,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { outcomeTitle, stepTitle } from '@renderer/features/tasks/model'
 import { useTaskView } from '@renderer/features/tasks/use-task'
 import { errorMessage, sessionHost } from '@renderer/lib/host'
+import { hostWords } from '@renderer/lib/host-words'
 import { cn } from '@renderer/lib/utils'
 import { useFindRevealNonce } from '@renderer/stores/find'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
@@ -250,7 +251,9 @@ function ReportCard({
   const { nameOf, outcomeOf } = useStepText(task)
   const outcome = call.outcome ? outcomeOf(call.outcome) : null
   const label = (line: CheckLine<ReportCheck>): string => {
-    if (!line.ok && line.detail) return line.detail
+    if (!line.ok && line.detail) {
+      return hostWords(line.detail, line.errorCode, line.errorParams)
+    }
     if (line.check === 'outcome') {
       return outcome
         ? t('workflow.check.lines.report.outcome', { outcome })
@@ -331,7 +334,9 @@ function PickCard({
         const who = agentName(agentId, hostId)
         const lines = call.checks?.find((c) => c.step === pick.step)?.lines
         const label = (line: CheckLine<PickCheck>): string => {
-          if (!line.ok && line.detail) return line.detail
+          if (!line.ok && line.detail) {
+            return hostWords(line.detail, line.errorCode, line.errorParams)
+          }
           switch (line.check) {
             case 'step':
               return t('workflow.check.lines.pick.step', { step: nameOf(pick.step) })

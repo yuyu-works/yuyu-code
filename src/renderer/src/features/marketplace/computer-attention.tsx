@@ -6,6 +6,7 @@ import type { AttentionState, ComputerFacts } from '@shared/marketplace-computer
 import { missingSettings } from '@shared/plugins'
 import { Button } from '@renderer/components/affect/button'
 import { toast } from '@renderer/components/ui/toast'
+import { problemText } from '@renderer/lib/host-words'
 import { HostScopeContext, scopeOfHost } from '@renderer/stores/host-scope'
 import { openMarketplace } from '@renderer/stores/view'
 import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
@@ -216,7 +217,7 @@ export function describeAttention(
             defaultValue: t('marketplace:redesign.installed.needsSetup'),
           })
         : t('marketplace:redesign.installed.needsSetup'),
-      note: entry?.problems[0]?.message ?? reviewNote,
+      note: problemText(entry?.problems[0]) ?? reviewNote,
       action: review,
     }
   }

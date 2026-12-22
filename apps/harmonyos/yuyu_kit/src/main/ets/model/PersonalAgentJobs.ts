@@ -5,6 +5,7 @@ import type { BotHandoffEntry, BotRequest, BotRequestStatus, BotView } from './B
 import type { BotGrantLevel, BotHandoffDispatchRef, BotHandoffView, BotHandoffViewStatus, BotReceiptJob } from './BotModelsV2';
 import { resolveBotWorkExecutionLevel } from './BotWorkApproval';
 import type { ThreadEntry } from './DomainModels';
+import type { HostMessage } from '../yuyu/HostMessage';
 import { resolveEffectiveDeliverables } from './PersonalAgentModels';
 import type {
   BotDeliverable,
@@ -23,6 +24,8 @@ export type BotJobEnding = 'completed' | 'failed' | 'expired' | 'cancelled';
  */
 export function botJobEnding(summary: string | undefined): BotJobEnding | undefined {
   const text = (summary ?? '').trim();
+  // What a part of a job is closed with when that job was cancelled.
+  if (text === 'Parent task was cancelled.') return 'cancelled';
   // More quotation marks could be a Bot's own words, such as `Completed "A" and "B".`
   if (/^Completed "[^"]*"\.$/.test(text)) return 'completed';
   const ended = /^Task "[\s\S]*"(?: (failed|expired)\.| was (cancelled)\.)$/.exec(text);
@@ -134,6 +137,12 @@ export interface BotJobContext {
   sessionId: string;
 }
 
+/** Why a job did not finish, as it was said, and the message a computer names for that. */
+export interface BotJobFailure {
+  text: string;
+  message?: HostMessage;
+}
+
 /** One job on a receipt or behind a result: who has it, where it runs and how it is going. */
 export interface BotJob {
   hostId: string;
@@ -147,8 +156,8 @@ export interface BotJob {
   handoffId: string;
   title: string;
   status: BotJobStatus;
-  /** It had started, so that a cancelled one was stopped. */
-  started: boolean;
+  /** The assistant's own work was cancelled after it had begun. One that was handed off is only cancelled. */
+  stopped: boolean;
   /** The user retried it, so another run has the job. */
   superseded: boolean;
   reassignedTo?: BotReassignRef;
@@ -170,8 +179,8 @@ export interface BotJob {
   /** The Bot whose work it is that waits, and its chat to answer in; empty when that is this chat. */
   requestBotId: string;
   answerChatId: string;
-  /** What was said about why it did not finish, the surest first. */
-  failures: string[];
+  /** The surest first. */
+  failures: BotJobFailure[];
   /** What the Bot said, when it had words of its own. */
   summary: string;
   deliverables: BotDeliverable[];
@@ -190,6 +199,14 @@ function texts(values: (string | undefined)[]): string[] {
 
 function firstText(values: (string | undefined)[]): string {
   return texts(values)[0] ?? '';
+}
+
+/** What the request says, then what was `said` where the job was handed out. */
+function failuresOf(status: BotJobStatus, request: BotRequest | undefined, said: string): BotJobFailure[] {
+  if (!botJobFellThrough(status)) return [];
+  const error = firstText([request?.error]);
+  return texts([error, said]).map((text: string): BotJobFailure =>
+    ({ text, message: text === error ? request?.errorMessage : undefined }));
 }
 
 function botIn(context: BotJobContext, botId: string): BotView | undefined {
@@ -274,7 +291,7 @@ function describeHandoff(
     handoffId,
     title: firstText([entry.title, entry.prompt]),
     status: state.status,
-    started: request?.startedAt !== undefined,
+    stopped: false,
     superseded: request?.supersededBy !== undefined,
     reassignedTo: live?.reassignedTo ?? entry.reassignedTo,
     byUser,
@@ -291,7 +308,7 @@ function describeHandoff(
     waitingTitle: firstText([request?.waitingTitle]),
     requestBotId: request?.botId ?? '',
     answerChatId: answerChatIdOf(state.status, request, context),
-    failures: botJobFellThrough(state.status) ? texts([request?.error, said]) : [],
+    failures: failuresOf(state.status, request, said),
     summary: state.status === 'delivered' && botJobEnding(said) === undefined ? said : '',
     deliverables: resolveEffectiveDeliverables(live?.deliverables, deliverables),
     needsPrompt: live?.originalPromptUnavailable === true && firstText([request?.prompt]).length === 0,
@@ -347,7 +364,7 @@ export function botJobOfReceipt(job: BotReceiptJob, originBotId: string, context
     handoffId: '',
     title: firstText([job.title, request?.title, job.projectName]),
     status,
-    started: request?.startedAt !== undefined,
+    stopped: status === 'cancelled' && request?.startedAt !== undefined,
     superseded: request?.supersededBy !== undefined,
     reassignedTo: request?.reassignedTo ?? job.reassignedTo,
     byUser,
@@ -363,7 +380,7 @@ export function botJobOfReceipt(job: BotReceiptJob, originBotId: string, context
     waitingTitle: firstText([request?.waitingTitle]),
     requestBotId: request?.botId ?? originBotId,
     answerChatId: answerChatIdOf(status, request, context),
-    failures: botJobFellThrough(status) ? texts([request?.error]) : [],
+    failures: failuresOf(status, request, ''),
     summary: '',
     deliverables: resolveEffectiveDeliverables(request?.deliverables, job.deliverables),
     needsPrompt: false,
