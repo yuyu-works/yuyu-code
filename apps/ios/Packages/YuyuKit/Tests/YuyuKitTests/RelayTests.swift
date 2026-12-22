@@ -1382,20 +1382,24 @@ private struct MoveSetup: Sendable {
   }
 
   @Test func comparesForTwoSlowPingsInARowNotForOne() async throws {
-    pace(regionRelay, .milliseconds(80))
-    pace(mainRelay, .milliseconds(300))
+    // A ping is slow from 400 ms on, which leaves a busy machine 200 ms to be late by.
+    pace(regionRelay, .milliseconds(200))
+    pace(mainRelay, .milliseconds(600))
     var timing = timing
-    // A ping goes every 600 ms.
+    // A ping goes every second.
     timing.quiet = .milliseconds(100)
-    timing.answer = .milliseconds(600)
+    timing.answer = .seconds(1)
     let (channel, recorder) = try await connect(timing)
+    // The answer to the ping that the connection begins with comes before this.
+    #expect(try await channel.request("echo", 0) == 0)
 
-    pace(regionRelay, .milliseconds(80), heldUp: [.milliseconds(80), .milliseconds(400)])
+    pace(regionRelay, .milliseconds(200), heldUp: [.milliseconds(700)])
     try await waitFor { waiting == 0 }
-    try await Task.sleep(for: .milliseconds(800))
+    try await Task.sleep(for: .milliseconds(1200))
     #expect(tries == 0)
 
-    pace(regionRelay, .milliseconds(80), heldUp: [.milliseconds(400), .milliseconds(400)])
+    pace(regionRelay, .milliseconds(200), heldUp: [.milliseconds(700), .milliseconds(700)])
+    try await waitFor { waiting == 0 }
     try await waitFor { tries == 1 }
     #expect(recorder.reaches == [Self.here])
     await channel.stop()
