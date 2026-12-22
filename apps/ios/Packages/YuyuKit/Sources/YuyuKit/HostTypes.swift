@@ -600,6 +600,9 @@ public struct AgentStatus: Codable, Hashable, Sendable, Identifiable {
     /// How it was installed, such as `brew` or `npm`; nil when the host cannot tell.
     public var method: String?
     public var update: Update?
+    /// It is there, does not run, and can be installed again the way it was; nil otherwise, and from
+    /// older hosts.
+    public var canReinstall: Bool?
   }
 
   /// A newer adapter or CLI than the installed one, from the host's last check.

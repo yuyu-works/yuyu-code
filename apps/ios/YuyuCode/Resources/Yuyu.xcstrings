@@ -4290,6 +4290,50 @@
         }
       }
     },
+    "Can’t run": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法运行"
+          }
+        }
+      }
+    },
+    "Reinstall %@?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新安装 %@？"
+          }
+        }
+      }
+    },
+    "Reinstall on %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 %@ 上重新安装"
+          }
+        }
+      }
+    },
+    "%@ on %@ can’t run. Yuyu Code installs it again in the background, the way it was installed before, and detects it again when it is done.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%2$@ 上的 %1$@ 运行不了。鱼鱼 Code 会在后台用原来的方式重新安装它，装好后重新检测。"
+          }
+        }
+      }
+    },
     "bot.avatar.palette": {
       "extractionState": "manual",
       "localizations": {
