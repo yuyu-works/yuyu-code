@@ -2,12 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentOptions, AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
 import type { LimitView } from '@shared/plan-limits'
 import type { HostAttention } from '@shared/remote/host-admin'
-<<<<<<< HEAD
 import { alertText } from '@shared/template-text'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
 import type { UpdateStatus } from '@shared/updates'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { LimitNotices, limitNoticeText } from '../agent-host/limit-notices'
 import { setLocale } from './i18n'
 import { COALESCE_MS, IslandBridge, type HelperProcess } from './island/bridge'

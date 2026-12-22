@@ -4,14 +4,8 @@
 
 import { app, BrowserWindow, dialog } from 'electron'
 import { PAGE_RECOVERY_HASH } from '@shared/page-recovery'
-<<<<<<< HEAD
 import { appName, t } from './i18n'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { t } from './i18n'
-=======
-import { t } from './i18n'
 import { liveContents } from './live-contents'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { createLogger } from './log'
 import { loadRenderer } from './renderer'
 import { RestartPolicy, type RestartPolicyOptions } from './restart-policy'

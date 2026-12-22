@@ -209,21 +209,13 @@ import { isUrlProxyRestricted } from './plugin-job-network'
 import { managedProxy } from './plugin-job-runner'
 import type { MarketKeys } from './market-keys'
 import { computerAppIcon, computerUseStatus, requestComputerPermission } from './computer-use'
-<<<<<<< HEAD
-import { fullDiskAccessStatus, openFullDiskAccessSettings, startYuyuAppDrag } from './file-access'
-import { framesSettled, hasPendingFrame, isRevoked } from './subframes'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { fullDiskAccessStatus, openFullDiskAccessSettings, startYuyuAppDrag } from './file-access'
-import { framesSettled, isRevoked } from './subframes'
-=======
 import {
   fullDiskAccessStatus,
   openFullDiskAccessSettings,
   recoveryForFailedStart,
   startYuyuAppDrag,
 } from './file-access'
-import { framesSettled, isRevoked } from './subframes'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+import { framesSettled, hasPendingFrame, isRevoked } from './subframes'
 import { systemNameForRun } from './system-name'
 import type { TerminalHost } from './terminal-host'
 import { saveCapture } from './device-captures'
@@ -1143,13 +1135,7 @@ export function registerIpcHandlers({
       await applyLoginItemChange(validated.general.openAtLogin, settings)
     }
     const next = settings.update(patch)
-<<<<<<< HEAD
-    actionLog.info('settings.update', { patch: withoutAgentPictures(patch) })
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    actionLog.info('settings.update', { patch })
-=======
-    actionLog.info('settings.update', { patch: settingsPatchForLog(patch) })
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+    actionLog.info('settings.update', { patch: settingsPatchForLog(withoutAgentPictures(patch)) })
     return next
   })
   handle('settings:add-agent', 4, (_, harness, name, folder, options) =>

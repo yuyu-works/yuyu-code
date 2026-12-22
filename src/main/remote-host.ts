@@ -391,13 +391,9 @@ export class RemoteHost {
   private measuring = 0
   /** The discovery request the owner is asked about now. */
   private discoveryRequest: DiscoveryRequestEvent | null = null
-<<<<<<< HEAD
   private twoWayRequest: TwoWayPrompt | null = null
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
   /** The inbox offers that wait for the user, in the order they came. */
   private inboxAsks: InboxAsk[] = []
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   /** The account's access token, which the process signs in to the relay and other hosts with. */
   private token: string | null = null
   /** The relay token the relays get in its place, once the main relay takes them. */
@@ -516,7 +512,6 @@ export class RemoteHost {
     return this.discoveryRequest
   }
 
-<<<<<<< HEAD
   pendingTwoWay(): TwoWayPrompt | null {
     const pending = this.twoWayRequest
     return pending && Date.now() < pending.expiresAt ? pending : null
@@ -562,8 +557,8 @@ export class RemoteHost {
     if (prompt === null && !this.twoWayRequest) return
     this.twoWayRequest = prompt
     this.deps.twoWayPrompt?.(prompt)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
+  }
+
   /** The inbox offers that wait for the user, the first to answer first. */
   pendingInboxAsks(): InboxAsk[] {
     return this.inboxAsks
@@ -581,7 +576,6 @@ export class RemoteHost {
     if (left.length === this.inboxAsks.length) return
     this.inboxAsks = left
     this.deps.inboxAsksChanged?.(left)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   }
 
   /**

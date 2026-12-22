@@ -55,12 +55,8 @@ import type { ThemesState } from '@shared/themes'
 import { forwardedKey } from '../artifacts/guards'
 import { limitBroadcasts } from '../events'
 import { sendEvent } from '../events'
-<<<<<<< HEAD
 import { t } from '../i18n'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
 import { liveContents } from '../live-contents'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { createLogger } from '../log'
 import { isAuxiliaryWindow } from '../window'
 import { notifyWindowChildBlur, notifyWindowChildFocus } from '../window-focus'

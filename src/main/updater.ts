@@ -461,14 +461,10 @@ export interface UpdaterDeps {
   arch?: string
   /** Test seam for macOS bundle writability check; defaults to `fs/promises.access(W_OK)`. */
   checkBundleWritable?: (bundlePath: string) => Promise<void>
-<<<<<<< HEAD
   /** When returning false (e.g. private internal instance policy), blocks all public update requests. */
   publicUpdatesAllowed?: () => boolean
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
   /** Test seam for the device number of a path's volume; defaults to `fs/promises.stat`. */
   deviceOf?: (path: string) => Promise<number>
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   /** The status changed, which the windows hear too. */
   changed?(status: UpdateStatus): void
 }

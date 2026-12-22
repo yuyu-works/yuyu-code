@@ -10,15 +10,9 @@ import {
 } from '@shared/shortcuts'
 import { isDebugRun } from './debug-mode'
 import { sendCommand, sendEvent } from './events'
-<<<<<<< HEAD
 import { appName, t } from './i18n'
-import { appUpdatesDisabled } from './yuyu/update-policy'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { t } from './i18n'
-=======
-import { t } from './i18n'
 import { liveContents } from './live-contents'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+import { appUpdatesDisabled } from './yuyu/update-policy'
 import { currentWindow, isDevToolsWindow, isHiddenOnClose } from './window'
 
 export interface MenuDeps {

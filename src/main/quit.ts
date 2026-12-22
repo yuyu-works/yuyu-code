@@ -15,14 +15,8 @@ import {
   type UpdateOutcomeCode,
 } from '@shared/updates'
 import { sendEvent } from './events'
-<<<<<<< HEAD
 import { appName, t } from './i18n'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { t } from './i18n'
-=======
-import { t } from './i18n'
 import { liveContents } from './live-contents'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { createLogger } from './log'
 import type { BusyQueryResult } from './utility-host-core'
 import { appWindows, currentWindow, hideOnClose, hidesOnClose, isHiddenOnClose } from './window'

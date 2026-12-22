@@ -224,17 +224,13 @@ interface ViewerRecord {
   pendingStart: Extract<RemoteDesktopHostToPluginControl, { type: 'session.start' }> | null
   /** Key codes sent by this viewer with no matching key-up yet. */
   readonly pressedKeys: Set<string>
-<<<<<<< HEAD
   inputGeneration: number
   /** Active FIFO barrier while a control write waits on an async precondition (wake / handoff). */
   controlWriteBarrier: Promise<void> | null
   /** In-flight plugin control writes awaited before closing the plugin stream. */
   readonly pendingControlWrites: Set<Promise<void>>
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
   /** True from a `no_active_display` notice until a display is back. */
   noActiveDisplayNotified?: boolean
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   closing: boolean
 }
 
@@ -701,23 +697,12 @@ export class RemoteDesktopHostService {
 
   /** Notified by main when `settings.remoteDesktop` changes. */
   onSettingsChanged(next: RemoteDesktopSettings): void {
-<<<<<<< HEAD
     if (!next.enabled) {
       if (this.viewers.size > 0 || this.agentOpenInFlight.size > 0 || this.agentSessions.size > 0) {
         void this.disconnectAll('disabled')
       } else {
         this.revokeComputerLive('remote_disabled')
       }
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    if (!next.enabled && this.viewers.size > 0) {
-      void this.disconnectAll('disabled')
-=======
-    if (
-      !next.enabled &&
-      (this.viewers.size > 0 || this.agentOpenInFlight.size > 0 || this.agentSessions.size > 0)
-    ) {
-      void this.disconnectAll('disabled')
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     }
     for (const viewer of this.viewers.values()) {
       if (!viewer.ownModifierMap && viewer.mapPrimaryModifier !== next.smartModifierMap) {
@@ -1112,16 +1097,10 @@ export class RemoteDesktopHostService {
         y: parsed.actPoint?.y ?? null,
       }
       for (const event of parsed.events) {
-<<<<<<< HEAD
         if (this.activeControllerId !== viewer.viewerId || this.userHoldsWindow())
           return agentFailure('busy', 'Desktop control changed.')
-        await this.sendPluginControl(viewer, { type: 'input', event })
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-        await viewer.pluginStreams.sendControl({ type: 'input', event })
-=======
         this.announcePointerInput(viewer, event)
-        await viewer.pluginStreams.sendControl({ type: 'input', event })
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+        await this.sendPluginControl(viewer, { type: 'input', event })
       }
 
       const content: RemoteComputerCallResult['content'] = [
@@ -1779,18 +1758,7 @@ export class RemoteDesktopHostService {
           return { ok: true }
         }
         this.assertDesktopControlPermission()
-<<<<<<< HEAD
         await this.forwardViewerInput(viewer, sanitized)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-        this.trackViewerInput(viewer, sanitized)
-        await this.pauseAgentComputerUseIfNeeded()
-        await viewer.pluginStreams.sendControl({ type: 'input', event: sanitized })
-=======
-        this.trackViewerInput(viewer, sanitized)
-        await this.pauseAgentComputerUseIfNeeded()
-        this.announcePointerInput(viewer, sanitized)
-        await viewer.pluginStreams.sendControl({ type: 'input', event: sanitized })
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         return { ok: true }
       }
 
@@ -2230,22 +2198,7 @@ export class RemoteDesktopHostService {
     switch (parsed.type) {
       case 'input': {
         if (viewer.mode !== 'control' || !this.hasDesktopControlPermission()) return
-<<<<<<< HEAD
         await this.forwardViewerInput(viewer, parsed.event).catch(() => {})
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-        this.trackViewerInput(viewer, parsed.event)
-        await this.pauseAgentComputerUseIfNeeded()
-        await viewer.pluginStreams
-          .sendControl({ type: 'input', event: parsed.event })
-          .catch(() => {})
-=======
-        this.trackViewerInput(viewer, parsed.event)
-        await this.pauseAgentComputerUseIfNeeded()
-        this.announcePointerInput(viewer, parsed.event)
-        await viewer.pluginStreams
-          .sendControl({ type: 'input', event: parsed.event })
-          .catch(() => {})
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         break
       }
       case 'input.releaseAll': {
@@ -3581,16 +3534,11 @@ export class RemoteDesktopHostService {
         return agentFailure('unavailable', `Remote Desktop session on “${hostLabel}” ended.`)
       }
       return null
-<<<<<<< HEAD
     }
 
     const preOpenAborted = abortFailure()
     if (preOpenAborted) {
       return { ok: false, failure: preOpenAborted }
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      return this.checkAgentCallAllowed(key, isCrossHost, hostLabel)
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     }
 
     const displays = this.pluginState.displays
@@ -4089,6 +4037,7 @@ export class RemoteDesktopHostService {
       if (event.action === 'down') viewer.pressedKeys.add(event.code)
       else if (event.action === 'up') viewer.pressedKeys.delete(event.code)
     }
+    this.announcePointerInput(viewer, event)
     await this.sendPluginControl(viewer, { type: 'input', event })
   }
 

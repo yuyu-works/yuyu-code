@@ -758,12 +758,12 @@ export function resolveBinaryUrls(
 async function readManifestText(
   response: NativePluginFetchResponse,
   signal: AbortSignal,
-  tooLargeMessage: string,
+  tooLarge: NativePluginMessage,
 ): Promise<string> {
   if (!response.body) {
     const text = await raceWithAbort(response.text(), signal)
     if (Buffer.byteLength(text, 'utf8') > MAX_MANIFEST_BYTES) {
-      throw new NativePluginError('invalid', tooLargeMessage)
+      throw new NativePluginError('invalid', tooLarge)
     }
     return text
   }
@@ -776,7 +776,7 @@ async function readManifestText(
       if (done) break
       receivedBytes += value.byteLength
       if (receivedBytes > MAX_MANIFEST_BYTES) {
-        throw new NativePluginError('invalid', tooLargeMessage)
+        throw new NativePluginError('invalid', tooLarge)
       }
       chunks.push(value)
     }
@@ -838,20 +838,8 @@ export async function fetchSignedReleaseManifest(options: {
         lastError = new Error(`HTTP ${response.status} (${candidate.url})`)
         continue
       }
-      const text = await readManifestText(response, attempt.signal, '发版清单体积超过上限')
+      const text = await readManifestText(response, attempt.signal, { key: 'manifestTooLarge' })
       throwIfAborted(attempt.signal)
-<<<<<<< HEAD
-      if (Buffer.byteLength(text, 'utf8') > MAX_MANIFEST_BYTES) {
-        lastError = new NativePluginError('invalid', { key: 'manifestTooLarge' })
-        continue
-      }
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      if (Buffer.byteLength(text, 'utf8') > MAX_MANIFEST_BYTES) {
-        lastError = new NativePluginError('invalid', '发版清单体积超过上限')
-        continue
-      }
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       let parsed: unknown
       try {
         parsed = JSON.parse(text)
@@ -1114,20 +1102,8 @@ export async function fetchSignedChannelManifest(options: {
         lastError = new Error(`HTTP ${response.status} (${candidate.url})`)
         continue
       }
-      const text = await readManifestText(response, attempt.signal, '频道清单体积超过上限')
+      const text = await readManifestText(response, attempt.signal, { key: 'channelTooLarge' })
       throwIfAborted(attempt.signal)
-<<<<<<< HEAD
-      if (Buffer.byteLength(text, 'utf8') > MAX_MANIFEST_BYTES) {
-        lastError = new NativePluginError('invalid', { key: 'channelTooLarge' })
-        continue
-      }
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      if (Buffer.byteLength(text, 'utf8') > MAX_MANIFEST_BYTES) {
-        lastError = new NativePluginError('invalid', '频道清单体积超过上限')
-        continue
-      }
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       let parsed: unknown
       try {
         parsed = JSON.parse(text)

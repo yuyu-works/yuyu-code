@@ -144,14 +144,8 @@ import {
   registerYuyuProtocolClient,
 } from './deep-link'
 import { findYuyuDeepLinkInArgv } from '@shared/provider-links'
-<<<<<<< HEAD
 import { broadcast, sendCommand, sendEvent } from './events'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { broadcast, sendCommand } from './events'
-=======
-import { broadcast, sendCommand } from './events'
 import { fullDiskAccessStatus } from './file-access'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { GlobalToggleShortcut, toggleMainWindow } from './global-shortcut'
 import { HostAdmin } from './host-admin'
 import { HostMedia } from './host-media'
@@ -3930,13 +3924,9 @@ async function start(): Promise<void> {
     screenLocked = false
   })
   powerMonitor.on('suspend', () => {
-<<<<<<< HEAD
     suspended = true
-    remoteDesktop.revokeComputerLive('locked')
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
     windowHangs.setSuspended(true)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+    remoteDesktop.revokeComputerLive('locked')
     betaVerification.pause()
     account.onSuspend()
     agentHost.power('suspend')
@@ -3973,12 +3963,8 @@ async function start(): Promise<void> {
     resumeConnections(jumpMs)
   })
   powerMonitor.on('resume', () => {
-<<<<<<< HEAD
     suspended = false
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
     windowHangs.setSuspended(false)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     clockJump?.reset()
     resumeConnections()
   })

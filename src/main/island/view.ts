@@ -27,16 +27,8 @@ import {
   runningSubagentCounts,
   sessionModel,
 } from '@shared/session-groups'
-<<<<<<< HEAD
 import { askedAccessOf, type AgentId, type PermissionKind, type ToolKind } from '@shared/thread'
-import type { TurnPhase } from '@shared/turn-phase'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import type { AgentId, PermissionKind, ToolKind } from '@shared/thread'
-import type { TurnPhase } from '@shared/turn-phase'
-=======
-import type { AgentId, PermissionKind, ToolKind } from '@shared/thread'
 import { modelWaitKind, type TurnPhase } from '@shared/turn-phase'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import type { StepState } from '@shared/workflow'
 import { KETTU_SERVER, mcpCallOf } from '@shared/mcp-call'
 import type { MessageTemplate } from '@shared/message-templates'
