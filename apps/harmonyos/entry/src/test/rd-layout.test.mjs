@@ -6,7 +6,8 @@ import {
 } from '../main/ets/state/RemoteDesktopLayout.ts';
 
 const PHONES = [[320, 640], [360, 640], [360, 780], [390, 844], [430, 932]];
-const TABLETS = [[744, 820], [800, 1280], [1024, 1366]];
+// The first two are phones that fold open.
+const TABLETS = [[683, 744], [741, 832], [744, 820], [800, 1280], [1024, 1366]];
 // 16:9, a MacBook, 4:3, ultrawide, a display on its side, and before the first picture.
 const ASPECTS = [16 / 9, 1.547, 4 / 3, 21 / 9, 9 / 16, 0];
 
@@ -126,7 +127,7 @@ test('a tablet keeps a narrow toolbar in the middle and takes the panel from the
 });
 
 test('a wide tablet has the mouse buttons beside the toolbar, clear of the picture', () => {
-  for (const [width, height] of [[1061, 744], [1228, 800], [1280, 800], [1440, 960]]) {
+  for (const [width, height] of [[1024, 640], [1061, 744], [1228, 800], [1280, 800], [1440, 960]]) {
     for (const aspect of ASPECTS) {
       const { picture, bar, left, right, middle } = desktopLayout({ width, height, top: 0, bottom: 28, side: 0, aspect });
       for (const spot of [left, right, middle]) {
@@ -134,6 +135,21 @@ test('a wide tablet has the mouse buttons beside the toolbar, clear of the pictu
       }
     }
   }
+});
+
+test('a nearly square screen has the picture above the mouse buttons, as large as before', () => {
+  for (const [width, height] of [[683, 744], [744, 683], [741, 832], [832, 741], [813, 747]]) {
+    for (const aspect of [16 / 9, 1.6, 1.547]) {
+      const { picture, left, right, middle, free } = desktopLayout({ width, height, top: 0, bottom: 28, side: 0, aspect });
+      for (const spot of [left, right, middle]) assert.ok(!overlaps(spot, picture), `${width} ${aspect}`);
+      assert.equal(picture.width, width);
+      // Gestures place the picture by the same part of the screen.
+      assert.deepEqual(desktopPicture(width, height, aspect, free), picture);
+    }
+  }
+  // Under a camera that leaves too little room, it goes up to that.
+  const l = desktopLayout({ width: 832, height: 741, top: 38, bottom: 28, side: 0, aspect: 1.547 });
+  assert.equal(l.picture.y, 38);
 });
 
 test('tiles that do not all fit leave half of one at the edge of the panel', () => {

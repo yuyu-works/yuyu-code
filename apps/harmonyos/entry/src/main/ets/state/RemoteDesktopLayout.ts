@@ -49,7 +49,7 @@ const BAR_NARROW = 64;
 const BAR_MAX = 480;
 const PICTURE_GAP = 12;
 const BUTTON_STEP = 96;
-const BUTTON_STEP_BESIDE = 80;
+const BUTTON_STEP_BESIDE = 72;
 const TILE = 80;
 const TILE_LEAST = 72;
 // The row of keys: 17 of them, with a gap after every four up to the last five.
@@ -148,9 +148,14 @@ export function desktopLayout(space: DesktopSpace): DesktopLayout {
       wheel = rect(width - 32 - WHEEL_WIDTH / 2, bar.y + BAR_HEIGHT - WHEEL_HEIGHT, WHEEL_WIDTH, WHEEL_HEIGHT);
     } else {
       left = around(width / 2 - step / 2, bar.y - 60, TARGET, TARGET);
-      // Below the picture. Without room there, they float on it, above the left and right buttons.
+      if (!phone) {
+        // The picture goes up as far as it can, so that these leave a Dock clear, too.
+        free.height = clamp(picture.height, left.y - free.y, free.height);
+        picture = desktopPicture(width, height, space.aspect, free);
+      }
+      // Below the picture. A phone without room there has them float on it, above the left and right buttons.
       const inset = (TARGET - DESKTOP_DISC) / 2;
-      const row = Math.min(picture.y + picture.height + PICTURE_GAP - inset, left.y - TARGET);
+      const row = Math.min(picture.y + picture.height + PICTURE_GAP - inset, phone ? left.y - TARGET : left.y);
       middle = rect(width - 88 - TARGET / 2, row, TARGET, TARGET);
       wheel = rect(width - 32 - WHEEL_WIDTH / 2, Math.min(row + inset, bar.y - WHEEL_HEIGHT - PICTURE_GAP),
         WHEEL_WIDTH, WHEEL_HEIGHT);
