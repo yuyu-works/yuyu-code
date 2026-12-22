@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Single-page scrollable Bot settings (Desktop 12-08 hi-fi):
 /// - Top identity card (avatar w/ edit badge, name, `@handle · on <Computer>`, chevron -> identity editor);
@@ -206,7 +206,9 @@ struct BotSettingsView: View {
             host: host,
             botId: bot.id
           ) { picked in
-            saveChanges(BotChanges(avatar: picked))
+            if picked != bot.avatar {
+              saveChanges(BotChanges(avatar: picked))
+            }
           }
         }
         .sheet(isPresented: $addResourceOpen) {

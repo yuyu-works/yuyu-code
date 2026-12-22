@@ -280,10 +280,15 @@ extension HostClient {
     return try await call("bots.uploadAvatar", .object(params))
   }
 
-  /// 读取自定义上传的 Bot 头像数据 URL（`bots.readAvatar`）。
-  public func readBotAvatar(_ botId: String) async throws -> String? {
+  /// Reads a custom uploaded or installed pack Bot avatar asset data URL (`bots.readAvatar`).
+  /// Pass `file` to request a specific state file of a `kind: "pack"` avatar; omit for the primary file.
+  public func readBotAvatar(_ botId: String, file: String? = nil) async throws -> String? {
+    var params: JSONObject = ["botId": .string(botId)]
+    if let file, !file.isEmpty {
+      params["file"] = .string(file)
+    }
     do {
-      let result = try await channel.request("bots.readAvatar", ["botId": .string(botId)])
+      let result = try await channel.request("bots.readAvatar", .object(params))
       if result == .null { return nil }
       return result["dataUrl"]?.stringValue
     } catch let error as HostRequestError where error.isMethodUnavailable {
