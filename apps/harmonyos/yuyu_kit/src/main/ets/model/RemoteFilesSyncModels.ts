@@ -7,12 +7,20 @@ export interface RemoteInboxSettings {
   requireConfirm: boolean;
 }
 
+export type ForwardTunnelVia = 'direct' | 'relay';
+
 export interface ActiveUserForwardTunnel {
+  id: string;
   tunnelId: string;
+  deviceId: string;
   peerId: string;
   deviceName: string;
+  host: string;
+  port: number;
   targetHost: string;
   targetPort: number;
+  via?: ForwardTunnelVia;
+  relayLabel?: string;
   openedAt: number;
   bytesIn: number;
   bytesOut: number;
@@ -21,26 +29,44 @@ export interface ActiveUserForwardTunnel {
 export interface DiscoveredLoopbackPort {
   port: number;
   host: string;
+  process?: string;
   label?: string;
 }
 
 export interface UserForwardsStatus {
+  enabled: boolean;
   allowUserForwards: boolean;
-  allowLanForwards: boolean;
+  allowLanForwards?: boolean;
+  activeTunnels: ActiveUserForwardTunnel[];
   active: ActiveUserForwardTunnel[];
 }
 
 export interface InboxRecentItem {
+  transferId: string;
+  filename: string;
   name: string;
+  savedPath: string;
   path: string;
+  sizeBytes: number;
   size: number;
+  deviceId: string;
+  deviceName: string;
   fromDevice: string;
   receivedAt: number;
+  sha256Verified?: boolean;
 }
 
 export interface HostInboxStatus {
+  resolvedDir: string;
+  defaultDir?: string;
   dir: string;
+  isCustomDir: boolean;
+  isDefaultDir: boolean;
+  freeBytes: number | null;
+  availableBytes?: number;
   requireConfirm: boolean;
+  minFreeBytes: number;
+  activeTransfers: number;
   recent: InboxRecentItem[];
 }
 

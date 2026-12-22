@@ -279,6 +279,8 @@ export class TestPort implements PortChannel<FromPort<HostEvent>> {
 }
 
 export interface TestHostOptions {
+  isDesktopApp?: boolean
+  appVersion?: string
   userDataPath?: string
   agentEnv?: Env
   settings?: HostSettings
@@ -374,7 +376,8 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
   }
   const host = await AgentHost.start({
     userDataPath: dir,
-    appVersion: '0.0.0-test',
+    appVersion: options.appVersion ?? '0.0.0-test',
+    isDesktopApp: options.isDesktopApp ?? false,
     platform: process.platform,
     nodeRuntime: electronNodeRuntime(),
     fakeAgentPath: FAKE_AGENT_MAIN,

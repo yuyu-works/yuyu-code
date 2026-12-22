@@ -18,8 +18,9 @@ import type { CacheExpiry, PromptCacheSnapshot } from '../state/PromptCacheModel
 import {
   contextBreakdownBuffer, contextBreakdownList, contextBreakdownSources, contextBufferStripeColor,
   contextCategoryLabel, contextSourceColor, estimateTokenSum, formatAutoCompactLine, formatMcpTokensPerTurn,
-  formatSessionTokenLine, formatSpeedSeconds, mcpServerHue, parseAutoCompactSettings, parseContextBreakdown,
-  parseContextEstimates, parseModelRequestsOverview, parseSessionMcpServers,
+  formatSessionCostLabel, formatSessionTokenLine, formatSpeedSeconds, isSubscribedSessionAccount, mcpServerHue,
+  parseAutoCompactSettings, parseContextBreakdown, parseContextEstimates, parseModelRequestsOverview,
+  parseSessionMcpServers,
 } from '../state/SessionInfoModel';
 import type {
   AutoCompactSettings, ContextBreakdown, ContextCategory, ContextEstimates, ContextList, ContextListItem,
@@ -336,23 +337,17 @@ export struct ContextSheet {
     return (this.store.activeThread.commands ?? []).some((cmd): boolean => cmd.name === 'compact');
   }
 
-  private hasPayAsYouGoAccount(): boolean {
-    const account = this.agentReading().agent?.account;
-    if (!account) return true;
-    return account.kind !== 'account';
+  private isSubscribedAccount(): boolean {
+    return isSubscribedSessionAccount(this.agentReading().agent);
   }
 
   private sessionCostLabel(usage: SessionUsage): string {
-    if (usage.cost && this.hasPayAsYouGoAccount()) {
-      const code = usage.cost.currency || 'USD';
-      if (code === 'USD') return UsageFormat.usd(usage.cost.amount);
-      return `${usage.cost.amount.toFixed(2)} ${code}`;
-    }
-    if (this.overview?.costUsd !== undefined) {
-      const usd = UsageFormat.usd(this.overview.costUsd);
-      return this.t(`${usd} at API prices`, `${usd}（按 API 价格）`);
-    }
-    return '';
+    return formatSessionCostLabel(
+      usage,
+      this.isSubscribedAccount(),
+      this.overview?.costUsd,
+      this.strings.language,
+    );
   }
 
   private formattedCacheRemaining(remainingMs: number): string {
@@ -1531,7 +1526,8 @@ export struct ContextSheet {
             }
 
             // MARK: 6. This session section
-            if (this.usage()?.tokens !== undefined) {
+            if (this.usage() !== undefined &&
+              (this.usage()?.tokens !== undefined || this.sessionCostLabel(this.usage() as SessionUsage).length > 0)) {
               this.Divider();
               Column({ space: 0 }) {
                 Row({ space: 7 }) {
@@ -1539,24 +1535,30 @@ export struct ContextSheet {
                     .fontSize(this.font(14.5))
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.ink);
-                  Blank();
                   if (this.sessionCostLabel(this.usage() as SessionUsage).length > 0) {
                     Text(this.sessionCostLabel(this.usage() as SessionUsage))
                       .fontSize(this.font(12.5))
                       .fontFamily(MONO_FONT_FAMILY)
                       .fontColor(this.palette.ink3)
-                      .maxLines(1);
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .textAlign(TextAlign.End)
+                      .layoutWeight(1);
+                  } else {
+                    Blank();
                   }
                 }
                 .width('100%')
                 .alignItems(VerticalAlign.Center)
                 .padding({ top: 14, bottom: 8 });
 
-                Text(formatSessionTokenLine(this.usage()?.tokens as SessionTokenTotals, this.strings.language))
-                  .fontSize(this.font(12.5))
-                  .fontFamily(MONO_FONT_FAMILY)
-                  .fontColor(this.palette.ink3)
-                  .width('100%');
+                if (this.usage()?.tokens !== undefined) {
+                  Text(formatSessionTokenLine(this.usage()?.tokens as SessionTokenTotals, this.strings.language))
+                    .fontSize(this.font(12.5))
+                    .fontFamily(MONO_FONT_FAMILY)
+                    .fontColor(this.palette.ink3)
+                    .width('100%');
+                }
               }
               .width('100%')
               .alignItems(HorizontalAlign.Start)

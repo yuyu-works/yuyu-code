@@ -12,6 +12,6 @@
     "noEmit": true,
     "skipLibCheck": false
   },
-  "files": ["index.d.ts", "v2.d.ts", "stable/check.ts"],
+  "files": ["index.d.ts", "v2.d.ts", "testing.d.ts", "stable/check.ts"],
   "include": ["sample/**/*.js", "compat/**/*.js", "sample/**/*.ts"]
 }

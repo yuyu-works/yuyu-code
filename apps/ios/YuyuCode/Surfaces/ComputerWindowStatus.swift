@@ -15,6 +15,9 @@ extension ComputerWindowStream {
       case "frame_timeout": return windowText("No new picture arrived. Try again.")
       case "relay_declined":
         return windowText("You canceled the connection to the sponsored node. No window images were sent.")
+      case "relay_approval_timeout":
+        return windowText(
+          "Relay node approval timed out (not approved within 2 minutes). Tap Retry to reconnect; if a relay node is needed, you’ll be asked again.")
       case "relay_restricted":
         return windowText(
           "Only the official relay is connected. It cannot carry window images. Try the same local network or a VPN.")

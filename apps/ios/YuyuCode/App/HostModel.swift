@@ -209,6 +209,9 @@ final class HostModel: Identifiable {
     supportsPersonalAgent && personalBotId == botId
   }
 
+  /// Whether the host advertises `queue-reorder`, allowing queued messages to be reordered.
+  var supportsQueueReorder: Bool { QueueReorder.isSupported(features: features) }
+
   /// Where terminal requests go: the host's own channel.
   var terminalChannel: any HostChannel { client.channel }
 

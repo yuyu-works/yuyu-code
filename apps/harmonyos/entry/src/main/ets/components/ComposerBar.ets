@@ -38,6 +38,7 @@ import type {
   MentionQuery,
   PromptSuggestionVisibilityInput,
   QueuedMessage,
+  QueueMoveOutcome,
   RunningSendMode,
   SessionBrowserTab,
   SessionCommand,
@@ -51,7 +52,13 @@ import type {
 import type { ActiveDraft } from '../state/AppStore';
 import { attachmentsReady } from '../state/AttachmentDraft';
 import type { DraftTile } from '../state/AttachmentDraft';
+import { visibleHeldCards } from '../state/DraftTypes';
 import type { HostMobileDevice, HostTerminalInfo } from '../state/LiveSessions';
+import {
+  handingOverToText,
+  sendingStatusText,
+  slowConnectionWaitingText,
+} from '../yuyu/YuyuSessionText';
 import {
   cachePhase,
   cacheRemainingMs,
@@ -95,6 +102,68 @@ interface SuggestionTouch {
   y: number;
 }
 
+/** Card above the composer while a message handing the session to another agent awaits the host. */
+@Component
+struct HandoverBanner {
+  @Prop agentId: string = '';
+  @Prop agentName: string = '';
+  @Prop hostName: string = '';
+  @Prop isDark: boolean = false;
+  @Prop palette: ThemePalette;
+  @Prop language: string = 'en';
+  @Prop textSizeIndex: number = 2;
+  @State slow: boolean = false;
+  private slowTimer: number = -1;
+
+  aboutToAppear(): void {
+    this.slow = false;
+    this.slowTimer = setTimeout((): void => {
+      this.slow = true;
+    }, 4000);
+  }
+
+  aboutToDisappear(): void {
+    clearTimeout(this.slowTimer);
+    this.slowTimer = -1;
+  }
+
+  build() {
+    Row({ space: 8 }) {
+      AgentBubble({
+        agentId: this.agentId,
+        agentName: this.agentName || this.agentId,
+        isDark: this.isDark,
+        bubbleColor: this.palette.card,
+        ink: this.palette.ink,
+        bubbleSize: 20,
+      });
+      Column({ space: 2 }) {
+        Text(handingOverToText(this.language, this.agentName || this.agentId))
+          .fontSize(scaledFont(12.5, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+        if (this.slow) {
+          Text(slowConnectionWaitingText(this.language, this.hostName))
+            .fontSize(scaledFont(11.5, this.textSizeIndex))
+            .fontColor(this.palette.ink3)
+            .maxLines(2);
+        }
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1);
+
+      TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 14 });
+    }
+    .width('100%')
+    .padding({ left: 12, right: 10, top: 8, bottom: 8 })
+    .borderRadius({ topLeft: 16, topRight: 16 })
+    .backgroundColor(this.palette.subtle)
+    .border({ width: { top: 0.5, left: 0.5, right: 0.5 }, color: this.palette.line });
+  }
+}
+
 @Component
 export struct ComposerBar {
   @Prop cardInset: number = 0;
@@ -122,10 +191,8 @@ export struct ComposerBar {
   @Prop returnToSend: boolean = false;
   @Prop runningSendMode: RunningSendMode = 'queue';
   @Prop supportsSteering: boolean = false;
+  @Prop queueReorderSupported: boolean = false;
   @Prop promptSuggestionsEnabled: boolean = true;
-  @Prop switchingToAgentId: string = '';
-  @Prop switchingToAgentName: string = '';
-  @Prop switchSummarize: boolean = false;
   @Prop mentionFiles: string[] = [];
   @Prop browserTabs: SessionBrowserTab[] = [];
   @Prop sessionTerminals: HostTerminalInfo[] = [];
@@ -150,13 +217,15 @@ export struct ComposerBar {
   @State rewindingPutBack: boolean = false;
 
   onDraft: (text: string) => void = () => {};
-  onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[]) => Promise<boolean> = async () => false;
+  onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[], fromDraft?: boolean) => Promise<boolean> = async () => false;
   onSwitchAgentSend: (text: string, refs: ContentRefItem[]) => Promise<boolean> = async () => false;
   onCancelSwitchAgent: () => void = () => {};
   onToggleSwitchSummarize: () => void = () => {};
+  agentNameFor: (agentId: string) => string = (id: string): string => id;
   onPutBack: () => Promise<void> = async () => {};
   onStop: () => Promise<void> = async () => {};
   onQueue: (item: QueuedMessage, action: 'sendNow' | 'edit' | 'remove') => Promise<void> = async () => {};
+  onMoveQueued: (itemId: string, beforeItemId: string | null) => Promise<QueueMoveOutcome> = async () => 'unchanged';
   onRemoveHeld: (id: string) => void = () => {};
   onRemoveAttachment: (key: string) => void = () => {};
   onAttachProjectFile: (path: string) => Promise<void> = async () => {};
@@ -216,16 +285,25 @@ export struct ComposerBar {
     return this.draft.text.trim().length > 0 || this.items.length > 0 || this.pendingRefs.length > 0;
   }
 
+  private switchAgentId(): string {
+    return this.draft.switchAgentId;
+  }
+
+  private switchAgentName(): string {
+    const id = this.draft.switchAgentId;
+    return id.length > 0 ? this.agentNameFor(id) : '';
+  }
+
   private controls(): ComposerControls {
     return composerControls(
       this.status(),
       waitingPermission(this.thread.entries),
       this.hasContent(),
-      this.canSend && attachmentsReady(this.items) && !this.submitting,
+      this.canSend && attachmentsReady(this.items) && !this.submitting && !this.draft.handingOver,
       this.online,
       this.thread.queuedMessages,
       this.thread.queuePaused === true,
-      this.submitting || this.queuedSend.length > 0,
+      this.submitting || this.draft.handingOver || this.queuedSend.length > 0,
       this.runningSendMode,
       this.supportsSteering,
       this.thread.waitingBackground === true,
@@ -250,7 +328,7 @@ export struct ComposerBar {
       origin: this.thread.origin ?? this.session.origin ?? 'user',
       hasWaitingPermission: waitingPermission(this.thread.entries),
       hasLimitReached: this.limitReached,
-      isSwitchingAgent: this.switchingToAgentId.length > 0,
+      isSwitchingAgent: this.switchAgentId().length > 0,
       isRewound: this.thread.rewound !== undefined,
       hasDraftText: this.draft.text.length > 0,
       hasAttachments: this.items.length > 0 || this.pendingRefs.length > 0,
@@ -280,14 +358,14 @@ export struct ComposerBar {
 
   private async sendSuggestionNow(): Promise<void> {
     const raw = this.rawSuggestion();
-    if (raw === undefined || this.submitting) return;
+    if (raw === undefined || this.submitting || this.draft.handingOver) return;
     const accepted = acceptedSuggestionText(raw);
     if (accepted === null || accepted.length === 0) return;
     const holdToken: SuggestionHoldToken = this.suggestionState.beginSend(raw);
     this.suggestionRevision++;
     this.submitting = true;
     try {
-      const ok = await this.onSend(accepted, 'send', []);
+      const ok = await this.onSend(accepted, 'send', [], false);
       this.suggestionState.endSend(holdToken, !ok);
       this.suggestionRevision++;
     } catch {
@@ -342,14 +420,14 @@ export struct ComposerBar {
       }
       const action = resolveHardwareReturnKey(
         this.returnToSend,
-        this.hasContent() && this.canSend,
+        this.hasContent() && this.canSend && !this.draft.handingOver,
         false,
         shiftHeld,
         false,
         false,
         false,
       );
-      if (action === 'submit' && !this.submitting) {
+      if (action === 'submit' && !this.submitting && !this.draft.handingOver) {
         void this.submit();
       }
     }
@@ -453,7 +531,16 @@ export struct ComposerBar {
     setTimeout((): void => this.editor.caretPosition(nextCaret), 0);
   }
 
+  private switchWaits(): boolean {
+    return this.draft.switchAgentId.length > 0 && !this.draft.switchTaken && !this.draft.switched;
+  }
+
+  private canSubmitSwitch(): boolean {
+    return this.switchWaits() && this.hasContent() && this.canSend && attachmentsReady(this.items) && !this.draft.handingOver;
+  }
+
   private actionLabel(): string {
+    if (this.draft.handingOver) return sendingStatusText(this.strings.language);
     const copy = sessionStrings(this.strings.language);
     switch (this.controls().action) {
       case 'stop': return this.strings.composerStop;
@@ -474,20 +561,27 @@ export struct ComposerBar {
   }
 
   private async submit(): Promise<void> {
-    if (this.switchingToAgentId.length > 0) {
-      if (this.submitting || !this.hasContent() || !this.online) return;
+    if (this.submitting || this.draft.handingOver) return;
+    if (this.switchWaits()) {
+      if (!this.canSubmitSwitch()) return;
+      const hadText = this.draft.text.trim().length > 0;
+      const prevHeld = this.draft.held.length;
       const refsToSend = this.pendingRefs.slice();
+      this.pendingRefs = [];
       this.submitting = true;
       try {
         const ok = await this.onSwitchAgentSend(this.draft.text, refsToSend);
-        if (ok) this.pendingRefs = [];
+        if (!ok && refsToSend.length > 0 && this.draft.held.length <= prevHeld &&
+          (!hadText || this.draft.text.trim().length > 0)) {
+          this.pendingRefs = refsToSend.concat(this.pendingRefs);
+        }
       } finally {
         this.submitting = false;
       }
       return;
     }
     const control = this.controls();
-    if (this.submitting || !control.enabled) return;
+    if (!control.enabled) return;
     const refsToSend = this.pendingRefs.slice();
     this.submitting = true;
     try {
@@ -496,6 +590,9 @@ export struct ComposerBar {
       } else if (control.action === 'sendQueued' && control.item !== undefined) {
         await this.onQueue(control.item, 'sendNow');
       } else {
+        const hadText = this.draft.text.trim().length > 0;
+        const prevHeld = this.draft.held.length;
+        this.pendingRefs = [];
         if (this.shouldShowExpiredCachePop() && this.summarizeBeforeColdSend && this.online) {
           this.summarizeBeforeColdSend = false;
           try {
@@ -504,8 +601,11 @@ export struct ComposerBar {
         }
         const sendMode: 'send' | 'now' | 'deny' =
           control.action === 'deny' ? 'deny' : control.action === 'steer' ? 'now' : 'send';
-        const ok = await this.onSend(this.draft.text, sendMode, refsToSend);
-        if (ok) this.pendingRefs = [];
+        const ok = await this.onSend(this.draft.text, sendMode, refsToSend, true);
+        if (!ok && refsToSend.length > 0 && this.draft.held.length <= prevHeld &&
+          (!hadText || this.draft.text.trim().length > 0)) {
+          this.pendingRefs = refsToSend.concat(this.pendingRefs);
+        }
       }
     } finally {
       this.submitting = false;
@@ -513,13 +613,19 @@ export struct ComposerBar {
   }
 
   private async sendDraft(action: 'send' | 'now'): Promise<void> {
-    if (!this.canSend || this.submitting || !this.hasContent() || !attachmentsReady(this.items) ||
+    if (!this.canSend || this.submitting || this.draft.handingOver || !this.hasContent() || !attachmentsReady(this.items) ||
       (action === 'now' && !this.online)) return;
+    const hadText = this.draft.text.trim().length > 0;
+    const prevHeld = this.draft.held.length;
     const refsToSend = this.pendingRefs.slice();
+    this.pendingRefs = [];
     this.submitting = true;
     try {
-      const ok = await this.onSend(this.draft.text, action, refsToSend);
-      if (ok) this.pendingRefs = [];
+      const ok = await this.onSend(this.draft.text, action, refsToSend, true);
+      if (!ok && refsToSend.length > 0 && this.draft.held.length <= prevHeld &&
+        (!hadText || this.draft.text.trim().length > 0)) {
+        this.pendingRefs = refsToSend.concat(this.pendingRefs);
+      }
     } finally {
       this.submitting = false;
     }
@@ -644,10 +750,10 @@ export struct ComposerBar {
       MenuItem({ content: this.supportsSteering
         ? sessionStrings(this.strings.language).queueSteerAction
         : sessionStrings(this.strings.language).sendNow })
-        .enabled(this.online && this.canSend && !this.submitting && this.hasContent() && attachmentsReady(this.items))
+        .enabled(this.online && this.canSend && !this.submitting && !this.draft.handingOver && this.hasContent() && attachmentsReady(this.items))
         .onClick((): void => { void this.sendDraft('now'); });
       MenuItem({ content: this.strings.composerQueue })
-        .enabled(this.canSend && !this.submitting && this.hasContent() && attachmentsReady(this.items))
+        .enabled(this.canSend && !this.submitting && !this.draft.handingOver && this.hasContent() && attachmentsReady(this.items))
         .onClick((): void => { void this.sendDraft('send'); });
     }
   }
@@ -658,7 +764,7 @@ export struct ComposerBar {
       MenuItem({ content: sessionStrings(this.strings.language).suggestionEditThis })
         .onClick((): void => { this.acceptSuggestion(true); });
       MenuItem({ content: sessionStrings(this.strings.language).suggestionSendNow })
-        .enabled(this.online && this.canSend && !this.submitting)
+        .enabled(this.online && this.canSend && !this.submitting && !this.draft.handingOver)
         .onClick((): void => { void this.sendSuggestionNow(); });
       MenuItem({ content: sessionStrings(this.strings.language).suggestionDismiss })
         .onClick((): void => { this.dismissSuggestion(); });
@@ -764,8 +870,8 @@ export struct ComposerBar {
   private SwitchAgentTab() {
     Row({ space: 8 }) {
       AgentBubble({
-        agentId: this.switchingToAgentId,
-        agentName: this.switchingToAgentName || this.switchingToAgentId,
+        agentId: this.switchAgentId(),
+        agentName: this.switchAgentName() || this.switchAgentId(),
         isDark: this.isDark,
         bubbleColor: this.palette.card,
         ink: this.palette.ink,
@@ -773,7 +879,7 @@ export struct ComposerBar {
       });
       Text(sessionStrings(this.strings.language).switchAgentTabTitle.replace(
         '{agent}',
-        this.switchingToAgentName || this.switchingToAgentId,
+        this.switchAgentName() || this.switchAgentId(),
       ))
         .fontSize(scaledFont(12.5, this.textSizeIndex))
         .fontWeight(FontWeight.Medium)
@@ -784,17 +890,17 @@ export struct ComposerBar {
 
       Row({ space: 4 }) {
         YuyuIcon({
-          icon: this.switchSummarize ? 'check-circle' : 'compact',
+          icon: this.draft.switchSummarize ? 'check-circle' : 'compact',
           iconSize: 13,
-          tint: this.switchSummarize ? this.palette.control : this.palette.ink3,
+          tint: this.draft.switchSummarize ? this.palette.control : this.palette.ink3,
         });
         Text(sessionStrings(this.strings.language).switchAgentSummarize)
           .fontSize(scaledFont(11.5, this.textSizeIndex))
-          .fontColor(this.switchSummarize ? this.palette.control : this.palette.ink3);
+          .fontColor(this.draft.switchSummarize ? this.palette.control : this.palette.ink3);
       }
       .padding({ left: 7, right: 7, top: 4, bottom: 4 })
       .borderRadius(8)
-      .backgroundColor(this.switchSummarize ? this.palette.controlTint : this.palette.card)
+      .backgroundColor(this.draft.switchSummarize ? this.palette.controlTint : this.palette.card)
       .onClick((): void => this.onToggleSwitchSummarize());
 
       Stack() {
@@ -875,28 +981,47 @@ export struct ComposerBar {
 
       // Desktop-aligned periscope message queue stack
       ComposerQueue({
+        sessionId: this.session.id,
         queuedMessages: this.thread.queuedMessages,
-        heldMessages: this.draft.held,
+        heldMessages: visibleHeldCards(this.draft.held),
         queuePaused: this.thread.queuePaused === true,
         queuedSend: this.queuedSend,
         online: this.online,
         supportsSteering: this.supportsSteering,
+        queueReorderSupported: this.queueReorderSupported,
+        reduceMotion: this.reduceMotion,
         palette: this.palette,
         language: this.strings.language,
         textSizeIndex: this.textSizeIndex,
         onQueue: this.onQueue,
+        onMoveQueued: this.onMoveQueued,
         onRemoveHeld: this.onRemoveHeld,
         onResume: this.onResume,
+        agentNameFor: this.agentNameFor,
       });
 
       // Attached tabs above composer card (agent handover or reached limit)
-      if (this.switchingToAgentId.length > 0) {
+      if (this.draft.handingOver && this.switchAgentId().length > 0) {
+        Column() {
+          HandoverBanner({
+            agentId: this.switchAgentId(),
+            agentName: this.switchAgentName() || this.switchAgentId(),
+            hostName: this.host?.name || this.session.hostName,
+            isDark: this.isDark,
+            palette: this.palette,
+            language: this.strings.language,
+            textSizeIndex: this.textSizeIndex,
+          });
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16 });
+      } else if (this.switchWaits()) {
         Column() {
           this.SwitchAgentTab();
         }
         .width('100%')
         .padding({ left: 16, right: 16 });
-      } else if (this.limitReached && !this.running() && this.online && !this.suppressLimitTab) {
+      } else if (this.limitReached && !this.running() && this.online && !this.suppressLimitTab && !this.draft.switchTaken && !this.draft.switched) {
         Column() {
           this.LimitSwitchTab();
         }
@@ -1020,7 +1145,7 @@ export struct ComposerBar {
               .onTouch((event: TouchEvent): void => this.touchEditor(event))
               .onKeyEvent((event: KeyEvent): void => this.handleKeyEvent(event))
               .onSubmit((): void => {
-                if (this.returnToSend && !this.submitting) {
+                if (this.returnToSend && !this.submitting && !this.draft.handingOver) {
                   void this.submit();
                 }
               })
@@ -1092,14 +1217,14 @@ export struct ComposerBar {
             }
             Row() {
               Stack({ alignContent: Alignment.Center }) {
-                if (this.submitting) {
+                if (this.submitting || this.draft.handingOver) {
                   TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 16 });
                 } else {
                   YuyuIcon({
                     icon: this.controls().action === 'stop' ? 'stop' :
                       this.controls().action === 'queue' ? 'clock' : 'send-up',
                     iconSize: this.controls().action === 'stop' ? 15 : 17,
-                    tint: (this.controls().enabled || (this.switchingToAgentId.length > 0 && this.hasContent() && this.online)) &&
+                    tint: (this.controls().enabled || this.canSubmitSwitch()) &&
                       this.controls().action !== 'stop'
                       ? this.palette.primaryInk : this.palette.threadFaint,
                   });
@@ -1109,15 +1234,15 @@ export struct ComposerBar {
               .height(34)
               .borderRadius(17)
               .backgroundColor(
-                (this.controls().enabled || (this.switchingToAgentId.length > 0 && this.hasContent() && this.online)) &&
-                this.controls().action !== 'stop'
+                (this.controls().enabled || this.canSubmitSwitch()) &&
+                this.controls().action !== 'stop' && !this.draft.handingOver
                   ? this.palette.primaryBg : this.palette.selected,
               );
             }
             .onClick((): void => {
-              if (!this.submitting) void this.submit();
+              if (!this.submitting && !this.draft.handingOver) void this.submit();
             })
-            .enabled((this.controls().enabled || (this.switchingToAgentId.length > 0 && this.hasContent() && this.online)) && !this.submitting)
+            .enabled((this.controls().enabled || this.canSubmitSwitch()) && !this.submitting && !this.draft.handingOver)
             .accessibilityText(this.actionLabel())
             .bindContextMenu(this.SendActions, ResponseType.LongPress);
           }
@@ -1322,7 +1447,10 @@ export struct ComposerBar {
       .padding({ left: 4, right: 4 })
       .borderRadius(10)
       .backgroundColor(this.openCard === 'mode' ? this.palette.subtle : Color.Transparent)
-      .onClick((): void => this.onCardToggle('mode'))
+      .opacity(this.draft.switchTaken ? 0.45 : 1)
+      .onClick((): void => {
+        if (!this.draft.switchTaken) this.onCardToggle('mode');
+      })
       .accessibilityText(sessionStrings(this.strings.language).mode);
     }
   }
@@ -1384,7 +1512,10 @@ export struct ComposerBar {
     .borderRadius(10)
     .clip(true)
     .backgroundColor(this.openCard === 'model' ? this.palette.subtle : Color.Transparent)
-    .onClick((): void => this.onCardToggle('model'))
+    .opacity(this.draft.switchTaken ? 0.45 : 1)
+    .onClick((): void => {
+      if (!this.draft.switchTaken) this.onCardToggle('model');
+    })
     .accessibilityText(sessionStrings(this.strings.language).model);
   }
 }

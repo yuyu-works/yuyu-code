@@ -2,6 +2,7 @@
 // refusal on as a status line with raw JSON, which says neither what is wrong nor what to do.
 
 import { template, type NoticeTemplates, type ProviderFailure } from '@shared/message-templates'
+import type { ThreadNoticeCopy } from '@shared/yuyu/thread-notices'
 import { tYuyu } from '../i18n'
 
 export type { ProviderFailure } from '@shared/message-templates'
@@ -78,7 +79,14 @@ function ownWords(message: string): string {
 export function providerFailureNotice(
   message: string,
   provider: FailedProvider,
-): (NoticeTemplates & { kind: ProviderFailure; title: string; description: string }) | null {
+):
+  | (NoticeTemplates & {
+      kind: ProviderFailure
+      title: string
+      description: string
+      noticeCopy: Extract<ThreadNoticeCopy, { kind: 'provider_failure' }>
+    })
+  | null {
   const kind = providerFailureOf(message)
   if (!kind) return null
   const names = { provider: provider.name, model: provider.model }
@@ -89,8 +97,8 @@ export function providerFailureNotice(
       : kind === 'quota' || kind === 'key' || kind === 'denied'
         ? provider.keyUrl
         : undefined
-  const route =
-    kind === 'offline' && provider.hasRoutes ? tYuyu('turnFailure.offline.route', names) : ''
+  const hasRoutes = kind === 'offline' && Boolean(provider.hasRoutes)
+  const route = hasRoutes ? tYuyu('turnFailure.offline.route', names) : ''
   const detail = ownWords(message)
   return {
     kind,
@@ -102,5 +110,14 @@ export function providerFailureNotice(
     detail,
     title: tYuyu(`turnFailure.${kind}.title`, names),
     description: [`${steps}${route}`, link, detail].filter(Boolean).join('\n'),
+    noticeCopy: {
+      kind: 'provider_failure',
+      failure: kind,
+      provider: provider.name,
+      model: provider.model,
+      ...(link ? { link } : {}),
+      ...(hasRoutes ? { hasRoutes: true } : {}),
+      ...(detail ? { detail } : {}),
+    },
   }
 }

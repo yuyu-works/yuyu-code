@@ -34,7 +34,7 @@ import enHostsLocale from '@shared/locales/en/hosts.json'
 import zhHostsLocale from '@shared/locales/zh-CN/hosts.json'
 import enSettingsLocale from '@shared/locales/en/settings.json'
 import zhSettingsLocale from '@shared/locales/zh-CN/settings.json'
-import { extractPortableSettings } from './sync/provider'
+import { applyPortableSettings, extractPortableSettings } from './sync/provider'
 import { setLocale } from './i18n'
 import { SettingsStore } from './settings'
 import { pathIssue, prepareInstallLocation } from './agent-install-location'
@@ -5638,6 +5638,79 @@ describe('notifications.botWork setting (#5503)', () => {
     expect(fromOlder.general.autoArchiveFinishedBotWork).toBe(
       DEFAULT_SETTINGS.general.autoArchiveFinishedBotWork,
     )
+  })
+
+  it('validates bots.personalBotId and bots.routingMode while keeping personalBotId host-local in sync', () => {
+    const patch = validateSettingsPatch({
+      bots: { personalBotId: 'bot-aabbcc112233', routingMode: 'confirm' },
+    })
+    const updated = mergeSettings(DEFAULT_SETTINGS, patch)
+    expect(updated.bots.personalBotId).toBe('bot-aabbcc112233')
+    expect(updated.bots.routingMode).toBe('confirm')
+
+    const parsed = parseSettingsFile({
+      version: 1,
+      bots: {
+        maxConcurrent: 4,
+        allowAgentHandoff: true,
+        personalBotId: 'bot-aabbcc112233',
+        routingMode: 'confirm',
+      },
+    })
+    expect(parsed.problems).toEqual([])
+    expect(parsed.settings.bots).toEqual({
+      maxConcurrent: 4,
+      allowAgentHandoff: true,
+      personalBotId: 'bot-aabbcc112233',
+      routingMode: 'confirm',
+    })
+
+    // Invalid values are rejected cleanly.
+    expect(() => validateSettingsPatch({ bots: { personalBotId: 'not-a-bot' } })).toThrow()
+    expect(() => validateSettingsPatch({ bots: { routingMode: 'ask' } })).toThrow()
+
+    // Remote host round-trip preserves personalBotId and routingMode.
+    const part = hostSettingsPart(updated)
+    expect(part.bots?.personalBotId).toBe('bot-aabbcc112233')
+    expect(part.bots?.routingMode).toBe('confirm')
+    const mergedRemote = withHostSettings(DEFAULT_SETTINGS, part)
+    expect(mergedRemote.bots.personalBotId).toBe('bot-aabbcc112233')
+    expect(mergedRemote.bots.routingMode).toBe('confirm')
+
+    // Cloud sync strips machine-local personalBotId while keeping portable routingMode.
+    const portable = extractPortableSettings(updated)
+    expect(portable.bots).toEqual({
+      maxConcurrent: DEFAULT_SETTINGS.bots.maxConcurrent,
+      allowAgentHandoff: DEFAULT_SETTINGS.bots.allowAgentHandoff,
+      routingMode: 'confirm',
+    })
+    const targetMachine = mergeSettings(DEFAULT_SETTINGS, {
+      bots: { personalBotId: 'bot-local001122', routingMode: 'auto' },
+    })
+    const applied = applyPortableSettings(targetMachine as unknown as Record<string, unknown>, {
+      bots: {
+        maxConcurrent: 3,
+        allowAgentHandoff: false,
+        routingMode: 'confirm',
+        personalBotId: 'bot-injected999',
+      },
+    }) as unknown as typeof targetMachine
+    expect(applied.bots).toEqual({
+      maxConcurrent: 3,
+      allowAgentHandoff: false,
+      personalBotId: 'bot-local001122',
+      routingMode: 'confirm',
+    })
+
+    // Partial portable bots patches must not copy untouched portable fields from targetMachine.
+    const partialApplied = applyPortableSettings(
+      targetMachine as unknown as Record<string, unknown>,
+      { bots: { allowAgentHandoff: false } },
+    ) as unknown as { bots: Record<string, unknown> }
+    expect(partialApplied.bots).toEqual({
+      allowAgentHandoff: false,
+      personalBotId: 'bot-local001122',
+    })
   })
 })
 

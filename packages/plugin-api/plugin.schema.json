@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Yuyu Code offline script project",
+  "description": "Editor hints for the single-script kit. The client package parser checks references, capabilities, permissions and version ranges.",
+  "type": "object",
+  "required": ["$schema", "name", "version", "extensions"],
+  "properties": {
+    "$schema": {
+      "enum": [
+        "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+        "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json"
+      ]
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^(?!.*(?:--|\\.\\.))[a-z0-9](?:[a-z0-9.-]{0,62}[a-z0-9])?$"
+    },
+    "version": { "type": "string" },
+    "extensions": {
+      "type": "object",
+      "required": ["sh.kettu"],
+      "properties": {
+        "sh.kettu": {
+          "type": "object",
+          "required": ["format", "api", "script"],
+          "properties": {
+            "format": { "const": 1 },
+            "api": { "const": 1 },
+            "script": { "const": "./sh.kettu/main.js" },
+            "native": false,
+            "permissions": { "$ref": "#/$defs/names" },
+            "views": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["id", "kind", "title"],
+                "properties": {
+                  "kind": { "enum": ["form", "detail", "list", "actions"] },
+                  "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,39}$" }
+                }
+              }
+            }
+          }
+        },
+        "com.anzhiyu.yuyucode": {
+          "type": "object",
+          "required": ["app"],
+          "properties": {
+            "app": { "type": "string", "minLength": 1, "not": { "pattern": "MIN_APP" } },
+            "platform": { "const": 2 },
+            "requires": { "$ref": "#/$defs/names" },
+            "optional": { "$ref": "#/$defs/names" },
+            "permissions": { "$ref": "#/$defs/names" },
+            "optionalPermissions": { "$ref": "#/$defs/names" },
+            "pages": { "type": "array", "maxItems": 8 },
+            "sidebar": { "type": "array", "maxItems": 1 },
+            "profiles": { "type": "array", "maxItems": 8 },
+            "settings": { "type": "array" },
+            "tools": { "type": "array", "maxItems": 16 }
+          },
+          "if": { "not": { "maxProperties": 1 } },
+          "then": { "required": ["platform", "requires"] }
+        }
+      }
+    }
+  },
+  "$defs": { "names": { "type": "array", "items": { "type": "string" }, "uniqueItems": true } }
+}

@@ -566,10 +566,17 @@ struct RemoteDesktopView: View {
 
   private func restrictionContent(_ info: RemoteDesktopStream.RestrictionInfo) -> some View {
     let diagnostics = ViewerRouteDiagnostics(host: host)
+    let isApprovalTimeout = info.failure?.relay == .approvalTimeout
     let headline: String? =
       switch info.failure?.relay {
       case .bandwidth, .streams: info.failure.map { diagnostics.relayDiagnosis($0.relay) }
+      case .approvalTimeout: diagnostics.approvalTimeoutHeadline()
       default: nil
+      }
+    let showRelayInBox =
+      switch info.failure?.relay {
+      case .bandwidth, .streams: false
+      default: true
       }
     return VStack(spacing: 10) {
       Image(icon: .shield)
@@ -586,7 +593,7 @@ struct RemoteDesktopView: View {
         if let failure = info.failure {
           Text(verbatim: diagnostics.directDiagnosis(failure.direct))
           Text(verbatim: diagnostics.peerDiagnosis(failure.peer, reason: info.p2pReason))
-          if headline == nil { Text(verbatim: diagnostics.relayDiagnosis(failure.relay)) }
+          if showRelayInBox { Text(verbatim: diagnostics.relayDiagnosis(failure.relay)) }
         } else {
           if !info.stages.isEmpty {
             let tried = info.stages.map(stageName).joined(separator: " → ")
@@ -604,18 +611,28 @@ struct RemoteDesktopView: View {
       .padding(.vertical, 8)
       .background(Palette.limitWarn.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-      VStack(alignment: .leading, spacing: 5) {
-        Text("How to connect:")
-          .font(Typography.scaled(12, .semibold, relativeTo: .caption))
-          .foregroundStyle(.white.opacity(0.9))
-        guidanceRow("Connect on the same LAN or over a VPN for direct access.")
-        if YuyuBrand.PRO_RELAY {
-          guidanceRow("Enable Official Relay (Pro) on the host for cross-network streaming.")
+      if isApprovalTimeout {
+        Text(verbatim: diagnostics.approvalTimeoutGuidance())
+          .font(Typography.scaled(12.5, .regular, relativeTo: .caption))
+          .foregroundStyle(.white.opacity(0.84))
+          .multilineTextAlignment(.leading)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.top, 2)
+      } else {
+        VStack(alignment: .leading, spacing: 5) {
+          Text("How to connect:")
+            .font(Typography.scaled(12, .semibold, relativeTo: .caption))
+            .foregroundStyle(.white.opacity(0.9))
+          guidanceRow("Connect on the same LAN or over a VPN for direct access.")
+          if YuyuBrand.PRO_RELAY {
+            guidanceRow("Enable Official Relay (Pro) on the host for cross-network streaming.")
+          }
+          guidanceRow("Deploy a self-hosted kettu-relay for unlimited private Remote Desktop streaming.")
         }
-        guidanceRow("Deploy a self-hosted kettu-relay for unlimited private Remote Desktop streaming.")
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, 2)
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(.top, 2)
 
       endedButtons(retryLabel: "Retry")
     }
@@ -864,10 +881,20 @@ struct ViewerRouteDiagnostics {
     }
   }
 
+  func approvalTimeoutHeadline() -> String {
+    yuyuText("Relay node approval timed out")
+  }
+
+  func approvalTimeoutGuidance() -> String {
+    yuyuText("Tap Retry to reconnect. If a relay node is needed, you’ll be asked again.")
+  }
+
   func relayDiagnosis(_ relay: DataLaneFailure.Relay) -> String {
     switch relay {
     case .declined:
       yuyuText("Relay skipped. You chose not to use a sponsored node.")
+    case .approvalTimeout:
+      yuyuText("Relay node approval timed out (not approved within 2 minutes).")
     case .bandwidth(let name):
       yuyuText("\(name) has no video bandwidth left. Try again later.")
     case .streams(let limit):

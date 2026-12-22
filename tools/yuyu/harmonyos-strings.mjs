@@ -5,7 +5,7 @@
 // do the relay's program and the daemon's command (`yuyu pair` for `kettu pair`).
 //
 // Most of the text lives in bilingual TypeScript tables under entry/src/main/ets/theme/*Strings.ets,
-// plus the four HarmonyOS element/string.json resource files.
+// plus the six HarmonyOS element/string.json resource files.
 //
 // These files are upstream's with this run over them: sync-upstream.mjs takes upstream's on every
 // sync and runs it again, so a change belongs in these rules, not in the files. Text that is ours
@@ -29,12 +29,20 @@ export const BASELINE_PATH = fileURLToPath(
 )
 const UPSTREAM_BASES_PATH = fileURLToPath(new URL('./upstream-bases.json', import.meta.url))
 
-const RESOURCES = [
+const UPSTREAM_RESOURCES = [
   ['AppScope/resources/base/element/string.json', false],
   ['AppScope/resources/zh_CN/element/string.json', true],
   ['entry/src/main/resources/base/element/string.json', false],
   ['entry/src/main/resources/zh_CN/element/string.json', true],
 ]
+
+// Local en_US resources added by Yuyu Code; absent upstream so sync-upstream.mjs must not restore them.
+const OWN_RESOURCES = [
+  ['AppScope/resources/en_US/element/string.json', false],
+  ['entry/src/main/resources/en_US/element/string.json', false],
+]
+
+const RESOURCES = [...UPSTREAM_RESOURCES, ...OWN_RESOURCES]
 
 const TABLES = [
   'entry/src/main/ets/theme/ArtifactStrings.ets',
@@ -62,7 +70,7 @@ const TABLES = [
 ]
 
 /** The files of upstream's text, under apps/harmonyos. */
-export const STRINGS = [...TABLES, ...RESOURCES.map(([path]) => path)]
+export const STRINGS = [...TABLES, ...UPSTREAM_RESOURCES.map(([path]) => path)]
 
 const HARMONY_ADDRESSES = [
   [/\bKettuAI\/harmonyos\b/g, 'yuyu-works/yuyu-code'],
@@ -160,7 +168,7 @@ const OWN_BY_KEY = new Map([
   ['entry/src/main/ets/theme/ArtifactStrings.ets:zh:newCode', '更换访问密码'],
   // Localized zh-CN fixes for untranslated upstream entries and missing placeholders.
   ['entry/src/main/ets/theme/BotStrings.ets:zh:agentLabel', '智能体'],
-  ['entry/src/main/ets/theme/BotV2Strings.ets:zh:handlePlaceholder', '标识名'],
+  ['entry/src/main/ets/theme/BotV2Strings.ets:zh:handlePlaceholder', '代号'],
   [
     'entry/src/main/ets/theme/BotV2Strings.ets:zh:roleDeliveryFooter',
     '如需让 {name} 自动推送、提 PR 或合并，请在 ROLE.md 中写明 # Delivery 规则。',
