@@ -11,6 +11,7 @@ import {
   formatDeliverableSize,
   formatDurationShort,
   previewableDeliverables,
+  rawSessionIdOf,
 } from '@yuyu/kit';
 import type {
   ArtifactSummary,
@@ -471,6 +472,7 @@ export struct PersonalAgentDeliverableCard {
   @Prop deliverables: BotDeliverable[] = [];
   @Prop suggestedReply: string = '';
   @Prop replyTo: string = '';
+  @Prop parentSessionId: string = '';
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
@@ -513,9 +515,13 @@ export struct PersonalAgentDeliverableCard {
   }
 
   private isDeliverableSourceOnline(item: BotDeliverable): boolean {
-    if (item.kind === 'code_change') return this.store.isHostConnected(this.hostId);
-    const hId = item.hostId !== null && item.hostId.length > 0 ? item.hostId : this.hostId;
-    return this.store.isHostConnected(hId);
+    if (!this.store.isHostConnected(this.hostId)) return false;
+    if (item.kind === 'code_change') return true;
+    if (item.hostId !== null && item.hostId.length > 0 && item.hostId !== this.hostId) {
+      const known = this.store.hostById(item.hostId);
+      if (known !== undefined) return this.store.isHostConnected(item.hostId);
+    }
+    return true;
   }
 
   private deliverableIcon(item: BotDeliverable): string {
@@ -578,24 +584,28 @@ export struct PersonalAgentDeliverableCard {
   }
 
   private openArtifactDeliverable(art: BotDeliverableArtifact): void {
-    const hId = art.hostId !== null && art.hostId.length > 0 ? art.hostId : this.hostId;
-    if (!this.store.isHostConnected(hId)) {
+    if (!this.store.isHostConnected(this.hostId)) {
       this.store.showToast(this.copy().resultSourceOffline);
       return;
     }
-    const existing = this.store.artifacts.find((a: ArtifactSummary): boolean =>
-      a.hostId === hId && a.id === art.artifactId);
-    const summary: ArtifactSummary = existing ?? {
+    const isRemote = art.hostId !== null && art.hostId.length > 0 && art.hostId !== this.hostId;
+    const sourceHostName = isRemote
+      ? (this.store.hostById(art.hostId!)?.name ?? art.hostId!)
+      : (this.store.hostById(this.hostId)?.name ?? this.hostId);
+    const rawParentSid = this.parentSessionId.length > 0 ? rawSessionIdOf(this.parentSessionId) : '';
+    const summary: ArtifactSummary = {
       id: art.artifactId,
       title: art.title,
-      hostId: hId,
-      hostName: this.store.hostById(hId)?.name ?? hId,
-      kind: art.artifactType === 'document' ? 'document' : (art.artifactType === 'slides' ? 'slides' : 'page'),
+      hostId: this.hostId,
+      hostName: sourceHostName,
+      kind: art.artifactType,
       version: art.version,
       project: art.projectPath,
-      sessionId: '',
+      sessionId: rawParentSid,
       writing: false,
       updatedAt: Date.now(),
+      deliverableSourceHostId: art.hostId,
+      deliverableSessionId: rawParentSid.length > 0 ? rawParentSid : undefined,
     };
     this.onOpenArtifact(summary);
   }
@@ -627,6 +637,7 @@ export struct PersonalAgentDeliverableCard {
       jobTitle: this.title,
       replyTo: this.replyTo,
       suggestedReply: this.suggestedReply,
+      parentSessionId: this.parentSessionId,
       deliverables: this.deliverables,
       palette: this.palette,
       lang: this.lang,

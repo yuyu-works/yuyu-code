@@ -1043,4 +1043,11 @@ export interface ArtifactSummary {
   canvas?: boolean;
   typeName?: string;
   updatedAt: number;
+  /**
+   * Present only for Bot deliverable artifacts read via the Bot's home host proxy (#607):
+   * `null` = local to home host (`hostId`), non-empty string = remote source computer ID.
+   */
+  deliverableSourceHostId?: string | null;
+  /** Optional raw parent Bot chat session ID forwarded on proxied artifact calls. */
+  deliverableSessionId?: string;
 }

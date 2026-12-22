@@ -1750,24 +1750,56 @@ struct Index {
       return;
     }
     if (link.kind === 'artifact' && link.hostId !== undefined && link.artifactId !== undefined) {
-      const existing = this.store.artifacts.find((a: ArtifactSummary): boolean =>
-        a.hostId === link.hostId && a.id === link.artifactId);
-      const artKind = link.artifactType === 'document'
-        ? 'document'
-        : (link.artifactType === 'slides' ? 'slides' : 'page');
-      const summary: ArtifactSummary = existing ?? {
-        id: link.artifactId,
-        title: (link.artifactTitle ?? '').length > 0 ? link.artifactTitle! : link.artifactId,
-        hostId: link.hostId,
-        hostName: this.store.hostById(link.hostId)?.name ?? link.hostId,
-        kind: artKind,
-        version: link.artifactVersion !== undefined && link.artifactVersion > 0 ? link.artifactVersion : 1,
-        project: '',
-        sessionId: link.sessionId ?? '',
-        writing: false,
-        updatedAt: Date.now(),
-      };
+      const isRemoteDeliverable = link.deliverableSourceHostId !== undefined &&
+        link.deliverableSourceHostId !== null &&
+        link.deliverableSourceHostId.length > 0 &&
+        link.deliverableSourceHostId !== link.hostId;
+      const existing = isRemoteDeliverable
+        ? undefined
+        : this.store.artifacts.find((a: ArtifactSummary): boolean =>
+          a.hostId === link.hostId && a.id === link.artifactId);
+      const rawType = link.artifactType ?? '';
+      const artKind: 'page' | 'document' | 'slides' | 'sheet' | 'canvas' =
+        rawType === 'document' || rawType === 'slides' || rawType === 'sheet' || rawType === 'canvas'
+          ? rawType
+          : 'page';
+      const sourceHostName = isRemoteDeliverable
+        ? (this.store.hostById(link.deliverableSourceHostId!)?.name ?? link.deliverableSourceHostId!)
+        : (this.store.hostById(link.hostId)?.name ?? link.hostId);
+      const summary: ArtifactSummary = existing !== undefined
+        ? {
+          id: existing.id,
+          title: existing.title,
+          hostId: existing.hostId,
+          hostName: existing.hostName,
+          kind: existing.kind,
+          version: link.artifactVersion !== undefined && link.artifactVersion > 0 ? link.artifactVersion : existing.version,
+          project: existing.project,
+          sessionId: existing.sessionId,
+          writing: existing.writing,
+          updatedAt: existing.updatedAt,
+          deliverableSourceHostId: link.deliverableSourceHostId,
+          deliverableSessionId: link.sessionId,
+        }
+        : {
+          id: link.artifactId,
+          title: (link.artifactTitle ?? '').length > 0 ? link.artifactTitle! : link.artifactId,
+          hostId: link.hostId,
+          hostName: sourceHostName,
+          kind: artKind,
+          version: link.artifactVersion !== undefined && link.artifactVersion > 0 ? link.artifactVersion : 1,
+          project: '',
+          sessionId: link.sessionId ?? '',
+          writing: false,
+          updatedAt: Date.now(),
+          deliverableSourceHostId: link.deliverableSourceHostId,
+          deliverableSessionId: link.sessionId,
+        };
       this.openArtifactViewer(summary, '', false, '', false, link.botId ?? '');
+      return;
+    }
+    if (link.kind === 'artifact' && link.rawUri !== undefined && link.rawUri.length > 0) {
+      void this.openArtifactLink(link.rawUri);
       return;
     }
     if (link.kind === 'session') {

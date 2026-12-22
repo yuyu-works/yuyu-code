@@ -533,6 +533,7 @@ import {
   buildArtifactReplyParams,
   buildArtifactResolveParams,
   buildArtifactRestoreVersionParams,
+  buildArtifactVersionsParams,
   buildSharingNewCodeParams,
   buildSharingPublishParams,
   buildSharingSetAccessParams,
@@ -546,6 +547,7 @@ import {
   parseArtifactRestoredVersion,
   parseArtifactVersions,
 } from './ArtifactsProtocol';
+import type { ArtifactProxyScope } from './ArtifactsProtocol';
 import {
   buildRunCommandParams,
   buildTerminalsAckParams,
@@ -1088,9 +1090,27 @@ export class AppStore {
     return client;
   }
 
+  /**
+   * Builds the #607 deliverable proxy scope for `artifacts.read/file/versions/export`.
+   * Always returns `undefined` unless the home host advertises `personal-agent-v1` and
+   * the artifact came from a Bot deliverable (`deliverableSourceHostId !== undefined`).
+   */
+  proxyScopeForArtifact(art: ArtifactSummary): ArtifactProxyScope | undefined {
+    if (art.deliverableSourceHostId === undefined || !this.hostSupportsPersonalAgent(art.hostId)) {
+      return undefined;
+    }
+    const rawSid = art.deliverableSessionId !== undefined && art.deliverableSessionId.length > 0
+      ? rawSessionIdOf(art.deliverableSessionId)
+      : '';
+    return rawSid.length > 0
+      ? { hostId: art.deliverableSourceHostId, sessionId: rawSid }
+      : { hostId: art.deliverableSourceHostId };
+  }
+
   async readArtifact(art: ArtifactSummary): Promise<ArtifactContent> {
     const client = this.artifactClient(art);
-    const update = await client.call(client.wire.readArtifact(art.id, art.version));
+    const proxy = this.proxyScopeForArtifact(art);
+    const update = await client.call(client.wire.readArtifact(art.id, art.version, proxy));
     if (!update.artifactContent) throw new Error('Missing artifact content');
     return update.artifactContent;
   }
@@ -1100,7 +1120,10 @@ export class AppStore {
 
   async readArtifactFile(art: ArtifactSummary, path: string): Promise<Uint8Array> {
     const cleanPath = path.replace(/^\/+/, '');
-    const cacheKey = `${art.hostId}\u0000${art.id}\u0000${art.version}\u0000${cleanPath}`;
+    const sourceKey = art.deliverableSourceHostId === undefined
+      ? ''
+      : (art.deliverableSourceHostId === null ? '__local__' : art.deliverableSourceHostId);
+    const cacheKey = `${art.hostId}\u0000${sourceKey}\u0000${art.id}\u0000${art.version}\u0000${cleanPath}`;
     const cached = this.artifactFileCache.get(cacheKey);
     if (cached !== undefined) {
       return cached;
@@ -1109,9 +1132,10 @@ export class AppStore {
     if (existing !== undefined) {
       return existing;
     }
+    const proxy = this.proxyScopeForArtifact(art);
     const pending: Promise<Uint8Array> = (async (): Promise<Uint8Array> => {
       const client = this.artifactClient(art);
-      const update = await client.call(client.wire.artifactFile(art.id, art.version, cleanPath));
+      const update = await client.call(client.wire.artifactFile(art.id, art.version, cleanPath, proxy));
       const bytes = update.artifactBytes === undefined ? null :
         decodeBase64Url(update.artifactBytes.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''));
       if (!bytes) throw new Error('Invalid file bytes');
@@ -4914,13 +4938,14 @@ export class AppStore {
     return hostSupportsOrigamiBotAvatars(this.hostById(hostId)?.version, hostBots);
   }
 
-  private withWireDraftAvatar(draft: BotDraft, supportsOrigami: boolean): BotDraft {
-    if (draft.avatar === undefined) return draft;
+  private withWireDraftAvatar(draft: BotDraft, supportsOrigami: boolean, supportsPersonalAgent: boolean): BotDraft {
+    const stripRouting = !supportsPersonalAgent && draft.routing !== undefined;
+    if (draft.avatar === undefined && !stripRouting) return draft;
     return {
       name: draft.name,
       handle: draft.handle,
       description: draft.description,
-      avatar: wireBotAvatarForHost(draft.avatar, supportsOrigami),
+      avatar: draft.avatar !== undefined ? wireBotAvatarForHost(draft.avatar, supportsOrigami) : undefined,
       agentId: draft.agentId,
       model: draft.model,
       effort: draft.effort,
@@ -4936,17 +4961,18 @@ export class AppStore {
       roleMarkdown: draft.roleMarkdown,
       createdBy: draft.createdBy,
       chatLevel: draft.chatLevel,
-      routing: draft.routing,
+      routing: supportsPersonalAgent ? draft.routing : undefined,
     };
   }
 
-  private withWireChangesAvatar(changes: BotChanges, supportsOrigami: boolean): BotChanges {
-    if (changes.avatar === undefined) return changes;
+  private withWireChangesAvatar(changes: BotChanges, supportsOrigami: boolean, supportsPersonalAgent: boolean): BotChanges {
+    const stripRouting = !supportsPersonalAgent && (changes.routing !== undefined || changes.clearRouting === true);
+    if (changes.avatar === undefined && !stripRouting) return changes;
     return {
       name: changes.name,
       handle: changes.handle,
       description: changes.description,
-      avatar: wireBotAvatarForHost(changes.avatar, supportsOrigami),
+      avatar: changes.avatar !== undefined ? wireBotAvatarForHost(changes.avatar, supportsOrigami) : undefined,
       agentId: changes.agentId,
       model: changes.model,
       effort: changes.effort,
@@ -4966,22 +4992,23 @@ export class AppStore {
       chatLevel: changes.chatLevel,
       notify: changes.notify,
       collab: changes.collab,
-      routing: changes.routing,
-      clearRouting: changes.clearRouting,
+      routing: supportsPersonalAgent ? changes.routing : undefined,
+      clearRouting: supportsPersonalAgent ? changes.clearRouting : undefined,
     };
   }
 
   async createBot(hostId: string, draft: BotDraft): Promise<BotView> {
     const client = this.requireBotClient(hostId);
     const supports = this.hostSupportsOrigamiAvatars(hostId);
+    const supportsPa = this.hostSupportsPersonalAgent(hostId);
     let res: LiveSessionUpdate;
     try {
-      res = await client.call(client.wire.createBot(this.withWireDraftAvatar(draft, supports)));
+      res = await client.call(client.wire.createBot(this.withWireDraftAvatar(draft, supports, supportsPa)));
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       if (supports && draft.avatar !== undefined && draft.avatar.kind === 'preset' && isInvalidBotAvatarError(msg)) {
         this.markLegacyBotAvatarHost(hostId);
-        res = await client.call(client.wire.createBot(this.withWireDraftAvatar(draft, false)));
+        res = await client.call(client.wire.createBot(this.withWireDraftAvatar(draft, false, supportsPa)));
       } else {
         throw error instanceof Error ? error : new Error(msg);
       }
@@ -4994,14 +5021,15 @@ export class AppStore {
   async updateBot(hostId: string, botId: string, changes: BotChanges): Promise<BotView> {
     const client = this.requireBotClient(hostId);
     const supports = this.hostSupportsOrigamiAvatars(hostId);
+    const supportsPa = this.hostSupportsPersonalAgent(hostId);
     let res: LiveSessionUpdate;
     try {
-      res = await client.call(client.wire.updateBot(botId, this.withWireChangesAvatar(changes, supports)));
+      res = await client.call(client.wire.updateBot(botId, this.withWireChangesAvatar(changes, supports, supportsPa)));
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       if (supports && changes.avatar !== undefined && changes.avatar.kind === 'preset' && isInvalidBotAvatarError(msg)) {
         this.markLegacyBotAvatarHost(hostId);
-        res = await client.call(client.wire.updateBot(botId, this.withWireChangesAvatar(changes, false)));
+        res = await client.call(client.wire.updateBot(botId, this.withWireChangesAvatar(changes, false, supportsPa)));
       } else {
         throw error instanceof Error ? error : new Error(msg);
       }
@@ -5055,6 +5083,9 @@ export class AppStore {
     botId: string | null,
     routingMode?: BotRoutingMode,
   ): Promise<BotPersonalState> {
+    if (!this.hostSupportsPersonalAgent(hostId)) {
+      throw new Error('This computer does not support Personal Assistant yet.');
+    }
     const client = this.requireBotClient(hostId);
     const res = await client.call(client.wire.setPersonalBot(botId, routingMode));
     if (res.botPersonalState === undefined) throw new Error('Missing personal agent state');
@@ -5063,6 +5094,9 @@ export class AppStore {
   }
 
   async reassignBotJob(hostId: string, params: BotReassignParams): Promise<BotReassignResult> {
+    if (!this.hostSupportsPersonalAgent(hostId)) {
+      throw new Error('This computer does not support task reassignment yet.');
+    }
     const client = this.requireBotClient(hostId);
     const res = await client.call(client.wire.reassignBot(params));
     if (res.botReassignResult === undefined) throw new Error('Missing reassign response');
@@ -12131,8 +12165,13 @@ export class AppStore {
     await this.requestHost(hostId, 'artifacts.unwatch', buildArtifactIdParams(artifactId));
   }
 
-  async listArtifactVersions(hostId: string, artifactId: string): Promise<ArtifactVersionSummary[]> {
-    const raw = await this.requestHost(hostId, 'artifacts.versions', buildArtifactIdParams(artifactId));
+  async listArtifactVersions(
+    hostId: string,
+    artifactId: string,
+    proxy?: ArtifactProxyScope,
+  ): Promise<ArtifactVersionSummary[]> {
+    const effectiveProxy = proxy !== undefined && this.hostSupportsPersonalAgent(hostId) ? proxy : undefined;
+    const raw = await this.requestHost(hostId, 'artifacts.versions', buildArtifactVersionsParams(artifactId, effectiveProxy));
     return parseArtifactVersions(raw);
   }
 
@@ -12196,8 +12235,10 @@ export class AppStore {
     artifactId: string,
     version: number,
     format: ArtifactExportFormat,
+    proxy?: ArtifactProxyScope,
   ): Promise<ArtifactExportResult | null> {
-    const raw = await this.requestHost(hostId, 'artifacts.export', buildArtifactExportParams(artifactId, version, format));
+    const effectiveProxy = proxy !== undefined && this.hostSupportsPersonalAgent(hostId) ? proxy : undefined;
+    const raw = await this.requestHost(hostId, 'artifacts.export', buildArtifactExportParams(artifactId, version, format, effectiveProxy));
     return parseArtifactExportResult(raw);
   }
 

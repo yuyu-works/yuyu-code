@@ -478,6 +478,7 @@ export struct BotDispatchCard {
 export struct BotHandoffRow {
   @ObjectLink store: AppStore;
   @Prop hostId: string;
+  @Prop parentSessionId: string = '';
   @Prop entry: BotHandoffEntry;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
@@ -571,6 +572,7 @@ export struct BotHandoffRow {
             deliverables: this.handoffDeliverables(),
             suggestedReply: this.entry.routingMeta?.suggestedReply ?? '',
             replyTo: this.entry.routingMeta?.replyTo ?? '',
+            parentSessionId: this.parentSessionId,
             palette: this.palette,
             lang: this.lang,
             isDark: this.isDark,

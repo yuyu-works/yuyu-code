@@ -11,6 +11,7 @@ import {
   eligibleReassignTargets,
   primaryArtifactDeliverable,
   primaryFileDeliverable,
+  rawSessionIdOf,
 } from '@yuyu/kit';
 import type {
   ArtifactExportFormat,
@@ -23,6 +24,7 @@ import type {
 } from '@yuyu/kit';
 import { BOTTOM_INSET_KEY, TOP_INSET_KEY } from '../entryability/EntryAbility';
 import type { AppStore } from '../state/AppStore';
+import { HostCallError } from '../state/HostSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
@@ -127,6 +129,12 @@ export struct BotReassignSheet {
       this.onReassigned(res, opt.name);
       this.onDismiss();
     } catch (error) {
+      if (error instanceof HostCallError && error.code === 'conflict') {
+        this.store.showToast(c.reassignConflictToast);
+        void this.store.refreshBots(this.hostId);
+        this.onDismiss();
+        return;
+      }
       this.errorText = error instanceof Error && error.message.length > 0
         ? error.message
         : c.reassignFailedFallback;
@@ -388,6 +396,7 @@ export struct DeliverableSendBackSheet {
   @Prop jobTitle: string = '';
   @Prop replyTo: string = '';
   @Prop suggestedReply: string = '';
+  @Prop parentSessionId: string = '';
   @Prop deliverables: BotDeliverable[] = [];
   @Prop standaloneArtifact: ArtifactSummary | null = null;
   @Prop standaloneVersion: number = 1;
@@ -417,18 +426,24 @@ export struct DeliverableSendBackSheet {
     if (this.standaloneArtifact !== null) return this.standaloneArtifact;
     const art = primaryArtifactDeliverable(this.deliverables);
     if (art === undefined) return null;
-    const hId = art.hostId !== null && art.hostId.length > 0 ? art.hostId : this.hostId;
+    const isRemote = art.hostId !== null && art.hostId.length > 0 && art.hostId !== this.hostId;
+    const sourceHostName = isRemote
+      ? (this.store.hostById(art.hostId!)?.name ?? art.hostId!)
+      : (this.store.hostById(this.hostId)?.name ?? this.hostId);
+    const rawParentSid = this.parentSessionId.length > 0 ? rawSessionIdOf(this.parentSessionId) : '';
     return {
       id: art.artifactId,
       title: art.title,
-      hostId: hId,
-      hostName: this.store.hostById(hId)?.name ?? hId,
-      kind: art.artifactType === 'document' ? 'document' : (art.artifactType === 'slides' ? 'slides' : 'page'),
+      hostId: this.hostId,
+      hostName: sourceHostName,
+      kind: art.artifactType,
       version: art.version,
       project: art.projectPath,
-      sessionId: '',
+      sessionId: rawParentSid,
       writing: false,
       updatedAt: Date.now(),
+      deliverableSourceHostId: art.hostId,
+      deliverableSessionId: rawParentSid.length > 0 ? rawParentSid : undefined,
     };
   }
 

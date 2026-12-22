@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  BOT_MAX_DELIVERABLES,
   OFFLINE_SHARE_QUEUE_MAX,
   PERSONAL_AGENT_V1_FEATURE,
   SHARED_ATTACHMENT_MAX_BYTES,
@@ -17,12 +18,14 @@ import {
   defaultArtifactExportFormat,
   deliverablesOfHandoff,
   deliverablesOfRequest,
+  effectiveAcceptAutoRoute,
   eligibleReassignTargets,
   enqueueOfflineShare,
   formatDeliverableSize,
   formatDurationShort,
   hostHasPersonalAgentFeature,
   isBotPersonalAgent,
+  isHostOfflineErrorCode,
   normalizeIncomingShareRecords,
   orderBotsWithPersonalFirst,
   orderShareCandidateBots,
@@ -185,6 +188,25 @@ test('deliverable helpers extract primary artifact/file, filter code_change, and
   assert.equal(deliverablesOfRequest(req).length, 3);
   assert.equal(deliverablesOfHandoff({ deliverables: undefined }, req).length, 3);
   assert.equal(deliverablesOfHandoff({ deliverables: [file] }, req).length, 1);
+  // Explicit empty array from #607 clears previously attached deliverables.
+  assert.deepEqual(deliverablesOfHandoff({ deliverables: [] }, req), []);
+  assert.equal(BOT_MAX_DELIVERABLES, 32);
+  assert.equal(isHostOfflineErrorCode('host_offline'), true);
+  assert.equal(isHostOfflineErrorCode('unavailable'), false);
+
+  // §4.1 private Bot auto-route default is false when routing is omitted.
+  assert.equal(effectiveAcceptAutoRoute(makeBot('bot-norm01')), true);
+  assert.equal(
+    effectiveAcceptAutoRoute(makeBot('bot-priv01', { collab: { acceptHandoffs: true, isPrivate: true, exceptions: [] } })),
+    false,
+  );
+  assert.equal(
+    effectiveAcceptAutoRoute(makeBot('bot-priv02', {
+      collab: { acceptHandoffs: true, isPrivate: true, exceptions: [] },
+      routing: { acceptAutoRoute: true, specialties: [], examples: [], defaultTarget: null },
+    })),
+    true,
+  );
 
   assert.equal(primaryArtifactDeliverable(req.deliverables)?.artifactId, 'art_1');
   assert.equal(primaryFileDeliverable(req.deliverables)?.name, 'report.pdf');
@@ -250,7 +272,7 @@ test('completion notifications route directly to artifact preview, redact when l
   assert.equal(spec.primaryLink.botId, 'bot-assist');
   assert.equal(spec.botChatLink?.kind, 'bot');
 
-  // Deep link URI round-trip for artifact preview notification
+  // Deep link URI round-trip for artifact preview notification (remote & local deliverables)
   const uri = buildNotificationDeepLinkUri(spec.primaryLink);
   const parsed = parseExternalDeepLink(uri);
   assert.ok(parsed);
@@ -260,8 +282,67 @@ test('completion notifications route directly to artifact preview, redact when l
   assert.equal(parsed.artifactVersion, 2);
   assert.equal(parsed.artifactType, 'sheet');
   assert.equal(parsed.artifactTitle, '张总报价单');
+  assert.equal(parsed.deliverableSourceHostId, 'h1');
   assert.equal(parsed.botId, 'bot-assist');
   assert.equal(parsed.requestId, 'req-9');
+
+  // Local deliverable (hostId: null) round-trips deliverableSourceHostId as null
+  const localSpec = buildPersonalAgentNotificationSpec(
+    {
+      hostId: 'h1',
+      hostName: 'MacBook Pro',
+      sessionId: 'h1/s-main',
+      sessionTitle: 'My Assistant',
+      botId: 'bot-assist',
+      botName: '我的助理',
+      summaryText: '已生成',
+      isError: false,
+      primaryDeliverable: {
+        kind: 'artifact',
+        title: '周报',
+        artifactId: 'art_local1',
+        artifactType: 'document',
+        version: 1,
+        hostId: null,
+      },
+      supportsPersonalAgent: true,
+    },
+    true,
+    true,
+  );
+  const parsedLocal = parseExternalDeepLink(buildNotificationDeepLinkUri(localSpec.primaryLink));
+  assert.equal(parsedLocal?.kind, 'artifact');
+  assert.equal(parsedLocal?.hostId, 'h1');
+  assert.equal(parsedLocal?.deliverableSourceHostId, null);
+
+  // Remote deliverable (hostId: 'h-remote') keeps home hostId='h1' and carries deliverableSourceHostId='h-remote'
+  const remoteSpec = buildPersonalAgentNotificationSpec(
+    {
+      hostId: 'h1',
+      hostName: 'MacBook Pro',
+      sessionId: 'h1/s-main',
+      sessionTitle: 'My Assistant',
+      botId: 'bot-assist',
+      botName: '我的助理',
+      summaryText: '已生成',
+      isError: false,
+      primaryDeliverable: {
+        kind: 'artifact',
+        title: '远程图表',
+        artifactId: 'art_remote1',
+        artifactType: 'page',
+        version: 3,
+        hostId: 'h-remote',
+      },
+      supportsPersonalAgent: true,
+    },
+    true,
+    true,
+  );
+  const parsedRemote = parseExternalDeepLink(buildNotificationDeepLinkUri(remoteSpec.primaryLink));
+  assert.equal(parsedRemote?.kind, 'artifact');
+  assert.equal(parsedRemote?.hostId, 'h1');
+  assert.equal(parsedRemote?.deliverableSourceHostId, 'h-remote');
 
   // Invalid artifact link missing artifactId is ignored
   assert.equal(parseExternalDeepLink('com.anzhiyu.yuyucode.harmonyos://artifact?hostId=h1'), null);

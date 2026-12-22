@@ -16,6 +16,7 @@ import {
   buildArtifactFrameUrl,
   buildRevisionPromptForDeliverable,
   isCanvasArtifactContent,
+  isHostOfflineErrorCode,
   isSheetArtifactContent,
   isTextArtifactMime,
   normalizeArtifactMimeType,
@@ -34,6 +35,7 @@ import type {
   PublishedArtifact,
 } from '@yuyu/kit';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
+import { HostCallError } from '../state/HostSessions';
 import {
   parseArtifactConsentAsk,
   parseArtifactConsentSettledEvent,
@@ -112,6 +114,7 @@ export struct ArtifactViewerPage {
   @Prop openLatest: boolean = false;
   @State private loading: boolean = true;
   @State private errorText: string = '';
+  @State private sourceOffline: boolean = false;
   @State private headVersion: number = 1;
   @State private shownVersion: number = 1;
   @State private content: ArtifactContent | null = null;
@@ -147,6 +150,7 @@ export struct ArtifactViewerPage {
   private watchedHostId: string = '';
   private watchedArtifactId: string = '';
   private watchedPlace: string = '';
+  private watchingArtifact: boolean = false;
   onClose: () => void = () => {};
   onOpenSession: (sessionId: string) => void = () => {};
   onAskAssistantToRevise?: (hostId: string, botId: string, prompt: string) => void;
@@ -167,14 +171,19 @@ export struct ArtifactViewerPage {
       else if (this.initialSheet === 'versions') this.versionsOpen = true;
       else if (this.initialSheet === 'comments') this.commentsOpen = true;
     }
-    void this.store.watchArtifact(this.art.hostId, this.art.id);
+    if (!this.isRemoteProxiedDeliverable()) {
+      this.watchingArtifact = true;
+      void this.store.watchArtifact(this.art.hostId, this.art.id);
+    }
     this.unsubEvents = this.store.onHostEvent((hId: string, ev: HostWireEvent): void => {
       if (hId !== this.art.hostId) return;
       this.handleHostEvent(ev);
     });
     void this.loadContent();
-    void this.refreshCommentCount();
-    void this.refreshPublished();
+    if (!this.isRemoteProxiedDeliverable()) {
+      void this.refreshCommentCount();
+      void this.refreshPublished();
+    }
   }
 
   onArtifactTargetChanged(): void {
@@ -187,7 +196,10 @@ export struct ArtifactViewerPage {
     const prevArtId = this.watchedArtifactId;
     const switchedArtifact = prevHostId !== this.art.hostId || prevArtId !== this.art.id;
     if (switchedArtifact && prevHostId.length > 0 && prevArtId.length > 0) {
-      void this.store.unwatchArtifact(prevHostId, prevArtId);
+      if (this.watchingArtifact) {
+        this.watchingArtifact = false;
+        void this.store.unwatchArtifact(prevHostId, prevArtId);
+      }
       if (this.framePath.length > 0) {
         const oldFrame = this.framePath;
         this.framePath = '';
@@ -207,12 +219,15 @@ export struct ArtifactViewerPage {
     this.publishedEntry = cachedPublishedArtifact(this.store, this.art.hostId, this.art.id);
     this.openCommentsCount = 0;
     this.consentQueue = [];
-    if (switchedArtifact) {
+    if (switchedArtifact && !this.isRemoteProxiedDeliverable()) {
+      this.watchingArtifact = true;
       void this.store.watchArtifact(this.art.hostId, this.art.id);
     }
     void this.loadContent();
-    void this.refreshCommentCount();
-    void this.refreshPublished();
+    if (!this.isRemoteProxiedDeliverable()) {
+      void this.refreshCommentCount();
+      void this.refreshPublished();
+    }
   }
 
   aboutToDisappear(): void {
@@ -223,7 +238,10 @@ export struct ArtifactViewerPage {
     }
     const unwatchHost = this.watchedHostId.length > 0 ? this.watchedHostId : this.art.hostId;
     const unwatchId = this.watchedArtifactId.length > 0 ? this.watchedArtifactId : this.art.id;
-    void this.store.unwatchArtifact(unwatchHost, unwatchId);
+    if (this.watchingArtifact) {
+      this.watchingArtifact = false;
+      void this.store.unwatchArtifact(unwatchHost, unwatchId);
+    }
     if (this.framePath.length > 0) {
       const p = this.framePath;
       this.framePath = '';
@@ -255,11 +273,36 @@ export struct ArtifactViewerPage {
     return '';
   }
 
+  private isRemoteProxiedDeliverable(): boolean {
+    return this.art.deliverableSourceHostId !== undefined &&
+      this.art.deliverableSourceHostId !== null &&
+      this.art.deliverableSourceHostId.length > 0 &&
+      this.art.deliverableSourceHostId !== this.art.hostId;
+  }
+
+  private sourceHostLabel(): string {
+    if (this.isRemoteProxiedDeliverable()) {
+      const remoteId = this.art.deliverableSourceHostId!;
+      return this.store.hostById(remoteId)?.name ?? (this.art.hostName.length > 0 ? this.art.hostName : remoteId);
+    }
+    return this.art.hostName.length > 0 ? this.art.hostName : this.art.hostId;
+  }
+
+  private knownArtifactKindLabel(): string {
+    const c = this.paCopy();
+    if (this.art.kind === 'sheet') return c.resultFileKindSheet;
+    if (this.art.kind === 'document') return c.resultFileKindDoc;
+    if (this.art.kind === 'slides') return c.resultFileKindSlides;
+    if (this.art.kind === 'canvas') return c.resultFileKindCanvas;
+    return c.resultFileKindPage;
+  }
+
   private showPersonalAgentActionBar(): boolean {
     return !this.loading &&
+      !this.sourceOffline &&
       this.errorText.length === 0 &&
       !this.inTrash &&
-      (this.store.hostSupportsPersonalAgent(this.art.hostId) || this.associatedBotId.length > 0);
+      this.store.hostSupportsPersonalAgent(this.art.hostId);
   }
 
   private currentArtifactSummary(): ArtifactSummary {
@@ -274,6 +317,8 @@ export struct ArtifactViewerPage {
       sessionId: this.art.sessionId,
       writing: this.art.writing,
       updatedAt: this.art.updatedAt,
+      deliverableSourceHostId: this.art.deliverableSourceHostId,
+      deliverableSessionId: this.art.deliverableSessionId,
     };
   }
 
@@ -429,6 +474,7 @@ export struct ArtifactViewerPage {
     const gen = ++this.loadGen;
     this.loading = true;
     this.errorText = '';
+    this.sourceOffline = false;
     try {
       const requestVersion = (!this.initialLoadDone && (this.openLatest || this.shownVersion <= 0))
         ? 0
@@ -444,6 +490,8 @@ export struct ArtifactViewerPage {
         sessionId: this.art.sessionId,
         writing: this.art.writing,
         updatedAt: this.art.updatedAt,
+        deliverableSourceHostId: this.art.deliverableSourceHostId,
+        deliverableSessionId: this.art.deliverableSessionId,
       };
       const loaded = await this.store.readArtifact(targetArt);
       if (gen !== this.loadGen) return;
@@ -478,6 +526,8 @@ export struct ArtifactViewerPage {
               sessionId: this.art.sessionId,
               writing: this.art.writing,
               updatedAt: this.art.updatedAt,
+              deliverableSourceHostId: this.art.deliverableSourceHostId,
+              deliverableSessionId: this.art.deliverableSessionId,
             };
             const bytes = await this.store.readArtifactFile(pageArt, this.pagePath);
             if (gen !== this.loadGen) return;
@@ -500,7 +550,13 @@ export struct ArtifactViewerPage {
       }
     } catch (err) {
       if (gen === this.loadGen) {
-        this.errorText = err instanceof Error ? err.message : String(err);
+        if (err instanceof HostCallError && isHostOfflineErrorCode(err.code)) {
+          this.sourceOffline = true;
+          this.errorText = '';
+        } else {
+          this.sourceOffline = false;
+          this.errorText = err instanceof Error ? err.message : String(err);
+        }
       }
     } finally {
       if (gen === this.loadGen) this.loading = false;
@@ -636,6 +692,8 @@ export struct ArtifactViewerPage {
       sessionId: this.art.sessionId,
       writing: this.art.writing,
       updatedAt: this.art.updatedAt,
+      deliverableSourceHostId: this.art.deliverableSourceHostId,
+      deliverableSessionId: this.art.deliverableSessionId,
     };
     void this.store.readArtifactFile(targetArt, file.path).then((data: Uint8Array): void => {
       response.setResponseData(toExactArrayBuffer(data));
@@ -665,6 +723,8 @@ export struct ArtifactViewerPage {
         sessionId: this.art.sessionId,
         writing: this.art.writing,
         updatedAt: this.art.updatedAt,
+        deliverableSourceHostId: this.art.deliverableSourceHostId,
+        deliverableSessionId: this.art.deliverableSessionId,
       };
       await exportArtifactToDevice(this.store, ctx, targetArt, this.shownVersion, format, this.language);
     } catch (err) {
@@ -731,7 +791,8 @@ export struct ArtifactViewerPage {
         action: (): void => { void copyPublishedArtifactLink(this.store, this.art, this.language, pub); },
       });
     }
-    if (this.store.isHostCloudEnabled(this.art.hostId)) {
+    const remoteProxy = this.isRemoteProxiedDeliverable();
+    if (!remoteProxy && this.store.isHostCloudEnabled(this.art.hostId)) {
       items.push({ value: copy.shareEllipsis, action: (): void => { this.shareOpen = true; } });
     }
     items.push({ value: copy.versionHistory, action: (): void => { this.versionsOpen = true; } });
@@ -747,14 +808,16 @@ export struct ArtifactViewerPage {
     } else {
       items.push({ value: copy.exportPdf, action: (): void => { void this.handleExport('pdf'); } });
     }
-    items.push({
-      value: copy.rename,
-      action: (): void => {
-        this.renameInput = this.displayTitle();
-        this.renaming = true;
-      },
-    });
-    if (this.hasOwnerSession()) {
+    if (!remoteProxy) {
+      items.push({
+        value: copy.rename,
+        action: (): void => {
+          this.renameInput = this.displayTitle();
+          this.renaming = true;
+        },
+      });
+    }
+    if (!remoteProxy && this.hasOwnerSession()) {
       items.push({
         value: copy.openItsSession,
         action: (): void => {
@@ -770,20 +833,22 @@ export struct ArtifactViewerPage {
         void this.loadContent();
       },
     });
-    items.push({
-      value: copy.moveToTrash,
-      action: (): void => {
-        const title = this.displayTitle();
-        void this.store.changeArtifact(this.art, 'delete').then((): void => {
-          this.store.showToast(
-            artifactMovedToTrashMessage(title, this.language),
-            copy.undo,
-            (): void => { void this.store.changeArtifact(this.art, 'undelete'); },
-          );
-          this.onClose();
-        });
-      },
-    });
+    if (!remoteProxy) {
+      items.push({
+        value: copy.moveToTrash,
+        action: (): void => {
+          const title = this.displayTitle();
+          void this.store.changeArtifact(this.art, 'delete').then((): void => {
+            this.store.showToast(
+              artifactMovedToTrashMessage(title, this.language),
+              copy.undo,
+              (): void => { void this.store.changeArtifact(this.art, 'undelete'); },
+            );
+            this.onClose();
+          });
+        },
+      });
+    }
     return items;
   }
 
@@ -914,7 +979,7 @@ export struct ArtifactViewerPage {
           .layoutWeight(1)
           .onClick((): void => { this.versionsOpen = true; });
 
-          if (!this.inTrash) {
+          if (!this.inTrash && !this.isRemoteProxiedDeliverable()) {
             Stack({ alignContent: Alignment.TopEnd }) {
               Row() { YuyuIcon({ icon: 'chat', iconSize: 17, tint: this.palette.ink }); }
                 .width(36).height(36).borderRadius(18)
@@ -1038,6 +1103,66 @@ export struct ArtifactViewerPage {
         if (this.loading) {
           Column() { TurnDots({ phase: 'read', color: this.palette.ink3, dotGridSize: 22, reduceMotion: this.store.reduceMotion }); }
             .width('100%').height('100%').justifyContent(FlexAlign.Center);
+        } else if (this.sourceOffline) {
+          Column({ space: 14 }) {
+            Stack({ alignContent: Alignment.Center }) {
+              YuyuIcon({ icon: 'wifi-off', iconSize: 28, tint: this.palette.warning });
+            }
+            .width(56)
+            .height(56)
+            .borderRadius(28)
+            .backgroundColor(this.palette.warningTint);
+
+            Text(this.paCopy().artifactOfflineTitle)
+              .fontSize(scaledFont(17, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink)
+              .textAlign(TextAlign.Center);
+
+            Column({ space: 6 }) {
+              Text(this.displayTitle())
+                .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink)
+                .maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis });
+              Text(`${this.knownArtifactKindLabel()} · v${this.shownVersion}`)
+                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3);
+              Text(`${this.paCopy().artifactOfflineSourceLabel}：${this.sourceHostLabel()}`)
+                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3);
+            }
+            .width('100%')
+            .constraintSize({ maxWidth: 320 })
+            .padding(14)
+            .borderRadius(14)
+            .backgroundColor(this.palette.card)
+            .border({ width: 0.5, color: this.palette.line })
+            .alignItems(HorizontalAlign.Start);
+
+            Text(this.paCopy().artifactOfflineBody)
+              .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+              .fontColor(this.palette.ink2)
+              .textAlign(TextAlign.Center)
+              .constraintSize({ maxWidth: 320 });
+
+            Button(this.paCopy().artifactOfflineRetry, { type: ButtonType.Normal })
+              .height(40)
+              .padding({ left: 22, right: 22 })
+              .borderRadius(20)
+              .fontSize(scaledFont(14, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.primaryInk)
+              .backgroundColor(this.palette.primaryBg)
+              .accessibilityText(this.paCopy().artifactOfflineRetry)
+              .onClick((): void => { void this.loadContent(); });
+          }
+          .width('100%')
+          .height('100%')
+          .justifyContent(FlexAlign.Center)
+          .alignItems(HorizontalAlign.Center)
+          .padding(24);
         } else if (this.errorText.length > 0 || this.content === null) {
           Column({ space: 10 }) {
             Text(this.errorText || (this.zh() ? '无法打开此产物' : 'Could not open this artifact'))

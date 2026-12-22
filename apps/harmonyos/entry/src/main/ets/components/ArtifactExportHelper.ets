@@ -6,15 +6,17 @@ import { uniformTypeDescriptor } from '@kit.ArkData';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { fileIo, fileUri, picker } from '@kit.CoreFileKit';
 import { systemShare } from '@kit.ShareKit';
-import { utf8Encode } from '@yuyu/kit';
+import { isHostOfflineErrorCode, utf8Encode } from '@yuyu/kit';
 import type {
   ArtifactExportFile,
   ArtifactExportFormat,
+  ArtifactExportResult,
   ArtifactSummary,
   BotDeliverableFile,
   PublishedArtifact,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { HostCallError } from '../state/HostSessions';
 import type { PublishedArtifactMark } from '../state/LiveSessions';
 import { linkIconCacheRoot } from '../state/DeviceCacheStore';
 import { decodeFlexibleBase64 } from '../state/MediaProtocol';
@@ -124,7 +126,21 @@ export async function exportArtifactToDevice(
     bytes = decodeFlexibleBase64(b64);
     ext = 'pdf';
   } else {
-    const exported = await store.exportArtifact(art.hostId, art.id, version, format);
+    let exported: ArtifactExportResult | null = null;
+    try {
+      exported = await store.exportArtifact(
+        art.hostId,
+        art.id,
+        version,
+        format,
+        store.proxyScopeForArtifact(art),
+      );
+    } catch (err) {
+      if (err instanceof HostCallError && isHostOfflineErrorCode(err.code)) {
+        throw new Error(personalAgentCopy(language).artifactOfflineBody);
+      }
+      throw err instanceof Error ? err : new Error(copy.exportFailed);
+    }
     if (exported === null || exported.files.length === 0) throw new Error(copy.exportFailed);
     const picked = exported.files.find((f: ArtifactExportFile): boolean => f.path.endsWith('.' + format)) ?? exported.files[0];
     bytes = decodeFlexibleBase64(picked.bytesBase64);
@@ -266,7 +282,21 @@ export async function shareArtifactViaSystemShare(
     bytes = decodeFlexibleBase64(b64);
     ext = 'pdf';
   } else {
-    const exported = await store.exportArtifact(art.hostId, art.id, version, format);
+    let exported: ArtifactExportResult | null = null;
+    try {
+      exported = await store.exportArtifact(
+        art.hostId,
+        art.id,
+        version,
+        format,
+        store.proxyScopeForArtifact(art),
+      );
+    } catch (err) {
+      if (err instanceof HostCallError && isHostOfflineErrorCode(err.code)) {
+        throw new Error(personalAgentCopy(language).artifactOfflineBody);
+      }
+      throw err instanceof Error ? err : new Error(copy.exportFailed);
+    }
     if (exported === null || exported.files.length === 0) throw new Error(copy.exportFailed);
     const picked = exported.files.find((f: ArtifactExportFile): boolean => f.path.endsWith('.' + format)) ?? exported.files[0];
     bytes = decodeFlexibleBase64(picked.bytesBase64);

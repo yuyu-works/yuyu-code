@@ -382,7 +382,6 @@ export type ExternalDeepLinkKind =
   | 'session'
   | 'task'
   | 'bot'
-  | 'artifact'
   | 'routine'
   | 'usage'
   | 'overview'
@@ -403,10 +402,10 @@ export interface ExternalDeepLink {
   chatId?: string;
   routineId?: string;
   requestId?: string;
-  artifactId?: string;
   artifactVersion?: number;
   artifactType?: string;
   artifactTitle?: string;
+  deliverableSourceHostId?: string | null;
   notificationId?: number;
   action?: NotificationActionKind;
   replyText?: string;
@@ -428,6 +427,7 @@ export interface NotificationDeepLinkParams {
   artifactVersion?: number;
   artifactType?: string;
   artifactTitle?: string;
+  deliverableSourceHostId?: string | null;
   notificationId?: number;
   action?: NotificationActionKind;
   optionIndex?: number;
@@ -521,6 +521,12 @@ export function buildNotificationDeepLinkUri(params: NotificationDeepLinkParams)
   }
   appendQueryPart(queryParts, 'artifactType', params.artifactType);
   appendQueryPart(queryParts, 'artifactTitle', params.artifactTitle);
+  if (params.kind === 'artifact' && params.deliverableSourceHostId !== undefined) {
+    appendQueryPart(queryParts, 'deliverable', '1');
+    if (params.deliverableSourceHostId !== null && params.deliverableSourceHostId.length > 0) {
+      appendQueryPart(queryParts, 'sourceHostId', params.deliverableSourceHostId);
+    }
+  }
   return queryParts.length > 0
     ? `${CUSTOM_SCHEME_PREFIX}${hostSegment}?${queryParts.join('&')}`
     : `${CUSTOM_SCHEME_PREFIX}${hostSegment}`;
@@ -648,6 +654,8 @@ export function parseExternalDeepLink(rawUri: string | undefined): ExternalDeepL
   const artifactVersionRaw = read('kettuArtifactVersion', 'artifactVersion');
   const artifactType = read('kettuArtifactType', 'artifactType');
   const artifactTitle = read('kettuArtifactTitle', 'artifactTitle');
+  const deliverableFlag = read('kettuDeliverable', 'deliverable');
+  const sourceHostId = read('kettuSourceHostId', 'sourceHostId');
 
   if (routeHost === 'notification-action') {
     routeHost = sessionId !== undefined ? 'session' : 'overview';
@@ -685,6 +693,11 @@ export function parseExternalDeepLink(rawUri: string | undefined): ExternalDeepL
     }
     if (artifactType !== undefined) link.artifactType = artifactType;
     if (artifactTitle !== undefined) link.artifactTitle = artifactTitle;
+    if (deliverableFlag === '1') {
+      link.deliverableSourceHostId = sourceHostId !== undefined && sourceHostId.length > 0 ? sourceHostId : null;
+    } else if (sourceHostId !== undefined && sourceHostId.length > 0) {
+      link.deliverableSourceHostId = sourceHostId;
+    }
     if (uri.length > 0) link.rawUri = uri;
     return link;
   }

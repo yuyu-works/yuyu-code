@@ -62,6 +62,7 @@ export interface YuyuPersonalAgentCopy {
   reassignRememberSubtitle: string;
   reassignSubmitting: string;
   reassignSuccessToast: string;
+  reassignConflictToast: string;
   reassignFailedFallback: string;
   reassignNoTargets: string;
   reassignHostOffline: string;
@@ -105,9 +106,13 @@ export interface YuyuPersonalAgentCopy {
   sendBackShareUnavailable: string;
   sendBackExportFailed: string;
 
-  // Artifact viewer bottom actions
+  // Artifact viewer bottom actions & host_offline state
   artifactForwardOrExport: string;
   artifactContinueWithAssistant: string;
+  artifactOfflineTitle: string;
+  artifactOfflineBody: string;
+  artifactOfflineSourceLabel: string;
+  artifactOfflineRetry: string;
 
   // System Share sheet
   shareSheetTitle: string;
@@ -218,6 +223,7 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   reassignRememberSubtitle: '记住这次改派，以后同类任务优先交给你选的 Bot',
   reassignSubmitting: '正在改派…',
   reassignSuccessToast: '已改派给 {name}',
+  reassignConflictToast: '这项活已经被改派过了，已刷新最新状态',
   reassignFailedFallback: '改派失败，请重试',
   reassignNoTargets: '当前电脑上没有其他可改派的 Bot',
   reassignHostOffline: '电脑当前离线，连上后再改派',
@@ -262,6 +268,10 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
 
   artifactForwardOrExport: '转发 / 导出',
   artifactContinueWithAssistant: '继续让助手改',
+  artifactOfflineTitle: '源电脑当前离线',
+  artifactOfflineBody: '这份产物保存在源电脑上，等它连上网后就能预览和导出。',
+  artifactOfflineSourceLabel: '来源电脑',
+  artifactOfflineRetry: '再试一次',
 
   shareSheetTitle: '交给鱼鱼 Code',
   shareCancel: '取消',
@@ -369,6 +379,7 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   reassignRememberSubtitle: 'Remember this preference for future matching requests',
   reassignSubmitting: 'Reassigning…',
   reassignSuccessToast: 'Reassigned to {name}',
+  reassignConflictToast: 'This task was already reassigned. Status refreshed.',
   reassignFailedFallback: 'Could not reassign. Please try again.',
   reassignNoTargets: 'No other Bots available on this computer',
   reassignHostOffline: 'Computer is offline—reconnect to reassign',
@@ -413,6 +424,10 @@ const EN_COPY: YuyuPersonalAgentCopy = {
 
   artifactForwardOrExport: 'Share / Export',
   artifactContinueWithAssistant: 'Ask assistant to revise',
+  artifactOfflineTitle: 'Source computer is offline',
+  artifactOfflineBody: 'This deliverable lives on the source computer. Preview and export will work once it reconnects.',
+  artifactOfflineSourceLabel: 'Source computer',
+  artifactOfflineRetry: 'Try again',
 
   shareSheetTitle: 'Hand to Yuyu Code',
   shareCancel: 'Cancel',

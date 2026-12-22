@@ -121,6 +121,8 @@ export struct ArtifactDocumentViewer {
         sessionId: this.art.sessionId,
         writing: this.art.writing,
         updatedAt: this.art.updatedAt,
+        deliverableSourceHostId: this.art.deliverableSourceHostId,
+        deliverableSessionId: this.art.deliverableSessionId,
       };
       const bytes = await this.store.readArtifactFile(targetArt, 'document.md');
       const source = utf8Decode(bytes);
@@ -282,6 +284,8 @@ export struct ArtifactSlidesViewer {
         sessionId: this.art.sessionId,
         writing: this.art.writing,
         updatedAt: this.art.updatedAt,
+        deliverableSourceHostId: this.art.deliverableSourceHostId,
+        deliverableSessionId: this.art.deliverableSessionId,
       };
       const bytes = await this.store.readArtifactFile(targetArt, 'slides.json');
       const parsed = parseSlidesDeck(utf8Decode(bytes));
@@ -762,6 +766,8 @@ struct CanvasFrameWebView {
       sessionId: this.art.sessionId,
       writing: this.art.writing,
       updatedAt: this.art.updatedAt,
+      deliverableSourceHostId: this.art.deliverableSourceHostId,
+      deliverableSessionId: this.art.deliverableSessionId,
     };
   }
 
@@ -960,6 +966,8 @@ export struct ArtifactCanvasViewer {
       sessionId: this.art.sessionId,
       writing: this.art.writing,
       updatedAt: this.art.updatedAt,
+      deliverableSourceHostId: this.art.deliverableSourceHostId,
+      deliverableSessionId: this.art.deliverableSessionId,
     };
   }
 
@@ -1540,6 +1548,8 @@ export struct ArtifactSheetViewer {
         sessionId: this.art.sessionId,
         writing: this.art.writing,
         updatedAt: this.art.updatedAt,
+        deliverableSourceHostId: this.art.deliverableSourceHostId,
+        deliverableSessionId: this.art.deliverableSessionId,
       };
       const bytes = await this.store.readArtifactFile(targetArt, 'workbook.json');
       const parsed = parseWorkbookDocument(utf8Decode(bytes));

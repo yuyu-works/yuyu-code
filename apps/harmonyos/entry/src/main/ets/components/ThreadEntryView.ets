@@ -846,6 +846,7 @@ export struct StoreThreadEntryView {
         BotHandoffRow({
           store: this.store,
           hostId: this.hostId,
+          parentSessionId: this.sessionId,
           entry: this.row.entries[0].botHandoff,
           palette: this.palette,
           lang: this.strings.language,
@@ -875,6 +876,7 @@ export struct StoreThreadEntryView {
         BotReceiptCard({
           store: this.store,
           hostId: this.hostId,
+          parentSessionId: this.sessionId,
           entry: this.row.entries[0].botReceipt,
           palette: this.palette,
           lang: this.strings.language,
@@ -892,6 +894,7 @@ export struct StoreThreadEntryView {
         BotDeliveryCard({
           store: this.store,
           hostId: this.hostId,
+          parentSessionId: this.sessionId,
           entry: this.row.entries[0].botDelivery,
           online: this.online,
           palette: this.palette,

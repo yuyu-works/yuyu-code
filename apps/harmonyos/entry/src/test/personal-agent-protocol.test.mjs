@@ -4,10 +4,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  buildArtifactExportParams,
+  buildArtifactFileParams,
+  buildArtifactReadParams,
+  buildArtifactVersionsParams,
+} from '../main/ets/state/ArtifactsProtocol.ts';
+import {
   encodeBotChanges,
   encodeBotDraft,
   encodeBotReassignParams,
   encodeBotSetPersonalParams,
+  parseBotDeliverables,
   parseBotDeliveryEntry,
   parseBotHandoffEntry,
   parseBotList,
@@ -294,10 +301,76 @@ test('BotProtocol decodes thread entries, push turn-ended personal meta, and enc
   assert.equal(reassignRes.previousRequestId, 'req-old');
   assert.equal(reassignRes.request?.id, 'req-new');
   assert.equal(reassignRes.rememberedMemoryId, 'mem-1');
+  // Explicit empty array clears deliverables (matching #607), duplicates keep newest artifact version, capped at 32.
+  assert.deepEqual(parseBotDeliverables([]), []);
+  assert.equal(parseBotDeliverables(undefined), undefined);
+  const deduped = parseBotDeliverables([
+    { kind: 'artifact', artifactId: 'art_1', version: 1, title: 'Old', artifactType: 'document', hostId: null, projectPath: '' },
+    { kind: 'artifact', artifactId: 'art_1', version: 3, title: 'New', artifactType: 'document', hostId: null, projectPath: '' },
+    { kind: 'artifact', artifactId: 'art_1', version: 2, title: 'Stale', artifactType: 'document', hostId: null, projectPath: '' },
+  ]);
+  assert.equal(deduped?.length, 1);
+  assert.equal(deduped?.[0].kind === 'artifact' ? deduped[0].version : 0, 3);
+
+  const manyDeliverables = Array.from({ length: 40 }, (_, idx) => ({
+    kind: 'file',
+    name: `f-${idx}.txt`,
+    relativePath: `out/f-${idx}.txt`,
+    bytes: 100,
+    hostId: null,
+  }));
+  assert.equal(parseBotDeliverables(manyDeliverables)?.length, 32);
+
+  // #607 artifact proxy params: legacy omits hostId/sessionId; proxy sends hostId (null or remote) & sessionId.
+  assert.deepEqual(buildArtifactReadParams('art_1', 2), { id: 'art_1', version: 2 });
+  assert.deepEqual(buildArtifactReadParams('art_1', 2, { hostId: null, sessionId: 's-main' }), {
+    id: 'art_1',
+    version: 2,
+    hostId: null,
+    sessionId: 's-main',
+  });
+  assert.deepEqual(buildArtifactFileParams('art_1', 2, 'document.md', { hostId: 'h-remote', sessionId: 's-main' }), {
+    id: 'art_1',
+    version: 2,
+    path: 'document.md',
+    hostId: 'h-remote',
+    sessionId: 's-main',
+  });
+  assert.deepEqual(buildArtifactVersionsParams('art_1'), { id: 'art_1' });
+  assert.deepEqual(buildArtifactVersionsParams('art_1', { hostId: 'h-remote', sessionId: 's-main' }), {
+    id: 'art_1',
+    hostId: 'h-remote',
+    sessionId: 's-main',
+  });
+  assert.deepEqual(buildArtifactExportParams('art_1', 2, 'docx'), { id: 'art_1', version: 2, format: 'docx' });
+  assert.deepEqual(buildArtifactExportParams('art_1', 2, 'docx', { hostId: null, sessionId: 's-main' }), {
+    id: 'art_1',
+    version: 2,
+    format: 'docx',
+    hostId: null,
+    sessionId: 's-main',
+  });
 });
 
 test('LiveSessions encodes bots.setPersonal / bots.reassign and decodes bot.personalChanged events', () => {
   const wire = new LiveSessions('h1', 'Mac');
+
+  const proxyRead = wire.readArtifact('art_9', 2, { hostId: 'h-remote', sessionId: 's-main' });
+  assert.equal(proxyRead.method, 'artifacts.read');
+  assert.deepEqual(proxyRead.params, { id: 'art_9', version: 2, hostId: 'h-remote', sessionId: 's-main' });
+
+  const localProxyFile = wire.artifactFile('art_9', 2, 'document.md', { hostId: null, sessionId: 's-main' });
+  assert.equal(localProxyFile.method, 'artifacts.file');
+  assert.deepEqual(localProxyFile.params, {
+    id: 'art_9',
+    version: 2,
+    path: 'document.md',
+    hostId: null,
+    sessionId: 's-main',
+  });
+
+  const legacyRead = wire.readArtifact('art_9', 2);
+  assert.deepEqual(legacyRead.params, { id: 'art_9', version: 2 });
 
   const setCall = wire.setPersonalBot('bot-pa0001', 'auto');
   assert.equal(setCall.method, 'bots.setPersonal');

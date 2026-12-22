@@ -25,6 +25,7 @@ import {
   botGrantWithSshLevel,
   botMemoryScope,
   botSpaceTotalFileCount,
+  effectiveAcceptAutoRoute,
   effectiveBotGrants,
   isBotDefaultChat,
   isBotMcpToolGrant,
@@ -1504,12 +1505,12 @@ export struct BotSettingsPage {
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start);
 
-              Toggle({ type: ToggleType.Switch, isOn: (bot.routing?.acceptAutoRoute ?? true) })
+              Toggle({ type: ToggleType.Switch, isOn: effectiveAcceptAutoRoute(bot) })
                 .selectedColor(this.palette.control)
                 .enabled(this.online() && !this.savingRouting)
                 .accessibilityText(this.personalCopy().settingsAutoRouteTitle)
                 .onChange((isOn: boolean): void => {
-                  const cur = bot.routing?.acceptAutoRoute ?? true;
+                  const cur = effectiveAcceptAutoRoute(bot);
                   if (isOn !== cur) {
                     void this.toggleAutoRoute(bot, isOn);
                   }

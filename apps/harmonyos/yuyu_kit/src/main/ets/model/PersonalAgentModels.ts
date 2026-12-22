@@ -18,6 +18,8 @@ export const BOT_ROUTING_MAX_EXAMPLES: number = 5;
 export const BOT_ROUTING_EXAMPLE_CHARS: number = 160;
 export const BOT_ROUTING_PATH_CHARS: number = 4096;
 export const BOT_REASSIGN_RULE_NOTE_CHARS: number = 200;
+/** Maximum deliverables retained per Bot work request or handoff (#607). */
+export const BOT_MAX_DELIVERABLES: number = 32;
 
 export type BotRoutingMode = 'auto' | 'confirm';
 
@@ -55,6 +57,22 @@ export function isDefaultBotRoutingProfile(profile: BotRoutingProfile): boolean 
     profile.specialties.length === 0 &&
     profile.examples.length === 0 &&
     profile.defaultTarget === null;
+}
+
+/**
+ * Effective auto-route toggle for a Bot: per §4.1, private Bots default to false when `routing`
+ * is omitted, while non-private Bots default to true.
+ */
+export function effectiveAcceptAutoRoute(bot: BotView): boolean {
+  if (bot.routing !== undefined) {
+    return bot.routing.acceptAutoRoute;
+  }
+  return bot.collab?.isPrivate !== true;
+}
+
+/** True when a host RPC error code indicates a proxied remote source computer is offline (#607). */
+export function isHostOfflineErrorCode(code: string | undefined): boolean {
+  return code === 'host_offline';
 }
 
 export interface BotPersonalState {
@@ -323,7 +341,8 @@ export function deliverablesOfHandoff(
   entry: BotHandoffEntry | undefined,
   req?: BotRequest,
 ): BotDeliverable[] {
-  if (entry !== undefined && entry.deliverables !== undefined && entry.deliverables.length > 0) {
+  // Honor explicit empty array (`deliverables: []`) from #607 when the last deliverable was deleted.
+  if (entry !== undefined && entry.deliverables !== undefined) {
     return entry.deliverables;
   }
   return deliverablesOfRequest(req);
@@ -503,15 +522,17 @@ export function buildPersonalAgentNotificationSpec(
     primary.artifactId !== undefined &&
     primary.artifactId.length > 0
   ) {
+    const sourceHostId = primary.hostId !== undefined && primary.hostId !== null && primary.hostId.length > 0
+      ? primary.hostId
+      : null;
     artifactLink = {
       kind: 'artifact',
-      hostId: primary.hostId !== null && primary.hostId !== undefined && primary.hostId.length > 0
-        ? primary.hostId
-        : input.hostId,
+      hostId: input.hostId,
       artifactId: primary.artifactId,
       artifactVersion: primary.version,
       artifactType: primary.artifactType,
       artifactTitle: primary.title,
+      deliverableSourceHostId: sourceHostId,
       botId: input.botId,
       requestId: input.requestId,
       sessionId: input.sessionId.length > 0 ? input.sessionId : undefined,

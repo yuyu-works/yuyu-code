@@ -148,6 +148,7 @@ import type {
   ToolKind,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import {
+  BOT_MAX_DELIVERABLES,
   BOT_REASSIGN_RULE_NOTE_CHARS,
   BOT_ROUTING_EXAMPLE_CHARS,
   BOT_ROUTING_MAX_EXAMPLES,
@@ -727,12 +728,30 @@ export function parseBotDeliverable(value: unknown): BotDeliverable | undefined 
 
 export function parseBotDeliverables(value: unknown): BotDeliverable[] | undefined {
   if (!Array.isArray(value)) return undefined;
-  const out: BotDeliverable[] = [];
+  const byKey = new Map<string, BotDeliverable>();
   for (const item of value) {
     const parsed = parseBotDeliverable(item);
-    if (parsed !== undefined) out.push(parsed);
+    if (parsed === undefined) continue;
+    if (parsed.kind === 'artifact') {
+      const key = `artifact:${parsed.hostId ?? ''}:${parsed.artifactId}`;
+      const prev = byKey.get(key);
+      if (prev === undefined || prev.kind !== 'artifact' || parsed.version >= prev.version) {
+        byKey.delete(key);
+        byKey.set(key, parsed);
+      }
+      continue;
+    }
+    if (parsed.kind === 'file') {
+      const key = `file:${parsed.hostId ?? ''}:${parsed.relativePath}`;
+      byKey.delete(key);
+      byKey.set(key, parsed);
+      continue;
+    }
+    const key = `code_change:${parsed.requestId}`;
+    byKey.delete(key);
+    byKey.set(key, parsed);
   }
-  return out.length > 0 ? out : undefined;
+  return Array.from(byKey.values()).slice(0, BOT_MAX_DELIVERABLES);
 }
 
 export function parseBotRoutingMeta(value: unknown): BotRoutingMeta | undefined {

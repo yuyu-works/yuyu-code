@@ -117,6 +117,11 @@ import {
   parseLightAgents, parseRichAgentList, parseRichAgentStatus,
 } from './HostAgentsProtocol';
 import {
+  buildArtifactFileParams,
+  buildArtifactReadParams,
+} from './ArtifactsProtocol';
+import type { ArtifactProxyScope } from './ArtifactsProtocol';
+import {
   buildMediaReadParams, parseArtifactThreadEntry, parseCarriedContentRefs, parseFromSessionEnded,
   parseGitThreadEntry, parseMediaFileMeta, parseMediaReadResult,
 } from './MediaProtocol';
@@ -2989,12 +2994,8 @@ export class LiveSessions {
     return this.request('artifacts.list', deleted ? { deleted: true } : {});
   }
 
-  readArtifact(id: string, version?: number): LiveSessionRequest {
-    const params: WireObject = { id };
-    if (version !== undefined && Number.isSafeInteger(version) && version >= 1) {
-      params.version = version;
-    }
-    return this.request('artifacts.read', params);
+  readArtifact(id: string, version?: number, proxy?: ArtifactProxyScope): LiveSessionRequest {
+    return this.request('artifacts.read', buildArtifactReadParams(id, version, proxy) as unknown as WireObject);
   }
 
   mediaRead(
@@ -3007,8 +3008,8 @@ export class LiveSessions {
     return this.request('media.read', buildMediaReadParams(projectPath, path, sessionId, offset, length) as unknown as WireObject);
   }
 
-  artifactFile(id: string, version: number, path: string): LiveSessionRequest {
-    return this.request('artifacts.file', { id, version, path });
+  artifactFile(id: string, version: number, path: string, proxy?: ArtifactProxyScope): LiveSessionRequest {
+    return this.request('artifacts.file', buildArtifactFileParams(id, version, path, proxy) as unknown as WireObject);
   }
 
   artifactComments(id: string): LiveSessionRequest {

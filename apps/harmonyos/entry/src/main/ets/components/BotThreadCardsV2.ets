@@ -86,6 +86,7 @@ import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 export struct BotReceiptCard {
   @ObjectLink store: AppStore;
   @Prop hostId: string;
+  @Prop parentSessionId: string = '';
   @Prop entry: BotReceiptEntry;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
@@ -229,6 +230,7 @@ export struct BotReceiptCard {
                 deliverables: this.jobDeliverables(job),
                 suggestedReply: (this.liveReq(job.requestId)?.routingMeta ?? job.routingMeta)?.suggestedReply ?? '',
                 replyTo: (this.liveReq(job.requestId)?.routingMeta ?? job.routingMeta)?.replyTo ?? '',
+                parentSessionId: this.parentSessionId,
                 palette: this.palette,
                 lang: this.lang,
                 isDark: this.isDark,
@@ -278,6 +280,7 @@ export struct BotReceiptCard {
 export struct BotDeliveryCard {
   @ObjectLink store: AppStore;
   @Prop hostId: string;
+  @Prop parentSessionId: string = '';
   @Prop entry: BotDeliveryEntry;
   @Prop online: boolean = true;
   @Prop palette: ThemePalette;
@@ -397,6 +400,7 @@ export struct BotDeliveryCard {
           deliverables: this.attachedDeliverables(),
           suggestedReply: (this.liveReq()?.routingMeta ?? this.entry.routingMeta)?.suggestedReply ?? '',
           replyTo: (this.liveReq()?.routingMeta ?? this.entry.routingMeta)?.replyTo ?? '',
+          parentSessionId: this.parentSessionId,
           palette: this.palette,
           lang: this.lang,
           isDark: this.isDark,
