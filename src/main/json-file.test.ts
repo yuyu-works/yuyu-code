@@ -2,7 +2,8 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushBeforeExit, JsonFileWriter, writeFileAtomic } from './json-file'
+import { stamped, stampOf } from '@shared/file-stamp'
+import { flushBeforeExit, JsonFileWriter, readJsonFile, writeFileAtomic } from './json-file'
 import type { Logger } from './log'
 
 interface RecordedLog {
@@ -37,6 +38,17 @@ beforeEach(async () => {
 afterEach(async () => {
   await chmod(dir, 0o755).catch(() => {})
   await rm(dir, { recursive: true, force: true })
+})
+
+describe('readJsonFile', () => {
+  it('makes the next write carry a later stamp than the file, even with the clock set back', async () => {
+    const file = join(dir, 'settings.json')
+    const savedAt = Date.now() + 60_000
+    await writeFile(file, JSON.stringify({ savedAt }), 'utf8')
+
+    expect(await readJsonFile(file)).toEqual({ kind: 'ok', value: { savedAt } })
+    expect(stampOf(stamped(file, {}))).toBeGreaterThan(savedAt)
+  })
 })
 
 describe('JsonFileWriter.flush() error propagation and retries (#7525)', () => {
