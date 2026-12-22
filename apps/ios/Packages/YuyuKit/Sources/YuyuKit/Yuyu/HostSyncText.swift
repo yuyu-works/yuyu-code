@@ -156,6 +156,6 @@ extension HostSyncKeyHandoffRequest {
     isOutgoing ? ty("Check that \(shownPeer) shows the same code, and confirm there.") : nil
   }
 
-  /// The other computer, inside a sentence.
-  public var shownPeer: String { peerDeviceName.isEmpty ? ty("the other computer") : peerDeviceName }
+  /// The other computer, inside a sentence. "the other computer" would get the symbol of the text above.
+  public var shownPeer: String { peerDeviceName.isEmpty ? ty("your other computer") : peerDeviceName }
 }

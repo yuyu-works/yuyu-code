@@ -228,7 +228,7 @@ import Testing
       #expect(asks.confirmThere == "Check that MacBook Air shows the same code, and confirm there.")
       let unnamed = try handoff(["peerDeviceName": ""])
       #expect(unnamed.request(on: "Mac Studio") == "The other computer asks Mac Studio for the sync key")
-      #expect(unnamed.shownPeer == "the other computer")
+      #expect(unnamed.shownPeer == "your other computer")
     }
     // How the key travels comes as a code. The app does not keep it, so no page can show it.
     #expect(!String(describing: asked).contains("noise"))
