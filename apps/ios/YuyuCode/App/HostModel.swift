@@ -560,6 +560,7 @@ final class HostModel: Identifiable {
     deviceCache = nil
     drafts?.remove(host: id)
     drafts = nil
+    botOrderUnsent = false
     client.artifactCache.clearAll()
   }
 
