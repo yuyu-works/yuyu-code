@@ -1274,6 +1274,33 @@ struct BotDoneIssuesSheet {
   }
 }
 
+/** A component rather than a builder: a builder given several values is not drawn again when they change. */
+@Component
+struct TaskSectionLabel {
+  @Prop title: string;
+  @Prop count: number;
+  @Prop accent: boolean = false;
+  @Prop palette: ThemePalette;
+  @Prop textSizeIndex: number;
+
+  build() {
+    Row({ space: 6 }) {
+      Text(this.title)
+        .fontSize(scaledFont(12, this.textSizeIndex))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.accent ? this.palette.att : this.palette.ink3);
+      if (this.count > 0) {
+        Text(String(this.count))
+          .fontSize(scaledFont(11, this.textSizeIndex))
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.accent ? this.palette.att : this.palette.ink3);
+      }
+    }
+    .width('100%')
+    .padding({ left: 4, top: 8, bottom: 3 });
+  }
+}
+
 // MARK: Main BotTasksView
 
 @Component
@@ -1451,24 +1478,6 @@ export struct BotTasksView {
     } else {
       this.onOpenBot(this.hostId, ho.toBotId);
     }
-  }
-
-  @Builder
-  private SectionLabel(title: string, count: number, accent: boolean = false) {
-    Row({ space: 6 }) {
-      Text(title)
-        .fontSize(scaledFont(12, this.store.textSizeIndex))
-        .fontWeight(FontWeight.Medium)
-        .fontColor(accent ? this.palette.att : this.palette.ink3);
-      if (count > 0) {
-        Text(String(count))
-          .fontSize(scaledFont(11, this.store.textSizeIndex))
-          .fontWeight(FontWeight.Bold)
-          .fontColor(accent ? this.palette.att : this.palette.ink3);
-      }
-    }
-    .width('100%')
-    .padding({ left: 4, top: 8, bottom: 3 });
   }
 
   @Builder
@@ -1856,7 +1865,13 @@ export struct BotTasksView {
         // 1. Waiting for you
         if (this.needsYouTotal() > 0) {
           ListItem() {
-            this.SectionLabel(botV2Strings(this.lang).waitingForYou, this.needsYouTotal(), true);
+            TaskSectionLabel({
+              title: botV2Strings(this.lang).waitingForYou,
+              count: this.needsYouTotal(),
+              accent: true,
+              palette: this.palette,
+              textSizeIndex: this.store.textSizeIndex,
+            });
           }
 
           ForEach(this.grantAsks(), (ask: BotGrantAsk) => {
@@ -1947,10 +1962,12 @@ export struct BotTasksView {
         // 2. Working
         if (this.sections().running.length + this.handoffs().running.length > 0) {
           ListItem() {
-            this.SectionLabel(
-              botV2Strings(this.lang).workingHeader,
-              this.sections().running.length + this.handoffs().running.length,
-            );
+            TaskSectionLabel({
+              title: botV2Strings(this.lang).workingHeader,
+              count: this.sections().running.length + this.handoffs().running.length,
+              palette: this.palette,
+              textSizeIndex: this.store.textSizeIndex,
+            });
           }
 
           ForEach(this.sections().running, (req: BotRequest) => {
@@ -1969,10 +1986,12 @@ export struct BotTasksView {
         // 3. Queued
         if (this.sections().queued.length + this.handoffs().queued.length > 0) {
           ListItem() {
-            this.SectionLabel(
-              botV2Strings(this.lang).queuedHeader,
-              this.sections().queued.length + this.handoffs().queued.length,
-            );
+            TaskSectionLabel({
+              title: botV2Strings(this.lang).queuedHeader,
+              count: this.sections().queued.length + this.handoffs().queued.length,
+              palette: this.palette,
+              textSizeIndex: this.store.textSizeIndex,
+            });
           }
           ForEach(this.sections().queued, (req: BotRequest) => {
             ListItem() {
@@ -1990,10 +2009,12 @@ export struct BotTasksView {
         // 4. Waiting for a computer
         if (this.sections().waitingHost.length + this.handoffs().waitingHost.length > 0) {
           ListItem() {
-            this.SectionLabel(
-              botV2Strings(this.lang).waitingComputerHeader,
-              this.sections().waitingHost.length + this.handoffs().waitingHost.length,
-            );
+            TaskSectionLabel({
+              title: botV2Strings(this.lang).waitingComputerHeader,
+              count: this.sections().waitingHost.length + this.handoffs().waitingHost.length,
+              palette: this.palette,
+              textSizeIndex: this.store.textSizeIndex,
+            });
           }
           ForEach(this.sections().waitingHost, (req: BotRequest) => {
             ListItem() {
@@ -2011,10 +2032,12 @@ export struct BotTasksView {
         // 5. Today (with swipe Dismiss + Undo)
         if (this.sections().todayDone.length + this.handoffs().todayDone.length > 0) {
           ListItem() {
-            this.SectionLabel(
-              botV2Strings(this.lang).todayHeader,
-              this.sections().todayDone.length + this.handoffs().todayDone.length,
-            );
+            TaskSectionLabel({
+              title: botV2Strings(this.lang).todayHeader,
+              count: this.sections().todayDone.length + this.handoffs().todayDone.length,
+              palette: this.palette,
+              textSizeIndex: this.store.textSizeIndex,
+            });
           }
           ForEach(this.sections().todayDone, (req: BotRequest) => {
             ListItem() {
