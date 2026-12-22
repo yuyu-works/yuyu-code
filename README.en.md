@@ -5,7 +5,7 @@
   </picture>
   <h1>Yuyu Code</h1>
   <p>A desktop workbench for coding agents. Run sessions side by side, review changes line by line, and approve requests from your phone.</p>
-  <p><a href="https://code.anzhiyu.com/en/download/">Download</a> · <a href="https://code.anzhiyu.com/en/">Website</a> · <a href="https://code.anzhiyu.com/en/#community">QQ group</a> · <a href="./LICENSE">AGPL-3.0</a> · <a href="./README.zh-CN.md">简体中文</a></p>
+  <p><a href="https://code.anzhiyu.com/en/download/">Download</a> · <a href="https://code.anzhiyu.com/en/">Website</a> · <a href="https://code.anzhiyu.com/en/#community">QQ group</a> · <a href="./LICENSE">AGPL-3.0</a> · <a href="./README.md">简体中文</a></p>
 </div>
 
 _One session on every screen. The iPhone and iPad app has no release yet. You can [build it from source](./apps/ios/README.md). HarmonyOS is a community preview. Apple Watch shows notifications from your iPhone and has no app of its own._
