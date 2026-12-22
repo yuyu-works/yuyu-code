@@ -40,6 +40,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.isOutOfBounds
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
@@ -54,6 +55,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.DarkYuyuColors
+import com.anzhiyu.yuyucode.android.theme.YuyuIcon
+import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
 import com.anzhiyu.yuyucode.android.ui.terminal.TerminalHiddenImeField
@@ -63,26 +66,29 @@ import com.anzhiyu.yuyucode.kit.model.StickyModifierMode
 import com.anzhiyu.yuyucode.kit.model.StickyModifierState
 
 private const val REPEAT_DELAY_MS = 400L
-private const val REPEAT_INTERVAL_MS = 55L
+private const val REPEAT_INTERVAL_MS = 80L
 
 private val KeyRowBackground = Color(0xFF1C1E23)
 private val KeyFill = Color(0xFF34373F)
 private val KeyShape = RoundedCornerShape(9.dp)
 
-/** A modifier key as the computer's own keyboard shows it. */
-private fun modifierKeys(mac: Boolean): List<Triple<RemoteDesktopModifier, String, String>> = if (mac) {
+/** Shows its [name], or the [icon] a Mac has for it, since fonts draw those four at very different sizes. */
+private class ModifierFace(val modifier: RemoteDesktopModifier, val name: String, val icon: YuyuIcon? = null)
+
+/** The modifier keys as the computer's own keyboard shows them. */
+private fun modifierKeys(mac: Boolean): List<ModifierFace> = if (mac) {
     listOf(
-        Triple(RemoteDesktopModifier.META, "⌘", YuyuStrings.t("Command")),
-        Triple(RemoteDesktopModifier.ALT, "⌥", YuyuStrings.t("Option")),
-        Triple(RemoteDesktopModifier.CTRL, "⌃", YuyuStrings.t("Control")),
-        Triple(RemoteDesktopModifier.SHIFT, "⇧", YuyuStrings.t("Shift")),
+        ModifierFace(RemoteDesktopModifier.META, YuyuStrings.t("Command"), YuyuIcon.KeyCommand),
+        ModifierFace(RemoteDesktopModifier.ALT, YuyuStrings.t("Option"), YuyuIcon.KeyOption),
+        ModifierFace(RemoteDesktopModifier.CTRL, YuyuStrings.t("Control"), YuyuIcon.KeyControl),
+        ModifierFace(RemoteDesktopModifier.SHIFT, YuyuStrings.t("Shift"), YuyuIcon.KeyShift),
     )
 } else {
     listOf(
-        Triple(RemoteDesktopModifier.CTRL, "Ctrl", "Ctrl"),
-        Triple(RemoteDesktopModifier.ALT, "Alt", "Alt"),
-        Triple(RemoteDesktopModifier.META, "Win", "Win"),
-        Triple(RemoteDesktopModifier.SHIFT, "⇧", YuyuStrings.t("Shift")),
+        ModifierFace(RemoteDesktopModifier.CTRL, "Ctrl"),
+        ModifierFace(RemoteDesktopModifier.ALT, "Alt"),
+        ModifierFace(RemoteDesktopModifier.META, "Win"),
+        ModifierFace(RemoteDesktopModifier.SHIFT, "Shift"),
     )
 }
 
@@ -104,7 +110,7 @@ internal fun RemoteDesktopKeyboard(
     mac: Boolean,
     modifiers: StickyModifierState,
     onModifiersChange: (StickyModifierState) -> Unit,
-    onKey: (String) -> Unit,
+    onKey: (String, List<RemoteDesktopModifier>) -> Unit,
     onText: (String) -> Unit,
     onHide: () -> Unit,
 ) {
@@ -130,9 +136,12 @@ internal fun RemoteDesktopKeyboard(
         onComposingChange = { composing = it },
     )
 
-    fun send(code: String) {
+    // A key that is held goes on with the modifiers it began with, though its first press uses them up.
+    var heldWith by remember { mutableStateOf(emptyList<RemoteDesktopModifier>()) }
+    fun send(code: String, again: Boolean = false) {
+        if (!again) heldWith = modifiers.activeModifiers()
         typing.onExternalKeySent()
-        onKey(code)
+        onKey(code, heldWith)
     }
 
     val rowTop = height - bottom - RemoteDesktopMetrics.KEY_ROW_HEIGHT
@@ -175,8 +184,9 @@ internal fun RemoteDesktopKeyboard(
                 .padding(horizontal = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(RemoteDesktopMetrics.KEY_GAP.dp),
         ) {
-            for ((modifier, label, name) in modifierKeys(mac)) {
-                ModifierKey(label = label, name = name, mode = modifiers.modeOf(modifier)) {
+            for (face in modifierKeys(mac)) {
+                val modifier = face.modifier
+                ModifierKey(face, mode = modifiers.modeOf(modifier)) {
                     val now = SystemClock.uptimeMillis()
                     val (next, locked) = modifiers.onTimedTap(modifier, now, lastTapMs[modifier])
                     lastTapMs[modifier] = if (locked) 0L else now
@@ -187,11 +197,11 @@ internal fun RemoteDesktopKeyboard(
             Key("esc", YuyuStrings.t("Escape")) { send("Escape") }
             Key("tab", YuyuStrings.t("Tab")) { send("Tab") }
             Key("⏎", YuyuStrings.t("Return")) { send("Enter") }
-            Key("⌫", YuyuStrings.t("Backspace"), repeats = true) { send("Backspace") }
-            Key("←", YuyuStrings.t("Left arrow"), repeats = true) { send("ArrowLeft") }
-            Key("↑", YuyuStrings.t("Up arrow"), repeats = true) { send("ArrowUp") }
-            Key("↓", YuyuStrings.t("Down arrow"), repeats = true) { send("ArrowDown") }
-            Key("→", YuyuStrings.t("Right arrow"), repeats = true) { send("ArrowRight") }
+            Key("⌫", YuyuStrings.t("Backspace"), repeats = true) { send("Backspace", again = it) }
+            Key("←", YuyuStrings.t("Left arrow"), repeats = true) { send("ArrowLeft", again = it) }
+            Key("↑", YuyuStrings.t("Up arrow"), repeats = true) { send("ArrowUp", again = it) }
+            Key("↓", YuyuStrings.t("Down arrow"), repeats = true) { send("ArrowDown", again = it) }
+            Key("→", YuyuStrings.t("Right arrow"), repeats = true) { send("ArrowRight", again = it) }
         }
         val hide = YuyuStrings.t("Hide keyboard")
         Box(
@@ -215,8 +225,7 @@ internal fun RemoteDesktopKeyboard(
 
 @Composable
 private fun ModifierKey(
-    label: String,
-    name: String,
+    face: ModifierFace,
     mode: StickyModifierMode,
     onTap: () -> Unit,
 ) {
@@ -227,13 +236,14 @@ private fun ModifierKey(
         StickyModifierMode.LOCKED -> YuyuStrings.t("Locked")
     }
     KeyCap(
-        label = label,
+        label = face.name,
+        icon = face.icon,
         fill = if (active) DarkYuyuColors.switchOn else KeyFill,
         locked = mode == StickyModifierMode.LOCKED,
         modifier = Modifier
             .clickable(role = Role.Button, onClick = onTap)
             .semantics {
-                contentDescription = name
+                contentDescription = face.name
                 stateDescription = state
             },
     )
@@ -244,7 +254,7 @@ private fun Key(
     label: String,
     name: String,
     repeats: Boolean = false,
-    onPress: () -> Unit,
+    onPress: (again: Boolean) -> Unit,
 ) {
     val currentPress by rememberUpdatedState(onPress)
     var held by remember { mutableStateOf(false) }
@@ -258,28 +268,28 @@ private fun Key(
                     role = Role.Button
                     contentDescription = name
                     onClick {
-                        currentPress()
+                        currentPress(false)
                         true
                     }
                 }
                 .pointerInput(Unit) {
-                    awaitEachGesture { repeatWhileHeld(onHeld = { held = it }) { currentPress() } }
+                    awaitEachGesture { repeatWhileHeld(onHeld = { held = it }) { currentPress(it) } }
                 }
         } else {
             Modifier
-                .clickable(role = Role.Button) { currentPress() }
+                .clickable(role = Role.Button) { currentPress(false) }
                 .semantics { contentDescription = name }
         },
     )
 }
 
 /**
- * One press for a tap, and one after another for a finger that stays. Nothing happens before that,
- * since the finger may be about to scroll the row.
+ * One press for a tap, and one after another for a finger that stays, until it leaves the key. Nothing
+ * happens before that, since the finger may be about to scroll the row.
  */
 private suspend fun AwaitPointerEventScope.repeatWhileHeld(
     onHeld: (Boolean) -> Unit,
-    onPress: () -> Unit,
+    onPress: (again: Boolean) -> Unit,
 ) {
     awaitFirstDown()
     onHeld(true)
@@ -292,21 +302,23 @@ private suspend fun AwaitPointerEventScope.repeatWhileHeld(
         if (tapped) {
             up?.let {
                 it.consume()
-                onPress()
+                onPress(false)
             }
             return
         }
         var next = SystemClock.uptimeMillis()
+        var again = false
         while (true) {
             val wait = next - SystemClock.uptimeMillis()
             if (wait <= 0L) {
-                onPress()
+                onPress(again)
+                again = true
                 next += REPEAT_INTERVAL_MS
                 continue
             }
             val event = withTimeoutOrNull(wait) { awaitPointerEvent() } ?: continue
             event.changes.forEach { it.consume() }
-            if (event.changes.none { it.pressed }) return
+            if (event.changes.none { it.pressed && !it.isOutOfBounds(size, extendedTouchPadding) }) return
         }
     } finally {
         onHeld(false)
@@ -315,7 +327,7 @@ private suspend fun AwaitPointerEventScope.repeatWhileHeld(
 
 /** Drawn 44 dp high, and reacts to a finger over the whole 48. */
 @Composable
-private fun KeyCap(label: String, fill: Color, locked: Boolean, modifier: Modifier) {
+private fun KeyCap(label: String, fill: Color, locked: Boolean, modifier: Modifier, icon: YuyuIcon? = null) {
     Box(
         modifier = modifier.size(RemoteDesktopMetrics.KEY_WIDTH.dp, RemoteDesktopMetrics.MIN_TARGET.dp),
         contentAlignment = Alignment.Center,
@@ -328,14 +340,18 @@ private fun KeyCap(label: String, fill: Color, locked: Boolean, modifier: Modifi
                 .background(fill),
             contentAlignment = Alignment.Center,
         ) {
-            Text(
-                text = label,
-                style = if (label.length > 1) YuyuType.buttonSmall else YuyuType.rowTitle,
-                fontWeight = FontWeight.Medium,
-                color = HudInk,
-                maxLines = 1,
-                softWrap = false,
-            )
+            if (icon != null) {
+                YuyuIconView(icon = icon, size = 21.dp, tint = HudInk)
+            } else {
+                Text(
+                    text = label,
+                    style = if (label.length > 1) YuyuType.buttonSmall else YuyuType.rowTitle,
+                    fontWeight = FontWeight.Medium,
+                    color = HudInk,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
             if (locked) {
                 Box(
                     Modifier

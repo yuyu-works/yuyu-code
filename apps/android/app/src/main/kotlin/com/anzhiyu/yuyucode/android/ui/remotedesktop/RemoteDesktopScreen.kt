@@ -652,7 +652,7 @@ fun RemoteDesktopScreen(
                     mac = isMacHost,
                     modifiers = stickyModifiers,
                     onModifiersChange = { stickyModifiers = it },
-                    onKey = { code -> sendKey(RemoteKey(code)) },
+                    onKey = { code, held -> sendKey(RemoteKey(code, held)) },
                     onText = { text ->
                         typedInput(text, stickyModifiers.activeModifiers()).forEach(input::send)
                         stickyModifiers = stickyModifiers.consumeOneShot()

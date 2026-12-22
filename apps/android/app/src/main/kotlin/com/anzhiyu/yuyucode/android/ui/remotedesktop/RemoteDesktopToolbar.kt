@@ -49,7 +49,7 @@ private class ToolbarItem(val control: RemoteDesktopControl, val icon: YuyuIcon,
 private val ToolbarItems = listOf(
     ToolbarItem(RemoteDesktopControl.ALL_WINDOWS, YuyuIcon.AllWindows) { YuyuStrings.t("All windows") },
     ToolbarItem(RemoteDesktopControl.DESKTOP, YuyuIcon.ShowDesktop) { YuyuStrings.t("Desktop (remote desktop)") },
-    ToolbarItem(RemoteDesktopControl.KEYBOARD, YuyuIcon.Keyboard) { YuyuStrings.t("Keyboard") },
+    ToolbarItem(RemoteDesktopControl.KEYBOARD, YuyuIcon.ScreenKeyboard) { YuyuStrings.t("Keyboard") },
     ToolbarItem(RemoteDesktopControl.CONTROLS, YuyuIcon.Sliders) { YuyuStrings.t("Controls (remote desktop)") },
 )
 
