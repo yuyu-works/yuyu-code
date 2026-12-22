@@ -1,19 +1,35 @@
 import { appName } from '@renderer/lib/yuyu-name'
 import {
+  useCallback,
+  useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
+  type RefObject,
 } from 'react'
+import {
+  DragDropProvider,
+  DragOverlay,
+  PointerSensor,
+  useDraggable,
+  type DragEndEvent,
+  type DragMoveEvent,
+  type DragStartEvent,
+} from '@dnd-kit/react'
 import {
   ArrowDown01Icon,
   ArrowUp01Icon,
+  ArrowUpDoubleIcon,
+  ArrowUpDownIcon,
   ArrowUpRight01Icon,
   Attachment01Icon,
   Cancel01Icon,
   Comment01Icon,
+  DragDropVerticalIcon,
   LeftToRightListNumberIcon,
   LinkSquare02Icon,
   PencilEdit02Icon,
@@ -32,6 +48,13 @@ import {
 } from '@shared/thread'
 import { editQueuedMessage } from '@renderer/app/actions'
 import { emitAppEvent } from '@renderer/app/events'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuShortcut,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import { formatShortcut } from '@renderer/lib/platform'
@@ -43,6 +66,28 @@ import { hostOfSession } from '@renderer/stores/sessions'
 import { composerRunState } from './composer/composer-state'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { openSessionReport, sessionReportDisplay, useSender } from './entries/session-report'
+import {
+  applyQueueMove,
+  computeQueueMenuMove,
+  computeQueueSettleOffsets,
+  isDndAccessibilityPlugin,
+  isQueueReorderOnly,
+  queueIdsKey,
+  reconcileActiveDrag,
+  reconcileMovedHighlight,
+  reconcileOptimisticQueue,
+  reconcileOptimisticState,
+  resolveDragOverlayIndex,
+  resolveQueueDropAtPoint,
+  resolveQueueReorderShortcut,
+  runQueueMove,
+  settleOptimisticState,
+  useHostSupportsQueueReorder,
+  type MovedQueueHighlight,
+  type OptimisticQueueState,
+  type QueueDropSlot,
+  type QueueReorderAction,
+} from './queue-reorder'
 import { canSendQueuedPromptNow, firstSendableQueuedPrompt, runQueuedSendNow } from './queue-send'
 import { commitPendingQueueUndo, queuedAttachments, removeQueuedWithUndo } from './queue-undo'
 
@@ -59,6 +104,53 @@ const ROOMY_MAX = 5
 const COMPACT_ROW = 32
 /** The most one-line rows in view at once. */
 const COMPACT_SHOWN = 8
+/** How long the moved row keeps its arrival highlight after a reorder. */
+const MOVED_HIGHLIGHT_MS = 680
+const MOVED_HIGHLIGHT_REDUCED_MS = 560
+/** Fallback cleanup timeout for the 180 ms transform settle transition. */
+const SETTLE_CLEANUP_MS = 240
+
+const pointerDefaults = PointerSensor.defaults.activationConstraints
+const queueDragSensors = [
+  PointerSensor.configure({
+    activationConstraints: (event, source) => {
+      const constraints =
+        typeof pointerDefaults === 'function' ? pointerDefaults(event, source) : pointerDefaults
+      // Keep distance-only activation on mouse so handle drags start crisply without a hold delay.
+      return event.pointerType === 'mouse' ? constraints?.slice(1) : constraints
+    },
+  }),
+]
+
+// Pointer-only drags do not use dnd-kit's keyboard sensor; removing its Accessibility plugin keeps
+// English "Picked up draggable item <id>" announcements and Space-bar instructions out of the DOM.
+const queueDragPlugins = <T,>(defaults: T[]): T[] =>
+  defaults.filter((plugin) => !isDndAccessibilityPlugin(plugin))
+
+function isMotionReducedFor(element: HTMLElement): boolean {
+  if (prefersReducedMotion()) return true
+  const raw = getComputedStyle(element).getPropertyValue('--motion-scale').trim()
+  if (!raw) return false
+  const scale = Number.parseFloat(raw)
+  return Number.isFinite(scale) && scale <= 0
+}
+
+function pointerOf(event: DragStartEvent | DragMoveEvent | DragEndEvent): { x: number; y: number } {
+  const point = 'to' in event && event.to ? event.to : event.operation.position.current
+  return { x: point.x, y: point.y }
+}
+
+function sameDropSlot(a: QueueDropSlot | null, b: QueueDropSlot | null): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return (
+    a.itemId === b.itemId &&
+    a.beforeItemId === b.beforeItemId &&
+    a.targetItemId === b.targetItemId &&
+    a.position === b.position &&
+    a.toIndex === b.toIndex
+  )
+}
 
 interface QueueTag {
   key: string
@@ -94,12 +186,31 @@ export function QueueStack({
   maxListHeight?: number | null
 }) {
   const { t } = useTranslation('session')
+  const { t: tYuyu } = useTranslation('yuyu')
   const hostId = hostOfSession(session)
+  const supportsReorder = useHostSupportsQueueReorder(hostId)
   const steering = useAgentsStore(
     (s) => !!agentsOn(s, hostId).byId[session.agentId]?.capabilities.steering,
   )
   const phone = usePhoneWindow()
   const { queue, queuePaused, status } = session
+  const sessionId = session.id
+  const serverIds = queueIdsKey(queue)
+  const [optimistic, setOptimistic] = useState<OptimisticQueueState | null>(null)
+  const [movedHighlight, setMovedHighlight] = useState<MovedQueueHighlight | null>(null)
+  const moveToken = useRef(0)
+  const movedHighlightTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const serverQueueRef = useRef(queue)
+  const [announcement, setAnnouncement] = useState<{ text: string; seq: number } | null>(null)
+  useLayoutEffect(() => {
+    serverQueueRef.current = queue
+  }, [queue])
+  const activeOptimistic = reconcileOptimisticState(optimistic, sessionId, serverIds)
+  if (optimistic !== activeOptimistic) setOptimistic(activeOptimistic)
+  const displayQueue = activeOptimistic
+    ? reconcileOptimisticQueue(queue, activeOptimistic.order)
+    : queue
+  const displayIds = useMemo(() => displayQueue.map((entry) => entry.id), [displayQueue])
   const running = status === 'running' || status === 'awaiting_permission'
   const canInterruptOrSteer = session.origin !== 'subagent' || session.turnStartedAt !== null
   const runState = composerRunState({
@@ -107,18 +218,35 @@ export function QueueStack({
     waitingBackground: session.waitingBackground,
     heldOutside: session.heldOutside === true,
   })
-  const firstSendable = firstSendableQueuedPrompt(queue)
+  const firstSendable = firstSendableQueuedPrompt(displayQueue)
   const canHintShortcut =
     !phone &&
     !session.heldOutside &&
     canInterruptOrSteer &&
     runState.activeRunning &&
     !runState.awaiting
-  const sessionId = session.id
-  const n = queue.length
+  const n = displayQueue.length
+  const canReorder = supportsReorder && n > 1
+  const activeMovedHighlight = reconcileMovedHighlight(
+    movedHighlight,
+    sessionId,
+    displayIds,
+    open && canReorder,
+  )
+  if (movedHighlight !== activeMovedHighlight) setMovedHighlight(activeMovedHighlight)
   const root = useRef<HTMLDivElement>(null)
   const [confirming, setConfirming] = useState(false)
   if (confirming && (!open || n < 2)) setConfirming(false)
+
+  useEffect(
+    () => () => {
+      if (movedHighlightTimer.current !== null) {
+        clearTimeout(movedHighlightTimer.current)
+        movedHighlightTimer.current = null
+      }
+    },
+    [],
+  )
 
   // Leaving with focus inside, as when the last message goes, hands it to the composer.
   useLayoutEffect(
@@ -161,7 +289,7 @@ export function QueueStack({
   }
   const remove = (item: QueuedPrompt) => act(removeQueuedWithUndo(sessionId, item, hostId))
   const removeAll = () => {
-    const items = [...queue]
+    const items = [...displayQueue]
     setConfirming(false)
     commitPendingQueueUndo(sessionId)
     act(
@@ -171,8 +299,66 @@ export function QueueStack({
     )
   }
   const resume = () => act(host('sessions.resumeQueue', { sessionId }))
+  const moveItem = (itemId: string, beforeItemId: string | null): number | null => {
+    if (!canReorder) return null
+    const applied = applyQueueMove(displayQueue, itemId, beforeItemId)
+    if (!applied) return null
+    const token = ++moveToken.current
+    onError(null)
+    setOptimistic({
+      sessionId,
+      baseIds: null,
+      order: applied.queue.map((entry) => entry.id),
+      token,
+      inFlight: true,
+    })
+    if (movedHighlightTimer.current !== null) {
+      clearTimeout(movedHighlightTimer.current)
+    }
+    setMovedHighlight((prev) => ({
+      sessionId,
+      itemId,
+      seq: (prev?.seq ?? 0) + 1,
+      token,
+    }))
+    movedHighlightTimer.current = setTimeout(
+      () => {
+        movedHighlightTimer.current = null
+        setMovedHighlight((prev) => (prev && prev.token === token ? null : prev))
+      },
+      prefersReducedMotion() ? MOVED_HIGHLIGHT_REDUCED_MS : MOVED_HIGHLIGHT_MS,
+    )
+    setAnnouncement((prev) => ({
+      text: tYuyu('queueReorder.movedTo', { position: applied.toIndex + 1 }),
+      seq: (prev?.seq ?? 0) + 1,
+    }))
+    void runQueueMove({
+      sessionId,
+      itemId,
+      beforeItemId,
+      onSettled: () => {
+        setOptimistic((prev) => settleOptimisticState(prev, token, serverQueueRef.current))
+      },
+      onRevert: (reason) => {
+        setOptimistic((prev) => (prev && prev.token === token ? null : prev))
+        setMovedHighlight((prev) => (prev && prev.token === token ? null : prev))
+        if (reason === 'rejected' && moveToken.current === token) {
+          const restoredIndex = serverQueueRef.current.findIndex((entry) => entry.id === itemId)
+          setAnnouncement((prev) => ({
+            text:
+              restoredIndex >= 0
+                ? tYuyu('queueReorder.restoredAt', { position: restoredIndex + 1 })
+                : tYuyu('queueReorder.restored'),
+            seq: (prev?.seq ?? 0) + 1,
+          }))
+        }
+      },
+      onError: (reason) => onError(tYuyu('queueReorder.failed', { reason })),
+    })
+    return applied.toIndex
+  }
 
-  const actions = (item: QueuedPrompt) => {
+  const actions = (item: QueuedPrompt, rowMenu?: ReactNode) => {
     const report = sessionReportFrom(item)
     return (
       <span className="ks-acts">
@@ -191,6 +377,7 @@ export function QueueStack({
             <Glyph icon={PencilEdit02Icon} size={14} />
           </QueueAction>
         )}
+        {rowMenu}
         <QueueAction label={t('queue.remove')} onClick={() => remove(item)}>
           <Glyph icon={Cancel01Icon} size={14} />
         </QueueAction>
@@ -205,7 +392,7 @@ export function QueueStack({
   )
 
   if (!open) {
-    const first = queue[0]!
+    const first = displayQueue[0]!
     const depth = Math.min(n - 1, 2)
     const openFromCard = (event: MouseEvent) => {
       if ((event.target as Element).closest('button, a')) return
@@ -342,7 +529,18 @@ export function QueueStack({
           </>
         )}
       </div>
-      <QueueList queue={queue} maxHeight={maxListHeight} actions={actions} />
+      <QueueList
+        key={sessionId}
+        queue={displayQueue}
+        maxHeight={maxListHeight}
+        canReorder={canReorder}
+        movedHighlight={activeMovedHighlight}
+        actions={actions}
+        onMove={moveItem}
+      />
+      <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {announcement ? <span key={announcement.seq}>{announcement.text}</span> : null}
+      </span>
     </div>
   )
 }
@@ -354,16 +552,47 @@ export function QueueStack({
 function QueueList({
   queue,
   maxHeight,
+  canReorder,
+  movedHighlight,
   actions,
+  onMove,
 }: {
   queue: QueuedPrompt[]
   maxHeight: number | null
-  actions: (item: QueuedPrompt) => ReactNode
+  canReorder: boolean
+  movedHighlight: MovedQueueHighlight | null
+  actions: (item: QueuedPrompt, rowMenu?: ReactNode) => ReactNode
+  onMove: (itemId: string, beforeItemId: string | null) => number | null
 }) {
   const { t } = useTranslation('session')
+  const listRef = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
+  const overlayRef = useRef<HTMLDivElement>(null)
+  const pendingFocusId = useRef<string | null>(null)
+  const hadFocusInListRef = useRef(false)
+  const prevIdsRef = useRef<readonly string[] | null>(null)
+  const prevTopsRef = useRef<Map<string, number>>(new Map())
+  const dropOriginRef = useRef<{ itemId: string; top: number } | null>(null)
+  const settleMovedIdRef = useRef<string | null>(null)
+  const settleCleanupRef = useRef<(() => void) | null>(null)
   const [active, setActive] = useState(0)
   const [hidden, setHidden] = useState({ above: 0, below: 0 })
+  const [draggingId, setDraggingId] = useState<string | null>(null)
+  const [dropTarget, setDropTarget] = useState<QueueDropSlot | null>(null)
+  const draggingIdRef = useRef<string | null>(null)
+  const dropTargetRef = useRef<QueueDropSlot | null>(null)
+  const lastPointerRef = useRef<{ x: number; y: number } | null>(null)
+  const queueIds = useMemo(() => queue.map((item) => item.id), [queue])
+  const queueIdsRef = useRef<string[]>(queueIds)
+  const reconciledDrag = canReorder
+    ? reconcileActiveDrag(queueIds, draggingId, dropTarget)
+    : { draggingId: null, dropTarget: null }
+  if (reconciledDrag.draggingId !== draggingId) setDraggingId(reconciledDrag.draggingId)
+  if (!sameDropSlot(reconciledDrag.dropTarget, dropTarget)) {
+    setDropTarget(reconciledDrag.dropTarget)
+  }
+  const activeDraggingId = reconciledDrag.draggingId
+  const activeDropTarget = reconciledDrag.dropTarget
   const n = queue.length
   const compact = n > ROOMY_MAX
   const limit = compact
@@ -389,6 +618,268 @@ function QueueList({
   useLayoutEffect(measure)
 
   const rows = () => Array.from(scroller.current?.querySelectorAll<HTMLElement>('.ks-qi') ?? [])
+
+  // Measure each row's viewport top compensated only by scrollTop (not boxRect.top). Because the
+  // tray is bottom-anchored, shrinking/growing at the top moves boxRect.top without moving rows
+  // on screen; viewport-based tops avoid spurious vertical bounces.
+  const measureRowViewportTops = useCallback((): Map<string, number> => {
+    const tops = new Map<string, number>()
+    const box = scroller.current
+    if (!box) return tops
+    for (const el of box.querySelectorAll<HTMLElement>('.ks-qi[data-queue-item-id]')) {
+      const id = el.dataset.queueItemId
+      if (!id) continue
+      tops.set(id, el.getBoundingClientRect().top + box.scrollTop)
+    }
+    return tops
+  }, [])
+
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (target && listRef.current?.contains(target)) return
+      hadFocusInListRef.current = false
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      settleCleanupRef.current?.()
+      settleCleanupRef.current = null
+    }
+  }, [])
+
+  const setDrop = useCallback((next: QueueDropSlot | null) => {
+    if (sameDropSlot(dropTargetRef.current, next)) return
+    dropTargetRef.current = next
+    setDropTarget(next)
+  }, [])
+
+  const resolveDropAt = useCallback(
+    (sourceId: string, point: { x: number; y: number }): QueueDropSlot | null => {
+      const box = scroller.current
+      if (!box) return null
+      const rowEls = Array.from(box.querySelectorAll<HTMLElement>('.ks-qi[data-queue-item-id]'))
+      return resolveQueueDropAtPoint({
+        ids: queueIdsRef.current,
+        draggedId: sourceId,
+        point,
+        listRect: box.getBoundingClientRect(),
+        rows: rowEls.map((el) => {
+          const rect = el.getBoundingClientRect()
+          return {
+            id: el.dataset.queueItemId!,
+            top: rect.top,
+            bottom: rect.bottom,
+            height: rect.height,
+          }
+        }),
+      })
+    },
+    [],
+  )
+
+  useLayoutEffect(() => {
+    queueIdsRef.current = queueIds
+    if (!activeDraggingId) {
+      draggingIdRef.current = null
+      dropTargetRef.current = null
+      lastPointerRef.current = null
+      return
+    }
+    draggingIdRef.current = activeDraggingId
+    const nextDrop = lastPointerRef.current
+      ? resolveDropAt(activeDraggingId, lastPointerRef.current)
+      : reconcileActiveDrag(queueIds, activeDraggingId, dropTargetRef.current).dropTarget
+    setDrop(nextDrop)
+  }, [activeDraggingId, queueIds, resolveDropAt, setDrop])
+
+  useLayoutEffect(() => {
+    const focusId = pendingFocusId.current
+    if (focusId) {
+      pendingFocusId.current = null
+      const el = rows().find((node) => node.dataset.queueItemId === focusId)
+      if (el) {
+        el.focus({ preventScroll: true })
+        el.scrollIntoView({ block: 'nearest' })
+        return
+      }
+    }
+    // Keep keyboard focus inside the list when a focused row leaves or reordering turns off (2 -> 1).
+    if (
+      hadFocusInListRef.current &&
+      !listRef.current?.contains(document.activeElement) &&
+      (document.activeElement === document.body || document.activeElement === null) &&
+      !document.querySelector('[data-tray-popover][data-open]')
+    ) {
+      const fallback = rows()[focused]
+      if (fallback) {
+        fallback.focus({ preventScroll: true })
+        fallback.scrollIntoView({ block: 'nearest' })
+      }
+    }
+  }, [canReorder, focused, queue])
+
+  useLayoutEffect(() => {
+    const box = scroller.current
+    const prevIds = prevIdsRef.current
+    if (!box) {
+      prevIdsRef.current = queueIds
+      return
+    }
+    if (prevIds === null) {
+      prevIdsRef.current = queueIds
+      prevTopsRef.current = measureRowViewportTops()
+      return
+    }
+    if (prevIds.length === queueIds.length && prevIds.every((id, i) => id === queueIds[i])) {
+      if (!settleCleanupRef.current) {
+        prevTopsRef.current = measureRowViewportTops()
+      }
+      return
+    }
+    const reorderOnly = isQueueReorderOnly(prevIds, queueIds)
+    prevIdsRef.current = queueIds
+    const prevTops = prevTopsRef.current
+    const dropOrigin = dropOriginRef.current
+    const movedId = settleMovedIdRef.current
+    dropOriginRef.current = null
+    settleMovedIdRef.current = null
+
+    settleCleanupRef.current?.()
+    settleCleanupRef.current = null
+
+    const nextTops = measureRowViewportTops()
+    prevTopsRef.current = nextTops
+
+    if (!reorderOnly || activeDraggingId !== null || isMotionReducedFor(box)) return
+
+    const offsets = computeQueueSettleOffsets({ prevTops, nextTops, dropOrigin })
+    if (offsets.size === 0) return
+
+    const animated: Array<{ el: HTMLElement; id: string; deltaY: number }> = []
+    for (const el of box.querySelectorAll<HTMLElement>('.ks-qi[data-queue-item-id]')) {
+      const id = el.dataset.queueItemId
+      if (!id) continue
+      const deltaY = offsets.get(id)
+      if (deltaY === undefined) continue
+      animated.push({ el, id, deltaY })
+    }
+    if (animated.length === 0) return
+
+    for (const { el, deltaY } of animated) {
+      delete el.dataset.settling
+      el.style.transform = `translate3d(0, ${deltaY}px, 0)`
+    }
+    // Commit the inverted positions before starting the 180 ms transform transition.
+    void box.offsetHeight
+    for (const { el, id } of animated) {
+      el.dataset.settling = id === movedId ? 'moved' : 'shift'
+      el.style.transform = 'translate3d(0, 0, 0)'
+    }
+
+    let remaining = animated.length
+    let cleaned = false
+    const listeners: Array<{ el: HTMLElement; handler: (event: TransitionEvent) => void }> = []
+    const cleanup = () => {
+      if (cleaned) return
+      cleaned = true
+      clearTimeout(timer)
+      for (const { el, handler } of listeners) {
+        el.removeEventListener('transitionend', handler)
+        delete el.dataset.settling
+        el.style.transform = ''
+      }
+      if (settleCleanupRef.current === cleanup) {
+        settleCleanupRef.current = null
+      }
+    }
+    for (const { el } of animated) {
+      const handler = (event: TransitionEvent) => {
+        if (event.target !== el || event.propertyName !== 'transform') return
+        el.removeEventListener('transitionend', handler)
+        delete el.dataset.settling
+        el.style.transform = ''
+        remaining -= 1
+        if (remaining <= 0) cleanup()
+      }
+      el.addEventListener('transitionend', handler)
+      listeners.push({ el, handler })
+    }
+    const timer = setTimeout(cleanup, SETTLE_CLEANUP_MS)
+    settleCleanupRef.current = cleanup
+  }, [activeDraggingId, measureRowViewportTops, queueIds])
+
+  const handleDragStart = useCallback(
+    (event: DragStartEvent) => {
+      const id = String(event.operation.source?.id ?? '')
+      if (!id || !queueIdsRef.current.includes(id)) return
+      const point = pointerOf(event)
+      draggingIdRef.current = id
+      lastPointerRef.current = point
+      setDraggingId(id)
+      setDrop(resolveDropAt(id, point))
+    },
+    [resolveDropAt, setDrop],
+  )
+
+  const handleDragMove = useCallback(
+    (event: DragMoveEvent) => {
+      const id = draggingIdRef.current
+      if (!id || !queueIdsRef.current.includes(id)) return
+      const point = pointerOf(event)
+      lastPointerRef.current = point
+      setDrop(resolveDropAt(id, point))
+    },
+    [resolveDropAt, setDrop],
+  )
+
+  const handleDragEnd = useCallback(
+    (event: DragEndEvent) => {
+      const activeId = draggingIdRef.current
+      const rawTarget = dropTargetRef.current
+      const overlayEl = overlayRef.current
+      const box = scroller.current
+      const dropTop =
+        overlayEl && box ? overlayEl.getBoundingClientRect().top + box.scrollTop : null
+      draggingIdRef.current = null
+      dropTargetRef.current = null
+      lastPointerRef.current = null
+      setDraggingId(null)
+      setDropTarget(null)
+      if (event.canceled || !activeId) return
+      // Re-validate the drop slot against the live queue right before committing so the RPC
+      // always matches the current queue and painted insertion line.
+      const validated = reconcileActiveDrag(queueIdsRef.current, activeId, rawTarget).dropTarget
+      if (!validated) return
+      prevTopsRef.current = measureRowViewportTops()
+      dropOriginRef.current = dropTop !== null ? { itemId: validated.itemId, top: dropTop } : null
+      settleMovedIdRef.current = validated.itemId
+      const nextIndex = onMove(validated.itemId, validated.beforeItemId)
+      if (nextIndex !== null) {
+        pendingFocusId.current = validated.itemId
+        setActive(nextIndex)
+      }
+    },
+    [measureRowViewportTops, onMove],
+  )
+
+  const moveByAction = (itemId: string, action: QueueReorderAction, keepFocus: boolean) => {
+    const plan = computeQueueMenuMove(
+      queue.map((entry) => entry.id),
+      itemId,
+      action,
+    )
+    if (!plan) return
+    prevTopsRef.current = measureRowViewportTops()
+    dropOriginRef.current = null
+    settleMovedIdRef.current = plan.itemId
+    const nextIndex = onMove(plan.itemId, plan.beforeItemId)
+    if (nextIndex !== null) {
+      if (keepFocus) pendingFocusId.current = plan.itemId
+      setActive(nextIndex)
+    }
+  }
+
   const moveTo = (index: number) => {
     const next = Math.max(0, Math.min(n - 1, index))
     setActive(next)
@@ -398,8 +889,21 @@ function QueueList({
   }
   const page = Math.max(1, Math.floor((limit ?? n * COMPACT_ROW) / COMPACT_ROW) - 1)
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const row = (event.target as HTMLElement).closest<HTMLElement>('.ks-qi')
-    if (!row || row !== event.target) return
+    const target = event.target as HTMLElement
+    const row = target.closest<HTMLElement>('.ks-qi')
+    if (!row) return
+    const onRow = row === target || Boolean(target.closest('.ks-qi__drag'))
+    if (!onRow) return
+    const itemId = row.dataset.queueItemId
+    if (canReorder && itemId) {
+      const direction = resolveQueueReorderShortcut(event)
+      if (direction) {
+        event.preventDefault()
+        moveByAction(itemId, direction, true)
+        return
+      }
+    }
+    if (row !== target || event.altKey || event.metaKey || event.ctrlKey) return
     const at = rows().indexOf(row)
     const to =
       event.key === 'ArrowDown'
@@ -436,8 +940,29 @@ function QueueList({
           ? 'bottom'
           : undefined
 
-  return (
-    <div className="ks-qlist" data-compact={compact ? '' : undefined}>
+  const draggedIndex = activeDraggingId
+    ? queue.findIndex((entry) => entry.id === activeDraggingId)
+    : -1
+  const draggedItem = draggedIndex >= 0 ? queue[draggedIndex]! : null
+  const overlayIndex = resolveDragOverlayIndex(draggedIndex, activeDropTarget)
+
+  const listBody = (
+    <div
+      ref={listRef}
+      className="ks-qlist"
+      data-compact={compact ? '' : undefined}
+      data-reorderable={canReorder ? '' : undefined}
+      data-queue-dragging={activeDraggingId !== null ? '' : undefined}
+      onFocusCapture={() => {
+        hadFocusInListRef.current = true
+      }}
+      onBlurCapture={(event) => {
+        const next = event.relatedTarget as Node | null
+        if (next && !event.currentTarget.contains(next)) {
+          hadFocusInListRef.current = false
+        }
+      }}
+    >
       <div
         ref={scroller}
         className="ks-qlist__in"
@@ -452,10 +977,18 @@ function QueueList({
             key={item.id}
             item={item}
             index={i}
+            total={n}
             compact={compact}
+            canReorder={canReorder}
+            isDragging={activeDraggingId === item.id}
+            movedSeq={movedHighlight?.itemId === item.id ? movedHighlight.seq : null}
+            dropPosition={
+              activeDropTarget?.targetItemId === item.id ? activeDropTarget.position : null
+            }
             tabbable={i === focused}
             onFocus={() => setActive(i)}
-            actions={actions(item)}
+            actions={actions}
+            onMenuAction={(action) => moveByAction(item.id, action, true)}
           />
         ))}
       </div>
@@ -485,38 +1018,128 @@ function QueueList({
       )}
     </div>
   )
+
+  if (!canReorder) return listBody
+
+  return (
+    <DragDropProvider
+      sensors={queueDragSensors}
+      plugins={queueDragPlugins}
+      onDragStart={handleDragStart}
+      onDragMove={handleDragMove}
+      onDragEnd={handleDragEnd}
+    >
+      {listBody}
+      <DragOverlay dropAnimation={null}>
+        {draggedItem && (
+          <div ref={overlayRef} data-overlay-layer="" className="ks-qi-overlay">
+            <span className="ks-qi__lead" aria-hidden>
+              <span className="ks-qi__drag ks-qi__drag--overlay">
+                <Glyph icon={DragDropVerticalIcon} size={15} />
+              </span>
+              <span className="ks-qi__n" data-next={overlayIndex === 0 ? '' : undefined}>
+                {overlayIndex + 1}
+              </span>
+            </span>
+            <span className="ks-qi-overlay__text">
+              {rowPreviewText(draggedItem, t) || t('queue.attachment')}
+            </span>
+          </div>
+        )}
+      </DragOverlay>
+    </DragDropProvider>
+  )
 }
 
-function QueueItem({
+interface QueueItemProps {
+  item: QueuedPrompt
+  index: number
+  total: number
+  compact: boolean
+  canReorder: boolean
+  isDragging: boolean
+  movedSeq: number | null
+  dropPosition: 'before' | 'after' | null
+  tabbable: boolean
+  onFocus: () => void
+  actions: (item: QueuedPrompt, rowMenu?: ReactNode) => ReactNode
+  onMenuAction: (action: QueueReorderAction) => void
+}
+
+function QueueItem(props: QueueItemProps) {
+  if (!props.canReorder) return <QueueItemView {...props} />
+  return <DraggableQueueItem {...props} />
+}
+
+function DraggableQueueItem(props: QueueItemProps) {
+  const { ref, handleRef } = useDraggable({ id: props.item.id })
+  return <QueueItemView {...props} rowRef={ref} handleRef={handleRef} />
+}
+
+function QueueItemView({
   item,
   index,
+  total,
   compact,
+  canReorder,
+  isDragging,
+  movedSeq,
+  dropPosition,
   tabbable,
   onFocus,
   actions,
-}: {
-  item: QueuedPrompt
-  index: number
-  compact: boolean
-  tabbable: boolean
-  onFocus: () => void
-  actions: ReactNode
+  onMenuAction,
+  rowRef,
+  handleRef,
+}: QueueItemProps & {
+  rowRef?: (element: Element | null) => void
+  handleRef?: (element: Element | null) => void
 }) {
   const { t } = useTranslation('session')
+  const [menuOpen, setMenuOpen] = useState(false)
+  const rowElRef = useRef<HTMLDivElement | null>(null)
+  const setRowRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      rowElRef.current = node
+      rowRef?.(node)
+    },
+    [rowRef],
+  )
   const report = sessionReportFrom(item)
-  const decisionText = decisionEventText(item.from?.event, t)
   const tags = itemTags(item, t)
-  const text = decisionText ?? (item.comments ? item.comments.text : promptText(item))
+  const text = rowPreviewText(item, t)
+  const rowMenu = canReorder ? (
+    <QueueRowMenu
+      index={index}
+      total={total}
+      open={menuOpen}
+      onOpenChange={setMenuOpen}
+      returnFocusRef={rowElRef}
+      onAction={onMenuAction}
+    />
+  ) : undefined
+
   return (
     <div
+      ref={setRowRef}
       className="ks-qi"
       role="listitem"
       tabIndex={tabbable ? 0 : -1}
+      aria-keyshortcuts={canReorder ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
       onFocus={onFocus}
       data-queue-index={index}
+      data-queue-item-id={item.id}
+      data-dragging={isDragging ? '' : undefined}
+      data-menu-open={menuOpen ? '' : undefined}
+      data-just-moved={movedSeq !== null ? '' : undefined}
     >
-      <span className="ks-qi__n" data-next={index === 0 ? '' : undefined} aria-hidden>
-        {index + 1}
+      {movedSeq !== null && <span key={movedSeq} className="ks-qi__flash" aria-hidden />}
+      {dropPosition && <span className="ks-qi__drop" data-at={dropPosition} aria-hidden />}
+      <span className="ks-qi__lead">
+        {canReorder && <QueueDragHandle handleRef={handleRef} />}
+        <span className="ks-qi__n" data-next={index === 0 ? '' : undefined} aria-hidden>
+          {index + 1}
+        </span>
       </span>
       <div className="ks-qi__body">
         <div className="ks-qi__text" title={compact ? itemTitle(item, t) : undefined}>
@@ -549,10 +1172,108 @@ function QueueItem({
       )}
       <span className="ks-qi__end">
         {index === 0 && <span className="ks-qnext">{t('queue.next')}</span>}
-        {actions}
+        {actions(item, rowMenu)}
       </span>
     </div>
   )
+}
+
+function QueueDragHandle({ handleRef }: { handleRef?: (element: Element | null) => void }) {
+  const { t } = useTranslation('yuyu')
+  const label = t('queueReorder.drag')
+  return (
+    <button
+      ref={handleRef}
+      type="button"
+      className="ks-qi__drag"
+      tabIndex={-1}
+      aria-hidden="true"
+      title={label}
+    >
+      <Glyph icon={DragDropVerticalIcon} size={15} />
+    </button>
+  )
+}
+
+function QueueRowMenu({
+  index,
+  total,
+  open,
+  onOpenChange,
+  returnFocusRef,
+  onAction,
+}: {
+  index: number
+  total: number
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  returnFocusRef: RefObject<HTMLDivElement | null>
+  onAction: (action: QueueReorderAction) => void
+}) {
+  const { t } = useTranslation('yuyu')
+  const label = t('queueReorder.moreActions')
+  const skipReturnFocusRef = useRef(false)
+  const handleOpenChange = useCallback(
+    (nextOpen: boolean, details?: { reason?: string }) => {
+      if (nextOpen) {
+        skipReturnFocusRef.current = false
+      } else {
+        const reason = details?.reason
+        skipReturnFocusRef.current = reason === 'outside-press' || reason === 'focus-out'
+      }
+      onOpenChange(nextOpen)
+    },
+    [onOpenChange],
+  )
+  const finalFocus = useCallback(
+    () => (skipReturnFocusRef.current ? false : (returnFocusRef.current ?? false)),
+    [returnFocusRef],
+  )
+  return (
+    <DropdownMenu modal={false} open={open} onOpenChange={handleOpenChange}>
+      <DropdownMenuTrigger
+        render={
+          <button
+            type="button"
+            className="ks-ibtn"
+            data-tray-menu-trigger=""
+            aria-label={label}
+            title={label}
+          />
+        }
+      >
+        <Glyph icon={ArrowUpDownIcon} size={14} />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        data-tray-popover=""
+        side="top"
+        align="end"
+        sideOffset={4}
+        finalFocus={finalFocus}
+        className="min-w-40"
+      >
+        <DropdownMenuItem disabled={index === 0} onClick={() => onAction('up')}>
+          <Glyph icon={ArrowUp01Icon} size={14} />
+          <span>{t('queueReorder.moveUp')}</span>
+          <DropdownMenuShortcut>{formatShortcut('Alt+Up')}</DropdownMenuShortcut>
+        </DropdownMenuItem>
+        <DropdownMenuItem disabled={index >= total - 1} onClick={() => onAction('down')}>
+          <Glyph icon={ArrowDown01Icon} size={14} />
+          <span>{t('queueReorder.moveDown')}</span>
+          <DropdownMenuShortcut>{formatShortcut('Alt+Down')}</DropdownMenuShortcut>
+        </DropdownMenuItem>
+        <DropdownMenuItem disabled={index === 0} onClick={() => onAction('front')}>
+          <Glyph icon={ArrowUpDoubleIcon} size={14} />
+          <span>{t('queueReorder.moveToFront')}</span>
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+function rowPreviewText(item: QueuedPrompt, t: Translate): string {
+  const decisionText = decisionEventText(item.from?.event, t)
+  return decisionText ?? (item.comments ? item.comments.text : promptText(item))
 }
 
 type Translate = ReturnType<typeof useTranslation<'session'>>['t']

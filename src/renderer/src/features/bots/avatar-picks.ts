@@ -4,7 +4,6 @@
 import {
   botAvatarPreset,
   type BotAvatar,
-  type BotAvatarOutfit,
   type BotAvatarPalette,
   type BotAvatarPreset,
   type BotAvatarSet,
@@ -20,7 +19,6 @@ export interface PresetPick {
   preset?: BotAvatarPreset
   palette?: BotAvatarPalette
   set?: BotAvatarSet
-  outfit?: BotAvatarOutfit
 }
 
 /** The picks sent and not shown back yet, oldest first, and the avatar the props show. */
@@ -70,9 +68,9 @@ export function presetBase(avatar: BotAvatar, kept: Look) {
 }
 
 /**
- * The avatar a pick in the characters tab makes from the current one. Plush blobs wear nothing, so
- * trying them stores no outfit and puts the one worn away in `worn`, and back with the monsters it
- * goes on again.
+ * The avatar a pick in the characters tab makes from the current one. No outfit is drawn any more,
+ * but a pick keeps the stored one: plush blobs store none, so trying them puts it away in `worn`,
+ * and back with the monsters it is stored again.
  */
 export function pickPreset(
   current: BotAvatar,
@@ -81,7 +79,7 @@ export function pickPreset(
   pick: PresetPick,
 ): { avatar: Extract<BotAvatar, { kind: 'preset' }>; worn: string | undefined } {
   const { preset, palette, look } = presetBase(current, kept)
-  let outfit = pick.outfit ?? look.outfit ?? 'none'
+  let outfit = look.outfit ?? 'none'
   let nextWorn = worn
   if (pick.set === 'blob') {
     nextWorn = look.outfit

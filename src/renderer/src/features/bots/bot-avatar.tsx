@@ -5,11 +5,9 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { parseStoredAvatarRig, type AvatarRig } from '@shared/avatar-rig'
 import {
-  botAvatarOutfit,
   botAvatarPreset,
   botAvatarSet,
   type BotAvatar as BotAvatarSpec,
-  type BotAvatarOutfit,
   type BotAvatarPalette,
   type BotAvatarPreset,
   type BotAvatarSet,
@@ -47,14 +45,12 @@ export function BotPresetGlyph({
   preset,
   palette,
   set = 'geo',
-  outfit = 'none',
   size,
   className,
 }: {
   preset: BotAvatarPreset
   palette: BotAvatarPalette
   set?: BotAvatarSet
-  outfit?: BotAvatarOutfit
   /** The glyph's size in px, which decides how much of the figure is drawn. */
   size: number
   className?: string
@@ -65,15 +61,7 @@ export function BotPresetGlyph({
       className={cn('relative block overflow-hidden rounded-[26%]', className)}
       style={figureStyle(palette)}
     >
-      <BotFigure
-        preset={preset}
-        set={set}
-        outfit={outfit}
-        state="idle"
-        size={size}
-        marks={false}
-        quiet
-      />
+      <BotFigure preset={preset} set={set} state="idle" size={size} marks={false} quiet />
     </span>
   )
 }
@@ -256,7 +244,6 @@ export function BotAvatar({
   const paused = status === 'paused'
   const quiet = surface === 'sidebar'
   const set = botAvatarSet(avatar)
-  const outfit = botAvatarOutfit(avatar)
   const {
     ref: figureRef,
     mood,
@@ -269,9 +256,9 @@ export function BotAvatar({
     quiet,
     interactive,
   })
-  // Keep the sidebar quiet. From 32 px the figure's props say what it is doing, so only 28 and
-  // 30 px avatars need the corner mark.
-  const marks = !quiet && preset !== null && size >= 28 && size <= 30
+  // Keep the sidebar quiet. Elsewhere the corner mark says what the Bot is doing from 28 px, except
+  // on a plush blob from 32 px, whose props say it.
+  const marks = !quiet && preset !== null && size >= 28 && (set === 'geo' || size <= 30)
   const badge = quiet || (preset !== null && size >= 28) ? undefined : status
   const radius = size <= 12 ? '3.5px' : `max(4px, calc(var(--bot-avatar-size, ${size}px) * 0.26))`
 
@@ -341,7 +328,6 @@ export function BotAvatar({
               ref={figureRef}
               preset={preset}
               set={set}
-              outfit={outfit}
               state={figureState}
               mood={mood}
               size={size}

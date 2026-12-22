@@ -181,6 +181,7 @@ export interface Routine {
   agentId: string;
   projectPath?: string;
   botId?: string;
+  botFullAccess?: boolean;
   options: RoutineOption[];
   trigger: RoutineTrigger;
   scope: PermissionScope;
@@ -246,6 +247,7 @@ export interface RoutineUpdatePatch {
   options?: RoutineOption[];
   schedule?: RoutineSchedule;
   scope?: PermissionScope;
+  botFullAccess?: boolean;
   timeLimitMinutes?: number;
   enabled?: boolean;
 }

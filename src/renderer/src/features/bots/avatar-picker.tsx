@@ -1,6 +1,6 @@
-// Bot avatar picker: one of twelve characters in a set (geometric monsters, which can wear an
-// outfit, or plush blobs) or a 1-2 character monogram, either in one of eight palettes, or a
-// center-cropped local image of at most 64 KB.
+// Bot avatar picker: one of twelve characters in a set (geometric monsters or plush blobs) or a
+// 1-2 character monogram, either in one of eight palettes, or a center-cropped local image of at
+// most 64 KB.
 
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties } from 'react'
 import { ArrowRight01Icon, ImageUploadIcon } from '@hugeicons/core-free-icons'
@@ -14,15 +14,12 @@ import {
 import { collectAvatarRigAssets } from '@shared/avatar-rig'
 import {
   BOT_AVATAR_MAX_BYTES,
-  BOT_AVATAR_OUTFITS,
   BOT_AVATAR_PALETTES,
   BOT_AVATAR_PRESETS,
   BOT_AVATAR_SETS,
-  botAvatarOutfit,
   botAvatarSet,
   type BotAvatar as BotAvatarSpec,
   type BotAvatarMimeType,
-  type BotAvatarOutfit,
   type BotAvatarPalette,
   type BotAvatarPreset,
   type BotAvatarSet,
@@ -153,7 +150,7 @@ function PickerPackTile({
   const tileStyle = avatar.mode === 'tinted' ? TINTED_TILE_STYLE[palette] : TINTED_TILE_STYLE.slate
 
   return (
-    <span className="kbe-origami-btn__img overflow-hidden block" style={tileStyle}>
+    <span className="kbe-preset-btn__img overflow-hidden block" style={tileStyle}>
       {rigReady && avatar.rig ? (
         <BotRig rig={avatar.rig} state="idle" animate assets={rigAssets} />
       ) : previewUrl ? (
@@ -293,8 +290,7 @@ export function AvatarPicker({
     ...look,
   }
   const currentSet = botAvatarSet(drawn)
-  const currentOutfit = botAvatarOutfit(drawn)
-  // The outfit put away while trying the plush set, which wears none.
+  // A stored outfit is no longer drawn, but a pick keeps it: put away while trying the plush set.
   const [worn, setWorn] = useState(look.outfit)
 
   const send = (next: BotAvatarSpec) => {
@@ -383,9 +379,9 @@ export function AvatarPicker({
   }
 
   const handlePaletteChange = (palette: BotAvatarPalette) => {
-    if (value.kind === 'pack') {
-      const entry = packEntries.find((e) => e.pack.id === value.packId)
-      const av = entry?.pack.avatars.find((a) => a.id === value.avatarId)
+    if (avatar.kind === 'pack') {
+      const entry = packEntries.find((e) => e.pack.id === avatar.packId)
+      const av = entry?.pack.avatars.find((a) => a.id === avatar.avatarId)
       if (onPackSelect && entry && av && av.mode === 'tinted') {
         onPackSelect({
           packId: entry.pack.id,
@@ -396,10 +392,10 @@ export function AvatarPicker({
           sourceHostId: entry.sourceHostId,
         })
       }
-      onChange({ ...value, palette })
+      onChange({ ...avatar, palette })
       return
     }
-    onChange({ kind: 'preset', preset: currentPreset, palette })
+    choose({ palette })
   }
 
   return (
@@ -468,7 +464,6 @@ export function AvatarPicker({
                       preset={preset}
                       palette={currentPalette}
                       set={currentSet}
-                      outfit={currentOutfit}
                       size={42}
                       className="kbe-preset-btn__img"
                     />
@@ -477,24 +472,8 @@ export function AvatarPicker({
                 )
               })}
             </div>
-            {paletteRow((palette) => choose({ palette }))}
-            <div className="kbe-look">
-              <span className="kbe-look__label">{own('avatar.outfit')}</span>
-              {currentSet === 'geo' ? (
-                <Segmented<BotAvatarOutfit>
-                  label={own('avatar.outfit')}
-                  size="sm"
-                  value={currentOutfit}
-                  options={BOT_AVATAR_OUTFITS.map((outfit) => ({
-                    value: outfit,
-                    label: own(`avatar.outfits.${outfit}`),
-                  }))}
-                  onChange={(outfit) => choose({ outfit })}
-                />
-              ) : (
-                <span className="kbe-look__hint">{own('avatar.noOutfit')}</span>
-              )}
-            </div>
+            {(avatar.kind !== 'pack' || avatar.mode === 'tinted') &&
+              paletteRow(handlePaletteChange)}
             {packEntries.map(({ pack, sourceHostId }) => (
               <div
                 key={pack.id}
@@ -506,10 +485,12 @@ export function AvatarPicker({
                     {t('avatar.packStatesCount', { count: pack.states.length })}
                   </span>
                 </div>
-                <div className="kbe-origami-grid">
+                <div className="kbe-preset-grid">
                   {pack.avatars.map((av) => {
                     const active =
-                      value.kind === 'pack' && value.packId === pack.id && value.avatarId === av.id
+                      avatar.kind === 'pack' &&
+                      avatar.packId === pack.id &&
+                      avatar.avatarId === av.id
                     const avName = resolveAvatarLocalizedName(av.name, av.locales, i18n.language)
                     return (
                       <button
@@ -519,7 +500,7 @@ export function AvatarPicker({
                         aria-pressed={active}
                         data-active={active ? 'true' : undefined}
                         onClick={() => pickPackCharacter(pack, av, sourceHostId)}
-                        className="kbe-origami-btn"
+                        className="kbe-preset-btn"
                       >
                         <PickerPackTile
                           pack={pack}
@@ -529,15 +510,13 @@ export function AvatarPicker({
                           hostId={sourceHostId}
                           avName={avName}
                         />
-                        <span className="kbe-origami-btn__name">{avName}</span>
+                        <span className="kbe-preset-btn__name">{avName}</span>
                       </button>
                     )
                   })}
                 </div>
               </div>
             ))}
-
-            {paletteRow(handlePaletteChange)}
 
             <div className="flex items-center justify-between gap-2 border-t border-(--border-subtle) pt-2.5 text-caption text-(--text-tertiary)">
               <span>{t('avatar.packsHint')}</span>

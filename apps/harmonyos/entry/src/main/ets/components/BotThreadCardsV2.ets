@@ -72,8 +72,11 @@ import {
   BotSshLevelPill,
 } from './BotV2Parts';
 import { YuyuIcon } from './YuyuIcon';
+import { showAppToast } from './ToastOverlay';
 import { TurnDots } from './TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
+import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 
 // MARK: 1. BotReceiptCard (bot_receipt)
 
@@ -211,10 +214,31 @@ export struct BotDeliveryCard {
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
-  @State busy: boolean = false;
+  @State private pendingTick: number = 0;
   @State actionError: string = '';
+  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingTick++;
+  });
   onOpenSession: (fullSessionId: string) => void = () => {};
   onAnswered: () => void = () => {};
+
+  aboutToDisappear(): void {
+    this.pendingActions.dispose();
+  }
+
+  private isBusy(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending('delivery');
+  }
+
+  private spinningAction(): string {
+    const _t = this.pendingTick;
+    void _t;
+    const key = this.pendingActions.pendingKeyForGroup('delivery');
+    if (key.length === 0 || !this.pendingActions.isShowingSpinner(key)) return '';
+    return key.startsWith('del:') ? key.substring(4) : '';
+  }
 
   private liveDelivery(): BotDelivery {
     const live = this.store.botRequests.find((r: BotRequest): boolean =>
@@ -228,17 +252,23 @@ export struct BotDeliveryCard {
   }
 
   private async runAction(action: BotDeliveryAction): Promise<void> {
-    if (this.busy || !this.online) return;
-    this.busy = true;
+    if (!this.online) return;
     this.actionError = '';
-    try {
-      await this.store.botDeliveryAction(this.hostId, this.entry.requestId, action);
-      this.onAnswered();
-    } catch (error) {
-      this.actionError = (error as Error).message;
-    } finally {
-      this.busy = false;
-    }
+    await this.pendingActions.run(
+      `del:${action}`,
+      async (): Promise<void> => {
+        await this.store.botDeliveryAction(this.hostId, this.entry.requestId, action);
+        this.onAnswered();
+      },
+      {
+        groupKey: 'delivery',
+        onError: (err: Error, timedOut: boolean): void => {
+          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          this.actionError = msg;
+          showAppToast(msg, '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   build() {
@@ -291,7 +321,8 @@ export struct BotDeliveryCard {
       BotDeliveryDetailBlock({
         delivery: this.liveDelivery(),
         branch: this.entry.branch ?? '',
-        busy: this.busy,
+        busy: this.isBusy(),
+        spinnerAction: this.spinningAction(),
         disabledState: !this.online,
         palette: this.palette,
         lang: this.lang,
@@ -467,11 +498,30 @@ export struct BotTargetAccessCard {
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @State chosenLevel: BotGrantLevel = 'read';
-  @State busy: boolean = false;
+  @State private pendingTick: number = 0;
   @State actionError: string = '';
+  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingTick++;
+  });
 
   aboutToAppear(): void {
     this.chosenLevel = botTargetAccessRequestedLevel(this.entry);
+  }
+
+  aboutToDisappear(): void {
+    this.pendingActions.dispose();
+  }
+
+  private isBusy(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending('target_access');
+  }
+
+  private isSpinning(key: string): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isShowingSpinner(`ta:${key}`);
   }
 
   private targetLabel(): string {
@@ -524,30 +574,37 @@ export struct BotTargetAccessCard {
   }
 
   private async submit(decision: BotTargetAccessDecision, registerProject: boolean = false): Promise<void> {
-    if (this.busy || !this.online) return;
-    this.busy = true;
+    if (!this.online) return;
     this.actionError = '';
+    const actionKey = registerProject ? 'allow_permanent_register' : decision;
     const mode: BotHostProjectMode | undefined = decision === 'decline'
       ? undefined
       : (this.entry.requestedProjectPath === undefined ? 'all_projects' : 'selected_projects');
     const paths: string[] | undefined = decision === 'decline'
       ? undefined
       : (this.entry.requestedProjectPath !== undefined ? [this.entry.requestedProjectPath] : undefined);
-    try {
-      await this.store.answerBotTargetAccess(
-        this.fullSessionId,
-        this.entry.id,
-        decision,
-        mode,
-        paths,
-        decision === 'decline' ? undefined : this.chosenLevel,
-        decision !== 'decline' && registerProject ? true : undefined,
-      );
-    } catch (error) {
-      this.actionError = (error as Error).message;
-    } finally {
-      this.busy = false;
-    }
+    await this.pendingActions.run(
+      `ta:${actionKey}`,
+      async (): Promise<void> => {
+        await this.store.answerBotTargetAccess(
+          this.fullSessionId,
+          this.entry.id,
+          decision,
+          mode,
+          paths,
+          decision === 'decline' ? undefined : this.chosenLevel,
+          decision !== 'decline' && registerProject ? true : undefined,
+        );
+      },
+      {
+        groupKey: 'target_access',
+        onError: (err: Error, timedOut: boolean): void => {
+          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          this.actionError = msg;
+          showAppToast(msg, '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   @Builder
@@ -641,59 +698,94 @@ export struct BotTargetAccessCard {
 
           if (this.isRegisterProjectOnly()) {
             Row({ space: 8 }) {
-              Button(botV2Strings(this.lang).addAsProjectAndAllow)
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 5 }) {
+                  if (this.isSpinning('allow_permanent_register')) {
+                    TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                  }
+                  Text(botV2Strings(this.lang).addAsProjectAndAllow)
+                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.primaryInk);
+                }
+              }
                 .layoutWeight(1)
                 .height(36)
-                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.primaryInk)
                 .backgroundColor(this.palette.primaryBg)
                 .borderRadius(10)
-                .enabled(!this.busy && this.online)
+                .enabled(!this.isBusy() && this.online)
                 .onClick((): void => { void this.submit('allow_permanent', true); });
-              Button(botV2Strings(this.lang).deny)
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 5 }) {
+                  if (this.isSpinning('decline')) {
+                    TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                  }
+                  Text(botV2Strings(this.lang).deny)
+                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink2);
+                }
+              }
                 .height(36)
                 .padding({ left: 14, right: 14 })
-                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                .fontColor(this.palette.ink2)
                 .backgroundColor(this.palette.subtle)
                 .borderRadius(10)
-                .enabled(!this.busy && this.online)
+                .enabled(!this.isBusy() && this.online)
                 .onClick((): void => { void this.submit('decline'); });
             }
             .width('100%');
           } else {
             Row({ space: 8 }) {
-              Button(botV2Strings(this.lang).justThisOnce)
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 5 }) {
+                  if (this.isSpinning('allow_once')) {
+                    TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                  }
+                  Text(botV2Strings(this.lang).justThisOnce)
+                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.primaryInk);
+                }
+              }
                 .layoutWeight(1)
                 .height(36)
-                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.primaryInk)
                 .backgroundColor(this.palette.primaryBg)
                 .borderRadius(10)
-                .enabled(!this.busy && this.online)
+                .enabled(!this.isBusy() && this.online)
                 .onClick((): void => { void this.submit('allow_once'); });
-              Button(this.canPromoteProject()
-                ? botV2Strings(this.lang).allowFolderPermanent
-                : botV2Strings(this.lang).addToGrants)
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 5 }) {
+                  if (this.isSpinning('allow_permanent')) {
+                    TurnDots({ phase: 'chase', color: this.palette.ink, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                  }
+                  Text(this.canPromoteProject()
+                    ? botV2Strings(this.lang).allowFolderPermanent
+                    : botV2Strings(this.lang).addToGrants)
+                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink);
+                }
+              }
                 .layoutWeight(1)
                 .height(36)
-                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.ink)
                 .backgroundColor(this.palette.subtle)
                 .borderRadius(10)
-                .enabled(!this.busy && this.online)
+                .enabled(!this.isBusy() && this.online)
                 .onClick((): void => { void this.submit('allow_permanent'); });
-              Button(botV2Strings(this.lang).deny)
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 5 }) {
+                  if (this.isSpinning('decline')) {
+                    TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                  }
+                  Text(botV2Strings(this.lang).deny)
+                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink2);
+                }
+              }
                 .height(36)
                 .padding({ left: 12, right: 12 })
-                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                .fontColor(this.palette.ink2)
                 .backgroundColor(this.palette.subtle)
                 .borderRadius(10)
-                .enabled(!this.busy && this.online)
+                .enabled(!this.isBusy() && this.online)
                 .onClick((): void => { void this.submit('decline'); });
             }
             .width('100%');
@@ -701,7 +793,11 @@ export struct BotTargetAccessCard {
             if (this.canPromoteProject()) {
               Button() {
                 Row({ space: 6 }) {
-                  YuyuIcon({ icon: 'folder', iconSize: 13, tint: this.palette.control });
+                  if (this.isSpinning('allow_permanent_register')) {
+                    TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                  } else {
+                    YuyuIcon({ icon: 'folder', iconSize: 13, tint: this.palette.control });
+                  }
                   Text(botV2Strings(this.lang).addAsProjectAndAllow)
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
@@ -713,7 +809,7 @@ export struct BotTargetAccessCard {
               .backgroundColor(this.palette.controlTint)
               .border({ width: 0.5, color: this.palette.control })
               .borderRadius(10)
-              .enabled(!this.busy && this.online)
+              .enabled(!this.isBusy() && this.online)
               .onClick((): void => { void this.submit('allow_permanent', true); });
             }
           }
@@ -740,11 +836,30 @@ export struct BotSshAccessCard {
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @State chosenLevel: BotSshGrantLevel = 'read';
-  @State busy: boolean = false;
+  @State private pendingTick: number = 0;
   @State actionError: string = '';
+  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingTick++;
+  });
 
   aboutToAppear(): void {
     this.chosenLevel = this.entry.level;
+  }
+
+  aboutToDisappear(): void {
+    this.pendingActions.dispose();
+  }
+
+  private isBusy(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending('ssh_access');
+  }
+
+  private isSpinning(decision: BotSshAccessDecision): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isShowingSpinner(`ssh:${decision}`);
   }
 
   private displayName(): string {
@@ -768,21 +883,27 @@ export struct BotSshAccessCard {
   }
 
   private async submit(decision: BotSshAccessDecision): Promise<void> {
-    if (this.busy || !this.online) return;
-    this.busy = true;
+    if (!this.online) return;
     this.actionError = '';
-    try {
-      await this.store.answerBotSshAccess(
-        this.fullSessionId,
-        this.entry.id,
-        decision,
-        decision === 'decline' ? undefined : this.chosenLevel,
-      );
-    } catch (error) {
-      this.actionError = (error as Error).message;
-    } finally {
-      this.busy = false;
-    }
+    await this.pendingActions.run(
+      `ssh:${decision}`,
+      async (): Promise<void> => {
+        await this.store.answerBotSshAccess(
+          this.fullSessionId,
+          this.entry.id,
+          decision,
+          decision === 'decline' ? undefined : this.chosenLevel,
+        );
+      },
+      {
+        groupKey: 'ssh_access',
+        onError: (err: Error, timedOut: boolean): void => {
+          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          this.actionError = msg;
+          showAppToast(msg, '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   build() {
@@ -886,34 +1007,55 @@ export struct BotSshAccessCard {
           }
 
           Row({ space: 8 }) {
-            Button(botV2Strings(this.lang).justThisOnce)
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 5 }) {
+                if (this.isSpinning('allow_once')) {
+                  TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                }
+                Text(botV2Strings(this.lang).justThisOnce)
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.primaryInk);
+              }
+            }
               .layoutWeight(1)
               .height(36)
-              .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.primaryInk)
               .backgroundColor(this.palette.primaryBg)
               .borderRadius(10)
-              .enabled(!this.busy && this.online)
+              .enabled(!this.isBusy() && this.online)
               .onClick((): void => { void this.submit('allow_once'); });
-            Button(botV2Strings(this.lang).addToGrants)
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 5 }) {
+                if (this.isSpinning('allow_permanent')) {
+                  TurnDots({ phase: 'chase', color: this.palette.ink, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                }
+                Text(botV2Strings(this.lang).addToGrants)
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink);
+              }
+            }
               .layoutWeight(1)
               .height(36)
-              .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.ink)
               .backgroundColor(this.palette.subtle)
               .borderRadius(10)
-              .enabled(!this.busy && this.online)
+              .enabled(!this.isBusy() && this.online)
               .onClick((): void => { void this.submit('allow_permanent'); });
-            Button(botV2Strings(this.lang).deny)
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 5 }) {
+                if (this.isSpinning('decline')) {
+                  TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                }
+                Text(botV2Strings(this.lang).deny)
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink2);
+              }
+            }
               .height(36)
               .padding({ left: 12, right: 12 })
-              .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-              .fontColor(this.palette.ink2)
               .backgroundColor(this.palette.subtle)
               .borderRadius(10)
-              .enabled(!this.busy && this.online)
+              .enabled(!this.isBusy() && this.online)
               .onClick((): void => { void this.submit('decline'); });
           }
           .width('100%');
@@ -943,9 +1085,28 @@ export struct BotChannelReplyCard {
   @Prop lang: AppLanguage = 'en';
   @State editing: boolean = false;
   @State editedBody: string = '';
-  @State busy: boolean = false;
+  @State private pendingTick: number = 0;
   @State actionError: string = '';
+  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingTick++;
+  });
   onAnswered: () => void = () => {};
+
+  aboutToDisappear(): void {
+    this.pendingActions.dispose();
+  }
+
+  private isBusy(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending('channel_reply');
+  }
+
+  private isSpinning(action: string): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isShowingSpinner(`reply:${action}`);
+  }
 
   private destination(): string {
     return (this.entry.chatTitle !== undefined && this.entry.chatTitle.length > 0)
@@ -966,17 +1127,23 @@ export struct BotChannelReplyCard {
   }
 
   private async submit(sendToChannel: boolean, customText?: string): Promise<void> {
-    if (this.busy || !this.online) return;
-    this.busy = true;
+    if (!this.online) return;
     this.actionError = '';
-    try {
-      await this.store.answerBotChannelReply(this.hostId, this.entry.botId, this.entry.replyId, sendToChannel, customText);
-      this.onAnswered();
-    } catch (error) {
-      this.actionError = (error as Error).message;
-    } finally {
-      this.busy = false;
-    }
+    await this.pendingActions.run(
+      sendToChannel ? 'reply:send' : 'reply:keep',
+      async (): Promise<void> => {
+        await this.store.answerBotChannelReply(this.hostId, this.entry.botId, this.entry.replyId, sendToChannel, customText);
+        this.onAnswered();
+      },
+      {
+        groupKey: 'channel_reply',
+        onError: (err: Error, timedOut: boolean): void => {
+          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          this.actionError = msg;
+          showAppToast(msg, '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   @Builder
@@ -1001,7 +1168,7 @@ export struct BotChannelReplyCard {
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.control)
           .backgroundColor(Color.Transparent)
-          .enabled(this.editedBody.trim().length > 0 && !this.busy && this.online)
+          .enabled(this.editedBody.trim().length > 0 && !this.isBusy() && this.online)
           .onClick((): void => {
             const text = this.editedBody;
             this.editing = false;
@@ -1104,15 +1271,22 @@ export struct BotChannelReplyCard {
         }
 
         Row({ space: 8 }) {
-          Button(botV2Strings(this.lang).sendAction)
+          Button({ type: ButtonType.Normal }) {
+            Row({ space: 5 }) {
+              if (this.isSpinning('send')) {
+                TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+              }
+              Text(botV2Strings(this.lang).sendAction)
+                .fontSize(scaledFont(13, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.primaryInk);
+            }
+          }
             .layoutWeight(1)
             .height(36)
-            .fontSize(scaledFont(13, this.store.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.primaryInk)
             .backgroundColor(this.palette.primaryBg)
             .borderRadius(10)
-            .enabled(!this.busy && this.online)
+            .enabled(!this.isBusy() && this.online)
             .onClick((): void => { void this.submit(true); });
           Button(botV2Strings(this.lang).editAction)
             .layoutWeight(1)
@@ -1122,19 +1296,26 @@ export struct BotChannelReplyCard {
             .fontColor(this.palette.ink)
             .backgroundColor(this.palette.subtle)
             .borderRadius(10)
-            .enabled(!this.busy && this.online)
+            .enabled(!this.isBusy() && this.online)
             .onClick((): void => {
               this.editedBody = this.entry.body;
               this.editing = true;
             });
-          Button(botV2Strings(this.lang).keepInKettu)
+          Button({ type: ButtonType.Normal }) {
+            Row({ space: 5 }) {
+              if (this.isSpinning('keep')) {
+                TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+              }
+              Text(botV2Strings(this.lang).keepInKettu)
+                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                .fontColor(this.palette.ink2);
+            }
+          }
             .layoutWeight(1)
             .height(36)
-            .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-            .fontColor(this.palette.ink2)
             .backgroundColor(this.palette.subtle)
             .borderRadius(10)
-            .enabled(!this.busy && this.online)
+            .enabled(!this.isBusy() && this.online)
             .onClick((): void => { void this.submit(false); });
         }
         .width('100%');
@@ -1164,10 +1345,29 @@ export struct BotWorkRequestCard {
   @Prop entry: BotWorkRequestEntry;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
-  @State busy: boolean = false;
+  @State private pendingTick: number = 0;
   @State actionError: string = '';
+  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingTick++;
+  });
   onOpenSession: (fullSessionId: string) => void = () => {};
   onAnswered: () => void = () => {};
+
+  aboutToDisappear(): void {
+    this.pendingActions.dispose();
+  }
+
+  private isBusy(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isGroupPending('work_req');
+  }
+
+  private isSpinning(optionId: string): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isShowingSpinner(`opt:${optionId}`);
+  }
 
   private isDestructiveWorkPermission(): boolean {
     return this.entry.permission !== undefined && isDestructivePermission(this.entry.permission);
@@ -1235,17 +1435,23 @@ export struct BotWorkRequestCard {
   }
 
   private async respond(requestId: string, optionId: string): Promise<void> {
-    if (this.busy || !this.store.isHostConnected(this.workHostId())) return;
-    this.busy = true;
+    if (!this.store.isHostConnected(this.workHostId())) return;
     this.actionError = '';
-    try {
-      await this.store.resolvePermission(this.fullWorkSessionId(), requestId, optionId);
-      this.onAnswered();
-    } catch (error) {
-      this.actionError = (error as Error).message;
-    } finally {
-      this.busy = false;
-    }
+    await this.pendingActions.run(
+      `opt:${optionId}`,
+      async (): Promise<void> => {
+        await this.store.resolvePermission(this.fullWorkSessionId(), requestId, optionId);
+        this.onAnswered();
+      },
+      {
+        groupKey: 'work_req',
+        onError: (err: Error, timedOut: boolean): void => {
+          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          this.actionError = msg;
+          showAppToast(msg, '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   build() {
@@ -1319,12 +1525,19 @@ export struct BotWorkRequestCard {
           Row({ space: 8 }) {
             ForEach(this.visibleWorkOptions(), (opt: PermissionOption) => {
               if (this.isDestructiveWorkPermission() && opt.kind === 'allow_once') {
-                Button(this.workOptionLabel(opt))
+                Button({ type: ButtonType.Normal }) {
+                  Row({ space: 5 }) {
+                    if (this.isSpinning(opt.optionId)) {
+                      TurnDots({ phase: 'chase', color: this.palette.danger, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                    }
+                    Text(this.workOptionLabel(opt))
+                      .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.danger);
+                  }
+                }
                   .layoutWeight(1)
                   .height(36)
-                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.danger)
                   .backgroundColor(this.palette.card)
                   .border({ width: 0.5, color: this.palette.line })
                   .stateStyles({
@@ -1336,22 +1549,34 @@ export struct BotWorkRequestCard {
                     },
                   })
                   .borderRadius(10)
-                  .enabled(!this.busy && this.store.isHostConnected(this.workHostId()))
+                  .enabled(!this.isBusy() && this.store.isHostConnected(this.workHostId()))
                   .onClick((): void => {
                     if (this.entry.permission !== undefined) {
                       void this.respond(this.entry.permission.requestId, opt.optionId);
                     }
                   });
               } else {
-                Button(this.workOptionLabel(opt))
+                Button({ type: ButtonType.Normal }) {
+                  Row({ space: 5 }) {
+                    if (this.isSpinning(opt.optionId)) {
+                      TurnDots({
+                        phase: 'chase',
+                        color: opt.tone === 'primary' ? this.palette.primaryInk : (opt.tone === 'danger' ? this.palette.danger : this.palette.ink),
+                        dotGridSize: 12,
+                        reduceMotion: this.store.reduceMotion,
+                      });
+                    }
+                    Text(this.workOptionLabel(opt))
+                      .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(opt.tone === 'primary' ? this.palette.primaryInk : (opt.tone === 'danger' ? this.palette.danger : this.palette.ink));
+                  }
+                }
                   .layoutWeight(1)
                   .height(36)
-                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(opt.tone === 'primary' ? this.palette.primaryInk : (opt.tone === 'danger' ? this.palette.danger : this.palette.ink))
                   .backgroundColor(opt.tone === 'primary' ? this.palette.primaryBg : (opt.tone === 'danger' ? this.palette.dangerTint : this.palette.subtle))
                   .borderRadius(10)
-                  .enabled(!this.busy && this.store.isHostConnected(this.workHostId()))
+                  .enabled(!this.isBusy() && this.store.isHostConnected(this.workHostId()))
                   .onClick((): void => {
                     if (this.entry.permission !== undefined) {
                       void this.respond(this.entry.permission.requestId, opt.optionId);
@@ -1365,7 +1590,11 @@ export struct BotWorkRequestCard {
           if (this.botMcpWorkOption() !== undefined) {
             Button() {
               Row({ space: 6 }) {
-                YuyuIcon({ icon: 'bot', iconSize: 13.5, tint: this.palette.control });
+                if (this.isSpinning(this.botMcpWorkOption()!.optionId)) {
+                  TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 12, reduceMotion: this.store.reduceMotion });
+                } else {
+                  YuyuIcon({ icon: 'bot', iconSize: 13.5, tint: this.palette.control });
+                }
                 Text(this.workOptionLabel(this.botMcpWorkOption()!))
                   .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
@@ -1377,7 +1606,7 @@ export struct BotWorkRequestCard {
             .backgroundColor(this.palette.controlTint)
             .border({ width: 0.5, color: this.palette.control })
             .borderRadius(10)
-            .enabled(!this.busy && this.store.isHostConnected(this.workHostId()))
+            .enabled(!this.isBusy() && this.store.isHostConnected(this.workHostId()))
             .onClick((): void => {
               const mcpOpt = this.botMcpWorkOption();
               if (this.entry.permission !== undefined && mcpOpt !== undefined) {
@@ -1418,11 +1647,61 @@ export struct BotWorkReadOnlyBar {
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
-  @State copying: boolean = false;
+  @State private pendingTick: number = 0;
   @State actionError: string = '';
-  onStop: () => void = () => {};
+  private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingTick++;
+  });
+  onStop: () => Promise<boolean> = async (): Promise<boolean> => true;
   onTellBot: (hostId: string, botId: string, chatId: string, draftQuote: string) => void = () => {};
   onOpenSession: (fullSessionId: string) => void = () => {};
+
+  aboutToDisappear(): void {
+    this.pendingActions.dispose();
+  }
+
+  private isStopping(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isPending('stop');
+  }
+
+  private isStopSpinning(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isShowingSpinner('stop');
+  }
+
+  private isCopying(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isPending('copy');
+  }
+
+  private isCopySpinning(): boolean {
+    const _t = this.pendingTick;
+    void _t;
+    return this.pendingActions.isShowingSpinner('copy');
+  }
+
+  private async performStop(): Promise<void> {
+    if (!this.online) return;
+    this.actionError = '';
+    await this.pendingActions.run(
+      'stop',
+      async (): Promise<void> => {
+        const ok = await this.onStop();
+        if (!ok) throw new Error('action_failed');
+      },
+      {
+        onError: (err: Error, timedOut: boolean): void => {
+          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          this.actionError = msg;
+          showAppToast(msg, '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
+  }
 
   private botRef(): BotSessionRef | undefined {
     return this.summary?.bot;
@@ -1508,21 +1787,26 @@ export struct BotWorkReadOnlyBar {
   }
 
   private async performCopyAsMine(): Promise<void> {
-    if (this.copying || !this.online) return;
-    this.copying = true;
+    if (!this.online) return;
     this.actionError = '';
-    try {
-      const result = await this.store.copyBotWorkAsMySession(this.sessionHostId(), this.rawSessionId());
-      const destHostId = (result.hostId !== null && result.hostId.length > 0) ? result.hostId : this.sessionHostId();
-      const targetFullId = result.session.id.includes('/')
-        ? result.session.id
-        : `${destHostId}/${result.session.id}`;
-      this.onOpenSession(targetFullId);
-    } catch (error) {
-      this.actionError = (error as Error).message;
-    } finally {
-      this.copying = false;
-    }
+    await this.pendingActions.run(
+      'copy',
+      async (): Promise<void> => {
+        const result = await this.store.copyBotWorkAsMySession(this.sessionHostId(), this.rawSessionId());
+        const destHostId = (result.hostId !== null && result.hostId.length > 0) ? result.hostId : this.sessionHostId();
+        const targetFullId = result.session.id.includes('/')
+          ? result.session.id
+          : `${destHostId}/${result.session.id}`;
+        this.onOpenSession(targetFullId);
+      },
+      {
+        onError: (err: Error, timedOut: boolean): void => {
+          const msg = pendingErrorMessage(err, timedOut, this.lang);
+          this.actionError = msg;
+          showAppToast(msg, '', undefined, 'alert-circle', 2.8);
+        },
+      },
+    );
   }
 
   build() {
@@ -1586,7 +1870,16 @@ export struct BotWorkReadOnlyBar {
         Row({ space: 8 }) {
           if (this.isRunning()) {
             Row({ space: 5 }) {
-              YuyuIcon({ icon: 'stop', iconSize: 13, tint: this.palette.ink });
+              if (this.isStopSpinning()) {
+                TurnDots({
+                  phase: 'chase',
+                  color: this.palette.ink,
+                  dotGridSize: 12,
+                  reduceMotion: this.store.reduceMotion,
+                });
+              } else {
+                YuyuIcon({ icon: 'stop', iconSize: 13, tint: this.palette.ink });
+              }
               Text(botV2Strings(this.lang).stopAction)
                 .fontSize(scaledFont(13, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
@@ -1596,8 +1889,8 @@ export struct BotWorkReadOnlyBar {
             .padding({ left: 12, right: 12 })
             .borderRadius(11)
             .backgroundColor(this.palette.subtle)
-            .opacity(this.online ? 1 : 0.45)
-            .onClick((): void => { if (this.online) this.onStop(); });
+            .opacity(this.online && !this.isStopping() ? 1 : 0.45)
+            .onClick((): void => { if (this.online && !this.isStopping()) void this.performStop(); });
           }
 
           if (this.botRef()?.botId !== undefined && this.botRef()!.botId.length > 0) {
@@ -1625,7 +1918,7 @@ export struct BotWorkReadOnlyBar {
           }
 
           Row({ space: 5 }) {
-            if (this.copying) {
+            if (this.isCopySpinning()) {
               TurnDots({
                 phase: 'chase',
                 color: this.palette.ink2,
@@ -1645,9 +1938,9 @@ export struct BotWorkReadOnlyBar {
           .padding({ left: 11, right: 11 })
           .borderRadius(11)
           .backgroundColor(this.palette.subtle)
-          .opacity(!this.copying && this.online ? 1 : 0.45)
+          .opacity(!this.isCopying() && this.online ? 1 : 0.45)
           .onClick((): void => {
-            if (!this.copying && this.online) this.confirmCopyAsMine();
+            if (!this.isCopying() && this.online) this.confirmCopyAsMine();
           });
         }
         .width('100%')

@@ -36,6 +36,7 @@ import {
 } from './manifest'
 
 const tempDirs: string[] = []
+const activeHosts: ClientNativePluginHost[] = []
 
 async function makeTempDir(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), 'kettu-native-host-'))
@@ -43,9 +44,33 @@ async function makeTempDir(): Promise<string> {
   return dir
 }
 
+function createHost(
+  deps: ConstructorParameters<typeof ClientNativePluginHost>[0],
+): ClientNativePluginHost {
+  const host = new ClientNativePluginHost(deps)
+  activeHosts.push(host)
+  return host
+}
+
+async function flushHostRegistry(host: ClientNativePluginHost): Promise<void> {
+  // Drain fire-and-forget registry writes (such as onAutoDisabled -> void saveRegistry()) before
+  // removing baseDir so writeFileAtomic never races with rm(dir) and triggers ENOTEMPTY.
+  let pending: Promise<void> | undefined
+  for (;;) {
+    const next = (host as unknown as { saveQueue?: Promise<void> }).saveQueue
+    if (!next || next === pending) break
+    pending = next
+    await next
+  }
+}
+
 afterEach(async () => {
   setLocale('en')
   vi.useRealTimers()
+  for (const host of activeHosts.splice(0)) {
+    await host.dispose()
+    await flushHostRegistry(host)
+  }
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
 
@@ -157,7 +182,7 @@ describe('按操作系统过滤与最小净化环境变量', () => {
   it('Dynamic Island 仅在 darwin 显示，Windows 和 Linux 下自动过滤且拒绝安装', async () => {
     const baseDir = await makeTempDir()
     const makeHost = (platform: NodeJS.Platform, arch = 'x64') =>
-      new ClientNativePluginHost({
+      createHost({
         baseDir,
         appVersion: '0.1.51',
         platform,
@@ -196,7 +221,7 @@ describe('按操作系统过滤与最小净化环境变量', () => {
 
   it('never falls back to an app release for an independent channel', async () => {
     const requested: string[] = []
-    const host = new ClientNativePluginHost({
+    const host = createHost({
       baseDir: await makeTempDir(),
       appVersion: '0.1.0',
       platform: 'darwin',
@@ -297,7 +322,7 @@ describe('通用子进程守卫：1 分钟内连续崩溃 3 次自动停用', ()
     }
 
     const spawned: FakeManagedProcess[] = []
-    const host = new ClientNativePluginHost({
+    const host = createHost({
       baseDir,
       appVersion: '0.1.51',
       platform: 'darwin',
@@ -392,7 +417,7 @@ describe('Dynamic Island 首个试点：迁移、卸载删二进制与自动恢�
     let settingsIslandEnabled = true
     const helpers: FakeIslandHelper[] = []
 
-    const host = new ClientNativePluginHost({
+    const host = createHost({
       baseDir,
       appVersion: '0.1.51',
       platform: 'darwin',
@@ -495,7 +520,7 @@ describe('Dynamic Island 首个试点：迁移、卸载删二进制与自动恢�
     expect(helpers[0]!.sent.some((m) => m.type === 'quit')).toBe(true)
 
     // 4. 模拟应用重启：即使随包 helper 仍在磁盘且旧开关曾为真，由于用户已主动卸载，绝不偷偷重装回来
-    const restartedHost = new ClientNativePluginHost({
+    const restartedHost = createHost({
       baseDir,
       appVersion: '0.1.51',
       platform: 'darwin',
@@ -548,7 +573,7 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
     const syncedPaths: Array<{ installed: boolean; enabled: boolean; binaryPath: string | null }> =
       []
     const makeHost = (appVersion: string) => {
-      const host = new ClientNativePluginHost({
+      const host = createHost({
         baseDir,
         appVersion,
         platform: 'darwin',
@@ -662,7 +687,7 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
     await writeFile(bundledBinary, v53Bytes)
     if (process.platform !== 'win32') await chmod(bundledBinary, 0o755)
 
-    const host53 = new ClientNativePluginHost({
+    const host53 = createHost({
       baseDir,
       appVersion: '0.1.53',
       platform: 'darwin',
@@ -677,7 +702,7 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
     // 模拟 0.1.63 随包二进制与已验签摘要不匹配 -> 同步拒绝并安全保留 0.1.53
     const badBytes = Buffer.from('#!/bin/sh\necho tampered\n', 'utf8')
     await writeFile(bundledBinary, badBytes)
-    const host63 = new ClientNativePluginHost({
+    const host63 = createHost({
       baseDir,
       appVersion: '0.1.63',
       platform: 'darwin',
@@ -776,7 +801,7 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
 
     let failRestart = false
     const restartedVersions: string[] = []
-    const host = new ClientNativePluginHost({
+    const host = createHost({
       baseDir,
       appVersion: '0.1.64',
       platform: 'darwin',
@@ -830,7 +855,7 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
     // 重启 Kettu 时即使本地存在更老的随包二进制（1.0.0），绝不降级覆盖已独立升级的 1.1.0
     const bundledOld = join(await makeTempDir(), 'yuyu-island')
     await writeFile(bundledOld, v100Bytes)
-    const reopened = new ClientNativePluginHost({
+    const reopened = createHost({
       baseDir,
       appVersion: '0.1.64',
       platform: 'darwin',
@@ -880,7 +905,7 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
       ),
     }
 
-    const host = new ClientNativePluginHost({
+    const host = createHost({
       baseDir,
       appVersion: '0.1.64',
       platform: 'darwin',
@@ -978,7 +1003,7 @@ describe('随 App 升级自动同步受管原生插件 (#5151)', () => {
     const sessionListeners = new Set<(count: number) => void>()
 
     let serveV2Manifest = false
-    const host = new ClientNativePluginHost({
+    const host = createHost({
       baseDir,
       appVersion: '0.1.76',
       platform: 'darwin',
@@ -1453,7 +1478,7 @@ describe('NativeProcessGuard lifecycle races and update rollback', () => {
     }
     const spawnedPaths: string[] = []
 
-    const host = new ClientNativePluginHost({
+    const host = createHost({
       baseDir,
       appVersion: '0.1.82',
       platform: 'darwin',
@@ -1537,7 +1562,7 @@ describe('NativeProcessGuard lifecycle races and update rollback', () => {
 describe('localized IPC, host lifecycle, and cached error state', () => {
   it('returns English and Chinese messages for IPC argument and host lifecycle errors', async () => {
     const baseDir = await makeTempDir()
-    const host = new ClientNativePluginHost({
+    const host = createHost({
       baseDir,
       appVersion: '0.1.64',
       platform: 'darwin',
@@ -1608,7 +1633,7 @@ describe('localized IPC, host lifecycle, and cached error state', () => {
     const spawned: FakeManagedProcess[] = []
     const snapshots: { id: string; installError: string | null; runDetail: string | null }[][] = []
 
-    const host = new ClientNativePluginHost({
+    const host = createHost({
       baseDir,
       appVersion: '0.1.64',
       platform: 'darwin',
@@ -1723,6 +1748,347 @@ describe('localized IPC, host lifecycle, and cached error state', () => {
     })
 
     await guard.stop()
+  })
+
+  it('waits for pending auto-disable registry writes during dispose()', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_000_000)
+
+    const baseDir = await makeTempDir()
+    const bytes = Buffer.from('#!/bin/sh\necho ok\n', 'utf8')
+    const pluginId = 'com.example.dispose-flush'
+    const entry: NativePluginManifestEntry = {
+      ...createDynamicIslandManifestEntry('1.0.0'),
+      id: pluginId,
+      name: 'Dispose Flush',
+      binaryName: 'dispose-flush',
+      sizeBytes: bytes.byteLength,
+      sha256: sha256Hex(bytes),
+      platforms: ['darwin', 'linux', 'win32'],
+      urls: { github: 'https://example.invalid/dispose-flush' },
+    }
+
+    const spawned: FakeManagedProcess[] = []
+    let blockWrites = false
+    const writeStarted = deferred<void>()
+    const writeGate = deferred<void>()
+
+    const host = createHost({
+      baseDir,
+      appVersion: '0.1.64',
+      platform: 'darwin',
+      arch: 'arm64',
+      initialCatalog: [entry],
+      channelPluginIds: [],
+      route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+      fetcher: async () => makeBinaryResponse(bytes),
+      spawnProcess: () => {
+        const proc = new FakeManagedProcess()
+        spawned.push(proc)
+        return proc
+      },
+      now: () => Date.now(),
+      guardRestartDelayMs: 100,
+      writeRegistry: async (target, content, mode) => {
+        if (blockWrites) {
+          writeStarted.resolve()
+          await writeGate.promise
+        }
+        await writeFile(target, content, { mode })
+      },
+    })
+
+    await host.init()
+    await host.install(pluginId)
+
+    try {
+      blockWrites = true
+      for (let i = 0; i < 3; i++) {
+        spawned.at(-1)!.crash(137)
+        await vi.advanceTimersByTimeAsync(100)
+      }
+      await writeStarted.promise
+
+      let disposed = false
+      const disposing = host.dispose().then(() => {
+        disposed = true
+      })
+      await vi.advanceTimersByTimeAsync(10)
+      expect(disposed).toBe(false)
+
+      writeGate.resolve()
+      await disposing
+      expect(disposed).toBe(true)
+
+      const persisted = JSON.parse(await readFile(join(baseDir, 'registry.json'), 'utf8')) as {
+        plugins: Record<string, { enabled: boolean }>
+      }
+      expect(persisted.plugins[pluginId]?.enabled).toBe(false)
+    } finally {
+      writeGate.resolve()
+    }
+  })
+
+  it('caps waiting on a stalled registry write during dispose()', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_000_000)
+
+    const baseDir = await makeTempDir()
+    const bytes = Buffer.from('#!/bin/sh\necho ok\n', 'utf8')
+    const pluginId = 'com.example.dispose-timeout'
+    const entry: NativePluginManifestEntry = {
+      ...createDynamicIslandManifestEntry('1.0.0'),
+      id: pluginId,
+      name: 'Dispose Timeout',
+      binaryName: 'dispose-timeout',
+      sizeBytes: bytes.byteLength,
+      sha256: sha256Hex(bytes),
+      platforms: ['darwin', 'linux', 'win32'],
+      urls: { github: 'https://example.invalid/dispose-timeout' },
+    }
+
+    const spawned: FakeManagedProcess[] = []
+    const warnings: string[] = []
+    let stallWrites = false
+    const writeStarted = deferred<void>()
+    const releaseStall = deferred<void>()
+
+    const host = createHost({
+      baseDir,
+      appVersion: '0.1.64',
+      platform: 'darwin',
+      arch: 'arm64',
+      initialCatalog: [entry],
+      channelPluginIds: [],
+      route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+      fetcher: async () => makeBinaryResponse(bytes),
+      spawnProcess: () => {
+        const proc = new FakeManagedProcess()
+        spawned.push(proc)
+        return proc
+      },
+      log: {
+        info: () => {},
+        warn: (msg: string) => {
+          warnings.push(msg)
+        },
+        error: () => {},
+      },
+      now: () => Date.now(),
+      guardRestartDelayMs: 100,
+      disposeFlushMs: 150,
+      writeRegistry: async (target, content, mode) => {
+        if (stallWrites) {
+          writeStarted.resolve()
+          await releaseStall.promise
+          return
+        }
+        await writeFile(target, content, { mode })
+      },
+    })
+
+    await host.init()
+    await host.install(pluginId)
+
+    try {
+      stallWrites = true
+      for (let i = 0; i < 3; i++) {
+        spawned.at(-1)!.crash(137)
+        await vi.advanceTimersByTimeAsync(100)
+      }
+      await writeStarted.promise
+
+      let disposed = false
+      const disposing = host.dispose().then(() => {
+        disposed = true
+      })
+
+      await vi.advanceTimersByTimeAsync(149)
+      expect(disposed).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(1)
+      await disposing
+      expect(disposed).toBe(true)
+      expect(warnings.some((msg) => /timed out.*during dispose/i.test(msg))).toBe(true)
+    } finally {
+      releaseStall.resolve()
+    }
+  })
+
+  it('logs a warning without throwing from dispose() when a registry write fails', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_000_000)
+
+    const baseDir = await makeTempDir()
+    const bytes = Buffer.from('#!/bin/sh\necho ok\n', 'utf8')
+    const pluginId = 'com.example.dispose-write-error'
+    const entry: NativePluginManifestEntry = {
+      ...createDynamicIslandManifestEntry('1.0.0'),
+      id: pluginId,
+      name: 'Dispose Write Error',
+      binaryName: 'dispose-write-error',
+      sizeBytes: bytes.byteLength,
+      sha256: sha256Hex(bytes),
+      platforms: ['darwin', 'linux', 'win32'],
+      urls: { github: 'https://example.invalid/dispose-write-error' },
+    }
+
+    const spawned: FakeManagedProcess[] = []
+    const warnings: string[] = []
+    let failWrites = false
+    const writeAttempted = deferred<void>()
+
+    const host = createHost({
+      baseDir,
+      appVersion: '0.1.64',
+      platform: 'darwin',
+      arch: 'arm64',
+      initialCatalog: [entry],
+      channelPluginIds: [],
+      route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+      fetcher: async () => makeBinaryResponse(bytes),
+      spawnProcess: () => {
+        const proc = new FakeManagedProcess()
+        spawned.push(proc)
+        return proc
+      },
+      log: {
+        info: () => {},
+        warn: (msg: string) => {
+          warnings.push(msg)
+        },
+        error: () => {},
+      },
+      now: () => Date.now(),
+      guardRestartDelayMs: 100,
+      writeRegistry: async (target, content, mode) => {
+        if (failWrites) {
+          writeAttempted.resolve()
+          throw new Error('disk full')
+        }
+        await writeFile(target, content, { mode })
+      },
+    })
+
+    await host.init()
+    await host.install(pluginId)
+
+    failWrites = true
+    for (let i = 0; i < 3; i++) {
+      spawned.at(-1)!.crash(137)
+      await vi.advanceTimersByTimeAsync(100)
+    }
+    await writeAttempted.promise
+
+    await expect(host.dispose()).resolves.toBeUndefined()
+    expect(warnings.some((msg) => /registry/i.test(msg) && /disk full/.test(msg))).toBe(true)
+  })
+
+  it('makes concurrent and sequential dispose() calls idempotent', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_000_000)
+
+    const baseDir = await makeTempDir()
+    const bytes = Buffer.from('#!/bin/sh\necho ok\n', 'utf8')
+    const pluginId = 'com.example.dispose-idempotent'
+    const entry: NativePluginManifestEntry = {
+      ...createDynamicIslandManifestEntry('1.0.0'),
+      id: pluginId,
+      name: 'Dispose Idempotent',
+      binaryName: 'dispose-idempotent',
+      sizeBytes: bytes.byteLength,
+      sha256: sha256Hex(bytes),
+      platforms: ['darwin', 'linux', 'win32'],
+      urls: { github: 'https://example.invalid/dispose-idempotent' },
+    }
+
+    const spawned: FakeManagedProcess[] = []
+    const warnings: string[] = []
+    let stallWrites = false
+    const writeStarted = deferred<void>()
+    const releaseStall = deferred<void>()
+
+    const host = createHost({
+      baseDir,
+      appVersion: '0.1.64',
+      platform: 'darwin',
+      arch: 'arm64',
+      initialCatalog: [entry],
+      channelPluginIds: [],
+      route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+      fetcher: async () => makeBinaryResponse(bytes),
+      spawnProcess: () => {
+        const proc = new FakeManagedProcess()
+        spawned.push(proc)
+        return proc
+      },
+      log: {
+        info: () => {},
+        warn: (msg: string) => {
+          warnings.push(msg)
+        },
+        error: () => {},
+      },
+      now: () => Date.now(),
+      guardRestartDelayMs: 100,
+      disposeFlushMs: 150,
+      writeRegistry: async (target, content, mode) => {
+        if (stallWrites) {
+          writeStarted.resolve()
+          await releaseStall.promise
+          return
+        }
+        await writeFile(target, content, { mode })
+      },
+    })
+
+    await host.init()
+    await host.install(pluginId)
+
+    const guard = (
+      host as unknown as { guards: Map<string, { stop(): Promise<void> }> }
+    ).guards.get(pluginId)!
+    const stopSpy = vi.spyOn(guard, 'stop')
+
+    try {
+      stallWrites = true
+      for (let i = 0; i < 3; i++) {
+        spawned.at(-1)!.crash(137)
+        await vi.advanceTimersByTimeAsync(100)
+      }
+      await writeStarted.promise
+
+      // Concurrent dispose() calls share one promise, one guard.stop(), and one timeout window.
+      const first = host.dispose()
+      const second = host.dispose()
+      expect(second).toBe(first)
+
+      let bothDone = false
+      const concurrent = Promise.all([first, second]).then(() => {
+        bothDone = true
+      })
+      await vi.advanceTimersByTimeAsync(149)
+      expect(bothDone).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      await concurrent
+      expect(bothDone).toBe(true)
+      expect(stopSpy).toHaveBeenCalledTimes(1)
+      expect(warnings.filter((msg) => /timed out.*during dispose/i.test(msg))).toHaveLength(1)
+
+      // A sequential follow-up dispose() resolves immediately without waiting again.
+      let thirdDone = false
+      const third = host.dispose().then(() => {
+        thirdDone = true
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(thirdDone).toBe(true)
+      await third
+      expect(stopSpy).toHaveBeenCalledTimes(1)
+      expect(warnings.filter((msg) => /timed out.*during dispose/i.test(msg))).toHaveLength(1)
+    } finally {
+      releaseStall.resolve()
+    }
   })
 })
 

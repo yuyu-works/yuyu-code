@@ -79,6 +79,7 @@ export const NATIVE_PLUGIN_MAX_CRASHES = 3
 export const NATIVE_PLUGIN_CRASH_WINDOW_MS = 60_000
 export const NATIVE_PLUGIN_RESTART_DELAY_MS = 1_000
 export const NATIVE_PLUGIN_QUIT_WAIT_MS = 1_000
+export const NATIVE_PLUGIN_DISPOSE_FLUSH_MS = 2_000
 export const NATIVE_PLUGIN_MAX_BAD_LINES = 5
 
 /** 官方 Dynamic Island 原生二进制默认预估体积（实际安装后会更新为磁盘精确大小）。 */
@@ -1087,6 +1088,10 @@ export interface ClientNativePluginHostDeps {
   guardRestartDelayMs?: number
   /** 通用子进程优雅退出超时（毫秒）。 */
   guardQuitWaitMs?: number
+  /** Maximum wait (ms) for pending registry writes during dispose(). */
+  disposeFlushMs?: number
+  /** Optional atomic registry writer override for deterministic persistence tests. */
+  writeRegistry?: (path: string, content: string, mode: number) => Promise<void>
 }
 
 const PLACEHOLDER_SHA256 = '0'.repeat(64)
@@ -1141,6 +1146,7 @@ export class ClientNativePluginHost {
   private readonly listeners = new Set<(snapshot: NativePluginsSnapshot) => void>()
   /** 串行化 registry.json 的原子写入，防止并发操作竞争同一个 .tmp 临时文件。 */
   private saveQueue: Promise<void> = Promise.resolve()
+  private disposePromise: Promise<void> | null = null
 
   constructor(private readonly deps: ClientNativePluginHostDeps) {
     this.platform = deps.platform ?? process.platform
@@ -1767,19 +1773,61 @@ export class ClientNativePluginHost {
     return this.buildRecord(entry)
   }
 
-  /** 退出应用时有序停止所有由通用守护管理的子进程。 */
-  async dispose(): Promise<void> {
-    for (const id of [...this.inflightInstalls.keys()]) {
-      this.nextOperationGeneration(id)
-      this.cancelInflightInstall(id, '宿主已释放')
+  /** Stops all managed child processes and drains pending registry writes up to the flush cap. */
+  dispose(): Promise<void> {
+    if (this.disposePromise) return this.disposePromise
+    const run = async (): Promise<void> => {
+      for (const id of [...this.inflightInstalls.keys()]) {
+        this.nextOperationGeneration(id)
+        this.cancelInflightInstall(id, '宿主已释放')
+      }
+      this.deferredUpdates.clear()
+      for (const unsub of this.driverUnsubs.values()) unsub()
+      this.driverUnsubs.clear()
+      for (const unsub of this.driverSessionUnsubs.values()) unsub()
+      this.driverSessionUnsubs.clear()
+      const guards = [...this.guards.values()]
+      this.guards.clear()
+      await Promise.all(guards.map((guard) => guard.stop()))
+      const rawFlushMs = this.deps.disposeFlushMs
+      const flushMs =
+        rawFlushMs !== undefined && Number.isFinite(rawFlushMs)
+          ? Math.max(0, rawFlushMs)
+          : NATIVE_PLUGIN_DISPOSE_FLUSH_MS
+      await this.drainSaveQueue(flushMs)
     }
-    this.deferredUpdates.clear()
-    for (const unsub of this.driverUnsubs.values()) unsub()
-    this.driverUnsubs.clear()
-    for (const unsub of this.driverSessionUnsubs.values()) unsub()
-    this.driverSessionUnsubs.clear()
-    await Promise.all([...this.guards.values()].map((guard) => guard.stop()))
-    this.guards.clear()
+    this.disposePromise = run()
+    return this.disposePromise
+  }
+
+  private async drainSaveQueue(timeoutMs: number): Promise<void> {
+    if (timeoutMs <= 0) return
+    const drain = async (): Promise<void> => {
+      let settled: Promise<void> | undefined
+      while (this.saveQueue !== settled) {
+        settled = this.saveQueue
+        await settled
+      }
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let timedOut = false
+    const limit = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        timedOut = true
+        resolve()
+      }, timeoutMs)
+      timer.unref?.()
+    })
+    try {
+      await Promise.race([drain(), limit])
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
+    if (timedOut) {
+      this.log.warn(
+        `Timed out after ${timeoutMs} ms waiting for native plugin registry writes during dispose`,
+      )
+    }
   }
 
   /** 生成推送快照。 */
@@ -2697,10 +2745,19 @@ export class ClientNativePluginHost {
         version: 1,
         plugins: Object.fromEntries(this.stored.entries()),
       }
-      await writeFileAtomic(this.registryPath, `${JSON.stringify(file, null, 2)}\n`, 0o600)
+      const content = `${JSON.stringify(file, null, 2)}\n`
+      if (this.deps.writeRegistry) {
+        await this.deps.writeRegistry(this.registryPath, content, 0o600)
+      } else {
+        await writeFileAtomic(this.registryPath, content, 0o600)
+      }
     }
     const next = this.saveQueue.then(run, run)
-    this.saveQueue = next.catch(() => {})
+    this.saveQueue = next.catch((error) => {
+      this.log.warn(
+        `Failed to persist native plugin registry: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    })
     return next
   }
 

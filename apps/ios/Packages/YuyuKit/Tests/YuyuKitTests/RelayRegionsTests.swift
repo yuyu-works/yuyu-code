@@ -1290,7 +1290,7 @@ private final class FakeRegionRelays: Sendable {
     access.stagger = .milliseconds(50)
     let channel = RemoteChannel(
       host: known, client: ClientInfo(version: "1.2.3", platform: "ios"), deviceKey: { [setup] in setup.device },
-      store: setup.store, relay: access, timing: fastTiming)
+      store: setup.store, relay: access, timing: fastTiming, connect: { _ in throw TransportError.closed })
     let recorder = Recorder(channel.messages())
     try await recorder.until { $0.states.last == .connected }
     #expect(recorder.reaches == [.relay(origin: main, region: nil, own: false)])
@@ -1590,7 +1590,8 @@ private final class FakeRegionRelays: Sendable {
       deviceKey: { [setupA] in setupA.device },
       store: setupA.store,
       relay: accessA,
-      timing: fastTiming)
+      timing: fastTiming,
+      connect: { _ in throw TransportError.closed })
     let pairedA = try await channelA.pair()
     #expect(pairedA.relay == dualA)
     #expect(relaysA.connects.map(\.origin) == [customOwn])
@@ -1635,7 +1636,8 @@ private final class FakeRegionRelays: Sendable {
       deviceKey: { [setupB] in setupB.device },
       store: setupB.store,
       relay: accessB,
-      timing: fastTiming)
+      timing: fastTiming,
+      connect: { _ in throw TransportError.closed })
     let pairedB = try await channelB.pair()
     #expect(pairedB.lastRelay == shOrigin)
     let shURL = try #require(relaysB.opened.first { $0.absoluteString.hasPrefix("wss://203.0.113.7:7443/") })
@@ -1754,7 +1756,8 @@ private final class FakeRegionRelays: Sendable {
       deviceKey: { [setup] in setup.device },
       store: setup.store,
       relay: access,
-      timing: fastTiming)
+      timing: fastTiming,
+      connect: { _ in throw TransportError.closed })
     let recorder = Recorder(channel.messages())
     try await recorder.until { $0.states.last == .connected }
     #expect(recorder.reaches.last == .relay(origin: main, region: nil, own: false))
@@ -1949,7 +1952,8 @@ private final class FakeRegionRelays: Sendable {
       deviceKey: { [setup] in setup.device },
       store: setup.store,
       relay: access,
-      timing: fastTiming)
+      timing: fastTiming,
+      connect: { _ in throw TransportError.closed })
     let recorder = Recorder(channel.messages())
     try await recorder.until { $0.states.last == .connected }
     #expect(recorder.reaches.last == .relay(origin: customOwn, region: nil, own: true))
@@ -2111,7 +2115,8 @@ private final class FakeRegionRelays: Sendable {
       deviceKey: { [setup] in setup.device },
       store: setup.store,
       relay: access,
-      timing: fastTiming)
+      timing: fastTiming,
+      connect: { _ in throw TransportError.closed })
     let recorder = Recorder(channel.messages())
     try await recorder.until { $0.states.last == .connected }
     #expect(recorder.reaches.last == .relay(origin: hkOrigin, region: "Hong Kong", own: false))
@@ -2140,7 +2145,8 @@ private final class FakeRegionRelays: Sendable {
       deviceKey: { [setup] in setup.device },
       store: setup.store,
       relay: access,
-      timing: fastTiming)
+      timing: fastTiming,
+      connect: { _ in throw TransportError.closed })
     let recorder2 = Recorder(channel2.messages())
     try await recorder2.until { $0.states.last == .connected }
     #expect(recorder2.reaches.last == .relay(origin: hkOrigin, region: "Hong Kong", own: false))
