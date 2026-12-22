@@ -13,6 +13,7 @@ import {
   type PointerEvent,
 } from 'react'
 import type { BotAvatarPalette, BotAvatarPreset, BotAvatarSet } from '@shared/bots'
+import { subscribePageVisibility, subscribeWindowBlurred } from '@renderer/lib/page-visibility'
 import type { Act, Actor } from './actor'
 import { isCompact, type FigureMood } from './paint'
 import { createPress, type Press } from './press'
@@ -47,7 +48,7 @@ const LET_GO_MS = 500
 const WATCH_MS = 800
 const DOZE_MS = 60_000
 const YAWN_MS = 1500
-/** How soon to look again when it was busy as the minute was up. */
+/** How soon to look again when it was busy as the minute was up, or is out of view. */
 const RETRY_MS = 3000
 
 /** A pull gives less the farther it goes, and never more than `most`. */
@@ -112,11 +113,14 @@ export function useFigureTouch(
   const frame = useRef(0)
   const [rub] = useState(createRub)
 
-  /** Ends a press that will not end by itself. */
+  /** Ends a press that will not end by itself. A click may still come of it, and is no poke. */
   const drop = useCallback(() => {
     press.current?.cancel()
-    if (grip.current?.pulled) actor.act()
+    const held = grip.current
+    if (!held) return
     grip.current = null
+    ending.current = held.pulled ? 'pull' : 'press'
+    if (held.pulled) actor.act()
   }, [actor])
 
   // A press may never end in a window that lost focus or is hidden, nor once motion stops.
@@ -161,7 +165,7 @@ export function useFigureTouch(
       if (actor.offscreen || quietPage()) touchedAt.current = now
       const left = touchedAt.current + DOZE_MS - now
       if (left > 0) {
-        wait(left)
+        wait(actor.offscreen ? RETRY_MS : left)
       } else if (actor.busy) {
         wait(RETRY_MS)
       } else {
@@ -171,9 +175,17 @@ export function useFigureTouch(
         wait(DOZE_MS)
       }
     }
+    // Once its window is back in front it has another minute.
+    const onAway = (away: boolean) => {
+      if (!away) touchedAt.current = performance.now()
+    }
+    const unsubscribe = [subscribeWindowBlurred(onAway), subscribePageVisibility(onAway)]
     touchedAt.current = performance.now()
     wait(DOZE_MS)
-    return () => window.clearTimeout(timer)
+    return () => {
+      window.clearTimeout(timer)
+      for (const stop of unsubscribe) stop()
+    }
   }, [on, dozes, asleep, actor])
 
   // Somebody trying looks on it wants to see it awake.
@@ -300,21 +312,23 @@ export function useFigureTouch(
       const far = Math.hypot(event.clientX - held.x, event.clientY - held.y) / held.box.width
       actor.act(far > FLING ? { move: 'fling', mood: 'surprised', ms: 600 } : { move: 'spring' })
     },
-    onLostPointerCapture: () => {
-      if (grip.current) drop()
+    onLostPointerCapture: (event) => {
+      if (grip.current?.id === event.pointerId) drop()
     },
     onClick: (event) => {
       const end = ending.current
       ending.current = null
-      // The button around it would take the end of a pull for a click.
-      if (end === 'pull') event.stopPropagation()
-      if (end) return
-      // A click from a screen reader has no place.
+      // A click from a screen reader has no place, and no press before it.
       if (event.detail === 0) {
         poke('middle')
         return
       }
-      const r = event.currentTarget.getBoundingClientRect()
+      // The button around it would take the end of a pull for a click.
+      if (end === 'pull') event.stopPropagation()
+      if (end) return
+      // The figure rises under the pointer and breathes, so the place is told from where it is now.
+      const drawn = event.currentTarget.querySelector('.ym-fig') ?? event.currentTarget
+      const r = drawn.getBoundingClientRect()
       const x = (event.clientX - r.left) / r.width
       const y = (event.clientY - r.top) / r.height
       poke(spotAt({ set, preset, compact: isCompact(size) }, x, y))

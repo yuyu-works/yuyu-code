@@ -221,6 +221,7 @@ export function BotAvatar({
         className,
       )}
       data-interactive={touch ? '' : undefined}
+      data-no-swipe={touch ? '' : undefined}
       {...(pressable && { role: 'button', tabIndex: 0, 'aria-label': name })}
       {...touch}
       style={
