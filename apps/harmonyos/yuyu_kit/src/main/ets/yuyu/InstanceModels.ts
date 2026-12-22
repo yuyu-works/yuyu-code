@@ -548,7 +548,13 @@ export function isClientVersionBelowMinimum(clientVersion: string, minimumVersio
   return compareStableVersion(clientVersion, minimumVersion) < 0;
 }
 
-/** Extracts clean hostname from a canonical HTTPS origin for UI labels. */
+/** Host name a certificate has to be valid for: never carries the port. */
+export function certificateHostOfOrigin(origin: string): string {
+  const parsed = isValidHttpsOriginInternal(origin);
+  return parsed === null ? '' : parsed.host;
+}
+
+/** Host of a canonical HTTPS origin for UI labels, with the port unless it is 443. */
 export function displayHostOfOrigin(origin: string): string {
   const parsed = isValidHttpsOriginInternal(origin);
   if (parsed === null) {

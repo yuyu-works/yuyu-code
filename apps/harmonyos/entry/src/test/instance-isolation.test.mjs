@@ -1206,6 +1206,24 @@ test('a sign-in that returns after a server switch stays with the server it was 
   assert.equal(session.state.reading.account.id, 'user-1');
 });
 
+test('a company server on a port of its own can be checked and saved', async (t) => {
+  const { dir, wired, store } = await wiredWithCompany(t, 'yuyu-port-');
+  const origin = 'https://yuyu.other.example:8443';
+  const probe = await companyProbe(dir, 'port', origin, COMPANY_B_ID);
+  const saved = await addCompany(wired, store, probe, origin);
+  assert.equal(saved.origin, origin);
+  wired.probeQueue.push(() => probe);
+  assert.equal(store.acknowledgeUnchangedCertificate(await store.probeCompanyServer(origin)), true);
+
+  // The name still has to match.
+  const wrongName = await companyProbe(dir, 'port-wrong', 'https://yuyu.elsewhere.example', COMPANY_B_ID);
+  wired.probeQueue.push(() => ({ ...probe, certificate: wrongName.certificate }));
+  const mismatch = await store.probeCompanyServer(origin);
+  assert.equal(
+    store.confirmAndSelectCompanyServer(mismatch, wrongName.certificate.fingerprintSha256).error, 'hostname_mismatch',
+  );
+});
+
 test('InstanceStore + AccountState actually send POST /api/oauth/revoke on switchInstance and removeCompanyServer', async (t) => {
   const dir = fs.mkdtempSync(join(tmpdir(), 'yuyu-revoke-e2e-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

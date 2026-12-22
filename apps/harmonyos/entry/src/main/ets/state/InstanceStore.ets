@@ -15,11 +15,11 @@ import {
   canonicalizeCompanyServerOrigin,
   CanonicalOriginFail,
   CanonicalOriginOk,
+  certificateHostOfOrigin,
   CertificateEvaluationResult,
   constantTimeHexEqual,
   createOfficialInstanceRecord,
   defaultAccountInstanceConfig,
-  displayHostOfOrigin,
   EffectiveInstancePolicy,
   evaluateCertificateTrust,
   evaluateInstancePolicy,
@@ -588,7 +588,7 @@ export class InstanceStore {
 
     const probe: InstanceProbeResult = await probeInstanceServer(validOrigin, 15000);
     const previousTrust = existing?.certificate ?? null;
-    const host = displayHostOfOrigin(validOrigin);
+    const host = certificateHostOfOrigin(validOrigin);
     const lockedCertFp = this.managedOverride?.lockedCertificateSha256 ?? null;
 
     if (!probe.ok) {
@@ -710,7 +710,7 @@ export class InstanceStore {
     const existing = this.registry.findByOrigin(probe.origin);
     const evaluation = evaluateCertificateTrust({
       certificate: probe.certificate,
-      hostname: displayHostOfOrigin(probe.origin),
+      hostname: certificateHostOfOrigin(probe.origin),
       nowMs,
       trustedBySystem: probe.trustedBySystem,
       previous: existing?.certificate ?? null,
@@ -793,7 +793,7 @@ export class InstanceStore {
     }
     const evaluation = evaluateCertificateTrust({
       certificate: probe.certificate,
-      hostname: displayHostOfOrigin(probe.origin),
+      hostname: certificateHostOfOrigin(probe.origin),
       nowMs,
       trustedBySystem: probe.trustedBySystem,
       previous: existing.certificate,

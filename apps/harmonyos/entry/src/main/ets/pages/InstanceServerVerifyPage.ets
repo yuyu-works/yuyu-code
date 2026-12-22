@@ -16,6 +16,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import {
   AccountViewState,
   CertificateEvaluationResult,
+  certificateHostOfOrigin,
   displayHostOfOrigin,
   evaluateCertificateTrust,
   extractFingerprintFromUserInput,
@@ -368,7 +369,7 @@ export struct InstanceCertVerifyPage {
     const trustedBySystem = this.probeResult !== null ? this.probeResult.trustedBySystem : false;
     return evaluateCertificateTrust({
       certificate: cert,
-      hostname: displayHostOfOrigin(origin),
+      hostname: certificateHostOfOrigin(origin),
       nowMs: Date.now(),
       trustedBySystem,
       previous: this.previousTrustedCert(),
