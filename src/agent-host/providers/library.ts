@@ -65,6 +65,7 @@ import {
 import { orderProviderModels } from '@shared/yuyu/model-order'
 import { hasSameDetails, modelsHere } from '@shared/yuyu/provider-choices'
 import { HostError } from '../errors'
+import { markingFetch, type RequestMarker } from '../letter/marker' // yuyu: ours
 import type { Fetch } from '../proxy-fetch'
 import { detectProviderBalance, readProviderBalance } from './balance'
 import { clientProvider, clientTestResult, resolveProviderUrl } from './client-view'
@@ -165,6 +166,8 @@ export interface ProviderLibraryDeps {
   saveSecretKey(providerId: string, apiKey: string | null, removeProvider?: true): Promise<void>
   saveHeldQueries?(providerId: string, queries: HeldProviderQueries): Promise<void>
   fetch?: Fetch
+  /** yuyu: Adds the header that tells YUYU.API a request comes from Yuyu Code. */
+  markRequests?: RequestMarker
   userAgent?: string
   manifestUrl?: string
   manifestKeys?: readonly string[]
@@ -1993,7 +1996,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       modelId: input.modelId,
       ...(!overridesConnection && reusable ? { preferredModels: reusable.models } : {}),
       probeMode: input.probeMode,
-      fetch: this.fetchFn,
+      fetch: markingFetch(this.fetchFn, this.deps.markRequests), // yuyu: ours
     })
 
     // Optionally read balance on a passing non-local connection test so Add dialog / Detail view show it immediately.

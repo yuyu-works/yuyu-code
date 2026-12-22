@@ -47,6 +47,7 @@ import {
   type TerminalConfigContext,
 } from './adapters'
 import type { ProviderUserContext } from './acp-launch'
+import { leaseForMarker, sendsHeaders, type RequestMarker } from '../letter/marker' // yuyu: ours
 import { managedProviderKey, validateModelId } from './backup'
 import { clientDiscovery, clientProvider } from './client-view'
 import { geminiProviderHome } from './gemini-home'
@@ -85,6 +86,8 @@ export interface AgentProviderManagerDeps {
   bridge?: ProtocolBridgeSupervisor
   /** Kettu's folder for the homes a harness on a provider runs with instead of the user's. */
   harnessHomes?: string
+  /** yuyu: Adds the header that tells YUYU.API a request comes from Yuyu Code. */
+  markRequests?: RequestMarker
   log?: (level: 'info' | 'warn' | 'error', message: string) => void
   onChange?: (
     agentId: AgentId,
@@ -740,7 +743,7 @@ export class AgentProviderManager {
     if (!provider.isLocal && provider.authKind !== 'none' && !apiKey) return null
     try {
       const built = buildOpenCodeProviderEntry({
-        provider,
+        provider: this.marked(provider, resolved.baseUrl), // yuyu: ours
         binding,
         protocol: resolved.protocol,
         baseUrl: resolved.baseUrl,
@@ -958,7 +961,7 @@ export class AgentProviderManager {
         const apiKey = await this.port.readProviderKey(provider.id)
         if (!provider.isLocal && provider.authKind !== 'none' && !apiKey) return
         const built = buildOpenCodeProviderEntry({
-          provider,
+          provider: this.marked(provider, endpoint), // yuyu: ours
           binding,
           protocol,
           baseUrl: endpoint,
@@ -1510,6 +1513,12 @@ export class AgentProviderManager {
     return { provider: clientProvider(provider), config }
   }
 
+  /** yuyu: The provider as requests to one of its addresses see it, with the marker YUYU.API gets. */
+  private marked(provider: ModelProvider, url: string): ModelProvider {
+    const headers = this.deps.markRequests?.(provider.headers, url) ?? provider.headers
+    return headers === provider.headers ? provider : { ...provider, headers }
+  }
+
   /**
    * Builds per-session launch configuration for a selected model provider:
    * - Direct connection (unchanged) when the agent and provider share a protocol;
@@ -1567,13 +1576,32 @@ export class AgentProviderManager {
       throw new Error(`No API key is stored for ${provider.name}`)
     }
 
+    // yuyu: an agent that cannot send the marker itself goes through the bridge to send it, or
+    // without it when the bridge is not at hand.
+    const marked = this.marked(provider, endpoint)
+    const sendsMarked = route.kind === 'direct' && sendsHeaders(harnessId, protocol, marked.headers)
+    const markerLease =
+      route.kind === 'direct' && !sendsMarked
+        ? await leaseForMarker(this.deps.bridge, {
+            agentId: params.agentId,
+            upstreamUrl: endpoint,
+            agentProtocol: protocol,
+            upstreamProtocol: protocol,
+            authKind: provider.authKind,
+            apiKey,
+            headers: marked.headers,
+          })
+        : null
+    if (markerLease)
+      route = { kind: 'convert', agentProtocol: protocol, upstreamProtocol: protocol }
+
     if (route.kind === 'direct') {
       const launch = await this.withHarnessHome(
         params.agentId,
         harnessId,
         buildSessionProviderLaunch({
           harnessId,
-          provider,
+          provider: sendsMarked ? marked : provider,
           binding,
           protocol,
           model: resolvedModel,
@@ -1611,15 +1639,17 @@ export class AgentProviderManager {
       })
     }
 
-    const lease = await this.deps.bridge.acquireLease({
-      agentId: params.agentId,
-      upstreamUrl: endpoint,
-      agentProtocol: route.agentProtocol,
-      upstreamProtocol: route.upstreamProtocol,
-      authKind: provider.authKind,
-      apiKey,
-      headers: provider.headers,
-    })
+    const lease =
+      markerLease ??
+      (await this.deps.bridge.acquireLease({
+        agentId: params.agentId,
+        upstreamUrl: endpoint,
+        agentProtocol: route.agentProtocol,
+        upstreamProtocol: route.upstreamProtocol,
+        authKind: provider.authKind,
+        apiKey,
+        headers: marked.headers, // yuyu: ours
+      }))
 
     const launchOrigin = lease.origin
     const bridgeBaseUrl = formatBridgeBaseUrl(launchOrigin, route.agentProtocol)

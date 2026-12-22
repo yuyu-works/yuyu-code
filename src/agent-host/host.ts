@@ -492,6 +492,7 @@ import { byHarness } from './model-requests/reader'
 import { AcpMessages, acpModelRequests } from './model-requests/acp-messages'
 import { IdleRelease } from './idle-release'
 import { LoadMonitor } from './load/monitor'
+import { requestMarker, yuyuApiOrigins } from './letter/marker' // yuyu: ours
 import { ShortageMonitor } from './shortage/monitor' // yuyu: ours
 import { ShortageProcesses } from './shortage/processes' // yuyu: ours
 import { SystemReader } from './load/system'
@@ -743,6 +744,8 @@ const FOLDER_HELD_HARNESSES: ReadonlySet<HarnessId> = new Set([
 export interface HostOptions {
   userDataPath: string
   appVersion: string
+  /** yuyu: In development, one more address to treat as YUYU.API's own, as a local one's. */
+  yuyuApiAddress?: string
   platform: Platform
   nodeRuntime: NodeRuntime
   fakeAgentPath: string | null
@@ -1595,6 +1598,9 @@ export class AgentHost {
 
   private constructor(private readonly options: HostOptions) {
     const { platform } = options
+    // yuyu: tells YUYU.API, and nobody else, which requests come from Yuyu Code
+    const yuyuOrigins = yuyuApiOrigins(options.yuyuApiAddress)
+    const markRequests = requestMarker(yuyuOrigins, options.appVersion)
     this.pluginJobs = new PluginJobs({
       dir: path.join(options.userDataPath, 'plugin-jobs'),
       hostLabel: () => this.localHostName(),
@@ -1933,6 +1939,7 @@ export class AgentHost {
     this.teamIsolation = new TeamIsolationExecutor({
       platform: options.platform,
       isolationRoot: path.join(options.userDataPath, 'team-isolation'),
+      markRequests, // yuyu: ours
       hostHomeDir,
       forbiddenHostPaths: [options.userDataPath, path.join(hostHomeDir, YUYU_HOME_FOLDER)],
       resolvePiBinary: async () => {
@@ -2327,6 +2334,7 @@ export class AgentHost {
       saveHeldQueries: (providerId, heldQueries) =>
         this.askProviderKey(providerId, { heldQueries }),
       fetch: net,
+      markRequests, // yuyu: ours
       userAgent: options.userAgent,
       canUseDownloadService: () => this.settings.downloadService,
       log: (level, message) => writeLog(level, 'providers', message),
@@ -3552,6 +3560,7 @@ export class AgentHost {
         this.providerLibrary.onChange(listener),
       ),
       harnessHomes: path.join(options.userDataPath, 'harness-homes'),
+      markRequests, // yuyu: ours
       backups: new SealedConfigBackups({
         folder: path.join(options.userDataPath, 'provider-terminal-backups'),
         ledger: providerTerminalBackupsFile(options.userDataPath, log),
