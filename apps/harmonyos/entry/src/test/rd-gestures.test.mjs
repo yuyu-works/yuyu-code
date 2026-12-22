@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { RemoteDesktopGestures } from '../main/ets/state/RemoteDesktopGestures.ts';
+import { RemoteDesktopGestures, showsDesktopPointer } from '../main/ets/state/RemoteDesktopGestures.ts';
 
 const point = (x, y) => ({ x, y });
 const center = point(200, 200);
@@ -40,6 +40,13 @@ test('direct input maps the fitted video, ignores the bars and separates taps an
   wait(500);
   assert.equal(events.at(-1).button, 'right');
   assert.equal(events.filter(e => e.kind === 'mouseButton').length, 3);
+});
+
+test('direct touch hides the pointer in control, while the trackpad and a viewer keep it', () => {
+  assert.equal(showsDesktopPointer(false, true, false), false);
+  assert.equal(showsDesktopPointer(true, true, false), true);
+  assert.equal(showsDesktopPointer(false, false, false), true);
+  assert.equal(showsDesktopPointer(false, false, true), false);
 });
 
 test('direct drag presses at its origin and releases before a pinch, ignoring the last finger', t => {
