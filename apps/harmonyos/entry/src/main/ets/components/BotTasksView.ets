@@ -1470,6 +1470,20 @@ export struct BotTasksView {
     }
   }
 
+  /**
+   * Who has the job and since when; only when, for a Bot that is no longer there. One that waits for the user
+   * because a restart interrupted it says so first.
+   */
+  private handoffLine(ho: BotHandoffView, waits: boolean): string {
+    const time = relativeTimeText(ho.endedAt ?? ho.createdAt, this.lang);
+    const bot = this.store.botById(this.hostId, ho.toBotId);
+    const line = bot === undefined
+      ? time
+      : botV2Strings(this.lang).handedTo.replace('{name}', bot.name).replace('{time}', time);
+    return waits && isBotHandoffCutOff(this.hostId, ho, this.store.botRequests)
+      ? `${personalAgentCopy(this.lang).statusInterrupted} · ${line}` : line;
+  }
+
   /** Opens the chat of this Bot that asks for the job, or else the Bot doing it. */
   private openHandoff(ho: BotHandoffView): void {
     const chat = botHandoffAskedIn(this.bot, ho, this.store.botRequests);
@@ -1702,11 +1716,11 @@ export struct BotTasksView {
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.ink)
           .maxLines(1);
-        Text(group === 'needsYou' && isBotHandoffCutOff(this.hostId, ho, this.store.botRequests)
-          ? `${personalAgentCopy(this.lang).statusInterrupted} · ${relativeTimeText(ho.createdAt, this.lang)}`
-          : relativeTimeText(ho.endedAt ?? ho.createdAt, this.lang))
+        Text(this.handoffLine(ho, group === 'needsYou'))
           .fontSize(scaledFont(12, this.store.textSizeIndex))
-          .fontColor(this.palette.ink3);
+          .fontColor(this.palette.ink3)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
       }
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start);
