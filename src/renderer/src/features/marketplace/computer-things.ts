@@ -1,3 +1,4 @@
+import { isOwnHandle } from '@shared/yuyu/brand'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 // What every computer has installed, read from each computer's own stores, in the one shape the
 // side-by-side Installed table, the item page's list of computers and "Set up like" all share.
@@ -71,13 +72,11 @@ export interface ThingRead {
   page: ThingPage
 }
 
-const OFFICIAL_HANDLES = new Set(['kettu', 'kettu-labs'])
-
-/** The publisher an `@handle/slug` origin names, with Kettu's own as "Kettu". */
+/** The publisher an `@handle/slug` origin names, with our own by the app's name. */
 function handleLabel(origin: string | null | undefined): string | null {
   const handle = /^@([^/]+)/.exec(origin ?? '')?.[1]
   if (!handle) return null
-  return OFFICIAL_HANDLES.has(handle) ? PRODUCT_NAME : `@${handle}`
+  return isOwnHandle(handle) ? PRODUCT_NAME : `@${handle}`
 }
 
 function serverMeta(server: MarketServer, publisher: string | null): string {

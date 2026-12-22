@@ -37,6 +37,7 @@ import {
   type ThemeMode,
 } from '@shared/themes'
 import { resolvePreviewStageColors } from '@shared/theme-style'
+import { isOwnHandle } from '@shared/yuyu/brand'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { BrandIcon } from '@renderer/components/brand'
@@ -642,8 +643,7 @@ export function ThemeListingPage({
             name={publisherName}
             verified={listing.official}
             avatar={
-              listing.official &&
-              (listing.handle === 'kettu-labs' || listing.handle === 'kettu') ? (
+              listing.official && isOwnHandle(listing.handle) ? (
                 <BrandIcon icon="kettu" size={32} />
               ) : undefined
             }
