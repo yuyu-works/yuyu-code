@@ -1866,10 +1866,13 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
   ): Promise<boolean> {
     if (await isAncestor(cwd, tip, baseOid)) return true
     for (const target of targets) {
+      if (await isAncestor(cwd, tip, target)) return true
+    }
+    // Seconds each in a large repository, so only when no target has the tip's own commits.
+    for (const target of targets) {
       if (
-        (await isAncestor(cwd, tip, target)) ||
-        (await mergesToNothing(cwd, target, tip)) ||
-        (await cherryPickedInto(cwd, target, tip))
+        (await remembered('merge-tree', mergesToNothing, cwd, target, tip)) ||
+        (await remembered('cherry', cherryPickedInto, cwd, target, tip))
       ) {
         return true
       }
@@ -1961,7 +1964,6 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     if (!ok(count)) throw gitError('git rev-list', count)
     const unpushed = Number(count.stdout.trim()) || 0
 
-<<<<<<< HEAD
     const branchMerged = head !== null && (await isMerged(repoPath, head, baseOid, targets))
     let checkoutUnmerged = false
     if (own?.detached && (await stoppedMidway(worktreePath))) {
@@ -1980,27 +1982,6 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       unpushed,
       merged: branchMerged && !checkoutUnmerged,
       checkoutUnmerged,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    let merged = await isAncestor(repoPath, head, baseOid)
-    for (const target of targets) {
-      if (merged) break
-      merged =
-        (await isAncestor(repoPath, head, target)) ||
-        (await mergesToNothing(repoPath, target, head)) ||
-        (await cherryPickedInto(repoPath, target, head))
-=======
-    let merged = await isAncestor(repoPath, head, baseOid)
-    for (const target of targets) {
-      if (merged) break
-      merged = await isAncestor(repoPath, head, target)
-    }
-    // Seconds each in a large repository, so only when no target has the branch's own commits.
-    for (const target of targets) {
-      if (merged) break
-      merged =
-        (await remembered('merge-tree', mergesToNothing, repoPath, target, head)) ||
-        (await remembered('cherry', cherryPickedInto, repoPath, target, head))
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     }
   }
 

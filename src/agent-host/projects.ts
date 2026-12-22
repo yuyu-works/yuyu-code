@@ -37,14 +37,8 @@ import {
 import { validateProjectScripts, type ProjectScript } from '@shared/project-scripts'
 import { DEFAULT_WORKTREE_SETTINGS, type ProjectWorktreeSettings } from '@shared/git'
 import type { Platform } from '@shared/platform'
-<<<<<<< HEAD
-import { HostError, invalidParams, notFound } from './errors'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { invalidParams, notFound } from './errors'
-=======
 import type { LinkFolderAdd } from '@shared/files'
-import { invalidParams, notFound } from './errors'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+import { HostError, invalidParams, notFound } from './errors'
 import type { Exec } from './git/exec'
 import { t } from './i18n'
 import { canonicalizePath, folderName, isAbsolutePath, isInside, pathKey, samePath } from './paths'

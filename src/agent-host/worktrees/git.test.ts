@@ -243,7 +243,6 @@ describe('createWorktreeGit', () => {
     expect((await worktrees.inspect(project, record)).merged).toBe(true)
   })
 
-<<<<<<< HEAD
   describe('work off the branch the worktree was made with (#847)', () => {
     it('counts a new branch as unmerged until it is in the base', async () => {
       const record = await create('switched away')
@@ -346,8 +345,9 @@ describe('createWorktreeGit', () => {
         unpushed: 0,
         merged: true,
       })
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
+    })
+  })
+
   describe('remembering merge checks', () => {
     let calls: string[][]
     let fail: string | null
@@ -443,7 +443,6 @@ describe('createWorktreeGit', () => {
       } finally {
         git(project, 'update-ref', 'refs/remotes/origin/main', before)
       }
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     })
   })
 

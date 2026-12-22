@@ -372,18 +372,14 @@ export async function runProgram(options: ProgramOptions): Promise<ProgramRun> {
     new Promise<ProgramAttemptResult>((resolve) => {
       let child: ChildProcessWithoutNullStreams
       try {
-<<<<<<< HEAD
         // yuyu: Volta's marker belongs to the launching tool. Passing it on can loop a shim.
         const env = { ...options.env }
         deleteEnv(env, '_VOLTA_TOOL_RECURSION', platform)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
         const { file, args, windowsVerbatimArguments } = spawnArguments({
           command: options.program,
           args: [...options.args],
           shell: needsShell(options.program, platform),
         })
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         child = spawnFn(file, args, {
           cwd: options.cwd,
           env: env as NodeJS.ProcessEnv,

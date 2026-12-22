@@ -19,7 +19,7 @@ import {
 import { isAgyPlaceholderModel, resolveAgyModelName } from '../acp/agy-proto'
 import { transaction } from '../sqlite'
 import {
-<<<<<<< HEAD
+  canonicalModel,
   normalizeModel,
   priceFor,
   PRICES,
@@ -29,19 +29,6 @@ import {
   type UsageRow,
 } from './model'
 import { buildTurnUsage, parseTurnEntryId, type TurnCostRow } from './record'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { normalizeModel, priceFor, PRICES, type FileCursor, type UsageRow } from './model'
-import { buildTurnUsage, parseTurnEntryId } from './record'
-=======
-  canonicalModel,
-  normalizeModel,
-  priceFor,
-  PRICES,
-  type FileCursor,
-  type UsageRow,
-} from './model'
-import { buildTurnUsage, parseTurnEntryId } from './record'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { keepsNewer } from './rows'
 
 export const SCHEMA_VERSION = 9
@@ -1041,7 +1028,6 @@ export class UsageDb {
     }
   }
 
-<<<<<<< HEAD
   /** Puts `next` in a stored row's place, and moves what it adds to its bucket. */
   private replace(sql: Statements, previous: UsageRow, next: UsageRow): void {
     const { cost, currency, saved } = billed(next)
@@ -1110,14 +1096,13 @@ export class UsageDb {
       changed++
     }
     return changed
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
+  }
+
   /** Every name `model`'s rows may be stored under; `knownModels` holds all stored names. */
   private storedNames(model: string): string[] {
     const canonical = canonicalModel(model)
     const names = [...this.knownModels].filter((name) => canonicalModel(name) === canonical)
     return [...new Set([model, canonical, ...names])]
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   }
 
   private ensureModelPrice(sql: Statements, model: string): void {
@@ -1307,31 +1292,13 @@ export class UsageDb {
             else days.set(key, { day, agentId, ...parts(row) })
           }
         }
-<<<<<<< HEAD
         const models = new Map<string, ModelUsage>()
-        for (const row of queryModels(quarterOf(from), quarterOf(to)).filter(counts)) {
-          const agentId = String(row.agent_id) as AgentId
-          const model = String(row.model)
-          const key = `${agentId}\n${model}`
-          const sum = models.get(key)
-          if (sum) addTokenParts(sum, parts(row))
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-        const models = queryModels(quarterOf(from), quarterOf(to))
-          .filter(counts)
-          .map((row) => ({
-            agentId: String(row.agent_id) as AgentId,
-            model: String(row.model),
-            ...parts(row),
-          }))
-=======
-        const models = new Map<string, DbSummary['models'][number]>()
         for (const row of queryModels(quarterOf(from), quarterOf(to)).filter(counts)) {
           const agentId = String(row.agent_id) as AgentId
           const model = canonicalModel(String(row.model))
           const key = `${agentId}\n${model}`
           const sum = models.get(key)
-          if (sum) addParts(sum, parts(row))
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+          if (sum) addTokenParts(sum, parts(row))
           else models.set(key, { agentId, model, ...parts(row) })
         }
         const projects = new Map<string, Omit<DbSummary['projects'][number], 'scratch'>>()
@@ -1535,11 +1502,6 @@ export class UsageDb {
     }, undefined)
   }
 
-<<<<<<< HEAD
-  /** Deletes Kettu's own record and the prices it kept; the imported logs stay. */
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  /** Deletes Kettu's own record; the imported logs stay. */
-=======
   /** The files a harness has read, its added instances' included. */
   cursorsOf(harness: string): { id: string; agentId: AgentId }[] {
     return this.guard(
@@ -1584,8 +1546,7 @@ export class UsageDb {
     }, 0)
   }
 
-  /** Deletes Kettu's own record; the imported logs stay. */
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  /** Deletes Kettu's own record and the prices it kept; the imported logs stay. */
   clearRecord(): void {
     this.guard((sql, db) => {
       let deleted = 0

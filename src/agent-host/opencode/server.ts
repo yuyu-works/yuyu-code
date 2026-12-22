@@ -250,14 +250,8 @@ export const startServer: StartServer = async (context, signal) => {
     command: spec.command,
     args: [...prefix, 'serve', '--stdio', '--hostname', '127.0.0.1', '--port', '0'],
     env: { ...env, ...spec.env, OPENCODE_PASSWORD: password },
-<<<<<<< HEAD
-    ...(signal ? { signal } : {}),
-    serves: 'all',
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    ...(signal ? { signal } : {}),
-=======
     signal: signal ? AbortSignal.any([signal, abandoned.signal]) : abandoned.signal,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+    serves: 'all',
   })
   const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()))
   const stop = (): void => {

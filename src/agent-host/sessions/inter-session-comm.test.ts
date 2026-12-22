@@ -708,7 +708,6 @@ describe('independent inter-session communication channel', () => {
     fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
   })
 
-<<<<<<< HEAD
   it('tells a report still waiting for a later turn from one its agent has, as a turn ends', async () => {
     const atNotice: string[][] = []
     const waiting = (sessionId: string): string[] =>
@@ -747,8 +746,8 @@ describe('independent inter-session communication channel', () => {
     fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
     await vi.waitFor(() => expect(atNotice).toHaveLength(2))
     expect(atNotice).toEqual([['Quote report', 'Weekly report'], []])
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
+  })
+
   describe('an OMP caller idle on background work (#8510)', () => {
     async function waitingCaller(agentId: 'omp' | 'codex' = 'omp') {
       const host = setup(true)
@@ -824,7 +823,6 @@ describe('independent inter-session communication channel', () => {
       expect(fake.cancels).toEqual([])
       fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
     })
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   })
 
   it('never marks human user prompts or user steers as interSession', async () => {

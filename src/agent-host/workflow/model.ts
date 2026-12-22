@@ -122,17 +122,11 @@ export interface RoundRecord extends ReviewReason {
   /** True while this round is gracefully paused because the task's global circuit breaker tripped. */
   pausedByCircuitBreaker?: boolean
   /** Lanes still to merge into its folder at a join, the files in conflict, or why it failed. */
-<<<<<<< HEAD
   merge: (ErrorTemplate & { lanes: string[]; conflicts: string[]; error: string | null }) | null
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  merge: { lanes: string[]; conflicts: string[]; error: string | null } | null
-=======
-  merge: { lanes: string[]; conflicts: string[]; error: string | null } | null
   /** What the files it changed are found against; only on a step with `allowed_paths`, in Git. */
   pathBase?: PathBase[]
   /** The paired computer recorded the files again for this round, which reuses its session. */
   pathsRecorded?: boolean
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   /** It was reminded once to report or pick after a turn ended without it. */
   reminded: boolean
   /** A turn started in its session since it began or was reminded. */

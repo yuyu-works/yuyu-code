@@ -779,8 +779,8 @@ describe('ExtensionTools: install_extension security matrix', () => {
     expect(h.getPlugins()).toHaveLength(0)
   })
 
-  it.each(['full', 'auto'] as const)(
-    'approves the workflows a plugin brings in %s and not in Ask',
+  it.each(['full', 'ask'] as const)(
+    'leaves approving the workflows a plugin brings to the user in %s',
     async (tier) => {
       const withWorkflow = (given: AccessTier) =>
         createHarness({
@@ -813,17 +813,7 @@ describe('ExtensionTools: install_extension security matrix', () => {
           }),
         })
 
-      const full = withWorkflow(tier)
-      const approved = await full.tools.call(CALLER, INSTALL_EXTENSION, {
-        kind: 'plugin',
-        id: PLUGIN_ID,
-      })
-      expect(full.workflowCalls).toEqual([
-        { call: { sessionId: CALLER.sessionId, direct: true }, workflowIds: ['release'] },
-      ])
-      expect(JSON.stringify(approved.content)).toContain('Approved its workflows')
-
-      const gated = withWorkflow('ask')
+      const gated = withWorkflow(tier)
       const waiting = await gated.tools.call(CALLER, INSTALL_EXTENSION, {
         kind: 'plugin',
         id: PLUGIN_ID,
@@ -1649,11 +1639,10 @@ describe('ExtensionTools: switch_extension & Undo staleness', () => {
     }
   })
 
-<<<<<<< HEAD
   it.each([false, true])(
     'checks Bot work before a Full access install (bot work: %s)',
     async (isBotWork) => {
-      const h = createHarness({ directAccess: false, fullAccess: true, isBotWork })
+      const h = createHarness({ directAccess: false, tier: 'full', isBotWork })
       const res = await h.tools.call(CALLER, INSTALL_EXTENSION, {
         kind: 'skill',
         source: 'https://github.com/acme/skills/tree/main/my-skill',
@@ -1662,32 +1651,6 @@ describe('ExtensionTools: switch_extension & Undo staleness', () => {
       expect(h.asked).toHaveLength(0)
       expect(h.recorded).toHaveLength(isBotWork ? 0 : 1)
       expect(h.getSkills().some((s) => s.id === 'github:acme/skills/my-skill')).toBe(!isBotWork)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  it('installs external GitHub skills directly without confirmation card in Full access', async () => {
-    const h = createHarness({ directAccess: false, fullAccess: true, isBotWork: true })
-    const res = await h.tools.call(CALLER, INSTALL_EXTENSION, {
-      kind: 'skill',
-      source: 'https://github.com/acme/skills/tree/main/my-skill',
-    })
-    expect(res.isError).toBeUndefined()
-    expect(h.asked).toHaveLength(0)
-    expect(h.recorded).toHaveLength(1)
-    expect(h.getSkills().some((s) => s.id === 'github:acme/skills/my-skill')).toBe(true)
-  })
-=======
-  it.each(['full', 'auto'] as const)(
-    'installs external GitHub skills directly without confirmation card in %s',
-    async (tier) => {
-      const h = createHarness({ directAccess: false, tier, isBotWork: true })
-      const res = await h.tools.call(CALLER, INSTALL_EXTENSION, {
-        kind: 'skill',
-        source: 'https://github.com/acme/skills/tree/main/my-skill',
-      })
-      expect(res.isError).toBeUndefined()
-      expect(h.asked).toHaveLength(0)
-      expect(h.recorded).toHaveLength(1)
-      expect(h.getSkills().some((s) => s.id === 'github:acme/skills/my-skill')).toBe(true)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     },
   )
 })

@@ -6,12 +6,8 @@ import { CODEX, parseCodexReleaseVersion } from './agents/codex'
 import { COPILOT } from './agents/copilot'
 import { GEMINI } from './agents/gemini'
 import { GROK } from './agents/grok'
-<<<<<<< HEAD
-import { MINIMAX } from './agents/minimax'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
 import { KILO } from './agents/kilo'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+import { MINIMAX } from './agents/minimax'
 import { OPENCODE } from './agents/opencode'
 import { PI } from './agents/pi'
 import {

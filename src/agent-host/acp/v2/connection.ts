@@ -913,6 +913,7 @@ export class AcpV2Connection implements AgentConnection {
           toolEntryId: mapped.entryId,
           output: mapped.output,
           options: mapped.options,
+          ...(mcpTool !== undefined ? { mcpTool } : {}),
           ...(mapped.reason ? { reason: mapped.reason } : {}),
         }
         let pluginChecked = false
@@ -951,7 +952,6 @@ export class AcpV2Connection implements AgentConnection {
         const askRequest = pluginChecked ? { ...request, pluginChecked: true as const } : request
         let answer: PermissionAnswer
         try {
-<<<<<<< HEAD
           answer = traeEdit
             ? await requestTraeEdit(
                 target,
@@ -960,30 +960,6 @@ export class AcpV2Connection implements AgentConnection {
                 () => this.targets.get(ctx.params.sessionId) === target,
               )
             : await target.requestPermission(askRequest, ctx.signal)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-          answer = await target.requestPermission(
-            {
-              toolCallId: mapped.toolCallId,
-              toolEntryId: mapped.entryId,
-              output: mapped.output,
-              options: mapped.options,
-              ...(mapped.reason ? { reason: mapped.reason } : {}),
-            },
-            ctx.signal,
-          )
-=======
-          answer = await target.requestPermission(
-            {
-              toolCallId: mapped.toolCallId,
-              toolEntryId: mapped.entryId,
-              output: mapped.output,
-              options: mapped.options,
-              ...(mcpTool !== undefined ? { mcpTool } : {}),
-              ...(mapped.reason ? { reason: mapped.reason } : {}),
-            },
-            ctx.signal,
-          )
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         } catch {
           return { outcome: { outcome: 'cancelled' as const } }
         }

@@ -4,6 +4,7 @@
 import { randomBytes } from 'node:crypto'
 import { isAgentId } from '@shared/agents'
 import { MEMORY_ID, type MemoryEntry } from '@shared/memory'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import { frontmatter } from '../marketplace/frontmatter'
 
 /** Generated per-layer index filename stored beside entry files. */
@@ -27,13 +28,15 @@ export function isMemoryIndexFile(name: string): boolean {
   return name.toLowerCase() === MEMORY_INDEX_FILE.toLowerCase()
 }
 
+const INDEX_NOTE = 'writes this list from the entry files beside it; change those, not this file.'
+
 /** The line every generated index has held under its heading since the first one. */
-export const MEMORY_INDEX_NOTE =
-  'Kettu writes this list from the entry files beside it; change those, not this file.'
+export const MEMORY_INDEX_NOTE = `${PRODUCT_NAME} ${INDEX_NOTE}` // yuyu: ours
 
 /** Whether a file is an index Kettu generated, and not a `MEMORY.md` someone wrote. */
 export function isGeneratedMemoryIndex(name: string, text: string): boolean {
-  return isMemoryIndexFile(name) && text.includes(MEMORY_INDEX_NOTE)
+  // yuyu: memory brought over from Kettu has its name in the line.
+  return isMemoryIndexFile(name) && text.includes(INDEX_NOTE)
 }
 
 /** Whether `id` is a valid, non-reserved builtin Markdown memory entry ID. */

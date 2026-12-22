@@ -268,13 +268,7 @@ export class BuiltinMarkdownDriver implements MemoryBackendDriver {
     const lines = [
       `# ${layer.heading}`,
       '',
-<<<<<<< HEAD
-      `${PRODUCT_NAME} writes this list from the entry files beside it; change those, not this file.`, // yuyu: ours
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      'Kettu writes this list from the entry files beside it; change those, not this file.',
-=======
       MEMORY_INDEX_NOTE,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       '',
       ...[...entries].sort(newestFirst).map((entry) => {
         const text = entry.description === '' ? entry.title : `${entry.title}: ${entry.description}`

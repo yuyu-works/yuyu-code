@@ -73,14 +73,8 @@ import { pathKey } from './paths'
 import { preparedFile, PreparedRecords, type PreparedFile } from './prepared'
 import { ProjectHooksAnswers } from './project-hooks'
 import { ProjectMcpAnswers } from './project-mcp'
-<<<<<<< HEAD
-import { folderServers, folderSettings } from './project-settings'
-import { providerFailureNotice } from './providers/turn-failure'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { folderServers, folderSettings } from './project-settings'
-=======
 import { folderServers, folderSettings, type FolderSettings } from './project-settings'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+import { providerFailureNotice } from './providers/turn-failure'
 import { Projects } from './projects'
 import { isScratchSubdirPath, ScratchFolders } from './scratch'
 import { HostError } from './errors'

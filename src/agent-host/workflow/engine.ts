@@ -5272,13 +5272,7 @@ export class TaskEngine implements TaskSessionHooks {
           (remoteInteractive || !parsed.ok) &&
           (summary.status === 'failed' || summary.lastTurn?.reason === 'failed')
         ) {
-<<<<<<< HEAD
-          // Surface failures of remote interactive steps as stuck.
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-          // 远端交互式步骤异常报错时不吞错，直接收敛为 stuck。
-=======
           // As for a local step, a failed turn is no missing report: it waits with its error.
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
           const detail = summary.lastTurn?.error ?? 'Remote step failed'
           this.stick(round, 'no_report', detail)
           this.save(task)

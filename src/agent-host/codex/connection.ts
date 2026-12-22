@@ -4305,29 +4305,16 @@ export class CodexConnection implements AgentConnection {
   private countTokens(threadId: string, params: Record<string, unknown>): void {
     const record = this.threads.get(threadId)
     const usage = params.tokenUsage as ThreadTokenUsage | undefined
-<<<<<<< HEAD
-    // yuyu: Codex reports its last request once more when the reply to the next one is cut.
-    const repeated =
-      usage?.total !== undefined &&
-      JSON.stringify(usage.total) === JSON.stringify(record?.usage?.total)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
     const counted = record?.usage?.total
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     if (record && usage?.total) record.usage = usage
-    if (repeated) return
     const running = record?.running
     const last = usage?.last
     if (!running || !last || (params.turnId && params.turnId !== running.id)) return
     // Codex reports a compaction with a total but no input or output, and leaves it out of its own.
     if (last.inputTokens === 0 && last.outputTokens === 0) return
-<<<<<<< HEAD
-    record.retries = 0 // yuyu: the next request has its own tries
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
     // Codex may report a request again; the thread's total only moves with a new one.
     if (counted && usage.total && sameUsage(counted, usage.total)) return
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+    record.retries = 0 // yuyu: the next request has its own tries
     running.usage = addUsage(running.usage, last)
   }
 
@@ -5178,29 +5165,11 @@ export class CodexConnection implements AgentConnection {
     const input = userInputs(prompt, options)
     const undoTrack = this.trackSentUserInputs(record, input)
     try {
-<<<<<<< HEAD
-      await this.rpc.request('turn/steer', {
-        threadId: sessionId,
-        input,
-        expectedTurnId: turnId,
-      })
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      await this.rpc.request('turn/steer', {
-        threadId: sessionId,
-        input: userInputs(prompt, options),
-        expectedTurnId: turnId,
-      })
-=======
       await this.rpcRequest(
         'turn/steer',
-        {
-          threadId: sessionId,
-          input: userInputs(prompt, options),
-          expectedTurnId: turnId,
-        },
+        { threadId: sessionId, input, expectedTurnId: turnId },
         { watchStall: true },
       )
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       this.flushCodexSuggestionBoundary(sessionId, this.targets.get(sessionId), false)
       return 'injected'
     } catch (error) {

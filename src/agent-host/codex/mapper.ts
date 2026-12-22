@@ -349,15 +349,9 @@ function collabAgentContent(item: Item<'collabAgentToolCall'>, done: boolean): T
 export const IMAGE_GENERATION_MAX_BYTES = CARRIED_MEDIA_BYTES
 
 const DATA_IMAGE_HEADER = /^data:image\/[a-z0-9][a-z0-9.+-]*(?:;[^;,]*)*;base64$/i
-<<<<<<< HEAD
-const INVALID_BASE64_CHAR = /[^A-Za-z0-9+/]/
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-const BASE64_BODY = /^[A-Za-z0-9+/]+={0,2}$/
-=======
 // A search for one stray character, not an anchored `^[...]+={0,2}$` match: on a payload of tens of
 // megabytes that pattern can overflow V8's regexp backtracking stack and throw a RangeError.
 const NON_BASE64 = /[^A-Za-z0-9+/]/
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 
 export type ParsedGeneratedImage =
   | { ok: true; mimeType: Exclude<MediaImageType, 'image/svg+xml'>; data: string }
@@ -397,18 +391,9 @@ export function parseImageGenerationResult(
   }
 
   const compact = /\s/.test(payload) ? payload.replace(/\s+/g, '') : payload
-<<<<<<< HEAD
-  const bodyLength = compact.length - (compact.endsWith('==') ? 2 : compact.endsWith('=') ? 1 : 0)
-  if (!bodyLength || INVALID_BASE64_CHAR.test(compact.slice(0, bodyLength))) {
-    return { ok: false, reason: 'invalid' }
-  }
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  if (compact.length === 0 || !BASE64_BODY.test(compact)) return { ok: false, reason: 'invalid' }
-=======
   const trailing = compact.endsWith('==') ? 2 : compact.endsWith('=') ? 1 : 0
   const body = compact.slice(0, compact.length - trailing)
   if (body.length === 0 || NON_BASE64.test(body)) return { ok: false, reason: 'invalid' }
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 
   const hasPadding = trailing > 0
   const remainder = compact.length % 4

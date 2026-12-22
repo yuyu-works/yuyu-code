@@ -837,18 +837,18 @@ describe('SshTools after the master switch goes off', () => {
     expect(h.tools.leases.listActive()).toEqual([])
   })
 
-  const AUTO = { mode: 'auto', tier: 'auto', unattended: false, agentName: 'agy' } as const
+  const FULL = { mode: 'full_access', tier: 'full', unattended: false, agentName: 'agy' } as const
   const ASK = { mode: 'ask', tier: 'ask', unattended: false, agentName: 'agy' } as const
 
   it.each([
-    ['ssh_request_access in Auto', AUTO, SSH_REQUEST_ACCESS],
+    ['ssh_request_access in Full access', FULL, SSH_REQUEST_ACCESS],
     ['ssh_request_access in Ask', ASK, SSH_REQUEST_ACCESS],
-    ['ssh_read_file in Auto', AUTO, SSH_READ_FILE],
-    ['ssh_exec in Auto', AUTO, SSH_EXEC],
-    ['ssh_exec needing a card in Auto', AUTO, SSH_EXEC, 'prod-web-01'],
-    ['ssh_list_ports in Auto', AUTO, SSH_LIST_PORTS],
-    ['ssh_forward_port in Auto', AUTO, SSH_FORWARD_PORT],
-    ['a Bot asking in Auto', AUTO, SSH_REQUEST_ACCESS, 'stage-web-01', true],
+    ['ssh_read_file in Full access', FULL, SSH_READ_FILE],
+    ['ssh_exec in Full access', FULL, SSH_EXEC],
+    ['ssh_exec needing a card in Full access', FULL, SSH_EXEC, 'prod-web-01'],
+    ['ssh_list_ports in Full access', FULL, SSH_LIST_PORTS],
+    ['ssh_forward_port in Full access', FULL, SSH_FORWARD_PORT],
+    ['a Bot asking in Full access', FULL, SSH_REQUEST_ACCESS, 'stage-web-01', true],
     ['a Bot asking in Ask', ASK, SSH_REQUEST_ACCESS, 'stage-web-01', true],
   ])(
     'stops %s when it goes off during the host trust check',
@@ -918,10 +918,15 @@ describe('SshTools after the master switch goes off', () => {
   )
 })
 
-describe('SshTools exec leases in Auto', () => {
-  const caller = { sessionId: 's-auto' } as never
+describe('SshTools exec leases in Full access', () => {
+  const caller = { sessionId: 's-full' } as never
   const deps: Partial<SshToolsDeps> = {
-    sessionMode: () => ({ mode: 'auto', tier: 'auto', unattended: false, agentName: 'agy' }),
+    sessionMode: () => ({
+      mode: 'full_access',
+      tier: 'full',
+      unattended: false,
+      agentName: 'agy',
+    }),
   }
 
   it.each([
@@ -966,7 +971,7 @@ describe('SshTools exec leases in Auto', () => {
     expect(result.isError).toBeUndefined()
     expect(h.execAsks).toEqual([])
     expect(h.execSpy).toHaveBeenCalledTimes(1)
-    expect(h.tools.leases.hasAccess('s-auto', [STANDARD_SERVER.id], 'exec')).toBe(true)
+    expect(h.tools.leases.hasAccess('s-full', [STANDARD_SERVER.id], 'exec')).toBe(true)
     h.tools.disconnectAll()
   })
 })
@@ -974,7 +979,7 @@ describe('SshTools exec leases in Auto', () => {
 describe('SshTools production servers below Full access (#8807)', () => {
   const caller = { sessionId: 's-prod' } as never
   type Info = ReturnType<SshToolsDeps['sessionMode']>
-  const AUTO: Info = { mode: 'auto', tier: 'auto', unattended: false, agentName: 'agy' }
+  const ASK: Info = { mode: 'auto', tier: 'ask', unattended: false, agentName: 'agy' }
   const FULL: Info = { mode: 'full_access', tier: 'full', unattended: false, agentName: 'agy' }
   const READS = [
     [SSH_READ_FILE, { path: '/var/log/syslog' }],
@@ -1003,23 +1008,19 @@ describe('SshTools production servers below Full access (#8807)', () => {
     return { ...h, state, reached, ask }
   }
 
-  it.each(READS)(
-    'opens no production server with %s before the user confirms',
-    async (tool, args) => {
-      const h = start(AUTO)
-      const result = await h.tools.call(tool, { server: 'prod-web-01', ...args }, caller)
+  it.each(READS)('opens no server with %s before the user confirms', async (tool, args) => {
+    const h = start(ASK)
+    for (const server of ['prod-web-01', 'stage-web-01']) {
+      const result = await h.tools.call(tool, { server, ...args }, caller)
       expect((result.content[0] as { text: string }).text).toContain('ssh_request_access')
-      expect(h.reached).not.toHaveBeenCalled()
-      expect(h.tools.leases.listActive()).toEqual([])
-
-      await h.tools.call(tool, { server: 'stage-web-01', ...args }, caller)
-      expect(h.reached).toHaveBeenCalledTimes(1)
-      h.tools.disconnectAll()
-    },
-  )
+    }
+    expect(h.reached).not.toHaveBeenCalled()
+    expect(h.tools.leases.listActive()).toEqual([])
+    h.tools.disconnectAll()
+  })
 
   it('asks for access once and then reads within the lease', async () => {
-    const h = start(AUTO)
+    const h = start(ASK)
     const asked = h.ask('prod-web-01')
     await vi.waitFor(() => expect(h.accessAsks).toHaveLength(1))
     h.answerAccess({ decision: 'allow', durationMinutes: 30 })
@@ -1028,8 +1029,6 @@ describe('SshTools production servers below Full access (#8807)', () => {
       await h.tools.call(tool, { server: 'prod-web-01', ...args }, caller)
     }
     expect(h.reached).toHaveBeenCalledTimes(READS.length)
-    expect(h.accessAsks).toHaveLength(1)
-    await h.ask('stage-web-01')
     expect(h.accessAsks).toHaveLength(1)
     h.tools.disconnectAll()
   })
@@ -1041,7 +1040,7 @@ describe('SshTools production servers below Full access (#8807)', () => {
     await read()
     expect(h.reached).toHaveBeenCalledTimes(1)
     expect(h.accessAsks).toEqual([])
-    h.state.info = { ...FULL, tier: 'auto', outside: true }
+    h.state.info = { ...FULL, tier: 'ask' }
     await read()
     expect(h.reached).toHaveBeenCalledTimes(1)
     h.state.info = FULL
@@ -1050,29 +1049,29 @@ describe('SshTools production servers below Full access (#8807)', () => {
     h.tools.disconnectAll()
   })
 
-  it('asks for a Bot without a grant, except in Full access or for other servers', async () => {
+  it('asks for a Bot without a grant, except in Full access', async () => {
     const grantBotAccess = vi.fn(() => Promise.resolve())
     const askBotAccess = vi.fn(() => ({
       entryId: 'bot-ask',
       answer: Promise.resolve({ decision: 'deny' } as const),
     }))
-    const h = start(AUTO, {
+    const h = start(ASK, {
       botGrants: () => ({ botName: 'Ops', canExec: true, servers: [] }),
       grantBotAccess,
       askBotAccess: askBotAccess as never,
     })
     await h.ask('prod-web-01')
-    expect(askBotAccess).toHaveBeenCalledTimes(1)
-    expect(grantBotAccess).not.toHaveBeenCalled()
     await h.ask('stage-web-01')
+    expect(askBotAccess).toHaveBeenCalledTimes(2)
+    expect(grantBotAccess).not.toHaveBeenCalled()
     h.state.info = FULL
     await h.ask('prod-web-01')
-    expect(askBotAccess).toHaveBeenCalledTimes(1)
-    expect(grantBotAccess).toHaveBeenCalledTimes(2)
+    expect(askBotAccess).toHaveBeenCalledTimes(2)
+    expect(grantBotAccess).toHaveBeenCalledTimes(1)
     h.tools.disconnectAll()
   })
 
-  it("shows a card for a Bot's risky commands only when someone else set off the turn", async () => {
+  it("shows a card for a Bot's production commands in Full access too", async () => {
     const h = start(FULL, {
       botGrants: () => ({
         botName: 'Ops',
@@ -1080,17 +1079,18 @@ describe('SshTools production servers below Full access (#8807)', () => {
         servers: [{ serverId: PROD_SERVER.id, level: 'exec' }],
       }),
     })
-    const run = () =>
-      h.tools.call(SSH_EXEC, { servers: ['prod-web-01'], command: 'uptime' }, caller)
-    await run()
-    expect(h.execAsks).toEqual([])
-    expect(h.reached).toHaveBeenCalledTimes(1)
-    h.state.info = { ...FULL, tier: 'auto', outside: true }
-    const waiting = run()
-    await vi.waitFor(() => expect(h.execAsks).toHaveLength(1))
-    h.answerExec({ decision: 'deny' })
-    await waiting
-    expect(h.reached).toHaveBeenCalledTimes(1)
+    for (const [index, tier] of (['full', 'ask'] as const).entries()) {
+      h.state.info = { ...FULL, tier }
+      const waiting = h.tools.call(
+        SSH_EXEC,
+        { servers: ['prod-web-01'], command: 'uptime' },
+        caller,
+      )
+      await vi.waitFor(() => expect(h.execAsks).toHaveLength(index + 1))
+      h.answerExec({ decision: 'deny' })
+      await waiting
+    }
+    expect(h.reached).not.toHaveBeenCalled()
     h.tools.disconnectAll()
   })
 })

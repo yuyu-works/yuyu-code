@@ -6,8 +6,8 @@ import type { AgentId, HarnessId, TokenTotals, TurnModelUsage, TurnUsage } from 
 import { turnModelTotalTokens } from '@shared/turn-usage'
 import { DOLLARS } from '@shared/usage'
 import type { ModelTokens } from '../connection'
-<<<<<<< HEAD
 import {
+  canonicalModel,
   currencyCode,
   estimateRowCost,
   normalizeModel,
@@ -16,11 +16,6 @@ import {
   type StoredCost,
   type UsageRow,
 } from './model'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { estimateRowCost, normalizeModel, PRICES, type UsageRow } from './model'
-=======
-import { canonicalModel, estimateRowCost, normalizeModel, PRICES, type UsageRow } from './model'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 
 /** Harnesses whose output leaves the reasoning out, so the total adds it (OpenCode's own does). */
 const REASONING_APART: ReadonlySet<HarnessId> = new Set(['opencode'])
@@ -187,18 +182,10 @@ export function buildTurnUsage(
     const reasoning = row.reasoning ?? 0
     const total = row.input + row.output + reasoning + row.cacheRead + row.cacheWrite
     if (total <= 0) continue
-<<<<<<< HEAD
     const bill = billOf(row, options?.priceOf?.(row.model))
     const estimated = bill ? { costUsd: bill.cost, fromPriceList: false } : estimateRowCost(row)
-    const existing = grouped.get(row.model)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    const estimated = estimateRowCost(row)
-    const existing = grouped.get(row.model)
-=======
-    const estimated = estimateRowCost(row)
     const model = canonicalModel(row.model)
     const existing = grouped.get(model)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     if (!existing) {
       grouped.set(model, {
         model,

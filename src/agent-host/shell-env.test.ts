@@ -502,7 +502,6 @@ describe('EnvironmentService added agents with folder-made variables', () => {
   })
 })
 
-<<<<<<< HEAD
 // yuyu: exercise actual shims without running any of the user's tools or shell profiles.
 describe.skipIf(process.platform === 'win32')('POSIX toolchain probes', () => {
   let dir: string
@@ -624,8 +623,9 @@ describe('a node that cannot be started', () => {
     await expect(env.ready()).rejects.toThrow('no answer')
     await env.ready()
     expect(env.info().nodeVersion).toBe('v24.1.0')
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
+  })
+})
+
 describe('Windows registry environment on reload (#9270)', () => {
   const value = (name: string, text: string, expand = false): RegistryValue => ({
     name,
@@ -737,6 +737,5 @@ describe('Windows registry environment on reload (#9270)', () => {
     await service.ready()
     await service.reload()
     expect(service.agentEnv()).toMatchObject({ GitHub_Token: 'stale-value', NEW: 'yes' })
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   })
 })

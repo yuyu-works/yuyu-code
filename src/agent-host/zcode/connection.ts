@@ -1008,14 +1008,8 @@ export class ZCodeConnection implements AgentConnection {
           args,
           cwd: session.cwd,
           env,
-<<<<<<< HEAD
-          signal: abort.signal,
-          serves: () => session.id,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-          signal: abort.signal,
-=======
           signal: childSignal,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+          serves: () => session.id,
         })
 
         const terminateChild = (): void => {

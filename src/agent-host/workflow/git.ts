@@ -1,14 +1,10 @@
 // The git a task needs beyond worktrees: whether a folder is a repository, its commit, what is not
 // committed, and merging a parallel branch into the folder where its steps join.
 
-<<<<<<< HEAD
-import type { ErrorTemplate } from '@shared/message-templates'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
 import { copyFile, mkdtemp, rm, stat, utimes } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+import type { ErrorTemplate } from '@shared/message-templates'
 import {
   commandFailureText,
   failureText,

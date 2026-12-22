@@ -50,15 +50,9 @@ import {
   type WorkflowProblem,
   type WorkflowStep,
 } from '@shared/workflow'
-<<<<<<< HEAD
-import { translate, translateEnglish, type HostMessage } from '../i18n'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { translate, translateEnglish, type HostKey, type HostMessage } from '../i18n'
-=======
 import { languageTag } from '@shared/listing-locale'
 import { LISTING_METADATA_LIMITS } from '@shared/listing-manifest'
-import { translate, translateEnglish, type HostKey, type HostMessage } from '../i18n'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+import { translate, translateEnglish, type HostMessage } from '../i18n'
 
 type ProblemKey = NonNullable<WorkflowProblem['code']>
 

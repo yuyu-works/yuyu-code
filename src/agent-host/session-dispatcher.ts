@@ -110,13 +110,9 @@ export interface SessionDispatcherDeps {
   /** Tells main whether remote host and session events must keep being forwarded here. */
   onEventsNeeded?(needed: boolean): void
   sessionTitle(sessionId: string): string
-<<<<<<< HEAD
   isOwnerDelegationSource?(sessionId: string): boolean
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
   /** Whether someone else's text set off the session's turn, which what it sends keeps. */
   turnFromOutside?(sessionId: string): boolean
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   /** Records a dispatch's started or report card in the local origin session. */
   recordDelegation(params: RemoteDelegationRecordParams): Promise<{ entryId: string }>
   /** Delivers a remote completion or failure report to the local origin session, waking it. */

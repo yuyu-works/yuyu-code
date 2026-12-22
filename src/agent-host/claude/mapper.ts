@@ -60,12 +60,8 @@ import {
 import type {
   AssistantMessage,
   ContentBlock,
-<<<<<<< HEAD
   MessageOrigin,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
   ModelRefusalFallbackMessage,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   SdkMessage,
   SlashCommandInfo,
   StoredMessage,
@@ -1092,20 +1088,12 @@ export class ClaudeMapper {
         }
       }
     }
-    const { uuid } = message
+    const uuid = nonEmptyString(message.uuid)
     const content = blocks.filter((block) => !isToolResult(block))
-<<<<<<< HEAD
     if (message.parent_tool_use_id || content.length === 0 || !uuid) return deliveries
     const received = this.agentMessage(message.origin, content)
     // Live, the host added the user's own message when it sent it; others are Claude Code's.
     if (!replaying && !received) return deliveries
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    if (content.length === 0 || !message.uuid) return deliveries
-    const uuid = message.uuid
-=======
-    const uuid = nonEmptyString(message.uuid)
-    if (content.length === 0 || !uuid) return deliveries
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     deliveries.push({
       sessionId: this.sessionId,
       map: (ctx) =>

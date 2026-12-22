@@ -258,8 +258,7 @@ export function cliAgentsCommand(options: {
   return options.bridge ? { command: options.bridge, args } : null
 }
 
-const DISABLED_MESSAGE =
-  'Local CLI agent control is disabled. In the Kettu app, turn on "Command line" under Marketplace > Installed > Built into Kettu; on a daemon, run `kettu agents on`.'
+const DISABLED_MESSAGE = `Local CLI agent control is disabled. In the ${PRODUCT_NAME} app, turn on "Command line" under Marketplace > Installed > Built into ${PRODUCT_NAME}; on a daemon, run \`${CLI_NAME} agents on\`.`
 
 /** Handles local `/cli/agents` RPC requests with strict opt-in gating and CLI ownership checks. */
 export class CliAgentsService {
@@ -306,14 +305,7 @@ export class CliAgentsService {
           body: {
             ok: false,
             code: 'disabled',
-<<<<<<< HEAD
-            message: `Local CLI agent control is disabled. Enable cli.agents.enabled in ${PRODUCT_NAME} settings (or run \`${CLI_NAME} agents on\` on the daemon) first.`,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-            message:
-              'Local CLI agent control is disabled. Enable cli.agents.enabled in Kettu settings (or run `kettu agents on` on the daemon) first.',
-=======
             message: DISABLED_MESSAGE,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
           },
         }
       }

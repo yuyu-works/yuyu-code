@@ -50,14 +50,8 @@ import {
   type SessionTarget,
 } from '../connection'
 import type { HostedContext } from '../driver'
-<<<<<<< HEAD
 import { named, t } from '../i18n'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { t } from '../i18n'
-=======
-import { t } from '../i18n'
 import { pathKey, samePath } from '../paths'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import {
   addTokenTotals,
   toolEntryId,

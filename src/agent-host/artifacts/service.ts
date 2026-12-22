@@ -1512,7 +1512,6 @@ export class ArtifactService {
       (resolvedSessionId !== null
         ? Boolean(this.skillTools?.listed(resolvedSessionId))
         : this.skillTools !== null)
-<<<<<<< HEAD
     const text = brandText(
       guidePrompt(flags, skills, listing, {
         hasTools,
@@ -1520,20 +1519,7 @@ export class ArtifactService {
         hasSkillsTool,
       }),
     )
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    const text = guidePrompt(flags, skills, listing, {
-      hasTools,
-      hasGatewayTools,
-      hasSkillsTool,
-    })
-=======
-    const text = guidePrompt(flags, skills, listing, {
-      hasTools,
-      hasGatewayTools,
-      hasSkillsTool,
-    })
     if (!hasTools) return text
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     // set_plan 的描述不再携带规则，所以凡是列出它的会话都在这里收到完整的 plan 规则（plan 组或 set_plan 关闭时同步省略）。
     const planActive = plan && !this.isToolDisabledForSession(PLAN_TOOL, resolvedSessionId)
     const withPlan = planActive ? `${text}\n\n${PLAN_PROMPT}` : text
@@ -2960,19 +2946,11 @@ export class ArtifactService {
           sessionScopeNote,
         })
     const server = new sdk.Server(
-<<<<<<< HEAD
       { name: SERVICE_NAME, title: PRODUCT_NAME, version: this.deps.appVersion },
-      { capabilities: { tools: { listChanged: true } }, instructions: brandText(instructions) },
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      { name: SERVICE_NAME, title: 'Kettu', version: this.deps.appVersion },
-      { capabilities: { tools: { listChanged: true } }, instructions },
-=======
-      { name: SERVICE_NAME, title: 'Kettu', version: this.deps.appVersion },
       {
         capabilities: { tools: { listChanged: true } },
-        ...(instructions ? { instructions } : {}),
+        ...(instructions ? { instructions: brandText(instructions) } : {}),
       },
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     )
     server.setRequestHandler(ListToolsRequestSchema, async () => ({
       tools: brandTools(await this.answeredTools(grant)),

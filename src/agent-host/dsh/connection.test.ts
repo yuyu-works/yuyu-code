@@ -2645,9 +2645,9 @@ describe('dsh process lifecycle races (#6336)', () => {
 
     it('says a start that never finished timed out, not that dsh did not start', async () => {
       const { outcome, proc } = await start(() => new Promise(() => {}))
-      await vi.advanceTimersByTimeAsync(60_000)
+      await vi.advanceTimersByTimeAsync(120_000)
       expect((await outcome)?.message).toBe(
-        'DeepSeek Harness started but did not finish initializing within 60 seconds',
+        'DeepSeek Harness started but did not finish initializing within 120 seconds',
       )
       proc.finishClose()
     })

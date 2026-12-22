@@ -663,19 +663,11 @@ export function carriedContext(
     options.side
       ? `Below is the conversation of a ${PRODUCT_NAME} session with ${owners} as ${PRODUCT_NAME} kept it, ` +
         `${carried} of ${all.length}, oldest first; its last turn may still be running.`
-<<<<<<< HEAD
-      : `You are taking over this ${PRODUCT_NAME} session from ${owners}. Below is the earlier ` +
-        `conversation as ${PRODUCT_NAME} kept it, ${carried} of ${all.length}, oldest first.`,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      : `You are taking over this Kettu session from ${owners}. Below is the earlier ` +
-        `conversation as Kettu kept it, ${carried} of ${all.length}, oldest first.`,
-=======
       : options.historyTool === false
         ? `You are taking over this session from ${owners}. Below is the earlier ` +
           `conversation, ${carried} of ${all.length}, oldest first.`
-        : `You are taking over this Kettu session from ${owners}. Below is the earlier ` +
-          `conversation as Kettu kept it, ${carried} of ${all.length}, oldest first.`,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+        : `You are taking over this ${PRODUCT_NAME} session from ${owners}. Below is the earlier ` +
+          `conversation as ${PRODUCT_NAME} kept it, ${carried} of ${all.length}, oldest first.`,
   ]
   if (keepsFirst) {
     parts.push(
