@@ -935,16 +935,20 @@ private fun BotTaskRequestRow(
 }
 
 /**
- * What went wrong, on one line. An expired job names the computer that stayed away, the others say what
- * [BotRequest.shownError] does. Not named like that member, which would win over this.
+ * What went wrong, with its line breaks. An expired job names the computer that stayed away, the others say
+ * what [BotRequest.shownError] does. Not named like that member, which would win over this.
  */
-internal val BotRequest.failureLine: String?
+internal val BotRequest.failureText: String?
     get() {
         val expired = if (status == BotRequestStatus.Expired) expiredJobReason(this) else null
         // The computer's own words are left to the member, which has some of them in the app's language.
         val words = expired?.takeIf { it != error } ?: shownError
-        return words?.trim()?.replace(Regex("\\s+"), " ")?.takeIf { it.isNotEmpty() }
+        return words?.trim()?.takeIf { it.isNotEmpty() }
     }
+
+/** [failureText] on one line, for rows. */
+internal val BotRequest.failureLine: String?
+    get() = failureText?.replace(Regex("\\s+"), " ")
 
 @Composable
 private fun BotNotDoneFloatingDock(
@@ -1569,7 +1573,7 @@ fun BotTaskDetailScreen(
             }
 
             // Error card with copy button
-            val errorText = req.failureLine
+            val errorText = req.failureText
             if (!errorText.isNullOrBlank()) {
                 item(key = "detail_err") {
                     Surface(

@@ -398,7 +398,9 @@ class BotPersonalAgentLogicTest {
             expired.copy(errorCode = "bot_offline", error = "The computer did not come back online within 24 hours.").failureLine,
         )
         val failed = handedOffRequest(BotRequestStatus.Failed)
-        assertEquals("Build failed: 2 errors", failed.copy(errorCode = null, error = "Build failed:\n  2 errors\n").failureLine)
+        val long = failed.copy(errorCode = null, error = "Build failed:\n  2 errors\n")
+        assertEquals("Build failed:\n  2 errors", long.failureText)
+        assertEquals("Build failed: 2 errors", long.failureLine)
         assertNull(failed.copy(errorCode = null, error = " \n").failureLine)
     }
 
