@@ -270,6 +270,7 @@ const onArtifactSelected = subscribe('artifact:selected')
 const onArtifactPageError = subscribe('artifact:page-error')
 const onAccountChanged = subscribe('account:changed')
 const onInstancesChanged = subscribe('instances:changed')
+const onTeamsChanged = subscribe('teams:changed')
 const onSharingChanged = subscribe('sharing:changed')
 const onSshVaultChanged = subscribe('ssh-vault:changed')
 const onRemoteChanged = subscribe('remote:changed')
@@ -394,6 +395,11 @@ const api: YuyuApi = {
     onStopped: onArtifactStopped,
     onFrameFailed: onArtifactFrameFailed,
     onNavigated: onArtifactNavigated,
+  },
+  results: {
+    copyFiles: (files) => invoke('result:copy-files', files),
+    readyDrag: (file) => invoke('result:ready-drag', file),
+    drag: () => invoke('result:drag'),
   },
   genui: {
     openFrame: (html) => invoke('genui:open-frame', html),
@@ -569,6 +575,64 @@ const api: YuyuApi = {
           claimInvite: (rawLink: string) => invoke('instances:invite-claim', rawLink),
           declineInvite: (rawLink: string) => invoke('instances:invite-decline', rawLink),
           onChanged: onInstancesChanged,
+        },
+        teams: {
+          snapshot: () => invoke('teams:snapshot'),
+          syncAll: () => invoke('teams:sync-all'),
+          syncTeam: (instanceId, teamId) => invoke('teams:sync-team', instanceId, teamId),
+          setActiveTeam: (teamId) => invoke('teams:set-active', teamId),
+          prepareRecoveryCode: (kind) => invoke('teams:prepare-recovery-code', kind),
+          cancelRecoveryDraft: (draftToken) => invoke('teams:cancel-recovery-draft', draftToken),
+          createTeam: (input) => invoke('teams:create', input),
+          createInvite: (input) => invoke('teams:invite-create', input),
+          revokeInvite: (teamId, inviteId) => invoke('teams:invite-revoke', teamId, inviteId),
+          previewInviteWithChain: (rawInput, explicitInstanceId) =>
+            invoke('teams:invite-preview-chain', rawInput, explicitInstanceId),
+          joinAndEnrollFromInvite: (rawInput, explicitInstanceId) =>
+            invoke('teams:invite-join-enroll', rawInput, explicitInstanceId),
+          startOwnDeviceEnrollment: (teamId, explicitInstanceId) =>
+            invoke('teams:device-enroll-own', teamId, explicitInstanceId),
+          startSasChallenge: (teamId, requestId) =>
+            invoke('teams:device-sas-challenge', teamId, requestId),
+          lockAndRevealSas: (teamId, approverDeviceId) =>
+            invoke('teams:device-sas-reveal', teamId, approverDeviceId),
+          approveDeviceRequest: (params) => invoke('teams:device-approve', params),
+          confirmMethod4Join: (teamId, accept) => invoke('teams:confirm-method4', teamId, accept),
+          changeMemberRole: (teamId, accountId, newRole) =>
+            invoke('teams:member-role', teamId, accountId, newRole),
+          removeOrSuspendMember: (params) => invoke('teams:member-remove-suspend', params),
+          togglePostRemovalExternalItem: (teamId, memberAccountId, itemId) =>
+            invoke('teams:post-removal-toggle', teamId, memberAccountId, itemId),
+          revokeDevice: (teamId, deviceId) => invoke('teams:device-revoke', teamId, deviceId),
+          rotateScopeKeys: (teamId, projectId) => invoke('teams:rotate-keys', teamId, projectId),
+          recoverTeamWithCode: (params) => invoke('teams:recover-team', params),
+          rotateTeamRecoveryCode: (params) => invoke('teams:rotate-team-recovery', params),
+          recoverEmptyProjectWithCode: (params) => invoke('teams:recover-project', params),
+          prepareTransferAccept: (params) => invoke('teams:transfer-accept', params),
+          revokeTransferAccept: (teamId) => invoke('teams:transfer-accept-revoke', teamId),
+          executeOwnerTransfer: (params) => invoke('teams:transfer-execute', params),
+          replayRestoreHistory: (teamId, projectId) =>
+            invoke('teams:replay-restore', teamId, projectId),
+          createProject: (input) => invoke('teams:project-create', input),
+          setProjectMemberRole: (params) => invoke('teams:project-member-role', params),
+          removeProjectMember: (teamId, projectId, accountId) =>
+            invoke('teams:project-member-remove', teamId, projectId, accountId),
+          rotateProjectRecoveryCode: (params) => invoke('teams:project-recovery-rotate', params),
+          registerProjectRepo: (input) => invoke('teams:repo-register', input),
+          inspectLocalRepoFolder: (teamId, projectId, folderPath) =>
+            invoke('teams:repo-inspect', teamId, projectId, folderPath),
+          scanLocalRepoCandidates: (teamId, projectId, searchRoots) =>
+            invoke('teams:repo-scan', teamId, projectId, searchRoots),
+          bindLocalRepoFolder: (teamId, projectId, folderPath) =>
+            invoke('teams:repo-bind', teamId, projectId, folderPath),
+          unbindLocalRepoFolder: (teamId, projectId) =>
+            invoke('teams:repo-unbind', teamId, projectId),
+          publishResourceVersion: (input) => invoke('teams:resource-publish', input),
+          activateProjectResources: (params) => invoke('teams:resource-activate', params),
+          withdrawResourceVersion: (input) => invoke('teams:resource-withdraw', input),
+          resyncScope: (teamId, projectId) => invoke('teams:resync-scope', teamId, projectId),
+          dismissRemovedTeam: (teamId) => invoke('teams:dismiss-removed', teamId),
+          onChanged: onTeamsChanged,
         },
       }
     : {}),

@@ -663,9 +663,15 @@ internal fun WorkGroupRow(
     toolDurationMillis: (String) -> Long? = { null },
     disclosures: ComposeSessionDisclosures = remember { ComposeSessionDisclosures() },
     projectRoots: List<String> = emptyList(),
+    activeSpinnerStepId: String? = null,
 ) {
     // 单步直出：对齐 iOS WorkLine，只有 1 步时不包外层“1 次工具调用”套娃壳，直接渲染干净单行
     if (group.steps.size == 1) {
+        val placement = resolveWorkGroupSpinnerPlacement(
+            steps = group.steps,
+            activeSpinnerStepId = activeSpinnerStepId,
+            expanded = true,
+        )
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -676,6 +682,7 @@ internal fun WorkGroupRow(
                 lone = true,
                 first = true,
                 last = true,
+                showSpinner = placement.activeStepIndex == 0,
                 sessionId = sessionId,
                 projectFolder = projectFolder,
                 host = host,
@@ -699,6 +706,11 @@ internal fun WorkGroupRow(
     val langVersion = LocalLanguageVersion.current
     // Per-ID instant disclosure store: toggling this group only recomposes this row, never siblings.
     val expanded = disclosures.isWorkGroupExpanded(group.id, defaultExpanded = false)
+    val spinnerPlacement = resolveWorkGroupSpinnerPlacement(
+        steps = group.steps,
+        activeSpinnerStepId = activeSpinnerStepId,
+        expanded = expanded,
+    )
 
     val liveTool = remember(group.steps) {
         group.steps
@@ -783,7 +795,7 @@ internal fun WorkGroupRow(
                 )
             }
 
-            if (activeStep) {
+            if (spinnerPlacement.showHeaderSpinner) {
                 DotMatrix(size = 14.dp, color = colors.fox, animated = true)
             } else {
                 // 叠层微缩工具圆角磁贴（22dp，对齐 iOS ToolStack）
@@ -860,6 +872,7 @@ internal fun WorkGroupRow(
                         lone = false,
                         first = index == 0,
                         last = index == group.steps.lastIndex,
+                        showSpinner = index == spinnerPlacement.activeStepIndex,
                         sessionId = sessionId,
                         projectFolder = projectFolder,
                         host = host,
@@ -929,6 +942,7 @@ private fun WorkStepItemRow(
     lone: Boolean,
     first: Boolean,
     last: Boolean,
+    showSpinner: Boolean,
     sessionId: String,
     projectFolder: String,
     host: HostModel,
@@ -1014,6 +1028,7 @@ private fun WorkStepItemRow(
             is ThreadEntry.Thought -> ThoughtStepItem(
                 thought = step.entry,
                 lone = lone,
+                showSpinner = showSpinner,
                 disclosures = disclosures,
             )
             is ThreadEntry.Tool -> {
@@ -1025,6 +1040,7 @@ private fun WorkStepItemRow(
                 ToolCallCard(
                     tool = resolvedTool,
                     lone = lone,
+                    showSpinner = showSpinner,
                     sessionId = sessionId,
                     projectFolder = projectFolder,
                     host = host,
@@ -1057,6 +1073,7 @@ private fun WorkStepItemRow(
 private fun ThoughtStepItem(
     thought: ThoughtEntry,
     lone: Boolean = false,
+    showSpinner: Boolean = false,
     disclosures: ComposeSessionDisclosures = remember { ComposeSessionDisclosures() },
 ) {
     val colors = Palette.colors
@@ -1103,7 +1120,7 @@ private fun ThoughtStepItem(
                     }
                 }
             }
-            if (thought.streaming) {
+            if (showSpinner) {
                 DotMatrix(size = 13.dp, color = colors.fox, animated = true)
             } else {
                 WorkMiniTile(icon = YuyuIcon.Brain, flat = showFull)
@@ -1215,6 +1232,7 @@ private fun RunningToolTailPreviewBlock(
 internal fun ToolCallCard(
     tool: ToolEntry,
     lone: Boolean = false,
+    showSpinner: Boolean = false,
     sessionId: String,
     projectFolder: String,
     host: HostModel,
@@ -1229,7 +1247,7 @@ internal fun ToolCallCard(
 ) {
     // Render workflow step-check tools (`report_step`, `pick_step_agents`) as clean step check cards (no colored left bar).
     if (ToolNames.isStepCheckTool(tool)) {
-        StepCheckCard(tool = tool)
+        StepCheckCard(tool = tool, showSpinner = showSpinner)
         return
     }
 
@@ -1322,7 +1340,7 @@ internal fun ToolCallCard(
                     null
                 }
             }
-            if (isRunning) {
+            if (showSpinner) {
                 DotMatrix(size = 14.dp, color = colors.fox, animated = true)
             } else {
                 WorkMiniTile(
@@ -2228,7 +2246,11 @@ internal fun AgentReplyBlock(
     onOpenImage: (ConversationImage, ByteArray?) -> Unit,
     onAddAnnotation: (quote: String, note: String) -> Unit,
     onAskSideChat: (quote: String) -> Unit,
+    showStreamingSpinner: Boolean = false,
 ) {
+    if (entry.markdown.isBlank() && !showStreamingSpinner && entry.attachments.isEmpty()) {
+        return
+    }
     val colors = Palette.colors
     var replyQuote by remember(entry.id) { mutableStateOf<String?>(null) }
     val askSideChat by rememberUpdatedState(onAskSideChat)
@@ -2273,8 +2295,8 @@ internal fun AgentReplyBlock(
             }
         }
 
-        // 流式输出动态点阵
-        if (entry.streaming) {
+        // Single-owner inline streaming indicator (gated by TurnSpinnerOwner, never raw entry.streaming)
+        if (showStreamingSpinner) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),

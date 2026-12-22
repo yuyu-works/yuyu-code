@@ -107,7 +107,7 @@ const FORMATTER = [
     }
 
     /** A space the template keeps around a placeholder, left between two Han characters once a Chinese word fills it. */
-    private val HAN_GAP_REGEX = Regex("""(?<=\\p{IsHan}) +(?=\\p{IsHan})""")
+    private val HAN_GAP_REGEX = Regex("""(?<=\\p{sc=Han}) +(?=\\p{sc=Han})""")
 `,
   ],
 ]
@@ -374,6 +374,11 @@ function brandTable(source) {
       '输错访问密码的次数太多，页面暂时不再接受访问密码。换一个访问密码就能让大家重新进入。',
     ],
     ['with a code', '需访问密码'],
+    ['Edit access code', '修改访问密码'],
+    [
+      'Leave blank for a random 4-character code, or enter 4–16 letters or numbers.',
+      '留空就随机生成 4 位访问密码，也可以自己定 4–16 位字母或数字。',
+    ],
     ['Always deny', '始终拒绝'],
     [
       'The access it asks for isn’t listed here. Find out what it needs before you allow it.',
@@ -547,6 +552,7 @@ function brandTable(source) {
       '暂时不能导入这个供应商，%@ 还没有回应。',
     ],
     // Missing catalog keys referenced by Android UI.
+    ['Changed the name on this phone only', '只改了这台手机上的名字'],
     ['Directory', '目录'],
     ['What it just said', '它刚刚说'],
     ['Ask for decision', '请求你做决定'],

@@ -27,6 +27,7 @@ import type {
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { LiveAgent } from '../state/LiveSessions';
+import { botWorkAskedInChats } from '../state/RequestStore';
 import { homeNewSessionStrings } from '../theme/HomeNewSessionStrings';
 import type { ThemePalette } from '../theme/Palette';
 import { formatMonthHeading, projectStrings } from '../theme/ProjectStrings';
@@ -244,11 +245,12 @@ export struct ProjectPage {
 
   private waitingElsewhere(): number {
     const allSessions = this.store.sessions.concat(this.store.subSessions).concat(this.store.botSessions);
+    const askedInChats = botWorkAskedInChats(this.store.bots, this.store.botRequests, this.store.botSessions);
     let totalWaiting = 0;
     let inThisProject = 0;
     for (let i = 0; i < allSessions.length; i++) {
       const s = allSessions[i];
-      if (s.archivedAt !== undefined) continue;
+      if (s.archivedAt !== undefined || askedInChats.has(s.id)) continue;
       if (s.phase !== 'needs_you' && s.attention !== 'permission' && s.pendingRequestCount <= 0) continue;
       totalWaiting++;
       if (s.hostId === this.hostId) {

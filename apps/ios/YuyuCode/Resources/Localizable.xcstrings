@@ -92259,6 +92259,466 @@
           }
         }
       }
+    },
+    "4–16 letters or numbers": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4–16 位字母或数字"
+          }
+        }
+      }
+    },
+    "4–16 letters or numbers, case-insensitive.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "支持 4–16 位字母或数字，不区分大小写。"
+          }
+        }
+      }
+    },
+    "Edit access code": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修改访问密码"
+          }
+        }
+      }
+    },
+    "Leave blank for a random 4-character code, or enter 4–16 letters or numbers.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "留空会随机生成 4 位访问密码，也可以自己填 4–16 位字母或数字。"
+          }
+        }
+      }
+    },
+    "Leave blank for random": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "留空则随机生成"
+          }
+        }
+      }
+    },
+    "Random": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "随机生成"
+          }
+        }
+      }
+    },
+    "Regenerate": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新生成"
+          }
+        }
+      }
+    },
+    "Use 4–16 letters (A–Z) and numbers (0–9).": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入 4–16 位英文字母或数字。"
+          }
+        }
+      }
+    },
+    "Play sound on state changes": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "状态变化时响铃"
+          }
+        }
+      }
+    },
+    "Alert on approvals, finished turns, errors, or limits; silent while running": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等你批准、一轮完成、出错或到限额时响铃，运行中不响"
+          }
+        }
+      }
+    },
+    "Different tones by status, with preview": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不同状态用不同的提示音，可以试听"
+          }
+        }
+      }
+    },
+    "Notification sounds": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提示音"
+          }
+        }
+      }
+    },
+    "Alert tones by status and Dynamic Island sound alerts": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不同状态的提示音和灵动岛的声音提醒"
+          }
+        }
+      }
+    },
+    "By status": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按状态"
+          }
+        }
+      }
+    },
+    "Unchanged categories follow the active theme (%@). Picking a tone overrides that category.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有改过的状态跟随当前主题“%@”的声音，自己选了就用你选的。"
+          }
+        }
+      }
+    },
+    "When an installed theme includes sounds, unchanged categories follow the theme by default.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用上带声音的主题后，没有改过的状态会跟随主题。"
+          }
+        }
+      }
+    },
+    "Security notifications such as device pairing requests always use the system default sound.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设备配对这类安全通知始终使用系统默认提示音。"
+          }
+        }
+      }
+    },
+    "Reset to defaults": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复默认"
+          }
+        }
+      }
+    },
+    "Follow theme": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跟随主题"
+          }
+        }
+      }
+    },
+    "Needs approval / prompts": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等你批准或回答"
+          }
+        }
+      }
+    },
+    "Permission requests and agent questions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "智能体请求授权或提问"
+          }
+        }
+      }
+    },
+    "Regular session turn finishes": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "普通会话的一轮对话完成"
+          }
+        }
+      }
+    },
+    "Errors or interruptions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "出错或中断"
+          }
+        }
+      }
+    },
+    "Failed turns, paused routines, and reached plan limits": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一轮对话失败、定时任务暂停或用到套餐限额"
+          }
+        }
+      }
+    },
+    "Bot messages & summaries": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot 消息和总结"
+          }
+        }
+      }
+    },
+    "Bot replies and completed work summaries": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bot 的回复和工作完成后的总结"
+          }
+        }
+      }
+    },
+    "Subagent / routine": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "子智能体和定时任务"
+          }
+        }
+      }
+    },
+    "Subagent turns and scheduled routine completions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "子智能体或定时任务完成"
+          }
+        }
+      }
+    },
+    "Glass": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "玻璃"
+          }
+        }
+      }
+    },
+    "Pop": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "水滴"
+          }
+        }
+      }
+    },
+    "Tink": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "叮咚"
+          }
+        }
+      }
+    },
+    "Chime": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "风铃"
+          }
+        }
+      }
+    },
+    "Basso": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "低音"
+          }
+        }
+      }
+    },
+    "System default": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系统默认"
+          }
+        }
+      }
+    },
+    "None (Muted)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "静音"
+          }
+        }
+      }
+    },
+    "Muted": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已静音"
+          }
+        }
+      }
+    },
+    "Sound for %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 的提示音"
+          }
+        }
+      }
+    },
+    "%@: Muted": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@：已静音"
+          }
+        }
+      }
+    },
+    "Preview sound for %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "试听 %@ 的提示音"
+          }
+        }
+      }
+    },
+    "Agent question": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "智能体提问"
+          }
+        }
+      }
+    },
+    "A question is waiting for your choice": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有一个问题等你选择"
+          }
+        }
+      }
+    },
+    "A request is waiting for your confirmation": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有一个请求等你确认"
+          }
+        }
+      }
+    },
+    "Session error": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会话出错"
+          }
+        }
+      }
+    },
+    "A session stopped with an error": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有一个会话因错误停止"
+          }
+        }
+      }
+    },
+    "Plan limit": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "套餐限额"
+          }
+        }
+      }
+    },
+    "A subscription limit needs attention": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有套餐限额需要留意"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

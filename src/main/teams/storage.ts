@@ -1,0 +1,485 @@
+// Isolated per-(instance, account, team) local vault, verified chain storage, anti-rollback
+// version watermarks, and local-only repository bindings.
+//
+// Security invariant: team private keys, unwrapped TK/PK keys, invite secrets, and SAS nonces
+// are strictly protected by the OS keyring via `IdentityCipher` (`desktopCipher`). When the
+// keyring is unavailable (including Linux `basic_text`), writes and reads fail closed.
+
+import { createHash } from 'node:crypto'
+import { chmod, mkdir, readdir, rm } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import type {
+  ActivationTableEntry,
+  LocalRepoBindingRecord,
+  Method4PreviewConfirmation,
+  TeamDetailSnapshot,
+  TeamDeviceResetNotice,
+  TeamPostRemovalChecklist,
+  TeamRecoveryMode,
+  TeamScopeLockState,
+  WithdrawalEntry,
+} from '@shared/teams'
+import { quarantineFile, readJsonFile, writeFileAtomic } from '../json-file'
+import type { IdentityCipher } from '../remote-identity'
+import { canProtectSecrets } from '../secret-storage'
+import { instanceDataDir, instancesRootDir } from '../instances/storage'
+
+const FILE_MODE = 0o600
+const DIR_MODE = 0o700
+
+export class KeyringUnavailableError extends Error {
+  readonly code = 'keyring_unavailable' as const
+  constructor() {
+    super('System keyring is required to protect team keys on this computer.')
+  }
+}
+
+/** A team file that is there but could not be read. Nothing may be written in its place. */
+export class TeamFileUnreadableError extends Error {
+  readonly code = 'team_file_unreadable' as const
+}
+
+export interface StoredTeamDeviceKey {
+  deviceId: string
+  kind: 1 | 2
+  seedB64: string
+  secretB64: string
+  signB64: string
+  kemB64: string
+}
+
+export interface StoredPendingEnrollment {
+  requestId: string
+  deviceId: string
+  kind: 1 | 2
+  seedB64: string
+  secretB64: string
+  signB64: string
+  kemB64: string
+  deviceNonceB64: string
+  qrPayload: string
+  inviteId?: string
+  hasLinkMac: boolean
+  lockedApproverDeviceId?: string
+  lockedApproverNonceB64?: string
+  lockedApproverSignB64?: string
+  lockedApproverKemB64?: string
+  revealed: boolean
+  expiresAt: string
+  /** Set for method-4 invites so post-approval chain verification can compare against preview. */
+  method4Preview?: {
+    recovery: TeamRecoveryMode
+    companyFingerprint: string | null
+  }
+  /** Team record entry named by a 4-part invite; the record read after approval must hold it. */
+  inviteAnchor?: { seq: number; hashB64: string }
+}
+
+export interface StoredApproverChallenge {
+  nonceCommitB64: string
+  approverDeviceId: string
+  approverNonceB64: string
+  createdAt: number
+}
+
+export interface StoredInviteSecret {
+  secretVB64: string
+  targetAccountId: string
+  projectId?: string
+  nativeLink: string
+  fourPartCode: string
+  createdAt: number
+}
+
+export interface StoredPendingTransferAccept {
+  acceptDeviceId: string
+  oldRecoveryDeviceId: string
+  /** Only public keys of the new kind-3 recovery identity are retained after seed zeroing. */
+  newSignB64: string
+  newKemB64: string
+  issuedTeamSeq: number
+  issuedTeamHashB64: string
+  expiresAt: string
+}
+
+/** A withdrawal list or activation table as last verified. */
+export interface StoredList<T> {
+  /** The published versions it was read from, so a newer one is not taken for it. */
+  source: string
+  entries: T[]
+}
+
+export interface StoredOfflineTeamCache {
+  /** What was last read, without invite links or safety codes. */
+  detail: TeamDetailSnapshot
+  /** Keyed by `team` or a project id. */
+  withdrawals: Record<string, StoredList<WithdrawalEntry>>
+  /** Keyed by project id. */
+  activations: Record<string, StoredList<ActivationTableEntry>>
+}
+
+export interface StoredTeamSecrets {
+  version: 1
+  device: StoredTeamDeviceKey | null
+  pendingEnrollment: StoredPendingEnrollment | null
+  approverChallenges: Record<string, StoredApproverChallenge>
+  inviteSecrets: Record<string, StoredInviteSecret>
+  pendingTransferAccept: StoredPendingTransferAccept | null
+  /** Map of TK epoch (stringified positive integer) -> base64 32-byte TK_e. */
+  teamKeys: Record<string, string>
+  /** Map of projectId -> (epoch -> base64 32-byte PK_e). */
+  projectKeys: Record<string, Record<string, string>>
+  /** OS-keyring-encrypted read-only cache for offline viewing; wiped atomically on revocation. */
+  offlineCache?: StoredOfflineTeamCache
+}
+
+export interface StoredChainCommit {
+  seq: number
+  hashB64: string
+  bodyB64: string
+  signatureB64: string
+  receiptB64: string
+}
+
+export interface StoredVersionWatermark {
+  version: number
+  teamSeq: number
+  teamHashB64: string
+  projectSeq?: number
+  projectHashB64?: string
+}
+
+export interface StoredTeamState {
+  version: 1
+  teamChain: StoredChainCommit[]
+  projectChains: Record<string, StoredChainCommit[]>
+  highestVersions: Record<string, StoredVersionWatermark>
+  lockState: TeamScopeLockState
+  projectLockStates: Record<string, TeamScopeLockState>
+  method4Confirmation: Method4PreviewConfirmation | null
+  deviceResetNotices: TeamDeviceResetNotice[]
+  removedInfo: { byName: string | null; at: number | null; keysCleared: boolean } | null
+  postRemovalChecklists: TeamPostRemovalChecklist[]
+  companyRecoveryNotice: NonNullable<TeamDetailSnapshot['companyRecoveryNotice']> | null
+  cachedTeamName?: string
+  cachedMemberNames?: Record<string, string>
+}
+
+export function emptyTeamSecrets(): StoredTeamSecrets {
+  return {
+    version: 1,
+    device: null,
+    pendingEnrollment: null,
+    approverChallenges: {},
+    inviteSecrets: {},
+    pendingTransferAccept: null,
+    teamKeys: {},
+    projectKeys: {},
+  }
+}
+
+export function emptyTeamState(): StoredTeamState {
+  return {
+    version: 1,
+    teamChain: [],
+    projectChains: {},
+    highestVersions: {},
+    lockState: { level: 'none' },
+    projectLockStates: {},
+    method4Confirmation: null,
+    deviceResetNotices: [],
+    removedInfo: null,
+    postRemovalChecklists: [],
+    companyRecoveryNotice: null,
+  }
+}
+
+async function ensurePrivateDir(dir: string): Promise<void> {
+  await mkdir(dir, { recursive: true, mode: DIR_MODE })
+  if (process.platform !== 'win32') {
+    await chmod(dir, DIR_MODE).catch(() => undefined)
+  }
+}
+
+function accountStorageKey(accountId: string): string {
+  return createHash('sha256').update(accountId, 'utf8').digest('hex').slice(0, 32)
+}
+
+function safeTeamIdSegment(teamId: string): string {
+  const clean = teamId.trim().toLowerCase()
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(clean)) {
+    throw new Error('Invalid teamId for local storage')
+  }
+  return clean
+}
+
+function safeInstanceRoot(userDataPath: string, instanceStorageKey: string): string {
+  if (instanceStorageKey === 'official') {
+    return join(instancesRootDir(userDataPath), 'official')
+  }
+  return instanceDataDir(userDataPath, instanceStorageKey)
+}
+
+export function teamDirPath(
+  userDataPath: string,
+  instanceStorageKey: string,
+  accountId: string,
+  teamId: string,
+): string {
+  return join(
+    safeInstanceRoot(userDataPath, instanceStorageKey),
+    'teams',
+    accountStorageKey(accountId),
+    safeTeamIdSegment(teamId),
+  )
+}
+
+/** Lists locally persisted team UUIDs for an (instance, account) so offline restarts restore cached teams. */
+export async function listLocalTeamIds(
+  userDataPath: string,
+  instanceStorageKey: string,
+  accountId: string,
+): Promise<string[]> {
+  const acctDir = join(
+    safeInstanceRoot(userDataPath, instanceStorageKey),
+    'teams',
+    accountStorageKey(accountId),
+  )
+  try {
+    const entries = await readdir(acctDir, { withFileTypes: true })
+    return entries
+      .filter(
+        (e) =>
+          e.isDirectory() &&
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(e.name),
+      )
+      .map((e) => e.name)
+  } catch {
+    return []
+  }
+}
+
+function secretsPath(
+  userDataPath: string,
+  instanceStorageKey: string,
+  accountId: string,
+  teamId: string,
+): string {
+  return join(teamDirPath(userDataPath, instanceStorageKey, accountId, teamId), 'secrets.enc.json')
+}
+
+function statePath(
+  userDataPath: string,
+  instanceStorageKey: string,
+  accountId: string,
+  teamId: string,
+): string {
+  return join(teamDirPath(userDataPath, instanceStorageKey, accountId, teamId), 'state.json')
+}
+
+function bindingsPath(
+  userDataPath: string,
+  instanceStorageKey: string,
+  accountId: string,
+  teamId: string,
+): string {
+  return join(
+    teamDirPath(userDataPath, instanceStorageKey, accountId, teamId),
+    'repo-bindings.json',
+  )
+}
+
+async function ensureTeamDirHierarchy(
+  userDataPath: string,
+  instanceStorageKey: string,
+  accountId: string,
+  teamId: string,
+): Promise<string> {
+  const root = instancesRootDir(userDataPath)
+  await ensurePrivateDir(root)
+  const instDir = safeInstanceRoot(userDataPath, instanceStorageKey)
+  await ensurePrivateDir(instDir)
+  const teamsDir = join(instDir, 'teams')
+  await ensurePrivateDir(teamsDir)
+  const acctDir = join(teamsDir, accountStorageKey(accountId))
+  await ensurePrivateDir(acctDir)
+  const dir = join(acctDir, safeTeamIdSegment(teamId))
+  await ensurePrivateDir(dir)
+  return dir
+}
+
+/**
+ * Reads a team file. One that is damaged is moved aside, so that a later write cannot destroy what
+ * is left of it. One that the disk refuses throws: it says nothing about what it holds.
+ */
+async function readTeamFile(
+  file: string,
+  valid: (value: Record<string, unknown>) => boolean,
+): Promise<Record<string, unknown> | 'missing' | 'damaged'> {
+  const read = await readJsonFile(file)
+  if (read.kind === 'missing') return 'missing'
+  if (read.kind === 'unreadable' && !read.reason.startsWith('Invalid JSON')) {
+    throw new TeamFileUnreadableError(read.reason)
+  }
+  if (read.kind === 'ok' && typeof read.value === 'object' && read.value !== null) {
+    const value = read.value as Record<string, unknown>
+    if (typeof value.version === 'number' && value.version > 1) {
+      throw new TeamFileUnreadableError('Written by a newer version of Yuyu Code')
+    }
+    if (value.version === 1 && valid(value)) return value
+  }
+  await quarantineFile(file)
+  return 'damaged'
+}
+
+/** Reads encrypted team secrets from disk; fails closed when keyring protection is unavailable. */
+export async function readTeamSecrets(
+  userDataPath: string,
+  instanceStorageKey: string,
+  accountId: string,
+  teamId: string,
+  cipher: IdentityCipher,
+): Promise<StoredTeamSecrets | null> {
+  const file = secretsPath(userDataPath, instanceStorageKey, accountId, teamId)
+  const envelope = await readTeamFile(file, (value) => typeof value.ciphertext === 'string')
+  if (envelope === 'missing' || envelope === 'damaged') return null
+  if (!(await canProtectSecrets(cipher))) {
+    throw new KeyringUnavailableError()
+  }
+  let plain: string
+  try {
+    plain = (await cipher.decrypt(Buffer.from(envelope.ciphertext as string, 'base64'))).result
+  } catch {
+    // A keyring can report support and still refuse this one item.
+    throw new KeyringUnavailableError()
+  }
+  return { ...emptyTeamSecrets(), ...(JSON.parse(plain) as StoredTeamSecrets) }
+}
+
+/**
+ * Encrypts and atomically writes team secrets using the OS keyring. Never writes plaintext.
+ * `unread` says that the keyring would not open the ones saved before. It may open them later, so
+ * they are moved aside.
+ */
+export async function writeTeamSecrets(
+  userDataPath: string,
+  instanceStorageKey: string,
+  accountId: string,
+  teamId: string,
+  cipher: IdentityCipher,
+  secrets: StoredTeamSecrets,
+  unread = false,
+): Promise<void> {
+  if (!(await canProtectSecrets(cipher))) {
+    throw new KeyringUnavailableError()
+  }
+  await ensureTeamDirHierarchy(userDataPath, instanceStorageKey, accountId, teamId)
+  const encrypted = await cipher.encrypt(JSON.stringify(secrets))
+  const file = secretsPath(userDataPath, instanceStorageKey, accountId, teamId)
+  if (unread) await quarantineFile(file)
+  await writeFileAtomic(
+    file,
+    `${JSON.stringify({ version: 1, ciphertext: encrypted.toString('base64') })}\n`,
+    FILE_MODE,
+  )
+}
+
+export async function readTeamState(
+  userDataPath: string,
+  instanceStorageKey: string,
+  accountId: string,
+  teamId: string,
+): Promise<StoredTeamState> {
+  const file = statePath(userDataPath, instanceStorageKey, accountId, teamId)
+  const value = await readTeamFile(file, () => true)
+  if (value === 'missing') return emptyTeamState()
+  if (value === 'damaged') {
+    // The verified history and version marks went with it, so nothing is trusted before a resync.
+    const locked: StoredTeamState = {
+      ...emptyTeamState(),
+      lockState: { level: 'locked', reasonCode: 'state_damaged' },
+    }
+    await writeTeamState(userDataPath, instanceStorageKey, accountId, teamId, locked)
+    return locked
+  }
+  return { ...emptyTeamState(), ...(value as Partial<StoredTeamState>) }
+}
+
+export async function writeTeamState(
+  userDataPath: string,
+  instanceStorageKey: string,
+  accountId: string,
+  teamId: string,
+  state: StoredTeamState,
+): Promise<void> {
+  await ensureTeamDirHierarchy(userDataPath, instanceStorageKey, accountId, teamId)
+  const file = statePath(userDataPath, instanceStorageKey, accountId, teamId)
+  await writeFileAtomic(file, `${JSON.stringify(state, null, 2)}\n`, FILE_MODE)
+}
+
+export async function readTeamRepoBindings(
+  userDataPath: string,
+  instanceStorageKey: string,
+  accountId: string,
+  teamId: string,
+): Promise<Record<string, LocalRepoBindingRecord>> {
+  const file = bindingsPath(userDataPath, instanceStorageKey, accountId, teamId)
+  const raw = await readJsonFile(file)
+  if (raw.kind !== 'ok' || typeof raw.value !== 'object' || raw.value === null) return {}
+  return raw.value as Record<string, LocalRepoBindingRecord>
+}
+
+export async function writeTeamRepoBindings(
+  userDataPath: string,
+  instanceStorageKey: string,
+  accountId: string,
+  teamId: string,
+  bindings: Record<string, LocalRepoBindingRecord>,
+): Promise<void> {
+  await ensureTeamDirHierarchy(userDataPath, instanceStorageKey, accountId, teamId)
+  const file = bindingsPath(userDataPath, instanceStorageKey, accountId, teamId)
+  await writeFileAtomic(file, `${JSON.stringify(bindings, null, 2)}\n`, FILE_MODE)
+}
+
+/**
+ * Deletes all device keys, unwrapped TK/PK keys, invite secrets, and decrypted caches for a
+ * single team, without touching any other team or instance. After a removal, `removedInfo` and the
+ * team's name stay for the notice until the user dismisses the team from their list.
+ */
+export async function wipeTeamSecretsAndCache(
+  userDataPath: string,
+  instanceStorageKey: string,
+  accountId: string,
+  teamId: string,
+  removedInfo: StoredTeamState['removedInfo'],
+): Promise<StoredTeamState> {
+  const file = secretsPath(userDataPath, instanceStorageKey, accountId, teamId)
+  await rm(file, { force: true })
+  // A damaged copy moved aside and an unfinished write hold the same keys.
+  for (const name of await readdir(dirname(file)).catch(() => [])) {
+    if (name.startsWith('secrets.enc')) await rm(join(dirname(file), name), { force: true })
+  }
+  const previous = await readTeamState(userDataPath, instanceStorageKey, accountId, teamId).catch(
+    () => emptyTeamState(),
+  )
+  const nextState: StoredTeamState = {
+    ...emptyTeamState(),
+    removedInfo: removedInfo && (previous.removedInfo ?? removedInfo),
+    ...(previous.cachedTeamName ? { cachedTeamName: previous.cachedTeamName } : {}),
+  }
+  await writeTeamState(userDataPath, instanceStorageKey, accountId, teamId, nextState)
+  return nextState
+}
+
+/** Completely removes a dismissed team's local directory (secrets, state, and local bindings). */
+export async function deleteTeamLocalDirectory(
+  userDataPath: string,
+  instanceStorageKey: string,
+  accountId: string,
+  teamId: string,
+): Promise<void> {
+  await rm(teamDirPath(userDataPath, instanceStorageKey, accountId, teamId), {
+    recursive: true,
+    force: true,
+  })
+}

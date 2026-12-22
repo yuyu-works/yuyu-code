@@ -68,7 +68,10 @@ import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.bottomSafeInsetPadding
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.requests.AskedAccessRows
+import com.anzhiyu.yuyucode.android.ui.requests.RequestCodePreviewBox
+import com.anzhiyu.yuyucode.android.ui.requests.RequestReasonQuote
 import com.anzhiyu.yuyucode.android.ui.requests.localizedPermissionOptionLabel
+import com.anzhiyu.yuyucode.android.ui.requests.permissionActionTagKey
 import com.anzhiyu.yuyucode.kit.client.answerBotSshAccess
 import com.anzhiyu.yuyucode.kit.model.AnsweredQuestion
 import com.anzhiyu.yuyucode.kit.model.AskingBot
@@ -101,6 +104,7 @@ import com.anzhiyu.yuyucode.kit.model.KETTU_ALLOW_SESSION_OPTION_ID
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import com.anzhiyu.yuyucode.kit.model.PermissionResult
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
+import com.anzhiyu.yuyucode.kit.model.approvalWords
 import java.util.Locale
 
 // ============================================================================
@@ -1570,6 +1574,7 @@ fun BotWorkRequestCard(
         }
     }
 
+    val words = remember(entry, title) { entry.approvalWords(title) }
     val shape = RoundedCornerShape(14.dp)
     Surface(
         modifier = modifier
@@ -1616,7 +1621,7 @@ fun BotWorkRequestCard(
                         )
                     }
                     Text(
-                        text = title,
+                        text = words.heading ?: YuyuStrings.t(permissionActionTagKey(entry.toolKind)),
                         style = YuyuType.rowTitle.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
                         color = colors.ink,
                         maxLines = 2,
@@ -1650,25 +1655,9 @@ fun BotWorkRequestCard(
                 }
             }
 
-            val detail = entry.reason?.takeIf { it.isNotBlank() } ?: entry.rawInput?.takeIf { it.isNotBlank() }
-            if (detail != null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(colors.subtle)
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                ) {
-                    Text(
-                        text = detail,
-                        style = YuyuType.code.copy(fontSize = 12.sp),
-                        color = colors.ink2,
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
+            words.command?.let { RequestCodePreviewBox(text = it, openHeight = 260.dp) }
             AskedAccessRows(syntheticBotWorkToolEntry(entry))
+            words.reason?.let { RequestReasonQuote(it) }
 
             if (!error.isNullOrBlank()) {
                 Text(text = error!!, style = YuyuType.tag, color = colors.dangerStrong)

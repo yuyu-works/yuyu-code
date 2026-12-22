@@ -29,7 +29,7 @@ import { AgentCompactCard, AgentSwitch } from '../components/AgentSettingsContro
 import { CodexDeviceSignInSheet } from '../components/CodexDeviceSignInSheet';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { PageTitleBar } from '../components/PageTitleBar';
-import { showAppToast } from '../components/ToastOverlay';
+import { showAppToast, toastFailure } from '../components/ToastOverlay';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { yuyuAgentText } from '../yuyu/YuyuAgentText';
@@ -332,11 +332,11 @@ export struct HostAgentDetailPage {
         onCancelTask: (): void => {
           void this.store.cancelHostAgentTask(this.hostId, this.agentId);
         },
-        onRetry: (): void => {
+        onRetry: async (): Promise<void> => {
           const ag = this.agent();
           if (ag !== undefined) {
-            if (!ag.available) void this.store.installHostAgentMethod(this.hostId, ag.id);
-            else void this.store.updateHostAgent(this.hostId, ag.id);
+            if (!ag.available) await this.store.installHostAgentMethod(this.hostId, ag.id);
+            else await this.store.updateHostAgent(this.hostId, ag.id);
           }
         },
         onClose: (): void => { this.showLogSheet = false; },
@@ -718,14 +718,16 @@ export struct HostAgentDetailPage {
                   .width('100%').height(42).borderRadius(12)
                   .fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontWeight(600)
                   .fontColor('#FFFFFF').backgroundColor(this.palette.control)
-                  .onClick((): void => { void this.store.installHostAgentMethod(this.hostId, this.agentId); });
+                  .onClick((): void => toastFailure(
+                    this.store.installHostAgentMethod(this.hostId, this.agentId), this.strings.language));
               } else if (this.agent()!.updateAvailable) {
                 Row({ space: 8 }) {
                   Button(hostAdminStrings(this.strings.language).agentUpdateAction)
                     .height(40).borderRadius(12).layoutWeight(1)
                     .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(600)
                     .fontColor('#FFFFFF').backgroundColor(this.palette.control)
-                    .onClick((): void => { void this.store.updateHostAgent(this.hostId, this.agentId); });
+                    .onClick((): void => toastFailure(
+                      this.store.updateHostAgent(this.hostId, this.agentId), this.strings.language));
                   if (this.agent()!.latestVersion !== undefined) {
                     Button(hostAdminStrings(this.strings.language).agentSkipUpdate)
                       .height(40).padding({ left: 12, right: 12 }).borderRadius(12)

@@ -1,7 +1,7 @@
 // One-click Personal Assistant setup dialog: creates a prefilled assistant Bot or pins an
 // existing Bot as the host's default Personal Assistant, with full loading/empty/error states.
 
-import { useMemo, useState, type KeyboardEvent } from 'react'
+import { useState, type KeyboardEvent } from 'react'
 import { AlertCircleIcon, SparklesIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { BOT_NAME_CHARS, DEFAULT_BOT_LIMITS, type BotAvatar as BotAvatarSpec } from '@shared/bots'
@@ -18,6 +18,7 @@ import { Input } from '@renderer/components/ui/input'
 import { toast } from '@renderer/components/ui/toast'
 import { resolveHostDefaultAgent } from '@renderer/features/session/new-session/default-agent'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { useHostBots } from '@renderer/features/sidebar/bot-group-hooks'
 import { useAgentsStore } from '@renderer/stores/agents'
 import { botsOn, useBotsStore } from '@renderer/stores/bots'
 import { useHostDefaultAgent } from '@renderer/stores/host-scope'
@@ -48,13 +49,7 @@ export function PersonalSetupDialog({
   const createBot = useBotsStore((s) => s.create)
   const setPersonal = useBotsStore((s) => s.setPersonal)
 
-  const existingBots = useMemo(
-    () =>
-      botsOn(byId, homes, hostId)
-        .filter((bot) => !bot.relocatedTo)
-        .sort((a, b) => a.name.localeCompare(b.name)),
-    [byId, homes, hostId],
-  )
+  const existingBots = useHostBots(hostId).filter((bot) => !bot.relocatedTo)
   const agents = useBotAgentChoices(hostId)
   const hostDefault = useHostDefaultAgent(hostId)
   const defaultAgent = useAgentsStore((s) => resolveHostDefaultAgent(hostId, s, hostDefault))
@@ -139,7 +134,7 @@ export function PersonalSetupDialog({
       if (!target) {
         const handle = pickPersonalHandle(
           trimmedName,
-          existingBots.map((bot) => bot.handle),
+          botsOn(byId, homes, hostId).map((bot) => bot.handle),
           t('personalAgent.setup.defaultHandle'),
         )
         const roleMarkdown = t('personalAgent.setup.defaultRole')
