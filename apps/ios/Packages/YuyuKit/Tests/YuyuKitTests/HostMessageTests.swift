@@ -227,11 +227,18 @@ import Testing
       "The session is running", ["status": "running", "reason": "session.busy", "params": ["status": "running"]])
     let newer = refusal("The session is melting", ["reason": "session.melting"])
     let older = refusal("The session is running", ["status": "running"])
+    // The Marketplace's name their text by the service's code, and an agent's have a number.
+    let withdrawn = refusal("Its publisher withdrew this version", ["code": "withdrawn", "problems": []])
+    let unclear = refusal("The Marketplace answered 500", ["code": "failed"])
+    let agent = refusal("Not signed in", ["code": -32000])
     try await inChinese {
       #expect(busy.localizedDescription == "会话当前状态：正在运行")
       #expect((busy as? HostRequestError)?.message == "The session is running")
       #expect(newer.localizedDescription == "The session is melting")
       #expect(older.localizedDescription == "The session is running")
+      #expect(withdrawn.localizedDescription == "这个版本已被撤回。")
+      #expect(unclear.localizedDescription == "The Marketplace answered 500")
+      #expect(agent.localizedDescription == "Not signed in")
     }
   }
 
