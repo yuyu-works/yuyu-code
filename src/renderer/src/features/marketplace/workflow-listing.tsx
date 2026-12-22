@@ -55,6 +55,7 @@ import { Diff } from '@renderer/features/session/markdown'
 import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
 import { basename, fullTime, mediumAgo } from '@renderer/lib/format'
 import { errorCode, errorMessage } from '@renderer/lib/host'
+import { problemText } from '@renderer/lib/host-words'
 import { isWeb } from '@renderer/lib/platform'
 import { optionsOn, picksOf, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
@@ -854,7 +855,7 @@ function Problems({ entry }: { entry: WireWorkflowEntry }) {
         {entry.problems.map((problem, i) => (
           <li key={i}>
             {where(problem.at) && <code className="k-mkt-mono">{where(problem.at)}</code>}
-            <span data-selectable="">{problem.message}</span>
+            <span data-selectable="">{problemText(problem)}</span>
           </li>
         ))}
       </ul>

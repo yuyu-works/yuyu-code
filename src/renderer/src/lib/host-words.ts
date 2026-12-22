@@ -2,9 +2,11 @@
 // its own text: another computer may write in another language, and what this one wrote stays as
 // it was. Called as the text is shown, so that it follows a switch of language.
 
+import type { AgentStatus } from '@shared/agent-host'
 import { isPortError, PortRequestError } from '@shared/port-rpc'
 import { codedText, marketReason, ruleText, templateText } from '@shared/template-text'
 import type { PermissionOption, TurnWaitState } from '@shared/thread'
+import type { WorkflowProblem } from '@shared/workflow'
 import { currentLocale } from './i18n'
 
 /** A computer's `text`, by the code beside it where this version knows it. */
@@ -20,6 +22,20 @@ export function hostWords<T extends string | null | undefined>(
 export function refusalWords(text: string, refusal: unknown): string {
   const data = (refusal as { data?: { reason?: string; params?: unknown } } | null)?.data
   return hostWords(text, data?.reason, data?.params)
+}
+
+/** Why an agent cannot run, or how to install it. */
+export function statusDetail(
+  status: Pick<AgentStatus, 'detail' | 'detailTemplate'>,
+): string | null {
+  return templateText(status.detailTemplate, currentLocale()) ?? status.detail
+}
+
+/** What is wrong in a workflow's file, or null without a problem. */
+export function problemText(problem: WorkflowProblem): string
+export function problemText(problem: WorkflowProblem | undefined): string | null
+export function problemText(problem: WorkflowProblem | undefined): string | null {
+  return problem ? hostWords(problem.message, problem.code, problem.params) : null
 }
 
 /** What a permission's option is called: one that is remembered says what it covers. */

@@ -52,6 +52,7 @@ import { Markdown } from '@renderer/features/session/markdown'
 import { basename, shortDuration } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
+import { optionName } from '@renderer/lib/host-words'
 import { formatShortcut } from '@renderer/lib/platform'
 import { agentName } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -354,14 +355,14 @@ export function HomeBlockingEntryBody({
           ? ts('permission.card.allowBotMcp')
           : extraAllow.kind === 'allow_always'
             ? t('workbench.stage.allowAlways')
-            : plainOptionName(extraAllow.name)
+            : plainOptionName(optionName(extraAllow))
       : null
 
     const primaryLabel =
       allowOnce?.kind === 'allow_once'
         ? t('workbench.stage.allowOnce')
         : allowOnce
-          ? plainOptionName(allowOnce.name)
+          ? plainOptionName(optionName(allowOnce))
           : t('workbench.stage.allowOnce')
 
     return (
