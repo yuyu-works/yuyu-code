@@ -35,6 +35,7 @@ import {
   type BotSshAskDraft,
   type SshAlertDraft,
   type SshExecAskDraft,
+  type SshToolsDeps,
 } from './tools'
 
 interface MockSshd {
@@ -1269,7 +1270,7 @@ describe('Managed SSH tools in a Bot session', () => {
     const accessCards: string[] = []
     const alerts: SshAlertDraft[] = []
     const botCards: Omit<BotSshAskDraft, 'botId' | 'botName'>[] = []
-    const granted: { serverId: string; level: string; name: string; permanent: boolean }[] = []
+    const granted: Parameters<NonNullable<SshToolsDeps['grantBotAccess']>>[1][] = []
     const askExec = vi.fn(() => ({
       entryId: 'exec-card',
       answer: Promise.resolve({ decision: 'deny' as const }),
@@ -1317,10 +1318,7 @@ describe('Managed SSH tools in a Bot session', () => {
                 answer: Promise.resolve(options.answer ?? { decision: 'decline' }),
               }
             },
-            grantBotAccess: async (
-              _sid: string,
-              grant: { serverId: string; level: string; name: string; permanent: boolean },
-            ) => {
+            grantBotAccess: async (_sid: string, grant: (typeof granted)[number]) => {
               granted.push(grant)
             },
           }),
@@ -1376,7 +1374,7 @@ describe('Managed SSH tools in a Bot session', () => {
       },
     ])
     expect(granted).toEqual([
-      { serverId: 'prod-1', level: 'read', name: 'prod-1', permanent: false },
+      { serverId: 'prod-1', level: 'read', name: 'prod-1', permanent: false, outside: false },
     ])
     expect(accessCards).toEqual([])
   })
@@ -1393,7 +1391,7 @@ describe('Managed SSH tools in a Bot session', () => {
     expect(result.isError).toBeFalsy()
     expect(botCards.map((c) => [c.current, c.level])).toEqual([['read', 'exec']])
     expect(granted).toEqual([
-      { serverId: 'logs-02', level: 'exec', name: 'logs-02', permanent: true },
+      { serverId: 'logs-02', level: 'exec', name: 'logs-02', permanent: true, outside: false },
     ])
   })
 
