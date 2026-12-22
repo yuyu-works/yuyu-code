@@ -238,7 +238,7 @@ const REPLAY_BATCH_MAX_BYTES = 1_800_000
 const BACKFILL_BATCH_MAX = 500
 
 function isConfirmedServerNotFound(err: TeamHttpError): boolean {
-  return err.fromServer && err.status === 404
+  return (err.fromServer && err.status === 404) || err.errorCode === 'version_rollback'
 }
 
 function mapHttpError(err: TeamHttpError): TeamActionResult<never> {
@@ -735,7 +735,7 @@ export class TeamManager {
         return readType(version)
       }
       // Server returned an older version than the chain's latest publication.
-      return { ok: false, status: 409, errorCode: 'version_rollback' }
+      return { ok: false, status: 409, errorCode: 'version_rollback', fromServer: true }
     }
     return readType(version)
   }
@@ -1437,6 +1437,33 @@ export class TeamManager {
           (detailRes.data.status === 'expired' ||
             detailRes.data.status === 'rejected' ||
             detailRes.data.status === 'withdrawn'))
+
+      // Reconcile lost /reveal HTTP response: if the server already recorded our exact
+      // committed nonce after we locked an approver, mark revealed and render the code.
+      if (
+        !requestExpired &&
+        !pe.revealed &&
+        pe.lockedApproverDeviceId &&
+        detailRes.ok &&
+        typeof detailRes.data.revealedNonce === 'string' &&
+        detailRes.data.revealedNonce.length > 0
+      ) {
+        try {
+          if (equalBytes(fromBase64(detailRes.data.revealedNonce), fromBase64(pe.deviceNonceB64))) {
+            pe.revealed = true
+            await writeTeamSecrets(
+              this.options.userDataPath,
+              ctx.storageKey,
+              ctx.accountId,
+              teamId,
+              this.options.cipher,
+              secrets,
+            )
+          }
+        } catch {
+          // Ignore malformed server revealedNonce; do not flip local state.
+        }
+      }
 
       let computedSas: string | null = null
       let sasTimedOut = false
@@ -4081,8 +4108,25 @@ export class TeamManager {
     }
 
     if (!pe.revealed) {
-      const revealRes = await http.revealSasNonce(teamId, pe.requestId, pe.deviceNonceB64)
-      if (!revealRes.ok) return mapHttpError(revealRes)
+      const matchesLocalNonce = (wireNonce: string | undefined): boolean => {
+        if (!wireNonce) return false
+        try {
+          return equalBytes(fromBase64(wireNonce), fromBase64(pe.deviceNonceB64))
+        } catch {
+          return false
+        }
+      }
+      if (!matchesLocalNonce(detailRes.data.revealedNonce)) {
+        const revealRes = await http.revealSasNonce(teamId, pe.requestId, pe.deviceNonceB64)
+        if (!revealRes.ok) {
+          // If the /reveal response was lost in flight or conflicted on retry, re-read the
+          // request once: if the server already recorded our exact nonce, continue and show digits.
+          const verifyRes = await http.getDeviceRequest(teamId, pe.requestId)
+          if (!verifyRes.ok || !matchesLocalNonce(verifyRes.data.revealedNonce)) {
+            return mapHttpError(revealRes)
+          }
+        }
+      }
       pe.revealed = true
       await writeTeamSecrets(
         this.options.userDataPath,

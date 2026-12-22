@@ -2429,4 +2429,14 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect(reReq.data.requestId).not.toBe(requestId)
     expect(member.snapshot().byTeamId[teamId]!.myPendingEnrollment?.sasTimedOut).toBe(false)
   })
+
+  it('5 shows the numbers after the answer to /reveal got lost', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const member = makeManager(memberDir, memberId)
+    const { teamId, approverDeviceId } = await startedCheck(owner, member)
+    drop = { path: /\/reveal$/, how: 'lost' }
+    await member.lockAndRevealSas(teamId, approverDeviceId)
+    drop = null
+    expect((await member.lockAndRevealSas(teamId, approverDeviceId)).ok).toBe(true)
+  })
 })
