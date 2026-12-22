@@ -87,6 +87,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -672,6 +673,26 @@ fun HomeScreen(
         item.project?.let { removingProject = item.host to it }
     }
 
+    fun moveBot(movingKey: String, targetKey: String) {
+        val movingItem = visibleBots.firstOrNull { it.key == movingKey }
+        val targetItem = visibleBots.firstOrNull { it.key == targetKey }
+        if (movingItem?.hostState?.isPersonalBot(movingItem.bot.id) == true ||
+            targetItem?.hostState?.isPersonalBot(targetItem.bot.id) == true
+        ) {
+            return
+        }
+        val next = HomeBotOrder.move(
+            movingKey = movingKey,
+            targetKey = targetKey,
+            shownKeys = visibleBots.map { it.key },
+            savedOrder = appState.homeBotOrder,
+        )
+        if (next != null) {
+            app.setHomeBotOrder(next)
+            HomeBotOrder.send(next, shown = visibleBots)
+        }
+    }
+
     fun commitProjectReorder(
         host: HostModel?,
         isFlatMulti: Boolean,
@@ -796,26 +817,9 @@ fun HomeScreen(
                     onToggleCollapse = { app.setHomeFold(HOME_BOTS_FOLD_KEY, !botsOpen) },
                     onOpenBot = { hostId, botId -> onNavigate(AppRoute.BotPage(hostId, botId)) },
                     onPeekBot = { item -> peekingBot = item },
+                    peekedKey = peekingBot?.key,
                     onNewBot = { host -> onNavigate(AppRoute.NewBot(hostId = host.id)) },
-                    onMoveBot = { movingKey, targetKey ->
-                        val movingItem = visibleBots.firstOrNull { it.key == movingKey }
-                        val targetItem = visibleBots.firstOrNull { it.key == targetKey }
-                        if (movingItem?.hostState?.isPersonalBot(movingItem.bot.id) == true ||
-                            targetItem?.hostState?.isPersonalBot(targetItem.bot.id) == true
-                        ) {
-                            return@HomeBotsStrip
-                        }
-                        val next = HomeBotOrder.move(
-                            movingKey = movingKey,
-                            targetKey = targetKey,
-                            shownKeys = visibleBots.map { it.key },
-                            savedOrder = appState.homeBotOrder,
-                        )
-                        if (next != null) {
-                            app.setHomeBotOrder(next)
-                            HomeBotOrder.send(next, shown = visibleBots)
-                        }
-                    },
+                    onMoveBot = { movingKey, targetKey -> moveBot(movingKey, targetKey) },
                     onReviewIdleBots = { idleCleanupOpen = true },
                     onDismissIdleBots = { items ->
                         val grouped = items.groupBy { it.host.id }
@@ -1248,8 +1252,12 @@ fun HomeScreen(
 
     // Bot long-press peek & context actions sheet
     peekingBot?.let { item ->
+        val movableKeys = visibleBots.filterNot { it.hostState.isPersonalBot(it.bot.id) }.map { it.key }
         BotPeekContextSheet(
             item = item,
+            place = movableKeys.indexOf(item.key),
+            places = movableKeys.size,
+            onMoveTo = { place -> moveBot(item.key, movableKeys[place]) },
             onDismiss = { peekingBot = null },
             onOpenBot = { onNavigate(AppRoute.BotPage(item.host.id, item.bot.id)) },
             onNewChat = {
@@ -1614,6 +1622,7 @@ private fun HomeBotsStrip(
     onToggleCollapse: () -> Unit,
     onOpenBot: (hostId: String, botId: String) -> Unit,
     onPeekBot: (HomeBotItem) -> Unit,
+    peekedKey: String?,
     onNewBot: (HostModel) -> Unit,
     onMoveBot: (movingKey: String, targetKey: String) -> Unit,
     onReviewIdleBots: () -> Unit,
@@ -1688,6 +1697,17 @@ private fun HomeBotsStrip(
                 }
             }
         }
+    }
+
+    // A move from the peek sheet may carry its Bot out of sight.
+    val peekedIndex = if (peekedKey == null) -1 else bots.indexOfFirst { it.key == peekedKey }
+    LaunchedEffect(peekedIndex) {
+        if (peekedIndex < 0) return@LaunchedEffect
+        val left = rowPadPx + peekedIndex * slotStepPx
+        val least = left + tileWidthPx + autoScrollEdgePx - scrollState.viewportSize
+        val most = left - autoScrollEdgePx
+        if (least > most) return@LaunchedEffect
+        scrollState.animateScrollTo(scrollState.value.toFloat().coerceIn(least, most).roundToInt())
     }
 
     val foldStateDesc = if (collapsed) {
