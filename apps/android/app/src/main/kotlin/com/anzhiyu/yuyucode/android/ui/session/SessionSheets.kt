@@ -56,6 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import com.anzhiyu.yuyucode.android.app.serverCacheDir
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -786,7 +787,7 @@ internal fun SessionExportSheet(
 
 private suspend fun shareTextFile(context: Context, filename: String, mimeType: String, content: String) {
     val file = withContext(Dispatchers.IO) {
-        val dir = File(context.cacheDir, "shared-exports").apply { mkdirs() }
+        val dir = File(context.serverCacheDir, "shared-exports").apply { mkdirs() }
         File(dir, filename).apply { writeText(content, Charsets.UTF_8) }
     }
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)

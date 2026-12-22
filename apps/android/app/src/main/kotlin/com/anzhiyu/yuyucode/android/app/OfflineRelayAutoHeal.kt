@@ -132,7 +132,8 @@ object OfflineRelayAutoHeal {
 
 /**
  * The computers the relay lists for the account signed in on the server in use. The ones paired here
- * that are offline are healed on the way.
+ * that are offline are healed on the way. Once another server is in use, nothing more is asked, and
+ * what was found goes neither to that server's computers nor to its connections.
  */
 internal suspend fun listAccountHosts(
     serverInUse: () -> InstanceScope,
@@ -141,23 +142,27 @@ internal suspend fun listAccountHosts(
         Discovery.accountHosts(endpoints = endpoints, token = token, pairedPublicKeys = emptySet())
     },
 ): AccountHosts {
-    if (!serverInUse().policyProvider().allowOfficialRelay) return AccountHosts.Unavailable
-    val snapshot = serverInUse().regions.snapshot()
-    val mainOrigin = Relay.origin(serverInUse().regions.main) ?: serverInUse().regions.main
+    val server = serverInUse()
+    if (!server.policyProvider().allowOfficialRelay) return AccountHosts.Unavailable
+    val regions = server.regions
+    val snapshot = regions.snapshot()
+    val mainOrigin = Relay.origin(regions.main) ?: regions.main
     val endpointsByOrigin = buildAccountDiscoveryEndpoints(snapshot, mainOrigin)
         .associateByTo(LinkedHashMap()) { it.origin }
-    val token = serverInUse().regions.token()
+    val token = regions.token()
     // A region relay never gets the account's own token, only a relay token.
-    val allowedOrigins = serverInUse().regions.allowed(endpointsByOrigin.keys.toList())
-    val endpoints = serverInUse().regions.authorized(allowedOrigins.mapNotNull { endpointsByOrigin[it] })
+    val allowedOrigins = regions.allowed(endpointsByOrigin.keys.toList())
+    val endpoints = regions.authorized(allowedOrigins.mapNotNull { endpointsByOrigin[it] })
+    if (serverInUse() !== server) return AccountHosts.Unavailable
     val result = discover(endpoints, token)
+    if (serverInUse() !== server) return AccountHosts.Unavailable
     if (result is AccountHosts.Listed) {
         OfflineRelayAutoHeal.heal(
             discovered = result.hosts,
-            knownHostStore = serverInUse().knownHostStore,
-            regions = serverInUse().regions,
+            knownHostStore = server.knownHostStore,
+            regions = regions,
             main = mainOrigin,
-            channelFor = channelFor,
+            channelFor = { hostId -> if (serverInUse() === server) channelFor(hostId) else null },
         )
     }
     return result

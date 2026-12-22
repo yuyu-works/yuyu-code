@@ -115,6 +115,7 @@ import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Scale
+import com.anzhiyu.yuyucode.android.app.serverCacheDir
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -2801,7 +2802,7 @@ private const val SHARED_IMAGE_KEPT_MS = 24L * 60 * 60 * 1000
 suspend fun shareImage(context: Context, bytes: ByteArray, mimeType: String?) {
     val type = mimeType?.takeIf { it.startsWith("image/") } ?: "image/png"
     val file = withContext(Dispatchers.IO) {
-        val root = File(context.cacheDir, "shared-images")
+        val root = File(context.serverCacheDir, "shared-images")
         val now = System.currentTimeMillis()
         root.listFiles()?.forEach { if (now - it.lastModified() > SHARED_IMAGE_KEPT_MS) it.deleteRecursively() }
         // A folder each, so an earlier share's address never shows this picture.

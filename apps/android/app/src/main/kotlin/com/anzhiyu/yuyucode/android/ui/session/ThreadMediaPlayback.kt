@@ -1,4 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.session
+import com.anzhiyu.yuyucode.android.app.serverCacheDir
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
 import android.content.Context
@@ -906,7 +907,7 @@ private suspend fun writeThreadMediaCacheFile(
     fallbackExt: String,
     bytes: ByteArray,
 ): File = withContext(Dispatchers.IO) {
-    val dir = File(context.cacheDir, "thread-media").apply { mkdirs() }
+    val dir = File(context.serverCacheDir, "thread-media").apply { mkdirs() }
     val ext = preferredName?.substringAfterLast('.', "")?.takeIf { it.isNotBlank() && it.length <= 6 }
         ?: mimeType.substringAfter('/', "").substringBefore(';').takeIf { it.isNotBlank() && it.length <= 6 }
         ?: fallbackExt

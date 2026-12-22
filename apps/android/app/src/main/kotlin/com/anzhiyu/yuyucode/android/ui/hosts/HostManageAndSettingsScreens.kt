@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.anzhiyu.yuyucode.android.app.serverCacheDir
 import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -6909,7 +6910,7 @@ private fun HostReportProblemPage(
 
     fun shareZipLocally(report: DeviceReport) {
         runCatching {
-            val outDir = File(context.cacheDir, "reports").apply { mkdirs() }
+            val outDir = File(context.serverCacheDir, "reports").apply { mkdirs() }
             val outFile = File(outDir, "yuyu-report-${System.currentTimeMillis()}.zip")
             outFile.writeBytes(report.zip)
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)

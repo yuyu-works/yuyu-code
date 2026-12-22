@@ -106,6 +106,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.anzhiyu.yuyucode.android.app.serverCacheDir
 import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -1030,7 +1031,7 @@ fun SessionScreen(
                     app.showToast(YuyuStrings.t("Downloading…"))
                     runCatching {
                         host.client.downloadMediaToDir(
-                            cacheRoot = File(context.cacheDir, "remote-media"),
+                            cacheRoot = File(context.serverCacheDir, "remote-media"),
                             projectPath = targetProject,
                             path = decision.path,
                             sessionId = sessionRef.sessionId,

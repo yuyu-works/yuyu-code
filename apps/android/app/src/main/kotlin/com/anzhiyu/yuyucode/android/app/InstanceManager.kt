@@ -112,18 +112,33 @@ class InstanceScope(
     /**
      * Releases in-memory credentials and pauses background relay polling when switching away.
      * For self-hosted company accounts, revokes the bearer token via this scope's own immutable
-     * pinned client before invoking [onAfterRevoke] (e.g. Keystore destruction on removal).
+     * pinned client. [onSignedOut] (e.g. Keystore destruction on removal) does not wait for that,
+     * as the server may be slow or gone and the app may be ended meanwhile.
      * [keepSignIn] is for a new scope of the same server, which goes on with the same sign-in.
      */
-    suspend fun deactivateForSwitch(keepSignIn: Boolean = false, onAfterRevoke: (() -> Unit)? = null) {
-        try {
-            runCatching { regions.setActive(false) }
-            runCatching { regions.setForeground(false) }
-            runCatching { account.clearInMemoryForSwitch(keepSignIn) }
-            runCatching { siteIcons.clear() }
-        } finally {
-            runCatching { onAfterRevoke?.invoke() }
-        }
+    suspend fun deactivateForSwitch(keepSignIn: Boolean = false, onSignedOut: () -> Unit = {}) {
+        runCatching { regions.setActive(false) }
+        runCatching { regions.setForeground(false) }
+        runCatching { siteIcons.clear() }
+        runCatching { account.clearInMemoryForSwitch(keepSignIn, onSignedOut) }
+    }
+}
+
+/**
+ * What one server keeps on disk and writes a little later. There is one set for as long as the app
+ * runs: the same server gets a new scope when its certificate changes, and two stores on one file
+ * would undo each other.
+ */
+private class ServerStores(
+    val deviceCache: DeviceCache,
+    val drafts: DraftStore,
+    val pendingBotShares: PendingBotShareStore,
+) {
+    /** Leaves the disk alone from now on, whoever still holds one of these. */
+    fun stopWriting() {
+        deviceCache.stopWriting()
+        drafts.stopWriting()
+        pendingBotShares.close()
     }
 }
 
@@ -160,11 +175,15 @@ class InstanceManager(
         managedPolicy = { managedPolicy },
     )
 
-    /**
-     * Each server's shares that wait for its Bots, one store for as long as the app runs: the same server
-     * gets a new scope when its certificate changes, and two stores on one file would undo each other.
-     */
-    private val pendingBotShares = HashMap<String, PendingBotShareStore>()
+    private val storesByServer = HashMap<String, ServerStores>()
+
+    init {
+        // The app may have ended before a removed server's data was gone, or written some of it again since.
+        for (key in registry.currentState.removedKeys) {
+            // What fails, as on a full disk, is tried again at the next start.
+            runCatching { if (destroyCompanyInstanceStorage(key)) registry.forgetRemoved(key) }
+        }
+    }
 
     /** Reads the management settings again and holds the saved servers to them. True when they changed. */
     fun refreshManagedPolicy(): Boolean {
@@ -242,13 +261,15 @@ class InstanceManager(
         val ownRelayDiscoveryStore = OwnRelayDiscoveryStore(secretStore)
         val deviceKeyStore = DeviceKeyStore(secretStore)
         val knownHostStore = KnownHostStore(layout.knownHostsFile)
-        val deviceCache = DeviceCache(layout.deviceCacheDir)
-        val drafts = DraftStore(layout.draftsDir)
-        val pendingShares = pendingBotShares.getOrPut(instance.key) {
-            PendingBotShareStore(
-                storage = FilePendingBotShareStorage(File(layout.filesRoot, PENDING_BOT_SHARES_FILENAME)),
-                uncertainDeliveryMessage =
-                    YuyuStrings.t("May have already been sent. Check the conversation before retrying."),
+        val stores = storesByServer.getOrPut(instance.key) {
+            ServerStores(
+                deviceCache = DeviceCache(layout.deviceCacheDir),
+                drafts = DraftStore(layout.draftsDir),
+                pendingBotShares = PendingBotShareStore(
+                    storage = FilePendingBotShareStorage(File(layout.filesRoot, PENDING_BOT_SHARES_FILENAME)),
+                    uncertainDeliveryMessage =
+                        YuyuStrings.t("May have already been sent. Check the conversation before retrying."),
+                ),
             )
         }
 
@@ -403,9 +424,9 @@ class InstanceManager(
             ownRelayDiscoveryStore = ownRelayDiscoveryStore,
             deviceKeyStore = deviceKeyStore,
             knownHostStore = knownHostStore,
-            deviceCache = deviceCache,
-            drafts = drafts,
-            pendingBotShares = pendingShares,
+            deviceCache = stores.deviceCache,
+            drafts = stores.drafts,
+            pendingBotShares = stores.pendingBotShares,
             siteIcons = siteIcons,
             accountAvatars = accountAvatars,
             accountFetcher = guardedAccountFetcher,
@@ -435,16 +456,23 @@ class InstanceManager(
     }
 
     /** Saves a company server, or what has changed about a saved one. */
-    fun save(server: ServerInstance): ServerInstance = registry.upsert(server)
+    fun save(server: ServerInstance): ServerInstance {
+        // Removed and added again, it starts anew.
+        if (server.key in registry.currentState.removedKeys) destroyCompanyInstanceStorage(server.key)
+        return registry.upsert(server)
+    }
 
-    /** Destroys a company instance's isolated Keystore key, prefs, and disk directories. */
-    fun destroyCompanyInstanceStorage(instanceKey: String) {
-        if (instanceKey == ServerInstance.OFFICIAL_KEY) return
+    /**
+     * Destroys the isolated Keystore key, prefs, and disk directories of a removed company server,
+     * unless it has been added again. True when nothing is left.
+     */
+    fun destroyCompanyInstanceStorage(instanceKey: String): Boolean {
+        if (instanceKey == ServerInstance.OFFICIAL_KEY || registry.findByKey(instanceKey) != null) return false
         val layout = layoutFor(instanceKey)
-        pendingBotShares.remove(instanceKey)?.close()
+        storesByServer.remove(instanceKey)?.stopWriting()
         vaultFactory.destroyVault(layout)
         runCatching { context.deleteSharedPreferences(layout.prefsName) }
-        layout.deleteCompanyData()
+        return layout.deleteCompanyData()
     }
 
     companion object {

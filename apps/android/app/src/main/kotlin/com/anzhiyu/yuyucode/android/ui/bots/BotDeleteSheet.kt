@@ -38,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import com.anzhiyu.yuyucode.android.app.serverCacheDir
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -320,7 +321,7 @@ private fun DeleteImpactRow(
 
 internal fun shareBotExportZip(context: Context, export: BotExportResult) {
     runCatching {
-        val dir = File(context.cacheDir, "bot_exports").apply { mkdirs() }
+        val dir = File(context.serverCacheDir, "bot_exports").apply { mkdirs() }
         val file = File(dir, export.fileName.ifBlank { "bot-backup.zip" })
         file.writeBytes(export.bytes)
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)

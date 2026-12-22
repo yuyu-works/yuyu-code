@@ -563,6 +563,7 @@ class AppModel(val context: Context) {
         SiteIconRegistry.attach(siteIcons)
         AccountAvatarRegistry.attach(accountAvatars)
         BotAvatarRegistry.attach(activeScope.layout.cacheRoot)
+        ServerCache.attach(activeScope.layout.cacheRoot)
         // 启动阶段异步预热会话草稿到内存，避免点击会话转场首帧在主线程同步读盘
         drafts.warmUpAsync()
         crashReports.install()
@@ -1006,10 +1007,10 @@ class AppModel(val context: Context) {
         val removed = instanceManager.registry.remove(instanceKey) ?: return false
         if (_companySignIn.value?.instanceKey == instanceKey) cancelCompanySignIn()
         if (wasActive) {
-            // Defer storage destruction until the outgoing scope finishes server-side token revocation.
+            // Its data goes once the outgoing scope has let go of the sign-in, before the server is told.
             activateInstance(
                 target = instanceManager.registry.activeInstance,
-                onPreviousDeactivated = { instanceManager.destroyCompanyInstanceStorage(removed.key) },
+                onPreviousSignedOut = { instanceManager.destroyCompanyInstanceStorage(removed.key) },
             )
         } else {
             syncInstanceRegistryState()
@@ -1125,7 +1126,7 @@ class AppModel(val context: Context) {
     private fun activateInstance(
         target: ServerInstance,
         prepared: InstanceScope? = null,
-        onPreviousDeactivated: (() -> Unit)? = null,
+        onPreviousSignedOut: () -> Unit = {},
     ) {
         val previousScope = activeScope
         cancelPendingOAuth()
@@ -1133,6 +1134,7 @@ class AppModel(val context: Context) {
         incomingLinkJob?.cancel()
         regionsSyncJob?.cancel()
         scopeObserversJob?.cancel()
+        offlineAutoHealJob?.cancel()
 
         // Disconnect and purge every in-memory host, request, notification digest, and avatar from the previous instance.
         val previousHostIds = hostModels.keys.toList()
@@ -1158,12 +1160,13 @@ class AppModel(val context: Context) {
         AccountAvatarRegistry.attach(nextScope.accountAvatars)
         BotAvatarRegistry.clear()
         BotAvatarRegistry.attach(nextScope.layout.cacheRoot)
+        ServerCache.attach(nextScope.layout.cacheRoot)
         nextScope.drafts.warmUpAsync()
 
         scope.launch {
             previousScope.deactivateForSwitch(
                 keepSignIn = previousScope.instance.key == target.key,
-                onAfterRevoke = onPreviousDeactivated,
+                onSignedOut = onPreviousSignedOut,
             )
             AccountAvatarRegistry.clear()
             SiteIconRegistry.clear()
@@ -3123,6 +3126,7 @@ class AppModel(val context: Context) {
      * at once; null when the account's clients could not be read.
      */
     suspend fun accountComputers(): AccountComputerList? = coroutineScope {
+        val server = activeScope
         if (accountService.isSelfHosted || !currentInstancePolicy().allowOfficialRelay) {
             return@coroutineScope null
         }
@@ -3138,6 +3142,8 @@ class AppModel(val context: Context) {
         }
         val relay = listing.await()
         val clients = reading.await() ?: return@coroutineScope null
+        // Another server is in use by now, and these are none of its computers.
+        if (activeScope !== server) return@coroutineScope null
         val accountId = (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id
         AccountComputerList(
             rows = AccountComputer.merge(
@@ -3234,7 +3240,13 @@ class AppModel(val context: Context) {
         val now = SystemClock.elapsedRealtime()
         if (lastAutoHealAtMs != 0L && (now - lastAutoHealAtMs) < lastAutoHealCooldownMs) return
         offlineAutoHealJob = scope.launch {
-            val outcome = runCatching { accountHosts() }.getOrNull()
+            val outcome = try {
+                accountHosts()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
             val finishedAt = SystemClock.elapsedRealtime()
             when (outcome) {
                 is AccountHosts.Listed -> {

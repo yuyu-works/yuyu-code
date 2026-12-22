@@ -51,14 +51,14 @@ data class InstanceStorageLayout(
         ensurePrivateDir(deviceCacheDir)
     }
 
-    /** Removes all on-disk files and caches belonging exclusively to a company instance. */
-    fun deleteCompanyData() {
+    /** Removes all on-disk files and caches belonging exclusively to a company instance. True when none are left. */
+    fun deleteCompanyData(): Boolean {
         check(instanceKey != ServerInstance.OFFICIAL_KEY) {
             "Refusing to delete built-in official storage roots"
         }
-        runCatching { filesRoot.deleteRecursively() }
-        runCatching { cacheRoot.deleteRecursively() }
-        runCatching { noBackupRoot.deleteRecursively() }
+        val roots = listOf(filesRoot, cacheRoot, noBackupRoot)
+        roots.forEach { root -> runCatching { root.deleteRecursively() } }
+        return roots.none { it.exists() }
     }
 
     companion object {
@@ -270,6 +270,7 @@ class InstanceRegistryStore(
                 activeKey = nextActiveKey,
                 instances = updatedList,
                 recoveryBlocked = if (clearRecovery) false else current.recoveryBlocked,
+                removedKeys = current.removedKeys - merged.key,
             ),
             diskCorrupt = false,
         )
@@ -331,6 +332,7 @@ class InstanceRegistryStore(
     /**
      * Removes a company server from the registry (never removes the built-in official entry).
      * Removing one is no choice of another, so a recovery state stays until [select] ends it.
+     * It stays in [InstanceRegistryState.removedKeys] until [forgetRemoved].
      */
     fun remove(instanceKey: String): ServerInstance? = synchronized(lock) {
         if (instanceKey == ServerInstance.OFFICIAL_KEY) return@synchronized null
@@ -347,12 +349,20 @@ class InstanceRegistryStore(
                 activeKey = nextActiveKey,
                 instances = remaining,
                 recoveryBlocked = current.recoveryBlocked,
+                removedKeys = current.removedKeys + instanceKey,
             ),
             diskCorrupt = false,
         )
         persist(next)
         _state.value = next
         removed
+    }
+
+    /** Drops the last trace of a removed server, once nothing of it is left on this device. */
+    fun forgetRemoved(instanceKey: String) = synchronized(lock) {
+        val next = _state.value.copy(removedKeys = _state.value.removedKeys - instanceKey)
+        persist(next)
+        _state.value = next
     }
 
     private fun isAllowedOnThisDevice(instance: ServerInstance): Boolean =
@@ -406,6 +416,10 @@ class InstanceRegistryStore(
             activeKey = preferredActive,
             instances = bounded,
             recoveryBlocked = isRecoveryBlocked,
+            removedKeys = raw?.removedKeys.orEmpty().distinct().filter { key ->
+                key != ServerInstance.OFFICIAL_KEY && ServerInstance.isValidStorageKey(key) &&
+                    bounded.none { it.key == key }
+            },
         )
     }
 
