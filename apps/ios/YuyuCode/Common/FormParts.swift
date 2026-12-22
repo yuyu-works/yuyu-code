@@ -320,55 +320,32 @@ struct ComputerHeader: View {
 }
 
 /// A row that leaves the app for a web page or iOS Settings.
-/// On a private company server, public web links route through `LinkConfirmation` (copy-only)
-/// instead of opening the external browser directly.
 struct OutLink: View {
   let title: Text
   var icon: ImageResource?
   var value: Text?
   let url: URL
 
-  @Environment(AppModel.self) private var app: AppModel?
-
-  private var isBlockedPublicWebLink: Bool {
-    guard let app, !app.instancePolicy.allowsPublicLinks else { return false }
-    guard url.scheme == "http" || url.scheme == "https" else { return false }
-    return !CanonicalOrigin.isSameOrigin(url, as: app.activeInstance.origin)
-  }
-
   var body: some View {
-    if isBlockedPublicWebLink {
-      Button {
-        _ = LinkConfirmation.shared.ask(url)
-      } label: {
-        rowLabel
-      }
-      .foregroundStyle(.primary)
-    } else {
-      Link(destination: url) {
-        rowLabel
-      }
-      .foregroundStyle(.primary)
-    }
-  }
-
-  private var rowLabel: some View {
-    LabeledContent {
-      HStack(spacing: 6) {
-        if let value { value }
-        Image(icon: .external).font(Typography.icon(15)).foregroundStyle(Palette.faint)
-      }
-    } label: {
-      if let icon {
-        Label {
-          title
-        } icon: {
-          Image(icon: icon)
+    Link(destination: url) {
+      LabeledContent {
+        HStack(spacing: 6) {
+          if let value { value }
+          Image(icon: .external).font(Typography.icon(15)).foregroundStyle(Palette.faint)
         }
-      } else {
-        title
+      } label: {
+        if let icon {
+          Label {
+            title
+          } icon: {
+            Image(icon: icon)
+          }
+        } else {
+          title
+        }
       }
     }
+    .foregroundStyle(.primary)
   }
 }
 

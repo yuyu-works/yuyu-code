@@ -6,16 +6,33 @@ import UIKit
 /// A web link tapped in a reply, asked about before it opens: the site large, the whole address
 /// under it with the site in bold. Only http and https ask; the page names where it really goes when
 /// text before an @ makes it look like another site.
+///
+/// It also decides where every other link goes, since a company server may keep public ones in.
 @MainActor
 @Observable
 final class LinkConfirmation {
   static let shared = LinkConfirmation()
 
-  var pending: PendingLink?
+  fileprivate var pending: PendingLink?
+  /// The pages that can show the question, the one in front last.
+  fileprivate var hosts: [UUID] = []
+  private var instance = ServerInstance.official()
+  private var policy = InstancePolicy.evaluate(instance: .official(), appVersion: "1.0.0")
 
   struct PendingLink: Identifiable {
     let id = UUID()
     let url: URL
+  }
+
+  /// Takes the server in use, whose rules say which links may leave the app.
+  func update(instance: ServerInstance, policy: InstancePolicy) {
+    self.instance = instance
+    self.policy = policy
+  }
+
+  /// Whether a link may leave the app at all.
+  func mayOpen(_ url: URL) -> Bool {
+    InstanceEgressGuard.opensDirectly(url, instance: instance, policy: policy)
   }
 
   /// Asks about a web link; anything else is not for this page.
@@ -24,10 +41,17 @@ final class LinkConfirmation {
     pending = PendingLink(url: url)
     return true
   }
+
+  /// Where a link goes that no page of the app takes: to the system, or to the page saying why it stays.
+  func route(_ url: URL) -> OpenURLAction.Result {
+    if mayOpen(url) { return .systemAction }
+    return ask(url) ? .handled : .discarded
+  }
 }
 
 extension View {
-  /// Shows the confirmation for the link a reply asked about, once at the root.
+  /// Shows the confirmation for a link: at the root, and in a sheet with links of its own, since a page
+  /// can show nothing over a sheet it has up.
   func linkConfirmation() -> some View {
     modifier(LinkConfirmationHost())
   }
@@ -35,28 +59,34 @@ extension View {
 
 private struct LinkConfirmationHost: ViewModifier {
   @State private var confirmation = LinkConfirmation.shared
+  @State private var id = UUID()
 
   func body(content: Content) -> some View {
-    content.sheet(item: $confirmation.pending) { link in
-      LinkConfirmationSheet(url: link.url)
-    }
+    content
+      .sheet(item: link) { link in
+        LinkConfirmationSheet(url: link.url)
+      }
+      .onAppear { confirmation.hosts.append(id) }
+      .onDisappear { confirmation.hosts.removeAll { $0 == id } }
+  }
+
+  /// The link asked about, while this page is the one in front.
+  private var link: Binding<LinkConfirmation.PendingLink?> {
+    Binding(
+      get: { confirmation.hosts.last == id ? confirmation.pending : nil },
+      set: { confirmation.pending = $0 })
   }
 }
 
 private struct LinkConfirmationSheet: View {
   let url: URL
-  @Environment(AppModel.self) private var app: AppModel?
   @Environment(\.dismiss) private var dismiss
   @Environment(\.openURL) private var openURL
   @State private var height: CGFloat = 260
   @ScaledMetric(relativeTo: .title2) private var domainSize: CGFloat = 22
 
-  /// True when the active company server blocks opening public internet links in an external browser.
-  private var blockedByPrivateServer: Bool {
-    guard let app, !app.instancePolicy.allowsPublicLinks else { return false }
-    guard url.scheme == "http" || url.scheme == "https" else { return false }
-    return !CanonicalOrigin.isSameOrigin(url, as: app.activeInstance.origin)
-  }
+  /// Whether the company server in use keeps public links from opening.
+  private var blockedByPrivateServer: Bool { !LinkConfirmation.shared.mayOpen(url) }
 
   /// The site, without a leading www.
   private var site: String {
