@@ -42,6 +42,12 @@ SUITES = {
         },
         results=ANDROID / 'yuyu-kit/build/test-results/test',
     ),
+    'prefer': dict(
+        task=':yuyu-kit:test',
+        classes={'com.anzhiyu.yuyucode.kit.remote.RelayStabilityAndKeepaliveTest': 1},
+        tests=['com.anzhiyu.yuyucode.kit.remote.RelayStabilityAndKeepaliveTest.' + PENALTY + '*'],
+        results=ANDROID / 'yuyu-kit/build/test-results/test',
+    ),
     'app': dict(
         task=':app:testDebugUnitTest',
         classes={'com.anzhiyu.yuyucode.android.system.YuyuKeepAliveServiceTest': 6},
@@ -180,9 +186,58 @@ def late_listeners(new):
     ]
 
 
+# The send a new connection starts is held up between working its preference out and sending it.
+LATE_SENDER = [
+    (CHANNEL, 'scope.launch { sendPreference() }', 'scope.launch { sendPreference(late = true) }'),
+    (CHANNEL, 'private suspend fun sendPreference() {', 'private suspend fun sendPreference(late: Boolean = false) {'),
+    (CHANNEL, '''        val sponsors = regions.preferSponsorMessage()
+''', '''        val sponsors = regions.preferSponsorMessage()
+        println("PREFER worked out ${prefer?.get("regions")}" + if (late) " by the new connection, held up" else " after a change")
+        if (late) delay(400L)
+'''),
+    (CHANNEL, '''                sentPrefer = prefer
+''', '''                sentPrefer = prefer
+                println("PREFER sent ${prefer["regions"]}")
+'''),
+    # The relay fails for the second time once that send has worked its preference out, and the test
+    # looks at what the computer got last once both have gone out.
+    (STABLE, '''                        service.failed(hkOrigin)
+''', '''                        delay(150L)
+                        service.failed(hkOrigin)
+                        delay(600L)
+'''),
+]
+
+
+def in_turn(signature):
+    """The likely fix: one preference is worked out and sent at a time."""
+    name = signature.replace('sendPreference(', 'sendPreferenceNow(')
+    arguments = 'late' if 'late' in signature else ''
+    return [
+        (CHANNEL, 'import kotlinx.coroutines.launch\n',
+         'import kotlinx.coroutines.launch\nimport kotlinx.coroutines.sync.Mutex\nimport kotlinx.coroutines.sync.withLock\n'),
+        (CHANNEL, signature, f'''private val preferenceTurn = Mutex()
+
+    {signature}
+        preferenceTurn.withLock {{ sendPreferenceNow({arguments}) }}
+    }}
+
+    {name}'''),
+    ]
+
+
+IN_TURN = in_turn('private suspend fun sendPreference() {')
 TIMED_OUT = r'Timed out waiting for 5000 ms'
 # name, tests before the change?, patches, {test: what its failure says}, may other tests fail?
 CASES = {
+    'prefer': [
+        ('an old preference held up until a newer one is sent', False, LATE_SENDER, {PENALTY: TIMED_OUT}, False),
+        ('the same, one preference at a time', False,
+         LATE_SENDER + in_turn('private suspend fun sendPreference(late: Boolean = false) {'), {}, False),
+    ],
+    'turn': [
+        ('changed tests, one preference at a time', False, IN_TURN, {}, False),
+    ],
     'kit': [
         ('changed tests, code as it is', False, [], {}, False),
         ('old tests, unlucky order', True,
@@ -262,6 +317,8 @@ CASES = {
     ],
 }
 
+SUITES['turn'] = SUITES['kit']
+
 
 def git(*args):
     return subprocess.run(['git', *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout
@@ -293,7 +350,7 @@ def run(suite):
     shutil.rmtree(s['results'], ignore_errors=True)
     began = time.time()
     args = ['./gradlew', '--no-parallel', '--continue', s['task'], '--rerun']
-    for name in s['classes']:
+    for name in s.get('tests', s['classes']):
         args += ['--tests', name]
     out = subprocess.run(args, cwd=ANDROID, capture_output=True, text=True)
     failures, count = {}, 0
@@ -302,7 +359,11 @@ def run(suite):
         if not report.exists() or report.stat().st_mtime < began:
             print(out.stdout[-6000:], out.stderr[-6000:])
             raise SystemExit(f'{name} did not run')
-        cases = ET.parse(report).getroot().findall('testcase')
+        root = ET.parse(report).getroot()
+        for line in (root.findtext('system-out') or '').splitlines():
+            if line.startswith('PREFER '):
+                say(f'    {line}')
+        cases = root.findall('testcase')
         if len(cases) != expected:
             raise SystemExit(f'{name}: {len(cases)} tests instead of {expected}')
         count += len(cases)
@@ -385,6 +446,27 @@ def repeat(suite, calm, busy, one):
     return failed
 
 
+def many(patches, times):
+    """One test many times over with every core busy, to compare how often it fails."""
+    test = '`RemoteChannel avoids just-dropped low-RTT relay, pushes updated prefer, and moves off penalized relay`'
+    again = (STABLE, f'''    @Test
+    fun {test}''', f'''    @org.junit.jupiter.api.RepeatedTest({times})
+    fun {test}''')
+    SUITES['prefer']['classes'] = dict.fromkeys(SUITES['prefer']['classes'], times)
+    for path, text in contents(False, [*patches, again]).items():
+        (ROOT / path).write_text(text, encoding='utf8')
+    burners = [subprocess.Popen(['sh', '-c', 'while :; do :; done']) for _ in range(os.cpu_count() or 4)]
+    try:
+        count, failures, took = run('prefer')
+    finally:
+        for burner in burners:
+            burner.kill()
+    say(f'- **{len(failures)} of {count} failed** with every core busy ({took:.0f} s)')
+    for name, text in failures.items():
+        say(f'  - `{name}`: {where(text)}')
+    return 0
+
+
 def main():
     mode = sys.argv[1]
     if mode == 'patches':
@@ -393,6 +475,8 @@ def main():
                 contents(old, patches)
                 print(f'{suite}: {name}: {len(patches)} patches fit')
         return 0
+    if mode in ('many-before', 'many-after'):
+        return many(IN_TURN if mode == 'many-after' else [], int(sys.argv[2]))
     kind, suite = mode.split('-')
     if kind == 'proof':
         return 1 if proof(suite) else 0

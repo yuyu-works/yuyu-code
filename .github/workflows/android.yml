@@ -23,10 +23,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Proof kit, run: proof-kit }
-          - { name: Repeat kit 1, run: repeat-kit 25 15 10 }
-          - { name: Repeat kit 2, run: repeat-kit 25 15 10 }
-          - { name: Repeat kit 3, run: repeat-kit 25 15 10 }
+          - { name: Order, run: proof-prefer }
+          - { name: One at a time, run: proof-turn }
+          - { name: Before 1, run: many-before 400 }
+          - { name: Before 2, run: many-before 400 }
+          - { name: After 1, run: many-after 400 }
+          - { name: After 2, run: many-after 400 }
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
