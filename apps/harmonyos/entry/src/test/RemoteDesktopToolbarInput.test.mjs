@@ -5,7 +5,7 @@ import {
   sanitizeRemoteDesktopInputEvent,
 } from '../../../yuyu_kit/src/main/ets/index.ts';
 import {
-  toolbarCommit, toolbarKey, toolbarMacro, toolbarText,
+  toolbarCommit, toolbarKey, toolbarMacro, toolbarText, toolbarTouchMode,
 } from '../main/ets/state/RemoteDesktopToolbarInput.ts';
 
 test('desktop toolbar macros use host shortcuts independent of the phone clipboard', () => {
@@ -51,4 +51,11 @@ test('desktop text fits each UTF-8 packet without splitting code points', () => 
   }
   assert.deepEqual(toolbarText(''), []);
   assert.deepEqual(toolbarText('\ud800'), []);
+});
+
+test('the touch mode changes only while the phone controls the desktop', () => {
+  assert.equal(toolbarTouchMode(true, true), false);
+  assert.equal(toolbarTouchMode(false, true), true);
+  assert.equal(toolbarTouchMode(true, false), true);
+  assert.equal(toolbarTouchMode(false, false), false);
 });

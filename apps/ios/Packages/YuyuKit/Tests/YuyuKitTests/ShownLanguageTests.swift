@@ -30,6 +30,7 @@ import Testing
     let zhLocalizable = """
       "swarm.board.channel" = "频道";
       "Greeting" = "你好";
+      "ROLE.md · ^[%lld line](inflect: true)" = "ROLE.md · %lld 行";
       """
     let enYuyu = """
       "Sponsored node" = "Sponsored node";
@@ -108,6 +109,41 @@ import Testing
     #expect(ShownLanguage.localized("Greeting", bundle: bundle) == "Hello")
     #expect(ShownLanguage.localized("Sponsored node", table: "Yuyu", bundle: bundle) == "Sponsored node")
     #expect(ShownLanguage.localized("swarm.board.channel", defaultValue: "Channel", bundle: bundle) == "Channel")
+  }
+
+  /// `String(localized:)` gives inflection markup back as typed, as in "^[1 line](inflect: true)".
+  @Test func countsAgreeWithTheirNounsInsteadOfShowingMarkup() throws {
+    defer { resetShownLanguage() }
+    let (bundle, dir) = try makeStringsBundle()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    func role(_ count: Int) -> String {
+      ShownLanguage.localized("ROLE.md · ^[\(count) line](inflect: true)", bundle: bundle)
+    }
+
+    ShownLanguage.show("en", in: bundle)
+    #expect(role(0) == "ROLE.md · 0 lines")
+    #expect(role(1) == "ROLE.md · 1 line")
+    #expect(role(3) == "ROLE.md · 3 lines")
+    // Each region groups the digits of a large count its own way.
+    #expect(role(1234).filter(\.isNumber) == "1234")
+    #expect(role(1234).hasSuffix(" lines"))
+    #expect(
+      ShownLanguage.localized("^[\(1) match](inflect: true) in ^[\(3) file](inflect: true)", bundle: bundle)
+        == "1 match in 3 files")
+    #expect(ShownLanguage.localized("^[Your \(2) comment](inflect: true)", bundle: bundle) == "Your 2 comments")
+    #expect(
+      ShownLanguage.localized("counted", defaultValue: "^[\(2) memory](inflect: true)", bundle: bundle) == "2 memories")
+    #expect(
+      ShownLanguage.localized("^[\(2) call](inflect: true)", options: String.LocalizationOptions(), bundle: bundle)
+        == "2 calls")
+    // A name beside the count stays as its owner wrote it.
+    let name = "my *old* `mac` [a](b) 50%"
+    #expect(
+      ShownLanguage.localized("Removed \(name) from ^[\(2) computer](inflect: true)", bundle: bundle)
+        == "Removed \(name) from 2 computers")
+
+    ShownLanguage.show("zh-Hans", in: bundle)
+    #expect(role(3) == "ROLE.md · 3 行")
   }
 
   @Test func shownResourceRebindsPreconstructedLocalizedStringResource() throws {

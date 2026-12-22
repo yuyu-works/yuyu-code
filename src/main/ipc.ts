@@ -241,6 +241,8 @@ export interface IpcDeps {
   enterThemeSafeMode(): ThemesState
   exitThemeSafeMode(keepBuiltin: boolean): ThemesState
   powerState(): PowerState
+  /** Whether Linux's keyring refused a secret in this run. */
+  keyringLocked(): boolean
   avatars: Avatars
   agentHost: AgentHost
   terminalHost: TerminalHost
@@ -945,6 +947,7 @@ export function registerIpcHandlers({
   enterThemeSafeMode,
   exitThemeSafeMode,
   powerState,
+  keyringLocked,
   avatars,
   agentHost,
   terminalHost,
@@ -1128,6 +1131,7 @@ export function registerIpcHandlers({
   handle('themes:enter-safe-mode', 0, () => enterThemeSafeMode())
   handle('themes:exit-safe-mode', 1, (_, keepBuiltin) => exitThemeSafeMode(keepBuiltin === true))
   handle('power:get', 0, () => powerState())
+  handle('keyring:locked', 0, () => keyringLocked())
   handle('avatars:load', 1, (_, url) => {
     if (typeof url !== 'string' || url.length > URL_MAX_CHARS) {
       throw new Error(`An avatar URL must be a string of at most ${URL_MAX_CHARS} characters`)

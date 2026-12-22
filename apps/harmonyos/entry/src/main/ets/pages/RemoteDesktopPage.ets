@@ -477,7 +477,8 @@ struct DesktopStage {
         RemoteDesktopCanvas({
           controller: this.video, videoWidth: this.videoWidth, videoHeight: this.videoHeight, trackpad: this.trackpad,
           canControl: this.canSendInput(), imeOpen: this.ime, cursorX: this.cursorX, cursorY: this.cursorY,
-          cursorIncluded: this.info.cursorIncluded, cursorVisible: this.cursorVisible, resetId: this.resetId,
+          controlling: this.info.control, cursorIncluded: this.info.cursorIncluded, cursorVisible: this.cursorVisible,
+          resetId: this.resetId,
           onInput: (event: RemoteDesktopInputEvent): void => this.input(event, true),
           onRelease: (): void => this.release(),
           onToggleChrome: (): void => { this.chrome = !this.chrome; this.ime = false; this.details = false; },

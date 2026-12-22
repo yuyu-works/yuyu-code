@@ -495,7 +495,7 @@ export async function setCloudSyncAutoTrust(rpc: SyncRpcCaller, enabled: boolean
 }
 
 export async function setCloudSyncExecutableGate(rpc: SyncRpcCaller, required: boolean): Promise<HostConfigSyncState> {
-  const params: WireObject = { required };
+  const params: WireObject = { enabled: required };
   const res = await rpc('sync.setRequireExecutableGate', params as Object);
   return parseHostConfigSyncState(res);
 }
@@ -508,11 +508,11 @@ export async function setCloudSyncBackend(rpc: SyncRpcCaller, backendId: string)
 
 export async function requestCloudSyncHandoff(
   rpc: SyncRpcCaller,
-  targetDeviceId?: string,
+  targetHostId?: string,
 ): Promise<HostSyncKeyHandoffRequest | undefined> {
   const params: WireObject = {};
-  if (targetDeviceId !== undefined && targetDeviceId.length > 0) {
-    params.targetDeviceId = targetDeviceId;
+  if (targetHostId !== undefined && targetHostId.length > 0) {
+    params.targetHostId = targetHostId;
   }
   const res = await rpc('sync.handoff', params as Object);
   const o = obj(res);

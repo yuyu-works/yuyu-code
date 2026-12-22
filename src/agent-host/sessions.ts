@@ -3729,6 +3729,7 @@ export class SessionManager {
         this.propagateFreshModels(agentId, folder, config, null)
       },
       dropPrepared: (agentId) => this.dropPreparedFor(agentId),
+      leaveProcess: (agentId) => this.leaveProcess(agentId),
       configChanged: (agentId) => this.configChanged(agentId),
     }
     const watchFile = (file: { onWrite?: JsonFile<unknown>['onWrite'] } | undefined): void => {
@@ -23790,6 +23791,21 @@ export class SessionManager {
     if (waits.length > 0) await Promise.all(waits)
   }
 
+  /** Takes the idle sessions of `agentId` off its process, unless one attached to it is busy. */
+  private leaveProcess(agentId: AgentId): boolean {
+    const attached = [...this.live.values()].filter(
+      (live) =>
+        live.record.agentId === agentId && live.record.origin !== 'subagent' && live.connection,
+    )
+    if (attached.some((live) => this.isSessionBusy(live))) return false
+    for (const live of attached) {
+      // Nothing was sent to a draft, so the next process may not know it: New session gets another.
+      if (live.prepared) void this.dropPrepared(live, { agentGone: true })
+      else void this.detachStale(live)
+    }
+    return true
+  }
+
   /** Whether releasing this session lets the next turn attach a fresh process and continue it. */
   private canReopen(live: Live): boolean {
     if (live.record.acpSessionId === '') return true
@@ -24171,6 +24187,16 @@ export class SessionManager {
       }
     }
     delete live.record.cancelledLimit
+    // Its sign-in expired mid-conversation: attached to that process, it would ask it again.
+    if (
+      status === 'auth_required' &&
+      live.connection &&
+      this.deps.agents.keepsRefusal?.(live.record.agentId) &&
+      this.canReopen(live)
+    ) {
+      await this.detachStale(live)
+      if (!this.isLiveCurrent(sessionId, live) || live.failure !== failure) return false
+    }
     switch (failure?.action) {
       case 'create':
         this.update(live, { status: 'starting', error: null })

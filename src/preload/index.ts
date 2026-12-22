@@ -248,6 +248,7 @@ const onSettingsChanged = subscribe('settings:changed')
 const onGlobalShortcutStatusChanged = subscribe('shortcuts:global-status-changed')
 const onThemesChanged = subscribe('themes:changed')
 const onPowerChanged = subscribe('power:changed')
+const onKeyringChanged = subscribe('keyring:changed')
 
 function systemLocale(): Locale {
   const prefix = '--kettu-system-locale='
@@ -643,6 +644,10 @@ const api: YuyuApi = {
   power: {
     get: () => invoke('power:get'),
     onChanged: onPowerChanged,
+  },
+  keyring: {
+    locked: () => invoke('keyring:locked'),
+    onChanged: onKeyringChanged,
   },
   avatars: {
     load: (url) => invoke('avatars:load', url),

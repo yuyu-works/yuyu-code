@@ -1,7 +1,9 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { detectComputerHostOS, harmonyKeyCodeToW3C, RemoteDesktopStickyModifiers } from '@yuyu/kit';
 import type { RemoteDesktopInputEvent, RemoteDesktopModifier, RemoteDesktopQuality } from '@yuyu/kit';
-import { toolbarCommit, toolbarIsMac, toolbarKey, toolbarMacro, toolbarText } from '../state/RemoteDesktopToolbarInput';
+import {
+  toolbarCommit, toolbarIsMac, toolbarKey, toolbarMacro, toolbarText, toolbarTouchMode,
+} from '../state/RemoteDesktopToolbarInput';
 import type { ToolbarMacro } from '../state/RemoteDesktopToolbarInput';
 import type { ThemePalette } from '../theme/Palette';
 import { remoteDesktopToolbarCopy, RemoteDesktopToolbarCopy } from '../yuyu/RemoteDesktopStrings';
@@ -325,17 +327,17 @@ export struct RemoteDesktopToolbar {
               mask: false, autoCancel: true, popupColor: Color.Transparent,
               onStateChange: (event): void => { if (!event.isVisible) this.shortcuts = false; },
             });
-          }
-          Row() {
-            DesktopActionPill({
-              palette: this.palette, icon: this.trackpad ? 'tablet' : 'hand',
-              label: this.trackpad ? this.copy().trackpad : this.copy().direct,
+            Row() {
+              DesktopActionPill({
+                palette: this.palette, icon: this.trackpad ? 'tablet' : 'hand',
+                label: this.trackpad ? this.copy().trackpad : this.copy().direct,
+              });
+            }
+            .onClick((): void => {
+              this.onRelease();
+              this.onTrackpad(toolbarTouchMode(this.trackpad, this.canControl));
             });
           }
-          .onClick((): void => {
-            this.onRelease();
-            this.onTrackpad(!this.trackpad);
-          });
           Row() {
             DesktopActionPill({ palette: this.palette, icon: 'sliders', label: this.qualityName(this.quality) });
           }

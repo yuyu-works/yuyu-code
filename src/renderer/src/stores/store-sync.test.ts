@@ -4,6 +4,7 @@ import type {
   AgentStatus,
   ArchivedSessionItem,
   ArchivedSessionsPage,
+  ArchivedSessionsStats,
   HostParams,
   Project,
   SessionSummary,
@@ -5059,6 +5060,266 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ).toEqual({ status: 'found', summary: remoteSummary })
       expect(calls).toBe(1)
       expect(sessionsMod.useSessionsStore.getState().byId['remote-1']).toEqual(remoteSummary)
+    })
+  })
+
+  describe('changes that come while a session list is being read (#657)', () => {
+    const OTHER_HOST = '0123456789abcdef0123456789abcdef'
+    const LAZY = ['archived-sessions-lazy']
+
+    function makeListed(
+      hostId: string | null,
+      id: string,
+      overrides: Partial<SessionSummary> = {},
+    ): SessionSummary {
+      return {
+        id,
+        agentId: 'claude-code',
+        projectPath: hostId === null ? '/work/app' : `kettu-host:${hostId}:/work/app`,
+        scratch: false,
+        title: `Session ${id}`,
+        status: 'ready',
+        attention: 'none',
+        permissionCount: 0,
+        createdAt: 100,
+        updatedAt: 100,
+        parentId: null,
+        origin: 'user',
+        routine: null,
+        description: null,
+        missing: false,
+        branch: null,
+        pr: null,
+        cache: null,
+        model: null,
+        pinnedAt: null,
+        archivedAt: null,
+        acpSessionId: null,
+        ...overrides,
+      }
+    }
+
+    function makeStats(total: number): ArchivedSessionsStats {
+      return {
+        total,
+        topLevel: total,
+        lastUserStartedAt: null,
+        byProject: {},
+        byProjectTopLevel: {},
+        byBot: {},
+      }
+    }
+
+    /** Animation frames that wait until the test runs them. */
+    function holdFrames(): () => void {
+      const frames: FrameRequestCallback[] = []
+      vi.stubGlobal('requestAnimationFrame', (frame: FrameRequestCallback) => frames.push(frame))
+      vi.stubGlobal('cancelAnimationFrame', () => {})
+      return () => {
+        for (const frame of frames.splice(0)) frame(16)
+      }
+    }
+
+    /** Shows `shown` and starts to read the host's list again, which waits for `answer`. */
+    async function startRead(hostId: string | null, shown: SessionSummary[], features = LAZY) {
+      const { refreshHostSessions } = await import('./archived-sessions')
+      const { cancelPendingSummary, enqueueSessionSummary } = await import('./frame-batch')
+      const { useHostsStore } = await import('./hosts')
+      const { runningByHostCounts, useSessionsStore } = await import('./sessions')
+      useHostsStore.setState({
+        status: {
+          self: { id: 'self', name: 'Local', platform: 'darwin', version: '0.1.0' },
+          hosts: [
+            {
+              id: OTHER_HOST,
+              name: 'Other Box',
+              platform: 'linux',
+              connection: { state: 'online', relay: 'self', features },
+            },
+          ],
+        } as never,
+      })
+      useSessionsStore.getState().upsertMany(shown)
+
+      const list = deferred<SessionSummary[]>()
+      const stats = deferred<ArchivedSessionsStats>()
+      hostAtMock.mockImplementation((_hostId: string | null, method: string) => {
+        if (method === 'sessions.list') return list.promise
+        if (method === 'sessions.archivedStats') return stats.promise
+        return Promise.resolve(undefined)
+      })
+      const done = refreshHostSessions(hostId)
+      await flushMicrotasks()
+      expect(hostAtMock).toHaveBeenCalledWith(hostId, 'sessions.list', expect.anything())
+
+      const byId = () => useSessionsStore.getState().byId
+      return {
+        list,
+        stats,
+        store: useSessionsStore,
+        /** What a `session.summary` event does. */
+        summary: enqueueSessionSummary,
+        /** What a `session.removed` event does. */
+        removed(id: string) {
+          cancelPendingSummary(id)
+          useSessionsStore.getState().remove(id)
+        },
+        async answer(rows: SessionSummary[]) {
+          list.resolve(rows)
+          stats.resolve(makeStats(0))
+          await done
+        },
+        ids: () => Object.keys(byId()).sort(),
+        session: (id: string) => byId()[id],
+        running: () => runningByHostCounts(byId()).get(hostId) ?? 0,
+      }
+    }
+
+    describe.each([
+      { name: 'this computer', hostId: null },
+      { name: 'another computer', hostId: OTHER_HOST },
+    ])('on $name', ({ hostId }) => {
+      it('keeps a session closed that ends before the list answers', async () => {
+        const running = makeListed(hostId, 's1', { status: 'running', updatedAt: 200 })
+        const read = await startRead(hostId, [running])
+        expect(read.running()).toBe(1)
+
+        // A closed session shows the time it was stored with, which can be the earlier one.
+        read.summary({ ...running, status: 'closed', updatedAt: 150 })
+        await read.answer([running])
+
+        expect(read.session('s1')?.status).toBe('closed')
+        expect(read.running()).toBe(0)
+      })
+
+      it('keeps a session closed that ends between the list and the archived counts', async () => {
+        const running = makeListed(hostId, 's1', { status: 'running' })
+        const read = await startRead(hostId, [running])
+        expect(read.running()).toBe(1)
+
+        read.list.resolve([running])
+        await flushMicrotasks()
+        read.summary({ ...running, status: 'closed' })
+        await read.answer([running])
+
+        expect(read.session('s1')?.status).toBe('closed')
+        expect(read.running()).toBe(0)
+      })
+
+      it('does not bring back sessions that are deleted or archived meanwhile', async () => {
+        const archived = makeListed(hostId, 'archived')
+        const rows = [
+          makeListed(hostId, 'kept'),
+          makeListed(hostId, 'deleted'),
+          archived,
+          makeListed(hostId, 'inside', { parentId: 'archived', origin: 'subagent' }),
+        ]
+        const read = await startRead(hostId, rows)
+
+        read.removed('deleted')
+        // The host says nothing of the sub-sessions that go with an archived session.
+        read.summary({ ...archived, archivedAt: 300 })
+        expect(read.ids()).toEqual(['kept'])
+        await read.answer(rows)
+
+        expect(read.ids()).toEqual(['kept'])
+      })
+    })
+
+    it('keeps changes from a host that lists its archived sessions too', async () => {
+      const running = makeListed(OTHER_HOST, 's1', { status: 'running' })
+      const archived = makeListed(OTHER_HOST, 's2')
+      const read = await startRead(OTHER_HOST, [running, archived], [])
+
+      read.summary({ ...running, status: 'closed' })
+      read.summary({ ...archived, archivedAt: 300 })
+      await read.answer([running, archived])
+
+      expect(read.session('s1')?.status).toBe('closed')
+      expect(read.session('s2')?.archivedAt).toBe(300)
+    })
+
+    it('keeps a change that waits for its frame, and ends its turn once', async () => {
+      const runFrames = holdFrames()
+      const running = makeListed(null, 's1', { status: 'running' })
+      const read = await startRead(null, [running])
+      const onTurnEnded = vi.fn()
+
+      read.summary({ ...running, status: 'closed' }, onTurnEnded)
+      expect(read.session('s1')?.status).toBe('running')
+      await read.answer([running])
+      expect(read.session('s1')?.status).toBe('closed')
+
+      runFrames()
+      expect(read.session('s1')?.status).toBe('closed')
+      expect(onTurnEnded).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not bring back sessions whose delete or archive here succeeds meanwhile', async () => {
+      const rows = [
+        makeListed(null, 'kept'),
+        makeListed(null, 'deleted'),
+        makeListed(null, 'archived'),
+        makeListed(null, 'inside', { parentId: 'archived', origin: 'subagent' }),
+      ]
+      const read = await startRead(null, rows)
+
+      read.store.getState().deleteNow('deleted')(true)
+      read.store.getState().archiveNow('archived')(true)
+      await read.answer(rows)
+
+      expect(read.ids()).toEqual(['kept'])
+    })
+
+    it('keeps a sub-session that its archived parent leaves, and those under it', async () => {
+      const parent = makeListed(null, 'parent')
+      const left = makeListed(null, 'left', { parentId: 'parent' })
+      const rows = [parent, left, makeListed(null, 'under', { parentId: 'left' })]
+      const read = await startRead(null, rows)
+
+      read.summary({ ...left, parentId: null })
+      read.summary({ ...parent, archivedAt: 300 })
+      await read.answer(rows)
+
+      expect(read.ids()).toEqual(['left', 'under'])
+      expect(read.session('left')?.parentId).toBeNull()
+    })
+
+    it('keeps a session that starts meanwhile', async () => {
+      const read = await startRead(null, [makeListed(null, 'kept')])
+
+      read.summary(makeListed(null, 'started', { status: 'running' }))
+      await read.answer([makeListed(null, 'kept')])
+
+      expect(read.ids()).toEqual(['kept', 'started'])
+      expect(read.running()).toBe(1)
+    })
+
+    it('takes the rest from the list, over what came before the read', async () => {
+      const runFrames = holdFrames()
+      const { enqueueSessionSummary } = await import('./frame-batch')
+      const running = makeListed(null, 's1', { status: 'running' })
+      enqueueSessionSummary(running)
+      const read = await startRead(null, [makeListed(null, 's1'), makeListed(null, 'gone')])
+
+      await read.answer([{ ...running, status: 'closed' }])
+      runFrames()
+
+      expect(read.ids()).toEqual(['s1'])
+      expect(read.session('s1')?.status).toBe('closed')
+    })
+
+    it('keeps archived counts that were asked for later', async () => {
+      const { refreshArchivedStats, useArchivedStatsStore } = await import('./archived-sessions')
+      const read = await startRead(null, [])
+
+      read.stats.resolve(makeStats(1))
+      await flushMicrotasks()
+      hostAtMock.mockResolvedValueOnce(makeStats(2))
+      await refreshArchivedStats(null)
+      await read.answer([])
+
+      expect(useArchivedStatsStore.getState().byHost['']?.total).toBe(2)
     })
   })
 
