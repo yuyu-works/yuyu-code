@@ -339,6 +339,30 @@ internal fun buildSharedDraftText(
     }
 }
 
+/**
+ * Resolves the final text payload across all share segments so switching out of Personal Agent
+ * into Recent session or New session never drops shared plain text.
+ */
+internal fun resolveSharedSubmissionText(
+    segment: ShareTargetSegment,
+    note: String,
+    sharedLink: SharedLinkPreview?,
+    initialText: String,
+    personalSegmentVisible: Boolean,
+): String {
+    val hasTextQuote = sharedLink == null && initialText.isNotBlank()
+    val quote = if (hasTextQuote && (personalSegmentVisible || segment == ShareTargetSegment.PERSONAL_AGENT)) {
+        initialText
+    } else {
+        null
+    }
+    return buildSharedDraftText(
+        note = note,
+        sharedLink = sharedLink,
+        sharedQuote = quote,
+    )
+}
+
 /** Formats the share footer describing offline computers and draft-only handoff for legacy tabs. */
 internal fun formatShareFooter(offlineHostNames: List<String>): String {
     val draftHint = YuyuStrings.t("Kettu puts this in the session's draft; you send it from there.")
@@ -479,6 +503,9 @@ private fun ShareSheetScreen(
         if (!personalSegmentVisible && selectedSegment == ShareTargetSegment.PERSONAL_AGENT) {
             selectedSegment = ShareTargetSegment.RECENT_SESSION
         }
+        if (!personalSegmentVisible && hasSharedTextQuote && note.isBlank()) {
+            note = initialText
+        }
     }
     LaunchedEffect(botTargets) {
         if (selectedBotKey == null || botTargets.none { it.stableKey == selectedBotKey }) {
@@ -549,15 +576,12 @@ private fun ShareSheetScreen(
         }
     }
 
-    val effectiveQuote = if (selectedSegment == ShareTargetSegment.PERSONAL_AGENT && hasSharedTextQuote) {
-        initialText
-    } else {
-        null
-    }
-    val finalText = buildSharedDraftText(
+    val finalText = resolveSharedSubmissionText(
+        segment = selectedSegment,
         note = note,
         sharedLink = linkPreview,
-        sharedQuote = effectiveQuote,
+        initialText = initialText,
+        personalSegmentVisible = personalSegmentVisible,
     )
     val hasPayload = finalText.isNotBlank() || !copies?.files.isNullOrEmpty()
 
@@ -802,8 +826,8 @@ private fun ShareSheetScreen(
                 }
             }
 
-            // Shared chat / text preview card in Personal Agent mode
-            if (selectedSegment == ShareTargetSegment.PERSONAL_AGENT && hasSharedTextQuote) {
+            // Shared chat / text preview card (kept visible across segments when Personal Agent mode is active)
+            if ((personalSegmentVisible || selectedSegment == ShareTargetSegment.PERSONAL_AGENT) && hasSharedTextQuote) {
                 YuyuCard(
                     modifier = Modifier.fillMaxWidth(),
                     padding = PaddingValues(12.dp),
@@ -1299,7 +1323,7 @@ private fun ShareSheetScreen(
                     enabled = canSubmit,
                     onClick = {
                         val files = copies?.files.orEmpty()
-                        val legacyText = buildSharedDraftText(note, linkPreview)
+                        val legacyText = finalText
                         if (selectedSegment == ShareTargetSegment.RECENT_SESSION && selectedSession != null) {
                             val ref = selectedSession!!
                             val host = app.hostById(ref.hostId)

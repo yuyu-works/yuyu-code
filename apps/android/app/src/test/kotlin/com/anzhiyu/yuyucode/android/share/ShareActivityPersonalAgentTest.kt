@@ -96,6 +96,39 @@ class ShareActivityPersonalAgentTest {
                 sharedQuote = "Please update 200 units",
             ),
         )
+
+        // Switching from Personal Agent to Recent/New session preserves shared plain text (empty or annotated note).
+        assertEquals(
+            "Wang asked for 50 seats",
+            resolveSharedSubmissionText(
+                segment = ShareTargetSegment.RECENT_SESSION,
+                note = "",
+                sharedLink = null,
+                initialText = "Wang asked for 50 seats",
+                personalSegmentVisible = true,
+            ),
+        )
+        assertEquals(
+            "Please check pricing\n\nWang asked for 50 seats",
+            resolveSharedSubmissionText(
+                segment = ShareTargetSegment.NEW_SESSION,
+                note = "Please check pricing",
+                sharedLink = null,
+                initialText = "Wang asked for 50 seats",
+                personalSegmentVisible = true,
+            ),
+        )
+        // Legacy mode (personalSegmentVisible = false) keeps note directly without duplicating text.
+        assertEquals(
+            "Wang asked for 50 seats",
+            resolveSharedSubmissionText(
+                segment = ShareTargetSegment.RECENT_SESSION,
+                note = "Wang asked for 50 seats",
+                sharedLink = null,
+                initialText = "Wang asked for 50 seats",
+                personalSegmentVisible = false,
+            ),
+        )
     }
 
     @Test
