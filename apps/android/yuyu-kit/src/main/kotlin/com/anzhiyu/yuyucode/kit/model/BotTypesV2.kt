@@ -752,6 +752,12 @@ data class BotHandoffView(
     @Serializable(with = TolerantBotDeliverableListSerializer::class)
     val deliverables: List<BotDeliverable>? = null,
     val routingReason: String? = null,
+    val targetHostId: String? = null,
+    val targetHostName: String? = null,
+    val projectPath: String? = null,
+    val projectName: String? = null,
+    val workspace: Boolean? = null,
+    val originalPromptUnavailable: Boolean? = null,
     val workedMs: Double? = null,
     val replyDraft: String? = null,
     val replyTo: String? = null,
@@ -1729,6 +1735,7 @@ data class BotHandoffDispatchRef(
     val status: BotRequestStatus = BotRequestStatus.Queued,
     val sessionId: String? = null,
     val targetHostId: String? = null,
+    val targetHostName: String? = null,
     val projectPath: String = "",
     val projectName: String = "",
 )
@@ -2178,4 +2185,25 @@ data class BotDeliveryEntry(
     val replyTo: String? = null,
     val failed: Boolean? = null,
     val error: String? = null,
-)
+) {
+    /**
+     * True when this delivery carries only non-code deliverables (artifacts/files) or has failed,
+     * so it must not surface a git code-delivery choice dock (`Discard / Push PR / Merge`).
+     */
+    fun isArtifactOnlyDelivery(resolved: BotDelivery = delivery): Boolean {
+        if (failed == true) return true
+        val list = deliverables ?: return false
+        if (list.any { it is BotDeliverable.CodeChange }) return false
+        val hasGitPayload = resolved.steps.isNotEmpty() ||
+            resolved.checks.isNotEmpty() ||
+            resolved.rule != null ||
+            resolved.choice != null ||
+            resolved.held == true ||
+            resolved.files != null ||
+            resolved.added != null ||
+            resolved.removed != null ||
+            !resolved.base.isNullOrBlank() ||
+            !branch.isNullOrBlank()
+        return !hasGitPayload
+    }
+}

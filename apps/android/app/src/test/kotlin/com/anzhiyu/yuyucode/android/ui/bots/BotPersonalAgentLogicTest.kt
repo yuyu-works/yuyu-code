@@ -5,10 +5,13 @@ import com.anzhiyu.yuyucode.android.ui.artifacts.ArtifactExportFormat
 import com.anzhiyu.yuyucode.android.ui.artifacts.forwardFormatsForKind
 import com.anzhiyu.yuyucode.android.ui.session.SessionTimelineItem
 import com.anzhiyu.yuyucode.kit.model.ArtifactKind
+import com.anzhiyu.yuyucode.kit.model.BotCollab
 import com.anzhiyu.yuyucode.kit.model.BotDeliverable
 import com.anzhiyu.yuyucode.kit.model.BotDelivery
 import com.anzhiyu.yuyucode.kit.model.BotDeliveryEntry
 import com.anzhiyu.yuyucode.kit.model.BotHandoffEntry
+import com.anzhiyu.yuyucode.kit.model.BotHandoffStatus
+import com.anzhiyu.yuyucode.kit.model.BotHandoffView
 import com.anzhiyu.yuyucode.kit.model.BotReassignRef
 import com.anzhiyu.yuyucode.kit.model.BotReceiptEntry
 import com.anzhiyu.yuyucode.kit.model.BotReceiptJob
@@ -18,6 +21,7 @@ import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -28,30 +32,105 @@ class BotPersonalAgentLogicTest {
         id: String,
         name: String,
         paused: Boolean = false,
+        collab: BotCollab = BotCollab.STANDARD,
+        handoffs: List<BotHandoffView>? = null,
     ): BotView = BotView(
         id = id,
         name = name,
         handle = id,
         paused = paused,
+        collab = collab,
+        handoffs = handoffs,
     )
 
     @Test
-    fun resolveReassignCandidates_excludesPersonalBotAndOrdersCurrentThenActiveThenPaused() {
+    fun resolveReassignCandidates_excludesPersonalBotPrivateAndNonAcceptingBots() {
         val assistant = bot("b-assistant", "Assistant")
         val finance = bot("b-finance", "Finance")
         val ops = bot("b-ops", "Ops", paused = true)
         val dev = bot("b-dev", "Dev")
-
-        val result = resolveReassignCandidates(
-            bots = listOf(assistant, ops, dev, finance),
-            personalBotId = assistant.id,
-            currentTargetBotId = finance.id,
+        val privateHidden = bot(
+            "b-secret",
+            "Secret",
+            collab = BotCollab(isPrivate = true, exceptions = emptyList()),
+        )
+        val privateAllowed = bot(
+            "b-priv-ok",
+            "Private Allowed",
+            collab = BotCollab(isPrivate = true, exceptions = listOf(assistant.id)),
+        )
+        val noHandoffs = bot(
+            "b-closed",
+            "Closed",
+            collab = BotCollab(acceptHandoffs = false),
         )
 
-        assertEquals(listOf("b-finance", "b-dev", "b-ops"), result.map { it.bot.id })
+        val result = resolveReassignCandidates(
+            bots = listOf(assistant, ops, dev, finance, privateHidden, privateAllowed, noHandoffs),
+            personalBotId = assistant.id,
+            currentTargetBotId = finance.id,
+            originBotId = assistant.id,
+        )
+
+        assertEquals(listOf("b-finance", "b-dev", "b-priv-ok", "b-ops"), result.map { it.bot.id })
         assertTrue(result[0].isCurrent)
         assertFalse(result[1].isCurrent)
-        assertFalse(result[2].isCurrent)
+    }
+
+    @Test
+    fun handoffIdMatching_ownerBotResolution_andQualifiedPathNormalization() {
+        val hoOldReassigned = BotHandoffView(
+            id = "ho-1",
+            fromBotId = "b-assistant",
+            toBotId = "b-finance",
+            title = "Weekly Report",
+            status = BotHandoffStatus.COMPLETED,
+            deliverables = emptyList(),
+            reassignedTo = BotReassignRef(kind = "bot", botId = "b-dev", botName = "Dev", handoffId = "ho-2"),
+        )
+        val hoUndoDone = BotHandoffView(
+            id = "ho-3",
+            fromBotId = "b-assistant",
+            toBotId = "b-finance",
+            title = "Weekly Report",
+            status = BotHandoffStatus.COMPLETED,
+            deliverables = listOf(
+                BotDeliverable.Artifact(artifactId = "art-new", version = 1, title = "Weekly Report"),
+            ),
+        )
+        val originBot = bot("b-assistant", "Assistant", handoffs = listOf(hoUndoDone, hoOldReassigned))
+
+        // Strict handoffId match prevents superseded ho-1 from binding to newer same-title ho-3.
+        assertEquals("ho-1", resolveLiveHandoff(originBot, "ho-1")?.id)
+        assertNotNull(resolveLiveHandoff(originBot, "ho-1")?.reassignedTo)
+        assertEquals(emptyList<BotDeliverable>(), resolveLiveHandoff(originBot, "ho-1")?.deliverables)
+        assertEquals("art-new", (resolveLiveHandoff(originBot, "ho-3")?.deliverables?.firstOrNull() as? BotDeliverable.Artifact)?.artifactId)
+        assertNull(resolveLiveHandoff(originBot, null))
+        assertNull(resolveLiveHandoff(originBot, "ho-missing"))
+
+        // Specialist Bot owns its delivered workspace file even when shown in Personal Assistant chat.
+        assertEquals("b-finance", resolveDeliverableOwnerBotId("b-finance", "b-assistant", "b-assistant"))
+        assertEquals("b-assistant", resolveDeliverableOwnerBotId(null, "b-assistant", "b-assistant"))
+
+        // Qualified remote paths strip `kettu-host:<id>:` and Self targets compare both hostId and path.
+        assertEquals("/work/quotes", stripQualifiedHostPath("kettu-host:host-office:/work/quotes"))
+        assertEquals("/work/quotes", stripQualifiedHostPath("/work/quotes"))
+        assertFalse(
+            isSameReassignSelfTarget(
+                currentHostId = "host-a",
+                currentProjectPath = "kettu-host:host-a:/work/app",
+                targetHostId = "host-b",
+                targetProjectPath = "/work/app",
+            ),
+        )
+        assertTrue(
+            isSameReassignSelfTarget(
+                currentHostId = "host-a",
+                currentProjectPath = "kettu-host:host-a:/work/app",
+                targetHostId = "host-a",
+                targetProjectPath = "/work/app",
+            ),
+        )
     }
 
     @Test

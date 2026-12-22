@@ -3173,6 +3173,7 @@ fun BotChatScreen(
             host = host,
             hostState = hostState,
             personalBot = hostState.personalBot ?: bot.takeIf { isPersonalAgent },
+            originBotId = bot.id,
             onReassigned = { targetName ->
                 reassignRequest = null
                 app.showToast(YuyuStrings.tf("Reassigned to %@", targetName))

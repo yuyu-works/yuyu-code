@@ -197,6 +197,7 @@ data class BotReassignParams(
     val requestId: String? = null,
     val handoffId: String? = null,
     val target: BotReassignTarget,
+    val prompt: String? = null,
     val rememberRule: Boolean? = null,
     val ruleNote: String? = null,
 ) {
@@ -212,6 +213,7 @@ data class BotReassignParams(
         requestId?.takeIf { it.isNotBlank() }?.let { put("requestId", it) }
         handoffId?.takeIf { it.isNotBlank() }?.let { put("handoffId", it) }
         put("target", target.toJsonObject())
+        prompt?.trim()?.takeIf { it.isNotEmpty() }?.let { put("prompt", it) }
         if (rememberRule != null) put("rememberRule", rememberRule)
         ruleNote?.trim()?.takeIf { it.isNotEmpty() }?.let { put("ruleNote", it) }
     }
@@ -224,6 +226,7 @@ data class BotReassignResult(
     val previousHandoffId: String? = null,
     val request: BotRequest? = null,
     val handoff: BotHandoffView? = null,
+    val originalPromptUnavailable: Boolean? = null,
     val rememberedMemoryId: String? = null,
 )
 

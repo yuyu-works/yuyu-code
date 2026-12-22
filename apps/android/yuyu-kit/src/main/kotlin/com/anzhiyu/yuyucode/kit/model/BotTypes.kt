@@ -1859,6 +1859,12 @@ data class BotHandoffEntry(
     @Serializable(with = TolerantBotDeliverableListSerializer::class)
     val deliverables: List<BotDeliverable>? = null,
     val routingReason: String? = null,
+    val targetHostId: String? = null,
+    val targetHostName: String? = null,
+    val projectPath: String? = null,
+    val projectName: String? = null,
+    /** Explicit boolean so `workspace: false` can clear a prior `workspace: true` across JSON patches. */
+    val workspace: Boolean? = null,
     val workedMs: Double? = null,
     val replyDraft: String? = null,
     val replyTo: String? = null,

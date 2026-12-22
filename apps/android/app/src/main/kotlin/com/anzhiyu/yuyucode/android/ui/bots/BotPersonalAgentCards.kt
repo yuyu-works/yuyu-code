@@ -89,10 +89,13 @@ import com.anzhiyu.yuyucode.android.ui.hosts.shareOrOpenExportedFile
 import com.anzhiyu.yuyucode.android.ui.session.SessionTimelineItem
 import com.anzhiyu.yuyucode.kit.client.downloadFileToDir
 import com.anzhiyu.yuyucode.kit.model.ArtifactKind
+import com.anzhiyu.yuyucode.kit.model.BotCollab
 import com.anzhiyu.yuyucode.kit.model.BotDeliverable
 import com.anzhiyu.yuyucode.kit.model.BotDelivery
 import com.anzhiyu.yuyucode.kit.model.BotDeliveryEntry
 import com.anzhiyu.yuyucode.kit.model.BotHandoffEntry
+import com.anzhiyu.yuyucode.kit.model.BotHandoffStatus
+import com.anzhiyu.yuyucode.kit.model.BotHandoffView
 import com.anzhiyu.yuyucode.kit.model.BotReassignParams
 import com.anzhiyu.yuyucode.kit.model.BotReassignRef
 import com.anzhiyu.yuyucode.kit.model.BotReassignTarget
@@ -130,14 +133,68 @@ internal data class DeliveryTimelineTarget(
     val entryId: String,
 )
 
-/** Builds candidate Bots for reassignment: excludes the Personal Agent itself and sorts active Bots before paused ones. */
+private val QUALIFIED_HOST_PATH_PREFIX = Regex("^kettu-host:[^:]+:")
+
+/** Strips any `kettu-host:<hostId>:` prefix from a remote-qualified project path. */
+internal fun stripQualifiedHostPath(raw: String): String =
+    raw.trim().replaceFirst(QUALIFIED_HOST_PATH_PREFIX, "")
+
+/** Compares two Self reassignment targets by both host ID and normalized project path. */
+internal fun isSameReassignSelfTarget(
+    currentHostId: String?,
+    currentProjectPath: String?,
+    targetHostId: String?,
+    targetProjectPath: String?,
+): Boolean {
+    val normCurrentHost = currentHostId?.trim()?.takeIf { it.isNotEmpty() }
+    val normTargetHost = targetHostId?.trim()?.takeIf { it.isNotEmpty() }
+    if (normCurrentHost != normTargetHost) return false
+    val normCurrentPath = currentProjectPath?.let(::stripQualifiedHostPath)?.ifEmpty { null }
+    val normTargetPath = targetProjectPath?.let(::stripQualifiedHostPath)?.ifEmpty { null }
+    return normCurrentPath == normTargetPath
+}
+
+/** Resolves the Bot whose workspace owns a delivered file (`fromBotId` first, then entry/current Bot). */
+internal fun resolveDeliverableOwnerBotId(
+    fromBotId: String?,
+    entryBotId: String,
+    currentBotId: String,
+): String = fromBotId?.trim()?.takeIf { it.isNotEmpty() }
+    ?: entryBotId.trim().takeIf { it.isNotEmpty() }
+    ?: currentBotId.trim()
+
+/** Matches a live handoff snapshot strictly by [handoffId] (never falling back to Bot/title). */
+internal fun resolveLiveHandoff(
+    originBot: BotView?,
+    handoffId: String?,
+): BotHandoffView? {
+    val cleanId = handoffId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return originBot?.handoffs?.firstOrNull { it.id == cleanId }
+}
+
+/**
+ * Builds candidate Bots for reassignment: excludes the Personal Agent itself, respects
+ * `collab.private`/`collab.exceptions` and `collab.acceptHandoffs` (keeping [currentTargetBotId]
+ * visible if already assigned), and sorts current first, then active Bots before paused ones.
+ */
 internal fun resolveReassignCandidates(
     bots: List<BotView>,
     personalBotId: String?,
     currentTargetBotId: String?,
+    originBotId: String? = personalBotId,
 ): List<ReassignCandidate> {
+    val origin = originBotId?.trim()?.takeIf { it.isNotEmpty() }
     return bots
-        .filter { bot -> personalBotId == null || bot.id != personalBotId }
+        .filter { bot ->
+            if (personalBotId != null && bot.id == personalBotId) return@filter false
+            if (!currentTargetBotId.isNullOrBlank() && bot.id == currentTargetBotId) return@filter true
+            val collab = bot.collab ?: BotCollab.STANDARD
+            if (collab.isPrivate) {
+                origin != null && origin in collab.exceptions
+            } else {
+                collab.acceptHandoffs
+            }
+        }
         .sortedWith(
             compareBy<BotView>(
                 { it.id != currentTargetBotId },
@@ -461,7 +518,7 @@ private fun PersonalAgentReceiptJobBlock(
     val placeLabel = when {
         job.workspace == true -> YuyuStrings.t("Bot space")
         job.projectName.isNotBlank() -> job.projectName
-        job.projectPath.isNotBlank() -> BotV2Labels.shortenGrantPath(job.projectPath)
+        job.projectPath.isNotBlank() -> BotV2Labels.shortenGrantPath(stripQualifiedHostPath(job.projectPath))
         else -> ""
     }
     val whereText = listOfNotNull(
@@ -839,17 +896,19 @@ fun BotReassignSheet(
     host: HostModel,
     hostState: HostUiState,
     personalBot: BotView?,
+    originBotId: String? = hostState.effectivePersonalBotId,
     onReassigned: (targetName: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = Palette.colors
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    val candidates = remember(hostState.bots, hostState.effectivePersonalBotId, request.currentTargetBotId) {
+    val candidates = remember(hostState.bots, hostState.effectivePersonalBotId, request.currentTargetBotId, originBotId) {
         resolveReassignCandidates(
             bots = hostState.bots,
             personalBotId = hostState.effectivePersonalBotId,
             currentTargetBotId = request.currentTargetBotId,
+            originBotId = originBotId,
         )
     }
     var rememberRule by remember(request) { mutableStateOf(false) }
@@ -1218,11 +1277,13 @@ fun PersonalAgentDeliverablesCard(
         ?: liveReq?.summary?.takeIf { it.isNotBlank() }
     val replyDraft = entry.replyDraft?.takeIf { it.isNotBlank() } ?: liveReq?.replyDraft?.takeIf { it.isNotBlank() }
     val replyTo = entry.replyTo?.takeIf { it.isNotBlank() } ?: liveReq?.replyTo?.takeIf { it.isNotBlank() }
-    val hasCodeDelivery = liveDelivery.steps.isNotEmpty() ||
-        liveDelivery.checks.isNotEmpty() ||
-        (liveDelivery.files ?: 0) > 0 ||
-        liveDelivery.awaitsChoice ||
-        liveDelivery.isUnfinished
+    val hasCodeDelivery = !entry.isArtifactOnlyDelivery(liveDelivery) && (
+        liveDelivery.steps.isNotEmpty() ||
+            liveDelivery.checks.isNotEmpty() ||
+            (liveDelivery.files ?: 0) > 0 ||
+            liveDelivery.awaitsChoice ||
+            liveDelivery.isUnfinished
+        )
 
     var sendBackOpen by remember(entry.id) { mutableStateOf(false) }
     var busyFileKey by remember(entry.id) { mutableStateOf<String?>(null) }
@@ -1383,6 +1444,11 @@ fun PersonalAgentDeliverablesCard(
                                     )
                                 }
                                 is BotDeliverable.File -> {
+                                    val ownerBotId = resolveDeliverableOwnerBotId(
+                                        fromBotId = fromBotId,
+                                        entryBotId = entry.botId,
+                                        currentBotId = currentBotId,
+                                    )
                                     val downloading = busyFileKey == item.stableKey
                                     DeliverableFileRow(
                                         file = item,
@@ -1394,6 +1460,7 @@ fun PersonalAgentDeliverablesCard(
                                                 downloadAndShareDeliverableFile(
                                                     context = context,
                                                     host = host,
+                                                    ownerBotId = ownerBotId,
                                                     projectPath = entry.projectPath,
                                                     file = item,
                                                     preferOpen = true,
@@ -1541,7 +1608,7 @@ fun PersonalAgentDeliverablesCard(
                             } else {
                                 YuyuStrings.t("Send back")
                             },
-                            icon = YuyuIcon.Forward,
+                            icon = YuyuIcon.Share,
                             style = YuyuButtonStyle.Primary,
                             compact = true,
                             modifier = Modifier.weight(1.1f),
@@ -1554,8 +1621,14 @@ fun PersonalAgentDeliverablesCard(
     }
 
     if (sendBackOpen) {
+        val ownerBotId = resolveDeliverableOwnerBotId(
+            fromBotId = fromBotId,
+            entryBotId = entry.botId,
+            currentBotId = currentBotId,
+        )
         BotSendBackSheet(
             host = host,
+            ownerBotId = ownerBotId,
             projectPath = entry.projectPath,
             parentSessionId = parentSessionId,
             title = title,
@@ -1691,7 +1764,7 @@ private fun DeliverableFileRow(
         if (downloading) {
             DotMatrix(size = 13.dp, color = colors.fox, animated = true)
         } else {
-            YuyuIconView(icon = YuyuIcon.Forward, size = 15.dp, tint = colors.control)
+            YuyuIconView(icon = YuyuIcon.Share, size = 15.dp, tint = colors.control)
         }
     }
 }
@@ -1699,14 +1772,54 @@ private fun DeliverableFileRow(
 private suspend fun downloadAndShareDeliverableFile(
     context: Context,
     host: HostModel,
+    ownerBotId: String,
     projectPath: String,
     file: BotDeliverable.File,
     preferOpen: Boolean,
 ): Result<Unit> = runCatching {
+    val cacheRoot = File(context.cacheDir, "bot-deliverables")
+    val normalizedProjectPath = stripQualifiedHostPath(projectPath).takeIf { it.isNotBlank() }
+
+    // Deliverable files normally live in the producing Bot's space (ownerBotId), so read that Bot's
+    // workspace first before falling back to any explicit project path.
+    if (file.hostId.isNullOrBlank() && ownerBotId.isNotBlank()) {
+        val workspaceRead = host.botWorkspaceRead(ownerBotId, file.relativePath).getOrNull()
+        if (workspaceRead != null) {
+            val wsRoot = workspaceRead.workspacePath?.takeIf { it.isNotBlank() }
+            if (wsRoot != null) {
+                val (downloaded, _, serverMime) = host.client.downloadFileToDir(
+                    cacheRoot = cacheRoot,
+                    path = file.relativePath,
+                    projectPath = wsRoot,
+                    hostId = host.id,
+                )
+                val mime = serverMime.ifBlank {
+                    workspaceRead.mediaFile?.mimeType.orEmpty()
+                }.ifBlank { file.mimeType.orEmpty() }.ifBlank { "application/octet-stream" }
+                withContext(Dispatchers.Main) {
+                    shareOrOpenExportedFile(context, downloaded, mime, preferOpen = preferOpen)
+                }
+                return@runCatching
+            }
+            if (!workspaceRead.binary) {
+                val outDir = File(cacheRoot, "inline").apply { mkdirs() }
+                val safeName = file.name.replace(Regex("[^A-Za-z0-9._\\-\\u4e00-\\u9fff]"), "_").ifBlank { "deliverable.txt" }
+                val outFile = withContext(Dispatchers.IO) {
+                    File(outDir, safeName).apply { writeText(workspaceRead.content, Charsets.UTF_8) }
+                }
+                val mime = file.mimeType?.takeIf { it.isNotBlank() } ?: "text/plain"
+                withContext(Dispatchers.Main) {
+                    shareOrOpenExportedFile(context, outFile, mime, preferOpen = preferOpen)
+                }
+                return@runCatching
+            }
+        }
+    }
+
     val (downloaded, _, serverMime) = host.client.downloadFileToDir(
-        cacheRoot = File(context.cacheDir, "bot-deliverables"),
+        cacheRoot = cacheRoot,
         path = file.relativePath,
-        projectPath = projectPath,
+        projectPath = normalizedProjectPath,
         hostId = file.hostId ?: host.id,
     )
     val mime = serverMime.ifBlank { file.mimeType.orEmpty() }.ifBlank { "application/octet-stream" }
@@ -1725,6 +1838,7 @@ private suspend fun downloadAndShareDeliverableFile(
 @Composable
 fun BotSendBackSheet(
     host: HostModel,
+    ownerBotId: String = "",
     projectPath: String,
     parentSessionId: String? = null,
     title: String,
@@ -1793,7 +1907,7 @@ fun BotSendBackSheet(
 
             if (primaryArtifact != null || primaryFile != null) {
                 SendBackOptionRow(
-                    icon = YuyuIcon.Forward,
+                    icon = YuyuIcon.Share,
                     title = YuyuStrings.t("Share files…"),
                     subtitle = YuyuStrings.t("Open the Android share sheet to forward to WeChat, Feishu, or other apps"),
                     busy = busyKey == "files",
@@ -1813,12 +1927,13 @@ fun BotSendBackSheet(
                                     format = deliverablePrimaryExportFormat(primaryArtifact.artifactType),
                                     sourceHostId = primaryArtifact.hostId,
                                     sourceSessionId = parentSessionId,
-                                    includeNullHostId = primaryArtifact.hostId.isNullOrBlank(),
+                                    includeNullHostId = primaryArtifact.hostId.isNullOrBlank() && !parentSessionId.isNullOrBlank(),
                                 )
                             } else {
                                 downloadAndShareDeliverableFile(
                                     context = context,
                                     host = host,
+                                    ownerBotId = ownerBotId,
                                     projectPath = projectPath,
                                     file = primaryFile!!,
                                     preferOpen = false,
@@ -1871,7 +1986,7 @@ fun BotSendBackSheet(
                                 format = ArtifactExportFormat.PDF,
                                 sourceHostId = primaryArtifact.hostId,
                                 sourceSessionId = parentSessionId,
-                                includeNullHostId = primaryArtifact.hostId.isNullOrBlank(),
+                                includeNullHostId = primaryArtifact.hostId.isNullOrBlank() && !parentSessionId.isNullOrBlank(),
                             )
                             busyKey = null
                             res
@@ -1887,7 +2002,7 @@ fun BotSendBackSheet(
             val summaryPayload = summaryText?.takeIf { it.isNotBlank() } ?: title.takeIf { it.isNotBlank() }
             if (summaryPayload != null) {
                 SendBackOptionRow(
-                    icon = YuyuIcon.Share,
+                    icon = YuyuIcon.Airdrop,
                     title = YuyuStrings.t("Share summary"),
                     subtitle = YuyuStrings.t("Open the Android share sheet to forward to WeChat, Feishu, or other apps"),
                     busy = false,
@@ -1987,21 +2102,40 @@ fun PersonalAgentHandoffCard(
     onAskForChanges: (title: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val deliverables = entry.deliverables.orEmpty()
-    if (entry.status == BotHandoffEntry.Status.COMPLETED && deliverables.isNotEmpty()) {
-        val syntheticDelivery = remember(entry) {
+    val originBot = remember(hostState.bots, currentBotId) {
+        hostState.bots.firstOrNull { it.id == currentBotId }
+    }
+    // Strict match by handoffId only so Reassign + Undo or recurring same-title runs never collide.
+    val liveHandoff = remember(originBot?.handoffs, entry.handoffId) {
+        resolveLiveHandoff(originBot, entry.handoffId)
+    }
+    val effectiveReassignedTo = liveHandoff?.reassignedTo ?: entry.reassignedTo
+    val isReassigned = effectiveReassignedTo != null
+    val effectiveStatus = when (liveHandoff?.status) {
+        BotHandoffStatus.COMPLETED -> BotHandoffEntry.Status.COMPLETED
+        BotHandoffStatus.FAILED -> BotHandoffEntry.Status.FAILED
+        BotHandoffStatus.RUNNING -> BotHandoffEntry.Status.SENT
+        null -> entry.status
+    }
+    val deliverables = liveHandoff?.deliverables ?: entry.deliverables.orEmpty()
+
+    if (!isReassigned && effectiveStatus == BotHandoffEntry.Status.COMPLETED && deliverables.isNotEmpty()) {
+        val syntheticDelivery = remember(entry, liveHandoff, deliverables) {
             BotDeliveryEntry(
                 id = entry.id,
                 botId = currentBotId,
                 requestId = entry.handoffId ?: entry.id,
-                title = entry.title?.takeIf { it.isNotBlank() } ?: entry.prompt.take(60),
-                delivery = BotDelivery(summary = entry.summary.orEmpty()),
+                title = entry.title?.takeIf { it.isNotBlank() } ?: liveHandoff?.title?.takeIf { it.isNotBlank() } ?: entry.prompt.take(60),
+                projectName = liveHandoff?.projectName ?: entry.projectName.orEmpty(),
+                projectPath = stripQualifiedHostPath(liveHandoff?.projectPath ?: entry.projectPath.orEmpty()),
+                targetHostId = liveHandoff?.targetHostId ?: entry.targetHostId,
+                delivery = BotDelivery(summary = (liveHandoff?.summary ?: entry.summary).orEmpty()),
                 fromBotId = entry.botId,
                 fromBotName = entry.botName,
-                workedMs = entry.workedMs,
+                workedMs = liveHandoff?.workedMs ?: entry.workedMs,
                 deliverables = deliverables,
-                replyDraft = entry.replyDraft,
-                replyTo = entry.replyTo,
+                replyDraft = liveHandoff?.replyDraft ?: entry.replyDraft,
+                replyTo = liveHandoff?.replyTo ?: entry.replyTo,
             )
         }
         PersonalAgentDeliverablesCard(
@@ -2027,12 +2161,28 @@ fun PersonalAgentHandoffCard(
         hostState.bots.firstOrNull { it.id == entry.botId }
     }
     val botLabel = entry.botName.ifBlank { targetBot?.name ?: "@${entry.botHandle}" }
-    val title = entry.title?.takeIf { it.isNotBlank() } ?: entry.prompt
-    val isReassigned = entry.reassignedTo != null
+    val title = entry.title?.takeIf { it.isNotBlank() }
+        ?: liveHandoff?.title?.takeIf { it.isNotBlank() }
+        ?: entry.prompt
+    val effectiveWorkspace = liveHandoff?.workspace ?: entry.workspace
+    val effectiveProjectName = (liveHandoff?.projectName ?: entry.projectName).orEmpty()
+    val effectiveProjectPath = stripQualifiedHostPath((liveHandoff?.projectPath ?: entry.projectPath).orEmpty())
+    val effectiveTargetHostName = (liveHandoff?.targetHostName ?: entry.targetHostName).orEmpty()
+    val placeLabel = when {
+        effectiveWorkspace == true -> YuyuStrings.t("Bot space")
+        effectiveProjectName.isNotBlank() -> effectiveProjectName
+        effectiveProjectPath.isNotBlank() -> BotV2Labels.shortenGrantPath(effectiveProjectPath)
+        else -> ""
+    }
+    val whereText = listOfNotNull(
+        effectiveTargetHostName.takeIf { it.isNotBlank() },
+        placeLabel.takeIf { it.isNotBlank() },
+    ).joinToString(" · ")
+    val reasonText = (liveHandoff?.routingReason ?: entry.routingReason)?.takeIf { it.isNotBlank() }
     val canReassign = hostState.supportsPersonalAgent &&
         !isReassigned &&
         !entry.handoffId.isNullOrBlank() &&
-        entry.status == BotHandoffEntry.Status.SENT
+        effectiveStatus != BotHandoffEntry.Status.COMPLETED
     val shape = RoundedCornerShape(14.dp)
 
     Surface(
@@ -2084,11 +2234,11 @@ fun PersonalAgentHandoffCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 val (statusText, statusColor) = when {
-                    isReassigned -> (entry.reassignedTo?.botName?.takeIf { it.isNotBlank() }
+                    isReassigned -> (effectiveReassignedTo?.botName?.takeIf { it.isNotBlank() }
                         ?.let { YuyuStrings.tf("Reassigned to %@", it) }
                         ?: YuyuStrings.t("Reassigned")) to colors.ink3
-                    entry.status == BotHandoffEntry.Status.COMPLETED -> YuyuStrings.t("Handed back") to colors.success
-                    entry.status == BotHandoffEntry.Status.FAILED -> YuyuStrings.t("Couldn't finish") to colors.dangerStrong
+                    effectiveStatus == BotHandoffEntry.Status.COMPLETED -> YuyuStrings.t("Handed back") to colors.success
+                    effectiveStatus == BotHandoffEntry.Status.FAILED -> YuyuStrings.t("Couldn't finish") to colors.dangerStrong
                     else -> YuyuStrings.t("Running") to colors.fox
                 }
                 Text(
@@ -2097,19 +2247,34 @@ fun PersonalAgentHandoffCard(
                     color = statusColor,
                 )
             }
-            val body = entry.summary?.takeIf { it.isNotBlank() } ?: title
+            val body = (liveHandoff?.summary ?: entry.summary)?.takeIf { it.isNotBlank() } ?: title
             if (body.isNotBlank()) {
                 Text(
                     text = body,
-                    style = YuyuType.facts,
-                    color = colors.ink2,
+                    style = YuyuType.facts.copy(
+                        textDecoration = if (isReassigned) TextDecoration.LineThrough else TextDecoration.None,
+                    ),
+                    color = if (isReassigned) colors.ink3 else colors.ink2,
                     maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (!isReassigned && (whereText.isNotBlank() || reasonText != null)) {
+                Text(
+                    text = listOfNotNull(whereText.takeIf { it.isNotBlank() }, reasonText).joinToString(" · "),
+                    style = YuyuType.tag,
+                    color = colors.ink3,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             if (canReassign) {
                 ReceiptActionChip(
-                    label = YuyuStrings.t("Reassign"),
+                    label = if (effectiveStatus == BotHandoffEntry.Status.FAILED) {
+                        YuyuStrings.t("Hand to someone else")
+                    } else {
+                        YuyuStrings.t("Reassign")
+                    },
                     icon = YuyuIcon.TurnDown,
                     enabled = host.isOnline,
                     onClick = {

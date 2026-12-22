@@ -1257,7 +1257,7 @@ private fun ArtifactViewerTopBar(
 
                 if (payload != null && payload !is ViewerPayload.Unreadable) {
                     ViewerBarButton(
-                        icon = YuyuIcon.Forward,
+                        icon = YuyuIcon.Airdrop,
                         active = activeSheet == ViewerSheetKind.FORWARD,
                         contentDescription = YuyuStrings.t("Forward"),
                         onClick = onOpenForward,
@@ -1365,7 +1365,7 @@ private fun ArtifactViewerTopBar(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    YuyuIconView(icon = YuyuIcon.Forward, size = 16.dp, tint = colors.ink2)
+                                    YuyuIconView(icon = YuyuIcon.Airdrop, size = 16.dp, tint = colors.ink2)
                                     Text(YuyuStrings.t("Forward to another app"), color = colors.ink)
                                 }
                             },
@@ -5222,7 +5222,7 @@ private fun ArtifactForwardSheet(
                 formats.forEach { fmt ->
                     val key = "fmt:${fmt.wireFormat}"
                     ArtifactForwardActionRow(
-                        icon = if (fmt == ArtifactExportFormat.PDF) YuyuIcon.Pdf else YuyuIcon.Forward,
+                        icon = if (fmt == ArtifactExportFormat.PDF) YuyuIcon.Pdf else YuyuIcon.Airdrop,
                         title = exportActionLabel(fmt),
                         subtitle = if (fmt == ArtifactExportFormat.PDF) {
                             YuyuStrings.t("Easy to open on any phone")

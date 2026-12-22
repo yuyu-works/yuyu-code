@@ -188,15 +188,52 @@ class PersonalAgentProtocolTest {
                 projectPath = "/repo",
                 includeHostId = true,
             ),
+            prompt = "Re-run with Q2 pricing",
             rememberRule = false,
             ruleNote = "   ",
         ).toJsonObject()
         assertEquals("ho-1", selfTargetJson.str("handoffId"))
         assertFalse("requestId" in selfTargetJson)
+        assertEquals("Re-run with Q2 pricing", selfTargetJson.str("prompt"))
         assertFalse("ruleNote" in selfTargetJson)
         assertEquals("self", selfTargetJson.obj("target")?.str("kind"))
         assertEquals(JsonNull, selfTargetJson.obj("target")?.get("hostId"))
         assertEquals("/repo", selfTargetJson.obj("target")?.str("projectPath"))
+
+        // Decodes explicit workspace:false clearing prior workspace:true and originalPromptUnavailable.
+        val handoffCleared = ThreadEntry.fromJson(
+            parseObj(
+                """
+                {
+                  "kind": "bot_handoff",
+                  "id": "e-ho-1",
+                  "handoffId": "ho-1",
+                  "botId": "bot-quote1",
+                  "botName": "Quotes",
+                  "botHandle": "quotes",
+                  "prompt": "Make Q2 quote",
+                  "status": "sent",
+                  "targetHostId": "host-office",
+                  "targetHostName": "Office Mac",
+                  "projectPath": "/work/quotes",
+                  "projectName": "quotes",
+                  "workspace": false,
+                  "routingReason": "Quotes owns pricing sheets",
+                  "reassignedTo": { "kind": "bot", "botId": "bot-dev", "botName": "Dev", "handoffId": "ho-2", "at": 1766300001000 }
+                }
+                """.trimIndent(),
+            ),
+        ) as ThreadEntry.BotHandoff
+        assertEquals("ho-1", handoffCleared.entry.handoffId)
+        assertEquals(false, handoffCleared.entry.workspace)
+        assertEquals("Office Mac", handoffCleared.entry.targetHostName)
+        assertEquals("/work/quotes", handoffCleared.entry.projectPath)
+        assertEquals("bot-dev", handoffCleared.entry.reassignedTo?.botId)
+
+        val unavailableResult = ModelJson.decodeFromString<BotReassignResult>(
+            """{"previousHandoffId":"ho-old","originalPromptUnavailable":true,"rememberedMemoryId":null}""",
+        )
+        assertEquals(true, unavailableResult.originalPromptUnavailable)
     }
 
     @Test
@@ -269,6 +306,49 @@ class PersonalAgentProtocolTest {
 
         val code = deliverables[2] as BotDeliverable.CodeChange
         assertEquals("req-quote-1", code.requestId)
+        // Mixed delivery with a CodeChange deliverable still surfaces pending code-delivery choice.
+        assertFalse(entry.isArtifactOnlyDelivery())
+        assertTrue(parsed.toPendingRequest() is ThreadRequest.BotDelivery)
+
+        // Artifact/file-only delivery with summary must NOT surface a git code-delivery RequestDock.
+        val artifactOnly = ThreadEntry.fromJson(
+            parseObj(
+                """
+                {
+                  "kind": "bot_delivery",
+                  "id": "entry-del-art-only",
+                  "botId": "bot-assist1",
+                  "requestId": "req-quote-2",
+                  "title": "Q2 Quote",
+                  "delivery": { "summary": "Prepared the 50-seat quote." },
+                  "deliverables": [
+                    { "kind": "artifact", "artifactId": "art-2", "version": 1, "title": "Q2 Quote", "artifactType": "document" }
+                  ]
+                }
+                """.trimIndent(),
+            ),
+        ) as ThreadEntry.BotDelivery
+        assertTrue(artifactOnly.entry.isArtifactOnlyDelivery())
+        assertNull(artifactOnly.toPendingRequest())
+
+        // Failed Personal Agent delivery also must NOT surface a git code-delivery RequestDock.
+        val failedDelivery = ThreadEntry.fromJson(
+            parseObj(
+                """
+                {
+                  "kind": "bot_delivery",
+                  "id": "entry-del-failed",
+                  "botId": "bot-assist1",
+                  "requestId": "req-quote-3",
+                  "title": "Q2 Quote",
+                  "failed": true,
+                  "error": "Source workbook was locked."
+                }
+                """.trimIndent(),
+            ),
+        ) as ThreadEntry.BotDelivery
+        assertTrue(failedDelivery.entry.isArtifactOnlyDelivery())
+        assertNull(failedDelivery.toPendingRequest())
     }
 
     @Test
