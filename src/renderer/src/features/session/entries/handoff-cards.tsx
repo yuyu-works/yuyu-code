@@ -15,9 +15,10 @@ import { botChatOfSession, type BotAvatar as BotAvatarSpec } from '@shared/bots'
 import type { BotHandoffEntry, FromHandoff, FromHandoffFile } from '@shared/thread'
 import { toast } from '@renderer/components/ui/toast'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
-import { useIsPersonalBot } from '@renderer/features/bots/personal-agent'
+import { expiredJobReason, useIsPersonalBot } from '@renderer/features/bots/personal-agent'
 import {
   matchHandoffResultToEntry,
+  readHostEnding,
   resolveHandoffEffectiveState,
   resolveLiveDeliverables,
 } from '@renderer/features/bots/personal-deliverables'
@@ -178,19 +179,24 @@ export function HandoffResultCard({
     () =>
       resolveHandoffEffectiveState({
         handoff: liveHandoff,
-        entry: liveHandoffEntry,
+        // The ledger drops a job after a week and the ticket may not be loaded; the report stays.
+        entry: liveHandoffEntry ?? {
+          handoffId: handoff.id,
+          status: handoff.status,
+          summary: handoff.result,
+        },
         entrySummary: handoff.result,
         requestsById,
       }),
-    [liveHandoff, liveHandoffEntry, handoff.result, requestsById],
+    [liveHandoff, liveHandoffEntry, handoff.id, handoff.status, handoff.result, requestsById],
   )
-  const expiredResult = senderIsPersonal && effective.tone === 'expired'
+  const ended = senderIsPersonal && failed ? effective.ended : undefined
   const linkedRequest = effective.linkedRequest
-  const displayResult = expiredResult
-    ? linkedRequest?.targetHostName
-      ? t('yuyu:personalAgent.ticket.expiredNote', { host: linkedRequest.targetHostName })
-      : t('yuyu:personalAgent.ticket.status.expired')
-    : handoff.result
+  const expiredReason =
+    ended === 'expired' ? expiredJobReason(linkedRequest, linkedRequest?.targetHostName) : null
+  const ownWords = ended && readHostEnding(handoff.result) ? null : handoff.result
+  const displayResult = [expiredReason, ownWords].filter(Boolean).join('\n\n')
+  const nothingToHandOn = ended === 'cancelled' || (failed && effective.tone === 'reassigned')
   const deliverables = useMemo(
     () =>
       senderIsPersonal
@@ -244,8 +250,8 @@ export function HandoffResultCard({
             >
               {name}
             </button>{' '}
-            {expiredResult
-              ? t('yuyu:personalAgent.ticket.status.expired')
+            {ended
+              ? `· ${t(`yuyu:personalAgent.ticket.status.${ended}`)}`
               : failed
                 ? t('handoff.backFailed')
                 : t('handoff.back')}
@@ -261,16 +267,13 @@ export function HandoffResultCard({
           )}
         </div>
         {displayResult ? (
-          <div
-            className={cn(
-              'ks-botback__body',
-              failed && !expiredResult && 'ks-botback__body--failed',
-            )}
-          >
+          <div className={cn('ks-botback__body', failed && !ended && 'ks-botback__body--failed')}>
             <Markdown markdown={displayResult} />
           </div>
         ) : (
-          <p className="ks-botback__body ks-botback__body--none">{t('handoff.noResult')}</p>
+          !ended && (
+            <p className="ks-botback__body ks-botback__body--none">{t('handoff.noResult')}</p>
+          )
         )}
         {senderIsPersonal && senderBot ? (
           <>
@@ -283,16 +286,18 @@ export function HandoffResultCard({
                 variant="indent"
               />
             )}
-            <PersonalResultFooter
-              botId={senderBot.id}
-              ownerBotId={handoff.botId}
-              sessionId={sessionId}
-              title={handoff.title}
-              summary={displayResult}
-              deliverables={deliverables}
-              failed={failed}
-              onReassign={reassignContext ? () => setReassignOpen(true) : undefined}
-            />
+            {!nothingToHandOn && (
+              <PersonalResultFooter
+                botId={senderBot.id}
+                ownerBotId={handoff.botId}
+                sessionId={sessionId}
+                title={handoff.title}
+                summary={displayResult}
+                deliverables={deliverables}
+                failed={failed}
+                onReassign={reassignContext ? () => setReassignOpen(true) : undefined}
+              />
+            )}
           </>
         ) : (
           <>
