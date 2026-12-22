@@ -1243,8 +1243,8 @@ export class AgentHost {
   }
 
   /** Hands the host its port to the plugin host; false while the host is not running. */
-  pluginPort(port: MessagePortMain): boolean {
-    return this.host.post({ type: 'host:plugin-port' }, [port])
+  pluginPort(port: MessagePortMain, hungIn?: string): boolean {
+    return this.host.post({ type: 'host:plugin-port', hungIn }, [port])
   }
 
   /** `host:terminal-handed-back`: the user handed a terminal back; the thread says for how long. */
