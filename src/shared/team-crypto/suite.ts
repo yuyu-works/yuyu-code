@@ -111,13 +111,19 @@ export function verify(pk: Uint8Array, input: Uint8Array, sig: Uint8Array) {
     return false
   }
 }
-export function signBody(
-  domain: 'commit' | 'enroll-request' | 'transfer-accept' | 'rewrap-sig',
-  value: Value,
-  seed: Uint8Array,
-): Signed {
-  const body = encode(value)
+export type SignedDomain =
+  | 'commit'
+  | 'enroll-request'
+  | 'transfer-accept'
+  | 'rewrap-sig'
+  | 'task-event'
+  | 'exec-auth'
+  | 'request'
+export function signBytes(domain: SignedDomain, body: Uint8Array, seed: Uint8Array): Signed {
   return { body, signature: ed25519.sign(message(domain, body), bytes(seed, 32)) }
+}
+export function signBody(domain: SignedDomain, value: Value, seed: Uint8Array): Signed {
+  return signBytes(domain, encode(value), seed)
 }
 export function parseSigned(raw: Uint8Array): Signed {
   const m = map(decode(raw), [0, 1])
