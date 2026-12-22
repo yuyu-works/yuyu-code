@@ -1,10 +1,15 @@
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { beforeAll, describe, expect, it } from 'vitest'
-import { PluginRequestError, type PluginScript, type PluginStatus } from '@shared/plugin-host'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
+import {
+  PLUGIN_LOG_LINE_CHARS,
+  PluginRequestError,
+  type PluginScript,
+  type PluginStatus,
+} from '@shared/plugin-host'
 import { PLUGIN_CRYPTO_MAX_BYTES } from '@shared/plugins'
 import { loadEngine, type Engine } from './engine'
-import type { EnvironmentLimits } from './environment'
+import { PluginEnvironment, type EnvironmentLimits } from './environment'
 import {
   cryptoHmacSha256,
   cryptoSha256,
@@ -38,7 +43,10 @@ interface Setup {
   wake(id: string, source: string): Promise<void>
 }
 
-function setup(extraFunctions: HostFunctions = {}): Setup {
+function setup(
+  extraFunctions: HostFunctions = {},
+  extraLimits: Partial<EnvironmentLimits> = {},
+): Setup {
   const scripts = new Map<string, string>()
   const logs: Setup['logs'] = []
   const statuses: PluginStatus[][] = []
@@ -56,7 +64,7 @@ function setup(extraFunctions: HostFunctions = {}): Setup {
     log: (pluginId, level, text) => logs.push({ pluginId, level, text }),
     onStatus: (plugins) => statuses.push(plugins),
     now: () => clock.now,
-    limits: LIMITS,
+    limits: { ...LIMITS, ...extraLimits },
   })
   const plugin = (id: string): PluginScript => ({
     id,
@@ -371,7 +379,7 @@ describe('limits', () => {
   })
 
   it('stops an allocation loop at the memory limit without touching another plugin', async () => {
-    const { manager, wake } = setup()
+    const { manager, wake } = setup({}, { callMs: 5_000 })
     await wake('hog', HELPERS)
     await wake(
       'calm',
@@ -385,6 +393,299 @@ describe('limits', () => {
       pong: 'still here',
     })
     expect(await manager.call('calm', 'fill', [], 'call')).toBe(100000)
+  })
+
+  it('stops binary, object, async and hook allocations at the memory limit', async () => {
+    const { manager, wake } = setup({}, { callMs: 5_000 })
+    await wake('calm', HELPERS)
+    await wake(
+      'binary',
+      `exports.bytes = () => {
+        const kept = []
+        for (let i = 0; i < 40; i++) kept.push(new Uint8Array(1024 * 1024))
+        return kept.length
+      }`,
+    )
+    expect(await code(manager.call('binary', 'bytes', [], 'call'))).toBe('crashed')
+    expect(state(manager, 'binary')).toMatchObject({ state: 'idle', crashes: 1, reason: 'memory' })
+
+    await wake(
+      'objects',
+      `exports.objects = () => {
+        globalThis.kept = []
+        for (;;) globalThis.kept.push({ a: 1, b: 2 })
+      }`,
+    )
+    expect(await code(manager.call('objects', 'objects', [], 'call'))).toBe('crashed')
+    expect(state(manager, 'objects')).toMatchObject({ state: 'idle', crashes: 1, reason: 'memory' })
+
+    await wake(
+      'local-objects',
+      `exports.objects = () => {
+        const kept = []
+        for (;;) kept.push({ a: 1, b: 2 })
+      }`,
+    )
+    expect(await code(manager.call('local-objects', 'objects', [], 'call'))).toBe('crashed')
+    expect(state(manager, 'local-objects')).toMatchObject({
+      state: 'idle',
+      crashes: 1,
+      reason: 'memory',
+    })
+
+    await wake(
+      'async-hog',
+      `exports.run = async () => {
+        await Promise.resolve()
+        const kept = []
+        for (let i = 0; i < 40; i++) kept.push(new Uint8Array(1024 * 1024))
+        return kept.length
+      }`,
+    )
+    expect(await code(manager.call('async-hog', 'run', [], 'call'))).toBe('crashed')
+    expect(state(manager, 'async-hog')).toMatchObject({
+      state: 'idle',
+      crashes: 1,
+      reason: 'memory',
+    })
+
+    await wake(
+      'hook-hog',
+      `kettu.on('check', async () => {
+        await Promise.resolve()
+        const kept = []
+        for (let i = 0; i < 40; i++) kept.push(new Uint8Array(1024 * 1024))
+        return kept.length
+      })`,
+    )
+    expect(await code(manager.hook('hook-hog', 'check', null, 'call'))).toBe('crashed')
+    expect(state(manager, 'hook-hog')).toMatchObject({
+      state: 'idle',
+      crashes: 1,
+      reason: 'memory',
+    })
+
+    await wake(
+      'event-hog',
+      `kettu.on('boom', async () => {
+        await Promise.resolve()
+        const kept = []
+        for (let i = 0; i < 40; i++) kept.push(new Uint8Array(1024 * 1024))
+      })`,
+    )
+    expect(await code(() => manager.event('event-hog', 'boom', null))).toBe('crashed')
+    expect(state(manager, 'event-hog')).toMatchObject({
+      state: 'idle',
+      crashes: 1,
+      reason: 'memory',
+    })
+
+    expect(
+      await code(
+        wake('load-objects', `globalThis.kept = []; for (;;) globalThis.kept.push({ a: 1, b: 2 })`),
+      ),
+    ).toBe('crashed')
+    expect(state(manager, 'load-objects')).toMatchObject({
+      state: 'idle',
+      crashes: 1,
+      reason: 'memory',
+    })
+
+    await wake(
+      'async-timer-hog',
+      `exports.arm = () => {
+        setTimeout(async () => {
+          await Promise.resolve()
+          globalThis.kept = []
+          for (let i = 0; i < 40; i++) globalThis.kept.push(new Uint8Array(1024 * 1024))
+        }, 1)
+        return true
+      }`,
+    )
+    expect(await manager.call('async-timer-hog', 'arm', [], 'call')).toBe(true)
+    await vi.waitFor(
+      () => {
+        expect(state(manager, 'async-timer-hog')).toMatchObject({
+          state: 'idle',
+          crashes: 1,
+          reason: 'memory',
+        })
+      },
+      { timeout: 2_000, interval: 10 },
+    )
+
+    expect(await manager.call('calm', 'ping', ['still here'], 'call')).toEqual({
+      pong: 'still here',
+    })
+    expect(state(manager, 'calm')).toMatchObject({ state: 'active', crashes: 0 })
+  })
+
+  it('caps linear memory independently per engine instance', async () => {
+    const small = await engine.instantiate(16 * 1024 * 1024)
+    const larger = await engine.instantiate(32 * 1024 * 1024)
+    expect(small.getWasmMemory()).not.toBe(larger.getWasmMemory())
+    expect(small.getWasmMemory().buffer.byteLength).toBe(16 * 1024 * 1024)
+    expect(() => small.getWasmMemory().grow(1)).toThrow(RangeError)
+    expect(larger.getWasmMemory().buffer.byteLength).toBe(16 * 1024 * 1024)
+    expect(() => larger.getWasmMemory().grow(257)).toThrow(RangeError)
+  })
+
+  it('validates memoryBytes limits and disposes runtime on init failure', async () => {
+    const { manager, wake } = setup({}, { callMs: 5_000, memoryBytes: undefined })
+    await wake(
+      'default-cap',
+      `exports.ping = () => 'ok'
+       exports.over = () => {
+         const kept = []
+         for (let i = 0; i < 70; i++) kept.push(new Uint8Array(1024 * 1024))
+         return kept.length
+       }`,
+    )
+    expect(await manager.call('default-cap', 'ping', [], 'call')).toBe('ok')
+    expect(await code(manager.call('default-cap', 'over', [], 'call'))).toBe('crashed')
+    expect(state(manager, 'default-cap')).toMatchObject({
+      state: 'idle',
+      crashes: 1,
+      reason: 'memory',
+    })
+
+    for (const invalid of [
+      0,
+      -1,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      1024,
+      3 * 1024 * 1024 * 1024,
+    ]) {
+      const error = await PluginEnvironment.create(
+        {
+          engine,
+          callHost: () => null,
+          log: () => {},
+          onCrash: () => {},
+          limits: { memoryBytes: invalid },
+        },
+        'exports.ok = () => 1',
+      ).catch((err: unknown) => err)
+      expect(error).toBeInstanceOf(PluginRequestError)
+      expect((error as PluginRequestError).code).toBe('invalid')
+    }
+
+    const runtimeDispose = vi.fn()
+    const failingEngine: Engine = {
+      instantiate: async () =>
+        ({
+          newRuntime: () => ({
+            setMemoryLimit: vi.fn(),
+            setMaxStackSize: vi.fn(),
+            newContext: () => {
+              throw new Error('init boom')
+            },
+            dispose: runtimeDispose,
+          }),
+        }) as unknown as Awaited<ReturnType<Engine['instantiate']>>,
+    }
+    await expect(
+      PluginEnvironment.create(
+        {
+          engine: failingEngine,
+          callHost: () => null,
+          log: () => {},
+          onCrash: () => {},
+        },
+        'exports.ok = () => 1',
+      ),
+    ).rejects.toThrow('init boom')
+    expect(runtimeDispose).toHaveBeenCalledTimes(1)
+  })
+
+  it('cuts the text of what a script throws to a log line', async () => {
+    const { manager, wake, logs } = setup()
+    const long = `new Error('x'.repeat(100_000))`
+    const cut = `Error: ${'x'.repeat(PLUGIN_LOG_LINE_CHARS - 'Error: '.length)}...`
+
+    await expect(wake('load', `throw ${long}`)).rejects.toThrow(cut)
+    await wake('timer', `exports.go = () => { setTimeout(() => { throw ${long} }, 1) }`)
+    await manager.call('timer', 'go', [], 'call')
+    await vi.waitFor(() =>
+      expect(logs).toContainEqual({ pluginId: 'timer', level: 'error', text: cut }),
+    )
+    for (const { text } of logs) expect(text.length).toBeLessThan(PLUGIN_LOG_LINE_CHARS + 100)
+  })
+
+  it('runs normal bounded workloads and non-memory throws without crashing', async () => {
+    const { manager, wake, logs } = setup({}, { callMs: 5_000 })
+    expect(await code(wake('bad-load-empty', `throw { toJSON() { return '' } }`))).toBe('failed')
+    expect(state(manager, 'bad-load-empty')).toMatchObject({
+      state: 'idle',
+      crashes: 0,
+      reason: null,
+    })
+    expect(await code(wake('bad-load-null', `throw { toJSON() { return null } }`))).toBe('failed')
+    expect(state(manager, 'bad-load-null')).toMatchObject({
+      state: 'idle',
+      crashes: 0,
+      reason: null,
+    })
+    await wake(
+      'normal',
+      `exports.churn = () => {
+        let total = 0
+        for (let i = 0; i < 100; i++) total += new Uint8Array(256 * 1024).byteLength
+        return total
+      }
+      exports.ping = (value) => ({ pong: value })
+      exports.throwUndefined = () => { throw undefined }
+      exports.throwString = () => { throw '' }
+      exports.throwObject = () => { throw { toJSON() { return '' } } }
+      exports.throwNullJson = () => { throw { toJSON() { return null } } }
+      exports.throwGetter = () => {
+        const e = {}
+        Object.defineProperty(e, 'x', { enumerable: true, get() { throw new Error('boom') } })
+        throw e
+      }
+      exports.syncTimerNullJson = () => {
+        setTimeout(() => { throw { toJSON() { return null } } }, 1)
+        return true
+      }
+      exports.asyncTimerError = () => {
+        setTimeout(async () => {
+          await Promise.resolve()
+          throw new Error('timer boom')
+        }, 1)
+        return true
+      }`,
+    )
+    expect(await manager.call('normal', 'churn', [], 'call')).toBe(100 * 256 * 1024)
+    expect(await code(manager.call('normal', 'throwUndefined', [], 'call'))).toBe('failed')
+    expect(await code(manager.call('normal', 'throwString', [], 'call'))).toBe('failed')
+    expect(await code(manager.call('normal', 'throwObject', [], 'call'))).toBe('failed')
+    expect(await code(manager.call('normal', 'throwNullJson', [], 'call'))).toBe('failed')
+    expect(await code(manager.call('normal', 'throwGetter', [], 'call'))).toBe('failed')
+    expect(await manager.call('normal', 'syncTimerNullJson', [], 'call')).toBe(true)
+    expect(await manager.call('normal', 'asyncTimerError', [], 'call')).toBe(true)
+    await vi.waitFor(
+      () => {
+        expect(
+          logs.some(
+            (entry) =>
+              entry.pluginId === 'normal' && entry.level === 'error' && entry.text === 'null',
+          ),
+        ).toBe(true)
+        expect(
+          logs.some(
+            (entry) =>
+              entry.pluginId === 'normal' &&
+              entry.level === 'error' &&
+              entry.text.includes('timer boom'),
+          ),
+        ).toBe(true)
+      },
+      { timeout: 2_000, interval: 10 },
+    )
+    expect(await manager.call('normal', 'ping', [1], 'call')).toEqual({ pong: 1 })
+    expect(state(manager, 'normal')).toMatchObject({ state: 'active', crashes: 0, reason: null })
   })
 
   it('treats deep recursion as an error of the plugin, not a crash', async () => {

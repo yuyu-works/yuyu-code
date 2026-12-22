@@ -119,8 +119,8 @@ describe('BotDeliverable collection, allowlist, and cross-host read proxy', () =
     sessionId: string
     entryId: string
     changes: {
-      status: 'sent' | 'completed' | 'failed'
-      summary: string | null
+      status?: 'sent' | 'completed' | 'failed'
+      summary?: string | null
       endedAt?: number
       deliverables?: BotDeliverable[]
     }
@@ -170,6 +170,7 @@ describe('BotDeliverable collection, allowlist, and cross-host read proxy', () =
     }
     manager = new BotManager({
       userDataPath: dir,
+      personalAgentV1: true,
       platform: process.platform,
       hostName: () => 'Home Mac',
       agents: () => [claudeCode()],

@@ -4,11 +4,9 @@
 
 import { useEffect, useState, type CSSProperties } from 'react'
 import {
-  botAvatarOutfit,
   botAvatarPreset,
   botAvatarSet,
   type BotAvatar as BotAvatarSpec,
-  type BotAvatarOutfit,
   type BotAvatarPalette,
   type BotAvatarPreset,
   type BotAvatarSet,
@@ -16,9 +14,12 @@ import {
 } from '@shared/bots'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useFigureCues, type Scene } from './yuyu/cues'
 import { BotFigure, type FigureState } from './yuyu/monster'
 import { useFigureMotion } from './yuyu/motion'
 import { figureColors } from './yuyu/palette'
+import { watchOnScreen } from './yuyu/seen'
+import { useFigureTouch } from './yuyu/touch'
 
 export type BotAvatarSize =
   12 | 14 | 16 | 20 | 22 | 24 | 26 | 28 | 30 | 32 | 36 | 38 | 40 | 44 | 56 | 64
@@ -45,14 +46,12 @@ export function BotPresetGlyph({
   preset,
   palette,
   set = 'geo',
-  outfit = 'none',
   size,
   className,
 }: {
   preset: BotAvatarPreset
   palette: BotAvatarPalette
   set?: BotAvatarSet
-  outfit?: BotAvatarOutfit
   /** The glyph's size in px, which decides how much of the figure is drawn. */
   size: number
   className?: string
@@ -63,15 +62,7 @@ export function BotPresetGlyph({
       className={cn('relative block overflow-hidden rounded-[26%]', className)}
       style={figureStyle(palette)}
     >
-      <BotFigure
-        preset={preset}
-        set={set}
-        outfit={outfit}
-        state="idle"
-        size={size}
-        marks={false}
-        quiet
-      />
+      <BotFigure preset={preset} set={set} state="idle" size={size} marks={false} quiet />
     </span>
   )
 }
@@ -91,9 +82,11 @@ function useFigureState(
   botId: string | undefined,
   status: BotStatus | undefined,
   unread: boolean,
+  scene: Scene | null,
 ): FigureState {
   const [seen, setSeen] = useState({ botId, status })
   const [done, setDone] = useState(false)
+  const [spoiled, setSpoiled] = useState(false)
   if (seen.botId !== botId || seen.status !== status) {
     setSeen({ botId, status })
     setDone(seen.botId === botId && seen.status === 'running' && status === 'idle')
@@ -103,6 +96,21 @@ function useFigureState(
     const timer = window.setTimeout(() => setDone(false), DONE_MS)
     return () => window.clearTimeout(timer)
   }, [done])
+  // A turn that failed or was cut short is no reason for it. Word of that comes a moment before the
+  // status or after it.
+  if (done && spoiled) setDone(false)
+  useEffect(
+    () =>
+      scene?.listen((cue) => {
+        if (cue === 'failed' || cue === 'stopped') setSpoiled(true)
+      }),
+    [scene],
+  )
+  useEffect(() => {
+    if (!spoiled) return
+    const timer = window.setTimeout(() => setSpoiled(false), DONE_MS)
+    return () => window.clearTimeout(timer)
+  }, [spoiled])
   if (done) return 'done'
   if (unread && (status === 'idle' || status === undefined)) return 'unread'
   return FIGURE_STATE[status ?? 'idle'] ?? 'idle'
@@ -132,10 +140,13 @@ export interface BotAvatarProps {
    */
   surface?: 'app' | 'sidebar'
   /**
-   * Where the avatar is the page's subject, as on a Bot's own page: it reacts to a click, three
-   * quick clicks and a long press, and its eyes follow the pointer.
+   * Where the avatar is the page's subject, as on a Bot's own page: it reacts to pokes, strokes, a
+   * long press and a drag, its eyes follow the pointer, and left alone it dozes off. In a button it
+   * leaves the clicks and the keys to the button.
    */
-  interactive?: boolean
+  interactive?: boolean | 'in-button'
+  /** On a Bot's own page: what the avatar follows there, such as the user typing and sending. */
+  scene?: Scene | null
   className?: string
 }
 
@@ -152,6 +163,7 @@ export function BotAvatar({
   unread,
   surface = 'app',
   interactive = false,
+  scene = null,
   className,
 }: BotAvatarProps) {
   const avatar = rawAvatar ?? DEFAULT_AVATAR
@@ -178,7 +190,7 @@ export function BotAvatar({
   const hasUnread = useBotsStore(
     (s) => unread ?? (status === 'idle' && !!botId && s.byId[botId]?.unread === true),
   )
-  const figureState = useFigureState(botId, status, hasUnread)
+  const figureState = useFigureState(botId, status, hasUnread, scene)
   const { fontSize } = boxGeometry(size)
   const resolvedImage = imageDataUrl ?? cachedUrl ?? null
   // Older hosts still send the ids from before these presets.
@@ -193,38 +205,51 @@ export function BotAvatar({
   const paused = status === 'paused'
   const quiet = surface === 'sidebar'
   const set = botAvatarSet(avatar)
-  const outfit = botAvatarOutfit(avatar)
-  const {
-    ref: figureRef,
-    mood,
-    particles,
-    bind,
-  } = useFigureMotion({
+  const { attach, actor, live, mood, particles } = useFigureMotion({
     state: figureState,
     size,
     enabled: preset !== null && size >= 20,
     quiet,
-    interactive,
   })
-  // Keep the sidebar quiet. From 32 px the figure's props say what it is doing, so only 28 and
-  // 30 px avatars need the corner mark.
-  const marks = !quiet && preset !== null && size >= 28 && size <= 30
+  const on = live && !!interactive
+  const dozes = figureState === 'idle' || figureState === 'unread'
+  useFigureCues(actor, { on, scene, state: figureState, dozes, size })
+  const touch = useFigureTouch(actor, {
+    on,
+    inButton: interactive === 'in-button',
+    dozes,
+    mood,
+    set,
+    preset: preset ?? 'fox',
+    palette: avatar.kind === 'preset' ? avatar.palette : null,
+    size,
+  })
+  const pressable = touch !== undefined && interactive !== 'in-button'
+  // Keep the sidebar quiet. Elsewhere the corner mark says what the Bot is doing from 28 px, except
+  // on a plush blob from 32 px, whose props say it.
+  const marks = !quiet && preset !== null && size >= 28 && (set === 'geo' || size <= 30)
   const badge = quiet || (preset !== null && size >= 28) ? undefined : status
   const radius = size <= 12 ? '3.5px' : `max(4px, calc(var(--bot-avatar-size, ${size}px) * 0.26))`
 
   // An avatar that reacts to a click takes keyboard focus as well, with the ring on its corners.
   return (
     <span
-      className={cn('relative inline-flex shrink-0 select-none', className)}
-      data-interactive={bind ? '' : undefined}
-      {...(bind && { role: 'button', tabIndex: 0, 'aria-label': name })}
-      {...bind}
+      className={cn(
+        'relative inline-flex shrink-0 select-none',
+        touch && 'touch-none',
+        pressable && 'cursor-grab active:cursor-grabbing',
+        className,
+      )}
+      data-interactive={touch ? '' : undefined}
+      data-no-swipe={touch ? '' : undefined}
+      {...(pressable && { role: 'button', tabIndex: 0, 'aria-label': name })}
+      {...touch}
       style={
         {
           '--bot-avatar-base': `${size}px`,
           width: 'var(--bot-avatar-size, var(--bot-avatar-base))',
           height: 'var(--bot-avatar-size, var(--bot-avatar-base))',
-          ...(bind && { borderRadius: radius }),
+          ...(pressable && { borderRadius: radius }),
         } as CSSProperties
       }
     >
@@ -253,10 +278,9 @@ export function BotAvatar({
         ) : preset ? (
           <span role="img" aria-label={name} className="relative block h-full w-full">
             <BotFigure
-              ref={figureRef}
+              ref={attach}
               preset={preset}
               set={set}
-              outfit={outfit}
               state={figureState}
               mood={mood}
               size={size}
@@ -272,6 +296,13 @@ export function BotAvatar({
           </span>
         )}
       </span>
+
+      {mood === 'asleep' && (
+        <span ref={watchOnScreen} aria-hidden className="ym-zz">
+          <i>z</i>
+          <i>z</i>
+        </span>
+      )}
 
       {particles.length > 0 && (
         <span aria-hidden className="ym-burst">

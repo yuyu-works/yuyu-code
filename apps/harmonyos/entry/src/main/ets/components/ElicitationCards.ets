@@ -25,7 +25,11 @@ import type { AppLanguage } from '../theme/Strings';
 import { requestStrings } from '../theme/RequestStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
+import { TurnDots } from './TurnDots';
+import { showAppToast } from './ToastOverlay';
 import { RequestAgentHeading, RequestChoiceMark, RequestDoneLine, RequestWaitingFooter } from './RequestCardParts';
+import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
+import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 
 function cloneTexts(source: Record<string, string>, key: string, value: string): Record<string, string> {
   const next: Record<string, string> = {};
@@ -62,8 +66,11 @@ export struct ElicitationCard {
   @Prop isDark: boolean = false;
   @Prop answersInDock: boolean = false;
   @State draft: ElicitationDraftState = { texts: {}, booleans: {}, lists: {}, touched: {} };
-  @State submitting: boolean = false;
   @State expandedSettled: boolean = false;
+  @State private pendingRev: number = 0;
+  private pending: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingRev++;
+  });
   onSubmitForm: (requestId: string, values: Record<string, ElicitationFormValue>) => Promise<void> = async () => {};
   onRespondOption: (requestId: string, optionId: string) => Promise<void> = async () => {};
 
@@ -72,6 +79,22 @@ export struct ElicitationCard {
     if (fields !== undefined && fields.length > 0) {
       this.draft = createElicitationDraft(fields);
     }
+  }
+
+  aboutToDisappear(): void {
+    this.pending.dispose();
+  }
+
+  private isBusy(): boolean {
+    const _rev = this.pendingRev;
+    void _rev;
+    return this.pending.isGroupPending('elicitation');
+  }
+
+  private isKeySpinning(key: string): boolean {
+    const _rev = this.pendingRev;
+    void _rev;
+    return this.pending.isShowingSpinner(key);
   }
 
   private serverName(): string {
@@ -160,38 +183,57 @@ export struct ElicitationCard {
     } catch { /* ignore */ }
   }
 
-  private async submitForm(): Promise<void> {
-    if (!this.online || this.submitting || !canSubmitElicitationForm(this.fields(), this.draft)) return;
-    this.submitting = true;
-    try {
-      await this.onSubmitForm(this.request.requestId, buildElicitationValues(this.fields(), this.draft));
-    } finally {
-      this.submitting = false;
-    }
+  private submitForm(): void {
+    if (!this.online || this.isBusy() || !canSubmitElicitationForm(this.fields(), this.draft)) return;
+    const values = buildElicitationValues(this.fields(), this.draft);
+    void this.pending.run(
+      'submit',
+      async (): Promise<void> => {
+        await this.onSubmitForm(this.request.requestId, values);
+      },
+      {
+        groupKey: 'elicitation',
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert', 3.0);
+        },
+      },
+    );
   }
 
-  private async decline(): Promise<void> {
+  private decline(): void {
     const opt = this.declineOption();
-    if (!this.online || this.submitting || opt === undefined) return;
-    this.submitting = true;
-    try {
-      await this.onRespondOption(this.request.requestId, opt.optionId);
-    } finally {
-      this.submitting = false;
-    }
+    if (!this.online || this.isBusy() || opt === undefined) return;
+    void this.pending.run(
+      'decline',
+      async (): Promise<void> => {
+        await this.onRespondOption(this.request.requestId, opt.optionId);
+      },
+      {
+        groupKey: 'elicitation',
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert', 3.0);
+        },
+      },
+    );
   }
 
-  private async openUrlAndAllow(): Promise<void> {
+  private openUrlAndAllow(): void {
     const url = this.request.elicitation?.url ?? '';
-    if (url.length > 0) this.openExternalUrl(url);
     const opt = this.allowOption();
-    if (!this.online || this.submitting || opt === undefined) return;
-    this.submitting = true;
-    try {
-      await this.onRespondOption(this.request.requestId, opt.optionId);
-    } finally {
-      this.submitting = false;
-    }
+    if (!this.online || this.isBusy() || opt === undefined) return;
+    if (url.length > 0) this.openExternalUrl(url);
+    void this.pending.run(
+      'open',
+      async (): Promise<void> => {
+        await this.onRespondOption(this.request.requestId, opt.optionId);
+      },
+      {
+        groupKey: 'elicitation',
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert', 3.0);
+        },
+      },
+    );
   }
 
   private settledLineText(): string {
@@ -296,26 +338,42 @@ export struct ElicitationCard {
           Divider().color(this.palette.line).strokeWidth(0.5);
           Row({ space: 8 }) {
             if (this.declineOption() !== undefined) {
-              Button(requestStrings(this.lang).decline)
+              Button() {
+                Row({ space: 5 }) {
+                  if (this.isKeySpinning('decline')) {
+                    TurnDots({ phase: 'chase', color: this.palette.danger, dotGridSize: 12 });
+                  }
+                  Text(requestStrings(this.lang).decline)
+                    .fontSize(scaledFont(13.5, this.textSizeIndex))
+                    .fontColor(this.palette.danger);
+                }
+              }
                 .layoutWeight(1)
                 .height(38)
-                .fontSize(scaledFont(13.5, this.textSizeIndex))
-                .fontColor(this.palette.danger)
                 .backgroundColor(this.palette.dangerTint)
                 .borderRadius(10)
-                .enabled(this.online && !this.submitting)
-                .onClick((): void => { void this.decline(); });
+                .enabled(this.online && !this.isBusy())
+                .opacity(this.online && (!this.isBusy() || this.isKeySpinning('decline')) ? 1 : 0.55)
+                .onClick((): void => this.decline());
             }
-            Button(requestStrings(this.lang).openPage)
+            Button() {
+              Row({ space: 6 }) {
+                if (this.isKeySpinning('open')) {
+                  TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12 });
+                }
+                Text(requestStrings(this.lang).openPage)
+                  .fontSize(scaledFont(13.5, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.primaryInk);
+              }
+            }
               .layoutWeight(1)
               .height(38)
-              .fontSize(scaledFont(13.5, this.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.primaryInk)
               .backgroundColor(this.palette.primaryBg)
               .borderRadius(10)
-              .enabled(this.online && !this.submitting)
-              .onClick((): void => { void this.openUrlAndAllow(); });
+              .enabled(this.online && !this.isBusy())
+              .opacity(this.online && (!this.isBusy() || this.isKeySpinning('open')) ? 1 : 0.55)
+              .onClick((): void => this.openUrlAndAllow());
           }
           .width('100%')
           .padding(10);
@@ -381,13 +439,13 @@ export struct ElicitationCard {
                     .backgroundColor(this.palette.subtle)
                     .borderRadius(10)
                     .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-                    .enabled(this.online && !this.submitting)
+                    .enabled(this.online && !this.isBusy())
                     .onChange((val: string): void => this.setText(field.key, val));
                 } else if (field.kind === 'boolean') {
                   Row() {
                     Toggle({ type: ToggleType.Switch, isOn: this.draft.booleans[field.key] === true })
                       .selectedColor(this.palette.switchOn)
-                      .enabled(this.online && !this.submitting)
+                      .enabled(this.online && !this.isBusy())
                       .onChange((isOn: boolean): void => this.setBool(field.key, isOn));
                   }
                   .width('100%');
@@ -411,7 +469,7 @@ export struct ElicitationCard {
                       .backgroundColor((this.draft.texts[field.key] ?? '') === opt.value
                         ? this.palette.controlTint : Color.Transparent)
                       .onClick((): void => {
-                        if (this.online && !this.submitting) this.setText(field.key, opt.value);
+                        if (this.online && !this.isBusy()) this.setText(field.key, opt.value);
                       });
                     }, (opt: FormChoice): string => `${field.key}-${opt.value}`);
                   }
@@ -436,7 +494,7 @@ export struct ElicitationCard {
                       .backgroundColor((this.draft.lists[field.key] ?? []).includes(opt.value)
                         ? this.palette.controlTint : Color.Transparent)
                       .onClick((): void => {
-                        if (this.online && !this.submitting) this.toggleMulti(field.key, opt.value);
+                        if (this.online && !this.isBusy()) this.toggleMulti(field.key, opt.value);
                       });
                     }, (opt: FormChoice): string => `${field.key}-${opt.value}`);
                   }
@@ -477,27 +535,43 @@ export struct ElicitationCard {
 
         Row({ space: 8 }) {
           if (this.declineOption() !== undefined) {
-            Button(requestStrings(this.lang).decline)
+            Button() {
+              Row({ space: 5 }) {
+                if (this.isKeySpinning('decline')) {
+                  TurnDots({ phase: 'chase', color: this.palette.danger, dotGridSize: 12 });
+                }
+                Text(requestStrings(this.lang).decline)
+                  .fontSize(scaledFont(13.5, this.textSizeIndex))
+                  .fontColor(this.palette.danger);
+              }
+            }
               .layoutWeight(1)
               .height(38)
-              .fontSize(scaledFont(13.5, this.textSizeIndex))
-              .fontColor(this.palette.danger)
               .backgroundColor(this.palette.dangerTint)
               .borderRadius(10)
-              .enabled(this.online && !this.submitting)
-              .onClick((): void => { void this.decline(); });
+              .enabled(this.online && !this.isBusy())
+              .opacity(this.online && (!this.isBusy() || this.isKeySpinning('decline')) ? 1 : 0.55)
+              .onClick((): void => this.decline());
           }
           if (canDrawElicitationForm(this.fields())) {
-            Button(requestStrings(this.lang).submit)
+            Button() {
+              Row({ space: 6 }) {
+                if (this.isKeySpinning('submit')) {
+                  TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12 });
+                }
+                Text(requestStrings(this.lang).submit)
+                  .fontSize(scaledFont(13.5, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.primaryInk);
+              }
+            }
               .layoutWeight(1)
               .height(38)
-              .fontSize(scaledFont(13.5, this.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.primaryInk)
               .backgroundColor(this.palette.primaryBg)
               .borderRadius(10)
-              .enabled(this.online && !this.submitting && canSubmitElicitationForm(this.fields(), this.draft))
-              .onClick((): void => { void this.submitForm(); });
+              .enabled(this.online && !this.isBusy() && canSubmitElicitationForm(this.fields(), this.draft))
+              .opacity(this.online && canSubmitElicitationForm(this.fields(), this.draft) && (!this.isBusy() || this.isKeySpinning('submit')) ? 1 : 0.55)
+              .onClick((): void => this.submitForm());
           }
         }
         .width('100%')

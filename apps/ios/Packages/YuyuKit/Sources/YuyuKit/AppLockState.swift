@@ -162,6 +162,20 @@ public struct AppLockState: Equatable, Sendable {
     declined = true
   }
 
+  /// Resolves a toggle change for a setting that requires authentication before turning off.
+  /// Turning the setting on succeeds without authenticating; turning it off calls `authenticate`
+  /// and keeps the setting enabled when authentication fails or is cancelled.
+  public static func resolveProtectedToggleChange(
+    current: Bool,
+    requested: Bool,
+    isolation: isolated (any Actor)? = #isolation,
+    authenticate: () async -> Bool
+  ) async -> Bool {
+    guard requested != current else { return current }
+    if requested { return true }
+    return await authenticate() ? false : true
+  }
+
   private mutating func leave(delaySeconds: Int, now: Date) {
     declined = false
     guard isEnabled, !locked else { return }

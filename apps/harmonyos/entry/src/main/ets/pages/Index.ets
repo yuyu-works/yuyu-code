@@ -1825,12 +1825,16 @@ struct Index {
       return;
     }
     if ((action === 'allow' || action === 'deny') && fullSessionId.length > 0) {
-      const resolved = await resolveNotificationPermission(
-        link, this.store.globalNeedItems(), notificationController.snapshot().prefs,
-        (sessionId: string, requestId: string, optionId: string): Promise<void> =>
-          this.store.resolvePermission(sessionId, requestId, optionId),
-      );
-      if (resolved) return;
+      try {
+        const resolved = await resolveNotificationPermission(
+          link, this.store.globalNeedItems(), notificationController.snapshot().prefs,
+          (sessionId: string, requestId: string, optionId: string): Promise<void> =>
+            this.store.resolvePermission(sessionId, requestId, optionId),
+        );
+        if (resolved) return;
+      } catch {
+        // Fall through to open the session so the user can retry interactively.
+      }
       this.openSessionWithExternalPlan(fullSessionId, link.entryId ?? '');
       return;
     }
@@ -1845,8 +1849,12 @@ struct Index {
         const q = targetItem?.request?.entry?.question;
         if (q !== undefined) {
           const answers: QuestionAnswer[] = [{ question: 0, choices: [], text: replyText }];
-          await this.store.submitQuestion(fullSessionId, q.requestId, answers);
-          return;
+          try {
+            await this.store.submitQuestion(fullSessionId, q.requestId, answers);
+            return;
+          } catch {
+            // Fall through to open the session with the reply preserved.
+          }
         }
         this.openSessionWithExternalPlan(fullSessionId, link.entryId ?? '');
         this.store.setDraft(fullSessionId, replyText);

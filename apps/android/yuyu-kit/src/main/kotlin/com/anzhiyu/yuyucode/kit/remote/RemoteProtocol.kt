@@ -76,6 +76,9 @@ const val DATA_LANE_FEATURE: String = "data-lane"
 /** Negotiated on both the paired control connection and each fresh window lane. */
 const val COMPUTER_LIVE_FEATURE = "computer-live-v1"
 
+/** welcome feature: host supports reordering queued session prompts via `sessions.moveQueued`. */
+const val QUEUE_REORDER_FEATURE: String = "queue-reorder"
+
 /** Role declared in `hello` (`control` by default; `data` for independent multiplexed Data Lanes). */
 enum class HelloRole(val rawValue: String) {
     CONTROL("control"),

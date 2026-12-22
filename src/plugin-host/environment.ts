@@ -5,7 +5,7 @@
 // runs against a deadline.
 
 import type { QuickJSContext, QuickJSHandle, QuickJSRuntime } from 'quickjs-emscripten-core'
-import type { LogLevel } from '@shared/log/process-log'
+import { redactLogText, type LogLevel } from '@shared/log/process-log'
 import {
   PLUGIN_ACTION_TIMEOUT_MS,
   PLUGIN_ANSWER_TIMEOUT_MS,
@@ -26,7 +26,7 @@ import {
   type PluginHookReply,
   type PluginLogSource,
 } from '@shared/plugin-host'
-import type { Engine } from './engine'
+import { ENGINE_MAX_MEMORY_BYTES, ENGINE_MIN_MEMORY_BYTES, type Engine } from './engine'
 
 export interface EnvironmentLimits {
   callMs: number
@@ -54,10 +54,20 @@ export interface EnvironmentOptions {
   engine: Engine
   /** Answers a host function the script calls; a rejection reaches the script as an error. */
   callHost(name: string, args: unknown[]): unknown
-  log(level: LogLevel, text: string, source?: PluginLogSource): void
+  log(level: LogLevel, text: string, source?: PluginLogSource, context?: string): void
   /** The script passed a limit; the environment is already disposed. */
   onCrash(reason: PluginCrashReason): void
   limits?: Partial<EnvironmentLimits>
+}
+
+export class PluginScriptError extends PluginRequestError {
+  constructor(
+    code: PluginRequestError['code'],
+    message: string,
+    readonly logContext: string,
+  ) {
+    super({ code, message })
+  }
 }
 
 const OUT_OF_MEMORY = 'InternalError: out of memory'
@@ -80,6 +90,7 @@ const BOOTSTRAP = `(function (native) {
     const text = JSON.stringify(value)
     return text === undefined ? 'null' : text
   }
+  const InternalErrorCtor = typeof InternalError === 'function' ? InternalError : null
   const describe = (error) => {
     try {
       return error instanceof Error ? error.name + ': ' + error.message : String(error)
@@ -87,7 +98,24 @@ const BOOTSTRAP = `(function (native) {
       return 'Error'
     }
   }
-  const outOfMemory = (error) => describe(error) === '${OUT_OF_MEMORY}'
+  const outOfMemory = (error) => {
+    // QuickJS falls back to a catchable null when it runs out of memory and cannot allocate an
+    // InternalError, and unwinding a function frame can free local allocations before catch runs;
+    // treat null as out-of-memory here to stay consistent with the host's thrown() check.
+    if (error === null) return true
+    try {
+      if (
+        InternalErrorCtor &&
+        error instanceof InternalErrorCtor &&
+        error.message === 'out of memory'
+      ) {
+        return true
+      }
+      return describe(error) === '${OUT_OF_MEMORY}'
+    } catch {
+      return false
+    }
+  }
   const format = (args) =>
     args
       .map((arg) => {
@@ -155,7 +183,8 @@ const BOOTSTRAP = `(function (native) {
     error.code = code
     return error
   }
-  const fail = (callId, error) => native.settle(callId, 0, describe(error))
+  const fail = (callId, error) =>
+    native.settle(callId, 0, outOfMemory(error) ? '${OUT_OF_MEMORY}' : describe(error))
   return (kind, a, b, c) => {
     if (kind === 'result') {
       const entry = pending.get(a)
@@ -167,18 +196,40 @@ const BOOTSTRAP = `(function (native) {
       const run = timers.get(a)
       if (!run) return
       timers.delete(a)
-      run()
+      const failed = (error) => {
+        if (outOfMemory(error)) {
+          native.settle(0, 0, '${OUT_OF_MEMORY}')
+          return
+        }
+        native.log('error', 'A timer callback failed: ' + describe(error))
+      }
+      try {
+        const result = run()
+        if (result && typeof result.then === 'function') result.then(undefined, failed)
+      } catch (error) {
+        if (outOfMemory(error)) native.settle(0, 0, '${OUT_OF_MEMORY}')
+        throw error
+      }
     } else if (kind === 'event') {
       const set = listeners.get(a)
       if (!set) return
       const payload = JSON.parse(b)
-      const failed = (error) => native.log('error', 'A listener of "' + a + '" failed: ' + describe(error))
+      const failed = (error) => {
+        if (outOfMemory(error)) {
+          native.settle(0, 0, '${OUT_OF_MEMORY}')
+          return
+        }
+        native.log('error', 'A listener of "' + a + '" failed: ' + describe(error))
+      }
       for (const listener of [...set]) {
         try {
           const result = listener(payload)
           if (result && typeof result.then === 'function') result.then(undefined, failed)
         } catch (error) {
-          if (outOfMemory(error)) throw error
+          if (outOfMemory(error)) {
+            native.settle(0, 0, '${OUT_OF_MEMORY}')
+            throw error
+          }
           failed(error)
         }
       }
@@ -196,7 +247,10 @@ const BOOTSTRAP = `(function (native) {
         try {
           runs.push(Promise.resolve(listener(payload)))
         } catch (error) {
-          if (outOfMemory(error)) throw error
+          if (outOfMemory(error)) {
+            native.settle(0, 0, '${OUT_OF_MEMORY}')
+            throw error
+          }
           failed(error)
         }
       }
@@ -204,7 +258,10 @@ const BOOTSTRAP = `(function (native) {
         const answers = []
         for (const one of settled) {
           if (one.status === 'fulfilled') answers.push(one.value === undefined ? null : one.value)
-          else failed(one.reason)
+          else if (outOfMemory(one.reason)) {
+            fail(a, one.reason)
+            return
+          } else failed(one.reason)
         }
         let text
         try {
@@ -229,7 +286,10 @@ const BOOTSTRAP = `(function (native) {
       try {
         value = fn(...JSON.parse(c))
       } catch (error) {
-        if (outOfMemory(error)) throw error
+        if (outOfMemory(error)) {
+          native.settle(0, 0, '${OUT_OF_MEMORY}')
+          throw error
+        }
         fail(a, error)
         return
       }
@@ -263,6 +323,20 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** Keep the same bounded input the agent host examines while redacting. */
+function logContext(text: string): string {
+  const limit = 2 * PLUGIN_LOG_LINE_CHARS
+  return text.length > limit ? `${text.slice(0, limit)}...` : text
+}
+
+function logLine(text: string): string {
+  const context = logContext(text)
+  const masked = redactLogText(context)
+  return masked.length > PLUGIN_LOG_LINE_CHARS || context.length > PLUGIN_LOG_LINE_CHARS
+    ? `${masked.slice(0, PLUGIN_LOG_LINE_CHARS)}...`
+    : masked
+}
+
 /** A failed host call as the script's side of the engine reads it. */
 function refusal(error: unknown): string {
   const coded = error instanceof PluginCallError || error instanceof PluginRequestError
@@ -270,8 +344,32 @@ function refusal(error: unknown): string {
   return JSON.stringify({ code, message: errorText(error) } satisfies PluginCallFailure)
 }
 
+function resolveLimits(overrides?: Partial<EnvironmentLimits>): EnvironmentLimits {
+  const limits: EnvironmentLimits = { ...DEFAULT_LIMITS }
+  if (overrides) {
+    if (overrides.callMs !== undefined) limits.callMs = overrides.callMs
+    if (overrides.beforeSendMs !== undefined) limits.beforeSendMs = overrides.beforeSendMs
+    if (overrides.answerMs !== undefined) limits.answerMs = overrides.answerMs
+    if (overrides.actionMs !== undefined) limits.actionMs = overrides.actionMs
+    if (overrides.memoryBytes !== undefined) limits.memoryBytes = overrides.memoryBytes
+    if (overrides.stackBytes !== undefined) limits.stackBytes = overrides.stackBytes
+    if (overrides.messageChars !== undefined) limits.messageChars = overrides.messageChars
+    if (overrides.pending !== undefined) limits.pending = overrides.pending
+  }
+  if (
+    !Number.isFinite(limits.memoryBytes) ||
+    limits.memoryBytes < ENGINE_MIN_MEMORY_BYTES ||
+    limits.memoryBytes > ENGINE_MAX_MEMORY_BYTES
+  ) {
+    throw failure(
+      'invalid',
+      `Plugin memory limit must be between ${ENGINE_MIN_MEMORY_BYTES} and ${ENGINE_MAX_MEMORY_BYTES} bytes`,
+    )
+  }
+  return limits
+}
+
 export class PluginEnvironment {
-  private readonly limits: EnvironmentLimits
   private readonly calls = new Map<number, PendingCall>()
   private readonly timers = new Map<number, NodeJS.Timeout>()
   private nextCall = 1
@@ -283,57 +381,78 @@ export class PluginEnvironment {
 
   private constructor(
     private readonly options: EnvironmentOptions,
+    private readonly limits: EnvironmentLimits,
     private readonly runtime: QuickJSRuntime,
     private readonly vm: QuickJSContext,
     private readonly entry: QuickJSHandle,
-  ) {
-    this.limits = { ...DEFAULT_LIMITS, ...options.limits }
-  }
+  ) {}
 
   /**
    * A new engine with `source` run in it. Rejects when the script throws as it loads; when it
    * passes a limit it also reports the crash.
    */
   static async create(options: EnvironmentOptions, source: string): Promise<PluginEnvironment> {
-    const limits = { ...DEFAULT_LIMITS, ...options.limits }
-    const runtime = (await options.engine.instantiate()).newRuntime()
-    runtime.setMemoryLimit(limits.memoryBytes)
-    runtime.setMaxStackSize(limits.stackBytes)
-    const vm = runtime.newContext()
+    const limits = resolveLimits(options.limits)
+    const runtime = (await options.engine.instantiate(limits.memoryBytes)).newRuntime()
     // Set before the environment exists, so the handler and the host functions can name it.
     const self: { current: PluginEnvironment | null } = { current: null }
-    runtime.setInterruptHandler(() => self.current?.overdue() ?? false)
-    const native = vm.newObject()
-    const expose = (
-      name: string,
-      run: (env: PluginEnvironment, ...args: QuickJSHandle[]) => string | void,
-    ) =>
-      vm
-        .newFunction(name, (...args) => {
-          const text = self.current ? run(self.current, ...args) : undefined
-          return typeof text === 'string' ? vm.newString(text) : vm.undefined
-        })
-        .consume((handle) => vm.setProp(native, name, handle))
-    expose('call', (env, id, name, json) =>
-      env.hostCall(vm.getNumber(id!), vm.getString(name!), vm.getString(json!)),
-    )
-    expose('settle', (env, id, ok, text) =>
-      env.settle(vm.getNumber(id!), vm.getNumber(ok!) === 1, vm.getString(text!)),
-    )
-    expose('timer', (env, id, ms) => env.startTimer(vm.getNumber(id!), vm.getNumber(ms!)))
-    expose('clearTimer', (env, id) => env.clearTimer(vm.getNumber(id!)))
-    expose('log', (env, level, text) => env.guestLog(vm.getString(level!), vm.getString(text!)))
-    const boot = vm.unwrapResult(vm.evalCode(BOOTSTRAP, 'kettu:bootstrap'))
-    const entry = vm.unwrapResult(vm.callFunction(boot, vm.undefined, native))
-    boot.dispose()
-    native.dispose()
-    const environment = new PluginEnvironment(options, runtime, vm, entry)
+    let vm: QuickJSContext | null = null
+    let native: QuickJSHandle | null = null
+    let boot: QuickJSHandle | null = null
+    let entry: QuickJSHandle | null = null
+    try {
+      runtime.setMemoryLimit(limits.memoryBytes)
+      runtime.setMaxStackSize(limits.stackBytes)
+      vm = runtime.newContext()
+      const ctx = vm
+      runtime.setInterruptHandler(() => self.current?.overdue() ?? false)
+      native = ctx.newObject()
+      const nativeObj = native
+      const expose = (
+        name: string,
+        run: (env: PluginEnvironment, ...args: QuickJSHandle[]) => string | void,
+      ) =>
+        ctx
+          .newFunction(name, (...args) => {
+            const text = self.current ? run(self.current, ...args) : undefined
+            return typeof text === 'string' ? ctx.newString(text) : ctx.undefined
+          })
+          .consume((handle) => ctx.setProp(nativeObj, name, handle))
+      expose('call', (env, id, name, json) =>
+        env.hostCall(ctx.getNumber(id!), ctx.getString(name!), ctx.getString(json!)),
+      )
+      expose('settle', (env, id, ok, text) =>
+        env.settle(ctx.getNumber(id!), ctx.getNumber(ok!) === 1, ctx.getString(text!)),
+      )
+      expose('timer', (env, id, ms) => env.startTimer(ctx.getNumber(id!), ctx.getNumber(ms!)))
+      expose('clearTimer', (env, id) => env.clearTimer(ctx.getNumber(id!)))
+      expose('log', (env, level, text) => env.guestLog(ctx.getString(level!), ctx.getString(text!)))
+      boot = ctx.unwrapResult(ctx.evalCode(BOOTSTRAP, 'kettu:bootstrap'))
+      entry = ctx.unwrapResult(ctx.callFunction(boot, ctx.undefined, native))
+      boot.dispose()
+      boot = null
+      native.dispose()
+      native = null
+    } catch (error) {
+      for (const part of [entry, boot, native, vm, runtime]) {
+        if (!part) continue
+        try {
+          part.dispose()
+        } catch {
+          // Best-effort cleanup on failed initialization.
+        }
+      }
+      throw error
+    }
+    const environment = new PluginEnvironment(options, limits, runtime, vm, entry)
     self.current = environment
     const failed = environment.enter(limits.callMs, () => vm.evalCode(source, 'plugin.js'))
     if (failed !== null) {
       const crashed = environment.disposed
       environment.dispose()
-      throw failure(crashed ? 'crashed' : 'failed', `The plugin's script failed to load: ${failed}`)
+      const prefix = "The plugin's script failed to load: "
+      const context = logContext(prefix + failed)
+      throw new PluginScriptError(crashed ? 'crashed' : 'failed', prefix + logLine(failed), context)
     }
     return environment
   }
@@ -394,7 +513,7 @@ export class PluginEnvironment {
         name,
         text,
       ])
-      if (failed !== null) this.finish(id)?.reject(failure('failed', failed))
+      if (failed !== null) this.finish(id)?.reject(failure('failed', logLine(failed)))
     })
   }
 
@@ -403,7 +522,7 @@ export class PluginEnvironment {
     if (this.disposed) throw failure('crashed', 'The plugin has stopped')
     const failed = this.dispatch(this.limits.callMs, ['event', name, this.encode(payload ?? null)])
     if (failed === null) return
-    throw failure(this.disposed ? 'crashed' : 'failed', failed)
+    throw failure(this.disposed ? 'crashed' : 'failed', logLine(failed))
   }
 
   dispose(): void {
@@ -494,20 +613,46 @@ export class PluginEnvironment {
   }
 
   private thrown(error: QuickJSHandle): string {
-    let text: string
+    let text = 'Error'
+    let dumpFailed = false
     try {
-      const dumped: unknown = this.vm.dump(error)
-      if (dumped === null) text = OUT_OF_MEMORY
-      else if (typeof dumped === 'object') {
-        const { name, message } = dumped as { name?: unknown; message?: unknown }
-        text = `${typeof name === 'string' ? name : 'Error'}: ${String(message ?? '')}`
-      } else text = String(dumped)
+      if (this.vm.sameValue(error, this.vm.null)) {
+        text = OUT_OF_MEMORY
+      } else {
+        const dumped: unknown = this.vm.dump(error)
+        if (dumped === null) {
+          dumpFailed = true
+          text = 'null'
+        } else if (typeof dumped === 'object') {
+          const { name, message } = dumped as { name?: unknown; message?: unknown }
+          text = `${typeof name === 'string' ? name : 'Error'}: ${String(message ?? '')}`
+        } else {
+          if (dumped === '' && this.vm.typeof(error) === 'object') dumpFailed = true
+          text = String(dumped)
+        }
+      }
     } catch {
-      text = 'Error'
+      dumpFailed = true
+    } finally {
+      if (dumpFailed && this.memoryExhausted()) text = OUT_OF_MEMORY
+      error.dispose()
     }
-    error.dispose()
     if (text === OUT_OF_MEMORY) this.outOfMemory = true
-    return text
+    return logContext(text)
+  }
+
+  private memoryExhausted(): boolean {
+    try {
+      const probe = this.vm.evalCode('({ a: 1 })')
+      if (probe.error) {
+        probe.error.dispose()
+        return true
+      }
+      probe.value.dispose()
+      return false
+    } catch {
+      return true
+    }
   }
 
   private crash(reason: PluginCrashReason): void {
@@ -544,7 +689,10 @@ export class PluginEnvironment {
       this.hostCalls--
       if (this.disposed) return
       const failed = this.dispatch(this.limits.callMs, ['result', id, ok ? 1 : 0, text])
-      if (failed !== null) this.options.log('error', failed, 'host')
+      if (failed !== null) {
+        const context = logContext(failed)
+        this.options.log('error', logLine(context), 'host', context)
+      }
     }
     Promise.resolve()
       .then(() => this.options.callHost(name, args))
@@ -580,7 +728,10 @@ export class PluginEnvironment {
       setTimeout(() => {
         this.timers.delete(id)
         const failed = this.dispatch(this.limits.callMs, ['timer', id])
-        if (failed !== null) this.options.log('error', failed, 'host')
+        if (failed !== null) {
+          const context = logContext(failed)
+          this.options.log('error', logLine(context), 'host', context)
+        }
       }, delay),
     )
   }
@@ -591,10 +742,12 @@ export class PluginEnvironment {
   }
 
   private guestLog(level: string, text: string): void {
+    const context = logContext(text)
     this.options.log(
       LOG_LEVELS.includes(level) ? (level as LogLevel) : 'info',
-      text.length > PLUGIN_LOG_LINE_CHARS ? `${text.slice(0, PLUGIN_LOG_LINE_CHARS)}...` : text,
+      logLine(context),
       'plugin',
+      context,
     )
   }
 }
