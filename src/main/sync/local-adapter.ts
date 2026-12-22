@@ -74,6 +74,7 @@ import {
   applyPortableSettings,
   exportPortableWorkspace,
   isAddedAgentEnv,
+  isClearedSetting,
   PORTABLE_SETTINGS_KEYS,
   THEME_TWEAK_SYNC_PREFIX,
   type ExportedSyncItems,
@@ -440,13 +441,6 @@ function buildPortableSettingsPatch(
     if (!portableSet.has(key) || key === 'memory.providers') continue
     const dot = key.indexOf('.')
     if (dot < 0) {
-      // Sync sends a complete map, but settings patches merge modes by agent. A missing
-      // mode revokes it. applyPortableSettings already retained the local accounts.
-      if (key === 'startModes' && isRecord(current.startModes) && isRecord(next.startModes)) {
-        for (const id of Object.keys(current.startModes)) {
-          if (!Object.hasOwn(next.startModes, id)) next.startModes[id] = null
-        }
-      }
       if (key === 'bots' && isRecord(next.bots)) {
         const cleanBots = { ...next.bots }
         delete cleanBots.personalBotId
@@ -946,6 +940,8 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       // Only what it does not know was left out, so the rest alone would not be the choice made.
       return canonicalJson(here) === canonicalJson(value) ? here : undefined
     }
+    // It reads back as a missing value, which is what a clear leaves.
+    if (isClearedSetting(key, value)) return value
     const [section = '', field] = key.split('.')
     const patch = { [section]: field === undefined ? value : { [field]: value } }
     if (!isAccepted(patch)) return undefined
@@ -2573,11 +2569,16 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     const snapshotRanges = new SyncRanges(snapshotState.readRanges)
     const currentRanges = new SyncRanges(currentExported.readRanges)
 
-    const batch: SyncApplyBatch = {
-      settings: restoreDomains.has('settings') ? snapshotState.settings : {},
-      upserts: [],
-      deletes: [],
+    const settings = restoreDomains.has('settings') ? { ...snapshotState.settings } : {}
+    const { startModes: modes } = settings
+    if (isRecord(modes)) {
+      // Modes are written one by one, so one set since the snapshot is cleared by name.
+      const since = Object.keys(currentExported.settings.startModes ?? {}).filter(
+        (id) => !Object.hasOwn(modes, id),
+      )
+      settings.startModes = { ...modes, ...Object.fromEntries(since.map((id) => [id, null])) }
     }
+    const batch: SyncApplyBatch = { settings, upserts: [], deletes: [] }
 
     for (const domain of CONFIG_SYNC_COLLECTION_DOMAINS) {
       if (!restoreDomains.has(domain)) continue

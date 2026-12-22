@@ -249,7 +249,7 @@ export type PortableSettingKey = (typeof PORTABLE_SETTINGS_KEYS)[number]
 const PORTABLE_SETTINGS_SET = new Set<string>(PORTABLE_SETTINGS_KEYS)
 
 /** Portable settings without a default: clearing one removes its key from the settings. */
-const CLEARABLE_SETTINGS_KEYS: ReadonlySet<string> = new Set<PortableSettingKey>([
+export const CLEARABLE_SETTINGS_KEYS: ReadonlySet<string> = new Set<PortableSettingKey>([
   'terminal.fontFamily',
 ])
 

@@ -32,37 +32,14 @@ import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import type { InstalledYuyuPlugin } from '@shared/plugins'
 import type { ModelProvider } from '@shared/providers'
 import type { Routine } from '@shared/routines'
-import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { ManagedSshServer, SshCredentialSecret } from '@shared/ssh-vault'
 import type { CustomModelTier } from '@shared/workflow'
 import { portableProjectKeyForLabel } from '../../agent-host/sync-bridge'
 import { SettingsStore } from '../settings'
 import { YuyuCloudSyncBackend, SyncBackendError } from './cloud-backend'
-<<<<<<< HEAD
-import { encryptSyncJson, InMemorySyncKeyStore } from './crypto'
-import { ConfigSyncManager, type LocalSyncAdapter, type SyncApplyBatch } from './manager'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { decryptSyncJson, encryptSyncJson, InMemorySyncKeyStore } from './crypto'
-import {
-  ConfigSyncManager,
-  SyncRollbackError,
-  type LocalSyncAdapter,
-  type SyncApplyBatch,
-  type SyncApplyResult,
-  type SyncRestoreContext,
-} from './manager'
-=======
 import { decryptSyncJson, encryptSyncJson, InMemorySyncKeyStore } from './crypto'
 import { DesktopLocalSyncAdapter } from './local-adapter'
-import {
-  ConfigSyncManager,
-  SyncRollbackError,
-  type LocalSyncAdapter,
-  type SyncApplyBatch,
-  type SyncApplyResult,
-  type SyncRestoreContext,
-} from './manager'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+import { ConfigSyncManager, type LocalSyncAdapter, type SyncApplyBatch } from './manager'
 import { SyncBackupStore } from './merge'
 import { placeNameOf } from './read-ranges'
 import {
@@ -3652,134 +3629,6 @@ describe('ConfigSyncManager end-to-end two-device sync', () => {
   })
 })
 
-describe('ConfigSyncManager untouched defaults never beat real edits (#8679)', () => {
-  type Appearance = Record<string, unknown>
-
-  /** Two devices synced on a build without sidebarStyle, then upgraded to one that has it. */
-  async function upgradedPair() {
-    const vault = new FakeSyncVaultServer('kettu-cloud')
-    let clock = 1_708_000_000_000
-    const makeDevice = async (deviceId: string) => {
-      const adapter = new InMemoryHostAdapter()
-      adapter.settings = { appearance: { theme: 'dark' } }
-      const manager = new ConfigSyncManager({
-        accountId: 'acc-8679',
-        deviceId,
-        dataDir: await makeTempDir(`kettu-sync-8679-${deviceId}-`),
-        keyStore: new InMemorySyncKeyStore(),
-        backend: vault,
-        adapter,
-        enabledDomains: ['settings'],
-        now: () => (clock += 100),
-      })
-      const appearance = (): Appearance => adapter.settings.appearance as Appearance
-      const sync = async () => {
-        const result = await manager.sync()
-        expect(result.status).toBe('ok')
-        return result
-      }
-      return { adapter, manager, appearance, sync }
-    }
-    const a = await makeDevice('dev_a')
-    const b = await makeDevice('dev_b')
-    await a.manager.initializeNewKey()
-    await a.sync()
-    await b.manager.acceptKeyHandoff(await a.manager.createKeyHandoff('dev_b'))
-    await b.sync()
-    await a.sync()
-    a.appearance().sidebarStyle = DEFAULT_SETTINGS.appearance.sidebarStyle
-    b.appearance().sidebarStyle = DEFAULT_SETTINGS.appearance.sidebarStyle
-    return { a, b }
-  }
-
-  it('keeps a remote edit when this device only holds the new default', async () => {
-    const { a, b } = await upgradedPair()
-    // Unrelated edits put B's clock ahead of A's, so only the default's own clock can save A's edit.
-    b.appearance().zoom = 1.25
-    await b.sync()
-    delete b.appearance().sidebarStyle
-    b.appearance().zoom = 1.5
-    await b.sync()
-    b.appearance().sidebarStyle = DEFAULT_SETTINGS.appearance.sidebarStyle
-
-    a.appearance().sidebarStyle = 'activity'
-    await a.sync()
-    await b.sync()
-    await a.sync()
-    expect(a.appearance().sidebarStyle).toBe('activity')
-    expect(b.appearance().sidebarStyle).toBe('activity')
-
-    // Going back to the default by hand is a real edit and reaches the other device.
-    b.appearance().sidebarStyle = 'classic'
-    await b.sync()
-    await a.sync()
-    expect(a.appearance().sidebarStyle).toBe('classic')
-  })
-
-  it('keeps a local edit when the other device uploaded the new default first', async () => {
-    const { a, b } = await upgradedPair()
-    a.appearance().sidebarStyle = 'activity'
-    b.appearance().zoom = 1.25
-    b.appearance().codeBlockWrap = true
-    await b.sync()
-    await a.sync()
-    await b.sync()
-    expect(a.appearance().sidebarStyle).toBe('activity')
-    expect(b.appearance().sidebarStyle).toBe('activity')
-  })
-
-  it('converges untouched values on a later default without outranking a real edit', async () => {
-    const { a, b } = await upgradedPair()
-    await a.sync()
-    await b.sync()
-    await a.sync()
-    expect((await a.sync()).pushed).toBe(0)
-    expect((await b.sync()).pushed).toBe(0)
-
-    const original = DEFAULT_SETTINGS.appearance.sidebarStyle
-    try {
-      // A later version changes the default, and both devices still follow it.
-      DEFAULT_SETTINGS.appearance.sidebarStyle = 'activity'
-      a.appearance().sidebarStyle = 'activity'
-      await a.sync()
-      await b.sync()
-      expect(b.appearance().sidebarStyle).toBe('activity')
-
-      b.appearance().sidebarStyle = 'classic'
-      await b.sync()
-      await a.sync()
-      expect(a.appearance().sidebarStyle).toBe('classic')
-    } finally {
-      DEFAULT_SETTINGS.appearance.sidebarStyle = original
-    }
-  })
-
-  it('does not let a changed default overwrite an edit it has not pulled yet', async () => {
-    const { a, b } = await upgradedPair()
-    a.appearance().textSize = 15
-    b.appearance().textSize = 15
-    const original = DEFAULT_SETTINGS.appearance.textSize
-    try {
-      DEFAULT_SETTINGS.appearance.textSize = 15
-      await a.sync()
-      await b.sync()
-      await a.sync()
-
-      a.appearance().textSize = 18
-      await a.sync()
-      // B's next version moves the default before B has seen A's edit.
-      DEFAULT_SETTINGS.appearance.textSize = 16
-      b.appearance().textSize = 16
-      await b.sync()
-      await a.sync()
-      expect(a.appearance().textSize).toBe(18)
-      expect(b.appearance().textSize).toBe(18)
-    } finally {
-      DEFAULT_SETTINGS.appearance.textSize = original
-    }
-  })
-})
-
 describe('ConfigSyncManager syncs cleared settings (#9067)', () => {
   const FONT = 'terminal.fontFamily'
 
@@ -3891,21 +3740,6 @@ describe('ConfigSyncManager syncs cleared settings (#9067)', () => {
     expect(after.settingsGroups.terminal.fields[FONT].value).toBeNull()
   })
 
-  it('applies a waiting value instead of taking its absence for a clear', async () => {
-    const { a, b } = await syncedPair('Menlo')
-    const state = JSON.parse(await readFile(b.statePath, 'utf8'))
-    const group = state.settingsGroups.terminal
-    group.pendingApplyFields = { [FONT]: group.fields[FONT] }
-    delete group.fields[FONT]
-    await writeFile(b.statePath, JSON.stringify(state))
-    delete b.terminal().fontFamily
-    b.restart()
-    await b.sync()
-    await a.sync()
-    expect(b.font()).toBe('Menlo')
-    expect(a.font()).toBe('Menlo')
-  })
-
   it('keeps a value that was never synced when the cloud holds a clear', async () => {
     const { a, makeDevice, terminal, pairKey } = await syncedPair('Menlo')
     delete a.terminal().fontFamily
@@ -3939,20 +3773,6 @@ describe('ConfigSyncManager syncs cleared settings (#9067)', () => {
       await a.sync()
       expect(a.font()).toBe('Fira Code')
     }
-  })
-
-  it('names a key mismatch, and no other failure (#8358)', async () => {
-    const { vault, makeDevice, terminal } = await syncedPair('Menlo')
-    const other = await makeDevice('dev_other', terminal())
-    await other.manager.initializeNewKey()
-    expect((await other.manager.sync()).status).toBe('error')
-    expect((await other.manager.getStatus()).errorCode).toBe('key_mismatch')
-
-    const list = vi.spyOn(vault, 'list').mockRejectedValue(new Error('fetch failed'))
-    expect((await other.manager.sync()).status).toBe('error')
-    expect((await other.manager.getStatus()).error).toBe('fetch failed')
-    expect((await other.manager.getStatus()).errorCode).toBeUndefined()
-    list.mockRestore()
   })
 })
 
@@ -4793,14 +4613,15 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
       endpointsModified: true,
       routeId: 'cn',
     })
-    expect(b.adapter.secretsVault?.providerKeyAddresses).toEqual({ openai: [url] })
+    expect(b.keys()).toEqual({ openai: key })
 
-    // 0.1.94 and earlier send both items back without the fields they do not know.
-    const { masterKey } = (await a.keyStore.loadKey('acc-9136'))!
-    for (const [domain, logicalId, unknown] of [
-      ['optional', PROVIDER, ['endpointsModified', 'routeId']],
-      ['secrets', PROVIDER_KEY, ['addresses']],
-    ] as const) {
+    /** Uploads an item as another version would, which may drop or add fields. */
+    const resend = async (
+      domain: ConfigSyncDomain,
+      logicalId: string,
+      change: (value: Record<string, unknown>) => void,
+    ) => {
+      const { masterKey } = (await a.keyStore.loadKey('acc-9136'))!
       const stored = vault.stored(domain, logicalId)!
       const { schemaVersion, itemId } = stored
       const at = { masterKey, accountId: 'acc-9136', domain, schemaVersion, itemId }
@@ -4808,15 +4629,12 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
         ...at,
         ciphertext: stored.ciphertext!,
       })
-      for (const field of unknown) {
-        expect(payload.value).toHaveProperty(field)
-        delete payload.value[field]
-      }
+      change(payload.value)
       const { vaultGeneration } = vault
       const { ciphertext } = encryptSyncJson({
         ...at,
         vaultGeneration,
-        payload: { ...payload, lamport: payload.lamport + 1, deviceId: 'dev_old' },
+        payload: { ...payload, lamport: payload.lamport + 1, deviceId: 'dev_other' },
       })
       const put = await vault.put({
         domain,
@@ -4824,22 +4642,62 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
         schemaVersion,
         vaultGeneration,
         ciphertext,
-        deviceId: 'dev_old',
+        deviceId: 'dev_other',
         ifMatch: stored.etag,
       })
       expect(put.ok).toBe(true)
     }
-    for (const each of [a, b, a, b]) {
-      expect(await each.sync()).toMatchObject({ conflicts: [], pushed: 0 })
-      expect(each.adapter.secretsVault?.providerKeyAddresses).toEqual({ openai: [url] })
+    const settle = async () => {
+      for (const each of [a, b, a, b]) {
+        expect(await each.sync()).toMatchObject({ conflicts: [], pushed: 0 })
+      }
+    }
+
+    // An earlier version sends the provider back without the fields it does not know.
+    await resend('optional', PROVIDER, (value) => {
+      for (const field of ['endpointsModified', 'routeId']) {
+        expect(value).toHaveProperty(field)
+        delete value[field]
+      }
+    })
+    await settle()
+
+    // Another one says in the key itself what this one has beside it, which goes unanswered too.
+    const newKey = 'key-a-000000000002'
+    await resend('secrets', PROVIDER_KEY, (value) => {
+      expect(value).not.toHaveProperty('addresses')
+      Object.assign(value, { apiKey: newKey, addresses: [url] })
+    })
+    await settle()
+    for (const { adapter, keys } of [a, b]) {
+      expect(keys()).toEqual({ openai: newKey })
+      expect(adapter.secretsVault?.providerKeyAddresses).toEqual({ openai: [url] })
     }
 
     // On a first sync the same provider is not taken for another one either.
     const c = await device('dev_c')
-    c.addProvider(url, key)
-    c.adapter.secretsVault!.providerKeyAddresses = { openai: [url] }
+    c.addProvider(url, newKey)
     expect((await c.sync()).conflicts).toEqual([])
     expect([...c.adapter.modelProviders.keys()]).toEqual(['openai'])
+  })
+
+  it.each([
+    ['asks about one provider named differently', 'key-a-000000000001', 1],
+    ['keeps two accounts of one vendor apart', 'key-b-000000000001', 2],
+  ])('%s', async (_, ownKey, count) => {
+    const { device } = setup()
+    const a = await device('dev_a')
+    const b = await device('dev_b')
+    const url = 'https://api.example.com/v1'
+    a.addProvider(url, 'key-a-000000000001')
+    await a.sync()
+
+    b.adapter.modelProviders.set('openai', { ...makeProvider(url), name: 'Mine' })
+    b.adapter.secretsVault = { providerKeys: { openai: ownKey } }
+    const result = await b.sync()
+    expect(b.adapter.modelProviders.size).toBe(count)
+    expect(result.conflicts.map((c) => c.itemId)).toEqual(count === 1 ? [PROVIDER] : [])
+    expect(Object.values(b.keys())).toContain(ownKey)
   })
 
   it('asks about a provider that shares an id when it cannot be moved', async () => {
