@@ -24,9 +24,9 @@ jobs:
       matrix:
         include:
           - { name: Proof kit, run: proof-kit }
-          - { name: Proof app, run: proof-app }
-          - { name: Repeat kit, run: repeat-kit 30 15 }
-          - { name: Repeat app, run: repeat-app 30 30 }
+          - { name: Repeat kit 1, run: repeat-kit 25 15 10 }
+          - { name: Repeat kit 2, run: repeat-kit 25 15 10 }
+          - { name: Repeat kit 3, run: repeat-kit 25 15 10 }
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:

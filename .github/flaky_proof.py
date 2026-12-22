@@ -29,6 +29,9 @@ SEED = 'healOfflineRelay does not interrupt active Connecting dial'
 WAKE = 'regionWatchJob wakes backing-off channel'
 PENALTY = 'RemoteChannel avoids just-dropped low-RTT relay'
 BRIDGE = 'HostModel bridges background keepalive'
+RECOVER = 'networkChanged and retry clear stale 15-minute cooldowns'
+TOKEN = 'RelayRegionService token does not block on slow or failing GET v1'
+ORDER = 'RelayRegionService orders endpoints by cooldown tiers'
 
 SUITES = {
     'kit': dict(
@@ -130,14 +133,64 @@ LATE_MESSAGE = [
 '''),
 ]
 
+# The /v1 probe token() starts is still on its way when the network comes back.
+HOLD_PROBE = [
+    (COLD, '''                            } else {
+                                AccountHttpResponse(503, ByteArray(0))
+                            }
+                        }
+                        req.url.endsWith(Relay.REGIONS_PATH) -> {
+                            regionsFetchCount.incrementAndGet()
+''', '''                            } else {
+                                delay(200L)
+                                AccountHttpResponse(503, ByteArray(0))
+                            }
+                        }
+                        req.url.endsWith(Relay.REGIONS_PATH) -> {
+                            regionsFetchCount.incrementAndGet()
+'''),
+]
+# The thread that listens for changes gets to run 300 ms late, every time.
+LATE = '''
+internal object LateThread : kotlinx.coroutines.CoroutineDispatcher() {
+    override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+        Thread {
+            Thread.sleep(300L)
+            block.run()
+        }.start()
+    }
+}
+'''
+
+
+def late(path, count_name, indent, new):
+    start = ', start = CoroutineStart.UNDISPATCHED' if new else ''
+    rest = f'''{start}) {{
+{indent}    service.changes().collect {{ {count_name}.incrementAndGet() }}
+'''
+    return (path, 'launch(Dispatchers.Default' + rest, 'launch(LateThread' + rest)
+
+
+def late_listeners(new):
+    last_import = 'import java.util.concurrent.atomic.AtomicReference\n'
+    return [
+        (COLD, last_import, last_import + LATE),
+        late(COLD, 'changeEvents', ' ' * 8, new),
+        late(STABLE, 'changeCount', ' ' * 16, new),
+    ]
+
+
 TIMED_OUT = r'Timed out waiting for 5000 ms'
 # name, tests before the change?, patches, {test: what its failure says}, may other tests fail?
 CASES = {
     'kit': [
         ('changed tests, code as it is', False, [], {}, False),
-        ('old tests, unlucky order', True, HOLD_SEED_OLD + HOLD_WAKE + HOLD_PENALTY,
-         {SEED: TIMED_OUT, WAKE: TIMED_OUT, PENALTY: TIMED_OUT}, False),
-        ('changed tests, unlucky order', False, HOLD_SEED_NEW + HOLD_WAKE + HOLD_PENALTY, {}, False),
+        ('old tests, unlucky order', True,
+         HOLD_SEED_OLD + HOLD_WAKE + HOLD_PENALTY + HOLD_PROBE + late_listeners(False),
+         {SEED: TIMED_OUT, WAKE: TIMED_OUT, PENALTY: TIMED_OUT, RECOVER: TIMED_OUT, TOKEN: TIMED_OUT,
+          ORDER: r'Timed out waiting for 2000 ms'}, False),
+        ('changed tests, unlucky order', False,
+         HOLD_SEED_NEW + HOLD_WAKE + HOLD_PENALTY + HOLD_PROBE + late_listeners(True), {}, False),
         ('changed tests, a seeded address is not kept', False,
          [(SERVICE, '''                        bucket.add(origin)
 ''', '')], {SEED: TIMED_OUT}, True),
@@ -157,6 +210,35 @@ CASES = {
         ("changed tests, a node's penalty is not weighed", False,
          [(CHANNEL, 'val penalties = snap.svc?.regionPenalties() ?: emptyMap()', 'val penalties = emptyMap<String, Int>()')],
          {PENALTY: TIMED_OUT}, True),
+        ('changed tests, a network that returns does not probe /v1 again', False,
+         [(SERVICE, '''            if (features == null || refreshRegions) {
+                featuresAtMs = null
+            }
+''', '')], {RECOVER: TIMED_OUT}, True),
+        ("old tests, a network that returns leaves the list's retry gap", True,
+         [(SERVICE, '''            if (refreshRegions) {
+                lastReadMs = null
+            }
+''', '')], {}, False),
+        ("changed tests, a network that returns leaves the list's retry gap", False,
+         [(SERVICE, '''            if (refreshRegions) {
+                lastReadMs = null
+            }
+''', '')], {RECOVER: TIMED_OUT}, True),
+        ('changed tests, a network that returns leaves the cooldowns', False,
+         [(SERVICE, '''            regionFailures.clear()
+            regionRepeatedCooldownUntil.clear()
+''', '')], {RECOVER: r'expected: <false> but was: <true>'}, True),
+        ('changed tests, a new token tells no one', False,
+         [(SERVICE, '''                    if (changed) emitChanged()
+                }
+                created
+''', '''                }
+                created
+''')], {TOKEN: TIMED_OUT}, True),
+        ('changed tests, a cooldown tells no one', False,
+         [(SERVICE, 'if (shouldNotify) emitChanged()', 'if (shouldNotify) Unit')],
+         {ORDER: r'Timed out waiting for 2000 ms'}, True),
     ],
     'app': [
         ('changed test, code as it is', False, [], {}, False),
@@ -266,10 +348,23 @@ def proof(suite):
     return wrong
 
 
-def repeat(suite, calm, busy):
+def pin(cores):
+    """Keeps the Gradle daemon, and the test JVMs it starts, on these cores."""
+    pids = subprocess.run(['pgrep', '-f', 'GradleDaemon'], capture_output=True, text=True).stdout.split()
+    print(f'pinning {pids} to {cores}', flush=True)
+    assert pids
+    for pid in pids:
+        subprocess.run(['taskset', '-a', '-c', '-p', cores, pid], check=True, capture_output=True)
+
+
+def repeat(suite, calm, busy, one):
     failed = 0
     say(f'### {suite}: the changed tests again and again, a new JVM each time\n')
-    for label, times, load in (('nothing beside them', calm, 0), ('every core busy', busy, os.cpu_count() or 4)):
+    for label, times, load, core in (('nothing beside them', calm, 0, None),
+                                     ('every core busy', busy, os.cpu_count() or 4, None),
+                                     ('all on one core', one, 0, '0')):
+        if core:
+            pin(core)  # The daemon is up by now, and this is the last round.
         burners = [subprocess.Popen(['sh', '-c', 'while :; do :; done']) for _ in range(load)]
         green, tests, spent = 0, 0, 0.0
         try:
@@ -301,7 +396,7 @@ def main():
     kind, suite = mode.split('-')
     if kind == 'proof':
         return 1 if proof(suite) else 0
-    return 1 if repeat(suite, int(sys.argv[2]), int(sys.argv[3])) else 0
+    return 1 if repeat(suite, *map(int, sys.argv[2:5])) else 0
 
 
 if __name__ == '__main__':
