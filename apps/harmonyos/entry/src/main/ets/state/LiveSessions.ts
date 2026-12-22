@@ -93,7 +93,8 @@ import {
   parseBotChangeEntry, parseBotChannelReplyEntry, parseBotChannelTestResult, parseBotChannelView,
   parseBotCheckFolderResult, parseBotDeliveryEntry, parseBotDispatchEntry, parseBotEventEntry, parseBotExportResult,
   parseBotHandoffEntry, parseBotHostTargets, parseBotList, parseBotMemoryProposals, parseBotNewChatResult,
-  parseBotNoticeEntry, parseBotPairingCode, parseBotPersonalState, parseBotReassignResult, parseBotReceiptEntry,
+  parseBotNoticeEntry, parseBotOrder, parseBotPairingCode, parseBotPersonalState, parseBotReassignResult,
+  parseBotReceiptEntry,
   parseBotRequest, parseBotRoutines,
   parseBotSendMainResult, parseBotSessionRef, parseBotSpaceList, parseBotSshAccessEntry, parseBotTargetAccessEntry,
   parseBotView, parseBotWebhookSecretResult, parseBotWorkRequestEntry, parseBotWorkspaceEntry,
@@ -517,6 +518,7 @@ export interface LiveSessionUpdate {
   botChanged?: BotView;
   botRemovedId?: string;
   botPersonalState?: BotPersonalState;
+  botOrder?: string[];
   botReassignResult?: BotReassignResult;
   botRequest?: BotRequest;
   botRequests?: BotRequest[];
@@ -2706,6 +2708,12 @@ export class LiveSessions {
     const cleanId = botId !== null ? identifier(botId) : null;
     return this.request('bots.setPersonal', encodeBotSetPersonalParams(cleanId, routingMode));
   }
+  /** With `ifUnset` it hands over this device's own order, and the host keeps the one it has. */
+  setBotOrder(order: string[], ifUnset: boolean): LiveSessionRequest {
+    const params: WireObject = { order };
+    if (ifUnset) params.ifUnset = true;
+    return this.request('bots.setOrder', params);
+  }
   reassignBot(params: BotReassignParams): LiveSessionRequest {
     return this.request('bots.reassign', encodeBotReassignParams(params));
   }
@@ -4471,6 +4479,10 @@ export class LiveSessions {
         const state = parseBotPersonalState(event);
         return state !== undefined ? { botPersonalState: state } : {};
       }
+      if (event.type === 'bot.orderChanged') {
+        const order = parseBotOrder(event.order);
+        return order !== undefined ? { botOrder: order } : {};
+      }
       if (event.type === 'bot.request') {
         const req = parseBotRequest(event.request, this.hostId);
         return req !== undefined ? { botRequest: req } : {};
@@ -5078,6 +5090,11 @@ export class LiveSessions {
     if (request.method === 'bots.setPersonal') {
       const state = parseBotPersonalState(result);
       return state !== undefined ? { botPersonalState: state } : {};
+    }
+    if (request.method === 'bots.setOrder') {
+      const order = parseBotOrder(object(result).order);
+      if (order === undefined) throw new Error('Missing Bot order in host response');
+      return { botOrder: order };
     }
     if (request.method === 'bots.reassign') {
       const reassigned = parseBotReassignResult(result, this.hostId);

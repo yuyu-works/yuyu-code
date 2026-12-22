@@ -188,6 +188,7 @@ import {
   healPairedHostRelay,
   HOST_LOAD_RENEW_MS,
   HOME_DISPLAY_STORAGE_KEYS,
+  homeBotOrderId,
   homeHostFoldKey,
   homeProjectFoldKey,
   HomeProjectLayout,
@@ -228,7 +229,9 @@ import {
   normalizeHostRelayRoute,
   OpenRequest,
   OpenRequestKind,
+  orderBotsWithPersonalFirst,
   orderedBySequence,
+  orderHomeBots,
   OutlineEntry,
   OwnRelayCheck,
   OwnRelayEndpoint,
@@ -647,6 +650,7 @@ import {
 import type { PendingBotAsk, WaitingBotWorkItem } from './BotHelpers';
 import { HostCallError, HostSessions } from './HostSessions';
 import { slowConnectionBannerText } from '../yuyu/YuyuPendingText';
+import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import type { ComputerLiveConnection, ComputerLiveStatus, DesktopConnection, DesktopEvent, SessionComputerUseState } from '@yuyu/kit';
 import { LiveHost } from './LiveHost';
 import type { NativeHostCallbacks } from './LiveHost';
@@ -666,7 +670,8 @@ import { SessionSendCoordinator } from './SessionSendCoordinator';
 import type { RawSessionThreadState, SendRequestInput, SessionSendAdapter } from './SessionSendCoordinator';
 import type { DeviceCache } from './DeviceCache';
 import {
-  APPEARANCE_KEY_DEVICE_NAME, APPEARANCE_KEY_HOME_BOT_ORDER, APPEARANCE_KEY_HOST_FILTER, APPEARANCE_KEY_LANGUAGE,
+  APPEARANCE_KEY_DEVICE_NAME, APPEARANCE_KEY_HOME_BOT_ORDER, APPEARANCE_KEY_HOME_BOT_ORDER_UNSENT,
+  APPEARANCE_KEY_HOST_FILTER, APPEARANCE_KEY_LANGUAGE,
   APPEARANCE_KEY_PLAN_LIMIT_DISPLAY, APPEARANCE_KEY_REDUCE_MOTION, APPEARANCE_KEY_RETURN_TO_SEND,
   APPEARANCE_KEY_RUNNING_SEND_MODE, APPEARANCE_KEY_STAR_RECORD, APPEARANCE_KEY_TEXT_SIZE_FOLLOWS_SYSTEM,
   APPEARANCE_KEY_TEXT_SIZE_INDEX, APPEARANCE_KEY_THEME, deleteAppearancePref, loadAppearancePrefs, loadHomeFolds,
@@ -986,6 +991,13 @@ export class AppStore {
   personalRoutingModeByHost: Record<string, BotRoutingMode> = {};
   personalAgentSupportedByHost: Record<string, boolean> = {};
   personalAgentRevision: number = 0;
+  /** The order each computer keeps of its Bots by ID: empty until one is set, null on one that keeps none. */
+  botOrderByHost: Record<string, string[] | null> = {};
+  /** Computers that have not taken the last move of their Bots made here, which outlasts the app. */
+  botOrderUnsentHosts: string[] = [];
+  // The last order on its way to each computer; the answer to an earlier one is out of date.
+  private botOrderSends: Map<string, number> = new Map();
+  private botOrderSendCount: number = 0;
   offlineBotShares: QueuedBotShare[] = [];
   private pendingBotDraftByKey: Map<string, PendingBotDraft> = new Map();
   private notifiedBotRequestIds: Set<string> = new Set();
@@ -1649,6 +1661,7 @@ export class AppStore {
     const savedHostFilter = loadStoredStringPref(APPEARANCE_KEY_HOST_FILTER, '').trim();
     this.selectedHostId = savedHostFilter.length > 0 ? savedHostFilter : null;
     this.homeBotOrder = loadStoredStringPref(APPEARANCE_KEY_HOME_BOT_ORDER, '');
+    this.botOrderUnsentHosts = loadStoredStringListPref(APPEARANCE_KEY_HOME_BOT_ORDER_UNSENT);
     this.hostOrder = loadStoredStringListPref(HOME_DISPLAY_STORAGE_KEYS.hostOrder);
     this.homeProjectStyle = parseHomeProjectStyle(
       loadStoredStringPref(HOME_DISPLAY_STORAGE_KEYS.projectStyle, 'drilldown'),
@@ -1744,25 +1757,33 @@ export class AppStore {
     return host?.connectionReason === 'update_host';
   }
 
-  /** Saves locally reordered Bot tiles on Home. */
+  /** Moves a Bot tile on Home. */
   moveHomeBot(botKey: string, delta: number, visibleKeys: string[]): void {
     const from = visibleKeys.indexOf(botKey);
     const to = from + delta;
     if (from < 0 || to < 0 || to >= visibleKeys.length) return;
-    const nextOrder = moveHomeBotOrder(botKey, visibleKeys[to], visibleKeys, this.homeBotOrder);
-    if (nextOrder === undefined) return;
-    this.homeBotOrder = nextOrder;
-    writeAppearancePref(APPEARANCE_KEY_HOME_BOT_ORDER, nextOrder);
+    this.placeHomeBot(botKey, visibleKeys[to], visibleKeys);
   }
 
   moveHomeBotByIndex(fromIndex: number, toIndex: number, visibleKeys: string[]): void {
     if (fromIndex < 0 || fromIndex >= visibleKeys.length) return;
     const clampedTo = Math.max(0, Math.min(toIndex, visibleKeys.length - 1));
     if (fromIndex === clampedTo) return;
-    const nextOrder = moveHomeBotOrder(visibleKeys[fromIndex], visibleKeys[clampedTo], visibleKeys, this.homeBotOrder);
+    this.placeHomeBot(visibleKeys[fromIndex], visibleKeys[clampedTo], visibleKeys);
+  }
+
+  // Saves this device's own order, and tells the Bot's computer when its own Bots changed places in it.
+  private placeHomeBot(botKey: string, targetKey: string, visibleKeys: string[]): void {
+    const nextOrder = moveHomeBotOrder(botKey, targetKey, visibleKeys, this.homeBotOrder);
     if (nextOrder === undefined) return;
     this.homeBotOrder = nextOrder;
     writeAppearancePref(APPEARANCE_KEY_HOME_BOT_ORDER, nextOrder);
+    const moved = this.bots.find((b: BotView): boolean => homeBotOrderId(b.hostId, b.id) === botKey);
+    if (moved === undefined) return;
+    const shown = visibleKeys.filter((key: string): boolean => key.startsWith(moved.hostId + '/'));
+    const ids = this.ownBotOrder(moved.hostId, nextOrder);
+    if (ids.map((id: string): string => homeBotOrderId(moved.hostId, id)).join('\n') === shown.join('\n')) return;
+    this.setBotOrder(moved.hostId, ids);
   }
 
   setRequestBarHeight(height: number): void {
@@ -4618,6 +4639,96 @@ export class AppStore {
     this.saveListsToCache(hostId);
   }
 
+  /**
+   * The orders computers keep of their Bots, by host ID. This device's own stands for one that
+   * keeps none, and after a move here until the computer has taken it.
+   */
+  keptBotOrders(): Map<string, string[]> {
+    const out = new Map<string, string[]>();
+    for (const hostId of Object.keys(this.botOrderByHost)) {
+      const order = this.botOrderByHost[hostId];
+      if (order !== null && !this.botOrderUnsentHosts.includes(hostId)) out.set(hostId, order);
+    }
+    return out;
+  }
+
+  // A computer's Bots by ID in this device's own order.
+  private ownBotOrder(hostId: string, saved: string): string[] {
+    return orderBotsWithPersonalFirst(
+      orderHomeBots(this.bots.filter((b: BotView): boolean => b.hostId === hostId), saved),
+      this.personalBotIdMap(),
+      this.personalAgentSupportedHostSet(),
+    ).map((b: BotView): string => b.id);
+  }
+
+  private applyBotOrder(hostId: string, order: string[]): void {
+    this.botOrderByHost = recordSet(this.botOrderByHost, hostId, order);
+    this.saveListsToCache(hostId);
+    if (this.botOrderUnsentHosts.includes(hostId)) this.settleBotOrder(hostId);
+  }
+
+  private setBotOrderUnsent(hostId: string, unsent: boolean): void {
+    if (this.botOrderUnsentHosts.includes(hostId) === unsent) return;
+    this.botOrderUnsentHosts = unsent
+      ? this.botOrderUnsentHosts.concat([hostId])
+      : this.botOrderUnsentHosts.filter((id: string): boolean => id !== hostId);
+    writeStoredStringListPref(APPEARANCE_KEY_HOME_BOT_ORDER_UNSENT, this.botOrderUnsentHosts);
+  }
+
+  // Puts a computer's Bots in `ids` order, which Home already shows and this device saved, on the
+  // computer, which tells the other devices. One that is away takes it once it is back.
+  private setBotOrder(hostId: string, ids: string[]): void {
+    if (this.botOrderByHost[hostId] === null) return;
+    this.setBotOrderUnsent(hostId, true);
+    void this.sendBotOrder(hostId, ids, false);
+  }
+
+  // Follows the order a computer sent with its Bots: sends again a move it has not taken, and hands
+  // over this device's own order while the computer has none.
+  private settleBotOrder(hostId: string): void {
+    const ids = this.ownBotOrder(hostId, this.homeBotOrder);
+    const kept = this.botOrderByHost[hostId] ?? null;
+    if (kept === null || ids.length === 0) {
+      this.setBotOrderUnsent(hostId, false);
+      return;
+    }
+    if (this.botOrderSends.has(hostId)) return;
+    if (this.botOrderUnsentHosts.includes(hostId)) {
+      void this.sendBotOrder(hostId, ids, false);
+    } else if (kept.length === 0 && ids.join('\n') !== this.ownBotOrder(hostId, '').join('\n')) {
+      void this.sendBotOrder(hostId, ids, true);
+    }
+  }
+
+  private async sendBotOrder(hostId: string, ids: string[], ifUnset: boolean): Promise<void> {
+    const client = this.clients.get(hostId);
+    if (client === undefined || !this.hostOnline(hostId)) return;
+    this.botOrderSendCount++;
+    const send = this.botOrderSendCount;
+    this.botOrderSends.set(hostId, send);
+    try {
+      // The store takes the order from the answer as it does from the event.
+      await client.call(client.wire.setBotOrder(ids, ifUnset));
+      if (this.botOrderSends.get(hostId) !== send) return;
+      this.botOrderSends.delete(hostId);
+      this.setBotOrderUnsent(hostId, false);
+    } catch (error) {
+      if (this.botOrderSends.get(hostId) !== send) return;
+      this.botOrderSends.delete(hostId);
+      // Without an answer it stays unsent, and goes again with the computer's next list.
+      const refusal = error instanceof HostCallError ? error : undefined;
+      if (refusal === undefined) return;
+      this.setBotOrderUnsent(hostId, false);
+      if (this.isMethodUnavailable(refusal)) {
+        this.botOrderByHost = recordSet(this.botOrderByHost, hostId, null);
+        return;
+      }
+      if (ifUnset) return;
+      this.showToast(rpcFailureWords(refusal, this.effectiveAppLanguage(), undefined, this.hostById(hostId)?.name));
+      void this.refreshBots(hostId);
+    }
+  }
+
   setPendingBotDraft(hostId: string, botId: string, text: string, attachments: AttachmentRecord[] = []): void {
     const key = `${hostId}/${botId}`;
     const clean = text.trim();
@@ -4906,6 +5017,7 @@ export class AppStore {
             if (list.routingMode !== undefined) {
               this.personalRoutingModeByHost = recordSet(this.personalRoutingModeByHost, id, list.routingMode);
             }
+            this.botOrderByHost = recordSet(this.botOrderByHost, id, list.order ?? null);
             this.personalAgentRevision++;
             this.botAvatarImages?.retryHost(id);
             const liveBotIds = new Set<string>();
@@ -4930,6 +5042,7 @@ export class AppStore {
               }
             }
             this.saveListsToCache(id);
+            this.settleBotOrder(id);
           } catch (error) {
             if (!this.isMethodUnavailable(error as Error)) {
               console.warn('bots.list failed:', (error as Error).message);
@@ -8129,6 +8242,7 @@ export class AppStore {
       personalBotId: this.personalBotIdByHost[hostId] ?? null,
       personalRoutingMode: this.personalRoutingModeByHost[hostId],
       personalAgentSupported: this.hostSupportsPersonalAgent(hostId),
+      botOrder: this.botOrderByHost[hostId] ?? undefined,
     }));
   }
 
@@ -8204,6 +8318,7 @@ export class AppStore {
     if (update.botChanged !== undefined) this.upsertBot(update.botChanged);
     if (update.botRemovedId !== undefined) this.removeBotLocal(hostId, update.botRemovedId);
     if (update.botPersonalState !== undefined) this.applyPersonalState(hostId, update.botPersonalState);
+    if (update.botOrder !== undefined) this.applyBotOrder(hostId, update.botOrder);
     if (update.botRequest !== undefined) this.upsertBotRequest(update.botRequest);
     if (update.botRequests !== undefined) this.upsertBotRequests(hostId, update.botRequests);
     if (update.botMemoryProposals !== undefined) {
@@ -10618,6 +10733,9 @@ export class AppStore {
     if (cached.personalRoutingMode !== undefined && this.personalRoutingModeByHost[hostId] === undefined) {
       this.personalRoutingModeByHost = recordSet(this.personalRoutingModeByHost, hostId, cached.personalRoutingMode);
     }
+    if (cached.botOrder !== undefined && this.botOrderByHost[hostId] === undefined) {
+      this.botOrderByHost = recordSet(this.botOrderByHost, hostId, cached.botOrder);
+    }
     this.syncSelection();
   }
 
@@ -10998,6 +11116,9 @@ export class AppStore {
     this.personalBotIdByHost = recordDropKey(this.personalBotIdByHost, hostId);
     this.personalRoutingModeByHost = recordDropKey(this.personalRoutingModeByHost, hostId);
     this.personalAgentSupportedByHost = recordDropKey(this.personalAgentSupportedByHost, hostId);
+    this.botOrderByHost = recordDropKey(this.botOrderByHost, hostId);
+    this.botOrderSends.delete(hostId);
+    this.setBotOrderUnsent(hostId, false);
     const droppedShares = this.offlineBotShares.filter((s: QueuedBotShare): boolean => s.hostId === hostId);
     for (let i = 0; i < droppedShares.length; i++) {
       cleanupStagedShareFiles(droppedShares[i].fileUris);

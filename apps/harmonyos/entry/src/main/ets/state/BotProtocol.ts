@@ -804,6 +804,16 @@ export function parseBotPersonalState(value: unknown): BotPersonalState | undefi
   return { personalBotId, routingMode };
 }
 
+/** The order a host keeps of its Bots, or undefined where it sends none. */
+export function parseBotOrder(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const order: string[] = [];
+  for (const id of value) {
+    if (typeof id === 'string') order.push(id);
+  }
+  return order;
+}
+
 function cleanRoutingReason(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const clean = value.replace(/\s+/g, ' ').trim();
@@ -1724,6 +1734,8 @@ export function parseBotList(value: unknown, hostId: string): BotList {
   if (isBotRoutingMode(rawMode)) {
     list.routingMode = rawMode;
   }
+  const order = parseBotOrder(raw.order);
+  if (order !== undefined) list.order = order;
   return list;
 }
 
