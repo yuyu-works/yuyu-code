@@ -16,6 +16,10 @@ export const PUSH_FEATURE = 'push';
 export const LOAD_FEATURE = 'load';
 export const ACCOUNT_ATTACH_FEATURE = 'account-attach';
 export const QUEUE_REORDER_FEATURE = 'queue-reorder';
+/** The host shows a phone a session's browser page and lets it drive it. Without it the phone only watches. */
+export const BROWSER_CONTROL_FEATURE = 'browser-control';
+/** The host lets a phone approve synced items and key transfers. Without it they are confirmed on the computer. */
+export const SYNC_APPROVALS_FEATURE = 'sync-approvals';
 // Upload support is announced by the host's welcome.
 export const BYTES_FEATURE = 'bytes';
 export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
