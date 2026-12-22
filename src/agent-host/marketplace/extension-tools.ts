@@ -536,7 +536,7 @@ function communityTrust(
 function formatThemeInstallError(code: string): string {
   switch (code) {
     case 'cloud-off':
-      return `${PRODUCT_NAME} cloud services are turned off, so Marketplace themes cannot be downloaded.`
+      return `${PRODUCT_NAME}’s Marketplace catalog is turned off in Local mode, so Marketplace themes cannot be downloaded.`
     case 'signed-out':
       return `Sign in to a ${PRODUCT_NAME} account to install this Marketplace theme.`
     case 'not-found':

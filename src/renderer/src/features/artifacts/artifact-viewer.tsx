@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import {
   ArrowLeft01Icon,
   ArrowRight01Icon,
@@ -23,6 +31,13 @@ import { ARTIFACT_ENTRY, isHtmlPath } from '@shared/artifact-files'
 import { headingSlug } from '@shared/artifact-links'
 import { MIN_TOC_HEADINGS } from '@shared/markdown-toc'
 import { shouldShowViewerBackButton } from '@shared/artifact-switcher'
+import {
+  exitCompareMode,
+  resolveArtifactCompareView,
+  returnToLatestVersion,
+  shouldClearStaleCompare,
+  toggleCompareMode,
+} from '@shared/artifact-compare'
 import type { ArtifactPosition } from '@shared/artifact-positions'
 import { NO_SESSION } from '@shared/artifacts'
 import { CANVAS_SPLIT_NOTE } from '@shared/artifact-canvas'
@@ -73,10 +88,12 @@ import {
 } from '@renderer/stores/artifacts'
 import { agentName } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useOtherHost } from '@renderer/stores/hosts'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { resetTocWidth, setTocWidth, useTocWidth } from '@renderer/stores/toc-width'
+import { getUnsavedGuardSnapshot } from '@renderer/stores/unsaved-guard'
 import { currentComposerTarget } from '@renderer/features/files/mention-lines'
 import {
   artifactPageShown,
@@ -117,7 +134,7 @@ import { AgentFollowLayer } from './agent-follow'
 import type { AgentFollow, AgentSight } from './agent-follow-model'
 import { isEditable, modeKey } from './keys'
 import { artifactKind, daysLeft } from './model'
-import { mayLeave } from './unsaved'
+import { guardArtifactLeave, useArtifactTitle } from './unsaved'
 import { HeldCard } from './edit-panel'
 import { handOffPageErrors, handOffRepair } from './page-error-handoff'
 import { Waiting } from './page-frame'
@@ -128,12 +145,16 @@ import { PresenceFaces } from './presence-faces'
 import { CanvasPresent } from './canvas-present'
 import { canvasSheets } from './canvas-sheets'
 import { PreviewOnly } from './preview-only'
+import { ProxiedArtifactPreview } from './proxied-artifact-preview'
+import { exportProxiedArtifactAs, shouldShowDirectWebBar, type ArtifactReadProxy } from './proxy'
+import { exportWith } from './menu-entries'
 import {
   canvasPageName,
   reportMissing,
   useArtifact,
   useArtifactStates,
   useListsRead,
+  type ViewerError,
 } from './use-artifact'
 import { useComments } from './use-comments'
 import { useDeck, slideName } from './use-deck'
@@ -169,7 +190,17 @@ import './viewer.css'
 /** Where the viewer shows: the main area, or a session's side panel beside its thread. */
 export type ViewerPlace =
   | { where: 'main'; id: string; history?: boolean }
-  | { where: 'panel'; id: string; panel: string; projectPath: string | null; maximized: boolean }
+  | {
+      where: 'panel'
+      id: string
+      panel: string
+      projectPath: string | null
+      maximized: boolean
+      /** Optional cross-host read-only proxy route for Bot deliverables on a remote peer computer. */
+      proxy?: ArtifactReadProxy | null
+      /** Notifies an embedding drawer when the viewer enters or clears an error (e.g. `hostOffline`). */
+      onErrorChange?: (error: ViewerError | null, retry: () => void) => void
+    }
 
 /** The editor's mode for the viewer's: View leaves a page live, Edit picks what to change. */
 function editorMode(mode: ViewerMode): EditorMode {
@@ -184,21 +215,25 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const { id } = place
   const { t, i18n } = useTranslation(['artifacts', 'common'])
   const panel = place.where === 'panel' ? place : null
+  const proxy = panel?.proxy ?? null
+  const onErrorChange = panel?.onErrorChange
   const narrow = useNarrowWindow()
   const phone = usePhoneWindow()
   // A session's panel hints the host it runs on when the artifact's owner is not yet known.
-  const onHost = panel
-    ? panel.projectPath !== null
-      ? hostOfPath(panel.projectPath)
-      : isNewSessionPanel(panel.panel)
-        ? newSessionPanelHost(panel.panel)
-        : null
-    : null
-  hintArtifactHost(id, onHost)
+  // Never hint unreachable remote hosts when reading through a cross-host deliverable proxy.
+  const onHost =
+    !proxy && panel
+      ? panel.projectPath !== null
+        ? hostOfPath(panel.projectPath)
+        : isNewSessionPanel(panel.panel)
+          ? newSessionPanelHost(panel.panel)
+          : null
+      : null
+  if (!proxy) hintArtifactHost(id, onHost)
 
   const opened = useRef(place.where === 'main' && place.history === true)
   useEffect(() => {
-    if (opened.current) setViewerState(id, { right: 'history' })
+    if (opened.current) setViewerState(id, { right: 'history', ...exitCompareMode() })
     opened.current = false
   }, [id])
 
@@ -206,34 +241,61 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const picked = state.version
   // What is presented, from: a document's frame by its id, or a page's place as a string.
   const [presenting, setPresenting] = useState<string | null>(null)
+  const [proxyFileError, setProxyFileError] = useState<ViewerError | null>(null)
   const frame = useRef<HTMLDivElement>(null)
   const area = useRef<HTMLDivElement>(null)
   const [since] = useState(() => performance.now())
-  const artifact = useArtifact(id, picked)
-  const listsRead = useListsRead(id)
+  const artifact = useArtifact(id, picked, proxy)
+  const listsRead = useListsRead(id, Boolean(proxy))
   const controls = useMemo(() => new CanvasControls(), [])
   const canvasState = useCanvasState(controls)
   const { summary, shown, url } = artifact
-  const head = summary?.version ?? null
-  const { versions, error: versionsError } = useVersions(id, head)
+  const head = summary?.version ?? (proxy ? (shown?.version ?? null) : null)
+  const { versions, error: versionsError } = useVersions(id, head, proxy)
   const states = useArtifactStates(artifact, listsRead)
+  const effectiveError = states.error ?? proxyFileError
+  const retryArtifactRef = useRef(artifact.retry)
+  useEffect(() => {
+    retryArtifactRef.current = artifact.retry
+  })
+  const retryViewer = useCallback(() => {
+    setProxyFileError(null)
+    retryArtifactRef.current()
+  }, [])
+  const onErrorChangeRef = useRef(onErrorChange)
+  useEffect(() => {
+    onErrorChangeRef.current = onErrorChange
+  })
+  useEffect(() => {
+    onErrorChangeRef.current?.(effectiveError, retryViewer)
+  }, [effectiveError, retryViewer])
   // Offline: the computer the artifact is kept on, another host or this one's agent host.
-  const offline = !useArtifactHostConnected(id)
-  const hostName = useArtifactHostName(id)
+  const offline = !useArtifactHostConnected(id, proxy)
+  const directHostName = useArtifactHostName(proxy ? null : id)
+  const proxyViaHost = useOtherHost(proxy?.viaHostId ?? null)
+  const hostName = proxy ? (proxyViaHost?.name ?? null) : directHostName
   const earlier = picked !== null && head !== null && picked < head ? picked : null
   const title = summary?.title ?? shown?.title ?? ''
-  const kind = summary ? artifactKind(summary) : null
+  useArtifactTitle(id, title)
+  const effectiveType = summary?.type ?? shown?.type ?? null
+  const kind = summary
+    ? artifactKind(summary)
+    : shown
+      ? shown.canvas
+        ? 'canvas'
+        : (shown.type ?? 'web')
+      : null
   // A web page: one page of its own, neither a canvas nor a typed document or deck.
-  const webPage = !!shown && !shown.canvas && !summary?.type
-  const isDocument = !!shown && summary?.type === 'document'
-  const isDeck = !!shown && summary?.type === 'slides'
-  const isBook = !!shown && summary?.type === 'sheet'
+  const webPage = !!shown && !shown.canvas && !effectiveType
+  const isDocument = !!shown && effectiveType === 'document'
+  const isDeck = !!shown && effectiveType === 'slides'
+  const isBook = !!shown && effectiveType === 'sheet'
   // Where a sheet's formula bar keeps the mode, at its end.
   const [sheetEnd, setSheetEnd] = useState<HTMLElement | null>(null)
   const [sheetPill, setSheetPill] = useState<HTMLElement | null>(null)
-  const book = useWorkbook(id, isBook && shown ? shown.version : null)
+  const book = useWorkbook(id, isBook && shown ? shown.version : null, proxy)
   const [bookSheet, setBookSheet] = useState(0)
-  const deck = useDeck(id, isDeck && shown ? shown.version : null)
+  const deck = useDeck(id, isDeck && shown ? shown.version : null, proxy)
   const deckSlide = useDeckSlide(id)
   // An agent's newest version, which what it changed compares with the version before: a frame,
   // the web page, a slide.
@@ -261,18 +323,30 @@ export default function ArtifactViewer(place: ViewerPlace) {
         (isDeck &&
           pageChanges.kind === 'slides' &&
           pageChanges.slides.some((s) => s.number === deckSlide))
-        ? compareRange
+        ? { before: compareRange.before, after: compareRange.after }
         : null
       : null
-  const comparing = pageCompare !== null && earlier === pageCompare.before
-  // The slide "before" was asked on: turning to another goes back to the latest, as leaving a
-  // compared frame does.
-  const comparedSlide = useRef<number | null>(null)
+  const compareView = resolveArtifactCompareView({
+    compare: state.compare,
+    pageCompare,
+    earlier,
+    head,
+    hasShown: !!shown,
+    isDeck,
+    deckSlide,
+  })
+  const comparing = compareView.comparing
+  // Turning to another slide leaves slide comparison and returns to latest; stale compare state
+  // (for example after a newer version arrives) clears without discarding the viewed version.
   useEffect(() => {
-    if (comparedSlide.current === null || comparedSlide.current === deckSlide) return
-    comparedSlide.current = null
-    setViewerState(id, { version: null })
-  }, [id, deckSlide])
+    if (compareView.resettingComparedSlide) {
+      setViewerState(id, returnToLatestVersion())
+      return
+    }
+    if (shouldClearStaleCompare(state.compare, head, picked)) {
+      setViewerState(id, exitCompareMode())
+    }
+  }, [id, compareView.resettingComparedSlide, state.compare, head, picked])
   // Publishing takes the account the host keeps, which the daemon has none of.
   const shares = useArtifactShares(id)
   // Only a desktop host renders a page apart from the window.
@@ -294,9 +368,10 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const dark = useDark()
   useEffect(() => editor?.restyle(), [editor, dark])
   const editing = useEditorState(editor)
-  const { threads, error: commentsError } = useComments(id)
+  const { threads, error: commentsError } = useComments(proxy ? null : id)
   // A version just written counts as the latest while it loads, so editing goes on across it.
-  const latest = !!shown && earlier === null && !states.inTrash && !states.gone
+  // Cross-host proxied deliverables stay strictly read-only.
+  const latest = !proxy && !!shown && earlier === null && !states.inTrash && !states.gone
   const pageAsked = useViewStore((s) => {
     const asked = s.sideArtifactPage[panel?.panel ?? MAIN_ARTIFACT_PANEL]
     return asked?.artifactId === id ? asked : null
@@ -494,7 +569,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
     }
   }
   // Deleted while it shows, it stays on screen, dimmed, until it is restored or left.
-  const showing = !!(url && shown) && !states.error && !artifact.stopped
+  const showing = (proxy ? !!shown : !!(url && shown)) && !effectiveError && !artifact.stopped
 
   // The canvas document sets the editor's mode itself, as a frame it enters is picked in.
   useEffect(() => {
@@ -805,17 +880,36 @@ export default function ArtifactViewer(place: ViewerPlace) {
     },
     [id, tools],
   )
-  // Read when called, from a key or the Outline opening in its place.
+  // Read when called, from a key, a card close button, or the Outline opening in its place.
   const rightNow = useRef(right)
-  useEffect(() => {
+  useLayoutEffect(() => {
     rightNow.current = right
   })
-  const closeRight = useCallback(() => {
-    if (mayLeave(id)) rightNow.current?.onClose()
-  }, [id])
+  const closeRight = useCallback(
+    (after?: () => void) => {
+      const key = rightNow.current?.key ?? null
+      if (key === null) {
+        after?.()
+        return
+      }
+      const finish = () => {
+        if (rightNow.current?.key === key) rightNow.current.onClose()
+        after?.()
+      }
+      if (key === 'tweaks' || key.startsWith('props:')) {
+        guardArtifactLeave(id, finish)
+      } else {
+        finish()
+      }
+    },
+    [id],
+  )
+  const shellRight: RightContent | null = right ? { ...right, onClose: () => closeRight() } : null
   const toggleHistory = () =>
     setViewerState(id, (s) =>
-      s.right === 'history' ? { right: null, version: null } : { right: 'history' },
+      s.right === 'history'
+        ? { right: null, ...returnToLatestVersion() }
+        : { right: 'history', ...exitCompareMode() },
     )
 
   const maximized = panel?.maximized ?? false
@@ -826,6 +920,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.defaultPrevented || isEditable(event.target)) return
+      if (getUnsavedGuardSnapshot().pending !== null) return
       const root = frame.current
       const active = document.activeElement
       const mine =
@@ -906,7 +1001,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
         walk={{
           ...walk,
           dismiss: () => {
-            if (comparing) setViewerState(id, { version: null })
+            if (comparing) setViewerState(id, returnToLatestVersion())
             walk.dismiss()
           },
         }}
@@ -916,7 +1011,11 @@ export default function ArtifactViewer(place: ViewerPlace) {
             : undefined
         }
         onStep={(direction) => changeWalk.step(direction, state.opened !== null)}
-        onSeeThen={earlier === walk.range.to ? null : (version) => setViewerState(id, { version })}
+        onSeeThen={
+          earlier === walk.range.to
+            ? null
+            : (version) => setViewerState(id, { version, ...exitCompareMode() })
+        }
       />
     ) : null
   const remoteHost = artifactHost(id)
@@ -966,7 +1065,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
         ]}
       />
     )
-  } else if (shown && earlier !== null && head !== null && !comparing) {
+  } else if (compareView.showEarlierBanner && shown && earlier !== null && head !== null) {
     const record = versions?.find((v) => v.version === earlier)
     pill = (
       <Pill
@@ -985,7 +1084,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
                   version: earlier,
                   baseVersion: head,
                 })
-                setViewerState(id, { version: null })
+                setViewerState(id, returnToLatestVersion())
                 toast(
                   t('history.restored', { version: earlier, made }),
                   {
@@ -999,7 +1098,10 @@ export default function ArtifactViewer(place: ViewerPlace) {
                 )
               }),
           },
-          { label: t('viewer.backToLatest'), run: () => setViewerState(id, { version: null }) },
+          {
+            label: t('viewer.backToLatest'),
+            run: () => setViewerState(id, returnToLatestVersion()),
+          },
         ]}
       />
     )
@@ -1274,15 +1376,16 @@ export default function ArtifactViewer(place: ViewerPlace) {
   let body: React.ReactNode
   let layout: 'float' | 'beside' = 'beside'
   let ground: 'dots' | 'plain' = 'plain'
-  if (states.error === 'previewOnly') {
+  if (effectiveError === 'previewOnly') {
     body = <PreviewOnly id={id} title={title} summary={summary ?? null} />
-  } else if (states.error) {
+  } else if (effectiveError) {
     if (kind === 'canvas' || kind === 'slides') ground = 'dots'
     // The shell stays: the kind's sketch, why, Retry or what else may open, and the agent's repair.
-    const missing = states.error === 'missing'
+    const missing = effectiveError === 'missing'
     const shownNumber = picked ?? head
     const previous = shownNumber !== null && shownNumber > 1 ? shownNumber - 1 : null
-    const reason = t(`viewer.error.${states.error}`)
+    const errorKey = effectiveError === 'hostOffline' ? 'unavailable' : effectiveError
+    const reason = t(`viewer.error.${errorKey}`)
     body = (
       <StageNote
         kind={kind}
@@ -1290,7 +1393,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
         title={kind ? t(`viewer.failed.${kind}`) : t('viewer.errorTitle')}
         text={missing ? t('viewer.error.missing') : reason}
         quiet={
-          summary && target && states.error !== 'notFound' ? (
+          summary && target && effectiveError !== 'notFound' ? (
             <Button
               variant="ghost"
               size="sm"
@@ -1324,7 +1427,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             <Button
               variant="secondary"
               size="sm"
-              onClick={() => setViewerState(id, { right: 'history' })}
+              onClick={() => setViewerState(id, { right: 'history', ...exitCompareMode() })}
             >
               {t('menu.versionHistory')}
             </Button>
@@ -1333,19 +1436,19 @@ export default function ArtifactViewer(place: ViewerPlace) {
             </Button>
           </>
         ) : (
-          states.error !== 'notFound' && (
-            <Button size="sm" onClick={artifact.retry}>
+          effectiveError !== 'notFound' && (
+            <Button size="sm" onClick={retryViewer}>
               {t('viewer.retry')}
             </Button>
           )
         )}
-        {previous !== null && states.error !== 'notFound' && (
+        {previous !== null && effectiveError !== 'notFound' && (
           <Button
             variant="secondary"
             size="sm"
             onClick={() => {
-              artifact.retry()
-              setViewerState(id, { version: previous })
+              retryViewer()
+              setViewerState(id, { version: previous, ...exitCompareMode() })
             }}
           >
             {t('viewer.openVersion', { version: previous })}
@@ -1360,6 +1463,30 @@ export default function ArtifactViewer(place: ViewerPlace) {
           {t('viewer.reload')}
         </Button>
       </ViewerEmpty>
+    )
+  } else if (proxy && shown) {
+    body = (
+      <ProxiedArtifactPreview
+        id={id}
+        shown={shown}
+        title={title}
+        proxy={proxy}
+        file={state.file}
+        activeSheet={bookSheet}
+        onSelectSheet={setBookSheet}
+        onExportFormat={(format) =>
+          exportWith(title, () =>
+            exportProxiedArtifactAs(
+              proxy,
+              id,
+              shown.version,
+              format,
+              format === 'csv' ? bookSheet : undefined,
+            ),
+          )
+        }
+        onError={setProxyFileError}
+      />
     )
   } else if (url && shown) {
     const typed = !!summary?.type
@@ -1456,15 +1583,13 @@ export default function ArtifactViewer(place: ViewerPlace) {
             }
             follow={agentFollow}
             compare={
-              pageCompare && (earlier === null || comparing)
+              pageCompare && compareView.showCompareSwitch
                 ? {
                     from: pageCompare.before,
                     to: pageCompare.after,
                     showingBefore: comparing,
-                    onChange: (before) => {
-                      comparedSlide.current = before ? deckSlide : null
-                      setViewerState(id, { version: before ? pageCompare.before : null })
-                    },
+                    onChange: (before) =>
+                      setViewerState(id, toggleCompareMode(before, pageCompare, deckSlide)),
                   }
                 : null
             }
@@ -1573,13 +1698,13 @@ export default function ArtifactViewer(place: ViewerPlace) {
                       .catch((error: unknown) => console.error(`Could not open ${id}`, error))
             }
             compare={
-              pageCompare && (earlier === null || comparing)
+              pageCompare && compareView.showCompareSwitch
                 ? {
                     from: pageCompare.before,
                     to: pageCompare.after,
                     showingBefore: comparing,
                     onChange: (before) =>
-                      setViewerState(id, { version: before ? pageCompare.before : null }),
+                      setViewerState(id, toggleCompareMode(before, pageCompare)),
                   }
                 : null
             }
@@ -1727,7 +1852,10 @@ export default function ArtifactViewer(place: ViewerPlace) {
               open: rightKey !== null ? false : state.left,
               onOpenChange: (open: boolean) => {
                 // The Outline comes back in place of a right card at every width.
-                if (open && rightKey !== null) closeRight()
+                if (open && rightKey !== null) {
+                  closeRight(() => setViewerState(id, { left: true }))
+                  return
+                }
                 setViewerState(id, { left: open })
               },
             }
@@ -1754,7 +1882,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
               open: state.left,
               onOpenChange: (open: boolean) => setViewerState(id, { left: open }),
             }
-          : showing && isDeck && place.where === 'panel' && deck && deck.slides.length > 0
+          : showing && isDeck && !proxy && place.where === 'panel' && deck && deck.slides.length > 0
             ? {
                 title: (
                   <>
@@ -1785,6 +1913,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
       showing,
       isDocument,
       isDeck,
+      proxy,
       deck,
       docHeadings,
       rightKey,
@@ -1837,7 +1966,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
           ? { kind: 'web', files }
           : showing && isDocument && shownDocSection
             ? { kind: 'document', section: shownDocSection }
-            : showing && isDeck && deck && deck.slides.length > 0
+            : showing && isDeck && !proxy && deck && deck.slides.length > 0
               ? (() => {
                   const n = Math.min(Math.max(1, deckSlide), deck.slides.length)
                   const slide = deck.slides[n - 1]!
@@ -1887,7 +2016,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
     if (botId === null) return true
     if (botId in s.byId) return true
     const home = hostOfBotKey(botId)
-    return home === null ? !s.loaded : !(home in s.syncedAt)
+    return home === null ? !s.loaded : !(home in s.loadedHosts)
   })
   const backRoutineOk = useRoutinesStore(
     (s) =>
@@ -1966,19 +2095,18 @@ export default function ArtifactViewer(place: ViewerPlace) {
     versionTone,
     headVersion: head,
     panelPlace,
-    web:
-      panel && webPage && shown
-        ? {
-            id,
-            scale: webScale,
-            onReload: artifact.stopped ? artifact.restart : artifact.reload,
-            onBrowser: webBrowser,
-            errors: webErrors,
-            onCopyErrors: () => copyPageErrors(webErrors),
-            agent: sheetAgent,
-            canAsk: latest,
-          }
-        : null,
+    web: shouldShowDirectWebBar({ proxy, panel: Boolean(panel), webPage, shown: Boolean(shown) })
+      ? {
+          id,
+          scale: webScale,
+          onReload: artifact.stopped ? artifact.restart : artifact.reload,
+          onBrowser: webBrowser,
+          errors: webErrors,
+          onCopyErrors: () => copyPageErrors(webErrors),
+          agent: sheetAgent,
+          canAsk: latest,
+        }
+      : null,
     historyOpen: rightKey === 'history',
     onVersion: toggleHistory,
     mode,
@@ -2013,52 +2141,56 @@ export default function ArtifactViewer(place: ViewerPlace) {
       place.where === 'main' && chatSession
         ? () => openSessionWithArtifact(chatSession.id, chatSession.projectPath, id)
         : null,
-    onPresent: showing && !states.gone && (shown?.canvas || (isDeck && deck)) ? present : null,
-    onOpenMain: panel ? () => openArtifact(id) : null,
+    onPresent:
+      !proxy && showing && !states.gone && (shown?.canvas || (isDeck && deck)) ? present : null,
+    onOpenMain: panel && !proxy ? () => openArtifact(id) : null,
     share:
-      showing && shown && shares && !states.gone && !states.inTrash
+      !proxy && showing && shown && shares && !states.gone && !states.inTrash
         ? { id, title, shown: shown.version, head: head ?? shown.version }
         : null,
     exporting:
-      showing && shown && summary && !summary.deletedAt ? (
+      showing && shown && (summary ? !summary.deletedAt : Boolean(proxy)) ? (
         <ArtifactExport
           id={id}
           title={title}
           version={shown.version}
           files={shown.files}
-          type={summary.type}
-          project={summary.scratch ? null : summary.project}
-          projectFile={summary.projectFile ?? null}
-          officeFile={summary.officeFile ?? null}
+          type={effectiveType}
+          project={summary && !summary.scratch ? summary.project : null}
+          projectFile={summary?.projectFile ?? null}
+          officeFile={summary?.officeFile ?? null}
           sheet={isBook ? bookSheet : undefined}
           size={panel ? 'sm' : 'md'}
-          onDownloadPng={renders && !shown.canvas ? () => downloadPng(null) : undefined}
+          proxy={proxy}
+          onDownloadPng={!proxy && renders && !shown.canvas ? () => downloadPng(null) : undefined}
         />
       ) : null,
-    menu: summary
-      ? {
-          target: {
-            id,
-            title,
-            version: shown?.version ?? summary.version,
-            versions: summary.version,
-            files: shown?.files ?? summary.files,
-            sessionId: summary.sessionId,
-            deletedAt: summary.deletedAt,
-            type: summary.type,
-            officeFile: summary.officeFile ?? null,
-            ...(isBook && { sheet: bookSheet }),
-          },
-          options: {
-            onReference,
-            onReload: artifact.reload,
-            historyOpen: rightKey === 'history',
-            onVersionHistory: toggleHistory,
-            onDeleted: place.where === 'main' ? handleMainBack : undefined,
-            onDownloadPng: renders && shown && !shown.canvas ? () => downloadPng(null) : undefined,
-          },
-        }
-      : null,
+    menu:
+      summary && !proxy
+        ? {
+            target: {
+              id,
+              title,
+              version: shown?.version ?? summary.version,
+              versions: summary.version,
+              files: shown?.files ?? summary.files,
+              sessionId: summary.sessionId,
+              deletedAt: summary.deletedAt,
+              type: summary.type,
+              officeFile: summary.officeFile ?? null,
+              ...(isBook && { sheet: bookSheet }),
+            },
+            options: {
+              onReference,
+              onReload: artifact.reload,
+              historyOpen: rightKey === 'history',
+              onVersionHistory: toggleHistory,
+              onDeleted: place.where === 'main' ? handleMainBack : undefined,
+              onDownloadPng:
+                renders && shown && !shown.canvas ? () => downloadPng(null) : undefined,
+            },
+          }
+        : null,
   }
   const bar = <ViewerBar {...barProps} />
 
@@ -2069,7 +2201,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
       layout={layout}
       ground={ground}
       left={leftCard}
-      right={right}
+      right={shellRight}
       expanded={maximized}
       corner={<ViewerCorner {...barProps} />}
       start={panel ? null : (chip ?? (page ? <PageCrumb page={page} /> : null))}

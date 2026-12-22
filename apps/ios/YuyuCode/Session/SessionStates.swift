@@ -157,7 +157,7 @@ private struct SetupFailedCard: View {
         .fixedSize(horizontal: false, vertical: true)
         .padding(.leading, 26)
         .padding(.top, 2)
-      if let detail = failure?.message.lastLines(6), !detail.isEmpty {
+      if let detail = failure?.shownMessage.lastLines(6), !detail.isEmpty {
         Self.log(detail)
           .padding(.horizontal, 11)
           .padding(.vertical, 9)

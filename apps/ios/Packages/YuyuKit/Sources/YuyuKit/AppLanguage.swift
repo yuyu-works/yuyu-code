@@ -146,8 +146,8 @@ public enum ShownLanguage {
     bundle: Bundle = .main,
     comment: StaticString? = nil
   ) -> String {
-    String(
-      localized: keyAndValue, table: table, bundle: resources(of: bundle), locale: locale, comment: comment)
+    inflected(
+      String(localized: keyAndValue, table: table, bundle: resources(of: bundle), locale: locale, comment: comment))
   }
 
   /// Resolves a keyed localization value with a default value against `bundle` in the shown language.
@@ -158,9 +158,10 @@ public enum ShownLanguage {
     bundle: Bundle = .main,
     comment: StaticString? = nil
   ) -> String {
-    String(
-      localized: key, defaultValue: defaultValue, table: table, bundle: resources(of: bundle), locale: locale,
-      comment: comment)
+    inflected(
+      String(
+        localized: key, defaultValue: defaultValue, table: table, bundle: resources(of: bundle), locale: locale,
+        comment: comment))
   }
 
   /// Resolves a localization value with explicit options against `bundle` in the shown language.
@@ -171,9 +172,10 @@ public enum ShownLanguage {
     bundle: Bundle = .main,
     comment: StaticString? = nil
   ) -> String {
-    String(
-      localized: keyAndValue, options: options, table: table, bundle: resources(of: bundle), locale: locale,
-      comment: comment)
+    inflected(
+      String(
+        localized: keyAndValue, options: options, table: table, bundle: resources(of: bundle), locale: locale,
+        comment: comment))
   }
 
   /// Resolves a keyed localization value with a default value and options against `bundle` in the shown language.
@@ -185,9 +187,28 @@ public enum ShownLanguage {
     bundle: Bundle = .main,
     comment: StaticString? = nil
   ) -> String {
-    String(
-      localized: key, defaultValue: defaultValue, options: options, table: table, bundle: resources(of: bundle),
-      locale: locale, comment: comment)
+    inflected(
+      String(
+        localized: key, defaultValue: defaultValue, options: options, table: table, bundle: resources(of: bundle),
+        locale: locale, comment: comment))
+  }
+
+  /// `text` with each phrase it marks as `^[3 line](inflect: true)` agreeing with its count, which
+  /// `Text` does by itself and `String(localized:)` does not. Only the phrases are parsed: a name
+  /// in the rest may hold Markdown's marks.
+  private static func inflected(_ text: String) -> String {
+    guard text.contains("](inflect: true)") else { return text }
+    return text.replacing(/\^\[([^\[\]]*)\]\(inflect: true\)/) { match in
+      let phrase = match.1
+      // From the first digit to the last, with the separators a region puts between them.
+      guard let digits = phrase.firstMatch(of: /\p{Nd}(?:[^\p{Nd}\p{L}]*\p{Nd})*/),
+        let count = Int(digits.output.compactMap(\.wholeNumberValue).map(String.init).joined())
+      else { return String(phrase) }
+      let (before, after) = (phrase[..<digits.range.lowerBound], phrase[digits.range.upperBound...])
+      return String(
+        AttributedString(localized: "^[\(String(before))\(count)\(String(after))](inflect: true)", locale: locale)
+          .characters)
+    }
   }
 
   /// Returns a copy of `resource` bound to the currently shown locale.

@@ -58,6 +58,7 @@ export type CapabilityNoteKey =
   | 'noSilentSessionDelete'
   | 'piExtensionRequired'
   | 'sideChatHiddenCopyOnly'
+  | 'zcodeMcpMinVersion'
 
 export interface HarnessCapabilityEntry {
   readonly status: CapabilitySupport
@@ -313,7 +314,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
     fileRewind: UPSTREAM_UNAVAILABLE,
     fork: UPSTREAM_UNAVAILABLE,
     imageInput: SUPPORTED,
-    mcp: UPSTREAM_UNAVAILABLE,
+    mcp: SUPPORTED,
     additionalDirectories: UPSTREAM_UNAVAILABLE,
     contextBreakdown: UNAVAILABLE,
     usageHistory: UNAVAILABLE,
@@ -340,6 +341,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
 
   // ACP harnesses with verified plan-limits readers.
   auggie: acpProfile(SUPPORTED),
+  codebuddy: acpProfile(SUPPORTED, { contextBreakdown: SUPPORTED }),
   copilot: acpProfile(SUPPORTED),
   cursor: acpProfile(SUPPORTED),
   devin: acpProfile(SUPPORTED),
@@ -360,7 +362,6 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
 
   // ACP harnesses with verified upstream plan-limits constraints.
   gemini: acpProfile(LIMITS_VENDOR_DISALLOWS),
-  codebuddy: acpProfile(LIMITS_HARNESS_NO_OFFER, { contextBreakdown: SUPPORTED }),
   muse: acpProfile(LIMITS_HARNESS_NO_OFFER),
   poolside: acpProfile(LIMITS_HARNESS_NO_OFFER),
   qwen: acpProfile(LIMITS_HARNESS_NO_OFFER),
@@ -384,6 +385,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
   'corust-agent': acpProfile(LIMITS_NOT_YET_SUPPORTED),
   deveco: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   dimcode: acpProfile(LIMITS_NOT_YET_SUPPORTED),
+  doubao: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   glm: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   hermes: acpProfile(LIMITS_NOT_YET_SUPPORTED),
   kimchi: acpProfile(LIMITS_NOT_YET_SUPPORTED),
@@ -445,6 +447,10 @@ function refineWithRuntime(
 
   if (id === 'imageInput' && entry.note === 'dependsOnAcpAdapter' && runtime.prompt) {
     return runtime.prompt.image ? SUPPORTED : UPSTREAM_UNAVAILABLE
+  }
+
+  if (id === 'mcp' && harness === 'zcode' && runtime.mcpHttp === false) {
+    return { status: 'unavailable', gapReason: 'upstream', note: 'zcodeMcpMinVersion' }
   }
 
   if (

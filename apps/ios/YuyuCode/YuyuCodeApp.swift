@@ -51,6 +51,16 @@ struct YuyuCodeApp: App {
             .environment(themeStore)
             .preferredColorScheme(themeStore.effectiveColorScheme(for: appearance))
             .onAppear { themeStore.syncWindowScenes() }
+        } else if PersonalAgentGallery.isStandaloneSheet {
+          PersonalAgentSheetGallery(stage: PersonalAgentGallery.stageName)
+            .modifier(LanguageStage())
+            .environment(app)
+            .environment(themeStore)
+            .preferredColorScheme(themeStore.effectiveColorScheme(for: appearance))
+            .toggleStyle(.soft)
+            .tint(Palette.control)
+            .foregroundStyle(Palette.ink, Palette.ink2, Palette.ink3)
+            .onAppear { themeStore.syncWindowScenes() }
         } else if UserDefaults.standard.bool(forKey: "KettuGallery") {
           KitGallery()
             .environment(themeStore)

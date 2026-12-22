@@ -14,7 +14,7 @@ public enum YuyuBrand {
   /// A page of the site in the language the interface shows, without the scheme: Chinese at the
   /// root and English under /en, the other way round from Kettu's site.
   public static func sitePage(_ path: String) -> String { "\(host)\(showsChinese ? "" : "/en")\(path)" }
-  private static var showsChinese: Bool {
+  static var showsChinese: Bool {
     (ShownLanguage.code ?? Bundle.main.preferredLocalizations.first ?? "en").hasPrefix("zh")
   }
 
