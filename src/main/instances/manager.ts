@@ -9,6 +9,7 @@ import {
   evaluateEffectivePolicy,
   fingerprintsMatch,
   isExternalLinkAllowed,
+  MAX_COMPANY_SERVERS,
   normalizeInstanceOrigin,
   OFFICIAL_INSTANCE_ID,
   parseInstanceDiscovery,
@@ -475,6 +476,22 @@ export class InstanceManager {
     }
 
     const existingByOrigin = this.instances.find((item) => item.origin === normalizedOrigin) ?? null
+    // Say so before the user checks a fingerprint for a server that cannot be saved.
+    if (!existingByOrigin && this.instances.length >= MAX_COMPANY_SERVERS) {
+      return {
+        ok: false,
+        normalizedOrigin,
+        certificate: null,
+        previousCertificate: null,
+        comparison: null,
+        discovery: null,
+        existingInstanceId: null,
+        clientVersion: this.options.clientVersion,
+        versionSupported: false,
+        policyEvaluation: null,
+        errorCode: 'server-limit',
+      }
+    }
     const previousCertificate = existingByOrigin?.certificate ?? null
     const parsedUrl = new URL(normalizedOrigin)
 
@@ -686,6 +703,9 @@ export class InstanceManager {
       this.instances.find(
         (item) => item.id === probe.discovery.instanceId || item.origin === normalizedOrigin,
       ) ?? null
+    if (!existing && this.instances.length >= MAX_COMPANY_SERVERS) {
+      return { ok: false, code: 'server-limit' }
+    }
     const previousCert = existing?.certificate ?? null
 
     const policyEval = evaluateEffectivePolicy({

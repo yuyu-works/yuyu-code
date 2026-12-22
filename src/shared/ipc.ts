@@ -90,6 +90,9 @@ import type {
   SshAddress,
   SshConfigHosts,
   SshManageResult,
+  WslDistros,
+  WslManageResult,
+  WslStartupMode,
 } from './remote/hosts'
 import type { PairingState } from './remote/pairing'
 import type { RedeemShortPairingResult, ShortPairingCode } from './remote/short-pairing'
@@ -246,11 +249,18 @@ export type SiteIconEvent =
   /** An icon loaded for a link's site, which that site has not been opened for. */
   | { kind: 'link'; origin: string; icon: string }
 
-/** Whether the app can register a login item, and whether macOS waits for the user's approval. */
+/** What the operating system reports for Kettu's login item right now. */
 export interface LoginItemStatus {
   /** A development build cannot register one. */
   available: boolean
+  /**
+   * Actual operating-system login item state when readable, or `null` when unavailable or
+   * unreadable. On macOS, `requires-approval` counts as enabled while awaiting approval.
+   */
+  enabled: boolean | null
   requiresApproval: boolean
+  /** Localized message from the most recent failed login-item sync attempt, if any. */
+  error?: string | null
 }
 
 /** A file the Files pane holds unsaved edits for, by its project and its path in it. */
@@ -304,7 +314,16 @@ export type AppCommand =
   /** Kettu was started again to debug, while this run is a normal one. */
   | { kind: 'confirm-debug-restart' }
   | { kind: 'toggle-sidebar' }
-  | { kind: 'open-session'; sessionId: string; entryId?: string }
+  | { kind: 'toggle-side-panel' }
+  | {
+      kind: 'open-session'
+      sessionId: string
+      entryId?: string
+      hostId?: string
+      fromDeepLink?: boolean
+    }
+  /** Read-only navigation to an already-registered project from a `kettu://project` deep link. */
+  | { kind: 'open-project-target'; path?: string; id?: string; hostId?: string }
   | { kind: 'open-overview-request'; sessionId: string; entryId: string; enlarge?: boolean }
   | { kind: 'open-task'; taskId: string }
   | { kind: 'open-routines' }
@@ -424,6 +443,11 @@ export interface PowerState {
 export type ProxyTestResult =
   'reachable' | 'auth' | 'unreachable' | 'timeout' | 'invalid' | 'cancelled'
 
+export type AppIconDockStatus = 'unsupported' | 'not-pinned' | 'active' | 'legacy-pin' | 'unknown'
+
+export type AppIconBundleStatus =
+  'unsupported' | 'idle' | 'applied' | 'reset' | 'unwritable' | 'not-packaged' | 'failed'
+
 /** Request/response contract of every `ipcRenderer.invoke` channel, keyed by channel name. */
 export interface IpcInvokeContract {
   'plugin-profiles:acknowledge': { args: [requestId: string, opened: boolean]; result: void }
@@ -434,6 +458,8 @@ export interface IpcInvokeContract {
   }
   'app:get-info': { args: []; result: AppInfo }
   'app:default-browser': { args: []; result: DefaultBrowser }
+  'app:dock-icon-status': { args: []; result: AppIconDockStatus }
+  'app:bundle-icon-status': { args: []; result: AppIconBundleStatus }
   'app:capture-rect': { args: [rect: PageRect]; result: Uint8Array | null }
   // true stops the work and goes on, false stays, 'background' closes the windows and keeps it running.
   'app:respond-quit': {
@@ -445,6 +471,7 @@ export interface IpcInvokeContract {
   'settings:update': { args: [patch: SettingsPatch]; result: SettingsFile }
   'login-item:status': { args: []; result: LoginItemStatus }
   'themes:get': { args: []; result: ThemesState }
+  'themes:refresh': { args: []; result: ThemesState }
   'themes:install': { args: []; result: ThemeInstallResult }
   'themes:install-folder': { args: []; result: ThemeInstallResult }
   // `token`: from the `conflict` answer of the last `themes:install`.
@@ -479,6 +506,7 @@ export interface IpcInvokeContract {
   'themes:enter-safe-mode': { args: []; result: ThemesState }
   'themes:exit-safe-mode': { args: [keepBuiltin: boolean]; result: ThemesState }
   'power:get': { args: []; result: PowerState }
+  'keyring:locked': { args: []; result: boolean }
   // `url`: a trusted GitHub or Gravatar avatar URL; null when it is none or did not load.
   'avatars:load': { args: [url: string]; result: string | null }
   'dialog:open-project': { args: []; result: string | null }
@@ -557,8 +585,8 @@ export interface IpcInvokeContract {
   'report:crash-notice': { args: []; result: number | null }
   'report:dismiss-crash-notice': { args: []; result: void }
   'shell:show-data-folder': { args: []; result: void }
-  'shell:show-item': { args: [path: string]; result: void }
-  'shell:open-file': { args: [path: string]; result: void }
+  'shell:show-item': { args: [path: string, withinRoot?: string]; result: void }
+  'shell:open-file': { args: [path: string, withinRoot?: string]; result: void }
   'editors:list': { args: []; result: EditorList }
   // `editorId`: one `editors:list` gave; `path`: an existing file or folder, absolute.
   'editors:open': { args: [editorId: string, path: string]; result: void }
@@ -875,11 +903,21 @@ export interface IpcInvokeContract {
   'sharing:set-auto': { args: [enabled: boolean]; result: SharingResult }
   // Main reads the version's HTML from the host, so the page never comes from the renderer.
   'sharing:publish': {
-    args: [id: string, version: number, target: SharingTarget, access: ShareAccess]
+    args: [
+      id: string,
+      version: number,
+      target: SharingTarget,
+      access: ShareAccess,
+      code: string | null,
+    ]
     result: SharingResult
   }
   'sharing:update': { args: [id: string, version: number]; result: SharingResult }
-  'sharing:set-access': { args: [id: string, access: ShareAccess]; result: SharingResult }
+  'sharing:set-access': {
+    args: [id: string, access: ShareAccess, code: string | null]
+    result: SharingResult
+  }
+  'sharing:set-code': { args: [id: string, code: string]; result: SharingResult }
   'sharing:new-code': { args: [id: string]; result: SharingResult }
   'sharing:open-link': { args: [id: string]; result: SharingOpenResult }
   'sharing:visitors': { args: [id: string]; result: number | null }
@@ -1109,6 +1147,14 @@ export interface IpcInvokeContract {
   'hosts:change-ssh': { args: [id: string, address: SshAddress]; result: SshManageResult }
   'hosts:reconnect': { args: [id: string]; result: SshManageResult }
   'hosts:uninstall': { args: [id: string, data: boolean]; result: SshManageResult }
+  // Local WSL 2 distributions on Windows: discovery, onboarding, lifecycle, updates, and uninstall.
+  'hosts:wsl-distros': { args: []; result: WslDistros }
+  'hosts:add-wsl': { args: [distro: string, startup: WslStartupMode]; result: HostPairStart }
+  'hosts:update-wsl': { args: [id: string]; result: WslManageResult }
+  'hosts:wake-wsl': { args: [id: string]; result: WslManageResult }
+  'hosts:disconnect-wsl': { args: [id: string]; result: WslManageResult }
+  'hosts:set-wsl-startup': { args: [id: string, startup: WslStartupMode]; result: WslManageResult }
+  'hosts:uninstall-wsl': { args: [id: string, data: boolean]; result: WslManageResult }
   // The session's agent names the page's pill while a turn uses it.
   'browser:show': {
     args: [sessionId: string, agent: ControlAgent | null, readOnly: boolean]
@@ -1124,7 +1170,7 @@ export interface IpcInvokeContract {
   'browser:close-tab': { args: [sessionId: string, tabId: string]; result: void }
   // Takes back the session's agent the use of a tab the user opened, from the tab's menu.
   'browser:revoke-tab': { args: [sessionId: string, tabId: string]; result: void }
-  'browser:bounds': { args: [sessionId: string, bounds: BrowserBounds]; result: void }
+  'browser:bounds': { args: [sessionId: string, bounds: BrowserBounds | null]; result: void }
   // A URL the renderer normalised; only http(s) ever reaches the page.
   'browser:navigate': { args: [sessionId: string, url: string]; result: void }
   // Opens a session link: activates a matching tab without reloading, else opens a tab.
@@ -1188,6 +1234,21 @@ export interface IpcInvokeContract {
   'browser:answer-origin': {
     args: [sessionId: string, requestId: number, decision: BrowserOriginDecision]
     result: void
+  }
+  /** Answers a pending JavaScript dialog (`alert`, `confirm`, `prompt`, `beforeunload`) on a tab. */
+  'browser:answer-dialog': {
+    args: [sessionId: string, dialogId: number, accept: boolean, promptText: string | null]
+    result: void
+  }
+  /** Explicitly accepts a pending TLS certificate error on the selected tab for this app run only. */
+  'browser:accept-cert-error': {
+    args: [sessionId: string, certErrorId: number]
+    result: boolean
+  }
+  /** Revokes an in-memory TLS certificate exception for `origin` and reloads matching tabs. */
+  'browser:revoke-cert-exception': {
+    args: [sessionId: string, origin: string]
+    result: boolean
   }
   /** The user's own browsers and profiles, with how many sites have sign-ins in each. */
   'sign-ins:sources': { args: []; result: SignInSource[] }
@@ -1327,6 +1388,7 @@ export interface IpcEventContract {
   'settings:changed': SettingsFile
   'themes:changed': ThemesState
   'power:changed': PowerState
+  'keyring:changed': boolean
   'update:changed': UpdateStatus
   'update:beta-changed': BetaVerificationSnapshot
   'app:confirm-quit': QuitRequest
@@ -1490,6 +1552,26 @@ export interface PreloadEventContract {
   'host-events:port': []
 }
 
+/** Auto-lock inactivity durations supported by the web client's browser lock screen (0 = off). */
+export type WebLockTimeoutMinutes = 0 | 5 | 15 | 30
+
+/** Current state of the browser-local web client lock screen. */
+export interface WebLockState {
+  enabled: boolean
+  autoLockMinutes: WebLockTimeoutMinutes
+}
+
+/** Browser-local password lock controls exposed only by the web client builds. */
+export interface WebLockApi {
+  getState(): Promise<WebLockState>
+  enable(password: string, autoLockMinutes?: WebLockTimeoutMinutes): Promise<void>
+  changePassword(currentPassword: string, newPassword: string): Promise<void>
+  disable(currentPassword: string): Promise<void>
+  setAutoLock(minutes: WebLockTimeoutMinutes): Promise<void>
+  lock(): void
+  onChanged(listener: (state: WebLockState) => void): () => void
+}
+
 /** API the preload script exposes to the renderer as `window.kettu`. */
 export interface YuyuApi {
   pluginProfiles: {
@@ -1507,6 +1589,8 @@ export interface YuyuApi {
   relayPage?: true
   /** The web client's own build version, set only by the web build. */
   clientVersion?: string
+  /** Browser-local lock screen controls, defined only in the web client. */
+  webLock?: WebLockApi
   /** The system of the host whose paths the page shows: this computer's, or the one connected. */
   hostPlatform(): Platform
   /** The interface language the system's preferred languages pick, for Language › System. */
@@ -1515,6 +1599,10 @@ export interface YuyuApi {
     getInfo(): Promise<AppInfo>
     /** The browser links open in outside Kettu, read once per run. */
     defaultBrowser(): Promise<DefaultBrowser>
+    /** Read-only check of whether Kettu's macOS Dock pin has `dock-extra` enabled. */
+    dockIconStatus(): Promise<AppIconDockStatus>
+    /** Status of the opt-in macOS `.app` bundle icon sync (after any in-flight update settles). */
+    bundleIconStatus(): Promise<AppIconBundleStatus>
     /** That part of this window as it is on screen, as PNG bytes; null where it cannot be read. */
     captureRect(rect: PageRect): Promise<Uint8Array | null>
     respondQuit(id: number, answer: boolean | 'background' | 'when-idle'): Promise<void>
@@ -1654,12 +1742,15 @@ export interface YuyuApi {
       version: number,
       target: SharingTarget,
       access: ShareAccess,
+      code?: string | null,
     ): Promise<SharingResult>
     /** Puts the version on the artifact's page, at the same URL. */
     update(id: string, version: number): Promise<SharingResult>
-    /** Changes who can open a Kettu page, at the same URL. */
-    setAccess(id: string, access: ShareAccess): Promise<SharingResult>
-    /** Draws a Kettu page a new access code. */
+    /** Changes who can open a Kettu page, at the same URL; optionally sets a custom access code. */
+    setAccess(id: string, access: ShareAccess, code?: string | null): Promise<SharingResult>
+    /** Sets a custom 4–16 char alphanumeric access code on a code-protected Kettu page. */
+    setCode(id: string, code: string): Promise<SharingResult>
+    /** Draws a Kettu page a new random access code. */
     newCode(id: string): Promise<SharingResult>
     /** An address that opens the page for its publisher, without its code or a sign-in. */
     openLink(id: string): Promise<SharingOpenResult>
@@ -1851,6 +1942,20 @@ export interface YuyuApi {
     reconnect(id: string): Promise<SshManageResult>
     /** Uninstalls Kettu from a host added over SSH, its data too with `data`, then forgets it. */
     uninstall(id: string, data: boolean): Promise<SshManageResult>
+    /** Lists local WSL distributions on Windows via `wsl.exe`. */
+    wslDistros(): Promise<WslDistros>
+    /** Adds or links a local WSL 2 distribution on Windows, streaming progress via `onPairing`. */
+    addWsl(distro: string, startup?: WslStartupMode): Promise<HostPairStart>
+    /** Installs this computer's version inside a local WSL 2 host, then reconnects. */
+    updateWsl(id: string): Promise<WslManageResult>
+    /** Explicitly wakes a local WSL 2 host, acquires keepalive, and connects. */
+    wakeWsl(id: string): Promise<WslManageResult>
+    /** Explicitly disconnects a local WSL 2 host and releases Kettu's keepalive handle. */
+    disconnectWsl(id: string): Promise<WslManageResult>
+    /** Updates the startup policy (`on_launch`, `on_demand`, `manual`) of a local WSL 2 host. */
+    setWslStartup(id: string, startup: WslStartupMode): Promise<WslManageResult>
+    /** Uninstalls Kettu from a local WSL 2 host, its data too with `data`, then forgets it. */
+    uninstallWsl(id: string, data: boolean): Promise<WslManageResult>
     onChanged(listener: (status: HostsStatus) => void): () => void
     onPairing(listener: (event: HostPairingEvent) => void): () => void
     /**
@@ -1893,8 +1998,8 @@ export interface YuyuApi {
   }
   /** The themes folder, which main reads and checks; the page never names a path. */
   themes: {
-    /** Reads the folder again. */
-    get(): Promise<ThemesState>
+    /** Reads the validated themes state; pass `force: true` to bypass the metadata fingerprint cache. */
+    get(options?: { force?: boolean }): Promise<ThemesState>
     /** Asks for a theme file and installs it, or names the installed theme it would replace. */
     install(): Promise<ThemeInstallResult>
     /** Asks for a theme package folder and installs it, or names the theme it would replace. */
@@ -1939,6 +2044,12 @@ export interface YuyuApi {
   power?: {
     get(): Promise<PowerState>
     onChanged(listener: (state: PowerState) => void): () => void
+  }
+  /** Desktop only. */
+  keyring?: {
+    /** Whether Linux's keyring refused a secret in this run, which only a restart can change. */
+    locked(): Promise<boolean>
+    onChanged(listener: (locked: boolean) => void): () => void
   }
   /** Pull request authors' avatars, which main fetches from GitHub's avatar host. */
   avatars: {
@@ -2024,10 +2135,10 @@ export interface YuyuApi {
   }
   shell: {
     showDataFolder(): Promise<void>
-    /** Shows a file or folder in the system file manager; the path must be absolute. */
-    showItem(path: string): Promise<void>
-    /** Opens an existing local regular file in the system's default app; the path must be absolute. */
-    openFile(path: string): Promise<void>
+    /** Shows a file or folder in the system file manager; optional `withinRoot` enforces canonical containment. */
+    showItem(path: string, withinRoot?: string): Promise<void>
+    /** Opens an existing local regular file in the system's default app; optional `withinRoot` enforces canonical containment. */
+    openFile(path: string, withinRoot?: string): Promise<void>
   }
   /** Open in editor: the code editors on this computer, which main finds and starts by id. */
   editors: {
@@ -2149,7 +2260,7 @@ export interface YuyuApi {
     closeTab(sessionId: string, tabId: string): Promise<void>
     revokeTab(sessionId: string, tabId: string): Promise<void>
     /** Where the pane's page sits, in device-independent pixels; null while it is not shown. */
-    setBounds(sessionId: string, bounds: BrowserBounds): Promise<void>
+    setBounds(sessionId: string, bounds: BrowserBounds | null): Promise<void>
     navigate(sessionId: string, url: string): Promise<void>
     /** Opens a link in the session's active browser (built-in or connected external), falling back to the system browser when external is offline. */
     openLink(sessionId: string, url: string): Promise<BrowserOpenLinkResult>
@@ -2205,6 +2316,17 @@ export interface YuyuApi {
       requestId: number,
       decision: BrowserOriginDecision,
     ): Promise<void>
+    /** Answers a pending JavaScript dialog on the session's browser tab. */
+    answerDialog(
+      sessionId: string,
+      dialogId: number,
+      accept: boolean,
+      promptText?: string | null,
+    ): Promise<void>
+    /** Explicitly accepts a pending TLS certificate error on the selected tab for this app run only. */
+    acceptCertError(sessionId: string, certErrorId: number): Promise<boolean>
+    /** Revokes an in-memory TLS certificate exception for `origin` and reloads to re-enforce TLS. */
+    revokeCertException(sessionId: string, origin: string): Promise<boolean>
     /** The sites each project always lets agents open. */
     allowedSites(): Promise<AllowedSites[]>
     removeAllowedSite(projectPath: string, origin: string): Promise<void>

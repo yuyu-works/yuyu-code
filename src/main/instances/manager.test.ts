@@ -18,7 +18,7 @@ import { ClientNativePluginHost } from '../native-plugins/host'
 import { readRelayFeatures } from '../relay-token'
 import { guardedMarketCall } from '../yuyu/market'
 import { InstanceManager, type InstanceManagerOptions } from './manager'
-import { readInstanceCache, writeInstanceCache } from './storage'
+import { readInstanceCache, readInstanceRegistry, writeInstanceCache } from './storage'
 
 interface MockCompanyServer {
   instanceId: string
@@ -545,7 +545,7 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
             source: 'auto',
             autoUpdateSafeExtensions: true,
           },
-          cloud: { enabled: true },
+          cloud: { enabled: true, marketplaceCatalog: false },
         }),
         appState: {
           get: () => ({ dismissedBrowserExtensionUpdate: null }) as never,
@@ -870,6 +870,93 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
     } finally {
       manager.stop()
       await server.close()
+    }
+  })
+
+  it('refuses a 32nd company server before any request and still updates saved ones', async () => {
+    const originOf = (n: number) => `https://s${n}.corp.example`
+    const idOf = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+    const inspectCertificate = vi.fn(async (origin: string) => ({
+      sha256: '1'.repeat(64),
+      spkiSha256: 'spki',
+      subject: `CN=${new URL(origin).hostname}`,
+      issuer: 'CN=Public CA',
+      dnsNames: [new URL(origin).hostname],
+      validFrom: '2026-01-01T00:00:00Z',
+      validTo: '2036-01-01T00:00:00Z',
+      authorized: true,
+      authorizationError: null,
+      hostnameMatch: true,
+      expired: false,
+      notYetValid: false,
+      selfSigned: false,
+    }))
+    const userDataPath = mkdtempSync(join(rootTmp, 'ud-limit-'))
+    const manager = await InstanceManager.load({
+      userDataPath,
+      clientVersion: '0.2.5',
+      officialAccountOrigin: ACCOUNT_URL,
+      openBrowser: async () => {},
+      bringToFront: () => {},
+      failureText: () => 'failed',
+      changed: () => {},
+      log: silentLog as never,
+      managedPolicyPath: join(userDataPath, 'no-managed.json'),
+      inspectCertificate,
+      createProbedFetch: (origin) => async () =>
+        Response.json({
+          schemaVersion: 1,
+          instanceId: idOf(Number(/\d+/.exec(origin)![0])),
+          mode: 'self-hosted',
+          name: 'Corp',
+          identityProviders: [
+            { type: 'oidc', issuer: 'https://sso.corp.example', start: '/api/auth/oidc/start' },
+          ],
+          endpoints: {
+            account: origin,
+            token: '/api/oauth/token',
+            revoke: '/api/oauth/revoke',
+            me: '/api/v1/me',
+          },
+          minimumClientVersion: '0.2.0',
+          modules: ['account'],
+          egress: 'internal',
+          recovery: 'members-only',
+        }),
+    })
+    const probe = (n: number) => manager.probeServer(originOf(n))
+    const trust = (n: number) =>
+      manager.trustAndAddServer({ origin: originOf(n), instanceId: idOf(n), activate: false })
+
+    try {
+      for (let n = 1; n <= 30; n++) {
+        await probe(n)
+        expect(await trust(n)).toMatchObject({ ok: true })
+      }
+
+      // Both are checked while there is room for one, so saving has to refuse the second.
+      expect(await probe(31)).toMatchObject({ ok: true })
+      expect(await probe(32)).toMatchObject({ ok: true })
+      expect(await trust(31)).toMatchObject({ ok: true })
+      expect(await trust(32)).toMatchObject({ ok: false, code: 'server-limit' })
+
+      // Once full, a new address is refused without contacting it.
+      const inspections = inspectCertificate.mock.calls.length
+      expect(await probe(32)).toMatchObject({ ok: false, errorCode: 'server-limit' })
+      expect(inspectCertificate).toHaveBeenCalledTimes(inspections)
+
+      expect(await probe(1)).toMatchObject({ ok: true })
+      expect(await trust(1)).toMatchObject({ ok: true })
+      const stored = await readInstanceRegistry(userDataPath)
+      expect(stored.instances.map((item) => item.id)).toEqual(
+        Array.from({ length: 31 }, (_, n) => idOf(n + 1)),
+      )
+
+      await manager.removeInstance(idOf(1))
+      expect(await probe(32)).toMatchObject({ ok: true })
+      expect(await trust(32)).toMatchObject({ ok: true })
+    } finally {
+      manager.stop()
     }
   })
 })

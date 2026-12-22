@@ -86,6 +86,12 @@
         "body": "以后会用这条链接里的地址和中继连它，不用重新配对。不是你发起的，就点取消。",
         "agree": "更新"
       },
+      "wsl": {
+        "title": "添加这个 WSL 发行版？",
+        "body": "鱼鱼 Code 会启动本机的这个发行版，并在里面安装或更新后台服务。如果不是你发起的，请点取消。",
+        "distro": "发行版",
+        "agree": "添加"
+      },
       "ssh": {
         "title": "用 SSH 添加这台电脑？",
         "titleMany": "用 SSH 添加这 {{count}} 台电脑？",
@@ -189,7 +195,6 @@
       "body": "这台电脑上的内容之前和另一个账号同步过。要合并到现在这个账号吗？"
     },
     "issues": {
-      "title_one": "{{count}} 项没有同步",
       "title_other": "{{count}} 项没有同步",
       "body": "其余内容照常同步。",
       "open": "查看",
@@ -376,10 +381,21 @@
   "detect": {
     "failed": "没能在这台电脑上查找 {{agent}}：{{reason}}",
     "slow": "{{seconds}} 秒还没有结果。仍在查找，找到后会显示在这里。",
-    "traeInstallNotice": "TRAE CLI 是字节跳动官方编程命令行，国内版可用豆包账号和豆包大模型。"
+    "doubaoInstallNotice": "在 macOS（Apple 芯片）、Windows（x64）或 Linux（x64）上需要 Node.js 18 或更高版本。请在终端中运行 `doubao login` 登录你的豆包账号。",
+    "traeInstallNotice": "TRAE CLI 是字节跳动官方编程命令行，国内版可用豆包账号和豆包大模型。",
+    "hint": {
+      "doubao": "请用 `npm install -g @bytedance/doubao-cli` 安装 Doubao CLI，然后在终端中运行 `doubao login` 完成登录。"
+    }
+  },
+  "doubao": {
+    "auth": {
+      "login": "使用豆包账号登录",
+      "description": "在终端中运行 `doubao login`。账号与凭据由豆包 CLI 自行管理。"
+    }
   },
   "harnesses": {
     "about": {
+      "doubao": "字节跳动官方豆包 Agent 命令行，面向终端与自动化工作流。",
       "trae": "字节跳动官方编程命令行，国内版可用豆包账号和豆包大模型。"
     }
   },
@@ -672,6 +688,8 @@
       "connectingLine": "正在连接 {{host}}…",
       "slowLine": "{{host}} 还没回应…",
       "companyLabel": "公司",
+      "companyNoteFingerprint": "这个名字是服务器自己写的，指纹一样才算数。",
+      "companyNoteTrusted": "这个名字是服务器自己写的，请认准上面的地址。",
       "signInMethodLabel": "登录方式",
       "signInMethodValue": "公司账号，在浏览器里登录",
       "signInMethodNote": "和鱼鱼 Code 账号是两回事。",
@@ -684,6 +702,7 @@
       "fpMatched": "两边一样",
       "fpMismatched": "不一样",
       "fpMismatchHint": "不一样就别继续，可能连错了服务器。找 IT 确认。",
+      "fpFromPageHint": "这是这个页面上的指纹，要用 IT 给你的那串。",
       "noFpSummary": "没有指纹？",
       "noFpBody": "找公司 IT 要。没核对过的服务器，鱼鱼 Code 不会信任。",
       "certHostValidityLabel": "域名和有效期",
@@ -732,6 +751,7 @@
       "errOriginMismatch": "服务器报的地址和你填的不一样，为了安全停下了。找 IT 核对正式地址。",
       "errBadConfig": "这段配置读不懂。把 IT 发来的整段原样粘贴过来。",
       "errManagedMismatch": "这台电脑由公司管理，不能添加其他服务器。",
+      "errServerLimit": "最多能加 {{limit}} 台公司服务器。先移除一台不用的，再添加。",
       "errTrustFailed": "暂时没法保存这台服务器，再试一次。",
       "webCertUntrustedTitle": "这个浏览器不认识{{server}}的证书",
       "webCertUntrustedBody": "请 IT 在这台电脑上装好公司证书，再刷新。",
@@ -741,6 +761,7 @@
       "title": "在浏览器里登录公司账号",
       "body": "浏览器打开了 {{login}}。登录完会自动回到这里。",
       "openAgain": "重新打开浏览器",
+      "notPrivateNote": "如果浏览器说这个网站不安全，是这台设备还没装公司的证书。别点继续访问，找 IT 装好再来。",
       "troubleSummary": "浏览器里显示出错了？",
       "troubleBody": "常见原因是公司账号还没开通鱼鱼 Code，或者被停用了。找 IT 处理好再试。",
       "timeoutTitle": "登录没完成",
@@ -1389,7 +1410,6 @@
       "working": "{{count}} 件在做",
       "queued": "{{count}} 件排队",
       "waitingHost": "{{count}} 件等电脑",
-      "needsYou_one": "{{count}} 件等你",
       "needsYou_other": "{{count}} 件等你",
       "failed": "{{count}} 件没做成",
       "done": "{{count}} 件交回了"
@@ -1561,7 +1581,6 @@
       "scopeOverviewTitle": "当前可自动派活的常驻 Bot",
       "scopeOverviewHint": "个人助理会根据职责和标签把对口的活交给这些 Bot；私密或关闭自动派活的 Bot 会跳过。",
       "scopeOverviewEmpty": "目前还没有开启自动派活的常驻 Bot，所有活都会由助理自己开独立会话完成。",
-      "scopeOverviewSkipped_one": "另有 {{count}} 个 Bot 未加入自动派活（私密或已关闭）",
       "scopeOverviewSkipped_other": "另有 {{count}} 个 Bot 未加入自动派活（私密或已关闭）"
     }
   }

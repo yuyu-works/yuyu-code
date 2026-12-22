@@ -786,8 +786,7 @@ export struct SearchMarketplace {
     }
     this.publishedLoading = true;
     try {
-      const params: MarketplaceRefreshParams = { refresh: true };
-      const raw = await this.safeRequestHost(targetHostId, 'market.published', params);
+      const raw = await this.safeRequestHost(targetHostId, 'market.published', null);
       if (expectedHostGen !== this.hostGeneration) return;
       this.publishedResult = parseMarketplacePublished(raw);
     } finally {

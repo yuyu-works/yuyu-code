@@ -8,6 +8,7 @@ import {
   compareClientVersions,
   evaluateEffectivePolicy,
   isValidInstanceId,
+  MAX_COMPANY_SERVERS,
   normalizeInstanceOrigin,
   OFFICIAL_INSTANCE_ID,
   parseClientVersion,
@@ -16,6 +17,7 @@ import {
   parseInstanceIdentityProviders,
   parseServerConfigImport,
   parseTeamInviteLink,
+  withinServerLimit,
   type CertificateSummary,
   type EffectiveInstancePolicy,
   type InstanceAccountSession,
@@ -177,6 +179,7 @@ export class WebInstanceManager {
           if (typeof parsed.activeInstanceId === 'string') {
             this.activeInstanceId = parsed.activeInstanceId
           }
+          this.instances = withinServerLimit(this.instances, this.activeInstanceId)
         }
       }
     } catch {
@@ -425,6 +428,26 @@ export class WebInstanceManager {
       }
     }
 
+    // Say so before contacting a server that cannot be saved.
+    if (
+      this.instances.length >= MAX_COMPANY_SERVERS &&
+      !this.instances.some((item) => item.origin === normalizedOrigin)
+    ) {
+      return {
+        ok: false,
+        normalizedOrigin,
+        certificate: null,
+        previousCertificate: null,
+        comparison: null,
+        discovery: null,
+        existingInstanceId: null,
+        clientVersion: this.options.clientVersion,
+        versionSupported: false,
+        policyEvaluation: null,
+        errorCode: 'server-limit',
+      }
+    }
+
     let response: Response
     try {
       response = await this.fetcher(`${normalizedOrigin}/api/v1/instance`, {
@@ -566,6 +589,9 @@ export class WebInstanceManager {
       this.instances.find(
         (item) => item.id === probe.discovery.instanceId || item.origin === normalizedOrigin,
       ) ?? null
+    if (!existing && this.instances.length >= MAX_COMPANY_SERVERS) {
+      return { ok: false, code: 'server-limit' }
+    }
     const policyEval = evaluateEffectivePolicy({
       activeInstance: existing,
       probedDiscovery: probe.discovery,

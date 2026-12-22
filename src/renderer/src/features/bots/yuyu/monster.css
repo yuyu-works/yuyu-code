@@ -77,7 +77,8 @@
 
     /* Every set */
     &[data-state='idle']:not([data-mood]) .ym-eye {
-      animation: ym-blink calc(5.2s * var(--motion-scale)) var(--ym-repeat);
+      animation: ym-blink calc(5.2s * var(--motion-scale)) calc(var(--late, 0) * 5.2s)
+        var(--ym-repeat);
     }
     &[data-blink] .ym-eye {
       animation: ym-blink2 calc(0.6s * var(--motion-scale)) 1;
@@ -97,7 +98,8 @@
 
     /* Geometric monsters: springy, settling at once */
     &[data-set='geo']:is([data-state='idle'], [data-state='unread']) .ym-fig {
-      animation: ym-breathe calc(3.8s * var(--motion-scale)) ease-in-out var(--ym-repeat);
+      animation: ym-breathe calc(3.8s * var(--motion-scale)) ease-in-out calc(var(--late, 0) * 3.8s)
+        var(--ym-repeat);
     }
     &[data-set='geo'][data-state='working'] .ym-fig {
       animation: ym-bob calc(0.68s * var(--motion-scale)) ease-in-out var(--ym-repeat);
@@ -108,7 +110,8 @@
 
     /* Plush: soft, slow to settle */
     &[data-set='blob']:is([data-state='idle'], [data-state='unread']) .ym-fig {
-      animation: ym-breathe-soft calc(3.4s * var(--motion-scale)) ease-in-out var(--ym-repeat);
+      animation: ym-breathe-soft calc(3.4s * var(--motion-scale)) ease-in-out
+        calc(var(--late, 0) * 3.4s) var(--ym-repeat);
     }
     &[data-set='blob'][data-state='working'] .ym-fig {
       animation: ym-bob-soft calc(0.9s * var(--motion-scale)) ease-in-out var(--ym-repeat);
@@ -225,6 +228,10 @@
     }
     &[data-near][data-state='idle']:not([data-mood]) .ym-eye {
       animation-duration: calc(2.6s * var(--motion-scale));
+    }
+    /* It turns the way it looks, to another one on its page. */
+    &[data-turned] .ym-hv {
+      transform: translateY(calc(var(--gy, 0) * 3%)) rotate(calc(var(--gx, 0) * 5deg));
     }
     .ym-hv {
       transition: transform calc(240ms * var(--motion-scale)) cubic-bezier(0.3, 0.7, 0.4, 1);

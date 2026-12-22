@@ -280,6 +280,7 @@ export type ServerProbeErrorCode =
   | 'origin-mismatch'
   | 'certificate-invalid'
   | 'managed-mismatch'
+  | 'server-limit'
   | 'timeout'
 
 export interface ServerProbeResult {
@@ -326,6 +327,7 @@ export type TrustServerResult =
         | 'version-too-old'
         | 'policy-blocked'
         | 'managed-mismatch'
+        | 'server-limit'
       message?: string
     }
 

@@ -233,7 +233,7 @@ export function remoteBotPermissionMode(
       ? mode
       : null
   }
-  if (source !== 'main' && !(source === 'handoff' && mode === 'full-access')) return null
+  if (source !== 'main' && source !== 'handoff') return null
   return workflowPermissionOfGrantLevel(
     minGrantLevel(grantLevelOfWorkflowPermission(mode), requested),
   )
@@ -253,6 +253,57 @@ export function workflowPermissionOfGrantLevel(level: BotGrantLevel): WorkflowPe
   if (level === 'commands') return 'auto'
   if (level === 'write') return 'accept-edits'
   return 'ask'
+}
+
+/**
+ * Caps a routine's requested `permissionMode` against a Bot's effective grant level for the
+ * target (`'full'` for the Bot's own workspace, or the target project/folder grant level).
+ * Returns `null` when the routine follows its scope sandbox (`requested == null`) or when the
+ * Bot holds no grant for the target (`grantLevel === null`, failing closed).
+ */
+export function capBotRoutinePermissionMode(
+  requested: WorkflowPermissionMode | null | undefined,
+  grantLevel: BotGrantLevel | null,
+): WorkflowPermissionMode | null {
+  if (!requested || grantLevel === null) return null
+  const cappedLevel = minGrantLevel(grantLevel, grantLevelOfWorkflowPermission(requested))
+  return workflowPermissionOfGrantLevel(cappedLevel)
+}
+
+/** Whether `mode` fits within a Bot's target `grantLevel` without exceeding its ceiling. */
+export function botRoutinePermissionAllowed(
+  mode: WorkflowPermissionMode,
+  grantLevel: BotGrantLevel | null,
+): boolean {
+  if (grantLevel === null) return false
+  return RANK[grantLevelOfWorkflowPermission(mode)] <= RANK[grantLevel]
+}
+
+/**
+ * Resolves the effective permission level for a trusted `handoff_to_bot` workspace session:
+ * - Ignores the target Bot's historical main-chat runtime mode so a stale `default` main chat
+ *   never locks handoffs down to read-only.
+ * - Honors an explicit Bot-level pin (`targetChatLevel`) when configured on the target Bot.
+ * - Otherwise (unpinned / "Follow agent default"), uses the higher of the target Bot's highest
+ *   place grant and its configured fallback level (`targetConfiguredLevel`).
+ * - Strictly fails closed by intersecting with `callerLevel`, any explicit `levelCap`, and any
+ *   explicit `requestedMode` (never escalating beyond either side's ceiling).
+ */
+export function resolveBotHandoffWorkspaceLevel(params: {
+  callerLevel: BotGrantLevel
+  targetChatLevel?: BotGrantLevel
+  targetConfiguredLevel: BotGrantLevel
+  targetGrants: readonly BotGrant[]
+  targetAgentId: AgentId
+  levelCap?: BotGrantLevel | null
+  requestedMode?: string | null
+}): BotGrantLevel {
+  const targetBase =
+    params.targetChatLevel !== undefined
+      ? params.targetChatLevel
+      : maxGrantLevel(params.targetConfiguredLevel, highestGrantLevel(params.targetGrants))
+  const modeLevel = requestedModeGrantLevel(params.targetAgentId, params.requestedMode)
+  return minGrantLevel(params.callerLevel, targetBase, params.levelCap, modeLevel)
 }
 
 /** A Routines-style scope level for a non-full level. */
@@ -525,11 +576,17 @@ export interface BotGrantTarget {
   hostId: string | null
   path: string
   source: 'project' | 'extra_folder'
+  /**
+   * Authorized enclosing project root path when `source === 'extra_folder'` inherits access
+   * from a parent project or computer grant.
+   */
+  inheritedProjectPath?: string
 }
 
 /**
  * The highest level any grant gives the target, or null when none covers it. A computer grant
- * covers its projects, not other folders; a one-time grant without a level is read-only.
+ * covers its registered projects (and subdirectories explicitly resolved inside them), not
+ * arbitrary folders; a one-time grant without a level is read-only.
  */
 export function grantLevelForTarget(
   grants: readonly BotGrant[],
@@ -540,11 +597,29 @@ export function grantLevelForTarget(
   const want = normalizeBotProjectPath(target.path, platform)
   const same = (path: string) => normalizeBotProjectPath(path, platform) === want
   const coversFolder = (root: string) => isBotPathEqualOrInside(target.path, root, platform)
+  const inheritedProjectKey =
+    target.source === 'extra_folder' && target.inheritedProjectPath
+      ? normalizeBotProjectPath(target.inheritedProjectPath, platform)
+      : ''
+  const inheritedValid =
+    inheritedProjectKey !== '' &&
+    isBotPathEqualOrInside(target.path, target.inheritedProjectPath!, platform)
+  const sameInheritedProject = (path: string) =>
+    inheritedValid && normalizeBotProjectPath(path, platform) === inheritedProjectKey
   let level: BotGrantLevel | null = null
   for (const grant of grants) {
     if (!isBotPlaceGrant(grant) || grant.hostId !== target.hostId) continue
     if (target.source === 'extra_folder') {
-      if (grant.kind === 'folder' && coversFolder(grant.path)) level = maxLevel(level, grant.level)
+      if (grant.kind === 'folder' && coversFolder(grant.path)) {
+        level = maxLevel(level, grant.level)
+      } else if (
+        grant.kind === 'project' &&
+        (inheritedValid ? sameInheritedProject(grant.path) : coversFolder(grant.path))
+      ) {
+        level = maxLevel(level, grant.level)
+      } else if (inheritedValid && grant.kind === 'computer') {
+        level = maxLevel(level, grant.level)
+      }
       continue
     }
     if (grant.kind === 'computer' || (grant.kind === 'project' && same(grant.path))) {
@@ -556,7 +631,10 @@ export function grantLevelForTarget(
     const covers =
       target.source === 'project'
         ? once.projectMode === 'all_projects' || once.projectPaths.some(same)
-        : (once.folderPaths ?? []).some(coversFolder)
+        : (once.folderPaths ?? []).some(coversFolder) ||
+          (inheritedValid
+            ? once.projectMode === 'all_projects' || once.projectPaths.some(sameInheritedProject)
+            : once.projectPaths.some(coversFolder))
     if (covers) level = maxLevel(level, once.level ?? 'read')
   }
   return level
@@ -566,7 +644,7 @@ export function grantLevelForTarget(
 export type BotEntry =
   | { kind: 'owner' }
   | { kind: 'external'; maxLevel?: BotGrantLevel }
-  | { kind: 'handoff'; callerLevel: BotGrantLevel }
+  | { kind: 'handoff'; callerLevel: BotGrantLevel; origin?: 'owner' | 'routine' }
 
 /**
  * 返回任务来源入口允许的最高权限级别：主人及定时任务为 full，外部渠道与 Webhook 按用户配置的 `maxLevel`（缺省 read，可放开至 full），Bot 交接不超过调用方级别。

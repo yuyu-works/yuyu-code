@@ -18,6 +18,8 @@ export const HOSTED_WEB_APP: boolean = false
 export const CLOUD_SYNC: boolean = true
 
 /** Hosted services. Keep self-hosted alternatives available independently. */
+// The sharing service generates access codes until custom codes are supported.
+export const CUSTOM_SHARE_CODES: boolean = false
 export const CLOUD_SHARING: boolean = true
 export const PRO_RELAY: boolean = false
 /** Relay nodes other people run and share. Off hides them whole, and only official nodes are used. */

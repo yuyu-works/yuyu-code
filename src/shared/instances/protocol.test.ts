@@ -7,6 +7,8 @@ import {
   compareClientVersions,
   fingerprintsMatch,
   formatCertificateFingerprintLines,
+  isPageFingerprint,
+  markPageFingerprint,
   normalizeFingerprintInput,
   normalizeInstanceOrigin,
   parseInstanceDiscovery,
@@ -203,6 +205,17 @@ describe('certificate fingerprints and classification', () => {
     expect(normalizeFingerprintInput(`SHA256:${line1.toUpperCase()}:${line2}`)).toBe(SAMPLE_FP)
     expect(fingerprintsMatch(`sha256: ${line1} ${line2}`, SAMPLE_FP)).toBe(true)
     expect(fingerprintsMatch('0'.repeat(64), SAMPLE_FP)).toBe(false)
+  })
+
+  it('never takes a fingerprint copied from the page that shows it as the one from IT', () => {
+    const copied = markPageFingerprint(`Received SHA-256: ${SAMPLE_FP}`)
+    // IT still gets the fingerprint to compare.
+    expect(copied).toContain(SAMPLE_FP)
+    expect(isPageFingerprint(copied)).toBe(true)
+    // Mail and chat apps rewrap lines and may change the case.
+    expect(isPageFingerprint(copied.replace(/ /g, '\r\n').toUpperCase())).toBe(true)
+    expect(fingerprintsMatch(markPageFingerprint(SAMPLE_FP), SAMPLE_FP)).toBe(false)
+    expect(isPageFingerprint(`SHA-256: ${SAMPLE_FP}`)).toBe(false)
   })
 
   it('detects invalid hostname, expired certs, new self-signed certs, and fingerprint changes', () => {

@@ -16,7 +16,11 @@ import type {
   InstancePolicyDocument,
   InstanceRecovery,
   ManagedDevicePolicy,
+  SavedInstanceRecord,
 } from './types'
+
+/** Company servers a client saves at most, the same on every client. The official service is extra. */
+export const MAX_COMPANY_SERVERS = 31
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
@@ -595,6 +599,22 @@ export function normalizeFingerprintInput(raw: string): string | null {
   return SHA256_HEX_RE.test(stripped) ? stripped : null
 }
 
+/** The line that marks copied text as coming from a page that shows the server's fingerprint. */
+const PAGE_FINGERPRINT_MARK = 'Copied from Yuyu Code, not a fingerprint from IT'
+
+/**
+ * Marks a fingerprint the user copies before checking it. Pasted back, it would only compare the
+ * server with itself, so `isPageFingerprint` has to recognize it.
+ */
+export function markPageFingerprint(text: string): string {
+  return `${text}\n${PAGE_FINGERPRINT_MARK}`
+}
+
+/** Whether pasted text came from the page that shows the fingerprint, instead of from IT. */
+export function isPageFingerprint(raw: string): boolean {
+  return raw.replace(/\s+/g, ' ').toLowerCase().includes(PAGE_FINGERPRINT_MARK.toLowerCase())
+}
+
 /** Formats a 64-char SHA-256 hex digest into two lines of eight 4-char groups. */
 export function formatCertificateFingerprintLines(hex: string): [string, string] {
   const normalized = normalizeFingerprintInput(hex) ?? hex.toLowerCase()
@@ -623,6 +643,20 @@ export function fingerprintsMatch(
     diff |= left.charCodeAt(i) ^ right.charCodeAt(i)
   }
   return diff === 0
+}
+
+/**
+ * The saved servers within the limit, in their order. No client writes more, so a longer list was
+ * edited by hand: the server in use and the ones the company locked stay.
+ */
+export function withinServerLimit(
+  servers: SavedInstanceRecord[],
+  activeInstanceId: string,
+): SavedInstanceRecord[] {
+  const rank = (server: SavedInstanceRecord): number =>
+    server.id === activeInstanceId ? 0 : server.managedLocked ? 1 : 2
+  const kept = new Set([...servers].sort((a, b) => rank(a) - rank(b)).slice(0, MAX_COMPANY_SERVERS))
+  return servers.filter((server) => kept.has(server))
 }
 
 /** Classifies a probed peer certificate against validity checks and any previously trusted record. */

@@ -6,17 +6,23 @@ import {
   Link01Icon,
   PlusSignIcon,
   ServerStack01Icon,
+  Settings02Icon,
   UnfoldMoreIcon,
   UserGroupIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
+import { workspaceFilterOf } from '@shared/host-workspaces'
 import { OFFICIAL_INSTANCE_ID, type SavedInstanceRecord } from '@shared/instances'
 import { TEAM_INSTANCES } from '@shared/yuyu/features'
 import { listed } from '@shared/session-groups'
 import { Icon, MenuList, Popover, type MenuItem } from '@renderer/components/affect/app-shell'
 import { connectionText, routeName } from '@renderer/features/settings/host-text'
+import {
+  openHostWorkspacesSettings,
+  openNewHostWorkspaceSettings,
+} from '@renderer/features/settings/host-workspaces-nav'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { systemLogoOf } from '@renderer/features/settings/remote-text'
 import {
@@ -44,6 +50,7 @@ import {
 import { selectActiveTeam, useTeamsStore } from '@renderer/stores/teams'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
+import { useSettingsStore } from '@renderer/stores/settings'
 import {
   ONLINE_HOSTS,
   openNewSession,
@@ -227,8 +234,7 @@ function WebSpaceMenu({
           onSelect:
             activeCompany || activeTeamId
               ? () => {
-                  void selectActiveTeam(null)
-                  void switchActiveInstance(OFFICIAL_INSTANCE_ID)
+                  void leaveTeamOrCompany()
                 }
               : undefined,
         }
@@ -315,6 +321,7 @@ function Switcher({ hosts }: { hosts: OtherHost[] }) {
   const { t: ty } = useTeamText()
   const { t: tw } = useTeamWorkspaceText()
   const filter = useViewStore((s) => s.hostFilter)
+  const workspaces = useSettingsStore((s) => s.settings.hostWorkspaces)
   const selfName = useThisComputerName()
   const snapshot = useInstancesStore((s) => s.snapshot)
   const teamsSnapshot = useTeamsStore((s) => s.snapshot)
@@ -330,26 +337,35 @@ function Switcher({ hosts }: { hosts: OtherHost[] }) {
   const state = resolveDesktopSwitcherState({
     hosts,
     filter,
+    workspaces,
     selfName,
     localPlatform: platform,
     allHostsLabel: t('hosts.all'),
     onlineHostsLabel: (count) => t('hosts.onlineCount', { count }),
   })
-  const { selectedRemote, indicator } = state
+  const { selectedRemote, selectedWorkspace, indicator } = state
   const awayText = useClock((now) =>
     selectedRemote && indicator.away ? connectionText(ts, selectedRemote, now) : '',
   )
+  const memberSep = t('account.workspaceMemberSep')
 
-  const hostTitle = state.isAllSelected
-    ? t('account.allHostsLine', { count: hosts.length + 1 })
-    : state.isOnlineSelected
-      ? t('account.onlineHostsTooltip', {
+  const hostTitle = selectedWorkspace
+    ? state.workspaceMemberNames.length > 0
+      ? t('account.workspaceTooltip', {
           label: state.name,
-          names: state.onlineHostNames.join(' · '),
+          names: state.workspaceMemberNames.join(memberSep),
         })
-      : awayText
-        ? `${state.name} · ${awayText}`
-        : state.name
+      : state.name
+    : state.isAllSelected
+      ? t('account.allHostsLine', { count: hosts.length + 1 })
+      : state.isOnlineSelected
+        ? t('account.onlineHostsTooltip', {
+            label: state.name,
+            names: state.onlineHostNames.join(' · '),
+          })
+        : awayText
+          ? `${state.name} · ${awayText}`
+          : state.name
 
   const companyNote = activeCompany
     ? companyTopNoteOf(activeCompany, snapshot, computerOffline, ty)
@@ -368,6 +384,8 @@ function Switcher({ hosts }: { hosts: OtherHost[] }) {
     <TeamTile />
   ) : activeCompany ? (
     <CompanyTile />
+  ) : selectedWorkspace ? (
+    <HostTile icon={<Icon icon={Layers01Icon} size={13} />} workspace />
   ) : state.isAllSelected || state.isOnlineSelected ? (
     <HostTile icon={<Icon icon={Layers01Icon} size={13} />} state={indicator.dotState} />
   ) : (
@@ -447,6 +465,7 @@ function HostMenu({
   const { t: ty, i18n } = useTeamText()
   const { t: tw } = useTeamWorkspaceText()
   const selfName = useThisComputerName()
+  const workspaces = useSettingsStore((s) => s.settings.hostWorkspaces)
   const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
   const counts = useSessionsStore(useShallow((s) => countByHost(s.byId)))
   const snapshot = useInstancesStore((s) => s.snapshot)
@@ -460,26 +479,13 @@ function HostMenu({
   useOverlayPresence(true, { dismissible: true })
 
   const inTeamOrCompany = activeCompany !== null || activeTeamId !== null
-
-  const pickHost = (choice: string | null) => () => {
-    if (activeTeamId) void selectActiveTeam(null)
-    if (activeCompany) {
-      void switchActiveInstance(OFFICIAL_INSTANCE_ID).then((res) => {
-        if (res.ok) {
-          if (hosts.length > 0) choose(choice, hosts)
-          else openNewSession(null, null)
-        }
-      })
-      return
-    }
-    if (activeTeamId) {
-      openNewSession(null, null)
-      return
-    }
+  const memberSep = t('account.workspaceMemberSep')
+  const pickHost = (choice: string | null) => async () => {
+    if (inTeamOrCompany && (!(await leaveTeamOrCompany()) || hosts.length === 0)) return
     choose(choice, hosts)
   }
 
-  const plan = buildDesktopHostMenuPlan({ hosts, value })
+  const plan = buildDesktopHostMenuPlan({ hosts, value, workspaces, selfName })
   const computerItems: MenuItem[] = allowPersonalSpace
     ? plan
         .filter((entry) => entry.kind !== 'add')
@@ -522,6 +528,40 @@ function HostMenu({
                 onSelect: pickHost(host.id),
               }
             }
+            case 'workspaces-heading':
+              return {
+                label: t('account.workspaces'),
+                heading: true,
+                divider: entry.divider,
+              }
+            case 'workspace':
+              return {
+                label: entry.workspace.name,
+                description:
+                  entry.memberNames.length > 0
+                    ? entry.memberNames.join(memberSep)
+                    : t('account.workspaceEmptyMembers'),
+                logo: <HostTile icon={<Icon icon={Layers01Icon} size={13} />} workspace />,
+                checked: !inTeamOrCompany && entry.checked,
+                disabled: entry.disabled,
+                onSelect: entry.disabled
+                  ? undefined
+                  : pickHost(workspaceFilterOf(entry.workspace.id)),
+              }
+            case 'manage-workspaces':
+              return {
+                label: t('account.manageWorkspaces'),
+                icon: Settings02Icon,
+                divider: entry.divider,
+                onSelect: () => openHostWorkspacesSettings(),
+              }
+            case 'new-workspace':
+              return {
+                label: t('account.newWorkspace'),
+                icon: Layers01Icon,
+                divider: entry.divider,
+                onSelect: () => openNewHostWorkspaceSettings(),
+              }
             case 'all':
               return {
                 label: t('hosts.all'),
@@ -838,17 +878,20 @@ function HostTile({
   icon,
   state,
   away,
+  workspace,
 }: {
   platform?: string
   icon?: ReactNode
   state?: HostDotState
   away?: boolean
+  workspace?: boolean
 }) {
   return (
     <span
       className="ui-as-side__logo kettu-host-mark kettu-host-tile"
       data-logo={system ? (systemLogoOf(system) ?? undefined) : undefined}
       data-away={away || undefined}
+      data-workspace={workspace || undefined}
     >
       {icon ?? <HostIcon platform={system ?? ''} />}
       {state && <span aria-hidden className="kettu-host-mark__dot" data-state={state} />}
@@ -863,6 +906,14 @@ function noteTextOf(
   if (kind === 'connecting') return ts('hosts.state.connecting')
   if (kind === 'offline') return ts('hosts.state.offline')
   return undefined
+}
+
+/** Closes the open team or company server and shows New session, unless the switch is refused. */
+async function leaveTeamOrCompany(): Promise<boolean> {
+  await selectActiveTeam(null)
+  if (!(await switchActiveInstance(OFFICIAL_INSTANCE_ID)).ok) return false
+  openNewSession(null, null)
+  return true
 }
 
 function choose(choice: string | null, hosts: readonly OtherHost[]): void {
