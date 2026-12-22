@@ -769,9 +769,12 @@ import Testing
     }
 
     #expect(InstanceEgressGuard.isOfficialHost(YuyuBrand.host))
+    #expect(InstanceEgressGuard.isOfficialHost("api.\(YuyuBrand.host)"))
     #expect(InstanceEgressGuard.isOfficialHost("yuyu-code-relay.anzhiyu.com"))
     #expect(InstanceEgressGuard.isOfficialHost("yuyu-code-push.anzhiyu.com"))
-    #expect(InstanceEgressGuard.isOfficialHost("kettu.sh"))
+    #expect(InstanceEgressGuard.isOfficialHost("yuyu-code-download.anzhiyu.com"))
+    #expect(InstanceEgressGuard.isOfficialHost("yuyu-code-app.anzhiyu.com"))
+    #expect(InstanceEgressGuard.isOfficialHost("yuyu-code-connectors.anzhiyu.com"))
     #expect(!InstanceEgressGuard.isOfficialHost("yuyu.shanque.example"))
 
     let officialDecision = InstanceEgressGuard.evaluateAccountRequest(
@@ -782,8 +785,9 @@ import Testing
       "https://\(YuyuBrand.host)/api/v1/me",
       "https://yuyu-code-relay.anzhiyu.com/v1/ping",
       "https://yuyu-code-push.anzhiyu.com/v1/register",
-      "https://kettu.sh/api/v1/me",
-      "https://relay.kettu.sh/v1/regions",
+      "https://yuyu-code-download.anzhiyu.com/releases/latest",
+      "https://yuyu-code-app.anzhiyu.com/api/v1/me",
+      "https://yuyu-code-connectors.anzhiyu.com/v1/list",
       "https://www.google.com/s2/favicons?domain=example.com",
       "https://gravatar.com/avatar/abc",
       "https://api.github.com/repos/yuyu-works/yuyu-code",

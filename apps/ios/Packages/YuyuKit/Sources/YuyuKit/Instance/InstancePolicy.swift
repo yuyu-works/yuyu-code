@@ -228,9 +228,9 @@ public struct InstanceEgressBlockedError: Error, Equatable, Sendable, LocalizedE
 
 /// Enforces that private / internal-egress instances never contact official domains or public services.
 public enum InstanceEgressGuard {
-  /// Official project hosts and public internet endpoints that must never be contacted in private mode.
+  /// Official project hosts that must never be contacted in private mode.
   public static let officialHosts: Set<String> = Set(
-    YuyuBrand.serviceDomains.map { $0.lowercased() } + ["kettu.sh", "www.kettu.sh", "relay.kettu.sh"]
+    YuyuBrand.serviceDomains.map { $0.lowercased() }
   )
 
   public static let publicAuxiliaryHosts: Set<String> = [
@@ -245,7 +245,7 @@ public enum InstanceEgressGuard {
     "avatars.githubusercontent.com",
   ]
 
-  /// True when `host` is an official Yuyu/Kettu service domain (exact or subdomain).
+  /// True when `host` is an official service domain (exact or subdomain).
   public static func isOfficialHost(_ rawHost: String) -> Bool {
     let host = rawHost.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
     return officialHosts.contains { domain in
