@@ -67,6 +67,7 @@ import { PANEL } from '@renderer/features/session/entries/helpers'
 import { errorMessage } from '@renderer/lib/host'
 import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { useWantedFor } from '@renderer/stores/wanted-provider' // yuyu: added for one agent
 import { ControlError, FindField, SetButton, SettingSelect } from '../controls'
 import {
   DIALOG_FIELD,
@@ -767,6 +768,9 @@ export function AddProviderDialog({
       : customName.trim() ||
         (customAddress.trim() ? hostOfEndpoints({ chat: customAddress.trim() }) : '') ||
         t('providers.catalog.customAddress')
+  // yuyu: also says which agent gets it when its user came here to add it for that one.
+  const wantedFor = useWantedFor(hostId, screen.kind === 'preset' ? screen.preset.id : null)
+  const nextAgentId = fromAgentId ?? wantedFor
 
   const targetHosts = useMemo(() => {
     if (screen.kind === 'pick') return []
@@ -1844,11 +1848,11 @@ export function AddProviderDialog({
               {/* Bottom next-step note (context-aware: Settings page vs Agent page) */}
               {testPassed && (
                 <p className="kmp-m5-next">
-                  {fromAgentId ? (
+                  {nextAgentId ? (
                     <>
-                      <AgentMark agent={fromAgentId} size={14} />
+                      <AgentMark agent={nextAgentId} size={14} />
                       {t('providers.add.nextFromAgent', {
-                        agent: agentName(fromAgentId, hostId),
+                        agent: agentName(nextAgentId, hostId),
                         provider: resolvedName,
                       })}
                     </>
