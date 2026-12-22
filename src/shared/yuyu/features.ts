@@ -30,6 +30,13 @@ export const PAID_PLANS: boolean = false
 export const ACCOUNT_EXPORT: boolean = false
 
 /**
+ * What a first publish lists an item with besides its name, one line and about: categories, tags,
+ * languages, examples, screenshots, homepage and license. Our service refuses a version that names
+ * any of them, and translates nothing, so they stay off until it takes them.
+ */
+export const LISTING_TEXT: boolean = false
+
+/**
  * Moving in from Orca, T3 Code and Paseo, which runs a helper downloaded at that time. Off until our
  * own releases carry one; importing Bots from a folder or a zip needs none and stays.
  */

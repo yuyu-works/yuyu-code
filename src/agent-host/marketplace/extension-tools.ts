@@ -144,27 +144,11 @@ export const EXTENSION_TOOLS: Tool[] = [
     description:
       'Installs one Kettu Plugin, Skill, or Theme per call. ' +
       `${PROMPT_INJECTION_GUARD} ` +
-<<<<<<< HEAD
-      'Low-risk Marketplace items (themes, trusted catalog/Marketplace skills, content-only Tier 1 ' +
-      'plugins, and official normal-permission Tier 2 sandbox plugins) install directly with inline ' +
-      'Undo when direct changes are allowed. Other installs need confirmation unless the user ' +
-      'is in Full access in their own top-level session or direct Bot chat. Bot work sessions ' +
-      `cannot install extensions. Never passes secrets. ${WAITS}`,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      'Low-risk Marketplace items (themes, trusted catalog/Marketplace skills, content-only Tier 1 ' +
-      'plugins, and official normal-permission Tier 2 sandbox plugins) install directly with inline ' +
-      'Undo in interactive sessions when Strict permissions is off. Plugins containing MCP servers, ' +
-      'caution/high permissions, community scripts, Tier 3 native binaries, external GitHub/local ' +
-      'sources, or calls under Strict permissions / read-only / plan / delegated sessions always ' +
-      `wait for a confirmation card. Never passes secrets. ${WAITS}`,
-=======
       'Low-risk Marketplace items (themes, skills from a trusted source without allowed-tools, and ' +
-      'content-only Tier 1 plugins) install directly with inline Undo in interactive sessions when ' +
-      'Strict permissions is off. Skills with allowed-tools or from the community, plugins with a ' +
-      'script or MCP servers, Tier 3 native binaries, external GitHub/local sources, or calls under ' +
-      'Strict permissions / read-only / plan / delegated sessions always wait for a confirmation ' +
-      `card. Never passes secrets. ${WAITS}`,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+      'content-only Tier 1 plugins) install directly with inline Undo when direct changes are ' +
+      'allowed. Other installs need confirmation unless the user is in Full access in their own ' +
+      'top-level session or direct Bot chat. Bot work sessions cannot install extensions. ' +
+      `Never passes secrets. ${WAITS}`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -346,20 +330,12 @@ export interface ExtensionToolsDeps {
   agents(): readonly AgentStatus[]
   /** Whether the session may apply low-risk installs/switches directly with inline Undo. */
   directAccess(sessionId: string): boolean
-<<<<<<< HEAD
-  /** Whether Full access lets this caller skip a confirmation card. */
-  fullAccess?(sessionId: string): boolean
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  /** True when the session is in Full access mode (applies all extension installs/switches directly). */
-  fullAccess?(sessionId: string): boolean
-=======
   /**
    * Kettu's shared gate for the session (`gateFor`): `allow` applies every extension install and
-   * switch directly (Full access and Auto), and approves the workflows a plugin brings when it
-   * allows `workflow.approve`; `default` keeps the rules of `directAccess`.
+   * switch directly, and approves the workflows a plugin brings when it allows `workflow.approve`;
+   * `default` keeps the rules of `directAccess`.
    */
   gate?(sessionId: string, action: GateAction): GateDecision
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   /** True when the caller is a Bot work session (write tools are refused). */
   isBotWork?(sessionId: string): boolean
   /**
@@ -617,13 +593,7 @@ export class ExtensionTools {
           return await this.list(input)
       }
       if (!EXTENSION_ASKING_TOOLS.includes(name)) throw new Error(`Unknown tool ${name}`)
-<<<<<<< HEAD
       if (this.deps.isBotWork?.(caller.sessionId)) {
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      if (this.deps.isBotWork?.(caller.sessionId) && !this.deps.fullAccess?.(caller.sessionId)) {
-=======
-      if (this.deps.isBotWork?.(caller.sessionId) && !this.passes(caller.sessionId)) {
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         throw new Refusal(
           'Bot work sessions cannot install or change Marketplace extensions. Report this ' +
             "request to the Bot's main conversation so the user can approve it.",
@@ -1400,23 +1370,6 @@ export class ExtensionTools {
     const hasElevatedPerm = permissions.some((p) => p.risk !== 'normal')
     const isExternal = pluginSource.kind !== 'kettu'
 
-<<<<<<< HEAD
-    // Outside owner-direct Full access, only low-risk installs qualify for inline Undo.
-    const alwaysAsk =
-      isExternal || isNative || hasMcp || (hasScript && (!listingOfficial || hasElevatedPerm))
-    const canDirect =
-      this.deps.fullAccess?.(sessionId) === true ||
-      (!alwaysAsk && this.deps.directAccess(sessionId))
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    // Tiered security boundary:
-    // - External GitHub/local, Tier 3 native, any MCP server, Tier 2 w/ caution/high or community script -> ALWAYS confirm.
-    // - Marketplace Tier 1 content-only, or Official Tier 2 with ALL normal permissions -> direct + Undo when directAccess is true.
-    const alwaysAsk =
-      isExternal || isNative || hasMcp || (hasScript && (!listingOfficial || hasElevatedPerm))
-    const canDirect =
-      this.deps.fullAccess?.(sessionId) === true ||
-      (!alwaysAsk && this.deps.directAccess(sessionId))
-=======
     const alwaysAsk = asksBeforeGetting({
       kind: 'plugin',
       source: pluginSource.kind,
@@ -1427,7 +1380,6 @@ export class ExtensionTools {
     // The session's mode when the tool was called decides, even if it changes while a card waits.
     const approvesWorkflows = this.deps.gate?.(sessionId, 'workflow.approve') === 'allow'
     const canDirect = this.passes(sessionId) || (!alwaysAsk && this.deps.directAccess(sessionId))
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 
     const trust: ExtensionTrust = isExternal
       ? 'external'

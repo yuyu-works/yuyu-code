@@ -1,7 +1,7 @@
 // Workflows an agent's tool call brought into the library, such as those of a plugin it installed
 // or one it wrote for the user to keep. Where Kettu's shared gate lets the session approve
-// workflows (Full access and Auto), each new version is approved at once and the thread says which
-// one; any other session leaves them at the approval gate, or the card, for the user to decide.
+// workflows, each new version is approved at once and the thread says which one. `gateFor` lets no
+// session do so, so all of them wait at the approval gate, or in the card, for the user to decide.
 
 import type { ApprovedWorkflowNotice } from '@shared/thread'
 import type { AgentId } from '@shared/thread'

@@ -145,9 +145,8 @@ const MIME_BY_EXT: Record<string, BotAvatarMimeType | 'image/svg+xml' | 'applica
 const BOT_LIMITS_VERSION = 2
 
 /**
- * Marks a bot.json whose SSH, channel and webhook levels are known to be the user's own. One
- * without it may hold levels an update raised, so they wait for the user; an earlier version that
- * saves the file drops the mark together with the holds, and they are asked about again.
+ * Marks a bot.json that may say which authorizations wait for the user (`grantHolds`). Kettu marks
+ * its own so, and one brought from there keeps its holds; ours never raise a level, so they add none.
  */
 const BOT_GRANTS_VERSION = 1
 
@@ -1267,42 +1266,11 @@ function legacyGrants(o: Record<string, unknown>): BotGrant[] {
 }
 
 /**
- * What waits for the user in a stored Bot. Without the mark, every SSH grant and every entry above
- * read does: a level still as it was before is kept as `was`, while `exec` and `full` may be the
- * user's own or raised, which the file does not tell.
+ * What waits for the user in a stored Bot: only what its file says. Every level is read as it was
+ * stored, never raised, so a file without the mark holds nothing the user did not choose.
  */
-function grantHoldsOf(
-  o: Record<string, unknown>,
-  bot: { grants: BotGrant[]; channels: BotChannelsConfig; webhooks: BotWebhook[] },
-): BotGrantHold[] {
-  if (hasGrantsVersion(o)) return normalizeBotGrantHolds(o.grantHolds)
-  const was = (level: unknown): { was?: BotGrantLevel } =>
-    level === 'read' || level === 'write' || level === 'commands' ? { was: level } : {}
-  const items = (value: unknown): Record<string, unknown>[] =>
-    Array.isArray(value)
-      ? value.filter((item) => typeof item === 'object' && item !== null && !Array.isArray(item))
-      : []
-  const text = (value: unknown) => (typeof value === 'string' ? value.trim() : null)
-  const storedChannels = (o.channels ?? {}) as Record<string, { maxLevel?: unknown }>
-  return [
-    ...bot.grants.flatMap((grant): BotGrantHold[] => {
-      if (grant.kind !== 'ssh') return []
-      const stored = items(o.grants).findLast(
-        (item) => item.kind === 'ssh' && text(item.serverId) === grant.serverId,
-      )
-      return [{ kind: 'ssh', serverId: grant.serverId, ...was(stored?.level) }]
-    }),
-    ...Object.entries(bot.channels).flatMap(([channelKey, binding]): BotGrantHold[] =>
-      (binding.maxLevel ?? 'read') === 'read'
-        ? []
-        : [{ kind: 'channel', channelKey, ...was(storedChannels[channelKey]?.maxLevel) }],
-    ),
-    ...bot.webhooks.flatMap((hook): BotGrantHold[] => {
-      if (hook.maxLevel === 'read') return []
-      const stored = items(o.webhooks).find((item) => item.id === hook.id)
-      return [{ kind: 'webhook', webhookId: hook.id, ...was(stored?.maxLevel) }]
-    }),
-  ]
+function grantHoldsOf(o: Record<string, unknown>): BotGrantHold[] {
+  return hasGrantsVersion(o) ? normalizeBotGrantHolds(o.grantHolds) : []
 }
 
 function parseBotJson(raw: unknown): Bot | null {
@@ -1342,7 +1310,7 @@ function parseBotJson(raw: unknown): Bot | null {
       : normalizeBotLimits(DEFAULT_BOT_LIMITS)
   const channels = normalizeBotChannels(o.channels)
   const webhooks = normalizeBotWebhooks(o.webhooks)
-  const grantHolds = grantHoldsOf(o, { grants, channels, webhooks })
+  const grantHolds = grantHoldsOf(o)
   const createdAt =
     typeof o.createdAt === 'number' && Number.isFinite(o.createdAt) ? o.createdAt : 0
   const updatedAt =

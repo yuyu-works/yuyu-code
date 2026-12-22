@@ -17,6 +17,7 @@ import {
   type SshSecretsPush,
   type SshTestResult,
 } from '@shared/ssh-vault'
+import { YUYU_HOME_FOLDER } from '@shared/storage'
 import {
   defaultUserKnownHostsFiles,
   evaluateKnownHostsTrust,
@@ -208,7 +209,7 @@ export async function probeSshDraft(
       userFiles: defaultUserKnownHostsFiles(home, options.platform),
       kettuFile: options.dataPath
         ? sshKnownHostsFile(options.dataPath)
-        : path.join(home, '.kettu', 'ssh-known-hosts'),
+        : path.join(home, YUYU_HOME_FOLDER, 'ssh-known-hosts'),
     }
     const decision = await evaluateKnownHostsTrust({
       hostPattern: formatKnownHostsHostPattern(params.host, params.port),

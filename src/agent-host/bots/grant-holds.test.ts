@@ -1,5 +1,5 @@
-// SSH servers, channels and webhooks whose level an update raised: held until the user confirms
-// each once, from what a bot.json of an earlier version holds to what the Bot may then do.
+// Levels of SSH servers, channels and webhooks are read as they were stored. What a bot.json says
+// waits for the user is held until they confirm each once.
 
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
@@ -160,6 +160,15 @@ const ssh = (serverId: string, level: 'read' | 'exec'): BotGrant => ({
   level,
 })
 
+/** What a bot.json says still waits for the user. */
+const held = (...grantHolds: BotGrantHold[]) => ({ grantsVersion: 1, grantHolds })
+const heldSsh: BotGrantHold[] = [
+  { kind: 'ssh', serverId: 'a', was: 'read' },
+  { kind: 'ssh', serverId: 'b', was: 'read' },
+]
+const heldChannel: BotGrantHold = { kind: 'channel', channelKey: CHANNEL }
+const heldHook: BotGrantHold = { kind: 'webhook', webhookId: HOOK }
+
 const hookAt = (maxLevel: string) => ({
   id: HOOK,
   name: 'CI failures',
@@ -172,7 +181,7 @@ const hookAt = (maxLevel: string) => ({
   secretAt: 1,
 })
 
-describe('authorizations an update raised', () => {
+describe('authorizations on hold', () => {
   let dir: string
   let sessions: ReturnType<typeof sessionBridge>
   let manager: BotManager
@@ -238,13 +247,14 @@ describe('authorizations an update raised', () => {
       .sshGrantsFor({ botId: BOT_ID, botName: 'Dev', role: 'main' }, 'chat-1')
       .servers.map((server) => server.serverId)
 
-  it('holds what an earlier version stored, keeping every grant and the level it had', async () => {
+  it('reads what an earlier version stored at the level it had, with nothing on hold', async () => {
+    const grants: BotGrant[] = [
+      ssh('srv-read', 'read'),
+      ssh('srv-exec', 'exec'),
+      { kind: 'computer', hostId: null, level: 'commands' },
+    ]
     await write({
-      grants: [
-        ssh('srv-read', 'read'),
-        ssh('srv-exec', 'exec'),
-        { kind: 'computer', hostId: null, level: 'commands' },
-      ],
+      grants,
       channels: {
         [CHANNEL]: { enabled: true, maxLevel: 'write' },
         'plugin:p222222222222:github': { enabled: true, maxLevel: 'full' },
@@ -252,74 +262,53 @@ describe('authorizations an update raised', () => {
       },
       webhooks: [hookAt('commands')],
     })
-    const holds: BotGrantHold[] = [
-      { kind: 'ssh', serverId: 'srv-read', was: 'read' },
-      { kind: 'ssh', serverId: 'srv-exec' },
-      { kind: 'channel', channelKey: CHANNEL, was: 'write' },
-      { kind: 'channel', channelKey: 'plugin:p222222222222:github' },
-      { kind: 'webhook', webhookId: HOOK, was: 'commands' },
-    ]
-    const first = await open()
-    expect(first.grantHolds).toEqual(holds)
-    expect(first.grants).toHaveLength(3)
-    expect(Object.keys(first.channels ?? {})).toHaveLength(3)
-    expect(first.webhooks).toHaveLength(1)
-    expect(usable()).toEqual([])
-    expect(botChannelCeiling(first, CHANNEL)).toBe('read')
-
-    // Loading again, or saving for another reason, changes nothing of it.
-    const saved = await stored()
-    expect((await open()).grantHolds).toEqual(holds)
-    expect(await stored()).toEqual(saved)
+    const look = (bot: Awaited<ReturnType<typeof open>>) => {
+      expect(bot.grantHolds).toBeUndefined()
+      expect(bot.grants).toEqual(grants)
+      expect(botChannelCeiling(bot, CHANNEL)).toBe('write')
+      expect(botChannelCeiling(bot, 'plugin:p222222222222:github')).toBe('full')
+      expect(bot.webhooks?.[0]?.maxLevel).toBe('commands')
+      expect(usable()).toEqual(['srv-read', 'srv-exec'])
+    }
+    look(await open())
+    // Saving for another reason raises nothing either.
     await manager.update(BOT_ID, { description: 'Helps' })
-    expect((await open()).grantHolds).toEqual(holds)
-  })
-
-  it('stays readable for an earlier version and asks again after that version saved', async () => {
-    await write({ grants: [ssh('srv', 'read')] })
-    await open()
-    await manager.dispose()
-    const file1 = await stored()
-    expect(file1.grants).toEqual([ssh('srv', 'exec')])
-
-    // An earlier version keeps only the fields it knows.
-    delete file1.grantHolds
-    delete file1.grantsVersion
-    await write(file1)
-    const bot = await open()
-    expect(bot.grants).toEqual([ssh('srv', 'exec')])
-    expect(bot.grantHolds).toEqual([{ kind: 'ssh', serverId: 'srv' }])
+    look(await open())
   })
 
   it('takes effect once confirmed, and only what was confirmed', async () => {
     await write({
+      ...held(...heldSsh, heldChannel),
       grants: [ssh('a', 'read'), ssh('b', 'read')],
       channels: { [CHANNEL]: { enabled: true, maxLevel: 'commands' } },
     })
-    await open()
+    expect(botChannelCeiling(await open(), CHANNEL)).toBe('read')
+    expect(usable()).toEqual([])
     await manager.confirmGrant(BOT_ID, { kind: 'ssh', serverId: 'a' })
     expect(usable()).toEqual(['a'])
     const bot = await manager.confirmGrant(BOT_ID, { kind: 'channel', channelKey: CHANNEL })
-    expect(botChannelCeiling(bot, CHANNEL)).toBe('full')
+    expect(botChannelCeiling(bot, CHANNEL)).toBe('commands')
     expect((await open()).grantHolds).toEqual([{ kind: 'ssh', serverId: 'b', was: 'read' }])
     expect(usable()).toEqual(['a'])
   })
 
   it('is not settled by a change that sends the same grants and levels back', async () => {
     await write({
+      ...held(heldSsh[0]!, heldChannel, heldHook),
       grants: [ssh('a', 'read')],
       channels: { [CHANNEL]: { enabled: true, maxLevel: 'write' } },
       webhooks: [hookAt('write')],
     })
     const before = await open()
     await manager.update(BOT_ID, { grants: before.grants, channels: before.channels })
-    await manager.bindChannel(BOT_ID, CHANNEL, { maxLevel: 'full', replyMode: 'auto' })
-    const bot = await manager.updateWebhook(BOT_ID, HOOK, { name: 'CI', maxLevel: 'full' })
+    await manager.bindChannel(BOT_ID, CHANNEL, { maxLevel: 'write', replyMode: 'auto' })
+    const bot = await manager.updateWebhook(BOT_ID, HOOK, { name: 'CI', maxLevel: 'write' })
     expect(bot.grantHolds).toHaveLength(3)
   })
 
   it('is settled by lowering, removing or approving, and what the user sets after is in effect', async () => {
     await write({
+      ...held(...heldSsh, heldChannel, heldHook),
       grants: [ssh('a', 'read'), ssh('b', 'read')],
       channels: { [CHANNEL]: { enabled: true, maxLevel: 'write' } },
       webhooks: [hookAt('write')],
@@ -345,9 +334,8 @@ describe('authorizations an update raised', () => {
   })
 
   it('runs a held webhook read-only, apart from work it opened before', async () => {
-    await write({ webhooks: [{ ...hookAt('full') }] })
+    await write({ webhooks: [hookAt('full')] })
     await open()
-    await manager.confirmGrant(BOT_ID, { kind: 'webhook', webhookId: HOOK })
     const key = { 'x-kettu-key': 'run-1' }
     await manager.handleWebhookCall(signedCall(HOOK, SECRET, { run: 1 }, key))
     expect(sessions.created.map((item) => item.level)).toEqual(['full'])
@@ -355,8 +343,7 @@ describe('authorizations an update raised', () => {
     // The call also saves the Bot without waiting for it; that must not land on the edited file.
     await manager.dispose()
     const file1 = await stored()
-    delete file1.grantsVersion
-    await write(file1)
+    await write({ ...file1, ...held(heldHook) })
     await open()
     await manager.handleWebhookCall(signedCall(HOOK, SECRET, { run: 2 }, key))
     expect(sessions.created.map((item) => item.level)).toEqual(['full', 'read'])
@@ -395,7 +382,7 @@ describe('authorizations an update raised', () => {
   }
 
   it('goes along when the Bot moves to another computer', async () => {
-    await write({ grants: [ssh('a', 'read'), ssh('b', 'read')] })
+    await write({ ...held(...heldSsh), grants: [ssh('a', 'read'), ssh('b', 'read')] })
     await open()
     await manager.confirmGrant(BOT_ID, { kind: 'ssh', serverId: 'a' })
     const moved = await manager.moveIn(await moveOut(), 'first')

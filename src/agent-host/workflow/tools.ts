@@ -37,14 +37,8 @@ import {
 } from '@shared/workflow'
 import { kettuId, listingIdOf } from '@shared/market-community'
 import type { Platform } from '@shared/platform'
-<<<<<<< HEAD
-import type { AgentId } from '@shared/thread'
-import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import type { AgentId } from '@shared/thread'
-=======
 import type { AgentId, ApprovedWorkflowNotice } from '@shared/thread'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import type { Caller } from '../artifacts/tools'
 import { HostError } from '../errors'
 import { currentLocale } from '../i18n'
@@ -281,8 +275,7 @@ export const WORKFLOW_TOOLS: Tool[] = [
       'Writes a workflow as YAML (format: 2; format: 1 is also accepted for backward compatibility). ' +
       "By default it is for the requirement at hand: Kettu keeps it outside the user's library and " +
       'gives its id for suggest_workflow. With keep, when the user asked for a workflow to keep, ' +
-      'the user sees a card that saves it to their library; in Full access and Auto it is saved ' +
-      'and approved at once, with Undo in the thread. A file with problems is refused with ' +
+      'the user sees a card that saves it to their library. A file with problems is refused with ' +
       'each problem and where it is; fix them and call again. ' +
       'Format (`format: 2`): `format: 2`, `name`, optional `short_name` (compact prefix for flat views), ' +
       '`description`, optional `when` (one line), optional `limits`: `{ send_back?, max_rounds?, max_minutes? }`, ' +
@@ -498,7 +491,10 @@ export interface WorkflowToolsDeps {
   platform?: Platform
   /** Workflow 功能总开关（#2853）；未提供时默认开启。 */
   enabled?(): boolean
-  /** Whether Kettu's shared gate lets the session approve workflows at the moment of the call. */
+  /**
+   * Whether Kettu's shared gate lets the session approve workflows at the moment of the call; no
+   * mode does, so a workflow an agent wrote always waits for the user.
+   */
   approvesWorkflows?(sessionId: string): boolean
   /**
    * Saves a workflow the agent wrote to the user's library, approved, and records it in the thread

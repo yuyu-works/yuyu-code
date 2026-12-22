@@ -1,22 +1,5 @@
-<<<<<<< HEAD
 // High-risk changes require confirmation for the whole batch, even in Full access.
 // Bot work sessions cannot show settings cards. Secrets, paths and actions stay off limits.
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-// The settings tools of Kettu's MCP service: an agent finds Kettu's settings with their values,
-// takes the user to a row, and changes rows for them. Interactive user sessions (outside read-only
-// or plan mode) apply ordinary settings at once and leave a line with Undo in the thread; read-only
-// or plan sessions, delegated/background/external sessions, and high-risk security boundary rows
-// always wait for the user's answer in a card. Secrets, paths and actions never change through
-// them, and a secret's value never leaves the host.
-=======
-// The settings tools of Kettu's MCP service: an agent finds Kettu's settings with their values,
-// takes the user to a row, and changes rows for them. Full access and Auto apply every row at once
-// and leave a line with Undo in the thread. Below Auto, interactive user sessions (outside
-// read-only or plan mode) apply ordinary settings the same way, while read-only or plan sessions,
-// delegated/background/external sessions, and high-risk security boundary rows wait for the
-// user's answer in a card. Secrets, paths and actions never change through them, and a secret's
-// value never leaves the host.
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import { CONTROL_WAIT_MS } from '@shared/control'
@@ -207,19 +190,11 @@ export interface SettingsToolsDeps {
    * user session or personal Bot main chat not in read-only or plan mode.
    */
   directAccess(sessionId: string): boolean
-<<<<<<< HEAD
-  /** Whether Full access lets this caller skip a confirmation card. */
-  fullAccess?(sessionId: string): boolean
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  /** True when the session is in Full access mode (applies all settings directly, including asksAlways). */
-  fullAccess?(sessionId: string): boolean
-=======
   /**
-   * Kettu's shared gate for the session (`gateFor`): `allow` applies every setting directly,
-   * including the rows that always ask in Ask mode; `default` keeps the rule above.
+   * Kettu's shared gate for the session (`gateFor`): `allow` applies ordinary settings directly;
+   * `default` keeps the rule above. The rows that always ask do so whatever it says.
    */
   gate?(sessionId: string, action: GateAction): GateDecision
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   /** True when the caller is a Bot work session (which cannot present settings confirmation cards). */
   isBotWork?(sessionId: string): boolean
   /** Adds the card to the thread; null for a session Kettu holds no thread for. */
@@ -751,14 +726,7 @@ export class SettingsTools {
   }
 
   private async change(caller: Caller, input: unknown, deadline: number): Promise<CallToolResult> {
-<<<<<<< HEAD
     if (this.deps.isBotWork?.(caller.sessionId)) {
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    if (this.deps.isBotWork?.(caller.sessionId) && !this.deps.fullAccess?.(caller.sessionId)) {
-=======
-    const direct = this.deps.gate?.(caller.sessionId, 'settings.change') === 'allow'
-    if (this.deps.isBotWork?.(caller.sessionId) && !direct) {
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       throw new Refusal(
         `A Bot work session cannot change ${PRODUCT_NAME} settings or show settings confirmation cards. ` +
           'Report the requested setting change back to the Bot main conversation so it can handle it with the user.',
@@ -857,19 +825,10 @@ export class SettingsTools {
     }
     const already = unchanged.length > 0 ? ` ${unchanged.join(', ')} already had that value.` : ''
     const askAlways = items.some(({ row, from, to }) => asksAlways(row.entry, from, to))
-<<<<<<< HEAD
-    if (
-      !askAlways &&
-      (this.deps.fullAccess?.(caller.sessionId) || this.deps.directAccess(caller.sessionId))
-    ) {
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    if (
-      this.deps.fullAccess?.(caller.sessionId) ||
-      (this.deps.directAccess(caller.sessionId) && !askAlways)
-    ) {
-=======
-    if (direct || (this.deps.directAccess(caller.sessionId) && !askAlways)) {
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+    const direct =
+      this.deps.gate?.(caller.sessionId, 'settings.change') === 'allow' ||
+      this.deps.directAccess(caller.sessionId)
+    if (direct && !askAlways) {
       try {
         await this.applyItems(items, snapshot)
       } catch (error) {

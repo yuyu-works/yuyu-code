@@ -1,23 +1,5 @@
-<<<<<<< HEAD
 // Routine tools for the host this session runs on. Deletion also removes run sessions,
 // so it always needs confirmation, even when other changes apply directly.
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-// The Routine tools of Kettu's MCP service: an agent lists the Routines of the host its session
-// runs on, and creates, changes, deletes or runs one for the user. Listing never asks; the other
-// four always wait for the user's answer in a card, in Full access too, since a Routine later runs
-// on its own while nobody watches and spends the user's plan. They keep the rules of the Routines
-// page: any installed and enabled agent, a schedule that runs, and its defaults where none is
-// named.
-=======
-// The Routine tools of Kettu's MCP service: an agent lists the Routines of the host its session
-// runs on, and creates, changes, deletes or runs one for the user. Listing never asks. In Full
-// access and Auto the other four apply directly and leave a line in the thread. Below Auto,
-// creating, changing and running apply directly in interactive sessions, while deleting, and
-// everything in other sessions, waits for the user's answer in a card, since a Routine later runs
-// on its own while nobody watches and spends the user's plan. They keep the rules of the Routines
-// page: any installed and enabled agent, a schedule that runs, and its defaults where none is
-// named.
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type { GateAction, GateDecision } from '../permission-gates'
@@ -241,19 +223,10 @@ const ROUTINE_ARG: Record<string, object> = {
 }
 
 const WAITS =
-<<<<<<< HEAD
   'Deleting a Routine always requires confirmation, even in Full access. Only a top-level ' +
   'session the user started or a direct chat with their Bot can create, change or run a ' +
   'Routine without a card, in Full access or when direct changes are allowed. ' +
   'If a card appears, declining or leaving it unanswered for 10 minutes cancels the request. ' +
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  'It waits for the user to answer a card in this session, in every mode, Full access too, and ' +
-  'nothing happens until they approve; declined or unanswered for 10 minutes, nothing happens. ' +
-=======
-  'In Full access and Auto it is done at once and the thread keeps a line of it. Otherwise it ' +
-  'may wait for the user to answer a card in this session, and nothing happens until they ' +
-  'approve; declined or unanswered for 10 minutes, nothing happens. ' +
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   'This call returns within a minute: if it says the user has not answered yet, call it again ' +
   'with the same arguments, which shows no second card and returns what became of this one.'
 
@@ -422,19 +395,11 @@ export interface RoutineToolsDeps {
    * (interactive / owner-direct session when Strict permissions is off). Never applies to delete.
    */
   directApply?(sessionId: string): boolean
-<<<<<<< HEAD
-  /** Whether Full access lets this caller create, update or run a Routine directly. */
-  fullAccess?(sessionId: string): boolean
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  /** True when `sessionId` is in Full access mode (applies create, update, delete, and run directly). */
-  fullAccess?(sessionId: string): boolean
-=======
   /**
-   * Kettu's shared gate for the session (`gateFor`): `allow` applies create, update, delete and
-   * run directly; `default` keeps `directApply`.
+   * Kettu's shared gate for the session (`gateFor`): `allow` applies create, update and run
+   * directly; `default` keeps `directApply`. Deleting asks whatever it says.
    */
   gate?(sessionId: string, action: GateAction): GateDecision
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   /** Records an inline receipt entry for a Routine action applied directly without a card. */
   recordApplied?(sessionId: string, ask: RoutineAsk, outcome: RoutineChangeOutcome): string | null
   now?(): number
@@ -749,18 +714,8 @@ export class RoutineTools {
       if ('result' in plan) return plan.result
       const gate = this.deps.gate?.(caller.sessionId, 'routine.change') ?? 'default'
       if (
-<<<<<<< HEAD
         plan.ask.action !== 'delete' &&
-        (this.deps.fullAccess?.(caller.sessionId) || this.deps.directApply?.(caller.sessionId))
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-        this.deps.fullAccess?.(caller.sessionId) ||
-        (plan.ask.action !== 'delete' && this.deps.directApply?.(caller.sessionId))
-=======
-        gate === 'allow' ||
-        (gate === 'default' &&
-          plan.ask.action !== 'delete' &&
-          this.deps.directApply?.(caller.sessionId))
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+        (gate === 'allow' || (gate === 'default' && this.deps.directApply?.(caller.sessionId)))
       ) {
         return await this.applyDirectly(caller.sessionId, plan)
       }

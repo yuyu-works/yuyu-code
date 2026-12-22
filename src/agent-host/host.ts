@@ -2737,7 +2737,7 @@ export class AgentHost {
           self: { pids: [computer.selfPid, process.pid], ids: computer.selfIds },
           settings: () => this.settings.computerUse,
           allowAppsDirectly: (sessionId) =>
-            this.sessions.surfaceAccessOf(sessionId).fullAccess ||
+            this.sessions.isSessionFullAccess(sessionId) ||
             this.sessions.relaxedSurfaceAccess(sessionId),
           turnRefusal: (sessionId) => this.sessions.computerRefusal(sessionId),
           sessionTitle: (sessionId) => this.sessions.title(sessionId) ?? 'Untitled',
@@ -10136,7 +10136,7 @@ export class AgentHost {
       this.browserAskAnsweredPending.delete(page)
     }
     const strictOrigins =
-      !isExternalStarter(page) && this.sessions.surfaceAccessOf(page).fullAccess
+      !isExternalStarter(page) && this.sessions.isSessionFullAccess(page)
         ? false
         : this.settings.strictPermissions === true ||
           isExternalStarter(page) ||

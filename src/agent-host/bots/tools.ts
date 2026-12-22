@@ -1,16 +1,7 @@
 // Bot MCP tool group for Kettu's MCP service:
 // 1. list_bots, get_bot, read_bot_work, handoff_to_bot, and request_bot_target_access, which shows
 //    a card for a grant the Bot lacks. Dispatching goes through the unified session tools.
-<<<<<<< HEAD
 // 2. Bot management tools. Deletion and creation from child or derived sessions always ask.
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-// 2. Controlled self-management tools: create_bot, update_bot, delete_bot always show a mandatory
-//    bot_change confirmation card in every permission mode (including Full access), at most 1 at a time.
-=======
-// 2. Controlled self-management tools: create_bot, update_bot, delete_bot. In Full access and Auto
-//    they apply directly and leave a receipt line; below Auto they show a bot_change confirmation
-//    card (except the direct applies the deps allow), at most 1 at a time.
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 
 import { PERSONAL_AGENT_V1_DISABLED_MESSAGE } from '@shared/remote/protocol'
 import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
@@ -147,7 +138,7 @@ export const BOT_AUTO_ALLOW_TOOLS = BOT_TOOL_NAMES.filter(
   (name) => !(BOT_GUARDED_TOOLS as readonly string[]).includes(name),
 )
 
-/** Tools backed by Kettu's own confirmation cards (passed directly in Full access and Auto). */
+/** Tools backed by Kettu's own confirmation cards (passed directly in Full access). */
 export const BOT_ASKING_TOOLS = [
   REQUEST_BOT_TARGET_ACCESS,
   REGISTER_PROJECT,
@@ -285,26 +276,11 @@ export function isBotToolAllowedForRole(
 }
 
 const WAITS =
-<<<<<<< HEAD
   'Deleting a Bot always requires confirmation, even in Full access. Only the user’s own ' +
   'top-level sessions and direct Bot chats can apply other changes without a card. Nothing changes ' +
   'while a card is pending. The change takes effect only when the user ' +
   'confirms. A decline or a 10-minute timeout cancels the change. If the call returns while ' +
   'the card is pending, repeat it with the same arguments to wait for the same card.'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  'This action ALWAYS waits for the user to approve an interactive confirmation card in this ' +
-  'session, even in Full access mode; nothing changes until they click confirm (declined or ' +
-  'unanswered for 10 minutes cancels it). Propose at most one Bot change at a time. If this ' +
-  'call returns saying the user has not answered yet, call it again with the same arguments to ' +
-  'wait for the same card.'
-=======
-  'In Full access and Auto this applies at once and the thread keeps a receipt line. Otherwise ' +
-  'it may wait for the user to approve an interactive confirmation card in this session; ' +
-  'nothing changes until they click confirm (declined or unanswered for 10 minutes cancels ' +
-  'it). Propose at most one Bot change at a time. If this ' +
-  'call returns saying the user has not answered yet, call it again with the same arguments to ' +
-  'wait for the same card.'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 
 const GRANT_SCHEMA = {
   type: 'object',
@@ -516,15 +492,7 @@ export const BOT_TOOLS: Tool[] = [
     description:
       'Proposes adding an existing unregistered local folder (such as a newly cloned or created ' +
       'repository) to Kettu sidebar projects and granting this Bot project-level access (or ' +
-<<<<<<< HEAD
       'inheriting its existing computer-level grant). Bot work sessions need confirmation. Rejects ' +
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      'inheriting its existing computer-level grant). ALWAYS waits for an explicit interactive ' +
-      'confirmation card from the user even in Full access mode — never auto-registers. Rejects ' +
-=======
-      'inheriting its existing computer-level grant). Applies at once in Full access and Auto; ' +
-      'otherwise waits for an interactive confirmation card from the user. Rejects ' +
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       'system roots, home/secret directories, Kettu internal directories, and path traversal.',
     inputSchema: {
       type: 'object',
@@ -564,18 +532,8 @@ export const BOT_TOOLS: Tool[] = [
     description:
       'Proposes removing one or more currently registered local projects from Kettu sidebar ' +
       'projects (and optionally removing matching standalone local project grants on this Bot). ' +
-<<<<<<< HEAD
       'Only Full access in a direct Bot chat or the user’s own top-level session skips confirmation. ' +
       'This action keeps local files and session history. Pass either `path` (single project) ' +
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      'ALWAYS waits for an explicit interactive confirmation card from the user even in Full ' +
-      'access mode or when Strict permissions is off — never auto-removes, and NEVER deletes ' +
-      'local disk directories or existing session history. Pass either `path` (single project) ' +
-=======
-      'Applies at once in Full access and Auto, leaving a line in the thread; otherwise waits ' +
-      'for an interactive confirmation card from the user. It NEVER deletes ' +
-      'local disk directories or existing session history. Pass either `path` (single project) ' +
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       'or `paths` (batch list; the user can check or uncheck individual projects in the card).',
     inputSchema: {
       type: 'object',
@@ -943,24 +901,8 @@ export const BOT_TOOLS: Tool[] = [
     description:
       "Updates or proposes updating an existing Bot's configuration or ROLE.md when the user asks. " +
       'grants replaces the whole list; limits are flat top-level arguments: maxConcurrent, ' +
-<<<<<<< HEAD
-      'maxDaily and timeLimitMinutes (not nested objects). Unknown keys, invalid field types, and ' +
+      'maxDaily, timeLimitMinutes and inactivityLimitMinutes (not nested objects). Unknown keys, invalid field types, and ' +
       'no-op updates with no effective changes are refused. ' +
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      'maxDaily, timeLimitMinutes and inactivityLimitMinutes (not nested objects). Unknown keys, invalid field types, and ' +
-      'no-op updates with no effective changes are refused. In an owner-direct Bot main chat in ' +
-      'Full access mode, non-privilege self-updates (name, handle, description, avatar, roleMarkdown, ' +
-      'model, effort, tightening limits, or showWorkInProjects) apply immediately with an inline ' +
-      'receipt; changing grants, loosening limits, changing agent, updating another Bot, or calling ' +
-      `outside owner-direct Full access always waits for a confirmation card. ${WAITS}`,
-=======
-      'maxDaily, timeLimitMinutes and inactivityLimitMinutes (not nested objects). Unknown keys, invalid field types, and ' +
-      'no-op updates with no effective changes are refused. In Full access and Auto every update ' +
-      'applies immediately with an inline receipt. Below Auto, interactive sessions apply it ' +
-      'directly too; elsewhere an owner-direct Bot main chat applies non-privilege self-updates ' +
-      '(name, handle, description, avatar, roleMarkdown, model, effort, tightening limits, or ' +
-      'showWorkInProjects) directly, and anything else waits for a confirmation card. ' +
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       `${WAITS}`,
     inputSchema: {
       type: 'object',
@@ -1284,19 +1226,12 @@ export interface BotToolsDeps {
     waitMs: number,
   ): { entryId: string; answer: Promise<BotAnswer> } | null
   settle(sessionId: string, entryId: string, outcome: BotChangeOutcome): void
-<<<<<<< HEAD
-  /** True when `sessionId` is in Full access mode. */
-  fullAccess?(sessionId: string): boolean
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  /** True when `sessionId` is in Full access mode (bypasses all Bot confirmation cards). */
-  fullAccess?(sessionId: string): boolean
-=======
   /**
-   * Kettu's shared gate for the session (`gateFor`): `allow` bypasses every Bot confirmation card
-   * (Full access and Auto); `default` keeps the rules of the other deps.
+   * Kettu's shared gate for the session (`gateFor`): `allow` applies Bot changes and project
+   * registration directly; `default` keeps the rules of the other deps. Deleting a Bot, and
+   * creating one from a child or derived session, ask whatever it says.
    */
   gate?(sessionId: string, action: GateAction): GateDecision
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   /**
    * True when `sessionId` may create or update any Bot directly without a blocking confirmation
    * card (interactive user session or owner-direct `bot_main` when Strict permissions is off).
@@ -2451,19 +2386,7 @@ export class BotTools {
     })
   }
 
-<<<<<<< HEAD
   /** Proposes registering a local folder as a sidebar project. */
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  /**
-   * Proposes registering an existing local folder as a sidebar project via a mandatory user
-   * confirmation card. Never auto-approves or silently registers projects even in Full access mode.
-   */
-=======
-  /**
-   * Proposes registering an existing local folder as a sidebar project: applied directly in Full
-   * access and Auto (or an owner-direct Bot main chat), otherwise through a confirmation card.
-   */
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   private async registerProject(
     caller: Caller,
     o: Record<string, unknown>,
@@ -2593,21 +2516,7 @@ export class BotTools {
     })
   }
 
-<<<<<<< HEAD
   /** Removes sidebar projects while keeping local files and existing session history. */
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  /**
-   * Proposes removing one or more registered local sidebar projects via a mandatory user
-   * confirmation card. Never auto-approves even when Strict permissions is off or in Full access,
-   * and never deletes local disk files or existing session history.
-   */
-=======
-  /**
-   * Proposes removing one or more registered local sidebar projects: applied directly in Full
-   * access and Auto with a line in the thread, otherwise through a confirmation card. Never
-   * deletes local disk files or existing session history.
-   */
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   private async unregisterProject(
     caller: Caller,
     o: Record<string, unknown>,
@@ -3457,8 +3366,9 @@ export class BotTools {
     }
     const mustConfirmCreate = this.deps.mustConfirmCreateBot?.(caller.sessionId) === true
     if (
-      this.passes(caller.sessionId, 'bot.change') ||
-      (!mustConfirmCreate && this.deps.canAutoApplyBotChange?.(caller.sessionId))
+      !mustConfirmCreate &&
+      (this.passes(caller.sessionId, 'bot.change') ||
+        this.deps.canAutoApplyBotChange?.(caller.sessionId))
     ) {
       const created = await this.deps.create(draft)
       this.deps.recordApplied?.(caller.sessionId, ask, {
@@ -3669,36 +3579,6 @@ export class BotTools {
       sessions,
       ...(proposer ? { proposer } : {}),
     }
-<<<<<<< HEAD
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    if (this.deps.fullAccess?.(caller.sessionId)) {
-      await this.deps.delete(existing.id)
-      this.deps.recordApplied?.(caller.sessionId, ask, {
-        kind: 'done',
-        botId: existing.id,
-        botName: existing.name,
-      })
-      return okResult(
-        `Deleted Bot "${existing.name}" (@${existing.handle}) directly with its chats, memory, ` +
-          'space and entries. The work sessions it opened in projects stay as ordinary sessions.',
-        { botId: existing.id, appliedDirectly: true },
-      )
-    }
-=======
-    if (this.passes(caller.sessionId, 'bot.change')) {
-      await this.deps.delete(existing.id)
-      this.deps.recordApplied?.(caller.sessionId, ask, {
-        kind: 'done',
-        botId: existing.id,
-        botName: existing.name,
-      })
-      return okResult(
-        `Deleted Bot "${existing.name}" (@${existing.handle}) directly with its chats, memory, ` +
-          'space and entries. The work sessions it opened in projects stay as ordinary sessions.',
-        { botId: existing.id, appliedDirectly: true },
-      )
-    }
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     return this.runCard(caller, `delete:${existing.id}`, {
       ask,
       apply: async () => {

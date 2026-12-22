@@ -692,8 +692,7 @@ import { holdsNothing, mayBeEmpty } from './empty-sessions'
 import type { McpTransports } from './marketplace/servers'
 import type { SessionSkill } from './marketplace/skill-tools'
 import { questionsResult } from './question-answers'
-<<<<<<< HEAD
-import { HostError, invalidParams, isHostError, notFound } from './errors'
+import { HostError, invalidParams, isHostError, notFound, SESSION_CLOSING } from './errors'
 import {
   currentLocale,
   listOf,
@@ -704,13 +703,6 @@ import {
   type HostMessage,
   type HostKey,
 } from './i18n'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { HostError, invalidParams, isHostError, notFound } from './errors'
-import { listOf, t, type HostKey } from './i18n'
-=======
-import { HostError, invalidParams, isHostError, notFound, SESSION_CLOSING } from './errors'
-import { listOf, t, type HostKey } from './i18n'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import type { CommandNeeds } from './commands/format'
 import type { CommandExpansion } from './commands/service'
 import { guideBlock } from './guide/guide'
@@ -822,13 +814,9 @@ import {
   FULL_ACCESS_RANK,
   inheritedMode,
   isRanked,
-<<<<<<< HEAD
   hasWordedModes,
   localizeModeChoices,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
   isUnrankedFullAccessMode,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   modeLabel,
   modeRank,
   modeWords,
@@ -1306,16 +1294,9 @@ export interface SessionEvents {
     body: string,
     request?: AttentionRequest,
     facts?: RequestFacts,
-<<<<<<< HEAD
     meta?: NotificationTemplates & {
       changedFiles?: number
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    meta?: { changedFiles?: number; soundScenario?: NotificationSoundScenario },
-=======
-    meta?: {
-      changedFiles?: number
       backgroundTasks?: number
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       soundScenario?: NotificationSoundScenario
     },
   ): void
@@ -2732,30 +2713,12 @@ function interruptedWorkPrompt(interrupted: SessionInterrupted): string {
       ? 'background work or its next scheduled run'
       : 'background tasks or subagents'
     if (interrupted.reason === 'update') {
-<<<<<<< HEAD
-      return `${PRODUCT_NAME} restarted to install an update while this session was waiting on background tasks or subagents. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.`
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      return 'Kettu restarted to install an update while this session was waiting on background tasks or subagents. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.'
-=======
-      return `Kettu restarted to install an update while this session was waiting on ${waitedOn}. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.`
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+      return `${PRODUCT_NAME} restarted to install an update while this session was waiting on ${waitedOn}. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.`
     }
     if (interrupted.reason === 'crash') {
-<<<<<<< HEAD
-      return `${PRODUCT_NAME} exited unexpectedly while this session was waiting on background tasks or subagents. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.`
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      return 'Kettu exited unexpectedly while this session was waiting on background tasks or subagents. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.'
-=======
-      return `Kettu exited unexpectedly while this session was waiting on ${waitedOn}. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.`
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+      return `${PRODUCT_NAME} exited unexpectedly while this session was waiting on ${waitedOn}. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.`
     }
-<<<<<<< HEAD
-    return `${PRODUCT_NAME} restarted while this session was waiting on background tasks or subagents. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.`
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    return 'Kettu restarted while this session was waiting on background tasks or subagents. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.'
-=======
-    return `Kettu restarted while this session was waiting on ${waitedOn}. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.`
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+    return `${PRODUCT_NAME} restarted while this session was waiting on ${waitedOn}. Check the current workspace and background work state, avoid repeating any already-completed side effects, and restart or continue any unfinished work.`
   }
   if (interrupted.reason === 'update') {
     return `${PRODUCT_NAME} restarted to install an update while you were working. Review the current workspace state to avoid repeating any already-completed side effects, then continue the task from where you left off.`
@@ -3106,53 +3069,6 @@ function sanitizedTitle(title: string | null): string | null {
   return cleaned === '' ? null : cleaned
 }
 
-<<<<<<< HEAD
-/**
- * Resolves a session's stored or live title while protecting workflow step sessions from ever
- * exposing raw internal system prompt text or an empty title when a task/step fallback exists.
- */
-function effectiveRecordTitle(
-  record: Pick<SessionRecord, 'origin' | 'task' | 'title' | 'bot'>,
-  rawTitle: string | null = record.title,
-): string | null {
-  if (record.origin === 'routine' && rawTitle?.startsWith(ROUTINE_PREFIX)) {
-    return botRoutineTitle(rawTitle) ?? record.bot?.botName ?? null
-  }
-  const cleaned = sanitizedTitle(rawTitle)
-  if (
-    record.origin === 'task' &&
-    record.task &&
-    !record.task.titleLocked &&
-    (cleaned === null || isWorkflowStepSystemPromptTitle(cleaned))
-  ) {
-    return record.task.generatedTitle?.trim() || workflowStepFallbackTitle(record.task)
-  }
-  return cleaned
-}
-
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-/**
- * Resolves a session's stored or live title while protecting workflow step sessions from ever
- * exposing raw internal system prompt text or an empty title when a task/step fallback exists.
- */
-function effectiveRecordTitle(
-  record: Pick<SessionRecord, 'origin' | 'task' | 'title'>,
-  rawTitle: string | null = record.title,
-): string | null {
-  const cleaned = sanitizedTitle(rawTitle)
-  if (
-    record.origin === 'task' &&
-    record.task &&
-    !record.task.titleLocked &&
-    (cleaned === null || isWorkflowStepSystemPromptTitle(cleaned))
-  ) {
-    return record.task.generatedTitle?.trim() || workflowStepFallbackTitle(record.task)
-  }
-  return cleaned
-}
-
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 /** Whether `title` is Codex's internal `/root` multi-agent node name and must never title a session. */
 function isIgnoredCodexTitle(agentId: AgentId, title: string | null | undefined): boolean {
   return harnessOf(agentId) === 'codex' && typeof title === 'string' && isReservedCodexTitle(title)
@@ -4616,12 +4532,16 @@ export class SessionManager {
    * name; a title the user gave is `customTitle` and never comes here.
    */
   private effectiveRecordTitle(
-    record: Pick<SessionRecord, 'origin' | 'task' | 'title' | 'routine'>,
+    record: Pick<SessionRecord, 'origin' | 'task' | 'title' | 'routine' | 'bot'>,
     rawTitle: string | null = record.title,
   ): string | null {
     if (record.origin === 'routine' && record.routine && isBotRoutineTitle(rawTitle)) {
       const name = this.deps.routine?.current?.routineName?.(record.routine.routineId)?.trim()
       if (name) return name
+    }
+    // The Routine is gone: the title still names it, or else its Bot does.
+    if (record.origin === 'routine' && rawTitle?.startsWith(ROUTINE_PREFIX)) {
+      return botRoutineTitle(rawTitle) ?? record.bot?.botName ?? null
     }
     const cleaned = sanitizedTitle(rawTitle)
     if (
@@ -15142,20 +15062,10 @@ export class SessionManager {
       const fallback = this.diskFullFallbackRecord(sessionId)
       if (fallback) {
         this.diskFullAttentionAt = now
-<<<<<<< HEAD
-        const label =
-          fallback.customTitle ?? fallback.title ?? this.deps.agents.name(fallback.agentId)
+        const label = this.title(fallback.id) ?? this.deps.agents.name(fallback.agentId)
         this.deps.events.attention(fallback.id, 'error', label, title, undefined, undefined, {
           bodyTemplate: template('notice.diskFull.title'),
         })
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-        const label =
-          fallback.customTitle ?? fallback.title ?? this.deps.agents.name(fallback.agentId)
-        this.deps.events.attention(fallback.id, 'error', label, title)
-=======
-        const label = this.title(fallback.id) ?? this.deps.agents.name(fallback.agentId)
-        this.deps.events.attention(fallback.id, 'error', label, title)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       }
     }
   }
@@ -21882,21 +21792,6 @@ export class SessionManager {
       (queue.length === 0 || queuePaused)
     ) {
       if (due && !due()) return 'dropped'
-<<<<<<< HEAD
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      await this.tryPreSendAutoSwitch(live)
-      if (!this.isLiveCurrent(sessionId, live) || live.closing || live.removing) {
-        throw busyError(live.thread.session.status)
-      }
-      if (due && !due()) return 'dropped'
-=======
-      await this.tryPreSendAutoSwitch(live)
-      this.refuseIfClosing(sessionId)
-      if (!this.isLiveCurrent(sessionId, live) || live.closing || live.removing) {
-        throw busyError(live.thread.session.status)
-      }
-      if (due && !due()) return 'dropped'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       const nextStatus = live.thread.session.status
       if (canSend(nextStatus) && !this.hasActiveTransition(live) && !this.waitsForWorktree(live)) {
         this.deps.agents.assertEnabled(live.record.agentId)
@@ -21986,7 +21881,6 @@ export class SessionManager {
       params.provider,
       params.options,
     )
-    const title = params.bot ? botRoutineTitle(params.prompt) : null
     const record: SessionRecord = {
       id: randomUUID(),
       agentId: params.agentId,
@@ -21994,15 +21888,8 @@ export class SessionManager {
       projectPath,
       ...(projectOwner ? { projectOwner } : {}),
       ...(worktree ? { worktree } : {}),
-<<<<<<< HEAD
-      title,
-      ...(title ? { titleSource: 'given' as const } : {}),
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      title: null,
-=======
       title: givenTitle,
       ...(givenTitle === null ? {} : { titleSource: 'written' as const }),
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       createdAt: now,
       updatedAt: now,
       lastViewedAt: now,
@@ -34404,40 +34291,6 @@ export class SessionManager {
       if (revived.applyingPendingSwitch) {
         await revived.applyingPendingSwitch.catch(() => {})
       }
-<<<<<<< HEAD
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      const isAutoReportPre = kettu === true && from?.ended !== undefined
-      const preState = revived.thread.session
-      if (
-        (canSend(preState.status) ||
-          preState.status === 'auth_required' ||
-          preState.status === 'failed') &&
-        !this.hasActiveTransition(revived) &&
-        !this.isTeardownPending(sessionId) &&
-        !this.waitsForWorktree(revived) &&
-        (isAutoReportPre
-          ? revived.pendingInterSession.length === 0 && !this.hasRunnableUserQueue(revived)
-          : preState.queue.length === 0 || preState.queuePaused)
-      ) {
-        await this.tryPreSendAutoSwitch(revived)
-      }
-=======
-      const isAutoReportPre = kettu === true && from?.ended !== undefined
-      const preState = revived.thread.session
-      if (
-        (canSend(preState.status) ||
-          preState.status === 'auth_required' ||
-          preState.status === 'failed') &&
-        !this.hasActiveTransition(revived) &&
-        this.teardownOver(sessionId) === null &&
-        !this.waitsForWorktree(revived) &&
-        (isAutoReportPre
-          ? revived.pendingInterSession.length === 0 && !this.hasRunnableUserQueue(revived)
-          : preState.queue.length === 0 || preState.queuePaused)
-      ) {
-        await this.tryPreSendAutoSwitch(revived)
-      }
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       if (!this.isLiveCurrent(sessionId, revived)) {
         throw busyError(revived.thread.session.status)
       }
@@ -36867,13 +36720,9 @@ export class SessionManager {
         delete record.botDelivery
         delete record.startedBy
         delete record.remoteStartedBy
-<<<<<<< HEAD
         delete record.ownerDelegatedFullAccess
         delete record.ownerDelegatedTraeEdits
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
         delete record.turnOrigin
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         delete record.queue
         delete record.rewound
         delete record.noForkRewind
@@ -37028,22 +36877,14 @@ export class SessionManager {
     delete forkRecord.botDelivery
     delete forkRecord.startedBy
     delete forkRecord.remoteStartedBy
-<<<<<<< HEAD
     delete forkRecord.formerParentId
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
     delete forkRecord.turnOrigin
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     delete forkRecord.routine
     delete forkRecord.task
     delete forkRecord.stepAllowedPaths
-<<<<<<< HEAD
     delete forkRecord.ownerDelegatedFullAccess
     delete forkRecord.ownerDelegatedTraeEdits
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
     delete forkRecord.stepPathBase
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     // Drop inherited frozen prompt prefix when moving to a new worktree or leaving a non-user/Bot
     // origin so workspace blocks and guides rebuild for the forked session.
     if (own || baseRecord.origin !== 'user' || baseRecord.bot !== undefined) {
@@ -40394,13 +40235,7 @@ export class SessionManager {
     // When `stop_session` cancelled this turn, preserve an explicit cancelled terminal state even
     // if the agent's prompt response raced and resolved with `end_turn`.
     if (turn.suppressReport) stopReason = 'cancelled'
-<<<<<<< HEAD
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    if (stopReason !== 'cancelled') this.limitRelayChain.delete(live.id)
-=======
     else if (turn.endedFromWait && stopReason === 'cancelled') stopReason = 'end_turn'
-    if (stopReason !== 'cancelled') this.limitRelayChain.delete(live.id)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     // The prompt Send now chose goes next, whether the stop landed or the turn finished first.
     const chosen =
       live.sendNext !== null && (stopReason === 'cancelled' || stopReason === 'end_turn')
@@ -45657,17 +45492,9 @@ export class SessionManager {
       (live.record.origin === 'task' ||
         ((live.record.startedBy !== undefined || live.record.remoteStartedBy !== undefined) &&
           !isRanked(harnessOf(live.record.agentId)) &&
-<<<<<<< HEAD
-          policyForGate?.level != null))
-    if (hasPolicyGate && !requireApproval && !workDecision?.requiresUser) {
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-          policyForGate?.level != null))
-    if (hasPolicyGate) {
-=======
           policyForGate?.level != null &&
           !this.policyReplacedByMode(live.id)))
-    if (hasPolicyGate) {
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+    if (hasPolicyGate && !requireApproval && !workDecision?.requiresUser) {
       const optionId = this.stepAnswer(live, request)
       if (optionId !== null) {
         this.emit(live, [
@@ -48742,7 +48569,6 @@ export class SessionManager {
     )
   }
 
-<<<<<<< HEAD
   private isOwnerAcpStart(params: Parameters<SessionManager['create']>[0]): boolean {
     const { from, startedBy, remoteStartedBy } = params
     const harness = harnessOf(params.agentId)
@@ -48776,7 +48602,7 @@ export class SessionManager {
     if (
       !live ||
       live.record.origin !== 'user' ||
-      live.channelTurn ||
+      this.isChannelTurn(sessionId) ||
       live.botTurn ||
       live.turn?.interSession ||
       live.turn?.ended
@@ -48796,36 +48622,8 @@ export class SessionManager {
   private isOwnerDirectSession(sessionId: string): boolean {
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.records.get(sessionId)
-    if (!record || live?.channelTurn || live?.turn?.interSession) return false
+    if (!record || this.isChannelTurn(sessionId) || live?.turn?.interSession) return false
     return (
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  /**
-   * Whether the session's agent may apply non-sensitive Kettu configuration directly (leaving an
-   * inline Undo record instead of a confirmation card): a top-level user session or an
-   * owner-direct `bot_main` chat whose current mode is not read-only or plan, and not running an
-   * external channel or inter-session turn. Derived sessions, `bot_work`, external channels,
-   * workflow steps, routines, and read-only/plan sessions always ask in a card.
-   */
-  directConfigAccess(sessionId: string): boolean {
-    if (this.deps.settings().strictPermissions === true) return false
-    const live = this.live.get(sessionId)
-    const record = live?.record ?? this.records.get(sessionId)
-    if (!record) return false
-    const allowed =
-=======
-  /**
-   * Whether the session's agent may apply non-sensitive Kettu configuration directly (leaving an
-   * inline Undo record instead of a confirmation card): a top-level user session or an
-   * owner-direct `bot_main` chat whose current mode is not read-only or plan, and not running an
-   * external channel or inter-session turn. Derived sessions, `bot_work`, external channels,
-   * workflow steps, routines, and read-only/plan sessions always ask in a card.
-   */
-  directConfigAccess(sessionId: string): boolean {
-    if (this.deps.settings().strictPermissions === true) return false
-    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
-    if (!record) return false
-    const allowed =
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       (record.origin === 'user' &&
         !record.ownerDelegatedFullAccess &&
         !record.ownerDelegatedTraeEdits &&
@@ -48833,26 +48631,20 @@ export class SessionManager {
         !record.startedBy &&
         !record.remoteStartedBy) ||
       this.isOwnerDirectBotMain(sessionId)
-<<<<<<< HEAD
     )
   }
 
-  /** Whether relaxed permissions allow direct non-sensitive changes with inline Undo. */
+  /**
+   * Whether relaxed permissions allow direct non-sensitive changes with inline Undo: only while
+   * the owner's own message set off the session's last turn.
+   */
   directConfigAccess(sessionId: string): boolean {
     return (
       this.deps.settings().strictPermissions !== true &&
       this.isOwnerDirectSession(sessionId) &&
+      this.turnOrigin(sessionId) === 'owner' &&
       !this.isReadOnlyOrPlanMode(sessionId)
     )
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    if (!allowed) return false
-    if (live?.channelTurn || live?.turn?.interSession) return false
-    return !this.isReadOnlyOrPlanMode(sessionId)
-=======
-    if (!allowed) return false
-    if (this.turnOrigin(sessionId) !== 'owner') return false
-    return !this.isReadOnlyOrPlanMode(sessionId)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   }
 
   /**
@@ -48879,25 +48671,9 @@ export class SessionManager {
     return isExternalBotSource(record.bot?.sourceKind) || this.isChannelTurn(sessionId)
   }
 
-<<<<<<< HEAD
-  /** Maps a session's active harness permission mode and origin for Managed SSH policy checks. */
-  sshSessionMode(sessionId: string): {
-    mode: SshSessionMode
-    unattended: boolean
-    agentName: string
-  } {
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  /** Maps a session's active harness permission mode and origin for Managed SSH policy checks. */
-  sshSessionMode(sessionId: string): {
-    mode: SshSessionMode
-    unattended: boolean
-    agentName: string
-  } {
-    const record = this.records.get(sessionId) ?? this.live.get(sessionId)?.record
-    if (!record) return { mode: 'unknown', unattended: true, agentName: 'Agent' }
-=======
   /** Whether the session's turn came through a channel, a webhook or work either handed on. */
   private isChannelTurn(sessionId: string): boolean {
+    if (this.live.get(sessionId)?.channelTurn) return true
     const origin = this.turnOrigin(sessionId)
     return origin === 'owner_channel' || origin === 'outside'
   }
@@ -48939,22 +48715,7 @@ export class SessionManager {
    */
   private modeRankOf(sessionId: string): { rank: ModeRank | null; planning: boolean } {
     const record = this.recordOf(sessionId)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     const live = this.live.get(sessionId)
-<<<<<<< HEAD
-    const record = live?.record ?? this.records.get(sessionId)
-    if (!record) return { mode: 'unknown', unattended: true, agentName: 'Agent' }
-    const agentName = this.deps.agents.name(record.agentId)
-    const unattended =
-      record.origin === 'routine' ||
-      record.origin === 'bot_work' ||
-      live?.channelTurn === true ||
-      isExternalBotSource(record.bot?.sourceKind)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    const agentName = this.deps.agents.name(record.agentId)
-    const unattended = record.origin === 'routine'
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     const harness = harnessOf(record.agentId)
     const config = live?.thread.session.config ?? []
     const effective = effectiveModeOf(record.agentId, config)
@@ -49001,31 +48762,17 @@ export class SessionManager {
   }
 
   /**
-   * The tier Kettu's own confirmation cards follow for `sessionId` (see `gateFor`): `full` for
-   * Full access; `auto` for a ranked harness's rank 3 mode (Claude Code auto, Codex agent,
-   * Antigravity/Pi/omp/Grok auto) while Strict permissions is off and no channel or external Bot
-   * work drives the turn; `ask` for everything else, unknown ids and plan mode included.
-   * Unranked harnesses only tell Full access from the rest. In Full access a turn that someone
-   * else's text set off gets no more than `auto`, or `ask` with Strict permissions on.
+   * The tier Kettu's own confirmation cards follow for `sessionId` (see `gateFor`): `full` only
+   * while the owner's own turn runs in Full access. Every other mode, and Bot work, Routines,
+   * channel messages and sessions another one started, are `ask`: each gate keeps its own rule.
    */
   accessTier(sessionId: string): AccessTier {
-    if (!this.live.has(sessionId) && !this.records.has(sessionId)) return 'ask'
-    const { rank, planning } = this.modeRankOf(sessionId)
-    if (planning) return 'ask'
-    const origin = this.turnOrigin(sessionId)
-    if (rank === FULL_ACCESS_RANK && origin !== 'outside') return 'full'
-    if (this.deps.settings().strictPermissions === true) return 'ask'
-    if (rank === FULL_ACCESS_RANK) return 'auto'
-    const record = this.recordOf(sessionId)
-    if (rank !== 3 || !isRanked(harnessOf(record.agentId))) return 'ask'
-    if (origin === 'owner') return 'auto'
-    return origin === 'unattended' && !isExternalBotSource(record.bot?.sourceKind) ? 'auto' : 'ask'
+    return this.isSessionFullAccess(sessionId) ? 'full' : 'ask'
   }
 
   /** What Kettu's gate for `action` does in `sessionId`: the one shared rule, `gateFor`. */
   gate(sessionId: string, action: GateAction): GateDecision {
-    const attended = this.turnOrigin(sessionId) === 'owner'
-    return gateFor(this.accessTier(sessionId), action, attended)
+    return gateFor(this.accessTier(sessionId), action)
   }
 
   /** Whether Kettu's gate for `action` lets `sessionId` through without a card. */
@@ -49038,28 +48785,22 @@ export class SessionManager {
     mode: SshSessionMode
     tier: AccessTier
     unattended: boolean
-    outside: boolean
     agentName: string
   } {
-    const record = this.records.get(sessionId) ?? this.live.get(sessionId)?.record
-    if (!record) {
-      return {
-        mode: 'unknown',
-        tier: 'ask',
-        unattended: true,
-        outside: false,
-        agentName: 'Agent',
-      }
-    }
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    if (!record) return { mode: 'unknown', tier: 'ask', unattended: true, agentName: 'Agent' }
     const agentName = this.deps.agents.name(record.agentId)
-    const unattended = record.origin === 'routine'
-    const outside = this.turnOrigin(sessionId) === 'outside'
+    const unattended =
+      record.origin === 'routine' ||
+      record.origin === 'bot_work' ||
+      isExternalBotSource(record.bot?.sourceKind) ||
+      this.isChannelTurn(sessionId)
     const tier = this.accessTier(sessionId)
     const { rank, planning } = this.modeRankOf(sessionId)
-    if (planning) return { mode: 'plan', tier, unattended, outside, agentName }
+    if (planning) return { mode: 'plan', tier, unattended, agentName }
     const mode: SshSessionMode =
       rank === 4
-        ? this.isOwnerDirectSession(sessionId)
+        ? tier === 'full'
           ? 'full_access'
           : 'ask'
         : rank === 3 || rank === 2
@@ -49067,7 +48808,7 @@ export class SessionManager {
           : rank === 1
             ? 'ask'
             : 'unknown'
-    return { mode, tier, unattended, outside, agentName }
+    return { mode, tier, unattended, agentName }
   }
 
   /**
@@ -49081,15 +48822,11 @@ export class SessionManager {
     return { fullAccess: rank === FULL_ACCESS_RANK, planning: false }
   }
 
-<<<<<<< HEAD
-  /** Whether Full access may skip a confirmation card, independently of Strict permissions. */
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  /** Whether `sessionId` is currently running in Full access mode (never throws for unknown ids). */
-=======
-  /** Whether Full access answers Kettu's gates for the turn (never throws for unknown ids). */
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  /**
+   * Whether Full access may skip a confirmation card, independently of Strict permissions: only in
+   * the owner's own turns, and not while a change to another mode waits to take effect.
+   */
   isSessionFullAccess(sessionId: string): boolean {
-<<<<<<< HEAD
     const live = this.live.get(sessionId)
     if (
       live?.thread.session.config.some(
@@ -49103,12 +48840,6 @@ export class SessionManager {
       return false
     }
     return this.isOwnerDirectSession(sessionId) && this.surfaceAccessOf(sessionId).fullAccess
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    if (!this.live.has(sessionId) && !this.records.has(sessionId)) return false
-    return this.surfaceAccessOf(sessionId).fullAccess
-=======
-    return this.accessTier(sessionId) === 'full'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   }
 
   /** A session's options, from memory or its stored thread (falling back to `record.config`). */
@@ -52562,76 +52293,6 @@ export class SessionManager {
     isStillValid?: () => boolean,
   ): Promise<boolean> {
     if (isStillValid && !isStillValid()) return false
-<<<<<<< HEAD
-    if (!this.has(sessionId) || this.isArchived(this.recordOf(sessionId))) return false
-    const reportLimit = this.deps.settings().startedSessions.reports
-    const rawSent = this.reportsSent.get(sessionId) ?? 0
-    if (rawSent === PAUSED && reportLimit !== null) return false
-    const sent = rawSent === PAUSED ? 0 : rawSent
-    // A limit lowered below what already went pauses at the next report.
-    const paused = reportLimit !== null && sent >= reportLimit
-    const nextSent = paused ? PAUSED : sent + 1
-    this.reportsSent.set(sessionId, nextSent)
-    const live = await this.revive(sessionId)
-    if (isStillValid && !isStillValid()) {
-      if (this.reportsSent.get(sessionId) === nextSent) {
-        if (rawSent === 0) this.reportsSent.delete(sessionId)
-        else this.reportsSent.set(sessionId, rawSent)
-      }
-      return false
-    }
-    if (this.stopped || live.closing || live.removing || this.isArchived(live.record)) {
-      return false
-    }
-    if (paused) {
-      this.emit(live, [
-        {
-          op: 'entry.add',
-          entry: {
-            kind: 'notice',
-            id: this.nextId(live),
-            severity: 'info',
-            titleTemplate: template('notice.reportsPaused.title'),
-            title: t('notice.reportsPaused.title'),
-            descriptionTemplate: template('notice.reportsPaused.description', { count: sent }),
-            description: t('notice.reportsPaused.description', { count: sent }),
-            cause: 'reports_paused',
-            noticeCopy: { kind: 'reports_paused', scope: 'session', count: sent },
-            after: agentEntryBefore(live.thread),
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    if (!this.has(sessionId) || this.isArchived(this.recordOf(sessionId))) return false
-    const reportLimit = this.deps.settings().startedSessions.reports
-    const rawSent = this.reportsSent.get(sessionId) ?? 0
-    if (rawSent === PAUSED && reportLimit !== null) return false
-    const sent = rawSent === PAUSED ? 0 : rawSent
-    // A limit lowered below what already went pauses at the next report.
-    const paused = reportLimit !== null && sent >= reportLimit
-    const nextSent = paused ? PAUSED : sent + 1
-    this.reportsSent.set(sessionId, nextSent)
-    const live = await this.revive(sessionId)
-    if (isStillValid && !isStillValid()) {
-      if (this.reportsSent.get(sessionId) === nextSent) {
-        if (rawSent === 0) this.reportsSent.delete(sessionId)
-        else this.reportsSent.set(sessionId, rawSent)
-      }
-      return false
-    }
-    if (this.stopped || live.closing || live.removing || this.isArchived(live.record)) {
-      return false
-    }
-    if (paused) {
-      this.emit(live, [
-        {
-          op: 'entry.add',
-          entry: {
-            kind: 'notice',
-            id: this.nextId(live),
-            severity: 'info',
-            title: t('notice.reportsPaused.title'),
-            description: t('notice.reportsPaused.description', { count: sent }),
-            cause: 'reports_paused',
-            after: agentEntryBefore(live.thread),
-=======
     const limitOf = (): number | null => this.deps.settings().startedSessions.reports
     // The notice already told the user that reports are paused.
     const pausedBefore = (): boolean =>
@@ -52653,12 +52314,14 @@ export class SessionManager {
               kind: 'notice',
               id: this.nextId(live),
               severity: 'info',
+              titleTemplate: template('notice.reportsPaused.title'),
               title: t('notice.reportsPaused.title'),
+              descriptionTemplate: template('notice.reportsPaused.description', { count: sent }),
               description: t('notice.reportsPaused.description', { count: sent }),
               cause: 'reports_paused',
+              noticeCopy: { kind: 'reports_paused', scope: 'session', count: sent },
               after: agentEntryBefore(live.thread),
             },
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
           },
         ])
         this.touch(live.id)
@@ -52850,16 +52513,8 @@ export class SessionManager {
   private async recoverGoneWorktree(live: Live, hintText?: string): Promise<WorktreeRecord> {
     const { record } = live
     const previous = record.worktree
-<<<<<<< HEAD
-    if (!previous || isWorktreeUnreadable(previous)) {
-      throw restrictedSession('session.worktreeGone')
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    if (!previous || isWorktreeUnreadable(previous)) {
-      throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
-=======
     if (!previous || isWorktreeUnreadable(previous) || isExternalWorktreeRecord(record)) {
-      throw new HostError('restricted', t('session.worktreeGone'), { worktreeGone: true })
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+      throw restrictedSession('session.worktreeGone')
     }
     const manager = this.deps.worktrees
     if (!manager) {
@@ -55802,52 +55457,9 @@ export class SessionManager {
           ?.lastRequest(targetAgentId, execCwd, params.acpSessionId, configDir)
           .catch(() => null)
       : null
-<<<<<<< HEAD
-    await this.deps.projects.add(projectPath)
-    const listed = found ?? this.listed.get(`${params.agentId}\n${params.acpSessionId}`)
-    const record = this.importedRecord(
-      params.agentId,
-      acpSessionId,
-      projectPath,
-      listed,
-      last ?? null,
-    )
-    this.records.set(record.id, record)
-    this.indexRecordLinks(record)
-    this.saveIndex(record.id)
-    this.writeIndexNow()
-    this.touch(record.id)
-    return this.summary(record.id)
-  }
-
-  private importedRecord(
-    agentId: AgentId,
-    acpSessionId: string,
-    projectPath: string,
-    listed: Pick<ListedSession, 'title' | 'updatedAt'> | undefined,
-    last: LastRequest | null,
-    scratch = false,
-  ): SessionRecord {
-    const claude = harnessOf(agentId) === 'claude-code'
-    const projectOwner = scratch ? undefined : this.projectOwnerOf(projectPath)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    await this.deps.projects.add(projectPath)
-    const projectOwner = this.projectOwnerOf(projectPath)
-    const listed = found ?? this.listed.get(`${params.agentId}\n${params.acpSessionId}`)
-=======
     const listed = found ?? this.listed.get(`${targetAgentId}\n${params.acpSessionId}`)
     const rawTitle = listed?.title ?? candidate?.session.title ?? null
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     const importedTitle =
-<<<<<<< HEAD
-      listed?.title && !isIgnoredCodexTitle(agentId, listed.title) ? listed.title : null
-    const now = this.now()
-    const updatedAt = listed?.updatedAt ? Date.parse(listed.updatedAt) : NaN
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      listed?.title && !isIgnoredCodexTitle(params.agentId, listed.title) ? listed.title : null
-    const now = this.now()
-    const updatedAt = listed?.updatedAt ? Date.parse(listed.updatedAt) : NaN
-=======
       rawTitle && !isIgnoredCodexTitle(targetAgentId, rawTitle) ? rawTitle : null
     const createdAt = candidate?.session.createdAt ? Date.parse(candidate.session.createdAt) : NaN
     const updatedAt = listed?.updatedAt
@@ -55855,7 +55467,6 @@ export class SessionManager {
       : candidate?.session.updatedAt
         ? Date.parse(candidate.session.updatedAt)
         : NaN
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     const outside = last ? outsideValuesOf(last) : null
     const cache = last
       ? { lastRequestAt: last.at, ttl: last.ttl }
@@ -55870,22 +55481,9 @@ export class SessionManager {
     }
     const record: SessionRecord = {
       id: randomUUID(),
-<<<<<<< HEAD
-      agentId,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      agentId: params.agentId,
-=======
       agentId: targetAgentId,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       acpSessionId,
       projectPath,
-<<<<<<< HEAD
-      ...(scratch ? { scratch: true as const } : {}),
-      ...(projectOwner ? { projectOwner } : {}),
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      ...(projectOwner ? { projectOwner } : {}),
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       title: importedTitle,
       ...(importedTitle ? { titleSource: 'agent' as const } : {}),
       createdAt: Number.isFinite(createdAt) ? createdAt : now,
@@ -55921,7 +55519,61 @@ export class SessionManager {
   ): Promise<SessionSummary> {
     if (noProject) record.scratch = true
     this.stampConfig(record)
-<<<<<<< HEAD
+    try {
+      await seed?.()
+      if (autoAddProject) await this.deps.projects.add(record.projectPath)
+    } catch (error) {
+      if (seed) this.removeThreads([record.id])
+      throw error
+    }
+    const projectOwner = this.projectOwnerOf(record.projectPath)
+    if (projectOwner) record.projectOwner = projectOwner
+    this.records.set(record.id, record)
+    this.indexRecordLinks(record)
+    this.saveIndex(record.id)
+    this.writeIndexNow()
+    this.touch(record.id)
+    return this.summary(record.id)
+  }
+
+  private importedRecord(
+    agentId: AgentId,
+    acpSessionId: string,
+    projectPath: string,
+    listed: Pick<ListedSession, 'title' | 'updatedAt'> | undefined,
+    last: LastRequest | null,
+    scratch = false,
+  ): SessionRecord {
+    const claude = harnessOf(agentId) === 'claude-code'
+    const projectOwner = scratch ? undefined : this.projectOwnerOf(projectPath)
+    const importedTitle =
+      listed?.title && !isIgnoredCodexTitle(agentId, listed.title) ? listed.title : null
+    const now = this.now()
+    const updatedAt = listed?.updatedAt ? Date.parse(listed.updatedAt) : NaN
+    const outside = last ? outsideValuesOf(last) : null
+    const record: SessionRecord = {
+      id: randomUUID(),
+      agentId,
+      acpSessionId,
+      projectPath,
+      ...(scratch ? { scratch: true as const } : {}),
+      ...(projectOwner ? { projectOwner } : {}),
+      title: importedTitle,
+      ...(importedTitle ? { titleSource: 'agent' as const } : {}),
+      createdAt: now,
+      updatedAt: Number.isFinite(updatedAt) ? updatedAt : now,
+      lastViewedAt: now,
+      parentId: null,
+      origin: 'user',
+      description: null,
+      branch: null,
+      ...(last ? { cache: { lastRequestAt: last.at, ttl: last.ttl } } : {}),
+      ...(outside ? { outside } : {}),
+      // Claude Code keeps the instructions it recorded outside Kettu, which have nothing of Kettu's.
+      ...(claude ? { instructionsAhead: true as const } : {}),
+      imported: true,
+    }
+    this.stampConfig(record)
     return record
   }
 
@@ -56060,30 +55712,6 @@ export class SessionManager {
       }
       progress(done)
     }
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    this.records.set(record.id, record)
-    this.indexRecordLinks(record)
-    this.saveIndex(record.id)
-    this.writeIndexNow()
-    this.touch(record.id)
-    return this.summary(record.id)
-=======
-    try {
-      await seed?.()
-      if (autoAddProject) await this.deps.projects.add(record.projectPath)
-    } catch (error) {
-      if (seed) this.removeThreads([record.id])
-      throw error
-    }
-    const projectOwner = this.projectOwnerOf(record.projectPath)
-    if (projectOwner) record.projectOwner = projectOwner
-    this.records.set(record.id, record)
-    this.indexRecordLinks(record)
-    this.saveIndex(record.id)
-    this.writeIndexNow()
-    this.touch(record.id)
-    return this.summary(record.id)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   }
 
   /**

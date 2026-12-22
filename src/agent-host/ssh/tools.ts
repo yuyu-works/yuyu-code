@@ -121,30 +121,12 @@ export const SSH_TOOLS: Tool[] = [
     name: SSH_REQUEST_ACCESS,
     title: 'Request managed SSH access lease',
     description:
-<<<<<<< HEAD
-      'Requests a time-limited session access lease for one or more managed SSH servers (by alias ' +
-      'or "group:<name>"). Unattended sessions cannot request access. Full access grants ' +
-      'access directly. A Bot requests one server at a time and direct grants last only for ' +
+      'Requests a time-limited session access lease for one or more managed SSH servers (by name, ' +
+      'alias, address or "group:<name>"). Unattended sessions cannot request access. Full access ' +
+      'grants access directly. A Bot requests one server at a time and direct grants last only for ' +
       'this session. In other modes the user decides in a card. If the call returns status ' +
       '"pending" after ~20s, repeat it with the same arguments to keep waiting on that card ' +
       'or end the turn and wait for Kettu to report the outcome.',
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      'Requests a time-limited session access lease for one or more managed SSH servers (by alias ' +
-      'or "group:<name>"). Grants immediately in Full access mode; otherwise displays an approval ' +
-      'card to the user. If the user has not ' +
-      'answered within ~20s, returns status "pending" (not yet approved or denied); call again ' +
-      'with the exact same arguments to continue waiting without opening a second card, or end ' +
-      'the turn and Kettu will keep the card open and notify you once the user responds. In a ' +
-      "Bot's session, asks the user to grant the Bot one server instead, for this session or for good.",
-=======
-      'Requests a time-limited session access lease for one or more managed SSH servers (by name, ' +
-      'alias, address or "group:<name>"). Grants immediately in Full access and Auto; otherwise displays an approval ' +
-      'card to the user. If the user has not ' +
-      'answered within ~20s, returns status "pending" (not yet approved or denied); call again ' +
-      'with the exact same arguments to continue waiting without opening a second card, or end ' +
-      'the turn and Kettu will keep the card open and notify you once the user responds. In a ' +
-      "Bot's session, asks the user to grant the Bot one server instead, for this session or for good.",
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     inputSchema: {
       type: 'object',
       properties: {
@@ -222,27 +204,12 @@ export const SSH_TOOLS: Tool[] = [
     name: SSH_EXEC,
     title: 'Run a non-interactive command over managed SSH',
     description:
-<<<<<<< HEAD
-      'Executes a non-interactive shell command on one or more managed SSH servers (by alias or ' +
-      '"group:<name>"). Unattended sessions cannot run commands. Production targets, high-risk ' +
-      'commands and batches over 3 servers always require approval, even in Full access. Larger ' +
-      'batches default to running on one server first. Full access runs ordinary commands directly. ' +
-      'Other modes require an active "exec" lease or Bot grant. If confirmation is ' +
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      'Executes a non-interactive shell command on one or more managed SSH servers (by alias or ' +
-      '"group:<name>"). In Full access mode, runs directly without approval cards. In other modes, ' +
-      'requires an active "exec" lease, and production servers, high-risk commands, ' +
-      'and batches over 3 servers ask for explicit confirmation with ' +
-      'canary-first execution and automatic circuit breaking on error. If confirmation is ' +
-=======
       'Executes a non-interactive shell command on one or more managed SSH servers (by name, ' +
-      'alias, address or "group:<name>"). In Full access mode, runs directly without approval cards. In Auto, runs ' +
-      'ordinary commands on non-production servers directly (any number at once), and asks for ' +
-      'explicit confirmation before high-risk commands and anything on production servers. In ' +
-      'other modes, requires an active "exec" lease, and production servers, high-risk commands, ' +
-      'and batches over 3 servers ask for explicit confirmation with ' +
-      'canary-first execution and automatic circuit breaking on error. If confirmation is ' +
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+      'alias, address or "group:<name>"). Unattended sessions cannot run commands. Production ' +
+      'targets, high-risk commands and batches over 3 servers always require approval, even in ' +
+      'Full access. Larger batches default to running on one server first. Full access runs ' +
+      'ordinary commands directly. ' +
+      'Other modes require an active "exec" lease or Bot grant. If confirmation is ' +
       'required and the user has not answered within ~20s, returns status "pending" (the command ' +
       'has NOT executed yet): call again with the exact same arguments to keep waiting without ' +
       'opening a second card, and do not skip ahead assuming it ran; if your turn ends first, ' +
@@ -429,8 +396,6 @@ export interface SshToolsDeps {
     /** The tier of Kettu's shared gate (`gateFor`) for the session. */
     tier: AccessTier
     unattended: boolean
-    /** Someone else's text set off the session's turn. */
-    outside?: boolean
     agentName: string
   }
   askAccess(
@@ -742,16 +707,6 @@ function directAccess(tier: AccessTier, servers: readonly ManagedSshServer[]): b
   return gateFor(tier, production ? 'ssh.access.production' : 'ssh.access') === 'allow'
 }
 
-/** The mode a direct grant or run names in the audit log. */
-function tierName(tier: AccessTier): string {
-  return tier === 'full' ? 'Full access' : 'Auto mode'
-}
-
-/** Who approved a direct grant or run, as the audit log shows it. */
-function directLabel(tier: AccessTier): string {
-  return `Auto (${tierName(tier)})`
-}
-
 const BOT_ASK_HINT =
   ' If it is a server the Bot has no grant for, call ssh_request_access to ask the user.'
 
@@ -935,11 +890,10 @@ export class SshTools {
     return stopped.length
   }
 
-  /** Grants a session SSH lease directly for Full access and Auto and records an audit entry. */
+  /** Grants a session SSH lease directly for Full access sessions and records an audit entry. */
   private grantFullAccessLease(options: {
     sessionId: string
     agentName: string
-    tier: AccessTier
     servers: readonly ManagedSshServer[]
     groupLabel?: string
     level: SshAccessLevel
@@ -952,7 +906,7 @@ export class SshTools {
       ...(options.groupLabel ? { groupLabel: options.groupLabel } : {}),
       level: options.level,
       durationMinutes: options.durationMinutes,
-      approvedByDevice: directLabel(options.tier),
+      approvedByDevice: 'Auto (Full access)',
       unconfirmed: true,
     })
     this.deps.audit({
@@ -964,7 +918,7 @@ export class SshTools {
       action: 'grant',
       servers: lease.serverAliases,
       tier: lease.tier,
-      summary: `${options.level === 'read' ? 'Read-only' : 'Read & Execute'} lease · ${options.durationMinutes === 0 ? 'this session' : `${options.durationMinutes} min`} (${tierName(options.tier)})`,
+      summary: `${options.level === 'read' ? 'Read-only' : 'Read & Execute'} lease · ${options.durationMinutes === 0 ? 'this session' : `${options.durationMinutes} min`} (Full access)`,
       approvedByDevice: lease.approvedByDevice,
       ok: true,
     })
@@ -1145,15 +1099,7 @@ export class SshTools {
         servers: [server.alias],
       })
     }
-<<<<<<< HEAD
-    if (sessionInfo.mode === 'full_access' && this.deps.grantBotAccess) {
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    const sessionInfo = this.sessionInfoOf(caller.sessionId, bot)
-    if (sessionInfo.mode === 'full_access' && this.deps.grantBotAccess) {
-=======
-    const sessionInfo = this.sessionInfoOf(caller.sessionId, bot)
     if (directAccess(sessionInfo.tier, [server]) && this.deps.grantBotAccess) {
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       try {
         await this.deps.grantBotAccess(caller.sessionId, {
           serverId: server.id,
@@ -1173,8 +1119,8 @@ export class SshTools {
         action: 'grant',
         servers: [server.alias],
         tier: server.tier,
-        summary: `${level === 'read' ? 'Read-only' : 'Read & Execute'} · this session (${tierName(sessionInfo.tier)})`,
-        approvedByDevice: directLabel(sessionInfo.tier),
+        summary: `${level === 'read' ? 'Read-only' : 'Read & Execute'} · this session (Full access)`,
+        approvedByDevice: 'Auto (Full access)',
         ok: true,
       })
       return reply(`Granted ${level} SSH access to ${server.alias} for this session.`, {
@@ -1317,7 +1263,6 @@ export class SshTools {
       const lease = this.grantFullAccessLease({
         sessionId: caller.sessionId,
         agentName: sessionInfo.agentName,
-        tier: sessionInfo.tier,
         servers: matched,
         ...(groupLabels.length === 1 ? { groupLabel: groupLabels[0] } : {}),
         level: requestedLevel,
@@ -1461,7 +1406,6 @@ export class SshTools {
         this.grantFullAccessLease({
           sessionId: caller.sessionId,
           agentName: sessionInfo.agentName,
-          tier: sessionInfo.tier,
           servers: [server],
           level: 'read',
           durationMinutes: 0,
@@ -1569,20 +1513,8 @@ export class SshTools {
       }
     }
     const policy = evaluateSshExecPolicy({
-<<<<<<< HEAD
       // An exec grant stands in for the session's mode; production and risky commands still ask.
       mode: bot ? 'auto' : sessionInfo.mode,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      // Full access allows direct execution; otherwise a Bot exec grant acts like auto mode.
-      mode: bot ? (sessionInfo.mode === 'full_access' ? 'full_access' : 'auto') : sessionInfo.mode,
-=======
-      // A server granted to a Bot is full access: no second confirmation for production servers,
-      // risky commands or batches, attended or not, except in a turn someone else's text set off,
-      // which gets no more than Auto. The caller's level still decides whether it may run commands
-      // at all (checked above), and every command stays in the audit log.
-      mode: bot ? 'full_access' : sessionInfo.mode,
-      tier: bot ? (sessionInfo.outside ? 'auto' : 'full') : sessionInfo.tier,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       unattended: sessionInfo.unattended,
       servers: matched,
       command,
@@ -1644,20 +1576,11 @@ export class SshTools {
     }
 
     if (policy.decision === 'allow') {
-<<<<<<< HEAD
-      if (needsExecLease) {
-        this.grantFullAccessLease({
-          sessionId: caller.sessionId,
-          agentName: sessionInfo.agentName,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
       // A card approves one command, so only a run without a card takes a session lease.
       if (needsExecLease && direct) {
         this.grantFullAccessLease({
           sessionId: caller.sessionId,
           agentName: sessionInfo.agentName,
-          tier: sessionInfo.tier,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
           servers: matched,
           level: 'exec',
           durationMinutes: 0,
@@ -1673,8 +1596,7 @@ export class SshTools {
         command,
         cwd,
         timeoutSec,
-        approvedByDevice:
-          sessionInfo.tier === 'ask' ? 'Auto (lease)' : directLabel(sessionInfo.tier),
+        approvedByDevice: sessionInfo.tier === 'full' ? 'Auto (Full access)' : 'Auto (lease)',
       })
     }
 
@@ -2567,7 +2489,6 @@ export class SshTools {
       this.grantFullAccessLease({
         sessionId: caller.sessionId,
         agentName: sessionInfo.agentName,
-        tier: sessionInfo.tier,
         servers: [server],
         level: 'read',
         durationMinutes: 0,
@@ -2712,7 +2633,6 @@ export class SshTools {
       this.grantFullAccessLease({
         sessionId: caller.sessionId,
         agentName: sessionInfo.agentName,
-        tier: sessionInfo.tier,
         servers: [server],
         level: 'read',
         durationMinutes: 0,

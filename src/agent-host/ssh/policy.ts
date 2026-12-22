@@ -13,7 +13,6 @@ import {
   type SshLeaseDurationMinutes,
   type SshServerTier,
 } from '@shared/ssh-vault'
-import { gateFor, type AccessTier } from '../permission-gates'
 
 /** Simplified permission bucket mapped from the active session's harness mode. */
 export type SshSessionMode = 'full_access' | 'auto' | 'ask' | 'plan' | 'unknown'
@@ -28,21 +27,10 @@ export interface SshExecPolicyDecision {
 
 /**
  * Evaluates whether `ssh_exec` may proceed directly, requires an approval card, or is hard-denied.
-<<<<<<< HEAD
  * Never exempts production servers, batches > 3 servers, or high-risk commands in Full Access.
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
- * In Full access mode, allows all commands directly (including production servers, high-risk
- * commands, large batches, and full-access routines).
-=======
- * Kettu's shared gate decides first: Full access allows every command (production servers,
- * high-risk commands, large batches and full-access routines included); Auto allows ordinary
- * commands on non-production servers, any number at once, and asks for high-risk commands and
- * production servers. Below Auto, `mode` keeps the rules that follow.
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
  */
 export function evaluateSshExecPolicy(options: {
   mode: SshSessionMode
-  tier: AccessTier
   unattended: boolean
   servers: readonly ManagedSshServer[]
   command: string
@@ -51,50 +39,6 @@ export function evaluateSshExecPolicy(options: {
   const highRiskMatches = detectHighRiskSshCommand(options.command)
   const defaultCanary = options.servers.length > SSH_CANARY_THRESHOLD
 
-<<<<<<< HEAD
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  if (options.mode === 'plan') {
-    return {
-      decision: 'deny',
-      reason:
-        'Cannot execute SSH commands in Plan or Read-only mode. Switch to an execution mode first.',
-      hasProduction,
-      highRiskMatches,
-      defaultCanary,
-    }
-  }
-  if (options.mode === 'full_access') {
-    return {
-      decision: 'allow',
-      hasProduction,
-      highRiskMatches,
-      defaultCanary,
-    }
-  }
-=======
-  if (options.mode === 'plan') {
-    return {
-      decision: 'deny',
-      reason:
-        'Cannot execute SSH commands in Plan or Read-only mode. Switch to an execution mode first.',
-      hasProduction,
-      highRiskMatches,
-      defaultCanary,
-    }
-  }
-  const gate = gateFor(
-    options.tier,
-    hasProduction || highRiskMatches.length > 0 ? 'ssh.exec.risky' : 'ssh.exec',
-  )
-  if (gate === 'allow' && (options.tier === 'full' || !options.unattended)) {
-    return {
-      decision: 'allow',
-      hasProduction,
-      highRiskMatches,
-      defaultCanary,
-    }
-  }
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   if (options.unattended) {
     return {
       decision: 'deny',

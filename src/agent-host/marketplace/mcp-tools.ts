@@ -1,12 +1,13 @@
 // The MCP tools of Kettu's MCP service: an agent lists the servers of Kettu's MCP library on the
 // host its session runs on, reads one's tools and recent errors, checks one, and adds a server or
-// turns servers on or off for the user. Reading and checking never ask. In Full access and Auto,
-// adding and switching apply directly and leave a line in the thread. Below Auto, adding a server
+// turns servers on or off for the user. Reading and checking never ask. In Full access, adding and
+// switching apply directly and leave a line in the thread. In every other mode adding a server
 // waits for the user's answer in a card, since a new server runs with the user's own permissions
 // for every agent, and switching existing library servers or tools applies directly with inline
-// Undo in interactive user sessions outside read-only/plan mode, and asks in a card otherwise. A key never passes through here: an added server takes its environment variables and
-// headers only as references, or as ones the user fills in on the server's page, and nothing read
-// back shows a value.
+// Undo in interactive user sessions outside read-only/plan mode, and asks in a card otherwise. A
+// key never passes through here: an added server takes its environment variables and headers only
+// as references, or as ones the user fills in on the server's page, and nothing read back shows a
+// value.
 
 import { randomUUID } from 'node:crypto'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
@@ -92,17 +93,8 @@ const SERVER_ARG = {
 }
 
 const WAITS =
-<<<<<<< HEAD
   'Only Full access in a top-level session the user started or a direct Bot chat skips ' +
   'confirmation. Otherwise the user has 10 minutes to approve the card before it expires. ' +
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  'It waits for the user to answer a card in this session, in every mode, Full access too, and ' +
-  'nothing happens until they approve; declined or unanswered for 10 minutes, nothing happens. ' +
-=======
-  'In Full access and Auto it is done at once and the thread keeps a line of it. Otherwise it ' +
-  'waits for the user to answer a card in this session, and nothing happens until they ' +
-  'approve; declined or unanswered for 10 minutes, nothing happens. ' +
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   'This call returns within a minute: if it says the user has not answered yet, call it again ' +
   'with the same arguments, which shows no second card and returns what became of this one.'
 

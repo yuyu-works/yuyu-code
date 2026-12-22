@@ -1,9 +1,8 @@
 // The Marketplace tools of Kettu's MCP service: an agent checks a folder, publishes it to the Kettu
 // Marketplace as a new listing or a new version, lists what the user published and unlists one.
-// Kettu's shared gate decides whether a publish, unlisting or deletion waits for the user's answer
-// in a card of the session: Full access never waits; Auto waits only for a public publish and a
-// deletion; Ask waits for every one. Nothing is uploaded before Publish; what was put off is kept
-// as a draft.
+// Every publish, unlisting and deletion waits for the user's answer in a card of the session, in
+// Full access too (`gateFor`), and nothing is uploaded before Publish; what was put off is kept as
+// a draft.
 
 import path from 'node:path'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
@@ -17,13 +16,7 @@ import {
   VERSION,
   nextPatch,
   reviewVersions,
-<<<<<<< HEAD
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  suggestHandle,
-=======
   isSpentDraft,
-  suggestHandle,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   type ListingChange,
   type ListingTextWrite,
   type MarketAccount,
@@ -54,6 +47,7 @@ import type { PublishListingFacts } from '@shared/listing-manifest'
 import type { Platform } from '@shared/platform'
 import type { PluginConverted } from '@shared/plugin-convert'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { LISTING_TEXT } from '@shared/yuyu/features'
 import { WORKFLOW_FILE_BYTES } from '@shared/workflow'
 import type { MarketPublishAsk, MarketPublishChange, MarketPublishOutcome } from '@shared/thread'
 import type { Caller } from '../artifacts/tools'
@@ -68,13 +62,9 @@ import { forAgent, problemOf, problemWith } from './localized-error'
 import type { PluginConverter } from './plugin-conversions'
 import {
   checkFolder,
-<<<<<<< HEAD
   pluginAdds,
   publicationPermissions,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
   listingIssueProblems,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   publishLimitsFor,
   type CheckedFile,
   type FolderCheck,
@@ -201,10 +191,7 @@ export const MARKET_TOOLS: Tool[] = [
       'Publishes a folder to the Kettu Marketplace, as a new listing or as a new version of one ' +
       'the user published. Check it with marketplace_check first. The user confirms every ' +
       'publish in a card in this session, which waits up to 10 minutes; nothing is uploaded ' +
-      'until they press Publish. In Full access it is published at once with no card, and in ' +
-      'Auto so is one for people with the link or the user alone; a first publish then sets the ' +
-      'suggested publisher name, which cannot be changed ' +
-      'later; the session shows what was published. This call returns within a minute: if it says the user has not ' +
+      'until they press Publish. This call returns within a minute: if it says the user has not ' +
       'answered yet, call it again with the same arguments, which shows no second card and returns ' +
       'what became of this one, even when they answered between calls. If they choose Not now or ' +
       'do not answer, nothing is uploaded and it is kept as a draft they can publish later: do ' +
@@ -221,11 +208,10 @@ export const MARKET_TOOLS: Tool[] = [
         workflow: WORKFLOW_FIELD,
         visibility: {
           type: 'string',
-          enum: ['public', 'link', 'private'],
+          enum: [...PUBLISH_VISIBILITIES],
           description:
-            'For a new listing: public lists it for everyone; link lets anyone with its link see ' +
-            'and install it, unlisted in search; private only for the user’s own computers. The ' +
-            'user can change it on the publish page. A new version keeps its listing’s.',
+            'For a new listing: public lists it for everyone, private only for the user’s own ' +
+            'computers. The user can change it in the card. A new version keeps its listing’s.',
         },
         version: {
           type: 'string',
@@ -270,8 +256,7 @@ export const MARKET_TOOLS: Tool[] = [
       'Takes a public listing the user published out of the Kettu Marketplace: it is no longer ' +
       'listed and gets no new installs, while people who have it keep it and its updates. For a ' +
       'private listing, use marketplace_delete instead. The user confirms it in a card in this ' +
-      'session, which waits up to 10 minutes; in Full access and Auto it is done at once. ' +
-      'This call returns within a minute: if it says the ' +
+      'session, which waits up to 10 minutes. This call returns within a minute: if it says the ' +
       'user has not answered yet, call it again with the same listing, which shows no second card ' +
       'and returns what became of this one, even when they answered between calls.',
     inputSchema: {
@@ -296,8 +281,7 @@ export const MARKET_TOOLS: Tool[] = [
       'Permanently deletes a private (visibility: private) listing the user published to the ' +
       'Kettu Marketplace and frees its cloud storage. Only private listings can be deleted with ' +
       'this tool; for a public listing, use marketplace_unlist instead. The user confirms it in a ' +
-      'card in this session, which waits up to 10 minutes; in Full access it is done at once. ' +
-      'This call returns within a minute: if ' +
+      'card in this session, which waits up to 10 minutes. This call returns within a minute: if ' +
       'it says the user has not answered yet, call it again with the same listing, which shows no ' +
       'second card and returns what became of this one, even when they answered between calls.',
     inputSchema: {
@@ -514,7 +498,7 @@ export function parsePublishInput(input: unknown): Target & {
   const target = targetOf(o)
   const visibility = (o.visibility ?? null) as PublishVisibility | null
   if (visibility !== null && !PUBLISH_VISIBILITIES.includes(visibility)) {
-    throw invalid('visibility must be public, link or private.')
+    throw invalid(`visibility must be ${PUBLISH_VISIBILITIES.join(' or ')}.`)
   }
   const version = text(o, 'version', 64, false)
   if (version !== null && !VERSION.test(version)) {
@@ -973,7 +957,11 @@ export class MarketTools {
     }
     // A new version keeps the listing's text, so only a first publish is held to the files'. An
     // agent can only change the files; the publish page holds the text the publisher edits there.
-    if (!same && base !== null) problems.push(...listingIssueProblems(check))
+    // English is asked for only once the service takes a second language.
+    if (!same && base !== null) {
+      const issues = check.listing?.issues.filter((i) => LISTING_TEXT || i.problem === 'long')
+      problems.push(...listingIssueProblems(check, issues))
+    }
     const taken = listing?.versions.map((v) => v.version) ?? []
     if (soft && wanted !== null && taken.includes(wanted)) wanted = null
     let version: string | null = check.version
@@ -1052,7 +1040,7 @@ export class MarketTools {
       if (check.kind === 'workflow') lines.push(...workflowLines(check.adds))
       if (check.plugin) lines.push(...pluginLines(check.plugin))
       if (check.icon) lines.push(iconLine(check.icon))
-      if (!listing && check.listing && check.listing.missingLanguages.length > 0) {
+      if (LISTING_TEXT && !listing && check.listing && check.listing.missingLanguages.length > 0) {
         lines.push(
           `Its name and one line are written in ${check.language ?? 'an unknown language'}` +
             `${check.locales ? ` and ${Object.keys(check.locales).join(', ')}` : ''}. The ` +
@@ -1104,7 +1092,7 @@ export class MarketTools {
             }
           : {}),
         ...(check.icon ? { icon: check.icon } : {}),
-        ...(check.listing
+        ...(LISTING_TEXT && check.listing
           ? {
               language: check.language,
               locales: check.locales,
@@ -1431,7 +1419,7 @@ export class MarketTools {
       ...(listing ? {} : { visibility: visibility ?? DEFAULT_PUBLISH_VISIBILITY }),
       ...(check.server ? { server: check.server } : {}),
       ...(check.adds.length > 0 ? { adds: check.adds } : {}),
-      ...(listing ? {} : firstListingText(check)),
+      ...(listing || !LISTING_TEXT ? {} : firstListingText(check)),
       // What the publisher wrote on the publish page wins over what the folder gave.
       ...(text ? this.listingText(plan, text) : {}),
       ...from,
@@ -1445,13 +1433,17 @@ export class MarketTools {
    */
   private listingText(plan: Plan, text: PublishListingText): Partial<PublishManifest> {
     const about = text.about === undefined ? plan.check.about : text.about.trim()
+    const plain = {
+      name: text.name ?? plan.check.name!,
+      description: text.description ?? plan.check.description ?? '',
+      ...(about ? { about } : {}),
+    }
+    if (!LISTING_TEXT) return plain
     const categories = text.categories ?? (text.category ? [text.category] : undefined)
     // Examples with no language stated go under `en`, as `.kettu/listing.json` reads them.
     const language = text.language ?? plan.check.language ?? 'en'
     return {
-      name: text.name ?? plan.check.name!,
-      description: text.description ?? plan.check.description ?? '',
-      ...(about ? { about } : {}),
+      ...plain,
       ...(categories && categories.length > 0 ? { category: categories[0], categories } : {}),
       ...(text.locales !== undefined ? { locales: text.locales } : {}),
       ...(text.language ? { language: text.language } : {}),
@@ -1865,7 +1857,6 @@ export class MarketTools {
     )
   }
 
-  /** Follows a card past the call that opened it: what comes of its answer waits for a call. */
   /**
    * Whether the session's agent does `ask` without asking: Kettu's shared gate allows its action
    * when the tool is called.
@@ -1925,6 +1916,7 @@ export class MarketTools {
     return this.deps.ask(sessionId, ask)
   }
 
+  /** Follows a card past the call that opened it: what comes of its answer waits for a call. */
   private open(
     sessionId: string,
     action: CardJob['action'],
