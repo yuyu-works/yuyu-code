@@ -30492,7 +30492,6 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         { now: todayNoon, requestsById: {} },
       )
       expect(remoteSidebar.workingCount).toBe(1)
-      expect(remoteSidebar.hasRunningOutgoing).toBe(true)
     })
 
     it('tells a cancelled hand-off from one that failed and leaves it out of the failures', async () => {

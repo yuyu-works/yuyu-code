@@ -1543,6 +1543,15 @@
   "personalAgent": {
     "badge": "Assistant",
     "asksYou": "asks you:",
+    "ask": {
+      "own": "Something else…",
+      "ownPlaceholder": "Tell {{name}}…",
+      "send": "Answer",
+      "back": "Back",
+      "asked": "asked: ",
+      "answered": "You answered: {{answer}}",
+      "skipped": "You skipped it"
+    },
     "setAsPersonal": "Set as Personal Assistant",
     "unsetPersonal": "Remove Personal Assistant role",
     "setDone": "{{name}} is now your Personal Assistant.",
@@ -1561,7 +1570,7 @@
       "nameLabel": "Assistant name",
       "defaultName": "My Assistant",
       "defaultHandle": "me",
-      "defaultDescription": "Takes forwarded messages and files, delegates to specialist Bots, and handles one-off jobs.",
+      "defaultDescription": "Takes what I forward, hands it to the right Bot or does it in a session of its own, and brings the result back.",
       "defaultRole": "You are my Personal Assistant.\n\n- When I drop in a forwarded message, screenshot, or file, check whether one of my specialist Bots fits it and hand off directly when confident.\n- When no specialist Bot fits, start a fresh work session to finish the job and return the deliverables here.\n- Keep each task's details scoped to that task so different clients or projects never mix.\n- Only ask a quick clarifying question when the destination or required access is genuinely ambiguous.",
       "pickPlaceholder": "Choose a Bot",
       "pickUnchangedNote": "Pins this Bot to the first row without changing its existing role, memory, or grants.",
@@ -1577,6 +1586,7 @@
     "empty": {
       "placeholder": "Drop anything to handle: forwarded chats, screenshots, or files",
       "handsToLead": "Can hand off to",
+      "handsToMore": "and {{count}} more, ",
       "handsToTail": "and handles anything else in its own session",
       "noSpecialists": "No specialist Bots yet — it will handle tasks in its own sessions.",
       "starter1": "Paste a client message to handle",
@@ -1590,7 +1600,10 @@
       "needsYou_one": "{{count}} needs you",
       "needsYou_other": "{{count}} need you",
       "failed": "{{count}} couldn’t finish",
-      "done": "{{count}} returned"
+      "done": "{{count}} returned",
+      "doneToday": "{{count}} today",
+      "allDone": "all returned",
+      "asks": "{{name}} asks: {{question}}"
     },
     "ticket": {
       "selfPrefix": "Doing it itself",
@@ -1669,6 +1682,7 @@
       "undoFailed": "Couldn’t undo it. The job goes on as it is"
     },
     "deliverables": {
+      "back": "handed back",
       "open": "Open",
       "preview": "Preview",
       "openFull": "Open full viewer",
@@ -1679,6 +1693,7 @@
       "askChangesDraft": "Please update “{{title}}”: ",
       "sendBack": "Send back",
       "sendBackCopyReply": "Copy reply",
+      "sendBackCopyResult": "Copy result",
       "sendBackExport": "Export…",
       "copiedAt": "Copied · {{time}}",
       "sheetFormulaFallback": "Some formulas couldn’t be calculated here. Export to Excel to see all values.",

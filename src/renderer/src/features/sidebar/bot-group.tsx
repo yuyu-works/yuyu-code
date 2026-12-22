@@ -23,6 +23,7 @@ import {
   SquareLock01Icon,
   UnfoldMoreIcon,
 } from '@hugeicons/core-free-icons'
+import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
@@ -52,6 +53,7 @@ import {
   type BotView,
 } from '@shared/bots'
 import type { AgentId } from '@shared/thread'
+import { displayToolTitle } from '@shared/yuyu/tool-labels'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
   ContextMenu,
@@ -80,6 +82,7 @@ import {
   useIsPersonalBot,
   usePersonalBotId,
   usePersonalBotIds,
+  type PersonalSidebarCounts,
 } from '@renderer/features/bots/personal-agent'
 import '@renderer/features/bots/personal-agent.css'
 import { useBotChannels } from '@renderer/features/bots/bot-page-model'
@@ -89,8 +92,10 @@ import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { compactAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
+import { currentLocale } from '@renderer/lib/i18n'
 import { hostPlatform } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
+import { useSwapped } from '@renderer/lib/use-swapped'
 import { cn } from '@renderer/lib/utils'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
@@ -1241,6 +1246,55 @@ const BotRow = memo(function BotRow({
   )
 })
 
+/**
+ * What the Personal Agent's row says of the jobs it handed out: how many stand where, and which one
+ * when it is about one. Null leaves the line to what any Bot's row says.
+ */
+function personalLine(
+  jobs: PersonalSidebarCounts,
+  unread: boolean,
+  kind: BotLine['kind'],
+  /** The Bot that has `jobs.only`. */
+  botName: string,
+  t: TFunction<['bots', 'yuyu']>,
+): { tone: string; lead: string; rest: string } | null {
+  const { only, needsCount, doneToday } = jobs
+  const counts = (
+    [
+      ['attention', 'needsYou', needsCount],
+      ['danger', 'failed', jobs.failedCount],
+      ['strong', 'working', jobs.workingCount],
+      ['warning', 'waitingHost', jobs.waitingHostCount],
+      ['strong', 'queued', jobs.queuedCount],
+    ] as const
+  ).filter(([, , count]) => count > 0)
+  const [first, ...more] = counts
+  const doer = only?.botId ? botName : t('yuyu:personalAgent.ticket.selfPrefix')
+  const named = only && `${doer} · ${only.title}`
+  if (!first) {
+    if (!unread || doneToday === 0) return null
+    return {
+      tone: 'strong',
+      lead: t('yuyu:personalAgent.sidebar.doneToday', { count: doneToday }),
+      rest: named ?? t('yuyu:personalAgent.sidebar.allDone'),
+    }
+  }
+  const lead = t(`yuyu:personalAgent.sidebar.${first[1]}`, { count: first[2] })
+  if (needsCount > 0 && only?.asks) {
+    const question = displayToolTitle(only.asks, currentLocale())
+    const rest =
+      only.botId === null
+        ? t('yuyu:personalAgent.ticket.asksYou', { question })
+        : t('yuyu:personalAgent.sidebar.asks', { name: doer, question })
+    return { tone: first[0], lead, rest }
+  }
+  // The assistant's own chat waits, not a job: any Bot's row says what for.
+  if (needsCount > 0 && !only && more.length === 0 && kind === 'needs') return null
+  const others = more.map(([, key, count]) => t(`yuyu:personalAgent.sidebar.${key}`, { count }))
+  if (doneToday > 0) others.push(t('yuyu:personalAgent.sidebar.done', { count: doneToday }))
+  return { tone: first[0], lead, rest: named ?? others.slice(0, 2).join(' · ') }
+}
+
 /** 卡片第二行：高可读实时状态、最新消息预览或职责摘要。 */
 function BotRowSub({
   bot,
@@ -1273,78 +1327,20 @@ function BotRowSub({
   const resolvedLineHostName = useResolvedHostLabel(lineHost?.hostId, lineHost?.name)
   const hostMark = (host: BotLineHost) => <HostIcon platform={host.platform} className="size-3" />
 
-  // For the Personal Agent, aggregate active self-work + handed-out jobs into one concise status
-  // line so failures, approvals, waiting-host jobs, and today's returned items stay visible.
-  const personalSummary = useMemo(() => {
-    if (!isPersonal || away || bot.paused) return null
-    const {
-      workingCount,
-      queuedCount,
-      waitingHostCount,
-      needsCount,
-      failedCount,
-      doneToday,
-      hasRunningOutgoing,
-    } = computePersonalSidebarCounts(bot, requests, unread, {
-      now,
-      requestsById: allRequestsById,
-    })
-
-    const buckets = [
-      needsCount > 0
-        ? {
-            tone: 'attention' as const,
-            text: t('yuyu:personalAgent.sidebar.needsYou', { count: needsCount }),
-          }
+  const jobs = useMemo(
+    () =>
+      isPersonal && !away && !bot.paused
+        ? computePersonalSidebarCounts(bot, requests, unread, {
+            now,
+            requestsById: allRequestsById,
+          })
         : null,
-      failedCount > 0
-        ? {
-            tone: 'danger' as const,
-            text: t('yuyu:personalAgent.sidebar.failed', { count: failedCount }),
-          }
-        : null,
-      workingCount > 0
-        ? {
-            tone: 'strong' as const,
-            text: t('yuyu:personalAgent.sidebar.working', { count: workingCount }),
-          }
-        : null,
-      waitingHostCount > 0
-        ? {
-            tone: 'warning' as const,
-            text: t('yuyu:personalAgent.sidebar.waitingHost', { count: waitingHostCount }),
-          }
-        : null,
-      queuedCount > 0
-        ? {
-            tone: 'muted' as const,
-            text: t('yuyu:personalAgent.sidebar.queued', { count: queuedCount }),
-          }
-        : null,
-      doneToday > 0 &&
-      (workingCount > 0 || waitingHostCount > 0 || queuedCount > 0 || failedCount > 0 || unread)
-        ? {
-            tone: 'muted' as const,
-            text: t('yuyu:personalAgent.sidebar.done', { count: doneToday }),
-          }
-        : null,
-    ].filter(
-      (
-        item,
-      ): item is { tone: 'attention' | 'danger' | 'strong' | 'warning' | 'muted'; text: string } =>
-        item !== null,
-    )
-
-    if (
-      buckets.length < 2 &&
-      failedCount === 0 &&
-      !(needsCount > 0 && line.kind !== 'needs') &&
-      !((hasRunningOutgoing || waitingHostCount > 0 || queuedCount > 0) && line.kind === 'idle')
-    ) {
-      return null
-    }
-    return buckets.slice(0, 3)
-  }, [allRequestsById, away, bot, isPersonal, line.kind, now, requests, t, unread])
+    [allRequestsById, away, bot, isPersonal, now, requests, unread],
+  )
+  const doer = jobs?.only?.botId
+  const doerName = useBotsStore((s) => (doer ? s.byId[doer]?.name : undefined)) ?? ''
+  const summary = jobs && personalLine(jobs, unread, line.kind, doerName, t)
+  const swapped = useSwapped(summary ? `${summary.lead} ${summary.rest}` : '')
 
   if (away && homeName) {
     return (
@@ -1356,28 +1352,18 @@ function BotRowSub({
     )
   }
 
-  if (personalSummary && personalSummary.length > 0) {
+  if (summary) {
     return (
-      <span className="kettu-bot-row__sub" data-unread={unread ? '' : undefined}>
-        {personalSummary.map((part, idx) => (
-          <span key={part.text}>
-            {idx > 0 && <span className="kettu-bot-row__summary"> · </span>}
-            <span
-              className={
-                idx === 0 || part.tone === 'danger'
-                  ? 'kettu-bot-row__tag'
-                  : 'kettu-bot-row__summary'
-              }
-              data-tone={
-                (idx === 0 || part.tone === 'danger') && part.tone !== 'muted'
-                  ? part.tone
-                  : undefined
-              }
-            >
-              {part.text}
-            </span>
-          </span>
-        ))}
+      <span
+        key={`${summary.lead} ${summary.rest}`}
+        className="kettu-bot-row__sub kpa-swap"
+        data-unread={unread ? '' : undefined}
+        data-swapped={swapped ? '' : undefined}
+      >
+        <span className="kettu-bot-row__tag" data-tone={summary.tone}>
+          {summary.lead}
+        </span>
+        <span className="kettu-bot-row__summary">{summary.rest}</span>
       </span>
     )
   }
