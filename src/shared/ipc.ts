@@ -478,6 +478,7 @@ export interface IpcInvokeContract {
   'themes:enter-safe-mode': { args: []; result: ThemesState }
   'themes:exit-safe-mode': { args: [keepBuiltin: boolean]; result: ThemesState }
   'power:get': { args: []; result: PowerState }
+  'keyring:locked': { args: []; result: boolean }
   // `url`: a trusted GitHub or Gravatar avatar URL; null when it is none or did not load.
   'avatars:load': { args: [url: string]; result: string | null }
   'dialog:open-project': { args: []; result: string | null }
@@ -1170,6 +1171,7 @@ export interface IpcEventContract {
   'settings:changed': SettingsFile
   'themes:changed': ThemesState
   'power:changed': PowerState
+  'keyring:changed': boolean
   'update:changed': UpdateStatus
   'update:beta-changed': BetaVerificationSnapshot
   'app:confirm-quit': QuitRequest
@@ -1780,6 +1782,12 @@ export interface YuyuApi {
   power?: {
     get(): Promise<PowerState>
     onChanged(listener: (state: PowerState) => void): () => void
+  }
+  /** Desktop only. */
+  keyring?: {
+    /** Whether Linux's keyring refused a secret in this run, which only a restart can change. */
+    locked(): Promise<boolean>
+    onChanged(listener: (locked: boolean) => void): () => void
   }
   /** Pull request authors' avatars, which main fetches from GitHub's avatar host. */
   avatars: {

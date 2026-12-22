@@ -615,8 +615,8 @@ export interface UpdateModelProviderPatch {
 function encodeEndpoints(ep: ProviderEndpoints): WireObject {
   const out: WireObject = {};
   if (ep.anthropic !== undefined) out.anthropic = ep.anthropic;
-  if (ep.openaiChat !== undefined) out.openaiChat = ep.openaiChat;
-  if (ep.openaiResponses !== undefined) out.openaiResponses = ep.openaiResponses;
+  if (ep.openaiChat !== undefined) out.chat = ep.openaiChat;
+  if (ep.openaiResponses !== undefined) out.responses = ep.openaiResponses;
   if (ep.gemini !== undefined) out.gemini = ep.gemini;
   return out;
 }
@@ -642,7 +642,6 @@ export function encodeCreateProviderInput(input: CreateModelProviderInput): Wire
     models: encodeModels(input.models),
   };
   if (input.presetId !== undefined) out.presetId = input.presetId;
-  if (input.category !== undefined) out.category = input.category;
   if (input.apiKey !== undefined && input.apiKey.length > 0) out.apiKey = input.apiKey;
   if (input.followPresetUpdates !== undefined) out.followPresetUpdates = input.followPresetUpdates;
   return out;
@@ -667,7 +666,7 @@ export async function getModelProvider(
   rpc: ProvidersRpcCaller,
   id: string,
 ): Promise<HostModelProvider | undefined> {
-  const params: WireObject = { id };
+  const params: WireObject = { providerId: id };
   const res = await rpc('providers.get', params as Object);
   return parseHostModelProvider(obj(res)?.provider ?? res);
 }
@@ -690,7 +689,7 @@ export async function updateModelProvider(
   id: string,
   patch: UpdateModelProviderPatch,
 ): Promise<HostModelProvider | undefined> {
-  const params: WireObject = { id, patch: encodeUpdateProviderPatch(patch) };
+  const params: WireObject = { providerId: id, patch: encodeUpdateProviderPatch(patch) };
   const res = await rpc('providers.update', params as Object);
   return parseHostModelProvider(obj(res)?.provider ?? res);
 }
@@ -700,17 +699,17 @@ export async function setModelProviderKey(
   id: string,
   apiKey: string,
 ): Promise<void> {
-  const params: WireObject = { id, apiKey };
+  const params: WireObject = { providerId: id, apiKey };
   await rpc('providers.setKey', params as Object);
 }
 
 export async function clearModelProviderKey(rpc: ProvidersRpcCaller, id: string): Promise<void> {
-  const params: WireObject = { id };
+  const params: WireObject = { providerId: id };
   await rpc('providers.clearKey', params as Object);
 }
 
 export async function removeModelProvider(rpc: ProvidersRpcCaller, id: string): Promise<void> {
-  const params: WireObject = { id };
+  const params: WireObject = { providerId: id };
   await rpc('providers.remove', params as Object);
 }
 
@@ -719,7 +718,7 @@ export async function testModelProvider(
   id: string,
   modelId?: string,
 ): Promise<ProviderTestResult> {
-  const params: WireObject = { id };
+  const params: WireObject = { providerId: id };
   if (modelId !== undefined && modelId.length > 0) params.modelId = modelId;
   return parseProviderTestResult(await rpc('providers.test', params as Object));
 }
@@ -728,7 +727,7 @@ export async function refreshModelProviderBalance(
   rpc: ProvidersRpcCaller,
   id: string,
 ): Promise<ProviderBalance | undefined> {
-  const params: WireObject = { id };
+  const params: WireObject = { providerId: id };
   const res = await rpc('providers.refreshBalance', params as Object);
   return parseProviderBalance(obj(res)?.balance ?? res);
 }
@@ -737,7 +736,7 @@ export async function syncModelProviderModels(
   rpc: ProvidersRpcCaller,
   id: string,
 ): Promise<ProviderSyncModelsResult> {
-  const params: WireObject = { id };
+  const params: WireObject = { providerId: id };
   return parseProviderSyncModelsResult(await rpc('providers.syncModels', params as Object));
 }
 
