@@ -630,7 +630,8 @@
       "backToMyComputer": "回到我的电脑",
       "checkForUpdates": "检查更新",
       "reload": "刷新",
-      "notNow": "先不连"
+      "notNow": "先不连",
+      "notSaved": "没存下来。看看磁盘是不是满了，再试一次。"
     },
     "switcher": {
       "teamsTitle": "团队",
@@ -659,7 +660,8 @@
       "managedComputerDesc": "公司管理的电脑，只能用{{server}}",
       "managedComputerFallback": "公司管理的电脑，只能用公司服务器",
       "managedAddServerDesc": "这台电脑只能用{{server}}",
-      "managedAddHostDesc": "公司管理的电脑不能添加别的电脑"
+      "managedAddHostDesc": "公司管理的电脑不能添加别的电脑",
+      "switchFailed": "没切换成功"
     },
     "account": {
       "companyAccount": "公司账号",
@@ -841,7 +843,8 @@
       "removeButton": "移除这台服务器…",
       "removeTitle": "移除{{server}}？",
       "removeBody": "这台电脑会忘掉它的证书和你在那里的登录。服务器上的东西不会删。以后要用，得重新添加、核对、登录。",
-      "removeConfirm": "移除"
+      "removeConfirm": "移除",
+      "removeFailed": "没移除成功"
     },
     "invite": {
       "title": "团队邀请",

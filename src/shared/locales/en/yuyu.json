@@ -634,7 +634,8 @@
       "backToMyComputer": "Back to my computer",
       "checkForUpdates": "Check for updates",
       "reload": "Reload",
-      "notNow": "Not now"
+      "notNow": "Not now",
+      "notSaved": "The change wasn’t saved. Check that the disk isn’t full, then try again."
     },
     "switcher": {
       "teamsTitle": "Teams",
@@ -663,7 +664,8 @@
       "managedComputerDesc": "Managed by your company · {{server}} only",
       "managedComputerFallback": "Managed by your company · Company server only",
       "managedAddServerDesc": "This computer can only use {{server}}",
-      "managedAddHostDesc": "Your company doesn’t allow adding computers here"
+      "managedAddHostDesc": "Your company doesn’t allow adding computers here",
+      "switchFailed": "Couldn’t switch"
     },
     "account": {
       "companyAccount": "Company account",
@@ -845,7 +847,8 @@
       "removeButton": "Remove this server…",
       "removeTitle": "Remove {{server}}?",
       "removeBody": "This computer forgets its certificate and your sign-in there. Nothing on the server is deleted. To use it again, you’ll add, check and sign in again.",
-      "removeConfirm": "Remove"
+      "removeConfirm": "Remove",
+      "removeFailed": "Couldn’t remove the server"
     },
     "invite": {
       "title": "Team invite",

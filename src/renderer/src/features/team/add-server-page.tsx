@@ -29,7 +29,6 @@ import {
   applyInstancesSnapshot,
   cancelInstanceSignIn,
   signInInstance,
-  switchActiveInstance,
   useInstancesStore,
 } from '@renderer/stores/instances'
 import {
@@ -58,6 +57,7 @@ import {
   TeamPageLayout,
 } from './team-parts'
 import { companySignInProblem } from './server-sign-in'
+import { openServer } from './team-landing'
 import { formatShortDate, friendlyIssuerName } from './team-status-format'
 
 export interface AddServerPageProps {
@@ -213,6 +213,7 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
     ? (snapshot?.instances.find((item) => item.id === signingInId) ?? null)
     : null
   const signingInSession = signingInId ? (snapshot?.accounts[signingInId] ?? null) : null
+  const canBackToPersonal = snapshot?.effectivePolicy.allowPersonalSpace ?? true
 
   useEffect(() => {
     if (step !== 'signing-in' || !signingInId) return
@@ -220,7 +221,7 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
       if (returnToInvite) {
         openTeamInvite(returnToInvite)
       } else {
-        openNewSession(null, null)
+        void openServer(signingInId)
       }
     }
   }, [returnToInvite, signingInId, signingInSession?.state, step])
@@ -303,9 +304,9 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
         void signInInstance(result.instance.id)
         return
       }
-      openNewSession(null, null)
+      await openServer(result.instance.id)
     } catch {
-      setSaveError(t('teamInstances.addServer.errTrustFailed'))
+      setSaveError(t('teamInstances.common.notSaved'))
     } finally {
       setSaving(false)
     }
@@ -497,13 +498,7 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
               <Button size="md" variant="secondary" onClick={leave}>
                 {t('teamInstances.common.cancel')}
               </Button>
-              <Button
-                size="md"
-                onClick={async () => {
-                  await switchActiveInstance(existingSaved.id)
-                  openNewSession(null, null)
-                }}
-              >
+              <Button size="md" onClick={() => void openServer(existingSaved.id)}>
                 {t('teamInstances.addServer.openServer', { server: existingSaved.name })}
               </Button>
             </span>
@@ -539,13 +534,7 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
             <Button size="md" variant="secondary" onClick={goBackToAddress}>
               {t('teamInstances.addServer.changeAddress')}
             </Button>
-            <Button
-              size="md"
-              onClick={async () => {
-                await switchActiveInstance(existingSaved.id)
-                openNewSession(null, null)
-              }}
-            >
+            <Button size="md" onClick={() => void openServer(existingSaved.id)}>
               {t('teamInstances.addServer.openServer', { server: existingSaved.name })}
             </Button>
           </span>
@@ -813,17 +802,11 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
                   <Button size="md" onClick={() => openSettings('about')}>
                     {t('teamInstances.common.checkForUpdates')}
                   </Button>
-                ) : (
-                  <Button
-                    size="md"
-                    onClick={async () => {
-                      await switchActiveInstance(OFFICIAL_INSTANCE_ID)
-                      openNewSession(null, null)
-                    }}
-                  >
+                ) : canBackToPersonal ? (
+                  <Button size="md" onClick={() => void openServer(OFFICIAL_INSTANCE_ID)}>
                     {t('teamInstances.common.backToMyComputer')}
                   </Button>
-                )}
+                ) : null}
               </div>
             </div>
           </TeamCard>
@@ -1071,14 +1054,8 @@ export default function AddServerPage({ initialUrl, returnToInvite }: AddServerP
               title={signInProblem.title}
               body={signInProblem.body}
             >
-              {signingInSession?.failure === 'disabled' ? (
-                <Button
-                  size="md"
-                  onClick={async () => {
-                    await switchActiveInstance(OFFICIAL_INSTANCE_ID)
-                    openNewSession(null, null)
-                  }}
-                >
+              {signingInSession?.failure === 'disabled' && canBackToPersonal ? (
+                <Button size="md" onClick={() => void openServer(OFFICIAL_INSTANCE_ID)}>
                   {t('teamInstances.common.backToMyComputer')}
                 </Button>
               ) : (

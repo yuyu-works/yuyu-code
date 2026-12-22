@@ -29,14 +29,12 @@ import {
   checkInstanceSession,
   signInInstance,
   signOutInstance,
-  switchActiveInstance,
   useActiveCompanyInstance,
   useActiveInstanceSession,
   useEffectiveInstancePolicy,
   useInstancesStore,
 } from '@renderer/stores/instances'
 import {
-  openNewSession,
   openSettings,
   openTeamCreate,
   openTeamInvite,
@@ -61,7 +59,7 @@ import {
   TeamPageLayout,
 } from './team-parts'
 import { teamStatusText } from './team-status-format'
-import { openTeam } from './team-landing'
+import { openServer, openTeam } from './team-landing'
 import { teamSwitcherStatusKind } from './team-ui-model'
 
 /** The teams of a server, each with a way in. What was saved of them opens without the server too. */
@@ -197,10 +195,7 @@ export default function CompanyHomePage() {
     </TeamCard>
   )
 
-  const backToMyComputer = async () => {
-    await switchActiveInstance(OFFICIAL_INSTANCE_ID)
-    openNewSession(null, null)
-  }
+  const backToMyComputer = () => openServer(OFFICIAL_INSTANCE_ID)
 
   const handleTrustRotatedCert = async () => {
     const api = window.kettu?.instances
@@ -228,7 +223,7 @@ export default function CompanyHomePage() {
       setExpectedFp('')
       void signInInstance(instance.id)
     } catch {
-      setCertError(t('teamInstances.addServer.errTrustFailed'))
+      setCertError(t('teamInstances.common.notSaved'))
     } finally {
       setSavingCert(false)
     }

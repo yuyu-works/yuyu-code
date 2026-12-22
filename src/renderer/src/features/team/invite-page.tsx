@@ -11,6 +11,7 @@ import {
   isSignInOpen,
   ownSignInProblem,
 } from './server-sign-in'
+import { openServer } from './team-landing'
 import { keyringHelpText } from './team-status-format'
 import {
   OFFICIAL_INSTANCE_ID,
@@ -45,7 +46,6 @@ import {
   cancelInstanceSignIn,
   signInInstance,
   signOutInstance,
-  switchActiveInstance,
   useInstancesStore,
 } from '@renderer/stores/instances'
 import {
@@ -1175,13 +1175,7 @@ function InviteFlow({ initialLink }: InvitePageProps) {
             </p>
             <div className="yy-team-buttons">
               {flow.status === 'active' && flow.instanceId !== OFFICIAL_INSTANCE_ID ? (
-                <Button
-                  size="md"
-                  onClick={async () => {
-                    await switchActiveInstance(flow.instanceId)
-                    openNewSession(null, null)
-                  }}
-                >
+                <Button size="md" onClick={() => void openServer(flow.instanceId)}>
                   {t('teamInstances.invite.openTeam', { team: flow.teamName })}
                 </Button>
               ) : (
