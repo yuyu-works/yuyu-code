@@ -122,8 +122,8 @@ interface Setup {
   logs: string[]
   /** What the agent host's end of the current port receives is also served; this is its end. */
   agentEnd(): End<AgentToPluginHost>
-  /** Ends the plugin host's process, as a crash does. */
-  crashHost(): void
+  /** Ends the plugin host's process, as a crash does, or as its hang in the script of `hungIn`. */
+  crashHost(hungIn?: string): void
   add(
     id: string,
     source: string,
@@ -147,7 +147,7 @@ function setup(
   const logs: string[] = []
   let service: PluginService | null = null
   let agent: End<AgentToPluginHost> | null = null
-  const startHost = (): void => {
+  const startHost = (hungIn?: string): void => {
     service = createPluginService({
       engine,
       ...(options?.now ? { now: options.now } : {}),
@@ -158,12 +158,12 @@ function setup(
     const [agentEnd, hostEnd] = pair()
     agent = agentEnd
     service.connect(hostEnd)
-    client.attach(agentEnd)
+    client.attach(agentEnd, hungIn)
   }
   const client: PluginHostClient = new PluginHostClient({
     want: (run) => {
       wants.push(run)
-      if (run) queueMicrotask(startHost)
+      if (run) queueMicrotask(() => startHost())
       else service?.stop()
     },
     functions,
@@ -177,9 +177,9 @@ function setup(
     wants,
     logs,
     agentEnd: () => agent!,
-    crashHost: () => {
+    crashHost: (hungIn) => {
       service?.stop()
-      queueMicrotask(startHost)
+      queueMicrotask(() => startHost(hungIn))
     },
     add: (id, source, activation = ['command:run'], permissions = [], optional = []) => {
       scripts.set(`/${id}.js`, source)
@@ -413,6 +413,32 @@ describe('the plugin host over its port', () => {
     await client.enable('wild')
     await client.activate('wild', 'command:run')
     expect(client.status().find((plugin) => plugin.id === 'wild')?.state).toBe('active')
+  })
+
+  it('counts the hangs of a plugin across host restarts until it is enabled or turned off', async () => {
+    const { client, add, crashHost } = setup()
+    const register = (): void => add('wild', 'exports.ok = () => true')
+    const hang = async (): Promise<unknown[]> => {
+      crashHost('wild')
+      // All that follows is in microtasks.
+      await new Promise((resolve) => setImmediate(resolve))
+      return client.status().map(({ id, state, reason }) => [id, state, reason])
+    }
+    register()
+    await client.activate('wild', 'command:run')
+    for (const restart of [() => client.enable('wild'), () => client.unregister('wild')]) {
+      expect(await hang()).toEqual([['wild', 'idle', 'hang']])
+      expect(await hang()).toEqual([['wild', 'idle', 'hang']])
+      await restart()
+      register()
+    }
+    expect(await hang()).toEqual([['wild', 'idle', 'hang']])
+    expect(await hang()).toEqual([['wild', 'idle', 'hang']])
+    expect(await hang()).toEqual([['wild', 'disabled', 'hang']])
+
+    // It was turned off while the process hung in it.
+    await client.unregister('wild')
+    expect(await hang()).toEqual([])
   })
 
   it('recovers a crash-disabled plugin after unregister/register while another plugin keeps plugin-host alive', async () => {

@@ -28,23 +28,23 @@ export function IdeaCards({ node }: { node: PageIdeaCards }) {
             key={item.id}
             type="button"
             className="kpp-idea"
+            data-text={!item.image || undefined}
             onClick={() => page.fill(node.target, item.prompt)}
           >
-            <span className="kpp-idea__art">
-              {item.image ? (
+            {item.image && (
+              <span className="kpp-idea__art">
                 <MediaThumb media={item.image} />
-              ) : (
-                <span className="kpp-idea__blank" aria-hidden />
-              )}
-              <span className="kpp-idea__overlay">
-                <span className="kpp-idea__prompt">{item.prompt}</span>
-                <span className="kpp-idea__use">
-                  <Glyph icon={PencilEdit02Icon} size={12} />
-                  <span>{t('ideas.use')}</span>
+                <span className="kpp-idea__overlay">
+                  <span className="kpp-idea__prompt">{item.prompt}</span>
+                  <span className="kpp-idea__use">
+                    <Glyph icon={PencilEdit02Icon} size={12} />
+                    <span>{t('ideas.use')}</span>
+                  </span>
                 </span>
               </span>
-            </span>
+            )}
             <span className="kpp-idea__label">{item.label}</span>
+            {!item.image && <span className="kpp-idea__prompt">{item.prompt}</span>}
           </button>
         ))}
       </div>

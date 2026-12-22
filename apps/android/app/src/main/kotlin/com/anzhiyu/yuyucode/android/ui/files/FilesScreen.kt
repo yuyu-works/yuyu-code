@@ -1,6 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.files
 
-import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.MediaController
@@ -75,6 +74,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -2178,11 +2178,7 @@ fun FileViewerScreen(
             url = url,
             onConfirm = {
                 pendingExternalUrl = null
-                runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                }.onFailure {
-                    app.showToast(YuyuStrings.t("Cannot open link"))
-                }
+                openExternalUrl(context, url) { app.showToast(YuyuStrings.t("Cannot open link")) }
             },
             onDismiss = { pendingExternalUrl = null },
         )

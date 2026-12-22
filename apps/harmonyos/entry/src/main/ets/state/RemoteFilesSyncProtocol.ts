@@ -16,7 +16,6 @@ import type {
   HostInboxStatus,
   HostSyncBackendOption,
   HostSyncConflict,
-  HostSyncDomainInfo,
   HostSyncKeyHandoffRequest,
   HostSyncOnlinePeer,
   HostSyncPendingApproval,
@@ -286,179 +285,103 @@ export function parseInboxChangedEvent(raw: unknown): HostInboxStatus | undefine
   return parseHostInboxStatus(statusObj);
 }
 
-function parseSyncDomainsList(raw: unknown, core: boolean): HostSyncDomainInfo[] {
-  if (!Array.isArray(raw)) return [];
-  const out: HostSyncDomainInfo[] = [];
-  for (let i = 0; i < raw.length; i++) {
-    const item = raw[i];
-    if (typeof item === 'string' && item.length > 0) {
-      out.push({ key: item, enabled: true, core });
-      continue;
-    }
-    const d = obj(item);
-    if (d === undefined) continue;
-    const key = str(d.key) || str(d.id) || str(d.domain);
-    if (key.length === 0) continue;
-    out.push({
-      key,
-      enabled: bool(d.enabled, true),
-      core,
-      count: optNum(d.count) ?? optNum(d.objectCount),
-      bytes: optNum(d.bytes) ?? optNum(d.sizeBytes),
-      lastSyncedAt: optNum(d.lastSyncedAt) ?? optNum(d.lastSyncAt),
-    });
+// Cloud sync, by the names in the host's `ConfigSyncState`. What the host left out stays empty here: an id in its
+// place would reach the screen as if it were a name.
+
+function parseSyncSwitches(raw: unknown): Map<string, boolean> {
+  const out = new Map<string, boolean>();
+  const switches = obj(raw) ?? {};
+  for (const key of Object.keys(switches)) {
+    const on = switches[key];
+    if (typeof on === 'boolean') out.set(key, on);
   }
   return out;
 }
 
-function parseSyncPendingApprovals(raw: unknown): HostSyncPendingApproval[] {
-  if (!Array.isArray(raw)) return [];
-  const out: HostSyncPendingApproval[] = [];
-  for (let i = 0; i < raw.length; i++) {
-    const item = obj(raw[i]);
-    if (item === undefined) continue;
-    const id = str(item.id) || str(item.itemId) || `gate-${i}`;
-    const name = str(item.name) || str(item.label) || str(item.title) || id;
-    out.push({
-      id,
-      domain: str(item.domain) || 'mcp',
-      kind: str(item.kind) || 'command',
-      name,
-      summary: optStr(item.summary) ?? optStr(item.description),
-      command: optStr(item.command) ?? optStr(item.binary),
-      args: Array.isArray(item.args) ? strArray(item.args) : undefined,
-      sourceDevice: optStr(item.sourceDevice) ?? optStr(item.deviceName),
-      updatedAt: optNum(item.updatedAt) ?? optNum(item.createdAt),
-    });
+function syncItems(raw: unknown): WireObject[] {
+  const out: WireObject[] = [];
+  for (const item of Array.isArray(raw) ? raw : []) {
+    const o = obj(item);
+    if (o !== undefined) out.push(o);
   }
   return out;
 }
 
-function parseSyncConflicts(raw: unknown): HostSyncConflict[] {
-  if (!Array.isArray(raw)) return [];
-  const out: HostSyncConflict[] = [];
-  for (let i = 0; i < raw.length; i++) {
-    const item = obj(raw[i]);
-    if (item === undefined) continue;
-    const id = str(item.id) || str(item.path) || `conflict-${i}`;
-    out.push({
-      id,
-      domain: str(item.domain) || 'settings',
-      path: str(item.path) || id,
-      localUpdatedAt: optNum(item.localUpdatedAt),
-      remoteUpdatedAt: optNum(item.remoteUpdatedAt),
-      summary: optStr(item.summary),
-    });
-  }
-  return out;
+function parseSyncBackend(o: WireObject): HostSyncBackendOption {
+  return { id: str(o.id), name: str(o.name), kind: str(o.kind) };
+}
+
+function parseSyncPeer(o: WireObject): HostSyncOnlinePeer {
+  return { hostId: str(o.hostId), name: str(o.name), platform: str(o.platform) };
+}
+
+function parseSyncApproval(o: WireObject): HostSyncPendingApproval {
+  return {
+    id: str(o.id),
+    domain: str(o.domain),
+    kind: str(o.kind),
+    summary: str(o.summary),
+    command: optStr(o.command),
+    args: Array.isArray(o.args) ? strArray(o.args) : undefined,
+    sourceDevice: optStr(o.sourceDevice),
+    status: str(o.status),
+    updatedAt: optNum(o.updatedAt),
+  };
+}
+
+function parseSyncConflict(o: WireObject): HostSyncConflict {
+  return {
+    id: str(o.id),
+    domain: str(o.domain),
+    itemId: str(o.itemId),
+    title: str(o.title),
+    localUpdatedAt: optNum(o.localUpdatedAt),
+    remoteUpdatedAt: optNum(o.remoteUpdatedAt),
+  };
 }
 
 function parseSyncHandoff(raw: unknown): HostSyncKeyHandoffRequest | undefined {
-  const h = obj(raw);
-  if (h === undefined) return undefined;
-  const sasCode = str(h.sasCode) || str(h.code) || str(h.sas);
-  const id = str(h.id) || str(h.requestId);
-  if (sasCode.length === 0 && id.length === 0) return undefined;
+  const o = obj(raw);
+  if (o === undefined) return undefined;
   return {
-    id: id || sasCode,
-    fromDeviceId: str(h.fromDeviceId) || str(h.deviceId),
-    fromDeviceName: str(h.fromDeviceName) || str(h.deviceName),
-    fromPlatform: optStr(h.fromPlatform) ?? optStr(h.platform),
-    sasCode,
-    requestedAt: num(h.requestedAt, num(h.createdAt, 0)),
-    expiresAt: optNum(h.expiresAt),
-    status: optStr(h.status),
+    requestId: str(o.requestId),
+    direction: str(o.direction),
+    peerDeviceId: str(o.peerDeviceId),
+    peerDeviceName: str(o.peerDeviceName),
+    sasCode: str(o.sasCode),
+    createdAt: num(o.createdAt),
+    expiresAt: optNum(o.expiresAt),
+    status: str(o.status),
   };
 }
 
 export function parseHostConfigSyncState(raw: unknown): HostConfigSyncState {
   const o = obj(raw) ?? {};
-  const backends: HostSyncBackendOption[] = [];
-  const rawBackends = Array.isArray(o.backends)
-    ? o.backends
-    : Array.isArray(o.availableBackends)
-      ? o.availableBackends
-      : [];
-  for (let i = 0; i < rawBackends.length; i++) {
-    const b = obj(rawBackends[i]);
-    if (b === undefined) continue;
-    const id = str(b.id);
-    if (id.length === 0) continue;
-    backends.push({
-      id,
-      label: str(b.label) || id,
-      kind: str(b.kind),
-      available: bool(b.available, true),
-      detail: optStr(b.detail),
-    });
-  }
-  const onlinePeers: HostSyncOnlinePeer[] = [];
-  if (Array.isArray(o.onlinePeers)) {
-    for (let i = 0; i < o.onlinePeers.length; i++) {
-      const p = obj(o.onlinePeers[i]);
-      if (p === undefined) continue;
-      const deviceId = str(p.deviceId);
-      if (deviceId.length === 0) continue;
-      onlinePeers.push({
-        deviceId,
-        name: str(p.name) || deviceId,
-        platform: str(p.platform),
-      });
-    }
-  }
-  const coreDomains = parseSyncDomainsList(o.coreDomains, true);
-  const optionalDomains = parseSyncDomainsList(o.optionalDomains, false);
-  let domains = strArray(o.domains);
-  if (domains.length === 0 && (coreDomains.length > 0 || optionalDomains.length > 0)) {
-    const derived: string[] = [];
-    for (let i = 0; i < coreDomains.length; i++) {
-      if (coreDomains[i].enabled) derived.push(coreDomains[i].key);
-    }
-    for (let i = 0; i < optionalDomains.length; i++) {
-      if (optionalDomains[i].enabled) derived.push(optionalDomains[i].key);
-    }
-    domains = derived;
-  }
-  const hasKey = typeof o.hasKey === 'boolean'
-    ? o.hasKey
-    : bool(o.keyInitialized, false);
-  const backend = str(o.backend) || str(o.backendId) || 'cloud';
-  const lastSyncedAt = optNum(o.lastSyncedAt) ?? optNum(o.lastSyncAt);
-  const pendingApprovals = parseSyncPendingApprovals(
-    o.pendingApprovals ?? o.pendingGateItems ?? o.gateItems,
-  );
-  const conflicts = parseSyncConflicts(o.conflicts);
-  const handoff = parseSyncHandoff(o.handoff ?? o.pendingHandoff);
-  const syncedDomainCount = optNum(o.syncedDomainCount) ?? (domains.length > 0 ? domains.length : undefined);
-
   return {
-    status: str(o.status) || 'disabled',
-    enabled: bool(o.enabled, false),
-    hasKey,
-    keyInitialized: hasKey,
-    keyFingerprint: optStr(o.keyFingerprint) ?? optStr(o.fingerprint),
-    backend,
-    domains,
-    lastSyncedAt,
-    pendingChanges: Math.max(0, Math.round(num(o.pendingChanges, 0))),
-    usedBytes: Math.max(0, Math.round(num(o.usedBytes, num(o.storageBytes, 0)))),
-    quotaBytes: optNum(o.quotaBytes) ?? optNum(o.storageLimitBytes),
+    status: str(o.status),
+    enabled: bool(o.enabled),
+    keyInitialized: bool(o.keyInitialized),
+    keyFingerprint: optStr(o.keyFingerprint),
+    lastSyncAt: optNum(o.lastSyncAt),
+    backendId: str(o.backendId),
+    availableBackends: syncItems(o.availableBackends).map(parseSyncBackend),
+    usedBytes: Math.max(0, Math.round(num(o.usedBytes))),
+    quotaBytes: optNum(o.quotaBytes),
     autoTrustPairedKeyHandoff: bool(o.autoTrustPairedKeyHandoff, true),
-    requireExecutableGate: bool(o.requireExecutableGate, false),
+    requireExecutableGate: bool(o.requireExecutableGate),
     error: optStr(o.error),
-    backends,
-    onlinePeers,
+    onlinePeers: Array.isArray(o.onlinePeers) ? syncItems(o.onlinePeers).map(parseSyncPeer) : undefined,
     vaultGeneration: optNum(o.vaultGeneration),
     objectCount: optNum(o.objectCount),
-    syncedDomainCount,
+    syncedDomainCount: optNum(o.syncedDomainCount),
     relayPushEnabled: typeof o.relayPushEnabled === 'boolean' ? o.relayPushEnabled : undefined,
     plan: optStr(o.plan),
     cloudOff: typeof o.cloudOff === 'boolean' ? o.cloudOff : undefined,
-    coreDomains: coreDomains.length > 0 ? coreDomains : undefined,
-    optionalDomains: optionalDomains.length > 0 ? optionalDomains : undefined,
-    pendingApprovals: pendingApprovals.length > 0 ? pendingApprovals : undefined,
-    conflicts: conflicts.length > 0 ? conflicts : undefined,
-    handoff,
+    coreDomains: parseSyncSwitches(o.coreDomains),
+    optionalDomains: parseSyncSwitches(o.optionalDomains),
+    pendingApprovals: syncItems(o.pendingApprovals).map(parseSyncApproval),
+    conflicts: syncItems(o.conflicts).map(parseSyncConflict),
+    handoff: parseSyncHandoff(o.handoff),
   };
 }
 
@@ -509,14 +432,13 @@ export async function setCloudSyncBackend(rpc: SyncRpcCaller, backendId: string)
 export async function requestCloudSyncHandoff(
   rpc: SyncRpcCaller,
   targetHostId?: string,
-): Promise<HostSyncKeyHandoffRequest | undefined> {
+): Promise<HostConfigSyncState> {
   const params: WireObject = {};
   if (targetHostId !== undefined && targetHostId.length > 0) {
     params.targetHostId = targetHostId;
   }
   const res = await rpc('sync.handoff', params as Object);
-  const o = obj(res);
-  return parseSyncHandoff(o?.handoff ?? o);
+  return parseHostConfigSyncState(res);
 }
 
 export async function resolveCloudSyncGateItems(

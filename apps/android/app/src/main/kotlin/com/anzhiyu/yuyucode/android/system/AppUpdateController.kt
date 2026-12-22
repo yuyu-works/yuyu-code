@@ -272,11 +272,13 @@ class AppUpdateController internal constructor(
     private val notificationThrottleIntervalMs: Long = UpdateNotificationProgressThrottle.DEFAULT_MIN_INTERVAL_MS,
     autoCleanupOnInit: Boolean = true,
     autoRestoreOnInit: Boolean = true,
+    private val updatesAllowed: () -> Boolean = { true },
 ) {
     constructor(
         context: Context,
         latestUrl: String = AppUpdateHelper.DEFAULT_LATEST_URL,
         isAppInForeground: () -> Boolean = { defaultIsAppInForeground() },
+        updatesAllowed: () -> Boolean = { true },
     ) : this(
         updatesDir = File(context.applicationContext.cacheDir, "updates"),
         latestUrl = latestUrl,
@@ -295,6 +297,7 @@ class AppUpdateController internal constructor(
         isAppInForeground = isAppInForeground,
         autoCleanupOnInit = true,
         autoRestoreOnInit = true,
+        updatesAllowed = updatesAllowed,
     )
 
     private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
@@ -367,6 +370,21 @@ class AppUpdateController internal constructor(
      *   a strictly newer release is confirmed on the update feed.
      */
     fun checkForUpdates(manual: Boolean = false) {
+        if (!updatesAllowed()) {
+            if (manual) {
+                synchronized(downloadLock) {
+                    _state.value = AppUpdateState.Failed(
+                        message = if (YuyuStrings.isChinese()) {
+                            "当前公司服务器不连公网，已停用官方在线更新检查。"
+                        } else {
+                            "Official update checks are disabled on this company server."
+                        },
+                        release = null,
+                    )
+                }
+            }
+            return
+        }
         var prevJob: Job? = null
         var checkJob: Job? = null
         synchronized(downloadLock) {
@@ -625,6 +643,17 @@ class AppUpdateController internal constructor(
     }
 
     private fun downloadAndInstall(release: AndroidReleaseInfo, showDialog: Boolean) {
+        if (!updatesAllowed()) {
+            _state.value = AppUpdateState.Failed(
+                message = if (YuyuStrings.isChinese()) {
+                    "当前公司服务器不连公网，已停用官方更新下载。"
+                } else {
+                    "Official update downloads are disabled on this company server."
+                },
+                release = null,
+            )
+            return
+        }
         pendingInstallerLaunch.set(false)
         foregroundHost.cancelResultNotification()
         if (!AppUpdateHelper.isTrustedDownloadUrl(release.url)) {

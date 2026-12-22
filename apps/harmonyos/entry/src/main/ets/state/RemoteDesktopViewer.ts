@@ -15,6 +15,10 @@ export type DesktopPhase = 'checking' | 'opening' | 'live' | 'stopped';
 export class DesktopViewState {
   phase: DesktopPhase = 'checking';
   issue: DesktopIssue = 'offline';
+  /** The connection failed, and neither side chose to end the desktop. */
+  lost = false;
+  /** The computer has said whether it can share its desktop. */
+  answered = false;
   route?: DataLaneRoute;
   failure?: DataLaneFailure;
   control = false;
@@ -32,6 +36,16 @@ export class DesktopViewState {
   codec = '';
   notice = '';
   cursorIncluded = false;
+}
+
+/** What the user chose on a desktop, for the one that replaces it. */
+export class DesktopChoices {
+  quality: RemoteDesktopQuality = 'auto';
+  jpeg = false;
+  viewOnly = false;
+  screen?: number;
+  /** The desktop that was in control when its connection failed. */
+  lostId = '';
 }
 
 export interface DesktopOutput {
@@ -92,6 +106,7 @@ export class RemoteDesktopViewer {
   private readonly acks = new RemoteDesktopReceiveAckScheduler();
   private readonly output: DesktopOutput;
   private readonly version?: string;
+  private choices = new DesktopChoices();
   private binding?: DesktopConnection;
   private client?: RemoteDesktopClient;
   private binary?: RemoteDesktopBinarySession;
@@ -175,25 +190,30 @@ export class RemoteDesktopViewer {
     }, 2000);
   }
 
-  async start(binding: DesktopConnection | undefined, quality: RemoteDesktopQuality,
-    jpeg: boolean, retry: boolean): Promise<void> {
+  async start(binding: DesktopConnection | undefined, choices: DesktopChoices, retry: boolean): Promise<void> {
     if (this.closed || this.binding) { binding?.dispose(); return; }
     if (!binding) { this.close('offline'); return; }
     this.binding = binding;
     const client = new RemoteDesktopClient(binding.link);
     this.client = client;
-    this.state.quality = quality;
+    this.choices = choices;
+    this.state.quality = choices.quality;
+    this.locked = choices.viewOnly;
     this.deadline(12000);
     try {
       const status = record(await client.status());
       if (this.closed) return;
+      this.state.answered = true;
       const issue = status ? desktopSetup(status) : 'unsupported';
       if (issue) { this.close(issue); return; }
       this.state.phase = 'opening';
       this.publish();
       // The phone shows the computer's own keys. A host that is not told otherwise swaps Ctrl and Command.
-      const params: RemoteDesktopOpenParams = { mode: 'control', quality, localCursor: true, mapPrimaryModifier: false };
-      if (jpeg) params.codec = 'jpeg';
+      const params: RemoteDesktopOpenParams = {
+        mode: choices.viewOnly ? 'view' : 'control', quality: choices.quality, localCursor: true, mapPrimaryModifier: false,
+      };
+      if (choices.jpeg) params.codec = 'jpeg';
+      if (choices.screen !== undefined) params.displayIndex = choices.screen;
       const options = binding.options;
       options.bypassPeerBackoff = retry;
       options.onStage = (route: DataLaneRoute, nodeName?: string): void => {
@@ -225,7 +245,8 @@ export class RemoteDesktopViewer {
           onClose: error => {
             if (this.closed) return;
             if (error instanceof DataLaneFailure) this.state.failure = error;
-            this.close(this.state.failure ? 'restricted' : 'disconnected');
+            if (this.state.failure) this.close('restricted');
+            else this.lose();
           },
           decoderQueueDepth: () => this.output.depth(),
           nowUs: () => Math.floor(this.output.nowMs() * 1000), pluginVersion: this.version,
@@ -244,7 +265,8 @@ export class RemoteDesktopViewer {
       if (error instanceof DataLaneFailure) {
         this.state.failure = error;
         this.close('restricted');
-      } else this.close(error instanceof RemoteDesktopDisabled ? 'enable' : 'disconnected');
+      } else if (error instanceof RemoteDesktopDisabled) this.close('enable');
+      else this.lose();
     }
   }
 
@@ -297,6 +319,12 @@ export class RemoteDesktopViewer {
     if (!this.state.control) this.keys.clear();
     if (this.legacy) this.client?.legacyMode(this.id, this.state.control ? 'control' : 'view');
     this.publish();
+    // The computer notices a lost connection later than this side does, and until then the lost
+    // desktop holds control.
+    if (owner && owner.viewerId === this.choices.lostId) {
+      this.choices.lostId = '';
+      this.setMode('control', true);
+    }
   }
 
   private control(e: DesktopEvent): void {
@@ -426,7 +454,7 @@ export class RemoteDesktopViewer {
   }
 
   private send(work: Promise<unknown>): void {
-    void work.catch((): void => { if (!this.closed) this.close('disconnected'); });
+    void work.catch((): void => this.lose());
   }
 
   input(event: RemoteDesktopInputEvent): void {
@@ -452,6 +480,7 @@ export class RemoteDesktopViewer {
     if (this.closed || !this.ready) return;
     if (mode === 'view' && this.legacy) this.release();
     this.locked = mode === 'view';
+    this.choices.viewOnly = this.locked;
     this.state.control = false;
     this.publish();
     const revision = ++this.revision;
@@ -468,6 +497,7 @@ export class RemoteDesktopViewer {
 
   setQuality(quality: RemoteDesktopQuality): void {
     if (this.closed || !this.ready) return;
+    this.choices.quality = quality;
     this.state.quality = quality;
     this.publish();
     if (this.binary) this.send(this.binary.setQuality(quality));
@@ -477,6 +507,7 @@ export class RemoteDesktopViewer {
   // A packet is not proof of presentation. Only the new decoder or JPEG surface can resume input.
   private changeDisplay(index: number): void {
     this.selecting = undefined;
+    this.choices.screen = index;
     this.state.screen = index;
     this.state.phase = 'opening';
     this.pictureQueued = false;
@@ -515,6 +546,14 @@ export class RemoteDesktopViewer {
     }
   }
 
+  /** The connection failed under the desktop. */
+  lose(): void {
+    if (this.closed) return;
+    if (this.state.control) this.choices.lostId = this.id;
+    this.state.lost = true;
+    this.close('disconnected');
+  }
+
   close(reason: DesktopIssue): void {
     if (this.closed) return;
     this.release();
@@ -533,5 +572,73 @@ export class RemoteDesktopViewer {
     if (this.id && this.legacy) void this.client?.close(this.id).catch(() => {});
     this.binding?.dispose();
     this.publish();
+  }
+}
+
+const REOPEN_CHECK_MS = 1500;
+const REOPEN_FOR_MS = 60000;
+const REOPEN_TRIES = 3;
+
+// A relay node needs the user's consent each time, so its desktop never opens again by itself.
+function mayReopen(state: DesktopViewState): boolean {
+  if (state.route === 'rdRelay') return false;
+  if (state.issue === 'restricted') {
+    return state.failure?.relay !== 'declined' && state.failure?.relay !== 'approval-timeout';
+  }
+  return state.lost || state.issue === 'offline' || state.issue === 'timeout';
+}
+
+// Opens a desktop again after its connection dropped. It waits for the computer first, since the
+// same outage usually takes the main connection down too.
+export class DesktopReconnect {
+  private readonly reachable: () => boolean;
+  private readonly reopen: () => void;
+  private readonly changed: (active: boolean) => void;
+  private readonly nowMs: () => number;
+  private timer?: ReturnType<typeof setTimeout>;
+  private since?: number;
+  private tries = 0;
+
+  constructor(reachable: () => boolean, reopen: () => void, changed: (active: boolean) => void, nowMs: () => number) {
+    this.reachable = reachable;
+    this.reopen = reopen;
+    this.changed = changed;
+    this.nowMs = nowMs;
+  }
+
+  /** `streamed`: this desktop had shown a picture. One that never opened shows its reason instead. */
+  stopped(state: DesktopViewState, streamed: boolean): void {
+    clearTimeout(this.timer);
+    if (streamed) {
+      this.since = state.lost ? this.nowMs() : undefined;
+      this.tries = 0;
+    } else if (state.answered) this.tries++; // The main connection can take seconds to notice an outage.
+    if (this.since === undefined || this.tries >= REOPEN_TRIES || !mayReopen(state)) this.stop();
+    else {
+      this.changed(true);
+      this.wait(this.since);
+    }
+  }
+
+  stop(): void {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.since = undefined;
+    this.tries = 0;
+    this.changed(false);
+  }
+
+  private wait(since: number): void {
+    if (this.nowMs() - since >= REOPEN_FOR_MS) {
+      this.stop();
+      return;
+    }
+    this.timer = setTimeout((): void => {
+      if (!this.reachable()) {
+        this.wait(since);
+        return;
+      }
+      this.reopen();
+    }, REOPEN_CHECK_MS);
   }
 }

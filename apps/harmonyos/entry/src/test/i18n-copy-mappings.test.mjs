@@ -324,9 +324,9 @@ test('H-06: parseBotRoutines preserves structured schedule and formatBotRoutineS
 
 test('H-08: protocol parsers omit hardcoded English fallbacks and SessionMenuModel localizes Assistant', () => {
   const syncState = parseHostConfigSyncState({
-    pendingHandoff: { id: 'h1', sasCode: '123456' },
+    handoff: { requestId: 'h1', sasCode: '123456' },
   });
-  assert.equal(syncState.handoff?.fromDeviceName, '');
+  assert.equal(syncState.handoff?.peerDeviceName, '');
 
   const genUi = parseGenUiEntry({ id: 'g1', mode: 'spec', interaction: 'blocking', status: 'waiting' });
   assert.equal(genUi?.title, '');
@@ -509,7 +509,7 @@ test('H-12 & H-14: string tables have translated ZH copy, key parity, and aligne
   const enOwn = yuyuUiCopy('en');
   const zhOwn = yuyuUiCopy('zh-CN');
   assert.deepEqual(Object.keys(enOwn).sort(), Object.keys(zhOwn).sort());
-  assert.equal(Object.keys(enOwn).length, 53);
+  assert.equal(Object.keys(enOwn).length, 55);
   for (const key of Object.keys(enOwn)) {
     const enVal = enOwn[key];
     const zhVal = zhOwn[key];

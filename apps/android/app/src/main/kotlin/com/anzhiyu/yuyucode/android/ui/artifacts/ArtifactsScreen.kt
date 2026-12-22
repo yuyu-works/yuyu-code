@@ -1,8 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.artifacts
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
-import android.content.Intent
-import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
@@ -1493,7 +1492,7 @@ fun ArtifactsTabScreen(
                                     } else {
                                         pub.url
                                     }
-                                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                                    openExternalUrl(context, url)
                                 }
                             },
                         )

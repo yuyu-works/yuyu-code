@@ -105,16 +105,18 @@ test('HostAdminProtocol & RemoteFilesSyncProtocol parse and encode unlocked remo
   const sync = parseHostConfigSyncState({
     status: 'idle',
     enabled: true,
-    hasKey: true,
-    backend: 'own-relay',
-    domains: ['settings', 'memory', 'secrets'],
+    keyInitialized: true,
+    backendId: 'own-relay',
+    coreDomains: { settings: true, memory: true, secrets: false },
     usedBytes: 4096,
     quotaBytes: 1073741824,
     autoTrustPairedKeyHandoff: true,
     requireExecutableGate: false,
   });
   assert.equal(sync.enabled, true);
-  assert.equal(sync.backend, 'own-relay');
+  assert.equal(sync.backendId, 'own-relay');
+  assert.equal(sync.coreDomains.get('secrets'), false);
+  assert.equal(sync.coreDomains.get('themes'), undefined);
   assert.equal(sync.autoTrustPairedKeyHandoff, true);
   assert.equal(sync.requireExecutableGate, false);
 

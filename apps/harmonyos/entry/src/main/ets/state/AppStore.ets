@@ -655,7 +655,7 @@ import type { PendingBotAsk, WaitingBotWorkItem } from './BotHelpers';
 import { HostCallError, HostSessions } from './HostSessions';
 import { slowConnectionBannerText } from '../yuyu/YuyuPendingText';
 import type { ComputerLiveConnection, ComputerLiveStatus, DesktopConnection, DesktopEvent, SessionComputerUseState } from '@yuyu/kit';
-import { LiveHost } from './LiveHost';
+import { currentHostStorageScope, LiveHost } from './LiveHost';
 import type { NativeHostCallbacks } from './LiveHost';
 import { finishInBackground } from './BackgroundWork';
 import { withSessionChanges, withThread } from './SessionUpdates';
@@ -945,6 +945,9 @@ export class AppStore {
   relayUrl: string = RELAY_URL;
 
   hosts: HostSummary[] = [];
+  /** Non-secret summaries of personal computers (shown in switcher while on a company server). */
+  personalHosts: HostSummary[] = [];
+  pendingOfficialHostId: string | null = null;
   sessions: SessionSummary[] = [];
   subSessions: SessionSummary[] = [];
   archivedSessions: SessionSummary[] = [];
@@ -1408,6 +1411,10 @@ export class AppStore {
   private daemonDecision: ((approved: boolean) => void) | null = null;
   // Disk copy of host lists and recent threads, as Kettu for iOS DeviceCache. Null in tests.
   deviceCache: DeviceCache | null = null;
+  onServerChosen: (() => void) | null = null;
+  isOfficialRelayAllowedByPolicy: (() => boolean) | null = null;
+  /** Answers true where a computer cannot be added, after it told the user where it can. */
+  onAddComputerRefused: (() => boolean) | null = null;
   // Decoded PixelMap + disk cache bridge for Bot photo avatars. Null in isolated unit tests.
   botAvatarImages: BotAvatarImageBridge | null = null;
 
@@ -1627,6 +1634,7 @@ export class AppStore {
 
   finishOnboarding(): void {
     this.onboardingFinished = true;
+    this.onServerChosen?.();
   }
 
   // Appearance preferences persisted in kettu-appearance (AppearancePrefs). Every setter writes
@@ -8174,6 +8182,102 @@ export class AppStore {
     this.hostStorageError = false;
   }
 
+  /**
+   * Resets all in-memory host, session, project, bot, artifact, and inbox state on server switch,
+   * swaps to the new instance's DeviceCache, and restores the new instance's isolated paired hosts.
+   */
+  handleInstanceSwitched(nextCache: DeviceCache | null): void {
+    const switchingToPrivate = currentHostStorageScope() !== 'official';
+    if (switchingToPrivate && this.hosts.length > 0) {
+      this.personalHosts = this.hosts.slice();
+    }
+    this.closeConnections();
+    this.savedHosts.clear();
+    this.hosts = [];
+    this.sessions = [];
+    this.subSessions = [];
+    this.archivedSessions = [];
+    this.tasks = [];
+    this.taskSessions = [];
+    this.taskViews = {};
+    this.threads = {};
+    this.bots = [];
+    this.botRequests = [];
+    this.botChannels = [];
+    this.botSessions = [];
+    this.botTargetsByHost = {};
+    this.botMemoryProposalsByKey = {};
+    this.botAvatars = {};
+    this.botPendingAsks = {};
+    this.botWorkRestrictedSessions = {};
+    this.sshServersByHost = {};
+    this.sshLeasesByHost = {};
+    this.sshLeasesLoadedHosts.clear();
+    this.sshLeasesInFlight.clear();
+    this.agentOptionsByHost = {};
+    this.preparedConfigsByKey = {};
+    this.hostAgentsByHost = {};
+    this.allAgentsByHost = {};
+    this.hostProvidersByHost = {};
+    this.agentProvidersByHost = {};
+    this.hostProjectsByHost = {};
+    this.noProjectByHost = {};
+    this.projectsLoadedHosts = {};
+    this.hostOfflineSince = {};
+    this.routines = [];
+    this.routinesLoadedByHost = {};
+    this.routinesErrorByHost = {};
+    this.routineRunsByKey = {};
+    this.workflows = [];
+    this.workflowsLoadedByHost = {};
+    this.workflowsErrorByHost = {};
+    this.artifacts = [];
+    this.deletedArtifacts = [];
+    this.artifactsRevision++;
+    this.agentInboxState = createEmptyAgentInboxState();
+    this.agentInboxUnsupportedHosts.clear();
+    this.agentInboxRevision++;
+    this.selectedHostId = null;
+    this.signedInAccount = accountSession.state.status === 'signedIn'
+      ? accountSession.state.reading?.account.id
+      : undefined;
+    this.deviceCache = nextCache;
+    void this.restoreHosts();
+    if (switchingToPrivate && this.personalHosts.length === 0) {
+      void this.loadPersonalHostSummaries();
+    }
+    void this.refreshDevices();
+  }
+
+  private async loadPersonalHostSummaries(): Promise<void> {
+    try {
+      const saved = await LiveHost.loadScopeHosts('official');
+      const summaries: HostSummary[] = [];
+      for (let i = 0; i < saved.length; i++) {
+        const h = saved[i];
+        const platform = h.platform === 'win32'
+          ? 'win32'
+          : (h.platform === 'linux' ? 'linux' : 'darwin');
+        summaries.push({
+          id: h.id,
+          name: h.name,
+          platform,
+          version: h.version,
+          connection: 'offline',
+          signal: 'offline',
+          latencyMs: null,
+          addresses: [],
+          activeSessions: 0,
+          needsYouCount: 0,
+          pairedAt: 0,
+        });
+      }
+      this.personalHosts = summaries;
+    } catch {
+      // Non-fatal: switcher still offers Official service / Back to my computer.
+    }
+  }
+
   // Only lists the host sent are saved, never restored copies with events on top. Copies are read
   // lazily when the debounced cache write runs, so a list or thread that keeps changing is not
   // serialized for every batch.
@@ -9415,9 +9519,13 @@ export class AppStore {
     }));
   }
 
+  desktopReachable(hostId: string): boolean {
+    return !this.desktopLocked && this.foreground && this.hostOnline(hostId);
+  }
+
   desktopConnection(hostId: string, onEvent: (event: DesktopEvent) => void,
     onDisconnect: () => void): DesktopConnection | undefined {
-    if (this.desktopLocked || !this.foreground || !this.hostOnline(hostId)) return undefined;
+    if (!this.desktopReachable(hostId)) return undefined;
     return this.connections.get(hostId)?.desktopConnection(hostId, onEvent, onDisconnect);
   }
 
@@ -9531,6 +9639,9 @@ export class AppStore {
   }
 
   openPairingSheet(): void {
+    if (this.onAddComputerRefused?.() === true) {
+      return;
+    }
     this.closePairingSheet();
     this.pairing = { active: true, kind: 'link', step: 'input', verificationCode: '', errorMessage: '', failure: '' };
   }
@@ -10417,7 +10528,9 @@ export class AppStore {
       getMainRelayToken: (refused?: string): Promise<string | null> =>
         relayRegions.mainCredential(refused ?? ''),
       getRelayPin: (origin: string): string | null => relayRegions.officialPinOf(origin),
-      isOfficialRelayAllowed: (): boolean => relayRegions.relayOn && accountSession.state.status === 'signedIn',
+      isOfficialRelayAllowed: (): boolean =>
+        relayRegions.relayOn && accountSession.state.status === 'signedIn' &&
+        (this.isOfficialRelayAllowedByPolicy === null || this.isOfficialRelayAllowedByPolicy()),
       prepareRelayToken: (refused?: string): Promise<string | null> =>
         relayRegions.token(refused ?? ''),
       resolveRelayTargets: (relay: HostRelay, opts: ResolveRelayOptions): RelayEndpoint[] =>
@@ -10430,7 +10543,9 @@ export class AppStore {
       getRelayPenalty: (origin: string): number => relayRegions.regionPenalty(origin),
       resolveRelayEndpoints: (relay) => {
         const own = ownRelayEndpoint(relay, RELAY_URL);
-        return accountSession.state.status === 'signedIn'
+        const officialOk = accountSession.state.status === 'signedIn' &&
+          (this.isOfficialRelayAllowedByPolicy === null || this.isOfficialRelayAllowedByPolicy());
+        return officialOk
           ? relayRegions.resolveEndpoints(relay) : own === null ? [] : [own.url];
       },
       onRelayDrain: (origin: string, official?: boolean): void => {
@@ -10647,6 +10762,9 @@ export class AppStore {
       const hosts = await LiveHost.loadPairedHosts();
       if (generation !== this.hostGeneration) { return; }
       this.hostStorageError = false;
+      if (hosts.length > 0) {
+        this.onServerChosen?.();
+      }
       for (const host of hosts) {
         if (this.connections.has(host.id)) { continue; }
         this.savedHosts.set(host.id, host);
@@ -10656,6 +10774,16 @@ export class AppStore {
         this.showHost(host, 'connecting');
         this.restoreCachedLists(host.id);
         void this.reconnect(host.id);
+      }
+      // Apply pending personal computer selection after switching back from a company server.
+      if (currentHostStorageScope() === 'official') {
+        this.personalHosts = this.hosts.slice();
+        if (this.pendingOfficialHostId !== null && this.savedHosts.has(this.pendingOfficialHostId)) {
+          this.selectedHostId = this.pendingOfficialHostId;
+          this.pendingOfficialHostId = null;
+        }
+      } else if (this.personalHosts.length === 0) {
+        void this.loadPersonalHostSummaries();
       }
       // Clear persisted host filter if that computer is no longer paired.
       if (this.selectedHostId !== null && !this.savedHosts.has(this.selectedHostId)) {

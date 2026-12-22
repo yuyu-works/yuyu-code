@@ -947,6 +947,8 @@ export interface AgentUpdatesFile {
         skipped?: AgentUpdate
         /** The version of the user's CLI whose notice the user dismissed. */
         skippedCli?: string
+        /** yuyu: Until when pnpm leaves `skippedCli` out, when that is why it is not offered. */
+        skippedCliUntil?: number
         /** The version of Kettu's own install that last started and answered. */
         ran?: string
         /** With automatic updates off, the version the user last moved to. */
@@ -2490,6 +2492,8 @@ export function parseAgentUpdatesFile(data: Record<string, unknown>): AgentUpdat
           }
         : null
     const skippedCli = isVersion(entry.skippedCli) ? entry.skippedCli : null
+    const skippedCliUntil =
+      skippedCli && isTime(entry.skippedCliUntil) ? entry.skippedCliUntil : null
     const versions = parseRunVersions(entry)
     if (attemptedAt === null && Object.keys(versions).length === 0) continue
     agents[id] = {
@@ -2499,6 +2503,7 @@ export function parseAgentUpdatesFile(data: Record<string, unknown>): AgentUpdat
       ...(cli ? { cli } : {}),
       ...(skipped ? { skipped } : {}),
       ...(skippedCli ? { skippedCli } : {}),
+      ...(skippedCliUntil !== null ? { skippedCliUntil } : {}),
       ...versions,
     }
   }

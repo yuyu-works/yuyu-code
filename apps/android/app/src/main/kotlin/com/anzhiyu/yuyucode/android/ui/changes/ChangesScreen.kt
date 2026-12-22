@@ -1,7 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.changes
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -61,6 +59,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -949,7 +948,7 @@ fun ChangesPanelScreen(
             url = url,
             onConfirm = {
                 pendingExternalUrl = null
-                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                openExternalUrl(context, url)
             },
             onDismiss = { pendingExternalUrl = null },
         )

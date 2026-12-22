@@ -72,7 +72,11 @@ export interface NormalizeOriginOptions {
 /** Bare hostnames (e.g. `yuyu.company.example`) default to https:// for convenience. */
 function parseAddress(trimmed: string): URL | null {
   if (!trimmed || trimmed.length > MAX_URL_LENGTH || /\s/.test(trimmed)) return null
-  return URL.parse(/^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//.test(trimmed) ? trimmed : `https://${trimmed}`)
+  const parsed = URL.parse(
+    /^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//.test(trimmed) ? trimmed : `https://${trimmed}`,
+  )
+  // URL also takes the `{"origin"` of cut-off setup text for a host, which would then be contacted.
+  return parsed && /^(?:[a-z\d._-]+|\[[a-f\d:]+\])$/.test(parsed.hostname) ? parsed : null
 }
 
 /**
@@ -87,7 +91,6 @@ export function normalizeInstanceOrigin(
   if (!parsed) return null
   if (parsed.username || parsed.password || parsed.search || parsed.hash) return null
   if (parsed.pathname !== '/' && parsed.pathname !== '') return null
-  if (!parsed.hostname) return null
   if (parsed.protocol === 'https:') {
     const port = parsed.port && parsed.port !== '443' ? `:${parsed.port}` : ''
     return `https://${parsed.hostname.toLowerCase()}${port}`

@@ -3,6 +3,7 @@
 
 import {
   DEFAULT_SWARM_CHANNEL,
+  asksForAccess,
   assignSwarmMemberColors,
   computeSwarmTimelineSpan,
   countSwarmActivity,
@@ -680,7 +681,7 @@ export function extractSwarmPendingApprovals(
           requestId: perm.requestId,
           title,
           requestedAt: askedAt,
-          approveOptionId: pickAllowOptionId(perm.options),
+          approveOptionId: asksForAccess(perm) ? null : pickAllowOptionId(perm.options),
           rejectOptionId: pickRejectOptionId(perm.options),
         };
         if (rawDetail.length > 0 && rawDetail !== title) {

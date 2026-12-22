@@ -3195,6 +3195,12 @@ export interface HostContract {
     params: { pluginId: string; job: string }
     result: { job: PluginJobCardView | null }
   }
+  // The full picture of one ready output, for a local user window to open, copy or save; null once
+  // its temporary file is gone.
+  'plugins.jobImage': {
+    params: { pluginId: string; job: string; index: number }
+    result: AttachmentBytes | null
+  }
   // What the plugins that are on declare for the composer's `@` menu and for links in replies.
   'plugins.refs': { params: void; result: { plugins: PluginRefSource[] } }
   // The items a plugin's mention source offers for what was typed after the `@`. A script that
@@ -5400,6 +5406,7 @@ export const HOST_METHODS = [
   'plugins.jobCancel',
   'plugins.jobRetryDownload',
   'plugins.jobCheckStatus',
+  'plugins.jobImage',
   'plugins.refs',
   'plugins.mentionSearch',
   'plugins.linkCard',

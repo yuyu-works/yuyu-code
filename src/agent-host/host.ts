@@ -10267,8 +10267,8 @@ export class AgentHost {
   }
 
   /** `host:plugin-port`: the plugin host is ready and this is its port. */
-  connectPluginHost(port: PortChannel<AgentToPluginHost>): void {
-    this.pluginHost.attach(port)
+  connectPluginHost(port: PortChannel<AgentToPluginHost>, hungIn?: string): void {
+    this.pluginHost.attach(port, hungIn)
   }
 
   /** `device-result`: the device host's answer to a call this host forwarded. */
@@ -12227,6 +12227,8 @@ export class AgentHost {
       'plugins.jobCheckStatus': async ({ pluginId, job }, { portId }) => ({
         job: await this.pluginJobs.hostCheckStatus(pluginId, job, portId),
       }),
+      'plugins.jobImage': ({ pluginId, job, index }, { portId }) =>
+        this.pluginJobs.readOutputImage(pluginId, job, index, portId),
       'plugins.refs': () => ({ plugins: this.plugins.refSources() }),
       'plugins.mentionSearch': ({ pluginId, source, query }) =>
         this.pluginRefs.search(pluginId, source, query),

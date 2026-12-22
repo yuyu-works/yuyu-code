@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { NpmOptions, NpmRun } from './adapter-install'
-import { fetchLatest, type LatestOptions } from './agent-updates'
+import { fetchLatest, fetchReleaseTime, type LatestOptions } from './agent-updates'
 import { TextRing } from './ring'
 
 function npmRun(stdout: string, overrides: Partial<NpmRun> = {}): NpmRun {
@@ -292,5 +292,22 @@ describe('fetchLatest npm view JSON parsing', () => {
       }),
     )
     await expect(fetchLatest(arrError.options)).rejects.toThrow('404 Not Found (array)')
+  })
+})
+
+describe('fetchReleaseTime', () => {
+  it('reads one time as npm 11 and npm 12 print it, and nothing from anything else', async () => {
+    const time = '2026-12-22T10:00:37.096Z'
+    const read = async (stdout: string) => {
+      const { asked, options } = makeOptions(() => npmRun(stdout))
+      const found = await fetchReleaseTime(options, '2.6.7')
+      expect(asked[0]?.slice(0, 3)).toEqual(['view', '@openai/codex', 'time[2.6.7]'])
+      return found
+    }
+    expect(await read(`"${time}"\n`)).toBe(Date.parse(time))
+    expect(await read(`[\n  "${time}"\n]\n`)).toBe(Date.parse(time))
+    for (const other of ['', '[]', '"soon"', `{"created":"${time}"}`, `["${time}","${time}"]`]) {
+      expect(await read(other), other).toBeNull()
+    }
   })
 })

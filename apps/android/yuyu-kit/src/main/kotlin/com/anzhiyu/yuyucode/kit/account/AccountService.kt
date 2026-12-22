@@ -20,6 +20,11 @@ import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.primOrNull
 import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.instance.InstanceCertificateChangedException
+import com.anzhiyu.yuyucode.kit.instance.InstanceDiscoveryClient
+import com.anzhiyu.yuyucode.kit.instance.InstanceEgressBlockedException
+import com.anzhiyu.yuyucode.kit.instance.InstanceEndpoints
+import com.anzhiyu.yuyucode.kit.instance.InstanceMode
 import com.anzhiyu.yuyucode.kit.remote.Relay
 import com.anzhiyu.yuyucode.kit.remote.executeCancellable
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
@@ -63,23 +68,46 @@ class AccountService(
     val redirectUri: String = DEFAULT_REDIRECT_URI,
     private val fetcher: AccountHttpFetcher = defaultFetcher,
     private val nowMs: () -> Long = System::currentTimeMillis,
+    val instanceMode: InstanceMode = InstanceMode.HOSTED,
+    val expectedInstanceId: String? = null,
+    private val endpoints: InstanceEndpoints? = null,
+    private val oidcStartPath: String? = null,
 ) {
     private val normalizedBase: String = baseUrl.trimEnd('/')
+    val isSelfHosted: Boolean get() = instanceMode == InstanceMode.SELF_HOSTED
+    private val tokenPath: String get() = endpoints?.token ?: "/api/oauth/token"
+    private val revokePath: String get() = endpoints?.revoke ?: "/api/oauth/revoke"
+    private val mePath: String get() = endpoints?.me ?: "/api/v1/me"
 
     /** 构建官网页面 URL（支持 `zh-CN` 与 `en` 路径前缀）。 */
     fun page(path: String, language: String): String {
+        if (isSelfHosted) return normalizedBase + path
         // Yuyu Code's site has Chinese at the root and English under /en, the other way round from Kettu's.
         val prefix = if (language == "zh-CN") "" else "/en"
         return normalizedBase + prefix + path
     }
 
-    /** 构建带 PKCE S256 参数的网页登录授权 URL。 */
+    /** 构建带 PKCE S256 参数的网页登录授权 URL（托管走官网页，自管走同源 OIDC 入口）。 */
     fun signInUrl(
         challenge: String,
         state: String,
         client: AccountClientInfo,
         language: String,
     ): String {
+        if (isSelfHosted) {
+            val startPath = oidcStartPath ?: DEFAULT_OIDC_START_PATH
+            val version = client.normalizedVersion?.takeIf { it.isNotBlank() } ?: "0.0.0"
+            val params = listOf(
+                "client_id" to clientId,
+                "client_version" to version,
+                "redirect_uri" to redirectUri,
+                "code_challenge_method" to "S256",
+                "code_challenge" to challenge,
+                "state" to state,
+            )
+            val query = params.joinToString("&") { (k, v) -> "${percentEncodeQuery(k)}=${percentEncodeQuery(v)}" }
+            return "$normalizedBase$startPath?$query"
+        }
         val basePage = page("/signin/app/", language)
         val params = listOf(
             "client_id" to clientId,
@@ -116,10 +144,21 @@ class AccountService(
     /** 吊销刷新令牌及其整个家族（RFC 7009）。 */
     suspend fun revoke(refreshToken: String, targetClientId: String = clientId) {
         postForm(
-            "/api/oauth/revoke",
+            revokePath,
             mapOf(
                 "token" to refreshToken,
                 "token_type_hint" to "refresh_token",
+                "client_id" to targetClientId,
+            ),
+        )
+    }
+
+    /** Revokes a self-hosted short-lived access token on sign-out. */
+    suspend fun revokeAccessToken(accessToken: String, targetClientId: String = clientId) {
+        postForm(
+            revokePath,
+            mapOf(
+                "token" to accessToken,
                 "client_id" to targetClientId,
             ),
         )
@@ -202,18 +241,24 @@ class AccountService(
 
     /** 获取当前登录账号档案、套餐与用量（`GET /api/v1/me`）。 */
     suspend fun me(accessToken: String, language: String): AccountReading {
+        val path = mePath
         val body = send(
             AccountHttpRequest(
-                url = "$normalizedBase/api/v1/me",
+                url = "$normalizedBase$path",
                 method = "GET",
                 headers = mapOf(
                     "Authorization" to "Bearer $accessToken",
                     "Accept-Language" to language,
                 ),
             ),
-            path = "/api/v1/me",
-        ) ?: throw unexpected("/api/v1/me")
-        return AccountReading.fromJson(body, normalizedBase) ?: throw unexpected("/api/v1/me")
+            path = path,
+        ) ?: throw unexpected(path)
+        return AccountReading.fromJson(
+            json = body,
+            baseUrl = normalizedBase,
+            expectedInstanceId = expectedInstanceId,
+            selfHosted = isSelfHosted,
+        ) ?: throw unexpected(path)
     }
 
     /** Alias reading `/api/v1/account` for deployments that serve account metadata at that endpoint. */
@@ -364,17 +409,31 @@ class AccountService(
     }
 
     private suspend fun tokenRequest(fields: Map<String, String>): TokenSet {
-        val body = postForm("/api/oauth/token", fields)
+        val path = tokenPath
+        val body = postForm(path, fields)
         val access = body.str("access_token")?.takeIf { it.isNotEmpty() }
         val refresh = body.str("refresh_token")?.takeIf { it.isNotEmpty() }
         val expiresInSec = (body as? JsonObject)?.get("expires_in")?.primOrNull()?.takeIf { !it.isString }?.doubleOrNull
-        if (access == null || refresh == null || expiresInSec == null) {
-            throw unexpected("/api/oauth/token")
+        if (access == null || expiresInSec == null || expiresInSec <= 0.0) {
+            throw unexpected(path)
         }
-        val effectiveMs = maxOf(0.0, expiresInSec - EXPIRY_MARGIN_SECONDS) * 1000.0
+        if (!isSelfHosted && refresh == null) {
+            throw unexpected(path)
+        }
+        val cappedExpiresIn = if (isSelfHosted) {
+            minOf(expiresInSec, MAX_SELF_HOSTED_TOKEN_LIFETIME_SECONDS)
+        } else {
+            expiresInSec
+        }
+        val marginSec = if (isSelfHosted) {
+            minOf(SELF_HOSTED_EXPIRY_MARGIN_SECONDS, cappedExpiresIn * 0.1)
+        } else {
+            EXPIRY_MARGIN_SECONDS
+        }
+        val effectiveMs = maxOf(0.0, cappedExpiresIn - marginSec) * 1000.0
         return TokenSet(
             accessToken = access,
-            refreshToken = refresh,
+            refreshToken = if (isSelfHosted) null else refresh,
             accessExpiresAtMs = nowMs() + effectiveMs.toLong(),
         )
     }
@@ -398,7 +457,12 @@ class AccountService(
             fetcher.fetch(request.copy(headers = headers))
         } catch (e: CancellationException) {
             throw e
+        } catch (e: InstanceEgressBlockedException) {
+            throw e
+        } catch (e: InstanceCertificateChangedException) {
+            throw e
         } catch (e: Throwable) {
+            InstanceDiscoveryClient.findCertificateChangedCause(e)?.let { throw it }
             throw AccountNetworkException(
                 "Could not reach account service $normalizedBase: ${e.message ?: e.javaClass.simpleName}",
                 e,
@@ -470,6 +534,11 @@ class AccountService(
 
         /** 提前 60 秒视为访问令牌过期，容忍时钟偏移。 */
         const val EXPIRY_MARGIN_SECONDS: Double = 60.0
+
+        /** Self-hosted OIDC access tokens last at most 15 minutes with no refresh grant. */
+        const val MAX_SELF_HOSTED_TOKEN_LIFETIME_SECONDS: Double = 15.0 * 60.0
+        private const val SELF_HOSTED_EXPIRY_MARGIN_SECONDS: Double = 15.0
+        const val DEFAULT_OIDC_START_PATH: String = "/api/auth/oidc/start"
 
         private const val PREPARE = "/api/v1/me/clients/daemon/prepare"
         private const val HANDOFF = "/api/v1/me/clients/daemon/handoff"
@@ -597,7 +666,7 @@ class AccountService(
             }
         }
 
-        internal val defaultFetcher: AccountHttpFetcher = AccountHttpFetcher { req ->
+        val defaultFetcher: AccountHttpFetcher = AccountHttpFetcher { req ->
             val builder = Request.Builder().url(req.url)
             for ((k, v) in req.headers) {
                 builder.header(k, v)

@@ -2,7 +2,6 @@ package com.anzhiyu.yuyucode.android.ui.overview
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -47,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
@@ -77,6 +77,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 import com.anzhiyu.yuyucode.android.ui.hosts.HostBanner
+import com.anzhiyu.yuyucode.android.ui.requests.AskedAccessRows
 import com.anzhiyu.yuyucode.android.ui.requests.RequestInteractiveContent
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
 import com.anzhiyu.yuyucode.android.ui.requests.formatCompactRelativeMs
@@ -779,9 +780,7 @@ internal fun OverviewDecisionStage(
             url = url,
             onConfirm = {
                 pendingExternalUrl = null
-                runCatching {
-                    CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url))
-                }
+                openExternalUrl(context, url, inAppTab = true)
             },
             onDismiss = { pendingExternalUrl = null },
         )
@@ -1061,6 +1060,7 @@ private fun BlockingStageBody(
                     )
                 }
             }
+            AskedAccessRows(req.tool)
 
             val facts = buildList {
                 if (presentation.headline.isNotBlank()) {

@@ -123,9 +123,12 @@ enum Typography {
     return made
   }
 
-  /// The system font at `size` and `weight` scaled like `style`, as UIKit text takes it.
-  static func system(_ size: CGFloat, _ weight: UIFont.Weight = .regular, like style: UIFont.TextStyle) -> UIFont {
-    scaledFont(size, weight, like: style).ui
+  /// The system font at `size` and `weight` scaled like `style`, up to `largest` times its size, as
+  /// UIKit text takes it.
+  static func system(
+    _ size: CGFloat, _ weight: UIFont.Weight = .regular, like style: UIFont.TextStyle, largest: CGFloat? = nil
+  ) -> UIFont {
+    scaledFont(size, weight, like: style, maximumPointSize: largest.map { size * $0 }).ui
   }
 
   /// The system font of `style` at Kettu's text size.
@@ -180,9 +183,12 @@ enum Typography {
   /// A command or a path inside a card or a step.
   static var code: Font { mono(13, relativeTo: .footnote) }
 
-  /// The system font at a size the text styles do not have, scaled like `style`.
-  static func scaled(_ size: CGFloat, _ weight: UIFont.Weight = .regular, relativeTo style: Font.TextStyle) -> Font {
-    scaledFont(size, weight, like: style.uiStyle).font
+  /// The system font at a size the text styles do not have, scaled like `style`, up to `largest` times
+  /// its size where there is no room for more.
+  static func scaled(
+    _ size: CGFloat, _ weight: UIFont.Weight = .regular, relativeTo style: Font.TextStyle, largest: CGFloat? = nil
+  ) -> Font {
+    scaledFont(size, weight, like: style.uiStyle, maximumPointSize: largest.map { size * $0 }).font
   }
 
   // MARK: Icons
