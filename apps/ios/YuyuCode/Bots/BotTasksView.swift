@@ -1,6 +1,6 @@
-import YuyuKit
 import SwiftUI
 import UIKit
+import YuyuKit
 
 /// Bot panel Tasks tab:
 /// - Chat filter chips and slot/daily usage bar at the top;
@@ -55,7 +55,11 @@ struct BotTasksView: View {
             channelReplyWaitRow(wait)
           }
           ForEach(current.needsYou) { req in
-            requestRow(req)
+            if req.isInterruptedWaiting {
+              interruptedRow(req)
+            } else {
+              requestRow(req)
+            }
           }
           ForEach(handed.needsYou) { row in
             handoffRow(row)
@@ -523,7 +527,7 @@ struct BotTasksView: View {
   }
 
   private func requestRow(_ req: BotRequest) -> some View {
-    let badge = BotV2Labels.requestStatusLabel(req.status)
+    let badge = BotV2Labels.requestStatusLabel(req.status, of: req)
     return Button {
       onNavigate(.task(req.id))
     } label: {
@@ -568,6 +572,10 @@ struct BotTasksView: View {
             .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
             .foregroundStyle(Palette.att)
             .lineLimit(1)
+        } else if req.isInterruptedWaiting {
+          Text(verbatim: BotV2Labels.interruptedNote)
+            .font(Typography.scaled(12.5, relativeTo: .caption))
+            .foregroundStyle(Palette.ink2)
         }
       }
       .padding(.vertical, 2)
@@ -627,6 +635,11 @@ struct BotTasksView: View {
           Text("Handed to \(targetBot?.name ?? handoff.toBotId) · \(time)")
             .font(Typography.scaled(12, relativeTo: .caption))
             .foregroundStyle(Palette.ink3)
+          if row.isCutOff {
+            Text("Interrupted")
+              .font(Typography.scaled(12, .medium, relativeTo: .caption))
+              .foregroundStyle(Palette.att)
+          }
         }
         Spacer()
       }
@@ -671,6 +684,26 @@ struct BotTasksView: View {
         .buttonStyle(.plain)
         .disabled(!online)
       }
+    }
+  }
+
+  private func interruptedRow(_ req: BotRequest) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      requestRow(req)
+      HStack(spacing: 8) {
+        Button {
+          Task { await host.retryPendingBotRequest(req.id) }
+        } label: {
+          Label("Resume", image: .play)
+        }
+        .buttonStyle(.primary(.small))
+
+        Button("Cancel") {
+          Task { await host.cancelBotRequest(req.id) }
+        }
+        .buttonStyle(.quiet(.small))
+      }
+      .disabled(!online)
     }
   }
 
@@ -983,7 +1016,7 @@ struct BotTaskDetailView: View {
   var body: some View {
     Group {
       if let req = request {
-        let badge = BotV2Labels.requestStatusLabel(req.status)
+        let badge = BotV2Labels.requestStatusLabel(req.status, of: req)
         Form {
           Section {
             VStack(alignment: .leading, spacing: 8) {
@@ -1006,6 +1039,11 @@ struct BotTaskDetailView: View {
                 .foregroundStyle(Palette.ink)
               if let summary = req.shownSummary, !summary.isEmpty {
                 Text(verbatim: summary)
+                  .font(Typography.scaled(14, relativeTo: .subheadline))
+                  .foregroundStyle(Palette.ink2)
+              }
+              if req.isInterruptedWaiting {
+                Text(verbatim: BotV2Labels.interruptedNote)
                   .font(Typography.scaled(14, relativeTo: .subheadline))
                   .foregroundStyle(Palette.ink2)
               }
@@ -1070,7 +1108,8 @@ struct BotTaskDetailView: View {
 
   @ViewBuilder
   private func bottomActionBar(_ req: BotRequest) -> some View {
-    let showNotDoneRetry = req.status == .failed || req.status == .approvalTimeout
+    let interrupted = req.isInterruptedWaiting && req.archivedAt == nil
+    let showNotDoneRetry = interrupted || req.status == .failed || req.status == .approvalTimeout
     let targetHost: HostModel? =
       req.sessionId != nil
       ? (req.targetHostId.flatMap { app.host($0) } ?? (req.targetHostId == nil ? host : nil))
@@ -1091,8 +1130,13 @@ struct BotTaskDetailView: View {
           Button {
             Task { await host.retryPendingBotRequest(req.id) }
           } label: {
-            Label(req.status == .approvalTimeout ? "Restart" : "Try again", image: .refresh)
-              .frame(maxWidth: .infinity)
+            if interrupted {
+              Label("Resume", image: .play)
+                .frame(maxWidth: .infinity)
+            } else {
+              Label(req.status == .approvalTimeout ? "Restart" : "Try again", image: .refresh)
+                .frame(maxWidth: .infinity)
+            }
           }
           .buttonStyle(.card(.primary))
           .disabled(!online || busyAction)

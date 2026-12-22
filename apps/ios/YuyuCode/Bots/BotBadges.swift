@@ -257,6 +257,8 @@ struct BotChannelPill: View {
 /// 派发请求状态徽标。
 struct BotRequestStatusPill: View {
   let status: BotRequestStatus
+  /// A restart interrupted the work, so there is nothing to approve.
+  var interrupted = false
 
   var body: some View {
     Pill(label, tone: tone)
@@ -264,7 +266,7 @@ struct BotRequestStatusPill: View {
 
   private var label: LocalizedStringKey {
     switch status {
-    case .waitingUser: "Needs approval"
+    case .waitingUser: interrupted ? "Interrupted" : "Needs approval"
     case .approvalTimeout: "Timed out"
     case .running: "Running"
     case .received, .queued: "Queued"
@@ -420,7 +422,8 @@ enum BotDisplay {
     }
     if let waiting = asks.max(by: { $0.updatedAt < $1.updatedAt }) {
       let detail = waiting.projectName.isEmpty ? waiting.title : "\(waiting.projectName) · \(waiting.title)"
-      return (String(localized: "Needs approval"), detail, true)
+      let state = waiting.isInterruptedWaiting ? String(localized: "Interrupted") : String(localized: "Needs approval")
+      return (state, detail, true)
     }
     let sorted = requests.filter { $0.botId == bot.id && $0.archivedAt == nil }.sorted { $0.updatedAt > $1.updatedAt }
     if let running = sorted.first(where: { $0.status.isWorking }) {
