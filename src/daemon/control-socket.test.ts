@@ -7,7 +7,6 @@ import {
   mkdtemp,
   readdir,
   readFile,
-  rename,
   rm,
   stat,
   symlink,
@@ -136,19 +135,6 @@ function serveReal(pid: number, dir: string): (bindPath: string) => Promise<Cont
   return (bindPath) => serveControl(bindPath, handlers, () => {})
 }
 
-<<<<<<< HEAD
-// A regular file gives ENOTSOCK on macOS. Move the socket before close unlinks its bind path.
-async function leaveStaleSocket(socketPath: string): Promise<void> {
-  const dir = path.dirname(socketPath)
-  const bindPath = path.join(dir, 'stale.sock')
-  const server = await serveReal(process.pid, dir)(bindPath)
-  try {
-    await rename(bindPath, socketPath)
-  } finally {
-    await server.close()
-  }
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
 async function createStaleUnixSocket(socketPath: string): Promise<void> {
   const stagedPath = `${socketPath}.stale-seed`
   const server = createServer()
@@ -163,7 +149,6 @@ async function createStaleUnixSocket(socketPath: string): Promise<void> {
   await new Promise<void>((resolve) => server.close(() => resolve()))
   await rm(stagedPath, { force: true })
   expect((await lstat(socketPath)).isSocket()).toBe(true)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 }
 
 describe('claimControlSocket (POSIX)', () => {
@@ -232,16 +217,8 @@ describe('claimControlSocket (POSIX)', () => {
     const dir = await makeTempDir()
     const socketPath = path.join(dir, 'control.sock')
 
-<<<<<<< HEAD
-    // Leave behind a stale socket file as if a previous daemon died without cleanup.
-    await leaveStaleSocket(socketPath)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    // Leave behind a stale socket file as if a previous daemon died without cleanup.
-    await writeFile(socketPath, 'stale-socket-entry', 'utf8')
-=======
     // Leave behind a real stale Unix socket as if a previous daemon died without cleanup.
     await createStaleUnixSocket(socketPath)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 
     let servedCount = 0
     const attempts = Array.from({ length: 5 }, (_, index) =>
@@ -422,13 +399,7 @@ describe('claimControlSocket (POSIX)', () => {
       `${JSON.stringify({ pid: 999999, owner: 'crashed-daemon', createdAt: Date.now() - 60_000 })}\n`,
       { mode: 0o600 },
     )
-<<<<<<< HEAD
-    await leaveStaleSocket(socketPath)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    await writeFile(socketPath, 'stale', 'utf8')
-=======
     await createStaleUnixSocket(socketPath)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 
     const claimed = await claimControlSocket(socketPath, serveReal(process.pid, dir), {
       isPidAlive: (pid) => pid !== 999999,

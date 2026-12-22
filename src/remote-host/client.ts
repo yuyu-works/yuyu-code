@@ -610,6 +610,8 @@ class HostSession {
   private keepalive: Keepalive | null = null
   /** Times the path by this connection's pings, once a link has the session. */
   private pings: PathPings | null = null
+  /** Called after each answered ping of `pings`. */
+  private timed: (() => void) | null = null
   private waitingRequests = false
   private takenOver = false
   /** 尚未交接给 HostLink 前发出的内部控制 RPC（固定 id=0，不推进服务端 lastRequest）。 */
@@ -637,9 +639,13 @@ class HostSession {
     return this.over && this.reason === 'removed'
   }
 
-  /** Has `pings` time the path from the welcome on, or from now when that came before. */
-  timePath(pings: PathPings): void {
+  /**
+   * Has `pings` time the path from the welcome on, or from now when that came before; `timed`
+   * hears of each answer.
+   */
+  timePath(pings: PathPings, timed: () => void): void {
     this.pings = pings
+    this.timed = timed
     if (this.keepalive) pings.begin()
   }
 
@@ -781,7 +787,10 @@ class HostSession {
       this.keepalive.heard()
       const own = keepaliveMessage(value)
       if (own === 'ping') this.send({ type: 'pong' } satisfies Pong)
-      if (own === 'pong') this.pings?.pong()
+      if (own === 'pong') {
+        this.pings?.pong()
+        this.timed?.()
+      }
       if (own) return
     }
     const type = (value as { type?: unknown } | null)?.type
@@ -1541,23 +1550,6 @@ class HostLink {
       via,
       options.log,
       options.keepalive,
-<<<<<<< HEAD
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      (ms) => {
-        // A ping far slower than before: another path may do better now.
-        if (this.times.sample(key, ms) && this.session === session && !this.closed) {
-          this.compares.slow()
-        }
-      },
-=======
-      (ms) => {
-        // A ping far slower than before: another path may do better now.
-        if (this.times.sample(key, ms) && this.session === session && !this.closed) {
-          this.compares.slow()
-        }
-        if (this.session === session && !this.closed) this.timedPath(key)
-      },
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       () => {
         if (this.session === session && session.open && !this.closed) {
           void this.compareEarly(session)
@@ -1570,16 +1562,20 @@ class HostLink {
 
   /** Has the session's pings time its path, whose last sample is the session's handshake. */
   private timePath(session: HostSession): void {
+    const key = pathKey(session.via)
     session.timePath(
       new PathPings(
         this.times,
-        pathKey(session.via),
+        key,
         () => session.ping(),
         (since) => {
           // Far slower than before: another path may do better now.
           if (this.session === session && !this.closed) this.compares.slow(since)
         },
       ),
+      () => {
+        if (this.session === session && !this.closed) this.timedPath(key)
+      },
     )
   }
 
@@ -2752,24 +2748,8 @@ class HostLink {
       // Counted from the first drop, which a promotion or a move after it does not put off.
       if (!this.keptTimer) {
         const resumeMs = this.client.options.resumeMs ?? RESUME_MS
-<<<<<<< HEAD
         this.keptUntil = performance.now() + resumeMs
         this.scheduleKeptExpiry(resumeMs)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-        this.keptUntil = Date.now() + resumeMs
-        this.keptTimer = setTimeout(() => {
-          this.keptTimer = null
-          this.expireKept()
-        }, resumeMs)
-=======
-        this.keptUntil = Date.now() + resumeMs
-        this.keptTimer = setTimeout(() => {
-          this.keptTimer = null
-          // A timer may fire a moment before `Date.now()` gets there, and nothing would try again.
-          this.keptUntil = 0
-          this.expireKept()
-        }, resumeMs)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       }
       // The connection a move left, or the standby, takes the session over at once.
       const aside = this.aside?.open ? this.aside : this.standby?.standby ? this.standby : null

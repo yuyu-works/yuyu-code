@@ -52,6 +52,7 @@ import {
 import { PORTABLE_SETTINGS_KEYS, PORTABLE_SETTINGS_SECTIONS } from './sync/provider'
 import {
   discardInvalidChoices,
+  isAwaited,
   noteLostFiles,
   noteSetAside,
   rememberSettings,

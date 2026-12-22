@@ -1188,7 +1188,10 @@ describe('manifest response body limits', () => {
             }),
           }
         }),
-      ).rejects.toMatchObject({ code: 'network', message: expect.stringContaining('体积超过上限') })
+      ).rejects.toMatchObject({
+        code: 'network',
+        message: expect.stringContaining('maximum allowed size'),
+      })
       expect(textCalls).toBe(0)
       expect(cancelled).toBe(requests)
       expect(chunks).toBeLessThanOrEqual(requests * 10)

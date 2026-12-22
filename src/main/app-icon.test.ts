@@ -774,7 +774,7 @@ describe('Windows theme app icon on the taskbar and shortcuts', () => {
       syncWindowsShortcuts: (icon, icoPath) =>
         syncWindowsShortcuts(icon, icoPath, {
           execPath: EXEC,
-          appName: 'Kettu',
+          appNames: ['Kettu'],
           baseAppId: APP_USER_MODEL_ID,
           dirs: {
             appData: join(dir, 'appdata'),

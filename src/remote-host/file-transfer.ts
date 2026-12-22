@@ -222,6 +222,8 @@ interface HeldUpload {
   sha256: string
   bytesWritten: number
   hasher: Hash
+  /** The name under which the user agreed to it, so that going on with it asks nothing again. */
+  agreedName: string | null
   timer: ReturnType<typeof setTimeout>
 }
 
@@ -731,16 +733,17 @@ export class HostFileTransferService {
       return
     }
 
-<<<<<<< HEAD
+    const askFirst = inboxConfig.requireConfirm && (await isSameFolder(targetRoot, inboxRoot))
+    const upload = {
+      transferId,
+      targetRoot,
+      sizeBytes,
+      sha256: expectedSha256,
+      rawName,
+      overwrite,
+      askFirst,
+    }
     if (!key || !expectedSha256) {
-      const upload = {
-        transferId,
-        targetRoot,
-        sizeBytes,
-        sha256: expectedSha256,
-        rawName,
-        overwrite,
-      }
       await this.receive(request, upload, null)
       return
     }
@@ -760,14 +763,6 @@ export class HostFileTransferService {
     }
     this.receiving.set(key, receiving)
     try {
-      const upload = {
-        transferId,
-        targetRoot,
-        sizeBytes,
-        sha256: expectedSha256,
-        rawName,
-        overwrite,
-      }
       await this.receive(request, upload, {
         key,
         stopBy: (stop) => {
@@ -791,6 +786,8 @@ export class HostFileTransferService {
       sha256: string | null
       rawName: string
       overwrite: 'rename' | 'replace'
+      /** Whether the user is asked before anything of it is taken. */
+      askFirst: boolean
     },
     resume: { key: string; stopBy(stop: () => void): void } | null,
   ): Promise<void> {
@@ -809,24 +806,33 @@ export class HostFileTransferService {
     const partPath =
       held?.partPath ??
       path.join(targetRoot, `.kettu-upload-${upload.transferId}-${randomUUID()}.part`)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    const partPath = path.join(targetRoot, `.kettu-upload-${transferId}-${randomUUID()}.part`)
-=======
-    const partPath = path.join(targetRoot, `.kettu-upload-${transferId}-${randomUUID()}.part`)
-    const askFirst = inboxConfig.requireConfirm && (await isSameFolder(targetRoot, inboxRoot))
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     const stream = request.accept()
-    if (askFirst) {
+    let aborted = false
+    resume?.stopBy(() => {
+      aborted = true
+      void stream.cancel({ code: 'unavailable', message: 'Goes on over another connection' })
+    })
+    if (upload.askFirst && held?.agreedName !== upload.rawName) {
       const { requestConfirmation, confirmTimeoutMs } = this.options
       const answer = requestConfirmation
         ? await askToReceive(
             requestConfirmation,
-            { transferId, filename: rawName, sizeBytes, sha256: expectedSha256 ?? '' },
+            {
+              transferId: upload.transferId,
+              filename: upload.rawName,
+              sizeBytes,
+              sha256: upload.sha256 ?? '',
+            },
             request.device,
             stream,
             confirmTimeoutMs ?? INBOX_SEND_TIMEOUT_MS,
           )
         : 'declined'
+      if (held && answer !== 'accepted') {
+        // A lost connection leaves the question open.
+        if (resume && answer === 'cancelled' && !this.closed) this.hold(resume.key, held)
+        else await rm(held.partPath, { force: true }).catch(() => {})
+      }
       if (answer === 'cancelled') return
       if (answer === 'declined') {
         try {
@@ -850,14 +856,9 @@ export class HostFileTransferService {
     const hasher = held?.hasher ?? createHash('sha256')
     let bytesWritten = held?.bytesWritten ?? 0
     let writeError: Error | null = null
-    let aborted = false
     let cancelled = false
     let writeChain: Promise<void> = Promise.resolve()
     const window = new WideningWindow(stream)
-    resume?.stopBy(() => {
-      aborted = true
-      void stream.cancel({ code: 'unavailable', message: 'Goes on over another connection' })
-    })
 
     const closeHandle = async (): Promise<void> => {
       const active = handle
@@ -917,7 +918,9 @@ export class HostFileTransferService {
       const failedWrite = writeError as Error | null
       if (aborted) {
         await closeHandle()
-        const keep = !this.closed && !cancelled && !failedWrite && bytesWritten > 0
+        const agreedName = upload.askFirst ? upload.rawName : (held?.agreedName ?? null)
+        const keep =
+          !this.closed && !cancelled && !failedWrite && (bytesWritten > 0 || agreedName !== null)
         if (resume && upload.sha256 && keep) {
           this.hold(resume.key, {
             partPath,
@@ -926,6 +929,7 @@ export class HostFileTransferService {
             sha256: upload.sha256,
             bytesWritten,
             hasher,
+            agreedName,
           })
           return
         }

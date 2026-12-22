@@ -103,13 +103,7 @@ import {
   MANUAL_UNREAD_FEATURE,
   SESSION_LIST_DELTA_FEATURE,
   SESSION_SCOPE_FEATURE,
-<<<<<<< HEAD
-  SESSION_SETTLE_FEATURE,
   SESSION_TOP_LEVEL_FEATURE,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  SESSION_SETTLE_FEATURE,
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   STANDBY_FEATURE,
   STRUCTURED_DIFF_FEATURE,
   TOOL_DIGESTS_FEATURE,
@@ -366,32 +360,8 @@ export interface RemoteServerOptions {
   now?: () => number
 }
 
-<<<<<<< HEAD
 /** Authoritative inbound transport, determined before the Noise handshake. */
-export type AcceptVia =
-  | 'lan-direct'
-  | 'direct'
-  | 'ssh'
-  | 'p2p'
-  | 'rd-relay'
-  | 'own-relay'
-  | 'official-relay'
-  | 'community-relay'
-  | 'main-relay'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-/** Authoritative 7-way inbound transport classification for a device connection. */
-export type AcceptVia =
-  | 'lan-direct'
-  | 'direct'
-  | 'ssh'
-  | 'p2p'
-  | 'own-relay'
-  | 'official-relay'
-  | 'community-relay'
-  | 'main-relay'
-=======
-/** Authoritative inbound transport classification for a device connection. */
-export type AcceptVia = SessionVia
+export type AcceptVia = SessionVia | 'rd-relay'
 
 /** What the listener that accepted a connection knows of where it came from. */
 export interface AcceptInfo {
@@ -433,7 +403,6 @@ function countedTransport(transport: Transport, counts: ByteCounts): Transport {
     resume: () => transport.resume(),
   }
 }
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 
 /** True when a connection arrived through any relay (self-hosted or cloud). */
 export function isViaRelay(via: AcceptVia): boolean {
@@ -516,11 +485,18 @@ export class RemoteServer {
    * Takes a device's connection, which ends at its first message unless that names a device.
    * Only one the relay joined, and so signed in to the host's account, may ask to be added.
    */
-<<<<<<< HEAD
-  accept(transport: Transport, via?: AcceptVia): void {
+  accept(transport: Transport, via?: AcceptVia, info: AcceptInfo = {}): void {
     if (this.stopped || via === 'rd-relay') return transport.close()
+    const bytes: ByteCounts = { in: 0, out: 0 }
     this.connections.add(
-      new DeviceConnection(transport, this, via ?? 'direct', undefined, via !== undefined),
+      new DeviceConnection(
+        countedTransport(transport, bytes),
+        this,
+        via ?? 'direct',
+        info,
+        bytes,
+        via !== undefined,
+      ),
     )
   }
 
@@ -528,7 +504,9 @@ export class RemoteServer {
   acceptRdRelay(transport: Transport, node: Pick<RdRelayBinding, 'regionId' | 'generation'>): void {
     const offers = this.rdRelay.candidates(node)
     if (this.stopped || !offers.length) return transport.close()
-    this.connections.add(new DeviceConnection(transport, this, 'rd-relay', offers))
+    this.connections.add(
+      new DeviceConnection(transport, this, 'rd-relay', {}, undefined, true, offers),
+    )
   }
 
   resetRdRelay(node?: Pick<RdRelayBinding, 'regionId' | 'generation'>): void {
@@ -538,18 +516,6 @@ export class RemoteServer {
     for (const connection of this.connections) {
       if (connection.acceptVia === 'rd-relay') connection.drop()
     }
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  accept(transport: Transport, via: AcceptVia = 'direct'): void {
-    if (this.stopped) return transport.close()
-    this.connections.add(new DeviceConnection(transport, this, via))
-=======
-  accept(transport: Transport, via: AcceptVia = 'direct', info: AcceptInfo = {}): void {
-    if (this.stopped) return transport.close()
-    const bytes: ByteCounts = { in: 0, out: 0 }
-    this.connections.add(
-      new DeviceConnection(countedTransport(transport, bytes), this, via, info, bytes),
-    )
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   }
 
   /** The host's Kettu account now, null while it is signed in to none. */
@@ -670,7 +636,6 @@ export class RemoteServer {
     }
   }
 
-<<<<<<< HEAD
   twoWayPeer(id: string): TwoWayPeer | 'offline' | 'unsupported' {
     const device = this.options.devices.get(id)
     if (!device || !canPairTwoWay(device)) return 'unsupported'
@@ -682,8 +647,8 @@ export class RemoteServer {
       if (peer) return peer
     }
     return online ? 'unsupported' : 'offline'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
+  }
+
   /**
    * Each connected device's session as its owner sees it: the path, the relay, the round trip and
    * the standby. A device with two sessions open reports the newest.
@@ -711,7 +676,6 @@ export class RemoteServer {
       this.timedTimer = null
       if (!this.stopped) this.options.changed()
     }, 1_000)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   }
 
   /** The ids of the devices connected to a session now. */
@@ -1137,14 +1101,10 @@ class DeviceConnection {
     readonly transport: Transport,
     private readonly server: RemoteServer,
     via: AcceptVia,
-<<<<<<< HEAD
-    private readonly rdOffers?: RdOffer[],
-    private readonly explicitOrigin = true,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
     info: AcceptInfo = {},
     readonly bytes: ByteCounts = { in: 0, out: 0 },
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+    private readonly explicitOrigin = true,
+    private readonly rdOffers?: RdOffer[],
   ) {
     this.acceptVia = via
     this.relay = isViaRelay(via) && info.relay ? relayOrigin(info.relay) : null
@@ -1779,15 +1739,14 @@ class DeviceConnection {
     })
   }
 
-<<<<<<< HEAD
   /** Keeps a device that uploads from giving the host up, which it hears nothing from meanwhile. */
   private uploading(message: ChannelMessage): void {
     const type = message.kind === 'json' && (message.value as { type?: unknown } | null)?.type
     if (message.kind === 'bytes' || type === 'stream.open' || type === 'stream.end') {
       this.keepalive?.coming()
     }
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
+  }
+
   /**
    * Pings the device to time a round trip, unless a ping is out; devices before the keepalive do
    * not answer one.
@@ -1823,10 +1782,13 @@ class DeviceConnection {
     return { in: this.bytes.in - this.counted.in, out: this.bytes.out - this.counted.out }
   }
 
-  /** Where this connection came in, as its session's report names it. */
-  path(): SessionPath {
+  /**
+   * Where this connection came in, as its session's report names it; null for a dedicated remote
+   * desktop relay, which carries no session.
+   */
+  path(): SessionPath | null {
+    if (this.acceptVia === 'rd-relay') return null
     return this.relay ? { via: this.acceptVia, relay: this.relay } : { via: this.acceptVia }
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   }
 
   /** Sends on this connection, outside the session's numbered messages. */
@@ -1893,7 +1855,7 @@ class DeviceSession {
       method: string
       sessionId?: string
       decryptedAt: number
-      show?: HostParams<'sessions.show'> & { patchResync: boolean; order: number }
+      show?: HostParams<'sessions.show'> & { patchResync: boolean; order: number; away: boolean }
     }
   >()
   private readonly now: () => number
@@ -2036,17 +1998,19 @@ class DeviceSession {
   /** The session as its owner's report shows it, while it runs on a connection. */
   report(): DeviceSessionReport | null {
     const connection = this.connection
-    if (!connection || this.state !== 'open') return null
+    const path = connection?.path()
+    if (!connection || !path || this.state !== 'open') return null
     const live = connection.peekBytes()
+    const standby = this.standby?.path()
     return {
       device: this.device.id,
-      ...connection.path(),
+      ...path,
       ...(connection.address ? { address: connection.address } : {}),
       rtt: connection.rtt,
       since: this.openedAt,
       bytesIn: this.moved.in + live.in,
       bytesOut: this.moved.out + live.out,
-      ...(this.standby ? { standby: this.standby.path() } : {}),
+      ...(standby ? { standby } : {}),
     }
   }
 
@@ -2141,12 +2105,8 @@ class DeviceSession {
     if (this.awayTimer) clearTimeout(this.awayTimer)
     this.awayTimer = null
     const previous = this.connection
-<<<<<<< HEAD
     if (previous) this.server.computerLive.revoke(previous)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
     if (previous && previous !== connection) this.countBytes(previous)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     this.connection = connection
     this.state = 'open'
     if (this.standby === connection) this.standby = null
@@ -2320,13 +2280,9 @@ class DeviceSession {
     }
     if (connection !== this.connection) return
     const wasForeground = this.foreground
-<<<<<<< HEAD
     this.server.options.twoWay?.disconnected(connection)
     this.server.computerLive.revoke(connection)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
     this.countBytes(connection)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     this.connection = null
     this.outbox.detach()
     if (this.state !== 'open') return
@@ -2553,17 +2509,11 @@ class DeviceSession {
         SESSION_SCOPE_FEATURE,
         SESSION_AUTHORIZED_ROOT_FEATURE,
         SESSION_EXISTING_WORKTREE_FEATURE,
-<<<<<<< HEAD
-        SESSION_SETTLE_FEATURE,
         SESSION_TOP_LEVEL_FEATURE,
+        MANUAL_UNREAD_FEATURE,
         QUEUE_REORDER_FEATURE,
         BOT_ROUTINE_FULL_ACCESS_FEATURE,
         ...(this.personalAgentV1Enabled() ? [PERSONAL_AGENT_V1_FEATURE] : []),
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-        SESSION_SETTLE_FEATURE,
-=======
-        MANUAL_UNREAD_FEATURE,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         RESPONSE_STREAM_FEATURE,
         DATA_LANE_FEATURE,
         ...(this.livePortId && connection.supportsComputerLive ? [COMPUTER_LIVE_FEATURE] : []),
@@ -3003,61 +2953,20 @@ class DeviceSession {
     const { id, method, params } = request as Record<string, unknown>
     this.titles.request(id, method)
     let outgoing: object = request
-<<<<<<< HEAD
     if (method === 'sessions.show' && typeof id === 'number') {
       const shown = parseShownSessions(params)
       const pending = this.pendingRequests.get(id)
       if (typeof shown !== 'string' && pending) {
+        const away = !this.foreground
         pending.show = {
           ...shown,
           patchResync: (params as { patchResync?: unknown }).patchResync === true,
           order: ++this.showOrder,
+          away,
         }
-        if (!this.foreground && shown.sessionIds.length > 0) {
+        if (away && shown.sessionIds.length > 0) {
           outgoing = { ...request, params: { sessionIds: [] } }
         }
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    if (method === 'sessions.show') {
-      const ids = (params as { sessionIds?: unknown } | null)?.sessionIds
-      const focused = (params as { focused?: unknown } | null)?.focused
-      const list = Array.isArray(ids)
-        ? [...new Set(ids.filter((value): value is string => typeof value === 'string'))]
-        : []
-      // The agent host refuses a list that is not one, and the device then shows nothing.
-      this.shown = new Set(list)
-      this.shownFocused = typeof focused === 'boolean' ? focused : undefined
-      this.server.setFocusedSessions(this.device.id, list)
-      if (!this.foreground) {
-        this.hostShown = false
-        if (list.length > 0) outgoing = { ...request, params: { sessionIds: [] } }
-        this.server.options.notifications?.()?.deviceChanged()
-      } else {
-        this.hostShown = list.length > 0
-=======
-    if (method === 'sessions.show') {
-      const ids = (params as { sessionIds?: unknown } | null)?.sessionIds
-      const focused = (params as { focused?: unknown } | null)?.focused
-      const list = Array.isArray(ids)
-        ? [...new Set(ids.filter((value): value is string => typeof value === 'string'))]
-        : []
-      const told = (params as { opened?: unknown } | null)?.opened
-      const opened = Array.isArray(told)
-        ? list.filter((id) => told.includes(id))
-        : list.filter((id) => !this.shown.has(id))
-      this.openedAway = this.foreground
-        ? []
-        : list.filter((id) => opened.includes(id) || this.openedAway.includes(id))
-      // The agent host refuses a list that is not one, and the device then shows nothing.
-      this.shown = new Set(list)
-      this.shownFocused = typeof focused === 'boolean' ? focused : undefined
-      this.server.setFocusedSessions(this.device.id, list)
-      if (!this.foreground) {
-        this.hostShown = false
-        if (list.length > 0) outgoing = { ...request, params: { sessionIds: [] } }
-        this.server.options.notifications?.()?.deviceChanged()
-      } else {
-        this.hostShown = list.length > 0
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       }
     } else if (method === 'sessions.unwatch') {
       const sessionId = (params as { sessionId?: unknown } | null)?.sessionId
@@ -3586,7 +3495,13 @@ class DeviceSession {
       const show = this.pendingRequests.get(id)?.show
       if (show && show.order > this.confirmedShow) {
         this.confirmedShow = show.order
-        this.shown = new Set(show.sessionIds)
+        const ids = [...new Set(show.sessionIds)]
+        const opened = show.opened ?? ids.filter((id) => !this.shown.has(id))
+        // The host heard of an opening in the foreground itself, but got no list from one away.
+        this.openedAway = show.away
+          ? ids.filter((id) => opened.includes(id) || this.openedAway.includes(id))
+          : []
+        this.shown = new Set(ids)
         this.shownFocused = show.focused
         if (show.order > this.showBeforeResume && isMobileApprovalDevice(this.device)) {
           this.outbox.showSessions(show.patchResync ? this.shown : null)
