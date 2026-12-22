@@ -34,6 +34,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HostMethod, HostParams } from '@shared/agent-host'
 import type {
+  TeamIsolationRemedy,
   TeamPolicyLimits,
   TeamPreviewManifestParams,
   TeamTaskScope,
@@ -325,6 +326,10 @@ describe('team isolation executor compatibility & fail-closed boundaries (all pl
     ).rejects.toThrow(/only supported on Linux/i)
 
     // Linux host with unavailable sandbox fails closed (never degrades to unisolated process).
+    const remedy: TeamIsolationRemedy = {
+      ...{ kind: 'ubuntu_user_namespaces', affects: 'whole_computer' },
+      commands: ['sudo true'],
+    }
     const noSandboxExec = new TeamIsolationExecutor({
       platform: 'linux',
       isolationRoot: path.join(root, 'no-sb-iso'),
@@ -332,6 +337,7 @@ describe('team isolation executor compatibility & fail-closed boundaries (all pl
         available: false,
         backend: 'none',
         reason: 'userns blocked by AppArmor and bwrap missing',
+        remedy,
         unsharePath: null,
         bwrapPath: null,
         setprivPath: null,
@@ -361,6 +367,7 @@ describe('team isolation executor compatibility & fail-closed boundaries (all pl
     expect(noSbSupport.supported).toBe(false)
     expect(noSbSupport.mode).toBe('manual_only')
     expect(noSbSupport.reasonCode).toBe('sandbox_unavailable')
+    expect(noSbSupport.remedy).toEqual(remedy)
 
     await expect(
       noSandboxExec.startRun({

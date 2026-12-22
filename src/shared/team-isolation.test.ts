@@ -182,17 +182,27 @@ describe('team isolation compatibility matrix and hard boundaries', () => {
   })
 
   it('fails closed as sandbox_unavailable when Linux namespace sandbox is absent', () => {
-    const res = evaluateTeamExecutionSupport({
-      platform: 'linux',
-      harnessId: 'pi',
-      sandboxBackend: 'none',
+    const sandboxRemedy = {
+      ...{ kind: 'ubuntu_user_namespaces' as const, affects: 'whole_computer' as const },
+      commands: ['sudo apparmor_parser -r /etc/apparmor.d/bwrap'],
+    }
+    const input = {
+      platform: 'linux' as const,
+      harnessId: 'pi' as const,
+      sandboxBackend: 'none' as const,
       sandboxReason: 'AppArmor restricted userns',
+      sandboxRemedy,
       teamPolicy: basePolicy(),
       modelDestination: validDest,
-    })
+    }
+    const res = evaluateTeamExecutionSupport(input)
     expect(res.supported).toBe(false)
     expect(res.mode).toBe('manual_only')
     expect(res.reasonCode).toBe('sandbox_unavailable')
+    expect(res.remedy).toEqual(sandboxRemedy)
+    // Nothing to run where it would not help.
+    const elsewhere = evaluateTeamExecutionSupport({ ...input, platform: 'darwin' })
+    expect(elsewhere).not.toHaveProperty('remedy')
   })
 
   it('enforces hard boundaries against subscription OAuth forwarding, shared keys, and Yuyu servers', () => {

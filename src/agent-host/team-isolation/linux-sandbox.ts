@@ -31,6 +31,7 @@ import {
   mkdir,
   mkdtemp,
   readdir,
+  readFile,
   realpath,
   rm,
   writeFile,
@@ -39,7 +40,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { Writable } from 'node:stream'
 import type { Platform } from '@shared/platform'
-import type { TeamSandboxBackend } from '@shared/team-isolation'
+import type { TeamIsolationRemedy, TeamSandboxBackend } from '@shared/team-isolation'
 import { killSurvivors, processControl, terminateTrees, type ProcessControl } from '../process-tree'
 import {
   assertSanitizedTeamEnv,
@@ -87,6 +88,7 @@ export interface LinuxSandboxProbeResult {
   available: boolean
   backend: TeamSandboxBackend
   reason: string | null
+  remedy?: TeamIsolationRemedy
   unsharePath: string | null
   bwrapPath: string | null
   setprivPath: string | null
@@ -872,6 +874,35 @@ export function buildBwrapArgs(input: BuildBwrapArgsInput): string[] {
 }
 
 /**
+ * Ubuntu keeps user namespaces from programs without an AppArmor profile. Its own one for bwrap, which
+ * leaves what bwrap starts without capabilities, is on from 26.04. Before, it lies in a package that
+ * also confines services such as Samba, so the commands take only this file out of it. Undefined if
+ * something else is in the way.
+ */
+async function bwrapRemedy(bwrapPath: string | null): Promise<TeamIsolationRemedy | undefined> {
+  const switchFile = '/proc/sys/kernel/apparmor_restrict_unprivileged_userns'
+  const restricted = (await readFile(switchFile, 'utf8').catch(() => '')).trim() === '1'
+  const profile = 'bwrap-userns-restrict'
+  const isOn = await access(`/etc/apparmor.d/${profile}`).then(
+    () => true,
+    () => false,
+  )
+  if (!restricted || (bwrapPath && (isOn || bwrapPath !== '/usr/bin/bwrap'))) return undefined
+  const turnOn = [
+    'cd "$(mktemp -d)"',
+    'apt-get download apparmor-profiles',
+    'dpkg-deb -x apparmor-profiles_*.deb .',
+    `sudo install -m 644 usr/share/apparmor/extra-profiles/${profile} /etc/apparmor.d/`,
+    `sudo apparmor_parser -r /etc/apparmor.d/${profile}`,
+  ].join(' && ')
+  return {
+    kind: 'ubuntu_user_namespaces',
+    affects: 'whole_computer',
+    commands: ['sudo apt install bubblewrap', ...(isOn ? [] : [turnOn])],
+  }
+}
+
+/**
  * Probes the current host to verify whether kernel-enforced Linux namespace isolation is usable.
  * Actually executes namespace creation, `pivot_root`, `/proc` mount, `setpriv`, and loopback
  * setup rather than assuming availability. Cached for 60 seconds.
@@ -1057,12 +1088,16 @@ exec "$SETPRIV" ${DIE_WITH_PARENT.join(' ')} --no-new-privs --inh-caps -all --am
     ? ((await tryUnshare()) ?? (await tryBwrap()))
     : ((await tryBwrap()) ?? (await tryUnshare()))
 
+  const remedy = found || runningAsRoot ? undefined : await bwrapRemedy(bwrapPath)
   const result: LinuxSandboxProbeResult = found ?? {
     available: false,
     backend: 'none',
     reason: runningAsRoot
       ? 'Neither unshare+pivot_root+setpriv nor bwrap succeeded on this Linux host.'
-      : `Unprivileged Linux namespaces are restricted (e.g. AppArmor) and bwrap is ${bwrapPath ? 'not allowed to use them either' : 'not installed'}.`,
+      : remedy
+        ? 'Ubuntu lets only programs with an AppArmor profile create user namespaces. An administrator can set up bwrap for that, which then holds for the whole computer.'
+        : `Unprivileged Linux namespaces are restricted (e.g. AppArmor) and bwrap is ${bwrapPath ? 'not allowed to use them either' : 'not installed'}.`,
+    ...(remedy ? { remedy } : {}),
     unsharePath,
     bwrapPath,
     setprivPath,
