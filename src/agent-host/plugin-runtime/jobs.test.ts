@@ -367,9 +367,8 @@ describe('PluginJobs security, dedup, consent, cancellation, and restart recover
 
   it('never flips a cancelled in-flight job back to succeeded on a late response', async () => {
     const deferred = Promise.withResolvers<JobExecuteReply>()
-    const { jobs, actionCtx, latestConsent, advance, abortCall } = await setup({
-      executeJob: async () => deferred.promise,
-    })
+    const executeJob = vi.fn<PluginJobsDeps['executeJob']>(async () => deferred.promise)
+    const { jobs, actionCtx, latestConsent, advance, abortCall } = await setup({ executeJob })
     const { job } = await jobs.submit(actionCtx('sub-cancel'), {
       profile: 'prof-1',
       revision: 1,
@@ -380,9 +379,8 @@ describe('PluginJobs security, dedup, consent, cancellation, and restart recover
     const ask = latestConsent()!
     advance(600)
     await jobs.answerConsent({ job, token: ask.token, allow: true }, 'win-1')
-    await vi.waitFor(() => {
-      expect(jobs.get('p0123456789ab', { job }).state).toBe('submitting')
-    })
+    await vi.waitFor(() => expect(executeJob).toHaveBeenCalledTimes(1))
+    expect(jobs.get('p0123456789ab', { job }).state).toBe('submitting')
 
     const cancelled = await jobs.cancel('p0123456789ab', { job })
     expect(cancelled).toEqual({ job, state: 'cancelled', mayHaveBeenCharged: true })
@@ -416,6 +414,7 @@ describe('PluginJobs security, dedup, consent, cancellation, and restart recover
       expect(env.jobs.get('p0123456789ab', { job: submittingJob }).state).toBe('submitting')
     })
     env.jobs.stop()
+    await env.jobs.flush()
 
     // Restart with a fresh PluginJobs pointing to the same persisted dir
     const restartedExecute = vi.fn<PluginJobsDeps['executeJob']>()
@@ -502,11 +501,12 @@ describe('PluginJobs security, dedup, consent, cancellation, and restart recover
     const ask = env.latestConsent()!
     env.advance(600)
     await env.jobs.answerConsent({ job, token: ask.token, allow: true }, 'win-1')
-    await vi.waitFor(() => {
-      expect(env.jobs.get('p0123456789ab', { job }).state).toBe('running')
-    })
+    // The first check follows the saved record of the running job.
+    await vi.waitFor(() => expect(firstPoll).toHaveBeenCalled())
+    expect(env.jobs.get('p0123456789ab', { job }).state).toBe('running')
     expect(firstExec).toHaveBeenCalledTimes(1)
     env.jobs.stop()
+    await env.jobs.flush()
 
     // Restart: must NOT call executeJob (POST), only pollJob (GET) -> succeeds!
     const afterRestartExec = vi.fn<PluginJobsDeps['executeJob']>()
@@ -576,7 +576,7 @@ describe('PluginJobs security, dedup, consent, cancellation, and restart recover
     advance(600)
     await jobs.answerConsent({ job: j3.job, token: a3.token, allow: true }, 'win-1')
     expect(jobs.get('p0123456789ab', { job: j3.job }).state).toBe('queued')
-    expect(exec).toHaveBeenCalledTimes(2)
+    await vi.waitFor(() => expect(exec).toHaveBeenCalledTimes(2))
 
     // Advance 6 minutes (> 5 min approval-to-submit expiry), then free slot1
     advance(6 * 60_000)

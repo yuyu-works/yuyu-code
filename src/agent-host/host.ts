@@ -9959,6 +9959,7 @@ export class AgentHost {
         this.marketSkills.flush(),
         this.marketBundles.flush(),
         this.plugins.flush(),
+        this.pluginJobs.flush(),
         this.publishDrafts.flush(),
         this.publishStaging.disposeAll(),
         this.workflowLibrary.flush(),
