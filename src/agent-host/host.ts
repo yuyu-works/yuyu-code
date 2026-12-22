@@ -12227,6 +12227,8 @@ export class AgentHost {
       'plugins.jobCheckStatus': async ({ pluginId, job }, { portId }) => ({
         job: await this.pluginJobs.hostCheckStatus(pluginId, job, portId),
       }),
+      'plugins.jobImage': ({ pluginId, job, index }, { portId }) =>
+        this.pluginJobs.readOutputImage(pluginId, job, index, portId),
       'plugins.refs': () => ({ plugins: this.plugins.refSources() }),
       'plugins.mentionSearch': ({ pluginId, source, query }) =>
         this.pluginRefs.search(pluginId, source, query),

@@ -12,6 +12,7 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import type { AttachmentBytes } from '@shared/agent-host'
 import { mediaKindOfName, type CarriedMedia } from '@shared/media'
 import { Dialog, DialogPortal, DialogTitle } from '@renderer/components/ui/dialog'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -29,6 +30,7 @@ import {
 } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { selectDraft, useAttachmentsStore } from '@renderer/stores/attachments'
+import { readPluginJobImage } from '@renderer/stores/plugin-jobs'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
   closedViewer,
@@ -43,7 +45,13 @@ import { openMedia, peekMedia, subscribeMedia, type OpenMediaOptions } from './g
 import { handleZoomKeys, type PictureControls } from './picture-zoom'
 import { showFileAction } from './show-file'
 import { placeOf } from './viewer-motion'
-import { draftItems, threadItems, viewerProbeOrder, type ViewerItem } from './viewer-items'
+import {
+  draftItems,
+  threadItems,
+  viewerProbeOrder,
+  type ViewerItem,
+  type ViewerSource,
+} from './viewer-items'
 import { StageItem, type ItemView, type Shown } from './viewer-stage'
 import { ZoomControls } from './zoom-controls'
 import type { Size } from './zoom'
@@ -185,6 +193,21 @@ async function fileSource(
   return sourceFromResult(await openMedia(projectPath, path, sessionId, options))
 }
 
+/** A picture the host holds the bytes of, rather than a file. */
+type HeldSource = Extract<ViewerSource, { kind: 'attachment' | 'stored' | 'job' }>
+
+const isHeld = (source: ViewerSource): source is HeldSource =>
+  source.kind === 'attachment' || source.kind === 'stored' || source.kind === 'job'
+
+function readHeld(source: HeldSource, sessionId: string | null): Promise<AttachmentBytes> {
+  if (source.kind === 'job') return readPluginJobImage(source.pluginId, source.job, source.index)
+  const hash = source.kind === 'stored' ? source.hash : source.attachment.blob
+  if (hash && sessionId) return host('sessions.blob', { sessionId, hash })
+  return source.kind === 'attachment'
+    ? host('attachments.read', { id: source.attachment.id })
+    : Promise.reject(new Error('The picture has no session to read it from'))
+}
+
 /**
  * The viewer over the window: the bar with the item's name and what is done with its file, and the
  * stage with the item and, under it, the steps and the zoom. It holds the session's images and
@@ -198,7 +221,7 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
   )
   const draft = useAttachmentsStore(selectDraft(request.draft ?? ''))
   const all = useMemo(() => {
-    const items = [
+    const items = request.items ?? [
       ...(thread ? threadItems(thread, request.projectPath) : []),
       ...(request.draft ? draftItems(request.draft, draft) : []),
     ]
@@ -370,22 +393,12 @@ function ViewerLayer({ request, closing }: { request: ViewerRequest; closing: bo
     }
   }, [currentItemKey, currentFilePath, request, setSource, stepped])
 
-  // An attachment's bytes, and a stored picture's, are read as it comes near: the item shown and
-  // those beside it.
+  // A held picture's bytes are read as it comes near: the item shown and those beside it.
   useEffect(() => {
     for (const each of [shown[index], shown[index + 1], shown[index - 1]]) {
-      if (!each || asked.current.has(each.key)) continue
-      const { source } = each
-      if (source.kind !== 'attachment' && source.kind !== 'stored') continue
+      if (!each || asked.current.has(each.key) || !isHeld(each.source)) continue
       asked.current.add(each.key)
-      const hash = source.kind === 'stored' ? source.hash : source.attachment.blob
-      const read =
-        hash && request.sessionId
-          ? host('sessions.blob', { sessionId: request.sessionId, hash })
-          : source.kind === 'attachment'
-            ? host('attachments.read', { id: source.attachment.id })
-            : Promise.reject(new Error('The picture has no session to read it from'))
-      read.then(
+      readHeld(each.source, request.sessionId).then(
         ({ mimeType, bytes }) => {
           const url = URL.createObjectURL(new Blob([bytes], { type: mimeType }))
           urls.current.push(url)

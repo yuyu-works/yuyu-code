@@ -7025,6 +7025,15 @@ describe('static model provider requests', () => {
     rejects(() => posix['plugins.jobRetryDownload']({ pluginId, job, index: -1 }))
     rejects(() => posix['plugins.jobRetryDownload']({ pluginId, job, index: 4 }))
     rejects(() => posix['plugins.jobRetryDownload']({ pluginId, job, index: 1.5 }))
+    expect(posix['plugins.jobImage']({ pluginId, job, index: 3, extra: 1 })).toEqual({
+      pluginId,
+      job,
+      index: 3,
+    })
+    rejects(() => posix['plugins.jobImage']({ pluginId, job }))
+    rejects(() => posix['plugins.jobImage']({ pluginId, job, index: 4 }))
+    rejects(() => posix['plugins.jobImage']({ pluginId, job, index: '0' }))
+    rejects(() => posix['plugins.jobImage']({ pluginId, job: '../x', index: 0 }))
     expect(posix['plugins.jobCheckStatus']({ pluginId, job })).toEqual({ pluginId, job })
     rejects(() => posix['plugins.jobCheckStatus']({ pluginId, job: '../x' }))
   })

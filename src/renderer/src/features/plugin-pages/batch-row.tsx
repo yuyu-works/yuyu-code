@@ -3,9 +3,14 @@
 // download-domain failure cards, loading / empty / error states, and separated safe recovery vs.
 // billed regenerate actions.
 
-import { useEffect, useState, type CSSProperties } from 'react'
+import { useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { PluginJobCardView, PluginJobFailureCode, PluginJobItem } from '@shared/plugin-jobs'
+import {
+  PLUGIN_JOB_LIMITS,
+  type PluginJobCardView,
+  type PluginJobFailureCode,
+  type PluginJobItem,
+} from '@shared/plugin-jobs'
 import type {
   PageBatchCell,
   PageBatchRow,
@@ -20,7 +25,7 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { longAgo } from '@renderer/lib/format'
+import { clockTime, longAgo } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import {
@@ -31,6 +36,8 @@ import {
   usePluginJobs,
 } from '@renderer/stores/plugin-jobs'
 import { openPluginProfiles } from '@renderer/stores/plugin-profiles'
+import { JobPicture } from './job-picture'
+import { jobPictures, type JobPictureItem } from './job-pictures'
 import { useActionState, usePage } from './page-context'
 import { PAGE_ICONS } from './page-icons'
 import { MediaThumb } from './page-media'
@@ -161,11 +168,11 @@ export function JobFailureNotice({
   if (state === 'unknown' && !failureCode) {
     title = t('pluginJobs.card.unknownTitle')
     body = t('pluginJobs.card.unknownExplain')
-  } else if (failureCode === 'connection_failed') {
-    title = t('pluginJobs.card.failure.connection_failed.title')
+  } else if (failureCode === 'connection_failed' || failureCode === 'expired') {
+    title = t(`pluginJobs.card.failure.${failureCode}.title`)
     body = sent
-      ? t('pluginJobs.card.failure.connection_failed.bodySent')
-      : t('pluginJobs.card.failure.connection_failed.bodyNotSent')
+      ? t(`pluginJobs.card.failure.${failureCode}.bodySent`)
+      : t(`pluginJobs.card.failure.${failureCode}.bodyNotSent`)
   } else if (failureCode) {
     title = t(`pluginJobs.card.failure.${failureCode}.title`)
     body = t(`pluginJobs.card.failure.${failureCode}.body`)
@@ -334,6 +341,8 @@ function HostJobControls({
 function BatchCellView({
   cell,
   liveItem,
+  active,
+  pictures,
   progress,
   canRetryItem,
   retrying,
@@ -341,6 +350,8 @@ function BatchCellView({
 }: {
   cell: PageBatchCell
   liveItem?: PluginJobItem
+  active: boolean
+  pictures: JobPictureItem[]
   progress?: number
   canRetryItem?: boolean
   retrying?: boolean
@@ -353,23 +364,26 @@ function BatchCellView({
   const ratio = effectiveHeight > 0 ? effectiveWidth / effectiveHeight : 1
   const cellStyle = { '--kpp-cell-ar': String(ratio) } as CSSProperties
   const state: PageBatchCell['state'] = liveItem
-    ? liveItem.state === 'pending'
-      ? 'queued'
-      : liveItem.state === 'downloading'
-        ? 'running'
-        : liveItem.state
+    ? liveItem.state === 'pending' || liveItem.state === 'downloading'
+      ? // A stopped job leaves the items it had not fetched as they were.
+        !active
+        ? 'stopped'
+        : liveItem.state === 'pending'
+          ? 'queued'
+          : 'running'
+      : liveItem.state
     : (cell.state ?? (effectiveRef ? 'ready' : 'waiting'))
 
   if (effectiveRef && state === 'ready') {
+    const media = { ref: effectiveRef, width: effectiveWidth, height: effectiveHeight }
+    const picture = liveItem && pictures.find((item) => item.source.index === liveItem.index)
     return (
       <div className="kpp-cell" data-state="ready" style={cellStyle}>
-        <MediaThumb
-          media={{
-            ref: effectiveRef,
-            width: effectiveWidth,
-            height: effectiveHeight,
-          }}
-        />
+        {picture ? (
+          <JobPicture item={picture} batch={pictures} media={media} />
+        ) : (
+          <MediaThumb media={media} />
+        )}
       </div>
     )
   }
@@ -437,6 +451,14 @@ export function BatchRow({ node }: { node: PageBatchRow }) {
     liveJob && (liveJob.failureCode || liveJob.state === 'unknown' || liveJob.state === 'partial'),
   )
   const { safe: safePluginActions, billed: billedPluginActions } = splitActions(node.actions)
+  const pictures = useMemo(
+    () => (liveJob ? jobPictures(liveJob, node.prompt) : []),
+    [liveJob, node.prompt],
+  )
+  // Results past their time go without an error; a download that failed carries one.
+  const cleared =
+    pictures.length === 0 &&
+    Boolean(liveJob?.items.some((item) => item.state === 'missing' && !item.errorCode))
 
   const runHostAction = async (key: string, fn: () => Promise<void>) => {
     if (busyAction !== null) return
@@ -567,7 +589,13 @@ export function BatchRow({ node }: { node: PageBatchRow }) {
         />
       )}
 
-      {node.cells.length > 0 ? (
+      {cleared ? (
+        <div className="kpp-job-empty">
+          {t('yuyu:pluginJobs.image.cleared', {
+            minutes: PLUGIN_JOB_LIMITS.tempResultMs / 60_000,
+          })}
+        </div>
+      ) : node.cells.length > 0 ? (
         <div
           className="kpp-batch__cells"
           data-count={node.cells.length}
@@ -583,6 +611,8 @@ export function BatchRow({ node }: { node: PageBatchRow }) {
                 key={liveItem?.ref ?? cell.ref ?? i}
                 cell={cell}
                 liveItem={liveItem}
+                active={active}
+                pictures={pictures}
                 progress={progress}
                 canRetryItem={Boolean(retryableError && liveJob?.canRetryDownload)}
                 retrying={busyAction === `retryItem:${i}`}
@@ -604,6 +634,11 @@ export function BatchRow({ node }: { node: PageBatchRow }) {
             <span>{t('yuyu:pluginJobs.card.empty')}</span>
           </div>
         )
+      )}
+      {pictures.length > 0 && liveJob?.resultsExpireAt !== undefined && (
+        <p className="kpp-batch__kept">
+          {t('yuyu:pluginJobs.image.keptUntil', { time: clockTime(liveJob.resultsExpireAt) })}
+        </p>
       )}
     </article>
   )
