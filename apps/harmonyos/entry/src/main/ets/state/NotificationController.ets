@@ -26,7 +26,7 @@ import type {
   NotificationDeepLinkParams,
   NotificationSoundScenario,
   PairingQueueNotificationSummary,
-  PushPrimaryDeliverable,
+  PrimaryDeliverable,
 } from '@yuyu/kit';
 import { NotificationButtons, notificationPermissionOption } from './NotificationActions';
 import type { NotificationApprovalPolicy } from './NotificationActions';
@@ -88,10 +88,11 @@ export interface TurnEventNoticeInput {
   isSubtask?: boolean;
   isBot?: boolean;
   botId?: string;
+  chatId?: string;
   botName?: string;
   requestId?: string;
   deliverableCount?: number;
-  primaryDeliverable?: PushPrimaryDeliverable;
+  primaryDeliverable?: PrimaryDeliverable;
   supportsPersonalAgent?: boolean;
   sessionOrigin?: string;
   parentId?: string;
@@ -356,11 +357,11 @@ class NotificationController {
       return;
     }
     const copy = systemTabletStrings(language);
+    // A Bot's plain reply in its chat is a turn like any other.
     const isPersonalAgentCompletion = input.isBot === true &&
-      input.supportsPersonalAgent === true &&
-      (input.botId !== undefined || input.primaryDeliverable !== undefined);
+      input.supportsPersonalAgent === true && input.requestId !== undefined;
     const notifId = stableNotificationId(isPersonalAgentCompletion
-      ? `bot-done:${input.hostId}:${input.requestId ?? input.sessionId}:${input.isError ? 'err' : 'done'}`
+      ? `bot-done:${input.hostId}:${input.requestId}:${input.isError ? 'err' : 'done'}`
       : `turn:${input.hostId}:${input.sessionId}:${input.isError ? 'err' : 'done'}`);
 
     let title: string;
@@ -378,6 +379,7 @@ class NotificationController {
           sessionId: input.sessionId,
           sessionTitle: input.sessionTitle,
           botId: input.botId,
+          chatId: input.chatId,
           botName: input.botName,
           requestId: input.requestId,
           summaryText: input.summaryText,
@@ -394,20 +396,14 @@ class NotificationController {
       body = spec.body;
       meta = spec.meta;
       tapAgent = await this.createWantAgent(spec.primaryLink, 0);
-      if (spec.artifactLink !== undefined && tapAgent !== undefined) {
-        buttons.push({ title: paCopy.notifViewArtifactAction, wantAgent: tapAgent });
-      }
-      if (spec.botChatLink !== undefined) {
-        const chatAgent = spec.artifactLink === undefined
-          ? tapAgent
-          : await this.createWantAgent(spec.botChatLink, 1);
-        if (chatAgent !== undefined) {
-          buttons.push({ title: paCopy.notifOpenBotChatAction, wantAgent: chatAgent });
-        }
-      } else if (tapAgent !== undefined && buttons.length === 0) {
+      const artifactAgent = spec.artifactLink !== undefined
+        ? await this.createWantAgent(spec.artifactLink, 1) : undefined;
+      if (artifactAgent !== undefined) {
+        buttons.push({ title: paCopy.notifViewArtifactAction, wantAgent: artifactAgent });
+      } else if (tapAgent !== undefined) {
         buttons.push({ title: copy.notifActionOpen, wantAgent: tapAgent });
       }
-      if (input.sessionId.length > 0 && buttons.length < 3) {
+      if (input.sessionId.length > 0) {
         const muteAgent = await this.createWantAgent({
           kind: 'notification_action',
           action: 'mute',
