@@ -23,6 +23,8 @@ export type BotJobEnding = 'completed' | 'failed' | 'expired' | 'cancelled';
  */
 export function botJobEnding(summary: string | undefined): BotJobEnding | undefined {
   const text = (summary ?? '').trim();
+  // What a part of a job is closed with when that job was cancelled.
+  if (text === 'Parent task was cancelled.') return 'cancelled';
   // More quotation marks could be a Bot's own words, such as `Completed "A" and "B".`
   if (/^Completed "[^"]*"\.$/.test(text)) return 'completed';
   const ended = /^Task "[\s\S]*"(?: (failed|expired)\.| was (cancelled)\.)$/.exec(text);

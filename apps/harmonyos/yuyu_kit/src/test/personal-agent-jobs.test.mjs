@@ -171,6 +171,7 @@ test('only the computer’s own sentences are read as how a job ended', () => {
   assert.equal(botJobEnding('Task "Weekly report" failed.'), 'failed');
   assert.equal(botJobEnding('Task "Weekly report" expired.'), 'expired');
   assert.equal(botJobEnding('Task "Weekly report" was cancelled.'), 'cancelled');
+  assert.equal(botJobEnding('Parent task was cancelled.'), 'cancelled');
   assert.equal(botJobEnding('Completed "Weekly report" and "Budget".'), undefined);
   assert.equal(botJobEnding('Completed the weekly report.'), undefined);
   assert.equal(botJobEnding('The task failed.'), undefined);
@@ -316,9 +317,12 @@ test('the assistant’s own work follows its live request', () => {
   const cancelled = own({ status: 'cancelled', startedAt: 3 });
   assert.equal(cancelled.started, true);
   assert.equal(canReassignBotJob(cancelled), false);
-  const calledOff = botJobOfHandoff(handoffEntry({ status: 'failed', summary: 'Task "Quote" was cancelled.' }), context());
-  assert.equal(calledOff.status, 'cancelled');
-  assert.equal(canReassignBotJob(calledOff), false);
+  // Also when only the work it was handed on from was cancelled.
+  for (const summary of ['Task "Quote" was cancelled.', 'Parent task was cancelled.']) {
+    const calledOff = botJobOfHandoff(handoffEntry({ status: 'failed', summary }), context());
+    assert.equal(calledOff.status, 'cancelled');
+    assert.equal(canReassignBotJob(calledOff), false);
+  }
   // A state this version has no word for is not told as another one.
   assert.equal(own({ status: 'paused_by_admin' }).status, 'unknown');
 });
