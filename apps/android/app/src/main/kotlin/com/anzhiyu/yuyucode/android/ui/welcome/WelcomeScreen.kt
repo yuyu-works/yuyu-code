@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -77,7 +78,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -207,6 +210,7 @@ fun WelcomeScreen(
     val ui by app.state.collectAsState()
     val accountStatus by app.account.status.collectAsState()
     val resumedSignIn by app.resumedSignIn.collectAsState()
+    val companySignIn by app.companySignIn.collectAsState()
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
 
@@ -642,17 +646,8 @@ fun WelcomeScreen(
         }
 
         // Full-screen company server setup flow (only reachable when TEAM_INSTANCES is enabled)
-        if (YuyuBrand.TEAM_INSTANCES && addCompanyServerVisible) {
-            AddCompanyServerScreen(
-                app = app,
-                activity = activity,
-                initialOrigin = null,
-                onBack = { addCompanyServerVisible = false },
-                onCompleted = {
-                    addCompanyServerVisible = false
-                    app.finishWelcome()
-                },
-            )
+        if (YuyuBrand.TEAM_INSTANCES && (addCompanyServerVisible || companySignIn != null)) {
+            AddCompanyServerScreen(app = app, onBack = { addCompanyServerVisible = false })
         }
 
         // Full-screen QR scanner & link connector
@@ -1621,21 +1616,22 @@ private fun WelcomeStepChooseMode(
                 footer = null,
             )
             if (onAddCompanyServer != null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 2.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = YuyuInstanceStrings.t("Add company server…"),
-                        style = YuyuType.facts,
-                        color = colors.ink3,
+                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onAddCompanyServer)
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                    )
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(role = Role.Button, onClick = onAddCompanyServer)
+                            .heightIn(min = 48.dp)
+                            .padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = YuyuInstanceStrings.t("Add company server…"),
+                            style = YuyuType.facts,
+                            color = colors.ink3,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(4.dp))

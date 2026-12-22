@@ -1,4 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.main
+import com.anzhiyu.yuyucode.android.ui.common.HeldBackLinkDialog
 import com.anzhiyu.yuyucode.android.ui.common.rememberTopSafeInsetDp
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
@@ -1569,7 +1570,8 @@ private fun TabletMainShell(
         detailRoute is AppRoute.YouPage ||
         detailRoute is AppRoute.Language ||
         detailRoute is AppRoute.ThemeLibrary ||
-        ((detailRoute is AppRoute.Servers ||
+        ((detailRoute is AppRoute.CompanyServer ||
+            detailRoute is AppRoute.Servers ||
             detailRoute is AppRoute.AddServer ||
             detailRoute is AppRoute.VerifyServerCertificate) &&
             currentStack.any { it is AppRoute.You })
@@ -1635,6 +1637,7 @@ private fun TabletMainShell(
     val detailHasBack = if (sidebarShowsYou) {
         detailRoute is AppRoute.Language ||
             detailRoute is AppRoute.ThemeLibrary ||
+            detailRoute is AppRoute.CompanyServer ||
             detailRoute is AppRoute.Servers ||
             detailRoute is AppRoute.AddServer ||
             detailRoute is AppRoute.VerifyServerCertificate

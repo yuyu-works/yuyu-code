@@ -1,4 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.settings
+import androidx.compose.ui.platform.LocalDensity
 import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import com.anzhiyu.yuyucode.android.ui.common.rememberTopSafeInsetDp
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
@@ -173,16 +174,17 @@ import com.anzhiyu.yuyucode.android.ui.main.TabletSidebarToggleButton
 import com.anzhiyu.yuyucode.android.ui.hosts.OwnRelayDiscoverySetupSheet
 import com.anzhiyu.yuyucode.android.ui.hosts.formatOwnRelayDiscoverySummary
 import com.anzhiyu.yuyucode.android.ui.hosts.routePillColors
-import com.anzhiyu.yuyucode.android.ui.instances.ServerAlertBanner
-import com.anzhiyu.yuyucode.android.ui.instances.describePolicyBlock
+import com.anzhiyu.yuyucode.android.ui.instances.CompanyServerCard
+import com.anzhiyu.yuyucode.android.ui.instances.activeServerCondition
+import com.anzhiyu.yuyucode.android.ui.instances.keepsSignIn
+import com.anzhiyu.yuyucode.android.ui.instances.rowStatus
+import com.anzhiyu.yuyucode.android.ui.instances.serverDate
 import com.anzhiyu.yuyucode.kit.account.AccountClient
 import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import com.anzhiyu.yuyucode.kit.account.SignInFailure
 import com.anzhiyu.yuyucode.kit.account.SignedInAccount
 import com.anzhiyu.yuyucode.kit.account.SignedOutReason
 import com.anzhiyu.yuyucode.kit.client.routines
-import com.anzhiyu.yuyucode.kit.instance.EffectiveInstancePolicy
-import com.anzhiyu.yuyucode.kit.instance.FingerprintFormat
 import com.anzhiyu.yuyucode.kit.instance.ServerInstance
 import com.anzhiyu.yuyucode.kit.model.HostPlanSnapshot
 import com.anzhiyu.yuyucode.kit.model.InstalledTheme
@@ -383,10 +385,13 @@ internal fun SignInFailure.localizedNotice(): String = when (this) {
     } else {
         "Could not open the browser sign-in flow on this device."
     }
-    SignInFailure.UPGRADE_REQUIRED -> YuyuInstanceStrings.t("Update Yuyu Code first")
-    SignInFailure.CERTIFICATE_CHANGED -> YuyuInstanceStrings.t("Certificate changed · Check again")
-    SignInFailure.POLICY_BLOCKED -> YuyuInstanceStrings.t("Company settings need an update")
-    SignInFailure.NOT_ALLOWED -> YuyuInstanceStrings.t("Your company account isn’t set up for Yuyu Code")
+    // Only a company server ends a sign-in like this, and its own page says why.
+    SignInFailure.UPGRADE_REQUIRED,
+    SignInFailure.CERTIFICATE_CHANGED,
+    SignInFailure.POLICY_BLOCKED,
+    SignInFailure.NOT_ALLOWED,
+    SignInFailure.PROVIDER_FAILED,
+    -> YuyuInstanceStrings.t("Sign-in didn’t finish")
 }
 
 /** 映射账号自动登出原因说明。 */
@@ -413,6 +418,12 @@ internal fun SignedOutReason.localizedNotice(): String = if (YuyuStrings.isChine
 // ============================================================================
 // 共享设置表单基础组件（1:1 对齐 iOS Form 卡片语言）
 // ============================================================================
+
+/** Whether a second line under the title fits into the fixed height of [SettingsTopBar] at this text size. */
+@Composable
+internal fun settingsTopBarFitsSubtitle(): Boolean = with(LocalDensity.current) {
+    YuyuType.navTitle.lineHeight.toDp() + YuyuType.tag.lineHeight.toDp() <= PHONE_TOP_BAR_HEIGHT_DP.dp
+}
 
 /**
  * Unified settings top bar: `48.dp` hit target around a `38.dp` Liquid Glass back button,
@@ -509,7 +520,7 @@ internal fun SettingsTopBar(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (!subtitle.isNullOrBlank()) {
+                    if (!subtitle.isNullOrBlank() && settingsTopBarFitsSubtitle()) {
                         Text(
                             text = subtitle,
                             style = YuyuType.tag,
@@ -788,6 +799,7 @@ private fun SettingsRowDualSlotLayout(
 internal fun SettingsItemRow(
     title: String,
     subtitle: String? = null,
+    subtitleColor: Color = Palette.colors.ink3,
     icon: YuyuIcon? = null,
     iconTint: Color = Palette.colors.iconInk,
     leading: (@Composable () -> Unit)? = null,
@@ -833,7 +845,7 @@ internal fun SettingsItemRow(
                     Text(
                         text = subtitle,
                         style = YuyuType.facts,
-                        color = colors.ink3,
+                        color = subtitleColor,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1119,6 +1131,10 @@ fun YouScreen(
 
     val signedInAccount = accountStatus.accountOrNull
     val isSigningIn = accountStatus is AccountStatus.SigningIn
+    val serverWatch by app.companyServerWatch.collectAsState()
+    // How the company server in use is, or null while the official service is.
+    val serverCondition = ui.activeServerCondition(serverWatch, accountStatus)
+        .takeIf { YuyuBrand.TEAM_INSTANCES && (ui.activeInstance.isSelfHosted || ui.instancePolicy.isLockedDown) }
     val availableUpdate by app.updater.availableRelease.collectAsState()
     val updateState by app.updater.state.collectAsState()
     val themeStore = rememberThemeStore()
@@ -1221,56 +1237,22 @@ fun YouScreen(
         title = YuyuStrings.t("You"),
         onBack = onBack,
     ) {
-            // 0. Certificate change or company settings alerts (gated behind TEAM_INSTANCES)
-            if (YuyuBrand.TEAM_INSTANCES) {
-                ui.pendingCertificateChange?.let { change ->
-                    item(key = "you_cert_changed") {
-                        ServerAlertBanner(
-                            title = YuyuInstanceStrings.tf("%@’s certificate changed", change.serverName),
-                            body = YuyuInstanceStrings.t(
-                                "Your company may have replaced it, or someone may be pretending to be the server. Yuyu Code stopped and sent nothing.",
-                            ),
-                            actionLabel = YuyuInstanceStrings.t("Review certificate"),
-                            danger = true,
-                            onAction = { onNavigate(AppRoute.VerifyServerCertificate(change.instanceKey)) },
-                        )
-                    }
-                }
-                if (ui.instancePolicy.blocks.isNotEmpty()) {
-                    item(key = "you_policy_blocked") {
-                        ServerAlertBanner(
-                            title = if (ui.instancePolicy.upgradeRequired != null) {
-                                YuyuInstanceStrings.t("Update Yuyu Code first")
-                            } else {
-                                YuyuInstanceStrings.tf("%@’s settings need an update", ui.activeInstance.name)
-                            },
-                            body = ui.instancePolicy.blocks.joinToString("\n") {
-                                describePolicyBlock(it, ui.activeInstance.name)
-                            },
-                            actionLabel = YuyuInstanceStrings.t("Servers"),
-                            danger = false,
-                            onAction = { onNavigate(AppRoute.Servers) },
-                        )
-                    }
-                }
-            }
-
             // 1. Top account card + GitHub Star card (hidden on private company servers)
             item(key = "you_account_and_star") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (signedInAccount != null) {
+                    if (signedInAccount != null && serverCondition?.keepsSignIn != false) {
                         YouSignedInAccountCard(
                             account = signedInAccount,
                             instance = ui.activeInstance,
                             onClick = { onNavigate(AppRoute.YouPage(YouSubPage.Account)) },
                         )
+                    } else if (serverCondition != null) {
+                        CompanyServerCard(app = app, onNavigate = onNavigate)
                     } else {
                         YouSignInPromptCard(
                             localMode = ui.localMode,
                             signingIn = isSigningIn,
                             signedOutReason = (accountStatus as? AccountStatus.SignedOut)?.reason,
-                            instance = ui.activeInstance,
-                            policy = ui.instancePolicy,
                             onSignIn = {
                                 scope.launch {
                                     val result = app.signInWithBrowser(activity)
@@ -1303,22 +1285,24 @@ fun YouScreen(
             if (YuyuBrand.TEAM_INSTANCES) {
                 item(key = "you_server") {
                     val activeInst = ui.activeInstance
+                    val problem = serverCondition?.rowStatus(activeInst)?.takeIf { it.second }?.first
                     SettingsGroupSection(
                         header = YuyuInstanceStrings.t("Server"),
                     ) {
                         SettingsItemRow(
-                            title = if (activeInst.isOfficial) {
-                                YuyuInstanceStrings.t("Yuyu Code official service")
-                            } else {
-                                activeInst.name
+                            title = when {
+                                activeInst.isOfficial -> YuyuInstanceStrings.t("Yuyu Code official service")
+                                activeInst.isRecoveryBlocked -> YuyuInstanceStrings.t("Choose a server")
+                                else -> activeInst.name
                             },
-                            subtitle = if (ui.pendingCertificateChange != null) {
-                                YuyuInstanceStrings.t("Certificate changed · Check again")
-                            } else if (activeInst.isInternalOnly) {
-                                "${activeInst.hostLabel} · ${YuyuInstanceStrings.t("Internet off")}"
-                            } else {
-                                activeInst.hostLabel
+                            subtitle = when {
+                                activeInst.isRecoveryBlocked -> null
+                                problem != null -> "${activeInst.hostLabel} · $problem"
+                                activeInst.isInternalOnly ->
+                                    "${activeInst.hostLabel} · ${YuyuInstanceStrings.t("Internet off")}"
+                                else -> activeInst.hostLabel
                             },
+                            subtitleColor = if (problem != null) colors.danger else colors.ink3,
                             icon = if (activeInst.isOfficial) YuyuIcon.Globe else YuyuIcon.ServerStack,
                             value = YuyuInstanceStrings.t("Switch"),
                             showChevron = true,
@@ -1856,7 +1840,7 @@ private fun YouSignedInAccountCard(
                     )
                     if (instance.isSelfHosted && account.instanceAdmin) {
                         YuyuTag(
-                            text = YuyuInstanceStrings.t("Admin"),
+                            text = YuyuInstanceStrings.t("Server admin"),
                             color = colors.primaryInk,
                             background = colors.primaryBg,
                         )
@@ -1927,19 +1911,16 @@ private fun YouSignedInAccountCard(
     }
 }
 
-/** 未登录或本地模式下的顶部登录卡片（支持官方托管与公司自建服务器）。 */
+/** 未登录或本地模式下的顶部登录卡片。 */
 @Composable
 private fun YouSignInPromptCard(
     localMode: Boolean,
     signingIn: Boolean,
     signedOutReason: SignedOutReason?,
-    instance: ServerInstance = ServerInstance.official(),
-    policy: EffectiveInstancePolicy? = null,
     onSignIn: () -> Unit,
     onCancelSignIn: () -> Unit,
 ) {
     val colors = Palette.colors
-    val signInAllowed = policy?.canOperate ?: true
     YuyuCard(
         modifier = Modifier.fillMaxWidth(),
         cornerRadius = 16.dp,
@@ -1950,41 +1931,18 @@ private fun YouSignInPromptCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (instance.isSelfHosted) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(colors.subtle),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    YuyuIconView(icon = YuyuIcon.ServerStack, size = 24.dp, tint = colors.ink)
-                }
-            } else {
-                YuyuBrandIcon(size = 48.dp, elevated = false)
-            }
+            YuyuBrandIcon(size = 48.dp, elevated = false)
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = if (instance.isSelfHosted) {
-                            when (signedOutReason) {
-                                SignedOutReason.EXPIRED -> YuyuInstanceStrings.tf("Your %@ sign-in expired", instance.name)
-                                SignedOutReason.DISABLED -> YuyuInstanceStrings.tf("Your %@ account is turned off", instance.name)
-                                else -> YuyuInstanceStrings.tf("Sign in to %@", instance.name)
-                            }
-                        } else {
-                            YuyuStrings.t("Sign in to Kettu")
-                        },
+                        text = YuyuStrings.t("Sign in to Kettu"),
                         style = YuyuType.navTitle.copy(fontSize = 18.sp),
                         color = colors.ink,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
                     )
-                    if (!instance.isSelfHosted && localMode) {
+                    if (localMode) {
                         YuyuTag(
                             text = if (YuyuStrings.isChinese()) "本地模式" else "Local",
                             color = colors.info,
@@ -1993,17 +1951,7 @@ private fun YouSignInPromptCard(
                     }
                 }
                 Text(
-                    text = if (instance.isSelfHosted) {
-                        when (signedOutReason) {
-                            SignedOutReason.EXPIRED -> YuyuInstanceStrings.t(
-                                "Your company asks you to sign in again from time to time. Choose Sign in and confirm in your browser.",
-                            )
-                            SignedOutReason.DISABLED -> YuyuInstanceStrings.t(
-                                "Ask your company’s IT. Your own computers and sessions aren’t affected.",
-                            )
-                            else -> YuyuInstanceStrings.t("Use your company account, in your browser.")
-                        }
-                    } else if (YuyuStrings.isChinese()) {
+                    text = if (YuyuStrings.isChinese()) {
                         "在任何网络下都能连回你的电脑，并在智能体等你时收到通知。"
                     } else {
                         "Reach your computers from any network, and hear from them when an agent needs you."
@@ -2014,7 +1962,7 @@ private fun YouSignInPromptCard(
             }
         }
 
-        if (signedOutReason != null && (!instance.isSelfHosted || signedOutReason != SignedOutReason.EXPIRED)) {
+        if (signedOutReason != null) {
             Spacer(Modifier.height(10.dp))
             Text(
                 text = signedOutReason.localizedNotice(),
@@ -2032,13 +1980,11 @@ private fun YouSignInPromptCard(
             YuyuButton(
                 text = if (signingIn) {
                     if (YuyuStrings.isChinese()) "正在浏览器中登录…" else "Signing in…"
-                } else if (instance.isSelfHosted) {
-                    YuyuInstanceStrings.t("Sign in")
                 } else {
                     if (YuyuStrings.isChinese()) "使用鱼鱼 Code 账号登录" else "Sign in with Yuyu Code"
                 },
                 icon = if (signingIn) null else YuyuIcon.User,
-                enabled = !signingIn && signInAllowed,
+                enabled = !signingIn,
                 onClick = onSignIn,
                 modifier = Modifier.weight(1f),
             )
@@ -2050,18 +1996,6 @@ private fun YouSignInPromptCard(
                 )
             }
         }
-    }
-}
-
-private fun formatSelfHostedRemaining(expiresAtMs: Long?): String? {
-    if (expiresAtMs == null || expiresAtMs <= 0L) return null
-    val remainMs = expiresAtMs - System.currentTimeMillis()
-    if (remainMs <= 0L) return YuyuInstanceStrings.t("Sign in again")
-    val mins = ((remainMs + 59_999L) / 60_000L).toInt()
-    return if (mins <= 1) {
-        YuyuInstanceStrings.t("Session expires soon")
-    } else {
-        YuyuInstanceStrings.tf("Session expires in %d min", mins)
     }
 }
 
@@ -2218,7 +2152,7 @@ fun YouSubPageScreen(
 
     when (page) {
         YouSubPage.Account -> YuyuProtectedSurface {
-            AccountSettingsSubScreen(app = app, activity = activity, onBack = onBack)
+            AccountSettingsSubScreen(app = app, activity = activity, onBack = onBack, onNavigate = onNavigate)
         }
         YouSubPage.Name -> DeviceNameSettingsSubScreen(app = app, onBack = onBack)
         YouSubPage.Connection -> ConnectionSettingsSubScreen(app = app, onBack = onBack, onNavigate = onNavigate)
@@ -2442,6 +2376,7 @@ private fun AccountSettingsSubScreen(
     app: AppModel,
     activity: AppCompatActivity,
     onBack: () -> Unit,
+    onNavigate: (AppRoute) -> Unit,
 ) {
     val _lang = LocalLanguageVersion.current
     val ui by app.state.collectAsState()
@@ -2525,14 +2460,16 @@ private fun AccountSettingsSubScreen(
             null
         },
     ) {
-            if (signedIn == null) {
+            if (signedIn == null && ui.activeInstance.isSelfHosted) {
+                item(key = "acct_self_hosted_signed_out") {
+                    CompanyServerCard(app = app, onNavigate = onNavigate)
+                }
+            } else if (signedIn == null) {
                 item(key = "acct_signed_out") {
                     YouSignInPromptCard(
                         localMode = ui.localMode,
                         signingIn = accountStatus is AccountStatus.SigningIn,
                         signedOutReason = (accountStatus as? AccountStatus.SignedOut)?.reason,
-                        instance = ui.activeInstance,
-                        policy = ui.instancePolicy,
                         onSignIn = {
                             scope.launch {
                                 val res = app.signInWithBrowser(activity)
@@ -2550,7 +2487,6 @@ private fun AccountSettingsSubScreen(
                 val activeInst = ui.activeInstance
                 val shownName = signedIn.profile.name?.takeIf { it.isNotBlank() }
                     ?: YuyuInstanceStrings.t("Company account")
-                val remaining = formatSelfHostedRemaining(signedIn.accessExpiresAtMs)
                 item(key = "acct_self_hosted_hero") {
                     Column(
                         modifier = Modifier
@@ -2579,66 +2515,37 @@ private fun AccountSettingsSubScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Spacer(Modifier.height(6.dp))
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (signedIn.instanceAdmin) {
-                                YuyuTag(
-                                    text = YuyuInstanceStrings.t("Admin"),
-                                    color = colors.primaryInk,
-                                    background = colors.primaryBg,
-                                )
-                            }
-                            if (remaining != null) {
-                                YuyuTag(
-                                    text = remaining,
-                                    color = colors.ink2,
-                                    background = colors.subtle,
-                                )
-                            }
-                        }
-                    }
-                }
-                item(key = "acct_self_hosted_details") {
-                    SettingsGroupSection(
-                        header = YuyuInstanceStrings.t("Company server"),
-                        footer = YuyuInstanceStrings.t(
-                            "Company sign-ins last up to 15 minutes. When it expires, sign in again in your browser.",
-                        ),
-                    ) {
-                        SettingsItemRow(
-                            title = activeInst.name,
-                            subtitle = activeInst.origin,
-                            icon = YuyuIcon.ServerStack,
-                        )
-                        activeInst.discovery?.oidcIssuerHost?.let { issuerHost ->
-                            SettingsRowDivider()
-                            SettingsItemRow(
-                                title = YuyuInstanceStrings.t("Sign-in"),
-                                icon = YuyuIcon.ShieldCheck,
-                                value = issuerHost,
+                        if (signedIn.instanceAdmin) {
+                            Spacer(Modifier.height(6.dp))
+                            YuyuTag(
+                                text = YuyuInstanceStrings.t("Server admin"),
+                                color = colors.primaryInk,
+                                background = colors.primaryBg,
                             )
                         }
                     }
                 }
-                item(key = "acct_self_hosted_actions") {
-                    SettingsGroupSection {
+                item(key = "acct_self_hosted_details") {
+                    SettingsGroupSection(header = YuyuInstanceStrings.t("Company server")) {
                         SettingsItemRow(
-                            title = YuyuInstanceStrings.t("Sign in"),
-                            icon = YuyuIcon.Swap,
-                            iconTint = colors.control,
-                            titleColor = colors.control,
-                            onClick = {
-                                scope.launch {
-                                    val res = app.signInWithBrowser(activity)
-                                    val failed = (res as? AccountStatus.SignedOut)?.failure
-                                    if (failed != null) actionError = failed.localizedNotice()
-                                }
-                            },
+                            title = YuyuInstanceStrings.t("Address"),
+                            subtitle = activeInst.hostLabel,
+                            icon = YuyuIcon.ServerStack,
                         )
-                        SettingsRowDivider()
+                        activeInst.certificateTrust?.let { trust ->
+                            SettingsRowDivider()
+                            SettingsItemRow(
+                                title = YuyuInstanceStrings.t("Certificate"),
+                                subtitle = "${YuyuInstanceStrings.t("Checked")} · ${serverDate(trust.confirmedAtMs)}",
+                                icon = YuyuIcon.ShieldCheck,
+                                showChevron = true,
+                                onClick = { onNavigate(AppRoute.VerifyServerCertificate(activeInst.key)) },
+                            )
+                        }
+                    }
+                }
+                item(key = "acct_self_hosted_sign_out") {
+                    SettingsGroupSection {
                         SettingsItemRow(
                             title = YuyuInstanceStrings.t("Sign out of company account"),
                             icon = YuyuIcon.Logout,

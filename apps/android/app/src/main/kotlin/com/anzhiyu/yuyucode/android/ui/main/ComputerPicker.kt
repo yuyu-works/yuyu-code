@@ -89,7 +89,6 @@ import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassStyle
-import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
@@ -97,7 +96,8 @@ import com.anzhiyu.yuyucode.android.ui.common.yuyuPressScale
 import com.anzhiyu.yuyucode.android.ui.common.yuyuShadow
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
 import com.anzhiyu.yuyucode.android.ui.home.hostHomeDerivedCache
-import com.anzhiyu.yuyucode.android.ui.instances.companyServerStatusLine
+import com.anzhiyu.yuyucode.android.ui.instances.conditionOf
+import com.anzhiyu.yuyucode.android.ui.instances.rowStatus
 import com.anzhiyu.yuyucode.kit.remote.ClosingReason
 import com.anzhiyu.yuyucode.kit.remote.HostReach
 import com.anzhiyu.yuyucode.kit.remote.Relay
@@ -284,6 +284,9 @@ fun ComputerScopeCapsule(
         scopeSlice.first?.let { id -> hosts.firstOrNull { it.id == id } }
     }
     val pickedId = pickedHost?.id
+    val companyServer by app.state.collectSliceAsState {
+        it.activeInstance.takeIf { server -> YuyuBrand.TEAM_INSTANCES && server.isSelfHosted }
+    }
 
     var sheetOpen by remember { mutableStateOf(false) }
     var quickMenuOpen by remember { mutableStateOf(false) }
@@ -315,12 +318,23 @@ fun ComputerScopeCapsule(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (pickedHost == null) {
-                    YuyuIconView(icon = YuyuIcon.Layers, size = 16.dp, tint = colors.ink)
+                    val server = companyServer
+                    YuyuIconView(
+                        icon = if (server == null) YuyuIcon.Layers else YuyuIcon.ServerStack,
+                        size = 16.dp,
+                        tint = colors.ink,
+                    )
                     Text(
-                        text = YuyuStrings.t("All"),
+                        text = when {
+                            server == null -> YuyuStrings.t("All")
+                            server.isRecoveryBlocked -> YuyuInstanceStrings.t("Choose a server")
+                            else -> server.name
+                        },
                         style = YuyuType.buttonSmall.copy(fontSize = 14.5.sp),
                         color = colors.ink,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 160.dp),
                     )
                 } else {
                     PickedComputerCapsuleContent(host = pickedHost)
@@ -952,6 +966,7 @@ internal fun ComputerPickerSheet(
                 if (YuyuBrand.TEAM_INSTANCES) {
                     val appState by app.state.collectAsState()
                     val accountStatus by app.account.status.collectAsState()
+                    val serverWatch by app.companyServerWatch.collectAsState()
                     val activeServer = appState.activeInstance
                     val companyServers = remember(appState.instances) {
                         appState.instances.filterNot { it.isOfficial }
@@ -1039,24 +1054,15 @@ internal fun ComputerPickerSheet(
                                     )
                                 }
                                 val isActive = activeServer.key == inst.key
-                                val instPolicy = remember(inst) { app.instanceManager.evaluatePolicy(inst) }
-                                val hasDrift = appState.pendingCertificateChange?.instanceKey == inst.key
-                                val (statusText, isErr) = companyServerStatusLine(
-                                    isActive = isActive,
-                                    isRechecking = false,
-                                    hasCertDrift = hasDrift,
-                                    policy = instPolicy,
-                                    accountStatus = if (isActive) accountStatus else null,
-                                )
+                                val (statusText, isErr) = appState
+                                    .conditionOf(inst, app.instanceManager, serverWatch, accountStatus)
+                                    .rowStatus(inst)
                                 PickerChoiceRow(
                                     selected = isActive,
                                     needs = 0,
                                     onClick = {
-                                        if (hasDrift) {
-                                            onNavigate(AppRoute.VerifyServerCertificate(inst.key))
-                                        } else {
-                                            onNavigate(AppRoute.Servers)
-                                        }
+                                        // One in trouble is switched to as well: its home says what is wrong.
+                                        if (app.switchInstance(inst.key)) onDismiss() else onNavigate(AppRoute.Servers)
                                     },
                                     leadingIcon = {
                                         YuyuIconView(
@@ -1077,7 +1083,7 @@ internal fun ComputerPickerSheet(
                                         text = statusText,
                                         style = YuyuType.facts.copy(fontSize = 12.5.sp, lineHeight = 17.sp),
                                         color = if (isErr) colors.danger else colors.ink3,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }

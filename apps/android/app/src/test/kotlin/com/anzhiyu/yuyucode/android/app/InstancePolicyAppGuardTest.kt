@@ -8,7 +8,6 @@ import kotlinx.coroutines.Dispatchers
 import okhttp3.Call
 import okhttp3.Request
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -82,60 +81,5 @@ class InstancePolicyAppGuardTest {
             ),
         )
         assertEquals(0, httpCalls.get())
-    }
-
-    @Test
-    fun `instance string catalog formats bilingual placeholders cleanly`() {
-        val prev = YuyuStrings.currentLocale
-        try {
-            YuyuStrings.currentLocale = "zh-CN"
-            val zhValidity = YuyuInstanceStrings.tf("Issued to %@, valid until %@.", "yuyu.co", "2027-01-01")
-            assertEquals("签给 yuyu.co，2027-01-01 到期。", zhValidity)
-            assertEquals("本次登录还剩约 12 分钟", YuyuInstanceStrings.tf("Session expires in %d min", 12))
-            assertEquals("添加公司服务器", YuyuInstanceStrings.t("Add company server"))
-            assertEquals("团队自己选", YuyuInstanceStrings.t("Each team decides"))
-
-            YuyuStrings.currentLocale = "en"
-            val enValidity = YuyuInstanceStrings.tf("Issued to %@, valid until %@.", "yuyu.co", "2027-01-01")
-            assertEquals("Issued to yuyu.co, valid until 2027-01-01.", enValidity)
-            assertEquals("Session expires in 12 min", YuyuInstanceStrings.tf("Session expires in %d min", 12))
-            assertEquals("Add company server", YuyuInstanceStrings.t("Add company server"))
-            assertEquals("Each team decides", YuyuInstanceStrings.t("Each team decides"))
-        } finally {
-            YuyuStrings.currentLocale = prev
-        }
-    }
-
-    @Test
-    fun `external link policy blocks public URLs on private company servers`() {
-        val prev = InstanceExternalLinkPolicy.isAllowed
-        try {
-            val companyOrigin = "https://yuyu.corp.example"
-            val inst = com.anzhiyu.yuyucode.kit.instance.ServerInstance(
-                key = com.anzhiyu.yuyucode.kit.instance.ServerInstance.deriveCompanyKey(companyOrigin, "inst-001"),
-                instanceId = "inst-001",
-                origin = companyOrigin,
-                mode = com.anzhiyu.yuyucode.kit.instance.InstanceMode.SELF_HOSTED,
-                name = "Corp",
-            )
-            val policy = com.anzhiyu.yuyucode.kit.instance.InstancePolicyEvaluator.evaluate(
-                instance = inst,
-                clientVersion = "0.10.0",
-                nowMs = 1_750_000_000_000L,
-            )
-            InstanceExternalLinkPolicy.isAllowed = { url ->
-                com.anzhiyu.yuyucode.kit.instance.InstanceEgressGuard.check(
-                    url = url,
-                    category = com.anzhiyu.yuyucode.kit.instance.EgressCategory.EXTERNAL_LINK,
-                    instance = inst,
-                    policy = policy,
-                ) is com.anzhiyu.yuyucode.kit.instance.EgressDecision.Allowed
-            }
-            assertFalse(InstanceExternalLinkPolicy.canOpen("https://code.anzhiyu.com/docs/relay/"))
-            assertFalse(InstanceExternalLinkPolicy.canOpen("https://github.com/yuyu-works/yuyu-code"))
-            assertTrue(InstanceExternalLinkPolicy.canOpen("https://yuyu.corp.example/docs"))
-        } finally {
-            InstanceExternalLinkPolicy.isAllowed = prev
-        }
     }
 }

@@ -1,4 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.hosts
+import androidx.compose.runtime.rememberUpdatedState
 import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
@@ -132,6 +133,7 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUpdateBadge
+import com.anzhiyu.yuyucode.android.app.YuyuInstanceStrings
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.OwnRelayDiscoveryInputError
 import com.anzhiyu.yuyucode.android.app.OwnRelayDiscoveryStore
@@ -158,7 +160,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.LocalAppLocked
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
-import com.anzhiyu.yuyucode.android.ui.settings.localizedNotice
+import com.anzhiyu.yuyucode.android.ui.instances.signInFailureText
 import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import com.anzhiyu.yuyucode.kit.client.renameDevice
 import com.anzhiyu.yuyucode.kit.model.FleetOverallPhase
@@ -3216,7 +3218,10 @@ fun PairingScreen(
                     failure = null
                     errorText = null
                 }
-                is AccountStatus.SignedOut -> result.failure?.let { showFailure(failure, it.localizedNotice()) }
+                is AccountStatus.SignedOut -> result.failure?.let {
+                    val state = app.state.value
+                    showFailure(failure, signInFailureText(it, state.activeInstance, state.instancePolicy))
+                }
                 AccountStatus.SigningIn -> Unit
             }
         }
@@ -4271,13 +4276,16 @@ private fun PairingFix.label(): String = when (this) {
  * 的完全离线二维码扫描组件。
  */
 @Composable
-private fun CameraQrScannerPreview(
+internal fun CameraQrScannerPreview(
     torchOn: Boolean,
     paused: Boolean,
     onCodeDetected: (String) -> Unit,
     onCameraError: (String) -> Unit,
     modifier: Modifier = Modifier,
+    /** Which codes to report at all; the others are looked past. */
+    accepts: (String) -> Boolean = ::isPairingCode,
 ) {
+    val latestAccepts by rememberUpdatedState(accepts)
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
@@ -4348,7 +4356,8 @@ private fun CameraQrScannerPreview(
                                 imageProxy = proxy,
                                 reader = reader,
                                 pausedFlag = pausedFlag,
-                                onValidPairingCode = { text ->
+                                accepts = { latestAccepts(it) },
+                                onValidCode = { text ->
                                     mainExecutor.execute { onCodeDetected(text) }
                                 },
                             )
@@ -4390,12 +4399,16 @@ private fun CameraQrScannerPreview(
     )
 }
 
+private fun isPairingCode(text: String): Boolean =
+    PairingCode.parseLink(text) != null || PairingCode.parseFragment(text) != null
+
 /** 从 CameraX YUV_420_888 帧中安全提取亮度平面并用 ZXing 离线解码有效配对码（含全局二值化与反色回退兼容显示器与暗色屏幕）。 */
 private fun analyzeQrFrame(
     imageProxy: ImageProxy,
     reader: MultiFormatReader,
     pausedFlag: AtomicBoolean,
-    onValidPairingCode: (String) -> Unit,
+    accepts: (String) -> Boolean,
+    onValidCode: (String) -> Unit,
 ) {
     try {
         if (pausedFlag.get()) return
@@ -4451,9 +4464,9 @@ private fun analyzeQrFrame(
 
         if (!decodedText.isNullOrBlank()) {
             val trimmed = decodedText.trim()
-            if (PairingCode.parseLink(trimmed) != null || PairingCode.parseFragment(trimmed) != null) {
+            if (accepts(trimmed)) {
                 if (pausedFlag.compareAndSet(false, true)) {
-                    onValidPairingCode(trimmed)
+                    onValidCode(trimmed)
                 }
             }
         }
@@ -4465,7 +4478,7 @@ private fun analyzeQrFrame(
 
 /** 扫描框高亮四角与平滑扫描线动画遮罩。 */
 @Composable
-private fun ScannerReticleOverlay(
+internal fun ScannerReticleOverlay(
     active: Boolean,
     modifier: Modifier = Modifier,
 ) {

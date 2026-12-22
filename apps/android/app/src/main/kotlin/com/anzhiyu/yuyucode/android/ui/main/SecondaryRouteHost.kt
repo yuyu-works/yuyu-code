@@ -77,6 +77,7 @@ import com.anzhiyu.yuyucode.android.ui.hosts.ModelProvidersScreen
 import com.anzhiyu.yuyucode.android.ui.hosts.PairingScreen
 import com.anzhiyu.yuyucode.android.ui.hosts.SshServersScreen
 import com.anzhiyu.yuyucode.android.ui.instances.AddCompanyServerScreen
+import com.anzhiyu.yuyucode.android.ui.instances.CompanyServerScreen
 import com.anzhiyu.yuyucode.android.ui.instances.ServersScreen
 import com.anzhiyu.yuyucode.android.ui.instances.VerifyServerCertificateScreen
 import com.anzhiyu.yuyucode.android.ui.live.BrowserLiveScreen
@@ -402,6 +403,12 @@ fun SecondaryRouteHost(
             )
         }
 
+        is AppRoute.CompanyServer -> if (YuyuBrand.TEAM_INSTANCES) {
+            CompanyServerScreen(app = app, onBack = onBack, onNavigate = onNavigate)
+        } else {
+            HostMissingFallback(onBack = onBack)
+        }
+
         is AppRoute.Servers -> if (YuyuBrand.TEAM_INSTANCES) {
             ServersScreen(
                 app = app,
@@ -413,24 +420,13 @@ fun SecondaryRouteHost(
         }
 
         is AppRoute.AddServer -> if (YuyuBrand.TEAM_INSTANCES) {
-            AddCompanyServerScreen(
-                app = app,
-                activity = activity,
-                initialOrigin = route.initialOrigin,
-                onBack = onBack,
-                onCompleted = onBack,
-            )
+            AddCompanyServerScreen(app = app, onBack = onBack, initialOrigin = route.initialOrigin)
         } else {
             HostMissingFallback(onBack = onBack)
         }
 
         is AppRoute.VerifyServerCertificate -> if (YuyuBrand.TEAM_INSTANCES) {
-            VerifyServerCertificateScreen(
-                app = app,
-                instanceKey = route.instanceKey,
-                onBack = onBack,
-                onConfirmed = onBack,
-            )
+            VerifyServerCertificateScreen(app = app, instanceKey = route.instanceKey, onBack = onBack)
         } else {
             HostMissingFallback(onBack = onBack)
         }

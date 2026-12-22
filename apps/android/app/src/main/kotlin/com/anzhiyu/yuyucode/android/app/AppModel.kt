@@ -101,7 +101,6 @@ import com.anzhiyu.yuyucode.kit.account.DaemonDelegationMode
 import com.anzhiyu.yuyucode.kit.account.YuyuAccount
 import com.anzhiyu.yuyucode.kit.account.SignInCancelledException
 import com.anzhiyu.yuyucode.kit.account.SignInFailure
-import com.anzhiyu.yuyucode.kit.instance.CertificateInfo
 import com.anzhiyu.yuyucode.kit.instance.CertificateProbeResult
 import com.anzhiyu.yuyucode.kit.instance.CertificateTrustRecord
 import com.anzhiyu.yuyucode.kit.instance.EgressCategory
@@ -550,7 +549,7 @@ class AppModel(val context: Context) {
         wireNotificationQuickAnswer()
         wireLiveUpdatesHooks()
         attachScopeObservers(activeScope)
-        followActiveServer()
+        followActiveServer(hasJustAnswered = false)
         observeNetworkChanges()
         observeManagedSettings()
         // 冷启动后延迟 2.5 秒静默检查 Android 新版本（6 小时内自动节流，不拖慢首屏绘制；私有实例严禁发官方更新请求）
@@ -1022,8 +1021,18 @@ class AppModel(val context: Context) {
         }
     }
 
-    private fun followActiveServer() {
-        companyServerMonitor.follow(activeScope.instance.takeIf { it.isSelfHosted && !it.isRecoveryBlocked })
+    private fun followActiveServer(hasJustAnswered: Boolean) {
+        companyServerMonitor.follow(
+            activeScope.instance.takeIf { it.isSelfHosted && !it.isRecoveryBlocked },
+            hasJustAnswered = hasJustAnswered,
+        )
+    }
+
+    /** The certificate of a saved server is the trusted one after all, so nothing is left to settle. */
+    internal fun onCertificateFoundUnchanged(instanceKey: String) {
+        if (_state.value.pendingCertificateChange?.instanceKey != instanceKey) return
+        clearPendingCertificateChange()
+        if (activeScope.instance.key == instanceKey) companyServerMonitor.checkNow()
     }
 
     /** Looks again now at how the company server in use answers. */
@@ -1042,7 +1051,7 @@ class AppModel(val context: Context) {
         return signedIn?.account?.accessExpiresAtMs?.let { it - System.currentTimeMillis() }
     }
 
-    private fun isDeviceOnline(): Boolean {
+    internal fun isDeviceOnline(): Boolean {
         val cm = context.getSystemService(ConnectivityManager::class.java) ?: return true
         return runCatching { cm.activeNetwork != null }.getOrDefault(true)
     }
@@ -1111,7 +1120,7 @@ class AppModel(val context: Context) {
         }
         attachScopeObservers(nextScope)
         rebuildVisibleHosts(removedHostIds = previousHostIds)
-        followActiveServer()
+        followActiveServer(hasJustAnswered = prepared != null)
     }
 
     private var regionsSyncJob: Job? = null

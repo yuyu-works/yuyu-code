@@ -70,10 +70,15 @@ internal class CompanyServerMonitor(
     private var job: Job? = null
 
     /** Starts over with [target], or stops when no company server is in use. */
-    fun follow(target: ServerInstance?) {
+    fun follow(target: ServerInstance?, hasJustAnswered: Boolean = false) {
         val sameServer = target != null && target.key == instance?.key
         instance = target
-        _watch.value = if (sameServer) _watch.value else CompanyServerWatch(instanceKey = target?.key)
+        if (!sameServer) {
+            _watch.value = CompanyServerWatch(
+                instanceKey = target?.key,
+                reach = if (hasJustAnswered) ServerReach.Answered else ServerReach.Unknown,
+            )
+        }
         run()
     }
 

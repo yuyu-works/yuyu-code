@@ -164,6 +164,8 @@ sealed interface AppRoute {
     @Serializable data class PhoneReport(val includeCrash: Boolean = false) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "Hosts")
     @Serializable data object Hosts : AppRoute
+    @SerialName(LEGACY_ROUTE_PREFIX + "CompanyServer")
+    @Serializable data object CompanyServer : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "Servers")
     @Serializable data object Servers : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "AddServer")
