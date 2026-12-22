@@ -129,7 +129,7 @@ export interface StoredTeamSecrets {
   teamKeys: Record<string, string>
   /** Map of projectId -> (epoch -> base64 32-byte PK_e). */
   projectKeys: Record<string, Record<string, string>>
-  /** OS-keyring-encrypted read-only cache for offline viewing (§10); wiped atomically on revocation. */
+  /** OS-keyring-encrypted read-only cache for offline viewing; wiped atomically on revocation. */
   offlineCache?: StoredOfflineTeamCache
 }
 

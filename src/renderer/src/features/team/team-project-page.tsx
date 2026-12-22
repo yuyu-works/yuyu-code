@@ -396,7 +396,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
     .filter((pm) => pm.role === 'lead')
     .map((pm) => personName(t, detail, pm.accountId, pm.displayName))
   const isOwnerLeaderless = project.leaderless && detail.summary.myRole === 'owner'
-  // Protocol §3.6.3 / §5.7: only project leads have write access to a project.
+  // Only project leads have write access to a project.
   const canManageProjectDesktop =
     !isWebShrinkOnly && detail.summary.myDeviceStatus === 'approved' && isLead
   const canShrinkProjectMember = isLead

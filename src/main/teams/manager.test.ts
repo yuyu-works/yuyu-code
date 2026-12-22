@@ -377,7 +377,7 @@ class FakeTeamServer {
         })
       }
 
-      // Invite preview / chain / claim (exact cloud shapes)
+      // Invite preview / chain / claim, in the server's shapes
       if (method === 'POST' && path === '/api/v1/team-invites/preview') {
         if (!rejectUnknownFields(body, ['token'])) {
           return this.json(400, { error: 'invalid_request' })
@@ -547,7 +547,7 @@ class FakeTeamServer {
         })
       }
 
-      // Invites (exact cloud schema: accountId / id / inviterId / claimedBy)
+      // Invites, in the server's shapes: accountId / id / inviterId / claimedBy
       if (method === 'POST' && sub === '/invites') {
         if (!rejectUnknownFields(body, ['accountId', 'projectId'])) {
           return this.json(400, { error: 'invalid_request' })
@@ -1156,7 +1156,7 @@ class FakeTeamServer {
 
       if (method === 'POST' && sub === '/objects/wraps') return this.storeWraps(team, 'team', body)
 
-      // Projects (exact cloud flat schema!)
+      // Projects, in the server's flat shape
       if (method === 'GET' && sub === '/projects') {
         return this.json(200, {
           projects: [...team.projects.values()]
@@ -1352,7 +1352,7 @@ class FakeTeamServer {
               deviceId: string
               envelope: string
             }>) ?? []
-          // Enforce cloud's countMissingBackfillEpochs check on final empty-project recovery commits!
+          // As the server does: the last commits of an empty project's recovery bring every old epoch.
           const signerDev = proj.state.devices.get(Buffer.from(parsedC.signer).toString('hex'))
           if (signerDev?.kind === 4 && !next.recovering) {
             const heldEpochs = new Set(

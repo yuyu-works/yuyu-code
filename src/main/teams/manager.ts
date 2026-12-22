@@ -926,7 +926,7 @@ export class TeamManager {
           : undefined
       const prevOwnerHex = state.owner
 
-      // Enforce discovery mode & recovery consistency at genesis (§8.5).
+      // Enforce discovery mode & recovery consistency at genesis.
       if (parsed.seq === 0 && parsed.ops[0]?.code === 1) {
         if (ctx.mode === 'hosted' && parsed.ops[0].recovery === 2) {
           throw new ProtocolError('commit_forbidden')
@@ -948,7 +948,7 @@ export class TeamManager {
         }
       }
 
-      // Detect §8.4 kind-5 company recovery owner transfer for prominent member notice.
+      // Detect a kind-5 company recovery owner transfer for prominent member notice.
       if (signerDev?.kind === 5) {
         const op5 = parsed.ops.find((o) => o.code === 5)
         if (op5 && op5.code === 5) {
@@ -960,7 +960,7 @@ export class TeamManager {
         }
       }
 
-      // Detect §4.5 full device replacement (member had >=1 device, then 0 active devices, then added via 3/4/5).
+      // Detect a full device replacement (member had >=1 device, then 0 active devices, then added via 3/4/5).
       for (const op of parsed.ops) {
         if (op.code === 7) {
           const targetDev = state.devices.get(bytesToHex(op.target))
@@ -2881,7 +2881,7 @@ export class TeamManager {
   }
 
   /**
-   * Executes pending shrink-only `team_rekey` tasks automatically after strict §6.2 safety checks.
+   * Executes pending shrink-only `team_rekey` tasks automatically after strict safety checks.
    * Refuses and raises a security alarm if any task attempts to remove the owner, revoke an owner
    * device, revoke a recovery identity, or perform an unauthorized action.
    */
@@ -3046,7 +3046,7 @@ export class TeamManager {
   }
 
   /**
-   * Executes pending project-scoped `team_rekey` tasks automatically (§6.2):
+   * Executes pending project-scoped `team_rekey` tasks automatically:
    * removes departed/revoked project members (`op 23`), revokes orphaned kind-4 custodian (`op 25`),
    * and rotates PK (`op 27`) carrying field 10 (`eventIds`).
    */
@@ -3190,7 +3190,7 @@ export class TeamManager {
         epochKey.fill(0)
       }
     }
-    // §5.5: Try verified rewrap records whose epoch is held by this device.
+    // Try verified rewrap records whose epoch is held by this device.
     for (const w of record.wraps ?? []) {
       try {
         const wBody = fromBase64(w.record)
@@ -3432,7 +3432,7 @@ export class TeamManager {
     let fourPartCode: string | null = null
     const parsedWeb = parseTeamInviteLink(res.data.link, { allowLoopbackHttp: true })
     if (input.targetAccountId && parsedWeb) {
-      // Directed invite: generate 16B local secret `v`, never put `v` in https:// link (§4.4).
+      // Directed invite: generate 16B local secret `v`, never put `v` in https:// link.
       const secretV = randomBytes(16)
       const head = localState.teamChain.at(-1)!
       const hashUrl = toBase64Url(fromBase64(head.hashB64))
@@ -3922,7 +3922,7 @@ export class TeamManager {
     }
   }
 
-  /** Step 2 of commitment-reveal SAS (§4.3): approver sends sticky 16B challenge nonce. */
+  /** Step 2 of commitment-reveal SAS: approver sends sticky 16B challenge nonce. */
   async startSasChallenge(
     teamId: string,
     requestId: string,
@@ -3941,7 +3941,7 @@ export class TeamManager {
     if (over) return { ok: false, code: 'sas_expired' }
 
     if (!check) {
-      // Kept before it is sent, and sent again as it is (§4.3: never overwrite).
+      // Kept before it is sent, and sent again as it is (never overwritten).
       check = {
         nonceCommitB64: toBase64(read.request.commitment),
         approverDeviceId: deviceId,
@@ -3964,7 +3964,7 @@ export class TeamManager {
     return { ok: true, data: { expiresAt: res.data.expiresAt } }
   }
 
-  /** Step 3 of commitment-reveal SAS (§4.3): applicant locks single approver challenge, then reveals nonce. */
+  /** Step 3 of commitment-reveal SAS: applicant locks single approver challenge, then reveals nonce. */
   async lockAndRevealSas(
     teamId: string,
     approverDeviceId: string,
@@ -4059,7 +4059,7 @@ export class TeamManager {
     if (!team.ok) return team
     const { ctx, http, secrets, localState } = team
 
-    // Fetch exact device request detail directly (`GET T/devices/requests/{id}`) per §4.2/§4.3.
+    // Fetch exact device request detail directly (`GET T/devices/requests/{id}`).
     const read = await this.readRequest(ctx, http, params.teamId, params.requestId)
     if (!read.ok) return read
     const { wire, request: parsedReq } = read
@@ -4411,7 +4411,7 @@ export class TeamManager {
         secrets,
       )
       await this.syncTeam(ctx.instanceId, params.teamId)
-      // §5.5: Rewrap published records under the new epochs so the new member can decrypt them without historical keys.
+      // Rewrap published records under the new epochs so the new member can decrypt them without historical keys.
       if (isNewMember) await this.rewrapPublished(ctx, http, params.teamId)
       if (projectGrantId) await this.rewrapPublished(ctx, http, params.teamId, projectGrantId)
       return { ok: true, data: undefined }
@@ -4435,7 +4435,7 @@ export class TeamManager {
       ? { instance: scopeState.instance, team: scopeState.team, project: scopeState.project }
       : { instance: scopeState.instance, team: scopeState.team }
     const recipientBytes = uuidToBytes(recipientDeviceId)
-    // Newest epoch first so the new device unlocks immediately (§5.3 lazy backfill order).
+    // Newest epoch first so the new device unlocks immediately (lazy backfill order).
     const epochs = Object.keys(keysByEpoch)
       .map(Number)
       .filter((e) => Number.isFinite(e) && e >= minEpoch && e <= scopeState.epoch)
@@ -4463,7 +4463,7 @@ export class TeamManager {
     return out
   }
 
-  /** Completes §4.4 method-4 secondary confirmation after the team chain is anchored. */
+  /** Completes the method-4 secondary confirmation after the team chain is anchored. */
   async confirmMethod4Join(teamId: string, accept: boolean): Promise<TeamActionResult<void>> {
     const account = this.accountOf(teamId)
     if (!account) return { ok: false, code: 'unauthorized' }
@@ -4816,7 +4816,7 @@ export class TeamManager {
     newRecoveryDraftToken?: string
     confirmedGroups?: Array<{ index: number; value: string }>
   }): Promise<TeamActionResult<void>> {
-    // Strictly reject YCRS company recovery shares before touching keyring or network (§8.3).
+    // Strictly reject YCRS company recovery shares before touching keyring or network.
     const normalized = params.recoveryCode.replace(/[\s-]/g, '').toUpperCase()
     if (normalized.startsWith('YCRS')) {
       return {
@@ -4874,7 +4874,7 @@ export class TeamManager {
         return { ok: false, code: 'invalid_code' }
       }
 
-      // Pull & unwrap all historical TK envelopes held by old kind 3 with pagination (§8.3).
+      // Pull & unwrap all historical TK envelopes held by old kind 3 with pagination.
       const history = await this.fetchAllEnvelopes((fromEpoch) =>
         http.getTeamEnvelopes(params.teamId, oldKind3Id, fromEpoch),
       )
@@ -5134,7 +5134,7 @@ export class TeamManager {
     }
   }
 
-  /** Step 1 of atomic owner transfer (§7.3): new owner confirms new YTRK & pre-signs transfer-accept. */
+  /** Step 1 of atomic owner transfer: new owner confirms new YTRK & pre-signs transfer-accept. */
   async prepareTransferAccept(params: {
     teamId: string
     recoveryDraftToken: string
@@ -5236,7 +5236,7 @@ export class TeamManager {
     return { ok: true, data: undefined }
   }
 
-  /** Step 2 of atomic owner transfer (§7.3): original owner submits `[op 5, op 7, op 6, op 8]` + envelopes. */
+  /** Step 2 of atomic owner transfer: original owner submits `[op 5, op 7, op 6, op 8]` + envelopes. */
   async executeOwnerTransfer(params: {
     teamId: string
     newOwnerAccountId: string
@@ -5278,7 +5278,7 @@ export class TeamManager {
         if (!onChainOld || onChainOld.revoked || onChainOld.kind !== 3) {
           return { ok: false, code: 'invalid_code' }
         }
-        // Pull old kind-3 historical TK envelopes with pagination so new kind-3 gets full team history (§7.3).
+        // Pull old kind-3 historical TK envelopes with pagination so new kind-3 gets full team history.
         const history = await this.fetchAllEnvelopes((fromEpoch) =>
           http.getTeamEnvelopes(params.teamId, oldKind3Id, fromEpoch),
         )
@@ -5351,7 +5351,7 @@ export class TeamManager {
     }
   }
 
-  /** Uploads verified local chain commits and server receipts in <=2 MiB / <=500-commit batches (§9). */
+  /** Uploads verified local chain commits and server receipts in <=2 MiB / <=500-commit batches. */
   async replayRestoreHistory(
     teamId: string,
     projectId?: string | null,
@@ -5465,7 +5465,7 @@ export class TeamManager {
     }
   }
 
-  /** Grants or updates a project member's role (also supports §7.2 leaderless owner promotion). */
+  /** Grants or updates a project member's role (also supports leaderless owner promotion). */
   async setProjectMemberRole(params: {
     teamId: string
     projectId: string
@@ -5526,7 +5526,7 @@ export class TeamManager {
     }
   }
 
-  /** §5.5: Rewrap published records at the current epoch so new members can read them without historical keys. */
+  /** Rewrap published records at the current epoch so new members can read them without historical keys. */
   private async rewrapPublished(
     ctx: TeamTransportContext,
     http: TeamHttpClient,

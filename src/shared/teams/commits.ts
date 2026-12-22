@@ -556,7 +556,7 @@ export async function buildTeamRevokeDeviceCommit(params: {
   return { body, signature, nextState, epochKey, envelopes }
 }
 
-/** Signs the §7.3 `yuyu-team/v1/transfer-accept` pre-authorization on the new owner's device. */
+/** Signs the `yuyu-team/v1/transfer-accept` pre-authorization on the new owner's device. */
 export function signTransferAccept(params: {
   instanceId: string
   teamId: string
