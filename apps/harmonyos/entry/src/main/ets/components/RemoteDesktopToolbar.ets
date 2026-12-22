@@ -39,6 +39,7 @@ export struct RemoteDesktopToolbar {
   @Prop platform: string;
   @Prop @Watch('resetInput') canControl: boolean;
   @Prop trackpad: boolean;
+  @Prop canRotate: boolean;
   @Prop quality: RemoteDesktopQuality;
   @Prop @Watch('resetInput') displayIndex: number;
   @Prop displayCount: number;
@@ -51,6 +52,7 @@ export struct RemoteDesktopToolbar {
   onQuality: (quality: RemoteDesktopQuality) => void = () => {};
   onDisplay: (index: number) => void = () => {};
   onMode: () => void = () => {};
+  onRotate: () => void = () => {};
   onRelease: () => void = () => {};
 
   @State private collapsed: boolean = false;
@@ -364,6 +366,11 @@ export struct RemoteDesktopToolbar {
         this.resetInput();
         this.onMode();
       });
+      if (this.canRotate) {
+        Row() { DesktopActionPill({ palette: this.palette, icon: 'screen-rotate' }); }
+          .accessibilityText(this.copy().rotate)
+          .onClick((): void => this.onRotate());
+      }
       Row() { DesktopActionPill({ palette: this.palette, icon: 'chevron-down' }); }
         .accessibilityText(this.copy().collapse)
         .onClick((): void => {

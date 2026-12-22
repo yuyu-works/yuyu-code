@@ -6,7 +6,7 @@ export interface IconPathData {
   filled: boolean;
 }
 
-export type YuyuIconKey = 'back' | 'check' | 'check-circle' | 'chevron-down' | 'chevron-right' | 'close' | 'external' | 'globe' | 'language' | 'link' | 'lock' | 'scan' | 'shield-check' | 'sessions' | 'bot' | 'artifacts' | 'usage' | 'plus' | 'edit' | 'layers' | 'chevron-up' | 'overview' | 'search' | 'user' | 'folder' | 'branch' | 'chat' | 'stop' | 'filter' | 'phone' | 'bell' | 'appearance' | 'apps' | 'database' | 'relay' | 'bug' | 'help' | 'sparkles' | 'download' | 'info' | 'computer' | 'github' | 'star' | 'star-filled' | 'marketplace' | 'routines' | 'settings' | 'alert' | 'pin' | 'more' | 'activity' | 'copy' | 'doc' | 'refresh' | 'shield' | 'eye' | 'bolt' | 'sliders' | 'x-circle' | 'folder-open';
+export type YuyuIconKey = 'back' | 'check' | 'check-circle' | 'chevron-down' | 'chevron-right' | 'close' | 'external' | 'globe' | 'language' | 'link' | 'lock' | 'scan' | 'shield-check' | 'sessions' | 'bot' | 'artifacts' | 'usage' | 'plus' | 'edit' | 'layers' | 'chevron-up' | 'overview' | 'search' | 'user' | 'folder' | 'branch' | 'chat' | 'stop' | 'filter' | 'phone' | 'bell' | 'appearance' | 'apps' | 'database' | 'relay' | 'bug' | 'help' | 'sparkles' | 'download' | 'info' | 'computer' | 'github' | 'star' | 'star-filled' | 'marketplace' | 'routines' | 'settings' | 'alert' | 'pin' | 'more' | 'activity' | 'copy' | 'doc' | 'refresh' | 'shield' | 'eye' | 'bolt' | 'sliders' | 'x-circle' | 'folder-open' | 'screen-rotate';
 
 export const YUYU_ICON_PATHS: Map<string, IconPathData[]> = new Map<string, IconPathData[]>([
   ['back', [
@@ -286,5 +286,10 @@ export const YUYU_ICON_PATHS: Map<string, IconPathData[]> = new Map<string, Icon
     { d: 'M2.5 20V8.87695C2.5 7.58945 2.5 6.9457 2.78533 6.47048C2.9541 6.18939 3.18939 5.9541 3.47048 5.78533C3.9457 5.5 4.59449 5.5 5.89206 5.5C6.52339 5.5 6.83906 5.5 7.12612 5.58819C7.31759 5.64702 7.49914 5.73428 7.66469 5.84705C7.91289 6.01611 8.10859 6.26074 8.5 6.75C8.89141 7.23926 9.08711 7.48389 9.33531 7.65295C9.50086 7.76572 9.68241 7.85298 9.87388 7.91181C10.1609 8 10.4742 8 11.1008 8H15C16.4045 8 17.1067 8 17.6111 8.33706C17.8295 8.48298 18.017 8.67048 18.1629 8.88886C18.5 9.39331 18.5 10.0955 18.5 11.5', strokeWidth: 1.5, filled: false },
     { d: 'M4.42028 14.0144L3.63368 16.0144C2.65618 18.4998 2.16743 19.7425 2.7524 20.6213C3.33737 21.5 4.65337 21.5 7.28537 21.5H15.1903C16.4249 21.5 17.0422 21.5 17.5295 21.1795C18.0169 20.859 18.2702 20.2865 18.7769 19.1415L19.6618 17.1415C20.7866 14.5992 21.349 13.3281 20.7679 12.4141C20.1868 11.5 18.8163 11.5 16.0752 11.5H8.07196C6.78232 11.5 6.1375 11.5 5.63811 11.8439C5.13872 12.1877 4.89924 12.7966 4.42028 14.0144Z', strokeWidth: 1.5, filled: false },
     { d: 'M11.5 4.51456C12.4151 3.28409 13.6662 2.55594 15.5125 2.50161C16.1155 2.48386 16.7152 2.61395 17.2682 2.85544C18.5748 3.42601 19.4185 4.15644 20 5.5L21.5 3', strokeWidth: 1.5, filled: false },
+  ]],
+  ['screen-rotate', [
+    { d: 'M2 12C2.13134 15.1935 4.1976 21.442 11.2999 21.9778C11.718 22.0094 11.9271 22.0251 11.987 21.8984C12.047 21.7717 11.8959 21.6247 11.5937 21.3308L10.2375 20.0117', strokeWidth: 1.5, filled: false },
+    { d: 'M22 12.0001C21.8687 8.80658 19.8024 2.55807 12.7001 2.02225C12.282 1.99071 12.0729 1.97494 12.013 2.10167C11.953 2.2284 12.1041 2.37535 12.4063 2.66926L13.7625 3.98835', strokeWidth: 1.5, filled: false },
+    { d: 'M8.07586 13.4458C6.71281 12.0827 6.03128 11.4012 6.00104 10.5846C5.97079 9.76793 6.60363 9.13508 7.86933 7.86939C9.13502 6.6037 9.76786 5.97085 10.5845 6.0011C11.4012 6.03134 12.0827 6.71287 13.4457 8.07592L15.9241 10.5543C17.2872 11.9174 17.9687 12.5989 17.999 13.4156C18.0292 14.2322 17.3964 14.865 16.1307 16.1307C14.865 17.3964 14.2321 18.0293 13.4155 17.999C12.5988 17.9688 11.9173 17.2873 10.5543 15.9242L8.07586 13.4458Z', strokeWidth: 1.5, filled: false },
   ]],
 ]);
