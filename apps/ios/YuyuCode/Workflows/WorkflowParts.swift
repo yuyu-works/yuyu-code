@@ -279,8 +279,8 @@ struct WrapLayout: Layout {
         x = 0
         line = 0
       }
+      widest = max(widest, x + size.width)
       x += size.width + gap
-      widest = max(widest, x - gap)
       line = max(line, size.height)
     }
     let resolvedWidth = proposedWidth.map { min(widest, $0) } ?? widest
@@ -288,20 +288,22 @@ struct WrapLayout: Layout {
   }
 
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-    let limit = GeometrySafety.nonNegativeFinite(bounds.width)
+    // The limit and the sums of `sizeThatFits`, not `bounds`, which is as wide as the widest row: a
+    // rounding error would break that row once more, below the height that was asked for.
+    let limit = GeometrySafety.proposalWidth(proposal.width) ?? .infinity
     let gap = GeometrySafety.nonNegativeFinite(spacing)
     let rowGap = GeometrySafety.nonNegativeFinite(lineSpacing)
-    var x = bounds.minX
-    var y = bounds.minY
+    var x: CGFloat = 0
+    var y: CGFloat = 0
     var line: CGFloat = 0
     for view in subviews {
       let size = measuredSize(of: view, maxWidth: limit)
-      if x > bounds.minX && x + size.width > bounds.maxX {
+      if x > 0 && x + size.width > limit {
         y += line + rowGap
-        x = bounds.minX
+        x = 0
         line = 0
       }
-      view.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+      view.place(at: CGPoint(x: bounds.minX + x, y: bounds.minY + y), proposal: ProposedViewSize(size))
       x += size.width + gap
       line = max(line, size.height)
     }
