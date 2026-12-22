@@ -21,7 +21,9 @@ import {
   hostConnectionSupportsQueueReorder,
   hostSupportsQueueReorder,
   isDndAccessibilityPlugin,
+  isFocusWithinQueue,
   isQueueReorderOnly,
+  nextQueueListFocusAfterMenuChange,
   queueIdsKey,
   reconcileActiveDrag,
   reconcileMovedHighlight,
@@ -686,6 +688,63 @@ describe('queue reorder optimistic updates and fake host RPC', () => {
     expect(reconcileOpenQueueMenuId('q2', ['q2'], true)).toBeNull()
     expect(reconcileOpenQueueMenuId('q2', ['q1', 'q2', 'q3'], false)).toBeNull()
     expect(reconcileOpenQueueMenuId(null, ['q1', 'q2', 'q3'], true)).toBeNull()
+  })
+
+  it('treats focus inside the portaled queue popover as within the queue for unmount handoff', () => {
+    const insideRow = { closest: () => null }
+    const ownPopover = {
+      getAttribute: (name: string) => (name === 'data-queue-popover' ? 'q-a' : null),
+    }
+    const otherPopover = {
+      getAttribute: (name: string) => (name === 'data-queue-popover' ? 'q-b' : null),
+    }
+    const ownMenuItem = {
+      closest: (selector: string) => (selector === '[data-tray-popover]' ? ownPopover : null),
+    }
+    const ownMenuTextNode = {
+      parentElement: {
+        closest: (selector: string) => (selector === '[data-tray-popover]' ? ownPopover : null),
+      },
+    }
+    const otherMenuItem = {
+      closest: (selector: string) => (selector === '[data-tray-popover]' ? otherPopover : null),
+    }
+    const outsideComposer = { closest: () => null }
+    const root = { contains: (node: unknown) => node === insideRow }
+
+    // Focus inside queue root or inside this queue's portaled [data-tray-popover] hands focus to composer.
+    expect(isFocusWithinQueue(root, insideRow, 'q-a')).toBe(true)
+    expect(isFocusWithinQueue(root, ownMenuItem, 'q-a')).toBe(true)
+    expect(isFocusWithinQueue(root, ownMenuTextNode, 'q-a')).toBe(true)
+    // Without an owner ID, any [data-tray-popover] matches.
+    expect(isFocusWithinQueue(root, otherMenuItem)).toBe(true)
+    // Another queue's portaled popover, outside elements, and null do not steal focus.
+    expect(isFocusWithinQueue(root, otherMenuItem, 'q-a')).toBe(false)
+    expect(isFocusWithinQueue(root, outsideComposer, 'q-a')).toBe(false)
+    expect(isFocusWithinQueue(root, null, 'q-a')).toBe(false)
+    expect(isFocusWithinQueue(null, ownMenuItem, 'q-a')).toBe(true)
+  })
+
+  it('syncs list focus tracking when a row menu opens (Safari) or closes on focus-out (Tab)', () => {
+    // WebKit/Safari: clicking the menu trigger button does not fire focus inside listRef, so
+    // opening the menu must mark the list as owning focus even from false.
+    expect(nextQueueListFocusAfterMenuChange(false, true, 'trigger-press')).toBe(true)
+    expect(nextQueueListFocusAfterMenuChange(true, true, 'trigger-press')).toBe(true)
+
+    // Tabbing out of the portaled popover closes with focus-out before the next tabbable element
+    // receives focus; clearing the flag prevents later queue shrinks from hijacking focus when Tab
+    // lands outside listRef (while an inside-list target restores it via onFocusCapture).
+    expect(nextQueueListFocusAfterMenuChange(true, false, 'focus-out')).toBe(false)
+    expect(nextQueueListFocusAfterMenuChange(false, false, 'focus-out')).toBe(false)
+
+    // Escape, item selection, and trigger toggle keep list focus so the row regains focus.
+    expect(nextQueueListFocusAfterMenuChange(true, false, 'escape-key')).toBe(true)
+    expect(nextQueueListFocusAfterMenuChange(true, false, 'item-press')).toBe(true)
+    expect(nextQueueListFocusAfterMenuChange(true, false, 'trigger-press')).toBe(true)
+
+    // Outside click preserves whatever pointerdown already recorded (false for outside, true for inside list).
+    expect(nextQueueListFocusAfterMenuChange(false, false, 'outside-press')).toBe(false)
+    expect(nextQueueListFocusAfterMenuChange(true, false, 'outside-press')).toBe(true)
   })
 
   it('keeps optimistic order on moved:true, silently reverts without error on moved:false, and surfaces real errors', async () => {

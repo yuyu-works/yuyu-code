@@ -2,6 +2,7 @@ import { appName } from '@renderer/lib/yuyu-name'
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -71,7 +72,9 @@ import {
   computeQueueMenuMove,
   computeQueueSettleOffsets,
   isDndAccessibilityPlugin,
+  isFocusWithinQueue,
   isQueueReorderOnly,
+  nextQueueListFocusAfterMenuChange,
   queueIdsKey,
   reconcileActiveDrag,
   reconcileMovedHighlight,
@@ -236,6 +239,7 @@ export function QueueStack({
   )
   if (movedHighlight !== activeMovedHighlight) setMovedHighlight(activeMovedHighlight)
   const root = useRef<HTMLDivElement>(null)
+  const queuePopoverId = useId()
   const [confirming, setConfirming] = useState(false)
   if (confirming && (!open || n < 2)) setConfirming(false)
 
@@ -249,15 +253,16 @@ export function QueueStack({
     [],
   )
 
-  // Leaving with focus inside, as when the last message goes, hands it to the composer.
+  // Leaving with focus inside (including a portaled row menu), as when the last message goes,
+  // hands it to the composer.
   useLayoutEffect(
     () => () => {
-      if (root.current?.contains(document.activeElement)) {
+      if (isFocusWithinQueue(root.current, document.activeElement, queuePopoverId)) {
         emitAppEvent({ kind: 'focus-composer' })
       }
       onError(null)
     },
-    [onError],
+    [onError, queuePopoverId],
   )
 
   if (n === 0) return null
@@ -541,6 +546,7 @@ export function QueueStack({
         queue={displayQueue}
         maxHeight={maxListHeight}
         canReorder={canReorder}
+        popoverOwnerId={queuePopoverId}
         movedHighlight={activeMovedHighlight}
         actions={actions}
         onMove={moveItem}
@@ -560,6 +566,7 @@ function QueueList({
   queue,
   maxHeight,
   canReorder,
+  popoverOwnerId,
   movedHighlight,
   actions,
   onMove,
@@ -567,6 +574,7 @@ function QueueList({
   queue: QueuedPrompt[]
   maxHeight: number | null
   canReorder: boolean
+  popoverOwnerId: string
   movedHighlight: MovedQueueHighlight | null
   actions: (item: QueuedPrompt, rowMenu?: ReactNode) => ReactNode
   onMove: (itemId: string, beforeItemId: string | null) => number | null
@@ -648,11 +656,7 @@ function QueueList({
   useEffect(() => {
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null
-      if (
-        target &&
-        (listRef.current?.contains(target) ||
-          (target instanceof Element && target.closest('[data-tray-popover]')))
-      ) {
+      if (isFocusWithinQueue(listRef.current, target, popoverOwnerId)) {
         return
       }
       hadFocusInListRef.current = false
@@ -663,7 +667,7 @@ function QueueList({
       settleCleanupRef.current?.()
       settleCleanupRef.current = null
     }
-  }, [])
+  }, [popoverOwnerId])
 
   const setDrop = useCallback((next: QueueDropSlot | null) => {
     if (sameDropSlot(dropTargetRef.current, next)) return
@@ -727,6 +731,9 @@ function QueueList({
         return
       }
     }
+    const hasOwnOpenPopover = Array.from(
+      document.querySelectorAll('[data-tray-popover][data-open]'),
+    ).some((el) => el.getAttribute('data-queue-popover') === popoverOwnerId)
     // Keep keyboard focus inside the list when a focused row leaves, its menu row is removed,
     // or reordering turns off (2 -> 1).
     if (
@@ -734,7 +741,7 @@ function QueueList({
       activeMenuId === null &&
       !listRef.current?.contains(document.activeElement) &&
       (document.activeElement === document.body || document.activeElement === null) &&
-      !document.querySelector('[data-tray-popover][data-open]')
+      !hasOwnOpenPopover
     ) {
       const fallback = rows()[focused]
       if (fallback) {
@@ -742,7 +749,7 @@ function QueueList({
         fallback.scrollIntoView({ block: 'nearest' })
       }
     }
-  }, [activeMenuId, canReorder, focused, queue])
+  }, [activeMenuId, canReorder, focused, popoverOwnerId, queue])
 
   useLayoutEffect(() => {
     const box = scroller.current
@@ -997,11 +1004,7 @@ function QueueList({
       }}
       onBlurCapture={(event) => {
         const next = event.relatedTarget as Node | null
-        if (
-          next &&
-          !event.currentTarget.contains(next) &&
-          !(next instanceof Element && next.closest('[data-tray-popover]'))
-        ) {
+        if (next && !isFocusWithinQueue(event.currentTarget, next, popoverOwnerId)) {
           hadFocusInListRef.current = false
         }
       }}
@@ -1024,10 +1027,17 @@ function QueueList({
             compact={compact}
             canReorder={canReorder}
             isDragging={activeDraggingId === item.id}
+            popoverOwnerId={popoverOwnerId}
             menuOpen={activeMenuId === item.id}
-            onMenuOpenChange={(nextOpen) =>
+            onMenuOpenChange={(nextOpen, reason) => {
+              hadFocusInListRef.current = nextQueueListFocusAfterMenuChange(
+                hadFocusInListRef.current,
+                nextOpen,
+                reason,
+              )
+              if (nextOpen) setActive(i)
               setOpenMenuId((prev) => (nextOpen ? item.id : prev === item.id ? null : prev))
-            }
+            }}
             movedSeq={movedHighlight?.itemId === item.id ? movedHighlight.seq : null}
             dropPosition={
               activeDropTarget?.targetItemId === item.id ? activeDropTarget.position : null
@@ -1104,9 +1114,10 @@ interface QueueItemProps {
   total: number
   compact: boolean
   canReorder: boolean
+  popoverOwnerId: string
   isDragging: boolean
   menuOpen: boolean
-  onMenuOpenChange: (open: boolean) => void
+  onMenuOpenChange: (open: boolean, reason?: string) => void
   movedSeq: number | null
   dropPosition: 'before' | 'after' | null
   tabbable: boolean
@@ -1131,6 +1142,7 @@ function QueueItemView({
   total,
   compact,
   canReorder,
+  popoverOwnerId,
   isDragging,
   menuOpen,
   onMenuOpenChange,
@@ -1162,6 +1174,7 @@ function QueueItemView({
     <QueueRowMenu
       index={index}
       total={total}
+      popoverOwnerId={popoverOwnerId}
       open={menuOpen}
       onOpenChange={onMenuOpenChange}
       returnFocusRef={rowElRef}
@@ -1248,6 +1261,7 @@ function QueueDragHandle({ handleRef }: { handleRef?: (element: Element | null) 
 function QueueRowMenu({
   index,
   total,
+  popoverOwnerId,
   open,
   onOpenChange,
   returnFocusRef,
@@ -1255,8 +1269,9 @@ function QueueRowMenu({
 }: {
   index: number
   total: number
+  popoverOwnerId: string
   open: boolean
-  onOpenChange: (open: boolean) => void
+  onOpenChange: (open: boolean, reason?: string) => void
   returnFocusRef: RefObject<HTMLDivElement | null>
   onAction: (action: QueueReorderAction) => void
 }) {
@@ -1268,13 +1283,13 @@ function QueueRowMenu({
   }, [open])
   const handleOpenChange = useCallback(
     (nextOpen: boolean, details?: { reason?: string }) => {
+      const reason = details?.reason
       if (nextOpen) {
         skipReturnFocusRef.current = false
       } else {
-        const reason = details?.reason
         skipReturnFocusRef.current = reason === 'outside-press' || reason === 'focus-out'
       }
-      onOpenChange(nextOpen)
+      onOpenChange(nextOpen, reason)
     },
     [onOpenChange],
   )
@@ -1299,6 +1314,7 @@ function QueueRowMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent
         data-tray-popover=""
+        data-queue-popover={popoverOwnerId}
         side="top"
         align="end"
         sideOffset={4}
