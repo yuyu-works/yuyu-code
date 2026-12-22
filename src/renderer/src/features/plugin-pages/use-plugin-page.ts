@@ -99,6 +99,13 @@ function defaultsOf(data: PluginPageData): PageValues {
   return fieldDefaults([...(data.aside ?? []), ...data.body])
 }
 
+function promptIds(nodes: readonly PageNode[]): string[] {
+  return nodes.flatMap((node) => {
+    if (node.type === 'imageComposer') return [node.id]
+    return 'children' in node && node.children ? promptIds(node.children) : []
+  })
+}
+
 export interface PageHandle {
   state: PageState
   values: PageValues
@@ -125,6 +132,7 @@ export function usePluginPage(
   const [refreshing, setRefreshing] = useState(false)
   const instance = useRef<string | null>(null)
   const [draft] = useState(() => new PageDraft())
+  const prompts = useRef(new Set<string>())
   const seq = useRef(0)
   const width = useRef(widthClass)
   const pending = useRef(false)
@@ -183,7 +191,9 @@ export function usePluginPage(
           instance.current = reply.instance || instance.current
           const { result } = reply
           if (result.ok) {
-            replaceValues(draft.merge(valuesRef.current, defaultsOf(result.data)))
+            const { body, aside = [] } = result.data
+            for (const id of promptIds([...aside, ...body])) prompts.current.add(id)
+            replaceValues(draft.merge(valuesRef.current, defaultsOf(result.data), prompts.current))
             setState({
               status: 'ready',
               data: result.data,

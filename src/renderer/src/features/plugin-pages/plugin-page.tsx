@@ -3,7 +3,7 @@
 // Back, Manage or window controls. Switching between wide and narrow keeps the same DOM tree so
 // typed text, image order, focus and scroll position stay intact.
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert02Icon,
   ArrowDown01Icon,
@@ -19,6 +19,7 @@ import {
   isPageIcon,
   pageWidthClass,
   PLUGIN_PAGE_LIMITS,
+  type PageBatchRow,
   type PageParams,
   type PageWidthClass,
   type PluginPageError,
@@ -57,6 +58,9 @@ import { PAGE_ICONS } from './page-icons'
 import { PageActionButton, PageNodes } from './page-nodes'
 import { usePluginPage } from './use-plugin-page'
 import './plugin-pages.css'
+
+/** How near its end, in px, a page of batches is still followed as it grows. */
+const FOLLOW_PX = 80
 
 export interface PluginPageProps {
   hostId: string | null
@@ -158,6 +162,8 @@ export default function PluginPage({
   const shellId = useId()
   const shellRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const layoutRef = useRef<HTMLDivElement>(null)
+  const placedRef = useRef(false)
   const restoredRef = useRef(false)
   const lastPluginNameRef = useRef<string | null>(null)
   const closedToastRef = useRef(false)
@@ -296,6 +302,40 @@ export default function PluginPage({
     }
   }, [restore, page.state.status])
 
+  // A page of batches that ends in its composer reads as a thread does: the composer stays below
+  // them, and the page opens at the newest and follows it while the reader is at the end.
+  const hasAside = page.state.status === 'ready' && Boolean(page.state.data.aside?.length)
+  const body = page.state.status === 'ready' ? page.state.data.body : []
+  const newest =
+    !hasAside && body.at(-1)?.type === 'imageComposer'
+      ? body.findLast((node): node is PageBatchRow => node.type === 'batchRow')?.job
+      : undefined
+  const docked = newest !== undefined
+
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current
+    const layout = layoutRef.current
+    if (newest === undefined || !scroller || !layout) return
+    // A page returned to stays where it was left.
+    let following = placedRef.current || !restore
+    placedRef.current = true
+    const follow = () => {
+      if (following) scroller.scrollTop = scroller.scrollHeight
+    }
+    const track = () => {
+      following = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < FOLLOW_PX
+    }
+    follow()
+    const observer = new ResizeObserver(follow)
+    observer.observe(layout)
+    observer.observe(scroller)
+    scroller.addEventListener('scroll', track, { passive: true })
+    return () => {
+      observer.disconnect()
+      scroller.removeEventListener('scroll', track)
+    }
+  }, [newest, restore])
+
   const manage = useCallback(() => {
     openPluginPage(pluginId, { hostId, tab: 'installed' })
   }, [pluginId, hostId])
@@ -375,7 +415,6 @@ export default function PluginPage({
         : returnTo.label || t('nav.marketplace')
     : null
 
-  const hasAside = state.status === 'ready' && Boolean(state.data.aside?.length)
   const headerActions = state.status === 'ready' ? (state.data.actions ?? []) : []
   const narrow = widthClass === 'narrow'
   const cornered = useCornered()
@@ -553,7 +592,7 @@ export default function PluginPage({
                   </div>
                 )
               })()}
-            {state.data.body.length === 0 && !hasAside ? (
+            {body.length === 0 && !hasAside ? (
               <Empty className="kpp-empty">
                 <EmptyHeader>
                   <EmptyMedia variant="icon">
@@ -575,12 +614,13 @@ export default function PluginPage({
               </Empty>
             ) : (
               <div
+                ref={layoutRef}
                 className="kpp-layout"
                 data-width={widthClass}
                 data-split={hasAside || undefined}
               >
                 <main className="kpp-main">
-                  <PageNodes nodes={state.data.body} />
+                  <PageNodes nodes={docked ? body.slice(0, -1) : body} />
                 </main>
                 {hasAside && (
                   <aside className="kpp-aside" aria-label={t('aside.label')}>
@@ -592,6 +632,14 @@ export default function PluginPage({
           </PageContext.Provider>
         )}
       </div>
+
+      {docked && context && (
+        <PageContext.Provider value={context}>
+          <div className="kpp-dock" data-width={widthClass}>
+            <PageNodes nodes={body.slice(-1)} />
+          </div>
+        </PageContext.Provider>
+      )}
     </div>
   )
 }

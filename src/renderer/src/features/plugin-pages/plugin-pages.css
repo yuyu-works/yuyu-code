@@ -450,6 +450,24 @@
   min-width: 0;
 }
 
+/* The composer below a page of batches, in line with them. */
+.kpp-dock {
+  flex: none;
+  width: 100%;
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 0 calc(24px * var(--spacing-scale)) calc(16px * var(--spacing-scale));
+}
+
+.kpp-dock[data-width='narrow'] {
+  padding-inline: calc(14px * var(--spacing-scale));
+}
+
+/* A long prompt scrolls in its field, so the batches keep their room. */
+.kpp-dock .kpp-composer__prompt {
+  max-height: 40dvh;
+}
+
 .kpp-aside {
   display: flex;
   flex-direction: column;
@@ -1416,6 +1434,34 @@
   outline-offset: 2px;
 }
 
+/* An example without a picture shows its prompt. */
+.kpp-idea[data-text] {
+  gap: calc(4px * var(--spacing-scale));
+  padding: calc(10px * var(--spacing-scale)) calc(12px * var(--spacing-scale));
+  border: var(--hairline) solid var(--border-subtle);
+  border-radius: var(--radius);
+  background: var(--bg-subtle);
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+
+.kpp-idea[data-text]:hover {
+  background: var(--bg-hover);
+}
+
+.kpp-idea[data-text]:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.kpp-idea[data-text] .kpp-idea__label {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.kpp-idea[data-text] .kpp-idea__prompt {
+  color: var(--text-secondary);
+}
+
 .kpp-idea__art {
   position: relative;
   display: block;
@@ -1431,13 +1477,6 @@
   height: 100%;
   border: 0;
   border-radius: 0;
-}
-
-.kpp-idea__blank {
-  display: block;
-  width: 100%;
-  height: 100%;
-  background: var(--bg-subtle);
 }
 
 .kpp-idea__overlay {
