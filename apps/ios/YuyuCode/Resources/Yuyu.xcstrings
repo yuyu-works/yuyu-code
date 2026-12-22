@@ -315,7 +315,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请在 Mac「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」中允许鱼鱼 Code 录屏。"
+            "value": "请在 Mac「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许鱼鱼 Code 录屏。"
           }
         }
       }

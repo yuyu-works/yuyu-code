@@ -434,7 +434,7 @@ function brandTable(source) {
     ],
     [
       'On the Mac, open System Settings → Privacy & Security → Screen & System Audio Recording and allow Yuyu Code.',
-      '请在 Mac「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」中允许鱼鱼 Code 录屏。',
+      '请在 Mac「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许鱼鱼 Code 录屏。',
     ],
     [
       'View only. On the Mac, allow Yuyu Code in System Settings → Privacy & Security → Accessibility to take over.',
