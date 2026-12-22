@@ -127,12 +127,12 @@ export function limitCardNoteText(
   if (backupName.length > 0) {
     const left = backupPercent === null ? '' : (zh ? `（剩余 ${backupPercent}%）` : ` (${backupPercent}% left)`);
     return zh
-      ? `检测到同模型可用账号 ${backupName}${left}，可以马上重试。切换智能体则从你的下一条消息开始。`
+      ? `检测到同模型可用账号 ${backupName}${left}，可以马上重试。换智能体的话，从你的下一条消息起接手。`
       : `Same-model account ${backupName} is ready${left} and can retry now. Another agent takes over from your next message.`;
   }
   if (canSwitchAgent) {
     return zh
-      ? '可以换一个智能体在这个会话里继续，从你的下一条消息开始。'
+      ? '可以换一个智能体在这个会话里继续，从你的下一条消息起接手。'
       : 'Another agent can carry on in this session from your next message.';
   }
   return zh
