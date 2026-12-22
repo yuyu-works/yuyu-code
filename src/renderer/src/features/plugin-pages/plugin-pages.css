@@ -1023,7 +1023,7 @@
 .kpp-composer__bar {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: calc(8px * var(--spacing-scale));
   padding-top: calc(4px * var(--spacing-scale));
@@ -1535,7 +1535,7 @@
 .kpp-batch__head {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
   gap: calc(8px * var(--spacing-scale));
 }
@@ -1576,7 +1576,7 @@
 .kpp-batch__status {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: baseline;
   gap: calc(8px * var(--spacing-scale));
 }
 
