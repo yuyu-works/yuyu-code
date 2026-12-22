@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import https from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -19,9 +19,11 @@ import { readRelayFeatures } from '../relay-token'
 import { guardedMarketCall } from '../yuyu/market'
 import { InstanceManager } from './manager'
 import {
+  instanceAccountFilePath,
   instancesRootDir,
   readInstanceCache,
   readInstanceRegistry,
+  registryFilePath,
   writeInstanceCache,
 } from './storage'
 
@@ -317,6 +319,14 @@ async function loadWithTrustedServers() {
   const trust = (n: number, activate = false) =>
     manager.trustAndAddServer({ origin: originOf(n), instanceId: idOf(n), activate })
   return { manager, userDataPath, inspectCertificate, idOf, probe, trust }
+}
+
+/** Makes every save of the server list fail until the returned function runs. */
+function blockSaving(userDataPath: string): () => void {
+  const path = registryFilePath(userDataPath)
+  rmSync(path)
+  mkdirSync(path)
+  return () => rmSync(path, { recursive: true })
 }
 
 beforeAll(() => {
@@ -985,6 +995,94 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
       expect(manager.snapshot().instances).toEqual(before)
     } finally {
       manager.stop()
+    }
+  })
+
+  it('keeps the servers and the active space when a switch or removal could not be saved', async () => {
+    const { manager, userDataPath, idOf, probe, trust } = await loadWithTrustedServers()
+    try {
+      for (const n of [1, 2, 3]) {
+        await probe(n)
+        await trust(n, n === 2)
+      }
+      const before = manager.snapshot()
+      const allowSaving = blockSaving(userDataPath)
+      await expect(manager.switchInstance(OFFICIAL_INSTANCE_ID)).rejects.toThrow()
+      expect(manager.snapshot()).toEqual(before)
+      await expect(manager.switchInstance(idOf(3))).rejects.toThrow()
+      expect(manager.snapshot()).toEqual(before)
+      await expect(manager.removeInstance(idOf(2))).rejects.toThrow()
+      expect(manager.snapshot()).toEqual(before)
+      expect(manager.allowsOfficialCloud()).toBe(false)
+
+      allowSaving()
+      expect(await manager.switchInstance(idOf(3))).toMatchObject({ ok: true })
+      expect(await manager.removeInstance(idOf(2))).toMatchObject({ ok: true })
+      const { activeInstanceId, instances } = manager.snapshot()
+      expect(instances.map((item) => item.id)).toEqual([idOf(1), idOf(3)])
+      expect(await readInstanceRegistry(userDataPath)).toMatchObject({
+        activeInstanceId,
+        instances,
+      })
+    } finally {
+      manager.stop()
+    }
+  })
+
+  it('stays signed in, with its data, when a switch or removal could not be saved', async () => {
+    const server = await createMockCompanyServer({
+      instanceId: 'eeeeeeee-5555-4555-8555-eeeeeeeeeeee',
+      name: 'Unsaved Corp',
+      accountId: 'acct-unsaved',
+    })
+    const { instanceId } = server
+    const userDataPath = mkdtempSync(join(rootTmp, 'ud-unsaved-'))
+    const manager = await InstanceManager.load({
+      userDataPath,
+      clientVersion: '0.2.5',
+      officialAccountOrigin: ACCOUNT_URL,
+      openBrowser: async (url) => {
+        const query = new URL(url).searchParams
+        const back = `${query.get('redirect_uri')}?code=test-code&state=${query.get('state')}`
+        void fetch(back).catch(() => {})
+      },
+      bringToFront: () => {},
+      failureText: () => 'failed',
+      changed: () => {},
+      log: silentLog as never,
+      managedPolicyPath: join(userDataPath, 'no-managed.json'),
+    })
+    try {
+      await manager.probeServer(server.origin)
+      await manager.trustAndAddServer({
+        origin: server.origin,
+        instanceId,
+        expectedSha256: server.certSha256,
+      })
+      await manager.signIn(instanceId)
+      await vi.waitFor(
+        () => expect(manager.snapshot().accounts[instanceId]?.state).toBe('signed-in'),
+        { timeout: 5_000 },
+      )
+      const { storageKey } = manager.snapshot().instances[0]!
+      const account = instanceAccountFilePath(userDataPath, storageKey)
+
+      const allowSaving = blockSaving(userDataPath)
+      await expect(manager.switchInstance(OFFICIAL_INSTANCE_ID)).rejects.toThrow()
+      await expect(manager.removeInstance(instanceId)).rejects.toThrow()
+      expect(manager.snapshot().accounts[instanceId]?.state).toBe('signed-in')
+      expect(manager.getAccessToken(instanceId)).toBe('yca_acct-unsaved_token')
+      expect(server.revokedTokens).toEqual([])
+      expect(existsSync(account)).toBe(true)
+      allowSaving()
+
+      await manager.removeInstance(instanceId)
+      expect(manager.getAccessToken(instanceId)).toBeNull()
+      expect(server.revokedTokens).toEqual(['yca_acct-unsaved_token'])
+      expect(existsSync(account)).toBe(false)
+    } finally {
+      manager.stop()
+      await server.close()
     }
   })
 })
