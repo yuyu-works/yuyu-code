@@ -1207,7 +1207,7 @@ describe('the plugin API', () => {
       client.stop()
     })
 
-    it.each(['turned off', 'stopped by a limit'])(
+    it.each(['turned off', 'replaced', 'stopped by a limit', 'lost with its process'])(
       'and gives none to a script that was %s while it asked',
       async (how) => {
         let answer = (): void => {}
@@ -1216,13 +1216,26 @@ describe('the plugin API', () => {
           await asked
           return new SecretAnswer('late', first, [first])
         })
-        const { client, add, agentEnd } = setup({ late: { permission: null, run } })
-        add('late', `${RELAY}; exports.hang = () => { while (true) {} }`)
+        const { client, add, agentEnd, crashHost } = setup({ late: { permission: null, run } })
+        const source = `${RELAY}; exports.hang = () => { while (true) {} }`
+        add('late', source)
         await client.activate('late', 'command:run')
         const call = client.call('late', 'call', ['late']).catch(() => {})
         await vi.waitFor(() => expect(run).toHaveBeenCalled())
-        if (how === 'turned off') await client.unregister('late')
-        else expect(await code(client.call('late', 'hang', []))).toBe('crashed')
+        if (how === 'stopped by a limit') {
+          expect(await code(client.call('late', 'hang', []))).toBe('crashed')
+        } else if (how === 'lost with its process') {
+          const before = agentEnd()
+          crashHost()
+          await vi.waitFor(() => expect(agentEnd()).not.toBe(before))
+          await client.activate('late', 'command:run')
+        } else {
+          await client.unregister('late')
+          if (how === 'replaced') {
+            add('late', source)
+            await client.activate('late', 'command:run')
+          }
+        }
         answer()
         await call
         await wait(5)
