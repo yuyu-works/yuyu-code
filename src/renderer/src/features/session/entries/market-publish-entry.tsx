@@ -13,23 +13,7 @@ import {
   ViewOffSlashIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-<<<<<<< HEAD
-import {
-  publisherNameProblem,
-  LISTING_NOTES_CHARS,
-  type ListingVisibility,
-  type PublishVisibility,
-} from '@shared/market-publish'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import {
-  HANDLE,
-  LISTING_NOTES_CHARS,
-  type ListingVisibility,
-  type PublishVisibility,
-} from '@shared/market-publish'
-=======
 import type { ListingVisibility } from '@shared/market-publish'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import type { MarketPublishAsk as Ask, MarketPublishEntry as Entry } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -489,24 +473,7 @@ function FromTask({ from }: { from: NonNullable<Ask['fromTask']> }) {
 /** What an unlisting or a deletion asks, as a session's card shows it. */
 function ManageForm({ ask }: { ask: Ask }) {
   const { t } = useTranslation('session')
-<<<<<<< HEAD
-  const digits = publisherNameProblem(handle.trim()) === 'handleDigits'
-  const unlist = ask.action === 'unlist'
-  const remove = ask.action === 'delete'
-  const managing = unlist || remove
-  const fresh = !managing && ask.listingId === null
-  const newVersion = !managing && ask.listingId !== null
-  const visibilityRow = fresh ? null : (
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  const unlist = ask.action === 'unlist'
-  const remove = ask.action === 'delete'
-  const managing = unlist || remove
-  const fresh = !managing && ask.listingId === null
-  const newVersion = !managing && ask.listingId !== null
-  const visibilityRow = fresh ? null : (
-=======
   const visibilityRow = (
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     <div>
       <dt>{t('marketPublish.visibleTo')}</dt>
       <dd>
@@ -518,79 +485,6 @@ function ManageForm({ ask }: { ask: Ask }) {
     <div className="ks-pub__body">
       <ListingLine entry={ask} />
       <Facts entry={ask} visibility={visibilityRow} />
-<<<<<<< HEAD
-      {ask.publisher && (
-        <div className="ks-pub-row ks-pub-handle">
-          <label className="ks-pub-label" htmlFor={`${fieldId}-handle`}>
-            {t('marketPublish.publisherName')}
-          </label>
-          <span className="ks-pub-input">
-            <span className="ks-pub-faint">@</span>
-            <input
-              id={`${fieldId}-handle`}
-              type="text"
-              autoComplete="off"
-              spellCheck={false}
-              maxLength={32}
-              value={handle}
-              aria-invalid={handleInvalid || digits}
-              onChange={(event) => onHandle(event.target.value.toLowerCase())}
-              onKeyDown={stayInField}
-            />
-          </span>
-          <small className="ks-pub-hint">{t('marketPublish.publisherHint')}</small>
-          {digits && (
-            <small role="alert" className="ks-card-error">
-              {t('marketPublish.handleDigits')}
-            </small>
-          )}
-        </div>
-      )}
-      {!managing && (
-        <div className="ks-pub-review-note" role="note">
-          <Icon icon={Clock01Icon} size={14} />
-          <span>
-            {visibility === 'private'
-              ? t('marketPublish.reviewNoticePrivate')
-              : t('marketPublish.reviewNoticePublic')}
-          </span>
-        </div>
-      )}
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      {ask.publisher && (
-        <div className="ks-pub-row ks-pub-handle">
-          <label className="ks-pub-label" htmlFor={`${fieldId}-handle`}>
-            {t('marketPublish.publisherName')}
-          </label>
-          <span className="ks-pub-input">
-            <span className="ks-pub-faint">@</span>
-            <input
-              id={`${fieldId}-handle`}
-              type="text"
-              autoComplete="off"
-              spellCheck={false}
-              maxLength={32}
-              value={handle}
-              aria-invalid={handleInvalid}
-              onChange={(event) => onHandle(event.target.value.toLowerCase())}
-              onKeyDown={stayInField}
-            />
-          </span>
-          <small className="ks-pub-hint">{t('marketPublish.publisherHint')}</small>
-        </div>
-      )}
-      {!managing && (
-        <div className="ks-pub-review-note" role="note">
-          <Icon icon={Clock01Icon} size={14} />
-          <span>
-            {visibility === 'private'
-              ? t('marketPublish.reviewNoticePrivate')
-              : t('marketPublish.reviewNoticePublic')}
-          </span>
-        </div>
-      )}
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     </div>
   )
 }
@@ -661,16 +555,6 @@ function ReadyCard({
       )}
     </div>
   )
-<<<<<<< HEAD
-  const [notes, setNotes] = useState(entry.notes ?? '')
-  // Never prefilled: an older host's suggestion may come from the email address.
-  const [handle, setHandle] = useState('')
-  const [problem, setProblem] = useState<string | null>(null)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  const [notes, setNotes] = useState(entry.notes ?? '')
-  const [handle, setHandle] = useState(entry.publisher?.suggested ?? '')
-  const [problem, setProblem] = useState<string | null>(null)
-=======
 }
 
 /**
@@ -688,7 +572,6 @@ function ManageCard({
 }) {
   const { t } = useTranslation('session')
   const { answering, error, away, send } = useAnswering(sessionId)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   const root = useRef<HTMLDivElement>(null)
   const unlist = entry.action === 'unlist'
 
@@ -702,26 +585,7 @@ function ManageCard({
     return sent
   }
 
-<<<<<<< HEAD
-  const publish = async () => {
-    const nameProblem = entry.publisher ? publisherNameProblem(handle.trim()) : null
-    if (nameProblem) {
-      setProblem(t(`marketPublish.${nameProblem}`))
-      throw new Error('invalid handle')
-    }
-    setProblem(null)
-    // A refusal keeps the card waiting, with the reason under it.
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  const publish = async () => {
-    if (entry.publisher && !HANDLE.test(handle.trim())) {
-      setProblem(t('marketPublish.handleInvalid'))
-      throw new Error('invalid handle')
-    }
-    setProblem(null)
-    // A refusal keeps the card waiting, with the reason under it.
-=======
   const confirm = async () => {
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     if (!(await answer('confirm'))) throw new Error('not sent')
   }
 

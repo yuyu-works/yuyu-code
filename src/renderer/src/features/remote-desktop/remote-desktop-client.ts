@@ -5,14 +5,10 @@
 //   `window.kettu.hosts.onSession`, decoding base64 frame payloads to `Uint8Array`.
 
 import { useCallback, useEffect, useSyncExternalStore } from 'react'
-<<<<<<< HEAD
 import type { TFunction } from 'i18next'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
 import { portErrorCode } from '@shared/port-rpc'
 import type { HostInfo } from '@shared/remote/host-admin'
 import type { HostConnection } from '@shared/remote/hosts'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import {
   isRemoteDesktopLocalMethod,
   type RemoteDesktopBinaryViewerHandle,

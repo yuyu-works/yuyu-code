@@ -68,7 +68,6 @@ import { matchesOverviewHostFilter, type LiveJobKind, type PanoramaLiveJob } fro
 
 const glideLive = pageGlide('.k-ov-live-row')
 const glideDeliveries = pageGlide('.k-ov-pr-row')
-const glideBots = pageGlide('.k-ov-bot-row')
 const glideRoutines = pageGlide('.k-ov-routine-row')
 
 const DAY_MS = 24 * 60 * 60_000
@@ -1094,123 +1093,7 @@ export function PanoramaView({
         {/* 4. Bots & Upcoming Routines (2-column footer; hides empty column or entire block) */}
         {(showBots || showRoutines) && (
           <div className="k-ov-bottom-grid" data-single={!(showBots && showRoutines) || undefined}>
-<<<<<<< HEAD
             {showBots && <PanoramaBots bots={enabledBots} />}
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-            {showBots && (
-              <section className="k-ov-section" aria-label={t('workbench.panorama.bots.title')}>
-                <div className="k-ov-sec-head">
-                  <div className="k-ov-sec-head__left">
-                    <h2 className="k-ov-sec-title">{t('workbench.panorama.bots.title')}</h2>
-                    <span className="k-ov-sec-meta">
-                      {t('workbench.panorama.bots.enabledCount', { count: enabledBots.length })}
-                    </span>
-                  </div>
-                </div>
-                <div className="k-ov-surface-card">
-                  {enabledBots.map((bot) => {
-                    const isBusy = bot.status === 'running' || bot.activeCount > 0
-                    const isNeedsYou = bot.status === 'needs_you' || bot.needsYouCount > 0
-                    const statusTone = isNeedsYou ? 'waiting' : isBusy ? 'running' : 'ok'
-                    const statusLabel = isNeedsYou
-                      ? t('workbench.panorama.bots.needsYou')
-                      : isBusy
-                        ? t('workbench.panorama.bots.busy')
-                        : t('workbench.panorama.bots.idle')
-                    const detailLine = isBusy
-                      ? `${t('workbench.panorama.bots.activeJobs', { count: Math.max(1, bot.activeCount) })}${t('separator')}${t('workbench.panorama.bots.todayCount', { count: bot.todayCount })}`
-                      : `${t('workbench.panorama.bots.standby')}${t('separator')}${t('workbench.panorama.bots.todayCount', { count: bot.todayCount })}`
-
-                    return (
-                      <button
-                        key={bot.id}
-                        type="button"
-                        className="k-ov-bot-row"
-                        onClick={() => openBotChat(bot.id, bot.mainSessionId, null)}
-                      >
-                        <div className="k-ov-bot-row__left">
-                          <BotAvatar
-                            avatar={bot.avatar}
-                            name={bot.name}
-                            botId={bot.id}
-                            size={28}
-                            surface="sidebar"
-                          />
-                          <div className="min-w-0">
-                            <div className="k-ov-bot-row__name truncate" dir="auto">
-                              {bot.name}
-                            </div>
-                            <div className="k-ov-bot-row__sub truncate">{detailLine}</div>
-                          </div>
-                        </div>
-                        <span className="k-ov-bot-row__status">
-                          <span className="k-ov-dot" data-tone={statusTone} aria-hidden="true" />
-                          <span>{statusLabel}</span>
-                        </span>
-                      </button>
-                    )
-                  })}
-                </div>
-              </section>
-            )}
-=======
-            {showBots && (
-              <section className="k-ov-section" aria-label={t('workbench.panorama.bots.title')}>
-                <div className="k-ov-sec-head">
-                  <div className="k-ov-sec-head__left">
-                    <h2 className="k-ov-sec-title">{t('workbench.panorama.bots.title')}</h2>
-                    <span className="k-ov-sec-meta">
-                      {t('workbench.panorama.bots.enabledCount', { count: enabledBots.length })}
-                    </span>
-                  </div>
-                </div>
-                <div ref={glideBots} data-kettu-slot="overview-card" className="k-ov-surface-card">
-                  {enabledBots.map((bot) => {
-                    const isBusy = bot.status === 'running' || bot.activeCount > 0
-                    const isNeedsYou = bot.status === 'needs_you' || bot.needsYouCount > 0
-                    const statusTone = isNeedsYou ? 'waiting' : isBusy ? 'running' : 'ok'
-                    const statusLabel = isNeedsYou
-                      ? t('workbench.panorama.bots.needsYou')
-                      : isBusy
-                        ? t('workbench.panorama.bots.busy')
-                        : t('workbench.panorama.bots.idle')
-                    const detailLine = isBusy
-                      ? `${t('workbench.panorama.bots.activeJobs', { count: Math.max(1, bot.activeCount) })}${t('separator')}${t('workbench.panorama.bots.todayCount', { count: bot.todayCount })}`
-                      : `${t('workbench.panorama.bots.standby')}${t('separator')}${t('workbench.panorama.bots.todayCount', { count: bot.todayCount })}`
-
-                    return (
-                      <button
-                        key={bot.id}
-                        type="button"
-                        className="k-ov-bot-row"
-                        onClick={() => openBotChat(bot.id, bot.mainSessionId, null)}
-                      >
-                        <div className="k-ov-bot-row__left">
-                          <BotAvatar
-                            avatar={bot.avatar}
-                            name={bot.name}
-                            botId={bot.id}
-                            size={28}
-                            surface="sidebar"
-                          />
-                          <div className="min-w-0">
-                            <div className="k-ov-bot-row__name truncate" dir="auto">
-                              {bot.name}
-                            </div>
-                            <div className="k-ov-bot-row__sub truncate">{detailLine}</div>
-                          </div>
-                        </div>
-                        <span className="k-ov-bot-row__status">
-                          <span className="k-ov-dot" data-tone={statusTone} aria-hidden="true" />
-                          <span>{statusLabel}</span>
-                        </span>
-                      </button>
-                    )
-                  })}
-                </div>
-              </section>
-            )}
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 
             {showRoutines && (
               <section className="k-ov-section" aria-label={t('workbench.panorama.routines.title')}>

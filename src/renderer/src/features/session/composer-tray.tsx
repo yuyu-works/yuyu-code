@@ -27,13 +27,7 @@ import { ShortageBar } from './shortage-bar' // yuyu: ours
 import { SshForwardsBar } from './ssh-forwards-bar'
 import { TrayStateContext } from './tray-state-context'
 
-<<<<<<< HEAD
-type TrayKind = 'state' | 'shortage' | 'live' | 'ssh-forwards' | 'inter-session' | 'stash' | 'queue'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-type TrayKind = 'state' | 'live' | 'ssh-forwards' | 'inter-session' | 'stash' | 'queue'
-=======
-type TrayKind = 'state' | 'live' | 'ssh-forwards' | 'inter-session' | 'stash'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+type TrayKind = 'state' | 'shortage' | 'live' | 'ssh-forwards' | 'inter-session' | 'stash'
 
 export interface ComposerTrayStashProps {
   items: readonly StashedPrompt[]
@@ -198,7 +192,7 @@ export function ComposerTray(props: TrayProps) {
       if (
         target &&
         (root.current?.contains(target) ||
-          target.closest('.kettu-toasts, [data-kettu-top-layer="toast"], [data-tray-popover]'))
+          target.closest('.kettu-toasts, [data-kettu-top-layer="toast"]'))
       ) {
         return
       }
@@ -208,14 +202,6 @@ export function ComposerTray(props: TrayProps) {
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.repeat || event.isComposing) return
-      // Let an active queue drag or an open row menu consume Escape without collapsing the tray.
-      if (
-        stack.current?.querySelector('[data-queue-dragging]') ||
-        document.querySelector('[data-tray-popover][data-open]') ||
-        stack.current?.querySelector('[data-tray-menu-trigger][aria-expanded="true"]')
-      ) {
-        return
-      }
       event.preventDefault()
       event.stopPropagation()
       const cancelConfirm = stack.current?.querySelector<HTMLButtonElement>(

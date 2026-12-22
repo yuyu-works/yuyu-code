@@ -945,13 +945,8 @@ span[data-slot='spinner'] {
   & .ui-as-mic[aria-pressed='true'],
   & .ui-gt__fill,
   & .ui-ts__spin,
-<<<<<<< HEAD
   & .k-ov-dot,
   & .ksw-board-toggle__pulse,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  & .ksw-board-toggle__pulse,
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   & .ksw-lanes-toggle__status[data-kind='needs'] .ksw-lanes-toggle__dot,
   & .kettu-host-mark__dot[data-state='connecting'],
   & .kettu-wave__front,

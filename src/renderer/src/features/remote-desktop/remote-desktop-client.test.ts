@@ -1,32 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactElement, ReactNode } from 'react'
 import type { StateCreator } from 'zustand/vanilla'
-<<<<<<< HEAD
+import { PortRequestError, type PortErrorCode } from '@shared/port-rpc'
+import type { HostConnection } from '@shared/remote/hosts'
 import {
   REMOTE_DESKTOP_ERROR_REASONS,
   type RemoteDesktopBinaryViewerHandle,
   type RemoteDesktopEvent,
   type RemoteDesktopHostStatus,
+  type RemoteDesktopNoticeCode,
   type RemoteDesktopViewerInbound,
   type RemoteDesktopViewerToHostControl,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import type {
-  RemoteDesktopBinaryViewerHandle,
-  RemoteDesktopEvent,
-  RemoteDesktopHostStatus,
-  RemoteDesktopViewerInbound,
-  RemoteDesktopViewerToHostControl,
-=======
-import { PortRequestError, type PortErrorCode } from '@shared/port-rpc'
-import type { HostConnection } from '@shared/remote/hosts'
-import type {
-  RemoteDesktopBinaryViewerHandle,
-  RemoteDesktopEvent,
-  RemoteDesktopHostStatus,
-  RemoteDesktopNoticeCode,
-  RemoteDesktopViewerInbound,
-  RemoteDesktopViewerToHostControl,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 } from '@shared/remote-desktop'
 import { PortRequestError } from '@shared/port-rpc'
 import { applyLanguage, currentLocale, i18n } from '@renderer/lib/i18n'

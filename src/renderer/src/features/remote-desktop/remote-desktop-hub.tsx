@@ -31,14 +31,8 @@ import {
   routeName,
 } from '@renderer/features/settings/host-text'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
-<<<<<<< HEAD
 import { useRemoteDesktopNodes } from '@renderer/features/settings/use-sponsor-nodes'
-import { useCornered } from '@renderer/features/shell/corner'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { useCornered } from '@renderer/features/shell/corner'
-=======
 import { PageHead } from '@renderer/features/shell/top-bar'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { errorMessage } from '@renderer/lib/host'
 import { pageGlide } from '@renderer/lib/row-glide'
 import { isMac, isWeb, isWindows } from '@renderer/lib/platform'

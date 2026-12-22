@@ -570,200 +570,6 @@ button.ks-row:focus-visible {
     transparent
   );
 }
-<<<<<<< HEAD
-.ks-qi {
-  position: relative;
-  display: flex;
-  align-items: flex-start;
-  gap: calc(10px * var(--spacing-scale));
-  min-height: 20px;
-  padding: 8px 6px 8px 8px;
-  border-radius: calc(var(--radius) * 1.5);
-  outline: none;
-  transition: background-color var(--duration-fast) var(--ease-standard);
-}
-.ks-qi:hover,
-.ks-qi:focus-within,
-.ks-qi:focus-visible,
-.ks-qi[data-menu-open] {
-  background: var(--bg-hover);
-}
-.ks-qi:focus-visible {
-  box-shadow: inset 0 0 0 1.5px var(--focus-ring-color);
-}
-.ks-qi[data-settling] {
-  transition:
-    background-color var(--duration-fast) var(--ease-standard),
-    transform calc(180ms * var(--motion-scale)) var(--ease);
-  will-change: transform;
-}
-.ks-qi[data-settling='moved'] {
-  z-index: 2;
-  background: var(--ui-ccc-card);
-  transition: transform calc(180ms * var(--motion-scale)) var(--ease);
-}
-.ks-qi[data-settling='shift'] {
-  z-index: 1;
-}
-.ks-qi[data-settling='moved']::after {
-  opacity: 0;
-}
-.ks-qi__flash {
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background: var(--shell-accent-soft);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--shell-accent) 36%, transparent);
-  pointer-events: none;
-  animation: ks-qi-moved calc(650ms * var(--motion-scale)) var(--ease-out-quint) both;
-}
-@keyframes ks-qi-moved {
-  0% {
-    opacity: 0;
-  }
-  20% {
-    opacity: 1;
-  }
-  55% {
-    opacity: 1;
-  }
-  100% {
-    opacity: 0;
-  }
-}
-.ks-qlist[data-reorderable] .ks-qi {
-  padding-left: 4px;
-}
-.ks-qi__lead {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 2px;
-}
-.ks-qi__drag {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 18px;
-  height: 20px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius);
-  background: transparent;
-  color: var(--ui-ccc-icon);
-  opacity: 0;
-  cursor: grab;
-  touch-action: none;
-  transition:
-    opacity var(--duration-fast) var(--ease-standard),
-    color var(--duration-fast) var(--ease-standard),
-    background-color var(--duration-fast) var(--ease-standard);
-}
-.ks-qi:is(:hover, :focus-within, :focus-visible, [data-menu-open], [data-dragging]) .ks-qi__drag {
-  opacity: 1;
-}
-.ks-qi__drag:hover {
-  background: var(--bg-selected);
-  color: var(--ui-ccc-ink);
-}
-.ks-qi__drag:focus-visible {
-  outline: var(--border-width-focus) solid var(--focus-ring-color);
-  outline-offset: 1px;
-}
-.ks-qi[data-dragging] .ks-qi__drag,
-.ks-qlist[data-queue-dragging] .ks-qi__drag {
-  cursor: grabbing;
-}
-.ks-qi[data-dragging] {
-  opacity: 0.45;
-}
-.ks-qlist[data-queue-dragging] .ks-qi:hover {
-  background: transparent;
-}
-.ks-qlist[data-queue-dragging] .ks-qi:not([data-dragging]) .ks-qi__drag {
-  opacity: 0;
-}
-.ks-qi__drop {
-  position: absolute;
-  right: 8px;
-  left: 24px;
-  z-index: 5;
-  height: 2px;
-  border-radius: calc(var(--radius) / 6);
-  background: var(--shell-accent);
-  pointer-events: none;
-}
-.ks-qi__drop::before {
-  content: '';
-  position: absolute;
-  top: -2px;
-  left: -4px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--shell-accent);
-}
-.ks-qi__drop[data-at='before'] {
-  top: -1px;
-}
-.ks-qi:first-child > .ks-qi__drop[data-at='before'] {
-  top: 1px;
-}
-.ks-qi__drop[data-at='after'] {
-  bottom: -1px;
-}
-.ks-qi:last-child > .ks-qi__drop[data-at='after'] {
-  bottom: 1px;
-}
-.ks-qi-overlay {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  width: fit-content;
-  max-width: min(300px, calc(100vw - 48px));
-  padding: 5px 10px 5px 6px;
-  border-radius: calc(var(--radius) * 1.5);
-  background: var(--ui-ccc-card);
-  box-shadow:
-    0 0 0 var(--hairline) var(--composer-line-strong),
-    var(--elevation-float);
-  color: var(--ui-ccc-ink);
-  font-size: var(--ui-size);
-  line-height: 20px;
-  transform: translate(14px, -16px);
-  pointer-events: none;
-}
-.ks-qi__drag--overlay {
-  opacity: 1;
-  color: var(--ui-ccc-icon);
-}
-.ks-qi-overlay__text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-.ks-qi {
-  position: relative;
-  display: flex;
-  align-items: flex-start;
-  gap: calc(10px * var(--spacing-scale));
-  min-height: 20px;
-  padding: 8px 6px 8px 8px;
-  border-radius: calc(var(--radius) * 1.5);
-  outline: none;
-}
-.ks-qi:hover,
-.ks-qi:focus-within,
-.ks-qi:focus-visible {
-  background: var(--bg-hover);
-}
-.ks-qi:focus-visible {
-  box-shadow: inset 0 0 0 1.5px var(--focus-ring-color);
-}
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 .ks-qi__n {
   position: relative;
   z-index: 1;
@@ -785,43 +591,6 @@ button.ks-row:focus-visible {
   box-shadow: none;
   color: var(--ui-ccc-on-solid);
 }
-<<<<<<< HEAD
-.ks-q__card .ks-qi__n {
-  width: 18px;
-  height: 18px;
-  font-size: calc(10.5px * var(--type-scale-caption));
-}
-/* The line that joins the numbers, from this one down to the next. */
-.ks-qi:not(:last-child)::after {
-  content: '';
-  position: absolute;
-  top: 30px;
-  bottom: -6px;
-  left: 17.5px;
-  width: 1px;
-  background: var(--composer-line-strong);
-}
-.ks-qlist[data-reorderable] .ks-qi:not(:last-child)::after {
-  left: 33.5px;
-}
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-.ks-q__card .ks-qi__n {
-  width: 18px;
-  height: 18px;
-  font-size: calc(10.5px * var(--type-scale-caption));
-}
-/* The line that joins the numbers, from this one down to the next. */
-.ks-qi:not(:last-child)::after {
-  content: '';
-  position: absolute;
-  top: 30px;
-  bottom: -6px;
-  left: 17.5px;
-  width: 1px;
-  background: var(--composer-line-strong);
-}
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 .ks-qi__body {
   flex: 1 1 0%;
   min-width: 0;
@@ -853,119 +622,6 @@ button.ks-row:focus-visible {
   font-size: calc(11.5px * var(--type-scale-caption));
   color: var(--ui-ccc-muted);
 }
-<<<<<<< HEAD
-.ks-qi__end {
-  display: flex;
-  flex: none;
-  align-items: center;
-  min-height: 20px;
-  margin-top: -3px;
-}
-.ks-qi__icons {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: var(--space-2);
-  font-size: calc(11.5px * var(--type-scale-caption));
-  color: var(--ui-ccc-faint);
-  font-variant-numeric: tabular-nums;
-}
-.ks-qi__icon {
-  display: inline-flex;
-  align-items: center;
-  gap: calc(3px * var(--spacing-scale));
-}
-.ks-qi .ks-acts {
-  display: none;
-}
-.ks-qlist:not([data-queue-dragging])
-  .ks-qi:is(:hover, :focus-within, :focus-visible, [data-menu-open])
-  .ks-acts {
-  display: inline-flex;
-}
-.ks-qlist:not([data-queue-dragging])
-  .ks-qi:is(:hover, :focus-within, :focus-visible, [data-menu-open])
-  :is(.ks-qnext, .ks-qi__icons) {
-  display: none;
-}
-.ks-qlist[data-queue-dragging] .ks-qi[data-dragging] .ks-acts {
-  display: inline-flex;
-  visibility: hidden;
-  pointer-events: none;
-}
-.ks-qlist[data-queue-dragging] .ks-qi[data-dragging] :is(.ks-qnext, .ks-qi__icons) {
-  display: none;
-}
-@media (hover: none), (pointer: coarse) {
-  .ks-qi__drag {
-    opacity: 1;
-  }
-  .ks-qi .ks-acts {
-    display: inline-flex;
-  }
-  .ks-qi .ks-qnext {
-    display: none;
-  }
-}
-@media (pointer: coarse) {
-  .ks-qi__lead {
-    margin-top: -2px;
-  }
-  .ks-qlist[data-compact] .ks-qi__lead {
-    margin-top: 0;
-  }
-  .ks-qi__drag {
-    width: 24px;
-    height: 24px;
-  }
-  .ks-qlist[data-reorderable] .ks-qi:not(:last-child)::after {
-    left: 39.5px;
-  }
-  .ks-qi__drop {
-    left: 30px;
-  }
-}
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-.ks-qi__end {
-  display: flex;
-  flex: none;
-  align-items: center;
-  min-height: 20px;
-  margin-top: -3px;
-}
-.ks-qi__icons {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: var(--space-2);
-  font-size: calc(11.5px * var(--type-scale-caption));
-  color: var(--ui-ccc-faint);
-  font-variant-numeric: tabular-nums;
-}
-.ks-qi__icon {
-  display: inline-flex;
-  align-items: center;
-  gap: calc(3px * var(--spacing-scale));
-}
-.ks-qi .ks-acts {
-  display: none;
-}
-.ks-qi:is(:hover, :focus-within) .ks-acts {
-  display: inline-flex;
-}
-.ks-qi:is(:hover, :focus-within) :is(.ks-qnext, .ks-qi__icons) {
-  display: none;
-}
-@media (hover: none), (pointer: coarse) {
-  .ks-qi .ks-acts {
-    display: inline-flex;
-  }
-  .ks-qi .ks-qnext {
-    display: none;
-  }
-}
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 .ks-qnext {
   display: inline-flex;
   align-items: center;
@@ -978,45 +634,6 @@ button.ks-row:focus-visible {
   font-weight: var(--weight-medium);
   color: var(--control-on);
 }
-<<<<<<< HEAD
-
-/* Past five: one line each, scrolling inside the card. */
-.ks-qlist[data-compact] .ks-qi {
-  align-items: center;
-  height: 32px;
-  padding: 6px 14px 6px 8px;
-}
-.ks-qlist[data-compact][data-reorderable] .ks-qi {
-  padding-left: 4px;
-}
-.ks-qlist[data-compact] .ks-qi__text {
-  -webkit-line-clamp: 1;
-}
-.ks-qlist[data-compact] .ks-qi:not(:last-child)::after {
-  top: 26px;
-}
-.ks-qlist[data-compact] :is(.ks-qi__end, .ks-qnext) {
-  margin-top: 0;
-}
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-
-/* Past five: one line each, scrolling inside the card. */
-.ks-qlist[data-compact] .ks-qi {
-  align-items: center;
-  height: 32px;
-  padding: 6px 14px 6px 8px;
-}
-.ks-qlist[data-compact] .ks-qi__text {
-  -webkit-line-clamp: 1;
-}
-.ks-qlist[data-compact] .ks-qi:not(:last-child)::after {
-  top: 26px;
-}
-.ks-qlist[data-compact] :is(.ks-qi__end, .ks-qnext) {
-  margin-top: 0;
-}
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 .ks-qpill {
   position: absolute;
   left: 50%;
@@ -1471,18 +1088,12 @@ button.ks-row:focus-visible {
 
 @media (prefers-reduced-motion: reduce) {
   .ks-tray[data-open] .ks-tray__stack,
-  .ks-tray__section,
-  .ks-qi__flash {
+  .ks-tray__section {
     animation: none;
-  }
-  .ks-qi__flash {
-    opacity: 0.85;
   }
   .ks-row,
   .ks-row__chev,
   .ks-tray-btn,
-  .ks-qi,
-  .ks-qi__drag,
   .ks-stash-hover-act,
   .ks-stash-item,
   .ks-stash-item__sec,
@@ -1498,18 +1109,12 @@ button.ks-row:focus-visible {
 }
 :root[data-reduce-motion='always'] {
   & .ks-tray[data-open] .ks-tray__stack,
-  & .ks-tray__section,
-  & .ks-qi__flash {
+  & .ks-tray__section {
     animation: none;
-  }
-  & .ks-qi__flash {
-    opacity: 0.85;
   }
   & .ks-row,
   & .ks-row__chev,
   & .ks-tray-btn,
-  & .ks-qi,
-  & .ks-qi__drag,
   & .ks-stash-hover-act,
   & .ks-stash-item,
   & .ks-stash-item__sec,

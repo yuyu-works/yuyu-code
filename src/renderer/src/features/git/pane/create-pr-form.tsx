@@ -36,14 +36,9 @@ import { cn } from '@renderer/lib/utils'
 import {
   clearPullRequestForm,
   createPullRequest,
-<<<<<<< HEAD
   EMPTY_PULL_REQUEST_FORM,
   gitFailureText,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  EMPTY_PULL_REQUEST_FORM,
-=======
   pullRequestDraftBranch,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   runGitOperation,
   setGitPaneTab,
   updatePullRequestForm,
@@ -337,13 +332,9 @@ function CreatePullRequestForm({
       if (pushesFirst) {
         const request = pushRequest(status)
         if (!request || !(await runGitOperation(projectPath, request))) {
-<<<<<<< HEAD
-          setError(gitFailureText(useGitStore.getState().failed[projectPath], t('failure.busy')))
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-          setError(useGitStore.getState().failed[projectPath]?.log ?? '')
-=======
-          if (alive.current) setError(useGitStore.getState().failed[projectPath]?.log ?? '')
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+          if (alive.current) {
+            setError(gitFailureText(useGitStore.getState().failed[projectPath], t('failure.busy')))
+          }
           return
         }
       }

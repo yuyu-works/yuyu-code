@@ -47,7 +47,6 @@ import { backTo } from '@renderer/app/history'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import {
-<<<<<<< HEAD
   AlertDialog,
   AlertDialogAction,
   AlertDialogCancel,
@@ -57,8 +56,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
+import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
@@ -69,21 +67,12 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { LoadingDots, Segmented } from '@renderer/features/settings/controls'
-<<<<<<< HEAD
 import { mainRelayOrigin, routeText } from '@renderer/features/settings/host-text'
-import { useCornered } from '@renderer/features/shell/corner'
-import { CornerControlsSpace } from '@renderer/features/shell/top-bar'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { useCornered } from '@renderer/features/shell/corner'
-import { CornerControlsSpace } from '@renderer/features/shell/top-bar'
-=======
 import { useCaptioned, useCornered } from '@renderer/features/shell/corner'
 import { SHEET_HEAD } from '@renderer/features/shell/sheet'
 import { CaptionSpace, CornerControlsSpace } from '@renderer/features/shell/top-bar'
 import { cn } from '@renderer/lib/utils'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { useHostsStore } from '@renderer/stores/hosts'
 import {
   attachRemoteDesktopViewer,
@@ -104,12 +93,8 @@ import {
 } from '@renderer/stores/remote-desktop-sessions'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { openRemoteDesktopHub } from '@renderer/stores/view'
-<<<<<<< HEAD
 import { formatRemoteDesktopViewerError, p2pReasonCopyKey } from './viewer-error'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
 import { useViewerBarFold } from './viewer-bar-fold'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import './remote-desktop-viewer.css'
 
 export interface RemoteDesktopViewerProps {

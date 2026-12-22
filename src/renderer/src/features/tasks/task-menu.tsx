@@ -149,32 +149,12 @@ export function CancelTaskDialog({
     inFlightIdsRef.current.add(target.id)
     onOpenChange(false)
     try {
-<<<<<<< HEAD
-      const originHostId = useTasksStore.getState().hosts[target.id] ?? null
-      const view = await host('tasks.cancel', {
-        taskId: target.id,
-        ...(archive ? { archive } : {}),
-      })
-      if (view) {
-        const currentHosts = useTasksStore.getState().hosts
-        if (originHostId === null || target.id in currentHosts) {
-          useTasksStore.getState().receive(view, currentHosts[target.id] ?? originHostId)
-        }
-      }
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      const originHostId = useTasksStore.getState().hosts[target.id] ?? null
-      const view = await host('tasks.cancel', { taskId: target.id })
-      if (view) {
-        const currentHosts = useTasksStore.getState().hosts
-        if (originHostId === null || target.id in currentHosts) {
-          useTasksStore.getState().receive(view, currentHosts[target.id] ?? originHostId)
-        }
-      }
-=======
-      await useTasksStore
-        .getState()
-        .request(taskHost(target.id), () => host('tasks.cancel', { taskId: target.id }))
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+      await useTasksStore.getState().request(taskHost(target.id), () =>
+        host('tasks.cancel', {
+          taskId: target.id,
+          ...(archive ? { archive } : {}),
+        }),
+      )
       onCancelled?.(target)
     } catch (error) {
       toast(errorMessage(error))

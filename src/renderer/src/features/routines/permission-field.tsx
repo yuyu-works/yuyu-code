@@ -43,16 +43,8 @@ import { pageGlide } from '@renderer/lib/row-glide'
 import { isWeb } from '@renderer/lib/platform'
 import { Row, Toggle } from './kit'
 
-<<<<<<< HEAD
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-const LEVELS: readonly PermissionScope['level'][] = ['read', 'edit', 'commands']
-
-=======
 const glideRoots = pageGlide('.k-roots__item:not([data-disabled])')
 
-const LEVELS: readonly PermissionScope['level'][] = ['read', 'edit', 'commands']
-
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 const CAPTIONS = {
   'claude-code': true,
   codex: true,

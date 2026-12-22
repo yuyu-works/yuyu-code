@@ -63,14 +63,8 @@ import {
 import { cn } from '@renderer/lib/utils'
 import { panelSession } from '@renderer/stores/view'
 import { REQUESTS_ICON } from './icon'
-<<<<<<< HEAD
 import { formatRawJson } from './raw-json'
-import { useModelRequests, useRequestRaw } from './use-model-requests'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { useModelRequests, useRequestRaw } from './use-model-requests'
-=======
 import { useModelRequests, useOlderInView, useRequestRaw } from './use-model-requests'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import './requests-pane.css'
 import { rowGlide } from '@renderer/lib/row-glide'
 

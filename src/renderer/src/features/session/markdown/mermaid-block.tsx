@@ -23,12 +23,8 @@ import {
   formatMermaidRenderError,
   getCachedMermaidPicture,
   getMermaidThemeSnapshot,
-<<<<<<< HEAD
-  isMermaidRenderError,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
   invalidateMermaidThemeSnapshot,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  isMermaidRenderError,
   mermaidCacheKey,
   refreshMermaidThemeSnapshot,
   requestMermaidPicture,

@@ -479,32 +479,18 @@ export function YuyuEventLine({
           ? HelpCircleIcon
           : SquareLock02Icon
   const sentence =
-<<<<<<< HEAD
-    event.ask === 'plan'
-      ? t('kettuEvent.workAsks.plan')
-      : event.label
-        ? t(`kettuEvent.workAsks.${event.ask}`, {
-            label:
-              event.ask === 'permission'
-                ? displayToolTitle(event.label, currentLocale())
-                : event.label,
-          })
-        : t(`kettuEvent.workAsks.${event.ask}Bare`)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    event.ask === 'plan'
-      ? t('kettuEvent.workAsks.plan')
-      : event.label
-        ? t(`kettuEvent.workAsks.${event.ask}`, { label: event.label })
-        : t(`kettuEvent.workAsks.${event.ask}Bare`)
-=======
     event.kind === 'work_stall'
       ? t('kettuEvent.workStall', { count: event.minutes })
       : event.ask === 'plan'
         ? t('kettuEvent.workAsks.plan')
         : event.label
-          ? t(`kettuEvent.workAsks.${event.ask}`, { label: event.label })
+          ? t(`kettuEvent.workAsks.${event.ask}`, {
+              label:
+                event.ask === 'permission'
+                  ? displayToolTitle(event.label, currentLocale())
+                  : event.label,
+            })
           : t(`kettuEvent.workAsks.${event.ask}Bare`)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   return (
     <div className={cn('ks-botevent', className)} data-selectable="">
       <HugeiconsIcon icon={icon} strokeWidth={1.9} aria-hidden className="size-3.5" />

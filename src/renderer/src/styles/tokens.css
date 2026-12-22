@@ -185,21 +185,9 @@
   /* Bot Tasks bottom not-done dock surface, scrim and upward sheet shadow. */
   --bot-dock-bg: color-mix(in srgb, var(--bg-subtle) 45%, var(--bg-app));
   --bot-dock-bg-hover: color-mix(in srgb, var(--bg-subtle) 92%, var(--bg-app));
-<<<<<<< HEAD
-  --bot-dock-scrim: rgb(0 0 0 / 5%);
-  --bot-dock-shadow: 0 -8px 22px rgb(0 0 0 / 7%), 0 -1px 0 var(--border-default);
-  /* Bot body colors and face paints stay the same in both themes. */
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  --bot-dock-scrim: rgb(0 0 0 / 5%);
-  --bot-dock-shadow: 0 -8px 22px rgb(0 0 0 / 7%), 0 -1px 0 var(--border-default);
-  /* The paper each origami Bot avatar is folded from, one per palette, and the fixed paints its
-     facets mix with (features/bots/bot-figure.css). The same in every theme. */
-=======
   --bot-dock-scrim: rgb(from var(--scrim) r g b / 5%);
   --bot-dock-shadow: 0 -8px 22px rgb(from var(--scrim) r g b / 7%), 0 -1px 0 var(--border-default);
-  /* The paper each origami Bot avatar is folded from, one per palette, and the fixed paints its
-     facets mix with (features/bots/bot-figure.css). The same in every theme. */
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  /* Bot body colors and face paints stay the same in both themes. */
   --bot-avatar-fox-paper: #fa5615;
   --bot-avatar-slate-paper: #5d6e84;
   --bot-avatar-sage-paper: #2e9e64;
@@ -208,7 +196,6 @@
   --bot-avatar-rose-paper: #e8457a;
   --bot-avatar-cyan-paper: #169cb8;
   --bot-avatar-plum-paper: #9455d0;
-<<<<<<< HEAD
   --bot-figure-light: #ffffff;
   --bot-figure-ink: #18161d;
   --bot-figure-paper: #fffcf4;
@@ -222,23 +209,6 @@
   --bot-figure-paper-2: #efe5da;
   --bot-figure-spout: #8fb5ff;
   --bot-figure-beak: #f5b000;
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  --bot-figure-light: #ffffff;
-  --bot-figure-warm: #fff3c4;
-  --bot-figure-ink: #1c1b18;
-  --bot-figure-paper: #fffaf4;
-  --bot-figure-paper-2: #efe5da;
-  --bot-figure-spout: #8fb5ff;
-  --bot-figure-beak: #f5b000;
-=======
-  --bot-figure-light: var(--canvas);
-  --bot-figure-warm: color-mix(in srgb, var(--ansi-bright-yellow) 28%, var(--canvas));
-  --bot-figure-ink: color-mix(in srgb, var(--canvas-ink) 89%, var(--canvas));
-  --bot-figure-paper: color-mix(in srgb, var(--ansi-bright-yellow) 5%, var(--canvas));
-  --bot-figure-paper-2: color-mix(in srgb, var(--ansi-yellow) 12%, var(--canvas));
-  --bot-figure-spout: color-mix(in srgb, var(--ansi-bright-blue) 60%, var(--canvas));
-  --bot-figure-beak: color-mix(in srgb, var(--limit-warn) 90%, var(--canvas));
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   /* Declarative Bot avatar rig facial paints (features/bots/bot-rig.tsx). */
   --bot-rig-white: var(--canvas);
   --bot-rig-screen-ink: color-mix(in srgb, var(--canvas) 97%, var(--night));

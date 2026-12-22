@@ -200,12 +200,8 @@ export function DocumentSheet({
   onComments,
   onTyped,
   onHere,
-<<<<<<< HEAD
   proxy = null,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
   skipInitialRestore = false,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 }: {
   id: string
   /** Session or panel identifier used to isolate saved scroll positions. */
@@ -246,14 +242,10 @@ export function DocumentSheet({
   onTyped: () => void
   /** The section and paragraph on screen, for this device to come back to; null at the top. */
   onHere?: (place: ArtifactPlace | null) => void
-<<<<<<< HEAD
   /** Cross-host read-only proxy route for Bot deliverables hosted on a remote peer computer. */
   proxy?: ArtifactReadProxy | null
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
   /** True when an explicit open or anchor request takes precedence over saved scroll restoration. */
   skipInitialRestore?: boolean
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 }) {
   const { t } = useTranslation('artifacts')
   const { tier, where, leftCard } = useShell()

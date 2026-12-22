@@ -2612,48 +2612,19 @@
   background: var(--bg-surface);
   text-align: left;
   cursor: pointer;
-<<<<<<< HEAD
   transition: border-color 120ms ease;
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  transition: background-color 100ms ease;
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 }
 
-<<<<<<< HEAD
 .k-ov-bot-card:hover {
   border-color: var(--border-default);
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-.k-ov-bot-row:last-child {
-  border-bottom: none;
-=======
-.k-ov-bot-row:nth-last-child(1 of .k-ov-bot-row) {
-  border-bottom: none;
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 }
 
-<<<<<<< HEAD
 .k-ov-bot-card__text {
   display: grid;
   flex: 1;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: baseline;
   gap: 2px 8px;
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-.k-ov-bot-row:hover {
-  background: var(--bg-hover);
-}
-
-.k-ov-bot-row__left {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-=======
-.k-ov-bot-row__left {
-  display: flex;
-  align-items: center;
-  gap: 10px;
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   min-width: 0;
 }
 

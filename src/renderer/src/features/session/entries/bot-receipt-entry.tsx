@@ -10,12 +10,8 @@ import { cn } from '@renderer/lib/utils'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import type { EntryProps } from './basic'
 import { JobRow } from './bot-job'
-<<<<<<< HEAD
 import { PersonalWorkTicket } from './personal-routing-ticket'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
 import { glideJobs } from './bot-row-glide'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 
 export const BotReceiptEntry = memo(function BotReceiptEntry({ sessionId, entryId }: EntryProps) {
   const { t } = useTranslation('bots')

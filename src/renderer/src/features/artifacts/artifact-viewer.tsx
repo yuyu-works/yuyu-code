@@ -92,12 +92,8 @@ import {
 } from '@renderer/stores/artifacts'
 import { agentName } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
-<<<<<<< HEAD
 import { useOtherHost } from '@renderer/stores/hosts'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
 import { useConnectionStore } from '@renderer/stores/connection'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -385,15 +381,9 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const editing = useEditorState(editor)
   const { threads, error: commentsError } = useComments(proxy ? null : id)
   // A version just written counts as the latest while it loads, so editing goes on across it.
-<<<<<<< HEAD
   // Cross-host proxied deliverables stay strictly read-only.
   const latest = !proxy && !!shown && earlier === null && !states.inTrash && !states.gone
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  const latest = !!shown && earlier === null && !states.inTrash && !states.gone
-=======
-  const latest = !!shown && earlier === null && !states.inTrash && !states.gone
   const viewerPanel = panel?.panel ?? MAIN_ARTIFACT_PANEL
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   const pageAsked = useViewStore((s) => {
     const asked = s.sideArtifactPage[viewerPanel]
     return asked?.artifactId === id ? asked : null
@@ -2262,7 +2252,6 @@ export default function ArtifactViewer(place: ViewerPlace) {
           onDownloadPng={!proxy && renders && !shown.canvas ? () => downloadPng(null) : undefined}
         />
       ) : null,
-<<<<<<< HEAD
     menu:
       summary && !proxy
         ? {
@@ -2273,6 +2262,9 @@ export default function ArtifactViewer(place: ViewerPlace) {
               versions: summary.version,
               files: shown?.files ?? summary.files,
               sessionId: summary.sessionId,
+              kind: artifactKind(summary),
+              project: summary.project,
+              scratch: summary.scratch,
               deletedAt: summary.deletedAt,
               type: summary.type,
               officeFile: summary.officeFile ?? null,
@@ -2289,60 +2281,6 @@ export default function ArtifactViewer(place: ViewerPlace) {
             },
           }
         : null,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    menu: summary
-      ? {
-          target: {
-            id,
-            title,
-            version: shown?.version ?? summary.version,
-            versions: summary.version,
-            files: shown?.files ?? summary.files,
-            sessionId: summary.sessionId,
-            deletedAt: summary.deletedAt,
-            type: summary.type,
-            officeFile: summary.officeFile ?? null,
-            ...(isBook && { sheet: bookSheet }),
-          },
-          options: {
-            onReference,
-            onReload: artifact.reload,
-            historyOpen: rightKey === 'history',
-            onVersionHistory: toggleHistory,
-            onDeleted: place.where === 'main' ? handleMainBack : undefined,
-            onDownloadPng: renders && shown && !shown.canvas ? () => downloadPng(null) : undefined,
-          },
-        }
-      : null,
-=======
-    menu: summary
-      ? {
-          target: {
-            id,
-            title,
-            version: shown?.version ?? summary.version,
-            versions: summary.version,
-            files: shown?.files ?? summary.files,
-            sessionId: summary.sessionId,
-            kind: artifactKind(summary),
-            project: summary.project,
-            scratch: summary.scratch,
-            deletedAt: summary.deletedAt,
-            type: summary.type,
-            officeFile: summary.officeFile ?? null,
-            ...(isBook && { sheet: bookSheet }),
-          },
-          options: {
-            onReference,
-            onReload: artifact.reload,
-            historyOpen: rightKey === 'history',
-            onVersionHistory: toggleHistory,
-            onDeleted: place.where === 'main' ? handleMainBack : undefined,
-            onDownloadPng: renders && shown && !shown.canvas ? () => downloadPng(null) : undefined,
-          },
-        }
-      : null,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   }
   const bar = <ViewerBar {...barProps} />
 

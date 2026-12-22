@@ -17,26 +17,17 @@ import {
   applyQueueMove,
   computeQueueMenuMove,
   computeQueueMoveBeforeId,
-  computeQueueSettleOffsets,
   hostConnectionSupportsQueueReorder,
   hostSupportsQueueReorder,
-  isDndAccessibilityPlugin,
   isFocusWithinQueue,
-  isQueueReorderOnly,
-  nextQueueListFocusAfterMenuChange,
   queueIdsKey,
-  reconcileActiveDrag,
-  reconcileMovedHighlight,
+  queueIndexWhileDragging,
   reconcileOpenQueueMenuId,
   reconcileOptimisticQueue,
   reconcileOptimisticState,
-  resolveDragOverlayIndex,
-  resolveQueueDropAtPoint,
-  resolveQueueDropPlan,
   resolveQueueReorderShortcut,
   runQueueMove,
   settleOptimisticState,
-  type MovedQueueHighlight,
   type MoveQueuedRpc,
   type OptimisticQueueState,
 } from './queue-reorder'
@@ -162,68 +153,32 @@ describe('queue reorder drag beforeItemId calculation', () => {
   const ids = ['q1', 'q2', 'q3', 'q4']
 
   it('computes beforeItemId when dragging earlier in the queue', () => {
-    expect(resolveQueueDropPlan(ids, 'q3', 'q1', 'before')).toEqual({
+    expect(computeQueueMoveBeforeId(ids, 'q3', 0)).toEqual({
       itemId: 'q3',
       beforeItemId: 'q1',
       toIndex: 0,
-      targetItemId: 'q1',
-      position: 'before',
     })
-    expect(resolveQueueDropPlan(ids, 'q4', 'q2', 'before')).toEqual({
+    expect(computeQueueMoveBeforeId(ids, 'q4', 1)).toEqual({
       itemId: 'q4',
       beforeItemId: 'q2',
       toIndex: 1,
-      targetItemId: 'q2',
-      position: 'before',
-    })
-    expect(resolveQueueDropPlan(ids, 'q4', 'q1', 'after')).toEqual({
-      itemId: 'q4',
-      beforeItemId: 'q2',
-      toIndex: 1,
-      targetItemId: 'q1',
-      position: 'after',
     })
   })
 
   it('computes beforeItemId when dragging later in the queue', () => {
-    expect(resolveQueueDropPlan(ids, 'q1', 'q2', 'after')).toEqual({
+    expect(computeQueueMoveBeforeId(ids, 'q1', 1)).toEqual({
       itemId: 'q1',
       beforeItemId: 'q3',
       toIndex: 1,
-      targetItemId: 'q2',
-      position: 'after',
     })
-    expect(resolveQueueDropPlan(ids, 'q1', 'q3', 'before')).toEqual({
-      itemId: 'q1',
-      beforeItemId: 'q3',
-      toIndex: 1,
-      targetItemId: 'q3',
-      position: 'before',
-    })
-    expect(resolveQueueDropPlan(ids, 'q1', 'q3', 'after')).toEqual({
+    expect(computeQueueMoveBeforeId(ids, 'q1', 2)).toEqual({
       itemId: 'q1',
       beforeItemId: 'q4',
       toIndex: 2,
-      targetItemId: 'q3',
-      position: 'after',
     })
   })
 
   it('computes beforeItemId: null when dragging to the end of the queue', () => {
-    expect(resolveQueueDropPlan(ids, 'q1', 'q4', 'after')).toEqual({
-      itemId: 'q1',
-      beforeItemId: null,
-      toIndex: 3,
-      targetItemId: 'q4',
-      position: 'after',
-    })
-    expect(resolveQueueDropPlan(ids, 'q2', 'q4', 'after')).toEqual({
-      itemId: 'q2',
-      beforeItemId: null,
-      toIndex: 3,
-      targetItemId: 'q4',
-      position: 'after',
-    })
     expect(computeQueueMoveBeforeId(ids, 'q1', 3)).toEqual({
       itemId: 'q1',
       beforeItemId: null,
@@ -231,33 +186,23 @@ describe('queue reorder drag beforeItemId calculation', () => {
     })
   })
 
-  it('returns null for no-op drops adjacent to the dragged item', () => {
-    expect(resolveQueueDropPlan(ids, 'q2', 'q1', 'after')).toBeNull()
-    expect(resolveQueueDropPlan(ids, 'q2', 'q2', 'before')).toBeNull()
-    expect(resolveQueueDropPlan(ids, 'q2', 'q2', 'after')).toBeNull()
-    expect(resolveQueueDropPlan(ids, 'q2', 'q3', 'before')).toBeNull()
+  it('returns null for a drop on its own place, past the ends or of a message that left', () => {
+    expect(computeQueueMoveBeforeId(ids, 'q2', 1)).toBeNull()
+    expect(computeQueueMoveBeforeId(ids, 'q2', 4)).toBeNull()
+    expect(computeQueueMoveBeforeId(ids, 'gone', 1)).toBeNull()
   })
 
-  it('resolves pointer coordinates to insertion slots and cancels outside drop bounds', () => {
-    const listRect = { top: 100, bottom: 260, left: 20, right: 320, height: 160, width: 300 }
-    const rows = [
-      { id: 'q1', top: 100, bottom: 140, height: 40 },
-      { id: 'q2', top: 140, bottom: 180, height: 40 },
-      { id: 'q3', top: 180, bottom: 220, height: 40 },
-      { id: 'q4', top: 220, bottom: 260, height: 40 },
-    ]
-    // Drag q3 onto upper half of q1 -> before q1.
-    expect(
-      resolveQueueDropAtPoint({ ids, draggedId: 'q3', point: { x: 100, y: 110 }, listRect, rows }),
-    ).toMatchObject({ itemId: 'q3', beforeItemId: 'q1', toIndex: 0, position: 'before' })
-    // Drag q1 onto lower half of q4 -> after q4 (end, beforeItemId: null).
-    expect(
-      resolveQueueDropAtPoint({ ids, draggedId: 'q1', point: { x: 100, y: 250 }, listRect, rows }),
-    ).toMatchObject({ itemId: 'q1', beforeItemId: null, toIndex: 3, position: 'after' })
-    // Drag far outside horizontal bounds -> canceled (null).
-    expect(
-      resolveQueueDropAtPoint({ ids, draggedId: 'q1', point: { x: 500, y: 250 }, listRect, rows }),
-    ).toBeNull()
+  it('makes room for the held card where it would land, as dropping it there does', () => {
+    for (let from = 0; from < ids.length; from++) {
+      for (let to = 0; to < ids.length; to++) {
+        const shown: string[] = []
+        ids.forEach((id, index) => (shown[queueIndexWhileDragging(index, from, to)] = id))
+        const plan = computeQueueMoveBeforeId(ids, ids[from]!, to)
+        const queue = ids.map((id) => ({ id }))
+        const dropped = plan ? applyQueueMove(queue, plan.itemId, plan.beforeItemId)?.queue : queue
+        expect(shown).toEqual(dropped?.map((item) => item.id))
+      }
+    }
   })
 })
 
@@ -382,69 +327,6 @@ describe('queue reorder menu items and keyboard shortcuts', () => {
     )
   })
 
-  it('filters out dnd-kit Accessibility plugins regardless of function name and computes overlay/settle positions', () => {
-    function MinifiedA11y(el: Element) {
-      el.setAttribute('aria-describedby', 'desc')
-      el.setAttribute('aria-roledescription', 'draggable')
-    }
-    function MinifiedFeedback(el: Element) {
-      el.setAttribute('data-dragging', 'true')
-    }
-    expect(isDndAccessibilityPlugin(MinifiedA11y)).toBe(true)
-    expect(isDndAccessibilityPlugin({ plugin: MinifiedA11y })).toBe(true)
-    expect(isDndAccessibilityPlugin(MinifiedFeedback)).toBe(false)
-    expect(isDndAccessibilityPlugin({ plugin: MinifiedFeedback })).toBe(false)
-    expect(isDndAccessibilityPlugin(null)).toBe(false)
-
-    const dropToTop = resolveQueueDropPlan(['q1', 'q2', 'q3', 'q4'], 'q4', 'q1', 'before')
-    expect(resolveDragOverlayIndex(3, dropToTop)).toBe(0)
-    expect(resolveDragOverlayIndex(3, null)).toBe(3)
-
-    // Keyboard / menu reorder: q4 moves from slot 3 (top 120) to slot 0 (top 0), shifting q1..q3 down by 40.
-    const prevTops = new Map([
-      ['q1', 0],
-      ['q2', 40],
-      ['q3', 80],
-      ['q4', 120],
-    ])
-    const nextTops = new Map([
-      ['q4', 0],
-      ['q1', 40],
-      ['q2', 80],
-      ['q3', 120],
-      ['q5', 160],
-    ])
-    expect(Object.fromEntries(computeQueueSettleOffsets({ prevTops, nextTops }))).toEqual({
-      q4: 120,
-      q1: -40,
-      q2: -40,
-      q3: -40,
-    })
-
-    // Pointer drop: q4 slides from overlay release point (-18) into slot 0 (0), while siblings shift by 40.
-    expect(
-      Object.fromEntries(
-        computeQueueSettleOffsets({
-          prevTops,
-          nextTops,
-          dropOrigin: { itemId: 'q4', top: -18 },
-        }),
-      ),
-    ).toEqual({
-      q4: -18,
-      q1: -40,
-      q2: -40,
-      q3: -40,
-    })
-
-    // Settle guard: only true when the exact same IDs changed order (never on dispatch/remove/add).
-    expect(isQueueReorderOnly(['q1', 'q2', 'q3'], ['q3', 'q1', 'q2'])).toBe(true)
-    expect(isQueueReorderOnly(['q1', 'q2', 'q3', 'q4'], ['q2', 'q3', 'q4'])).toBe(false)
-    expect(isQueueReorderOnly(['q1', 'q2'], ['q1', 'q2', 'q3'])).toBe(false)
-    expect(isQueueReorderOnly(['q1', 'q2'], ['q1', 'q3'])).toBe(false)
-    expect(isQueueReorderOnly(['q1', 'q2'], ['q1', 'q2'])).toBe(false)
-    expect(isQueueReorderOnly(['q1'], ['q1'])).toBe(false)
-  })
 })
 
 describe('queue reorder optimistic updates and fake host RPC', () => {
@@ -597,86 +479,6 @@ describe('queue reorder optimistic updates and fake host RPC', () => {
     expect(stored).toBeNull()
   })
 
-  it('clears active drag state immediately when the dragged item is removed mid-drag', () => {
-    const initialIds = ['q1', 'q2', 'q3']
-    const initialDrop = resolveQueueDropPlan(initialIds, 'q1', 'q2', 'after')
-    expect(initialDrop).toMatchObject({ itemId: 'q1', beforeItemId: 'q3', targetItemId: 'q2' })
-
-    // q1 is sent/dequeued while dragging; two items still remain so canReorder stays true.
-    const nextIds = ['q2', 'q3']
-    expect(reconcileActiveDrag(nextIds, 'q1', initialDrop)).toEqual({
-      draggingId: null,
-      dropTarget: null,
-    })
-  })
-
-  it('reconciles active drag target when a sibling item is removed mid-drag', () => {
-    // Case 1: removing q2 while dragging q3 after q1 turns the slot into a no-op.
-    const dropAfterQ1 = resolveQueueDropPlan(['q1', 'q2', 'q3'], 'q3', 'q1', 'after')
-    expect(dropAfterQ1).toMatchObject({ itemId: 'q3', beforeItemId: 'q2', targetItemId: 'q1' })
-    expect(reconcileActiveDrag(['q1', 'q3'], 'q3', dropAfterQ1)).toEqual({
-      draggingId: 'q3',
-      dropTarget: null,
-    })
-
-    // Case 2: removing the target sibling q2 itself clears the stale target before re-resolving.
-    const dropAfterQ2 = resolveQueueDropPlan(['q1', 'q2', 'q3', 'q4'], 'q1', 'q2', 'after')
-    expect(dropAfterQ2).toMatchObject({ itemId: 'q1', beforeItemId: 'q3', targetItemId: 'q2' })
-    expect(reconcileActiveDrag(['q1', 'q3', 'q4'], 'q1', dropAfterQ2)).toEqual({
-      draggingId: 'q1',
-      dropTarget: null,
-    })
-  })
-
-  it('recomputes beforeItemId when siblings are reordered mid-drag so drop matches the insertion line', () => {
-    // Dragging q1 right below q2 in [q1, q2, q3, q4] initially targets beforeItemId: 'q3'.
-    const initialDrop = resolveQueueDropPlan(['q1', 'q2', 'q3', 'q4'], 'q1', 'q2', 'after')
-    expect(initialDrop).toEqual({
-      itemId: 'q1',
-      beforeItemId: 'q3',
-      toIndex: 1,
-      targetItemId: 'q2',
-      position: 'after',
-    })
-
-    // Before pointer release, another client moves q3 to the end -> [q1, q2, q4, q3].
-    // The painted line below q2 now corresponds to beforeItemId: 'q4', not stale 'q3'.
-    const reconciled = reconcileActiveDrag(['q1', 'q2', 'q4', 'q3'], 'q1', initialDrop)
-    expect(reconciled).toEqual({
-      draggingId: 'q1',
-      dropTarget: {
-        itemId: 'q1',
-        beforeItemId: 'q4',
-        toIndex: 1,
-        targetItemId: 'q2',
-        position: 'after',
-      },
-    })
-    const applied = applyQueueMove(
-      [makePrompt('q1', 'A'), makePrompt('q2', 'B'), makePrompt('q4', 'D'), makePrompt('q3', 'C')],
-      reconciled.dropTarget!.itemId,
-      reconciled.dropTarget!.beforeItemId,
-    )
-    expect(applied?.queue.map((item) => item.id)).toEqual(['q2', 'q1', 'q4', 'q3'])
-  })
-
-  it('keeps moved-row highlight across host confirmation pushes and clears it on session switch, collapse, or removal', () => {
-    const highlight: MovedQueueHighlight = {
-      sessionId: 's1',
-      itemId: 'q3',
-      seq: 1,
-      token: 1,
-    }
-    // Survives server queue order changing after host confirms the move.
-    expect(reconcileMovedHighlight(highlight, 's1', ['q3', 'q1', 'q2'], true)).toBe(highlight)
-    // Clears when the tray closes or reordering is no longer available.
-    expect(reconcileMovedHighlight(highlight, 's1', ['q3', 'q1', 'q2'], false)).toBeNull()
-    expect(reconcileMovedHighlight(highlight, 's1', ['q3'], true)).toBeNull()
-    // Clears when switching sessions or when the moved item leaves the queue.
-    expect(reconcileMovedHighlight(highlight, 's2', ['q3', 'q1', 'q2'], true)).toBeNull()
-    expect(reconcileMovedHighlight(highlight, 's1', ['q1', 'q2'], true)).toBeNull()
-  })
-
   it('closes an open row reorder menu when its row is sent/removed or reordering turns off', () => {
     // Stays open while the owning row remains in a reorderable queue.
     expect(reconcileOpenQueueMenuId('q2', ['q1', 'q2', 'q3'], true)).toBe('q2')
@@ -723,28 +525,6 @@ describe('queue reorder optimistic updates and fake host RPC', () => {
     expect(isFocusWithinQueue(root, outsideComposer, 'q-a')).toBe(false)
     expect(isFocusWithinQueue(root, null, 'q-a')).toBe(false)
     expect(isFocusWithinQueue(null, ownMenuItem, 'q-a')).toBe(true)
-  })
-
-  it('syncs list focus tracking when a row menu opens (Safari) or closes on focus-out (Tab)', () => {
-    // WebKit/Safari: clicking the menu trigger button does not fire focus inside listRef, so
-    // opening the menu must mark the list as owning focus even from false.
-    expect(nextQueueListFocusAfterMenuChange(false, true, 'trigger-press')).toBe(true)
-    expect(nextQueueListFocusAfterMenuChange(true, true, 'trigger-press')).toBe(true)
-
-    // Tabbing out of the portaled popover closes with focus-out before the next tabbable element
-    // receives focus; clearing the flag prevents later queue shrinks from hijacking focus when Tab
-    // lands outside listRef (while an inside-list target restores it via onFocusCapture).
-    expect(nextQueueListFocusAfterMenuChange(true, false, 'focus-out')).toBe(false)
-    expect(nextQueueListFocusAfterMenuChange(false, false, 'focus-out')).toBe(false)
-
-    // Escape, item selection, and trigger toggle keep list focus so the row regains focus.
-    expect(nextQueueListFocusAfterMenuChange(true, false, 'escape-key')).toBe(true)
-    expect(nextQueueListFocusAfterMenuChange(true, false, 'item-press')).toBe(true)
-    expect(nextQueueListFocusAfterMenuChange(true, false, 'trigger-press')).toBe(true)
-
-    // Outside click preserves whatever pointerdown already recorded (false for outside, true for inside list).
-    expect(nextQueueListFocusAfterMenuChange(false, false, 'outside-press')).toBe(false)
-    expect(nextQueueListFocusAfterMenuChange(true, false, 'outside-press')).toBe(true)
   })
 
   it('keeps optimistic order on moved:true, silently reverts without error on moved:false, and surfaces real errors', async () => {
@@ -880,15 +660,13 @@ describe('queue reorder capability gating and QueueStack rendering', () => {
     const html = render(
       createElement(QueueStack, {
         session: makeSession({ projectPath: onHost(REMOTE_HOST_ID, '/repo') }),
-        open: true,
-        onOpenChange: () => {},
         error: null,
         onError: () => {},
       }),
     )
     expect(html).not.toContain('data-reorderable')
-    expect(html).not.toContain('ks-qi__drag')
-    expect(html).not.toContain('data-tray-menu-trigger')
+    expect(html).not.toContain('kettu-queue__drag')
+    expect(html).not.toContain('aria-label="Reorder"')
     expect(html).not.toContain('aria-keyshortcuts')
   })
 
@@ -914,17 +692,15 @@ describe('queue reorder capability gating and QueueStack rendering', () => {
           queuePaused: true,
           origin: 'bot_main',
         }),
-        open: true,
-        onOpenChange: () => {},
         error: null,
         onError: () => {},
       }),
     )
     expect(pausedBotHtml).toContain('data-reorderable')
-    expect(pausedBotHtml).toContain('ks-qi__drag')
+    expect(pausedBotHtml).toContain('kettu-queue__drag')
     expect(pausedBotHtml).toContain('aria-hidden="true"')
     expect(pausedBotHtml).toContain('aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"')
-    expect(pausedBotHtml).toContain('data-tray-menu-trigger')
+    expect(pausedBotHtml).toContain('aria-label="Reorder"')
     expect(pausedBotHtml).toContain('aria-live="polite"')
   })
 
@@ -949,15 +725,13 @@ describe('queue reorder capability gating and QueueStack rendering', () => {
           projectPath: onHost(REMOTE_HOST_ID, '/repo'),
           queue: [makePrompt('q1', 'Only one')],
         }),
-        open: true,
-        onOpenChange: () => {},
         error: null,
         onError: () => {},
       }),
     )
     expect(singleHtml).not.toContain('data-reorderable')
-    expect(singleHtml).not.toContain('ks-qi__drag')
-    expect(singleHtml).not.toContain('data-tray-menu-trigger')
+    expect(singleHtml).not.toContain('kettu-queue__drag')
+    expect(singleHtml).not.toContain('aria-label="Reorder"')
     expect(singleHtml).not.toContain('aria-keyshortcuts')
   })
 
@@ -978,14 +752,12 @@ describe('queue reorder capability gating and QueueStack rendering', () => {
     const withoutFeature = render(
       createElement(QueueStack, {
         session: makeSession(),
-        open: true,
-        onOpenChange: () => {},
         error: null,
         onError: () => {},
       }),
     )
     expect(withoutFeature).not.toContain('data-reorderable')
-    expect(withoutFeature).not.toContain('ks-qi__drag')
+    expect(withoutFeature).not.toContain('kettu-queue__drag')
 
     Object.assign(useWebHostStore.getInitialState(), {
       host: {
@@ -1002,14 +774,12 @@ describe('queue reorder capability gating and QueueStack rendering', () => {
     const withFeature = render(
       createElement(QueueStack, {
         session: makeSession(),
-        open: true,
-        onOpenChange: () => {},
         error: null,
         onError: () => {},
       }),
     )
     expect(withFeature).toContain('data-reorderable')
-    expect(withFeature).toContain('ks-qi__drag')
-    expect(withFeature).toContain('data-tray-menu-trigger')
+    expect(withFeature).toContain('kettu-queue__drag')
+    expect(withFeature).toContain('aria-label="Reorder"')
   })
 })

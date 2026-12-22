@@ -19,16 +19,10 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { hostPlatform, isMac } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
-<<<<<<< HEAD
-import { resolveAttachmentError, type DraftAttachment } from '@renderer/stores/attachments'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import type { DraftAttachment } from '@renderer/stores/attachments'
-=======
 import { agentName as resolveAgentName } from '@renderer/stores/agents'
-import type { DraftAttachment } from '@renderer/stores/attachments'
+import { resolveAttachmentError, type DraftAttachment } from '@renderer/stores/attachments'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { useSettingsStore } from '@renderer/stores/settings'
 import { defaultDestination } from '../link-open'
 import type { Chip } from './chips'

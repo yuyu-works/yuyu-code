@@ -31836,7 +31836,6 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
-<<<<<<< HEAD
   describe('Personal Assistant capability gate, ordering, and reassign candidates (#408)', () => {
     it('hides Personal Assistant UI when personal-agent-v1 is absent and isolates private Bots from candidates', async () => {
       const botsMod = await import('./bots')
@@ -33994,8 +33993,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         'New',
       )
     })
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
+  })
+
   describe('project group and move races across hosts (#8768, #8769, #8770)', () => {
     const REMOTE = '0123456789abcdef0123456789abcdef'
     const remotePath = (name: string): string => `kettu-host:${REMOTE}:/${name}`
@@ -34757,6 +34756,5 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(focusing()).toBe('a')
       },
     )
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   })
 })

@@ -3458,28 +3458,6 @@ function ComposerInner({
         sessionId={sessionId}
         agentId={session.agentId}
         folder={folder}
-<<<<<<< HEAD
-        isSwarmWorker={isSwarmWorker}
-        activeRunning={activeRunning}
-        starting={starting}
-        holdsMessage={holdsMessage}
-        hasPendingSwitch={pending !== null || handover !== null}
-        mustSwitch={mustSwitch}
-        activeDelegate={activeDelegate !== null}
-        config={session.config}
-        agentAccount={agentInfo.account}
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-        isSwarmWorker={isSwarmWorker}
-        activeRunning={activeRunning}
-        starting={starting}
-        holdsMessage={holdsMessage}
-        hasPendingSwitch={pending !== null}
-        mustSwitch={mustSwitch}
-        activeDelegate={activeDelegate !== null}
-        config={session.config}
-        agentAccount={agentInfo.account}
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         geminiTrustPrompt={geminiTrustPrompt}
         geminiTrustModeName={geminiTrustModeName}
         trustingGeminiFolder={trustingGeminiFolder}

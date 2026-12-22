@@ -13,12 +13,8 @@ import { Button } from '@renderer/components/ui/button'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { basename, clockTime, daysBefore, monthDayTime } from '@renderer/lib/format'
 import { hostPath } from '@renderer/lib/host-paths'
-<<<<<<< HEAD
 import { localizeAutoFailedInboxItem } from '@renderer/lib/turn-failure'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
 import { pageGlide } from '@renderer/lib/row-glide'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'

@@ -34,13 +34,9 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { addressText } from '@renderer/features/browser/address'
 import { VIEW_ICONS } from '@renderer/features/plugin-views/icons'
 import { PluginMark } from '@renderer/features/plugin-views/plugin-mark'
-<<<<<<< HEAD
 import { nameWords } from '@renderer/lib/host-words'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
 import { compactAgo } from '@renderer/lib/format'
 import { useNow } from '@renderer/lib/use-now'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { cn } from '@renderer/lib/utils'
 import { hostProviderStateOf, useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
@@ -405,20 +401,12 @@ export function DelegateAgentMentionItem({
             ? { label: t('delegation.statusFailed'), tone: 'text-danger' }
             : agent.inheritedMode
               ? {
-<<<<<<< HEAD
                   label: nameWords(agent.inheritedMode),
-                  tone: isFullAccessMode(agent.inheritedMode.id) ? 'text-danger' : 'text-tertiary',
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-                  label: agent.inheritedMode.name,
-                  tone: isFullAccessMode(agent.inheritedMode.id) ? 'text-danger' : 'text-tertiary',
-=======
-                  label: agent.inheritedMode.name,
                   tone:
                     isFullAccessMode(agent.inheritedMode.id) ||
                     isUnrestrictedSandboxMode(agent.inheritedMode.id)
                       ? 'text-danger'
                       : 'text-tertiary',
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
                 }
               : null
   return (

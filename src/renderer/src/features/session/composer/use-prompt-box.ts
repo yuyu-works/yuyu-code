@@ -9,20 +9,12 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
-<<<<<<< HEAD
 import {
   formatDroppedPaths,
   resolveComposerDropAction,
   resolveComposerPasteAction,
 } from '@shared/composer-attachments'
-import type { SessionMentionRef } from '@shared/bot-session-mentions'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { resolveComposerPasteAction } from '@shared/composer-attachments'
-import type { SessionMentionRef } from '@shared/bot-session-mentions'
-=======
-import { resolveComposerPasteAction } from '@shared/composer-attachments'
 import { SESSION_MENTION_LIMIT, type SessionMentionRef } from '@shared/bot-session-mentions'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import type { BrowserElementAnnotation } from '@shared/browser'
 import type { ModelMentionRef } from '@shared/model-mentions'
 import type { PluginMentionRef } from '@shared/plugin-refs'

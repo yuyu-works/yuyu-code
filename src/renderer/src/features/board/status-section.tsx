@@ -33,22 +33,6 @@ const LONG_PRESS_MS = 320
 const LONG_PRESS_MOVE_PX = 8
 const DESKTOP_DRAG_PX = 6
 
-<<<<<<< HEAD
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-function formatRefNumber(entry: BoardStatusEntry): string {
-  return entry.reference.kind === 'stack'
-    ? `Stack #${entry.reference.number}`
-    : `#${entry.reference.number}`
-}
-
-=======
-function formatRefNumber(entry: BoardStatusEntry): string {
-  if (entry.reference.kind === 'stack') return `Stack #${entry.reference.number}`
-  // A transferred issue has another number where it lives now.
-  return `#${entry.issue?.number ?? entry.reference.number}`
-}
-
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 /**
  * A single GitHub PR / Issue / Stack status item rendered with the unified `StatusRow` grammar:
  * - Click opens the reference externally (no inline accordion).
@@ -98,7 +82,11 @@ export const BoardStatusRow = memo(function BoardStatusRow({
     [],
   )
 
-  const refNum = referenceNumberLabel(reference, tGit)
+  // A transferred issue has another number where it lives now.
+  const refNum = referenceNumberLabel(
+    issue ? { ...reference, number: issue.number } : reference,
+    tGit,
+  )
   const title =
     pr?.title || issue?.title || stack?.title || `${reference.owner}/${reference.repo} ${refNum}`
 

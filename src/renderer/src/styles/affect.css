@@ -12476,6 +12476,32 @@ li[data-row-exit='dust'] > * {
 .kettu-queue[data-open] .kettu-queue__count svg {
   transform: rotate(180deg);
 }
+/* yuyu: a card is dragged by its handle to another place, where the host can reorder. */
+.kettu-queue__drag {
+  display: none;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 26px;
+  margin: 0 -4px 0 -6px;
+  color: var(--composer-faint);
+  cursor: grab;
+  touch-action: none;
+}
+.kettu-queue__drag:hover {
+  color: var(--composer-ink);
+}
+.kettu-queue[data-open] .kettu-queue__card[data-row] .kettu-queue__drag,
+.kettu-queue[data-open] .kettu-queue__card:not([data-back]) .kettu-queue__drag {
+  display: grid;
+}
+.kettu-queue[data-dragging],
+.kettu-queue[data-dragging] .kettu-queue__drag {
+  cursor: grabbing;
+}
+.kettu-queue__card[data-held] {
+  transition: none;
+}
 .kettu-queue__actions {
   display: none;
   flex: none;
@@ -12497,13 +12523,13 @@ li[data-row-exit='dust'] > * {
 /* A single message has no count to show, so its actions are always there. */
 .kettu-queue[data-single] .kettu-queue__actions,
 .kettu-queue[data-open]:not([data-scrolling])
-  .kettu-queue__card:is(:hover, :focus-visible, :focus-within)
+  .kettu-queue__card:is(:hover, :focus-visible, :focus-within, [data-menu-open])
   .kettu-queue__actions {
   display: flex;
 }
 .kettu-queue[data-single] .kettu-queue__count,
 .kettu-queue[data-open]:not([data-scrolling])
-  .kettu-queue__card:is(:hover, :focus-visible, :focus-within)
+  .kettu-queue__card:is(:hover, :focus-visible, :focus-within, [data-menu-open])
   .kettu-queue__count {
   display: none;
 }

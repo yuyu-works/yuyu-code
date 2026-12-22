@@ -17,18 +17,13 @@ import { toolLabel } from '@renderer/features/session/entries/helpers'
 import { ansiRuns, extractCommandContent, exitOf } from '@renderer/features/session/entries/shell'
 import { toolTime } from '@renderer/features/session/tool-times'
 
-<<<<<<< HEAD
-export type CommandRunKind = 'monitor' | 'shell' | 'timer' | 'cron' | 'other'
+export type CommandRunKind = 'monitor' | 'shell' | 'workflow' | 'timer' | 'cron' | 'other'
+
 /** Returns the localized schedule mode label for a timer or cron command run. */
 export function scheduleModeLabel(kind: CommandRunKind, t: TFunction<'board'>): string {
   return t(kind === 'cron' ? 'logs.scheduleModeCron' : 'logs.scheduleModeTimer')
 }
 
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-export type CommandRunKind = 'monitor' | 'shell' | 'timer' | 'cron' | 'other'
-=======
-export type CommandRunKind = 'monitor' | 'shell' | 'workflow' | 'timer' | 'cron' | 'other'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 export type CommandRunStatus = 'running' | 'completed' | 'failed' | 'stopped'
 export type LogLineLevel = 'normal' | 'warn' | 'error'
 

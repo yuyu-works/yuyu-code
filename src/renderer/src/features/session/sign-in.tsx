@@ -95,29 +95,15 @@ export function SignIn({
   const error = errorState?.target === targetKey ? errorState.message : null
   const setError = (message: string | null) =>
     setErrorState(message === null ? null : { target: targetKey, message })
-<<<<<<< HEAD
   const started = useStartedSignIn(hostId, agentId)
   const page = started?.page ?? null
   const codex = hasCodexSignIn(agentStatus)
-  // A device, or this window on another host: an agent method that hands over no page opens its
-  // browser on the computer the agent runs on.
-  const remote = isWeb || hostId !== null
   const listed =
     page !== null || (codex && started)
       ? NO_METHODS
       : codex
         ? methods.filter((m) => m.type !== 'agent')
         : methods
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  const page = useSignInPage(hostId, agentId)
-  // A device, or this window on another host: an agent method that hands over no page opens its
-  // browser on the computer the agent runs on.
-  const remote = isWeb || hostId !== null
-  const listed = page === null ? methods : NO_METHODS
-=======
-  const page = useSignInPage(hostId, agentId)
-  const listed = page === null ? methods : NO_METHODS
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   const recovery = useMemo(
     () =>
       resolveSignInRecovery({

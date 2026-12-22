@@ -7,8 +7,9 @@ export class PrepareImageError extends Error {
   constructor(
     readonly code: PrepareImageErrorCode,
     detail: string,
+    options?: ErrorOptions,
   ) {
-    super(detail || code)
+    super(detail || code, options)
     this.name = 'PrepareImageError'
   }
 }
@@ -46,9 +47,9 @@ let worker: Worker | null = null
 let nextId = 1
 const pending = new Map<number, PendingJob>()
 
-function cannotReadError(cause?: unknown): Error {
-  const message = i18n.t('composer:attachments.cannotRead')
-  return cause !== undefined ? new Error(message, { cause }) : new Error(message)
+function cannotReadError(cause: unknown): PrepareImageError {
+  const detail = cause instanceof Error ? cause.message || cause.name : String(cause)
+  return new PrepareImageError('cannotRead', detail, { cause })
 }
 
 function isDataCloneError(error: unknown): boolean {
@@ -117,8 +118,12 @@ function ensureWorker(): Worker {
     pending.delete(data.id)
     if (!('error' in data)) return job.resolve(data)
     console.warn(`Could not prepare an image: ${data.detail}`)
-    const key = data.error === 'too-large' ? 'imageTooLarge' : 'cannotRead'
-    job.reject(new Error(i18n.t(`composer:attachments.${key}`)))
+    job.reject(
+      new PrepareImageError(
+        data.error === 'too-large' ? 'imageTooLarge' : 'cannotRead',
+        data.detail,
+      ),
+    )
   }
   instance.onerror = (event: ErrorEvent) => {
     event?.preventDefault?.()
@@ -139,22 +144,6 @@ export function prepareImage(
 ): Promise<PreparedImage> {
   const id = nextId++
   return new Promise((resolve, reject) => {
-<<<<<<< HEAD
-    pending.set(id, (result) => {
-      if (!('error' in result)) return resolve(result)
-      console.warn(`Could not prepare an image: ${result.detail}`)
-      const code: PrepareImageErrorCode =
-        result.error === 'too-large' ? 'imageTooLarge' : 'cannotRead'
-      reject(new PrepareImageError(code, result.detail))
-    })
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    pending.set(id, (result) => {
-      if (!('error' in result)) return resolve(result)
-      console.warn(`Could not prepare an image: ${result.detail}`)
-      const key = result.error === 'too-large' ? 'imageTooLarge' : 'cannotRead'
-      reject(new Error(i18n.t(`composer:attachments.${key}`)))
-    })
-=======
     let instance: Worker
     try {
       instance = ensureWorker()
@@ -165,7 +154,6 @@ export function prepareImage(
     }
 
     pending.set(id, { resolve, reject })
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     const job: ImageJob = {
       id,
       blob,

@@ -791,8 +791,12 @@ function ShareButtonBody({
           )}
         </Popover>
       </span>
-<<<<<<< HEAD
-      <AlertDialog open={askingPublic} onOpenChange={(next) => !next && setAskingPublic(false)}>
+      <AlertDialog
+        protected
+        surface="publish"
+        open={askingPublic}
+        onOpenChange={(next) => !next && setAskingPublic(false)}
+      >
         <AlertDialogContent finalFocus={trigger}>
           <AlertDialogHeader>
             <AlertDialogTitle>{own('sharing.public.title')}</AlertDialogTitle>
@@ -806,17 +810,12 @@ function ShareButtonBody({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-      <AlertDialog open={confirming} onOpenChange={(next) => !next && setConfirming(false)}>
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      <AlertDialog open={confirming} onOpenChange={(next) => !next && setConfirming(false)}>
-=======
       <AlertDialog
         protected
         surface="publish"
         open={confirming}
         onOpenChange={(next) => !next && setConfirming(false)}
       >
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         <AlertDialogContent finalFocus={trigger}>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('share.unpublishTitle', { title })}</AlertDialogTitle>

@@ -53,12 +53,8 @@ import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
 import { isMultiAgentSlashCommand } from '@renderer/features/swarm/swarm-model'
 import '@renderer/features/swarm/swarm.css'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
-<<<<<<< HEAD
 import { nameWords } from '@renderer/lib/host-words'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
 import { basename } from '@renderer/lib/format'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { isWeb, menuCollisionPadding } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useWheelHighlight } from '@renderer/lib/use-wheel-highlight'
