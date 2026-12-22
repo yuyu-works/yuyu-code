@@ -53,6 +53,196 @@ import YuyuKit
     let read = try RoutineChange.scope(.standard, botFullAccess: true).json
     #expect(read["botFullAccess"] == .bool(false))
   }
+
+  private func makeRoutine(_ overrides: JSONObject = [:]) throws -> Routine {
+    var fields = desktop
+    fields.removeValue(forKey: "botFullAccess")
+    fields["projectPath"] = "/work/app"
+    fields["updatedAt"] = 100
+    fields.merge(overrides) { _, new in new }
+    return try JSONValue.object(fields).decode(as: Routine.self)
+  }
+
+  @Test func grantsFullAccessOnlyAfterReloadMatchesConfirmedRoutine() async throws {
+    let confirmed = try makeRoutine(["scope": ["level": "commands", "web": true]])
+    let features: Set<String> = [Routine.botFullAccessFeature]
+    var events: [String] = []
+    var applied: RoutineList?
+    var sentChanges: [RoutineChange]?
+
+    let result = await BotRoutineFullAccessGrant.execute(
+      confirmed: confirmed,
+      verify: {
+        events.append("verify")
+        return true
+      },
+      isConnected: { true },
+      features: { features },
+      reload: {
+        events.append("reload")
+        return RoutineList(routines: [confirmed], problem: nil)
+      },
+      applySnapshot: { list in
+        events.append("apply")
+        applied = list
+      },
+      update: { id, changes in
+        events.append("update:\(id)")
+        sentChanges = changes
+        var granted = confirmed
+        granted.botFullAccess = true
+        return granted
+      }
+    )
+
+    guard case .granted(let updated) = result else {
+      Issue.record("Expected granted result, got \(result)")
+      return
+    }
+    #expect(events == ["verify", "reload", "apply", "update:r1"])
+    #expect(applied?.routines == [confirmed])
+    #expect(sentChanges == [.scope(PermissionScope(level: .commands, web: true), botFullAccess: true)])
+    #expect(updated.hasBotFullAccess)
+  }
+
+  @Test func abortsFullAccessGrantWhenRoutineChangedBeforeUpdate() async throws {
+    let confirmed = try makeRoutine()
+    let features: Set<String> = [Routine.botFullAccessFeature]
+    let mutations: [(String, JSONObject)] = [
+      ("prompt", ["prompt": "Run rm -rf /tmp/other"]),
+      ("projectPath", ["projectPath": "/work/other"]),
+      ("projectRemoved", ["projectPath": .null]),
+      ("botId", ["botId": "b2"]),
+      ("botRemoved", ["botId": .null]),
+      ("level", ["scope": ["level": "read", "web": false]]),
+      ("agentId", ["agentId": "claude-code"]),
+      ("updatedAt", ["updatedAt": 200]),
+    ]
+
+    for (label, patch) in mutations {
+      let modified = try makeRoutine(patch)
+      var applied: RoutineList?
+      var updateCalls = 0
+
+      let result = await BotRoutineFullAccessGrant.execute(
+        confirmed: confirmed,
+        verify: { true },
+        isConnected: { true },
+        features: { features },
+        reload: { RoutineList(routines: [modified], problem: nil) },
+        applySnapshot: { applied = $0 },
+        update: { _, _ in
+          updateCalls += 1
+          return modified
+        }
+      )
+
+      #expect(updateCalls == 0, "Expected no update when \(label) changed")
+      #expect(applied?.routines == [modified], "Expected refreshed routine snapshot on \(label) mismatch")
+      guard case .modified(let refreshed) = result else {
+        Issue.record("Expected modified result for \(label), got \(result)")
+        continue
+      }
+      #expect(refreshed.routines == [modified])
+    }
+
+    // Deleted routine on host also aborts without calling update.
+    var deletedUpdateCalls = 0
+    let deletedResult = await BotRoutineFullAccessGrant.execute(
+      confirmed: confirmed,
+      verify: { true },
+      isConnected: { true },
+      features: { features },
+      reload: { RoutineList(routines: [], problem: nil) },
+      applySnapshot: { _ in },
+      update: { _, _ in
+        deletedUpdateCalls += 1
+        return confirmed
+      }
+    )
+    #expect(deletedUpdateCalls == 0)
+    #expect(deletedResult == .modified(refreshed: RoutineList(routines: [], problem: nil)))
+  }
+
+  @Test func abortsFullAccessGrantOnCancelOfflineOrReloadFailure() async throws {
+    let confirmed = try makeRoutine()
+    let features: Set<String> = [Routine.botFullAccessFeature]
+
+    var reloadCalls = 0
+    var updateCalls = 0
+    let cancelled = await BotRoutineFullAccessGrant.execute(
+      confirmed: confirmed,
+      verify: { false },
+      isConnected: { true },
+      features: { features },
+      reload: {
+        reloadCalls += 1
+        return RoutineList(routines: [confirmed], problem: nil)
+      },
+      applySnapshot: { _ in },
+      update: { _, _ in
+        updateCalls += 1
+        return confirmed
+      }
+    )
+    #expect(cancelled == .cancelled)
+    #expect(reloadCalls == 0)
+    #expect(updateCalls == 0)
+
+    let failedReload = await BotRoutineFullAccessGrant.execute(
+      confirmed: confirmed,
+      verify: { true },
+      isConnected: { true },
+      features: { features },
+      reload: { throw HostRequestError(code: "dropped", message: "Connection closed") },
+      applySnapshot: { _ in },
+      update: { _, _ in
+        updateCalls += 1
+        return confirmed
+      },
+      errorMessage: { _ in "Connection closed" }
+    )
+    #expect(failedReload == .reloadFailed("Connection closed"))
+    #expect(updateCalls == 0)
+
+    var connected = true
+    let droppedDuringReload = await BotRoutineFullAccessGrant.execute(
+      confirmed: confirmed,
+      verify: { true },
+      isConnected: { connected },
+      features: { features },
+      reload: {
+        connected = false
+        return RoutineList(routines: [confirmed], problem: nil)
+      },
+      applySnapshot: { _ in },
+      update: { _, _ in
+        updateCalls += 1
+        return confirmed
+      }
+    )
+    #expect(droppedDuringReload == .hostUnavailable)
+    #expect(updateCalls == 0)
+  }
+
+  @Test func displaysRealFullAccessStateWhileHostIsOffline() throws {
+    let fullRoutine = try makeRoutine(["botFullAccess": true, "scope": ["level": "commands", "web": false]])
+    let commandsRoutine = try makeRoutine(["botFullAccess": false, "scope": ["level": "commands", "web": false]])
+    let nonBotRoutine = try makeRoutine(["botId": .null, "scope": ["level": "commands", "web": false]])
+    let supported: Set<String> = [Routine.botFullAccessFeature]
+
+    // Offline with empty features must keep showing Full access rather than downgrading to Run commands.
+    #expect(fullRoutine.displayedBotFullAccess(connected: false, features: []) == true)
+    #expect(fullRoutine.displayedBotFullAccess(connected: true, features: supported) == true)
+
+    // Non-Full-access Bot routines stay non-offerable while offline and offerable when online + supported.
+    #expect(commandsRoutine.displayedBotFullAccess(connected: false, features: []) == nil)
+    #expect(commandsRoutine.displayedBotFullAccess(connected: true, features: []) == nil)
+    #expect(commandsRoutine.displayedBotFullAccess(connected: true, features: supported) == false)
+
+    // Non-Bot routines never show Full access.
+    #expect(nonBotRoutine.displayedBotFullAccess(connected: true, features: supported) == nil)
+  }
 }
 
 @Suite struct RoutineAgentSelectionTests {
