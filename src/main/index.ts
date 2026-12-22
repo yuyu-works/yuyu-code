@@ -1171,7 +1171,12 @@ async function start(): Promise<void> {
         frame: string,
       ) => Promise<{ png: Buffer; width: number; height: number } | null>)
     | null = null
-  const identityCipher = desktopCipher(safeStorage)
+  let keyringLocked = false
+  const identityCipher = desktopCipher(safeStorage, process.platform, () => {
+    if (keyringLocked) return
+    keyringLocked = true
+    broadcast('keyring:changed', true)
+  })
   const marketKeys = await MarketKeys.load({
     file: marketKeysFile(userDataPath),
     cipher: identityCipher,
@@ -3513,6 +3518,7 @@ async function start(): Promise<void> {
     enterThemeSafeMode,
     exitThemeSafeMode,
     powerState: readPowerState,
+    keyringLocked: () => keyringLocked,
     avatars,
     agentHost,
     terminalHost,
