@@ -288,6 +288,7 @@ export class PluginJobs {
     string,
     { path: string; thumbPath: string; mime: string }
   >()
+  private readonly submitTails = new Map<string, Promise<void>>()
   private persistChain = Promise.resolve()
   private pumping = false
   private pumpAgain = false
@@ -440,7 +441,30 @@ export class PluginJobs {
    * Freezes a plugin job submission into `awaitingConsent` and opens the dedicated host-owned
    * cost confirmation card. Requires a live originating user action or trusted tool invocation.
    */
-  async submit(context: PluginCallContext, rawInput: unknown): Promise<PluginJobSubmitResult> {
+  submit(context: PluginCallContext, rawInput: unknown): Promise<PluginJobSubmitResult> {
+    const pluginId = context.pluginId
+    const prev = this.submitTails.get(pluginId) ?? Promise.resolve()
+    const run = prev.then(() => this.submitSerialized(context, rawInput))
+    const tail = run.then(
+      () => {},
+      () => {},
+    )
+    this.submitTails.set(pluginId, tail)
+    void tail.finally(() => {
+      if (this.submitTails.get(pluginId) === tail) {
+        this.submitTails.delete(pluginId)
+      }
+    })
+    return run
+  }
+
+  private async submitSerialized(
+    context: PluginCallContext,
+    rawInput: unknown,
+  ): Promise<PluginJobSubmitResult> {
+    if (this.stopped) {
+      throw new PluginCallError('unavailable', 'Plugin host is stopping')
+    }
     const { pluginId, permissions, invocation } = context
     if (!this.deps.isDesktopApp()) {
       throw new PluginCallError('unavailable', 'Managed jobs require the desktop host')

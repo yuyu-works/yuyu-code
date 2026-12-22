@@ -47,6 +47,19 @@ const CREATE_OP: PlatformOperation = {
   },
 }
 
+const EDIT_OP: PlatformOperation = {
+  id: 'edit',
+  method: 'POST',
+  path: 'images/edits',
+  body: 'multipart',
+  parameters: [
+    { name: 'model', from: 'profile.model' },
+    { name: 'prompt', from: 'request.prompt', maxLength: 8000 },
+    { name: 'image[]', each: 'refs', as: 'part', minItems: 1 },
+  ],
+  result: CREATE_OP.result,
+}
+
 const POLLABLE_OP: PlatformOperation = {
   ...CREATE_OP,
   id: 'create-async',
@@ -85,7 +98,7 @@ function makePlatform(): PluginPlatform {
           access: 'inject',
         },
         downloadDomains: ['images.example.com'],
-        operations: [CREATE_OP, POLLABLE_OP],
+        operations: [CREATE_OP, EDIT_OP, POLLABLE_OP],
       },
     ],
     tools: [],
@@ -936,5 +949,80 @@ describe('PluginJobs security, dedup, consent, cancellation, and restart recover
     expect(recExecCalls).toBe(1)
     recDl2.resolve({ ok: true, image: SAMPLE_IMAGE })
     recovered.stop()
+  })
+
+  it('serializes concurrent submits with refs so same submissionKey deduplicates and consentPerPlugin cannot be bypassed', async () => {
+    const pinMedia = vi.fn<PluginJobsDeps['pinMedia']>()
+    const pinned = new Map<string, ProcessedImage[]>()
+    pinMedia.mockImplementation((_origin, refs, job) => {
+      pinned.set(
+        job,
+        refs.map(() => SAMPLE_IMAGE),
+      )
+    })
+    const { jobs, actionCtx, events } = await setup({
+      pinMedia,
+      takeMedia: (_origin, job) => {
+        const items = pinned.get(job) ?? []
+        pinned.delete(job)
+        return items
+      },
+      unpinMedia: (job) => {
+        pinned.delete(job)
+      },
+    })
+
+    const editInput = {
+      profile: 'prof-1',
+      revision: 1,
+      operation: 'edit',
+      request: { prompt: 'restyle ref image' },
+      refs: ['pm_0123456789'],
+    }
+
+    // 1. Identical concurrent submissions with refs and the same submissionKey
+    const [r1, r2] = await Promise.all([
+      jobs.submit(actionCtx('concurrent-same-key'), editInput),
+      jobs.submit(actionCtx('concurrent-same-key'), editInput),
+    ])
+    expect(r1.job).toBe(r2.job)
+    expect(r1.state).toBe('awaitingConsent')
+    expect(r2.state).toBe('awaitingConsent')
+    const consentsAfterDup = events.filter((ev) => ev.type === 'plugins.jobConsentAsked')
+    expect(consentsAfterDup).toHaveLength(1)
+    expect(pinMedia).toHaveBeenCalledTimes(1)
+
+    // Decline the first consent card so we can test mismatched & distinct-key races cleanly
+    const ask1 = consentsAfterDup[0]!
+    if (ask1.type === 'plugins.jobConsentAsked') {
+      await jobs.answerConsent({ job: ask1.ask.job, token: ask1.ask.token, allow: false }, 'win-1')
+    }
+
+    // 2. Concurrent submissions with refs and same submissionKey but different prompt: one wins, one rejects
+    const mismatched = await Promise.allSettled([
+      jobs.submit(actionCtx('concurrent-mismatch'), editInput),
+      jobs.submit(actionCtx('concurrent-mismatch'), {
+        ...editInput,
+        request: { prompt: 'different prompt' },
+      }),
+    ])
+    expect(mismatched.filter((r) => r.status === 'fulfilled')).toHaveLength(1)
+    expect(mismatched.filter((r) => r.status === 'rejected')).toHaveLength(1)
+    const consentsAfterMismatch = events.filter((ev) => ev.type === 'plugins.jobConsentAsked')
+    expect(consentsAfterMismatch).toHaveLength(2)
+
+    const ask2 = consentsAfterMismatch[1]!
+    if (ask2.type === 'plugins.jobConsentAsked') {
+      await jobs.answerConsent({ job: ask2.ask.job, token: ask2.ask.token, allow: false }, 'win-1')
+    }
+
+    // 3. Concurrent submissions with refs and DIFFERENT submissionKeys cannot bypass consentPerPlugin = 1
+    const distinct = await Promise.allSettled([
+      jobs.submit(actionCtx('concurrent-distinct-1'), editInput),
+      jobs.submit(actionCtx('concurrent-distinct-2'), editInput),
+    ])
+    expect(distinct.filter((r) => r.status === 'fulfilled')).toHaveLength(1)
+    expect(distinct.filter((r) => r.status === 'rejected')).toHaveLength(1)
+    expect(events.filter((ev) => ev.type === 'plugins.jobConsentAsked')).toHaveLength(3)
   })
 })
