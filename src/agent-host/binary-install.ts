@@ -86,6 +86,8 @@ export interface BinaryInstalls {
   manifestUpdate?: ManifestBinarySpec
   /** The WinGet package id, on Windows. */
   winget?: string
+  /** yuyu: Where the installer in its WinGet package keeps the program, from the home directory. */
+  wingetHome?: string[]
   /** The npm package, installed globally. */
   npm?: string
   /**
@@ -228,6 +230,12 @@ export function archiveFileName(url: string): string {
 
 const platformPath = (platform: Platform): typeof path.posix =>
   platform === 'win32' ? path.win32 : path.posix
+
+/**
+ * yuyu: What keeps WinGet from stopping to ask, since it runs without a terminal: the Store's source,
+ * which it searches too when none is named, wants its terms agreed to first.
+ */
+export const WINGET_QUIET = ['--source', 'winget', '--disable-interactivity'] as const
 
 /** The install script piped to its shell, as `curl -fsSL <url> | bash`. */
 function scriptPlan(
@@ -452,7 +460,7 @@ export async function installPlans(
       command,
       available: !!winget,
       // Nothing may stop to ask: the install runs without a terminal.
-      run: winget ? { program: winget, args: [...words, '--disable-interactivity'] } : null,
+      run: winget ? { program: winget, args: [...words, ...WINGET_QUIET] } : null,
       tool: winget ?? null,
     })
   }
@@ -612,6 +620,7 @@ export function installMethodOf(
   if (formula && file.includes(`/Cellar/${formula}/`)) return 'brew'
   if (brewCaskOf(installs, file, ctx.platform)) return 'brew'
   if (installs.winget && file.includes('/winget/')) return 'winget'
+  if (installs.wingetHome && under(p.join(ctx.home, ...installs.wingetHome))) return 'winget'
   if (global) return global.manager
   if (installs.scriptExtraHomes?.some((folder) => under(p.join(ctx.home, ...folder)))) {
     return 'script'
@@ -982,7 +991,7 @@ export async function updatePlan(
         : ['upgrade', '--id', installs.winget, '-e']
       return {
         command: formatCommand({ command: 'winget', args }, platform),
-        run: winget ? { program: winget, args: [...args, '--disable-interactivity'] } : null,
+        run: winget ? { program: winget, args: [...args, ...WINGET_QUIET] } : null,
       }
     }
     case 'npm': {

@@ -1,7 +1,7 @@
 // Finding executables on PATH, the way the platform's shell does, without spawning one.
 
 import { constants } from 'node:fs'
-import { access, stat } from 'node:fs/promises'
+import { access, lstat, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 
@@ -100,7 +100,12 @@ export async function* findCommands(
   }
   if (command.includes('/') || (platform === 'win32' && command.includes('\\'))) return
   const seen = new Set<string>()
-  for (const dir of pathEntries(env, platform)) {
+  const dirs = pathEntries(env, platform)
+  // yuyu: Where Windows keeps WinGet, for a user whose PATH lacks the folder.
+  if (platform === 'win32' && command === 'winget') {
+    dirs.push(p.join(getEnv(env, 'LOCALAPPDATA', platform) ?? '', 'Microsoft', 'WindowsApps'))
+  }
+  for (const dir of dirs) {
     if (!p.isAbsolute(dir)) continue
     for (const name of names) {
       const file = p.join(dir, name)
@@ -122,8 +127,17 @@ export async function isExecutableFile(file: string, platform: Platform): Promis
     if (platform !== 'win32') await access(file, constants.X_OK)
     return true
   } catch {
-    return false
+    return platform === 'win32' && isWingetAlias(file)
   }
+}
+
+/**
+ * yuyu: Whether it is WinGet, which Windows starts through an app execution alias: a link nobody may
+ * follow, so `stat` fails on it. Any other alias may open a desktop app or the Store instead.
+ */
+async function isWingetAlias(file: string): Promise<boolean> {
+  if (!/[\\/]WindowsApps[\\/]winget\.exe$/i.test(file)) return false
+  return (await lstat(file).catch(() => null))?.isSymbolicLink() ?? false
 }
 
 /** Node.js refuses to spawn these without a shell (CVE-2024-27980). */
