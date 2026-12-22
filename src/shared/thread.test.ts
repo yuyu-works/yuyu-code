@@ -7,6 +7,7 @@ import zhYuyu from './locales/zh-CN/yuyu.json'
 import {
   applyPatchInPlace,
   applyPatches,
+  askedAccessOf,
   canDismissTurnFailedNotice,
   coalescePatches,
   EMPTY_RETRY_CONTENT,
@@ -56,10 +57,12 @@ import {
   type DiffContent,
   type DiffHunk,
   type Patch,
+  type PermissionOption,
   type SessionUsage,
   type SessionView,
   type ThreadEntry,
   type ThreadState,
+  type ToolContent,
   type ToolEntry,
 } from './thread'
 import {
@@ -3063,6 +3066,43 @@ describe('isAttachment animated flag validation (#6688)', () => {
     expect(isAttachment({ ...base, animated: true })).toBe(true)
     expect(isAttachment({ ...base, animated: false })).toBe(false)
     expect(isAttachment({ ...base, animated: 'true' })).toBe(false)
+  })
+})
+
+describe('the access a request asks for', () => {
+  const allow = { id: 'allow_once', name: 'Allow once', kind: 'allow_once' as const }
+  const forTurn = { ...allow, id: 'allow_permissions_turn', name: 'Allow for this turn' }
+  const forSession = {
+    id: 'allow_permissions_session',
+    name: 'Allow for this session',
+    kind: 'allow_always' as const,
+  }
+  const words: ToolContent = { type: 'markdown', markdown: '- Network access' }
+  const list: ToolContent = { ...words, permissionLines: [{ key: 'codex.approval.network' }] }
+  const asked = (option: PermissionOption, content?: ToolContent[]) =>
+    askedAccessOf({ permission: { options: [option] }, content })
+
+  it('is what its lists say, and null when it asks for none', () => {
+    expect(asked(allow, [words, list])).toEqual([list])
+    expect(asked(forTurn, [list])).toEqual([list])
+    expect(asked(allow, [words])).toBeNull()
+    expect(asked(allow, [])).toBeNull()
+    expect(asked(allow)).toBeNull()
+  })
+
+  it('is not null when a host sent no list of it', () => {
+    for (const option of [forTurn, forSession]) {
+      expect(asked(option, [])).toEqual([])
+      expect(asked(option)).toEqual([])
+    }
+    const blank: ToolContent = { type: 'markdown', markdown: ' ', permissionLines: [] }
+    expect(asked(allow, [blank])).toEqual([])
+    expect(asked(forTurn, [blank])).toEqual([])
+  })
+
+  it('is the plain text a host before 0.2.6 sends with a request for access alone', () => {
+    expect(asked(forTurn, [words])).toEqual([words])
+    expect(asked(forTurn, [{ type: 'diff', path: 'a', oldText: null, newText: '' }])).toEqual([])
   })
 })
 

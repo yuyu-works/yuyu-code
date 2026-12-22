@@ -319,9 +319,9 @@ export function entryToInboxItem(
       }
     }
     const risk = permissionRiskOf(entry.toolKind, permission)
-    // A row has no room for the access a request lists, so only its card allows it.
-    const listed = askedAccessOf(entry.content).length > 0
-    const batchOptions = batchOptionsOf(entry.toolKind, permission, !listed)
+    // A row has no room for the access a request asks for, so only its card allows it.
+    const plain = askedAccessOf(entry) === null
+    const batchOptions = batchOptionsOf(entry.toolKind, permission, plain)
     const display = toolDisplayTitle(entry, summary.projectPath)
     return {
       source: 'entry',
@@ -425,9 +425,9 @@ export function entryToInboxItem(
       }
     }
     const risk = permissionRiskOf(entry.toolKind, permission)
-    // A row has no room for the access a request lists, so only its card allows it.
-    const listed = askedAccessOf(entry.content).length > 0
-    const batchOptions = batchOptionsOf(entry.toolKind, permission, !listed)
+    // A row has no room for the access a request asks for, so only its card allows it.
+    const plain = askedAccessOf(entry) === null
+    const batchOptions = batchOptionsOf(entry.toolKind, permission, plain)
     const display = toolDisplayTitle(
       {
         toolKind: entry.toolKind,

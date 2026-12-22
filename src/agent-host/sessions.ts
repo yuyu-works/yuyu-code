@@ -44092,7 +44092,7 @@ export class SessionManager {
     const decision =
       live.permissions.get(requestId)?.workDecision ??
       this.classifyBotWorkPermission(live, tool, permission)
-    const access = askedAccessOf(tool?.content)
+    const access = askedAccessOf({ permission, content: tool?.content })
     return {
       workSessionId: live.id,
       botId: bot.botId,
@@ -44108,7 +44108,7 @@ export class SessionManager {
       projectPath: live.record.projectPath,
       locations: tool?.locations ?? [],
       ...(tool?.rawInput !== undefined ? { rawInput: tool.rawInput } : {}),
-      ...(access.length > 0 ? { content: access } : {}),
+      ...(access?.length ? { content: access } : {}),
       permission,
       ...decision,
       ...(mcpTool ? { mcpTool } : {}),

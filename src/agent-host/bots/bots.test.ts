@@ -11806,6 +11806,20 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
     expect(h.settle.mock.calls).toEqual([[h.mainId, h.cardId(), result]])
   })
 
+  it('passes on the plain text a computer before 0.2.6 lists access in', async () => {
+    const h = await remoteApproval()
+    const content = [{ type: 'markdown', markdown: '- Network access' }]
+    const options = [
+      { id: 'allow_permissions_turn', name: 'Allow for this turn', kind: 'allow_once' },
+      { id: 'reject_permissions', name: 'Deny, and keep going', kind: 'reject_once' },
+    ]
+    const permission = { ...h.entry.permission, options }
+    const asked = { ...h.entry, title: 'More permissions', toolKind: 'other', content, permission }
+    h.read.mockResolvedValue({ ok: true, data: [asked] })
+    await h.poll()
+    expect(h.post).toHaveBeenCalledWith(h.mainId, expect.objectContaining({ content }))
+  })
+
   it.each([
     ['allow-once', 'allow_once'],
     ['reject-once', 'reject_once'],

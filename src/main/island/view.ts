@@ -347,10 +347,10 @@ function buildRequest(
         })
         return make('question', islandT('request.question'), [clip(first.question)], false, options)
       }
-      // A plan's answers that go with a note are written in the window, and a request that lists
-      // the access it asks for is answered there.
-      const listed = askedAccessOf(tool.content).length > 0
-      const choices = listed
+      // A plan's answers that go with a note are written in the window, and a request for access,
+      // which the island does not list, is answered there.
+      const forAccess = askedAccessOf({ permission, content: tool.content }) !== null
+      const choices = forAccess
         ? []
         : permission.plan
           ? permission.options.filter((o) => !o.note)
@@ -376,7 +376,7 @@ function buildRequest(
           .filter(Boolean)
         return make('plan', islandT('request.plan'), lines, false, options)
       }
-      const kind = listed ? 'kettu' : 'permission'
+      const kind = forAccess ? 'kettu' : 'permission'
       options.sort((a, b) => CARD_ORDER[a.style] - CARD_ORDER[b.style])
       const mcp = mcpName(tool.title)
       if (mcp) {

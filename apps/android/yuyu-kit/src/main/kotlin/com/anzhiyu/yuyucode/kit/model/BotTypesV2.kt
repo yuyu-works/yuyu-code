@@ -1994,6 +1994,8 @@ data class BotWorkRequestEntry(
     val toolKind: ToolEntry.Kind = ToolEntry.Kind.OTHER,
     val locations: List<ToolEntry.Location> = emptyList(),
     val rawInput: String? = null,
+    /** The lists of the access it asks for; empty where it asks for none or its computer sent no list. */
+    val content: List<ToolContent> = emptyList(),
     val permission: PendingPermission? = null,
     val permissionResult: PermissionResult? = null,
     val reason: String? = null,
