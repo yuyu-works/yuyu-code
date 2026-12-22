@@ -237,6 +237,8 @@ export class SettingsStore {
     const read = await readJsonFile(path)
     if (read.kind === 'missing') {
       const { settings } = parseSettingsFile({ version: SETTINGS_VERSION })
+      // A lost file belongs to someone who may have had this off.
+      if (await isAwaited(userDataPath, 'settings.json')) settings.usage.fromComputer = false
       return new SettingsStore(
         path,
         settings,
@@ -274,19 +276,16 @@ export class SettingsStore {
       }
       loaded.settings.remoteDirectVersion = 1
     }
-    // Usage on this computer now comes on by default, so agents run outside Kettu are counted
-    // too. Off was the old default, so a file from before turns it on once; the owner may turn it
-    // off again in Settings > Usage.
+    // Usage on this computer comes on for a new install only. Off was the old default, so with a
+    // file from before it is on only where the owner turned it on.
     const needsUsageLogs = !(
       read.kind === 'ok' &&
       isRecord(read.value) &&
       read.value.usageLogsVersion === 1
     )
     if (needsUsageLogs) {
-      if (!loaded.settings.usage.fromComputer) {
-        loaded.settings.usage.fromComputer = true
-        log.info('Turned Usage on this computer on, which is now the default')
-      }
+      const usage = read.kind === 'ok' && isRecord(read.value) ? read.value.usage : undefined
+      loaded.settings.usage.fromComputer = isRecord(usage) && usage.fromComputer === true
       loaded.settings.usageLogsVersion = 1
     }
     // A file that turns direct connections on by hand gets its port as a change would.
@@ -359,12 +358,8 @@ export class SettingsStore {
     const clearedRetiredDefault =
       settings.general.defaultAgent !== null && isRetiredHarness(settings.general.defaultAgent)
     if (clearedRetiredDefault) settings.general.defaultAgent = null
-<<<<<<< HEAD
     const raw = read.kind === 'ok' && isRecord(read.value) ? read.value : {}
     const unset = unsetIn(raw, settings, loaded.problems.length > 0)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    const store = new SettingsStore(settings, writer(), userDataPath)
-=======
     // Persist legacy named/offset text and code sizes after migration to numeric pixel values.
     const rawAppearance =
       read.kind === 'ok' && isRecord(read.value) && isRecord(read.value.appearance)
@@ -376,8 +371,6 @@ export class SettingsStore {
         rawAppearance.textSize !== settings.appearance.textSize) ||
         (rawAppearance.codeSize !== undefined &&
           rawAppearance.codeSize !== settings.appearance.codeSize))
-    const store = new SettingsStore(settings, writer(), userDataPath)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     if (loaded.problems.length > 0) {
       log.warn(`settings.json is invalid: ${loaded.problems.join('; ')}`)
       await noteSetAside(userDataPath, 'settings.json')

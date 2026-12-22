@@ -28,13 +28,9 @@ import {
   INBOX_MIN_FREE_BYTES_MAX,
   resolveEffectiveAgentProxy,
   stepZoom,
-<<<<<<< HEAD
   PET_CHOICES,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
   TERMINAL_FONT_SIZE_PRESETS,
   TEXT_SIZE_PRESETS,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   TOKEN_UNITS,
 } from '@shared/settings'
 import { asksAlways, CATALOG, coerce, lockedNow, mergePatches } from '@shared/settings-catalog'
@@ -6046,7 +6042,7 @@ describe('notifications.botWork setting (#5503)', () => {
     }
   })
 
-  it('turns Usage on this computer on once for a file from before it defaulted to on', async () => {
+  it('leaves Usage on this computer as a file from before it defaulted to on has it', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kettu-settings-usage-logs-'))
     const file = join(dir, 'settings.json')
     const base = {
@@ -6057,25 +6053,28 @@ describe('notifications.botWork setting (#5503)', () => {
       initialSetup: { done: true },
       onboarding: { done: true, step: 'welcome' },
     }
-    try {
-      await writeFile(file, JSON.stringify({ ...base, usage: { fromComputer: false } }), 'utf8')
-      const migrated = await SettingsStore.load(dir)
-      expect(migrated.get().usage.fromComputer).toBe(true)
-      expect(migrated.get().usageLogsVersion).toBe(1)
-      await migrated.flush()
+    const loaded = async (saved: object): Promise<boolean> => {
+      await writeFile(file, JSON.stringify({ ...base, ...saved }), 'utf8')
+      const store = await SettingsStore.load(dir)
+      await store.flush()
       expect(JSON.parse(await readFile(file, 'utf8')).usageLogsVersion).toBe(1)
+      const { fromComputer } = store.get().usage
+      expect((await SettingsStore.load(dir)).get().usage.fromComputer).toBe(fromComputer)
+      return fromComputer
+    }
+    try {
+      expect((await SettingsStore.load(dir)).get().usage.fromComputer).toBe(true)
+      expect(await loaded({ usage: { fromComputer: false } })).toBe(false)
+      expect(await loaded({ usage: { fromComputer: true } })).toBe(true)
+      expect(await loaded({ usage: { fromComputer: 'yes' } })).toBe(false)
+      expect(await loaded({})).toBe(false)
+      expect(await loaded({ usageLogsVersion: 1, usage: { fromComputer: false } })).toBe(false)
 
-      // Once marked, an owner's own choice to turn it off again stays.
-      await writeFile(
-        file,
-        JSON.stringify({ ...base, usageLogsVersion: 1, usage: { fromComputer: false } }),
-        'utf8',
-      )
+      await rm(file)
       expect((await SettingsStore.load(dir)).get().usage.fromComputer).toBe(false)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
-    expect(DEFAULT_SETTINGS.usage.fromComputer).toBe(true)
   })
 
   it('loads persisted settings referencing retired harn without quarantine, clears defaultAgent, and skips it on first start (#7461)', async () => {

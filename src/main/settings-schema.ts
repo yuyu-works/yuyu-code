@@ -74,16 +74,12 @@ import {
   normalizeTextSize,
   normalizeTrayIconColor,
   normalizeTrayIconStyle,
-<<<<<<< HEAD
   PET_CHOICES,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
   normalizeZoom,
   TERMINAL_FONT_SIZE_MAX,
   TERMINAL_FONT_SIZE_MIN,
   TEXT_SIZE_MAX,
   TEXT_SIZE_MIN,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
   TRAY_ICON_STYLES,
   isFontFamilyName,
   isLinkSite,
