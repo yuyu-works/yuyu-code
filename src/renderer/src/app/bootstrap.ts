@@ -392,6 +392,14 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'bot.removed':
       useBotsStore.getState().receiveRemoved(event.botId, hostId)
       return
+    case 'bot.personalChanged':
+      useBotsStore
+        .getState()
+        .receivePersonalChanged(
+          { personalBotId: event.personalBotId, routingMode: event.routingMode },
+          hostId,
+        )
+      return
     case 'bot.request':
       useBotsStore.getState().receiveRequest(event.request, hostId)
       return

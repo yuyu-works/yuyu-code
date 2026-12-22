@@ -4,17 +4,34 @@
 import { memo } from 'react'
 import { Task01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { useIsPersonalBot } from '@renderer/features/bots/personal-agent'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import type { EntryProps } from './basic'
 import { JobRow } from './bot-job'
+import { PersonalWorkTicket } from './personal-routing-ticket'
 
 export const BotReceiptEntry = memo(function BotReceiptEntry({ sessionId, entryId }: EntryProps) {
   const { t } = useTranslation('bots')
   const entry = useEntry(sessionId, entryId, 'bot_receipt')
   const animation = useEntryAnimation(sessionId, entryId)
+  const isPersonal = useIsPersonalBot(entry?.botId)
   if (!entry || entry.jobs.length === 0) return null
+  if (isPersonal) {
+    return (
+      <div data-entry-id={entry.id} className={cn('flex flex-col gap-2', animation)}>
+        {entry.jobs.map((job) => (
+          <PersonalWorkTicket
+            key={job.requestId}
+            botId={entry.botId}
+            sessionId={sessionId}
+            job={job}
+          />
+        ))}
+      </div>
+    )
+  }
   return (
     <div data-entry-id={entry.id} className={cn('ks-botcard', animation)}>
       <div className="ks-botcard__head">
