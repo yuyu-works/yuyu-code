@@ -382,7 +382,9 @@
     "scriptsOff": "你的 {{tool}} 设置了不运行安装脚本（ignore-scripts），而 {{agent}} 需要运行自己的安装脚本，所以这次什么都没动。想只放开这一次，在终端运行：{{command}}",
     "putBack": "更新后程序无法运行，已换回原来的 {{version}}。原因：{{reason}}",
     "notPutBack": "更新后程序无法运行，也没能换回原来的 {{version}}。原因：{{reason}} 可以在终端运行这条命令换回：{{command}}",
-    "notAProgram": "{{name}} 不是这台电脑能运行的程序，可能没有装完整。"
+    "notAProgram": "{{name}} 不是这台电脑能运行的程序，可能没有装完整。",
+    "heldBack": "现在的版本是 {{version}}，不是 {{next}}：pnpm 要等新版本发布满 {{hours}} 小时才安装。到时会再提示更新。",
+    "unchanged": "更新命令没有报错，但现在的版本是 {{version}}，不是 {{next}}。"
   },
   "detect": {
     "failed": "没能在这台电脑上查找 {{agent}}：{{reason}}",

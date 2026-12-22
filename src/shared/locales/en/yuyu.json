@@ -385,7 +385,9 @@
     "scriptsOff": "{{tool}} is set to skip install scripts (ignore-scripts), and {{agent}} needs its own, so nothing was changed. To let them run this once, run this in a terminal: {{command}}",
     "putBack": "The program did not run after the update, so {{version}} was put back. Reason: {{reason}}",
     "notPutBack": "The program did not run after the update, and {{version}} could not be put back. Reason: {{reason}} To put it back yourself, run this in a terminal: {{command}}",
-    "notAProgram": "{{name}} is not a program this computer can run, so its install may be incomplete."
+    "notAProgram": "{{name}} is not a program this computer can run, so its install may be incomplete.",
+    "heldBack": "The version is {{version}}, not {{next}}: pnpm installs a version only once it has been out for {{hours}} hours. The update will be offered again then.",
+    "unchanged": "The update command reported no error, but the version is {{version}}, not {{next}}."
   },
   "detect": {
     "failed": "Could not look for {{agent}} on this computer: {{reason}}",
