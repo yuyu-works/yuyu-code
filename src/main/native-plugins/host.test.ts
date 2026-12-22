@@ -1861,7 +1861,9 @@ describe('localized IPC, host lifecycle, and cached error state', () => {
       },
       log: {
         info: () => {},
-        warn: (msg) => warnings.push(msg),
+        warn: (msg: string) => {
+          warnings.push(msg)
+        },
         error: () => {},
       },
       now: () => Date.now(),
