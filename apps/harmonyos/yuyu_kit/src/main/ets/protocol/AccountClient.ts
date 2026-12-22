@@ -820,6 +820,11 @@ interface PendingSignIn {
   origin?: string;
 }
 
+/** One browser sign-in on its way. Switching servers leaves it running; cancelling it does not. */
+interface SignInAttempt {
+  cancelled: boolean;
+}
+
 interface SavedAccount {
   refreshToken: string;
   reading: AccountReading | null;
@@ -852,6 +857,33 @@ export function initialAccountState(): AccountViewState {
 
 function emptyAccount(): SavedAccount {
   return { refreshToken: '', reading: null, pending: null };
+}
+
+function sameServer(a: AccountInstanceConfig, b: AccountInstanceConfig): boolean {
+  return a.mode === b.mode && a.instanceId === b.instanceId && a.origin === b.origin;
+}
+
+/** Whether nothing was saved since a sign-in cleared this vault to finish. */
+function isVacant(vault: AccountVault): boolean {
+  const raw = vault.read();
+  const saved = raw === null ? emptyAccount() : JSON.parse(raw) as SavedAccount;
+  return saved !== null && saved.refreshToken === '' && saved.reading === null && saved.pending === null;
+}
+
+/** Puts a rotated token in place of the one it replaces, if that vault still holds it. */
+function replaceRefreshToken(vault: AccountVault, spent: string, rotated: string): boolean {
+  try {
+    const raw = vault.read();
+    const saved = raw === null ? null : JSON.parse(raw) as SavedAccount;
+    if (saved === null || saved.refreshToken !== spent) {
+      return false;
+    }
+    saved.refreshToken = rotated;
+    vault.write(JSON.stringify(saved));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function accountCallback(uri: string): Record<string, string> | null {
@@ -896,6 +928,9 @@ export class AccountSession {
   private dirty: boolean = false;
   private generation: number = 0;
   private refreshing: Promise<string> | null = null;
+  // By the refresh token each one spends.
+  private rotations: Map<string, Promise<AccountTokens>> = new Map();
+  private signInAttempt: SignInAttempt | null = null;
   private exchanging: Promise<AccountRelayToken | null> | null = null;
   private checking: Promise<void> | null = null;
   private language: string = 'en';
@@ -910,8 +945,18 @@ export class AccountSession {
     this.now = now;
   }
 
-  /** Switches this session cleanly to a different instance's service and isolated vault. */
+  /**
+   * Switches this session cleanly to a different instance's service and isolated vault. Requests already out finish
+   * with the service and the vault they started with.
+   */
   reconfigure(service: AccountService, vault: AccountVault): boolean {
+    if (!sameServer(this.service.instanceConfig(), service.instanceConfig())) {
+      // Leaving a company server signs out there. An official sign-in finishes on its own.
+      if (this.isSelfHosted()) {
+        this.dropSignIn();
+      }
+      this.signInAttempt = null;
+    }
     this.advanceGeneration();
     this.service = service;
     this.vault = vault;
@@ -1057,6 +1102,7 @@ export class AccountSession {
       this.publish('storage', this.state.busy, true);
       return false;
     }
+    this.dropSignIn();
     this.advanceGeneration();
     this.saved = emptyAccount();
     this.access = null;
@@ -1097,6 +1143,10 @@ export class AccountSession {
     this.saved.pending = null;
     // The callback owns completion now, including a late failure to open the browser.
     const generation = this.advanceGeneration();
+    const service = this.service;
+    const vault = this.vault;
+    const attempt: SignInAttempt = { cancelled: false };
+    this.signInAttempt = attempt;
     let tokens: AccountTokens | null = null;
     try {
       this.publish('', true, true);
@@ -1111,12 +1161,12 @@ export class AccountSession {
       if (!callback['code']) {
         throw new AccountError('service');
       }
-      tokens = await this.service.exchange(callback['code'], pending.verifier);
-      if (generation !== this.generation) {
+      tokens = await service.exchange(callback['code'], pending.verifier);
+      if (attempt.cancelled) {
         throw new AccountError('cancelled');
       }
-      const reading = await this.service.me(tokens.accessToken, this.language);
-      if (generation !== this.generation) {
+      const reading = await service.me(tokens.accessToken, this.language);
+      if (attempt.cancelled || (generation !== this.generation && !isVacant(vault))) {
         throw new AccountError('cancelled');
       }
       const saved: SavedAccount = cfg.mode === 'self-hosted'
@@ -1131,14 +1181,17 @@ export class AccountSession {
           }
         : { refreshToken: tokens.refreshToken, reading: reading, pending: null };
       try {
-        this.vault.write(JSON.stringify(saved));
+        vault.write(JSON.stringify(saved));
       } catch {
         throw new AccountError('storage');
       }
-      this.saved = saved;
-      this.access = tokens;
-      this.advanceGeneration();
-      this.publish();
+      // Another server may be active by now. Its session stays as it is, and this sign-in is read on the way back.
+      if (sameServer(this.service.instanceConfig(), cfg)) {
+        this.saved = saved;
+        this.access = tokens;
+        this.advanceGeneration();
+        this.publish();
+      }
     } catch (error) {
       if (generation === this.generation) {
         this.publish(this.errorCode(error as Error, true));
@@ -1146,8 +1199,12 @@ export class AccountSession {
       if (tokens !== null) {
         const revokeToken = cfg.mode === 'self-hosted' ? tokens.accessToken : tokens.refreshToken;
         if (revokeToken.length > 0) {
-          await this.revokeUnused(revokeToken);
+          await this.revokeUnused(service, revokeToken);
         }
+      }
+    } finally {
+      if (this.signInAttempt === attempt) {
+        this.signInAttempt = null;
       }
     }
     return true;
@@ -1166,6 +1223,7 @@ export class AccountSession {
     const token = this.access?.accessToken ?? this.saved.accessToken ?? '';
     const hadSession = this.saved.reading !== null || this.saved.pending !== null || token.length > 0;
     const leavingService = this.service;
+    this.dropSignIn();
     this.advanceGeneration();
     this.saved = emptyAccount();
     this.access = null;
@@ -1198,6 +1256,7 @@ export class AccountSession {
     if (this.state.status === 'signingIn') {
       return this.cancel();
     }
+    const service = this.service;
     const token = this.isSelfHosted()
       ? (this.access?.accessToken ?? this.saved.accessToken ?? '')
       : this.saved.refreshToken;
@@ -1216,7 +1275,7 @@ export class AccountSession {
     this.publish();
     if (token.length > 0) {
       try {
-        await this.service.revoke(token);
+        await service.revoke(token);
       } catch {
         if (generation === this.generation) {
           this.publish('revocation');
@@ -1554,16 +1613,36 @@ export class AccountSession {
 
   private async refreshAccess(): Promise<string> {
     const generation = this.generation;
-    const tokens = await this.service.refresh(this.saved.refreshToken);
+    const spent = this.saved.refreshToken;
+    // Switching away and back joins the request already out, since the service refuses a token spent twice.
+    let rotation = this.rotations.get(spent);
+    if (rotation === undefined) {
+      rotation = this.rotate(this.service, this.vault, spent);
+      this.rotations.set(spent, rotation);
+    }
+    const tokens = await rotation;
     if (generation !== this.generation) {
-      await this.revokeUnused(tokens.refreshToken);
       throw new AccountError('cancelled');
     }
-    // Keep rotated credentials in memory even when persistence fails, never reuse the old refresh token.
-    this.saved.refreshToken = tokens.refreshToken;
-    this.access = tokens;
-    this.persist();
     return tokens.accessToken;
+  }
+
+  /** The new token goes to the session or the vault that held the spent one, or back to the server that issued it. */
+  private async rotate(service: AccountService, vault: AccountVault, spent: string): Promise<AccountTokens> {
+    try {
+      const tokens = await service.refresh(spent);
+      if (this.saved.refreshToken === spent) {
+        // Keep rotated credentials in memory even when persistence fails, never reuse the old refresh token.
+        this.saved.refreshToken = tokens.refreshToken;
+        this.access = tokens;
+        this.persist();
+      } else if (!replaceRefreshToken(vault, spent, tokens.refreshToken)) {
+        await this.revokeUnused(service, tokens.refreshToken);
+      }
+      return tokens;
+    } finally {
+      this.rotations.delete(spent);
+    }
   }
 
   private persist(): void {
@@ -1613,11 +1692,19 @@ export class AccountSession {
     return 'service';
   }
 
-  private async revokeUnused(token: string): Promise<void> {
+  /** `service` is the one that issued the token, never the active one: that may be another server by now. */
+  private async revokeUnused(service: AccountService, token: string): Promise<void> {
     try {
-      await this.service.revoke(token);
+      await service.revoke(token);
     } catch {
       // No local credential remains. Revocation can still be done from the account's devices page.
+    }
+  }
+
+  private dropSignIn(): void {
+    if (this.signInAttempt !== null) {
+      this.signInAttempt.cancelled = true;
+      this.signInAttempt = null;
     }
   }
 

@@ -48,9 +48,11 @@ class HarmonyAccountTransport implements AccountTransport {
   }
 
   async request(path: string, method: string, headers: Record<string, string>, body: string): Promise<AccountResponse> {
-    const binding = this.boundBinding !== null ? this.boundBinding : activeAccountBinding;
+    // Without a server of its own, a transport speaks to the official service only, if the active server lets it.
+    const binding = this.boundBinding;
+    const gate = binding !== null ? binding : activeAccountBinding;
     const origin = binding !== null ? binding.config.origin : ACCOUNT_ORIGIN;
-    if (binding !== null && !binding.isOutboundAllowed(origin + path, 'account_api')) {
+    if (gate !== null && !gate.isOutboundAllowed(origin + path, 'account_api')) {
       throw new AccountError('policy_blocked');
     }
     if (binding !== null && binding.config.mode === 'self-hosted') {

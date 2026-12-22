@@ -534,9 +534,13 @@ test('AppUpdateStore, SiteIconStore, RelayRegionStore, and AccountState emit ZER
     },
   });
 
-  await acctMod.accountTransport.request('/api/v1/me', 'GET', {}, '');
-  assert.equal(officialHttpCalls.length, 0);
-  assert.deepEqual(pinnedCalls, [{ path: '/api/v1/me', method: 'GET' }]);
+  // The official service's own requests, such as redeeming a pairing code, go nowhere from a company server.
+  await assert.rejects(
+    acctMod.accountTransport.request('/api/v1/pairing-codes/redeem', 'POST', {}, '{}'),
+    (e) => e.code === 'policy_blocked',
+  );
+  assert.deepEqual(officialHttpCalls, []);
+  assert.deepEqual(pinnedCalls, []);
   await assert.rejects(acctMod.openAccountDevices({ openLink: async () => {} }, true), (e) => e.code === 'policy_blocked');
   await assert.rejects(acctMod.openAccountManage({ openLink: async () => {} }, true), (e) => e.code === 'policy_blocked');
   assert.equal(acctMod.accountMessage({ status: 'signedOut', busy: false, reading: null, error: 'account_disabled', reason: '', mode: 'self-hosted' }, true).includes('anzhiyu.com'), false);
@@ -872,14 +876,33 @@ test('End-to-end in-memory fake company server: real X.509 TLS verify, OIDC PKCE
   assert.equal(reopened.state.error, 'expired');
 });
 
-test('InstanceStore + AccountState actually send POST /api/oauth/revoke on switchInstance and removeCompanyServer', async (t) => {
-  const dir = fs.mkdtempSync(join(tmpdir(), 'yuyu-revoke-e2e-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-
+/**
+ * The app's own InstanceStore and AccountState wired together over fake system interfaces, recording what each
+ * server receives. `official` and `company` answer requests and may be replaced per test.
+ */
+function createWiredInstances() {
   const { VaultClass } = createSecureVaultClass();
-  const pinnedRequests = [];
-  const probeQueue = [];
-  let prefsMap = new Map();
+  const wired = {
+    prefs: new Map(),
+    pinnedRequests: [],
+    hostedRequests: [],
+    probeQueue: [],
+    openedLinks: [],
+    gates: { ownRelay: () => true, officialRelay: () => true, updateCheck: () => true },
+    official: async () => ({ status: 200, body: '{}' }),
+    company: async (request) => {
+      if (request.path === '/api/oauth/token') {
+        return { status: 200, body: JSON.stringify({ access_token: `tok-${wired.pinnedRequests.length}`, expires_in: 900 }) };
+      }
+      if (request.path === '/api/v1/me') {
+        return {
+          status: 200,
+          body: JSON.stringify({ instanceId: COMPANY_A_ID, account: { id: 'emp-1', instanceAdmin: false, name: 'Lin' } }),
+        };
+      }
+      return request.path === '/api/oauth/revoke' ? { status: 204, body: '' } : { status: 404, body: '{}' };
+    },
+  };
 
   const acctSrc = readFileSync(new URL('../main/ets/state/AccountState.ets', import.meta.url), 'utf8')
     .replace(/^import[\s\S]*?from '[^']+';\r?\n/gm, '')
@@ -909,61 +932,57 @@ test('InstanceStore + AccountState actually send POST /api/oauth/revoke on switc
       RequestMethod: { GET: 'GET', POST: 'POST', DELETE: 'DELETE' },
       HttpDataType: { STRING: 'STRING' },
       createHttp: () => ({
-        request: async () => ({ responseCode: 200, result: '{}' }),
+        request: async (url, options) => {
+          const request = {
+            origin: new URL(url).origin, path: new URL(url).pathname, method: options.method, body: options.extraData ?? '',
+          };
+          wired.hostedRequests.push(request);
+          const reply = await wired.official(request);
+          return { responseCode: reply.status, result: reply.body };
+        },
         destroy() {},
       }),
     },
   };
-  const acctMod = new Function(
+  wired.account = new Function(
     ...Object.keys(acctBindings),
     stripTypeScriptTypes(acctSrc) +
-      '\nreturn { accountSession, initializeAccount, applyAccountInstanceBinding, leaveActiveSelfHostedAccount, isActiveAccountSelfHosted };',
+      '\nreturn { accountSession, initializeAccount, applyAccountInstanceBinding, leaveActiveSelfHostedAccount, ' +
+      'isActiveAccountSelfHosted, refreshAccount, signInAccount, openAccountDevices, openAccountManage };',
   )(...Object.values(acctBindings));
 
   const instSrc = readFileSync(new URL('../main/ets/state/InstanceStore.ets', import.meta.url), 'utf8')
     .replace(/^import[\s\S]*?from '[^']+';\r?\n/gm, '')
     .replace(/^export /gm, '');
-  let ownRelayGate = () => true;
   const instBindings = {
     ...kit,
     TEAM_INSTANCES: true,
     preferences: {
       getPreferencesSync: () => ({
-        getSync: (k, def) => (prefsMap.has(k) ? prefsMap.get(k) : def),
-        putSync: (k, v) => { prefsMap.set(k, v); },
+        getSync: (k, def) => (wired.prefs.has(k) ? wired.prefs.get(k) : def),
+        putSync: (k, v) => { wired.prefs.set(k, v); },
         flush: async () => {},
       }),
     },
     fileIo: { accessSync: fs.existsSync },
     pinnedInstanceHttpRequest: async (origin, cert, method, path, headers, body) => {
-      pinnedRequests.push({ origin, fp: cert.fingerprintSha256, method, path, body });
-      if (path === '/api/oauth/token') {
-        return { status: 200, body: JSON.stringify({ access_token: `tok-${pinnedRequests.length}`, expires_in: 900 }), headers: {} };
-      }
-      if (path === '/api/v1/me') {
-        return {
-          status: 200,
-          body: JSON.stringify({ instanceId: COMPANY_A_ID, account: { id: 'emp-1', instanceAdmin: false, name: 'Lin' } }),
-          headers: {},
-        };
-      }
-      if (path === '/api/oauth/revoke') {
-        return { status: 204, body: '', headers: {} };
-      }
-      return { status: 404, body: '{}', headers: {} };
+      const request = { origin, fp: cert.fingerprintSha256, method, path, body };
+      wired.pinnedRequests.push(request);
+      const reply = await wired.company(request);
+      return { status: reply.status, body: reply.body, headers: {} };
     },
     probeInstanceServer: async (origin) => {
-      if (probeQueue.length > 0) return probeQueue.shift()(origin);
+      if (wired.probeQueue.length > 0) return wired.probeQueue.shift()(origin);
       return { ok: false, error: 'network', httpStatus: 0, certificate: null, trustedBySystem: false, discovery: null };
     },
     accountAvatarStore: { setUrlAllowed() {}, onInstanceSwitched() {} },
     resetAccountComputersForInstanceSwitch: () => {},
     setOfficialDiscoveryAllowed: () => {},
-    setOwnRelayAllowed: (fn) => { ownRelayGate = fn; },
-    applyAccountInstanceBinding: acctMod.applyAccountInstanceBinding,
-    leaveActiveSelfHostedAccount: acctMod.leaveActiveSelfHostedAccount,
+    setOwnRelayAllowed: (fn) => { wired.gates.ownRelay = fn; },
+    applyAccountInstanceBinding: wired.account.applyAccountInstanceBinding,
+    leaveActiveSelfHostedAccount: wired.account.leaveActiveSelfHostedAccount,
     SecureAccountVault: VaultClass,
-    appUpdateStore: { setUpdateCheckAllowed() {}, resetForInstanceSwitch() {} },
+    appUpdateStore: { setUpdateCheckAllowed(fn) { wired.gates.updateCheck = fn; }, resetForInstanceSwitch() {} },
     getAppVersionName: () => '0.1.21',
     botAvatarImageStore: { clearMemory() {} },
     purgeInstanceCache: () => {},
@@ -973,14 +992,226 @@ test('InstanceStore + AccountState actually send POST /api/oauth/revoke on switc
     unmanagedPolicyResult: () => ({ kind: 'unmanaged', policy: null, reason: '' }),
     validManagedPolicyResult: (policy) => ({ kind: 'valid', policy, reason: '' }),
     ownRelayDiscoveryStore: { switchScope() {}, purgeScope: async () => {} },
-    relayRegions: { setOfficialRelayAllowed() {}, setOwnRelayAllowed() {}, accountChanged() {}, onInstanceSwitched() {} },
+    relayRegions: {
+      setOfficialRelayAllowed(fn) { wired.gates.officialRelay = fn; },
+      setOwnRelayAllowed() {}, accountChanged() {}, onInstanceSwitched() {},
+    },
     siteIcons: { setExternalFetchAllowed() {}, clear() {} },
     AppStorage: { setOrCreate() {} },
   };
-  const { InstanceStore } = new Function(
+  wired.InstanceStore = new Function(
     ...Object.keys(instBindings),
     stripTypeScriptTypes(instSrc) + '\nreturn { InstanceStore };',
-  )(...Object.values(instBindings));
+  )(...Object.values(instBindings)).InstanceStore;
+  return wired;
+}
+
+async function companyProbe(dir, name, origin, instanceId, overrides = {}) {
+  const certificate = await kit.inspectCertificateDer(generateSelfSignedDer(dir, name, new URL(origin).hostname));
+  const parsed = kit.parseInstanceDiscovery(JSON.stringify({
+    schemaVersion: 1,
+    instanceId,
+    mode: 'self-hosted',
+    name: 'Shanque Corp',
+    identityProviders: [{ type: 'oidc', issuer: 'https://sso.shanque.example', start: '/api/auth/oidc/start' }],
+    endpoints: { account: origin, token: '/api/oauth/token', revoke: '/api/oauth/revoke', me: '/api/v1/me' },
+    minimumClientVersion: '0.1.20',
+    modules: ['account'],
+    egress: 'internal',
+    recovery: 'company-optional',
+    ...overrides,
+  }), origin);
+  assert.equal(parsed.ok, true);
+  return { ok: true, error: '', httpStatus: 200, certificate, trustedBySystem: false, discovery: parsed.document };
+}
+
+async function addCompany(wired, store, probe, origin) {
+  wired.probeQueue.push(() => probe);
+  const outcome = await store.probeCompanyServer(origin);
+  assert.equal(outcome.ok, true);
+  const confirmed = store.confirmAndSelectCompanyServer(outcome, probe.certificate.fingerprintSha256);
+  assert.equal(confirmed.ok, true);
+  return confirmed.record;
+}
+
+const settle = async () => {
+  for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
+};
+
+/** A reply the test sends when it is ready, so that it can act while the request is still out. */
+function heldReply() {
+  let send = () => {};
+  const reply = new Promise((resolve) => { send = resolve; });
+  return { reply, send };
+}
+
+const officialMe = {
+  status: 200,
+  body: JSON.stringify({ account: { id: 'user-1', email: 'lin@mail.example', name: 'Lin' }, subscription: { status: 'active' } }),
+};
+
+function officialTokens(serial, expiresIn = 3600) {
+  return {
+    status: 200,
+    body: JSON.stringify({ access_token: `access-${serial}`, refresh_token: `refresh-${serial}`, expires_in: expiresIn }),
+  };
+}
+
+const formField = (request, name) => new URLSearchParams(request.body).get(name);
+
+async function wiredWithCompany(t, prefix) {
+  const dir = fs.mkdtempSync(join(tmpdir(), prefix));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const wired = createWiredInstances();
+  const store = new wired.InstanceStore();
+  store.initialize({}, dir, null);
+  wired.account.initializeAccount(dir);
+  const company = await addCompany(wired, store, await companyProbe(dir, prefix, COMPANY_A_ORIGIN, COMPANY_A_ID), COMPANY_A_ORIGIN);
+  assert.equal(store.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, true);
+  await settle();
+  wired.pinnedRequests.length = 0;
+  wired.hostedRequests.length = 0;
+  return { dir, wired, store, company, session: wired.account.accountSession };
+}
+
+/** Opens the sign-in page and hands back the callback the browser would return with. */
+async function openSignIn(session) {
+  let opened = '';
+  await session.signIn(clientInfo, async (url) => { opened = url; });
+  assert.equal(session.state.status, 'signingIn');
+  return `${kit.ACCOUNT_REDIRECT_URI}?state=${new URL(opened).searchParams.get('state')}&code=ok-code`;
+}
+
+test('a token refresh that returns after a server switch stays with the official service', async (t) => {
+  const { wired, store, company, session } = await wiredWithCompany(t, 'yuyu-late-refresh-');
+  wired.official = async (request) => (request.path === '/api/v1/me' ? officialMe : officialTokens(1, 0));
+  assert.equal(await session.completeSignIn(await openSignIn(session)), true);
+  assert.equal(session.state.status, 'signedIn');
+
+  const spent = [];
+  const revoked = [];
+  let nextToken = async () => officialTokens(9);
+  wired.official = async (request) => {
+    if (request.path === '/api/oauth/token') {
+      spent.push(formField(request, 'refresh_token'));
+      return nextToken();
+    }
+    if (request.path === '/api/oauth/revoke') {
+      revoked.push(formField(request, 'token'));
+      return { status: 204, body: '' };
+    }
+    return officialMe;
+  };
+
+  // The reply arrives while the company server is active.
+  const away = heldReply();
+  nextToken = () => away.reply;
+  const leaving = wired.account.refreshAccount();
+  await settle();
+  assert.deepEqual(spent, ['refresh-1']);
+  assert.equal(store.switchInstance(company.id).ok, true);
+  away.send(officialTokens(2, 0));
+  await leaving;
+  await settle();
+  assert.deepEqual(wired.pinnedRequests, [], 'the company server must not receive any request');
+  assert.notEqual(session.state.status, 'signedIn', 'the company account must not take over the official sign-in');
+  assert.equal(store.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, true);
+  assert.equal(session.state.status, 'signedIn');
+
+  // The reply arrives after switching back: the spent token is not sent a second time.
+  const back = heldReply();
+  nextToken = () => back.reply;
+  const first = wired.account.refreshAccount();
+  await settle();
+  assert.deepEqual(spent, ['refresh-1', 'refresh-2'], 'switching back continues with the rotated token');
+  assert.equal(store.switchInstance(company.id).ok, true);
+  assert.equal(store.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, true);
+  const second = wired.account.refreshAccount();
+  await settle();
+  back.send(officialTokens(3, 0));
+  await first;
+  await second;
+  await settle();
+  assert.equal(session.state.status, 'signedIn');
+  nextToken = async () => officialTokens(4);
+  await wired.account.refreshAccount();
+  assert.deepEqual(spent, ['refresh-1', 'refresh-2', 'refresh-3'], 'each refresh token is spent once');
+  assert.deepEqual(revoked, []);
+  assert.deepEqual(wired.pinnedRequests, []);
+  assert.equal(session.state.status, 'signedIn');
+});
+
+test('a sign-in that returns after a server switch stays with the server it was for', async (t) => {
+  const { wired, store, company, session } = await wiredWithCompany(t, 'yuyu-late-sign-in-');
+  const officialRevoked = [];
+  let nextToken = async () => officialTokens(1);
+  wired.official = async (request) => {
+    if (request.path === '/api/oauth/token') return nextToken();
+    if (request.path === '/api/oauth/revoke') {
+      officialRevoked.push(formField(request, 'token'));
+      return { status: 204, body: '' };
+    }
+    return officialMe;
+  };
+
+  // Cancelled first, then switched away: the unused token goes back to the official service alone.
+  const cancelled = heldReply();
+  nextToken = () => cancelled.reply;
+  const abandoned = session.completeSignIn(await openSignIn(session));
+  await settle();
+  assert.equal(session.cancel(), true);
+  assert.equal(store.switchInstance(company.id).ok, true);
+  cancelled.send(officialTokens(1));
+  await abandoned;
+  assert.deepEqual(officialRevoked, ['refresh-1']);
+  assert.deepEqual(wired.pinnedRequests, []);
+  assert.equal(store.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, true);
+  assert.equal(session.state.status, 'signedOut');
+
+  // Switched away without cancelling: the sign-in is there on the way back.
+  const away = heldReply();
+  nextToken = () => away.reply;
+  const official = session.completeSignIn(await openSignIn(session));
+  await settle();
+  assert.equal(store.switchInstance(company.id).ok, true);
+  away.send(officialTokens(2));
+  await official;
+  await settle();
+  assert.deepEqual(wired.pinnedRequests, [], 'the company server must not receive any request');
+  assert.notEqual(session.state.status, 'signedIn', 'the company account must not take over the official sign-in');
+  assert.equal(store.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, true);
+  assert.equal(session.state.status, 'signedIn');
+  assert.equal(session.state.reading.account.id, 'user-1');
+  assert.deepEqual(officialRevoked, ['refresh-1']);
+
+  // The other way round: leaving a company server signs out there, so its late token is revoked there alone.
+  assert.equal(store.switchInstance(company.id).ok, true);
+  wired.pinnedRequests.length = 0;
+  wired.hostedRequests.length = 0;
+  const companyReply = heldReply();
+  const answer = wired.company;
+  wired.company = (request) => (request.path === '/api/oauth/token' ? companyReply.reply : answer(request));
+  const atCompany = session.completeSignIn(await openSignIn(session));
+  await settle();
+  assert.equal(store.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, true);
+  companyReply.send({ status: 200, body: JSON.stringify({ access_token: 'company-late', expires_in: 900 }) });
+  await atCompany;
+  await settle();
+  assert.deepEqual(wired.hostedRequests, [], 'the official service must not receive any request');
+  assert.deepEqual(
+    wired.pinnedRequests.map((request) => [request.origin, request.path, formField(request, 'token')]),
+    [[COMPANY_A_ORIGIN, '/api/oauth/token', null], [COMPANY_A_ORIGIN, '/api/oauth/revoke', 'company-late']],
+  );
+  assert.equal(session.state.status, 'signedIn');
+  assert.equal(session.state.reading.account.id, 'user-1');
+});
+
+test('InstanceStore + AccountState actually send POST /api/oauth/revoke on switchInstance and removeCompanyServer', async (t) => {
+  const dir = fs.mkdtempSync(join(tmpdir(), 'yuyu-revoke-e2e-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const wired = createWiredInstances();
+  const { InstanceStore, account: acctMod, pinnedRequests, probeQueue } = wired;
 
   const store = new InstanceStore();
   // Initialize InstanceStore BEFORE initializeAccount (mirroring EntryAbility order) — must NOT emit transient 'storage' error!
@@ -1011,8 +1242,8 @@ test('InstanceStore + AccountState actually send POST /api/oauth/revoke on switc
   assert.equal(probed.ok, true);
   const confirmed = store.confirmAndSelectCompanyServer(probed, certA.fingerprintSha256);
   assert.equal(confirmed.ok, true);
-  assert.equal(ownRelayGate('https://relay.shanque.example'), true);
-  assert.equal(ownRelayGate('https://other-relay.example'), false);
+  assert.equal(wired.gates.ownRelay('https://relay.shanque.example'), true);
+  assert.equal(wired.gates.ownRelay('https://other-relay.example'), false);
 
   // Sign in to Company A
   const signInCompanyA = async () => {
@@ -1119,7 +1350,7 @@ test('InstanceStore + AccountState actually send POST /api/oauth/revoke on switc
   assert.equal((await corruptedStore.probeCompanyServer(COMPANY_A_ORIGIN)).error, 'managed_locked');
 
   // 7. Corrupted stored registry on cold start with legacy official vault -> enters recovery lock (zero public egress)
-  prefsMap = new Map([['registryJson', '{"version":1,"activeId":"inst_missing","instances":[]}'], ['serverChosen', true]]);
+  wired.prefs = new Map([['registryJson', '{"version":1,"activeId":"inst_missing","instances":[]}'], ['serverChosen', true]]);
   const recoveryStore = new InstanceStore();
   recoveryStore.initialize({}, dir, null);
   assert.equal(recoveryStore.isRegistryRecoveryPending(), true);
