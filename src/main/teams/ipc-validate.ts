@@ -205,20 +205,18 @@ export function parseRecoverTeamInput(
   raw: unknown,
 ): Parameters<TeamsApi['recoverTeamWithCode']>[0] {
   const obj = asPlainObject(raw, 'recoverTeamWithCode')
-  const newRecoveryDraftToken = parseOptionalStringField(
-    obj.newRecoveryDraftToken,
-    'recoverTeamWithCode.newRecoveryDraftToken',
-    256,
-  )
-  const confirmedGroups =
-    obj.confirmedGroups !== undefined
-      ? parseConfirmedGroups(obj.confirmedGroups, 'recoverTeamWithCode.confirmedGroups')
-      : undefined
   return {
     teamId: parseUuidField(obj.teamId, 'recoverTeamWithCode.teamId'),
     recoveryCode: parseStringField(obj.recoveryCode, 'recoverTeamWithCode.recoveryCode', 256),
-    ...(newRecoveryDraftToken !== undefined ? { newRecoveryDraftToken } : {}),
-    ...(confirmedGroups !== undefined ? { confirmedGroups } : {}),
+    newRecoveryDraftToken: parseStringField(
+      obj.newRecoveryDraftToken,
+      'recoverTeamWithCode.newRecoveryDraftToken',
+      256,
+    ),
+    confirmedGroups: parseConfirmedGroups(
+      obj.confirmedGroups,
+      'recoverTeamWithCode.confirmedGroups',
+    ),
   }
 }
 

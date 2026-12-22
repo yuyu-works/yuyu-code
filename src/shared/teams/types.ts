@@ -566,8 +566,8 @@ export interface TeamsApi {
   recoverTeamWithCode(params: {
     teamId: string
     recoveryCode: string
-    newRecoveryDraftToken?: string
-    confirmedGroups?: Array<{ index: number; value: string }>
+    newRecoveryDraftToken: string
+    confirmedGroups: Array<{ index: number; value: string }>
   }): Promise<TeamActionResult<void>>
   rotateTeamRecoveryCode(params: {
     teamId: string

@@ -4837,8 +4837,8 @@ export class TeamManager {
   async recoverTeamWithCode(params: {
     teamId: string
     recoveryCode: string
-    newRecoveryDraftToken?: string
-    confirmedGroups?: Array<{ index: number; value: string }>
+    newRecoveryDraftToken: string
+    confirmedGroups: Array<{ index: number; value: string }>
   }): Promise<TeamActionResult<void>> {
     // Strictly reject YCRS company recovery shares before touching keyring or network.
     const normalized = params.recoveryCode.replace(/[\s-]/g, '').toUpperCase()
@@ -4867,21 +4867,17 @@ export class TeamManager {
     }
     const { ctx, http } = resolved
 
-    let newSeed: Uint8Array
-    if (params.newRecoveryDraftToken && params.confirmedGroups) {
-      const consumed = this.consumeRecoveryDraft(
-        params.newRecoveryDraftToken,
-        3,
-        params.confirmedGroups,
-      )
-      if (!consumed.ok) {
-        oldSeed.fill(0)
-        return consumed
-      }
-      newSeed = consumed.seed
-    } else {
-      newSeed = randomBytes(32)
+    // The old code ends here, so the owner needs a new one that they wrote down.
+    const consumed = this.consumeRecoveryDraft(
+      params.newRecoveryDraftToken,
+      3,
+      params.confirmedGroups,
+    )
+    if (!consumed.ok) {
+      oldSeed.fill(0)
+      return consumed
     }
+    const newSeed = consumed.seed
 
     const newDevice = generateDevice()
     const oldKind3 = recovery(oldSeed, 3)

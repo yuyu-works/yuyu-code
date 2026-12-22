@@ -1913,6 +1913,8 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     const ycrsReject = await owner.recoverTeamWithCode({
       teamId,
       recoveryCode: 'YCRS-AAAA-BBBB-CCCC-DDDD-EEEE-FFFF',
+      newRecoveryDraftToken: 'draft',
+      confirmedGroups: [],
     })
     expect(ycrsReject.ok).toBe(false)
     if (!ycrsReject.ok) expect(ycrsReject.code).toBe('offline_only')
@@ -3318,12 +3320,16 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     const created = await owner.createProject({ teamId, name: 'Pay', enableProjectRecovery: false })
     if (!created.ok) throw new Error('create failed')
     const team = server.teams.get(teamId)!
+    const recover = async () => {
+      const { recoveryDraftToken: newRecoveryDraftToken, confirmedGroups } = await newCode(owner)
+      const code = { newRecoveryDraftToken, confirmedGroups }
+      return owner.recoverTeamWithCode({ teamId, recoveryCode, ...code })
+    }
     drop = { path: /\/envelopes\/from\//, how: 'network' }
-    const failed = await owner.recoverTeamWithCode({ teamId, recoveryCode })
-    expect(failed).toMatchObject({ ok: false, code: 'network' })
+    expect(await recover()).toMatchObject({ ok: false, code: 'network' })
     expect(team.commits).toHaveLength(1)
     drop = null
-    expect((await owner.recoverTeamWithCode({ teamId, recoveryCode })).ok).toBe(true)
+    expect((await recover()).ok).toBe(true)
     expect(team.commits).toHaveLength(2)
     const published = await owner.publishResourceVersion({
       teamId,

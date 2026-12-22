@@ -48,7 +48,12 @@ describe('WebTeamManager', () => {
       mgr.approveDeviceRequest({ teamId, requestId: 'req-1', method: 'admin-sas' }),
       mgr.changeMemberRole(teamId, memberId, 'admin'),
       mgr.rotateScopeKeys(teamId),
-      mgr.recoverTeamWithCode({ teamId, recoveryCode: 'YTRK-XXXX' }),
+      mgr.recoverTeamWithCode({
+        teamId,
+        recoveryCode: 'YTRK-XXXX',
+        newRecoveryDraftToken: 'tok',
+        confirmedGroups: [],
+      }),
       mgr.rotateTeamRecoveryCode({ teamId, recoveryDraftToken: 'tok', confirmedGroups: [] }),
       mgr.recoverEmptyProjectWithCode({
         teamId,
