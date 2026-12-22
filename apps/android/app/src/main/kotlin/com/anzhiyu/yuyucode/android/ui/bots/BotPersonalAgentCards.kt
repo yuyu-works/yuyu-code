@@ -119,7 +119,9 @@ import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.FromHandoff
 import com.anzhiyu.yuyucode.kit.model.HandoffReply
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
+import com.anzhiyu.yuyucode.kit.model.startOfDayMs
 import java.io.File
+import java.time.ZoneId
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -374,6 +376,48 @@ internal fun resolveEffectiveHandoffStatus(
     }
 }
 
+/** The jobs a Bot handed to other Bots, in the groups its Tasks list its own in. */
+internal data class HandedOffJobs(
+    val needsYou: List<BotHandoffView> = emptyList(),
+    val running: List<BotHandoffView> = emptyList(),
+    val queued: List<BotHandoffView> = emptyList(),
+    val waitingHost: List<BotHandoffView> = emptyList(),
+    val todayDone: List<BotHandoffView> = emptyList(),
+)
+
+/**
+ * Sorts the jobs [bot] handed on by how they really stand, as the desktop does: a hand-off runs from the start,
+ * while its request may still wait for the user, a slot or a computer. A job handed to [bot] is its own work,
+ * and one reassigned since is listed where it went.
+ */
+internal fun handedOffJobs(
+    bot: BotView,
+    requests: List<BotRequest>,
+    nowMs: Double = System.currentTimeMillis().toDouble(),
+    zoneId: ZoneId = ZoneId.systemDefault(),
+): HandedOffJobs {
+    val dayStart = startOfDayMs(nowMs, zoneId)
+    val handedOn = bot.handoffs.orEmpty().filter { it.toBotId != bot.id && it.reassignedTo == null }
+    val (live, ended) = handedOn.partition { it.status == BotHandoffStatus.RUNNING }
+    val byGroup = live.groupBy { handoff ->
+        val status = resolveLinkedHandoffRequest(requests, handoff.id)?.status
+        when {
+            status?.waitsForUser == true -> BotRequestStatus.WaitingUser
+            status == BotRequestStatus.WaitingHost || status == BotRequestStatus.Queued -> status
+            else -> BotRequestStatus.Running
+        }
+    }
+    return HandedOffJobs(
+        needsYou = byGroup[BotRequestStatus.WaitingUser].orEmpty(),
+        running = byGroup[BotRequestStatus.Running].orEmpty(),
+        queued = byGroup[BotRequestStatus.Queued].orEmpty(),
+        waitingHost = byGroup[BotRequestStatus.WaitingHost].orEmpty(),
+        todayDone = ended.filter {
+            it.status == BotHandoffStatus.COMPLETED && (it.endedAt ?: it.createdAt) >= dayStart
+        },
+    )
+}
+
 /** Why a job expired, in the app's own words when the computer names one of its fixed reasons. */
 internal fun expiredJobReason(request: BotRequest?): String? {
     if (request == null) return null
@@ -413,14 +457,14 @@ internal fun canReassignJob(
     }
 }
 
-/** Returns true when "Try again" is valid: only self-done failed work (never handed-off or offline waiting_host). */
+/** Returns true when "Try again" is valid: self-done work that failed or waited out its day, never handed-off work. */
 internal fun canRetryPersonalJob(
     status: BotRequestStatus,
     reassignedTo: BotReassignRef?,
     isSelfRun: Boolean,
 ): Boolean {
     if (!isSelfRun || reassignedTo != null) return false
-    return status == BotRequestStatus.Failed
+    return status == BotRequestStatus.Failed || status == BotRequestStatus.Expired
 }
 
 /** Returns true when a BotDeliveryEntry should render as a Personal Agent deliverables card. */

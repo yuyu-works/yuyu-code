@@ -1677,7 +1677,7 @@ fun BotWorkRequestCard(
             if (needsComplexInteraction) {
                 if (onFocusPending != null) {
                     YuyuButton(
-                        text = YuyuStrings.t("Review below"),
+                        text = YuyuStrings.t(if (perm.questions.isNullOrEmpty()) "Review below" else "Answer below"),
                         style = YuyuButtonStyle.Primary,
                         compact = true,
                         modifier = Modifier.fillMaxWidth(),

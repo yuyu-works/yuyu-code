@@ -255,11 +255,12 @@ fun BotPageScreen(
         hostState.botRequests.filter { it.botId == botId }
     }
     val taskSections = remember(botRequests) { BotTaskSections.build(botRequests) }
+    val handedOff = remember(bot, hostState.botRequests) { handedOffJobs(bot, hostState.botRequests) }
     val waitingTasksCount = taskSections.needsYou.size +
+        handedOff.needsYou.size +
         (bot.grantAsks?.size ?: 0) +
         (bot.channelReplies?.size ?: 0)
-    val runningTasksCount = taskSections.running.size +
-        (bot.handoffs?.count { it.status == com.anzhiyu.yuyucode.kit.model.BotHandoffStatus.RUNNING } ?: 0)
+    val runningTasksCount = taskSections.running.size + handedOff.running.size
     val pendingMemoryProposals = hostState.botMemoryProposals[botId].orEmpty()
 
     val allChats = remember(bot.chats, bot.defaultChatId, bot.mainSessionId) { bot.allChats }
@@ -473,6 +474,7 @@ fun BotPageScreen(
                             bot = bot,
                             selected = selectedSegment,
                             taskSections = taskSections,
+                            handedOff = handedOff,
                             memoryEntries = memoryEntries,
                             memoryProposals = pendingMemoryProposals,
                             memoryOverview = memoryOverview,

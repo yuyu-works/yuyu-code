@@ -617,8 +617,14 @@ internal fun withoutHandOuts(entries: List<ThreadEntry>): List<ThreadEntry> {
             is ThreadEntry.TurnEnd -> receipt = false
             is ThreadEntry.BotHandoff, is ThreadEntry.BotReceipt -> receipt = true
             is ThreadEntry.Tool -> {
-                val call = McpCall.of(entry.entry.title)?.singleOrNull()
-                val handsOut = call != null && call.server == McpCall.KETTU && call.direct && call.tool in HAND_OUTS
+                // A bare name is Kettu's too, as some agents write it.
+                val calls = McpCall.of(entry.entry.title)
+                val call = calls?.singleOrNull()
+                val handsOut = if (calls == null) {
+                    entry.entry.title.trim() in HAND_OUTS
+                } else {
+                    call != null && call.server == McpCall.KETTU && call.direct && call.tool in HAND_OUTS
+                }
                 val status = entry.entry.status
                 val running = status == ToolEntry.Status.PENDING || status == ToolEntry.Status.IN_PROGRESS
                 if (handsOut && isCollapsibleWorkStep(entry) &&

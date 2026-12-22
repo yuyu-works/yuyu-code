@@ -1309,7 +1309,9 @@ fun BotChatScreen(
         onOpenUrl = { url -> pendingExternalUrl = url },
     )
     val isMainRunning = sessionState?.isRunning == true || preSessionState.sending
+    val handedOff = remember(bot, hostState.botRequests) { handedOffJobs(bot, hostState.botRequests) }
     val waitingCapsuleCount = waitingWorkApprovals.size +
+        handedOff.needsYou.size +
         (bot.grantAsks?.size ?: 0) +
         (bot.channelReplies?.size ?: 0)
     val activeCapsuleCount = maxOf(
@@ -1319,7 +1321,7 @@ fun BotChatScreen(
                 it.status == BotRequestStatus.Queued ||
                 it.status == BotRequestStatus.Received
         },
-    )
+    ) + handedOff.running.size
     val hazeState = rememberYuyuHazeState()
     var bottomTrayHeightPx by remember(bot.id, activeChatId) { mutableIntStateOf(0) }
     val threadBottomPadding = with(density) { bottomTrayHeightPx.toDp() } + 10.dp
