@@ -144,6 +144,21 @@ export function isWorktreeLive(worktree?: SessionWorktree): boolean {
   return worktree.path.length > 0 && worktree.state !== 'removed' && worktree.state !== 'gone';
 }
 
+/** True when a session's worktree and branch were removed. */
+export function isWorktreeGone(worktree?: SessionWorktree): boolean {
+  return worktree !== undefined && worktree.state === 'gone';
+}
+
+/**
+ * True when a gone worktree's stored metadata could not be read (empty path or branch),
+ * so the host never recreates the worktree or runs the session again.
+ */
+export function isWorktreeUnreadable(worktree?: SessionWorktree): boolean {
+  return worktree !== undefined &&
+    worktree.state === 'gone' &&
+    (worktree.path.trim().length === 0 || worktree.branch.trim().length === 0);
+}
+
 /** True when the title menu should offer "Remove worktree…". Mirrors iOS `SessionWorktree.canRemove`. */
 export function canRemoveWorktree(worktree?: SessionWorktree): boolean {
   if (!isWorktreeLive(worktree) || worktree === undefined) {
@@ -382,8 +397,17 @@ export function threadEndsInError(entries: ReadonlyArray<ThreadEntry>): boolean 
 }
 
 /** True when Retry should be shown in the title menu. Mirrors iOS `SessionScreen.canRetry`. */
-export function canRetrySession(thread: SessionThread, connected: boolean): boolean {
+export function canRetrySession(thread: SessionThread, connected: boolean, summary?: SessionSummary): boolean {
   if (!connected) {
+    return false;
+  }
+  if (summary !== undefined) {
+    if (summary.archivedAt !== undefined || isWorktreeUnreadable(summary.worktree)) {
+      return false;
+    }
+  }
+  const origin = thread.origin ?? summary?.origin;
+  if (origin === 'subagent') {
     return false;
   }
   const status = thread.status;

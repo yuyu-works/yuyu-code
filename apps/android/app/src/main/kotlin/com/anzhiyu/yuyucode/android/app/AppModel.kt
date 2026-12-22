@@ -80,6 +80,7 @@ import com.anzhiyu.yuyucode.android.theme.TextSizeStep
 import com.anzhiyu.yuyucode.android.theme.ThemeSoundManager
 import com.anzhiyu.yuyucode.android.theme.ThemeStore
 import com.anzhiyu.yuyucode.android.ui.common.AccountAvatarRegistry
+import com.anzhiyu.yuyucode.android.ui.common.BotAvatarRegistry
 import com.anzhiyu.yuyucode.android.ui.common.YuyuToast
 import com.anzhiyu.yuyucode.android.ui.common.SiteIconRegistry
 import com.anzhiyu.yuyucode.android.ui.common.isDecodableAvatarImage
@@ -564,6 +565,7 @@ class AppModel(val context: Context) {
         lastEffectiveLanguageKey = resolveEffectiveLanguageKey(_state.value.language, Locale.getDefault())
         SiteIconRegistry.attach(siteIcons)
         AccountAvatarRegistry.attach(accountAvatars)
+        BotAvatarRegistry.attach(context.cacheDir)
         // 启动阶段异步预热会话草稿到内存，避免点击会话转场首帧在主线程同步读盘
         drafts.warmUpAsync()
         crashReports.install()
@@ -826,6 +828,10 @@ class AppModel(val context: Context) {
             account.status.collect { status ->
                 val signedIn = status is AccountStatus.SignedIn
                 val newAccountId = (status as? AccountStatus.SignedIn)?.account?.profile?.id
+                val clearBotAvatars = shouldClearBotAvatarsOnAccountChange(
+                    previousAccountId = lastAccountId,
+                    nextStatus = status,
+                )
                 externalPairing.invalidateSession()
                 if (signedIn && _state.value.localMode) {
                     prefs.edit().putBoolean("localMode", false).apply()
@@ -839,7 +845,7 @@ class AppModel(val context: Context) {
                 // dials never observe active == false on cold start or sign-in.
                 applyRegionsActive()
                 initialRegionsReady.complete(Unit)
-                rebuildVisibleHosts()
+                rebuildVisibleHosts(clearBotAvatars = clearBotAvatars)
                 // Disconnect remaining channels from official Kettu relays on sign-out while
                 // leaving direct LAN and owner-hosted relay sessions intact.
                 if (!signedIn) {
@@ -852,15 +858,20 @@ class AppModel(val context: Context) {
                 if (signedIn) {
                     scope.launch { account.syncClientMetadata() }
                 }
-                lastAccountId = newAccountId
+                if (status !is AccountStatus.SigningIn) {
+                    lastAccountId = newAccountId
+                }
             }
         }
         scope.launch {
             account.status
-                .map { (it as? AccountStatus.SignedIn)?.account?.profile?.avatarUrl }
+                .map { status ->
+                    val profile = (status as? AccountStatus.SignedIn)?.account?.profile
+                    profile?.id to profile?.avatarUrl
+                }
                 .distinctUntilChanged()
-                .collectLatest { avatarUrl ->
-                    AccountAvatarRegistry.syncForUrl(avatarUrl)
+                .collectLatest { (accountId, avatarUrl) ->
+                    AccountAvatarRegistry.syncForAccount(accountId = accountId, rawUrl = avatarUrl)
                 }
         }
         scope.launch {
@@ -894,7 +905,10 @@ class AppModel(val context: Context) {
         }
     }
 
-    private fun rebuildVisibleHosts(removedHostIds: Collection<String> = emptyList()) {
+    private fun rebuildVisibleHosts(
+        removedHostIds: Collection<String> = emptyList(),
+        clearBotAvatars: Boolean = false,
+    ) {
         val currentAccountId = (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id
         val groups = knownHostStore.accountGroups(currentAccountId)
         val desiredIds = groups.current.map { it.id }.toSet()
@@ -906,6 +920,10 @@ class AppModel(val context: Context) {
             clearLiveUpdateStateForHost(id)
             taskScreenState.clearInMemoryForHost(id)
             hostModels.remove(id)?.stop()
+            BotAvatarRegistry.evictHost(id)
+        }
+        if (clearBotAvatars) {
+            BotAvatarRegistry.clear()
         }
 
         // Freshly paired channels are already installed by pairComputer.
@@ -2711,6 +2729,7 @@ class AppModel(val context: Context) {
         knownHostStore.remove(hostId)
         deviceCache.remove(hostId)
         drafts.remove(hostId)
+        BotAvatarRegistry.evictHost(hostId)
         val remainingPinnedBots = botPrefsStore.removeHost(hostId)
         taskScreenState.removeHost(hostId)
         val curState = _state.value
@@ -2760,6 +2779,16 @@ class AppModel(val context: Context) {
         hostModels.values.forEach { it.onEnterForeground(forceRefresh = shouldReconcileLive) }
         syncWidgetsAndLiveNotifications()
         if (account.status.value is AccountStatus.SignedIn) {
+            scope.launch {
+                val current = account.status.value as? AccountStatus.SignedIn
+                val currentUrl = current?.account?.profile?.avatarUrl
+                if (!currentUrl.isNullOrBlank()) {
+                    AccountAvatarRegistry.load(
+                        rawUrl = currentUrl,
+                        accountId = current.account.profile.id,
+                    )
+                }
+            }
             scope.launch {
                 account.check()
                 refreshAccountAvatar(force = false, resetRetry = true)
@@ -3415,6 +3444,8 @@ class AppModel(val context: Context) {
             "favicons" -> {
                 File(context.cacheDir, "image_cache").deleteRecursively()
                 File(context.cacheDir, "favicons").deleteRecursively()
+                File(context.cacheDir, BotAvatarRegistry.CACHE_DIR).deleteRecursively()
+                BotAvatarRegistry.clear()
                 scope.launch { SiteIconRegistry.clear() }
             }
         }
@@ -3424,7 +3455,8 @@ class AppModel(val context: Context) {
     fun cacheSizeBytes(kind: String): Long {
         if (kind == "favicons") {
             return directoryBytes(File(context.cacheDir, "image_cache")) +
-                directoryBytes(File(context.cacheDir, "favicons"))
+                directoryBytes(File(context.cacheDir, "favicons")) +
+                directoryBytes(File(context.cacheDir, BotAvatarRegistry.CACHE_DIR))
         }
         val target = when (kind) {
             "sessions" -> File(context.cacheDir, "kettu_device_cache")
@@ -3868,4 +3900,19 @@ internal class AppForegroundState(
         leavingForeground = true
         hasForegroundActivity = false
     }
+}
+
+/**
+ * Returns true when an account status transition should clear [BotAvatarRegistry] memory and disk
+ * caches (sign-out or switching to another account, while preserving disk caches across cold
+ * starts under the same account and across cancelled OAuth attempts).
+ */
+internal fun shouldClearBotAvatarsOnAccountChange(
+    previousAccountId: String?,
+    nextStatus: AccountStatus,
+): Boolean {
+    if (nextStatus is AccountStatus.SigningIn) return false
+    val nextAccountId = (nextStatus as? AccountStatus.SignedIn)?.account?.profile?.id
+    if (previousAccountId != nextAccountId) return true
+    return nextStatus is AccountStatus.SignedOut && nextStatus.reason != null
 }

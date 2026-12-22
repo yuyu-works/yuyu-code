@@ -4,8 +4,12 @@ import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -79,6 +83,18 @@ internal fun decodeAvatarBitmap(
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)?.asImageBitmap()
 }.getOrNull()
 
+/** Synchronous display state for an account avatar slot. */
+internal sealed interface AccountAvatarDisplayState {
+    /** A decoded bitmap is ready to draw immediately on frame 1. */
+    data class Ready(val bitmap: ImageBitmap) : AccountAvatarDisplayState
+
+    /** The remote/disk avatar is still loading with no retained photo yet; show a neutral tile. */
+    data object Loading : AccountAvatarDisplayState
+
+    /** No avatar URL is set, or loading failed without a cached copy; show the initial fallback. */
+    data object Fallback : AccountAvatarDisplayState
+}
+
 /**
  * Coordinates Compose-observable decoded account avatar bitmaps with a durable [AccountAvatarStore].
  * Separated from [AccountAvatarRegistry] so unit tests can exercise lifecycle transitions without
@@ -111,13 +127,50 @@ internal class AccountAvatarController(
     /** Compose-observable map from normalized avatar URL to decoded [ImageBitmap]. */
     val bitmaps = mutableStateMapOf<String, ImageBitmap>()
 
+    /** Monotonically increasing signal bumped when [trimMemory] clears decoded bitmaps. */
+    var trimEpoch by mutableLongStateOf(0L)
+        private set
+
+    private val failedUrls = mutableStateMapOf<String, Boolean>()
+    private var activeAccountId by mutableStateOf<String?>(null)
+    private var retainedAccountId by mutableStateOf<String?>(null)
+    private var retainedBitmap by mutableStateOf<ImageBitmap?>(null)
+
     private val syncMutex = Mutex()
     private val fingerprints = ConcurrentHashMap<String, BytesFingerprint>()
     private val generation = AtomicInteger(0)
+    private var lastSyncedAccountId: String? = null
     private var lastSyncedUrl: String? = null
     private var syncedInitialized: Boolean = false
 
     fun isAttached(): Boolean = store != null
+
+    /**
+     * Resolves the immediate display state for [rawUrl] without blocking on I/O:
+     * - Cached exact hit -> [AccountAvatarDisplayState.Ready]
+     * - Same account switching to a new URL -> keeps previous bitmap visible while loading
+     * - Different account -> never reuses the previous account's picture
+     * - Cold uncached load -> [AccountAvatarDisplayState.Loading] (neutral placeholder)
+     * - Absent URL or failed load -> [AccountAvatarDisplayState.Fallback]
+     */
+    fun resolve(rawUrl: String?, accountId: String? = null): AccountAvatarDisplayState {
+        val normalized = AccountAvatarStore.normalizeUrl(rawUrl)
+            ?: return AccountAvatarDisplayState.Fallback
+        if (!isAttached()) return AccountAvatarDisplayState.Fallback
+        val cleanAccountId = accountId?.trim()?.takeIf { it.isNotEmpty() }
+        val currentAccount = activeAccountId
+        if (cleanAccountId != null && currentAccount != null && cleanAccountId != currentAccount) {
+            return AccountAvatarDisplayState.Loading
+        }
+        bitmaps[normalized]?.let { return AccountAvatarDisplayState.Ready(it) }
+        val failed = failedUrls[normalized] == true
+        val retained = retainedBitmap
+        if (!failed && retained != null && cleanAccountId != null && retainedAccountId == cleanAccountId) {
+            return AccountAvatarDisplayState.Ready(retained)
+        }
+        if (failed) return AccountAvatarDisplayState.Fallback
+        return AccountAvatarDisplayState.Loading
+    }
 
     /** Attaches the application-scoped [AccountAvatarStore] and subscribes to background revalidation updates. */
     fun attach(avatarStore: AccountAvatarStore) {
@@ -138,20 +191,67 @@ internal class AccountAvatarController(
      * the account switches, changes avatar, removes its avatar, or signs out, then loads [rawUrl].
      */
     suspend fun syncForUrl(rawUrl: String?) {
+        syncForAccount(accountId = lastSyncedAccountId, rawUrl = rawUrl)
+    }
+
+    /**
+     * Synchronizes active account avatar state with [accountId] and [rawUrl].
+     *
+     * - Switching accounts or signing out clears previous pictures immediately so one account can
+     *   never see another's photo, even if both share the same URL.
+     * - Changing URLs for the same signed-in account retains the current bitmap while the new
+     *   image loads so the avatar transitions without flashing a placeholder.
+     */
+    suspend fun syncForAccount(accountId: String?, rawUrl: String?) {
         val activeStore = store ?: return
+        val cleanAccountId = accountId?.trim()?.takeIf { it.isNotEmpty() }
         val normalized = AccountAvatarStore.normalizeUrl(rawUrl)
         withContext(NonCancellable) {
             syncMutex.withLock {
-                val changed = !syncedInitialized || lastSyncedUrl != normalized
-                val switchedAway = (syncedInitialized && lastSyncedUrl != normalized) || normalized == null
+                val previousAccountId = lastSyncedAccountId
+                val previousUrl = lastSyncedUrl
+                val accountSwitched = syncedInitialized &&
+                    (previousAccountId != cleanAccountId) &&
+                    (previousAccountId != null || cleanAccountId != null)
+                val urlChanged = !syncedInitialized || previousUrl != normalized
+                val sameAccountPhotoChange = syncedInitialized &&
+                    cleanAccountId != null &&
+                    previousAccountId == cleanAccountId &&
+                    normalized != null &&
+                    previousUrl != null &&
+                    previousUrl != normalized
+                val switchedAway = accountSwitched || (syncedInitialized && previousUrl != normalized) || normalized == null
                 if (switchedAway) {
                     generation.incrementAndGet()
                 }
+                lastSyncedAccountId = cleanAccountId
                 lastSyncedUrl = normalized
                 syncedInitialized = true
-                if (changed) {
+
+                if (accountSwitched) {
+                    // Purge the previous account first even if the incoming account shares the URL.
+                    activeStore.syncActiveUrl(null)
+                    if (normalized != null) {
+                        activeStore.syncActiveUrl(normalized)
+                    }
+                    pruneDecoded(
+                        keepUrl = null,
+                        nextAccountId = cleanAccountId,
+                        retainSameAccountBitmap = false,
+                        previousUrl = null,
+                    )
+                } else if (urlChanged) {
                     activeStore.syncActiveUrl(normalized)
-                    pruneDecoded(keepUrl = normalized)
+                    pruneDecoded(
+                        keepUrl = normalized,
+                        nextAccountId = cleanAccountId,
+                        retainSameAccountBitmap = sameAccountPhotoChange,
+                        previousUrl = previousUrl,
+                    )
+                } else {
+                    withContext(mainDispatcher) {
+                        activeAccountId = cleanAccountId
+                    }
                 }
             }
         }
@@ -161,17 +261,29 @@ internal class AccountAvatarController(
     }
 
     /** Loads and decodes the avatar for [rawUrl] via the attached [AccountAvatarStore]. */
-    suspend fun load(rawUrl: String?) {
+    suspend fun load(rawUrl: String?, accountId: String? = null) {
         val activeStore = store ?: return
         val normalized = AccountAvatarStore.normalizeUrl(rawUrl) ?: return
+        val cleanAccountId = accountId?.trim()?.takeIf { it.isNotEmpty() }
+        val currentAccount = activeAccountId
+        if (cleanAccountId != null && currentAccount != null && cleanAccountId != currentAccount) {
+            return
+        }
         val gen = generation.get()
         try {
-            val bytes = activeStore.load(normalized) ?: return
-            publishBytes(url = normalized, bytes = bytes, expectedGen = gen, expectedStore = activeStore)
+            val bytes = activeStore.load(normalized)
+            if (bytes == null) {
+                markLoadFailed(url = normalized, expectedGen = gen, expectedStore = activeStore)
+                return
+            }
+            val published = publishBytes(url = normalized, bytes = bytes, expectedGen = gen, expectedStore = activeStore)
+            if (!published) {
+                markLoadFailed(url = normalized, expectedGen = gen, expectedStore = activeStore)
+            }
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Throwable) {
-            // Leave any existing decoded avatar intact or fall back cleanly to the placeholder.
+            markLoadFailed(url = normalized, expectedGen = gen, expectedStore = activeStore)
         }
     }
 
@@ -187,7 +299,13 @@ internal class AccountAvatarController(
     ) {
         val activeStore = store ?: return
         val normalized = AccountAvatarStore.normalizeUrl(rawUrl) ?: return
-        val gen = generation.get()
+        val gen = if (resetRetry && cancelInFlight) {
+            // Bump generation before cancelling in-flight loads so a cancelled predecessor cannot
+            // call markLoadFailed and flash Fallback or drop retainedBitmap while refresh runs.
+            generation.incrementAndGet()
+        } else {
+            generation.get()
+        }
         try {
             if (resetRetry) {
                 activeStore.resetRetryState(cancelInFlight = cancelInFlight)
@@ -196,12 +314,34 @@ internal class AccountAvatarController(
                 activeStore.refresh(normalized)
             } else {
                 activeStore.load(normalized)
-            } ?: return
-            publishBytes(url = normalized, bytes = bytes, expectedGen = gen, expectedStore = activeStore)
+            }
+            if (bytes == null) {
+                markLoadFailed(url = normalized, expectedGen = gen, expectedStore = activeStore)
+                return
+            }
+            val published = publishBytes(url = normalized, bytes = bytes, expectedGen = gen, expectedStore = activeStore)
+            if (!published) {
+                markLoadFailed(url = normalized, expectedGen = gen, expectedStore = activeStore)
+            }
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Throwable) {
             // Never clear an already-displayed valid avatar on transient refresh errors.
+            markLoadFailed(url = normalized, expectedGen = gen, expectedStore = activeStore)
+        }
+    }
+
+    /** Releases memory-only decoded bitmaps under memory pressure while keeping disk cache intact. */
+    fun trimMemory() {
+        fingerprints.clear()
+        scope.launch(mainDispatcher) {
+            val hadEntries = bitmaps.isNotEmpty() || retainedBitmap != null
+            bitmaps.clear()
+            retainedAccountId = null
+            retainedBitmap = null
+            if (hadEntries) {
+                trimEpoch += 1L
+            }
         }
     }
 
@@ -211,29 +351,78 @@ internal class AccountAvatarController(
         withContext(NonCancellable) {
             syncMutex.withLock {
                 generation.incrementAndGet()
+                lastSyncedAccountId = null
                 lastSyncedUrl = null
                 syncedInitialized = false
                 fingerprints.clear()
                 withContext(mainDispatcher) {
                     bitmaps.clear()
+                    failedUrls.clear()
+                    activeAccountId = null
+                    retainedAccountId = null
+                    retainedBitmap = null
                 }
                 activeStore?.clear()
             }
         }
     }
 
-    private suspend fun pruneDecoded(keepUrl: String?) {
+    private suspend fun pruneDecoded(
+        keepUrl: String?,
+        nextAccountId: String?,
+        retainSameAccountBitmap: Boolean,
+        previousUrl: String?,
+    ) {
         if (keepUrl == null) {
             fingerprints.clear()
             withContext(mainDispatcher) {
                 bitmaps.clear()
+                failedUrls.clear()
+                activeAccountId = nextAccountId
+                retainedAccountId = null
+                retainedBitmap = null
             }
             return
         }
         fingerprints.keys.retainAll(setOf(keepUrl))
         withContext(mainDispatcher) {
+            val carried = if (retainSameAccountBitmap) {
+                previousUrl?.let { bitmaps[it] } ?: retainedBitmap
+            } else {
+                null
+            }
             val staleKeys = bitmaps.keys.filter { it != keepUrl }
             staleKeys.forEach { bitmaps.remove(it) }
+            val staleFailed = failedUrls.keys.filter { it != keepUrl }
+            staleFailed.forEach { failedUrls.remove(it) }
+            activeAccountId = nextAccountId
+            if (retainSameAccountBitmap && carried != null && nextAccountId != null) {
+                retainedAccountId = nextAccountId
+                retainedBitmap = carried
+            } else {
+                retainedAccountId = null
+                retainedBitmap = null
+            }
+        }
+    }
+
+    private suspend fun markLoadFailed(
+        url: String,
+        expectedGen: Int,
+        expectedStore: AccountAvatarStore,
+    ) {
+        if (generation.get() != expectedGen || store !== expectedStore) return
+        val active = expectedStore.activeUrlOrNull()
+        if (active != null && active != url) return
+        withContext(mainDispatcher) {
+            if (generation.get() != expectedGen || store !== expectedStore) return@withContext
+            val latestActive = expectedStore.activeUrlOrNull()
+            if (latestActive != null && latestActive != url) return@withContext
+            if (!bitmaps.containsKey(url)) {
+                failedUrls[url] = true
+                retainedAccountId = null
+                retainedBitmap = null
+            }
         }
     }
 
@@ -242,16 +431,21 @@ internal class AccountAvatarController(
         bytes: ByteArray,
         expectedGen: Int,
         expectedStore: AccountAvatarStore,
-    ) {
-        if (generation.get() != expectedGen || store !== expectedStore) return
+    ): Boolean {
+        if (generation.get() != expectedGen || store !== expectedStore) return true
         val active = expectedStore.activeUrlOrNull()
-        if (active != null && active != url) return
+        if (active != null && active != url) return true
         val latestBeforeDecode = expectedStore.peekCached(url)
-        if (latestBeforeDecode != null && !latestBeforeDecode.contentEquals(bytes)) return
+        if (latestBeforeDecode != null && !latestBeforeDecode.contentEquals(bytes)) return true
         val fp = BytesFingerprint.of(bytes)
-        if (fingerprints[url] == fp && bitmaps.containsKey(url)) return
-        val decoded = withContext(decodeDispatcher) { decode(bytes) } ?: return
-        if (generation.get() != expectedGen || store !== expectedStore) return
+        if (fingerprints[url] == fp && bitmaps.containsKey(url)) {
+            withContext(mainDispatcher) {
+                failedUrls.remove(url)
+            }
+            return true
+        }
+        val decoded = withContext(decodeDispatcher) { decode(bytes) } ?: return false
+        if (generation.get() != expectedGen || store !== expectedStore) return true
         withContext(mainDispatcher) {
             if (generation.get() != expectedGen || store !== expectedStore) return@withContext
             val latestActive = expectedStore.activeUrlOrNull()
@@ -260,7 +454,14 @@ internal class AccountAvatarController(
             if (latestAfterDecode != null && !latestAfterDecode.contentEquals(bytes)) return@withContext
             fingerprints[url] = fp
             bitmaps[url] = decoded
+            failedUrls.remove(url)
+            val currentAccount = activeAccountId
+            if (currentAccount != null) {
+                retainedAccountId = currentAccount
+                retainedBitmap = decoded
+            }
         }
+        return true
     }
 }
 
@@ -271,13 +472,23 @@ object AccountAvatarRegistry {
     internal val bitmaps
         get() = controller.bitmaps
 
+    internal val trimEpoch: Long
+        get() = controller.trimEpoch
+
     fun isAttached(): Boolean = controller.isAttached()
 
     fun attach(avatarStore: AccountAvatarStore) = controller.attach(avatarStore)
 
+    internal fun resolve(rawUrl: String?, accountId: String? = null): AccountAvatarDisplayState =
+        controller.resolve(rawUrl = rawUrl, accountId = accountId)
+
     suspend fun syncForUrl(rawUrl: String?) = controller.syncForUrl(rawUrl)
 
-    suspend fun load(rawUrl: String?) = controller.load(rawUrl)
+    suspend fun syncForAccount(accountId: String?, rawUrl: String?) =
+        controller.syncForAccount(accountId = accountId, rawUrl = rawUrl)
+
+    suspend fun load(rawUrl: String?, accountId: String? = null) =
+        controller.load(rawUrl = rawUrl, accountId = accountId)
 
     suspend fun refresh(
         rawUrl: String?,
@@ -290,6 +501,8 @@ object AccountAvatarRegistry {
         resetRetry = resetRetry,
         cancelInFlight = cancelInFlight,
     )
+
+    fun trimMemory() = controller.trimMemory()
 
     suspend fun clear() = controller.clear()
 }
@@ -304,16 +517,18 @@ internal fun AccountAvatarPhoto(
     avatarUrl: String?,
     contentDescription: String?,
     modifier: Modifier = Modifier,
+    accountId: String? = null,
 ) {
     val normalizedUrl = remember(avatarUrl) { AccountAvatarStore.normalizeUrl(avatarUrl) }
     if (normalizedUrl == null) return
-    val bitmap = AccountAvatarRegistry.bitmaps[normalizedUrl]
-    LaunchedEffect(normalizedUrl) {
-        AccountAvatarRegistry.load(normalizedUrl)
+    val trimEpoch = AccountAvatarRegistry.trimEpoch
+    val state = AccountAvatarRegistry.resolve(rawUrl = normalizedUrl, accountId = accountId)
+    LaunchedEffect(accountId, normalizedUrl, trimEpoch) {
+        AccountAvatarRegistry.load(rawUrl = normalizedUrl, accountId = accountId)
     }
-    if (bitmap != null) {
+    if (state is AccountAvatarDisplayState.Ready) {
         Image(
-            bitmap = bitmap,
+            bitmap = state.bitmap,
             contentDescription = contentDescription,
             contentScale = ContentScale.Crop,
             modifier = modifier,

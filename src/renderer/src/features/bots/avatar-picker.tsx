@@ -1,21 +1,18 @@
-// Bot avatar picker: one of twelve characters in a set (geometric monsters, which can wear an
-// outfit, or plush blobs) or a 1-2 character monogram, either in one of eight palettes, or a
-// center-cropped local image of at most 64 KB.
+// Bot avatar picker: one of twelve characters in a set (geometric monsters or plush blobs) or a
+// 1-2 character monogram, either in one of eight palettes, or a center-cropped local image of at
+// most 64 KB.
 
 import { useEffect, useRef, useState, type ChangeEvent, type CSSProperties } from 'react'
 import { ImageUploadIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
   BOT_AVATAR_MAX_BYTES,
-  BOT_AVATAR_OUTFITS,
   BOT_AVATAR_PALETTES,
   BOT_AVATAR_PRESETS,
   BOT_AVATAR_SETS,
-  botAvatarOutfit,
   botAvatarSet,
   type BotAvatar as BotAvatarSpec,
   type BotAvatarMimeType,
-  type BotAvatarOutfit,
   type BotAvatarPalette,
   type BotAvatarPreset,
   type BotAvatarSet,
@@ -141,8 +138,7 @@ export function AvatarPicker({
     ...look,
   }
   const currentSet = botAvatarSet(drawn)
-  const currentOutfit = botAvatarOutfit(drawn)
-  // The outfit put away while trying the plush set, which wears none.
+  // A stored outfit is no longer drawn, but a pick keeps it: put away while trying the plush set.
   const [worn, setWorn] = useState(look.outfit)
 
   const send = (next: BotAvatarSpec) => {
@@ -268,7 +264,6 @@ export function AvatarPicker({
                       preset={preset}
                       palette={currentPalette}
                       set={currentSet}
-                      outfit={currentOutfit}
                       size={42}
                       className="kbe-preset-btn__img"
                     />
@@ -278,23 +273,6 @@ export function AvatarPicker({
               })}
             </div>
             {paletteRow((palette) => choose({ palette }))}
-            <div className="kbe-look">
-              <span className="kbe-look__label">{own('avatar.outfit')}</span>
-              {currentSet === 'geo' ? (
-                <Segmented<BotAvatarOutfit>
-                  label={own('avatar.outfit')}
-                  size="sm"
-                  value={currentOutfit}
-                  options={BOT_AVATAR_OUTFITS.map((outfit) => ({
-                    value: outfit,
-                    label: own(`avatar.outfits.${outfit}`),
-                  }))}
-                  onChange={(outfit) => choose({ outfit })}
-                />
-              ) : (
-                <span className="kbe-look__hint">{own('avatar.noOutfit')}</span>
-              )}
-            </div>
           </>
         )}
 
