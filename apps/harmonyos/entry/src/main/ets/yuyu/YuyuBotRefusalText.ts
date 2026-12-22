@@ -2,7 +2,13 @@
 // newer ones also give a `reason`, which is surer than the words but names no Bot, so both are read.
 // Pure TypeScript with no .ets imports so Node.js unit tests can check the sentences.
 
-import { botJobEnding } from '../../../../../yuyu_kit/src/main/ets/index';
+import { botJobEnding, wordedText } from '../../../../../yuyu_kit/src/main/ets/index';
+import type {
+  BotJob,
+  BotJobFailure,
+  HostMessage,
+  ShareAttemptError,
+} from '../../../../../yuyu_kit/src/main/ets/index';
 import { HostCallError } from '../state/HostSessions';
 import { formatRpcFailure } from './YuyuServerCopy';
 
@@ -133,7 +139,10 @@ export function botRefusalText(refusal: BotRefusal, target: string, language: st
   return zh ? `${text.slice(0, -1)}：${why}` : `${text.slice(0, -1)}: ${why}`;
 }
 
-/** What went wrong with an action on a Bot's work: the refusal, else the general words for it. */
+/**
+ * What went wrong with an action on a Bot's work: the refusal, else the general words for it.
+ * `words` is the message its reason names.
+ */
 export function botActionErrorText(
   code: string,
   reason: string | undefined,
@@ -142,11 +151,12 @@ export function botActionErrorText(
   fallback: string,
   language: string,
   computer?: string,
+  words?: HostMessage,
 ): string {
   const refusal = readBotRefusal(code, reason, sentence);
   return refusal !== undefined
     ? botRefusalText(refusal, target, language)
-    : failureWords(code, reason, sentence, fallback, language, computer);
+    : failureWords(code, reason, wordedText(words, sentence, language), fallback, language, computer);
 }
 
 /** The app's words for the failure. A sentence nobody translated only shows where English is read. */
@@ -170,8 +180,14 @@ export function botActionErrorWords(
   computer?: string,
 ): string {
   return error instanceof HostCallError
-    ? botActionErrorText(error.code, error.reason, error.hostText, target, fallback, language, computer)
+    ? botActionErrorText(
+      error.code, error.reason, error.hostText, target, fallback, language, computer, error.words)
     : failureWords(undefined, undefined, error.message, fallback, language, computer);
+}
+
+/** What is kept of a refused share, which the user may read later and in another language. */
+export function shareRefusal(error: HostCallError): ShareAttemptError {
+  return { code: error.code, reason: error.reason, message: error.hostText, words: error.words };
 }
 
 // The computer words this one in its own language.
@@ -230,9 +246,14 @@ const FAILURE_PATTERNS: FailurePattern[] = [
 
 /**
  * Why a job did not finish. Undefined where the computer only says that it failed, expired or was
- * cancelled, which the job's state shows already; an agent's own words stay as they are.
+ * cancelled, which the job's state shows already; an agent's own words stay as they are. `message`
+ * is what the computer names the text by, for one this app has no words of its own for.
  */
-export function botJobFailureText(text: string | undefined, language: string): string | undefined {
+export function botJobFailureText(
+  text: string | undefined,
+  language: string,
+  message?: HostMessage,
+): string | undefined {
   const words = (text ?? '').trim();
   if (words.length === 0 || botJobEnding(words) !== undefined) return undefined;
   const zh = isZh(language);
@@ -246,5 +267,21 @@ export function botJobFailureText(text: string | undefined, language: string): s
     }
   }
   const refusal = readBotRefusal('', undefined, words);
-  return refusal !== undefined ? botRefusalText(refusal, '', language) : words;
+  return refusal !== undefined ? botRefusalText(refusal, '', language) : wordedText(message, words, language);
+}
+
+/** Why the job did not finish, the surest words first; empty when its state says it all. */
+export function botJobFailureWords(job: BotJob, language: string): string {
+  for (let i = 0; i < job.failures.length; i++) {
+    const text = botJobFailureText(job.failures[i].text, language, job.failures[i].message);
+    if (text !== undefined) return text;
+  }
+  return '';
+}
+
+/** What the Bot said in its result, so nothing that the computer wrote because it said nothing. */
+export function botResultWords(result: string, job: BotJob, language: string): string {
+  const said = result.trim();
+  const named = job.failures.find((failure: BotJobFailure): boolean => failure.text === said);
+  return botJobFailureText(said, language, named?.message) === said ? said : '';
 }

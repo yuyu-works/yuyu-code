@@ -29,7 +29,7 @@ import { grantLevelTitle } from '../theme/BotV2Strings';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
-import { botActionErrorWords, botJobFailureText } from '../yuyu/YuyuBotRefusalText';
+import { botActionErrorWords, botJobFailureWords, botResultWords } from '../yuyu/YuyuBotRefusalText';
 import {
   botJobStateText, personalAgentCopy, revisionPrompt, YuyuPersonalAgentCopy,
 } from '../yuyu/YuyuPersonalAgentText';
@@ -40,15 +40,6 @@ import { MarkdownText } from './MarkdownText';
 import { BotJobSheetRequest } from './PersonalAgentSheets';
 import { TurnDots } from './TurnDots';
 import { YuyuIcon } from './YuyuIcon';
-
-/** Why the job did not finish, the surest words first; empty when its state says it all. */
-function failureOf(job: BotJob, lang: AppLanguage): string {
-  for (let i = 0; i < job.failures.length; i++) {
-    const text = botJobFailureText(job.failures[i], lang);
-    if (text !== undefined) return text;
-  }
-  return '';
-}
 
 @Component
 struct JobAvatar {
@@ -269,7 +260,7 @@ struct PersonalAgentReceiptRow {
       const name = this.job.targetHostName.length > 0 ? this.job.targetHostName : this.hostName();
       return this.copy().waitingHostNote.replace('{host}', name);
     }
-    return markdownPlainText(failureOf(this.job, this.lang));
+    return markdownPlainText(botJobFailureWords(this.job, this.lang));
   }
 
   private holdUpInk(): string {
@@ -689,22 +680,20 @@ export struct PersonalAgentResultCard {
   onOpenSheet?: (request: BotJobSheetRequest) => void;
 
   aboutToAppear(): void {
-    this.blocks = parseMarkdown(this.words());
+    this.blocks = parseMarkdown(this.result.result.trim());
   }
 
   private copy(): YuyuPersonalAgentCopy {
     return personalAgentCopy(this.lang);
   }
 
-  /** What the Bot said, without the sentence a computer writes for a job that ended without words. */
   private words(): string {
-    const said = this.result.result.trim();
-    return botJobFailureText(said, this.lang) === said ? said : '';
+    return botResultWords(this.result.result, this.job, this.lang);
   }
 
   private failure(): string {
     if (!this.result.failed) return '';
-    const why = failureOf(this.job, this.lang);
+    const why = botJobFailureWords(this.job, this.lang);
     return why === this.words() ? '' : markdownPlainText(why);
   }
 

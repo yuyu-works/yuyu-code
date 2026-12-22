@@ -514,7 +514,7 @@ import {
 import type { RawFileChunkReadResult } from './DeliverableFileLoader';
 import { personalAgentCopy, shareFailureText } from '../yuyu/YuyuPersonalAgentText';
 import type { YuyuPersonalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
-import { botActionErrorWords } from '../yuyu/YuyuBotRefusalText';
+import { botActionErrorWords, shareRefusal } from '../yuyu/YuyuBotRefusalText';
 import {
   buildFilesCopyParams,
   buildFilesCreateParams,
@@ -4746,9 +4746,7 @@ export class AppStore {
 
   private describeShareError(error: Error): ShareAttemptError {
     if (error instanceof SharedFileError) return { fileMissing: true };
-    if (error instanceof HostCallError) {
-      return { code: error.code, reason: error.reason, message: error.hostText };
-    }
+    if (error instanceof HostCallError) return shareRefusal(error);
     return { message: error.message };
   }
 

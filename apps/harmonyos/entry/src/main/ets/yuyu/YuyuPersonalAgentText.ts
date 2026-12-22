@@ -609,7 +609,8 @@ export function shareFailureReason(item: QueuedBotShare, botName: string, langua
   if (failure?.kind === 'not_saved') return c.shareNotStored;
   if (failure?.code === 'unsupported' && item.fileUris.length > 0) return c.shareUploadUnsupported;
   return botActionErrorText(
-    failure?.code ?? '', failure?.reason, failure?.message ?? '', botName, c.shareFailedToast, language);
+    failure?.code ?? '', failure?.reason, failure?.message ?? '', botName, c.shareFailedToast, language,
+    undefined, failure?.words);
 }
 
 export function shareFailureText(item: QueuedBotShare, botName: string, language: string): string {
