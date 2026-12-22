@@ -143,7 +143,12 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
   const isLocked = detail.summary.lockState.level !== 'none'
   const isAlarm = detail.summary.lockState.level === 'alarm'
   const isYcrsInput = isYcrsShareInput(recoverCode)
-  const activeSasText = revealedSas ?? detail.myPendingEnrollment?.safetyCode ?? null
+  const pendingExpired = Boolean(detail.myPendingEnrollment?.expired)
+  const pendingSasTimedOut = Boolean(detail.myPendingEnrollment?.sasTimedOut)
+  const activeSasText =
+    pendingExpired || pendingSasTimedOut
+      ? null
+      : (revealedSas ?? detail.myPendingEnrollment?.safetyCode ?? null)
   const sasGroups = activeSasText ? activeSasText.split(/[-\s]+/).filter(Boolean) : []
   const defaultApproverId =
     detail.myPendingEnrollment?.lockedApproverDeviceId ??
@@ -372,9 +377,13 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
           title={
             isApproved
               ? t('teamWorkspace.devices.thisDeviceApproved')
-              : detail.myPendingEnrollment
-                ? t('teamWorkspace.devices.thisDevicePending')
-                : t('teamWorkspace.devices.thisDeviceNotEnrolled')
+              : pendingExpired
+                ? t('teamWorkspace.devices.requestExpiredTitle')
+                : pendingSasTimedOut
+                  ? t('teamWorkspace.devices.sasTimedOutTitle')
+                  : detail.myPendingEnrollment
+                    ? t('teamWorkspace.devices.thisDevicePending')
+                    : t('teamWorkspace.devices.thisDeviceNotEnrolled')
           }
           note={
             detail.myPendingEnrollment ? (
@@ -401,9 +410,56 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
               {t('teamWorkspace.devices.requestApprovalBtn')}
             </Button>
           )}
+          {!isWebShrinkOnly && !isApproved && detail.myPendingEnrollment && (
+            <Button
+              size="sm"
+              variant={pendingExpired || pendingSasTimedOut ? 'primary' : 'secondary'}
+              disabled={busy !== null}
+              onClick={() =>
+                void runAction('re-enroll-own', async () => {
+                  setRevealedSas(null)
+                  setApproverDeviceId('')
+                  const res = await window.kettu?.teams?.startOwnDeviceEnrollment(
+                    teamId,
+                    detail.summary.instanceId,
+                  )
+                  if (res && !res.ok) setError(formatTeamError(t, res.code))
+                })
+              }
+            >
+              {t('teamWorkspace.devices.requestAgainBtn')}
+            </Button>
+          )}
         </TeamLine>
 
-        {!isWebShrinkOnly && detail.myPendingEnrollment && (
+        {!isWebShrinkOnly && detail.myPendingEnrollment && pendingExpired && (
+          <div className="px-4 pb-3">
+            <div className="yy-team-banner" data-tone="warn" role="status">
+              <TeamIcon icon={Alert02Icon} size={16} />
+              <div className="yy-team-banner__content">
+                <b>{t('teamWorkspace.devices.requestExpiredTitle')}</b>
+                <span>{t('teamWorkspace.devices.requestExpiredBody')}</span>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {!isWebShrinkOnly &&
+          detail.myPendingEnrollment &&
+          !pendingExpired &&
+          pendingSasTimedOut && (
+            <div className="px-4 pb-3">
+              <div className="yy-team-banner" data-tone="warn" role="status">
+                <TeamIcon icon={Alert02Icon} size={16} />
+                <div className="yy-team-banner__content">
+                  <b>{t('teamWorkspace.devices.sasTimedOutTitle')}</b>
+                  <span>{t('teamWorkspace.devices.sasTimedOutBody')}</span>
+                </div>
+              </div>
+            </div>
+          )}
+
+        {!isWebShrinkOnly && detail.myPendingEnrollment && !pendingExpired && (
           <>
             <div className="yy-team-qr-wrap">
               {qrSvg && (

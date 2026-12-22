@@ -2364,6 +2364,20 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     })
   })
 
+  async function startedCheck(owner: TeamManager, member: TeamManager) {
+    const { teamId } = await bootstrapTeam(owner)
+    const invite = await owner.createInvite({ teamId })
+    if (!invite.ok) throw new Error('invite failed')
+    await member.joinAndEnrollFromInvite(invite.data.webLink)
+    await owner.syncTeam(server.instanceId, teamId)
+    const { requestId } = owner.snapshot().byTeamId[teamId]!.enrollmentRequests[0]!
+    await owner.startSasChallenge(teamId, requestId)
+    await member.syncTeam(server.instanceId, teamId)
+    const { approverDeviceId } =
+      member.snapshot().byTeamId[teamId]!.myPendingEnrollment!.challenges[0]!
+    return { teamId, requestId, approverDeviceId }
+  }
+
   it('3 does not pause the team when I paste the code of my other device', async () => {
     const owner = makeManager(ownerDir, ownerId)
     const { teamId } = await bootstrapTeam(owner)
@@ -2387,5 +2401,32 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect((await approve(second.data.qrPayload)).ok).toBe(false)
     expect(owner.snapshot().byTeamId[teamId]!.summary.lockState.level).toBe('none')
     expect(await approve(first.data.qrPayload)).toEqual({ ok: true, data: undefined })
+  })
+
+  it('4 does not call a timed out check a mismatch', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const member = makeManager(memberDir, memberId)
+    const { teamId, requestId, approverDeviceId } = await startedCheck(owner, member)
+    const shown = await member.lockAndRevealSas(teamId, approverDeviceId)
+    if (!shown.ok) throw new Error('reveal failed')
+    // Real server only returns active SAS challenges; once 10 min passes, challenges is empty.
+    server.teams.get(teamId)!.requests.get(requestId)!.challenges = []
+    const result = await owner.approveDeviceRequest({
+      teamId,
+      requestId,
+      method: 'admin-sas',
+      confirmedSafetyCodeGroups: shown.data.safetyCode.split(' '),
+    })
+    expect(result.ok ? 'ok' : result.code).not.toBe('sas_mismatch')
+    expect(result.ok ? 'ok' : result.code).toBe('sas_expired')
+
+    // Applicant observes timeout, and can re-request cleanly (discarding old request).
+    await member.syncTeam(server.instanceId, teamId)
+    expect(member.snapshot().byTeamId[teamId]!.myPendingEnrollment?.sasTimedOut).toBe(true)
+    const reReq = await member.startOwnDeviceEnrollment(teamId, server.instanceId)
+    expect(reReq.ok).toBe(true)
+    if (!reReq.ok) return
+    expect(reReq.data.requestId).not.toBe(requestId)
+    expect(member.snapshot().byTeamId[teamId]!.myPendingEnrollment?.sasTimedOut).toBe(false)
   })
 })

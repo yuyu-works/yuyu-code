@@ -184,6 +184,10 @@ export interface MyPendingEnrollmentView {
   lockedApproverDeviceId: string | null
   revealed: boolean
   safetyCode: string | null
+  /** True when the 48-hour enrollment request expired or was withdrawn on the server. */
+  expired?: boolean
+  /** True when the 10-minute SAS check timed out after locking/revealing. */
+  sasTimedOut?: boolean
   expiresAt: string
 }
 

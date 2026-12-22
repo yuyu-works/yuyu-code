@@ -1427,8 +1427,21 @@ export class TeamManager {
           })
         : []
 
+      const expiresMs = Date.parse(
+        (detailRes.ok ? detailRes.data.expiresAt : undefined) ?? pe.expiresAt,
+      )
+      const requestExpired =
+        (Number.isFinite(expiresMs) && expiresMs <= this.now()) ||
+        (!detailRes.ok && isConfirmedServerNotFound(detailRes)) ||
+        (detailRes.ok &&
+          (detailRes.data.status === 'expired' ||
+            detailRes.data.status === 'rejected' ||
+            detailRes.data.status === 'withdrawn'))
+
       let computedSas: string | null = null
+      let sasTimedOut = false
       if (
+        !requestExpired &&
         pe.revealed &&
         pe.lockedApproverDeviceId &&
         pe.lockedApproverNonceB64 &&
@@ -1438,7 +1451,13 @@ export class TeamManager {
         const serverChallenge = challenges.find(
           (c) => c.approverDeviceId === pe.lockedApproverDeviceId,
         )
-        if (serverChallenge) {
+        const challengeExpired =
+          serverChallenge &&
+          Number.isFinite(Date.parse(serverChallenge.expiresAt)) &&
+          Date.parse(serverChallenge.expiresAt) <= this.now()
+        if (detailRes.ok && (!serverChallenge || challengeExpired)) {
+          sasTimedOut = true
+        } else if (serverChallenge) {
           try {
             const enrolled = {
               instance: uuidToBytes(ctx.instanceUuid),
@@ -1488,6 +1507,8 @@ export class TeamManager {
         lockedApproverDeviceId: pe.lockedApproverDeviceId ?? null,
         revealed: pe.revealed,
         safetyCode: computedSas,
+        expired: requestExpired,
+        sasTimedOut,
         expiresAt: pe.expiresAt,
       }
     }
@@ -3825,7 +3846,7 @@ export class TeamManager {
     return { ok: true, data: { teamId, status, requestId: enrolled.data.requestId } }
   }
 
-  /** Starts enrollment for an additional device on a team the user already belongs to (QR + SAS). */
+  /** Starts (or restarts after timeout/expiry) device enrollment on a team (QR + SAS). */
   async startOwnDeviceEnrollment(
     teamId: string,
     explicitInstanceId?: string,
@@ -3833,10 +3854,22 @@ export class TeamManager {
     if (!(await this.ensureKeyring())) return { ok: false, code: 'keyring_unavailable' }
     const resolved = await this.resolveTeamContext(teamId, explicitInstanceId)
     if (!resolved) return { ok: false, code: 'unauthorized' }
+    // Preserve method-4 preview context when re-requesting after an open-invite SAS timeout or expiry.
+    const existing = await readTeamSecrets(
+      this.options.userDataPath,
+      resolved.ctx.storageKey,
+      resolved.ctx.accountId,
+      teamId,
+      this.options.cipher,
+    )
+    const preservedMethod4Preview = !existing?.device
+      ? existing?.pendingEnrollment?.method4Preview
+      : undefined
     const res = await this.createDeviceEnrollmentInternal({
       ctx: resolved.ctx,
       http: resolved.http,
       teamId,
+      ...(preservedMethod4Preview ? { method4Preview: preservedMethod4Preview } : {}),
     })
     if (!res.ok) return res
     await this.syncTeam(resolved.ctx.instanceId, teamId)
@@ -4121,6 +4154,20 @@ export class TeamManager {
 
     // Fetch exact device request detail directly (`GET T/devices/requests/{id}`) per §4.2/§4.3.
     const detailRes = await http.getDeviceRequest(params.teamId, params.requestId)
+    if (!detailRes.ok && isConfirmedServerNotFound(detailRes)) {
+      return { ok: false, code: 'request_expired' }
+    }
+    if (
+      detailRes.ok &&
+      (detailRes.data.status === 'expired' ||
+        detailRes.data.status === 'rejected' ||
+        detailRes.data.status === 'withdrawn' ||
+        (detailRes.data.expiresAt &&
+          Number.isFinite(Date.parse(detailRes.data.expiresAt)) &&
+          Date.parse(detailRes.data.expiresAt) <= this.now()))
+    ) {
+      return { ok: false, code: 'request_expired' }
+    }
     let reqBodyB64: string | undefined = detailRes.ok ? detailRes.data.body : undefined
     let reqSigB64: string | undefined = detailRes.ok ? detailRes.data.signature : undefined
     let reqAccountId: string | undefined = detailRes.ok ? detailRes.data.accountId : undefined
@@ -4248,8 +4295,19 @@ export class TeamManager {
       const myServerChallenge = reqChallenges.find(
         (c) => c.approverDeviceId === secrets.device!.deviceId,
       )
-      if (!challenge || !reqRevealedNonce || !myServerChallenge) {
-        return { ok: false, code: 'sas_mismatch' }
+      if (!challenge) {
+        return { ok: false, code: 'validation' }
+      }
+      if (
+        !myServerChallenge ||
+        (myServerChallenge.expiresAt &&
+          Number.isFinite(Date.parse(myServerChallenge.expiresAt)) &&
+          Date.parse(myServerChallenge.expiresAt) <= this.now())
+      ) {
+        return { ok: false, code: 'sas_expired' }
+      }
+      if (!reqRevealedNonce) {
+        return { ok: false, code: 'validation' }
       }
       const revealed = fromBase64(reqRevealedNonce)
       if (!equalBytes(nonceCommit(revealed), fromBase64(challenge.nonceCommitB64))) {
