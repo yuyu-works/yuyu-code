@@ -83,6 +83,7 @@ async function fixture(
   const leases = vi.spyOn(bridge, 'acquireLease').mockResolvedValue({
     origin: 'http://127.0.0.1:41234',
     token: 'fake-lease',
+    onOriginChange: () => () => {},
     release() {},
   })
   const port = createHostProviderLibraryPort(library)

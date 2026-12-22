@@ -14,6 +14,8 @@ import {
   type MatchedBotWorkSession,
 } from '@shared/bot-open-targets'
 import { toast } from '@renderer/components/ui/toast'
+import { openFileInDefaultApp, showFileInManager } from '@renderer/features/files/shell-open'
+import { localWslDistroForPath } from '@renderer/features/files/wsl-local'
 import { errorMessage } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
@@ -104,37 +106,45 @@ function openExternalLocalFile(localPath: string): void {
     .catch((failure: unknown) => toast(errorMessage(failure), undefined, { tone: 'warning' }))
 }
 
-function revealExternalLocalFolder(localPath: string): void {
-  const shell = typeof window !== 'undefined' ? window.kettu?.shell : undefined
-  if (!shell?.showItem) return
-  void shell
-    .showItem(localPath)
-    .catch((failure: unknown) => toast(errorMessage(failure), undefined, { tone: 'warning' }))
-}
-
 /** Handles `openFile(...)` when invoked while viewing a Bot page. */
 export function openFileOnBotPage(
   botId: string,
   projectPath: string,
   path: string,
   line: number | null,
-  options: { root?: string; agent?: unknown },
+  options: { root?: string; granted?: boolean; sessionId?: string; agent?: unknown },
   panelProjects?: ReadonlyMap<string, string>,
 ): BotFileOpenResolution {
   const workspacePath = resolveBotWorkspacePath(botId, panelProjects)
+  const wslDistro = localWslDistroForPath(options.root ?? projectPath)
   const resolution = resolveBotFileOpenTarget({
     botId,
     workspacePath,
     projectPath,
     path,
     root: options.root,
+    grantedRoot: options.granted === true,
     agent: Boolean(options.agent),
     web: isWebClient(),
+    wslDistro,
   })
   if (resolution.kind === 'bot-space') {
     openBotSpaceFile(resolution.botId, resolution.path, line)
+  } else if (resolution.kind === 'bot-granted') {
+    openBotSpaceFile(resolution.botId, resolution.path, line, {
+      root: resolution.root,
+      ...(options.sessionId && { sessionId: options.sessionId }),
+    })
   } else if (resolution.kind === 'default-app') {
-    openExternalLocalFile(resolution.localPath)
+    if (options.agent) {
+      openExternalLocalFile(resolution.localPath)
+    } else {
+      openFileInDefaultApp(resolution.localPath, {
+        projectPath: options.root ?? projectPath,
+        relativePath: path,
+        ...(options.sessionId && { sessionId: options.sessionId }),
+      })
+    }
   } else {
     toast(
       i18n.t('bots:openTarget.remoteFileUnsupported', { path: resolution.hostFile }),
@@ -153,10 +163,11 @@ export function revealFolderOnBotPage(
   botId: string,
   projectPath: string,
   path: string,
-  options: { root?: string },
+  options: { root?: string; sessionId?: string },
   panelProjects?: ReadonlyMap<string, string>,
 ): BotFolderRevealResolution {
   const workspacePath = resolveBotWorkspacePath(botId, panelProjects)
+  const wslDistro = localWslDistroForPath(options.root ?? projectPath)
   const resolution = resolveBotFolderRevealTarget({
     botId,
     workspacePath,
@@ -164,11 +175,16 @@ export function revealFolderOnBotPage(
     path,
     root: options.root,
     web: isWebClient(),
+    wslDistro,
   })
   if (resolution.kind === 'bot-space-folder') {
     openBotSpaceFolder(resolution.botId, resolution.path)
   } else if (resolution.kind === 'file-manager') {
-    revealExternalLocalFolder(resolution.localPath)
+    showFileInManager(resolution.localPath, {
+      projectPath: options.root ?? projectPath,
+      relativePath: path,
+      ...(options.sessionId && { sessionId: options.sessionId }),
+    })
   } else {
     toast(
       i18n.t('bots:openTarget.remoteFolderUnsupported', { path: resolution.hostFile }),

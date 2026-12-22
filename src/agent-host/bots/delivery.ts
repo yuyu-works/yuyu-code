@@ -2,6 +2,8 @@
 // session next, and what the user's choice on the delivery card sends into it. Kettu adds no rules
 // of its own: the steps are the ones the role file asks for.
 
+import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
+import { isHostError } from '../errors'
 import {
   BOT_DELIVERY_CHECK_CHARS,
   BOT_DELIVERY_MAX_CHECKS,
@@ -10,6 +12,7 @@ import {
   botDeliveryHasSteps,
   botDeliveryMerged,
   botDeliveryStuck,
+  botDeliveryWaits,
   isBotDeliveryStepKind,
   orderedSteps,
   parseBotDeliveryCheck,
@@ -19,9 +22,29 @@ import {
   type BotDeliveryCheck,
   type BotDeliveryStep,
 } from '@shared/bot-delivery'
-import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { brandText, PRODUCT_NAME } from '@shared/yuyu/brand-text'
 
 export const REPORT_DELIVERY = 'report_delivery'
+
+const MISSING_WORKTREE_ERRNO = new Set(['ENOENT', 'ENOTDIR'])
+const MISSING_WORKTREE_RE =
+  /no such file or directory|not a git repository|is not a working tree|unable to read current working directory|cannot chdir to|does not exist|is not a directory|not a registered working tree/i
+
+/** Whether a worktree/repo cleanup error indicates the worktree, branch, or repo directory is already gone. */
+export function isMissingWorktreeOrRepoError(error: unknown): boolean {
+  if (isHostError(error) && error.code === 'not_found') return true
+  if (error && typeof error === 'object') {
+    const code = (error as NodeJS.ErrnoException).code
+    if (
+      typeof code === 'string' &&
+      (code === 'not_found' || MISSING_WORKTREE_ERRNO.has(code.toUpperCase()))
+    ) {
+      return true
+    }
+  }
+  const message = error instanceof Error ? error.message : String(error)
+  return MISSING_WORKTREE_RE.test(message)
+}
 
 /** What a work session reports through `report_delivery`. */
 export interface BotDeliveryReport {
@@ -35,7 +58,7 @@ export interface BotDeliveryReport {
 
 /** The change in the worktree, as Kettu reads it. */
 export interface BotWorkChange {
-  base: string
+  base: string | null
   added: number | null
   removed: number | null
   files: number | null
@@ -115,6 +138,7 @@ export function deliveryFromReport(
   report: BotDeliveryReport,
   change: BotWorkChange | null,
   now: number,
+  fallbackBase?: string | null,
 ): BotDelivery {
   const choice = previous?.choice
   const cleanedAt = previous?.cleanedAt
@@ -124,19 +148,33 @@ export function deliveryFromReport(
     change !== null &&
     change.files === 0 &&
     change.uncommitted === 0
-  // Steps reported before keep their state unless the session reports them again.
-  const known = new Map((previous?.steps ?? []).map((step) => [step.kind, step]))
+  // Steps reported before keep their state unless the session reports them again. After a waiting
+  // card was handled outside the card (passedAt), drop unfinished/failed steps from the superseded
+  // attempt while preserving any steps that already completed.
+  const previousSteps =
+    previous?.passedAt !== undefined
+      ? (previous.steps ?? []).filter((step) => step.state === 'done')
+      : (previous?.steps ?? [])
+  const known = new Map(previousSteps.map((step) => [step.kind, step]))
   for (const step of report.steps) known.set(step.kind, step)
-  const mergedReported = known.get('merge')?.state === 'done'
-  const ruled = report.rule !== null || choice === 'push_pr' || choice === 'merge' || mergedReported
+  const progressedReported = [...known.values()].some(
+    (step) => step.kind !== 'cleanup' && step.state !== 'todo',
+  )
+  const ruled =
+    report.rule !== null || choice === 'push_pr' || choice === 'merge' || progressedReported
   const steps = ruled && !empty ? withCleanup(orderedSteps([...known.values()]), cleanedAt) : []
+  const base =
+    normalizeWorktreeBaseBranch(change?.base) ??
+    normalizeWorktreeBaseBranch(previous?.base) ??
+    normalizeWorktreeBaseBranch(fallbackBase) ??
+    null
   return {
     summary: report.summary,
     checks: report.checks,
     checksMs: report.checksMs,
     rule: report.rule,
     steps,
-    base: change?.base ?? previous?.base ?? null,
+    base,
     added: change?.added ?? previous?.added ?? null,
     removed: change?.removed ?? previous?.removed ?? null,
     files: change?.files ?? previous?.files ?? null,
@@ -163,6 +201,7 @@ export function deliveryMerged(delivery: BotDelivery): BotDelivery {
   )
   const next: BotDelivery = { ...delivery, steps }
   delete next.stoppedAt
+  delete next.passedAt
   return next
 }
 
@@ -179,6 +218,7 @@ export function deliveryCleaned(delivery: BotDelivery, now: number, merged: bool
   )
   const next: BotDelivery = { ...base, steps, cleanedAt: now }
   delete next.stoppedAt
+  delete next.passedAt
   return next
 }
 
@@ -191,10 +231,22 @@ export function deliveryStopped(delivery: BotDelivery, now: number): BotDelivery
   return botDeliveryStuck(marked) && !botDeliveryStuck(delivery) ? marked : delivery
 }
 
+/**
+ * Marks a waiting delivery as handled outside its card (the user replied in chat or the work
+ * session was reworked), clearing its waiting/stuck state while leaving the worktree intact.
+ */
+export function deliveryPassed(delivery: BotDelivery, now: number): BotDelivery {
+  if (!botDeliveryWaits(delivery)) return delivery
+  const next: BotDelivery = { ...delivery, passedAt: now }
+  delete next.stoppedAt
+  return next
+}
+
 /** The delivery once the user acted on its card; what the session does next starts afresh. */
 export function deliveryAfterAction(current: BotDelivery, action: BotDeliveryAction): BotDelivery {
   const delivery = { ...current }
   delete delivery.stoppedAt
+  delete delivery.passedAt
   switch (action) {
     case 'hold':
       return { ...delivery, held: true }
@@ -247,14 +299,14 @@ export function deliveryNextText(delivery: BotDelivery): string {
       'short note.'
     )
   }
-  if (delivery.rule === null && delivery.choice === undefined) {
-    return (
-      'Recorded. The role file says nothing about delivering this project, so leave the change ' +
-      'committed in its worktree: do not push it, open no pull request and merge nothing. End ' +
-      'your turn with a short note; the user picks what happens from the delivery card.'
-    )
-  }
   if (!botDeliveryHasSteps(delivery) && delivery.choice === undefined) {
+    if (delivery.rule === null) {
+      return (
+        'Recorded. The role file says nothing about delivering this project, so leave the change ' +
+        'committed in its worktree: do not push it, open no pull request and merge nothing. End ' +
+        'your turn with a short note; the user picks what happens from the delivery card.'
+      )
+    }
     return (
       'Recorded. No automated git delivery steps (push, pr, ci, merge) were reported, so leave ' +
       'the change committed in its worktree: do not push it, open no pull request and merge ' +
@@ -270,6 +322,12 @@ export function deliveryNextText(delivery: BotDelivery): string {
       'user. If you can fix what failed, do it and report again; otherwise end your turn with a ' +
       'short note on what failed.'
     )
+  }
+  if (
+    botDeliveryHasSteps(delivery) &&
+    delivery.steps.every((step) => step.kind === 'cleanup' || step.state === 'done')
+  ) {
+    return 'Recorded. All reported delivery steps are done; end your turn with a short note.'
   }
   const hold = delivery.held
     ? ' The user asked you to hold before merging: do not merge; stop once the steps before the merge are done.'
@@ -521,6 +579,59 @@ export function extractWorkDeliveryRules(roleMarkdown: string): string {
   }
 
   return out.join('\n').trim()
+}
+
+const LEGACY_BOT_WORK_ROLE_HEADING_RE = /(?:^|\n)## Role instructions \(ROLE\.md\)(?:\r?\n|$)/
+const DELIVERY_RULES_HEADING = '## Delivery & check rules (apply only when changing code)'
+const LEGACY_BOT_WORK_HEADER_RE =
+  /^<kettu-bot-work>\r?\nYou are doing work for ([^"\r\n]+) Bot "([^"\r\n]+)" \(@([^)\r\n]+)\)\. This session changes code in its own git worktree(?: on branch ([^\r\n;]+))?;/
+
+/**
+ * Whether `text` is a legacy pre-#6628 `<kettu-bot-work>` block that embedded the main Bot's raw
+ * `ROLE.md` under `## Role instructions (ROLE.md)` instead of extracted delivery rules.
+ */
+export function isLegacyBotWorkRoleContext(text: string): boolean {
+  const trimmed = text.trim()
+  if (!trimmed.startsWith('<kettu-bot-work>')) return false
+  if (trimmed.includes(`\n${DELIVERY_RULES_HEADING}\n`)) return false
+  return LEGACY_BOT_WORK_ROLE_HEADING_RE.test(trimmed)
+}
+
+/**
+ * Upgrades a legacy pre-#6628 `<kettu-bot-work>` payload (such as a persisted remote work session's
+ * `record.botContext`) by removing the verbatim `## Role instructions (ROLE.md)` section and
+ * retaining only extracted code-change delivery rules. Non-legacy payloads are returned unchanged.
+ */
+export function sanitizeLegacyBotWorkContext(
+  text: string,
+  fallback?: { botName?: string; botHandle?: string; branch?: string | null },
+): string {
+  if (!isLegacyBotWorkRoleContext(text)) return text
+  const normalized = text.replace(/\r\n?/g, '\n').trim()
+  const closeIdx = normalized.lastIndexOf('</kettu-bot-work>')
+  const body = closeIdx >= 0 ? normalized.slice(0, closeIdx) : normalized
+  const match = LEGACY_BOT_WORK_ROLE_HEADING_RE.exec(body)
+  if (!match) return text
+  const roleStart = match.index + match[0].length
+  const role = body.slice(roleStart).trim()
+
+  const header = LEGACY_BOT_WORK_HEADER_RE.exec(normalized)
+  const headerMatch = header && brandText(header[1]!) === PRODUCT_NAME ? header : null
+  const botName = headerMatch?.[2] ?? fallback?.botName
+  const botHandle = headerMatch?.[3] ?? fallback?.botHandle
+  const branch = headerMatch?.[4] ?? fallback?.branch ?? null
+  if (botName && botHandle) {
+    return deliveryContext({ botName, botHandle, branch, role })
+  }
+  const prefix = body.slice(0, match.index).trimEnd()
+  const deliveryRules = extractWorkDeliveryRules(role)
+  return [
+    prefix,
+    deliveryRules ? `\n${DELIVERY_RULES_HEADING}\n${deliveryRules}` : '',
+    '</kettu-bot-work>',
+  ]
+    .filter(Boolean)
+    .join('\n')
 }
 
 /**

@@ -145,6 +145,10 @@ import Testing
         "GPT-5 每月限额已用完"
       ),
       (
+        "routines.pausedReachedNoReset", ["limit": "org_resource_pack", "label": "Org resource pack", "percent": 100],
+        "组织资源包限额已用完"
+      ),
+      (
         "routines.pausedReachedNoReset", ["limit": "new_window", "label": "Credits", "percent": 100],
         "Credits限额已用完"
       ),

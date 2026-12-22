@@ -633,11 +633,11 @@ export function openDeliverableFile(params: {
     panelBotId: string,
     relativePath: string,
     line?: number | null,
-    ownerBotId?: string,
+    options?: { ownerBotId?: string },
   ) => void
 }): void {
   const { botId, ownerBotId, relativePath, openBotSpaceFile } = params
-  openBotSpaceFile(botId, relativePath, null, ownerBotId)
+  openBotSpaceFile(botId, relativePath, null, { ownerBotId })
 }
 
 const TABLE_SEPARATOR_RE = /^(?:\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?|\|\s*:?-{3,}:?\s*\|)$/

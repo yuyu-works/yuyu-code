@@ -180,6 +180,8 @@ export async function startDaemonAdmin({
           themeFolder.installed.find((item) => item.id === id) ??
           pluginThemes.installed.find((item) => item.id === id) ??
           null,
+        false,
+        (id) => themeFolder.packageRoots?.get(id) ?? pluginThemes.packageRoots?.get(id) ?? null,
       )
       return new ThemeStore(themeFolder, themeSources, pluginThemes, BUILTIN_THEME_ID, {
         dir: themesDir,

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -369,13 +369,91 @@ describeUnix('Linux systemd service operations', () => {
     expect(await readFile(unit, 'utf8')).toBe('[Unit]\n')
   })
 
-  it('systemdUnit configures an explicit TimeoutStopSec shorter than the stop tool timeout', () => {
+  it('systemdUnit configures OOMPolicy=continue and an explicit TimeoutStopSec inside [Service]', () => {
     const unit = systemdUnit(COMMAND)
-    expect(unit).toContain('KillMode=mixed')
-    expect(unit).toContain(`TimeoutStopSec=${SYSTEMD_STOP_TIMEOUT_S}s`)
+    const serviceSectionMatch = /\[Service\]\n([\s\S]*?)\n\[Install\]/.exec(unit)
+    expect(serviceSectionMatch).not.toBeNull()
+    const serviceLines = serviceSectionMatch![1]!.split('\n')
+
+    expect(serviceLines).toContain('Restart=always')
+    expect(serviceLines).toContain('KillMode=mixed')
+    expect(serviceLines).toContain('OOMPolicy=continue')
+    expect(serviceLines).toContain(`TimeoutStopSec=${SYSTEMD_STOP_TIMEOUT_S}s`)
     expect(SERVICE_STOP_TIMEOUT_MS).toBeGreaterThan(SYSTEMD_STOP_TIMEOUT_S * 1000)
     // Also exceeds systemd's 90s default in case an older unit or drop-in overrides TimeoutStopSec.
     expect(SERVICE_STOP_TIMEOUT_MS).toBeGreaterThan(90_000)
+  })
+
+  it('installService rewrites legacy kettu.service units with OOMPolicy=continue before daemon-reload and restart', async () => {
+    const legacyCommand: ServiceCommand = {
+      program: '/home/alice/.local/share/kettu/versions/0.1.84/bin/node',
+      args: ['/home/alice/.local/share/kettu/versions/0.1.84/daemon/main.cjs', 'run'],
+      env: { KETTU_DAEMON_SERVICE: '1', KETTU_DAEMON_DATA: '/srv/kettu data' },
+    }
+    const upgradedCommand: ServiceCommand = {
+      program: '/home/alice/.local/share/kettu/versions/0.1.86/bin/node',
+      args: ['/home/alice/.local/share/kettu/versions/0.1.86/daemon/main.cjs', 'run'],
+      env: { KETTU_DAEMON_SERVICE: '1', KETTU_DAEMON_DATA: '/srv/kettu data' },
+    }
+    const legacyUnit = `[Unit]
+Description=Kettu daemon
+Documentation=https://github.com/KettuAI/Kettu
+
+[Service]
+Type=simple
+ExecStart="${legacyCommand.program}" "${legacyCommand.args[0]}" "run"
+Environment="KETTU_DAEMON_SERVICE=1" "KETTU_DAEMON_DATA=/srv/kettu data"
+Restart=always
+RestartSec=2
+KillMode=mixed
+TimeoutStopSec=${SYSTEMD_STOP_TIMEOUT_S}s
+
+[Install]
+WantedBy=default.target
+`
+
+    let unitAtDaemonReload = ''
+    let unitFile = ''
+    const { deps, calls } = makeDeps({}, async ({ command, args }) => {
+      if (command === 'systemctl' && args.includes('daemon-reload')) {
+        unitAtDaemonReload = await readFile(unitFile, 'utf8')
+      }
+      return OK
+    })
+    unitFile = serviceFile(deps)
+    await mkdir(path.dirname(unitFile), { recursive: true })
+    await writeFile(unitFile, legacyUnit)
+
+    const installed = await installService(deps, upgradedCommand, path.join(root, 'data'))
+    expect(installed.file).toBe(unitFile)
+    expect(installed.warning).toBeNull()
+
+    const expectedUnit = systemdUnit(upgradedCommand)
+    expect(unitAtDaemonReload).toBe(expectedUnit)
+    expect(await readFile(unitFile, 'utf8')).toBe(expectedUnit)
+    expect(expectedUnit).toContain('OOMPolicy=continue')
+    expect(expectedUnit).toContain(upgradedCommand.program)
+    expect(expectedUnit).toContain('KETTU_DAEMON_DATA=/srv/kettu data')
+    expect(calls.filter((call) => call.command === 'systemctl').map((call) => call.args)).toEqual([
+      ['--user', 'daemon-reload'],
+      ['--user', 'enable', SYSTEMD_UNIT],
+      ['--user', 'restart', SYSTEMD_UNIT],
+    ])
+
+    // Re-running installService with the same binary over a legacy unit also rewrites and reloads it.
+    calls.length = 0
+    unitAtDaemonReload = ''
+    await writeFile(unitFile, legacyUnit)
+    await installService(deps, legacyCommand, path.join(root, 'data'))
+    const expectedSameVersionUnit = systemdUnit(legacyCommand)
+    expect(unitAtDaemonReload).toBe(expectedSameVersionUnit)
+    expect(await readFile(unitFile, 'utf8')).toBe(expectedSameVersionUnit)
+    expect(expectedSameVersionUnit).toContain('OOMPolicy=continue')
+    expect(calls.filter((call) => call.command === 'systemctl').map((call) => call.args)).toEqual([
+      ['--user', 'daemon-reload'],
+      ['--user', 'enable', SYSTEMD_UNIT],
+      ['--user', 'restart', SYSTEMD_UNIT],
+    ])
   })
 
   it('passes SERVICE_STOP_TIMEOUT_MS to systemctl restart and disable --now calls', async () => {
@@ -1087,6 +1165,98 @@ describeUnix('macOS LaunchAgent service operations', () => {
     expect(await readFile(plist, 'utf8')).toBe(OLD_PLIST)
     expect(
       unloadedOnTimeout.calls.filter((c) => c.command === 'launchctl' && c.args[0] === 'bootstrap'),
+    ).toHaveLength(1)
+  })
+
+  it('migrates a legacy versioned plist to the stable versions/current path and preserves plist inode on subsequent upgrades (#7469)', async () => {
+    const stableCommand: ServiceCommand = {
+      program: '/Users/alice/.local/share/kettu/versions/current/node/bin/node',
+      args: ['/Users/alice/.local/share/kettu/versions/current/daemon/main.cjs', 'run'],
+      env: { KETTU_DAEMON_SERVICE: '1' },
+    }
+    const dataPath = path.join(root, 'data')
+
+    // Step 1: migrate legacy versioned OLD_PLIST -> stable versions/current plist.
+    const migration = makeDarwinDeps()
+    const plist = serviceFile(migration.deps)
+    await mkdir(migration.dir, { recursive: true })
+    await writeFile(plist, OLD_PLIST)
+
+    await installService(migration.deps, stableCommand, dataPath)
+    const migratedContent = await readFile(plist, 'utf8')
+    expect(migratedContent).toContain(stableCommand.program)
+    expect(migratedContent).toContain(stableCommand.args[0])
+    expect(migratedContent).not.toContain('0.1.82')
+    const statAfterMigration = await stat(plist)
+
+    // Step 2: subsequent upgrade runs with the identical stable versions/current command.
+    const upgrade = makeDarwinDeps({ dir: migration.dir })
+    await installService(upgrade.deps, stableCommand, dataPath)
+    const statAfterUpgrade = await stat(plist)
+    // Unchanged plist is linted and reloaded in-place without rewriting or rotating its inode.
+    expect(statAfterUpgrade.ino).toBe(statAfterMigration.ino)
+    expect(await readdir(upgrade.dir)).toEqual([`${LAUNCH_AGENT_LABEL}.plist`])
+    expect(upgrade.calls.map((c) => [c.command, c.args[0], c.args[1]])).toEqual([
+      ['launchctl', 'print', upgrade.domain],
+      ['launchctl', 'print', upgrade.target],
+      ['plutil', '-lint', plist],
+      ['launchctl', 'enable', upgrade.target],
+      ['launchctl', 'bootout', upgrade.target],
+      ['launchctl', 'bootstrap', upgrade.domain],
+    ])
+  })
+
+  it('handles unchanged-plist bootstrap failure without redundant rollback retries, while still rolling back on bootout timeout (#7469)', async () => {
+    const stableCommand: ServiceCommand = {
+      program: '/Users/alice/.local/share/kettu/versions/current/node/bin/node',
+      args: ['/Users/alice/.local/share/kettu/versions/current/daemon/main.cjs', 'run'],
+      env: { KETTU_DAEMON_SERVICE: '1' },
+    }
+    const dataPath = path.join(root, 'data')
+    const stablePlist = launchAgent(stableCommand, logPath(dataPath))
+
+    // Case 1: bootstrap fails on unchanged plist -> no extra rollback bootstrap after retry schedule.
+    const failBootstrap = makeDarwinDeps({}, ({ command, args }) => {
+      if (command === 'launchctl' && args[0] === 'bootstrap') return BOOTSTRAP_IO_ERR
+      return OK
+    })
+    const plist = serviceFile(failBootstrap.deps)
+    await mkdir(failBootstrap.dir, { recursive: true })
+    await writeFile(plist, stablePlist)
+
+    await expect(
+      installService(failBootstrap.deps, stableCommand, dataPath),
+    ).rejects.toBeInstanceOf(ServiceError)
+    expect(
+      failBootstrap.calls.filter((c) => c.command === 'launchctl' && c.args[0] === 'bootstrap'),
+    ).toHaveLength(LAUNCHD_BOOTSTRAP_RETRY_DELAYS_MS.length + 1)
+    expect(await readFile(plist, 'utf8')).toBe(stablePlist)
+
+    // Case 2: bootout times out after unloading on unchanged plist -> rollback re-bootstraps once.
+    let printTargetCount = 0
+    const timeoutBootout = makeDarwinDeps({ dir: failBootstrap.dir }, ({ command, args }) => {
+      if (command === 'launchctl' && args[0] === 'print' && args[1] === failBootstrap.target) {
+        printTargetCount++
+        return printTargetCount === 1 ? OK : NOT_LOADED
+      }
+      if (command === 'launchctl' && args[0] === 'bootout') {
+        return {
+          code: null,
+          stdout: '',
+          stderr: '',
+          signal: 'SIGTERM',
+          timedOut: true,
+          timeoutMs: SERVICE_STOP_TIMEOUT_MS,
+        }
+      }
+      return OK
+    })
+
+    await expect(installService(timeoutBootout.deps, stableCommand, dataPath)).rejects.toThrow(
+      /launchctl bootout .* timed out after 120s/,
+    )
+    expect(
+      timeoutBootout.calls.filter((c) => c.command === 'launchctl' && c.args[0] === 'bootstrap'),
     ).toHaveLength(1)
   })
 })
