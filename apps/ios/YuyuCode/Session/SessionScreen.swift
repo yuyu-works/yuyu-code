@@ -2933,12 +2933,11 @@ private struct SessionConversationOverlaysModifier: ViewModifier {
     ViewThatFits(in: .vertical) {
       Group {
         if docksSession, (model.dockRequest != nil || hasWaitingDecision), !model.replyingInstead {
-          WaitingBelowChip(agentName: model.agentName) { jump() }
+          WaitingBelowChip(agentName: model.agentName) { jump() }.padding(.bottom, WaitingBelowChip.gap)
         } else if !suppressFloatingJumpButton {
-          JumpButton(state: jumpState) { jump() }
+          JumpButton(state: jumpState) { jump() }.padding(.bottom, JumpButton.gap)
         }
       }
-      .padding(.bottom, JumpButton.gap)
       Color.clear.frame(width: 0, height: 0)
     }
   }
