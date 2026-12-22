@@ -1,9 +1,11 @@
 import {
   ComputerIcon,
   FlowIcon,
+  GitBranchIcon,
   KanbanIcon,
   PencilEdit02Icon,
   PieChartIcon,
+  SecurityCheckIcon,
   ServerStack01Icon,
   Settings01Icon,
   StackStarIcon,
@@ -84,7 +86,15 @@ function PageIcon({ place }: { place: HistoryPlace }) {
     case 'team-server-info':
       return <Glyph icon={ServerStack01Icon} size={15} />
     case 'team-invite':
+    case 'team-create':
+    case 'team-members':
       return <Glyph icon={UserGroupIcon} size={15} />
+    case 'team-project':
+      return <Glyph icon={GitBranchIcon} size={15} />
+    case 'team-resources':
+      return <Glyph icon={StackStarIcon} size={15} />
+    case 'team-devices':
+      return <Glyph icon={SecurityCheckIcon} size={15} />
     default:
       return <Glyph icon={PencilEdit02Icon} size={15} />
   }

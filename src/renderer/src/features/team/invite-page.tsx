@@ -9,14 +9,23 @@ import {
   Tick02Icon,
   UserGroupIcon,
 } from '@hugeicons/core-free-icons'
-import { useTeamText, type TeamTranslate } from './team-i18n'
+import { useTeamText, useTeamWorkspaceText, type TeamTranslate } from './team-i18n'
 import {
   OFFICIAL_INSTANCE_ID,
+  parseNativeTeamInviteDeepLink,
   parseTeamInviteLink,
   type InviteActionErrorCode,
   type InvitePreviewResult,
   type TeamInvitePreview,
 } from '@shared/instances'
+import { selectActiveTeam, syncAllTeams } from '@renderer/stores/teams'
+import {
+  goBack,
+  openNewSession,
+  openTeamDevices,
+  openTeamServerAdd,
+  useViewStore,
+} from '@renderer/stores/view'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { canShow } from '@renderer/app/history'
 import { Spinner } from '@renderer/components/ui/spinner'
@@ -35,11 +44,11 @@ import {
   switchActiveInstance,
   useInstancesStore,
 } from '@renderer/stores/instances'
-import { goBack, openNewSession, openTeamServerAdd, useViewStore } from '@renderer/stores/view'
 import {
   BrowserSignInCard,
   Button,
   Head,
+  Pill,
   TeamCard,
   TeamCardSkeleton,
   TeamFace,
@@ -57,7 +66,12 @@ export interface InvitePageProps {
 type InviteFlowState =
   | { kind: 'empty' }
   | { kind: 'loading' }
-  | { kind: 'preview'; preview: TeamInvitePreview }
+  | {
+      kind: 'preview'
+      preview: TeamInvitePreview
+      chainVerified?: boolean
+      requiresMethod4Confirm?: boolean
+    }
   | { kind: 'needs-server'; origin: string }
   | { kind: 'needs-sign-in'; instanceId: string; instanceName: string; origin: string }
   | {
@@ -90,7 +104,9 @@ function remainingLabel(expiresAt: string, t: TeamTranslate): string {
 
 export default function InvitePage({ initialLink }: InvitePageProps) {
   const { t } = useTeamText()
+  const { t: tw } = useTeamWorkspaceText()
   const [link, setLink] = useState(initialLink ?? '')
+  const [explicitServerId, setExplicitServerId] = useState<string>('')
   const [flow, setFlow] = useState<InviteFlowState>({ kind: 'empty' })
   const [submitting, setSubmitting] = useState<'claim' | 'decline' | null>(null)
   const snapshot = useInstancesStore((s) => s.snapshot)
@@ -98,6 +114,15 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
   const linkInputRef = useRef<HTMLInputElement | null>(null)
   const autoPreviewedRef = useRef(false)
   const awaitingSignInIdRef = useRef<string | null>(null)
+
+  const isBare4PartCode = (raw: string): boolean => {
+    const trimmed = raw.trim()
+    return (
+      !/^https?:\/\//i.test(trimmed) &&
+      !/^yuyu:\/\//i.test(trimmed) &&
+      trimmed.split('.').length === 4
+    )
+  }
 
   const leave = useCallback(() => {
     if (useViewStore.getState().history.back.length > 0) {
@@ -130,18 +155,62 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
         setFlow({ kind: 'empty' })
         return
       }
-      if (!parseTeamInviteLink(target)) {
+      const isHttps = Boolean(parseTeamInviteLink(target))
+      const isNative = Boolean(parseNativeTeamInviteDeepLink(target))
+      const isBare = isBare4PartCode(target)
+      if (!isHttps && !isNative && !isBare) {
         setFlow({ kind: 'error', code: 'invalid-link' })
         return
       }
-      const api = window.kettu?.instances
-      if (!api) return
+      const teamsApi = window.kettu?.teams
+      const instancesApi = window.kettu?.instances
       setFlow({ kind: 'loading' })
       try {
-        const result: InvitePreviewResult = await api.previewInvite(target)
+        if (teamsApi && !isWeb) {
+          const chosenInstance = isBare
+            ? explicitServerId || snapshot?.activeInstanceId || OFFICIAL_INSTANCE_ID
+            : undefined
+          const chainRes = await teamsApi.previewInviteWithChain(target, chosenInstance)
+          if (chainRes.ok && chainRes.data) {
+            awaitingSignInIdRef.current = null
+            const data = chainRes.data
+            const matchedInstance = snapshot?.instances.find((i) => i.id === data.instanceId)
+            setFlow({
+              kind: 'preview',
+              preview: {
+                origin: data.origin,
+                instanceId: data.instanceId,
+                instanceName: data.instanceName,
+                egress: matchedInstance?.egress ?? 'hosted',
+                teamId: data.teamId,
+                teamName: data.teamName,
+                inviterId: data.inviterId,
+                inviterName: data.inviterName,
+                projectId: data.projectId,
+                projectCode: null,
+                projectName: null,
+                recovery: data.recoveryMode,
+                expiresAt: data.expiresAt,
+                retentionDays: snapshot?.effectivePolicy.retentionDays ?? null,
+              },
+              chainVerified: data.anchorVerified,
+              requiresMethod4Confirm: data.method === 4,
+            })
+            return
+          }
+          if (!isHttps) {
+            setFlow({ kind: 'error', code: 'invalid-link' })
+            return
+          }
+        }
+        if (!instancesApi || !isHttps) {
+          setFlow({ kind: 'error', code: 'invalid-link' })
+          return
+        }
+        const result: InvitePreviewResult = await instancesApi.previewInvite(target)
         if (result.ok) {
           awaitingSignInIdRef.current = null
-          setFlow({ kind: 'preview', preview: result.preview })
+          setFlow({ kind: 'preview', preview: result.preview, chainVerified: false })
           return
         }
         if (result.code === 'needs-server' && result.origin) {
@@ -168,7 +237,7 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
         setFlow({ kind: 'error', code: 'network' })
       }
     },
-    [link],
+    [explicitServerId, link, snapshot],
   )
 
   useEffect(() => {
@@ -223,12 +292,25 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
   }
 
   const handleClaim = async () => {
-    if (flow.kind !== 'preview') return
-    const api = window.kettu?.instances
-    if (!api) return
+    if (flow.kind !== 'preview' || isWeb) return
+    const teamsApi = window.kettu?.teams
+    const instancesApi = window.kettu?.instances
     setSubmitting('claim')
     try {
-      const result = await api.claimInvite(link.trim())
+      if (teamsApi) {
+        const chosenInstance = isBare4PartCode(link)
+          ? explicitServerId || snapshot?.activeInstanceId || OFFICIAL_INSTANCE_ID
+          : undefined
+        const joined = await teamsApi.joinAndEnrollFromInvite(link.trim(), chosenInstance)
+        if (joined.ok && joined.data) {
+          await syncAllTeams()
+          await selectActiveTeam(joined.data.teamId)
+          openTeamDevices(joined.data.teamId)
+          return
+        }
+      }
+      if (!instancesApi) return
+      const result = await instancesApi.claimInvite(link.trim())
       if (result.ok) {
         setFlow({
           kind: 'claimed',
@@ -361,7 +443,13 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
     if (flow.kind === 'preview') {
       return (
         <>
-          <div className="k-ov-dock__spacer" />
+          {isWeb ? (
+            <span className="yy-team-dock-note">
+              {tw('teamWorkspace.inviteExtra.webJoinBlocked')}
+            </span>
+          ) : (
+            <div className="k-ov-dock__spacer" />
+          )}
           <span className="yy-team-dock-actions">
             <Button
               size="md"
@@ -375,7 +463,11 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
                 t('teamInstances.invite.declineAction')
               )}
             </Button>
-            <Button size="md" disabled={submitting !== null} onClick={() => void handleClaim()}>
+            <Button
+              size="md"
+              disabled={isWeb || submitting !== null}
+              onClick={() => void handleClaim()}
+            >
               {submitting === 'claim' ? (
                 <Spinner className="size-3.5" />
               ) : (
@@ -573,13 +665,12 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
           <TeamCard>
             <TeamLine
               title={t('teamInstances.invite.linkLabel')}
-              note={t('teamInstances.invite.emptyBody')}
+              note={tw('teamWorkspace.inviteExtra.nativeCodeHint')}
             >
               <div className="yy-team-input-row">
                 <input
                   ref={linkInputRef}
-                  type="url"
-                  inputMode="url"
+                  type="text"
                   autoComplete="off"
                   spellCheck={false}
                   className="ui-sg-input k-input"
@@ -594,6 +685,23 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
                 </Button>
               </div>
             </TeamLine>
+            {isBare4PartCode(link) && (snapshot?.instances.length ?? 0) > 0 && (
+              <TeamLine title={tw('teamWorkspace.inviteExtra.serverSelectLabel')}>
+                <select
+                  className="yy-team-select"
+                  aria-label={tw('teamWorkspace.inviteExtra.serverSelectLabel')}
+                  value={explicitServerId || snapshot?.activeInstanceId || OFFICIAL_INSTANCE_ID}
+                  onChange={(e) => setExplicitServerId(e.target.value)}
+                >
+                  <option value={OFFICIAL_INSTANCE_ID}>Yuyu Code</option>
+                  {(snapshot?.instances ?? []).map((inst) => (
+                    <option key={inst.id} value={inst.id}>
+                      {inst.name}
+                    </option>
+                  ))}
+                </select>
+              </TeamLine>
+            )}
           </TeamCard>
           <TeamCard className="mt-4">
             <div className="yy-team-status-hero">
@@ -714,6 +822,11 @@ export default function InvitePage({ initialLink }: InvitePageProps) {
               <span className="yy-team-val">
                 <span>{flow.preview.instanceName}</span>
                 <TeamMono>{URL.parse(flow.preview.origin)?.host ?? flow.preview.origin}</TeamMono>
+                {flow.chainVerified ? (
+                  <Pill tone="success">{tw('teamWorkspace.inviteExtra.chainVerified')}</Pill>
+                ) : (
+                  <Pill tone="neutral">{tw('teamWorkspace.inviteExtra.chainUnverifiedWeb')}</Pill>
+                )}
               </span>
             </TeamLine>
             <TeamLine title={t('teamInstances.invite.inviterLabel')}>

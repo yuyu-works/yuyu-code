@@ -14,20 +14,23 @@ import {
   ArrowRight01Icon,
   ArrowUpDownIcon,
   FolderAddIcon,
+  GitBranchIcon,
   Gps01Icon,
   Layers01Icon,
   Link01Icon,
   MoreHorizontalIcon,
   PencilEdit02Icon,
+  PlusSignIcon,
   RoboticIcon,
   ServerStack01Icon,
   Settings02Icon,
   UnfoldLessIcon,
   UnfoldMoreIcon,
+  UserGroupIcon,
 } from '@hugeicons/core-free-icons'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
-import { useTeamText } from '@renderer/features/team/team-i18n'
+import { useTeamText, useTeamWorkspaceText } from '@renderer/features/team/team-i18n'
 import { useShallow } from 'zustand/react/shallow'
 import type {
   AgentStatus,
@@ -114,6 +117,12 @@ import {
 import { useInsecureState } from '@renderer/stores/insecure-notice'
 import { useActiveCompanyInstance, useInstancesStore } from '@renderer/stores/instances'
 import {
+  selectActiveTeam,
+  useActiveTeamDetail,
+  useTeamsForInstance,
+  useTeamsStore,
+} from '@renderer/stores/teams'
+import {
   activeProjects,
   canManageProjectGroups,
   canReorderPinnedProjects,
@@ -165,7 +174,11 @@ import {
   openBotEditor,
   openSettings,
   openSettingsItem,
+  openTeamCreate,
+  openTeamDevices,
   openTeamInvite,
+  openTeamMembers,
+  openTeamProject,
   openTeamServerInfo,
   PINNED_GROUP,
   setProjectSort,
@@ -302,9 +315,17 @@ const SidebarTabStopSync = memo(function SidebarTabStopSync({
 export function SidebarList() {
   const { t } = useTranslation(['sidebar', 'common'])
   const { t: ty } = useTeamText()
+  const { t: tw } = useTeamWorkspaceText()
   const listRef = useRef<HTMLDivElement>(null)
   useSidebarGlide(listRef)
   const activeCompany = useActiveCompanyInstance()
+  const activeTeam = useActiveTeamDetail()
+  const teamSwitchEpoch = useTeamsStore((s) => s.switchEpoch)
+  const isWebShrinkOnly = useTeamsStore((s) => s.snapshot?.isWebShrinkOnly ?? false) || isWeb
+  const companyTeams = useTeamsForInstance(activeCompany?.id)
+  const activeProjectId = useViewStore((s) =>
+    s.main.kind === 'team-project' ? s.main.projectId : null,
+  )
   const instancesLoaded = useInstancesStore((s) => s.loaded)
   const checkingInstanceId = useInstancesStore((s) => s.checkingInstanceId)
   const switchEpoch = useInstancesStore((s) => s.switchEpoch)
@@ -390,6 +411,85 @@ export function SidebarList() {
     ? (projects.find((item) => item.path === editing.path) ?? null)
     : null
 
+  if (activeTeam) {
+    const canCreateProject =
+      !isWebShrinkOnly &&
+      activeTeam.summary.myDeviceStatus === 'approved' &&
+      (activeTeam.summary.myRole === 'owner' || activeTeam.summary.myRole === 'admin')
+    return (
+      <div ref={listRef} className="kettu-side-list" role="presentation" onKeyDown={moveRowFocus}>
+        <div
+          key={`team-${activeTeam.summary.teamId}-${teamSwitchEpoch}`}
+          role="group"
+          aria-label={tw('teamWorkspace.nav.projects')}
+          className="flex flex-col motion-safe:animate-in motion-safe:fade-in motion-safe:animation-duration-(--duration-base)"
+        >
+          <div className="ui-as-side__group">
+            <div className="flex items-center justify-between pr-1">
+              <span data-kettu-slot="sidebar-group" className="ui-as-side__label">
+                {tw('teamWorkspace.nav.projects')}
+              </span>
+              {canCreateProject && (
+                <button
+                  type="button"
+                  aria-label={tw('teamWorkspace.nav.newProject')}
+                  title={tw('teamWorkspace.nav.newProject')}
+                  className="ui-as-chat-row__tool"
+                  onClick={() => openTeamProject(activeTeam.summary.teamId, null)}
+                >
+                  <Glyph icon={PlusSignIcon} size={13} />
+                </button>
+              )}
+            </div>
+            {activeTeam.projects.length === 0 ? (
+              <p className="ui-as-side__empty px-2 py-1.5 text-small text-(--shell-muted)">
+                {tw('teamWorkspace.nav.noProjects')}
+              </p>
+            ) : (
+              activeTeam.projects.map((proj) => (
+                <button
+                  key={proj.projectId}
+                  type="button"
+                  data-sidebar-row=""
+                  data-active={activeProjectId === proj.projectId ? '' : undefined}
+                  className="ui-as-side__item"
+                  onClick={() => openTeamProject(activeTeam.summary.teamId, proj.projectId)}
+                >
+                  <Glyph icon={GitBranchIcon} size={15} />
+                  <span className="truncate">{proj.name ?? proj.code}</span>
+                </button>
+              ))
+            )}
+            {canCreateProject && activeTeam.projects.length === 0 && (
+              <button
+                type="button"
+                className="ui-as-side__item"
+                onClick={() => openTeamProject(activeTeam.summary.teamId, null)}
+              >
+                <Glyph icon={PlusSignIcon} size={15} />
+                <span className="truncate">{tw('teamWorkspace.nav.newProject')}</span>
+              </button>
+            )}
+          </div>
+          {activeCompany && (
+            <div className="ui-as-side__group mt-2">
+              <button
+                type="button"
+                className="ui-as-side__item"
+                onClick={() => openTeamServerInfo(activeCompany.id)}
+              >
+                <Glyph icon={ServerStack01Icon} size={15} />
+                <span className="truncate">
+                  {ty('teamInstances.account.serverInfo', { server: activeCompany.name })}
+                </span>
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    )
+  }
+
   if (activeCompany) {
     return (
       <div ref={listRef} className="kettu-side-list" role="presentation" onKeyDown={moveRowFocus}>
@@ -416,9 +516,50 @@ export function SidebarList() {
               <span data-kettu-slot="sidebar-group" className="ui-as-side__label">
                 {ty('teamInstances.switcher.teamsTitle')}
               </span>
-              <p className="ui-as-side__empty px-2 py-1.5 text-small text-(--shell-muted)">
-                {ty('teamInstances.home.emptyTitle')}
-              </p>
+              {companyTeams.length === 0 ? (
+                <p className="ui-as-side__empty px-2 py-1.5 text-small text-(--shell-muted)">
+                  {ty('teamInstances.home.emptyTitle')}
+                </p>
+              ) : (
+                companyTeams.map((team) => (
+                  <button
+                    key={team.teamId}
+                    type="button"
+                    data-sidebar-row=""
+                    className="ui-as-side__item"
+                    onClick={() => {
+                      void selectActiveTeam(team.teamId).then((snap) => {
+                        const det = snap?.byTeamId[team.teamId]
+                        if (
+                          team.myDeviceStatus === 'removed' ||
+                          Boolean(team.removedInfo) ||
+                          team.lockState.level !== 'none' ||
+                          team.myDeviceStatus !== 'approved'
+                        ) {
+                          openTeamDevices(team.teamId)
+                        } else if (det?.projects[0]) {
+                          openTeamProject(team.teamId, det.projects[0].projectId)
+                        } else {
+                          openTeamMembers(team.teamId)
+                        }
+                      })
+                    }}
+                  >
+                    <Glyph icon={UserGroupIcon} size={15} />
+                    <span className="truncate">{team.name}</span>
+                  </button>
+                ))
+              )}
+              {!isWebShrinkOnly && (
+                <button
+                  type="button"
+                  className="ui-as-side__item"
+                  onClick={() => openTeamCreate(activeCompany.id)}
+                >
+                  <Glyph icon={PlusSignIcon} size={15} />
+                  <span className="truncate">{tw('teamWorkspace.nav.newTeam')}</span>
+                </button>
+              )}
               <button type="button" className="ui-as-side__item" onClick={() => openTeamInvite()}>
                 <Glyph icon={Link01Icon} size={15} />
                 <span className="truncate">{ty('teamInstances.switcher.joinWithInvite')}</span>

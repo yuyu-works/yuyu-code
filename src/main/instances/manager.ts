@@ -39,6 +39,7 @@ import {
 import { listenLoopback, type Loopback } from '../account/loopback'
 import { newPkce, newState } from '../account/service'
 import type { Logger } from '../log'
+import type { TeamTransportContext } from '../teams/manager'
 import {
   clearInstanceCache,
   instanceStorageKey,
@@ -97,6 +98,8 @@ export interface InstanceManagerOptions {
   officialAccountOrigin: string
   /** Reads the current official hosted account Bearer token (if signed in & cloud enabled). */
   officialAccessToken?: () => Promise<string | null>
+  /** Reads the current official hosted account identity (if signed in). */
+  officialAccount?: () => { id: string; name: string | null } | null
   /** Official hosted fetch (subject to official cloud guard). */
   officialFetch?: InstanceFetch
   openBrowser: (url: string) => Promise<void>
@@ -162,6 +165,7 @@ export class InstanceManager {
   private pendingSignIns = new Map<string, PendingOidcSignIn>()
   private managedPolicy: ManagedDevicePolicy | null = null
   private managedPolicyError: string | null = null
+  private officialDiscovery: InstanceDiscoveryDocument | null = null
   private stopped = false
   private readonly now: () => number
   private readonly inspectCert: typeof inspectServerCertificate
@@ -770,6 +774,13 @@ export class InstanceManager {
       identityProviders: probe.discovery.identityProviders,
       endpoints: probe.discovery.endpoints,
       modules: probe.discovery.modules,
+      ...(probe.discovery.receiptPk ? { receiptPk: probe.discovery.receiptPk } : {}),
+      ...(probe.discovery.receiptVerifyKeys
+        ? { receiptVerifyKeys: probe.discovery.receiptVerifyKeys }
+        : {}),
+      ...(probe.discovery.companyRecoveryKey
+        ? { companyRecoveryKey: probe.discovery.companyRecoveryKey }
+        : {}),
       certificate: trustRecord,
       policy: probe.discovery.policy ?? null,
       lastPolicyVersion: Math.max(
@@ -1788,6 +1799,121 @@ export class InstanceManager {
       }
     }
     return { ok: true }
+  }
+
+  /** Lists all instance ids currently signed in (official + saved company servers). */
+  signedInInstanceIds(): string[] {
+    const ids: string[] = []
+    if (this.allowsOfficialCloud() && this.options.officialAccount?.()) {
+      ids.push(OFFICIAL_INSTANCE_ID)
+    }
+    for (const instance of this.instances) {
+      if (
+        this.accounts.get(instance.id)?.state === 'signed-in' &&
+        this.getAccessToken(instance.id) !== null
+      ) {
+        ids.push(instance.id)
+      }
+    }
+    return ids
+  }
+
+  /** Resolves an authenticated transport context for `TeamManager` against `instanceId`. */
+  async resolveTeamTransport(instanceId: string): Promise<TeamTransportContext | null> {
+    if (instanceId === OFFICIAL_INSTANCE_ID) {
+      if (!this.allowsOfficialCloud()) return null
+      const account = this.options.officialAccount?.() ?? null
+      const fetcher = this.options.officialFetch
+      if (!account || !fetcher) return null
+      const bearer = (await this.options.officialAccessToken?.().catch(() => null)) ?? null
+      if (!bearer) return null
+      const origin = normalizeInstanceOrigin(
+        this.options.officialAccountOrigin,
+        this.options.originOptions,
+      )
+      if (!origin) return null
+      if (!this.officialDiscovery) {
+        try {
+          const res = await fetcher(`${origin}/api/v1/instance`, {
+            method: 'GET',
+            headers: { accept: 'application/json' },
+            redirect: 'error',
+            signal: AbortSignal.timeout(10_000),
+          })
+          if (res.ok) {
+            const parsed = parseInstanceDiscovery(
+              await readJsonSafe(res),
+              origin,
+              this.options.originOptions,
+            )
+            if (parsed.ok) this.officialDiscovery = parsed.document
+          }
+        } catch {
+          return null
+        }
+      }
+      const disc = this.officialDiscovery
+      if (!disc) return null
+      const policy = this.effectivePolicy()
+      return {
+        instanceId: OFFICIAL_INSTANCE_ID,
+        instanceUuid: disc.instanceId,
+        storageKey: OFFICIAL_INSTANCE_ID,
+        origin,
+        name: disc.name,
+        mode: disc.mode,
+        egress: disc.egress,
+        recovery: disc.recovery,
+        ...(disc.receiptPk ? { receiptPk: disc.receiptPk } : {}),
+        ...(disc.receiptVerifyKeys ? { receiptVerifyKeys: disc.receiptVerifyKeys } : {}),
+        ...(disc.companyRecoveryKey ? { companyRecoveryKey: disc.companyRecoveryKey } : {}),
+        ...(policy.allowedGitHosts ? { allowedGitHosts: policy.allowedGitHosts } : {}),
+        ...(policy.allowedModelEndpoints
+          ? { allowedModelEndpoints: policy.allowedModelEndpoints }
+          : {}),
+        accountId: account.id,
+        accountName: account.name,
+        instanceAdmin: false,
+        bearer,
+        fetcher,
+      }
+    }
+
+    const instance = this.instances.find((item) => item.id === instanceId)
+    if (!instance) return null
+    const policy = evaluateEffectivePolicy({
+      activeInstance: instance,
+      managedPolicy: this.managedPolicy,
+      managedPolicyUnreadable: this.managedPolicyError !== null,
+      clientVersion: this.options.clientVersion,
+      now: this.now(),
+    })
+    if (policy.blockedReason !== null) return null
+    const session = this.accounts.get(instance.id)
+    const bearer = this.getAccessToken(instance.id)
+    if (!session?.account || !bearer) return null
+    return {
+      instanceId: instance.id,
+      instanceUuid: instance.id,
+      storageKey: instance.storageKey,
+      origin: instance.origin,
+      name: instance.name,
+      mode: instance.mode,
+      egress: instance.egress,
+      recovery: instance.recovery,
+      ...(instance.receiptPk ? { receiptPk: instance.receiptPk } : {}),
+      ...(instance.receiptVerifyKeys ? { receiptVerifyKeys: instance.receiptVerifyKeys } : {}),
+      ...(instance.companyRecoveryKey ? { companyRecoveryKey: instance.companyRecoveryKey } : {}),
+      ...(policy.allowedGitHosts ? { allowedGitHosts: policy.allowedGitHosts } : {}),
+      ...(policy.allowedModelEndpoints
+        ? { allowedModelEndpoints: policy.allowedModelEndpoints }
+        : {}),
+      accountId: session.account.id,
+      accountName: session.account.name,
+      instanceAdmin: session.account.instanceAdmin,
+      bearer,
+      fetcher: this.instanceFetch(instance),
+    }
   }
 
   stop(): void {

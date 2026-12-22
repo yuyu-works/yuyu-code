@@ -1,5 +1,12 @@
 import { useMemo, type ReactElement, type ReactNode } from 'react'
-import { MoreHorizontalIcon, PencilEdit02Icon } from '@hugeicons/core-free-icons'
+import {
+  MoreHorizontalIcon,
+  PencilEdit02Icon,
+  SecurityCheckIcon,
+  StackStarIcon,
+  UserGroupIcon,
+} from '@hugeicons/core-free-icons'
+import { TEAM_INSTANCES } from '@shared/yuyu/features'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SidebarPage } from '@shared/settings'
@@ -22,7 +29,16 @@ import { usePendingSession } from '@renderer/stores/pending-sessions'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { openMarketplace, useViewStore } from '@renderer/stores/view'
+import { useActiveTeamDetail } from '@renderer/stores/teams'
+import {
+  openMarketplace,
+  openTeamDevices,
+  openTeamMembers,
+  openTeamResources,
+  useViewStore,
+} from '@renderer/stores/view'
+import { useTeamWorkspaceText } from '@renderer/features/team/team-i18n'
+import { teamDevicesAttentionCount } from '@renderer/features/team/team-ui-model'
 import {
   MarketplaceSignalMark,
   NavDraftPill,
@@ -46,6 +62,9 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
   const { t } = useTranslation('sidebar')
   const { t: tu } = useTranslation('usage')
   const { t: trd } = useTranslation('remoteDesktop')
+  const { t: tw } = useTeamWorkspaceText()
+  const activeTeam = useActiveTeamDetail()
+  const mainKind = useViewStore((s) => (s.settings.open ? null : s.main.kind))
   const labels = {
     newSession: t('nav.newSession'),
     more: t('nav.more'),
@@ -177,6 +196,48 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
         ]
       : []),
   ]
+  if (TEAM_INSTANCES && activeTeam) {
+    const teamId = activeTeam.summary.teamId
+    const membersLabel = tw('teamWorkspace.nav.members')
+    const resourcesLabel = tw('teamWorkspace.nav.resources')
+    const devicesLabel = tw('teamWorkspace.nav.devices')
+    const pendingApprovals = activeTeam.summary.pendingApprovalsCount
+    const deviceAttention = teamDevicesAttentionCount(activeTeam)
+    const teamNav: ShellNavItem[] = [
+      {
+        label: membersLabel,
+        icon: UserGroupIcon,
+        end: pendingApprovals > 0 ? <OverviewBadge waiting={pendingApprovals} /> : undefined,
+      },
+      {
+        label: resourcesLabel,
+        icon: StackStarIcon,
+      },
+      {
+        label: devicesLabel,
+        icon: SecurityCheckIcon,
+        end: deviceAttention > 0 ? <OverviewBadge waiting={deviceAttention} /> : undefined,
+      },
+    ]
+    const teamActive =
+      mainKind === 'team-members'
+        ? membersLabel
+        : mainKind === 'team-resources'
+          ? resourcesLabel
+          : mainKind === 'team-devices'
+            ? devicesLabel
+            : undefined
+    return {
+      nav: teamNav,
+      active: teamActive,
+      onNavigate: (label) => {
+        if (label === membersLabel) return openTeamMembers(teamId)
+        if (label === resourcesLabel) return openTeamResources(teamId)
+        if (label === devicesLabel) return openTeamDevices(teamId)
+      },
+    }
+  }
+
   return {
     nav,
     active: moreActive ? labels.more : active ? labels[active] : undefined,

@@ -2,6 +2,7 @@
 // Mirrors the desktop InstanceManager contract while using browser-scoped isolated storage,
 // same-origin discovery, strict policy enforcement, and egress guards.
 
+import type { WebTeamServerContext } from './teams'
 import {
   checkInstanceEgress,
   compareClientVersions,
@@ -711,6 +712,24 @@ export class WebInstanceManager {
       return null
     }
     return entry.accessToken
+  }
+
+  /** Resolves active signed-in server transport for the web shrink-only team manager. */
+  resolveWebTeamServer(): WebTeamServerContext | null {
+    const active = this.activeInstance()
+    if (!active) return null
+    const bearer = this.getAccessToken(active.id)
+    const acct = this.accounts.get(active.id)?.account
+    if (!bearer || !acct) return null
+    return {
+      instanceId: active.id,
+      instanceName: active.name,
+      origin: active.origin,
+      company: active.mode === 'self-hosted',
+      accountId: acct.id,
+      bearer,
+      fetcher: (url, init) => this.guardedFetch(String(url), init),
+    }
   }
 
   /** Web company sign-in is status-only in Y1; users sign in via the desktop app. */

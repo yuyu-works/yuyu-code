@@ -1,0 +1,881 @@
+// Full-page Team Project view & New Project wizard (Frame A5):
+// Create project (with optional YPRK checked by default), signed repository registration,
+// local folder inspection & binding (same-name fork detection, allowedGitHosts, never sent to server),
+// and project member management (including leaderless owner promotion).
+
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  Alert02Icon,
+  FolderAddIcon,
+  GitBranchIcon,
+  Key01Icon,
+  Shield01Icon,
+  StackStarIcon,
+} from '@hugeicons/core-free-icons'
+import type { LocalRepoBindingRecord, PreparedRecoveryCode } from '@shared/teams'
+import { canShow } from '@renderer/app/history'
+import { Spinner } from '@renderer/components/ui/spinner'
+import { isWeb } from '@renderer/lib/platform'
+import {
+  syncSingleTeam,
+  useIsWebShrinkOnly,
+  useTeamDetail,
+  useTeamsStore,
+} from '@renderer/stores/teams'
+import { goBack, openTeamProject, openTeamResources, useViewStore } from '@renderer/stores/view'
+import { RecoveryCodeConfirmPanel } from './recovery-code-panel'
+import { buildConfirmedGroups, recoveryAnswersMatch } from './team-ui-model'
+import { useTeamWorkspaceText } from './team-i18n'
+import {
+  Button,
+  Head,
+  Pill,
+  TeamCard,
+  TeamCardSkeleton,
+  TeamFace,
+  TeamIcon,
+  TeamItem,
+  TeamLine,
+  TeamMono,
+  TeamPageLayout,
+  TeamSideCard,
+} from './team-parts'
+
+export interface TeamProjectPageProps {
+  teamId: string
+  projectId: string | null
+}
+
+export default function TeamProjectPage({ teamId, projectId }: TeamProjectPageProps) {
+  const { t } = useTeamWorkspaceText()
+  const loaded = useTeamsStore((s) => s.loaded)
+  const detail = useTeamDetail(teamId)
+  const isWebShrinkOnly = useIsWebShrinkOnly() || isWeb
+
+  const [projName, setProjName] = useState('')
+  const [projDesc, setProjDesc] = useState('')
+  const [enableRecovery, setEnableRecovery] = useState(true)
+  const [prepared, setPrepared] = useState<PreparedRecoveryCode | null>(null)
+  const [answers, setAnswers] = useState<Record<number, string>>({})
+  const nameRef = useRef<HTMLInputElement | null>(null)
+
+  const [repoUrl, setRepoUrl] = useState('')
+  const [repoDisplayName, setRepoDisplayName] = useState('')
+  const [repoDefaultBranch, setRepoDefaultBranch] = useState('')
+  const [inspectedBinding, setInspectedBinding] = useState<LocalRepoBindingRecord | null>(null)
+
+  const [addAccountId, setAddAccountId] = useState('')
+  const [addRole, setAddRole] = useState<'lead' | 'member'>('member')
+  const [rotatePrepared, setRotatePrepared] = useState<PreparedRecoveryCode | null>(null)
+  const [rotateAnswers, setRotateAnswers] = useState<Record<number, string>>({})
+
+  const [busy, setBusy] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  const leave = useCallback(() => {
+    if (prepared?.draftToken) void window.kettu?.teams?.cancelRecoveryDraft(prepared.draftToken)
+    if (rotatePrepared?.draftToken) {
+      void window.kettu?.teams?.cancelRecoveryDraft(rotatePrepared.draftToken)
+    }
+    if (useViewStore.getState().history.back.length > 0) {
+      goBack(canShow)
+    }
+  }, [prepared, rotatePrepared])
+
+  useEffect(() => {
+    if (projectId === null) nameRef.current?.focus()
+  }, [projectId])
+
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      if (projectId === null) {
+        event.preventDefault()
+        leave()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [leave, projectId])
+
+  if (!loaded) {
+    return (
+      <TeamPageLayout glyph={GitBranchIcon} title={t('teamWorkspace.project.titleFallback')}>
+        <TeamCardSkeleton rows={4} />
+      </TeamPageLayout>
+    )
+  }
+
+  if (!detail) {
+    return (
+      <TeamPageLayout glyph={GitBranchIcon} title={t('teamWorkspace.project.titleFallback')}>
+        <TeamCard>
+          <div className="yy-team-status-hero">
+            <p className="yy-team-status-hero__body">{t('teamWorkspace.common.emptyNoTeam')}</p>
+          </div>
+        </TeamCard>
+      </TeamPageLayout>
+    )
+  }
+
+  const isTeamManager = detail.summary.myRole === 'owner' || detail.summary.myRole === 'admin'
+
+  // --- Mode 1: Create new project ---
+  if (projectId === null) {
+    if (isWebShrinkOnly) {
+      return (
+        <TeamPageLayout
+          backLabel={t('teamWorkspace.common.back')}
+          onBack={leave}
+          glyph={FolderAddIcon}
+          title={t('teamWorkspace.project.titleNew')}
+        >
+          <TeamCard>
+            <div className="yy-team-status-hero">
+              <div className="yy-team-status-hero__head" data-tone="warn">
+                <TeamIcon icon={Shield01Icon} size={18} />
+                <h1>{t('teamWorkspace.common.desktopOnlyTitle')}</h1>
+              </div>
+              <p className="yy-team-status-hero__body">
+                {t('teamWorkspace.common.desktopOnlyBody')}
+              </p>
+            </div>
+          </TeamCard>
+        </TeamPageLayout>
+      )
+    }
+
+    if (!isTeamManager) {
+      return (
+        <TeamPageLayout
+          backLabel={t('teamWorkspace.common.back')}
+          onBack={leave}
+          glyph={FolderAddIcon}
+          title={t('teamWorkspace.project.titleNew')}
+        >
+          <TeamCard>
+            <div className="yy-team-status-hero">
+              <div className="yy-team-status-hero__head" data-tone="warn">
+                <TeamIcon icon={Shield01Icon} size={18} />
+                <h1>{t('teamWorkspace.common.noPermissionTitle')}</h1>
+              </div>
+              <p className="yy-team-status-hero__body">
+                {t('teamWorkspace.common.noPermissionOwnerAdmin')}
+              </p>
+            </div>
+          </TeamCard>
+        </TeamPageLayout>
+      )
+    }
+
+    const canSubmitCreate =
+      projName.trim().length > 0 &&
+      (!enableRecovery || (prepared !== null && recoveryAnswersMatch(prepared, answers))) &&
+      busy === null
+
+    const handlePrepareYprk = async () => {
+      const api = window.kettu?.teams
+      if (!api) return
+      setBusy('prepare-yprk')
+      setError(null)
+      try {
+        const res = await api.prepareRecoveryCode(4)
+        if (!res.ok || !res.data) {
+          setError(res.message ?? res.code)
+          return
+        }
+        setPrepared(res.data)
+        setAnswers({})
+      } finally {
+        setBusy(null)
+      }
+    }
+
+    const handleCreateProject = async () => {
+      const api = window.kettu?.teams
+      if (!api || !canSubmitCreate) return
+      setBusy('create-project')
+      setError(null)
+      try {
+        const res = await api.createProject({
+          teamId,
+          name: projName.trim(),
+          ...(projDesc.trim() ? { description: projDesc.trim() } : {}),
+          enableProjectRecovery: enableRecovery,
+          ...(enableRecovery && prepared
+            ? {
+                recoveryDraftToken: prepared.draftToken,
+                confirmedGroups: buildConfirmedGroups(prepared, answers),
+              }
+            : {}),
+        })
+        if (!res.ok || !res.data) {
+          setError(res.message ?? res.code)
+          return
+        }
+        await syncSingleTeam(detail.summary.instanceId, teamId)
+        openTeamProject(teamId, res.data.projectId)
+      } finally {
+        setBusy(null)
+      }
+    }
+
+    return (
+      <TeamPageLayout
+        backLabel={t('teamWorkspace.common.back')}
+        onBack={leave}
+        glyph={FolderAddIcon}
+        title={t('teamWorkspace.project.titleNew')}
+        dock={
+          <>
+            <span className="yy-team-dock-note">
+              {t('teamWorkspace.project.enableRecoveryHint')}
+            </span>
+            <span className="yy-team-dock-actions">
+              <Button size="md" variant="secondary" onClick={leave}>
+                {t('teamWorkspace.common.cancel')}
+              </Button>
+              <Button
+                size="md"
+                disabled={!canSubmitCreate}
+                onClick={() => void handleCreateProject()}
+              >
+                {busy === 'create-project' ? (
+                  <Spinner className="size-3.5" />
+                ) : (
+                  t('teamWorkspace.project.createBtn')
+                )}
+              </Button>
+            </span>
+          </>
+        }
+      >
+        <Head title={t('teamWorkspace.project.titleNew')} />
+        <TeamCard>
+          <TeamLine title={t('teamWorkspace.project.nameLabel')}>
+            <input
+              ref={nameRef}
+              type="text"
+              className="yy-team-input"
+              aria-label={t('teamWorkspace.project.nameLabel')}
+              placeholder={t('teamWorkspace.project.namePlaceholder')}
+              value={projName}
+              onChange={(e) => setProjName(e.target.value)}
+            />
+          </TeamLine>
+          <TeamLine title={t('teamWorkspace.project.descLabel')}>
+            <input
+              type="text"
+              className="yy-team-input"
+              aria-label={t('teamWorkspace.project.descLabel')}
+              placeholder={t('teamWorkspace.project.descPlaceholder')}
+              value={projDesc}
+              onChange={(e) => setProjDesc(e.target.value)}
+            />
+          </TeamLine>
+          <TeamLine
+            title={t('teamWorkspace.project.enableRecovery')}
+            note={t('teamWorkspace.project.enableRecoveryHint')}
+          >
+            <input
+              type="checkbox"
+              checked={enableRecovery}
+              onChange={(e) => {
+                setEnableRecovery(e.target.checked)
+                if (!e.target.checked && prepared?.draftToken) {
+                  void window.kettu?.teams?.cancelRecoveryDraft(prepared.draftToken)
+                  setPrepared(null)
+                }
+              }}
+            />
+          </TeamLine>
+        </TeamCard>
+
+        {enableRecovery && !prepared && (
+          <TeamCard className="mt-4">
+            <TeamLine
+              title={t('teamWorkspace.project.asideRecoveryTitle')}
+              note={t('teamWorkspace.create.recoveryCodeBody')}
+            >
+              <Button
+                size="md"
+                disabled={busy === 'prepare-yprk'}
+                icon={<TeamIcon icon={Key01Icon} size={14} />}
+                onClick={() => void handlePrepareYprk()}
+              >
+                {t('teamWorkspace.create.generateCode')}
+              </Button>
+            </TeamLine>
+          </TeamCard>
+        )}
+
+        {enableRecovery && prepared && (
+          <RecoveryCodeConfirmPanel
+            prepared={prepared}
+            answers={answers}
+            onAnswerChange={(idx, val) => setAnswers((prev) => ({ ...prev, [idx]: val }))}
+            onSubmitReady={() => void handleCreateProject()}
+          />
+        )}
+
+        {error && (
+          <div className="yy-team-banner mt-4" data-tone="bad" role="alert">
+            <TeamIcon icon={Alert02Icon} size={16} />
+            <div className="yy-team-banner__content">{error}</div>
+          </div>
+        )}
+      </TeamPageLayout>
+    )
+  }
+
+  // --- Mode 2: Existing project detail & local repo binding ---
+  const project = detail.projects.find((p) => p.projectId === projectId) ?? null
+  if (!project) {
+    return (
+      <TeamPageLayout glyph={GitBranchIcon} title={t('teamWorkspace.project.titleFallback')}>
+        <TeamCard>
+          <div className="yy-team-status-hero">
+            <p className="yy-team-status-hero__body">{t('teamWorkspace.common.emptyNoTeam')}</p>
+          </div>
+        </TeamCard>
+      </TeamPageLayout>
+    )
+  }
+
+  const projectMembers = project.members
+  const isLead = project.myRole === 'lead'
+  const isOwnerLeaderless = project.leaderless && detail.summary.myRole === 'owner'
+  const canManageProjectDesktop =
+    !isWebShrinkOnly && detail.summary.myDeviceStatus === 'approved' && (isLead || isTeamManager)
+  const canShrinkProjectMember = isLead || isTeamManager
+
+  const primaryRepo = project.repo
+  const currentBinding = inspectedBinding ?? project.localBinding ?? null
+  const activeProjectResources = detail.resources.filter(
+    (r) =>
+      (r.projectId === project.projectId || r.scope === 'team') && r.active && r.withdrawn === null,
+  )
+
+  const handleRegisterRepo = async () => {
+    const api = window.kettu?.teams
+    if (!api || !repoUrl.trim()) return
+    setBusy('register-repo')
+    setError(null)
+    try {
+      const hostLower = repoUrl.toLowerCase()
+      const hostType = hostLower.includes('github.com')
+        ? 'github'
+        : hostLower.includes('gitlab')
+          ? 'gitlab'
+          : hostLower.includes('gitea')
+            ? 'gitea'
+            : 'custom'
+      const res = await api.registerProjectRepo({
+        teamId,
+        projectId: project.projectId,
+        hostType,
+        remoteUrl: repoUrl.trim(),
+        ...(repoDisplayName.trim() ? { displayName: repoDisplayName.trim() } : {}),
+        ...(repoDefaultBranch.trim() ? { defaultBranch: repoDefaultBranch.trim() } : {}),
+      })
+      if (!res.ok) {
+        setError(res.message ?? res.code)
+        return
+      }
+      setRepoUrl('')
+      setRepoDisplayName('')
+      setRepoDefaultBranch('')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const handleChooseAndInspect = async () => {
+    const api = window.kettu?.teams
+    if (!api) return
+    setBusy('inspect-folder')
+    setError(null)
+    try {
+      const folder = await window.kettu?.dialogs?.chooseRepository?.()
+      if (!folder) return
+      const res = await api.inspectLocalRepoFolder(teamId, project.projectId, folder)
+      if (!res.ok || !res.data) {
+        setError(res.message ?? res.code)
+        return
+      }
+      setInspectedBinding(res.data)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const handleBindFolder = async (folderPath: string) => {
+    const api = window.kettu?.teams
+    if (!api) return
+    setBusy('bind-folder')
+    setError(null)
+    try {
+      const res = await api.bindLocalRepoFolder(teamId, project.projectId, folderPath)
+      if (!res.ok) {
+        setError(res.message ?? res.code)
+        return
+      }
+      setInspectedBinding(null)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const handleUnbindFolder = async () => {
+    const api = window.kettu?.teams
+    if (!api) return
+    setBusy('unbind-folder')
+    setError(null)
+    try {
+      await api.unbindLocalRepoFolder(teamId, project.projectId)
+      setInspectedBinding(null)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const handleSetMemberRole = async (accountId: string, role: 'lead' | 'member') => {
+    const api = window.kettu?.teams
+    if (!api) return
+    setBusy(`pm-role:${accountId}`)
+    setError(null)
+    try {
+      const res = await api.setProjectMemberRole({
+        teamId,
+        projectId: project.projectId,
+        accountId,
+        role,
+      })
+      if (!res.ok) setError(res.message ?? res.code)
+      else setAddAccountId('')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const handleRemoveProjectMember = async (accountId: string) => {
+    const api = window.kettu?.teams
+    if (!api) return
+    setBusy(`pm-rem:${accountId}`)
+    setError(null)
+    try {
+      const res = await api.removeProjectMember(teamId, project.projectId, accountId)
+      if (!res.ok) setError(res.message ?? res.code)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const handleRotateProjectRecovery = async () => {
+    const api = window.kettu?.teams
+    if (!api) return
+    if (!rotatePrepared) {
+      setBusy('rot-prep')
+      const res = await api.prepareRecoveryCode(4)
+      setBusy(null)
+      if (res.ok && res.data) {
+        setRotatePrepared(res.data)
+        setRotateAnswers({})
+      } else {
+        setError(res.message ?? res.code)
+      }
+      return
+    }
+    if (!recoveryAnswersMatch(rotatePrepared, rotateAnswers)) return
+    setBusy('rot-commit')
+    const res = await api.rotateProjectRecoveryCode({
+      teamId,
+      projectId: project.projectId,
+      recoveryDraftToken: rotatePrepared.draftToken,
+      confirmedGroups: buildConfirmedGroups(rotatePrepared, rotateAnswers),
+    })
+    setBusy(null)
+    if (!res.ok) setError(res.message ?? res.code)
+    else {
+      setRotatePrepared(null)
+      setRotateAnswers({})
+    }
+  }
+
+  const bindingStatusMeta = (binding: LocalRepoBindingRecord) => {
+    switch (binding.status) {
+      case 'bound':
+        return { tone: 'success' as const, text: t('teamWorkspace.project.bindStatusMatched') }
+      case 'fork-mismatch':
+        return { tone: 'attention' as const, text: t('teamWorkspace.project.bindStatusFork') }
+      case 'host-disallowed':
+        return {
+          tone: 'attention' as const,
+          text: t('teamWorkspace.project.bindStatusHostDisallowed'),
+        }
+      case 'needs-sync':
+        return { tone: 'neutral' as const, text: t('teamWorkspace.project.bindStatusNeedsFetch') }
+      case 'needs-rebind':
+        return { tone: 'attention' as const, text: t('teamWorkspace.project.bindStatusMissing') }
+      default:
+        return { tone: 'neutral' as const, text: t('teamWorkspace.project.bindNotBound') }
+    }
+  }
+
+  const nonProjectTeamMembers = detail.members.filter(
+    (m) => m.status === 'active' && !projectMembers.some((pm) => pm.accountId === m.accountId),
+  )
+
+  const aside = (
+    <>
+      <TeamSideCard
+        title={t('teamWorkspace.project.asideResourcesTitle')}
+        badge={<Pill tone="neutral">{activeProjectResources.length}</Pill>}
+      >
+        <div className="px-4 pb-2">
+          {activeProjectResources.length === 0 ? (
+            <p className="yy-team-status-hero__sub">
+              {t('teamWorkspace.project.asideResourcesEmpty')}
+            </p>
+          ) : (
+            <ul className="yy-team-checklist px-0 py-1">
+              {activeProjectResources.map((r) => (
+                <li key={`${r.resourceId}:${r.version}`}>
+                  <TeamIcon icon={StackStarIcon} size={14} />
+                  <span>
+                    {r.name} <small>v{r.version}</small>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="mt-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => openTeamResources(teamId, project.projectId)}
+            >
+              {t('teamWorkspace.project.openResources')}
+            </Button>
+          </div>
+        </div>
+      </TeamSideCard>
+
+      <TeamSideCard
+        title={t('teamWorkspace.project.asideRecoveryTitle')}
+        badge={
+          <Pill tone={project.hasProjectRecovery ? 'success' : 'neutral'}>
+            {project.hasProjectRecovery
+              ? t('teamWorkspace.project.asideRecoveryOn')
+              : t('teamWorkspace.project.asideRecoveryOff')}
+          </Pill>
+        }
+      >
+        {canManageProjectDesktop && (
+          <div className="px-4 pb-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy === 'rot-prep'}
+              onClick={() => void handleRotateProjectRecovery()}
+            >
+              {t('teamWorkspace.project.rotateProjectRecovery')}
+            </Button>
+          </div>
+        )}
+      </TeamSideCard>
+    </>
+  )
+
+  return (
+    <TeamPageLayout
+      glyph={GitBranchIcon}
+      title={project.name ?? project.code}
+      state={project.description ? <span>{project.description}</span> : undefined}
+      aside={aside}
+      notice={
+        isWebShrinkOnly ? (
+          <div className="yy-team-banner mb-4" data-tone="warn">
+            <TeamIcon icon={Shield01Icon} size={16} />
+            <div className="yy-team-banner__content">
+              {t('teamWorkspace.common.webShrinkBanner')}
+            </div>
+          </div>
+        ) : isOwnerLeaderless ? (
+          <div className="yy-team-banner mb-4" data-tone="warn">
+            <TeamIcon icon={Alert02Icon} size={16} />
+            <div className="yy-team-banner__content">
+              {t('teamWorkspace.project.leaderlessBanner')}
+            </div>
+          </div>
+        ) : undefined
+      }
+    >
+      {error && (
+        <div className="yy-team-banner mb-4" data-tone="bad" role="alert">
+          <TeamIcon icon={Alert02Icon} size={16} />
+          <div className="yy-team-banner__content">{error}</div>
+        </div>
+      )}
+
+      {rotatePrepared && (
+        <div className="mb-4">
+          <RecoveryCodeConfirmPanel
+            prepared={rotatePrepared}
+            answers={rotateAnswers}
+            onAnswerChange={(idx, val) => setRotateAnswers((prev) => ({ ...prev, [idx]: val }))}
+            onSubmitReady={() => void handleRotateProjectRecovery()}
+          />
+          <div className="yy-team-buttons mt-2 justify-end">
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                void window.kettu?.teams?.cancelRecoveryDraft(rotatePrepared.draftToken)
+                setRotatePrepared(null)
+              }}
+            >
+              {t('teamWorkspace.common.cancel')}
+            </Button>
+            <Button
+              size="sm"
+              disabled={
+                !recoveryAnswersMatch(rotatePrepared, rotateAnswers) || busy === 'rot-commit'
+              }
+              onClick={() => void handleRotateProjectRecovery()}
+            >
+              {t('teamWorkspace.common.save')}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      <Head title={t('teamWorkspace.project.repoHeading')} />
+      <TeamCard>
+        {primaryRepo ? (
+          <TeamLine
+            title={primaryRepo.displayName ?? primaryRepo.canonicalUrl}
+            note={
+              <>
+                <TeamMono>{primaryRepo.canonicalUrl}</TeamMono>
+                {primaryRepo.defaultBranch && (
+                  <>
+                    {' · '}
+                    <TeamMono>{primaryRepo.defaultBranch}</TeamMono>
+                  </>
+                )}
+              </>
+            }
+          >
+            <Pill tone="success">{t('teamWorkspace.common.verified')}</Pill>
+          </TeamLine>
+        ) : (
+          <TeamLine title={t('teamWorkspace.project.repoEmpty')} />
+        )}
+
+        {canManageProjectDesktop && (
+          <div className="k-row">
+            <div className="grid gap-2 px-4 py-3">
+              <input
+                type="text"
+                className="yy-team-input max-w-none"
+                aria-label={t('teamWorkspace.project.repoUrlLabel')}
+                placeholder={t('teamWorkspace.project.repoUrlPlaceholder')}
+                value={repoUrl}
+                onChange={(e) => setRepoUrl(e.target.value)}
+              />
+              <div className="yy-team-input-row max-w-none">
+                <input
+                  type="text"
+                  className="yy-team-input"
+                  aria-label={t('teamWorkspace.project.repoNameLabel')}
+                  placeholder={t('teamWorkspace.project.repoNameLabel')}
+                  value={repoDisplayName}
+                  onChange={(e) => setRepoDisplayName(e.target.value)}
+                />
+                <input
+                  type="text"
+                  className="yy-team-input"
+                  aria-label={t('teamWorkspace.project.repoBaselineLabel')}
+                  placeholder="main"
+                  value={repoDefaultBranch}
+                  onChange={(e) => setRepoDefaultBranch(e.target.value)}
+                />
+                <Button
+                  size="sm"
+                  disabled={!repoUrl.trim() || busy === 'register-repo'}
+                  onClick={() => void handleRegisterRepo()}
+                >
+                  {t('teamWorkspace.project.repoRegisterBtn')}
+                </Button>
+              </div>
+              <span className="yy-team-status-hero__sub">
+                {t('teamWorkspace.project.repoUrlHint')}
+              </span>
+            </div>
+          </div>
+        )}
+      </TeamCard>
+
+      <Head title={t('teamWorkspace.project.bindHeading')} />
+      <TeamCard>
+        <TeamLine
+          title={
+            currentBinding ? (
+              <TeamMono>{currentBinding.localPath}</TeamMono>
+            ) : (
+              t('teamWorkspace.project.bindNotBound')
+            )
+          }
+          note={t('teamWorkspace.project.bindHint')}
+        >
+          {currentBinding && (
+            <Pill tone={bindingStatusMeta(currentBinding).tone}>
+              {bindingStatusMeta(currentBinding).text}
+            </Pill>
+          )}
+        </TeamLine>
+
+        {currentBinding?.status === 'fork-mismatch' && primaryRepo && (
+          <div className="px-4 pb-3">
+            <div className="yy-team-banner" data-tone="bad" role="alert">
+              <TeamIcon icon={Alert02Icon} size={16} />
+              <div className="yy-team-banner__content">
+                {t('teamWorkspace.project.bindForkWarning', {
+                  remote: currentBinding.detectedRemoteUrl ?? 'unknown',
+                  expected: primaryRepo.canonicalUrl,
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="k-row">
+          <div className="ui-sg-row">
+            {isWebShrinkOnly ? (
+              <span className="yy-team-status-hero__sub">
+                {t('teamWorkspace.common.desktopOnlyTitle')}
+              </span>
+            ) : (
+              <div className="yy-team-buttons">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={!primaryRepo || busy === 'inspect-folder'}
+                  icon={<TeamIcon icon={FolderAddIcon} size={14} />}
+                  onClick={() => void handleChooseAndInspect()}
+                >
+                  {t('teamWorkspace.project.bindChoose')}
+                </Button>
+                {inspectedBinding &&
+                  (inspectedBinding.status === 'bound' ||
+                    inspectedBinding.status === 'needs-sync') && (
+                    <Button
+                      size="sm"
+                      disabled={busy === 'bind-folder'}
+                      onClick={() => void handleBindFolder(inspectedBinding.localPath)}
+                    >
+                      {t('teamWorkspace.project.bindConfirm')}
+                    </Button>
+                  )}
+                {project.localBinding && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={busy === 'unbind-folder'}
+                    onClick={() => void handleUnbindFolder()}
+                  >
+                    {t('teamWorkspace.project.bindUnbind')}
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </TeamCard>
+
+      <Head title={t('teamWorkspace.project.membersHeading')} />
+      <TeamCard>
+        {canManageProjectDesktop && nonProjectTeamMembers.length > 0 && (
+          <div className="k-row">
+            <div className="ui-sg-row flex-wrap gap-2">
+              <select
+                className="yy-team-select"
+                aria-label={t('teamWorkspace.project.membersAddLabel')}
+                value={addAccountId}
+                onChange={(e) => setAddAccountId(e.target.value)}
+              >
+                <option value="">{t('teamWorkspace.project.membersAddLabel')}</option>
+                {nonProjectTeamMembers.map((m) => (
+                  <option key={m.accountId} value={m.accountId}>
+                    {m.displayName || m.accountId.slice(0, 8)}
+                  </option>
+                ))}
+              </select>
+              <select
+                className="yy-team-select"
+                value={addRole}
+                onChange={(e) => setAddRole(e.target.value as 'lead' | 'member')}
+              >
+                <option value="member">{t('teamWorkspace.common.roleMember')}</option>
+                <option value="lead">{t('teamWorkspace.common.roleLead')}</option>
+              </select>
+              <Button
+                size="sm"
+                disabled={!addAccountId || busy !== null}
+                onClick={() => void handleSetMemberRole(addAccountId, addRole)}
+              >
+                {t('teamWorkspace.project.membersAddBtn')}
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {projectMembers.map((pm) => {
+          const labelName = pm.displayName || pm.accountId.slice(0, 8)
+          return (
+            <TeamItem
+              key={pm.accountId}
+              mark={<TeamFace name={labelName} />}
+              name={labelName}
+              badge={
+                <Pill tone={pm.role === 'lead' ? 'primary' : 'neutral'}>
+                  {pm.role === 'lead'
+                    ? t('teamWorkspace.common.roleLead')
+                    : t('teamWorkspace.common.roleMember')}
+                </Pill>
+              }
+            >
+              <div className="yy-team-buttons">
+                {(canManageProjectDesktop || (isOwnerLeaderless && !isWebShrinkOnly)) && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={busy === `pm-role:${pm.accountId}`}
+                    onClick={() =>
+                      void handleSetMemberRole(pm.accountId, pm.role === 'lead' ? 'member' : 'lead')
+                    }
+                  >
+                    {pm.role === 'lead'
+                      ? t('teamWorkspace.project.makeProjectMember')
+                      : t('teamWorkspace.project.makeLead')}
+                  </Button>
+                )}
+                {canShrinkProjectMember && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={busy === `pm-rem:${pm.accountId}`}
+                    onClick={() => void handleRemoveProjectMember(pm.accountId)}
+                  >
+                    {t('teamWorkspace.project.removeProjectMember')}
+                  </Button>
+                )}
+              </div>
+            </TeamItem>
+          )
+        })}
+      </TeamCard>
+    </TeamPageLayout>
+  )
+}

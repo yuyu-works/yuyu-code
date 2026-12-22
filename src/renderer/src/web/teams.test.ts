@@ -1,0 +1,166 @@
+import { describe, expect, it, vi } from 'vitest'
+import { WebTeamManager } from './teams'
+
+describe('WebTeamManager shrink-only enforcement', () => {
+  const teamId = '11111111-1111-4111-8111-111111111111'
+  const projectId = '22222222-2222-4222-8222-222222222222'
+  const memberId = '33333333-3333-4333-8333-333333333333'
+  const inviteId = '44444444-4444-4444-8444-444444444444'
+  const deviceId = '55555555-5555-4555-8555-555555555555'
+
+  function makeWebManager(fetchImpl: typeof fetch) {
+    return new WebTeamManager({
+      resolveServer: () => ({
+        instanceId: 'inst-1',
+        instanceName: 'Shanque Internal',
+        origin: 'https://yuyu.shanque.example',
+        company: true,
+        accountId: '00000000-0000-4000-8000-000000000001',
+        bearer: 'web-bearer',
+        fetcher: fetchImpl,
+      }),
+      changed: () => {},
+    })
+  }
+
+  it('refuses every escalate, key-generation, approval, transfer, recovery, bind, and publish call with desktop_only', async () => {
+    const calls: string[] = []
+    const mgr = makeWebManager(async (url) => {
+      calls.push(String(url))
+      return new Response('{}', { status: 200 })
+    })
+
+    expect(mgr.snapshot().isWebShrinkOnly).toBe(true)
+
+    const attempts = await Promise.all([
+      mgr.prepareRecoveryCode(3),
+      mgr.createTeam({
+        instanceId: 'inst-1',
+        name: 'Team',
+        recoveryMode: 'members-only',
+        recoveryDraftToken: 'tok',
+        confirmedGroups: [],
+      }),
+      mgr.createInvite({ teamId }),
+      mgr.startOwnDeviceEnrollment(teamId),
+      mgr.startSasChallenge(teamId, 'req-1'),
+      mgr.lockAndRevealSas(teamId, deviceId),
+      mgr.approveDeviceRequest({ teamId, requestId: 'req-1', method: 'admin-sas' }),
+      mgr.changeMemberRole(teamId, memberId, 'admin'),
+      mgr.rotateScopeKeys(teamId),
+      mgr.recoverTeamWithCode({ teamId, recoveryCode: 'YTRK-XXXX' }),
+      mgr.rotateTeamRecoveryCode({ teamId, recoveryDraftToken: 'tok', confirmedGroups: [] }),
+      mgr.recoverEmptyProjectWithCode({
+        teamId,
+        projectId,
+        recoveryCode: 'YPRK-XXXX',
+        newLeadAccountId: memberId,
+      }),
+      mgr.prepareTransferAccept({ teamId, recoveryDraftToken: 'tok', confirmedGroups: [] }),
+      mgr.executeOwnerTransfer({ teamId, newOwnerAccountId: memberId }),
+      mgr.createProject({ teamId, name: 'Proj', enableProjectRecovery: true }),
+      mgr.setProjectMemberRole({ teamId, projectId, accountId: memberId, role: 'lead' }),
+      mgr.registerProjectRepo({
+        teamId,
+        projectId,
+        hostType: 'github',
+        remoteUrl: 'https://github.com/org/repo',
+      }),
+      mgr.bindLocalRepoFolder(teamId, projectId, '/tmp/repo'),
+      mgr.publishResourceVersion({
+        teamId,
+        scope: 'team',
+        kind: 'skill',
+        name: 'Guide',
+        body: 'text',
+      }),
+      mgr.activateProjectResources({ teamId, projectId, entries: [] }),
+      mgr.withdrawResourceVersion({
+        teamId,
+        scope: 'team',
+        resourceId: '66666666-6666-4666-8666-666666666666',
+        resourceScope: 'team',
+        version: 1,
+        reason: 'security',
+        mode: 'security-stop',
+      }),
+    ])
+
+    for (const res of attempts) {
+      expect(res.ok).toBe(false)
+      if (!res.ok) expect(res.code).toBe('desktop_only')
+    }
+    // Zero network requests fired for blocked desktop-only actions.
+    expect(calls).toEqual([])
+  })
+
+  it('allows shrink-only server operations (suspend/remove member, remove project member, withdraw invite, revoke device)', async () => {
+    const requests: Array<{ method: string; path: string; body: unknown }> = []
+    const fetcher = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input))
+      requests.push({
+        method: init?.method ?? 'GET',
+        path: url.pathname,
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      })
+      if (url.pathname === '/api/v1/teams') {
+        return new Response(
+          JSON.stringify({
+            teams: [
+              {
+                id: teamId,
+                name: 'Pay Team',
+                ownerId: '00000000-0000-4000-8000-000000000001',
+                recovery: 'members-only',
+                role: 'owner',
+                memberStatus: 'active',
+              },
+            ],
+          }),
+          { status: 200 },
+        )
+      }
+      return new Response(
+        JSON.stringify({ ok: true, members: [], invites: [], projects: [], devices: [] }),
+        {
+          status: 200,
+        },
+      )
+    })
+
+    const mgr = makeWebManager(fetcher as unknown as typeof fetch)
+    await mgr.syncAllTeams()
+
+    const suspend = await mgr.removeOrSuspendMember({
+      teamId,
+      accountId: memberId,
+      action: 'suspend',
+    })
+    expect(suspend.ok).toBe(true)
+
+    const delProjMember = await mgr.removeProjectMember(teamId, projectId, memberId)
+    expect(delProjMember.ok).toBe(true)
+
+    const delInvite = await mgr.revokeInvite(teamId, inviteId)
+    expect(delInvite.ok).toBe(true)
+
+    const revDev = await mgr.revokeDevice(teamId, deviceId)
+    expect(revDev.ok).toBe(true)
+
+    expect(
+      requests.some((r) => r.method === 'PATCH' && r.path.endsWith(`/members/${memberId}`)),
+    ).toBe(true)
+    expect(
+      requests.some(
+        (r) =>
+          r.method === 'DELETE' && r.path.endsWith(`/projects/${projectId}/members/${memberId}`),
+      ),
+    ).toBe(true)
+    expect(
+      requests.some((r) => r.method === 'DELETE' && r.path.endsWith(`/invites/${inviteId}`)),
+    ).toBe(true)
+    expect(
+      requests.some((r) => r.method === 'DELETE' && r.path.endsWith(`/devices/${deviceId}`)),
+    ).toBe(true)
+  })
+})

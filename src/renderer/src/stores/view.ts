@@ -166,6 +166,16 @@ type PageView =
   | { kind: 'team-server-info'; instanceId: string }
   // Full-page team login & invitation confirmation.
   | { kind: 'team-invite'; initialLink?: string }
+  // Full-page new team creation wizard (with mandatory YTRK 4-group verification).
+  | { kind: 'team-create'; instanceId?: string }
+  // Full-page team members, device approvals, invitations, and post-removal checklist.
+  | { kind: 'team-members'; teamId: string }
+  // Full-page team project view or new project wizard (projectId: null).
+  | { kind: 'team-project'; teamId: string; projectId: string | null }
+  // Full-page team & project plain-text resources publisher, preview, diff, and withdrawal.
+  | { kind: 'team-resources'; teamId: string; projectId?: string | null }
+  // Full-page team devices, QR/SAS enrollment, rotation, recovery, and owner transfer.
+  | { kind: 'team-devices'; teamId: string }
 
 /** A session as a place to return to. */
 export type SessionView = Extract<PaneView, { kind: 'session' }>
@@ -2933,6 +2943,93 @@ export function openTeamInvite(initialLink?: string): void {
   )
 }
 
+/** Opens the full-page New Team creation screen. */
+export function openTeamCreate(instanceId?: string): void {
+  const before = useViewStore.getState()
+  guardViewChange(
+    () => {
+      useViewStore.setState((s) => ({
+        main: {
+          kind: 'team-create',
+          ...(instanceId ? { instanceId } : {}),
+        },
+        settings: { ...s.settings, open: false },
+      }))
+    },
+    { leavesMain: before.main.kind !== 'team-create' },
+  )
+}
+
+/** Opens the team members, pending approvals, and invitations page. */
+export function openTeamMembers(teamId: string): void {
+  const before = useViewStore.getState()
+  guardViewChange(
+    () => {
+      useViewStore.setState((s) => ({
+        main: { kind: 'team-members', teamId },
+        settings: { ...s.settings, open: false },
+      }))
+    },
+    { leavesMain: before.main.kind !== 'team-members' || before.main.teamId !== teamId },
+  )
+}
+
+/** Opens a team project detail page, or the New Project wizard when `projectId` is null. */
+export function openTeamProject(teamId: string, projectId: string | null): void {
+  const before = useViewStore.getState()
+  guardViewChange(
+    () => {
+      useViewStore.setState((s) => ({
+        main: { kind: 'team-project', teamId, projectId },
+        settings: { ...s.settings, open: false },
+      }))
+    },
+    {
+      leavesMain:
+        before.main.kind !== 'team-project' ||
+        before.main.teamId !== teamId ||
+        before.main.projectId !== projectId,
+    },
+  )
+}
+
+/** Opens the team & project plain-text resources management page. */
+export function openTeamResources(teamId: string, projectId?: string | null): void {
+  const before = useViewStore.getState()
+  guardViewChange(
+    () => {
+      useViewStore.setState((s) => ({
+        main: {
+          kind: 'team-resources',
+          teamId,
+          ...(projectId !== undefined ? { projectId } : {}),
+        },
+        settings: { ...s.settings, open: false },
+      }))
+    },
+    {
+      leavesMain:
+        before.main.kind !== 'team-resources' ||
+        before.main.teamId !== teamId ||
+        (before.main.projectId ?? null) !== (projectId ?? null),
+    },
+  )
+}
+
+/** Opens the team devices, enrollment, recovery, and ownership transfer page. */
+export function openTeamDevices(teamId: string): void {
+  const before = useViewStore.getState()
+  guardViewChange(
+    () => {
+      useViewStore.setState((s) => ({
+        main: { kind: 'team-devices', teamId },
+        settings: { ...s.settings, open: false },
+      }))
+    },
+    { leavesMain: before.main.kind !== 'team-devices' || before.main.teamId !== teamId },
+  )
+}
+
 /** Switches the task's page between its timeline and its flowchart, as the same step. */
 export function setTaskFlow(taskId: string, flow: boolean): void {
   useViewStore.setState((s) =>
@@ -4718,6 +4815,16 @@ export function viewKey(view: HistoryView): string {
       return `team-server-info:${view.instanceId}`
     case 'team-invite':
       return 'team-invite'
+    case 'team-create':
+      return `team-create:${view.instanceId ?? ''}`
+    case 'team-members':
+      return `team-members:${view.teamId}`
+    case 'team-project':
+      return `team-project:${view.teamId}:${view.projectId ?? 'new'}`
+    case 'team-resources':
+      return `team-resources:${view.teamId}:${view.projectId ?? 'team'}`
+    case 'team-devices':
+      return `team-devices:${view.teamId}`
     default:
       return view.kind
   }

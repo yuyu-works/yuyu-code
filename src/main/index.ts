@@ -86,6 +86,7 @@ import {
 import { AGENTS_FOLDER, YUYU_HOME_FOLDER } from '@shared/storage'
 import { Account, NotSignedIn } from './account'
 import { InstanceManager } from './instances'
+import { TeamManager } from './teams'
 import { ACCOUNT_URL, AccountApi, accountBaseUrl, clientInfo } from './account/service'
 import { accountFile, loadAccountDeviceId } from './account/store'
 import { AgentFolders } from './agent-folders'
@@ -554,6 +555,10 @@ async function start(): Promise<void> {
         return null
       }
     },
+    officialAccount: () => {
+      const signed = accountRef?.signedIn()
+      return signed ? { id: signed.id, name: signed.name } : null
+    },
     officialFetch: (url, init) => {
       if (!accountFetchRef) return Promise.reject(new Error('Account transport is not ready'))
       return accountFetchRef(url, init)
@@ -569,6 +574,16 @@ async function start(): Promise<void> {
     onPolicyOrInstanceChanged: () => onInstancePolicyChanged?.(),
     log: createLogger('instances'),
   })
+  const teams = TEAM_INSTANCES
+    ? new TeamManager({
+        userDataPath,
+        cipher: desktopCipher(safeStorage),
+        resolveTransport: (instanceId) => instances.resolveTeamTransport(instanceId),
+        listSignedInInstanceIds: () => instances.signedInInstanceIds(),
+        changed: (snapshot) => broadcast('teams:changed', snapshot),
+        log: createLogger('teams'),
+      })
+    : null
   setExternalLinkGuard((url) => instances.isExternalLinkAllowed(url))
   const avatarsSession = session.fromPartition('kettu-avatars')
   let avatarsProxy = avatarsSession.setProxy(sessionProxy(settings.get().proxy))
@@ -2976,6 +2991,7 @@ async function start(): Promise<void> {
       clockJump?.stop()
       betaVerificationRef?.stop()
       configSync?.stop()
+      teams?.stop()
       instances.stop()
       account.stop()
       relayToken.stop()
@@ -3497,6 +3513,7 @@ async function start(): Promise<void> {
     settings,
     account,
     instances,
+    ...(teams ? { teams } : {}),
     accountBase,
     accountFetch,
     agentFolders,

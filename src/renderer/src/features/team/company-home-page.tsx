@@ -6,12 +6,13 @@ import {
   Building03Icon,
   Link01Icon,
   Login01Icon,
+  PlusSignIcon,
   RefreshIcon,
   Shield01Icon,
   UserGroupIcon,
   WifiOff01Icon,
 } from '@hugeicons/core-free-icons'
-import { useTeamText } from './team-i18n'
+import { useTeamText, useTeamWorkspaceText } from './team-i18n'
 import {
   OFFICIAL_INSTANCE_ID,
   normalizeFingerprintInput,
@@ -34,16 +35,23 @@ import {
 import {
   openNewSession,
   openSettings,
+  openTeamCreate,
+  openTeamDevices,
   openTeamInvite,
+  openTeamMembers,
+  openTeamProject,
   openTeamServerInfo,
 } from '@renderer/stores/view'
+import { selectActiveTeam, useTeamsForInstance, useTeamsStore } from '@renderer/stores/teams'
 import {
   BrowserSignInCard,
   Button,
   CertChangedPanel,
+  Pill,
   TeamCard,
   TeamCardSkeleton,
   TeamIcon,
+  TeamItem,
   TeamMono,
   TeamPageLayout,
 } from './team-parts'
@@ -51,11 +59,14 @@ import { formatRelativeAgo } from './team-status-format'
 
 export default function CompanyHomePage() {
   const { t, i18n } = useTeamText()
+  const { t: tw } = useTeamWorkspaceText()
   const snapshot = useInstancesStore((s) => s.snapshot)
   const loaded = useInstancesStore((s) => s.loaded)
   const checkingInstanceId = useInstancesStore((s) => s.checkingInstanceId)
   const switchEpoch = useInstancesStore((s) => s.switchEpoch)
   const instance = useActiveCompanyInstance()
+  const serverTeams = useTeamsForInstance(instance?.id)
+  const isWebShrinkOnly = useTeamsStore((s) => s.snapshot?.isWebShrinkOnly ?? false) || isWeb
   const session = useActiveInstanceSession()
   const policy = useEffectiveInstancePolicy()
   const now = useNow()
@@ -636,7 +647,7 @@ export default function CompanyHomePage() {
     )
   }
 
-  // 13. Signed in — Y1 empty server home (Section 5)
+  // 13. Signed in — company server home with joined teams list & create/join actions
   return (
     <TeamPageLayout
       glyph={Building03Icon}
@@ -651,24 +662,99 @@ export default function CompanyHomePage() {
       tone="ok"
       fadeKey={`${instance.id}-home-${switchEpoch}`}
     >
-      <TeamCard>
-        <div className="yy-team-status-hero">
-          <div className="yy-team-status-hero__head">
-            <TeamIcon icon={UserGroupIcon} size={18} />
-            <h1>{t('teamInstances.home.emptyTitle')}</h1>
-          </div>
-          <p className="yy-team-status-hero__body">{t('teamInstances.home.emptyBody')}</p>
-          <div className="yy-team-buttons">
-            <Button
-              size="md"
-              icon={<TeamIcon icon={Link01Icon} size={14} />}
-              onClick={() => openTeamInvite()}
+      {serverTeams.length > 0 ? (
+        <TeamCard>
+          {serverTeams.map((team) => (
+            <TeamItem
+              key={team.teamId}
+              mark={<TeamIcon icon={UserGroupIcon} size={18} />}
+              name={team.name}
+              badge={
+                <Pill tone={team.myDeviceStatus === 'approved' ? 'success' : 'attention'}>
+                  {team.myDeviceStatus === 'approved'
+                    ? tw('teamWorkspace.nav.projectCount', { count: team.projectCount })
+                    : tw('teamWorkspace.common.statusPending')}
+                </Pill>
+              }
             >
-              {t('teamInstances.switcher.joinWithInvite')}
-            </Button>
+              <Button
+                size="sm"
+                onClick={() => {
+                  void selectActiveTeam(team.teamId).then((snap) => {
+                    const det = snap?.byTeamId[team.teamId]
+                    if (
+                      team.myDeviceStatus === 'removed' ||
+                      Boolean(team.removedInfo) ||
+                      team.lockState.level !== 'none' ||
+                      team.myDeviceStatus !== 'approved'
+                    ) {
+                      openTeamDevices(team.teamId)
+                    } else if (det?.projects[0]) {
+                      openTeamProject(team.teamId, det.projects[0].projectId)
+                    } else {
+                      openTeamMembers(team.teamId)
+                    }
+                  })
+                }}
+              >
+                {tw('teamWorkspace.nav.openTeam')}
+              </Button>
+            </TeamItem>
+          ))}
+          <div className="k-row">
+            <div className="ui-sg-row">
+              <div className="yy-team-buttons">
+                {!isWebShrinkOnly && (
+                  <Button
+                    size="sm"
+                    icon={<TeamIcon icon={PlusSignIcon} size={14} />}
+                    onClick={() => openTeamCreate(instance.id)}
+                  >
+                    {tw('teamWorkspace.nav.newTeam')}
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon={<TeamIcon icon={Link01Icon} size={14} />}
+                  onClick={() => openTeamInvite()}
+                >
+                  {t('teamInstances.switcher.joinWithInvite')}
+                </Button>
+              </div>
+            </div>
           </div>
-        </div>
-      </TeamCard>
+        </TeamCard>
+      ) : (
+        <TeamCard>
+          <div className="yy-team-status-hero">
+            <div className="yy-team-status-hero__head">
+              <TeamIcon icon={UserGroupIcon} size={18} />
+              <h1>{t('teamInstances.home.emptyTitle')}</h1>
+            </div>
+            <p className="yy-team-status-hero__body">{t('teamInstances.home.emptyBody')}</p>
+            <div className="yy-team-buttons">
+              {!isWebShrinkOnly && (
+                <Button
+                  size="md"
+                  icon={<TeamIcon icon={PlusSignIcon} size={14} />}
+                  onClick={() => openTeamCreate(instance.id)}
+                >
+                  {tw('teamWorkspace.nav.newTeam')}
+                </Button>
+              )}
+              <Button
+                size="md"
+                variant={isWebShrinkOnly ? 'primary' : 'secondary'}
+                icon={<TeamIcon icon={Link01Icon} size={14} />}
+                onClick={() => openTeamInvite()}
+              >
+                {t('teamInstances.switcher.joinWithInvite')}
+              </Button>
+            </div>
+          </div>
+        </TeamCard>
+      )}
     </TeamPageLayout>
   )
 }
