@@ -88,7 +88,7 @@ private const val LONG_PRESS_MS = 420L
 private const val TWO_FINGER_TAP_MS = 260L
 
 /** A picture zoomed by less than this is taken for one that fits the screen. */
-private const val ZOOMED = 1.02f
+internal const val ZOOMED: Float = 1.02f
 
 /**
  * Turns fingers on the picture into input for the computer.

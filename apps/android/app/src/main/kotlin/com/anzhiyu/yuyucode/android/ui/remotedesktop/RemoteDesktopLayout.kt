@@ -105,12 +105,13 @@ internal data class RemoteDesktopLayout(
     fun toolbarCovers(drawn: Rect): Boolean = drawn.overlaps(strip.deflate(ROUNDING))
 
     /**
-     * The mouse keys over the picture at [drawn], which has to show through them. On the [strip] the
-     * toolbar's backing hides it.
+     * The mouse keys that are wholly on the picture at [drawn], which has to show through them. The
+     * wheel is often half on a black bar, where it would become hard to see. On the [strip] the
+     * toolbar's backing hides the picture.
      */
     fun floating(drawn: Rect): Set<RemoteDesktopControl> = MouseControls.filterTo(LinkedHashSet()) { control ->
         val key = targets[control]?.let { drawnMouseKey(control, it) }
-        key != null && drawn.overlaps(key) && !strip.holds(key)
+        key != null && drawn.holds(key) && !strip.holds(key)
     }
 }
 

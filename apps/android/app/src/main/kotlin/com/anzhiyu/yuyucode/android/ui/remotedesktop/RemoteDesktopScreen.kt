@@ -215,7 +215,7 @@ fun RemoteDesktopScreen(
         )
     }
     val session by controller.uiState.collectAsState()
-    val zoomed by remember(host.id) { derivedStateOf { viewport.zoom > 1.05f } }
+    val zoomed by remember(host.id) { derivedStateOf { viewport.zoom > ZOOMED } }
 
     val canControl = session.viewerId != null &&
         session.phase is RemoteDesktopSessionUiState.Phase.Live &&

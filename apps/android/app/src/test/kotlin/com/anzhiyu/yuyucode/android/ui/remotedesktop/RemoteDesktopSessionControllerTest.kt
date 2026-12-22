@@ -301,8 +301,6 @@ class RemoteDesktopSessionControllerTest {
         }
     }
 
-    // ==================== Defect 1: Background Disconnect Recovery ====================
-
     @Test
     fun `every way to open a session keeps the host from swapping Ctrl and Command`() = runTest {
         val binary = createHarness()
@@ -328,6 +326,8 @@ class RemoteDesktopSessionControllerTest {
             rpc.tearDown()
         }
     }
+
+    // ==================== Defect 1: Background Disconnect Recovery ====================
 
     @Test
     fun `connecting pause then background Closed then resume triggers reconnect instead of staying stuck`() = runTest {

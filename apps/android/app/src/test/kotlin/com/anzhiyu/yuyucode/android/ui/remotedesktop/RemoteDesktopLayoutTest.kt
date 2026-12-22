@@ -254,6 +254,9 @@ class RemoteDesktopLayoutTest {
         val zoomed = TrackpadViewportState(area = wide.viewportArea).applyPinchZoom(4f).drawn(wide.picture)
         assertEquals(all, wide.floating(zoomed))
         assertTrue(wide.toolbarCovers(zoomed))
+        // Half on the black bar beside the picture is not on the picture.
+        val turned = remoteDesktopLayout(input(914f, 411f))
+        assertEquals(all - RemoteDesktopControl.WHEEL, turned.floating(turned.picture))
     }
 
     @Test

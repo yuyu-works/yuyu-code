@@ -40,6 +40,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.DarkYuyuColors
+import com.anzhiyu.yuyucode.android.theme.LightYuyuColors
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton
 import kotlin.math.abs
 
@@ -55,7 +56,7 @@ private val MouseKeyButtons = listOf(
 /**
  * The left, right and middle mouse buttons and the wheel, which act at the computer's pointer. A
  * button is down for as long as the finger is on its key, so another finger on the picture drags.
- * The picture shows through those that are [floating] over it.
+ * More of the picture shows through those that are [floating] over it.
  *
  * [onUp] says whether the finger was lifted, or taken away by the system. [onScroll] takes wheel
  * units, negative to scroll up.
@@ -144,8 +145,8 @@ private fun MouseKey(
             .alpha(keyAlpha(pressed, floating)),
     ) {
         val radius = RemoteDesktopMetrics.MOUSE_KEY.dp.toPx() / 2f
-        drawCircle(keyFill(pressed, floating), radius)
-        drawCircle(KeyEdge, radius - 0.5.dp.toPx(), style = Stroke(1.dp.toPx()))
+        drawCircle(if (pressed) MouseKeyPressed else MouseKeyFill, radius)
+        drawCircle(MouseKeyEdge, radius - 0.5.dp.toPx(), style = Stroke(1.dp.toPx()))
         drawMouse(button)
     }
 }
@@ -223,20 +224,18 @@ private fun Wheel(
         val bar = Size(RemoteDesktopMetrics.WHEEL_WIDTH.dp.toPx(), RemoteDesktopMetrics.WHEEL_HEIGHT.dp.toPx())
         val barAt = Offset(center.x - bar.width / 2f, center.y - bar.height / 2f)
         val barRadius = CornerRadius(bar.width / 2f)
-        drawRoundRect(keyFill(pressed = false, floating), barAt, bar, barRadius)
-        drawRoundRect(KeyEdge, barAt, bar, barRadius, style = Stroke(1.dp.toPx()))
+        drawRoundRect(if (held) MouseKeyPressed else MouseKeyFill, barAt, bar, barRadius)
+        drawRoundRect(MouseKeyEdge, barAt, bar, barRadius, style = Stroke(1.dp.toPx()))
 
         val thumbSize = Size(
             RemoteDesktopMetrics.WHEEL_THUMB_WIDTH.dp.toPx(),
             RemoteDesktopMetrics.WHEEL_THUMB_HEIGHT.dp.toPx(),
         )
         val thumbY = center.y + thumb.dp.toPx()
-        drawRoundRect(
-            color = if (held) Color.White else ThumbFill,
-            topLeft = Offset(center.x - thumbSize.width / 2f, thumbY - thumbSize.height / 2f),
-            size = thumbSize,
-            cornerRadius = CornerRadius(thumbSize.width / 2f),
-        )
+        val thumbAt = Offset(center.x - thumbSize.width / 2f, thumbY - thumbSize.height / 2f)
+        val thumbRadius = CornerRadius(thumbSize.width / 2f)
+        drawRoundRect(MouseFill, thumbAt, thumbSize, thumbRadius)
+        drawRoundRect(MouseInk, thumbAt, thumbSize, thumbRadius, style = Stroke(1.dp.toPx()))
         val stroke = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         for (direction in listOf(-1f, 1f)) {
             val tip = thumbY + direction * 9.dp.toPx()
@@ -246,24 +245,24 @@ private fun Wheel(
                 lineTo(center.x, tip)
                 lineTo(center.x + 4.5.dp.toPx(), foot)
             }
-            drawPath(chevron, DarkYuyuColors.switchOn, style = stroke)
+            drawPath(chevron, MouseMark, style = stroke)
         }
     }
 }
 
-private val KeyEdge = Color.White.copy(alpha = 0.22f)
-private val ThumbFill = Color(0xFFD6D8DC)
+/** Black at 40% under white at 14%, which shows on a white window as well as on the black bars. */
+private val MouseKeyFill = Color(0x7C4A4A4A)
+private val MouseKeyPressed = DarkYuyuColors.switchOn.copy(alpha = 0.55f)
+private val MouseKeyEdge = Color.White.copy(alpha = 0.22f)
 
-/** Black lets the picture through. On the black bars beside it, it would not be seen. */
-private fun keyFill(pressed: Boolean, floating: Boolean): Color = when {
-    pressed -> DarkYuyuColors.switchOn.copy(alpha = 0.55f)
-    floating -> Color.Black.copy(alpha = 0.4f)
-    else -> Color.White.copy(alpha = 0.14f)
-}
+/** Light with a dark outline, which shows on any picture. */
+private val MouseFill = Color(0xFFF4F5F7)
+private val MouseInk = Color(0xFF17191D)
+private val MouseMark = LightYuyuColors.control
 
 private fun keyAlpha(pressed: Boolean, floating: Boolean): Float = if (pressed || !floating) 1f else 0.75f
 
-/** A mouse seen from above, with [button] filled in. */
+/** A mouse seen from above, with [button] marked. */
 private fun DrawScope.drawMouse(button: RemoteDesktopMouseButton) {
     val body = Size(18.dp.toPx(), 26.dp.toPx())
     val at = Offset(center.x - body.width / 2f, center.y - body.height / 2f)
@@ -271,27 +270,21 @@ private fun DrawScope.drawMouse(button: RemoteDesktopMouseButton) {
         addRoundRect(RoundRect(Rect(at, body), CornerRadius(body.width / 2f)))
     }
     val split = at.y + body.height * 0.42f
-    val line = Stroke(1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-    when (button) {
-        RemoteDesktopMouseButton.LEFT -> clipPath(outline) {
-            drawRect(DarkYuyuColors.control, at, Size(body.width / 2f, split - at.y))
-        }
-        RemoteDesktopMouseButton.RIGHT -> clipPath(outline) {
-            drawRect(DarkYuyuColors.control, Offset(center.x, at.y), Size(body.width / 2f, split - at.y))
-        }
-        RemoteDesktopMouseButton.MIDDLE -> Unit
-    }
-    drawPath(outline, HudInk, style = line)
+    val line = 1.6.dp.toPx()
+    drawPath(outline, MouseFill)
     if (button == RemoteDesktopMouseButton.MIDDLE) {
         val wheel = Size(6.dp.toPx(), 10.dp.toPx())
         drawRoundRect(
-            color = DarkYuyuColors.control,
+            color = MouseMark,
             topLeft = Offset(center.x - wheel.width / 2f, at.y + 4.dp.toPx()),
             size = wheel,
             cornerRadius = CornerRadius(wheel.width / 2f),
         )
     } else {
-        drawLine(HudInk, Offset(at.x, split), Offset(at.x + body.width, split), line.width)
-        drawLine(HudInk, Offset(center.x, at.y), Offset(center.x, split), line.width)
+        val half = if (button == RemoteDesktopMouseButton.LEFT) at.x else center.x
+        clipPath(outline) { drawRect(MouseMark, Offset(half, at.y), Size(body.width / 2f, split - at.y)) }
+        drawLine(MouseInk, Offset(at.x, split), Offset(at.x + body.width, split), line)
+        drawLine(MouseInk, Offset(center.x, at.y), Offset(center.x, split), line)
     }
+    drawPath(outline, MouseInk, style = Stroke(line))
 }
