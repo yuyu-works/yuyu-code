@@ -121,6 +121,7 @@ export struct SwitchAgentRetrySheet {
           .padding({ left: 16, right: 16, top: 12, bottom: 12 });
         }
         .layoutWeight(1)
+        .align(Alignment.Top)
         .scrollBar(BarState.Off)
         .width('100%');
       }
