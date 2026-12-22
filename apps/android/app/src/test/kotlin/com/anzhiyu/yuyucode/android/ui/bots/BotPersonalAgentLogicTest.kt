@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.bots
 
 import com.anzhiyu.yuyucode.android.app.HostUiState
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.artifacts.ArtifactExportFormat
 import com.anzhiyu.yuyucode.android.ui.artifacts.forwardFormatsForKind
 import com.anzhiyu.yuyucode.android.ui.artifacts.stripMarkdownToPlainText
@@ -215,6 +216,36 @@ class BotPersonalAgentLogicTest {
     )
 
     @Test
+    fun failedHandoff_tellsCancelledAndExpiredFromTheComputersSentences() {
+        assertEquals(BotRequestStatus.Cancelled, resolveFailedHandoffStatus("Task \"对一遍五月流水\" was cancelled."))
+        assertEquals(BotRequestStatus.Expired, resolveFailedHandoffStatus("Task \"Check the \"May\" books\" expired."))
+        // A Bot's own words are a failure, whatever they mention.
+        assertEquals(BotRequestStatus.Failed, resolveFailedHandoffStatus("The task \"May books\" was cancelled. Its price list expired."))
+        assertEquals(BotRequestStatus.Failed, resolveFailedHandoffStatus("共享盘里没有五月的账单。"))
+        // Its request stands in until the text arrives, and never overrules it.
+        assertEquals(BotRequestStatus.Cancelled, resolveFailedHandoffStatus(null, linkedStatus = BotRequestStatus.Cancelled))
+        assertEquals(BotRequestStatus.Failed, resolveFailedHandoffStatus("No access.", linkedStatus = BotRequestStatus.Cancelled))
+    }
+
+    @Test
+    fun endedHandoff_keepsItsOutcomeWhateverItsRequestTurnsInto() {
+        val running = handedOffRequest(BotRequestStatus.Running)
+        val completed = BotHandoffView(id = "ho-1", status = BotHandoffStatus.COMPLETED)
+        assertEquals(
+            BotRequestStatus.Delivered,
+            resolveEffectiveHandoffStatus(BotHandoffEntry.Status.SENT, completed, running),
+        )
+        assertEquals(
+            BotRequestStatus.Failed,
+            resolveEffectiveHandoffStatus(BotHandoffEntry.Status.FAILED, null, running, "No access."),
+        )
+        assertEquals(
+            BotRequestStatus.Running,
+            resolveEffectiveHandoffStatus(BotHandoffEntry.Status.SENT, null, running),
+        )
+    }
+
+    @Test
     fun timedOutQuestion_stillWaitsForTheUser() {
         val timedOut = handedOffRequest(BotRequestStatus.ApprovalTimeout, id = "req-ask", updatedAt = 1.0)
         val running = handedOffRequest(BotRequestStatus.Running, id = "req-run", updatedAt = 2.0)
@@ -231,6 +262,30 @@ class BotPersonalAgentLogicTest {
         assertFalse(canCancelPersonalJob(BotRequestStatus.WaitingHost, BotReassignRef(kind = "bot", botId = "b-dev")))
         assertFalse(canCancelPersonalJob(BotRequestStatus.Expired, null))
         assertFalse(canCancelPersonalJob(BotRequestStatus.Delivered, null))
+    }
+
+    @Test
+    fun endedJob_isHandedOnFromItsReturnCardOnly() {
+        for (ended in listOf(BotRequestStatus.Failed, BotRequestStatus.Expired)) {
+            assertFalse(canReassignJob(ended, null, supportsPersonalAgent = true, hasReturnCard = true))
+            assertTrue(canReassignJob(ended, null, supportsPersonalAgent = true, hasReturnCard = false))
+        }
+    }
+
+    @Test
+    fun expiredJobReason_saysWhyInTheAppsOwnWords() {
+        val expired = handedOffRequest(BotRequestStatus.Expired).copy(targetHostName = "Office Mac mini")
+        assertEquals(
+            YuyuStrings.tf("%@ stayed offline", "Office Mac mini"),
+            expiredJobReason(expired.copy(errorCode = "bot_offline", error = "Office Mac mini did not come back online within 24 hours.")),
+        )
+        assertEquals(
+            YuyuStrings.t("No one answered within 24 hours"),
+            expiredJobReason(expired.copy(errorCode = "bot_no_answer", error = "No one answered within 24 hours.")),
+        )
+        // The computer already wrote this one in the user's language.
+        assertEquals("排了 24 小时还没轮到", expiredJobReason(expired.copy(errorCode = "bot.work.queueExpiredError", error = "排了 24 小时还没轮到")))
+        assertNull(expiredJobReason(null))
     }
 
     @Test

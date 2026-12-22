@@ -1673,6 +1673,8 @@ data class BotRequest(
     val status: BotRequestStatus = BotRequestStatus.Queued,
     val summary: String? = null,
     val error: String? = null,
+    /** Which fixed message [error] is, such as `bot_offline` when an expired job's computer stayed away. */
+    val errorCode: String? = null,
     val dedupKey: String? = null,
     val createdAt: Double = 0.0,
     val updatedAt: Double = 0.0,

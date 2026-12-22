@@ -318,23 +318,58 @@ internal fun resolveLinkedHandoffRequest(
 internal val BotRequestStatus.waitsForUser: Boolean
     get() = this == BotRequestStatus.WaitingUser || this == BotRequestStatus.ApprovalTimeout
 
-/** Derives the unified [BotRequestStatus] for a handed-off job from its linked request and handoff record. */
+// The computer reports a cancelled or expired hand-off as `failed`, told apart only by these sentences.
+private val CANCELLED_HANDOFF_RESULT = Regex("""Task ".*" was cancelled\.""", RegexOption.DOT_MATCHES_ALL)
+private val EXPIRED_HANDOFF_RESULT = Regex("""Task ".*" expired\.""", RegexOption.DOT_MATCHES_ALL)
+
+/**
+ * How a hand-off reported as `failed` really ended: Cancelled, Expired or Failed. [result] is the text it
+ * ended with; [linkedStatus] stands in until that text arrives.
+ */
+internal fun resolveFailedHandoffStatus(
+    result: String?,
+    linkedStatus: BotRequestStatus? = null,
+): BotRequestStatus {
+    val text = result?.trim().orEmpty()
+    return when {
+        CANCELLED_HANDOFF_RESULT.matches(text) -> BotRequestStatus.Cancelled
+        EXPIRED_HANDOFF_RESULT.matches(text) -> BotRequestStatus.Expired
+        text.isEmpty() && linkedStatus == BotRequestStatus.Cancelled -> BotRequestStatus.Cancelled
+        text.isEmpty() && linkedStatus == BotRequestStatus.Expired -> BotRequestStatus.Expired
+        else -> BotRequestStatus.Failed
+    }
+}
+
+/**
+ * Derives the one [BotRequestStatus] a handed-off job shows. Its request says how the job is going; once the
+ * hand-off has ended, its own outcome stands, since that request stays in the ledger and may change again.
+ */
 internal fun resolveEffectiveHandoffStatus(
     entryStatus: BotHandoffEntry.Status,
     liveHandoff: BotHandoffView?,
     linkedRequest: BotRequest?,
+    result: String? = null,
 ): BotRequestStatus {
-    if (linkedRequest != null) return linkedRequest.status
-    val effective = when (liveHandoff?.status) {
+    val outcome = when (liveHandoff?.status) {
         BotHandoffStatus.COMPLETED -> BotHandoffEntry.Status.COMPLETED
         BotHandoffStatus.FAILED -> BotHandoffEntry.Status.FAILED
-        BotHandoffStatus.RUNNING -> BotHandoffEntry.Status.SENT
-        null -> entryStatus
+        BotHandoffStatus.RUNNING, null -> entryStatus
     }
-    return when (effective) {
+    return when (outcome) {
         BotHandoffEntry.Status.COMPLETED -> BotRequestStatus.Delivered
-        BotHandoffEntry.Status.FAILED -> BotRequestStatus.Failed
-        BotHandoffEntry.Status.SENT -> BotRequestStatus.Running
+        BotHandoffEntry.Status.FAILED -> resolveFailedHandoffStatus(result, linkedRequest?.status)
+        BotHandoffEntry.Status.SENT -> linkedRequest?.status ?: BotRequestStatus.Running
+    }
+}
+
+/** Why a job expired, in the app's own words when the computer names one of its fixed reasons. */
+internal fun expiredJobReason(request: BotRequest?): String? {
+    if (request == null) return null
+    return when (request.errorCode) {
+        "bot_offline" -> request.targetHostName.takeIf { it.isNotBlank() }
+            ?.let { YuyuStrings.tf("%@ stayed offline", it) }
+        "bot_no_answer" -> YuyuStrings.t("No one answered within 24 hours")
+        else -> request.error?.takeIf { it.isNotBlank() }
     }
 }
 
@@ -345,14 +380,19 @@ internal fun canCancelPersonalJob(
 ): Boolean = reassignedTo == null &&
     (status.isWorking || status.waitsForUser || status == BotRequestStatus.WaitingHost)
 
-/** Returns true when a Personal Agent routing receipt or handoff can still be reassigned (including Expired). */
+/**
+ * Returns true when a Personal Agent routing receipt or handoff can still be reassigned (including Expired).
+ * An ended job whose result card is in the chat ([hasReturnCard]) is handed on from that card only.
+ */
 internal fun canReassignJob(
     status: BotRequestStatus,
     reassignedTo: BotReassignRef?,
     supportsPersonalAgent: Boolean,
+    hasReturnCard: Boolean = false,
 ): Boolean {
     if (!supportsPersonalAgent) return false
     if (reassignedTo != null) return false
+    if (hasReturnCard && status.isTerminal) return false
     return when (status) {
         BotRequestStatus.Delivered,
         BotRequestStatus.Cancelled,
@@ -725,12 +765,10 @@ private fun PersonalAgentReceiptJobBlock(
     )
     val effectiveSessionId = liveRequest?.sessionId ?: job.sessionId
     val effectiveTargetHostId = liveRequest?.targetHostId ?: job.targetHostId
-    val errorText = liveRequest?.error?.takeIf { it.isNotBlank() }?.let { raw ->
-        if (YuyuStrings.isChinese() && raw.none { ch -> ch in '\u4e00'..'\u9fff' }) {
-            YuyuStrings.t("The job could not be completed.")
-        } else {
-            raw
-        }
+    val endReason = when (status) {
+        BotRequestStatus.Failed -> liveRequest?.error?.takeIf { it.isNotBlank() }
+        BotRequestStatus.Expired -> expiredJobReason(liveRequest)
+        else -> null
     }
     val jobDeliverables = remember(liveRequest?.deliverables, job.deliverables) {
         (liveRequest?.deliverables?.takeIf { it.isNotEmpty() } ?: job.deliverables).orEmpty()
@@ -870,13 +908,13 @@ private fun PersonalAgentReceiptJobBlock(
             }
         }
 
-        // Failure detail
-        if (!isReassigned && status == BotRequestStatus.Failed && errorText != null) {
+        // Why it ended without a result
+        if (!isReassigned && endReason != null) {
             SelectionContainer {
                 Text(
-                    text = errorText,
+                    text = endReason,
                     style = YuyuType.tag,
-                    color = colors.dangerStrong,
+                    color = if (status == BotRequestStatus.Failed) colors.dangerStrong else colors.ink3,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1595,7 +1633,9 @@ fun BotReassignSheet(
 /**
  * Deliverables card aligned with `24-phone-back.png` and `28-phone-error.png`:
  * renders artifacts, downloadable files, embedded code-delivery blocks, suggested reply quote,
- * "Ask for changes", and "Send back" (opening [BotSendBackSheet]).
+ * "Ask for changes", and "Send back" (opening [BotSendBackSheet]). A hand-off that brought nothing back
+ * says how it ended ([handoffEndedAs]: Failed, Expired or Cancelled) and, unless cancelled, can go to
+ * another Bot or names the one that took it over ([handoffReassignedTo]).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -1613,6 +1653,8 @@ fun PersonalAgentDeliverablesCard(
     onOpenWorkSession: (targetHostId: String?, sessionId: String) -> Unit,
     onOpenTask: (botId: String, requestId: String) -> Unit,
     modifier: Modifier = Modifier,
+    handoffEndedAs: BotRequestStatus? = null,
+    handoffReassignedTo: BotReassignRef? = null,
 ) {
     val colors = Palette.colors
     val context = LocalContext.current
@@ -1626,8 +1668,11 @@ fun PersonalAgentDeliverablesCard(
     val deliverables = remember(entry.deliverables, liveReq?.deliverables) {
         (entry.deliverables?.takeIf { it.isNotEmpty() } ?: liveReq?.deliverables).orEmpty()
     }
-    val isFailed = entry.failed == true || liveReq?.status == BotRequestStatus.Failed
-    val errorText = entry.error?.takeIf { it.isNotBlank() } ?: liveReq?.error?.takeIf { it.isNotBlank() }
+    val isFailed = when (handoffEndedAs) {
+        null -> entry.failed == true || liveReq?.status == BotRequestStatus.Failed
+        else -> handoffEndedAs == BotRequestStatus.Failed
+    }
+    val endedWithoutResult = isFailed || handoffEndedAs != null
     val fromBotId = entry.fromBotId?.takeIf { it.isNotBlank() } ?: entry.botId.takeIf { it.isNotBlank() }
     val fromBot = remember(hostState.bots, fromBotId) {
         fromBotId?.let { id -> hostState.bots.firstOrNull { it.id == id } }
@@ -1641,6 +1686,9 @@ fun PersonalAgentDeliverablesCard(
     val title = entry.title.ifBlank { liveReq?.title.orEmpty() }.ifBlank { YuyuStrings.t("Result") }
     val summaryText = liveDelivery.summary.takeIf { it.isNotBlank() }
         ?: liveReq?.summary?.takeIf { it.isNotBlank() }
+    // Said once, even when the summary is that same text.
+    val endReason = (entry.error?.takeIf { it.isNotBlank() } ?: liveReq?.error?.takeIf { it.isNotBlank() })
+        ?.takeIf { endedWithoutResult && it != summaryText }
     val hasCodeDelivery = !entry.isArtifactOnlyDelivery(liveDelivery) && (
         liveDelivery.steps.isNotEmpty() ||
             liveDelivery.checks.isNotEmpty() ||
@@ -1686,29 +1734,31 @@ fun PersonalAgentDeliverablesCard(
                         offline = !host.isOnline,
                     )
                 } else {
+                    val (iconBg, icon, iconTint) = when {
+                        isFailed -> Triple(colors.dangerTint, YuyuIcon.XCircle, colors.dangerStrong)
+                        endedWithoutResult -> Triple(colors.subtle, YuyuIcon.Bot, colors.ink3)
+                        else -> Triple(colors.successTint, YuyuIcon.CheckCircle, colors.success)
+                    }
                     Box(
                         modifier = Modifier
                             .size(24.dp)
                             .clip(RoundedCornerShape(percent = 26))
-                            .background(if (isFailed) colors.dangerTint else colors.successTint),
+                            .background(iconBg),
                         contentAlignment = Alignment.Center,
                     ) {
-                        YuyuIconView(
-                            icon = if (isFailed) YuyuIcon.XCircle else YuyuIcon.CheckCircle,
-                            size = 14.dp,
-                            tint = if (isFailed) colors.dangerStrong else colors.success,
-                        )
+                        YuyuIconView(icon = icon, size = 14.dp, tint = iconTint)
                     }
                 }
                 val headerText = buildString {
                     append(
-                        if (isFailed) {
-                            YuyuStrings.tf("%@ couldn't finish", fromBotName)
-                        } else {
-                            YuyuStrings.tf("%@ delivered", fromBotName)
+                        when {
+                            isFailed -> YuyuStrings.tf("%@ couldn't finish", fromBotName)
+                            handoffEndedAs == BotRequestStatus.Expired -> "$fromBotName · ${YuyuStrings.t("Expired")}"
+                            endedWithoutResult -> "$fromBotName · ${YuyuStrings.t("Cancelled")}"
+                            else -> YuyuStrings.tf("%@ delivered", fromBotName)
                         },
                     )
-                    if (!isFailed && durationLabel != null) {
+                    if (!endedWithoutResult && durationLabel != null) {
                         append(" · ")
                         append(YuyuStrings.tf("Took %@", durationLabel))
                     }
@@ -1716,7 +1766,11 @@ fun PersonalAgentDeliverablesCard(
                 Text(
                     text = headerText,
                     style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
-                    color = if (isFailed) colors.dangerStrong else colors.ink2,
+                    color = when {
+                        isFailed -> colors.dangerStrong
+                        endedWithoutResult -> colors.ink3
+                        else -> colors.ink2
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -1728,7 +1782,7 @@ fun PersonalAgentDeliverablesCard(
                 Text(
                     text = title,
                     style = YuyuType.rowTitle.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
-                    color = colors.ink,
+                    color = if (handoffEndedAs == BotRequestStatus.Cancelled) colors.ink3 else colors.ink,
                 )
                 if (!summaryText.isNullOrBlank()) {
                     YuyuMarkdown(
@@ -1736,34 +1790,18 @@ fun PersonalAgentDeliverablesCard(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
+                if (endReason != null) {
+                    YuyuMarkdown(
+                        markdown = endReason,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
 
-            // Error block
-            val failedReassignedTo = liveReq?.reassignedTo
+            // Work that brought no result can go to another Bot, unless the user cancelled it.
+            val failedReassignedTo = handoffReassignedTo ?: liveReq?.reassignedTo
             val isHandedOffFailure = !fromBotId.isNullOrBlank() && fromBotId != currentBotId
-            if (isFailed) {
-                if (errorText != null) {
-                    val displayError = if (YuyuStrings.isChinese() && errorText.none { ch -> ch in '\u4e00'..'\u9fff' }) {
-                        YuyuStrings.t("The job could not be completed.")
-                    } else {
-                        errorText
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colors.dangerTint)
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                    ) {
-                        SelectionContainer {
-                            Text(
-                                text = displayError,
-                                style = YuyuType.facts,
-                                color = colors.dangerStrong,
-                            )
-                        }
-                    }
-                }
+            if (endedWithoutResult) {
                 if (failedReassignedTo != null) {
                     Text(
                         text = failedReassignedTo.botName?.takeIf { it.isNotBlank() }
@@ -1772,7 +1810,7 @@ fun PersonalAgentDeliverablesCard(
                         style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
                         color = colors.ink3,
                     )
-                } else {
+                } else if (handoffEndedAs != BotRequestStatus.Cancelled) {
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2477,13 +2515,13 @@ fun PersonalAgentHandoffCard(
     }
     val effectiveReassignedTo = liveHandoff?.reassignedTo ?: linkedRequest?.reassignedTo ?: entry.reassignedTo
     val isReassigned = effectiveReassignedTo != null
-    val effectiveStatus = resolveEffectiveHandoffStatus(entry.status, liveHandoff, linkedRequest)
+    val summaryText = (liveHandoff?.summary ?: entry.summary)?.takeIf { it.isNotBlank() }
+    val effectiveStatus = resolveEffectiveHandoffStatus(entry.status, liveHandoff, linkedRequest, summaryText)
     val deliverables = remember(liveHandoff?.deliverables, linkedRequest?.deliverables, entry.deliverables) {
         (liveHandoff?.deliverables?.takeIf { it.isNotEmpty() }
             ?: linkedRequest?.deliverables?.takeIf { it.isNotEmpty() }
             ?: entry.deliverables).orEmpty()
     }
-    val summaryText = (liveHandoff?.summary ?: entry.summary)?.takeIf { it.isNotBlank() }
 
     // If completed and no separate `from.handoff` return card exists later in chat, render the full
     // deliverables/summary card inline (including text-only results, never truncating to 3 lines).
@@ -2562,7 +2600,16 @@ fun PersonalAgentHandoffCard(
         status = effectiveStatus,
         reassignedTo = effectiveReassignedTo,
         supportsPersonalAgent = hostState.supportsPersonalAgent,
+        hasReturnCard = hasSeparateReturnCard,
     )
+    // Once the job ended, its return card says how: the result, or why there is none.
+    val returnCardId = entry.handoffId
+        ?.takeIf { it.isNotBlank() && hasSeparateReturnCard && effectiveStatus.isTerminal }
+    val endReason = when (effectiveStatus) {
+        BotRequestStatus.Failed -> summaryText ?: linkedRequest?.error?.takeIf { it.isNotBlank() }
+        BotRequestStatus.Expired -> expiredJobReason(linkedRequest)
+        else -> null
+    }
     val (statusLabel, statusFg, statusBg) = when {
         isReassigned -> Triple(
             effectiveReassignedTo?.botName?.takeIf { it.isNotBlank() }
@@ -2595,14 +2642,7 @@ fun PersonalAgentHandoffCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .alpha(if (isReassigned) 0.72f else 1f)
-                .clickable {
-                    val handoffId = entry.handoffId
-                    if (effectiveStatus == BotRequestStatus.Delivered && hasSeparateReturnCard && !handoffId.isNullOrBlank()) {
-                        onJumpToDelivery(handoffId)
-                    } else {
-                        onOpenBot()
-                    }
-                }
+                .clickable { if (returnCardId != null) onJumpToDelivery(returnCardId) else onOpenBot() }
                 .padding(horizontal = 12.dp, vertical = 11.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -2695,22 +2735,14 @@ fun PersonalAgentHandoffCard(
                 }
             }
 
-            if (!isReassigned && effectiveStatus == BotRequestStatus.Failed) {
-                val failDetail = (liveHandoff?.error ?: linkedRequest?.error ?: summaryText)?.takeIf { it.isNotBlank() }
-                if (failDetail != null) {
-                    val localizedDetail = if (YuyuStrings.isChinese() && failDetail.none { ch -> ch in '\u4e00'..'\u9fff' }) {
-                        YuyuStrings.t("The job could not be completed.")
-                    } else {
-                        failDetail
-                    }
-                    Text(
-                        text = localizedDetail,
-                        style = YuyuType.tag,
-                        color = colors.dangerStrong,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+            if (!isReassigned && returnCardId == null && endReason != null) {
+                Text(
+                    text = endReason,
+                    style = YuyuType.tag,
+                    color = if (effectiveStatus == BotRequestStatus.Failed) colors.dangerStrong else colors.ink3,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
 
             AnimatedVisibility(
@@ -2741,12 +2773,12 @@ fun PersonalAgentHandoffCard(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 itemVerticalAlignment = Alignment.CenterVertically,
             ) {
-                if (effectiveStatus == BotRequestStatus.Delivered && !isReassigned && hasSeparateReturnCard && !entry.handoffId.isNullOrBlank()) {
+                if (returnCardId != null && !isReassigned && effectiveStatus != BotRequestStatus.Cancelled) {
                     ReceiptActionChip(
                         label = YuyuStrings.t("Jump to result"),
                         icon = YuyuIcon.ChevronDown,
                         emphasized = true,
-                        onClick = { onJumpToDelivery(entry.handoffId!!) },
+                        onClick = { onJumpToDelivery(returnCardId) },
                     )
                 }
                 if (canReassign) {
@@ -2819,6 +2851,9 @@ fun PersonalAgentHandoffResultCard(
     val linkedRequests = remember(hostState.botRequests, handoff.id) {
         hostState.botRequests.filter { it.source?.handoffId == handoff.id }
     }
+    val linkedRequest = remember(linkedRequests, handoff.id) {
+        resolveLinkedHandoffRequest(linkedRequests, handoff.id)
+    }
     val deliverables = remember(liveHandoff?.deliverables, linkedRequests, handoff.files) {
         val fromLive = liveHandoff?.deliverables.orEmpty()
         val fromReqs = linkedRequests.flatMap { it.deliverables.orEmpty() }
@@ -2830,7 +2865,13 @@ fun PersonalAgentHandoffResultCard(
     }
     val isFailed = handoff.status.equals("failed", ignoreCase = true) ||
         liveHandoff?.status == BotHandoffStatus.FAILED
-    val syntheticDelivery = remember(entryId, handoff, liveHandoff, deliverables, isFailed) {
+    val endedAs = if (isFailed) resolveFailedHandoffStatus(handoff.result, linkedRequest?.status) else null
+    val endReason = when (endedAs) {
+        BotRequestStatus.Failed -> handoff.result ?: liveHandoff?.error
+        BotRequestStatus.Expired -> expiredJobReason(linkedRequest)
+        else -> null
+    }
+    val syntheticDelivery = remember(entryId, handoff, liveHandoff, deliverables, isFailed, endReason) {
         BotDeliveryEntry(
             id = entryId,
             botId = currentBotId,
@@ -2839,13 +2880,13 @@ fun PersonalAgentHandoffResultCard(
             projectName = liveHandoff?.projectName.orEmpty(),
             projectPath = stripQualifiedHostPath(liveHandoff?.projectPath.orEmpty()),
             targetHostId = liveHandoff?.targetHostId,
-            delivery = BotDelivery(summary = (handoff.result ?: liveHandoff?.summary).orEmpty()),
+            delivery = BotDelivery(summary = if (isFailed) "" else (handoff.result ?: liveHandoff?.summary).orEmpty()),
             fromBotId = handoff.botId,
             fromBotName = handoff.name,
             workedMs = handoff.tookMs.takeIf { it > 0.0 } ?: liveHandoff?.workedMs,
             deliverables = deliverables,
             failed = if (isFailed) true else null,
-            error = if (isFailed) (liveHandoff?.error ?: handoff.result) else null,
+            error = endReason,
         )
     }
     PersonalAgentDeliverablesCard(
@@ -2862,6 +2903,8 @@ fun PersonalAgentHandoffResultCard(
         onOpenWorkSession = onOpenWorkSession,
         onOpenTask = onOpenTask,
         modifier = modifier,
+        handoffEndedAs = endedAs,
+        handoffReassignedTo = liveHandoff?.reassignedTo ?: linkedRequest?.reassignedTo,
     )
 }
 

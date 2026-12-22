@@ -585,4 +585,24 @@ class PersonalAgentProtocolTest {
             assertEquals(csv.bytes, client.botWorkspaceRead("bot-release-pilot", csv.relativePath).content.toByteArray().size.toLong())
         }
     }
+
+    @Test
+    fun `an expired job says which reason ended it`() {
+        val expired = YuyuJson.decodeFromString(
+            BotRequest.serializer(),
+            """
+            {
+              "id": "req-1",
+              "botId": "b-finance",
+              "status": "expired",
+              "targetHostName": "Office Mac mini",
+              "error": "Office Mac mini did not come back online within 24 hours.",
+              "errorCode": "bot_offline",
+              "errorParams": { "host": "Office Mac mini", "hours": 24 }
+            }
+            """.trimIndent(),
+        )
+        assertEquals(BotRequestStatus.Expired, expired.status)
+        assertEquals("bot_offline", expired.errorCode)
+    }
 }
