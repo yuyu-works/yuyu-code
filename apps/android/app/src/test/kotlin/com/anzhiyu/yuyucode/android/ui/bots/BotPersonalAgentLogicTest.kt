@@ -3,7 +3,9 @@ package com.anzhiyu.yuyucode.android.ui.bots
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.ui.artifacts.ArtifactExportFormat
 import com.anzhiyu.yuyucode.android.ui.artifacts.forwardFormatsForKind
+import com.anzhiyu.yuyucode.android.ui.artifacts.stripMarkdownToPlainText
 import com.anzhiyu.yuyucode.android.ui.session.SessionTimelineItem
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.ArtifactKind
 import com.anzhiyu.yuyucode.kit.model.BotCollab
 import com.anzhiyu.yuyucode.kit.model.BotDeliverable
@@ -17,9 +19,14 @@ import com.anzhiyu.yuyucode.kit.model.BotReassignResult
 import com.anzhiyu.yuyucode.kit.model.BotReceiptEntry
 import com.anzhiyu.yuyucode.kit.model.BotReceiptJob
 import com.anzhiyu.yuyucode.kit.model.BotRequest
+import com.anzhiyu.yuyucode.kit.model.BotRequestSource
+import com.anzhiyu.yuyucode.kit.model.BotRequestSourceKind
 import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.BotView
+import com.anzhiyu.yuyucode.kit.model.FromHandoff
+import com.anzhiyu.yuyucode.kit.model.FromSession
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
+import com.anzhiyu.yuyucode.kit.model.UserEntry
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -181,7 +188,8 @@ class BotPersonalAgentLogicTest {
 
         assertFalse(canReassignJob(BotRequestStatus.Delivered, null, supportsPersonalAgent = true))
         assertFalse(canReassignJob(BotRequestStatus.Cancelled, null, supportsPersonalAgent = true))
-        assertFalse(canReassignJob(BotRequestStatus.Expired, null, supportsPersonalAgent = true))
+        // Expired jobs can be reassigned (must-fix #7).
+        assertTrue(canReassignJob(BotRequestStatus.Expired, null, supportsPersonalAgent = true))
         assertFalse(
             canReassignJob(
                 BotRequestStatus.Running,
@@ -189,6 +197,12 @@ class BotPersonalAgentLogicTest {
                 supportsPersonalAgent = true,
             ),
         )
+
+        // Try again is only allowed on self-done Failed/ApprovalTimeout jobs, never WaitingHost or handed-off jobs.
+        assertTrue(canRetryPersonalJob(BotRequestStatus.Failed, null, isSelfRun = true))
+        assertFalse(canRetryPersonalJob(BotRequestStatus.Failed, null, isSelfRun = false))
+        assertFalse(canRetryPersonalJob(BotRequestStatus.WaitingHost, null, isSelfRun = true))
+        assertFalse(canRetryPersonalJob(BotRequestStatus.Expired, null, isSelfRun = true))
     }
 
     @Test
@@ -284,6 +298,59 @@ class BotPersonalAgentLogicTest {
         assertEquals(DeliveryTimelineTarget(lazyListIndex = 0, entryId = "e-receipt"), fallbackReceipt)
 
         assertNull(findDeliveryTimelineTarget(listOf(receiptItem), "req-missing", headerCount = 0))
+
+        // Resolves a notification's requestId -> source.handoffId -> User(from.handoff) return card!
+        val handoffReturnItem = SessionTimelineItem.Entry(
+            ThreadEntry.User(
+                UserEntry(
+                    id = "u-ret-1",
+                    content = emptyList(),
+                    from = FromSession(
+                        sessionId = "s-work",
+                        handoff = FromHandoff(
+                            id = "ho-99",
+                            botId = "b-finance",
+                            name = "Finance",
+                            title = "Q2 Quote",
+                            result = "Total **¥356,000**.",
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val linkedReq = BotRequest(
+            id = "req-push-99",
+            botId = "b-finance",
+            status = BotRequestStatus.WaitingUser,
+            source = BotRequestSource(kind = BotRequestSourceKind.Handoff, handoffId = "ho-99"),
+        )
+        val viaPushReq = findDeliveryTimelineTarget(
+            items = listOf(receiptItem, handoffReturnItem),
+            requestId = "req-push-99",
+            headerCount = 1,
+            botRequests = listOf(linkedReq),
+        )
+        assertEquals(DeliveryTimelineTarget(lazyListIndex = 2, entryId = "u-ret-1"), viaPushReq)
+
+        // Linked handoff request drives live status (Needs you / Waiting for computer / Expired).
+        assertEquals(
+            BotRequestStatus.WaitingUser,
+            resolveEffectiveHandoffStatus(
+                entryStatus = BotHandoffEntry.Status.SENT,
+                liveHandoff = null,
+                linkedRequest = resolveLinkedHandoffRequest(listOf(linkedReq), "ho-99"),
+            ),
+        )
+
+        // Markdown stripping & Chinese error localization (never leaks raw English host diagnostics).
+        assertEquals(
+            "200 units, total ¥356,000. See Quote",
+            stripMarkdownToPlainText("## 200 units, total **¥356,000**. See [Quote](https://example.com)"),
+        )
+        val pausedErr = HostRpcException(code = "conflict", message = "Bot is paused.", reason = "bot_paused")
+        assertFalse(localizePersonalAgentError(pausedErr, "操作失败", chinese = true).contains("Bot is paused"))
+        val rawEnErr = RuntimeException("Something broke in English")
+        assertEquals("操作失败", localizePersonalAgentError(rawEnErr, "操作失败", chinese = true))
     }
 
     @Test

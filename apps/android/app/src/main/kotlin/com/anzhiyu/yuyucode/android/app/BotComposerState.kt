@@ -291,6 +291,15 @@ class BotComposerController(
         _state.update { it.copy(draft = text) }
     }
 
+    /** Appends [text] after any existing unsent pre-session draft without erasing what the user typed. */
+    fun appendToDraft(text: String) {
+        if (text.isBlank()) return
+        _state.update { cur ->
+            val next = if (cur.draft.isBlank()) text else cur.draft.trimEnd() + "\n" + text
+            cur.copy(draft = next)
+        }
+    }
+
     /**
      * Moves any pre-session draft text, uploaded attachments, and failed unsent items into
      * [sessionModel], clearing them from pre-session state so [dispose] will not delete

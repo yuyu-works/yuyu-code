@@ -768,6 +768,45 @@ function brandTable(source) {
     ['Removed Personal Agent role', '已取消个人智能体'],
     ['Forwarded', '已转发'],
     ['Forward', '转发'],
+    ['Hand to another Bot', '交给别人'],
+    ['Waiting for computer', '等电脑'],
+    ['Returned', '交回了'],
+    ['Where', '在哪做'],
+    ['Why this pick', '为什么交给它'],
+    ['Can see', '它能看到'],
+    ['You can reassign once the computer is back online.', '电脑重新上线后就可以改派了。'],
+    ['Reassignment undone', '已撤销改派'],
+    ['This job has already been reassigned.', '这项活已经改派过了。'],
+    ['That Bot reached its daily task limit.', '该 Bot 今天已达到任务上限。'],
+    ['You reached your current plan limit.', '当前套餐额度已用完。'],
+    ['That Bot cannot accept handed-off work.', '该 Bot 不接收转交的活。'],
+    ['This item is no longer available.', '该内容已不可用。'],
+    [
+      'The computer did not respond. Check its connection and try again.',
+      '电脑未响应，请检查连接后再试。',
+    ],
+    ['This action is no longer available for the current status.', '当前状态下无法执行该操作。'],
+    ['The job could not be completed.', '这项活没做成。'],
+    ['Send all %lld files to another app', '把这 %lld 份文件一起发到其他应用'],
+    ['Send to WeChat, Feishu, or another app', '发到微信、飞书或其他应用'],
+    ['Plain text without Markdown formatting', '复制纯文本，不带 Markdown 符号'],
+    ['Send plain-text summary to another app', '把纯文本总结发到其他应用'],
+    [
+      'Queued for %@. It will send next time you open Yuyu Code.',
+      '已暂存，下次打开鱼鱼 Code 时发给 %@',
+    ],
+    [
+      'Computers are offline. It will send next time you open Yuyu Code when a computer is online.',
+      '电脑都不在线，下次打开鱼鱼 Code 且电脑上线时自动发出',
+    ],
+    [
+      '%@ is offline. It will send next time you open Yuyu Code when it is online.',
+      '%@ 当前离线，下次打开鱼鱼 Code 且电脑上线时自动发出',
+    ],
+    [
+      'Waiting for %@ (sends next time you open Yuyu Code)',
+      '等 %@ 上线（下次打开鱼鱼 Code 时自动发出）',
+    ],
   ]
   for (const [key, value] of overrides) {
     if (chinese.get(key) !== value) {

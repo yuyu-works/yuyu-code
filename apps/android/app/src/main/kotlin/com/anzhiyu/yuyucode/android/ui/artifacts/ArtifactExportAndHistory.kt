@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.android.ui.artifacts
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -418,13 +419,150 @@ internal suspend fun shareArtifactFileBytes(
     }
 }
 
+/** Strips common Markdown markers so copied or shared summaries read as clean plain text. */
+internal fun stripMarkdownToPlainText(markdown: String): String {
+    if (markdown.isBlank()) return ""
+    var out = markdown.replace("\r\n", "\n")
+    // Fenced code blocks: keep inner content, drop fence markers.
+    out = out.replace(Regex("(?m)^```[^\\n]*\\n?"), "")
+    // Images ![alt](url) -> alt, links [label](url) -> label.
+    out = out.replace(Regex("!\\[([^\\]]*)\\]\\([^)]*\\)"), "$1")
+    out = out.replace(Regex("\\[([^\\]]+)\\]\\([^)]*\\)"), "$1")
+    // Headings, blockquotes, and horizontal rules.
+    out = out.replace(Regex("(?m)^\\s{0,3}#{1,6}\\s+"), "")
+    out = out.replace(Regex("(?m)^\\s{0,3}>\\s?"), "")
+    out = out.replace(Regex("(?m)^\\s*([-*_]){3,}\\s*$"), "")
+    // Inline emphasis, strikethrough, and inline code.
+    out = out.replace(Regex("`([^`]+)`"), "$1")
+    out = out.replace(Regex("\\*\\*([^*]+)\\*\\*"), "$1")
+    out = out.replace(Regex("__([^_]+)__"), "$1")
+    out = out.replace(Regex("~~([^~]+)~~"), "$1")
+    out = out.replace(Regex("(?<!\\*)\\*([^*\\n]+)\\*(?!\\*)"), "$1")
+    out = out.replace(Regex("(?<![A-Za-z0-9_])_([^_\\n]+)_(?![A-Za-z0-9_])"), "$1")
+    // Collapse excess blank lines.
+    out = out.replace(Regex("\\n{3,}"), "\n\n")
+    return out.trim()
+}
+
+/**
+ * Exports a typed artifact to a cached file without launching a chooser yet, so callers can bundle
+ * multiple deliverables into one `Intent.ACTION_SEND_MULTIPLE` share sheet.
+ */
+internal suspend fun exportArtifactToFile(
+    context: Context,
+    host: HostModel,
+    artifactId: String,
+    title: String,
+    version: Int,
+    kind: ArtifactKind,
+    format: ArtifactExportFormat,
+    sourceHostId: String? = null,
+    sourceSessionId: String? = null,
+    includeNullHostId: Boolean = false,
+): Result<Pair<File, String>> = runCatching {
+    val supportsProxyParams = host.state.value.supportsPersonalAgent
+    val effectiveHostId = if (supportsProxyParams) sourceHostId else null
+    val effectiveSessionId = if (supportsProxyParams) sourceSessionId else null
+    val effectiveIncludeNullHost = supportsProxyParams && includeNullHostId
+    val route = resolveArtifactExportRoute(kind, format)
+        ?: throw IllegalArgumentException(YuyuStrings.t("Export failed"))
+    val (fileName, bytes) = when (route) {
+        ArtifactExportRoute.HOST_TYPED_PRINT_PDF -> {
+            val pdf = withContext(Dispatchers.IO) { host.client.printArtifactPdf(artifactId, version) }
+            sanitizeExportFileName(title, format.extension) to pdf
+        }
+        ArtifactExportRoute.HOST_TYPED_EXPORT -> {
+            val exported = withContext(Dispatchers.IO) {
+                host.client.exportArtifact(
+                    id = artifactId,
+                    version = version,
+                    format = format.wireFormat,
+                    hostId = effectiveHostId,
+                    sessionId = effectiveSessionId,
+                    includeNullHostId = effectiveIncludeNullHost,
+                )
+            }
+            val primary = exported.files.firstOrNull {
+                it.path.endsWith(".${format.extension}", ignoreCase = true)
+            } ?: exported.files.firstOrNull()
+                ?: throw IllegalStateException(YuyuStrings.t("Nothing to export"))
+            val baseName = primary.path.substringAfterLast('/').substringAfterLast('\\')
+            val chosenName = if (baseName.isNotBlank()) {
+                sanitizeExportFileName(baseName.substringBeforeLast('.', baseName), format.extension)
+            } else {
+                sanitizeExportFileName(exported.title.ifBlank { title }, format.extension)
+            }
+            chosenName to primary.data
+        }
+        ArtifactExportRoute.LOCAL_WEBVIEW_PDF -> {
+            val content = withContext(Dispatchers.IO) {
+                host.client.readArtifact(
+                    id = artifactId,
+                    version = version,
+                    hostId = effectiveHostId,
+                    sessionId = effectiveSessionId,
+                    includeNullHostId = effectiveIncludeNullHost,
+                )
+            }
+            sanitizeExportFileName(title.ifBlank { content.title }, "html") to content.html.toByteArray(Charsets.UTF_8)
+        }
+    }
+    val outFile = withContext(Dispatchers.IO) {
+        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+        File(dir, fileName).apply { writeBytes(bytes) }
+    }
+    val mime = if (route == ArtifactExportRoute.LOCAL_WEBVIEW_PDF) "text/html" else format.mimeType
+    outFile to mime
+}.onFailure { err ->
+    if (err is kotlinx.coroutines.CancellationException) throw err
+}
+
+/** Shares one or more local files together via Android's native share chooser. */
+internal suspend fun shareMultipleFiles(
+    context: Context,
+    files: List<Pair<File, String>>,
+    title: String,
+) {
+    if (files.isEmpty()) return
+    val uris = ArrayList<Uri>(files.size)
+    files.forEach { (file, _) ->
+        uris += FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file,
+        )
+    }
+    val shareIntent = if (uris.size == 1) {
+        Intent(Intent.ACTION_SEND).apply {
+            type = files.first().second.ifBlank { "*/*" }
+            putExtra(Intent.EXTRA_STREAM, uris.first())
+            putExtra(Intent.EXTRA_SUBJECT, title)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    } else {
+        val distinctMimes = files.mapTo(HashSet()) { it.second.ifBlank { "*/*" } }
+        Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = if (distinctMimes.size == 1) distinctMimes.first() else "*/*"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            putExtra(Intent.EXTRA_SUBJECT, title)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+    val chooser = Intent.createChooser(shareIntent, title).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    withContext(Dispatchers.Main) {
+        context.startActivity(chooser)
+    }
+}
+
 /** Shares a plain-text summary or Markdown snippet via Android's native system share sheet. */
 internal fun shareArtifactPlainText(
     context: Context,
     title: String,
     text: String,
 ) {
-    val cleanText = text.trim()
+    val cleanText = stripMarkdownToPlainText(text)
     if (cleanText.isEmpty()) return
     val shareIntent = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"

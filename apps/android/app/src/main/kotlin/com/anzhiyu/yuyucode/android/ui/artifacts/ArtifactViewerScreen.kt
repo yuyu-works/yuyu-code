@@ -504,7 +504,10 @@ fun ArtifactViewerScreen(
                 val offlineMsg = YuyuStrings.t("Source computer is offline. Available once it comes back online.")
                 if (metaParts.isNotEmpty()) "${metaParts.joinToString(" · ")}\n$offlineMsg" else offlineMsg
             } else {
-                rawMsg.ifBlank { YuyuStrings.t("Could not open this artifact") }
+                com.anzhiyu.yuyucode.android.ui.bots.localizePersonalAgentError(
+                    error = e,
+                    fallback = YuyuStrings.t("Could not open this artifact"),
+                )
             }
         } finally {
             loading = false
@@ -993,7 +996,7 @@ fun ArtifactViewerScreen(
             sourceSessionId = proxySessionId,
             includeNullHostId = includeNullHostId,
             sourceBotId = sourceBotId,
-            onAskAssistantRevise = if (!sourceBotId.isNullOrBlank()) {
+            onAskAssistantRevise = if (!sourceBotId.isNullOrBlank() && hostUi.supportsPersonalAgent) {
                 {
                     activeSheet = null
                     onNavigate(
@@ -5142,7 +5145,10 @@ private fun ArtifactForwardSheet(
     val htmlPayload = (payload as? ViewerPayload.Page)?.html
     val plainSummary = remember(payload, title) {
         when (payload) {
-            is ViewerPayload.Document -> payload.markdown.trim().takeIf { it.isNotEmpty() }
+            is ViewerPayload.Document -> stripMarkdownToPlainText(payload.markdown)
+                .take(800)
+                .trim()
+                .takeIf { it.isNotEmpty() }
             is ViewerPayload.Slides -> buildString {
                 append(title)
                 payload.deck.slides.take(5).forEachIndexed { i, slide ->
@@ -5253,7 +5259,12 @@ private fun ArtifactForwardSheet(
                                 busyKey = null
                                 res
                                     .onSuccess { onDismiss() }
-                                    .onFailure { err -> errorText = err.message ?: YuyuStrings.t("Failed") }
+                                    .onFailure { err ->
+                                        errorText = com.anzhiyu.yuyucode.android.ui.bots.localizePersonalAgentError(
+                                            error = err,
+                                            fallback = YuyuStrings.t("Failed"),
+                                        )
+                                    }
                             }
                         },
                     )
