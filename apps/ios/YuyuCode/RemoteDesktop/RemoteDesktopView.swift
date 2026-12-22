@@ -15,6 +15,7 @@ struct RemoteDesktopView: View {
   @State private var imeBarVisible = false
   @State private var showingDiagnostics = false
   @State private var orientationToken = UUID()
+  @State private var rotationRefused = false
 
   init(host: HostModel, onClose: @escaping () -> Void) {
     self.host = host
@@ -70,6 +71,7 @@ struct RemoteDesktopView: View {
           collapsed: $toolbarCollapsed,
           imeBarVisible: $imeBarVisible,
           viewport: $viewport,
+          onRotate: rotate,
           onDisconnect: disconnectAndClose
         )
       }
@@ -333,8 +335,17 @@ struct RemoteDesktopView: View {
       }
 
       if let notice = stream.notice {
-        noticeBanner(notice)
+        noticeBanner(Text(verbatim: noticeText(notice))) { stream.dismissNotice() }
           .transition(.move(edge: .top).combined(with: .opacity))
+      }
+
+      if rotationRefused {
+        noticeBanner(
+          Text(
+            "Couldn’t rotate the screen. Turn off Portrait Orientation Lock in Control Center, then turn your phone sideways.",
+            tableName: "Yuyu")
+        ) { rotationRefused = false }
+        .transition(.move(edge: .top).combined(with: .opacity))
       }
     }
     .padding(.horizontal, 12)
@@ -342,6 +353,12 @@ struct RemoteDesktopView: View {
     .animation(.snappy(duration: 0.24), value: stream.activeController?.viewerId)
     .animation(.snappy(duration: 0.24), value: stream.agentOperator?.sessionId)
     .animation(.snappy(duration: 0.24), value: stream.notice?.id)
+    .animation(.snappy(duration: 0.24), value: rotationRefused)
+  }
+
+  private func rotate() {
+    rotationRefused = false
+    OrientationLock.toggleOrientation { rotationRefused = true }
   }
 
   private func agentOperatorBanner(_ agent: RemoteDesktopAgentOperator) -> some View {
@@ -416,7 +433,7 @@ struct RemoteDesktopView: View {
     .overlay(shape.strokeBorder(Palette.paneYou.opacity(0.55), lineWidth: 0.8))
   }
 
-  private func noticeBanner(_ notice: RemoteDesktopStream.Notice) -> some View {
+  private func noticeBanner(_ text: Text, onDismiss: @escaping () -> Void) -> some View {
     let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
     let accent = Color(red: 0.96, green: 0.72, blue: 0.22)
     return HStack(spacing: 10) {
@@ -424,15 +441,13 @@ struct RemoteDesktopView: View {
         .font(Typography.icon(15, .semibold))
         .foregroundStyle(accent)
 
-      Text(verbatim: noticeText(notice))
+      text
         .font(Typography.scaled(12.5, .medium, relativeTo: .footnote))
         .foregroundStyle(.white.opacity(0.95))
         .lineLimit(3)
         .frame(maxWidth: .infinity, alignment: .leading)
 
-      Button {
-        stream.dismissNotice()
-      } label: {
+      Button(action: onDismiss) {
         Image(icon: .close)
           .font(Typography.icon(12, .semibold))
           .foregroundStyle(.white.opacity(0.75))

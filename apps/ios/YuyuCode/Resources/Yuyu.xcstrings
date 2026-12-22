@@ -3710,6 +3710,17 @@
         }
       }
     },
+    "Couldn’t rotate the screen. Turn off Portrait Orientation Lock in Control Center, then turn your phone sideways.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没能旋转屏幕。请在控制中心关掉“竖排方向锁定”，再把手机横过来。"
+          }
+        }
+      }
+    },
     "Couldn’t read credentials from Keychain.": {
       "extractionState": "manual",
       "localizations": {

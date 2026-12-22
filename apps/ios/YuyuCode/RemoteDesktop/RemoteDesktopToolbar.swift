@@ -16,6 +16,7 @@ struct RemoteDesktopToolbar: View {
   @Binding var collapsed: Bool
   @Binding var imeBarVisible: Bool
   @Binding var viewport: RemoteDesktopViewport
+  let onRotate: () -> Void
   let onDisconnect: () -> Void
 
   @Environment(\.scenePhase) private var scenePhase
@@ -460,10 +461,9 @@ struct RemoteDesktopToolbar: View {
           toolbarPillButton(
             icon: .screenRotate,
             title: nil,
-            active: false
-          ) {
-            OrientationLock.toggleOrientation()
-          }
+            active: false,
+            action: onRotate
+          )
           .accessibilityLabel("Rotate screen")
         }
 
