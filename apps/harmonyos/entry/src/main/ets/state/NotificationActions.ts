@@ -2,6 +2,7 @@ import { asksForAccess, parseExternalDeepLink, permissionRiskOf } from '../../..
 import type {
   ExternalDeepLink,
   NotificationDeepLinkParams,
+  OpenRequest,
   PermissionOption,
   PermissionRequest,
 } from '../../../../../yuyu_kit/src/main/ets/index';
@@ -97,10 +98,12 @@ export async function resolveNotificationPermission(
   if (link.kind !== 'notification_action' || link.rawUri !== undefined ||
     (link.action !== 'allow' && link.action !== 'deny') ||
     !link.hostId || !link.sessionId || !link.requestId?.trim()) return false;
-  const item = items.find((it: NeedItem): boolean =>
-    it.hostId === link.hostId && it.sessionId === link.sessionId &&
-    it.request?.kind === 'permission' && it.request.entry?.permission?.requestId === link.requestId);
-  const permission = item?.request?.entry?.permission;
+  const asked = items
+    .filter((it: NeedItem): boolean => it.hostId === link.hostId && it.sessionId === link.sessionId)
+    .map((it: NeedItem): OpenRequest | undefined => it.request?.asks ?? it.request)
+    .find((req: OpenRequest | undefined): boolean =>
+      req?.kind === 'permission' && req.entry?.permission?.requestId === link.requestId);
+  const permission = asked?.entry?.permission;
   if (permission === undefined) return false;
   const option = notificationPermissionOption(permission, link.action, prefs);
   if (option === undefined) return false;

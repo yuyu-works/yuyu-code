@@ -419,7 +419,7 @@ export struct BotChatPage {
   }
 
   private specialistPeers(bot: BotView): BotView[] {
-    return routableBots(this.store.bots, this.hostId, bot.id);
+    return routableBots(this.store.botsInHomeOrder(), this.hostId, bot.id);
   }
 
   private hasOtherBots(bot: BotView): boolean {

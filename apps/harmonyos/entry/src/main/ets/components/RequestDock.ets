@@ -89,6 +89,7 @@ import { formatRequestBytes, requestStrings } from '../theme/RequestStrings';
 import { routineChangeActionHeading } from '../theme/RoutineStrings';
 import { sshExecHeading, sshSessionStrings } from '../theme/SshSessionStrings';
 import { extensionChangeHeading } from '../yuyu/YuyuExtensionChangeText';
+import { botAsksText } from '../yuyu/YuyuPersonalAgentText';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { AskedAccessRows, showsAskedAccess } from './AskedAccessRows';
 import { DecisionDock, submitDecisionAnswer } from './DecisionCards';
@@ -458,7 +459,7 @@ export struct RequestDock {
       case 'bot_work_request': {
         const e = req.entry?.botWorkRequest;
         if (e === undefined) return '';
-        return botWorkRequestTitle(e, this.lang);
+        return e.askedBy === undefined ? botWorkRequestTitle(e, this.lang) : botAsksText(e.askedBy, '', this.lang);
       }
       case 'bot_delivery': {
         const e = req.entry?.botDelivery;

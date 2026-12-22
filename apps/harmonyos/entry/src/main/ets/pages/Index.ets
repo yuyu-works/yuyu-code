@@ -32,6 +32,7 @@ import type {
   HostSummary,
   MarketplaceCategory,
   MarketplaceSpace,
+  OpenRequest,
   PairingQueueNotificationSummary,
   PendingPairingCard,
   QuestionAnswer,
@@ -2004,11 +2005,12 @@ struct Index {
       const replyText = (link.replyText ?? '').trim();
       if (replyText.length > 0) {
         const items = this.store.globalNeedItems();
-        const targetItem = items.find((it: NeedItem): boolean =>
-          it.hostId === link.hostId && it.sessionId === fullSessionId &&
-          it.request?.kind === 'questions' && !!link.requestId &&
-          it.request.entry?.question?.requestId === link.requestId);
-        const q = targetItem?.request?.entry?.question;
+        const asked = items
+          .filter((it: NeedItem): boolean => it.hostId === link.hostId && it.sessionId === fullSessionId)
+          .map((it: NeedItem): OpenRequest | undefined => it.request?.asks ?? it.request)
+          .find((req: OpenRequest | undefined): boolean =>
+            req?.kind === 'questions' && !!link.requestId && req.entry?.question?.requestId === link.requestId);
+        const q = asked?.entry?.question;
         if (q !== undefined) {
           const answers: QuestionAnswer[] = [{ question: 0, choices: [], text: replyText }];
           try {
