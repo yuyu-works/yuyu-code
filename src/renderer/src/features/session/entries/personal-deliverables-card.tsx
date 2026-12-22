@@ -2,7 +2,7 @@
 // Artifact Viewer drawer (preview & export), files open in the right-side Bot file preview, and
 // code changes open their work session / diff view.
 
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   Copy01Icon,
   File01Icon,
@@ -28,17 +28,15 @@ import { errorMessage, hintArtifactHost } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
+import type { BotDeliverable, BotDeliverableArtifactType } from '@shared/bots'
+import { artifactStanding, useArtifactsStore } from '@renderer/stores/artifacts'
 import { openBotArtifactPreview, openBotSpaceFile, openBotTask } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { openSession } from '@renderer/stores/view'
-import type {
-  DeliverableArtifactType,
-  DeliverableItem,
-} from '@renderer/features/bots/personal-deliverables'
 import '@renderer/features/bots/personal-agent.css'
 
-const ARTIFACT_TYPE_ICON: Record<DeliverableArtifactType, typeof File01Icon> = {
+const ARTIFACT_TYPE_ICON: Record<BotDeliverableArtifactType, typeof File01Icon> = {
   page: Globe02Icon,
   document: File01Icon,
   sheet: TableIcon,
@@ -51,7 +49,7 @@ function ArtifactDeliverableRow({
   item,
 }: {
   botId: string
-  item: Extract<DeliverableItem, { kind: 'artifact' }>
+  item: Extract<BotDeliverable, { kind: 'artifact' }>
 }) {
   const { t } = useTranslation('yuyu')
   const remoteHost = useOtherHost(item.hostId)
@@ -114,7 +112,7 @@ function FileDeliverableRow({
   botId: string
   /** The Bot whose workspace holds `item.relativePath`. */
   ownerBotId: string
-  item: Extract<DeliverableItem, { kind: 'file' }>
+  item: Extract<BotDeliverable, { kind: 'file' }>
 }) {
   const { t } = useTranslation('yuyu')
   const home = useBotsStore((s) => s.homes[ownerBotId] ?? null)
@@ -199,7 +197,7 @@ function CodeChangeDeliverableRow({
   item,
 }: {
   botId: string
-  item: Extract<DeliverableItem, { kind: 'code_change' }>
+  item: Extract<BotDeliverable, { kind: 'code_change' }>
 }) {
   const { t } = useTranslation('yuyu')
   const req = useBotsStore((s) => s.requestsById[item.requestId])
@@ -252,11 +250,27 @@ export function PersonalDeliverablesList({
   botId: string
   /** The Bot ID owning workspace files (equals `botId` for self-work, or specialist Bot for handoffs). */
   ownerBotId: string
-  items: readonly DeliverableItem[]
+  items: readonly BotDeliverable[]
   loading?: boolean
   variant?: 'indent' | 'standalone'
 }) {
   const { t } = useTranslation('yuyu')
+  const artifactsList = useArtifactsStore((s) => s.list)
+  const artifactsDeleted = useArtifactsStore((s) => s.deleted)
+  const artifactsHidden = useArtifactsStore((s) => s.hidden)
+  const artifactsHostsRead = useArtifactsStore((s) => s.hostsRead)
+  const visibleItems = useMemo(() => {
+    const state = {
+      list: artifactsList,
+      deleted: artifactsDeleted,
+      hidden: artifactsHidden,
+      hostsRead: artifactsHostsRead,
+    }
+    return items.filter(
+      (item) => item.kind !== 'artifact' || artifactStanding(state, item.artifactId) === 'live',
+    )
+  }, [items, artifactsList, artifactsDeleted, artifactsHidden, artifactsHostsRead])
+
   if (loading) {
     return (
       <div
@@ -279,7 +293,7 @@ export function PersonalDeliverablesList({
       </div>
     )
   }
-  if (items.length === 0) return null
+  if (visibleItems.length === 0) return null
   return (
     <div
       className={cn(
@@ -288,7 +302,7 @@ export function PersonalDeliverablesList({
       )}
       data-personal-deliverables=""
     >
-      {items.map((item) => {
+      {visibleItems.map((item) => {
         if (item.kind === 'artifact') {
           return <ArtifactDeliverableRow key={`art:${item.artifactId}`} botId={botId} item={item} />
         }
@@ -322,16 +336,29 @@ export function PersonalResultFooter({
   sessionId: string
   title: string
   summary: string | null
-  deliverables: readonly DeliverableItem[]
+  deliverables: readonly BotDeliverable[]
   failed: boolean
   onReassign?: () => void
 }) {
   const { t } = useTranslation('yuyu')
   const [copied, setCopied] = useState(false)
+  const artifactsList = useArtifactsStore((s) => s.list)
+  const artifactsDeleted = useArtifactsStore((s) => s.deleted)
+  const artifactsHidden = useArtifactsStore((s) => s.hidden)
+  const artifactsHostsRead = useArtifactsStore((s) => s.hostsRead)
 
-  const primaryArtifact = deliverables.find(
-    (item): item is Extract<DeliverableItem, { kind: 'artifact' }> => item.kind === 'artifact',
-  )
+  const primaryArtifact = useMemo(() => {
+    const state = {
+      list: artifactsList,
+      deleted: artifactsDeleted,
+      hidden: artifactsHidden,
+      hostsRead: artifactsHostsRead,
+    }
+    return deliverables.find(
+      (item): item is Extract<BotDeliverable, { kind: 'artifact' }> =>
+        item.kind === 'artifact' && artifactStanding(state, item.artifactId) === 'live',
+    )
+  }, [deliverables, artifactsList, artifactsDeleted, artifactsHidden, artifactsHostsRead])
   const primaryArtifactHost = useOtherHost(primaryArtifact?.hostId ?? null)
 
   const askForChanges = () => {

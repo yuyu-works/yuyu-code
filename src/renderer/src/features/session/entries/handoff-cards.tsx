@@ -16,7 +16,10 @@ import type { BotHandoffEntry, FromHandoff, FromHandoffFile } from '@shared/thre
 import { toast } from '@renderer/components/ui/toast'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { useIsPersonalBot } from '@renderer/features/bots/personal-agent'
-import { readDeliverables } from '@renderer/features/bots/personal-deliverables'
+import {
+  readHandoffId,
+  resolveLiveDeliverables,
+} from '@renderer/features/bots/personal-deliverables'
 import type { PersonalReassignContext } from '@renderer/features/bots/personal-reassign-dialog'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { bytes, runningFor } from '@renderer/lib/format'
@@ -25,6 +28,7 @@ import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { openBotSpaceFile } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useThreadsStore } from '@renderer/stores/threads'
 import { openBot } from '@renderer/stores/view'
 import { Markdown } from '../markdown'
 import { TurnDots } from '../turn-dots'
@@ -144,9 +148,33 @@ export function HandoffResultCard({
   const canReveal = !isWeb && home === null
   const name = bot?.name ?? handoff.name
   const failed = handoff.status === 'failed'
+  const liveHandoff = useMemo(
+    () => senderBot?.handoffs?.find((item) => item.id === handoff.id),
+    [senderBot?.handoffs, handoff.id],
+  )
+  const liveHandoffEntry = useThreadsStore((s) => {
+    const state = s.replicas[sessionId]?.state
+    if (!state) return undefined
+    for (const id of state.order) {
+      const item = state.byId[id]
+      if (item?.kind !== 'bot_handoff') continue
+      const entryHandoffId = readHandoffId(item)
+      if (entryHandoffId && entryHandoffId === handoff.id) return item
+      if (item.botId === handoff.botId && item.title === handoff.title) return item
+    }
+    return undefined
+  })
   const deliverables = useMemo(
-    () => (senderIsPersonal ? readDeliverables(handoff, handoff.files) : []),
-    [senderIsPersonal, handoff],
+    () =>
+      senderIsPersonal
+        ? resolveLiveDeliverables({
+            entry: liveHandoffEntry,
+            liveRecord: liveHandoff,
+            fallback: handoff,
+            legacyFiles: handoff.files,
+          })
+        : [],
+    [senderIsPersonal, liveHandoffEntry, liveHandoff, handoff],
   )
   const reassignContext: PersonalReassignContext | null =
     senderIsPersonal && senderBot

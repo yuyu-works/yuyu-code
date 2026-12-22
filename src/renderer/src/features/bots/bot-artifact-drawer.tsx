@@ -20,6 +20,7 @@ import {
   WifiDisconnected01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { portErrorCode } from '@shared/port-rpc'
 import { onAppEvent } from '@renderer/app/events'
 import { Button } from '@renderer/components/ui/button'
 import { ErrorBoundary, ErrorBoundaryFallback } from '@renderer/components/ui/error-boundary'
@@ -343,9 +344,25 @@ export function BotArtifactDrawer({
             <ErrorBoundary
               label="bot-artifact-drawer"
               resetKey={`${target.artifactId}:${retrySeq}`}
-              fallback={({ error, reset }) => (
-                <ErrorBoundaryFallback error={error} onRetry={reset} />
-              )}
+              fallback={({ error, reset }) =>
+                portErrorCode(error) === 'host_offline' ? (
+                  <div className="kpa-art-drawer__offline" role="status">
+                    <Glyph icon={WifiDisconnected01Icon} size={24} className="text-(--warning)" />
+                    <b>{t('personalAgent.deliverables.drawerOfflineTitle')}</b>
+                    <p>
+                      {t('personalAgent.deliverables.drawerOfflineDesc', {
+                        host: sourceHost?.name ?? '',
+                      })}
+                    </p>
+                    <Button type="button" variant="outline" size="dialog" onClick={reset}>
+                      <Glyph icon={RefreshIcon} size={14} />
+                      {t('personalAgent.deliverables.drawerRetry')}
+                    </Button>
+                  </div>
+                ) : (
+                  <ErrorBoundaryFallback error={error} onRetry={reset} />
+                )
+              }
             >
               <Suspense
                 fallback={

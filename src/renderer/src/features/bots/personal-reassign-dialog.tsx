@@ -1,7 +1,7 @@
 // Reassign dialog for Personal Agent routing receipts: switch a running or finished job to
 // another specialist Bot or to the Personal Agent's own session, optionally remembering the rule.
 
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { AlertCircleIcon, Tick02Icon, Undo02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { BOT_REASSIGN_RULE_NOTE_CHARS, type BotReassignTarget } from '@shared/bots'
@@ -18,11 +18,15 @@ import { Input } from '@renderer/components/ui/input'
 import { toast } from '@renderer/components/ui/toast'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { basename } from '@renderer/lib/format'
-import { botHost, errorMessage } from '@renderer/lib/host'
+import { botHost } from '@renderer/lib/host'
 import { botsOn, useBotsStore } from '@renderer/stores/bots'
 import { useResolveHostLabel } from '@renderer/stores/hosts'
 import { BotAvatar } from './bot-avatar'
-import { personalAgentReassignCandidates } from './personal-agent'
+import {
+  classifyReassignError,
+  personalAgentReassignCandidates,
+  type ReassignErrorKind,
+} from './personal-agent'
 import './personal-agent.css'
 
 export interface PersonalReassignContext {
@@ -65,11 +69,27 @@ export function PersonalReassignDialog({
   const { t } = useTranslation('yuyu')
   const byId = useBotsStore((s) => s.byId)
   const homes = useBotsStore((s) => s.homes)
+  const requestsById = useBotsStore((s) => s.requestsById)
   const reassign = useBotsStore((s) => s.reassign)
+  const loadBots = useBotsStore((s) => s.load)
 
   const originBot = context ? byId[context.originBotId] : undefined
   const home = context ? (homes[context.originBotId] ?? botHost(context.originBotId)) : null
   const resolveHostName = useResolveHostLabel(home)
+
+  // Observe whether the source request/handoff was concurrently reassigned elsewhere while open.
+  const alreadyReassignedExternally = useMemo(() => {
+    if (!context) return false
+    if (context.requestId) {
+      const req = requestsById[context.requestId]
+      if (req?.reassignedTo || req?.supersededBy) return true
+    }
+    if (context.handoffId) {
+      const live = originBot?.handoffs?.find((h) => h.id === context.handoffId)
+      if (live?.reassignedTo) return true
+    }
+    return false
+  }, [context, requestsById, originBot?.handoffs])
 
   const candidates = useMemo(() => {
     if (!context) return []
@@ -117,7 +137,13 @@ export function PersonalReassignDialog({
   const [ruleNote, setRuleNote] = useState('')
   const [noteTouched, setNoteTouched] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<{
+    kind: ReassignErrorKind
+    headline: string
+    detail?: string
+  } | null>(null)
+  const [staleConflict, setStaleConflict] = useState(false)
+  const inFlightRef = useRef(false)
 
   const contextKey = context
     ? `${context.requestId ?? ''}:${context.handoffId ?? ''}:${context.currentTargetBotId}`
@@ -134,6 +160,7 @@ export function PersonalReassignDialog({
     setNoteTouched(false)
     setRuleNote('')
     setError(null)
+    setStaleConflict(false)
   }
 
   if (!context || !originBot) return null
@@ -154,8 +181,10 @@ export function PersonalReassignDialog({
     context.currentTargetKind === 'self' &&
     (context.currentProjectPath ?? null) === (decodeTargetKey(selfProjectKey)?.projectPath ?? null)
 
+  const blockedByExternalConflict = staleConflict || alreadyReassignedExternally
   const canSubmit =
     !busy &&
+    !blockedByExternalConflict &&
     activeSelection !== null &&
     (activeSelection.kind === 'bot'
       ? candidates.some((c) => c.bot.id === activeSelection.botId && c.selectable)
@@ -172,7 +201,8 @@ export function PersonalReassignDialog({
   }
 
   const handleSubmit = async () => {
-    if (!canSubmit) return
+    if (!canSubmit || inFlightRef.current) return
+    inFlightRef.current = true
     setBusy(true)
     setError(null)
     const target = buildTarget()
@@ -213,7 +243,22 @@ export function PersonalReassignDialog({
                   homeHostId: home,
                 })
                   .then(() => toast(t('personalAgent.reassign.undoneToast')))
-                  .catch((err: unknown) => toast(errorMessage(err), undefined, { tone: 'warning' }))
+                  .catch((err: unknown) => {
+                    const classified = classifyReassignError(err)
+                    toast(
+                      classified.kind === 'already_reassigned'
+                        ? t('personalAgent.reassign.conflictAlready')
+                        : t('personalAgent.reassign.undoFailed'),
+                      undefined,
+                      {
+                        tone: 'warning',
+                        ...(classified.detail ? { description: classified.detail } : {}),
+                      },
+                    )
+                    if (classified.code === 'conflict') {
+                      void loadBots(home).catch(() => {})
+                    }
+                  })
               },
             }
           : undefined
@@ -224,8 +269,25 @@ export function PersonalReassignDialog({
         undoAction,
       )
     } catch (err) {
-      setError(errorMessage(err))
+      const classified = classifyReassignError(err)
+      if (classified.kind === 'already_reassigned') {
+        setStaleConflict(true)
+        setError({
+          kind: classified.kind,
+          headline: t('personalAgent.reassign.conflictAlready'),
+        })
+      } else {
+        setError({
+          kind: classified.kind,
+          headline: t('personalAgent.reassign.rejectedKeepRunning'),
+          detail: classified.detail || undefined,
+        })
+      }
+      if (classified.code === 'conflict') {
+        void loadBots(home).catch(() => {})
+      }
     } finally {
+      inFlightRef.current = false
       setBusy(false)
     }
   }
@@ -411,10 +473,17 @@ export function PersonalReassignDialog({
             )}
           </div>
 
-          {error && (
-            <div className="kpa-dialog-err" role="alert">
+          {(error || alreadyReassignedExternally) && (
+            <div
+              className="kpa-dialog-err"
+              role="alert"
+              data-reassign-error={error?.kind ?? 'already_reassigned'}
+            >
               <Glyph icon={AlertCircleIcon} size={15} className="mt-0.5 shrink-0" />
-              <span className="min-w-0 flex-1">{error}</span>
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span>{error?.headline ?? t('personalAgent.reassign.conflictAlready')}</span>
+                {error?.detail && <span className="text-caption opacity-85">{error.detail}</span>}
+              </span>
             </div>
           )}
         </div>

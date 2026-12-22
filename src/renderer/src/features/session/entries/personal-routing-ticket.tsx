@@ -37,9 +37,9 @@ import {
   expiryHoursLeft,
 } from '@renderer/features/bots/bot-tasks'
 import {
-  readDeliverables,
   readHandoffId,
   readRoutingReason,
+  resolveLiveDeliverables,
 } from '@renderer/features/bots/personal-deliverables'
 import type { PersonalReassignContext } from '@renderer/features/bots/personal-reassign-dialog'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -50,6 +50,7 @@ import { cn } from '@renderer/lib/utils'
 import { openBotTask } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useResolvedHostLabel } from '@renderer/stores/hosts'
+import { useThreadsStore } from '@renderer/stores/threads'
 import { openBot } from '@renderer/stores/view'
 import { TurnDots } from '../turn-dots'
 import { PersonalDeliverablesList } from './personal-deliverables-card'
@@ -230,8 +231,15 @@ export function PersonalWorkTicket({ botId, job: stored }: { botId: string; job:
   }, [request, job.workspace, targets])
 
   const deliverables = useMemo(
-    () => (tone === 'done' && request ? readDeliverables(request) : []),
-    [tone, request],
+    () =>
+      tone === 'reassigned'
+        ? []
+        : resolveLiveDeliverables({
+            liveRecord: request,
+            liveRecordAuthoritative: true,
+            fallback: stored,
+          }),
+    [tone, request, stored],
   )
 
   const routingReason =
@@ -557,6 +565,32 @@ export function PersonalHandoffTicket({
   const handoffId = liveHandoff?.id ?? explicitHandoffId ?? undefined
   const canReassign = Boolean(handoffId && !reassignedTo && tone !== 'reassigned')
 
+  // Check whether the thread already shows a separate HandoffResultCard for this handoff so
+  // deliverables are never rendered twice once the result message arrives.
+  const hasResultCard = useThreadsStore((s) => {
+    const state = s.replicas[sessionId]?.state
+    if (!state) return false
+    for (const id of state.order) {
+      const item = state.byId[id]
+      if (item?.kind !== 'user' || !item.from?.handoff) continue
+      const h = item.from.handoff
+      if (handoffId && h.id === handoffId) return true
+      if (!handoffId && h.botId === entry.botId && h.title === entry.title) return true
+    }
+    return false
+  })
+
+  const deliverables = useMemo(
+    () =>
+      tone === 'reassigned' || (tone === 'done' && hasResultCard)
+        ? []
+        : resolveLiveDeliverables({
+            entry,
+            liveRecord: liveHandoff,
+          }),
+    [tone, hasResultCard, entry, liveHandoff],
+  )
+
   const routingReason =
     readRoutingReason(entry) ??
     (liveHandoff?.reassignedFrom
@@ -679,6 +713,14 @@ export function PersonalHandoffTicket({
               </span>
             )}
           </div>
+        )}
+        {deliverables.length > 0 && (
+          <PersonalDeliverablesList
+            botId={originBotId}
+            ownerBotId={entry.botId}
+            items={deliverables}
+            variant="standalone"
+          />
         )}
       </div>
 

@@ -817,6 +817,7 @@ function qualifyBotHandoffRecord(hostId: string | null, value: unknown): void {
     toBotId?: unknown
     reassignedTo?: unknown
     reassignedFrom?: unknown
+    deliverables?: unknown
   } | null
   if (!h || typeof h !== 'object') return
   if (typeof h.fromBotId === 'string' && h.fromBotId.length > 0) {
@@ -827,6 +828,7 @@ function qualifyBotHandoffRecord(hostId: string | null, value: unknown): void {
   }
   qualifyReassignRefRecord(hostId, h.reassignedTo)
   qualifyReassignRefRecord(hostId, h.reassignedFrom)
+  if (hostId !== null) hintDeliverableArtifacts(hostId, h.deliverables)
 }
 
 /** Qualifies a BotView's ID and same-host Bot references for `hostId` (in place, idempotent). */
@@ -859,6 +861,7 @@ export function qualifyBotRequestRecord(hostId: string | null, value: unknown): 
     handoffChain?: unknown
     reassignedTo?: unknown
     reassignedFrom?: unknown
+    deliverables?: unknown
   } | null
   if (typeof item?.botId !== 'string') return
   item.botId = botKey(hostId, item.botId)
@@ -869,6 +872,7 @@ export function qualifyBotRequestRecord(hostId: string | null, value: unknown): 
   }
   qualifyReassignRefRecord(hostId, item.reassignedTo)
   qualifyReassignRefRecord(hostId, item.reassignedFrom)
+  if (hostId !== null) hintDeliverableArtifacts(hostId, item.deliverables)
 }
 
 /** Qualifies channel `defaultBotId` and per-Bot connection `botId`s for `hostId` (in place). */
@@ -1522,7 +1526,13 @@ function qualify(
   }
   const record = value as Record<string, unknown>
   if (record.kind === 'artifact' && typeof record.artifactId === 'string') {
-    hintArtifactHost(record.artifactId, hostId)
+    const owner =
+      typeof record.hostId === 'string' && record.hostId.length > 0
+        ? knownRemoteHost(record.hostId)
+          ? record.hostId
+          : null
+        : hostId
+    hintArtifactHost(record.artifactId, owner)
   }
   if (
     typeof record.botId === 'string' &&

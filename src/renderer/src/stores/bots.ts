@@ -344,8 +344,6 @@ interface BotsStore {
   personalBotByHost: Record<string, string | null>
   /** Configured Personal Agent routing mode per host (`''` for this computer). */
   routingModeByHost: Record<string, BotRoutingMode>
-  /** Hosts whose `bots.list` or `bot.personalChanged` carried Personal Agent state. */
-  personalKnownByHost: Record<string, boolean>
   /** This computer's read, as the rest of the window waits for it. */
   loaded: boolean
   error: string | null
@@ -953,7 +951,6 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
   chatShown: {},
   personalBotByHost: {},
   routingModeByHost: {},
-  personalKnownByHost: {},
   loaded: false,
   error: null,
   remoteErrors: {},
@@ -1054,10 +1051,6 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         ...state.routingModeByHost,
         [hostKey]: routingMode,
       }
-      const personalKnownByHost = {
-        ...state.personalKnownByHost,
-        [hostKey]: hasPersonalFields,
-      }
       const syncedAt = { ...state.syncedAt, [hostKey]: Date.now() }
       if (hostId === null) {
         return {
@@ -1067,7 +1060,6 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
           syncedAt,
           personalBotByHost,
           routingModeByHost,
-          personalKnownByHost,
           ...(emptyStartChanged ? { emptyStart } : {}),
           loaded: true,
           error: null,
@@ -1083,7 +1075,6 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         syncedAt,
         personalBotByHost,
         routingModeByHost,
-        personalKnownByHost,
         ...(hasRemoteError ? { remoteErrors } : {}),
         ...(emptyStartChanged ? { emptyStart } : {}),
       }
@@ -1946,15 +1937,13 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     set((state) => {
       if (
         state.personalBotByHost[hostKey] === scopedId &&
-        state.routingModeByHost[hostKey] === mode &&
-        state.personalKnownByHost[hostKey] === true
+        state.routingModeByHost[hostKey] === mode
       ) {
         return state
       }
       return {
         personalBotByHost: { ...state.personalBotByHost, [hostKey]: scopedId },
         routingModeByHost: { ...state.routingModeByHost, [hostKey]: mode },
-        personalKnownByHost: { ...state.personalKnownByHost, [hostKey]: true },
       }
     })
   },
@@ -2151,10 +2140,7 @@ export function botsHostClosed(hostId: string): void {
     const hasChannels = hostId in state.remoteChannels
     const hasSynced = hostId in state.syncedAt
     const hasRemoteError = hostId in state.remoteErrors
-    const hasPersonal =
-      hostId in state.personalBotByHost ||
-      hostId in state.routingModeByHost ||
-      hostId in state.personalKnownByHost
+    const hasPersonal = hostId in state.personalBotByHost || hostId in state.routingModeByHost
     if (gone.size === 0 && !hasChannels && !hasSynced && !hasRemoteError && !hasPersonal) {
       return state
     }
@@ -2186,13 +2172,9 @@ export function botsHostClosed(hostId: string): void {
     if (hasRemoteError) delete remoteErrors[hostId]
     const personalBotByHost = hasPersonal ? { ...state.personalBotByHost } : state.personalBotByHost
     const routingModeByHost = hasPersonal ? { ...state.routingModeByHost } : state.routingModeByHost
-    const personalKnownByHost = hasPersonal
-      ? { ...state.personalKnownByHost }
-      : state.personalKnownByHost
     if (hasPersonal) {
       delete personalBotByHost[hostId]
       delete routingModeByHost[hostId]
-      delete personalKnownByHost[hostId]
     }
     return {
       byId,
@@ -2203,7 +2185,7 @@ export function botsHostClosed(hostId: string): void {
       ...(hasChannels ? { remoteChannels } : {}),
       ...(hasSynced ? { syncedAt } : {}),
       ...(hasRemoteError ? { remoteErrors } : {}),
-      ...(hasPersonal ? { personalBotByHost, routingModeByHost, personalKnownByHost } : {}),
+      ...(hasPersonal ? { personalBotByHost, routingModeByHost } : {}),
       ...(emptyStartChanged ? { emptyStart } : {}),
     }
   })

@@ -1,4 +1,5 @@
-// Capability gating, ordering, and candidate selection helpers for the Personal Agent (#408).
+// Capability gating, ordering, reassignment error classification, and candidate selection helpers
+// for the Personal Agent (#408).
 
 import {
   BOT_HANDLE_RE,
@@ -9,6 +10,9 @@ import {
   type BotRoutingMode,
   type BotView,
 } from '@shared/bots'
+import { portErrorCode } from '@shared/port-rpc'
+import type { HostsStatus } from '@shared/remote/hosts'
+import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -18,7 +22,23 @@ import { useWebHostStore } from '@renderer/stores/web-host'
 /** Capability flag advertised in `welcome.features` by hosts supporting Personal Agent v1. */
 export const PERSONAL_AGENT_V1_FEATURE = 'personal-agent-v1'
 
+/**
+ * Whether the bundled local desktop host declares `personal-agent-v1` by default.
+ * Kept false until the final host PR declares `personal-agent-v1` (routing receipts, catalog
+ * injection, and push payload fields). When `HostsStatus.self` explicitly carries a `features`
+ * array, that declaration takes precedence automatically.
+ */
+export const LOCAL_HOST_PERSONAL_AGENT_V1 = false
+
 const DISMISSED_SETUP_KEY = 'bots.personalSetupDismissed'
+
+function selfSupportsPersonalAgent(status: HostsStatus | null | undefined): boolean {
+  const selfFeatures = (status?.self as { features?: readonly string[] } | undefined)?.features
+  if (Array.isArray(selfFeatures)) {
+    return selfFeatures.includes(PERSONAL_AGENT_V1_FEATURE)
+  }
+  return LOCAL_HOST_PERSONAL_AGENT_V1
+}
 
 /**
  * Whether `hostId` supports Personal Agent v1 UI and RPCs.
@@ -26,13 +46,14 @@ const DISMISSED_SETUP_KEY = 'bots.personalSetupDismissed'
  * - Remote paired hosts (`hostId !== null`) and the web client's primary host (`isWeb && hostId === null`)
  *   require the `personal-agent-v1` capability flag on the live connection so legacy hosts stay clean
  *   and never receive unsupported RPCs.
- * - On desktop local host (`!isWeb && hostId === null`), the bundled host supports Personal Agent once
- *   `bots.list` or `bot.personalChanged` confirms Personal Agent fields are present.
+ * - On desktop local host (`!isWeb && hostId === null`), the feature stays hidden until
+ *   `personal-agent-v1` is declared (either via `HostsStatus.self.features` or once the bundled
+ *   host enables `LOCAL_HOST_PERSONAL_AGENT_V1`).
  */
 export function hostSupportsPersonalAgent(hostId: string | null): boolean {
   if (hostId === null) {
     if (!isWeb) {
-      return useBotsStore.getState().personalKnownByHost[''] === true
+      return selfSupportsPersonalAgent(useHostsStore.getState().status)
     }
     const conn = useWebHostStore.getState().host?.connection
     return conn?.state === 'online' && conn.features?.includes(PERSONAL_AGENT_V1_FEATURE) === true
@@ -46,24 +67,23 @@ export function hostSupportsPersonalAgent(hostId: string | null): boolean {
 
 /** Reactive subscription to whether `hostId` advertises Personal Agent v1 support. */
 export function useHostSupportsPersonalAgent(hostId: string | null): boolean {
-  const localKnown = useBotsStore(
-    (s) => !isWeb && hostId === null && s.personalKnownByHost[''] === true,
-  )
   const webSupports = useWebHostStore((state) => {
     if (!isWeb || hostId !== null) return false
     const conn = state.host?.connection
     return conn?.state === 'online' && conn.features?.includes(PERSONAL_AGENT_V1_FEATURE) === true
   })
-  const remoteSupports = useHostsStore((state) => {
-    if (hostId === null) return false
+  const desktopHostSupports = useHostsStore((state) => {
+    if (hostId === null) {
+      return !isWeb && selfSupportsPersonalAgent(state.status)
+    }
     const match = state.status?.hosts?.find((h) => h.id === hostId)
     return (
       match?.connection.state === 'online' &&
       match.connection.features?.includes(PERSONAL_AGENT_V1_FEATURE) === true
     )
   })
-  if (hostId === null) return isWeb ? webSupports : localKnown
-  return remoteSupports
+  if (hostId === null) return isWeb ? webSupports : desktopHostSupports
+  return desktopHostSupports
 }
 
 /** Returns the configured Personal Agent Bot ID on `hostId` when supported, else null. */
@@ -83,6 +103,43 @@ export function useIsPersonalBot(botId: string | null | undefined): boolean {
   const home = useBotsStore((s) => (botId ? (s.homes[botId] ?? null) : null))
   const personalId = usePersonalBotId(home)
   return Boolean(botId && personalId === botId)
+}
+
+export type ReassignErrorKind = 'already_reassigned' | 'quota_or_limit' | 'conflict' | 'rejected'
+
+export interface ClassifiedReassignError {
+  kind: ReassignErrorKind
+  code: string | null
+  detail: string
+}
+
+/**
+ * Classifies an error rejected by `bots.reassign` so the UI can distinguish a concurrent
+ * reassignment (`conflict` / already reassigned or superseded) from a retryable admission or
+ * launch rejection where the original work continues running untouched.
+ */
+export function classifyReassignError(error: unknown): ClassifiedReassignError {
+  const code = portErrorCode(error)
+  const detail = errorMessage(error)
+  const data =
+    typeof error === 'object' && error !== null && 'data' in error
+      ? (error as { data?: { reason?: unknown } }).data
+      : undefined
+  const reason = typeof data?.reason === 'string' ? data.reason : null
+
+  if (code === 'conflict') {
+    if (/\balready reassigned\b|\bsuperseded\b/i.test(detail)) {
+      return { kind: 'already_reassigned', code, detail }
+    }
+    if (
+      reason === 'queue_full' ||
+      /\bdaily dispatch limit\b|\bquota\b|\bqueue\b|\blimit\b/i.test(detail)
+    ) {
+      return { kind: 'quota_or_limit', code, detail }
+    }
+    return { kind: 'conflict', code, detail }
+  }
+  return { kind: 'rejected', code, detail }
 }
 
 /** Pins the Personal Agent Bot to row 0 while preserving the relative order of all other Bots. */

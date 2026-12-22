@@ -983,7 +983,7 @@
     },
     "reassign": {
       "title": "改派这件事",
-      "subtitle": "换一个去向来接手「{{title}}」，原来正在跑的会话会停下。",
+      "subtitle": "换一个去向来接手「{{title}}」，新任务启动后才会停掉原来的会话。",
       "botsHeading": "常驻 Bot",
       "currentTag": "现在是它",
       "pausedTag": "已暂停",
@@ -1004,7 +1004,10 @@
       "doneToast": "已改派给 {{name}}。",
       "doneRememberedToast": "已改派给 {{name}}，并记住以后类似的活也这样派。",
       "undo": "撤销",
-      "undoneToast": "已撤销改派。"
+      "undoneToast": "已撤销改派。",
+      "conflictAlready": "这件事刚在别处改派过了，已为你更新最新状态。",
+      "rejectedKeepRunning": "没能改派，原任务仍在继续运行，可以换一个去向或再试一次。",
+      "undoFailed": "没能撤销改派，当前任务仍在继续运行。"
     },
     "deliverables": {
       "sectionTitle": "交付物",

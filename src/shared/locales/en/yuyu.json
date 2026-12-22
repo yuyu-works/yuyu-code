@@ -986,7 +986,7 @@
     },
     "reassign": {
       "title": "Reassign this job",
-      "subtitle": "Pick who should handle “{{title}}” instead. Active work on the previous pick will stop.",
+      "subtitle": "Pick who should handle “{{title}}” instead. Active work on the previous pick only stops once the new one starts.",
       "botsHeading": "Specialist Bots",
       "currentTag": "Current",
       "pausedTag": "Paused",
@@ -1007,7 +1007,10 @@
       "doneToast": "Reassigned to {{name}}.",
       "doneRememberedToast": "Reassigned to {{name}} and remembered for similar tasks.",
       "undo": "Undo",
-      "undoneToast": "Restored previous assignment."
+      "undoneToast": "Restored previous assignment.",
+      "conflictAlready": "This job was already reassigned elsewhere. Showing the latest status.",
+      "rejectedKeepRunning": "Could not reassign — the original job is still running. Pick another target or try again.",
+      "undoFailed": "Could not undo reassignment — the current job was kept running."
     },
     "deliverables": {
       "sectionTitle": "Deliverables",

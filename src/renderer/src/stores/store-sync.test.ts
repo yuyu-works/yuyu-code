@@ -7175,14 +7175,14 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(personalMod.hostSupportsPersonalAgent(remoteLegacy)).toBe(false)
       expect(personalMod.hostSupportsPersonalAgent(remoteOffline)).toBe(false)
 
-      // Local desktop host hides Personal Agent until bots.list or bot.personalChanged reports it.
+      // Local desktop host keeps Personal Agent hidden until personal-agent-v1 is explicitly declared,
+      // even when bots.list already includes personalBotId / routingMode from #600.
       botsMod.useBotsStore.setState({
         byId: {},
         homes: {},
         requestsById: {},
         personalBotByHost: {},
         routingModeByHost: {},
-        personalKnownByHost: {},
       })
       botsMod.useBotsStore.getState().receiveBotList({ bots: [], requests: [], channels: [] }, null)
       expect(personalMod.hostSupportsPersonalAgent(null)).toBe(false)
@@ -7273,8 +7273,24 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         },
         null,
       )
-      expect(personalMod.hostSupportsPersonalAgent(null)).toBe(true)
+      // Without personal-agent-v1 declared on the local host, the UI stays hidden even when
+      // personalBotId is stored by the host.
+      expect(personalMod.hostSupportsPersonalAgent(null)).toBe(false)
       expect(botsMod.useBotsStore.getState().personalBotByHost['']).toBe('bot-zhuli001')
+
+      // Once the host declares personal-agent-v1 in self.features, the gate opens cleanly.
+      hostsMod.useHostsStore.setState((prev) => ({
+        status: prev.status
+          ? {
+              ...prev.status,
+              self: {
+                ...prev.status.self,
+                features: [personalMod.PERSONAL_AGENT_V1_FEATURE],
+              } as typeof prev.status.self,
+            }
+          : prev.status,
+      }))
+      expect(personalMod.hostSupportsPersonalAgent(null)).toBe(true)
 
       // Personal Assistant is pinned to row 0 while preserving other Bots' order.
       const pinned = personalMod.sortWithPersonalFirst([quote, pausedBot, personal], 'bot-zhuli001')
@@ -7305,6 +7321,169 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(
         personalMod.pickPersonalHandle('My Assistant', ['me', 'assistant', 'my-assistant']),
       ).toBe('me-2')
+    })
+
+    it('classifies reassign conflict/quota errors and preserves running work on rejection', async () => {
+      const botsMod = await import('./bots')
+      const personalMod = await import('@renderer/features/bots/personal-agent')
+
+      expect(
+        personalMod.classifyReassignError({
+          code: 'conflict',
+          message: 'This work request was already reassigned or superseded.',
+        }),
+      ).toMatchObject({ kind: 'already_reassigned', code: 'conflict' })
+
+      expect(
+        personalMod.classifyReassignError({
+          code: 'conflict',
+          message: 'This handoff was already reassigned.',
+        }),
+      ).toMatchObject({ kind: 'already_reassigned', code: 'conflict' })
+
+      expect(
+        personalMod.classifyReassignError({
+          code: 'conflict',
+          message: 'Bot "Quotes" reached its daily dispatch limit (5).',
+        }),
+      ).toMatchObject({ kind: 'quota_or_limit', code: 'conflict' })
+
+      expect(
+        personalMod.classifyReassignError({
+          code: 'conflict',
+          message: 'Queue is full',
+          data: { reason: 'queue_full' },
+        }),
+      ).toMatchObject({ kind: 'quota_or_limit', code: 'conflict' })
+
+      expect(
+        personalMod.classifyReassignError({
+          code: 'conflict',
+          message: 'Quotes could not start the work: agent offline',
+          data: { reason: 'bot_start_failed' },
+        }),
+      ).toMatchObject({ kind: 'conflict', code: 'conflict' })
+
+      expect(
+        personalMod.classifyReassignError({
+          code: 'forbidden',
+          message: 'Project is not authorized for this Bot.',
+        }),
+      ).toMatchObject({ kind: 'rejected', code: 'forbidden' })
+
+      // When bots.reassign rejects (quota limit or concurrent conflict), the original running
+      // request remains running in the store without being marked cancelled or reassignedTo,
+      // and a subsequent retry succeeds cleanly.
+      const originalReq: import('@shared/bots').BotRequest = {
+        id: 'req-running-1',
+        botId: 'bot-zhuli001',
+        title: 'Monthly quote',
+        prompt: 'Draft the monthly quote',
+        source: { kind: 'main' },
+        targetHostId: null,
+        targetHostName: 'Local Mac',
+        targetPlatform: 'darwin',
+        projectPath: '/work/quotes',
+        projectName: 'quotes',
+        agentId: 'claude-code',
+        model: null,
+        scope: { level: 'write', web: true },
+        worktree: false,
+        branch: null,
+        sessionId: 'sess-work-1',
+        status: 'running',
+        summary: null,
+        error: null,
+        dedupKey: null,
+        createdAt: 1000,
+        updatedAt: 1000,
+        startedAt: 1000,
+        endedAt: null,
+        archivedAt: null,
+      }
+      botsMod.useBotsStore.setState({
+        requestsById: { [originalReq.id]: originalReq },
+        homes: { 'bot-zhuli001': null },
+      })
+
+      hostAtMock.mockRejectedValueOnce({
+        code: 'conflict',
+        message: 'Bot "Quotes" reached its daily dispatch limit (5).',
+      })
+      await expect(
+        botsMod.useBotsStore.getState().reassign({
+          requestId: originalReq.id,
+          target: { kind: 'bot', botId: 'bot-quote001' },
+          homeHostId: null,
+        }),
+      ).rejects.toMatchObject({ code: 'conflict' })
+
+      // Original request stayed running and untouched.
+      const afterReject = botsMod.useBotsStore.getState().requestsById[originalReq.id]
+      expect(afterReject?.status).toBe('running')
+      expect(afterReject?.reassignedTo).toBeUndefined()
+
+      // Concurrent second call returning conflict also leaves original state intact.
+      hostAtMock.mockRejectedValueOnce({
+        code: 'conflict',
+        message: 'This work request was already reassigned or superseded.',
+      })
+      await expect(
+        botsMod.useBotsStore.getState().reassign({
+          requestId: originalReq.id,
+          target: { kind: 'bot', botId: 'bot-quote001' },
+          homeHostId: null,
+        }),
+      ).rejects.toMatchObject({ code: 'conflict' })
+      expect(botsMod.useBotsStore.getState().requestsById[originalReq.id]?.status).toBe('running')
+
+      // Retry to an available target succeeds and records the replacement request.
+      const replacementReq: import('@shared/bots').BotRequest = {
+        ...originalReq,
+        id: 'req-running-2',
+        reassignedFrom: {
+          kind: 'self',
+          botId: 'bot-zhuli001',
+          requestId: originalReq.id,
+          at: 2000,
+        },
+      }
+      hostAtMock.mockImplementation(async (_home: string | null, method: string) => {
+        if (method === 'bots.reassign') {
+          return {
+            previousRequestId: originalReq.id,
+            request: replacementReq,
+            rememberedMemoryId: null,
+          }
+        }
+        if (method === 'bots.list') {
+          return {
+            bots: [],
+            requests: [
+              {
+                ...originalReq,
+                status: 'cancelled',
+                reassignedTo: {
+                  kind: 'self',
+                  botId: 'bot-zhuli001',
+                  requestId: replacementReq.id,
+                  at: 2000,
+                },
+              },
+              replacementReq,
+            ],
+            channels: [],
+          }
+        }
+        return undefined
+      })
+
+      const result = await botsMod.useBotsStore.getState().reassign({
+        requestId: originalReq.id,
+        target: { kind: 'self', hostId: null, projectPath: null },
+        homeHostId: null,
+      })
+      expect(result.request?.id).toBe('req-running-2')
     })
   })
 })
