@@ -787,24 +787,34 @@
         }
       }
     },
-    "Copied reply" : {
-      "extractionState" : "manual",
+    "Copied summary" : {
       "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copied summary"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已复制建议回复"
+            "value" : "已复制总结"
           }
         }
       }
     },
-    "Copy suggested reply" : {
-      "extractionState" : "manual",
+    "Copy summary" : {
       "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy summary"
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "复制建议回复"
+            "value" : "复制总结"
           }
         }
       }
@@ -3464,6 +3474,22 @@
         }
       }
     },
+    "Some items are on another computer that is currently offline and can’t be exported right now." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Some items are on another computer that is currently offline and can’t be exported right now."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "部分内容位于当前离线的另一台电脑，暂无法导出。"
+          }
+        }
+      }
+    },
     "Someone else is controlling this window. Try again later." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3636,17 +3662,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "仅保存在这台 %@ 的钥匙串中，只用于向火山引擎鉴权。不同步，不写入日志或诊断包。"
-          }
-        }
-      }
-    },
-    "Suggested reply" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "建议回复"
           }
         }
       }

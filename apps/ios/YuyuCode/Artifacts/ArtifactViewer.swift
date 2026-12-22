@@ -105,7 +105,8 @@ final class ArtifactViewerModel {
     let scope = PersonalAgentHelpers.deliverableRPCScope(
       supportsPersonalAgent: host.supportsPersonalAgent,
       sourceHostId: deliverable?.sourceHostId,
-      sessionId: deliverable?.sessionId
+      sessionId: deliverable?.sessionId,
+      localHostId: host.id
     )
     handler = ArtifactSchemeHandler(
       client: host.client,
@@ -168,12 +169,14 @@ final class ArtifactViewerModel {
   var head: Int? { max(summary?.version ?? 0, announced) > 0 ? max(summary?.version ?? 0, announced) : nil }
   var earlier: Int? { picked.flatMap { head != nil && $0 < head! ? $0 : nil } }
   var title: String { summary?.title ?? shown?.title ?? deliverable?.title ?? "" }
-  /// Capability-gated deliverable RPC scope (`hostId`, `sessionId`), always empty on legacy hosts.
+  /// Capability-gated deliverable RPC scope (`hostId`, `sessionId`), always empty on legacy hosts
+  /// and normalizing same-host `sourceHostId` to `nil` to prevent self-proxy 403 errors.
   var deliverableScope: PersonalAgentHelpers.DeliverableRPCScope {
     PersonalAgentHelpers.deliverableRPCScope(
       supportsPersonalAgent: host.supportsPersonalAgent,
       sourceHostId: deliverable?.sourceHostId,
-      sessionId: deliverable?.sessionId
+      sessionId: deliverable?.sessionId,
+      localHostId: host.id
     )
   }
   /// True when opened as a read-only Bot deliverable proxied from another computer.
@@ -419,8 +422,13 @@ final class ArtifactViewerModel {
     failure = nil
     stopped = false
     if configuration == nil { configuration = await ArtifactWeb.viewerConfiguration(handler) }
-    await refreshSummary(forceRefresh: true)
+    if !isRemoteDeliverable {
+      await refreshSummary(forceRefresh: true)
+    }
     await read()
+    if isRemoteDeliverable && versions.isEmpty {
+      await loadVersions()
+    }
   }
 
   func reload() {

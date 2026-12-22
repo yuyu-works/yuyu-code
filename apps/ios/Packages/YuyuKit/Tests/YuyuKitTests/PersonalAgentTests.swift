@@ -1042,4 +1042,54 @@ struct PersonalAgentTests {
     #expect(PersonalAgentHelpers.canSelectReassignCandidate(activeBot, currentTargetBotId: nil, hostOnline: true, busy: false) == true)
     #expect(PersonalAgentHelpers.canSelectReassignCandidate(activeBot, currentTargetBotId: "bot-active", hostOnline: true, busy: false) == false)
   }
+
+  @Test func crossHostNormalizationEmptyDeliverablesAuthoritativeClearAndDeliveryEntryDecode() throws {
+    // Same-host sourceHostId must normalize to nil to prevent self-proxy 403 forbidden.
+    #expect(PersonalAgentHelpers.normalizedDeliverableSourceHostId("h-local", localHostId: "h-local") == nil)
+    #expect(PersonalAgentHelpers.normalizedDeliverableSourceHostId("  h-local  ", localHostId: "h-local") == nil)
+    #expect(PersonalAgentHelpers.normalizedDeliverableSourceHostId("", localHostId: "h-local") == nil)
+    #expect(PersonalAgentHelpers.normalizedDeliverableSourceHostId("h-remote", localHostId: "h-local") == "h-remote")
+
+    // deliverableRPCScope with localHostId also normalizes self-hostId to nil.
+    let sameHostScope = PersonalAgentHelpers.deliverableRPCScope(
+      supportsPersonalAgent: true,
+      sourceHostId: "h-local",
+      sessionId: "s-parent",
+      localHostId: "h-local"
+    )
+    #expect(sameHostScope.hostId == nil)
+    #expect(sameHostScope.sessionId == "s-parent")
+
+    // Authoritative deliverables merge: explicit empty array `[]` clears stale fallback deliverables.
+    let stale: [BotDeliverable] = [
+      .artifact(artifactId: "art_old", version: 1, title: "Old", artifactType: .document, hostId: nil, projectPath: nil)
+    ]
+    let cleared = PersonalAgentHelpers.resolveDeliverables(authoritative: [], fallback: stale)
+    #expect(cleared.isEmpty)
+    // Nil authoritative falls back to snapshot deliverables.
+    let retained = PersonalAgentHelpers.resolveDeliverables(authoritative: nil, fallback: stale)
+    #expect(retained.count == 1)
+
+    // BotDeliveryEntry without `delivery` object and explicit empty `deliverables: []` must still decode
+    // cleanly as a valid `.botDelivery` entry (never falling back to `.unknown`).
+    let emptyDeliveryJSON = #"""
+      {
+        "id": "e-del-empty",
+        "kind": "bot_delivery",
+        "botId": "bot-me",
+        "requestId": "req-empty",
+        "title": "Deleted report",
+        "projectName": "docs",
+        "projectPath": "/docs",
+        "deliverables": []
+      }
+      """#
+    let entry = ThreadEntry(json: try #require(try JSONValue(parsing: Data(emptyDeliveryJSON.utf8)).objectValue))
+    guard case .botDelivery(let del) = entry else {
+      Issue.record("expected .botDelivery when deliverables is explicit empty []")
+      return
+    }
+    #expect(del.deliverables == [])
+    #expect(del.delivery.empty == true)
+  }
 }

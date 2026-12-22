@@ -164,10 +164,7 @@
                   hostId: nil
                 ),
               ],
-              replySuggestion: BotReplySuggestion(
-                to: "Client team",
-                text: "Here is the updated Q4 summary with metrics and next steps. Let me know if anything needs adjustment."
-              )
+              summary: "Compiled the Q4 metrics, key risks, and next-quarter priorities into a shareable draft."
             )
           }
         } else {
@@ -559,10 +556,6 @@
               "mimeType": "application/pdf",
               "hostId": .null,
             ],
-          ],
-          "replySuggestion": [
-            "to": "Client team",
-            "text": "Here is the updated Q4 summary with metrics and next steps. Let me know if anything needs adjustment.",
           ],
         ],
       ]

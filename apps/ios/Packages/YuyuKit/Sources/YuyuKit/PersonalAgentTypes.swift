@@ -616,23 +616,55 @@ public enum PersonalAgentHelpers {
     }
   }
 
+  /// Normalizes a deliverable's `sourceHostId` against the currently addressed `localHostId`.
+  /// When `sourceHostId == localHostId` (or empty), returns `nil` so callers treat it as local
+  /// instead of triggering a self-proxy `403 forbidden` error on the host.
+  public static func normalizedDeliverableSourceHostId(
+    _ sourceHostId: String?,
+    localHostId: String
+  ) -> String? {
+    guard let trimmed = sourceHostId?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !trimmed.isEmpty,
+      trimmed != localHostId
+    else { return nil }
+    return trimmed
+  }
+
   /// Returns the `(hostId, sessionId)` scope to pass on artifact proxy RPCs.
   /// Always strips both parameters when `supportsPersonalAgent` is false so legacy hosts
-  /// never receive unsupported `hostId` / `sessionId` fields.
+  /// never receive unsupported `hostId` / `sessionId` fields. When `localHostId` is provided,
+  /// a matching `sourceHostId` is normalized to `nil` to prevent self-proxy 403 errors.
   public static func deliverableRPCScope(
     supportsPersonalAgent: Bool,
     sourceHostId: String?,
-    sessionId: String?
+    sessionId: String?,
+    localHostId: String? = nil
   ) -> DeliverableRPCScope {
     guard supportsPersonalAgent else {
       return DeliverableRPCScope(hostId: nil, sessionId: nil)
     }
-    let cleanHost = sourceHostId?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanHost: String? =
+      if let localHostId {
+        normalizedDeliverableSourceHostId(sourceHostId, localHostId: localHostId)
+      } else {
+        sourceHostId?.trimmingCharacters(in: .whitespacesAndNewlines).flatMap { $0.isEmpty ? nil : $0 }
+      }
     let cleanSession = sessionId?.trimmingCharacters(in: .whitespacesAndNewlines)
     return DeliverableRPCScope(
-      hostId: (cleanHost?.isEmpty == false) ? cleanHost : nil,
+      hostId: cleanHost,
       sessionId: (cleanSession?.isEmpty == false) ? cleanSession : nil
     )
+  }
+
+  /// Resolves authoritative live/handoff deliverables against a stale fallback list.
+  /// An explicit empty array (`[]`) from `authoritative` clears deliverables rather than falling
+  /// back to older snapshots or legacy `files`.
+  public static func resolveDeliverables(
+    authoritative: [BotDeliverable]?,
+    fallback: [BotDeliverable]?
+  ) -> [BotDeliverable] {
+    if let authoritative { return authoritative }
+    return fallback ?? []
   }
 
   /// Places Personal Agent Bots first while preserving the relative order of all remaining items.

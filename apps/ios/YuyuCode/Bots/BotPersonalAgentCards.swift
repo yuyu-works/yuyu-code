@@ -242,10 +242,10 @@ struct BotRoutingReceiptCard: View {
       let effectiveToBotName =
         job.toBotName
         ?? effectiveToBotId.flatMap { model.host.bot($0)?.name }
-      let mergedDeliverables =
-        (live?.deliverables?.isEmpty == false ? live?.deliverables : nil)
-        ?? job.deliverables
-        ?? []
+      let mergedDeliverables = PersonalAgentHelpers.resolveDeliverables(
+        authoritative: live?.deliverables,
+        fallback: job.deliverables
+      )
       return JobPresentation(
         id: job.id,
         requestId: jobRequestId ?? live?.id,
@@ -307,10 +307,10 @@ struct BotRoutingReceiptCard: View {
       ?? firstDispatch?.projectName.nilIfEmpty
       ?? ""
     let resolvedWorkspace = (liveHandoff?.workspace ?? entry.workspace) == true
-    let resolvedDeliverables =
-      (liveHandoff?.deliverables?.isEmpty == false ? liveHandoff?.deliverables : nil)
-      ?? entry.deliverables
-      ?? []
+    let resolvedDeliverables = PersonalAgentHelpers.resolveDeliverables(
+      authoritative: liveHandoff?.deliverables,
+      fallback: entry.deliverables
+    )
     self.jobs = [
       JobPresentation(
         id: entry.id,
@@ -378,7 +378,7 @@ struct BotRoutingReceiptCard: View {
         botId: job.toBotId ?? job.originatingBotId,
         title: job.title,
         deliverables: job.deliverables,
-        replySuggestion: nil
+        summary: job.summary
       )
     }
     .sheet(
@@ -512,7 +512,7 @@ struct BotRoutingReceiptCard: View {
             }
           }
           HStack(spacing: 8) {
-            if job.requestId != nil {
+            if job.requestId != nil && job.handoffId == nil {
               Button {
                 retryJob(job)
               } label: {
@@ -717,8 +717,11 @@ struct BotRoutingReceiptCard: View {
         switch item {
         case .artifact(let artifactId, let version, let title, let type, let hostId, _):
           Button {
+            let normalizedSourceHostId = PersonalAgentHelpers.normalizedDeliverableSourceHostId(
+              hostId, localHostId: model.host.id
+            )
             let context = DeliverableArtifactContext(
-              sourceHostId: hostId,
+              sourceHostId: normalizedSourceHostId,
               sessionId: model.id,
               assistantBotId: model.session?.bot?.botId ?? model.host.personalBotId ?? job.originatingBotId,
               title: title,
@@ -1346,29 +1349,6 @@ private struct BotSwitchComputerSheet: View {
             .listRowBackground(Color.clear)
           }
         }
-
-        if needsPrompt {
-          Section {
-            Banner(tone: .warn, icon: .alertCircle) {
-              Text(
-                "The original task instructions are no longer available. Describe what to do to reassign.",
-                tableName: "Yuyu"
-              )
-              .fixedSize(horizontal: false, vertical: true)
-            }
-            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-            .listRowBackground(Color.clear)
-
-            TextField(
-              String(localized: "Describe the task to hand off", table: "Yuyu"),
-              text: $recoveryPrompt,
-              axis: .vertical
-            )
-            .lineLimit(3...6)
-          } header: {
-            Text("Task instructions", tableName: "Yuyu")
-          }
-        }
         Section {
           if targets.isEmpty {
             Text("No other online computers", tableName: "Yuyu")
@@ -1443,7 +1423,6 @@ struct BotDeliverableCard: View {
     let failed: Bool
     let error: String?
     let deliverables: [BotDeliverable]
-    let replySuggestion: BotReplySuggestion?
     let loading: Bool
   }
 
@@ -1452,7 +1431,7 @@ struct BotDeliverableCard: View {
 
   @Environment(AppModel.self) private var app
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var copiedReply = false
+  @State private var copiedSummary = false
   @State private var sendBackOpen = false
   @State private var filePreviewEntry: BotWorkspaceEntry?
   @State private var filePreviewBot: BotView?
@@ -1475,7 +1454,6 @@ struct BotDeliverableCard: View {
       failed: entry.failed,
       error: entry.error,
       deliverables: entry.deliverables,
-      replySuggestion: entry.replySuggestion,
       loading: entry.loading
     )
   }
@@ -1496,19 +1474,19 @@ struct BotDeliverableCard: View {
       failed: entry.error?.nilIfEmpty != nil,
       error: entry.error,
       deliverables: entry.deliverables ?? [],
-      replySuggestion: entry.replySuggestion,
       loading: false
     )
   }
 
   init(handoff: FromHandoff, entryId: String, model: SessionModel) {
     self.model = model
-    var items = handoff.deliverables ?? []
-    if items.isEmpty, let files = handoff.files {
-      items = files.map {
-        .file(name: $0.name, relativePath: $0.path, bytes: Int64($0.bytes), mimeType: nil, hostId: nil)
-      }
+    let fallbackFiles = handoff.files?.map {
+      BotDeliverable.file(name: $0.name, relativePath: $0.path, bytes: Int64($0.bytes), mimeType: nil, hostId: nil)
     }
+    let items = PersonalAgentHelpers.resolveDeliverables(
+      authoritative: handoff.deliverables,
+      fallback: fallbackFiles
+    )
     self.data = DataModel(
       entryId: entryId,
       botId: model.session?.bot?.botId ?? handoff.botId,
@@ -1523,7 +1501,6 @@ struct BotDeliverableCard: View {
       failed: handoff.status == .failed,
       error: handoff.status == .failed ? handoff.result : nil,
       deliverables: items,
-      replySuggestion: handoff.replySuggestion,
       loading: false
     )
   }
@@ -1581,7 +1558,7 @@ struct BotDeliverableCard: View {
               .foregroundStyle(Palette.danger)
               .fixedSize(horizontal: false, vertical: true)
           }
-          if let reqId = data.requestId {
+          if let reqId = data.requestId, data.handoffId == nil {
             Button {
               retry(reqId)
             } label: {
@@ -1596,21 +1573,18 @@ struct BotDeliverableCard: View {
           }
         } else {
           if let summary = data.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
-            Text(verbatim: summary)
-              .font(Typography.scaled(14, relativeTo: .callout))
-              .foregroundStyle(Palette.ink2)
-              .lineSpacing(2)
-              .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 6) {
+              Text(verbatim: summary)
+                .font(Typography.scaled(14, relativeTo: .callout))
+                .foregroundStyle(Palette.ink2)
+                .lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
+              copySummaryButton(summary)
+            }
           }
 
           if !data.deliverables.isEmpty {
             deliverablesList
-          }
-
-          if let suggestion = data.replySuggestion,
-            !suggestion.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-          {
-            suggestedReplyBlock(suggestion)
           }
 
           actionBar
@@ -1631,7 +1605,7 @@ struct BotDeliverableCard: View {
         botId: data.fromBotId ?? data.botId,
         title: data.title,
         deliverables: data.deliverables,
-        replySuggestion: data.replySuggestion
+        summary: data.summary
       )
     }
     .sheet(item: $filePreviewEntry) { entry in
@@ -1838,53 +1812,31 @@ struct BotDeliverableCard: View {
     }
   }
 
-  private func suggestedReplyBlock(_ suggestion: BotReplySuggestion) -> some View {
-    VStack(alignment: .leading, spacing: 6) {
-      HStack(spacing: 6) {
-        if let to = suggestion.to?.nilIfEmpty {
-          Text("Reply to \(to)", tableName: "Yuyu")
-            .font(Typography.scaled(11.5, .semibold, relativeTo: .caption2))
-            .foregroundStyle(Palette.ink3)
-        } else {
-          Text("Suggested reply", tableName: "Yuyu")
-            .font(Typography.scaled(11.5, .semibold, relativeTo: .caption2))
-            .foregroundStyle(Palette.ink3)
-        }
-        Spacer(minLength: 4)
-        Button {
-          UIPasteboard.general.string = suggestion.text
-          UINotificationFeedbackGenerator().notificationOccurred(.success)
-          copiedReply = true
-          Task {
-            try? await Task.sleep(for: .seconds(1.8))
-            copiedReply = false
-          }
-        } label: {
-          HStack(spacing: 4) {
-            Image(icon: copiedReply ? .check : .copy)
-              .font(Typography.icon(12, .semibold))
-            Group {
-              if copiedReply {
-                Text("Copied", tableName: "Yuyu")
-              } else {
-                Text("Copy")
-              }
-            }
-            .font(Typography.scaled(12, .medium, relativeTo: .caption))
-          }
-          .foregroundStyle(copiedReply ? Palette.success : Palette.primaryInk)
-        }
-        .buttonStyle(.plain)
+  private func copySummaryButton(_ summary: String) -> some View {
+    Button {
+      UIPasteboard.general.string = summary
+      UINotificationFeedbackGenerator().notificationOccurred(.success)
+      copiedSummary = true
+      Task {
+        try? await Task.sleep(for: .seconds(1.8))
+        copiedSummary = false
       }
-      Text(verbatim: suggestion.text)
-        .font(Typography.scaled(13.5, relativeTo: .footnote))
-        .foregroundStyle(Palette.ink)
-        .fixedSize(horizontal: false, vertical: true)
+    } label: {
+      HStack(spacing: 4) {
+        Image(icon: copiedSummary ? .check : .copy)
+          .font(Typography.icon(12, .semibold))
+        Group {
+          if copiedSummary {
+            Text("Copied", tableName: "Yuyu")
+          } else {
+            Text("Copy summary", tableName: "Yuyu")
+          }
+        }
+        .font(Typography.scaled(12, .medium, relativeTo: .caption))
+      }
+      .foregroundStyle(copiedSummary ? Palette.success : Palette.primaryInk)
     }
-    .padding(.horizontal, 11)
-    .padding(.vertical, 9)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(Palette.primaryBg.opacity(0.45), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+    .buttonStyle(.plain)
   }
 
   private var actionBar: some View {
@@ -1946,8 +1898,11 @@ struct BotDeliverableCard: View {
     artifactType: BotDeliverable.ArtifactType,
     sourceHostId: String?
   ) {
+    let normalizedSourceHostId = PersonalAgentHelpers.normalizedDeliverableSourceHostId(
+      sourceHostId, localHostId: model.host.id
+    )
     let context = DeliverableArtifactContext(
-      sourceHostId: sourceHostId,
+      sourceHostId: normalizedSourceHostId,
       sessionId: model.id,
       assistantBotId: model.session?.bot?.botId ?? model.host.personalBotId ?? data.botId,
       title: title,
@@ -2035,7 +1990,7 @@ struct BotSendBackSheet: View {
   let botId: String
   let title: String
   let deliverables: [BotDeliverable]
-  let replySuggestion: BotReplySuggestion?
+  let summary: String?
 
   @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
@@ -2044,7 +1999,30 @@ struct BotSendBackSheet: View {
   @State private var showActivitySheet = false
   @State private var failure: String?
 
-  private var hasExportableItems: Bool {
+  private func normalizedSourceHostId(_ rawHostId: String?) -> String? {
+    PersonalAgentHelpers.normalizedDeliverableSourceHostId(rawHostId, localHostId: host.id)
+  }
+
+  private func isSourceHostOffline(_ rawHostId: String?) -> Bool {
+    guard host.state.isConnected else { return true }
+    guard let remoteId = normalizedSourceHostId(rawHostId) else { return false }
+    if let paired = app.host(remoteId) { return !paired.state.isConnected }
+    if let target = host.botTargets.first(where: { $0.hostId == remoteId }) { return !target.online }
+    return false
+  }
+
+  private func isFileExportable(_ rawHostId: String?) -> Bool {
+    guard host.state.isConnected else { return false }
+    guard let remoteId = normalizedSourceHostId(rawHostId) else { return true }
+    // Workspace files on another computer require a direct online connection to that computer.
+    return app.host(remoteId)?.state.isConnected == true
+  }
+
+  private var trimmedSummary: String? {
+    summary?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+  }
+
+  private var hasAnyDeliverableFilesOrArtifacts: Bool {
     deliverables.contains {
       switch $0 {
       case .artifact, .file: true
@@ -2053,17 +2031,46 @@ struct BotSendBackSheet: View {
     }
   }
 
+  private var hasReachableExportableItems: Bool {
+    deliverables.contains {
+      switch $0 {
+      case .artifact(_, _, _, _, let sourceHostId, _):
+        return !isSourceHostOffline(sourceHostId)
+      case .file(_, _, _, _, let fileHostId):
+        return isFileExportable(fileHostId)
+      case .codeChange, .other:
+        return false
+      }
+    }
+  }
+
+  private var hasOfflineRemoteDeliverables: Bool {
+    guard host.state.isConnected else { return false }
+    return deliverables.contains {
+      switch $0 {
+      case .artifact(_, _, _, _, let sourceHostId, _):
+        return normalizedSourceHostId(sourceHostId) != nil && isSourceHostOffline(sourceHostId)
+      case .file(_, _, _, _, let fileHostId):
+        return normalizedSourceHostId(fileHostId) != nil && !isFileExportable(fileHostId)
+      case .codeChange, .other:
+        return false
+      }
+    }
+  }
+
   private var firstPdfCapableArtifact:
     (artifactId: String, version: Int, title: String, kind: ArtifactKind, hostId: String?)?
   {
     for item in deliverables {
-      if case .artifact(let id, let version, let title, let type, let hostId, _) = item {
+      if case .artifact(let id, let version, let title, let type, let rawHostId, _) = item {
         let kind = type.artifactKind
+        let remoteHostId = normalizedSourceHostId(rawHostId)
+        if isSourceHostOffline(remoteHostId) { continue }
         // Remote typed artifacts do not support `artifacts.printPdf` proxy yet.
-        if hostId?.isEmpty == false, kind == .document || kind == .slides || kind == .sheet {
+        if remoteHostId != nil, kind == .document || kind == .slides || kind == .sheet {
           continue
         }
-        return (id, version, title, kind, hostId)
+        return (id, version, title, kind, remoteHostId)
       }
     }
     return nil
@@ -2081,6 +2088,18 @@ struct BotSendBackSheet: View {
             .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
             .listRowBackground(Color.clear)
           }
+        } else if hasOfflineRemoteDeliverables {
+          Section {
+            Banner(tone: .warn, icon: .wifiOff) {
+              Text(
+                "Some items are on another computer that is currently offline and can’t be exported right now.",
+                tableName: "Yuyu"
+              )
+              .fixedSize(horizontal: false, vertical: true)
+            }
+            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+            .listRowBackground(Color.clear)
+          }
         }
 
         if let failure {
@@ -2093,31 +2112,8 @@ struct BotSendBackSheet: View {
           }
         }
 
-        if needsPrompt {
-          Section {
-            Banner(tone: .warn, icon: .alertCircle) {
-              Text(
-                "The original task instructions are no longer available. Describe what to do to reassign.",
-                tableName: "Yuyu"
-              )
-              .fixedSize(horizontal: false, vertical: true)
-            }
-            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-            .listRowBackground(Color.clear)
-
-            TextField(
-              String(localized: "Describe the task to hand off", table: "Yuyu"),
-              text: $recoveryPrompt,
-              axis: .vertical
-            )
-            .lineLimit(3...6)
-          } header: {
-            Text("Task instructions", tableName: "Yuyu")
-          }
-        }
-
         Section {
-          if hasExportableItems {
+          if hasAnyDeliverableFilesOrArtifacts {
             Button {
               exportAllAndShare()
             } label: {
@@ -2133,17 +2129,15 @@ struct BotSendBackSheet: View {
                 if exporting { ProgressView().controlSize(.small) }
               }
             }
-            .disabled(!host.state.isConnected || exporting)
+            .disabled(!hasReachableExportableItems || exporting)
           }
 
-          if let suggestion = replySuggestion,
-            !suggestion.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-          {
+          if let summaryText = trimmedSummary {
             Button {
-              UIPasteboard.general.string = suggestion.text
+              UIPasteboard.general.string = summaryText
               UINotificationFeedbackGenerator().notificationOccurred(.success)
               app.toast = Toast(
-                message: String(localized: "Copied reply", table: "Yuyu"),
+                message: String(localized: "Copied summary", table: "Yuyu"),
                 action: String(localized: "OK")
               ) {}
               dismiss()
@@ -2154,10 +2148,10 @@ struct BotSendBackSheet: View {
                   .foregroundStyle(Palette.ink2)
                   .frame(width: 28)
                 VStack(alignment: .leading, spacing: 2) {
-                  Text("Copy suggested reply", tableName: "Yuyu")
+                  Text("Copy summary", tableName: "Yuyu")
                     .font(Typography.scaled(15.5, .medium, relativeTo: .callout))
                     .foregroundStyle(Palette.ink)
-                  Text(verbatim: suggestion.text)
+                  Text(verbatim: summaryText)
                     .font(Typography.scaled(12.5, relativeTo: .caption))
                     .foregroundStyle(Palette.ink3)
                     .lineLimit(2)
@@ -2186,7 +2180,7 @@ struct BotSendBackSheet: View {
             .disabled(!host.state.isConnected || exporting)
           }
 
-          if !hasExportableItems && (replySuggestion?.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
+          if !hasAnyDeliverableFilesOrArtifacts && trimmedSummary == nil {
             Text("Nothing to export yet", tableName: "Yuyu")
               .foregroundStyle(Palette.ink3)
           }
@@ -2218,23 +2212,40 @@ struct BotSendBackSheet: View {
     Task {
       defer { exporting = false }
       var urls: [URL] = []
+      var skippedOffline = false
       do {
         for item in deliverables {
           switch item {
-          case .artifact(let id, let version, let artTitle, let type, let sourceHostId, _):
+          case .artifact(let id, let version, let artTitle, let type, let rawSourceHostId, _):
+            let remoteHostId = normalizedSourceHostId(rawSourceHostId)
+            if isSourceHostOffline(remoteHostId) {
+              skippedOffline = true
+              continue
+            }
             let kind = type.artifactKind
             if let url = try await exportArtifactFile(
-              id: id, version: version, title: artTitle, kind: kind, sourceHostId: sourceHostId)
+              id: id, version: version, title: artTitle, kind: kind, sourceHostId: remoteHostId)
             {
               urls.append(url)
             }
-          case .file(let name, let relativePath, _, _, _):
-            let content = try await host.botWorkspaceRead(botId, path: relativePath)
+          case .file(let name, let relativePath, _, _, let rawFileHostId):
+            let remoteHostId = normalizedSourceHostId(rawFileHostId)
+            let fileHost: HostModel? =
+              if let remoteHostId {
+                app.host(remoteHostId).flatMap { $0.state.isConnected ? $0 : nil }
+              } else {
+                host.state.isConnected ? host : nil
+              }
+            guard let fileHost else {
+              skippedOffline = true
+              continue
+            }
+            let content = try await fileHost.botWorkspaceRead(botId, path: relativePath)
             if !content.binary {
               let url = try writeTempFile(data: Data(content.content.utf8), name: name)
               urls.append(url)
             } else if let workspacePath = content.workspacePath, !workspacePath.isEmpty {
-              let downloaded = try await host.client.downloadFileToTemp(
+              let downloaded = try await fileHost.client.downloadFileToTemp(
                 path: relativePath, projectPath: workspacePath)
               urls.append(downloaded.url)
             }
@@ -2243,11 +2254,17 @@ struct BotSendBackSheet: View {
           }
         }
         var items: [Any] = urls
-        if let text = replySuggestion?.text.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+        if let text = trimmedSummary {
           items.append(text)
         }
         guard !items.isEmpty else {
-          failure = String(localized: "Nothing to export yet", table: "Yuyu")
+          failure =
+            skippedOffline
+            ? String(
+              localized: "Some items are on another computer that is currently offline and can’t be exported right now.",
+              tableName: "Yuyu"
+            )
+            : String(localized: "Nothing to export yet", tableName: "Yuyu")
           return
         }
         shareItems = items
@@ -2266,7 +2283,8 @@ struct BotSendBackSheet: View {
     let scope = PersonalAgentHelpers.deliverableRPCScope(
       supportsPersonalAgent: host.supportsPersonalAgent,
       sourceHostId: art.hostId,
-      sessionId: sessionId
+      sessionId: sessionId,
+      localHostId: host.id
     )
     Task {
       defer { exporting = false }
@@ -2301,7 +2319,8 @@ struct BotSendBackSheet: View {
     let scope = PersonalAgentHelpers.deliverableRPCScope(
       supportsPersonalAgent: host.supportsPersonalAgent,
       sourceHostId: sourceHostId,
-      sessionId: sessionId
+      sessionId: sessionId,
+      localHostId: host.id
     )
     let preferredFormat: ArtifactExportFormat =
       switch kind {

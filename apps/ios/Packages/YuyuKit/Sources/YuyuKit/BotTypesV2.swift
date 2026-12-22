@@ -2400,7 +2400,7 @@ public struct BotDeliveryEntry: Codable, Hashable, Sendable {
     deliverables = BotDeliverable.decodeLenientArray(from: c, forKey: .deliverables)
     if let parsedDelivery = try c.decodeIfPresent(BotDelivery.self, forKey: .delivery) {
       delivery = parsedDelivery
-    } else if let deliverables, !deliverables.isEmpty {
+    } else if deliverables != nil {
       delivery = BotDelivery(summary: "", empty: true)
     } else {
       delivery = try c.decode(BotDelivery.self, forKey: .delivery)
