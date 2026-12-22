@@ -52,14 +52,22 @@ class HandoffTransport(
         scope.cancel()
     }
 
-    override suspend fun receive(): ByteArray {
+    override suspend fun receive(): ByteArray = receive { false }
+
+    /**
+     * Also ends with [ReleasedException] when [released] already holds: a reader still busy with the
+     * last message has no read waiting that [release] could end.
+     */
+    suspend fun receive(released: () -> Boolean): ByteArray {
         startPump()
         return suspendCancellableCoroutine { cont ->
             var immediateData: ByteArray? = null
             var immediateError: Throwable? = null
             var wakePump: Continuation<Unit>? = null
             synchronized(lock) {
-                if (ready.isNotEmpty()) {
+                if (released()) {
+                    immediateError = ReleasedException()
+                } else if (ready.isNotEmpty()) {
                     immediateData = ready.removeFirst()
                     if (ready.isEmpty()) {
                         wakePump = pumpWaiter
@@ -205,7 +213,7 @@ class AsideConnection(
     private val lock = Any()
     private var channel: NoiseChannel = channel
     private var standing: Boolean = false
-    private var done: Boolean = false
+    @Volatile private var done: Boolean = false
     /** When the host was last heard on it, while it was kept aside. */
     var heardAtMs: Long = nowMs()
         get() = synchronized(lock) { field }
@@ -327,7 +335,7 @@ class AsideConnection(
     private suspend fun readLoop() {
         while (true) {
             val frame = try {
-                transport.receive()
+                transport.receive { done }
             } catch (_: HandoffTransport.ReleasedException) {
                 return
             } catch (_: CancellationException) {
