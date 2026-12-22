@@ -15,6 +15,9 @@ struct WorktreeStateCard: View {
     case "creating", "setup": PreparingCard(model: model, creating: worktree.state == "creating")
     case "setup-failed": SetupFailedCard(model: model, failure: worktree.failure)
     case "missing", "removed": MissingNote(branch: worktree.branch, missing: worktree.state == "missing")
+    // Without a composer, the bar in its place says it.
+    case "gone" where model.summary?.goneWorktreeHidesComposer == false && !model.host.isArchived(model.id):
+      GoneNote()
     default: EmptyView()
     }
   }
@@ -282,6 +285,30 @@ private struct MissingNote: View {
   }
 }
 
+/// The worktree and its branch are gone; the next message makes a new one from the default branch.
+private struct GoneNote: View {
+  var body: some View {
+    HStack(alignment: .top, spacing: 10) {
+      Image(icon: .branch).font(Typography.icon(16)).foregroundStyle(Palette.threadMuted)
+        .padding(.top, 1)
+        .accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 2) {
+        Text("Worktree and branch removed", tableName: "Yuyu").foregroundStyle(Palette.threadText)
+        Text("Your next message creates a new worktree from the latest default branch", tableName: "Yuyu")
+          .foregroundStyle(Palette.threadMuted)
+      }
+      .fixedSize(horizontal: false, vertical: true)
+      .accessibilityElement(children: .combine)
+      Spacer(minLength: 0)
+    }
+    .threadFont(13.5, relativeTo: .footnote)
+    .padding(.horizontal, 13)
+    .padding(.top, 11)
+    .padding(.bottom, 12)
+    .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+  }
+}
+
 /// The setup command's whole output, mono, with Copy.
 private struct SetupOutputSheet: View {
   let model: SessionModel
@@ -324,10 +351,11 @@ private struct SetupOutputSheet: View {
   }
 }
 
-/// In place of the composer once the session's worktree and its branch are gone: why it can't go
-/// on, and Archive, so it isn't left without a way out. No Fork, as a fork would have no branch to
-/// work on either. Bot work whose failed turn still offers Retry goes on in a new worktree the host
-/// makes from the default branch, so the bar says that instead.
+/// In place of the composer once the session's worktree and its branch are gone and no message can
+/// go on from there (`goneWorktreeHidesComposer`): why, and Archive, so it isn't left without a way
+/// out. No Fork, as a fork would have no branch to work on either. Bot work whose failed turn still
+/// offers Retry goes on in a new worktree the host makes from the default branch, so the bar says
+/// that instead.
 struct WorktreeGoneBar: View {
   let model: SessionModel
   let summary: SessionSummary

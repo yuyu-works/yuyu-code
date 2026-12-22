@@ -18,6 +18,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -301,6 +302,32 @@ class RemoteDesktopSessionControllerTest {
     }
 
     // ==================== Defect 1: Background Disconnect Recovery ====================
+
+    @Test
+    fun `every way to open a session keeps the host from swapping Ctrl and Command`() = runTest {
+        val binary = createHarness()
+        try {
+            binary.controller.start()
+            runCurrent()
+            assertEquals(false, binary.transport!!.openedSessions[0].openParams.mapPrimaryModifier)
+        } finally {
+            binary.tearDown()
+        }
+
+        var asked: JsonObject? = null
+        val channel = FakeHostChannel().handle("remoteDesktop.open") { _, params ->
+            asked = params
+            CompletableDeferred<JsonElement>().await()
+        }
+        val rpc = createHarness(useBinaryTransport = false, channel = channel)
+        try {
+            rpc.controller.start()
+            runCurrent()
+            assertEquals(JsonPrimitive(false), asked?.get("mapPrimaryModifier"))
+        } finally {
+            rpc.tearDown()
+        }
+    }
 
     @Test
     fun `connecting pause then background Closed then resume triggers reconnect instead of staying stuck`() = runTest {

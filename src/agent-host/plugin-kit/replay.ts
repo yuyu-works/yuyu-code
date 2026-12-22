@@ -1,7 +1,8 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { TestScenario } from '../../../packages/plugin-api/testing'
 import { isPluginViewIcon } from '@shared/plugin-views'
-import { PluginTestHost, type TestFixtures } from '../../plugin-host/testing/host'
+import { InvalidReply, PluginTestHost, type TestFixtures } from '../../plugin-host/testing/host'
+import { checkToolArguments } from '../plugin-runtime/tools'
 import { pickHookAnswer } from '../plugin-runtime/views'
 import type { PluginManifest } from '../plugins/manifest'
 import { isRecord } from '../plugins/platform-fields'
@@ -60,7 +61,35 @@ export async function preview(host: PluginTestHost, script: Script, fixtures: Te
     if (!picked.ok) throw new KitError('view.data failed. Check the view handler.')
     checkAppearance(picked.value)
   }
-  return { views: views.map(({ id, kind }) => ({ id, kind })), ...host.stats() }
+  const pages = (script.manifest.platform?.pages ?? []).map(({ id }) => id)
+  for (const page of pages) {
+    const reply = await host.hook('yuyu.page.data', { page }).catch((error: unknown) => {
+      if (error instanceof InvalidReply) throw new KitError(error.message)
+    })
+    if (!reply || reply.errors.length || !pickHookAnswer('yuyu.page.data', reply.answers).ok)
+      throw new KitError('yuyu.page.data failed. Check the page handler.')
+  }
+  return { views: views.map(({ id, kind }) => ({ id, kind })), pages, ...host.stats() }
+}
+
+/** What a step gets: a hook's answer, or a tool's as an agent calls it, with a text one as `text`. */
+async function answer(
+  host: PluginTestHost,
+  { kettu }: PluginManifest,
+  { event, tool, payload }: TestScenario['steps'][number],
+) {
+  if (tool === undefined) {
+    const { answers, errors } = await host.hook(event, payload)
+    const picked = pickHookAnswer(event, answers)
+    if (errors.length || !picked.ok) throw new KitError('Unexpected result fields.')
+    return picked.value ?? {}
+  }
+  const declared = kettu?.tools.find(({ name }) => name === tool)
+  if (!declared) throw new KitError('Name a tool of the manifest.')
+  const input = checkToolArguments(declared.inputSchema, payload)
+  if ('error' in input) throw new KitError(input.error)
+  const value = await host.call(tool, [input.value])
+  return typeof value === 'string' ? { text: value } : value
 }
 
 /** Only test mode reads fixtures. A watched project cannot answer a permission question. */
@@ -80,12 +109,10 @@ export async function replay(
       if (!Array.isArray(scenario.steps) || !scenario.steps.length)
         throw new KitError('Missing steps.')
       for (const step of scenario.steps) {
+        if (step.restart) await host.reload(script.manifest, script.source, scenario.fixtures)
         if (step.permission)
           host.answerPermission(step.permission.name, step.permission.allow === true)
-        const { answers, errors } = await host.hook(step.event, step.payload)
-        const picked = pickHookAnswer(step.event, answers)
-        if (errors.length || !picked.ok) throw new KitError('Unexpected result fields.')
-        const value = picked.value === undefined ? {} : picked.value
+        const value = await answer(host, script.manifest, step)
         if (
           !isRecord(value) ||
           !Array.isArray(step.keys) ||
@@ -108,7 +135,9 @@ export async function replay(
         'tests.json case ' +
           (i + 1) +
           ': ' +
-          (error instanceof KitError ? error.message : 'Check fixtures and listeners.'),
+          (error instanceof KitError || error instanceof InvalidReply
+            ? error.message
+            : 'Check fixtures and listeners.'),
       )
     } finally {
       await host.close()
