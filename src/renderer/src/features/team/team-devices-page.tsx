@@ -35,7 +35,7 @@ import { useConfirmDialog } from './confirm-dialog'
 import { OwnDeviceCard } from './own-device-card'
 import { RecoveryCodeConfirmPanel } from './recovery-code-panel'
 import { TeamConnectionNotice } from './team-connection'
-import { formatTeamError, useTeamText, useTeamWorkspaceText } from './team-i18n'
+import { formatResyncError, formatTeamError, useTeamText, useTeamWorkspaceText } from './team-i18n'
 import { TeamPeopleNotices, TeamWebNotice } from './team-notices'
 import {
   deviceKindText,
@@ -184,6 +184,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
   const isAlarm = detail.summary.lockState.level === 'alarm'
   // New keys replace one that does not open, so this pause ends without the server's help.
   const badKey = isLocked && detail.summary.lockState.reasonCode === 'invalid_envelope'
+  const isMissing = isLocked && detail.summary.lockState.reasonCode === 'team_missing'
   const canRekey = !isWebShrinkOnly && isApproved && isManager && (!isLocked || badKey)
   const canReplay = !isWebShrinkOnly && isApproved && detail.summary.restoreReplayMode
   const blocked = busy !== null || isTeamAway(detail.summary)
@@ -208,6 +209,13 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
     } finally {
       setBusy(null)
     }
+  }
+
+  const dismissTeam = async () => {
+    const res = await window.kettu?.teams?.dismissRemovedTeam(teamId)
+    if (res && !res.ok) return setError(formatTeamError(t, res.code))
+    await selectActiveTeam(null)
+    openNewSession(null, null)
   }
 
   const requestApproval = () =>
@@ -417,46 +425,63 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                     ? canRekey
                       ? t('teamWorkspace.devices.lockedKeyRenew')
                       : t('teamWorkspace.devices.lockedKeyBody')
-                    : isAlarm
-                      ? t('teamWorkspace.devices.lockedAlarmBody')
-                      : t('teamWorkspace.devices.lockedBody')}
+                    : isMissing
+                      ? t('teamWorkspace.devices.lockedMissingBody')
+                      : isAlarm
+                        ? t('teamWorkspace.devices.lockedAlarmBody')
+                        : t('teamWorkspace.devices.lockedBody')}
                 </span>
                 {canReplay && <span>{t('teamWorkspace.devices.lockedReplayBody')}</span>}
               </div>
-              {(!isAlarm || canReplay) && (
-                <div className="yy-team-buttons">
-                  {!isAlarm && (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      disabled={blocked}
-                      onClick={() =>
-                        void runAction('resync', async () => {
-                          const res = await window.kettu?.teams?.resyncScope(teamId)
-                          if (res && !res.ok) setError(formatTeamError(t, res.code))
-                        })
-                      }
-                    >
-                      {t('teamWorkspace.devices.resyncBtn')}
-                    </Button>
-                  )}
-                  {canReplay && (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      disabled={blocked}
-                      onClick={() =>
-                        void runAction('replay', async () => {
-                          const res = await window.kettu?.teams?.replayRestoreHistory(teamId)
-                          if (res && !res.ok) setError(formatTeamError(t, res.code))
-                        })
-                      }
-                    >
-                      {t('teamWorkspace.devices.replayBtn')}
-                    </Button>
-                  )}
-                </div>
-              )}
+              <div className="yy-team-buttons">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={blocked}
+                  onClick={() =>
+                    void runAction('resync', async () => {
+                      const res = await window.kettu?.teams?.resyncScope(teamId)
+                      if (res && !res.ok) setError(formatResyncError(t, res.code))
+                    })
+                  }
+                >
+                  {t('teamWorkspace.devices.resyncBtn')}
+                </Button>
+                {canReplay && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={blocked}
+                    onClick={() =>
+                      void runAction('replay', async () => {
+                        const res = await window.kettu?.teams?.replayRestoreHistory(teamId)
+                        if (res && !res.ok) setError(formatTeamError(t, res.code))
+                      })
+                    }
+                  >
+                    {t('teamWorkspace.devices.replayBtn')}
+                  </Button>
+                )}
+                {isMissing && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy !== null}
+                    onClick={() =>
+                      confirm({
+                        title: t('teamWorkspace.devices.removeMissingTitle', {
+                          team: detail.summary.name,
+                        }),
+                        body: t('teamWorkspace.devices.removeMissingBody'),
+                        action: t('teamWorkspace.devices.removeMissing'),
+                        run: () => void runAction('remove-missing', dismissTeam),
+                      })
+                    }
+                  >
+                    {t('teamWorkspace.devices.removeMissing')}
+                  </Button>
+                )}
+              </div>
             </div>
           )}
         </>
