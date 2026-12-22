@@ -2375,7 +2375,6 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
     expect(properties.steps?.description).toMatch(/Leave empty when rule is null/i)
   })
 
-<<<<<<< HEAD
   it('applies unregister_project directly in Full access', async () => {
     const h = createHarness()
     const recordedTargetAccess: Array<{ decision: string; unregisteredProjects?: boolean }> = []
@@ -2386,41 +2385,11 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
       removedGrantCount: 1,
     }))
     const askTargetSpy = vi.fn()
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  it('applies delete_bot and unregister_project directly without confirmation cards in Full access', async () => {
-    const h = createHarness()
-    const recordedBotChanges: Array<{ action: string; outcome: string }> = []
-    const recordedTargetAccess: Array<{ decision: string; unregisteredProjects?: boolean }> = []
-    const applyUnregisterSpy = vi.fn(async () => ({
-      hostName: 'This Mac',
-      removedProjects: [{ path: '/Users/dev/old-project', name: 'old-project' }],
-      alreadyGone: [],
-      removedGrantCount: 1,
-    }))
-    const askTargetSpy = vi.fn()
-    const askSpy = vi.fn()
-=======
-  it.each(['full', 'auto'] as const)(
-    'applies delete_bot and unregister_project directly without confirmation cards in %s',
-    async (tier) => {
-      const h = createHarness()
-      const recordedBotChanges: Array<{ action: string; outcome: string }> = []
-      const recordedTargetAccess: Array<{ decision: string; unregisteredProjects?: boolean }> = []
-      const applyUnregisterSpy = vi.fn(async () => ({
-        hostName: 'This Mac',
-        removedProjects: [{ path: '/Users/dev/old-project', name: 'old-project' }],
-        alreadyGone: [],
-        removedGrantCount: 1,
-      }))
-      const askTargetSpy = vi.fn()
-      const askSpy = vi.fn()
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 
-<<<<<<< HEAD
     const tools = new BotTools({
       ...h.deps,
       botIdOfSession: () => 'bot-dev-1',
-      fullAccess: () => true,
+      gate: (_sid, action) => gateFor('full', action),
       canAutoApplyBotChange: () => false,
       canAutoApproveTargetAccess: () => false,
       askTargetAccess: askTargetSpy,
@@ -2453,95 +2422,11 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
           unregisterProjects: true as const,
           cleanupGrants: true,
           reason: 'Remove archived project',
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    const tools = new BotTools({
-      ...h.deps,
-      botIdOfSession: () => 'bot-dev-1',
-      fullAccess: () => true,
-      canAutoApplyBotChange: () => false,
-      canAutoApproveTargetAccess: () => false,
-      ask: askSpy,
-      askTargetAccess: askTargetSpy,
-      recordApplied: (_sid, ask, outcome) => {
-        recordedBotChanges.push({ action: ask.action, outcome: outcome.kind })
-      },
-      recordTargetAccessApplied: (_sid, _ask, outcome) => {
-        if ('decision' in outcome) {
-          recordedTargetAccess.push({
-            decision: outcome.decision,
-            ...('unregisteredProjects' in outcome && outcome.unregisteredProjects
-              ? { unregisteredProjects: true }
-              : {}),
-          })
-        }
-      },
-      inspectUnregisterProjects: async () => ({
-        kind: 'ask',
-        notRegistered: [],
-        card: {
-          botId: 'bot-dev-1',
-          botName: 'Dev Bot',
-          botHandle: 'dev',
-          hostId: null,
-          hostName: 'This Mac',
-          platform: 'darwin',
-          online: true,
-          alreadyAuthorizedHost: true,
-          requestedProjectPath: '/Users/dev/old-project',
-          requestedProjectName: 'old-project',
-          availableProjects: [{ path: '/Users/dev/old-project', name: 'old-project' }],
-          existingProjects: [],
-          unregisterProjects: true as const,
-          cleanupGrants: true,
-          reason: 'Remove archived project',
-=======
-      const tools = new BotTools({
-        ...h.deps,
-        botIdOfSession: () => 'bot-dev-1',
-        gate: (_sid, action) => gateFor(tier, action),
-        canAutoApplyBotChange: () => false,
-        canAutoApproveTargetAccess: () => false,
-        ask: askSpy,
-        askTargetAccess: askTargetSpy,
-        recordApplied: (_sid, ask, outcome) => {
-          recordedBotChanges.push({ action: ask.action, outcome: outcome.kind })
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         },
-        recordTargetAccessApplied: (_sid, _ask, outcome) => {
-          if ('decision' in outcome) {
-            recordedTargetAccess.push({
-              decision: outcome.decision,
-              ...('unregisteredProjects' in outcome && outcome.unregisteredProjects
-                ? { unregisteredProjects: true }
-                : {}),
-            })
-          }
-        },
-        inspectUnregisterProjects: async () => ({
-          kind: 'ask',
-          notRegistered: [],
-          card: {
-            botId: 'bot-dev-1',
-            botName: 'Dev Bot',
-            botHandle: 'dev',
-            hostId: null,
-            hostName: 'This Mac',
-            platform: 'darwin',
-            online: true,
-            alreadyAuthorizedHost: true,
-            requestedProjectPath: '/Users/dev/old-project',
-            requestedProjectName: 'old-project',
-            availableProjects: [{ path: '/Users/dev/old-project', name: 'old-project' }],
-            existingProjects: [],
-            unregisterProjects: true as const,
-            cleanupGrants: true,
-            reason: 'Remove archived project',
-          },
-        }),
-        applyUnregisterProjects: applyUnregisterSpy,
-      })
+      }),
+      applyUnregisterProjects: applyUnregisterSpy,
+    })
 
-<<<<<<< HEAD
     const unregRes = await tools.call({ sessionId: 'main-1', project: '' }, UNREGISTER_PROJECT, {
       path: '/Users/dev/old-project',
       reason: 'Remove archived project',
@@ -2553,37 +2438,13 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
       { decision: 'allow_permanent', unregisteredProjects: true },
     ])
   })
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    const unregRes = await tools.call({ sessionId: 'main-1', project: '' }, UNREGISTER_PROJECT, {
-      path: '/Users/dev/old-project',
-      reason: 'Remove archived project',
-    })
-    expect(unregRes.isError).toBeUndefined()
-    expect(askTargetSpy).not.toHaveBeenCalled()
-    expect(applyUnregisterSpy).toHaveBeenCalledTimes(1)
-    expect(recordedTargetAccess).toEqual([
-      { decision: 'allow_permanent', unregisteredProjects: true },
-    ])
-=======
-      const unregRes = await tools.call({ sessionId: 'main-1', project: '' }, UNREGISTER_PROJECT, {
-        path: '/Users/dev/old-project',
-        reason: 'Remove archived project',
-      })
-      expect(unregRes.isError).toBeUndefined()
-      expect(askTargetSpy).not.toHaveBeenCalled()
-      expect(applyUnregisterSpy).toHaveBeenCalledTimes(1)
-      expect(recordedTargetAccess).toEqual([
-        { decision: 'allow_permanent', unregisteredProjects: true },
-      ])
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 
-<<<<<<< HEAD
   it('requires confirmation to delete a Bot in Full access', async () => {
     const h = createHarness()
     const recordApplied = vi.fn()
     const tools = new BotTools({
       ...h.deps,
-      fullAccess: () => true,
+      gate: (_sid, action) => gateFor('full', action),
       canAutoApplyBotChange: () => true,
       recordApplied,
     })
@@ -2596,98 +2457,52 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
     expect(h.deleteSpy).not.toHaveBeenCalled()
     expect(recordApplied).not.toHaveBeenCalled()
   })
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    const deleteRes = await tools.call({ sessionId: 'main-1', project: '' }, DELETE_BOT, {
-      bot: 'dev',
-    })
-    expect(deleteRes.isError).toBeUndefined()
-    expect(askSpy).not.toHaveBeenCalled()
-    expect(recordedBotChanges).toEqual([{ action: 'delete', outcome: 'done' }])
-  })
-=======
-      const deleteRes = await tools.call({ sessionId: 'main-1', project: '' }, DELETE_BOT, {
-        bot: 'dev',
-      })
-      expect(deleteRes.isError).toBeUndefined()
-      expect(askSpy).not.toHaveBeenCalled()
-      expect(recordedBotChanges).toEqual([{ action: 'delete', outcome: 'done' }])
-    },
-  )
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 
-  it.each(['full', 'auto'] as const)(
-    'creates a Bot directly from a derived session in %s',
+  it.each(['full', 'ask'] as const)(
+    'always shows a create_bot confirmation card when mustConfirmCreateBot is true in %s, even with Strict permissions off (#5226)',
     async (tier) => {
       const h = createHarness()
       const createSpy = vi.fn(async (draft: BotDraft) =>
-        makeBotView({ id: 'bot-created-direct', name: draft.name, handle: draft.handle }),
+        makeBotView({ id: 'bot-created-5226', name: draft.name, handle: draft.handle }),
       )
-      const ask = vi.fn()
-      const recordApplied = vi.fn()
+      const asks: BotAsk[] = []
+      let answerCard!: (answer: BotAnswer) => void
       const tools = new BotTools({
         ...h.deps,
         create: createSpy,
         canCreateBot: () => true,
         mustConfirmCreateBot: () => true,
         gate: (_sid, action) => gateFor(tier, action),
-        canAutoApplyBotChange: () => false,
-        ask,
-        recordApplied,
+        canAutoApplyBotChange: () => true,
+        ask: (_sid, ask) => {
+          asks.push(ask)
+          return {
+            entryId: 'card-5226',
+            answer: new Promise<BotAnswer>((resolve) => {
+              answerCard = resolve
+            }),
+          }
+        },
       })
-      const res = await tools.call({ sessionId: 'derived-1', project: '/tmp/ws' }, CREATE_BOT, {
+
+      const pending = tools.call({ sessionId: 'derived-1', project: '/tmp/ws' }, CREATE_BOT, {
         name: 'Release Helper',
         handle: 'release-helper',
         roleMarkdown: 'Coordinate release checklists.',
       })
+
+      await vi.waitFor(() => expect(asks).toHaveLength(1))
+      expect(asks[0]?.action).toBe('create')
+      expect(asks[0]?.bot.name).toBe('Release Helper')
+      expect(createSpy).not.toHaveBeenCalled()
+
+      answerCard({ decision: 'confirm' })
+      const res = await pending
       expect(res.isError).toBeUndefined()
-      expect(ask).not.toHaveBeenCalled()
       expect(createSpy).toHaveBeenCalledTimes(1)
-      expect(recordApplied).toHaveBeenCalledTimes(1)
+      expect(res.structuredContent).toMatchObject({ outcome: 'done' })
     },
   )
-
-  it('shows a create_bot confirmation card when mustConfirmCreateBot is true below Auto, even with Strict permissions off (#5226)', async () => {
-    const h = createHarness()
-    const createSpy = vi.fn(async (draft: BotDraft) =>
-      makeBotView({ id: 'bot-created-5226', name: draft.name, handle: draft.handle }),
-    )
-    const asks: BotAsk[] = []
-    let answerCard!: (answer: BotAnswer) => void
-    const tools = new BotTools({
-      ...h.deps,
-      create: createSpy,
-      canCreateBot: () => true,
-      mustConfirmCreateBot: () => true,
-      gate: (_sid, action) => gateFor('ask', action),
-      canAutoApplyBotChange: () => true,
-      ask: (_sid, ask) => {
-        asks.push(ask)
-        return {
-          entryId: 'card-5226',
-          answer: new Promise<BotAnswer>((resolve) => {
-            answerCard = resolve
-          }),
-        }
-      },
-    })
-
-    const pending = tools.call({ sessionId: 'derived-1', project: '/tmp/ws' }, CREATE_BOT, {
-      name: 'Release Helper',
-      handle: 'release-helper',
-      roleMarkdown: 'Coordinate release checklists.',
-    })
-
-    await vi.waitFor(() => expect(asks).toHaveLength(1))
-    expect(asks[0]?.action).toBe('create')
-    expect(asks[0]?.bot.name).toBe('Release Helper')
-    expect(createSpy).not.toHaveBeenCalled()
-
-    answerCard({ decision: 'confirm' })
-    const res = await pending
-    expect(res.isError).toBeUndefined()
-    expect(createSpy).toHaveBeenCalledTimes(1)
-    expect(res.structuredContent).toMatchObject({ outcome: 'done' })
-  })
 
   it('validates, updates, inspects, and clears flat inactivityLimitMinutes on Bots (#7708)', async () => {
     const h = createHarness()

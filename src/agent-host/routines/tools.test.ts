@@ -500,18 +500,13 @@ describe('RoutineTools Bot binding, filtering, and Bot-chat defaults (#6588)', (
     expect(store.get(createdId)?.inheritBotAgent).toBeUndefined()
   })
 
-<<<<<<< HEAD
-  it('requires confirmation to delete a Routine in Full access', async () => {
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  it('applies delete_routine directly without confirmation card in Full access', async () => {
-=======
-  it.each(['full', 'auto'] as const)(
-    'applies delete_routine directly without a card in %s',
+  it.each(['full', 'ask'] as const)(
+    'requires confirmation to delete a Routine in %s',
     async (tier) => {
       const existing = makeRoutine({ id: 'r-0123456789cd', name: 'Cleanup Job' })
       const deleted: string[] = []
       const ask = vi.fn(() => ({
-        entryId: 'should-not-ask',
+        entryId: 'delete-approval',
         answer: Promise.resolve<RoutineAnswer>({ decision: 'decline' }),
       }))
       const recordApplied = vi.fn(() => 'rec-delete-1')
@@ -532,7 +527,7 @@ describe('RoutineTools Bot binding, filtering, and Bot-chat defaults (#6588)', (
         project: async (p) => p,
         ask,
         settle: () => {},
-        directApply: () => false,
+        directApply: () => true,
         gate: (_sessionId, action) => gateFor(tier, action),
         recordApplied,
       })
@@ -541,75 +536,12 @@ describe('RoutineTools Bot binding, filtering, and Bot-chat defaults (#6588)', (
         routine: 'r-0123456789cd',
       })
       expect(res.isError).toBeUndefined()
-      expect(ask).not.toHaveBeenCalled()
-      expect(deleted).toEqual(['r-0123456789cd'])
-      expect(recordApplied).toHaveBeenCalledTimes(1)
+      expect(ask).toHaveBeenCalledTimes(1)
+      expect(res.structuredContent).toMatchObject({ done: false })
+      expect(deleted).toEqual([])
+      expect(recordApplied).not.toHaveBeenCalled()
     },
   )
-
-  it('still asks before delete_routine in Ask even when other changes apply directly', async () => {
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    const existing = makeRoutine({ id: 'r-0123456789cd', name: 'Cleanup Job' })
-    const deleted: string[] = []
-    const ask = vi.fn(() => ({
-<<<<<<< HEAD
-      entryId: 'delete-approval',
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      entryId: 'should-not-ask',
-=======
-      entryId: 'ask-delete-1',
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      answer: Promise.resolve<RoutineAnswer>({ decision: 'decline' }),
-    }))
-    const tools = new RoutineTools({
-      list: async () => ({ routines: [existing], problem: null }),
-      create: async () => existing,
-      update: async () => existing,
-      delete: async (id) => {
-        deleted.push(id)
-      },
-      runNow: async () => ({ id: 'run-1' }) as unknown as RoutineRun,
-      agents: () => [makeAgent('claude-code')],
-      agentOptions: () => null,
-      optionsStale: async () => false,
-      readOptions: async () => {},
-      sessionAgent: () => 'claude-code',
-      sessionProject: () => '/repo/app',
-      project: async (p) => p,
-      ask,
-      settle: () => {},
-      directApply: () => true,
-<<<<<<< HEAD
-      fullAccess: () => true,
-      recordApplied,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      directApply: () => false,
-      fullAccess: () => true,
-      recordApplied,
-=======
-      gate: (_sessionId, action) => gateFor('ask', action),
-      recordApplied: vi.fn(() => null),
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    })
-    await tools.call({ sessionId: 'ask-1', project: '/repo/app' }, DELETE_ROUTINE, {
-      routine: 'r-0123456789cd',
-    })
-<<<<<<< HEAD
-    expect(res.isError).toBeUndefined()
-    expect(ask).toHaveBeenCalledTimes(1)
-    expect(res.structuredContent).toMatchObject({ done: false })
-    expect(deleted).toEqual([])
-    expect(recordApplied).not.toHaveBeenCalled()
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    expect(res.isError).toBeUndefined()
-    expect(ask).not.toHaveBeenCalled()
-    expect(deleted).toEqual(['r-0123456789cd'])
-    expect(recordApplied).toHaveBeenCalledTimes(1)
-=======
-    expect(ask).toHaveBeenCalledTimes(1)
-    expect(deleted).toEqual([])
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  })
 
   it('supports reportPolicy on create_routine, update_routine, and list_routines (#7835)', async () => {
     const { tools, store, asks } = buildTools({

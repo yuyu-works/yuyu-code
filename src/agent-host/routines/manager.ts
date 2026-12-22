@@ -9,14 +9,7 @@ import type { PlanLimit, RoutineList, SessionSummary } from '@shared/agent-host'
 import { decodeProviderModelChoice, moveProviderRefs } from '@shared/agent-providers'
 import { isAgentId } from '@shared/agents'
 import type { BotGrantLevel, BotSessionRef } from '@shared/bots'
-<<<<<<< HEAD
-import type { HostSyncRoutineItem } from '@shared/config-sync-bridge'
-import { keepOwnAgent } from '@shared/left-out-values'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import type { HostSyncRoutineItem } from '@shared/config-sync-bridge'
-=======
 import { withLocalAgentChoice, type HostSyncRoutineItem } from '@shared/config-sync-bridge'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { markdownFirstLine } from '@shared/markdown-line'
 import { isWorkflowPermissionMode, type WorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
@@ -470,17 +463,11 @@ export class RoutinesManager {
         ...existing,
         name: routineName(item.name ?? '', item.prompt),
         prompt: item.prompt,
-<<<<<<< HEAD
-        agentId: keepOwnAgent(item.agentId, existing.agentId),
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-        agentId: item.agentId,
-=======
         agentId: withLocalAgentChoice(
           item.agentId,
           existing.agentId,
           this.deps.agents.added?.() ?? [],
         ),
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         // 本机已绑定项目时保持原路径，仅在未绑定且找到同名项目时自动补全
         projectPath: existing.projectPath ?? matchedProjectPath,
         options: cleanOptions,

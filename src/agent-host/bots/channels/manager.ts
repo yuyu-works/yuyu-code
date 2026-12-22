@@ -29,12 +29,8 @@ import {
   type BotPairingCode,
   type BotRequest,
 } from '@shared/bots'
-<<<<<<< HEAD
 import { redactLogStart } from '@shared/log/process-log'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
 import { startsWithPromptHeader, stripPromptHeaders } from '@shared/prompt-headers'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import type { PluginHookReply } from '@shared/plugin-host'
 import {
   botChannelKey,

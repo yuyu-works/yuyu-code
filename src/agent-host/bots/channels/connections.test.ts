@@ -9,14 +9,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import WebSocket from 'ws'
-<<<<<<< HEAD
-import { DEFAULT_BOT_LIMITS, type Bot } from '@shared/bots'
-import { addLogSecretSource } from '@shared/log/process-log'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { DEFAULT_BOT_LIMITS, type Bot } from '@shared/bots'
-=======
 import { DEFAULT_BOT_LIMITS, type Bot, type BotChat } from '@shared/bots'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+import { addLogSecretSource } from '@shared/log/process-log'
 import {
   botChannelKey,
   PLUGIN_BOT_CHANNEL_EVENTS,
@@ -182,34 +176,18 @@ describe('Per-Bot channel connections', () => {
           }
           const p = payload as { channel: string; connection?: { id: string } }
           if (!p.connection) return [{ ok: true, label: 'shared' }]
-<<<<<<< HEAD
-          // The plugin reads the credentials under test the way a real one does.
-          const values = m.handlePluginCredentials(pluginId, {
-            channel: p.channel,
-            connection: p.connection.id,
-          }).result as Record<string, string>
-          return [{ ok: true, identity: identityOf(values) }]
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-          // The plugin reads the credentials under test the way a real one does.
-          const values = m.handlePluginCredentials(pluginId, {
-            channel: p.channel,
-            connection: p.connection.id,
-          })
-          return [{ ok: true, identity: identityOf(values) }]
-=======
           const runDefault = () => {
             // The plugin reads the credentials under test the way a real one does.
             const values = m.handlePluginCredentials(pluginId, {
               channel: p.channel,
               connection: p.connection!.id,
-            })
+            }).result as Record<string, string>
             return [{ ok: true, identity: identityOf(values) }]
           }
           if (onTestHookImpl) {
             return onTestHookImpl(pluginId, payload as Record<string, unknown>, runDefault)
           }
           return runDefault()
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         },
         hookReply: async (pluginId, _trigger, event, payload) => {
           if (event === PLUGIN_BOT_CHANNEL_EVENTS.send) {
@@ -1323,7 +1301,6 @@ describe('Per-Bot channel connections', () => {
       expect(afterUnbind).toMatchObject({ ok: false, code: 'not_paired' })
     })
 
-<<<<<<< HEAD
     it('masks the error a channel plugin answers with before it cuts it', async () => {
       await setupPairedDevBot()
       const before = 'x'.repeat(250)
@@ -1341,8 +1318,8 @@ describe('Per-Bot channel connections', () => {
       endMasking()
       expect(sent).toMatchObject({ code: 'delivery_failed', error: `${before}<redacted>...` })
       expect(logs.at(-1)?.message).toContain(`${before}<redacted>`)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
+    })
+
     it('names each paired private chat after its own owner (#8458)', async () => {
       const devId = await setupPairedDevBot()
       const { code } = manager.startPairing(TG_KEY, 'bot-dev')
@@ -1458,7 +1435,6 @@ describe('Per-Bot channel connections', () => {
 
       await pair('dm-bob', 'owner-2', 'Bob')
       expect(directIds(chats)).toEqual(['dm-bob', 'dm-owner'])
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     })
 
     it('blocks groups for private Bots and blocks paused Bots while allowing private Bot owner DM', async () => {

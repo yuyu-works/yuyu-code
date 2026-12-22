@@ -18,7 +18,6 @@ import {
 } from '@shared/config-sync-bridge'
 import type { CommunityListing } from '@shared/market-community'
 import { compareVersions, VERSION } from '@shared/market-publish'
-import { keepOwnAgents } from '@shared/left-out-values'
 import { PluginCallError } from '@shared/plugin-host'
 import { serverName, type MarketServer, type MarketSkill } from '@shared/marketplace'
 import {
@@ -1881,17 +1880,6 @@ export class PluginsService {
     }
 
     if (item.toolAgents !== undefined) {
-<<<<<<< HEAD
-      const nextAgents = keepOwnAgents(
-        item.toolAgents === 'all' ? 'all' : item.toolAgents.filter((id) => isAgentId(id)),
-        record.toolAgents,
-      )
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      const nextAgents: 'all' | AgentId[] =
-        item.toolAgents === 'all'
-          ? 'all'
-          : [...new Set(item.toolAgents.filter((id) => isAgentId(id)))]
-=======
       const nextAgents: 'all' | AgentId[] =
         item.toolAgents === 'all'
           ? 'all'
@@ -1899,7 +1887,6 @@ export class PluginsService {
               [...new Set(item.toolAgents.filter((id) => isAgentId(id)))],
               record.toolAgents,
             )
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       if (JSON.stringify(nextAgents) !== JSON.stringify(record.toolAgents)) {
         record.toolAgents = nextAgents
         metaChanged = true

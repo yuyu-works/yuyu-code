@@ -259,19 +259,6 @@ function readIcon(files: readonly PackageFile[]): string | null {
   return null
 }
 
-/**
- * Reads a package from its files. Throws with the reason when it has no manifest Kettu installs,
- * or a file's path could leave the package.
- */
-<<<<<<< HEAD
-export function readPackage(
-  files: readonly PackageFile[],
-  appVersion: PluginAppVersion,
-  preview = false,
-): PluginPackage {
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-export function readPackage(files: readonly PackageFile[], appVersion: string): PluginPackage {
-=======
 /** The package's `.kettu/listing.json`, the fields that read; null without one. */
 function listingOf(files: readonly PackageFile[]): ListingManifest | null {
   const file = files.find((item) => item.path === LISTING_FILE)
@@ -279,8 +266,15 @@ function listingOf(files: readonly PackageFile[]): ListingManifest | null {
   return parseListingManifest(file.data.toString('utf8')).manifest
 }
 
-export function readPackage(files: readonly PackageFile[], appVersion: string): PluginPackage {
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+/**
+ * Reads a package from its files. Throws with the reason when it has no manifest Kettu installs,
+ * or a file's path could leave the package.
+ */
+export function readPackage(
+  files: readonly PackageFile[],
+  appVersion: PluginAppVersion,
+  preview = false,
+): PluginPackage {
   const seen = new Set<string>()
   for (const file of files) {
     if (!safePackagePath(file.path)) {
@@ -377,17 +371,9 @@ export function readPackage(files: readonly PackageFile[], appVersion: string): 
   const native =
     hasNativeFile ||
     (kettu?.native !== null && kettu?.native !== false && kettu?.native !== undefined)
-<<<<<<< HEAD
-  const category = kettu?.category ?? manifest.category
-  const tags = kettu?.tags ?? []
-  if (manifest.platform && native) throw refusal('Platform 2 packages cannot include native code')
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  const category = kettu?.category ?? manifest.category
-  const tags = kettu?.tags ?? []
-=======
   const category = listing?.category ?? kettu?.category ?? manifest.category
   const tags = listing?.tags ?? kettu?.tags ?? []
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+  if (manifest.platform && native) throw refusal('Platform 2 packages cannot include native code')
   const contents: PluginContents = {
     ...(manifest.platform ? { platform: manifest.platform } : {}),
     name: manifest.name,

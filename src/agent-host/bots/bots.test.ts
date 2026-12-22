@@ -9724,13 +9724,7 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
       worktree: false,
     })
 
-<<<<<<< HEAD
     // 4. Lower project grants strictly clamp explicit botFullAccess down to their ceiling.
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    // 4. Lower project grants strictly clamp full-access down to their ceiling.
-=======
-    // 4. Project grants clamp full-access to their ceiling; write and commands from before are full.
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     const cmdCapped = await manager.prepareRoutineRun(
       bot.id,
       makeRoutine({
@@ -9742,17 +9736,9 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
     )
     expect(cmdCapped).toMatchObject({
       ok: true,
-<<<<<<< HEAD
       fullAccess: false,
       permissionMode: null,
       level: 'commands',
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      permissionMode: 'auto',
-      level: 'commands',
-=======
-      permissionMode: 'full-access',
-      level: 'full',
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       worktree: true,
     })
 
@@ -9767,17 +9753,9 @@ describe('Bot worktree allocation by permission level (#3902)', () => {
     )
     expect(writeCapped).toMatchObject({
       ok: true,
-<<<<<<< HEAD
       fullAccess: false,
       permissionMode: null,
       level: 'write',
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      permissionMode: 'accept-edits',
-      level: 'write',
-=======
-      permissionMode: 'full-access',
-      level: 'full',
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       worktree: true,
     })
 
@@ -11894,13 +11872,7 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
       name: 'Ops',
       handle: 'ops-remote-perm',
       agentId: 'claude-code',
-<<<<<<< HEAD
       grants: hosts.map((hostId) => ({ kind: 'computer', hostId, level: 'write' })),
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      grants: [{ kind: 'computer', hostId: 'host-mac', level: 'write' }],
-=======
-      grants: [{ kind: 'computer', hostId: 'host-mac', level: 'read' }],
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     })
     const { sessionId: mainId } = await manager.sendMain({ botId: bot.id, text: 'Deploy' })
     const dispatch = (targetHostId: string) =>

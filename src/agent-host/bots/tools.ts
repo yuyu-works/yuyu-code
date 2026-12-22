@@ -1166,8 +1166,9 @@ export interface BotToolsDeps {
    */
   canCreateBot?(sessionId: string): boolean
   /**
-   * True when `create_bot` must show an interactive confirmation card in `sessionId` below Auto
-   * (child sub-sessions and derived sessions), even when Strict permissions is off.
+   * True when `create_bot` must always show an interactive confirmation card in `sessionId`
+   * (child sub-sessions and derived sessions), even when Strict permissions is off or the
+   * session is in Full access mode.
    */
   mustConfirmCreateBot?(sessionId: string): boolean
   /**

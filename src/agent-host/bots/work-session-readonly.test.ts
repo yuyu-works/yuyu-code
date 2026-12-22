@@ -56,13 +56,7 @@ import { projectsFile, returnedFile, sessionsFile } from '../storage'
 import { QuietBotManager } from '../testing/bot-manager'
 import { tempFolder } from '../testing/temp'
 import { createValidators } from '../validate'
-<<<<<<< HEAD
-import { BotManager, type BotManagerDeps, type BotSessionBridge } from './manager'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { BotManager, type BotSessionBridge } from './manager'
-=======
-import type { BotManager, BotSessionBridge } from './manager'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+import type { BotManager, BotManagerDeps, BotSessionBridge } from './manager'
 import {
   ANSWER_WORK_REQUEST,
   BotTools,

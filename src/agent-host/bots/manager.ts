@@ -33,11 +33,12 @@ import {
   type AgentId,
 } from '@shared/agents'
 import type { ThreadNoticeCopy } from '@shared/yuyu/thread-notices'
-import { keepOwnAgent, keepOwnAvatar } from '@shared/left-out-values'
-import type {
-  HostSyncBotPersonaItem,
-  HostSyncBotPersonaSnapshot,
-  SyncUnavailableItem,
+import { keepOwnAvatar } from '@shared/left-out-values'
+import {
+  withLocalAgentChoice,
+  type HostSyncBotPersonaItem,
+  type HostSyncBotPersonaSnapshot,
+  type SyncUnavailableItem,
 } from '@shared/config-sync-bridge'
 import { BOT_HANDOFF_TEXT_LIMIT } from '@shared/bot-handoff'
 import { splitHandoffReply } from '@shared/bot-handoff-reply'
@@ -53,16 +54,6 @@ import {
 } from '@shared/avatar-packs'
 import type { AvatarRig } from '@shared/avatar-rig'
 import { AvatarPackStore } from './avatar-packs'
-<<<<<<< HEAD
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import type { HostSyncBotPersonaItem, HostSyncBotPersonaSnapshot } from '@shared/config-sync-bridge'
-=======
-import {
-  withLocalAgentChoice,
-  type HostSyncBotPersonaItem,
-  type HostSyncBotPersonaSnapshot,
-} from '@shared/config-sync-bridge'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import {
   BOT_DESCRIPTION_CHARS,
   BOT_MAX_AUTHORIZED_HOSTS,
@@ -6606,170 +6597,6 @@ export class BotManager {
     if (!initial) throw botChangeError('not_found', notFound(`Bot ${botId} not found`))
     this.validChanges(initial, changes)
 
-<<<<<<< HEAD
-    const next: Bot = { ...current }
-    if (changes.name !== undefined) next.name = changes.name.trim()
-    if (changes.handle !== undefined) next.handle = changes.handle.trim().toLowerCase()
-    if (changes.description !== undefined) {
-      next.description = changes.description.trim().slice(0, BOT_DESCRIPTION_CHARS)
-    }
-    if (changes.avatar !== undefined) {
-      next.avatar = keepStoredAvatarLook(normalizeBotAvatar(changes.avatar)!, current.avatar)
-    }
-    // The agent, model, effort and level are what new chats start on; open chats keep their own.
-    if (changes.agentId !== undefined && changes.agentId !== current.agentId) {
-      next.agentId = changes.agentId
-      const resolved = this.resolveAgentSwitch(current, changes)
-      next.model = resolved.model
-      next.effort = resolved.effort
-    } else {
-      if (changes.model !== undefined) next.model = changes.model
-      if (changes.effort !== undefined) next.effort = changes.effort
-    }
-    if (changes.chatLevel === null) delete next.chatLevel
-    else if (changes.chatLevel !== undefined) next.chatLevel = changes.chatLevel
-    if (nextGrants !== null) next.grants = nextGrants
-    if (changes.limits !== undefined) {
-      next.limits = normalizeBotLimits({ ...current.limits, ...changes.limits })
-    }
-    if (changes.channels !== undefined) {
-      const normalized = normalizeBotChannels(changes.channels)
-      next.channels = Object.keys(normalized).length > 0 ? normalized : undefined
-    }
-    if (changes.paused !== undefined) {
-      next.paused = changes.paused
-    }
-    if (changes.notify !== undefined) {
-      const notify = normalizeBotNotify({
-        ...normalizeBotNotify(current.notify),
-        ...changes.notify,
-      })
-      if (Object.values(notify).includes(false)) next.notify = notify
-      else delete next.notify
-    }
-    if (changes.collab !== undefined) {
-      const collab = normalizeBotCollab({
-        ...normalizeBotCollab(current.collab),
-        ...changes.collab,
-      })
-      // A Bot is never its own exception, and one that is gone drops out.
-      collab.exceptions = collab.exceptions.filter((id) => id !== botId && this.bots.has(id))
-      if (isDefaultBotCollab(collab)) delete next.collab
-      else next.collab = collab
-    }
-    const wasPrivate = isBotPrivate(current)
-    const nextPrivate = isBotPrivate(next)
-    if (changes.routing === null) {
-      delete next.routing
-    } else if (changes.routing !== undefined) {
-      const baseRouting = normalizeBotRoutingProfile(current.routing, { private: wasPrivate })
-      if (!wasPrivate && nextPrivate && changes.routing.acceptAutoRoute === undefined) {
-        baseRouting.acceptAutoRoute = false
-      }
-      const merged = normalizeBotRoutingProfile(
-        {
-          ...baseRouting,
-          ...changes.routing,
-        },
-        { private: nextPrivate },
-      )
-      if (isDefaultBotRoutingProfile(merged, { private: nextPrivate })) delete next.routing
-      else next.routing = merged
-    } else if (wasPrivate !== nextPrivate) {
-      if (nextPrivate && current.routing) {
-        const adjusted = normalizeBotRoutingProfile(
-          { ...current.routing, acceptAutoRoute: false },
-          { private: true },
-        )
-        if (isDefaultBotRoutingProfile(adjusted, { private: true })) delete next.routing
-        else next.routing = adjusted
-      } else if (!nextPrivate && current.routing) {
-        const adjusted = normalizeBotRoutingProfile(current.routing, { private: false })
-        if (isDefaultBotRoutingProfile(adjusted, { private: false })) delete next.routing
-        else next.routing = adjusted
-      }
-    }
-    if (changes.showWorkInProjects !== undefined) {
-      if (changes.showWorkInProjects === true) next.showWorkInProjects = true
-      else delete next.showWorkInProjects
-    }
-    if (changes.syncMode !== undefined) {
-      if (changes.syncMode === 'replica') {
-        next.syncMode = 'replica'
-        if (current.relocatedTo) {
-          delete next.relocatedTo
-          if (changes.paused === undefined) next.paused = false
-        }
-      } else {
-        delete next.syncMode
-      }
-    }
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    const next: Bot = { ...current }
-    if (changes.name !== undefined) next.name = changes.name.trim()
-    if (changes.handle !== undefined) next.handle = changes.handle.trim().toLowerCase()
-    if (changes.description !== undefined) {
-      next.description = changes.description.trim().slice(0, BOT_DESCRIPTION_CHARS)
-    }
-    if (changes.avatar !== undefined) next.avatar = normalizeBotAvatar(changes.avatar)!
-    // The agent, model, effort and level are what new chats start on; open chats keep their own.
-    if (changes.agentId !== undefined && changes.agentId !== current.agentId) {
-      next.agentId = changes.agentId
-      const resolved = this.resolveAgentSwitch(current, changes)
-      next.model = resolved.model
-      next.effort = resolved.effort
-    } else {
-      if (changes.model !== undefined) next.model = changes.model
-      if (changes.effort !== undefined) next.effort = changes.effort
-    }
-    if (changes.chatLevel === null) delete next.chatLevel
-    else if (changes.chatLevel !== undefined) next.chatLevel = changes.chatLevel
-    if (nextGrants !== null) next.grants = nextGrants
-    if (changes.limits !== undefined) {
-      next.limits = normalizeBotLimits({ ...current.limits, ...changes.limits })
-    }
-    if (changes.channels !== undefined) {
-      const normalized = normalizeBotChannels(changes.channels)
-      next.channels = Object.keys(normalized).length > 0 ? normalized : undefined
-    }
-    if (changes.paused !== undefined) {
-      next.paused = changes.paused
-    }
-    if (changes.notify !== undefined) {
-      const notify = normalizeBotNotify({
-        ...normalizeBotNotify(current.notify),
-        ...changes.notify,
-      })
-      if (Object.values(notify).includes(false)) next.notify = notify
-      else delete next.notify
-    }
-    if (changes.collab !== undefined) {
-      const collab = normalizeBotCollab({
-        ...normalizeBotCollab(current.collab),
-        ...changes.collab,
-      })
-      // A Bot is never its own exception, and one that is gone drops out.
-      collab.exceptions = collab.exceptions.filter((id) => id !== botId && this.bots.has(id))
-      if (isDefaultBotCollab(collab)) delete next.collab
-      else next.collab = collab
-    }
-    if (changes.showWorkInProjects !== undefined) {
-      if (changes.showWorkInProjects === true) next.showWorkInProjects = true
-      else delete next.showWorkInProjects
-    }
-    if (changes.syncMode !== undefined) {
-      if (changes.syncMode === 'replica') {
-        next.syncMode = 'replica'
-        if (current.relocatedTo) {
-          delete next.relocatedTo
-          if (changes.paused === undefined) next.paused = false
-        }
-      } else {
-        delete next.syncMode
-      }
-    }
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
     const requestedRole =
       changes.roleMarkdown !== undefined ? changes.roleMarkdown.slice(0, BOT_ROLE_CHARS) : undefined
     const writeOutcome: {
@@ -6796,7 +6623,9 @@ export class BotManager {
       if (changes.description !== undefined) {
         next.description = changes.description.trim().slice(0, BOT_DESCRIPTION_CHARS)
       }
-      if (changes.avatar !== undefined) next.avatar = normalizeBotAvatar(changes.avatar)!
+      if (changes.avatar !== undefined) {
+        next.avatar = keepStoredAvatarLook(normalizeBotAvatar(changes.avatar)!, current.avatar)
+      }
       // The agent, model, effort and level are what new chats start on; open chats keep their own.
       if (changes.agentId !== undefined && changes.agentId !== current.agentId) {
         next.agentId = changes.agentId
@@ -6837,6 +6666,38 @@ export class BotManager {
         collab.exceptions = collab.exceptions.filter((id) => id !== botId && this.bots.has(id))
         if (isDefaultBotCollab(collab)) delete next.collab
         else next.collab = collab
+      }
+      const wasPrivate = isBotPrivate(current)
+      const nextPrivate = isBotPrivate(next)
+      if (changes.routing === null) {
+        delete next.routing
+      } else if (changes.routing !== undefined) {
+        const baseRouting = normalizeBotRoutingProfile(current.routing, { private: wasPrivate })
+        if (!wasPrivate && nextPrivate && changes.routing.acceptAutoRoute === undefined) {
+          baseRouting.acceptAutoRoute = false
+        }
+        const merged = normalizeBotRoutingProfile(
+          {
+            ...baseRouting,
+            ...changes.routing,
+          },
+          { private: nextPrivate },
+        )
+        if (isDefaultBotRoutingProfile(merged, { private: nextPrivate })) delete next.routing
+        else next.routing = merged
+      } else if (wasPrivate !== nextPrivate) {
+        if (nextPrivate && current.routing) {
+          const adjusted = normalizeBotRoutingProfile(
+            { ...current.routing, acceptAutoRoute: false },
+            { private: true },
+          )
+          if (isDefaultBotRoutingProfile(adjusted, { private: true })) delete next.routing
+          else next.routing = adjusted
+        } else if (!nextPrivate && current.routing) {
+          const adjusted = normalizeBotRoutingProfile(current.routing, { private: false })
+          if (isDefaultBotRoutingProfile(adjusted, { private: false })) delete next.routing
+          else next.routing = adjusted
+        }
       }
       if (changes.showWorkInProjects !== undefined) {
         if (changes.showWorkInProjects === true) next.showWorkInProjects = true
@@ -7824,7 +7685,7 @@ export class BotManager {
       })
       if (!savedRelocated) return { status: 'skipped' }
       await this.channels.syncAll()
-<<<<<<< HEAD
+      const relocated = this.bots.get(current.id) ?? savedRelocated
       if (botPersonalBotId(this.deps.settings().bots) === current.id) {
         await this.deps
           .updateBotGlobalSettings?.({ personalBotId: null })
@@ -7839,216 +7700,19 @@ export class BotManager {
           personalBotId: null,
           routingMode: botRoutingMode(this.deps.settings().bots),
         })
-        await this.returnAssistantCards(next)
+        await this.returnAssistantCards(relocated)
       }
-      await this.emitBotChanged(this.bots.get(current.id) ?? next)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      await this.emitBotChanged(this.bots.get(current.id) ?? next)
-=======
-      await this.emitBotChanged(this.bots.get(current.id) ?? savedRelocated)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+      await this.emitBotChanged(this.bots.get(current.id) ?? relocated)
       return { status: 'updated' }
     }
 
     if (current) {
-<<<<<<< HEAD
-      // Security boundary: preserve local channels, webhooks, grants (hostId), chats and sessions.
-      const next: Bot = {
-        ...current,
-        name,
-        handle: resolvedHandle,
-        description,
-        // Preserve local custom image avatars when incoming payload carries only a fallback preset.
-        // Anything else is stored as it came: a set or outfit kept from here would make this copy
-        // differ from the cloud's and go back up, then come back without them, on every sync with a
-        // computer that has an image or an app from before sets.
-        avatar:
-          rawAvatar && rawAvatar.kind !== 'image' && normalizedAvatar
-            ? keepOwnAvatar(safeAvatar, current.avatar)
-            : current.avatar,
-        agentId: keepOwnAgent(item.agentId, current.agentId),
-        model: typeof item.model === 'string' && item.model.length > 0 ? item.model : null,
-        effort: typeof item.effort === 'string' && item.effort.length > 0 ? item.effort : null,
-        limits,
-        updatedAt: now,
-      }
-      const wasRelocated = Boolean(current.relocatedTo)
-      if (isBotSyncMode(item.syncMode)) {
-        if (item.syncMode === 'replica') {
-          next.syncMode = 'replica'
-          // Replica mode reactivates former single-host copies on this host so edits resume syncing.
-          delete next.relocatedTo
-          if (wasRelocated) {
-            next.paused = false
-          }
-        } else {
-          delete next.syncMode
-        }
-      }
-      if (
-        typeof item.homeClaimedAt === 'number' &&
-        Number.isFinite(item.homeClaimedAt) &&
-        item.homeClaimedAt > (current.homeClaimedAt ?? 0)
-      ) {
-        next.homeClaimedAt = item.homeClaimedAt
-      }
-      if (item.forceInstantiate) {
-        delete next.relocatedTo
-        next.paused = false
-        next.homeClaimedAt = Math.max(
-          now,
-          typeof item.homeClaimedAt === 'number' && Number.isFinite(item.homeClaimedAt)
-            ? item.homeClaimedAt
-            : 0,
-          (current.homeClaimedAt ?? 0) + 1,
-        )
-      }
-      if (item.chatLevel !== undefined && isBotGrantLevel(item.chatLevel)) {
-        next.chatLevel = item.chatLevel
-      } else if (item.chatLevel === undefined) {
-        delete next.chatLevel
-      }
-      if (item.notify !== undefined) {
-        const notify = normalizeBotNotify(item.notify)
-        if (Object.values(notify).includes(false)) next.notify = notify
-        else delete next.notify
-      } else {
-        delete next.notify
-      }
-      const wasPrivate = isBotPrivate(current)
-      if (item.collab !== undefined) {
-        const collab = normalizeBotCollab(item.collab)
-        collab.exceptions = collab.exceptions.filter((id) => id !== current.id)
-        if (isDefaultBotCollab(collab)) delete next.collab
-        else next.collab = collab
-      } else {
-        delete next.collab
-      }
-      const nextPrivate = isBotPrivate(next)
-      if (item.routing === undefined) {
-        // Legacy sync clients omit `routing`: preserve local routing settings untouched, except
-        // tightening `acceptAutoRoute` to false if sync turned this Bot private.
-        if (current.routing) {
-          if (!wasPrivate && nextPrivate && current.routing.acceptAutoRoute !== false) {
-            const tightened = normalizeBotRoutingProfile(
-              { ...current.routing, acceptAutoRoute: false },
-              { private: true },
-            )
-            if (isDefaultBotRoutingProfile(tightened, { private: true })) delete next.routing
-            else next.routing = tightened
-          } else {
-            next.routing = current.routing
-          }
-        }
-      } else if (item.routing === null) {
-        // Explicit reset from a newer sync client: clear portable fields while preserving local defaultTarget.
-        if (current.routing?.defaultTarget) {
-          next.routing = normalizeBotRoutingProfile(
-            { defaultTarget: current.routing.defaultTarget },
-            { private: nextPrivate },
-          )
-        } else {
-          delete next.routing
-        }
-      } else {
-        // Preserve machine-local defaultTarget when applying portable routing fields from sync.
-        const mergedRouting = normalizeBotRoutingProfile(
-          {
-            ...item.routing,
-            defaultTarget: current.routing?.defaultTarget ?? null,
-          },
-          { private: nextPrivate },
-        )
-        if (isDefaultBotRoutingProfile(mergedRouting, { private: nextPrivate })) delete next.routing
-        else next.routing = mergedRouting
-      }
-      if (item.showWorkInProjects === true) {
-        next.showWorkInProjects = true
-      } else {
-        delete next.showWorkInProjects
-      }
-      const syncOutcome: { roleChanged: boolean; warning?: string } = { roleChanged: false }
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      // Security boundary: preserve local channels, webhooks, grants (hostId), chats and sessions.
-      const next: Bot = {
-        ...current,
-        name,
-        handle: resolvedHandle,
-        description,
-        // Preserve local custom image avatars when incoming payload carries only a fallback preset.
-        avatar:
-          rawAvatar && rawAvatar.kind !== 'image' && normalizedAvatar ? safeAvatar : current.avatar,
-        agentId: item.agentId,
-        model: typeof item.model === 'string' && item.model.length > 0 ? item.model : null,
-        effort: typeof item.effort === 'string' && item.effort.length > 0 ? item.effort : null,
-        limits,
-        updatedAt: now,
-      }
-      const wasRelocated = Boolean(current.relocatedTo)
-      if (isBotSyncMode(item.syncMode)) {
-        if (item.syncMode === 'replica') {
-          next.syncMode = 'replica'
-          // Replica mode reactivates former single-host copies on this host so edits resume syncing.
-          delete next.relocatedTo
-          if (wasRelocated) {
-            next.paused = false
-          }
-        } else {
-          delete next.syncMode
-        }
-      }
-      if (
-        typeof item.homeClaimedAt === 'number' &&
-        Number.isFinite(item.homeClaimedAt) &&
-        item.homeClaimedAt > (current.homeClaimedAt ?? 0)
-      ) {
-        next.homeClaimedAt = item.homeClaimedAt
-      }
-      if (item.forceInstantiate) {
-        delete next.relocatedTo
-        next.paused = false
-        next.homeClaimedAt = Math.max(
-          now,
-          typeof item.homeClaimedAt === 'number' && Number.isFinite(item.homeClaimedAt)
-            ? item.homeClaimedAt
-            : 0,
-          (current.homeClaimedAt ?? 0) + 1,
-        )
-      }
-      if (item.chatLevel !== undefined && isBotGrantLevel(item.chatLevel)) {
-        next.chatLevel = item.chatLevel
-      } else if (item.chatLevel === undefined) {
-        delete next.chatLevel
-      }
-      if (item.notify !== undefined) {
-        const notify = normalizeBotNotify(item.notify)
-        if (Object.values(notify).includes(false)) next.notify = notify
-        else delete next.notify
-      } else {
-        delete next.notify
-      }
-      if (item.collab !== undefined) {
-        const collab = normalizeBotCollab(item.collab)
-        collab.exceptions = collab.exceptions.filter((id) => id !== current.id)
-        if (isDefaultBotCollab(collab)) delete next.collab
-        else next.collab = collab
-      } else {
-        delete next.collab
-      }
-      if (item.showWorkInProjects === true) {
-        next.showWorkInProjects = true
-      } else {
-        delete next.showWorkInProjects
-      }
-      const syncOutcome: { roleChanged: boolean; warning?: string } = { roleChanged: false }
-=======
       const syncOutcome: {
         before: Bot
         saved: Bot | null
         roleChanged: boolean
         warning?: string
       } = { before: current, saved: null, roleChanged: false }
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       await this.writeBot(current.id, async () => {
         const latest = this.bots.get(current.id)
         if (!latest) return
@@ -8060,9 +7724,12 @@ export class BotManager {
           handle: resolvedHandle,
           description,
           // Preserve local custom image avatars when incoming payload carries only a fallback preset.
+          // Anything else is stored as it came: a set or outfit kept from here would make this copy
+          // differ from the cloud's and go back up, then come back without them, on every sync with
+          // a computer that has an image or an app from before sets.
           avatar:
             rawAvatar && rawAvatar.kind !== 'image' && normalizedAvatar
-              ? safeAvatar
+              ? keepOwnAvatar(safeAvatar, latest.avatar)
               : latest.avatar,
           agentId: withLocalAgentChoice(
             item.agentId,
@@ -8117,6 +7784,7 @@ export class BotManager {
         } else {
           delete next.notify
         }
+        const wasPrivate = isBotPrivate(latest)
         if (item.collab !== undefined) {
           const collab = normalizeBotCollab(item.collab)
           collab.exceptions = collab.exceptions.filter((id) => id !== latest.id)
@@ -8124,6 +7792,46 @@ export class BotManager {
           else next.collab = collab
         } else {
           delete next.collab
+        }
+        const nextPrivate = isBotPrivate(next)
+        if (item.routing === undefined) {
+          // Legacy sync clients omit `routing`: preserve local routing settings untouched, except
+          // tightening `acceptAutoRoute` to false if sync turned this Bot private.
+          if (latest.routing) {
+            if (!wasPrivate && nextPrivate && latest.routing.acceptAutoRoute !== false) {
+              const tightened = normalizeBotRoutingProfile(
+                { ...latest.routing, acceptAutoRoute: false },
+                { private: true },
+              )
+              if (isDefaultBotRoutingProfile(tightened, { private: true })) delete next.routing
+              else next.routing = tightened
+            } else {
+              next.routing = latest.routing
+            }
+          }
+        } else if (item.routing === null) {
+          // Explicit reset from a newer sync client: clear portable fields while preserving local
+          // defaultTarget.
+          if (latest.routing?.defaultTarget) {
+            next.routing = normalizeBotRoutingProfile(
+              { defaultTarget: latest.routing.defaultTarget },
+              { private: nextPrivate },
+            )
+          } else {
+            delete next.routing
+          }
+        } else {
+          // Preserve machine-local defaultTarget when applying portable routing fields from sync.
+          const mergedRouting = normalizeBotRoutingProfile(
+            {
+              ...item.routing,
+              defaultTarget: latest.routing?.defaultTarget ?? null,
+            },
+            { private: nextPrivate },
+          )
+          if (isDefaultBotRoutingProfile(mergedRouting, { private: nextPrivate }))
+            delete next.routing
+          else next.routing = mergedRouting
         }
         if (item.showWorkInProjects === true) {
           next.showWorkInProjects = true
@@ -8207,14 +7915,8 @@ export class BotManager {
           this.scheduleDrainForBots([prevBot.id])
         }
       }
-<<<<<<< HEAD
       this.markPersonalBotContextsDirty()
-      await this.emitBotChanged(this.bots.get(current.id) ?? next)
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      await this.emitBotChanged(this.bots.get(current.id) ?? next)
-=======
       await this.emitBotChanged(this.bots.get(prevBot.id) ?? next)
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       return {
         status: 'updated',
         ...(syncOutcome.warning ? { warning: syncOutcome.warning } : {}),
@@ -8925,29 +8627,11 @@ export class BotManager {
 
     // For remaining requests only an explicit MCP grant can skip waking the Bot.
     const mcpTarget =
-<<<<<<< HEAD
       !snapshot.permission.elicitation &&
       !snapshot.permission.questions &&
       snapshot.permission.plan === undefined &&
       snapshot.permission.risk !== 'destructive'
-        ? (snapshot.mcpTool ??
-          resolveBotMcpToolTarget({
-            title: snapshot.toolTitle,
-            toolKind: snapshot.toolKind,
-            rawInput: snapshot.rawInput,
-          }))
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      isPlainToolPermission && snapshot.permission.risk !== 'destructive'
-        ? (snapshot.mcpTool ??
-          resolveBotMcpToolTarget({
-            title: snapshot.toolTitle,
-            toolKind: snapshot.toolKind,
-            rawInput: snapshot.rawInput,
-          }))
-=======
-      isPlainToolPermission && snapshot.permission.risk !== 'destructive'
         ? (snapshot.mcpTool ?? snapshot.permission.mcpTool ?? titleMcpToolTarget(snapshot))
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
         : null
     if (mcpTarget && hasBotMcpToolGrant(bot.grants, mcpTarget.server, mcpTarget.tool)) {
       const allowOnce = snapshot.permission.options.find((o) => o.kind === 'allow_once')
@@ -10375,8 +10059,8 @@ export class BotManager {
   }
 
   /**
-   * What the user allowed on a Bot's SSH ask: for this session only, or added to the Bot's grants.
-   * A granted server is full access, so any level asked for is kept as exec.
+   * What the user allowed on a Bot's SSH ask: for this session only, or added to the Bot's grants
+   * at that level, keeping a wider one it had.
    */
   async grantSsh(
     ref: BotSessionRef,
@@ -10386,12 +10070,17 @@ export class BotManager {
     await this.load()
     const bot = this.bots.get(ref.botId)
     if (!bot) throw notFound(`Bot ${ref.botId} not found`)
+    // yuyu: a server is granted for reading or for commands. Kettu keeps every grant as exec.
+    const wider = (a: BotSshGrantLevel, b: BotSshGrantLevel): BotSshGrantLevel =>
+      a === 'exec' || b === 'exec' ? 'exec' : 'read'
     if (!grant.permanent) {
       const key = this.temporaryGrantKey(bot.id, sessionId)
       const list = this.temporarySshGrants.get(key) ?? []
+      const had = list.find((item) => item.serverId === grant.serverId)
+      const level = had ? wider(had.level, grant.level) : grant.level
       this.temporarySshGrants.set(key, [
         ...list.filter((item) => item.serverId !== grant.serverId),
-        { serverId: grant.serverId, level: 'exec' },
+        { serverId: grant.serverId, level },
       ])
       return
     }
@@ -10399,6 +10088,10 @@ export class BotManager {
     await this.writeBot(bot.id, async () => {
       const current = this.bots.get(bot.id)
       if (!current) throw notFound(`Bot ${ref.botId} not found`)
+      const had = current.grants.find(
+        (item): item is Extract<BotGrant, { kind: 'ssh' }> =>
+          item.kind === 'ssh' && item.serverId === grant.serverId,
+      )
       const next: Bot = {
         // Approving the server settles a hold on it.
         ...withoutGrantHold(current, { kind: 'ssh', serverId: grant.serverId }),
@@ -10406,7 +10099,12 @@ export class BotManager {
           ...current.grants.filter(
             (item) => item.kind !== 'ssh' || item.serverId !== grant.serverId,
           ),
-          { kind: 'ssh', serverId: grant.serverId, name: grant.name, level: 'exec' },
+          {
+            kind: 'ssh',
+            serverId: grant.serverId,
+            name: grant.name,
+            level: had ? wider(had.level, grant.level) : grant.level,
+          },
         ],
         updatedAt: this.now(),
       }
@@ -11483,7 +11181,7 @@ export class BotManager {
 
   /**
    * Validates a local folder path for explicit user-confirmed sidebar project registration
-   * (`register_project`); the tool applies it directly only in Full access and Auto.
+   * (`register_project`); the tool applies it directly only in Full access.
    */
   async inspectRegisterProject(params: {
     botId: string
@@ -11908,7 +11606,6 @@ export class BotManager {
     level: BotGrantLevel
     promotedProject?: boolean
   }> {
-    // The grants this adds are kept as read or write; this run stays within the level asked.
     const level = params.level ?? 'read'
     const allTargets = await this.discoverAllTargets()
     const bot = this.bots.get(params.botId)
@@ -13927,7 +13624,8 @@ export class BotManager {
       `You own your work sessions; the user views them read-only and talks to you here. When a work session pauses on a question, plan review, or permission request beyond its grant, ${PRODUCT_NAME} wakes you here: answer questions or plans yourself with answer_work_request when you know the answer, or write one brief sentence explaining why it needs the user and call escalate_work_request so the card appears in this chat (you cannot self-approve risky, outside-scope, above-grant, or elicitation requests).`,
       "Each work session runs at the lower of its grant and who asked for the work; you may ask for less with start_session's mode. A project, folder or computer that is not granted does not exist for you: start_session to it, or request_bot_target_access, shows the user a card to grant it instead of failing.",
       'Work sessions do not inherit your ROLE.md orchestration instructions (worktree sessions only receive code-change delivery and check rules); include any task-specific executor constraints directly in start_session\'s prompt, and pass mode: "read-only" for read-only inspection tasks.',
-      'When you name work in a reply, link it as [title](kettu://request/<request id>) or [title](kettu://session/<session id>), with <host id>/ before the id for a session on another computer: Kettu shows its live status and opens it on a click.',
+      'When you name work in a reply, link it as [title](kettu://request/<request id>) or [title](kettu://session/<session id>), with <host id>/ before the id for a session on another computer: ' +
+        `${PRODUCT_NAME} shows its live status and opens it on a click.`,
       'Extra folders listed under a computer are granted non-project directories (never added to the sidebar); pass their path to start_session.',
       'When a target computer is offline, start_session (with the project name or path) saves the work on this computer as waiting for it: it starts by itself once that computer is back, or expires if it is not back within 24 hours, and the user is notified once at each.',
       "To start work only once earlier work is done, such as a review of a change still being made, pass that work's request id as start_session's after: it waits in the queue without taking a slot, and fails if that work is not done.",
@@ -13949,16 +13647,10 @@ export class BotManager {
         return `${heading}\n${seeded.brief}`
       })(),
       `\n## Computers & projects\n${targetLines.join('\n') || '(none)'}`,
-<<<<<<< HEAD
-      `\n## Grants\n${describeGrants(bot.grants) || '(none)'}`,
+      `\n## Grants\n${describeGrants(bot) || '(none)'}`,
       !isBotOutsideChat(chat) && this.isPersonalBot(bot.id)
         ? this.buildPersonalRoutingPreambleSection(bot)
         : '',
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      `\n## Grants\n${describeGrants(bot.grants) || '(none)'}`,
-=======
-      `\n## Grants\n${describeGrants(bot) || '(none)'}`,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       workLines.length > 0 ? `\n## Active & pending work\n${workLines.join('\n')}` : '',
       '</kettu-bot-context>',
     ]
@@ -15414,12 +15106,8 @@ export class BotManager {
         : {}),
       ...(requestedBaseBranch !== undefined ? { baseBranch: requestedBaseBranch } : {}),
       ...(writesInPlace ? { inPlace: true as const } : {}),
-<<<<<<< HEAD
       ...(routingReason ? { routingReason } : {}),
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
       ...(currentBranch ? { currentBranch: true as const } : {}),
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       branch: null,
       sessionId: null,
       status: 'received',
@@ -26887,14 +26575,13 @@ function formatWorkPermissionWakeup(tracked: TrackedWorkPermission): string {
   return lines.join('\n')
 }
 
-<<<<<<< HEAD
 // Request and session IDs are local to a peer. Keep the chat ID stable across polls
 // and short enough for notification actions, even for long remote IDs.
 function remotePermissionId(hostId: string, sessionId: string, requestId: string): string {
   const source = JSON.stringify([hostId, sessionId, requestId])
   return `remote-${createHash('sha256').update(source).digest('hex')}`
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
+}
+
 /**
  * The MCP tool a snapshot without one names in its title. Antigravity's host resolves the server
  * itself, so none there means no single server, which the title must not stand in for.
@@ -26908,7 +26595,6 @@ function titleMcpToolTarget(
     toolKind: snapshot.toolKind,
     rawInput: snapshot.rawInput,
   })
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 }
 
 function remoteToolEntryToSnapshot(
