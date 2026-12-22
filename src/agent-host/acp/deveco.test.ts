@@ -3,6 +3,7 @@
 
 import { PassThrough } from 'node:stream'
 import { describe, expect, it } from 'vitest'
+import { configLocations } from '../agent-details'
 import { DEVECO } from '../agents/deveco'
 import type { HostedContext } from '../driver'
 import type { Env } from '../find-command'
@@ -128,5 +129,28 @@ describe('DevEco Code over ACP', () => {
     } finally {
       connection.close()
     }
+  })
+})
+
+describe('the files DevEco Code reads', () => {
+  const locations = (env: Env = {}) =>
+    configLocations('deveco', (name) => env[name], '/home/me', 'darwin')
+
+  it('takes config.json beside the names of its own', () => {
+    expect(locations().find(({ id }) => id === 'settings')).toEqual({
+      id: 'settings',
+      candidates: ['deveco.jsonc', 'deveco.json', 'config.json'].map(
+        (name) => `/home/me/.config/deveco/${name}`,
+      ),
+      env: null,
+    })
+  })
+
+  it('follows the folder its variable names', () => {
+    expect(locations({ DEVECO_CONFIG_DIR: '/work/deveco' })).toMatchObject([
+      { id: 'folder', candidates: ['/work/deveco'], env: 'DEVECO_CONFIG_DIR' },
+      { id: 'settings', env: null },
+      { id: 'instructions', candidates: ['/work/deveco/AGENTS.md'] },
+    ])
   })
 })

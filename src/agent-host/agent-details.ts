@@ -87,20 +87,15 @@ export function configLocations(
         { id: 'instructions', candidates: [p.join(agents, 'AGENTS.md')], env: null },
       ]
     }
-    case 'deveco':
     case 'opencode': {
       const xdg = variable('XDG_CONFIG_HOME')
-      const folder = p.join(xdg ?? p.join(home, '.config'), agentId)
-      const key = agentId === 'deveco' ? 'DEVECO_CONFIG' : 'OPENCODE_CONFIG'
-      const file = variable(key)
+      const folder = p.join(xdg ?? p.join(home, '.config'), 'opencode')
+      const file = variable('OPENCODE_CONFIG')
       const settings: ConfigLocation = file
-        ? { id: 'settings', candidates: [file], env: key }
+        ? { id: 'settings', candidates: [file], env: 'OPENCODE_CONFIG' }
         : {
             id: 'settings',
-            candidates: (agentId === 'deveco'
-              ? ['deveco.jsonc', 'deveco.json', 'config.json']
-              : ['opencode.json', 'opencode.jsonc']
-            ).map((name) => p.join(folder, name)),
+            candidates: [p.join(folder, 'opencode.json'), p.join(folder, 'opencode.jsonc')],
             env: null,
           }
       return layout(folder, xdg ? 'XDG_CONFIG_HOME' : null, settings, 'AGENTS.md')
@@ -385,7 +380,10 @@ export function configLocations(
           ? { id: 'settings', candidates: [file], env: 'DEVECO_CONFIG' }
           : {
               id: 'settings',
-              candidates: [p.join(folder, 'deveco.jsonc'), p.join(folder, 'deveco.json')],
+              // yuyu: it reads config.json too, as OpenCode does.
+              candidates: ['deveco.jsonc', 'deveco.json', 'config.json'].map((name) =>
+                p.join(folder, name),
+              ),
               env: null,
             },
         { id: 'instructions', candidates: [p.join(folder, 'AGENTS.md')], env: null },
