@@ -1638,9 +1638,10 @@ class HostModel(
                 if (SESSION_LIST_DELTA_FEATURE !in msg.features) {
                     sessionsRevision = null
                 }
+                val canReorder = QUEUE_REORDER_FEATURE in msg.features
                 _state.update { cur ->
                     cur.copy(
-                        supportsQueueReorder = QUEUE_REORDER_FEATURE in msg.features,
+                        supportsQueueReorder = canReorder,
                         supportsBrowserControl = BROWSER_CONTROL_FEATURE in msg.features,
                     )
                 }
