@@ -276,15 +276,6 @@
     "protocolConversionDetailWithStatus": "HTTP {{status}} · {{detail}}",
     "protocolConversionFallback": "无法为此 API 转换当前请求或响应。",
     "protocolBridgeUpstreamFallback": "模型服务商拒绝了该请求。",
-    "limitAutoSwitched": {
-      "title": "已自动切换至 {{to}} 继续",
-      "description": "{{from}} 触发{{limit}}限额，已自动切换至同模型可用账号 {{to}}（{{model}}）接力。",
-      "descriptionNoLimit": "{{from}} 触发套餐限额，已自动切换至同模型可用账号 {{to}}（{{model}}）接力。",
-      "descriptionPreSendLimit": "{{from}} 的{{limit}}限额已耗尽，发送前已自动切换至同模型可用账号 {{to}}（{{model}}）。",
-      "descriptionPreSendNoLimit": "{{from}} 的套餐限额已耗尽，发送前已自动切换至同模型可用账号 {{to}}（{{model}}）。",
-      "descriptionDisabled": "{{from}} 已停用，已自动切换至同模型可用账号 {{to}}（{{model}}）。",
-      "descriptionRevoked": "{{from}} 的登录凭据已失效或被撤销，已自动切换至同模型可用账号 {{to}}（{{model}}）。"
-    },
     "accountAutoSwitchFailed": {
       "title": "未能自动切换至备用账号 {{to}}",
       "description": "从 {{from}} 切换至 {{to}} 失败：{{detail}}"
