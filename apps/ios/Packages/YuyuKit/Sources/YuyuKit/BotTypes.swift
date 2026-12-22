@@ -2305,11 +2305,22 @@ public struct BotRequest: Codable, Hashable, Sendable, Identifiable {
     return status == .waitingUser || (status == .approvalTimeout && escalatedEntryId?.isEmpty == false)
   }
 
-  /// Chats exclude cards owned by routine runs, but can include other work approvals.
-  public static func waitingWorkCount(for botId: String, requests: [BotRequest], chatCount: Int) -> Int {
+  /// The other one of `bots` whose open chat asks for this job, as the assistant's does for a job it
+  /// handed out. The computer counts the question with that Bot alone.
+  public func askingBot(in bots: [BotView]) -> BotView? {
+    guard let escalatedSessionId, !escalatedSessionId.isEmpty else { return nil }
+    return bots.first { $0.id != botId && $0.chat(forSessionId: escalatedSessionId)?.archived == false }
+  }
+
+  /// Chats exclude cards owned by routine runs, but can include other work approvals. A job that
+  /// another one of `bots` asks for counts in that Bot's `chatCount` alone.
+  public static func waitingWorkCount(
+    for botId: String, requests: [BotRequest], bots: [BotView] = [], chatCount: Int
+  ) -> Int {
     var routineApprovals = 0
     var otherApprovals = 0
-    for request in requests where request.botId == botId && request.isAwaitingApproval {
+    for request in requests
+    where request.botId == botId && request.isAwaitingApproval && request.askingBot(in: bots) == nil {
       if request.source.kind == .routine {
         routineApprovals += 1
       } else {

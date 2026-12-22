@@ -411,14 +411,18 @@ enum BotDisplay {
   }
 
   /// 生成联系人行第 2 行的最新状态摘要（优先待审批 > 运行中 > 等主机 > 最新完成 > 暂停 > 描述）。
-  static func contactSubtitle(for bot: BotView, requests: [BotRequest]) -> (
+  /// Give all of the computer's `requests` and `bots`: a question waits for the Bot whose chat asks it.
+  static func contactSubtitle(for bot: BotView, requests: [BotRequest], bots: [BotView]) -> (
     prefix: String?, text: String, attention: Bool
   ) {
-    let sorted = requests.filter { $0.archivedAt == nil }.sorted { $0.updatedAt > $1.updatedAt }
-    if let waiting = sorted.first(where: { $0.status == .waitingUser }) {
+    let asks = requests.filter {
+      $0.archivedAt == nil && $0.status == .waitingUser && ($0.askingBot(in: bots)?.id ?? $0.botId) == bot.id
+    }
+    if let waiting = asks.max(by: { $0.updatedAt < $1.updatedAt }) {
       let detail = waiting.projectName.isEmpty ? waiting.title : "\(waiting.projectName) · \(waiting.title)"
       return (String(localized: "Needs approval"), detail, true)
     }
+    let sorted = requests.filter { $0.botId == bot.id && $0.archivedAt == nil }.sorted { $0.updatedAt > $1.updatedAt }
     if let running = sorted.first(where: { $0.status.isWorking }) {
       let detail = running.projectName.isEmpty ? running.title : "\(running.projectName) · \(running.title)"
       return (String(localized: "Working"), detail, false)

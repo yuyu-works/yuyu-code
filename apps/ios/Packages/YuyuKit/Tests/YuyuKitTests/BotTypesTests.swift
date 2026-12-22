@@ -45,6 +45,30 @@ import Testing
     #expect(BotRequest.waitingWorkCount(for: "other", requests: requests, chatCount: 1) == 1)
   }
 
+  @Test func countsAHandedOutJobOnlyInTheChatThatAsksForIt() {
+    let job = BotRequest(
+      id: "job", botId: "quotes", title: "January quote", source: .init(kind: .handoff),
+      sessionId: "s-job", status: .waitingUser, escalatedEntryId: "card", escalatedSessionId: "s-asks")
+    var assistant = BotView(
+      id: "assistant", name: "My Assistant", handle: "assistant",
+      chats: [BotChat(id: "c-asks", kind: .user, sessionId: "s-asks")])
+    let quotes = BotView(id: "quotes", name: "Quotes", handle: "quotes")
+
+    func count() -> Int {
+      BotRequest.waitingWorkCount(for: "quotes", requests: [job], bots: [quotes, assistant], chatCount: 0)
+    }
+
+    #expect(count() == 0)
+    #expect(job.askingBot(in: [quotes, assistant])?.id == "assistant")
+    // The computer counts it with the job's own Bot again once the chat is archived.
+    assistant.chats?[0].archived = true
+    #expect(count() == 1)
+    // A job its own Bot's chat asks for is that Bot's.
+    assistant.id = "quotes"
+    assistant.chats?[0].archived = false
+    #expect(BotRequest.waitingWorkCount(for: "quotes", requests: [job], bots: [assistant], chatCount: 0) == 1)
+  }
+
   // MARK: - JSON decoding
 
   @Test func decodesBotListWithPluginChannelsBindingsAndRequests() throws {

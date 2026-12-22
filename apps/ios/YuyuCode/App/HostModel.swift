@@ -526,6 +526,8 @@ final class HostModel: Identifiable {
     if let saved = deviceCache?.lists(info.id) {
       cache.load(saved)
       cachedAt = saved.savedAt
+      // Its assistant stays marked and first until the computer says what it has.
+      if saved.personalAgent == true { features = [personalAgentV1Feature] }
     }
     botOrderUnsent = HomeBotOrder.isUnsent(for: info.id)
     // An initializer's own assignments run no observers.
@@ -611,7 +613,7 @@ final class HostModel: Identifiable {
   /// Only lists the host sent are saved, not saved ones with events on top.
   private func saveLists() {
     guard loaded, cachedAt == nil else { return }
-    deviceCache?.save(cache.cached(), for: id)
+    deviceCache?.save(cache.cached(personalAgent: supportsPersonalAgent), for: id)
   }
 
   /// What is shown stops being live, and carries the time it was last current until the host sends
@@ -1242,6 +1244,21 @@ final class HostModel: Identifiable {
     botRequests.filter { $0.botId == botId }
   }
 
+  /// The jobs `bot` handed to other Bots, by where each one stands.
+  func handedOut(by bot: BotView) -> BotHandoffSections {
+    BotHandoffSections.build(for: bot, requests: botRequests)
+  }
+
+  /// What one of them opens: the chat that asks its question while it waits for the user, else the Bot doing it.
+  func route(toHandedOut row: BotHandoffSections.Row) -> AppRoute {
+    let worker = row.handoff.toBotId
+    guard row.state.status == .waitingUser, let bot = bot(worker) else {
+      return .bot(BotRef(hostId: id, botId: worker))
+    }
+    let asking = BotWorkApprovalTarget.resolve(bot: bot, request: row.state.request, bots: bots)
+    return .botChat(BotChatRoute(hostId: id, botId: asking.botId, chatId: asking.chatId))
+  }
+
   /// Installed plugin channels explicitly bound and enabled on `botId`.
   func boundChannels(forBot botId: String) -> [BotChannelView] {
     guard let bot = bot(botId) else { return [] }
@@ -1265,7 +1282,7 @@ final class HostModel: Identifiable {
       }
       return total + max(1, summary.permissionCount)
     }
-    return BotRequest.waitingWorkCount(for: botId, requests: botRequests, chatCount: waitingMain)
+    return BotRequest.waitingWorkCount(for: botId, requests: botRequests, bots: bots, chatCount: waitingMain)
   }
 
   /// Refreshes cached start options for every agent on this host.
