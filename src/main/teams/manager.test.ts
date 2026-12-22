@@ -2276,6 +2276,29 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     }
   })
 
+  async function teamWithWithdrawal(owner: TeamManager) {
+    const { teamId } = await bootstrapTeam(owner)
+    const skill = await owner.publishResourceVersion({
+      teamId,
+      scope: 'team',
+      kind: 'skill',
+      name: 'S',
+      body: 'c',
+    })
+    if (!skill.ok) throw new Error('publish failed')
+    const withdrawn = await owner.withdrawResourceVersion({
+      teamId,
+      scope: 'team',
+      resourceId: skill.data.resourceId,
+      resourceScope: 'team',
+      version: 1,
+      reason: 'superseded',
+      mode: 'block-new',
+    })
+    if (!withdrawn.ok) throw new Error('withdraw failed')
+    return teamId
+  }
+
   it.each([403, 404] as const)('1 keeps the team keys when a gateway answers %s', async (how) => {
     const owner = makeManager(ownerDir, ownerId)
     const { teamId } = await bootstrapTeam(owner)
@@ -2284,5 +2307,60 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     drop = null
     await owner.syncTeam(server.instanceId, teamId)
     expect(owner.snapshot().byTeamId[teamId]!.summary.myDeviceStatus).toBe('approved')
+  })
+
+  it.each(['network', 503, 429] as const)(
+    '2 stays usable after a failed refresh: %s',
+    async (how) => {
+      const owner = makeManager(ownerDir, ownerId)
+      const teamId = await teamWithWithdrawal(owner)
+      drop = { path: /.*/, how }
+      await owner.syncTeam(server.instanceId, teamId)
+      drop = null
+      await owner.syncTeam(server.instanceId, teamId)
+      expect(owner.snapshot().byTeamId[teamId]!.summary.lockState.level).toBe('none')
+    },
+  )
+
+  it('2 stays usable when only the project details fail to load', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    await owner.createProject({ teamId, name: 'Checkout', enableProjectRecovery: false })
+    drop = { path: /\/projects\/[^/]+$/, how: 'network' }
+    await owner.syncTeam(server.instanceId, teamId)
+    drop = null
+    await owner.syncTeam(server.instanceId, teamId)
+    expect(owner.snapshot().byTeamId[teamId]!.projects[0]!.lockState.level).toBe('none')
+  })
+
+  it('2 keeps saved projects, resources and names while offline', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    await owner.createProject({ teamId, name: 'Checkout', enableProjectRecovery: false })
+    await owner.publishResourceVersion({
+      teamId,
+      scope: 'team',
+      kind: 'skill',
+      name: 'S',
+      body: 'c',
+    })
+    await owner.syncTeam(server.instanceId, teamId)
+    const saved = (manager: TeamManager) => {
+      const detail = manager.snapshot().byTeamId[teamId]
+      return {
+        projects: detail?.projects.map((p) => p.name),
+        resources: detail?.resources.map((r) => r.name),
+        members: detail?.members.map((m) => m.displayName),
+      }
+    }
+    const online = saved(owner)
+    drop = { path: /.*/, how: 'network' }
+    await owner.syncTeam(server.instanceId, teamId)
+    const restarted = makeManager(ownerDir, ownerId)
+    await restarted.syncAllTeams()
+    expect({ offline: saved(owner), restarted: saved(restarted) }).toEqual({
+      offline: online,
+      restarted: online,
+    })
   })
 })

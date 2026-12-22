@@ -157,6 +157,7 @@ import {
   deleteTeamLocalDirectory,
   emptyTeamSecrets,
   KeyringUnavailableError,
+  listLocalTeamIds,
   readTeamRepoBindings,
   readTeamSecrets,
   readTeamState,
@@ -235,6 +236,10 @@ const DRAFT_TTL_MS = 15 * 60_000
 const REPLAY_BATCH_MAX_COMMITS = 500
 const REPLAY_BATCH_MAX_BYTES = 1_800_000
 const BACKFILL_BATCH_MAX = 500
+
+function isConfirmedServerNotFound(err: TeamHttpError): boolean {
+  return err.fromServer && err.status === 404
+}
 
 function mapHttpError(err: TeamHttpError): TeamActionResult<never> {
   if (err.errorCode === 'rekey_pending')
@@ -919,7 +924,7 @@ export class TeamManager {
     }
   }
 
-  /** Syncs all teams across every currently signed-in instance. */
+  /** Syncs all teams across every currently signed-in instance (falls back to saved local teams when offline). */
   async syncAllTeams(): Promise<TeamsSnapshot> {
     await this.refreshKeyringStatus()
     const instanceIds = this.options.listSignedInInstanceIds()
@@ -928,10 +933,21 @@ export class TeamManager {
       if (!ctx) continue
       const http = new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher)
       const listRes = await http.listTeams()
-      if (!listRes.ok) continue
-      for (const team of listRes.data.teams) {
-        this.teamInstances.set(team.id, instanceId)
-        await this.syncTeam(instanceId, team.id, team)
+      if (listRes.ok && Array.isArray(listRes.data.teams)) {
+        for (const team of listRes.data.teams) {
+          this.teamInstances.set(team.id, instanceId)
+          await this.syncTeam(instanceId, team.id, team)
+        }
+      } else {
+        const localIds = await listLocalTeamIds(
+          this.options.userDataPath,
+          ctx.storageKey,
+          ctx.accountId,
+        )
+        for (const tid of localIds) {
+          this.teamInstances.set(tid, instanceId)
+          await this.syncTeam(instanceId, tid)
+        }
       }
     }
     this.emit()
@@ -1239,10 +1255,17 @@ export class TeamManager {
     // Record §8.4 kind-5 transfer notice & §4.5 full-device-replacement notices.
     const membersRes = await http.listMembers(teamId)
     const memberNameById = new Map<string, string>()
-    if (membersRes.ok) {
+    for (const [acctId, displayName] of Object.entries(localState.cachedMemberNames ?? {})) {
+      if (displayName) memberNameById.set(acctId, displayName)
+    }
+    for (const [acctId, displayName] of Object.entries(secrets?.offlineCache?.memberNames ?? {})) {
+      if (displayName) memberNameById.set(acctId, displayName)
+    }
+    if (membersRes.ok && Array.isArray(membersRes.data.members)) {
       for (const m of membersRes.data.members) {
         memberNameById.set(m.accountId, m.displayName?.trim() || m.accountId.slice(0, 8))
       }
+      localState.cachedMemberNames = Object.fromEntries(memberNameById)
     }
     if (teamReplay.companyTransferNotice) {
       const fromUuid = bytesToUuid(hexToBytes(teamReplay.companyTransferNotice.fromHex))
@@ -1582,6 +1605,9 @@ export class TeamManager {
         fromScope: 'team' | 'project'
       }
     >()
+    const prevCachedDetail = this.details.get(teamId)
+    const cachedResources = prevCachedDetail?.resources ?? secrets?.offlineCache?.resources ?? []
+    const cachedProjects = prevCachedDetail?.projects ?? secrets?.offlineCache?.projects ?? []
     const allResources: DecryptedResourceVersion[] = []
     if (secrets?.device && !needsMethod4Confirm && localState.lockState.level === 'none') {
       const teamWKey = objectKey(5, teamState.team)
@@ -1597,16 +1623,20 @@ export class TeamManager {
           teamWPub.version,
         )
         if (!wObj.ok) {
-          await this.raiseScopeAlarm(
-            ctx,
-            http,
-            teamId,
-            localState,
-            'invalid_object',
-            'Expected team withdrawal list could not be fetched from the server.',
-            undefined,
-            teamState.head,
-          )
+          // Alarm only when the team server itself explicitly reports 404 for a published
+          // withdrawal list; network, 429, 5xx, and gateway responses are treated as offline (§10).
+          if (isConfirmedServerNotFound(wObj)) {
+            await this.raiseScopeAlarm(
+              ctx,
+              http,
+              teamId,
+              localState,
+              'invalid_object',
+              'Expected team withdrawal list could not be fetched from the server.',
+              undefined,
+              teamState.head,
+            )
+          }
         } else {
           const verified = this.verifyAndDecryptObject(
             teamStatesBySeq,
@@ -1647,10 +1677,16 @@ export class TeamManager {
 
       if (localState.lockState.level === 'none') {
         const teamResList = await http.listTeamResources(teamId)
-        if (teamResList.ok) {
+        if (teamResList.ok && Array.isArray(teamResList.data.resources)) {
           for (const item of teamResList.data.resources) {
             const objRes = await http.getTeamResourceVersion(teamId, item.id)
-            if (!objRes.ok) continue
+            if (!objRes.ok) {
+              const fallback = cachedResources.find(
+                (r) => r.scope === 'team' && r.resourceId === item.id,
+              )
+              if (fallback) allResources.push({ ...fallback })
+              continue
+            }
             const decrypted = this.tryDecryptResourceVersion(
               teamStatesBySeq,
               undefined,
@@ -1677,6 +1713,11 @@ export class TeamManager {
             }
             if (decrypted) allResources.push(decrypted)
           }
+        } else {
+          // Offline / transient list failure: preserve read-only cached team resources (§10).
+          for (const r of cachedResources) {
+            if (r.scope === 'team') allResources.push({ ...r })
+          }
         }
       }
     }
@@ -1690,28 +1731,46 @@ export class TeamManager {
     )
     const projects: TeamProjectSummary[] = []
     const projectMap = new Map<string, string>()
-    if (projectsRes.ok && localState.lockState.level === 'none') {
-      for (const p of projectsRes.data.projects) {
-        const summary = await this.syncOneProject({
-          ctx,
-          http,
-          teamId,
-          projectId: p.id,
-          projectCode: p.code,
-          teamState,
-          teamStatesBySeq,
-          teamVerified: teamReplay.verified,
-          secrets: needsMethod4Confirm ? null : secrets,
-          localState,
-          memberNameById,
-          repoBinding: repoBindings[p.id] ?? null,
-          teamWithdrawals: withdrawals,
-          allResources,
-          rekeyTasks,
-          restoreReplayMode: Boolean(teamMeta?.restoreReplayMode),
-        })
-        projects.push(summary)
-        if (summary.name) projectMap.set(p.id, summary.name)
+    if (localState.lockState.level === 'none') {
+      if (projectsRes.ok && Array.isArray(projectsRes.data.projects)) {
+        for (const p of projectsRes.data.projects) {
+          const summary = await this.syncOneProject({
+            ctx,
+            http,
+            teamId,
+            projectId: p.id,
+            projectCode: p.code,
+            teamState,
+            teamStatesBySeq,
+            teamVerified: teamReplay.verified,
+            secrets: needsMethod4Confirm ? null : secrets,
+            localState,
+            memberNameById,
+            repoBinding: repoBindings[p.id] ?? null,
+            teamWithdrawals: withdrawals,
+            allResources,
+            cachedResources,
+            cachedProject: cachedProjects.find((cp) => cp.projectId === p.id) ?? null,
+            rekeyTasks,
+            restoreReplayMode: Boolean(teamMeta?.restoreReplayMode),
+          })
+          projects.push(summary)
+          if (summary.name) projectMap.set(p.id, summary.name)
+        }
+      } else if (secrets?.device && !needsMethod4Confirm) {
+        // Offline / transient list failure: keep saved projects and project resources read-only (§10).
+        for (const cp of cachedProjects) {
+          const restored: TeamProjectSummary = {
+            ...cp,
+            localBinding: repoBindings[cp.projectId] ?? cp.localBinding,
+            lockState: localState.projectLockStates[cp.projectId] ?? cp.lockState,
+          }
+          projects.push(restored)
+          if (restored.name) projectMap.set(restored.projectId, restored.name)
+        }
+        for (const r of cachedResources) {
+          if (r.scope === 'project') allResources.push({ ...r })
+        }
       }
     }
 
@@ -1858,6 +1917,16 @@ export class TeamManager {
             ? 'waiting-approval'
             : 'pending-enroll'
 
+    const resolvedTeamName =
+      teamMeta?.name ??
+      this.details.get(teamId)?.summary.name ??
+      secrets?.offlineCache?.teamName ??
+      localState.cachedTeamName ??
+      'Team'
+    if (teamMeta?.name) {
+      localState.cachedTeamName = teamMeta.name
+    }
+
     const teamRekeys = rekeyTasks.filter((t) => !t.projectId)
     const summary: TeamSummary = {
       teamId,
@@ -1865,7 +1934,7 @@ export class TeamManager {
       instanceName: ctx.name,
       instanceOrigin: ctx.origin,
       company: ctx.mode === 'self-hosted',
-      name: teamMeta?.name ?? this.details.get(teamId)?.summary.name ?? 'Team',
+      name: resolvedTeamName,
       myAccountId: ctx.accountId,
       myRole: myChainRole,
       recoveryMode: teamState.recovery === 2 ? 'company' : 'members-only',
@@ -1889,6 +1958,29 @@ export class TeamManager {
       pendingApprovalsCount: enrollmentRequests.length,
       deviceResetNotices: localState.deviceResetNotices,
       method4Confirmation: localState.method4Confirmation,
+    }
+
+    if (
+      secrets?.device &&
+      this.keyringAvailable &&
+      !needsMethod4Confirm &&
+      localState.lockState.level === 'none' &&
+      (Boolean(teamMeta) || membersRes.ok || projectsRes.ok)
+    ) {
+      secrets.offlineCache = {
+        teamName: resolvedTeamName,
+        memberNames: Object.fromEntries(memberNameById),
+        projects,
+        resources: allResources,
+      }
+      await writeTeamSecrets(
+        this.options.userDataPath,
+        ctx.storageKey,
+        ctx.accountId,
+        teamId,
+        this.options.cipher,
+        secrets,
+      )
     }
 
     await writeTeamState(
@@ -2282,6 +2374,8 @@ export class TeamManager {
       }
     >
     allResources: DecryptedResourceVersion[]
+    cachedResources: DecryptedResourceVersion[]
+    cachedProject: TeamProjectSummary | null
     rekeyTasks: readonly WireRekeyTask[]
     restoreReplayMode: boolean
   }): Promise<TeamProjectSummary> {
@@ -2300,6 +2394,8 @@ export class TeamManager {
       repoBinding,
       teamWithdrawals,
       allResources,
+      cachedResources,
+      cachedProject,
       rekeyTasks,
       restoreReplayMode,
     } = params
@@ -2510,10 +2606,11 @@ export class TeamManager {
     }
 
     // Decrypt verified control objects (types 1, 2, 4, 5) strictly respecting `effective()`.
-    let name: string | null = localState.decryptedProjectNames[projectId]?.name ?? null
+    let name: string | null =
+      localState.decryptedProjectNames[projectId]?.name ?? cachedProject?.name ?? null
     let description: string | null =
-      localState.decryptedProjectNames[projectId]?.description ?? null
-    let repo: DecryptedRepoLocator | null = null
+      localState.decryptedProjectNames[projectId]?.description ?? cachedProject?.description ?? null
+    let repo: DecryptedRepoLocator | null = cachedProject?.repo ?? null
     const activeSet = new Set<string>()
     const activatedEntries: ActivationTableEntry[] = []
     const projBytes = uuidToBytes(projectId)
@@ -2539,16 +2636,20 @@ export class TeamManager {
             latestPub.version,
           )
           if (!objRes.ok) {
-            await this.raiseScopeAlarm(
-              ctx,
-              http,
-              teamId,
-              localState,
-              'invalid_object',
-              'Expected signed project record was missing from the server.',
-              projectId,
-              projState.head,
-            )
+            // Alarm only when the team server itself explicitly reports 404 for a chain-published
+            // control object; network, 429, 5xx, and gateway failures fall back to offline cache (§10).
+            if (isConfirmedServerNotFound(objRes)) {
+              await this.raiseScopeAlarm(
+                ctx,
+                http,
+                teamId,
+                localState,
+                'invalid_object',
+                'Expected signed project record was missing from the server.',
+                projectId,
+                projState.head,
+              )
+            }
             return null
           }
           const pub =
@@ -2699,16 +2800,20 @@ export class TeamManager {
             wLatestPub.version,
           )
           if (!objRes.ok) {
-            await this.raiseScopeAlarm(
-              ctx,
-              http,
-              teamId,
-              localState,
-              'invalid_object',
-              'Expected project withdrawal list version was missing from the server.',
-              projectId,
-              projState.head,
-            )
+            // Alarm only when the team server itself explicitly reports 404 for a chain-published
+            // withdrawal list; network, 429, 5xx, and gateway failures are treated as offline (§10).
+            if (isConfirmedServerNotFound(objRes)) {
+              await this.raiseScopeAlarm(
+                ctx,
+                http,
+                teamId,
+                localState,
+                'invalid_object',
+                'Expected project withdrawal list version was missing from the server.',
+                projectId,
+                projState.head,
+              )
+            }
             withdrawalFailed = true
             break
           }
@@ -2862,10 +2967,17 @@ export class TeamManager {
       if ((localState.projectLockStates[projectId]?.level ?? 'none') === 'none') {
         const seenProjRes = new Set<string>()
         const projResList = await http.listProjectResources(teamId, projectId)
-        if (projResList.ok) {
+        if (projResList.ok && Array.isArray(projResList.data.resources)) {
           for (const item of projResList.data.resources) {
             const objRes = await http.getProjectResourceVersion(teamId, projectId, item.id)
-            if (!objRes.ok) continue
+            if (!objRes.ok) {
+              const fallback = cachedResources.find(
+                (r) =>
+                  r.scope === 'project' && r.projectId === projectId && r.resourceId === item.id,
+              )
+              if (fallback) allResources.push({ ...fallback })
+              continue
+            }
             const dec = this.tryDecryptResourceVersion(
               teamStatesBySeq,
               projStatesBySeq,
@@ -2899,6 +3011,10 @@ export class TeamManager {
               seenProjRes.add(`${dec.resourceId}:${dec.version}`)
               allResources.push(dec)
             }
+          }
+        } else {
+          for (const r of cachedResources) {
+            if (r.scope === 'project' && r.projectId === projectId) allResources.push({ ...r })
           }
         }
         // Also fetch any older activated project/team resource version if a newer draft exists.

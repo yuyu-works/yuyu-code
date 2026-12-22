@@ -6,13 +6,15 @@
 // keyring is unavailable (including Linux `basic_text`), writes and reads fail closed.
 
 import { createHash } from 'node:crypto'
-import { chmod, mkdir, rm } from 'node:fs/promises'
+import { chmod, mkdir, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type {
+  DecryptedResourceVersion,
   LocalRepoBindingRecord,
   Method4PreviewConfirmation,
   TeamDeviceResetNotice,
   TeamPostRemovalChecklist,
+  TeamProjectSummary,
   TeamRecoveryMode,
   TeamScopeLockState,
 } from '@shared/teams'
@@ -92,6 +94,13 @@ export interface StoredPendingTransferAccept {
   expiresAt: string
 }
 
+export interface StoredOfflineTeamCache {
+  teamName: string
+  memberNames: Record<string, string>
+  projects: TeamProjectSummary[]
+  resources: DecryptedResourceVersion[]
+}
+
 export interface StoredTeamSecrets {
   version: 1
   device: StoredTeamDeviceKey | null
@@ -103,6 +112,8 @@ export interface StoredTeamSecrets {
   teamKeys: Record<string, string>
   /** Map of projectId -> (epoch -> base64 32-byte PK_e). */
   projectKeys: Record<string, Record<string, string>>
+  /** OS-keyring-encrypted read-only cache for offline viewing (§10); wiped atomically on revocation. */
+  offlineCache?: StoredOfflineTeamCache
 }
 
 export interface StoredChainCommit {
@@ -133,6 +144,8 @@ export interface StoredTeamState {
   removedInfo: { byName: string | null; at: number | null; keysCleared: boolean } | null
   postRemovalChecklists: TeamPostRemovalChecklist[]
   companyRecoveryNotice: { fromOwnerName: string; toOwnerName: string; seq: number } | null
+  cachedTeamName?: string
+  cachedMemberNames?: Record<string, string>
   /** Read-only fallback cache of decrypted metadata when a scope locks or goes offline. */
   decryptedProjectNames: Record<string, { name: string; description: string | null }>
 }
@@ -205,6 +218,31 @@ export function teamDirPath(
     accountStorageKey(accountId),
     safeTeamIdSegment(teamId),
   )
+}
+
+/** Lists locally persisted team UUIDs for an (instance, account) so offline restarts restore cached teams. */
+export async function listLocalTeamIds(
+  userDataPath: string,
+  instanceStorageKey: string,
+  accountId: string,
+): Promise<string[]> {
+  const acctDir = join(
+    safeInstanceRoot(userDataPath, instanceStorageKey),
+    'teams',
+    accountStorageKey(accountId),
+  )
+  try {
+    const entries = await readdir(acctDir, { withFileTypes: true })
+    return entries
+      .filter(
+        (e) =>
+          e.isDirectory() &&
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(e.name),
+      )
+      .map((e) => e.name)
+  } catch {
+    return []
+  }
 }
 
 function secretsPath(
