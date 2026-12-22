@@ -83,6 +83,8 @@ export const YUYU_STRINGS: Strings = {
         '{{name}} reaches only what is listed here, each at the level you pick. For anything else it asks you in the chat.',
       'manage.pageSubs.ssh':
         'Servers {{name}} may use, read-only or with commands. High-risk commands, and every command on a production server, ask you each time.',
+      'channel.levelOwnerHint':
+        'What you say yourself follows your grants in Resources, up to full access',
     },
     host: {
       // Yuyu Code downloads no program of Kettu's to run; see WORKBENCH_MIGRATION.
@@ -383,6 +385,7 @@ export const YUYU_STRINGS: Strings = {
         '{{name}} 只碰得到列在这里的，每个给到哪一级由你选。要碰别的，它会在对话里问你。',
       'manage.pageSubs.ssh':
         '{{name}} 能用的服务器，每台给只读或可执行命令。高危命令，和生产服务器上的每条命令，每次都会问你。',
+      'channel.levelOwnerHint': '你本人说的，按资源里的授权走，最高到完全访问',
     },
     artifacts: CLOUD_SHARING
       ? {

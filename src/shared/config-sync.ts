@@ -367,11 +367,6 @@ export function syncErrorCodeOf(message: string): string | null {
   return /\[([a-z_]+)\]$/.exec(message.trim())?.[1] ?? null
 }
 
-/** Sync errors the settings page explains instead of showing their text. */
-export type SyncErrorCode =
-  /** Data in the cloud does not decrypt with this device's master key. */
-  'key_mismatch'
-
 /** 暴露给主进程与客户端的同步状态总览。 */
 export interface SyncStatusSummary {
   state: SyncStateKind

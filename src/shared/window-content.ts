@@ -14,11 +14,15 @@ const MAIN_KINDS = [
   'artifacts',
   'artifact',
   'marketplace',
+  'plugin-page',
   'task',
   'workflow-editor',
   'remote-desktop-hub',
   'remote-desktop',
   'settings',
+  'team-server-add',
+  'team-server-info',
+  'team-invite',
 ] as const
 
 const SIDE_KINDS = [

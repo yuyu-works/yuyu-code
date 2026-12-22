@@ -162,7 +162,7 @@ describe('image-work worker error handling and recovery', () => {
       detail: 'exceeds limit',
     })
 
-    await expect(failed).rejects.toThrow('composer:attachments.imageTooLarge')
+    await expect(failed).rejects.toMatchObject({ code: 'imageTooLarge' })
     expect(worker.terminated).toBe(0)
     expect(_imageWorkForTests.hasWorker()).toBe(true)
 
