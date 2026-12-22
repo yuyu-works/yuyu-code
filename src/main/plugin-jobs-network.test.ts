@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import https from 'node:https'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { LookupFunction } from 'node:net'
 import {
   executeManagedDownload,
@@ -46,6 +46,7 @@ afterAll(async () => {
 })
 
 afterEach(async () => {
+  vi.unstubAllEnvs()
   for (const dir of tempDirs.splice(0)) await rm(dir, { recursive: true, force: true })
 })
 
@@ -313,6 +314,37 @@ describe('managed plugin job direct public HTTPS network', () => {
       expect(capturedHeaders['x-goog-api-key']).toBeUndefined()
       expect(capturedHeaders['cookie']).toBeUndefined()
       expect(capturedHeaders['referer']).toBeUndefined()
+    } finally {
+      server.close()
+    }
+  })
+
+  it('sends no key to a server without a trusted certificate, whatever the environment says', async () => {
+    vi.stubEnv('NODE_TLS_REJECT_UNAUTHORIZED', '0')
+    const dir = await makeDir()
+    let requests = 0
+    const server = https.createServer({ key: keyPem, cert: certPem }, (_req, res) => {
+      requests++
+      res.end('{}')
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as { port: number }
+    try {
+      const result = await executeManagedSend(
+        {
+          target: `https://api.example.com:${port}/images/generations`,
+          auth: 'bearer',
+          secret: 'sk-test',
+          bodySpec: { body: 'json', parameters: { n: 1 }, model: 'm1', request: {} },
+          inputs: [],
+          responseFile: path.join(dir, 'untrusted.bin'),
+          timeoutMs: 5_000,
+          signal: new AbortController().signal,
+        },
+        { lookup: loopbackLookup, allowTestLoopback: true },
+      )
+      expect(result).toEqual({ ok: false, failureCode: 'connection_failed', sent: false })
+      expect(requests).toBe(0)
     } finally {
       server.close()
     }

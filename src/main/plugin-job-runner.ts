@@ -19,6 +19,7 @@ import type { RequestWorkerMessage, RequestWorkerReply } from './plugin-job-requ
 import { cancelPluginImage, parsePluginImage } from './plugin-media'
 import type { PluginProfiles } from './plugin-profiles'
 import type { SensitiveDumpGuard } from './sensitive-dumps'
+import { workerEnv } from './worker-env'
 
 type ExecuteMsg = Extract<HostToMain, { type: 'host:plugin-job-execute' }>
 type PollMsg = Extract<HostToMain, { type: 'host:plugin-job-poll' }>
@@ -74,7 +75,8 @@ function runRequestWorker<T extends ManagedSendResult | ManagedDownloadResult>(
     const child = utilityProcess.fork(requestWorkerPath, [], {
       serviceName: `${PRODUCT_NAME} Plugin Request`,
       execArgv: ['--max-old-space-size=128'],
-      env: {},
+      // A company's own certificates still count for the hosts a request may reach.
+      env: workerEnv('NODE_EXTRA_CA_CERTS'),
     })
 
     const finish = (result: T) => {

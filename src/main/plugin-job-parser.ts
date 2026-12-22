@@ -1,4 +1,4 @@
-// Spawns the low-privilege streaming parser utility process with zero secrets, empty env,
+// Spawns the low-privilege streaming parser utility process with zero secrets, a minimal env,
 // bounded memory, and timeout/abort enforcement.
 
 import { readFile, unlink } from 'node:fs/promises'
@@ -8,6 +8,7 @@ import type { ProcessedImage } from '@shared/plugin-media'
 import type { PluginJobFailureCode } from '@shared/plugin-jobs'
 import parserWorkerPath from './plugin-job-parser-worker?modulePath'
 import type { ParserWorkerOutput, ParserWorkerTask } from './plugin-job-parser-worker'
+import { workerEnv } from './worker-env'
 
 const PARSER_TIMEOUT_MS = 60_000
 
@@ -23,8 +24,8 @@ export function parseJobResponseInWorker(
     const child = utilityProcess.fork(parserWorkerPath, [], {
       serviceName: `${PRODUCT_NAME} Plugin Response Parser`,
       execArgv: ['--max-old-space-size=128'],
-      // No host secrets or environment variables ever cross into the parser process.
-      env: {},
+      // None of the user's environment variables cross into the parser process.
+      env: workerEnv(),
     })
 
     const finish = (output: ParserWorkerOutput) => {

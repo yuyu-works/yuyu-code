@@ -9,6 +9,7 @@ import type { ProxySettings } from '@shared/settings'
 import { PluginProfiles } from './plugin-profiles'
 import type { IdentityCipher } from './remote-identity'
 import { SensitiveDumpGuard } from './sensitive-dumps'
+import { workerEnv } from './worker-env'
 
 class FakeChild extends EventEmitter {
   messages: unknown[] = []
@@ -43,6 +44,10 @@ vi.mock('./plugin-job-request-worker?modulePath', () => ({
   default: '/fake/request-worker.js',
 }))
 
+vi.mock('./plugin-job-parser-worker?modulePath', () => ({
+  default: '/fake/parser-worker.js',
+}))
+
 vi.mock('./plugin-job-parser', () => ({
   parseJobResponseInWorker: (...args: unknown[]) => parseJobResponseInWorkerMock(...args),
   verifyExtractedImageFile: vi.fn(),
@@ -53,7 +58,7 @@ vi.mock('./plugin-media', () => ({
   cancelPluginImage: vi.fn(),
 }))
 
-const { session } = await import('electron')
+const { session, utilityProcess } = await import('electron')
 const { PluginJobRunner } = await import('./plugin-job-runner')
 const { verifyExtractedImageFile } = await import('./plugin-job-parser')
 const { parsePluginImage } = await import('./plugin-media')
@@ -455,6 +460,40 @@ describe('PluginJobRunner', () => {
       await result
     },
   )
+
+  it('starts its workers without the environment the app was started with', async () => {
+    vi.stubEnv('SystemRoot', 'C:\\Windows')
+    vi.stubEnv('TEMP', 'C:\\Temp')
+    vi.stubEnv('NODE_EXTRA_CA_CERTS', '/etc/ssl/company.pem')
+    vi.stubEnv('NODE_TLS_REJECT_UNAUTHORIZED', '0')
+    vi.stubEnv('OTHER_API_KEY', 'sk-other')
+    const fork = vi.mocked(utilityProcess.fork).mockClear()
+    const { dir, runner, row } = await setupRunner()
+    const sending = runner.execute(drawing(row, dir))
+    await vi.waitFor(() => expect(fakeChildren).toHaveLength(1))
+    fakeChildren[0]!.emit('exit', 0)
+    await sending
+
+    const { parseJobResponseInWorker } =
+      await vi.importActual<typeof import('./plugin-job-parser')>('./plugin-job-parser')
+    const task = { responseFile: '', contentEncoding: '', resultSpec: { kind: 'binary' as const } }
+    const parsing = parseJobResponseInWorker(
+      { ...task, outputDir: dir },
+      new AbortController().signal,
+    )
+    fakeChildren[1]!.emit('exit', 0)
+    await parsing
+
+    // Electron hands a child everything where `env` is empty, so each list has to hold something.
+    const windows = { YUYU_WORKER: '1', SystemRoot: 'C:\\Windows', TEMP: 'C:\\Temp' }
+    expect(fork.mock.calls.map(([, , options]) => options?.env)).toEqual([
+      { ...windows, NODE_EXTRA_CA_CERTS: '/etc/ssl/company.pem' },
+      windows,
+    ])
+    vi.unstubAllEnvs()
+    for (const name of ['SystemRoot', 'TEMP']) vi.stubEnv(name, undefined)
+    expect(workerEnv()).toEqual({ YUYU_WORKER: '1' })
+  })
 
   it('lets a paid image wait for the decoder instead of giving it up', async () => {
     const { dir, runner, row } = await setupRunner()

@@ -521,6 +521,8 @@ async function runDirectHttps(params: {
         agent: false,
         lookup: pinnedLookup,
         servername: url.hostname,
+        // Holds even where NODE_TLS_REJECT_UNAUTHORIZED turns the check off for the process.
+        rejectUnauthorized: true,
         ...(options.ca !== undefined ? { ca: options.ca } : {}),
       },
       (res) => {
