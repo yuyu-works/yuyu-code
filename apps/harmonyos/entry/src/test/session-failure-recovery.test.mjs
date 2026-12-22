@@ -86,7 +86,7 @@ function listAgentsFromWire(wire, rawAgents) {
   return sendAndReceive(wire, req, rawAgents);
 }
 
-test('#399: quota pool exhaustion without live reading or reset time shows quota card and switches agent to retry while keeping paused queue', () => {
+test('#792: quota pool exhaustion without live reading or reset time shows quota card, whose agent switch waits for the next message and keeps the paused queue', () => {
   const wire = makeWire();
   const agentsUpdate = listAgentsFromWire(wire, [
     { id: 'antigravity', name: 'Antigravity', state: 'ready', registered: true, package: { installed: true } },
@@ -203,36 +203,27 @@ test('#399: quota pool exhaustion without live reading or reset time shows quota
   });
   assert.deepEqual(choices.targets.map((t) => t.agentId), ['codex']);
 
-  // Picking Codex from the quota card retries the failed turn in one sessions.retry call
-  // and does NOT send sessions.resumeQueue, keeping queued user prompts paused.
-  const execution = resolveSwitchAgentExecution({
-    source: 'limit_card',
-    selectedAgentId: 'codex',
-    choices,
-    entries: thread.entries,
-    hasOlder: thread.older !== undefined,
-    status: thread.status,
-    origin: thread.origin ?? summary.origin,
-    summary,
-    activeAgentId: 'antigravity',
-    heldOutside: thread.heldOutside === true,
-    online: true,
-    queuePaused: thread.queuePaused,
-    queuedCount: thread.queuedMessages.length,
-    hostVersion: '0.2.5',
-  });
-  assert.equal(execution?.kind, 'retry');
-  const retryReq = wire.retrySession(summary.id, execution.target);
-  assert.equal(retryReq.method, 'sessions.retry');
-  assert.deepEqual(retryReq.params, {
-    sessionId: 's-quota',
-    switchAgent: {
-      agentId: 'codex',
-      options: { model: 'gpt-5.4' },
-      provider: null,
-      language: 'zh-CN',
-    },
-  });
+  // Picking Codex on the quota card only stages it for the next message: the failed turn is not
+  // retried and the queue is not resumed, although the page has a turn to retry at hand.
+  assert.deepEqual(
+    resolveSwitchAgentExecution({
+      source: 'limit_card',
+      selectedAgentId: 'codex',
+      choices,
+      entries: thread.entries,
+      hasOlder: false,
+      status: thread.status,
+      origin: summary.origin,
+      summary,
+      activeAgentId: 'antigravity',
+      heldOutside: false,
+      online: true,
+      queuePaused: thread.queuePaused,
+      queuedCount: thread.queuedMessages.length,
+      hostVersion: '0.2.5',
+    }),
+    { kind: 'stage', agentId: 'codex' },
+  );
 
   // User later explicitly taps Resume in the paused queue bar -> sends sessions.resumeQueue.
   const resumeReq = wire.sessionAction('resumeQueue', summary.id);
@@ -350,14 +341,6 @@ test('#399: account or model failure notice offers Switch agent on the marked no
     source: 'notice_card',
     selectedAgentId: 'codex',
     choices,
-    entries: thread.entries,
-    hasOlder: false,
-    status: thread.status,
-    origin: summary.origin,
-    summary,
-    activeAgentId: 'antigravity',
-    heldOutside: false,
-    online: true,
     queuePaused: thread.queuePaused,
     queuedCount: thread.queuedMessages.length,
     hostVersion: '0.2.5',
@@ -553,14 +536,6 @@ test('#399: live limit card on idle completed turn stages switch for next messag
     source: 'limit_card',
     selectedAgentId: 'codex',
     choices,
-    entries: thread.entries,
-    hasOlder: false,
-    status: thread.status,
-    origin: summary.origin,
-    summary,
-    activeAgentId: 'claude-code',
-    heldOutside: false,
-    online: true,
   });
   assert.deepEqual(execution, { kind: 'stage', agentId: 'codex' });
 
@@ -1359,7 +1334,7 @@ test('#418 & #399: dismissed notices, paged threads, update_resume_blocked, sub-
   });
   assert.equal(startupChoices.targets.length, 1);
   assert.equal(startupChoices.targets[0].agentId, 'codex');
-  assert.equal(startupChoices.targets[0].officialRoute, false);
+  assert.equal(startupChoices.targets[0].official, false);
   assert.deepEqual(startupChoices.targets[0].retryParams.provider, {
     providerId: 'prov-1',
     model: 'gpt-5.4',
@@ -1369,14 +1344,6 @@ test('#418 & #399: dismissed notices, paged threads, update_resume_blocked, sub-
     source: 'startup_card',
     selectedAgentId: 'codex',
     choices: startupChoices,
-    entries: startupBot.thread.entries,
-    hasOlder: false,
-    status: 'auth_required',
-    origin: 'bot_work',
-    summary: startupBot.summary,
-    activeAgentId: 'claude-code',
-    heldOutside: false,
-    online: true,
   });
   assert.equal(startupExec?.kind, 'retry');
   assert.deepEqual(wire.retrySession(startupBot.summary.id, startupExec.target).params, {
@@ -1562,14 +1529,6 @@ test('#399: older or unconfirmed hosts with a paused non-empty queue block immed
       source: 'notice_card',
       selectedAgentId: 'codex',
       choices,
-      entries: thread.entries,
-      hasOlder: false,
-      status: thread.status,
-      origin: summary.origin,
-      summary,
-      activeAgentId: 'antigravity',
-      heldOutside: false,
-      online: true,
       queuePaused: thread.queuePaused,
       queuedCount: thread.queuedMessages.length,
       hostVersion,
@@ -1587,12 +1546,13 @@ test('#399: older or unconfirmed hosts with a paused non-empty queue block immed
       hostVersion,
     });
 
-    if (limitSwitch?.kind === 'retry') {
-      dispatchRetry(limitSwitch.target);
+    // Switching on the limit card sends nothing before the next message, whatever the host does.
+    assert.deepEqual(limitSwitch, { kind: 'stage', agentId: 'codex' });
+    if (backupRetry?.kind === 'retry') {
+      dispatchRetry(backupRetry.target);
     }
 
     return {
-      limitSwitch,
       noticeSwitch,
       plainRetry,
       backupRetry,
@@ -1614,7 +1574,6 @@ test('#399: older or unconfirmed hosts with a paused non-empty queue block immed
       queueItems: queuedMsg,
       preservesPausedQueueOnRetry: false,
     });
-    assert.deepEqual(res.limitSwitch, { kind: 'blocked_legacy_paused_queue', agentId: 'codex' });
     assert.deepEqual(res.noticeSwitch, { kind: 'blocked_legacy_paused_queue', agentId: 'codex' });
     assert.deepEqual(res.plainRetry, { kind: 'blocked_legacy_paused_queue' });
     assert.deepEqual(res.backupRetry, { kind: 'blocked_legacy_paused_queue' });
@@ -1633,7 +1592,6 @@ test('#399: older or unconfirmed hosts with a paused non-empty queue block immed
       queueItems: queuedMsg,
       preservesPausedQueueOnRetry: true,
     });
-    assert.equal(modern.limitSwitch?.kind, 'retry');
     assert.equal(modern.noticeSwitch?.kind, 'retry');
     assert.equal(modern.plainRetry.kind, 'retry');
     assert.equal(modern.backupRetry?.kind, 'retry');
@@ -1657,7 +1615,6 @@ test('#399: older or unconfirmed hosts with a paused non-empty queue block immed
       queueItems: [],
       preservesPausedQueueOnRetry: false,
     });
-    assert.equal(legacyEmpty.limitSwitch?.kind, 'retry');
     assert.equal(legacyEmpty.noticeSwitch?.kind, 'retry');
     assert.equal(legacyEmpty.plainRetry.kind, 'retry');
     assert.equal(legacyEmpty.backupRetry?.kind, 'retry');
@@ -1670,7 +1627,6 @@ test('#399: older or unconfirmed hosts with a paused non-empty queue block immed
     queueItems: queuedMsg,
     preservesPausedQueueOnRetry: false,
   });
-  assert.equal(legacyUnpaused.limitSwitch?.kind, 'retry');
   assert.equal(legacyUnpaused.plainRetry.kind, 'retry');
   assert.equal(legacyUnpaused.backupRetry?.kind, 'retry');
 
@@ -1711,14 +1667,6 @@ test('#399: older or unconfirmed hosts with a paused non-empty queue block immed
       source: 'limit_card',
       selectedAgentId: 'codex',
       choices: idleChoices,
-      entries: idleOpen.thread.entries,
-      hasOlder: false,
-      status: 'ready',
-      origin: 'user',
-      summary: idleOpen.summary,
-      activeAgentId: 'claude-code',
-      heldOutside: false,
-      online: true,
       queuePaused: idleOpen.thread.queuePaused,
       queuedCount: idleOpen.thread.queuedMessages.length,
       hostVersion: '0.2.0',
