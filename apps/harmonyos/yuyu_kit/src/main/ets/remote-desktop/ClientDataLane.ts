@@ -4,7 +4,9 @@ import type { TransportCiphers } from '../crypto/Noise';
 import type { X25519KeyPair } from '../crypto/Primitives';
 import { EncryptedChannel } from '../protocol/Channel';
 import type { ChannelCompression, ChannelMessage } from '../protocol/Channel';
-import { FrameReader, localAddress, parseHostAddresses, parseHostWelcome } from '../protocol/HostConnection';
+import {
+  FrameReader, IDLE_KEEPALIVE_ANSWER_MS, IDLE_KEEPALIVE_QUIET_MS, localAddress, parseHostAddresses, parseHostWelcome,
+} from '../protocol/HostConnection';
 import type { PairedHost } from '../protocol/HostConnection';
 import { BYTES_FEATURE, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION } from '../protocol/ProtocolTypes';
 import { hostOwnRelays, parseHostRelay, RELAY_URL } from '../protocol/Relay';
@@ -424,7 +426,7 @@ export class ClientDataLane {
       return;
     }
     if (value?.type === 'ping') {
-      void this.channel.send({ kind: 'json', value: { type: 'pong' } }).catch((): void => this.close());
+      void this.sendHeartbeat('pong').catch((): void => this.close());
     }
     if (this.online) {
       this.keepAlive();
@@ -454,10 +456,23 @@ export class ClientDataLane {
 
   private keepAlive(): void {
     clearTimeout(this.heartbeat);
-    this.heartbeat = setTimeout((): void => {
-      this.heartbeat = setTimeout((): void => this.close(), 5000);
-      void this.channel.send({ kind: 'json', value: { type: 'ping' } }).catch((): void => this.close());
-    }, 10000);
+    this.heartbeat = setTimeout((): void => this.ping(), IDLE_KEEPALIVE_QUIET_MS);
+  }
+
+  private sendHeartbeat(type: 'ping' | 'pong'): Promise<void> {
+    return this.channel.send({ kind: 'json', value: { type } }, { priority: 'high' });
+  }
+
+  private ping(): void {
+    // Bound a stalled write separately so queueing cannot consume the reply window.
+    const writing = setTimeout((): void => this.close(), IDLE_KEEPALIVE_QUIET_MS);
+    this.heartbeat = writing;
+    void this.sendHeartbeat('ping').then((): void => {
+      // Inbound traffic may already have restarted the quiet timer.
+      if (this.ended || this.heartbeat !== writing) return;
+      clearTimeout(writing);
+      this.heartbeat = setTimeout((): void => this.close(), IDLE_KEEPALIVE_ANSWER_MS);
+    }).catch((): void => this.close());
   }
 
   private updateIdle(count: number): void {

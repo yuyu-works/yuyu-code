@@ -72,6 +72,8 @@ export interface PluginConnectorDeps {
 }
 
 export interface PluginApiDeps {
+  /** The plugin's open pages, which `yuyu.pages.invalidate` asks to be read again. */
+  pages?: { invalidate(pluginId: string, input: unknown): { queued: boolean } }
   locale(): Locale
   /** The window's color mode; null where there is no window, as under the daemon. */
   colorMode(): ColorMode | null
@@ -177,6 +179,12 @@ export function createPluginApi(deps: PluginApiDeps): Readonly<Record<string, Pl
     ...remoteCalls(deps.remote, deps.files),
     ...usageCalls(deps.usage),
     ...projectCalls(deps.projects),
+    'yuyu.pages.invalidate': {
+      permission: 'yuyu.pages',
+      run: deps.pages
+        ? ({ pluginId }, [input]) => deps.pages!.invalidate(pluginId, input)
+        : unavailable('yuyu.pages.invalidate'),
+    },
   }
   return Object.freeze({
     ...calls,

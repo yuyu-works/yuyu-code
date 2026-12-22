@@ -253,6 +253,7 @@ export struct BotDeliveryDetailBlock {
   @Prop delivery: BotDelivery;
   @Prop branch: string = '';
   @Prop busy: boolean = false;
+  @Prop spinnerAction: string = '';
   @Prop disabledState: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
@@ -403,21 +404,35 @@ export struct BotDeliveryDetailBlock {
             .fontColor(this.palette.att)
             .width('100%');
           Row({ space: 8 }) {
-            Button(this.s().continueDelivery)
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 5 }) {
+                if (this.spinnerAction === 'continue') {
+                  TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12, reduceMotion: this.reduceMotion });
+                }
+                Text(this.s().continueDelivery)
+                  .fontSize(scaledFont(13, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.primaryInk);
+              }
+            }
               .layoutWeight(1)
               .height(36)
-              .fontSize(scaledFont(13, this.textSizeIndex))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.primaryInk)
               .backgroundColor(this.palette.primaryBg)
               .borderRadius(10)
               .enabled(!this.busy && !this.disabledState)
               .onClick((): void => this.onAction('continue'));
-            Button(this.s().discard)
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 5 }) {
+                if (this.spinnerAction === 'discard') {
+                  TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 12, reduceMotion: this.reduceMotion });
+                }
+                Text(this.s().discard)
+                  .fontSize(scaledFont(13, this.textSizeIndex))
+                  .fontColor(this.palette.ink2);
+              }
+            }
               .layoutWeight(1)
               .height(36)
-              .fontSize(scaledFont(13, this.textSizeIndex))
-              .fontColor(this.palette.ink2)
               .backgroundColor(this.palette.subtle)
               .borderRadius(10)
               .enabled(!this.busy && !this.disabledState)
@@ -428,31 +443,52 @@ export struct BotDeliveryDetailBlock {
         .width('100%');
       } else if (botDeliveryAwaitsChoice(this.delivery)) {
         Row({ space: 8 }) {
-          Button(this.s().pushAndPr)
+          Button({ type: ButtonType.Normal }) {
+            Row({ space: 5 }) {
+              if (this.spinnerAction === 'push_pr') {
+                TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12, reduceMotion: this.reduceMotion });
+              }
+              Text(this.s().pushAndPr)
+                .fontSize(scaledFont(13, this.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.primaryInk);
+            }
+          }
             .layoutWeight(1)
             .height(36)
-            .fontSize(scaledFont(13, this.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.primaryInk)
             .backgroundColor(this.palette.primaryBg)
             .borderRadius(10)
             .enabled(!this.busy && !this.disabledState)
             .onClick((): void => this.onAction('push_pr'));
-          Button(this.s().merge)
+          Button({ type: ButtonType.Normal }) {
+            Row({ space: 5 }) {
+              if (this.spinnerAction === 'merge') {
+                TurnDots({ phase: 'chase', color: this.palette.ink, dotGridSize: 12, reduceMotion: this.reduceMotion });
+              }
+              Text(this.s().merge)
+                .fontSize(scaledFont(13, this.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink);
+            }
+          }
             .layoutWeight(1)
             .height(36)
-            .fontSize(scaledFont(13, this.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.ink)
             .backgroundColor(this.palette.subtle)
             .borderRadius(10)
             .enabled(!this.busy && !this.disabledState)
             .onClick((): void => this.onAction('merge'));
-          Button(this.s().discard)
+          Button({ type: ButtonType.Normal }) {
+            Row({ space: 5 }) {
+              if (this.spinnerAction === 'discard') {
+                TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 12, reduceMotion: this.reduceMotion });
+              }
+              Text(this.s().discard)
+                .fontSize(scaledFont(13, this.textSizeIndex))
+                .fontColor(this.palette.ink2);
+            }
+          }
             .height(36)
             .padding({ left: 12, right: 12 })
-            .fontSize(scaledFont(13, this.textSizeIndex))
-            .fontColor(this.palette.ink2)
             .backgroundColor(this.palette.subtle)
             .borderRadius(10)
             .enabled(!this.busy && !this.disabledState)
@@ -460,12 +496,19 @@ export struct BotDeliveryDetailBlock {
         }
         .width('100%');
       } else if (botDeliveryCanHold(this.delivery)) {
-        Button(this.s().holdBeforeMerging)
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 5 }) {
+            if (this.spinnerAction === 'hold') {
+              TurnDots({ phase: 'chase', color: this.palette.ink, dotGridSize: 12, reduceMotion: this.reduceMotion });
+            }
+            Text(this.s().holdBeforeMerging)
+              .fontSize(scaledFont(13, this.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink);
+          }
+        }
           .width('100%')
           .height(36)
-          .fontSize(scaledFont(13, this.textSizeIndex))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.ink)
           .backgroundColor(this.palette.subtle)
           .borderRadius(10)
           .enabled(!this.busy && !this.disabledState)
@@ -477,10 +520,15 @@ export struct BotDeliveryDetailBlock {
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.att)
             .layoutWeight(1);
-          Text(this.s().continueAction)
-            .fontSize(scaledFont(13, this.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.primaryInk)
+          Row({ space: 5 }) {
+            if (this.spinnerAction === 'continue') {
+              TurnDots({ phase: 'chase', color: this.palette.primaryInk, dotGridSize: 12, reduceMotion: this.reduceMotion });
+            }
+            Text(this.s().continueAction)
+              .fontSize(scaledFont(13, this.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.primaryInk);
+          }
             .opacity(!this.busy && !this.disabledState ? 1 : 0.45)
             .onClick((): void => {
               if (!this.busy && !this.disabledState) this.onAction('continue');

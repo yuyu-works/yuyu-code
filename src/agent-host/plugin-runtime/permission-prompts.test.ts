@@ -2,11 +2,12 @@ import { describe, expect, it, vi } from 'vitest'
 import type { HostEvent } from '@shared/agent-host'
 import { PluginPermissionPrompts } from './permission-prompts'
 
-function setup() {
+function setup(extra?: { origin?: string | null }) {
   const record = {
     title: 'Example',
     dir: 'v-one',
     source: { kind: 'kettu' as const, id: 'sample' },
+    ...(extra?.origin !== undefined ? { origin: extra.origin } : {}),
   }
   const events: HostEvent[] = []
   const prompts = new PluginPermissionPrompts({
@@ -24,6 +25,22 @@ function setup() {
 }
 
 describe('optional permission prompts', () => {
+  it('forwards the plugin origin on permissionAsked when present', async () => {
+    const { prompts, events, ask, id } = setup({ origin: '@inkbrush/studio' })
+    const pending = ask()
+    expect(events[0]).toMatchObject({
+      type: 'plugins.permissionAsked',
+      ask: {
+        pluginId: 'example',
+        permission: 'usage.read',
+        source: { kind: 'kettu', id: 'sample' },
+        origin: '@inkbrush/studio',
+      },
+    })
+    prompts.answer(id(), true, 'local')
+    expect(await pending).toBe(true)
+  })
+
   it('coalesces duplicate requests and accepts only the first local decision', async () => {
     const { prompts, events, ask, id } = setup()
     expect(await prompts.ask('example', 'sessions.start')).toBe(false)

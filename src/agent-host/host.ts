@@ -306,6 +306,8 @@ import { setLocale, t, tSettings, tSettingsEnglish } from './i18n'
 import { FilesService } from './files'
 import { FilesWatches } from './files-watch'
 import { HostFsService } from './host-fs'
+import { probePiBinaryVersion, TeamIsolationExecutor } from './team-isolation/executor'
+import { resolveSystemNodeBinary } from './team-isolation/linux-sandbox'
 import { HtmlPreviews } from './html-preview'
 import { buildHostActivitySnapshot } from './live-activity'
 import { MediaService } from './media'
@@ -406,6 +408,7 @@ import { PluginRefs } from './plugin-runtime/refs'
 import { PluginViews } from './plugin-runtime/views'
 import { PluginFiles } from './plugin-runtime/files'
 import { PluginMedia } from './plugin-runtime/media'
+import { PluginPages } from './plugin-runtime/pages'
 import { ProfileRequests } from './plugin-runtime/profile-requests'
 import { toolSettings } from './plugins/profile-policy'
 import { MediaParser } from './plugin-runtime/media-parser'
@@ -1176,6 +1179,8 @@ export class AgentHost {
   private readonly fileAccessTools: FileAccessTools
   /** Managed SSH Servers tool group, pool, and lease manager. */
   private readonly sshTools: SshTools
+  /** Isolated team task execution boundary (Linux namespace sandbox + per-tool gate). */
+  readonly teamIsolation: TeamIsolationExecutor
   /** 本机静态模型服务商库（不含自建运行时网关）。 */
   readonly providers: ProviderLibraryService
   private readonly providerLibrary: ProviderLibrary
@@ -1265,6 +1270,7 @@ export class AgentHost {
     askPermission: (id, permission) => this.pluginPermissionPrompts.ask(id, permission),
     want: (run) => this.options.send({ type: 'host:plugin-host', run }),
     functions: createPluginApi({
+      pages: { invalidate: (pluginId, input) => this.pluginPages.invalidate(pluginId, input) },
       profiles: {
         available: () => this.options.isDesktopApp === true,
         platform: (id) =>
@@ -1362,6 +1368,7 @@ export class AgentHost {
         } else {
           this.pluginWebSockets.closeAll(st.id)
           this.pluginFiles.clear(st.id)
+          this.pluginPages.pluginStopped(st.id)
           this.pluginMedia.clear(st.id)
           this.pluginProjectAdds.pluginStopped(st.id)
           this.pluginPermissionPrompts.cancel(st.id)
@@ -1371,6 +1378,7 @@ export class AgentHost {
         if (active.has(id)) continue
         this.pluginWebSockets.closeAll(id)
         this.pluginFiles.clear(id)
+        this.pluginPages.pluginStopped(id)
         this.pluginMedia.clear(id)
         this.pluginProjectAdds.pluginStopped(id)
         this.pluginPermissionPrompts.cancel(id)
@@ -1446,6 +1454,19 @@ export class AgentHost {
         routines: t('plugins.channelTitle.routines'),
         planLimits: t('plugins.channelTitle.planLimits'),
       })[kind],
+  })
+  /** The pages of plugins that this host's windows hold open, each bound to its window. */
+  private readonly pluginPages: PluginPages = new PluginPages({
+    client: this.readyPluginHost,
+    pages: (pluginId) => this.plugins.pages(pluginId),
+    locale: () => this.settings.locale,
+    window: (portId) =>
+      this.options.isDesktopApp === true &&
+      this.hub.isInteractivePort(portId) &&
+      this.hub.deviceOf(portId) === null,
+    send: (ports, event) => this.hub.send(ports, { type: 'plugins.pageInvalidated', ...event }),
+    closed: (origin) => this.pluginMedia.close(origin),
+    log: (level, message) => writeLog(level, 'plugins', message),
   })
   /** What a plugin's views are asked of its script, and what it answers. */
   private readonly pluginViews = new PluginViews({
@@ -1757,6 +1778,42 @@ export class AgentHost {
         this.resolveInboxArtifactInfo(projectPath, artifactId),
       renderPreviewPng: (target) => this.renderDecisionPreviewPng(target),
       post: (sessionId, request) => this.postInboxFromTool(sessionId, request),
+    })
+    const localWindows = (): string[] =>
+      this.hub.interactivePorts().filter((id) => !this.hub.deviceOf(id))
+    const hostHomeDir = options.homeDir ?? os.homedir()
+    this.teamIsolation = new TeamIsolationExecutor({
+      platform: options.platform,
+      isolationRoot: path.join(options.userDataPath, 'team-isolation'),
+      hostHomeDir,
+      forbiddenHostPaths: [options.userDataPath, path.join(hostHomeDir, YUYU_HOME_FOLDER)],
+      resolvePiBinary: async () => {
+        if (options.platform !== 'linux') return null
+        const found = await findCommand('pi', {
+          platform: 'linux',
+          env: { PATH: '/usr/local/bin:/usr/bin:/bin' },
+          isExecutable: (file) => isExecutableFile(file, 'linux'),
+        })
+        if (!found) return null
+        const resolved = await realpath(found).catch(() => null)
+        if (!resolved || (!resolved.startsWith('/usr/') && !resolved.startsWith('/bin/'))) {
+          return null
+        }
+        return found
+      },
+      resolvePiVersion: (piBin) => probePiBinaryVersion(piBin),
+      resolveSystemNode: () =>
+        options.platform === 'linux' ? resolveSystemNodeBinary() : Promise.resolve(null),
+      onRunChanged: (run) => this.hub.send(localWindows(), { type: 'teamIsolation.changed', run }),
+      onConfirmationAsked: (request) =>
+        this.hub.send(localWindows(), { type: 'teamIsolation.confirmationAsked', request }),
+      onConfirmationSettled: (runId, requestId, outcome) =>
+        this.hub.send(localWindows(), {
+          type: 'teamIsolation.confirmationSettled',
+          runId,
+          requestId,
+          outcome,
+        }),
     })
     this.sshTools = new SshTools({
       hostName: () => this.localHostName() || 'This computer',
@@ -5650,6 +5707,7 @@ export class AgentHost {
     this.consents.portClosed(portId)
     this.pluginProjectAdds.portClosed()
     this.pluginPermissionPrompts.portClosed(portId)
+    this.pluginPages.portClosed(portId)
     this.pluginMedia.portClosed(portId)
     this.deviceBrowser.portClosed(portId)
     this.browserTurns.portClosed(portId)
@@ -9731,6 +9789,7 @@ export class AgentHost {
       this.activeWorkflowPlans.clear()
       this.tasks.close()
       this.autofix.beginShutdown()
+      await this.teamIsolation.shutdown()
       await this.routines.shutdown()
       this.webhookConnector.dispose()
       await this.bots.dispose()
@@ -11319,6 +11378,19 @@ export class AgentHost {
       'plugins.viewAction': ({ pluginId, viewId, params, ...input }) =>
         this.pluginViews.act(pluginId, viewId, params ?? {}, input),
       'plugins.actionRun': ({ pluginId, actionId }) => this.pluginViews.run(pluginId, actionId),
+      'plugins.pageData': (params, ctx) => this.pluginPages.data(ctx, params),
+      'plugins.pageAction': (params, ctx) => this.pluginPages.action(ctx, params),
+      'plugins.pageClose': (params, ctx) => this.pluginPages.close(ctx, params),
+      'plugins.pageMedia': ({ pluginId, instance, ref }, ctx) => {
+        const origin = this.pluginPages.origin(ctx.portId, pluginId, instance)
+        if (!origin) return null
+        try {
+          const bytes = Buffer.from(this.pluginMedia.thumbnail(origin, ref))
+          return { dataUrl: `data:image/webp;base64,${bytes.toString('base64')}` }
+        } catch {
+          return null
+        }
+      },
       'plugins.refs': () => ({ plugins: this.plugins.refSources() }),
       'plugins.mentionSearch': ({ pluginId, source, query }) =>
         this.pluginRefs.search(pluginId, source, query),
@@ -12515,6 +12587,106 @@ export class AgentHost {
       'sessions.setProvider': ({ sessionId, provider, sameProtocol }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.setProvider(sessionId, provider, sameProtocol === true)
+      },
+      'teamIsolation.checkSupport': (params, { device }) => {
+        if (device) {
+          throw new HostError(
+            'forbidden',
+            'Team isolated execution controls are only available on the local desktop.',
+          )
+        }
+        return this.teamIsolation.checkSupport(params)
+      },
+      'teamIsolation.previewManifest': (params, { device }) => {
+        if (device) {
+          throw new HostError(
+            'forbidden',
+            'Team isolated execution controls are only available on the local desktop.',
+          )
+        }
+        return this.teamIsolation.previewManifest(params)
+      },
+      'teamIsolation.startRun': (params, { device }) => {
+        if (device) {
+          throw new HostError(
+            'forbidden',
+            'Team isolated execution controls are only available on the local desktop.',
+          )
+        }
+        return this.teamIsolation.startRun(params)
+      },
+      'teamIsolation.sendPrompt': async ({ runId, text }, { device }) => {
+        if (device) {
+          throw new HostError(
+            'forbidden',
+            'Team isolated execution controls are only available on the local desktop.',
+          )
+        }
+        await this.teamIsolation.sendPrompt(runId, text)
+        return { ok: true }
+      },
+      'teamIsolation.getRun': ({ runId }, { device }) => {
+        if (device) {
+          throw new HostError(
+            'forbidden',
+            'Team isolated execution controls are only available on the local desktop.',
+          )
+        }
+        return this.teamIsolation.getRun(runId)
+      },
+      'teamIsolation.listRuns': (_params, { device }) => {
+        if (device) {
+          throw new HostError(
+            'forbidden',
+            'Team isolated execution controls are only available on the local desktop.',
+          )
+        }
+        return this.teamIsolation.listRuns()
+      },
+      'teamIsolation.answerToolConfirmation': ({ runId, requestId, decision }, { device }) => {
+        if (device) {
+          throw new HostError(
+            'forbidden',
+            'Team isolated execution controls are only available on the local desktop.',
+          )
+        }
+        return this.teamIsolation.answerToolConfirmation(runId, requestId, decision)
+      },
+      'teamIsolation.emergencyStop': ({ runId, reason }, { device }) => {
+        if (device) {
+          throw new HostError(
+            'forbidden',
+            'Team isolated execution controls are only available on the local desktop.',
+          )
+        }
+        return this.teamIsolation.emergencyStop(runId, reason)
+      },
+      'teamIsolation.revoke': ({ target, reason }, { device }) => {
+        if (device) {
+          throw new HostError(
+            'forbidden',
+            'Team isolated execution controls are only available on the local desktop.',
+          )
+        }
+        return this.teamIsolation.revoke(target, reason)
+      },
+      'teamIsolation.inspectWorktree': ({ runId }, { device }) => {
+        if (device) {
+          throw new HostError(
+            'forbidden',
+            'Team isolated execution controls are only available on the local desktop.',
+          )
+        }
+        return this.teamIsolation.inspectWorktree(runId)
+      },
+      'teamIsolation.cleanupWorktree': ({ runId, confirmed }, { device }) => {
+        if (device) {
+          throw new HostError(
+            'forbidden',
+            'Team isolated execution controls are only available on the local desktop.',
+          )
+        }
+        return this.teamIsolation.cleanupWorktree(runId, confirmed)
       },
     }
   }

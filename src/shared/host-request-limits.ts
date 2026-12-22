@@ -391,6 +391,10 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'plugins.viewData': AGENT_MS,
   'plugins.viewAction': AGENT_MS,
   'plugins.actionRun': AGENT_MS,
+  'plugins.pageData': AGENT_MS,
+  'plugins.pageAction': AGENT_MS,
+  'plugins.pageClose': HOST_MS,
+  'plugins.pageMedia': HOST_MS,
   'plugins.refs': HOST_MS,
   'plugins.mentionSearch': HOST_MS,
   'plugins.linkCard': HOST_MS,
@@ -673,6 +677,17 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   // A download, which takes as long as the network does.
   'protocolBridge.ensure': NONE,
   'sessions.setProvider': AGENT_MS,
+  'teamIsolation.checkSupport': HOST_MS,
+  'teamIsolation.previewManifest': AGENT_MS,
+  'teamIsolation.startRun': AGENT_MS,
+  'teamIsolation.sendPrompt': AGENT_MS,
+  'teamIsolation.getRun': HOST_MS,
+  'teamIsolation.listRuns': HOST_MS,
+  'teamIsolation.answerToolConfirmation': HOST_MS,
+  'teamIsolation.emergencyStop': AGENT_MS,
+  'teamIsolation.revoke': AGENT_MS,
+  'teamIsolation.inspectWorktree': HOST_MS,
+  'teamIsolation.cleanupWorktree': AGENT_MS,
 }
 
 /** How long to wait for `method`'s answer; null to wait as long as it takes. */

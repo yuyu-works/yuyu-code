@@ -97,6 +97,29 @@ export interface BotPrefillDraft {
   proposal?: { sessionId: string; entryId: string; hostId: string | null }
 }
 
+/** Where Back returns from a plugin page: a previous page of the plugin, a session or Marketplace. */
+export type PluginPageReturn =
+  | {
+      kind: 'page'
+      pageId: string
+      params?: PluginViewParams
+      label: string
+      scrollTop: number
+      focusId?: string
+      returnTo?: PluginPageReturn
+    }
+  | {
+      kind: 'session'
+      sessionId: string
+      projectPath: string
+      label?: string
+    }
+  | {
+      kind: 'marketplace'
+      item?: string
+      label?: string
+    }
+
 type PageView =
   // At launch, until the last session or New session replaces it.
   | { kind: 'launch' }
@@ -160,6 +183,17 @@ type PageView =
   | { kind: 'remote-desktop-hub' }
   // Built-in desktop & web Remote Desktop viewer targeting a paired host (or connected host on web).
   | { kind: 'remote-desktop'; hostId: string | null; hostName?: string }
+  // A page a plugin declares, opened from its sidebar entry or its page in the Marketplace, on the
+  // host it is installed on (null being this computer).
+  | {
+      kind: 'plugin-page'
+      hostId: string | null
+      pluginId: string
+      pageId: string
+      params?: PluginViewParams
+      returnTo?: PluginPageReturn
+      restore?: { scrollTop: number; focusId?: string }
+    }
   // Full-page company server setup & TLS certificate verification.
   | { kind: 'team-server-add'; initialUrl?: string; returnToInvite?: string }
   // Read-only company server info & remove confirmation.
@@ -3000,6 +3034,38 @@ export function openArtifacts(options?: { reset?: boolean }): void {
   )
 }
 
+/**
+ * Opens a page of a plugin in the main area; again on the page it shows, nothing changes. The page
+ * is the host's where the plugin is installed, null being this computer.
+ */
+export function openPluginPageView(target: {
+  hostId: string | null
+  pluginId: string
+  pageId: string
+  params?: PluginViewParams
+  returnTo?: PluginPageReturn
+  restore?: { scrollTop: number; focusId?: string }
+}): void {
+  const before = useViewStore.getState()
+  const same = (main: MainView) =>
+    main.kind === 'plugin-page' &&
+    main.hostId === target.hostId &&
+    main.pluginId === target.pluginId &&
+    main.pageId === target.pageId &&
+    JSON.stringify(main.params ?? {}) === JSON.stringify(target.params ?? {}) &&
+    !target.restore
+  guardViewChange(
+    () => {
+      useViewStore.setState((s) =>
+        same(s.main)
+          ? { settings: { ...s.settings, open: false } }
+          : { main: { kind: 'plugin-page', ...target }, settings: { ...s.settings, open: false } },
+      )
+    },
+    { leavesMain: !same(before.main) },
+  )
+}
+
 /** The Artifacts page's Recently deleted view; Back returns to the list. */
 export function openRecentlyDeleted(deleted: boolean): void {
   const next: ArtifactsSectionView = deleted
@@ -4712,6 +4778,8 @@ export function viewKey(view: HistoryView): string {
       return 'remote-desktop-hub'
     case 'remote-desktop':
       return `remote-desktop:${view.hostId ?? 'self'}`
+    case 'plugin-page':
+      return `plugin-page:${view.hostId ?? ''}:${view.pluginId}:${view.pageId}:${JSON.stringify(view.params ?? {})}`
     case 'team-server-add':
       return `team-server-add:${view.initialUrl ?? ''}`
     case 'team-server-info':
@@ -4756,7 +4824,21 @@ function inPlace(change: () => void): void {
  * changed, as when only the focus moved.
  */
 function stepBetween(before: ViewStore, after: ViewStore, at: number): Step | null {
-  const page = pageOf(before.main)
+  let page = pageOf(before.main)
+  // Opening a subpage captures the departing page's position for both Back buttons.
+  const next = after.main
+  if (
+    page?.kind === 'plugin-page' &&
+    next.kind === 'plugin-page' &&
+    page.pluginId === next.pluginId &&
+    page.hostId === next.hostId &&
+    next.returnTo?.kind === 'page' &&
+    page.pageId === next.returnTo.pageId &&
+    JSON.stringify(page.params ?? {}) === JSON.stringify(next.returnTo.params ?? {})
+  ) {
+    const { scrollTop, focusId } = next.returnTo
+    page = { ...page, restore: { scrollTop, focusId } }
+  }
   const panes = allPanes(before.layout).flatMap((pane) => {
     const now = findPane(after.layout, pane.id)
     return now && viewKey(now.view) !== viewKey(pane.view) ? [{ id: pane.id, view: pane.view }] : []

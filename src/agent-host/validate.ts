@@ -264,6 +264,17 @@ import {
   type UserContent,
 } from '@shared/thread'
 import { FORM_FIELDS, FORM_KEY_CHARS } from './elicitation'
+import {
+  validateTeamAnswerConfirmation,
+  validateTeamCheckSupport,
+  validateTeamCleanupWorktree,
+  validateTeamEmergencyStop,
+  validateTeamPreviewManifest,
+  validateTeamRevoke,
+  validateTeamRunId,
+  validateTeamSendPrompt,
+  validateTeamStartRun,
+} from './team-isolation/validate'
 import { invalidParams } from './errors'
 import { t } from './i18n'
 import { THEME_PACKAGE_MAX_BYTES } from '@shared/themes'
@@ -305,6 +316,12 @@ import {
   parseParams as parseViewParams,
   ViewDataError,
 } from './plugin-runtime/view-data'
+import {
+  pageActionParams,
+  pageCloseParams,
+  pageDataParams,
+  pageMediaParams,
+} from './plugin-runtime/page-requests'
 import { validateProjectIcon, type ProjectIcon } from '@shared/project-icon'
 import {
   PROJECT_SCRIPT_ID_MAX,
@@ -5943,6 +5960,10 @@ export function createValidators(platform: Platform): Validators {
     'plugins.viewData': (params) => ({ ...pluginView(params), params: viewParams(params) }),
     'plugins.viewAction': pluginViewAction,
     'plugins.actionRun': pluginActionRun,
+    'plugins.pageData': pageDataParams,
+    'plugins.pageAction': pageActionParams,
+    'plugins.pageClose': pageCloseParams,
+    'plugins.pageMedia': pageMediaParams,
     'plugins.refs': none,
     'plugins.mentionSearch': (params) => {
       const o = fields(params)
@@ -7629,5 +7650,16 @@ export function createValidators(platform: Platform): Validators {
         ...(sameProtocol !== undefined ? { sameProtocol } : {}),
       }
     },
+    'teamIsolation.checkSupport': validateTeamCheckSupport,
+    'teamIsolation.previewManifest': (params) => validateTeamPreviewManifest(params, platform),
+    'teamIsolation.startRun': (params) => validateTeamStartRun(params, platform),
+    'teamIsolation.sendPrompt': validateTeamSendPrompt,
+    'teamIsolation.getRun': validateTeamRunId,
+    'teamIsolation.listRuns': none,
+    'teamIsolation.answerToolConfirmation': validateTeamAnswerConfirmation,
+    'teamIsolation.emergencyStop': validateTeamEmergencyStop,
+    'teamIsolation.revoke': validateTeamRevoke,
+    'teamIsolation.inspectWorktree': validateTeamRunId,
+    'teamIsolation.cleanupWorktree': validateTeamCleanupWorktree,
   }
 }

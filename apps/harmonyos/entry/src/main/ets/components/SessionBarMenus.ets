@@ -18,6 +18,7 @@ import {
   canRetrySession,
   isBooleanOption,
   isSessionRunning,
+  isWorktreeGone,
   isWorktreeLive,
   menuPullRequestsOf,
   panelBoardRunningCount,
@@ -287,7 +288,7 @@ export struct SessionBarMenuLayer {
     if (this.thread === undefined) return false;
     const connected = this.host?.signal === 'connected' ||
       (this.host !== undefined && this.host.signal === undefined && this.host.connection !== 'offline');
-    return canRetrySession(this.thread, connected);
+    return canRetrySession(this.thread, connected, this.summary);
   }
 
   private artifactsBadge(): string {
@@ -810,7 +811,8 @@ export struct SessionBarMenuLayer {
                 },
               });
             }
-            if (!this.isSubAgent() && !this.isStep() && !this.isRunningNow() && this.switchableAgents().length > 0) {
+            if (!this.isSubAgent() && !this.isStep() && !this.isRunningNow() &&
+              !isWorktreeGone(this.summary?.worktree) && this.switchableAgents().length > 0) {
               GlassMenuRow({
                 icon: 'swap',
                 label: sessionStrings(this.strings.language).switchAgentAction,

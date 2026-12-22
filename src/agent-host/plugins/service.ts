@@ -69,6 +69,7 @@ import {
   type PluginActionDecl,
   type PluginViewDecl,
 } from '@shared/plugin-views'
+import { pageTrigger } from '@shared/plugin-pages'
 import type { ProfileOwner } from '@shared/plugin-profiles'
 import { profileBindings } from './profile-policy'
 import { PLATFORM_PERMISSION_RISK } from '@shared/plugin-platform'
@@ -581,6 +582,12 @@ function runs(
   return record.enabled && script !== null && apiRuns(script)
 }
 
+/** Whether a plugin's pages open: it declares them and was granted `yuyu.pages` with them. */
+function showsPages(record: PluginRecord): boolean {
+  const platform = record.contents.platform
+  return !!platform?.pages.length && platform.permissions.includes('yuyu.pages')
+}
+
 function sourceKey(source: PluginSource, platform: Platform): string {
   if (source.kind === 'local') {
     const resolved = (platform === 'win32' ? path.win32 : path.posix).resolve(source.path)
@@ -713,6 +720,19 @@ export class PluginsService {
     return record && runs(record) ? [...record.contents.views] : []
   }
 
+  /**
+   * The pages of a plugin that is on, has a script and holds `yuyu.pages`, with what changes when
+   * its package does; null otherwise.
+   */
+  pages(id: string): { generation: string; pages: { id: string }[] } | null {
+    const record = this.data?.plugins[id]
+    if (!record || !runs(record) || !showsPages(record)) return null
+    return {
+      generation: `${record.dir}:${record.updatedAt}`,
+      pages: record.contents.platform!.pages.map((page) => ({ id: page.id })),
+    }
+  }
+
   /** The Search actions of a plugin that is on and has a script; none otherwise. */
   actions(id: string): PluginActionDecl[] {
     const record = this.data?.plugins[id]
@@ -801,6 +821,9 @@ export class PluginsService {
               activation: [
                 ...record.contents.events,
                 ...record.contents.views.map((view) => viewTrigger(view.id)),
+                ...(showsPages(record)
+                  ? record.contents.platform!.pages.map((page) => pageTrigger(page.id))
+                  : []),
                 ...record.contents.mentions.map((source) => mentionTrigger(source.id)),
                 ...record.contents.links.map((link) => linkTrigger(link.id)),
                 ...(hasPermission(record.contents.permissions, 'tools')
@@ -830,7 +853,9 @@ export class PluginsService {
                 ...record.contents.permissions,
                 ...(record.contents.platform?.permissions.filter(
                   (name) =>
-                    name === 'yuyu.files.pick' || (profiles && name === 'yuyu.profiles.use'),
+                    name === 'yuyu.files.pick' ||
+                    name === 'yuyu.pages' ||
+                    (profiles && name === 'yuyu.profiles.use'),
                 ) ?? []),
               ],
               ...(record.contents.platform
@@ -1034,7 +1059,12 @@ export class PluginsService {
     const record = this.data?.plugins[id]
     if (!record?.enabled || !record.contents.platform?.optionalPermissions.includes(permission))
       return null
-    return { title: record.contents.title, source: record.source, dir: record.dir }
+    return {
+      title: record.contents.title,
+      source: record.source,
+      origin: record.origin,
+      dir: record.dir,
+    }
   }
 
   /** Granted permissions of the installed version of a plugin; empty when missing or off. */

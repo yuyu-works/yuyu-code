@@ -39,6 +39,8 @@ import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { scaledFont } from '../theme/Typography';
+import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
+import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 import { formatQueueMovedAnnouncement, yuyuQueueStrings } from '../yuyu/YuyuQueueText';
 import { goesToWhenBackText, sendingStatusText, sendsWhenBackText } from '../yuyu/YuyuSessionText';
 import { showAppToast } from './ToastOverlay';
@@ -64,6 +66,7 @@ export struct ComposerQueue {
   @Prop language: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
   @State expanded: boolean = false;
+  @State private pendingRev: number = 0;
   @State private draggingItemId: string = '';
   @State private dragOriginIndex: number = -1;
   @State private reduceMotionInsertIndex: number = -1;
@@ -80,11 +83,69 @@ export struct ComposerQueue {
   private highlightTimer: number = -1;
   private a11yTimer: number = -1;
 
-  onQueue: (item: QueuedMessage, action: 'sendNow' | 'edit' | 'remove') => Promise<void> = async () => {};
+  onQueue: (item: QueuedMessage, action: 'sendNow' | 'edit' | 'remove') => Promise<boolean> = async () => false;
   onMoveQueued: (itemId: string, beforeItemId: string | null) => Promise<QueueMoveOutcome> = async () => 'unchanged';
   onRemoveHeld: (id: string) => void = () => {};
-  onResume: () => Promise<void> = async () => {};
+  onResume: () => Promise<boolean> = async () => false;
   agentNameFor: (agentId: string) => string = (id: string): string => id;
+
+  private pending: PendingActionTracker = new PendingActionTracker((): void => {
+    this.pendingRev++;
+  });
+
+  private isActionPending(key: string): boolean {
+    const _rev = this.pendingRev;
+    void _rev;
+    return this.pending.isPending(key);
+  }
+
+  private isActionSpinning(key: string): boolean {
+    const _rev = this.pendingRev;
+    void _rev;
+    return this.pending.isShowingSpinner(key);
+  }
+
+  private isItemPending(itemId: string): boolean {
+    const _rev = this.pendingRev;
+    void _rev;
+    return this.pending.isGroupPending(`item:${itemId}`);
+  }
+
+  private runQueueAction(item: QueuedMessage, action: 'sendNow' | 'edit' | 'remove'): void {
+    if (!this.online) return;
+    if (action === 'sendNow' && (this.queuedSend.length > 0 || !isQueuedMessageSendable(item))) return;
+    if (action === 'edit' && item.textOnly !== true) return;
+    const key = `${action}:${item.id}`;
+    void this.pending.run(
+      key,
+      async (): Promise<void> => {
+        const ok = await this.onQueue(item, action);
+        if (!ok) throw new Error('action_failed');
+      },
+      {
+        groupKey: `item:${item.id}`,
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.language), '', undefined, 'alert', 3.0);
+        },
+      },
+    );
+  }
+
+  private runResume(): void {
+    if (!this.online) return;
+    void this.pending.run(
+      'resume',
+      async (): Promise<void> => {
+        const ok = await this.onResume();
+        if (!ok) throw new Error('action_failed');
+      },
+      {
+        onError: (err: Error, timedOut: boolean): void => {
+          showAppToast(pendingErrorMessage(err, timedOut, this.language), '', undefined, 'alert', 3.0);
+        },
+      },
+    );
+  }
 
   aboutToAppear(): void {
     this.mounted = true;
@@ -92,6 +153,7 @@ export struct ComposerQueue {
   }
 
   aboutToDisappear(): void {
+    this.pending.dispose();
     this.mounted = false;
     this.clearHighlightTimer();
     this.clearA11yTimer();
@@ -108,6 +170,7 @@ export struct ComposerQueue {
   }
 
   onSessionChanged(): void {
+    this.pending.reset();
     this.clearHighlightTimer();
     this.clearA11yTimer();
     this.expanded = false;
@@ -233,7 +296,7 @@ export struct ComposerQueue {
   }
 
   private isRowDraggable(item: QueuedMessage): boolean {
-    return this.online && isQueueRowDraggable(this.queuedIds(), item.id, this.effectiveFeatures(), this.queuedSend);
+    return this.online && !this.isItemPending(item.id) && isQueueRowDraggable(this.queuedIds(), item.id, this.effectiveFeatures(), this.queuedSend);
   }
 
   private isRowMenuReorderable(item: QueuedMessage): boolean {
@@ -534,10 +597,11 @@ export struct ComposerQueue {
       }
       MenuItemGroup() {
         MenuItem({ content: sessionStrings(this.language).queueEditAction })
-          .enabled(item.textOnly === true)
-          .onClick((): void => { void this.onQueue(item, 'edit'); });
+          .enabled(item.textOnly === true && !this.isItemPending(item.id))
+          .onClick((): void => this.runQueueAction(item, 'edit'));
         MenuItem({ content: sessionStrings(this.language).queueRemoveAction })
-          .onClick((): void => { void this.onQueue(item, 'remove'); });
+          .enabled(!this.isItemPending(item.id))
+          .onClick((): void => this.runQueueAction(item, 'remove'));
       }
     }
   }
@@ -616,7 +680,16 @@ export struct ComposerQueue {
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .layoutWeight(1);
       Button() {
-        YuyuIcon({ icon: 'send-up', iconSize: 15, tint: this.palette.control });
+        if (this.isActionSpinning(`sendNow:${item.id}`)) {
+          TurnDots({
+            phase: 'chase',
+            color: this.palette.control,
+            dotGridSize: 13,
+            reduceMotion: this.reduceMotion,
+          });
+        } else {
+          YuyuIcon({ icon: 'send-up', iconSize: 15, tint: this.palette.control });
+        }
       }
       .width(36)
       .height(36)
@@ -625,11 +698,23 @@ export struct ComposerQueue {
       .accessibilityText(this.supportsSteering
         ? sessionStrings(this.language).queueSteerAction
         : sessionStrings(this.language).queueSendNowAction)
-      .enabled(this.online && this.queuedSend.length === 0 && isQueuedMessageSendable(item))
-      .onClick((): void => { void this.onQueue(item, 'sendNow'); });
+      .enabled(this.online && !this.isItemPending(item.id) && this.queuedSend.length === 0 && isQueuedMessageSendable(item))
+      .opacity(this.online && !this.isItemPending(item.id) && isQueuedMessageSendable(item)
+        ? (this.queuedSend.length > 0 && !this.isActionPending(`sendNow:${item.id}`) ? 0.45 : 1)
+        : (this.isActionPending(`sendNow:${item.id}`) ? 1 : 0.45))
+      .onClick((): void => this.runQueueAction(item, 'sendNow'));
 
       Button() {
-        YuyuIcon({ icon: 'more', iconSize: 15, tint: this.palette.ink3 });
+        if (this.isActionSpinning(`edit:${item.id}`) || this.isActionSpinning(`remove:${item.id}`)) {
+          TurnDots({
+            phase: 'chase',
+            color: this.palette.ink3,
+            dotGridSize: 13,
+            reduceMotion: this.reduceMotion,
+          });
+        } else {
+          YuyuIcon({ icon: 'more', iconSize: 15, tint: this.palette.ink3 });
+        }
       }
       .id(this.moreButtonId(item.id))
       .width(36)
@@ -637,7 +722,8 @@ export struct ComposerQueue {
       .backgroundColor(Color.Transparent)
       .responseRegion({ x: -4, y: -4, width: 44, height: 44 })
       .accessibilityText(sessionStrings(this.language).more)
-      .enabled(this.online)
+      .enabled(this.online && !this.isItemPending(item.id))
+      .opacity(this.online && (!this.isItemPending(item.id) || this.isActionPending(`edit:${item.id}`) || this.isActionPending(`remove:${item.id}`)) ? 1 : 0.45)
       .bindMenu((): void => { this.QueuedRowMenu(item); });
     }
     .width('100%')
@@ -653,6 +739,7 @@ export struct ComposerQueue {
         ? this.palette.control
         : this.palette.line,
     })
+    .opacity(this.isActionPending(`remove:${item.id}`) ? 0.65 : 1)
     .scale(this.draggingItemId === item.id && !this.reduceMotion ? { x: 1.015, y: 1.015 } : { x: 1, y: 1 })
     .shadow(this.draggingItemId === item.id && !this.reduceMotion
       ? { radius: 10, color: '#24000000', offsetY: 4 }
@@ -664,7 +751,7 @@ export struct ComposerQueue {
     .gesture(
       PanGesture({ direction: PanDirection.Left, distance: 45 })
         .onActionStart((_event: GestureEvent): void => {
-          if (this.online && !this.isRowSending(item.id) && !this.isDragGuardActive(Date.now())) {
+          if (this.online && !this.isRowSending(item.id) && !this.isItemPending(item.id) && !this.isDragGuardActive(Date.now())) {
             this.swipeItemId = item.id;
           } else {
             this.swipeItemId = '';
@@ -684,11 +771,11 @@ export struct ComposerQueue {
           if (
             armed
             && this.online
-            && !this.isRowSending(item.id)
+            && !this.isRowSending(item.id) && !this.isItemPending(item.id)
             && !this.isDragGuardActive(Date.now())
             && isHorizontalLeftSwipe(event.offsetX, event.offsetY, 45)
           ) {
-            void this.onQueue(item, 'remove');
+            this.runQueueAction(item, 'remove');
           }
         })
         .onActionCancel((): void => {
@@ -798,14 +885,24 @@ export struct ComposerQueue {
         .layoutWeight(1);
 
         if (this.queuePaused) {
-          Text(sessionStrings(this.language).queueResume)
-            .fontSize(scaledFont(12, this.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.control)
-            .padding({ left: 6, right: 6, top: 4, bottom: 4 })
-            .onClick((): void => {
-              if (this.online) void this.onResume();
-            });
+          Row({ space: 5 }) {
+            if (this.isActionSpinning('resume')) {
+              TurnDots({
+                phase: 'chase',
+                color: this.palette.control,
+                dotGridSize: 11,
+                reduceMotion: this.reduceMotion,
+              });
+            }
+            Text(sessionStrings(this.language).queueResume)
+              .fontSize(scaledFont(12, this.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.control);
+          }
+          .alignItems(VerticalAlign.Center)
+          .padding({ left: 6, right: 6, top: 4, bottom: 4 })
+          .opacity(this.online && !this.isActionPending('resume') ? 1 : (this.isActionSpinning('resume') ? 1 : 0.45))
+          .onClick((): void => this.runResume());
         }
         YuyuIcon({ icon: 'chevron-up', iconSize: 14, tint: this.palette.ink3 });
       }
@@ -852,14 +949,24 @@ export struct ComposerQueue {
               }
               Blank();
               if (this.queuePaused) {
-                Text(sessionStrings(this.language).queueResume)
-                  .fontSize(scaledFont(12, this.textSizeIndex))
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.control)
-                  .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                  .onClick((): void => {
-                    if (this.online) void this.onResume();
-                  });
+                Row({ space: 5 }) {
+                  if (this.isActionSpinning('resume')) {
+                    TurnDots({
+                      phase: 'chase',
+                      color: this.palette.control,
+                      dotGridSize: 11,
+                      reduceMotion: this.reduceMotion,
+                    });
+                  }
+                  Text(sessionStrings(this.language).queueResume)
+                    .fontSize(scaledFont(12, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.control);
+                }
+                .alignItems(VerticalAlign.Center)
+                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                .opacity(this.online && !this.isActionPending('resume') ? 1 : (this.isActionSpinning('resume') ? 1 : 0.45))
+                .onClick((): void => this.runResume());
               }
               if (this.totalCount() >= 2) {
                 Row({ space: 3 }) {

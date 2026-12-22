@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.android.app
 
 import androidx.compose.runtime.Stable
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -61,8 +62,10 @@ import com.anzhiyu.yuyucode.kit.model.ContextBreakdown
 import com.anzhiyu.yuyucode.kit.model.DraftPageRef
 import com.anzhiyu.yuyucode.kit.model.HostEventMessage
 import com.anzhiyu.yuyucode.kit.model.LastRequest
+import com.anzhiyu.yuyucode.kit.model.OptimisticQueueOrder
 import com.anzhiyu.yuyucode.kit.model.OptimisticSendTracker
 import com.anzhiyu.yuyucode.kit.model.OutputSpeed
+import com.anzhiyu.yuyucode.kit.model.Patch
 import com.anzhiyu.yuyucode.kit.model.PatchBatch
 import com.anzhiyu.yuyucode.kit.model.PastedText
 import com.anzhiyu.yuyucode.kit.model.PlanEntry
@@ -70,8 +73,15 @@ import com.anzhiyu.yuyucode.kit.model.PluginMentionRef
 import com.anzhiyu.yuyucode.kit.model.PromptCacheDrop
 import com.anzhiyu.yuyucode.kit.model.PromptSuggestion
 import com.anzhiyu.yuyucode.kit.model.PromptSuggestionState
+import com.anzhiyu.yuyucode.kit.model.QueueMoveOutcome
+import com.anzhiyu.yuyucode.kit.model.QueueMovePlan
 import com.anzhiyu.yuyucode.kit.model.QueuedPrompt
 import com.anzhiyu.yuyucode.kit.model.ReplyAnnotation
+import com.anzhiyu.yuyucode.kit.model.chainOptimisticQueueOrder
+import com.anzhiyu.yuyucode.kit.model.reconcileOptimisticQueueOrder
+import com.anzhiyu.yuyucode.kit.model.resolveDisplayedQueue
+import com.anzhiyu.yuyucode.kit.model.settleOptimisticQueueOrder
+import com.anzhiyu.yuyucode.kit.model.validateQueuedMoveTarget
 import com.anzhiyu.yuyucode.kit.model.RewoundView
 import com.anzhiyu.yuyucode.kit.model.RunningSendMode
 import com.anzhiyu.yuyucode.kit.model.SentMark
@@ -349,6 +359,8 @@ data class SessionUiState(
     val answers: SessionAnswers = SessionAnswers(),
     /** Queued prompt id currently in flight for `sessions.sendNow`, preventing duplicate taps. */
     val sendingQueuedPromptId: String? = null,
+    /** Optimistic queued prompt order while a `sessions.moveQueued` request settles. */
+    val optimisticQueueOrder: OptimisticQueueOrder? = null,
     /** True while `sessions.rewind` is in flight, preventing duplicate edit-from-here requests. */
     val rewinding: Boolean = false,
     /** True while `sessions.putBack` is in flight, disabling the Put back button. */
@@ -479,7 +491,10 @@ data class SessionUiState(
 
     /** 当前会话中待发送排队消息列表。 */
     val queuedPrompts: List<QueuedPrompt>
-        get() = sessionView?.queue ?: emptyList()
+        get() = resolveDisplayedQueue(
+            hostQueue = sessionView?.queue ?: emptyList(),
+            optimistic = optimisticQueueOrder,
+        )
 
     /** 当前会话上下文使用量。 */
     val sessionUsage: SessionUsage?
@@ -511,14 +526,35 @@ data class SessionUiState(
         get() = olderCursor != null
 
     /** 返回同步了最新线程修订号与不可变条目快照的新 UI 状态。 */
-    internal fun withThread(next: ThreadState?): SessionUiState = copy(
-        thread = next,
-        threadRevision = next?.revision ?: 0L,
-        entries = next?.entries ?: emptyList(),
-        sessionView = next?.session,
-        olderCursor = next?.older,
-        snapshotPlanEntry = next?.planEntry,
-    )
+    internal fun withThread(
+        next: ThreadState?,
+        clearOptimisticQueue: Boolean = false,
+        optimisticQueueOverride: OptimisticQueueOrder? = null,
+        useOptimisticQueueOverride: Boolean = false,
+    ): SessionUiState {
+        val nextSession = next?.session
+        val nextHostQueueIds = nextSession?.queue?.map { it.id } ?: emptyList()
+        val sameSession = nextSession != null && (sessionView == null || nextSession.id == sessionView.id)
+        val retainedOptimisticQueue = when {
+            useOptimisticQueueOverride -> optimisticQueueOverride
+            clearOptimisticQueue || !sameSession -> null
+            else -> reconcileOptimisticQueueOrder(
+                state = optimisticQueueOrder,
+                sessionId = nextSession.id,
+                serverIds = nextHostQueueIds,
+                queueTouched = false,
+            ).next
+        }
+        return copy(
+            thread = next,
+            threadRevision = next?.revision ?: 0L,
+            entries = next?.entries ?: emptyList(),
+            sessionView = nextSession,
+            olderCursor = next?.older,
+            snapshotPlanEntry = next?.planEntry,
+            optimisticQueueOrder = retainedOptimisticQueue,
+        )
+    }
 
     /** Every request in the session that waits for an answer, workflow suggestions included. */
     val waitingRequests: List<ThreadRequest>
@@ -667,6 +703,24 @@ class SessionModel(
     private var lastAttachEarlyMs: Long = 0L
     /** Serializes `sessions.setConfigOption` calls so model switches settle before speed/effort updates. */
     private val configOptionMutex = Mutex()
+    /** Serializes `sessions.moveQueued` requests so rapid reorders apply in order. */
+    private val queueReorderMutex = Mutex()
+    private val queueReorderSeq = AtomicLong(0L)
+    /** Monotonic epoch bumped whenever host queue diverges, a move fails/is rejected, or session resets. */
+    private val queueReorderEpoch = AtomicLong(0L)
+    /** Tail of the serialized move chain so dependent moves await and check the prior move's result. */
+    private class PendingQueueReorderStep(
+        val epoch: Long,
+        val done: CompletableDeferred<Boolean>,
+    )
+    private var pendingQueueReorderStep: PendingQueueReorderStep? = null
+
+    private fun invalidatePendingQueueReorders() {
+        queueReorderEpoch.incrementAndGet()
+        _state.update { cur ->
+            if (cur.optimisticQueueOrder != null) cur.copy(optimisticQueueOrder = null) else cur
+        }
+    }
     /** 本地乐观发送气泡状态追踪器，等待主机真实回声原位无感替换。 */
     private val optimistic = OptimisticSendTracker()
     /** 客户端观测的工具调用执行起止时间追踪器，用于运行中卡片实时耗时展示。 */
@@ -792,6 +846,7 @@ class SessionModel(
         patchFlushJob = null
         clearEarlyPatches()
         pendingPatches.clear()
+        invalidatePendingQueueReorders()
         val hadWatch = watchSent
         openOnScreen = false
         watching = false
@@ -833,6 +888,7 @@ class SessionModel(
         canKeepHistory = false
         clearEarlyPatches()
         discardPendingPatches()
+        invalidatePendingQueueReorders()
         _state.update {
             it.withThread(null).copy(
                 isThreadLive = false,
@@ -892,6 +948,7 @@ class SessionModel(
         suggestionsJob?.cancel()
         suggestionsJob = null
         clearEarlyPatches()
+        invalidatePendingQueueReorders()
         _state.update { if (!it.isThreadLive) it else it.copy(isThreadLive = false) }
         host.onSessionHidden(ref.sessionId)
         if (watchSent) {
@@ -911,6 +968,7 @@ class SessionModel(
         if (resyncThrough != null) resyncThrough = 0
         watching = false
         hasLiveThread = false
+        invalidatePendingQueueReorders()
         _state.update { if (!it.isThreadLive) it else it.copy(isThreadLive = false) }
         if (wasActive) {
             open()
@@ -949,6 +1007,7 @@ class SessionModel(
         canKeepHistory = false
         resyncThrough = maxOf(resyncThrough ?: 0, seq ?: 0)
         hasLiveThread = false
+        invalidatePendingQueueReorders()
         _state.update { if (!it.isThreadLive) it else it.copy(isThreadLive = false) }
         if (seq != null && awaitingSnapshot) return
         if (retryJob?.isActive == true || !host.canResync(this)) return
@@ -1123,15 +1182,46 @@ class SessionModel(
         Traces.section(Traces.APPLY_PATCHES) {
             runCatching {
                 cur.apply(batches, partial = cur.older != null)
+                val queueTouched = batches.any { batch ->
+                    batch.patches.any { patch ->
+                        patch is Patch.ThreadReset ||
+                            (patch is Patch.SessionUpdate && "queue" in patch.changes)
+                    }
+                }
                 val settled = optimistic.onPatchesApplied(cur, batches, host.ownDeviceId)
                 toolTimes.observe(cur, nowMs())
-                _state.update { syncWorkflowSuggestions(syncSuggestion(it.withThread(cur))) }
+                val incomingQueueIds = cur.session.queue.map { it.id }
+                var queueDiverged = false
+                _state.update { state ->
+                    val reconciled = reconcileOptimisticQueueOrder(
+                        state = state.optimisticQueueOrder,
+                        sessionId = cur.session.id,
+                        serverIds = incomingQueueIds,
+                        queueTouched = queueTouched,
+                    )
+                    if (reconciled.diverged) {
+                        queueDiverged = true
+                    }
+                    syncWorkflowSuggestions(
+                        syncSuggestion(
+                            state.withThread(
+                                next = cur,
+                                optimisticQueueOverride = reconciled.next,
+                                useOptimisticQueueOverride = true,
+                            ),
+                        ),
+                    )
+                }
+                if (queueDiverged) {
+                    queueReorderEpoch.incrementAndGet()
+                }
                 settleSends(settled)
                 host.cacheThread(cur)
             }.onFailure {
                 // Sequence gap or patch mismatch: invalidate live state and fetch a fresh snapshot.
                 canKeepHistory = false
                 hasLiveThread = false
+                invalidatePendingQueueReorders()
                 _state.update { if (!it.isThreadLive) it else it.copy(isThreadLive = false) }
                 if (triggerReloadOnFailure && (openOnScreen || watching)) {
                     reloadSnapshot(invalidateLiveOnFailure = true)
@@ -1305,10 +1395,13 @@ class SessionModel(
                 }
                 val settled = optimistic.onSnapshotLoaded(thread, host.ownDeviceId)
                 toolTimes.observe(thread, nowMs())
+                if (_state.value.optimisticQueueOrder != null || pendingQueueReorderStep != null) {
+                    queueReorderEpoch.incrementAndGet()
+                }
                 _state.update { cur ->
                     syncWorkflowSuggestions(
                         syncSuggestion(
-                            cur.withThread(thread).copy(
+                            cur.withThread(thread, clearOptimisticQueue = true).copy(
                                 isThreadLive = hasLiveThread,
                                 summary = host.sessionSummary(ref.sessionId) ?: cur.summary,
                                 loading = false,
@@ -2626,9 +2719,12 @@ class SessionModel(
                         canKeepHistory = true
                         optimistic.onSnapshotLoaded(next, host.ownDeviceId)
                         toolTimes.observe(next, nowMs())
+                        if (_state.value.optimisticQueueOrder != null || pendingQueueReorderStep != null) {
+                            queueReorderEpoch.incrementAndGet()
+                        }
                         _state.update { cur ->
                             syncSuggestion(
-                                cur.withThread(next).copy(
+                                cur.withThread(next, clearOptimisticQueue = true).copy(
                                     isThreadLive = true,
                                     summary = host.sessionSummary(ref.sessionId) ?: cur.summary,
                                     pendingConfigPicks = prunePending(cur.pendingConfigPicks),
@@ -3127,6 +3223,199 @@ class SessionModel(
         scope.launch {
             runCatching { host.client.resumeQueue(ref.sessionId) }
                 .onFailure { host.reportActionError(it.message) }
+        }
+    }
+
+    /**
+     * Reorders a queued prompt optimistically and sends `sessions.moveQueued` to the host.
+     *
+     * Rapid back-to-back moves are chained in order against the prior step's outcome and expected
+     * host queue: if an earlier move returns `moved = false`, throws, or the host pushes a queue
+     * that diverges from expected intermediate/target states, dependent queued moves are dropped
+     * before hitting the wire and the UI restores the authoritative host order.
+     */
+    fun moveQueuedPrompt(
+        plan: QueueMovePlan,
+        onSettled: (outcome: QueueMoveOutcome, confirmedPosition: Int?) -> Unit = { _, _ -> },
+    ) {
+        if (!host.state.value.supportsQueueReorder) {
+            onSettled(QueueMoveOutcome.UNCHANGED, null)
+            return
+        }
+        val initialState = _state.value
+        val initialSessionId = initialState.sessionView?.id
+        val initialHostQueueIds = initialState.sessionView?.queue?.map { it.id } ?: run {
+            onSettled(QueueMoveOutcome.UNCHANGED, null)
+            return
+        }
+        val initialDisplayedIds = initialState.queuedPrompts.map { it.id }
+        if (initialHostQueueIds.size <= 1 ||
+            !validateQueuedMoveTarget(
+                currentIds = initialDisplayedIds,
+                itemId = plan.itemId,
+                beforeItemId = plan.beforeItemId,
+                busyItemId = initialState.sendingQueuedPromptId,
+            )
+        ) {
+            onSettled(QueueMoveOutcome.UNCHANGED, null)
+            return
+        }
+
+        val seq = queueReorderSeq.incrementAndGet()
+        val capturedEpoch = queueReorderEpoch.get()
+        val expectedPreHostIds = initialDisplayedIds
+        val expectedPostHostIds = plan.reordered.map { it.id }
+        val priorStep = pendingQueueReorderStep?.takeIf { it.epoch == capturedEpoch }?.done
+        val step = PendingQueueReorderStep(epoch = capturedEpoch, done = CompletableDeferred())
+        pendingQueueReorderStep = step
+
+        _state.update { cur ->
+            val serverIds = cur.sessionView?.queue?.map { it.id } ?: emptyList()
+            cur.copy(
+                optimisticQueueOrder = chainOptimisticQueueOrder(
+                    existing = cur.optimisticQueueOrder,
+                    sessionId = ref.sessionId,
+                    requestSeq = seq,
+                    serverIds = serverIds,
+                    orderedIds = expectedPostHostIds,
+                ),
+            )
+        }
+
+        scope.launch {
+            var outcome = QueueMoveOutcome.UNCHANGED
+            var confirmedPosition: Int? = null
+            try {
+                if (priorStep != null) {
+                    val priorOk = priorStep.await()
+                    if (!priorOk) {
+                        return@launch
+                    }
+                }
+
+                queueReorderMutex.withLock {
+                    // Flush any buffered host patches before re-checking live preconditions.
+                    flushPendingPatches(triggerReloadOnFailure = false)
+
+                    val cur = _state.value
+                    val curSessionId = cur.sessionView?.id
+                    val curHostIds = cur.sessionView?.queue?.map { it.id } ?: emptyList()
+                    val stillMatchesSession = curSessionId == ref.sessionId &&
+                        (initialSessionId == null || curSessionId == initialSessionId)
+                    val epochUnchanged = queueReorderEpoch.get() == capturedEpoch
+                    val featureSupported = host.state.value.supportsQueueReorder
+                    val optimisticStillAligned = priorStep != null &&
+                        cur.optimisticQueueOrder != null &&
+                        cur.optimisticQueueOrder.sessionId == ref.sessionId &&
+                        cur.optimisticQueueOrder.baseHostIds == curHostIds
+                    val hostMatchesExpected = curHostIds == expectedPreHostIds || optimisticStillAligned
+                    val targetStillValid = validateQueuedMoveTarget(
+                        currentIds = if (curHostIds == expectedPreHostIds) curHostIds else expectedPreHostIds,
+                        itemId = plan.itemId,
+                        beforeItemId = plan.beforeItemId,
+                        busyItemId = cur.sendingQueuedPromptId,
+                    )
+
+                    if (!epochUnchanged || !stillMatchesSession || !featureSupported ||
+                        !hostMatchesExpected || !targetStillValid
+                    ) {
+                        if (queueReorderEpoch.compareAndSet(capturedEpoch, capturedEpoch + 1)) {
+                            _state.update { state ->
+                                if (state.optimisticQueueOrder != null) {
+                                    state.copy(optimisticQueueOrder = null)
+                                } else {
+                                    state
+                                }
+                            }
+                        }
+                        return@launch
+                    }
+
+                    val rpcResult = runCatching {
+                        host.client.moveQueued(
+                            sessionId = ref.sessionId,
+                            itemId = plan.itemId,
+                            beforeItemId = plan.beforeItemId,
+                        )
+                    }
+                    rpcResult.onSuccess { res ->
+                        flushPendingPatches(triggerReloadOnFailure = false)
+                        val latestHostIds = _state.value.sessionView?.queue?.map { it.id } ?: emptyList()
+                        if (res.moved) {
+                            if (queueReorderEpoch.get() == capturedEpoch) {
+                                _state.update { state ->
+                                    val nextOpt = settleOptimisticQueueOrder(
+                                        state = state.optimisticQueueOrder,
+                                        requestSeq = seq,
+                                        moved = true,
+                                        currentServerIds = latestHostIds,
+                                    )
+                                    if (state.optimisticQueueOrder == nextOpt) {
+                                        state
+                                    } else {
+                                        state.copy(optimisticQueueOrder = nextOpt)
+                                    }
+                                }
+                            }
+                            outcome = QueueMoveOutcome.MOVED
+                            confirmedPosition = if (latestHostIds == curHostIds || latestHostIds == expectedPreHostIds) {
+                                plan.positionNumber
+                            } else {
+                                latestHostIds.indexOf(plan.itemId).takeIf { it >= 0 }?.plus(1)
+                            }
+                        } else {
+                            if (queueReorderEpoch.compareAndSet(capturedEpoch, capturedEpoch + 1)) {
+                                _state.update { state ->
+                                    val nextOpt = settleOptimisticQueueOrder(
+                                        state = state.optimisticQueueOrder,
+                                        requestSeq = seq,
+                                        moved = false,
+                                        currentServerIds = latestHostIds,
+                                    )
+                                    if (state.optimisticQueueOrder == nextOpt) {
+                                        state
+                                    } else {
+                                        state.copy(optimisticQueueOrder = nextOpt)
+                                    }
+                                }
+                            }
+                            outcome = QueueMoveOutcome.UNCHANGED
+                        }
+                    }.onFailure { err ->
+                        if (err is CancellationException) throw err
+                        flushPendingPatches(triggerReloadOnFailure = false)
+                        val latestHostIds = _state.value.sessionView?.queue?.map { it.id } ?: emptyList()
+                        if (queueReorderEpoch.compareAndSet(capturedEpoch, capturedEpoch + 1)) {
+                            _state.update { state ->
+                                val nextOpt = settleOptimisticQueueOrder(
+                                    state = state.optimisticQueueOrder,
+                                    requestSeq = seq,
+                                    moved = false,
+                                    currentServerIds = latestHostIds,
+                                )
+                                if (state.optimisticQueueOrder == nextOpt) {
+                                    state
+                                } else {
+                                    state.copy(optimisticQueueOrder = nextOpt)
+                                }
+                            }
+                        }
+                        outcome = QueueMoveOutcome.FAILED
+                        host.reportActionError(
+                            err.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Action failed"),
+                        )
+                    }
+                }
+            } finally {
+                if (pendingQueueReorderStep === step) {
+                    pendingQueueReorderStep = null
+                }
+                try {
+                    onSettled(outcome, confirmedPosition)
+                } finally {
+                    step.done.complete(outcome == QueueMoveOutcome.MOVED)
+                }
+            }
         }
     }
 

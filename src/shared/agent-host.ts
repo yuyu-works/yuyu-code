@@ -260,6 +260,12 @@ import type {
   PluginViewResult,
 } from './plugin-views'
 import type {
+  PageParams,
+  PageWidthClass,
+  PluginPageActionReply,
+  PluginPageReply,
+} from './plugin-pages'
+import type {
   InstalledYuyuPlugin,
   PluginLogEntry,
   PluginPlan,
@@ -354,6 +360,53 @@ export type {
   ProjectDeclaredMcpServer,
   ProjectMcpOverview,
 } from './project-mcp-view'
+import type {
+  TeamCheckSupportParams,
+  TeamExecutionManifest,
+  TeamExecutionSupport,
+  TeamIsolatedRunSnapshot,
+  TeamPreviewManifestParams,
+  TeamRevokeTarget,
+  TeamStartRunParams,
+  TeamToolConfirmationDecision,
+  TeamToolConfirmationRequest,
+  TeamWorktreeInspection,
+} from './team-isolation'
+export type {
+  TeamApprovedPromptInput,
+  TeamApprovedSkillInput,
+  TeamAuditAction,
+  TeamAuditEvent,
+  TeamCheckSupportParams,
+  TeamEffectivePermissions,
+  TeamExcludedPersonalState,
+  TeamExecutionManifest,
+  TeamExecutionSupport,
+  TeamExecutionUnsupportedCode,
+  TeamForbiddenCapability,
+  TeamIsolatedRunSnapshot,
+  TeamIsolatedRunStatus,
+  TeamManifestPrompt,
+  TeamManifestSkill,
+  TeamModelCredentialSource,
+  TeamModelDestinationInput,
+  TeamModelDestinationView,
+  TeamPermissionInputs,
+  TeamPermissionLevel,
+  TeamPermissionSource,
+  TeamPolicyLimits,
+  TeamPreviewManifestParams,
+  TeamProjectRole,
+  TeamRepoInstructionEntry,
+  TeamRevokeTarget,
+  TeamSandboxBackend,
+  TeamStartRunParams,
+  TeamTaskScope,
+  TeamToolConfirmationDecision,
+  TeamToolConfirmationOption,
+  TeamToolConfirmationRequest,
+  TeamWorktreeInspection,
+} from './team-isolation'
 import type { TurnPhase } from './turn-phase'
 import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from './turn-undo'
 import type {
@@ -2909,6 +2962,38 @@ export interface HostContract {
     params: { pluginId: string; actionId: string }
     result: PluginViewActionResult
   }
+  // Opens a page of a plugin for this window, or reads one it holds again. The page stays the
+  // window's: another window or a paired device cannot read it, act on it or close it.
+  'plugins.pageData': {
+    params: {
+      pluginId: string
+      pageId: string
+      instance?: string
+      params?: PageParams
+      widthClass: PageWidthClass
+      cursor?: string
+    }
+    result: PluginPageReply
+  }
+  // Runs an action the window's page drew in its last revision, with the fields it drew.
+  'plugins.pageAction': {
+    params: {
+      pluginId: string
+      instance: string
+      revision: number
+      action: string
+      values?: Record<string, unknown>
+      item?: string
+    }
+    result: PluginPageActionReply
+  }
+  // The window left one of its pages.
+  'plugins.pageClose': { params: { pluginId: string; instance: string }; result: void }
+  // The thumbnail of an image the window's page holds, as a data URL; null when it holds none.
+  'plugins.pageMedia': {
+    params: { pluginId: string; instance: string; ref: string }
+    result: { dataUrl: string } | null
+  }
   // What the plugins that are on declare for the composer's `@` menu and for links in replies.
   'plugins.refs': { params: void; result: { plugins: PluginRefSource[] } }
   // The items a plugin's mention source offers for what was typed after the `@`. A script that
@@ -4578,6 +4663,51 @@ export interface HostContract {
     }
     result: SessionProviderSwitchResult
   }
+  // Local-only isolated team execution boundary (Phase 1 verification and "Will Load" manifest).
+  'teamIsolation.checkSupport': {
+    params: TeamCheckSupportParams
+    result: TeamExecutionSupport
+  }
+  'teamIsolation.previewManifest': {
+    params: TeamPreviewManifestParams
+    result: TeamExecutionManifest
+  }
+  'teamIsolation.startRun': {
+    params: TeamStartRunParams
+    result: TeamIsolatedRunSnapshot
+  }
+  'teamIsolation.sendPrompt': {
+    params: { runId: string; text: string }
+    result: { ok: true }
+  }
+  'teamIsolation.getRun': {
+    params: { runId: string }
+    result: TeamIsolatedRunSnapshot | null
+  }
+  'teamIsolation.listRuns': {
+    params: void
+    result: TeamIsolatedRunSnapshot[]
+  }
+  'teamIsolation.answerToolConfirmation': {
+    params: { runId: string; requestId: string; decision: TeamToolConfirmationDecision }
+    result: TeamIsolatedRunSnapshot
+  }
+  'teamIsolation.emergencyStop': {
+    params: { runId: string; reason?: string }
+    result: TeamIsolatedRunSnapshot
+  }
+  'teamIsolation.revoke': {
+    params: { target: TeamRevokeTarget; reason?: string }
+    result: { revokedRunIds: string[]; verifiedDead: boolean }
+  }
+  'teamIsolation.inspectWorktree': {
+    params: { runId: string }
+    result: TeamWorktreeInspection
+  }
+  'teamIsolation.cleanupWorktree': {
+    params: { runId: string; confirmed: boolean }
+    result: { removed: boolean }
+  }
 }
 
 export type HostMethod = keyof HostContract
@@ -4983,6 +5113,10 @@ export const HOST_METHODS = [
   'plugins.viewData',
   'plugins.viewAction',
   'plugins.actionRun',
+  'plugins.pageData',
+  'plugins.pageAction',
+  'plugins.pageClose',
+  'plugins.pageMedia',
   'plugins.refs',
   'plugins.mentionSearch',
   'plugins.linkCard',
@@ -5263,6 +5397,17 @@ export const HOST_METHODS = [
   'agentProviders.import',
   'protocolBridge.ensure',
   'sessions.setProvider',
+  'teamIsolation.checkSupport',
+  'teamIsolation.previewManifest',
+  'teamIsolation.startRun',
+  'teamIsolation.sendPrompt',
+  'teamIsolation.getRun',
+  'teamIsolation.listRuns',
+  'teamIsolation.answerToolConfirmation',
+  'teamIsolation.emergencyStop',
+  'teamIsolation.revoke',
+  'teamIsolation.inspectWorktree',
+  'teamIsolation.cleanupWorktree',
 ] as const satisfies readonly HostMethod[]
 
 /** `sessions.list({ since })` 返回的修订号增量同步结果。 */
@@ -5337,6 +5482,8 @@ export type HostEvent =
   // To the windows showing a session: its agent's open_settings, Settings at a row.
   | { type: 'settings.open'; section: CatalogSection; item: string | null; row: string }
   | { type: 'plugins.changed' } // an installed plugin changed; a page showing them reads again
+  // To the windows showing a plugin's page: its script asked them to read it again.
+  | { type: 'plugins.pageInvalidated'; pluginId: string; page: string }
   | { type: 'plugins.permissionAsked'; ask: PluginPermissionAsk }
   | { type: 'plugins.permissionSettled'; requestId: string }
   | { type: 'plugins.projectAddAsked'; ask: PluginProjectAddAsk }
@@ -5437,6 +5584,14 @@ export type HostEvent =
       item?: AgentInboxItem
       removedId?: string
       allRead?: boolean
+    }
+  | { type: 'teamIsolation.changed'; run: TeamIsolatedRunSnapshot }
+  | { type: 'teamIsolation.confirmationAsked'; request: TeamToolConfirmationRequest }
+  | {
+      type: 'teamIsolation.confirmationSettled'
+      runId: string
+      requestId: string
+      outcome: 'allowed' | 'rejected' | 'timeout' | 'cancelled'
     }
 
 /** 后台任务完整运行日志的分段读取结果（供居中日志弹窗按需向前分页加载与实时跟随）。 */

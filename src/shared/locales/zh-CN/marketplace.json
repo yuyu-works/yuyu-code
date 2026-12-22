@@ -728,6 +728,13 @@
       "crashed": "它的脚本一分钟内崩溃了三次，已被停下。把插件关掉再打开，就会重新启动。"
     },
     "where": {
+      "sidebar": "左侧边栏",
+      "page": "插件页面",
+      "open": "打开",
+      "showInSidebar": "在侧栏显示",
+      "statusAvailable": "可打开",
+      "statusHidden": "已隐藏",
+      "statusDisabled": "已停用",
       "sidePanel": "侧边面板",
       "mentions": "@ 菜单",
       "mentionNote": "提到一项，它给的内容随消息一起发出",
