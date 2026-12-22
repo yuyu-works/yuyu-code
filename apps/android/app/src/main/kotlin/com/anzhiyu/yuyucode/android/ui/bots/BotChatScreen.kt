@@ -1,4 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.bots
+import com.anzhiyu.yuyucode.android.app.serverCacheDir
 import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import com.anzhiyu.yuyucode.android.ui.session.McpCall
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
@@ -627,7 +628,7 @@ fun BotChatScreen(
                     app.showToast(YuyuStrings.t("Downloading…"))
                     runCatching {
                         host.client.downloadMediaToDir(
-                            cacheRoot = File(context.cacheDir, "remote-media"),
+                            cacheRoot = File(context.serverCacheDir, "remote-media"),
                             projectPath = botProjectPath,
                             path = decision.path,
                             sessionId = mainSessionId,

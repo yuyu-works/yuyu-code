@@ -94,6 +94,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.fragment.app.FragmentActivity
+import com.anzhiyu.yuyucode.android.app.serverCacheDir
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1999,7 +2000,7 @@ private fun saveDeviceScreenshot(context: Context, deviceName: String, pngBytes:
             return
         }
     }
-    val outFile = File(context.cacheDir, filename)
+    val outFile = File(context.serverCacheDir, filename)
     outFile.writeBytes(pngBytes)
 }
 

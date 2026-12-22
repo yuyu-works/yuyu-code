@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import com.anzhiyu.yuyucode.android.app.serverCacheDir
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -142,7 +143,7 @@ internal suspend fun shareArchiveBytes(
 ) {
     val safeName = filename.replace('/', '_').replace('\\', '_').ifBlank { "archive.zip" }
     val outFile = withContext(Dispatchers.IO) {
-        val dir = File(context.cacheDir, "kettu-zip-${UUID.randomUUID()}").apply { mkdirs() }
+        val dir = File(context.serverCacheDir, "kettu-zip-${UUID.randomUUID()}").apply { mkdirs() }
         File(dir, safeName).apply { writeBytes(bytes) }
     }
     shareOrOpenExportedFile(context, outFile, mimeType = "application/zip", preferOpen = false)
@@ -328,7 +329,7 @@ internal fun HostFileBrowserScreen(
                                                         is FileContent.Text -> viewingTextFile = entry.name to content.text
                                                         else -> {
                                                             val (file, _, mime) = host.client.downloadFileToDir(
-                                                                cacheRoot = context.cacheDir,
+                                                                cacheRoot = context.serverCacheDir,
                                                                 path = entry.path,
                                                                 hostId = host.id,
                                                                 expectedSize = entry.size,
@@ -395,7 +396,7 @@ internal fun HostFileBrowserScreen(
                                                         shareArchiveBytes(context, zip.filename, zip.bytes)
                                                     } else {
                                                         val (file, _, mime) = host.client.downloadFileToDir(
-                                                            cacheRoot = context.cacheDir,
+                                                            cacheRoot = context.serverCacheDir,
                                                             path = entry.path,
                                                             hostId = host.id,
                                                             expectedSize = entry.size,
@@ -523,7 +524,7 @@ internal fun HostFileBrowserScreen(
                             runCatching {
                                 host.client.fsDelete(entry.path, permanently = false)
                                 withContext(Dispatchers.IO) {
-                                    RemoteDownloadCache(context.cacheDir).evictLogicalFile(
+                                    RemoteDownloadCache(context.serverCacheDir).evictLogicalFile(
                                         hostId = host.id,
                                         remotePath = entry.path,
                                     )

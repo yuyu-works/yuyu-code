@@ -636,6 +636,8 @@ data class InstanceRegistryState(
     val activeKey: String = ServerInstance.OFFICIAL_KEY,
     val instances: List<ServerInstance> = listOf(ServerInstance.official()),
     val recoveryBlocked: Boolean = false,
+    /** Servers the user removed that may still have something left on this device. */
+    val removedKeys: List<String> = emptyList(),
 ) {
     val activeInstance: ServerInstance
         get() = if (recoveryBlocked) {
