@@ -13,7 +13,6 @@ import {
   botActiveChannels,
   botChatById,
   botChatCeiling,
-  botTotalWaitingCount,
   defaultBotChat,
   isBotChatOutsideGroup,
   isBotDefaultChat,
@@ -546,7 +545,7 @@ export struct BotChatPage {
   }
 
   private totalWaitingCount(bot: BotView): number {
-    return Math.max(botTotalWaitingCount(bot), this.store.waitingBotWorkCount(bot.id));
+    return this.store.botPageWaitingCount(bot);
   }
 
   private shouldShowApprovalDock(): boolean {
@@ -1009,7 +1008,7 @@ export struct BotChatPage {
         online: this.hostConnected(),
         paused: bot.paused,
         waitingCount: this.totalWaitingCount(bot),
-        activeCount: bot.activeCount,
+        activeCount: this.store.botPageActiveCount(bot),
         palette: this.palette,
         lang: this.lang(),
         isDark: this.isDark,
@@ -1788,6 +1787,7 @@ export struct BotChatPage {
           onOpenPanel: (tab: BotPanelTab): void => this.onOpenPanel(this.hostId, this.botId, tab),
           onOpenSettings: (tab: BotSettingsTab): void => this.onOpenSettings(this.hostId, this.botId, tab),
           onOpenSession: (fid: string): void => this.onOpenSession(fid),
+          onOpenBot: (hId: string, bId: string): void => this.onOpenBot(hId, bId),
           onOpenChat: (cId: string): void => this.switchToChat(cId),
           onQuickDispatch: (): void => { this.quickDispatchOpen = true; },
           onOpenPausedCalls: (): void => { this.pausedCallsOpen = true; },

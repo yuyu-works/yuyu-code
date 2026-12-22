@@ -9,8 +9,11 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   createInstanceEgressFetch,
   OFFICIAL_INSTANCE_ID,
+  type InstanceCompanyRecoveryKey,
   type ManagedDevicePolicy,
 } from '@shared/instances'
+import { fingerprint } from '@shared/team-crypto/identity'
+import { generateDevice } from '@shared/team-crypto/suite'
 import { ACCOUNT_URL, DOWNLOADS_URL, RELAY_URL } from '@shared/yuyu/brand'
 import { guardYuyuFetch } from '@shared/yuyu-hosts'
 import { Avatars, accountAvatarRequestUrl, avatarRequestUrl } from '../avatars'
@@ -41,6 +44,9 @@ interface MockCompanyServer {
   meInstanceIdOverride: string | null
   meAccountDisabled: boolean
   revokedTokens: string[]
+  /** The sign-ins that came with a request. */
+  bearers: string[]
+  companyRecoveryKey?: InstanceCompanyRecoveryKey
   invitePreviewHits: Array<{ query: string; body: Record<string, unknown> }>
   rotateCert: () => Promise<string>
   close: () => Promise<void>
@@ -108,6 +114,7 @@ async function createMockCompanyServer(options: {
     meInstanceIdOverride: null,
     meAccountDisabled: false,
     revokedTokens: [],
+    bearers: [],
     invitePreviewHits: [],
     rotateCert: async () => '',
     close: async () => {},
@@ -119,6 +126,7 @@ async function createMockCompanyServer(options: {
     req.on('end', () => {
       const rawBody = Buffer.concat(chunks).toString('utf8')
       const url = new URL(req.url ?? '/', state.origin)
+      if (req.headers.authorization) state.bearers.push(req.headers.authorization)
 
       if (req.method === 'GET' && url.pathname === '/api/v1/instance') {
         res.writeHead(200, { 'content-type': 'application/json' })
@@ -128,6 +136,7 @@ async function createMockCompanyServer(options: {
             instanceId: state.instanceId,
             mode: 'self-hosted',
             name: options.name,
+            companyRecoveryKey: state.companyRecoveryKey,
             identityProviders: [
               {
                 type: 'oidc',
@@ -144,7 +153,7 @@ async function createMockCompanyServer(options: {
             minimumClientVersion: state.minimumClientVersion,
             modules: ['account'],
             egress: 'internal',
-            recovery: 'company-optional',
+            recovery: state.companyRecoveryKey ? 'company-optional' : 'members-only',
             ...(state.policy ? { policy: state.policy } : {}),
             ...state.receiptKeys,
           }),
@@ -972,6 +981,139 @@ describe('InstanceManager: cert pinning, per-instance isolation, OIDC, policy, a
       expect(failedSnap.accounts[server.instanceId]?.failure).toBe('local')
       expect(failedSnap.accounts[server.instanceId]?.signInUrl).toContain(server.origin)
       manager.cancelSignIn(server.instanceId)
+    } finally {
+      manager.stop()
+      await server.close()
+    }
+  })
+
+  it('gives what signs in to a server to no other address that takes its place', async () => {
+    const instanceId = 'ffffffff-7777-4777-8777-ffffffffffff'
+    const [before, after] = await Promise.all([
+      createMockCompanyServer({ instanceId, name: 'Here Corp', accountId: 'acct-here' }),
+      createMockCompanyServer({ instanceId, name: 'There Corp', accountId: 'acct-there' }),
+    ])
+    const userDataPath = mkdtempSync(join(rootTmp, 'ud-moved-'))
+    const manager = await signedInTo(before, userDataPath)
+    try {
+      const { origin, certSha256: expectedSha256 } = after
+      const move = async () => {
+        await manager.probeServer(origin)
+        const confirmed = { expectedSha256, confirmedCertificateChange: true }
+        return manager.trustAndAddServer({ origin, instanceId, ...confirmed })
+      }
+      const allowSaving = blockSaving(userDataPath)
+      await expect(move()).rejects.toThrow()
+      expect(manager.getAccessToken(instanceId)).toBe('yca_acct-here_token')
+      allowSaving()
+
+      expect(await move()).toMatchObject({ ok: true, instance: { origin } })
+      expect(manager.snapshot().accounts[instanceId]?.state).toBe('signed-out')
+      expect(await manager.resolveTeamTransport(instanceId)).toBeNull()
+      await manager.checkSession(instanceId)
+      expect(after.bearers).toEqual([])
+      expect(before.revokedTokens).toEqual(['yca_acct-here_token'])
+    } finally {
+      manager.stop()
+      await Promise.all([before.close(), after.close()])
+    }
+  })
+
+  it.each(['before', 'after'])(
+    'signs out of a server that moved to the address of one added %s it, and out of that one',
+    async (added) => {
+      const [moving, gone] = await Promise.all([
+        createMockCompanyServer({
+          instanceId: 'cccccccc-7777-4777-8777-ffffffffffff',
+          name: 'Moving Corp',
+          accountId: 'acct-moving',
+        }),
+        createMockCompanyServer({
+          instanceId: 'dddddddd-7777-4777-8777-ffffffffffff',
+          name: 'Gone Corp',
+          accountId: 'acct-gone',
+        }),
+      ])
+      const { instanceId } = moving
+      const { instanceId: goneId, origin } = gone
+      const userDataPath = mkdtempSync(join(rootTmp, 'ud-two-'))
+      const [first, second] = added === 'before' ? [gone, moving] : [moving, gone]
+      const manager = await signedInTo(first, userDataPath)
+      const add = async (server: MockCompanyServer, activate: boolean) => {
+        const { origin, instanceId, certSha256: expectedSha256 } = server
+        await manager.probeServer(origin)
+        return manager.trustAndAddServer({ origin, instanceId, expectedSha256, activate })
+      }
+      try {
+        const saved = () => manager.snapshot().instances.map((item) => [item.id, item.origin])
+        const tokens = () => [instanceId, goneId].map((id) => manager.getAccessToken(id))
+        const both = ['yca_acct-moving_token', 'yca_acct-gone_token']
+        await add(second, false)
+        await manager.signIn(second.instanceId)
+        await vi.waitFor(() => expect(tokens()).toEqual(both), { timeout: 5_000 })
+        const servers = saved()
+
+        gone.instanceId = instanceId
+        gone.bearers = []
+        const allowSaving = blockSaving(userDataPath)
+        await expect(add(gone, true)).rejects.toThrow()
+        expect(saved()).toEqual(servers)
+        expect(tokens()).toEqual(both)
+        allowSaving()
+
+        expect(await add(gone, true)).toMatchObject({ ok: true })
+        expect(saved()).toEqual([[instanceId, origin]])
+        expect(tokens()).toEqual([null, null])
+        expect(manager.snapshot().accounts).toMatchObject({ [instanceId]: { state: 'signed-out' } })
+        expect(manager.snapshot().accounts).not.toHaveProperty(goneId)
+        await Promise.all([manager.checkSession(instanceId), manager.checkSession(goneId)])
+        expect(gone.bearers).toEqual([])
+        expect(gone.revokedTokens).toEqual([])
+        expect(moving.revokedTokens).toEqual(['yca_acct-moving_token'])
+      } finally {
+        manager.stop()
+        await Promise.all([moving.close(), gone.close()])
+      }
+    },
+  )
+
+  it('learns which company recovery key a server names now, and only from that server', async () => {
+    const newKey = () => {
+      const { sign, kem } = generateDevice()
+      const [signPk, kemPk] = [sign, kem].map((key) => Buffer.from(key).toString('base64'))
+      return { signPk: signPk!, kemPk: kemPk!, fingerprint: fingerprint({ sign, kem }) }
+    }
+    const instanceId = 'aaaaaaaa-7777-4777-8777-ffffffffffff'
+    const accountId = 'acct-recovery'
+    const server = await createMockCompanyServer({ instanceId, name: 'Recovery Corp', accountId })
+    const userDataPath = mkdtempSync(join(rootTmp, 'ud-recovery-'))
+    const manager = await signedInTo(server, userDataPath)
+    const known = async () => (await manager.resolveTeamTransport(instanceId))?.companyRecoveryKey
+    try {
+      expect(await known()).toBeUndefined()
+      const first = (server.companyRecoveryKey = newKey())
+      await manager.probeServer(server.origin)
+      expect(await known()).toEqual(first)
+      // The next start has to find the server in what is saved from now on.
+      await manager.switchInstance(instanceId)
+      const { instances } = await readInstanceRegistry(userDataPath)
+      expect(instances.map((saved) => saved.companyRecoveryKey)).toEqual([first])
+
+      const second = (server.companyRecoveryKey = newKey())
+      await manager.probeServer(server.origin)
+      expect(await known()).toEqual(second)
+
+      server.companyRecoveryKey = newKey()
+      server.instanceId = 'bbbbbbbb-7777-4777-8777-ffffffffffff'
+      expect(await manager.probeServer(server.origin)).toMatchObject({ ok: true })
+      expect(await known()).toEqual(second)
+
+      server.instanceId = instanceId
+      await server.rotateCert()
+      expect(await manager.probeServer(server.origin)).toMatchObject({
+        comparison: 'changed-mismatch',
+      })
+      expect(await known()).toEqual(second)
     } finally {
       manager.stop()
       await server.close()

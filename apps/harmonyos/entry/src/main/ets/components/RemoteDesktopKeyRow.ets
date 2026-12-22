@@ -1,6 +1,6 @@
 import { harmonyKeyCodeToW3C, RemoteDesktopStickyModifiers } from '@yuyu/kit';
 import type { RemoteDesktopInputEvent, RemoteDesktopModifier } from '@yuyu/kit';
-import { DesktopKeyRepeat, desktopKeyRepeats } from '../state/RemoteDesktopKeyboard';
+import { DesktopBackspace, DesktopKeyRepeat, desktopKeyRepeats } from '../state/RemoteDesktopKeyboard';
 import { DESKTOP_KEY_ROW, desktopKeyStep, desktopTextScale } from '../state/RemoteDesktopLayout';
 import {
   toolbarCommit, toolbarIsMac, toolbarKey, toolbarModifier, toolbarText,
@@ -38,6 +38,8 @@ export struct RemoteDesktopKeyRow {
   private longPressed: boolean = false;
   private repeat: DesktopKeyRepeat = new DesktopKeyRepeat();
   private typing: DesktopTyping = new DesktopTyping();
+  private backspace: DesktopBackspace = new DesktopBackspace();
+  private endedWord: boolean = false;
 
   aboutToAppear(): void {
     this.refreshModifiers();
@@ -45,6 +47,7 @@ export struct RemoteDesktopKeyRow {
 
   aboutToDisappear(): void {
     this.repeat.stop();
+    this.backspace.clear();
   }
 
   private copy(): DesktopControlsStrings { return desktopControlsStrings(this.language); }
@@ -93,6 +96,18 @@ export struct RemoteDesktopKeyRow {
 
   private press(code: string): void {
     if (!this.endWord(code)) this.sendKey(code);
+  }
+
+  // Backspace from either keyboard. Held on an unfinished word, it does not go on to delete on the computer.
+  private erase(from: 'key' | 'delete'): void {
+    if (this.endedWord || !this.backspace.take(from)) return;
+    if (this.endWord('Backspace')) this.endedWord = from === 'key';
+    else this.sendKey('Backspace');
+  }
+
+  private released(): void {
+    this.endedWord = false;
+    this.backspace.clear();
   }
 
   private hold(code: string): void {
@@ -206,12 +221,14 @@ export struct RemoteDesktopKeyRow {
         this.sendKey('Enter');
       })
       .onWillDelete((value: DeleteValue): boolean => {
-        this.sendKey(value.direction === TextDeleteDirection.BACKWARD ? 'Backspace' : 'Delete');
+        if (value.direction === TextDeleteDirection.BACKWARD) this.erase('delete');
+        else this.sendKey('Delete');
         return false;
       })
       .onKeyEvent((event: KeyEvent): boolean => {
         if (harmonyKeyCodeToW3C(event.keyCode) !== 'Backspace') return false;
-        if (event.type === KeyType.Down) this.sendKey('Backspace');
+        if (event.type === KeyType.Down) this.erase('key');
+        else if (event.type === KeyType.Up) this.released();
         return true;
       })
       .onPaste((text: string, event: PasteEvent): void => {

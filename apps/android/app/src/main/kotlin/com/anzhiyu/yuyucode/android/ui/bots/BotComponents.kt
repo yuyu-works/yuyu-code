@@ -81,6 +81,7 @@ import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.BotSessionRef
 import com.anzhiyu.yuyucode.kit.model.BotStatus
 import com.anzhiyu.yuyucode.kit.model.BotView
+import com.anzhiyu.yuyucode.kit.model.isInterruptedWaiting
 import com.anzhiyu.yuyucode.kit.model.ProjectIcon
 import com.anzhiyu.yuyucode.kit.yuyu.shownSummary
 import java.util.Locale
@@ -563,11 +564,13 @@ fun BotDispatchCard(
     val isWaiting = entry.status == BotRequestStatus.WaitingUser
     val shape = RoundedCornerShape(14.dp)
     val borderColor = if (isWaiting) colors.attRing else colors.line
-    val (statusLabel, statusBg, statusFg) = botRequestStatusColors(entry.status)
+    val isInterrupted = isWaiting && request?.isInterruptedWaiting == true
+    val (plainLabel, statusBg, statusFg) = botRequestStatusColors(entry.status)
+    val statusLabel = if (isInterrupted) YuyuStrings.t("Interrupted") else plainLabel
     var menuOpen by remember { mutableStateOf(false) }
 
     val hasMenuActions = (entry.sessionId != null && onDetachSession != null) ||
-        ((entry.status == BotRequestStatus.WaitingHost || entry.status == BotRequestStatus.Failed) && onRetry != null) ||
+        ((isInterrupted || entry.status == BotRequestStatus.WaitingHost || entry.status == BotRequestStatus.Failed) && onRetry != null) ||
         (entry.status.isWorking && onCancel != null)
 
     Surface(
@@ -660,10 +663,16 @@ fun BotDispatchCard(
                                     },
                                 )
                             }
-                            if ((entry.status == BotRequestStatus.WaitingHost || entry.status == BotRequestStatus.Failed) && onRetry != null) {
+                            if ((isInterrupted || entry.status == BotRequestStatus.WaitingHost || entry.status == BotRequestStatus.Failed) && onRetry != null) {
                                 DropdownMenuItem(
-                                    text = { Text(YuyuStrings.t("Retry"), style = YuyuType.body, color = colors.control) },
-                                    leadingIcon = { YuyuIconView(YuyuIcon.Refresh, size = 16.dp, tint = colors.control) },
+                                    text = {
+                                        Text(
+                                            YuyuStrings.t(if (isInterrupted) "Resume" else "Retry"),
+                                            style = YuyuType.body,
+                                            color = colors.control,
+                                        )
+                                    },
+                                    leadingIcon = { YuyuIconView(if (isInterrupted) YuyuIcon.Play else YuyuIcon.Refresh, size = 16.dp, tint = colors.control) },
                                     onClick = {
                                         menuOpen = false
                                         onRetry()

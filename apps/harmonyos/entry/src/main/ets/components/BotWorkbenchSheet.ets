@@ -4,6 +4,7 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
   authorizedBotTargets,
+  isBotRequestInterrupted,
   isBotRequestTerminal,
   isBotRequestWorking,
   isBotSessionDetachEligible,
@@ -28,6 +29,7 @@ import type { AgentStartOptions } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import { botPermissionLabel, botPlural, botStrings } from '../theme/BotStrings';
+import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
 import { formatBotRoutineScheduleText } from '../yuyu/YuyuServerCopy';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { formatRelativeClock } from '../pages/HomeSessionsTab';
@@ -890,7 +892,9 @@ export struct BotWorkbenchSheet {
                 .borderRadius(3.5)
                 .backgroundColor(req.status === 'waiting_user' ? this.palette.attDot : this.palette.online);
               Text(req.status === 'waiting_user'
-                ? botStrings(this.strings.language).needsApproval
+                ? (isBotRequestInterrupted(req)
+                  ? personalAgentCopy(this.strings.language).statusInterrupted
+                  : botStrings(this.strings.language).needsApproval)
                 : botStrings(this.strings.language).running)
                 .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                 .fontColor(req.status === 'waiting_user' ? this.palette.att : this.palette.success);

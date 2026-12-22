@@ -92,6 +92,7 @@ const FEATURE_REGRESSIONS = new Set([
   'src/renderer/src/features/session/pet/days.test.ts',
   'src/renderer/src/features/session/pet/place.test.ts',
   'src/renderer/src/features/settings/providers/balance-after-test.test.ts',
+  'src/renderer/src/features/settings/providers/turn-on-for-agents.test.ts',
   'src/renderer/src/features/settings/theme-colors.test.ts',
   'src/renderer/src/features/updates/restart-wait-note.test.ts',
   'src/renderer/src/features/workflows/step-inspector.test.ts',

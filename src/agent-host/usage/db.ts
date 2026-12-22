@@ -27,6 +27,7 @@ import {
   type StoredCost,
   type UsageRow,
 } from './model'
+import type { OwnTurn } from './protocol' // yuyu: ours
 import { buildTurnUsage, parseTurnEntryId, type TurnCostRow } from './record'
 import { keepsNewer } from './rows'
 
@@ -1197,6 +1198,21 @@ export class UsageDb {
         state: row.state === null ? null : String(row.state),
       }
     }, null)
+  }
+
+  /** yuyu: The turns this app itself recorded in [from, to), by its own session ids. */
+  ownTurns(from: number, to: number): OwnTurn[] {
+    return this.guard(
+      (_sql, db) =>
+        db
+          .prepare(
+            `SELECT key, at FROM usage
+             WHERE key >= 'ob:' AND key < 'ob;' AND turn = 1 AND at >= ? AND at < ?`,
+          )
+          .all(from, to)
+          .map((row) => ({ sessionId: String(row.key).split(':', 2)[1]!, at: num(row.at) })),
+      [],
+    )
   }
 
   /** Distinct raw project paths stored in buckets ('' stands for no project). */

@@ -4,16 +4,23 @@
 import {
   allBotChats,
   asksForAccess,
+  botChatForSessionId,
   botDeliveryAwaitsAction,
   botWorkRequestWaits,
+  handoffJobState,
   isBotRequestAwaitingApproval,
+  isBotRequestCutOff,
+  isBotRequestInterrupted,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
+  localStartOfDayMs,
   permissionReasons,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   BotChangeEntry,
   BotChannelReplyEntry,
+  BotChat,
   BotDeliveryEntry,
+  BotHandoffView,
   BotHostAgent,
   BotHostProject,
   BotHostTarget,
@@ -24,6 +31,7 @@ import type {
   BotTargetAccessEntry,
   BotView,
   BotWorkRequestEntry,
+  HandoffJobState,
   HostMessage,
   HostSummary,
   PermissionOption,
@@ -296,6 +304,66 @@ export function waitingBotWorkCountForBot(
     }
   }
   return count;
+}
+
+/** Where a job handed to a Bot on `hostId` stands, by the request made for it: a hand-off only knows it runs. */
+export function botHandoffState(hostId: string, handoff: BotHandoffView, requests: BotRequest[]): HandoffJobState {
+  return handoffJobState(handoff.id, handoff.status, handoff.summary, undefined,
+    requests.filter((r: BotRequest): boolean => r.hostId === hostId));
+}
+
+/** The job waits for the user, but a restart took what it asked: it is resumed, not answered. */
+export function isBotHandoffCutOff(hostId: string, handoff: BotHandoffView, requests: BotRequest[]): boolean {
+  const job = botHandoffState(hostId, handoff, requests);
+  return job.status === 'waiting_user' && isBotRequestCutOff(job.request);
+}
+
+/** The jobs a Bot handed to others, in the groups its own work is listed in. */
+export interface BotHandoffTasks {
+  needsYou: BotHandoffView[];
+  running: BotHandoffView[];
+  queued: BotHandoffView[];
+  waitingHost: BotHandoffView[];
+  todayDone: BotHandoffView[];
+}
+
+/** `requests` are all of the computer's: those of the Bots doing the jobs say where each one stands. */
+export function botHandoffTasks(bot: BotView, requests: BotRequest[], nowMs: number = Date.now()): BotHandoffTasks {
+  const tasks: BotHandoffTasks = { needsYou: [], running: [], queued: [], waitingHost: [], todayDone: [] };
+  const today = localStartOfDayMs(nowMs);
+  for (const handoff of bot.handoffs ?? []) {
+    // One handed to the Bot itself is its own work, and one reassigned since is listed where it went.
+    if (handoff.toBotId === bot.id || handoff.reassignedTo !== undefined) continue;
+    if (handoff.status === 'completed' && (handoff.endedAt ?? 0) >= today) tasks.todayDone.push(handoff);
+    if (handoff.status !== 'running') continue;
+    switch (botHandoffState(bot.hostId, handoff, requests).status) {
+      case 'waiting_user':
+        tasks.needsYou.push(handoff);
+        break;
+      case 'waiting_host':
+        tasks.waitingHost.push(handoff);
+        break;
+      case 'queued':
+        tasks.queued.push(handoff);
+        break;
+      default:
+        tasks.running.push(handoff);
+    }
+  }
+  return tasks;
+}
+
+/** The chat of `bot` that asks for a job it handed out, as the assistant's does; undefined when it asks nothing there. */
+export function botHandoffAskedIn(bot: BotView, handoff: BotHandoffView, requests: BotRequest[]): BotChat | undefined {
+  const job = botHandoffState(bot.hostId, handoff, requests);
+  if (job.status !== 'waiting_user' || isBotRequestCutOff(job.request)) return undefined;
+  const chat = botChatForSessionId(bot, job.request?.escalatedSessionId);
+  return chat?.archived === false ? chat : undefined;
+}
+
+/** The work to resume where a restart interrupted it; undefined when it asks something that can be answered. */
+export function interruptedWaitingWork(item: WaitingBotWorkItem | undefined): BotRequest | undefined {
+  return isBotRequestInterrupted(item?.request) ? item?.request : undefined;
 }
 
 /** The waiting work of `bots`; `allBots` leaves out what the chat of a Bot that is not one of them asks. */

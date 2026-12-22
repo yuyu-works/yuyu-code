@@ -1099,7 +1099,7 @@ object YuyuStrings {
     }
 
     private val zh: Map<String, String> by lazy {
-        HashMap<String, String>(23354).apply {
+        HashMap<String, String>(23356).apply {
             fillChunk0(this)
             fillChunk1(this)
             fillChunk2(this)
@@ -12571,6 +12571,7 @@ object YuyuStrings {
         m["What happened?"] = "发生了什么？"
         m["What it adds"] = "会添加什么"
         m["What it can see"] = "它能看到"
+        m["What it did so far is kept"] = "做过的都还在，可以接着做"
         m["What it does, in one line"] = "用一句话介绍它的用途"
         m["What it just said"] = "它刚刚说"
         m["What it tells agents"] = "它给智能体的说明"
@@ -12785,10 +12786,10 @@ object YuyuStrings {
         m["Written by %@"] = "%@ 写的工作流"
         m["Written by %@  ·  Waiting for you"] = "%@ 写的  ·  等你回答"
         m["Written by %@ for this task alone"] = "%@ 为这条需求写的，只跟着这条需求"
-        m["Written by %@, editable"] = "%@ 写的，可以修改"
     }
 
     private fun fillChunk46(m: MutableMap<String, String>) {
+        m["Written by %@, editable"] = "%@ 写的，可以修改"
         m["x-api-key header"] = "x-api-key 请求头"
         m["Xcode is not installed on this computer"] = "这台电脑尚未安装 Xcode"
         m["Yellow"] = "黄色"

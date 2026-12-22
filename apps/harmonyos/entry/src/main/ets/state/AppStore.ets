@@ -77,6 +77,7 @@ import {
   BotDraft,
   BotExportResult,
   BotGrantLevel,
+  BotHandoffView,
   BotHostProjectMode,
   BotHostTarget,
   BotJobContext,
@@ -101,6 +102,7 @@ import {
   BotSshAccessDecision,
   BotSshGrantLevel,
   BotTargetAccessDecision,
+  botTotalWaitingCount,
   BotView,
   BotWebhookInput,
   BotWebhookSecretResult,
@@ -653,11 +655,13 @@ import { showAppToast } from '../components/ToastOverlay';
 import { askLinkConfirmation } from '../components/LinkConfirmationSheet';
 import {
   allDiscoveredBotTargets,
+  botHandoffAskedIn,
+  botHandoffTasks,
   collectWaitingBotWork,
   extractPendingAsk,
   waitingBotWorkCountForBot,
 } from './BotHelpers';
-import type { PendingBotAsk, WaitingBotWorkItem } from './BotHelpers';
+import type { BotHandoffTasks, PendingBotAsk, WaitingBotWorkItem } from './BotHelpers';
 import { HostCallError, HostSessions } from './HostSessions';
 import { slowConnectionBannerText } from '../yuyu/YuyuPendingText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
@@ -1056,6 +1060,7 @@ export class AppStore {
   private sessionOutputsInFlight: Set<string> = new Set();
   private botAvatarPending: Set<string> = new Set();
   private botAskPending: Set<string> = new Set();
+  private botRetryPending: Map<string, Promise<BotRequest>> = new Map();
   private legacyBotAvatarHosts: Map<string, string> = new Map();
   private botScreensByHost: Map<string, BotScreens> = new Map();
   private deviceListWatchersByHost: Map<string, MobileDeviceListWatcher> = new Map();
@@ -4372,6 +4377,24 @@ export class AppStore {
     return waitingBotWorkCountForBot(botId, this.botSessions, this.bots, this.botRequests);
   }
 
+  /** The jobs a Bot handed to others, by where each one stands. */
+  botHandoffTasks(bot: BotView): BotHandoffTasks {
+    return botHandoffTasks(bot, this.botRequests);
+  }
+
+  /** What waits for the user in a Bot's own pages, which list the jobs it handed out too. */
+  botPageWaitingCount(bot: BotView): number {
+    // What its own chats ask for them is in `needsYouCount` already.
+    const askedElsewhere = this.botHandoffTasks(bot).needsYou.filter((ho: BotHandoffView): boolean =>
+      botHandoffAskedIn(bot, ho, this.botRequests) === undefined);
+    return Math.max(botTotalWaitingCount(bot), this.waitingBotWorkCount(bot.id)) + askedElsewhere.length;
+  }
+
+  /** What is being worked on for a Bot in its own pages, the jobs it handed out included. */
+  botPageActiveCount(bot: BotView): number {
+    return bot.activeCount + this.botHandoffTasks(bot).running.length;
+  }
+
   waitingBotWorkItems(bots: BotView[]): WaitingBotWorkItem[] {
     return collectWaitingBotWork(bots, this.botRequests, this.botSessions, this.hosts, this.bots);
   }
@@ -5418,7 +5441,22 @@ export class AppStore {
     return ok;
   }
 
-  async retryBotRequest(hostId: string, requestId: string): Promise<BotRequest> {
+  /**
+   * Runs a job again, or resumes one a restart interrupted. A second tap while the first is on its
+   * way waits for the same answer: the computer would refuse it.
+   */
+  retryBotRequest(hostId: string, requestId: string): Promise<BotRequest> {
+    const key = `${hostId}/${requestId}`;
+    const underWay = this.botRetryPending.get(key);
+    if (underWay !== undefined) return underWay;
+    const retry = this.sendBotRetry(hostId, requestId).finally((): void => {
+      this.botRetryPending.delete(key);
+    });
+    this.botRetryPending.set(key, retry);
+    return retry;
+  }
+
+  private async sendBotRetry(hostId: string, requestId: string): Promise<BotRequest> {
     const client = this.requireBotClient(hostId);
     const res = await client.call(client.wire.retryPendingBotRequest(requestId));
     if (res.botRequest === undefined) throw new Error('Missing request in response');

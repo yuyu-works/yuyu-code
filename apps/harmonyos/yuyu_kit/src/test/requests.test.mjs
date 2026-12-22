@@ -57,6 +57,7 @@ import {
   waitingOpenRequests,
 } from '../main/ets/index.ts';
 import {
+  botHandoffTasks,
   collectWaitingBotWork,
   extractPendingAsk,
   waitingBotWorkCountForBot,
@@ -681,6 +682,31 @@ test('a question a Bot asks in a chat for its work counts once, in that chat', (
   assert.deepEqual(ofQuotes(job), [0, 0]);
   assert.deepEqual(ofQuotes(own), [1, 1]);
   assert.deepEqual(ofQuotes(job, bots), [0, 1]);
+});
+
+test('jobs a Bot handed out are listed where they stand', () => {
+  const midnight = new Date(2026, 11, 23).getTime();
+  const job = (id, more = {}) => ({ id, fromBotId: 'assistant', toBotId: 'quotes', status: 'running', ...more });
+  const assistant = {
+    id: 'assistant',
+    hostId: 'h1',
+    handoffs: [
+      job('asks'), job('works'), job('queued'), job('away'),
+      job('done', { status: 'completed', endedAt: midnight }),
+      job('before', { status: 'completed', endedAt: midnight - 1 }),
+      job('own', { toBotId: 'assistant' }), job('moved', { reassignedTo: { kind: 'bot', botId: 'qa' } }),
+    ],
+  };
+  const requests = Object.entries({
+    asks: 'waiting_user', works: 'running', queued: 'queued', away: 'waiting_host', own: 'running', moved: 'running',
+  }).map(([handoffId, status]) => ({
+    id: `req-${handoffId}`, hostId: 'h1', botId: 'quotes', source: { kind: 'handoff', handoffId }, status, updatedAt: 1,
+  }));
+
+  const listed = botHandoffTasks(assistant, requests, midnight + 1000);
+  assert.deepEqual(Object.fromEntries(Object.entries(listed).map(([group, jobs]) => [group, jobs.map(j => j.id)])), {
+    needsYou: ['asks'], running: ['works'], queued: ['queued'], waitingHost: ['away'], todayDone: ['done'],
+  });
 });
 
 test('Overview Inbox request fan-out, filter counts, titles, last agent message, and badge logic', () => {

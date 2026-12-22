@@ -748,6 +748,7 @@ function brandTable(source) {
     ['Handed to %@ (assistant)', '交给 %@'],
     ['Doing it itself', '自己做'],
     ['%@ does it itself', '%@ 自己做'],
+    ['What it did so far is kept', '做过的都还在，可以接着做'],
     ['Reassign', '改派'],
     ['Reassign to', '改派给'],
     ['Reassign to %@', '改派给 %@'],

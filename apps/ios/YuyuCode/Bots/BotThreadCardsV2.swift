@@ -41,7 +41,7 @@ struct BotReceiptCard: View {
         ForEach(entry.jobs) { job in
           let live = model.host.botRequests.first { $0.id == job.requestId }
           let status = live?.status ?? job.status
-          let badge = BotV2Labels.requestStatusLabel(status)
+          let badge = BotV2Labels.requestStatusLabel(status, of: live)
           let targetHostId = live?.targetHostId ?? job.targetHostId
           let sessionId = live?.sessionId ?? job.sessionId
 
@@ -199,7 +199,7 @@ struct BotNoticeCard: View {
   var body: some View {
     let live = model.host.botRequests.first { $0.id == entry.requestId }
     let status = live?.status ?? entry.job.status
-    let badge = BotV2Labels.requestStatusLabel(status)
+    let badge = BotV2Labels.requestStatusLabel(status, of: live)
     let display = BotNoticeDisplay.resolve(
       entry: entry,
       routineFallbackLabel: String(localized: "Routine")

@@ -1334,6 +1334,44 @@ struct PersonalAgentTests {
     #expect(sections.needsYou.first?.state.request?.id == "req-asks")
   }
 
+  @Test func workARestartInterruptedIsToldFromWorkThatAsks() throws {
+    let interrupted = try handoffRequest("req-1", "waiting_user")
+    #expect(interrupted.isInterruptedWaiting)
+    #expect(interrupted.isCutOff)
+    // It still waits for the user, so it stays in the list and the counts.
+    #expect(interrupted.isAwaitingApproval)
+
+    let asking: [JSONObject] = [
+      ["escalatedEntryId": "e-1"], ["waitingTitle": "Run pnpm test"], ["waitingUserSince": 5], ["askedAt": 5],
+    ]
+    for card in asking {
+      let request = try handoffRequest("req-1", "waiting_user", card)
+      #expect(!request.isInterruptedWaiting, "\(card)")
+      #expect(!request.isCutOff, "\(card)")
+    }
+
+    let late = try handoffRequest("req-1", "approval_timeout")
+    #expect(!late.isInterruptedWaiting)
+    #expect(late.isCutOff)
+    #expect(try !handoffRequest("req-1", "approval_timeout", ["escalatedEntryId": "e-1"]).isCutOff)
+    #expect(try !handoffRequest("req-1", "running").isCutOff)
+
+    // A job handed to another Bot reads the same, from the request behind it.
+    let assistant = BotView(
+      id: "bot-pa", name: "My Assistant", handle: "me",
+      handoffs: [
+        BotHandoffView(id: "cut", fromBotId: "bot-pa", toBotId: "bot-writer", status: .running),
+        BotHandoffView(id: "asks", fromBotId: "bot-pa", toBotId: "bot-writer", status: .running),
+      ])
+    let sections = BotHandoffSections.build(
+      for: assistant,
+      requests: [
+        try handoffRequest("req-1", "waiting_user", handoffId: "cut"),
+        try handoffRequest("req-2", "waiting_user", handoffId: "asks", ["waitingTitle": "Run pnpm test"]),
+      ])
+    #expect(sections.needsYou.map(\.isCutOff) == [true, false])
+  }
+
   @Test func endedHandoffTellsWhyItEnded() throws {
     let completed = handoffState(
       .completed, try handoffRequest("req-1", "delivered"), try handoffRequest("req-2", "failed", updatedAt: 9))

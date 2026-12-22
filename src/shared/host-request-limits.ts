@@ -521,6 +521,10 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'star.add': AGENT_MS,
   'star.dismiss': HOST_MS,
   'star.opened': HOST_MS,
+  'letter.state': HOST_MS, // yuyu: ours
+  'letter.claim': AGENT_MS, // yuyu: ours
+  'letter.mark': HOST_MS, // yuyu: ours
+  'letter.year': HOST_MS, // yuyu: ours
   'attachments.add': AGENT_MS,
   'attachments.read': HOST_MS,
   'attachments.update': HOST_MS,

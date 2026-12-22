@@ -35,6 +35,7 @@ export type TeamErrorCode =
   | 'last_lead'
   | 'invalid_code'
   | 'wrong_device_code'
+  | 'project_changed'
   | 'sas_mismatch'
   | 'sas_expired'
   | 'request_expired'
@@ -188,10 +189,10 @@ export interface TeamEnrollmentRequestView {
   hasLinkMac: boolean
   linkMacVerified: boolean
   isOwnDevice: boolean
+  /** The project that the approval also lets a new member into. The approver has to see it. */
+  projectId: string | null
   isAllDevicesLostReset: boolean
   revealed: boolean
-  /** Computed 3-group 5-digit safety code once commitment-reveal completes on this device. */
-  safetyCode: string | null
   approverChallengeSent: boolean
   /** The 10 minutes of the check this device started are over; only a new request can be checked. */
   checkTimedOut: boolean
@@ -406,7 +407,10 @@ export interface CreateTeamInput {
   instanceId: string
   name: string
   recoveryMode: TeamRecoveryMode
-  /** Must match discovery `companyRecoveryKey.fingerprint` when `recoveryMode === 'company'`. */
+  /**
+   * For `recoveryMode === 'company'`: the fingerprint that the owner got from IT. The server's
+   * company recovery key has to have it, so it never comes from what the server says.
+   */
   verifiedCompanyFingerprint?: string
   recoveryDraftToken: string
   confirmedGroups: Array<{ index: number; value: string }>
@@ -526,6 +530,8 @@ export interface TeamsApi {
     teamId: string
     requestId: string
     method: 'own-qr' | 'own-sas' | 'invite-link' | 'admin-sas'
+    /** The project that the approver was shown, if any. Refused when it is another one by now. */
+    projectId?: string | null
     scannedQrPayload?: string
     confirmedSafetyCodeGroups?: string[]
   }): Promise<TeamActionResult<void>>
@@ -552,8 +558,8 @@ export interface TeamsApi {
   recoverTeamWithCode(params: {
     teamId: string
     recoveryCode: string
-    newRecoveryDraftToken?: string
-    confirmedGroups?: Array<{ index: number; value: string }>
+    newRecoveryDraftToken: string
+    confirmedGroups: Array<{ index: number; value: string }>
   }): Promise<TeamActionResult<void>>
   rotateTeamRecoveryCode(params: {
     teamId: string

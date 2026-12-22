@@ -8,6 +8,7 @@ import { emitAppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { askRemoveDevice } from '@renderer/features/settings/device-remove'
+import { openProviderForm } from '@renderer/features/settings/providers/open-provider-form' // yuyu: ours
 import { openOverviewDecision } from '@renderer/features/overview/use-overview'
 import { toggleActiveSidePanel } from '@renderer/features/shell/open-surfaces'
 import { openUpdatesFromCommand } from '@renderer/features/updates/open-updates'
@@ -24,7 +25,6 @@ import { useConnectionStore } from '@renderer/stores/connection'
 import { confirmDebugRestart } from '@renderer/stores/debug'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
-import { queuePendingProviderImport } from '@renderer/stores/providers'
 import { showQuitHint } from '@renderer/stores/quit-hint'
 import { openReport } from '@renderer/stores/report'
 import { revealMessage } from '@renderer/stores/reveal'
@@ -35,7 +35,6 @@ import {
   openArtifacts,
   openMarketplace,
   openNewSession,
-  openProviderSettings,
   openRoutines,
   openSession,
   openSettings,
@@ -316,8 +315,7 @@ export function useAppCommands(): void {
           break
         case 'import-provider':
           coordinator.cancel()
-          queuePendingProviderImport(command.draft)
-          openProviderSettings(null)
+          openProviderForm(command.draft) // yuyu: on this computer, where the form is
           break
         case 'import-provider-invalid': {
           const key =

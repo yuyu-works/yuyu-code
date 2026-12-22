@@ -3,7 +3,6 @@
 // - Pinned top BotAVSegmentedBar (Tasks | Memory | Files) with fox-orange attention badges.
 // - Contextual trailing Liquid Glass action (history -> Work record on Tasks, + on Memory, + on Files).
 
-import { botTotalWaitingCount } from '@yuyu/kit';
 import type { BotView } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
@@ -34,6 +33,7 @@ export struct BotPanelPage {
 
   onBack: () => void = () => {};
   onOpenSession: (fullSessionId: string) => void = () => {};
+  onOpenBot: (hostId: string, botId: string) => void = () => {};
   onOpenChat: (hostId: string, botId: string, chatId: string) => void = () => {};
   onOpenWorkRecord: (hostId: string, botId: string) => void = () => {};
   onOpenSettings: (hostId: string, botId: string, tab: BotSettingsTab) => void = () => {};
@@ -92,7 +92,7 @@ export struct BotPanelPage {
   private waitingTasksCount(): number {
     const bot = this.liveBot();
     if (bot === undefined) return 0;
-    return Math.max(botTotalWaitingCount(bot), this.store.waitingBotWorkCount(bot.id));
+    return this.store.botPageWaitingCount(bot);
   }
 
   private memoryProposalCount(): number {
@@ -107,7 +107,7 @@ export struct BotPanelPage {
       this.hostName(),
       this.hostOnline(),
       this.waitingTasksCount(),
-      bot.activeCount,
+      this.store.botPageActiveCount(bot),
       this.lang(),
     ).text;
   }
@@ -296,6 +296,7 @@ export struct BotPanelPage {
             lang: this.lang(),
             isDark: this.isDark,
             onOpenSession: (fid: string): void => this.onOpenSession(fid),
+            onOpenBot: (hId: string, bId: string): void => this.onOpenBot(hId, bId),
             onOpenChat: (hId: string, bId: string, cId: string): void => this.onOpenChat(hId, bId, cId),
             onOpenWorkRecord: (hId: string, bId: string): void => this.onOpenWorkRecord(hId, bId),
             onOpenArtifactLink: (rawUrl: string): void => {
