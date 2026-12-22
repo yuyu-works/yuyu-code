@@ -1514,7 +1514,7 @@ fun YuyuToastBar(
                 Text(
                     text = toast.actionLabel,
                     style = YuyuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.control,
+                    color = colors.toastInk,
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
                         .clickable {
