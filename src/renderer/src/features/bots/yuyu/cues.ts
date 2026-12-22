@@ -3,7 +3,7 @@
 // and stretches once they allow it, and starts at work that fails. While they are away it naps, and
 // it greets them when they are back.
 import { useEffect } from 'react'
-import type { Act, Actor } from './actor'
+import type { Act, Actor, Place } from './actor'
 import type { FigureState } from './paint'
 import { quietPage, watchPage } from './seen'
 
@@ -18,10 +18,13 @@ export type Cue =
 export interface Scene {
   /** Tells `hear` each cue, until the function it returns is called. */
   listen: (hear: (cue: Cue) => void) => () => void
-  /** The composer the user types in, until a pause. */
-  composer: () => Element | null
-  /** What waits for the user. */
-  card: () => Element | null
+  /** What there is to look at; away from its page a figure only hears how the work goes. */
+  view?: {
+    /** The composer the user types in, until a pause. */
+    composer: () => Element | null
+    /** What waits for the user. */
+    card: () => Element | null
+  }
 }
 
 const ANSWERS: Partial<Record<Cue, Act>> = {
@@ -38,6 +41,12 @@ const CARD_MS = 120
 const NAP_MS = 60_000
 const GREET_MS = 300
 
+/** Text starts at the left, so the eyes go there rather than to the middle. */
+function start(el: Element | null): Place | null {
+  const r = el?.getBoundingClientRect()
+  return r ? { x: r.left + r.width * 0.3, y: r.top + r.height / 2 } : null
+}
+
 /** Follows `scene`; a figure without one minds only its own state. `dozes` is off while it works. */
 export function useFigureCues(
   actor: Actor,
@@ -51,10 +60,13 @@ export function useFigureCues(
 ): void {
   useEffect(() => {
     if (!on || !scene) return
+    const { view } = scene
     let drawn = 0
     const rest = () => {
-      const reads = READS.has(state) && scene.composer() !== null
-      actor.attend(reads ? scene.composer : state === 'needs' ? scene.card : null, reads)
+      if (!view) return
+      const reads = READS.has(state) && view.composer() !== null
+      const find = reads ? view.composer : state === 'needs' ? view.card : null
+      actor.attend(find && (() => start(find())), reads)
     }
     const settle = () => {
       rest()
@@ -79,7 +91,7 @@ export function useFigureCues(
     return () => {
       window.clearTimeout(drawn)
       stop()
-      actor.attend(null)
+      if (view) actor.attend(null)
     }
   }, [on, scene, state, size, actor])
 
