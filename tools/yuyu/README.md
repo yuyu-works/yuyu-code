@@ -646,6 +646,10 @@ missing keys, undeclared value edits, non-string edits in upstream tables, and n
 `entry/src/main/ets/yuyu/`. `check-leaks.mjs` scans `apps/harmonyos/AppScope/resources`,
 `apps/harmonyos/entry/src/main` and `apps/harmonyos/yuyu_kit/src/main`.
 
+The license dialog opens the third-party notices in `rawfile/licenses`. They begin with
+`LICENSE-EXCEPTION`, a copy of the one at the root, which `third-party-notices.test.mjs` compares
+with it byte for byte.
+
 ## Icons and pictures
 
 `tools/yuyu/brand/build.mjs` makes Yuyu Code's icons and pictures from the fish in
