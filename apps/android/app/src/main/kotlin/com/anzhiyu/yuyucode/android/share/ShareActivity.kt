@@ -240,7 +240,7 @@ class SharedCopiesModel(application: Application) : AndroidViewModel(application
         ShareHandOver(
             launch = app::launchPersistentAction,
             submit = { share -> app.submitShareToBot(share.hostId, share.botId, share.text, share.files) },
-            takeBack = { shareId -> app.takeBackBotShare(shareId) },
+            takeBack = { shareId, stillNeeded -> app.takeBackBotShare(shareId, stillNeeded) },
             tell = { message -> Toast.makeText(application, message, Toast.LENGTH_LONG).show() },
         )
     }

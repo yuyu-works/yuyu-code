@@ -198,12 +198,12 @@ class ShareActivityPersonalAgentTest {
 
             val handOver = ShareHandOver(
                 launch = { block -> launch { block() } },
-                submit = { dispatcher.submit(it.hostId, "Mac", it.botId, it.botName, it.text, it.files) },
-                takeBack = { dispatcher.cancel(it) },
+                submit = { dispatcher.submit(it.hostId, "Mac", it.botId, it.botName, it.text, listOf(promoted)) },
+                takeBack = { shareId, stillNeeded -> dispatcher.cancel(shareId, stillNeeded) },
                 tell = {},
             )
             handOver.onPageShown()
-            handOver.start(ShareToBot("h1", "bot-1", "Quotes", "Quote", listOf(promoted)))
+            handOver.start(ShareToBot("h1", "bot-1", "Quotes", "Quote", listOf(original)))
             testScheduler.advanceUntilIdle()
             assertTrue(handOver.state.value is ShareHandOverState.Failed)
             // No orphan FAILED row remains in outbox, persistent copy is cleaned up, original cache copy survives.

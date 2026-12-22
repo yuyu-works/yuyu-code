@@ -57,7 +57,7 @@ class ShareHandOverTest {
         val handOver = ShareHandOver(
             launch = { block -> app.launch { block() } },
             submit = { dispatcher.submit(it.hostId, "Studio", it.botId, it.botName, it.text, it.files) },
-            takeBack = { dispatcher.cancel(it) },
+            takeBack = { shareId, stillNeeded -> dispatcher.cancel(shareId, stillNeeded) },
             tell = { told += it },
         )
     }
@@ -101,6 +101,8 @@ class ShareHandOverTest {
         page.handOver.onPageShown()
         assertEquals(ShareHandOverState.Failed("Bot paused"), page.handOver.state.value)
         assertTrue(page.outbox.snapshot().isEmpty())
+        // Both held the same file, as when the phone has no room for a copy: it is still there to try again.
+        assertTrue(page.discarded.isEmpty())
     }
 
     @Test

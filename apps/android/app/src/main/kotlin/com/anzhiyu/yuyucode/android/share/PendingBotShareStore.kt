@@ -435,10 +435,13 @@ class PendingBotShareDispatcher(
         }
     }
 
-    /** Cancels a queued or failed pending share (refusing in-flight SENDING items) and deletes its files. */
-    fun cancel(id: String): Boolean {
+    /**
+     * Cancels a queued or failed pending share (refusing in-flight SENDING items) and deletes its files. The
+     * files in [keep] stay: without room for copies, the outbox holds the share page's own.
+     */
+    fun cancel(id: String, keep: List<SharedFile> = emptyList()): Boolean {
         val removed = store.removeIfNotSending(id) ?: return false
-        discardFiles(removed.sharedFiles)
+        discardFiles(removed.sharedFiles - keep.toSet())
         return true
     }
 

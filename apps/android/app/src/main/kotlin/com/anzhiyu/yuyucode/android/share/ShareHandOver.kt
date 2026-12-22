@@ -42,14 +42,16 @@ internal sealed class ShareHandOverState {
 internal class ShareHandOver(
     private val launch: (suspend () -> Unit) -> Job,
     private val submit: suspend (ShareToBot) -> SubmitBotShareOutcome,
-    private val takeBack: (shareId: String) -> Unit,
+    private val takeBack: (shareId: String, stillNeeded: List<SharedFile>) -> Unit,
     private val tell: (String) -> Unit,
 ) {
     private val _state = MutableStateFlow<ShareHandOverState>(ShareHandOverState.Idle)
     val state: StateFlow<ShareHandOverState> = _state.asStateFlow()
 
     private var pageInSight = false
-    private var failedId: String? = null
+
+    /** A failed share's place in the outbox, with the files the page needs to try again. */
+    private var failed: Pair<String, List<SharedFile>>? = null
     private var sending: Job? = null
 
     /** Starts sending, unless a send is under way or done, or the text is one the computer would refuse. */
@@ -80,12 +82,12 @@ internal class ShareHandOver(
                 _state.value = ShareHandOverState.Done
             }
             is SubmitBotShareOutcome.Failed, null -> {
-                val failed = outcome as? SubmitBotShareOutcome.Failed
+                val failure = outcome as? SubmitBotShareOutcome.Failed
                 val reason = localizePersonalAgentError(
-                    RuntimeException(failed?.reason),
+                    RuntimeException(failure?.reason),
                     YuyuStrings.t("Failed to send message"),
                 )
-                failedId = failed?.item?.id
+                failed = failure?.let { it.item.id to share.files }
                 _state.value = ShareHandOverState.Failed(reason)
                 if (pageInSight) giveBack() else tell(YuyuStrings.tf("Couldn't send to %@: %@", share.botName, reason))
             }
@@ -102,8 +104,8 @@ internal class ShareHandOver(
     }
 
     private fun giveBack() {
-        failedId?.let(takeBack)
-        failedId = null
+        failed?.let { (shareId, files) -> takeBack(shareId, files) }
+        failed = null
     }
 
     fun dismissFailure() {

@@ -1990,8 +1990,8 @@ class AppModel(val context: Context) {
     }
 
     /** Takes a share that could not be sent out of the outbox again, as the share page still holds it. */
-    internal fun takeBackBotShare(shareId: String) {
-        pendingBotShareDispatcher.cancel(shareId)
+    internal fun takeBackBotShare(shareId: String, stillNeeded: List<SharedFile>) {
+        pendingBotShareDispatcher.cancel(shareId, keep = stillNeeded)
     }
 
     /** Saves shared text and files for a Bot's draft. They wait on the device until its chat has taken them. */
