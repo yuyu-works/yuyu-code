@@ -144,6 +144,7 @@ import type {
   WorkflowSuggestionStepPreview,
   WorkflowSuggestionTool,
 } from '../../../../../yuyu_kit/src/main/ets/index';
+import { hostMessage } from '../../../../../yuyu_kit/src/main/ets/index';
 
 type WireObject = Record<string, unknown>;
 
@@ -2277,6 +2278,7 @@ function parseCheckLines(value: unknown): StepCheckLine[] {
       check,
       ok: row.ok === true,
       detail: asOptionalString(row.detail),
+      detailMessage: hostMessage(row.errorCode, row.errorParams),
     });
   }
   return out;

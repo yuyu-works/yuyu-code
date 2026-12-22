@@ -318,11 +318,11 @@ export struct ModelMenuCard {
       if (this.activeProvider !== null && this.activeProvider.providerId === provider.id) {
         const activeId = this.activeProvider.model;
         if (activeId.length > 0 && !candidates.some((m: ProviderModel): boolean => m.id === activeId)) {
-          candidates.unshift({ id: activeId, enabled: true, custom: true });
+          candidates.unshift({ id: activeId, enabled: true });
         }
       }
       if (candidates.length === 0 && bound.mainModel.length > 0) {
-        candidates.push({ id: bound.mainModel, enabled: true, custom: true });
+        candidates.push({ id: bound.mainModel, enabled: true });
       }
 
       const entries: GroupedModelEntry[] = [];
@@ -353,12 +353,11 @@ export struct ModelMenuCard {
           }
         }
       }
-      const fallbackModel: ProviderModel = modelMeta ?? { id: activeProv.model, enabled: true, custom: true };
+      const fallbackModel: ProviderModel = modelMeta ?? { id: activeProv.model, enabled: true };
       const fallbackProvider: HostModelProvider = rec ?? {
         id: activeProv.providerId,
         name: provName,
         category: 'custom',
-        enabled: true,
         hasKey: true,
         endpoints: {},
         models: [fallbackModel],

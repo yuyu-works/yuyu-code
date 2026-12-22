@@ -18,6 +18,7 @@ import type {
 import type { AgentProvidersConfig, HostModelProvider, SessionProviderView } from './HostAdminModels';
 import { defaultProviderViewFor, isOfficialDisabledFor } from './AgentProviderModels';
 import { isWorktreeGone, isWorktreeUnreadable } from './SessionMenuModel';
+import { noticeMessageText, wordedText } from '../yuyu/HostMessage';
 
 export interface NoticeCausesMap {
   readonly TURN_FAILED: string;
@@ -356,8 +357,8 @@ export function resolveNoticePresentation(entry: ThreadEntry): NoticePresentatio
   }
 }
 
-export function noticeTitleOf(entry: ThreadEntry): string {
-  const title = (entry.noticeTitle ?? '').trim();
+export function noticeTitleOf(entry: ThreadEntry, language: string): string {
+  const title = wordedText(entry.noticeMessages?.title, entry.noticeTitle ?? '', language).trim();
   if (title.length > 0) return title;
   const raw = (entry.text ?? '').trim();
   if (raw.length === 0) return '';
@@ -365,8 +366,9 @@ export function noticeTitleOf(entry: ThreadEntry): string {
   return nl >= 0 ? raw.slice(0, nl).trim() : raw;
 }
 
-export function noticeDescriptionOf(entry: ThreadEntry): string {
-  if (entry.noticeDescription !== undefined) return entry.noticeDescription.trim();
+export function noticeDescriptionOf(entry: ThreadEntry, language: string): string {
+  const description = noticeMessageText(entry.noticeMessages, language) ?? entry.noticeDescription;
+  if (description !== undefined) return description.trim();
   const title = (entry.noticeTitle ?? '').trim();
   if (title.length > 0) return '';
   const raw = (entry.text ?? '').trim();
@@ -375,9 +377,9 @@ export function noticeDescriptionOf(entry: ThreadEntry): string {
 }
 
 /** Builds plain-text details copied by "Copy details", excluding raw protocol causes. */
-export function formatNoticeCopyText(entry: ThreadEntry): string {
-  const title = noticeTitleOf(entry);
-  const description = noticeDescriptionOf(entry);
+export function formatNoticeCopyText(entry: ThreadEntry, language: string): string {
+  const title = noticeTitleOf(entry, language);
+  const description = noticeDescriptionOf(entry, language);
   if (title.length > 0 && description.length > 0) return `${title}\n${description}`;
   return title.length > 0 ? title : description;
 }

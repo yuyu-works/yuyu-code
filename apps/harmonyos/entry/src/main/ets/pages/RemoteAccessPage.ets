@@ -98,7 +98,7 @@ function friendlyDeviceOs(platform: string, kind: string): string {
 function isPolicyReadOnlyError(error: Object): boolean {
   if (error instanceof HostCallError) {
     const code = error.code.toLowerCase();
-    const msg = error.message.toLowerCase();
+    const msg = error.hostText.toLowerCase();
     return code === 'forbidden' || code === 'read_only' || msg.includes('read-only') || msg.includes('read only') ||
       msg.includes('forbidden') || msg.includes('cannot be changed remotely');
   }
