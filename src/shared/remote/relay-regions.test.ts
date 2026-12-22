@@ -6,6 +6,7 @@ import {
   OVERSEAS_BACKUP_REGIONS,
   REGION_KEYS,
   RegionSerial,
+  asRelay,
   fastestRegions,
   hostRegionSpreadMs,
   hostRegions,
@@ -1533,7 +1534,7 @@ describe('official relay node sorting and unavailable preference fallback', () =
     const check = async (at: number): Promise<string[]> => {
       now = at
       pinged = []
-      await times.measure(regions)
+      await times.measure(regions.map(asRelay))
       return [...new Set(pinged)]
     }
     const order = (): string[] =>
