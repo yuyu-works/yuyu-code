@@ -136,8 +136,9 @@ internal fun RequestStoreObserver(
     val taskTargets = remember(effectiveReadingRequests, hosts, hostStates) {
         if (effectiveReadingRequests) app.requests.collectTaskTargets(hosts, hostStates) else emptyList()
     }
-    val askKey = askTargets.joinToString("|") { "${it.first.id}/${it.second}@${it.third}" }
-    val taskKey = taskTargets.joinToString("|") { "${it.first.id}/${it.second}@${it.third}" }
+    // A computer that is still connecting answers nothing, so what waits there is read once it is online.
+    val askKey = askTargets.filter { it.first.isOnline }.joinToString("|") { "${it.first.id}/${it.second}@${it.third}" }
+    val taskKey = taskTargets.filter { it.first.isOnline }.joinToString("|") { "${it.first.id}/${it.second}@${it.third}" }
 
     LaunchedEffect(effectiveReadingRequests, askKey) {
         if (effectiveReadingRequests && askTargets.isNotEmpty()) {
