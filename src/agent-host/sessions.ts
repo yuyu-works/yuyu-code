@@ -35908,7 +35908,7 @@ export class SessionManager {
     patch: Partial<
       Pick<
         NonNullable<SessionRecord['task']>,
-        'taskTitle' | 'generatedTitle' | 'titleLocked' | 'round'
+        'taskTitle' | 'generatedTitle' | 'titleLocked' | 'round' | 'outside'
       >
     >,
   ): void {
@@ -35919,6 +35919,7 @@ export class SessionManager {
     const nextTask = { ...record.task }
     if (patch.taskTitle !== undefined) nextTask.taskTitle = patch.taskTitle
     if (patch.round !== undefined) nextTask.round = patch.round
+    if (patch.outside) nextTask.outside = true
     if (patch.titleLocked !== undefined) {
       if (patch.titleLocked) nextTask.titleLocked = true
       else delete nextTask.titleLocked
@@ -48341,6 +48342,7 @@ export class SessionManager {
       ...(permission ? { permission } : {}),
       choices,
       held: this.firstHeld(sessionId),
+      outside: this.turnOrigin(sessionId) === 'outside',
       ...(runningWork.length > 0 ? { runningWork } : {}),
     }
   }
@@ -48805,19 +48807,23 @@ export class SessionManager {
     mode: SshSessionMode
     tier: AccessTier
     unattended: boolean
+    outside: boolean
     agentName: string
   } {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
-    if (!record) return { mode: 'unknown', tier: 'ask', unattended: true, agentName: 'Agent' }
+    if (!record) {
+      return { mode: 'unknown', tier: 'ask', unattended: true, outside: true, agentName: 'Agent' }
+    }
     const agentName = this.deps.agents.name(record.agentId)
     const unattended =
       record.origin === 'routine' ||
       record.origin === 'bot_work' ||
       isExternalBotSource(record.bot?.sourceKind) ||
       this.isChannelTurn(sessionId)
+    const outside = this.turnOrigin(sessionId) === 'outside'
     const tier = this.accessTier(sessionId)
     const { rank, planning } = this.modeRankOf(sessionId)
-    if (planning) return { mode: 'plan', tier, unattended, agentName }
+    if (planning) return { mode: 'plan', tier, unattended, outside, agentName }
     const mode: SshSessionMode =
       rank === 4
         ? tier === 'full'
@@ -48828,7 +48834,7 @@ export class SessionManager {
           : rank === 1
             ? 'ask'
             : 'unknown'
-    return { mode, tier, unattended, agentName }
+    return { mode, tier, unattended, outside, agentName }
   }
 
   /**
@@ -52220,6 +52226,7 @@ export class SessionManager {
     failureReason?: SessionFailureReason
     retryAt?: number
     pendingWork?: ReportPendingWork | null
+    outside?: boolean
   }): Promise<void> {
     const completedAt = this.now()
     const endedFailure =
@@ -52244,6 +52251,7 @@ export class SessionManager {
       title: params.targetTitle,
       hostId: params.targetHostId,
       hostName: params.targetHostName,
+      ...(params.outside ? { outside: true as const } : {}),
       ended: {
         agent: params.targetAgentName,
         stopReason: params.stopReason,

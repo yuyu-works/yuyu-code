@@ -93,6 +93,8 @@ import {
   botWebhookCeiling,
   sameBotGrantRef,
   settleBotGrantHolds,
+  holdRaisedLevel,
+  upgradeBotGrantLevel,
   botChatLevel,
   botChatOfSession,
   botChats,
@@ -10065,7 +10067,14 @@ export class BotManager {
   async grantSsh(
     ref: BotSessionRef,
     sessionId: string,
-    grant: { serverId: string; level: BotSshGrantLevel; name: string; permanent: boolean },
+    grant: {
+      serverId: string
+      level: BotSshGrantLevel
+      name: string
+      permanent: boolean
+      /** Someone else's text set off the turn that asked for it. */
+      outside?: boolean
+    },
   ): Promise<void> {
     await this.load()
     const bot = this.bots.get(ref.botId)
@@ -10076,11 +10085,17 @@ export class BotManager {
     if (!grant.permanent) {
       const key = this.temporaryGrantKey(bot.id, sessionId)
       const list = this.temporarySshGrants.get(key) ?? []
-      const had = list.find((item) => item.serverId === grant.serverId)
-      const level = had ? wider(had.level, grant.level) : grant.level
+      // Kept apart, so a turn set off by someone else's text gets no more than such a turn was given.
+      const same = (item: BotTemporarySshGrant): boolean =>
+        item.serverId === grant.serverId && (item.outside === true) === (grant.outside === true)
+      const had = list.find(same)
       this.temporarySshGrants.set(key, [
-        ...list.filter((item) => item.serverId !== grant.serverId),
-        { serverId: grant.serverId, level },
+        ...list.filter((item) => !same(item)),
+        {
+          serverId: grant.serverId,
+          level: had ? wider(had.level, grant.level) : grant.level,
+          ...(grant.outside ? { outside: true as const } : {}),
+        },
       ])
       return
     }
@@ -14408,11 +14423,14 @@ export class BotManager {
   /**
    * The SSH servers a Bot session may use and at what level: its Bot's SSH grants and what the
    * user allowed once in that session, read-only when the session runs below read-write +
-   * commands. A chat runs at its own level. A Bot this host does not keep grants none.
+   * commands. A chat runs at its own level. A Bot this host does not keep grants none. With
+   * `outside`, for a turn that someone else's text set off, what was allowed once counts only when
+   * such a turn asked for it.
    */
   sshGrantsFor(
     ref: BotSessionRef,
     sessionId?: string,
+    outside = false,
   ): {
     botName: string
     servers: { serverId: string; level: BotSshGrantLevel }[]
@@ -14427,6 +14445,7 @@ export class BotManager {
       ? (this.temporarySshGrants.get(this.temporaryGrantKey(bot.id, sessionId)) ?? [])
       : []
     for (const grant of once) {
+      if (outside && !grant.outside) continue
       const wanted: BotSshGrantLevel = canExec ? grant.level : 'read'
       const at = servers.findIndex((item) => item.serverId === grant.serverId)
       if (at === -1) servers.push({ serverId: grant.serverId, level: wanted })
@@ -19056,10 +19075,15 @@ export class BotManager {
     return { bot, hook }
   }
 
-  /** Saves the Bot with its entries changed, from what it holds now, and registers the new set. */
+  /**
+   * Saves the Bot with its entries changed, from what it holds now, and registers the new set.
+   * `set` is the entry given fields and the level it was sent with, as earlier clients send one
+   * between read and full: that entry then waits for the user.
+   */
   private async changeWebhooks(
     botId: string,
     change: (hooks: BotWebhook[]) => BotWebhook[],
+    set?: { id: string; level: BotGrantLevel },
   ): Promise<BotView> {
     if (!this.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
     let saved: Bot | null = null
@@ -19070,6 +19094,11 @@ export class BotManager {
       const next: Bot = { ...current, updatedAt: this.now() }
       if (webhooks.length > 0) next.webhooks = webhooks
       else delete next.webhooks
+      if (set) {
+        const ref = { kind: 'webhook' as const, webhookId: set.id }
+        const holds = holdRaisedLevel(current.grantHolds, ref, set.level)
+        if (holds.length > 0) next.grantHolds = holds
+      }
       const settled = settleBotGrantHolds(next)
       await this.storage.saveBotConfig(settled)
       this.bots.set(botId, settled)
@@ -19097,13 +19126,16 @@ export class BotManager {
     if ((bot.webhooks?.length ?? 0) >= BOT_MAX_WEBHOOKS) {
       throw invalidParams(`A Bot may have at most ${BOT_MAX_WEBHOOKS} webhook entries.`)
     }
-    const fields = webhookFields(input, null)
+    const { maxLevel: level, ...fields } = webhookFields(input, null)
     const id = newWebhookId()
     const secret = newWebhookSecret()
     await this.webhookStore().setSecret(id, secret)
     const now = this.now()
-    const hook = withWebhookFields({ id, createdAt: now, secretAt: now }, fields)
-    const view = await this.changeWebhooks(botId, (hooks) => [...hooks, hook])
+    const hook = withWebhookFields(
+      { id, createdAt: now, secretAt: now },
+      { ...fields, maxLevel: upgradeBotGrantLevel(level) },
+    )
+    const view = await this.changeWebhooks(botId, (hooks) => [...hooks, hook], { id, level })
     this.deps.log('info', `Webhook entry ${id} added to bot ${botId}`)
     return { bot: view, webhookId: id, url: `${base}${id}`, secret }
   }
@@ -19115,9 +19147,13 @@ export class BotManager {
   ): Promise<BotView> {
     await this.load()
     const { hook } = this.webhookOf(botId, webhookId)
-    const fields = webhookFields(changes, hook)
-    return this.changeWebhooks(botId, (hooks) =>
-      hooks.map((item) => (item.id === webhookId ? withWebhookFields(item, fields) : item)),
+    const { maxLevel: level, ...rest } = webhookFields(changes, hook)
+    const fields = { ...rest, maxLevel: upgradeBotGrantLevel(level) }
+    return this.changeWebhooks(
+      botId,
+      (hooks) =>
+        hooks.map((item) => (item.id === webhookId ? withWebhookFields(item, fields) : item)),
+      { id: webhookId, level },
     )
   }
 

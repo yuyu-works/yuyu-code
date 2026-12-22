@@ -308,6 +308,8 @@ export interface BotStoredChannelReply {
 export interface BotTemporarySshGrant {
   serverId: string
   level: BotSshGrantLevel
+  /** Asked for in a turn that someone else's text set off; without it such turns cannot use it. */
+  outside?: true
 }
 
 /** Pre-seeded handoff brief carried into a sibling chat created with `open_bot_chat`. */
@@ -444,7 +446,11 @@ function parsePausedCall(raw: unknown): BotPausedCall | null {
 function parseTemporarySshGrant(raw: unknown): BotTemporarySshGrant | null {
   if (!isRecord(raw) || typeof raw.serverId !== 'string' || !raw.serverId) return null
   if (raw.level !== 'read' && raw.level !== 'exec') return null
-  return { serverId: raw.serverId, level: raw.level }
+  return {
+    serverId: raw.serverId,
+    level: raw.level,
+    ...(raw.outside === true ? { outside: true as const } : {}),
+  }
 }
 
 function parseTemporaryGrant(raw: unknown): BotTemporaryGrant | null {

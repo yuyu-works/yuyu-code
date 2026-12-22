@@ -72,6 +72,8 @@ export interface DraftRecord {
   agentId: AgentId
   hash: string
   createdAt: number
+  /** Written in a turn that someone else's text set off. */
+  outside?: true
 }
 
 export interface SuggestionRecord {
@@ -96,6 +98,11 @@ export interface SuggestionRecord {
   passedAt?: number
   device?: Device
   createdAt: number
+  /**
+   * Whether it, or its draft, was made in a turn that someone else's text set off, which its task
+   * keeps whoever answers the card; absent before 0.1.97.
+   */
+  outside?: boolean
 }
 
 export interface SuggestionsFile {
@@ -297,6 +304,7 @@ function suggestionOf(raw: unknown): SuggestionRecord | null {
       : {}),
     ...device,
     createdAt: raw.createdAt,
+    ...(typeof raw.outside === 'boolean' ? { outside: raw.outside } : {}),
   }
 }
 
@@ -321,6 +329,7 @@ export function parseSuggestionsFile(data: Record<string, unknown>): Suggestions
         agentId: raw.agentId,
         hash: raw.hash,
         createdAt: raw.createdAt,
+        ...(raw.outside === true ? { outside: true as const } : {}),
       }
     }
   }
@@ -383,7 +392,7 @@ export interface SuggestionsDeps {
   tasks: {
     start(
       params: TaskStart,
-      from: { sessionId: string },
+      from: { sessionId: string; outside: boolean },
       given?: ResolvedWorkflow,
     ): Promise<TaskView>
     cancel(taskId: string, sessionId: string): Promise<TaskView>
@@ -394,6 +403,8 @@ export interface SuggestionsDeps {
   sessions: {
     agentOf(sessionId: string): AgentId | null
     projectOf(sessionId: string): string | null
+    /** Whether someone else's text set off the session's turn. */
+    fromOutside?(sessionId: string): boolean
     /**
      * The model and reasoning-effort options inherited from `sessionId` for `agentId`, checked
      * for compatibility with `agentId`.
@@ -542,7 +553,13 @@ export class WorkflowSuggestions {
   ): Promise<string> {
     await this.keepText(hash, text)
     const draftId = `${DRAFT_PREFIX}${this.random()}`
-    this.data.drafts[draftId] = { sessionId, agentId, hash, createdAt: this.now() }
+    this.data.drafts[draftId] = {
+      sessionId,
+      agentId,
+      hash,
+      createdAt: this.now(),
+      ...(this.deps.sessions.fromOutside?.(sessionId) ? { outside: true as const } : {}),
+    }
     return draftId
   }
 
@@ -555,6 +572,7 @@ export class WorkflowSuggestions {
   async suggest(sessionId: string, input: SuggestInput): Promise<WorkflowSuggestion> {
     const agentId = this.deps.sessions.agentOf(sessionId)
     if (!agentId) throw notFound(t('workflow.cardNotFound'))
+    const outside = this.deps.sessions.fromOutside?.(sessionId) === true
     const { source, text, name, libraryId } = await this.sourceFor(sessionId, input.workflowId)
     const key = sourceKey(source)
     const declined = Object.values(this.data.suggestions).some(
@@ -606,6 +624,7 @@ export class WorkflowSuggestions {
       answer: { kind: 'waiting' },
       added: null,
       createdAt: now,
+      outside: outside || (source.kind === 'draft' && this.draftFromOutside(source.draftId)),
     }
     this.trim()
     this.persist()
@@ -615,6 +634,10 @@ export class WorkflowSuggestions {
       }
     }
     return this.publish(id)
+  }
+
+  private draftFromOutside(draftId: string): boolean {
+    return this.data.drafts[draftId]?.outside === true
   }
 
   private async sourceFor(
@@ -1229,7 +1252,10 @@ export class WorkflowSuggestions {
       ...(first.worktree !== undefined ? { worktree: first.worktree } : {}),
       ...(first.language ? { language: first.language } : {}),
     }
-    const from = { sessionId: record.sessionId }
+    const from = {
+      sessionId: record.sessionId,
+      outside: record.outside ?? this.deps.sessions.fromOutside?.(record.sessionId) === true,
+    }
     const source = record.source
     let view: TaskView
     if (source.kind === 'draft') {
