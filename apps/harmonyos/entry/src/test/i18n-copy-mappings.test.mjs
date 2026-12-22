@@ -324,9 +324,9 @@ test('H-06: parseBotRoutines preserves structured schedule and formatBotRoutineS
 
 test('H-08: protocol parsers omit hardcoded English fallbacks and SessionMenuModel localizes Assistant', () => {
   const syncState = parseHostConfigSyncState({
-    pendingHandoff: { id: 'h1', sasCode: '123456' },
+    handoff: { requestId: 'h1', sasCode: '123456' },
   });
-  assert.equal(syncState.handoff?.fromDeviceName, '');
+  assert.equal(syncState.handoff?.peerDeviceName, '');
 
   const genUi = parseGenUiEntry({ id: 'g1', mode: 'spec', interaction: 'blocking', status: 'waiting' });
   assert.equal(genUi?.title, '');
