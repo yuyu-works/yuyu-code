@@ -16,14 +16,17 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -114,8 +117,11 @@ import com.anzhiyu.yuyucode.kit.model.BotRequest
 import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.FromHandoff
+import com.anzhiyu.yuyucode.kit.model.HandoffReply
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
+import com.anzhiyu.yuyucode.kit.model.startOfDayMs
 import java.io.File
+import java.time.ZoneId
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -259,13 +265,7 @@ internal fun resolveReassignCandidates(
                 collab.acceptHandoffs
             }
         }
-        .sortedWith(
-            compareBy<BotView>(
-                { it.id != currentTargetBotId },
-                { it.paused },
-                { it.name.lowercase(Locale.ROOT) },
-            ),
-        )
+        .sortedWith(compareBy<BotView>({ it.id != currentTargetBotId }, { it.paused }))
         .map { bot ->
             ReassignCandidate(
                 bot = bot,
@@ -273,6 +273,8 @@ internal fun resolveReassignCandidates(
             )
         }
 }
+
+private val offlineComputer = Regex("""(.+?) is (?:still )?offline\.?""")
 
 /**
  * Maps host RPC refusal codes/reasons to localized EN/ZH copy so Chinese UI never surfaces
@@ -286,6 +288,11 @@ internal fun localizePersonalAgentError(
     val rpc = error as? HostRpcException
     val reason = rpc?.reason?.trim()?.lowercase(Locale.ROOT)
     val code = rpc?.code?.trim()?.lowercase(Locale.ROOT)
+    // The code alone does not say that a computer is away, nor which one.
+    if ((reason ?: code) == "conflict") {
+        offlineComputer.matchEntire(error?.message?.trim().orEmpty())
+            ?.let { return YuyuStrings.tf("%@ is offline.", it.groupValues[1]) }
+    }
     val mappedKey = when (reason ?: code) {
         "bot_paused" -> "Unpause this Bot before reassigning work to it."
         "already_reassigned" -> "This job has already been reassigned."
@@ -376,6 +383,48 @@ internal fun resolveEffectiveHandoffStatus(
     }
 }
 
+/** The jobs a Bot handed to other Bots, in the groups its Tasks list its own in. */
+internal data class HandedOffJobs(
+    val needsYou: List<BotHandoffView> = emptyList(),
+    val running: List<BotHandoffView> = emptyList(),
+    val queued: List<BotHandoffView> = emptyList(),
+    val waitingHost: List<BotHandoffView> = emptyList(),
+    val todayDone: List<BotHandoffView> = emptyList(),
+)
+
+/**
+ * Sorts the jobs [bot] handed on by how they really stand, as the desktop does: a hand-off runs from the start,
+ * while its request may still wait for the user, a slot or a computer. A job handed to [bot] is its own work,
+ * and one reassigned since is listed where it went.
+ */
+internal fun handedOffJobs(
+    bot: BotView,
+    requests: List<BotRequest>,
+    nowMs: Double = System.currentTimeMillis().toDouble(),
+    zoneId: ZoneId = ZoneId.systemDefault(),
+): HandedOffJobs {
+    val dayStart = startOfDayMs(nowMs, zoneId)
+    val handedOn = bot.handoffs.orEmpty().filter { it.toBotId != bot.id && it.reassignedTo == null }
+    val (live, ended) = handedOn.partition { it.status == BotHandoffStatus.RUNNING }
+    val byGroup = live.groupBy { handoff ->
+        val status = resolveLinkedHandoffRequest(requests, handoff.id)?.status
+        when {
+            status?.waitsForUser == true -> BotRequestStatus.WaitingUser
+            status == BotRequestStatus.WaitingHost || status == BotRequestStatus.Queued -> status
+            else -> BotRequestStatus.Running
+        }
+    }
+    return HandedOffJobs(
+        needsYou = byGroup[BotRequestStatus.WaitingUser].orEmpty(),
+        running = byGroup[BotRequestStatus.Running].orEmpty(),
+        queued = byGroup[BotRequestStatus.Queued].orEmpty(),
+        waitingHost = byGroup[BotRequestStatus.WaitingHost].orEmpty(),
+        todayDone = ended.filter {
+            it.status == BotHandoffStatus.COMPLETED && (it.endedAt ?: it.createdAt) >= dayStart
+        },
+    )
+}
+
 /** Why a job expired, in the app's own words when the computer names one of its fixed reasons. */
 internal fun expiredJobReason(request: BotRequest?): String? {
     if (request == null) return null
@@ -415,14 +464,14 @@ internal fun canReassignJob(
     }
 }
 
-/** Returns true when "Try again" is valid: only self-done failed work (never handed-off or offline waiting_host). */
+/** Returns true when "Try again" is valid: self-done work that failed or waited out its day, never handed-off work. */
 internal fun canRetryPersonalJob(
     status: BotRequestStatus,
     reassignedTo: BotReassignRef?,
     isSelfRun: Boolean,
 ): Boolean {
     if (!isSelfRun || reassignedTo != null) return false
-    return status == BotRequestStatus.Failed
+    return status == BotRequestStatus.Failed || status == BotRequestStatus.Expired
 }
 
 /** Returns true when a BotDeliveryEntry should render as a Personal Agent deliverables card. */
@@ -801,7 +850,7 @@ private fun PersonalAgentReceiptJobBlock(
             colors.subtle,
         )
         status.waitsForUser -> Triple(YuyuStrings.t("Needs you"), colors.att, colors.attTint)
-        status == BotRequestStatus.Running -> Triple(YuyuStrings.t("Working"), colors.fox, colors.controlTint)
+        status == BotRequestStatus.Running -> Triple(YuyuStrings.t("Working"), colors.ink2, colors.subtle)
         status == BotRequestStatus.Delivered -> Triple(YuyuStrings.t("Returned"), colors.success, colors.successTint)
         status == BotRequestStatus.Failed -> Triple(YuyuStrings.t("Couldn't finish"), colors.dangerStrong, colors.dangerTint)
         status == BotRequestStatus.WaitingHost -> Triple(YuyuStrings.t("Waiting for computer (assistant)"), colors.warning, colors.warningTint)
@@ -821,7 +870,6 @@ private fun PersonalAgentReceiptJobBlock(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .alpha(if (isReassigned) 0.72f else 1f)
             .clickable(onClick = openAction)
             .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -837,6 +885,7 @@ private fun PersonalAgentReceiptJobBlock(
                     avatar = targetBot.avatar,
                     name = targetBot.name,
                     size = 24.dp,
+                    modifier = Modifier.alpha(if (isReassigned) 0.65f else 1f),
                     botId = targetBot.id,
                     host = host,
                     offline = !host.isOnline,
@@ -845,6 +894,7 @@ private fun PersonalAgentReceiptJobBlock(
                 Box(
                     modifier = Modifier
                         .size(24.dp)
+                        .alpha(if (isReassigned) 0.65f else 1f)
                         .clip(RoundedCornerShape(percent = 26))
                         .background(colors.primaryBg),
                     contentAlignment = Alignment.Center,
@@ -859,7 +909,7 @@ private fun PersonalAgentReceiptJobBlock(
             Text(
                 text = routingLabel,
                 style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.ink,
+                color = if (isReassigned) colors.ink2 else colors.ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
@@ -874,7 +924,7 @@ private fun PersonalAgentReceiptJobBlock(
             ) {
                 when {
                     isReassigned -> Unit
-                    status == BotRequestStatus.Running -> DotMatrix(size = 9.dp, color = statusFg, animated = animateMotion)
+                    status == BotRequestStatus.Running -> DotMatrix(size = 9.dp, color = colors.fox, animated = animateMotion)
                     status == BotRequestStatus.Delivered -> YuyuIconView(YuyuIcon.CheckCircle, size = 11.dp, tint = statusFg)
                     status == BotRequestStatus.WaitingHost -> YuyuIconView(YuyuIcon.WifiOff, size = 11.dp, tint = statusFg)
                     status == BotRequestStatus.Failed -> YuyuIconView(YuyuIcon.XCircle, size = 11.dp, tint = statusFg)
@@ -1253,9 +1303,14 @@ fun BotReassignSheet(
     val colors = Palette.colors
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    val candidates = remember(hostState.bots, hostState.effectivePersonalBotId, request.currentTargetBotId, originBotId) {
+    val candidates = remember(
+        hostState.botsInOrder,
+        hostState.effectivePersonalBotId,
+        request.currentTargetBotId,
+        originBotId,
+    ) {
         resolveReassignCandidates(
-            bots = hostState.bots,
+            bots = hostState.botsInOrder,
             personalBotId = hostState.effectivePersonalBotId,
             currentTargetBotId = request.currentTargetBotId,
             originBotId = originBotId,
@@ -1661,7 +1716,8 @@ fun BotReassignSheet(
  * renders artifacts, downloadable files, embedded code-delivery blocks, suggested reply quote,
  * "Ask for changes", and "Send back" (opening [BotSendBackSheet]). A hand-off that brought nothing back
  * says how it ended ([handoffEndedAs]: Failed, Expired or Cancelled) and, unless cancelled, can go to
- * another Bot or names the one that took it over ([handoffReassignedTo]).
+ * another Bot or names the one that took it over ([handoffReassignedTo]). The words to send on ([reply])
+ * stand apart from the answer, with a copy button.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -1681,6 +1737,7 @@ fun PersonalAgentDeliverablesCard(
     modifier: Modifier = Modifier,
     handoffEndedAs: BotRequestStatus? = null,
     handoffReassignedTo: BotReassignRef? = null,
+    reply: HandoffReply? = null,
 ) {
     val colors = Palette.colors
     val context = LocalContext.current
@@ -1723,8 +1780,15 @@ fun PersonalAgentDeliverablesCard(
             liveDelivery.isUnfinished
         )
 
+    val replyWords = remember(reply) { stripMarkdownToPlainText(reply?.text.orEmpty()).takeIf { it.isNotBlank() } }
+
     var sendBackOpen by remember(entry.id) { mutableStateOf(false) }
     var busyFileKey by remember(entry.id) { mutableStateOf<String?>(null) }
+
+    fun copyReply() {
+        clipboard.setText(AnnotatedString(replyWords ?: return))
+        app.showToast(YuyuStrings.t("Copied reply"))
+    }
 
     val shape = RoundedCornerShape(16.dp)
     Surface(
@@ -1972,6 +2036,10 @@ fun PersonalAgentDeliverablesCard(
                     )
                 }
 
+                if (replyWords != null) {
+                    HandoffReplyBlock(label = reply?.label.orEmpty(), words = replyWords, onCopy = ::copyReply)
+                }
+
                 // Footer actions: Ask for changes + Copy summary / Send back (Phase 1 aligns with desktop #620)
                 val hasFiles = deliverables.any { it is BotDeliverable.Artifact || it is BotDeliverable.File }
                 val plainSummary = remember(summaryText) {
@@ -1997,6 +2065,15 @@ fun PersonalAgentDeliverablesCard(
                             compact = true,
                             modifier = Modifier.weight(1f),
                             onClick = { sendBackOpen = true },
+                        )
+                    } else if (replyWords != null) {
+                        YuyuButton(
+                            text = YuyuStrings.t("Copy reply"),
+                            icon = YuyuIcon.Copy,
+                            style = YuyuButtonStyle.Primary,
+                            compact = true,
+                            modifier = Modifier.weight(1f),
+                            onClick = ::copyReply,
                         )
                     } else if (plainSummary != null) {
                         YuyuButton(
@@ -2038,10 +2115,54 @@ fun PersonalAgentDeliverablesCard(
             parentSessionId = parentSessionId,
             title = title,
             summaryText = summaryText,
+            replyWords = replyWords,
             deliverables = deliverables,
             onToast = { app.showToast(it) },
             onDismiss = { sendBackOpen = false },
         )
+    }
+}
+
+/** The words the user can send on as they are: whom they are for, the words and a copy button. */
+@Composable
+private fun HandoffReplyBlock(label: String, words: String, onCopy: () -> Unit) {
+    val colors = Palette.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(2.dp)
+                .fillMaxHeight()
+                .background(colors.line),
+        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            if (label.isNotBlank()) {
+                Text(text = label, style = YuyuType.tag, color = colors.ink3)
+            }
+            SelectionContainer {
+                Text(text = words, style = YuyuType.facts, color = colors.ink2)
+            }
+        }
+        val copyLabel = YuyuStrings.t("Copy reply")
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .clickable(onClick = onCopy)
+                .semantics { contentDescription = copyLabel },
+            contentAlignment = Alignment.Center,
+        ) {
+            YuyuIconView(icon = YuyuIcon.Copy, size = 15.dp, tint = colors.ink3)
+        }
     }
 }
 
@@ -2245,8 +2366,9 @@ private suspend fun downloadAndShareDeliverableFile(
 
 /**
  * Send-back bottom sheet aligned with Phase 1 desktop/phone design:
- * forwards all delivered files together via `ACTION_SEND_MULTIPLE`, shares PDF only, or copies/shares
- * a clean plain-text summary (no raw Markdown markers).
+ * forwards all delivered files together via `ACTION_SEND_MULTIPLE`, copies the reply to paste after
+ * them, shares PDF only, or, without a reply, copies/shares a clean plain-text summary (no raw
+ * Markdown markers).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -2257,6 +2379,7 @@ fun BotSendBackSheet(
     parentSessionId: String? = null,
     title: String,
     summaryText: String?,
+    replyWords: String? = null,
     deliverables: List<BotDeliverable>,
     onToast: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -2379,6 +2502,21 @@ fun BotSendBackSheet(
                 )
             }
 
+            if (replyWords != null) {
+                SendBackOptionRow(
+                    icon = YuyuIcon.Copy,
+                    title = YuyuStrings.t("Copy reply"),
+                    subtitle = YuyuStrings.t("Paste this after sending the file"),
+                    busy = false,
+                    enabled = busyKey == null,
+                    onClick = {
+                        clipboard.setText(AnnotatedString(replyWords))
+                        onToast(YuyuStrings.t("Copied reply"))
+                        onDismiss()
+                    },
+                )
+            }
+
             if (primaryArtifact != null && primaryArtifact.hostId.isNullOrBlank()) {
                 SendBackOptionRow(
                     icon = YuyuIcon.Pdf,
@@ -2416,7 +2554,7 @@ fun BotSendBackSheet(
             val plainSummaryPayload = remember(summaryText, title) {
                 stripMarkdownToPlainText(summaryText?.takeIf { it.isNotBlank() } ?: title).takeIf { it.isNotBlank() }
             }
-            if (plainSummaryPayload != null) {
+            if (plainSummaryPayload != null && replyWords == null) {
                 SendBackOptionRow(
                     icon = YuyuIcon.Copy,
                     title = YuyuStrings.t("Copy summary"),
@@ -2645,7 +2783,7 @@ fun PersonalAgentHandoffCard(
             colors.subtle,
         )
         effectiveStatus.waitsForUser -> Triple(YuyuStrings.t("Needs you"), colors.att, colors.attTint)
-        effectiveStatus == BotRequestStatus.Running -> Triple(YuyuStrings.t("Working"), colors.fox, colors.controlTint)
+        effectiveStatus == BotRequestStatus.Running -> Triple(YuyuStrings.t("Working"), colors.ink2, colors.subtle)
         effectiveStatus == BotRequestStatus.Delivered -> Triple(YuyuStrings.t("Returned"), colors.success, colors.successTint)
         effectiveStatus == BotRequestStatus.WaitingHost -> Triple(YuyuStrings.t("Waiting for computer (assistant)"), colors.warning, colors.warningTint)
         effectiveStatus == BotRequestStatus.Expired -> Triple(YuyuStrings.t("Expired"), colors.ink3, colors.subtle)
@@ -2667,7 +2805,6 @@ fun PersonalAgentHandoffCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .alpha(if (isReassigned) 0.72f else 1f)
                 .clickable { if (returnCardId != null) onJumpToDelivery(returnCardId) else onOpenBot() }
                 .padding(horizontal = 12.dp, vertical = 11.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -2682,6 +2819,7 @@ fun PersonalAgentHandoffCard(
                         avatar = targetBot.avatar,
                         name = targetBot.name,
                         size = 24.dp,
+                        modifier = Modifier.alpha(if (isReassigned) 0.65f else 1f),
                         botId = targetBot.id,
                         host = host,
                     )
@@ -2689,6 +2827,7 @@ fun PersonalAgentHandoffCard(
                     Box(
                         modifier = Modifier
                             .size(24.dp)
+                            .alpha(if (isReassigned) 0.65f else 1f)
                             .clip(RoundedCornerShape(percent = 26))
                             .background(colors.primaryBg),
                         contentAlignment = Alignment.Center,
@@ -2699,7 +2838,7 @@ fun PersonalAgentHandoffCard(
                 Text(
                     text = YuyuStrings.tf("Handed to %@ (assistant)", botLabel),
                     style = YuyuType.facts.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.ink,
+                    color = if (isReassigned) colors.ink2 else colors.ink,
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -2714,7 +2853,7 @@ fun PersonalAgentHandoffCard(
                 ) {
                     when {
                         isReassigned -> Unit
-                        effectiveStatus == BotRequestStatus.Running -> DotMatrix(size = 9.dp, color = statusFg, animated = animateMotion)
+                        effectiveStatus == BotRequestStatus.Running -> DotMatrix(size = 9.dp, color = colors.fox, animated = animateMotion)
                         effectiveStatus == BotRequestStatus.Delivered -> YuyuIconView(YuyuIcon.CheckCircle, size = 11.dp, tint = statusFg)
                         effectiveStatus == BotRequestStatus.WaitingHost -> YuyuIconView(YuyuIcon.WifiOff, size = 11.dp, tint = statusFg)
                         effectiveStatus == BotRequestStatus.Failed -> YuyuIconView(YuyuIcon.XCircle, size = 11.dp, tint = statusFg)
@@ -2897,6 +3036,7 @@ fun PersonalAgentHandoffResultCard(
         BotRequestStatus.Expired -> expiredJobReason(linkedRequest)
         else -> null
     }
+    val reply = handoff.replySuggestion?.takeIf { !isFailed && it.text.isNotBlank() }
     val syntheticDelivery = remember(entryId, handoff, liveHandoff, deliverables, isFailed, endReason) {
         BotDeliveryEntry(
             id = entryId,
@@ -2906,7 +3046,9 @@ fun PersonalAgentHandoffResultCard(
             projectName = liveHandoff?.projectName.orEmpty(),
             projectPath = stripQualifiedHostPath(liveHandoff?.projectPath.orEmpty()),
             targetHostId = liveHandoff?.targetHostId,
-            delivery = BotDelivery(summary = if (isFailed) "" else (handoff.result ?: liveHandoff?.summary).orEmpty()),
+            delivery = BotDelivery(
+                summary = if (isFailed) "" else (reply?.rest ?: handoff.result ?: liveHandoff?.summary).orEmpty(),
+            ),
             fromBotId = handoff.botId,
             fromBotName = handoff.name,
             workedMs = handoff.tookMs.takeIf { it > 0.0 } ?: liveHandoff?.workedMs,
@@ -2931,6 +3073,7 @@ fun PersonalAgentHandoffResultCard(
         modifier = modifier,
         handoffEndedAs = endedAs,
         handoffReassignedTo = liveHandoff?.reassignedTo ?: linkedRequest?.reassignedTo,
+        reply = reply,
     )
 }
 

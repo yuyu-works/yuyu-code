@@ -748,6 +748,7 @@ class RequestStore(
     ): List<NeedItem> {
         val out = mutableListOf<NeedItem>()
         val seenIds = HashSet<String>()
+        val askedInChats = hosts.flatMapTo(HashSet()) { hostStates[it.id]?.workAskedInChats.orEmpty() }
 
         fun addSession(
             host: HostModel,
@@ -805,9 +806,10 @@ class RequestStore(
                 }
             }
 
-            // Active waiting bot_work sessions across every paired computer
+            // Active waiting bot_work sessions, but for those a Bot's chat on any computer asks for
             val waitingWorkCountByBot = HashMap<String, Int>()
             for (botSession in st.waitingBotWorkSessions) {
+                if ("${host.id}/${botSession.id}" in askedInChats) continue
                 addSession(host, st, node = null, summary = botSession, parentTitle = null)
                 botSession.bot?.botId?.let { bid ->
                     waitingWorkCountByBot[bid] = (waitingWorkCountByBot[bid] ?: 0) + 1

@@ -3,6 +3,8 @@
 
 import { projectIconGlyphKey } from '@yuyu/kit';
 import type { ProjectIcon, ProjectIconColor } from '@yuyu/kit';
+import { image } from '@kit.ImageKit';
+import { loadProjectPicture, projectPicture } from '../state/ProjectPictures';
 import type { ThemePalette } from '../theme/Palette';
 import { DashedFolder, ProjectFolderMark } from './ComposerParts';
 import { YuyuIcon } from './YuyuIcon';
@@ -26,17 +28,36 @@ export function projectIconColorHex(color: ProjectIconColor | undefined, palette
 }
 
 /**
- * Renders a project's custom icon (Hugeicons glyph + color, or single grapheme emoji),
+ * Renders a project's custom icon (Hugeicons glyph + color, single grapheme emoji, or picture),
  * or falls back to the two-tone blue folder (with repo branch badge), line folder, or dashed folder.
  */
 @Component
 export struct ProjectIconMark {
-  @Prop icon: ProjectIcon | undefined = undefined;
+  @Prop @Watch('showPicture') icon: ProjectIcon | undefined = undefined;
   @Prop markSize: number = 16;
   @Prop fallbackKind: ProjectIconFallbackKind = 'folder';
   @Prop repo: boolean = false;
   @Prop defaultIconTint: string = '';
   @Prop palette: ThemePalette;
+  @State private picture: image.PixelMap | undefined = undefined;
+
+  aboutToAppear(): void {
+    this.showPicture();
+  }
+
+  private pictureUrl(): string | undefined {
+    return this.icon !== undefined && this.icon.kind === 'image' ? this.icon.dataUrl : undefined;
+  }
+
+  /** The folder stays until the picture is read, and when it cannot be. */
+  private showPicture(): void {
+    const url = this.pictureUrl();
+    this.picture = url !== undefined ? projectPicture(url) : undefined;
+    if (url === undefined || this.picture !== undefined) return;
+    void loadProjectPicture(url).then((picture: image.PixelMap | undefined): void => {
+      if (this.pictureUrl() === url) this.picture = picture;
+    });
+  }
 
   private resolvedTint(): string {
     if (this.icon !== undefined && this.icon.kind === 'icon') {
@@ -64,6 +85,13 @@ export struct ProjectIconMark {
       }
       .width(this.markSize)
       .height(this.markSize);
+    } else if (this.picture !== undefined) {
+      Image(this.picture)
+        .width(this.markSize)
+        .height(this.markSize)
+        .objectFit(ImageFit.Contain)
+        .borderRadius(Math.round(this.markSize * 0.2))
+        .draggable(false);
     } else if (this.fallbackKind === 'dashed') {
       DashedFolder({ markSize: this.markSize, tint: this.resolvedTint() });
     } else if (this.fallbackKind === 'line') {

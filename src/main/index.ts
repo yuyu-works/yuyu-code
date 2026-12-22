@@ -616,6 +616,7 @@ async function start(): Promise<void> {
       userDataPath,
       cipher: desktopCipher(safeStorage),
       resolveTransport: (instanceId) => instances.resolveTeamTransport(instanceId),
+      readReceiptKeys: (instanceId) => instances.readReceiptKeys(instanceId),
       listAccounts: () => instances.teamAccounts(),
       changed: (snapshot) => broadcast('teams:changed', snapshot),
       log: createLogger('teams'),

@@ -2997,8 +2997,10 @@ export class LiveSessions {
       webhookId: identifier(webhookId),
     });
   }
-  readBotAvatar(botId: string): LiveSessionRequest {
-    return this.request('bots.readAvatar', { botId: identifier(botId) });
+  readBotAvatar(botId: string, file?: string): LiveSessionRequest {
+    const params: WireObject = { botId: identifier(botId) };
+    if (file !== undefined) params.file = file;
+    return this.request('bots.readAvatar', params);
   }
   getSshVault(): LiveSessionRequest {
     return this.request('sshVault.get');
@@ -6129,6 +6131,10 @@ function mapProject(value: unknown): Project | undefined {
   if (customName !== undefined) out.customName = customName;
   if (icon !== undefined) out.icon = icon;
   if (folders !== undefined) out.folders = folders;
+  if (Array.isArray(project.ignoreRepositories)) {
+    out.ignoreRepositories = project.ignoreRepositories
+      .filter((p: unknown): p is string => typeof p === 'string' && p.length > 0);
+  }
   if (pinnedAt !== undefined) out.pinnedAt = pinnedAt;
   if (archivedAt !== undefined) out.archivedAt = archivedAt;
   if (order !== undefined) out.order = order;

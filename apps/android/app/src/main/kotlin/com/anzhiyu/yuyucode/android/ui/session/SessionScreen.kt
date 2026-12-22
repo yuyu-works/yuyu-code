@@ -1918,6 +1918,7 @@ fun SessionScreen(
                                         entry = entry.entry,
                                         app = app,
                                         host = host,
+                                        hostState = hostState,
                                         sessionId = sessionRef.sessionId,
                                         onOpenWorkSession = { thid, sid ->
                                             onNavigate(AppRoute.Session(SessionRef(thid ?: host.id, sid)))

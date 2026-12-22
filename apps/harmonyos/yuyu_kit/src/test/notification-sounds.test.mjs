@@ -1,0 +1,167 @@
+// Each kind of notification makes the sound chosen for it, once.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import * as kit from '../main/ets/index.ts';
+import * as words from '../../../entry/src/main/ets/yuyu/YuyuSoundText.ts';
+import { NotificationButtons } from '../../../entry/src/main/ets/state/NotificationActions.ts';
+import { isNotificationSoundScenario } from '../../../../../src/shared/notification-sounds.ts';
+import { controls, load, open, textOn } from './ets-page.mjs';
+
+const rawfile = new URL('../../../entry/src/main/resources/rawfile/', import.meta.url);
+
+/** The app's own controller, with the system's notifications and preferences given by the test. */
+function controller({ themed = [], refuse = () => false } = {}) {
+  const published = [];
+  const played = [];
+  const stored = new Map();
+  const timers = [];
+  let ids = 0;
+  const preferences = { getPreferencesSync: () => ({
+    getSync: (key, fallback) => stored.get(key) ?? fallback, putSync: (key, value) => stored.set(key, value),
+    flush: async () => {},
+  }) };
+  const parts = {
+    ...kit, preferences, canIUse: () => true, hilog: { warn() {} },
+    AppStorage: { setOrCreate() {} }, NotificationButtons,
+    util: { generateRandomUUID: () => `button-${ids++}` },
+    wantAgent: { OperationType: {}, WantAgentFlags: {}, getWantAgent: async (info) => info },
+    NOTIFICATION_STATE_KEY: 'n',
+    notificationManager: {
+      addSlot: async () => {}, isNotificationEnabledSync: () => true, SlotType: {}, ContentType: {},
+      publish: async (request) => {
+        if (refuse(request)) throw new Error('refused');
+        published.push(request.sound);
+      },
+    },
+    themeSoundPlayer: {
+      hasSound: (scenario) => themed.includes(scenario),
+      playScenario: async (scenario) => played.push(`theme:${scenario}`),
+      playAppTone: async (_, file) => played.push(file),
+    },
+    setTimeout: (run) => timers.push(run),
+  };
+  const start = () => {
+    const { NotificationController } = load('state/NotificationController.ets', parts);
+    const made = new NotificationController();
+    made.initialize({});
+    return made;
+  };
+  return { start, published, played, runTimers: () => timers.splice(0).forEach((run) => run()) };
+}
+
+test('the choices are kept, and unknown ones are left on the default', () => {
+  const phone = controller();
+  phone.start().setSoundChoice('error', 'basso');
+  const again = phone.start();
+  assert.equal(again.soundChoice('error'), 'basso');
+  assert.equal(again.soundChoice('approval'), 'auto');
+  const read = (text) => [...kit.parseNotificationSounds(text, kit.NOTIFICATION_SOUND_SCENARIOS)];
+  assert.deepEqual(read('error:none,later:pop,bot:gong,:pop,turnEnded'), [['error', 'none']]);
+  assert.deepEqual(read(''), []);
+});
+
+test('a notification brings the chosen tone, and still shows when the device refuses it', async () => {
+  const phone = controller({ themed: ['bot'] });
+  const app = phone.start();
+  app.setSoundChoice('approval', 'glass');
+  app.setSoundChoice('turnEnded', 'none');
+  app.setSoundChoice('bot', 'system');
+  for (const scenario of ['approval', 'turnEnded', 'bot', 'error']) await app.publishWithSound({}, scenario, false);
+  assert.deepEqual(phone.published, ['yuyu_sound_glass.wav', 'yuyu_sound_none.wav', undefined, undefined]);
+  assert.deepEqual(phone.played, []);
+  app.setSoundChoice('bot', 'auto');
+  await app.publishWithSound({}, 'bot', false);
+  assert.deepEqual(phone.played, ['theme:bot']);
+
+  const strict = controller({ refuse: (request) => request.sound !== undefined });
+  const other = strict.start();
+  other.setSoundChoice('approval', 'glass');
+  assert.equal(await other.publishWithSound({}, 'approval', false), true);
+  assert.deepEqual(strict.published, [undefined]);
+});
+
+test('the buttons work on a notification shown without its tone, and end when none is shown', async () => {
+  const press = async (refuse) => {
+    const app = controller({ refuse }).start();
+    app.setSoundChoice('approval', 'glass');
+    const agent = await app.createWantAgent({ kind: 'notification_action', action: 'allow', hostId: 'mac',
+      sessionId: 's', requestId: 'r', notificationId: 7 }, 2);
+    const shown = await app.publishWithSound({ id: 7 }, 'approval', false);
+    return [shown, app.buttons.receive(undefined, agent.wants[0].parameters).kind];
+  };
+  assert.deepEqual(await press((request) => request.sound !== undefined), [true, 'notification_action']);
+  assert.deepEqual(await press(() => true), [false, 'session']);
+});
+
+test('a reached plan limit sounds like an error, and news with a notification sounds once', async () => {
+  const phone = controller();
+  const app = phone.start();
+  app.setSoundChoice('error', 'basso');
+  app.setSoundChoice('approval', 'glass');
+  assert.equal(app.handleHostSoundEvent('host:attention', { kind: 'plan-limit', level: 'reached' }), true);
+  phone.runTimers();
+  assert.deepEqual(phone.played, ['yuyu_sound_basso.wav']);
+  app.handleHostSoundEvent('host:attention', { kind: 'permission' });
+  await app.publishWithSound({}, 'approval', false);
+  phone.runTimers();
+  assert.deepEqual(phone.played, ['yuyu_sound_basso.wav']);
+  app.setSoundChoice('error', 'none');
+  app.handleHostSoundEvent('host:attention', { kind: 'error' });
+  phone.runTimers();
+  assert.equal(phone.played.length, 1);
+});
+
+test('the count of waiting requests is silent once they have a tone of their own', async () => {
+  const phone = controller();
+  const app = phone.start();
+  app.createWantAgent = async () => undefined;
+  const copy = { notifNeedYouCount: '{n}', notifHiddenSummary: '{n}', notifActionViewAll: '' };
+  await app.publishWaitingSummary([], 2, copy);
+  app.setSoundChoice('approval', 'glass');
+  await app.publishWaitingSummary([], 2, copy);
+  assert.deepEqual(phone.published, [undefined, 'yuyu_sound_none.wav']);
+});
+
+test('every kind of news has the same sound as on the desktop', () => {
+  const source = readFileSync(new URL('../../../../../src/shared/attention.ts', import.meta.url), 'utf8');
+  const desktop = new Function('isNotificationSoundScenario', `return ${stripTypeScriptTypes(
+    /^export (function attentionSoundScenario[\s\S]*?^})/m.exec(source)[1])}`)(isNotificationSoundScenario);
+  for (const message of [{ kind: 'permission' }, { kind: 'task-needs-you' }, { kind: 'error' }, { kind: 'routine-paused' },
+    { kind: 'routine-ended' }, { kind: 'plan-limit', level: 'reached' }, { kind: 'plan-limit', level: 'near' },
+    { kind: 'turn-ended' }, { kind: 'task-ended' }, { kind: 'turn-ended', soundScenario: 'bot' }]) {
+    assert.equal(kit.parseHostSoundScenario('host:attention', message), desktop(message), message.kind);
+  }
+});
+
+test('the app has a file for each tone', () => {
+  for (const tone of [...kit.NOTIFICATION_TONES, 'none']) {
+    const file = new URL(kit.notificationToneFile(tone), rawfile);
+    assert.ok(existsSync(file), tone);
+    assert.equal(readFileSync(file).toString('latin1', 0, 4), 'RIFF');
+  }
+});
+
+test('the settings page lists the sounds, plays a pick and shows it', () => {
+  const choices = new Map();
+  const heard = [];
+  const { NotificationSoundRows } = load('components/NotificationSoundRows.ets', {
+    ...kit, ...words, scaledFont: (size) => size,
+    themeSoundPlayer: { hasSound: (scenario) => scenario === 'bot' },
+    notificationController: {
+      soundChoice: (scenario) => choices.get(scenario) ?? 'auto',
+      setSoundChoice: (scenario, choice) => choices.set(scenario, choice),
+      previewSound: (scenario) => heard.push(scenario),
+    },
+  });
+  const page = open(NotificationSoundRows, { palette: {}, language: 'zh-CN' });
+  assert.match(String(textOn(page)), /套餐限额/);
+  assert.match(String(textOn(page)), /跟随主题/);
+  const [first] = controls(page).filter(({ label }) => label === '低音');
+  first.press();
+  assert.equal(choices.get('approval'), 'basso');
+  assert.deepEqual(heard, ['approval']);
+  assert.match(String(textOn(page)), /低音/);
+});

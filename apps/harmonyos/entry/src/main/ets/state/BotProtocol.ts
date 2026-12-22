@@ -7,7 +7,9 @@ import type {
   BotAuthorizedProject,
   BotAvatar,
   BotAvatarCrop,
+  BotAvatarPack,
   BotAvatarPalette,
+  BotAvatarStateFiles,
   BotChangeAction,
   BotChangeCardFields,
   BotChangeEntry,
@@ -282,6 +284,30 @@ export function parseBotAvatar(value: unknown): BotAvatar {
       crop = { x: num(cropRaw.x, 0), y: num(cropRaw.y, 0), scale: num(cropRaw.scale, 1) };
     }
     return { kind: 'image', file: str(raw.file, ''), crop };
+  }
+  if (kind === 'pack') {
+    const pack: BotAvatarPack = {
+      packId: str(raw.packId, ''),
+      avatarId: str(raw.avatarId, ''),
+      mode: raw.mode === 'tinted' ? 'tinted' : 'fullBleed',
+    };
+    const states = asObj(raw.stateFiles);
+    if (states !== undefined) {
+      const files: BotAvatarStateFiles = {};
+      if (typeof states.idle === 'string') files.idle = states.idle;
+      if (typeof states.working === 'string') files.working = states.working;
+      if (typeof states.needs === 'string') files.needs = states.needs;
+      if (typeof states.paused === 'string') files.paused = states.paused;
+      if (typeof states.done === 'string') files.done = states.done;
+      pack.stateFiles = files;
+    }
+    if (typeof raw.rigFile === 'string') pack.rigFile = raw.rigFile;
+    if (Array.isArray(raw.rigAssets)) {
+      pack.rigAssets = raw.rigAssets.filter((file: unknown): boolean => typeof file === 'string') as string[];
+    }
+    const packed: BotAvatar = { kind: 'pack', file: str(raw.file, ''), pack };
+    if (isBotAvatarPalette(rawPal) && raw.palette !== undefined) packed.palette = rawPal;
+    return packed;
   }
   const avatar: BotAvatar = { kind: 'preset', preset: str(raw.preset, 'fox'), palette };
   // One that is not an id is dropped, as the host drops it, rather than the whole avatar.
@@ -2502,6 +2528,29 @@ function encodeAvatar(avatar: BotAvatar): WireObj {
     if (avatar.crop !== undefined) {
       obj.crop = encodeBotAvatarCrop(avatar.crop);
     }
+    return obj;
+  }
+  if (avatar.kind === 'pack' && avatar.pack !== undefined) {
+    const obj: WireObj = {
+      kind: 'pack',
+      packId: avatar.pack.packId,
+      avatarId: avatar.pack.avatarId,
+      mode: avatar.pack.mode,
+      file: avatar.file ?? '',
+    };
+    if (avatar.palette !== undefined) obj.palette = avatar.palette;
+    const files = avatar.pack.stateFiles;
+    if (files !== undefined) {
+      const states: WireObj = {};
+      if (files.idle !== undefined) states.idle = files.idle;
+      if (files.working !== undefined) states.working = files.working;
+      if (files.needs !== undefined) states.needs = files.needs;
+      if (files.paused !== undefined) states.paused = files.paused;
+      if (files.done !== undefined) states.done = files.done;
+      obj.stateFiles = states;
+    }
+    if (avatar.pack.rigFile !== undefined) obj.rigFile = avatar.pack.rigFile;
+    if (avatar.pack.rigAssets !== undefined) obj.rigAssets = avatar.pack.rigAssets;
     return obj;
   }
   const obj: WireObj = {
