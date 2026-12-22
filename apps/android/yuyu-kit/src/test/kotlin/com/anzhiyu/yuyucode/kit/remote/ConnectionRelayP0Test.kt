@@ -142,7 +142,8 @@ class ConnectionRelayP0Test {
         relay: HostRelay? = null,
         addresses: List<DirectAddress> = emptyList(),
         resumeToken: String = "resume_tok_p0",
-        handshakeDelayMs: Long = 0L,
+        /** What this path takes for a handshake, and for a ping. */
+        lateMs: Long = 0L,
         onStandbyJoined: (() -> Unit)? = null,
         beforeWelcome: suspend () -> Unit = {},
     ): suspend () -> Unit = {
@@ -154,7 +155,7 @@ class ConnectionRelayP0Test {
                 psk = psk,
             )
             hs.readMessage(hostEnd.receive())
-            if (handshakeDelayMs > 0L) delay(handshakeDelayMs)
+            delay(lateMs)
             hostEnd.send(hs.writeMessage())
             val ch = NoiseChannel(hs.split())
             fun sendJson(obj: JsonObject) {
@@ -203,7 +204,10 @@ class ConnectionRelayP0Test {
             while (true) {
                 val m = ch.open(hostEnd.receive()) as? NoiseChannel.Message.Json ?: continue
                 when (m.value.str("type")) {
-                    "ping" -> sendJson(pongMessage())
+                    "ping" -> {
+                        delay(lateMs)
+                        sendJson(pongMessage())
+                    }
                     "standby.promote" -> {
                         val welcomeMap = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
                         welcomeMap["type"] = JsonPrimitive("welcome")
@@ -966,8 +970,8 @@ class ConnectionRelayP0Test {
                                 }
                             } else {
                                 val (devEnd, hostEnd) = makePair()
-                                val hsDelay = if (url.contains("hk-1")) 0L else 500L
-                                hostScope.launch { serveHost(hostKey, hostEnd, relay = hostRelay, handshakeDelayMs = hsDelay)() }
+                                val lateMs = if (url.contains("hk-1")) 0L else 500L
+                                hostScope.launch { serveHost(hostKey, hostEnd, relay = hostRelay, lateMs = lateMs)() }
                                 BridgedRelaySocket(onConnectText = {}, mem = devEnd)
                             }
                         },
@@ -1032,7 +1036,7 @@ class ConnectionRelayP0Test {
                                     hostEnd = hostEnd,
                                     relay = hostRelay,
                                     addresses = listOf(directAddr),
-                                    handshakeDelayMs = 80L,
+                                    lateMs = 80L,
                                     onStandbyJoined = {
                                         joinedStandbySockets.add(url to sock)
                                         firstStandbyReady.complete(Unit)
