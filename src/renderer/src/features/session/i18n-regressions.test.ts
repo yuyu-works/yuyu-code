@@ -504,6 +504,7 @@ describe('a job the Personal Assistant handed out that brought nothing back', ()
       failed: ['could not finish', 'Couldn\u2019t finish'],
       offline: 'Office Mac stayed offline',
       noAnswer: 'No one answered within 24 hours',
+      queued: 'Waited in line for 24 hours without its turn',
       giveToOther: ['Hand to another Bot', 'Reassign'],
     },
     'zh-CN': {
@@ -512,6 +513,7 @@ describe('a job the Personal Assistant handed out that brought nothing back', ()
       failed: ['没做成'],
       offline: 'Office Mac 一直没上线',
       noAnswer: '24 小时内没人回应',
+      queued: '排了 24 小时还没轮到',
       giveToOther: ['交给别人', '改派'],
     },
   } as const
@@ -702,14 +704,16 @@ describe('a job the Personal Assistant handed out that brought nothing back', ()
     const told = resultCard(words, OFFLINE)
     expect(told).toContain(copy.offline)
     expect(told).toContain(words)
-    // The host already words this one in its own language.
-    const line = resultCard(EXPIRED, {
-      status: 'expired',
-      error: '排了 24 小时还没轮到',
-      errorCode: 'bot.work.queueExpiredError',
-    })
-    expect(line).toContain('排了 24 小时还没轮到')
-    expect(line).not.toContain(copy.offline)
+    // This one the host words in its own language, and its key words it in this one.
+    for (const error of [COPY.en.queued, COPY['zh-CN'].queued]) {
+      const line = resultCard(EXPIRED, {
+        status: 'expired',
+        error,
+        errorCode: 'bot.work.queueExpiredError',
+      })
+      expect(line).toContain(copy.queued)
+      expect(line).not.toContain(copy.offline)
+    }
   })
 
   it.each(['en', 'zh-CN'] as const)('keeps a Bot’s own words as a failure in %s', (language) => {
