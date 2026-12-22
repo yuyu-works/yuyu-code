@@ -24,6 +24,34 @@ export { LiveHostCallbacks, LiveHostOptions, PairedHost } from '@yuyu/kit';
 
 const HOST_ASSET_GROUP = 'kettu.paired-host.v1';
 
+let activeHostScopeKey: string = 'official';
+
+function normalizeHostScope(scopeKey: string): string {
+  const clean = scopeKey.trim();
+  if (clean.length === 0 || clean === 'official') {
+    return 'official';
+  }
+  return clean.replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
+function hostAssetGroupForScope(scopeKey: string): string {
+  const normalized = normalizeHostScope(scopeKey);
+  return normalized === 'official' ? HOST_ASSET_GROUP : `yuyu.inst.${normalized}.paired-host.v1`;
+}
+
+function hostAssetAliasForScope(scopeKey: string, id: string): string {
+  const normalized = normalizeHostScope(scopeKey);
+  return normalized === 'official' ? `kettu.host.${id}` : `yuyu.inst.${normalized}.host.${id}`;
+}
+
+export function setHostStorageScope(scopeKey: string): void {
+  activeHostScopeKey = normalizeHostScope(scopeKey);
+}
+
+export function currentHostStorageScope(): string {
+  return activeHostScopeKey;
+}
+
 interface PairingStatus {
   state: string;
   service: boolean;
@@ -41,10 +69,10 @@ export interface NativeHostCallbacks extends LiveHostCallbacks {
   onConnected: (host: PairedHost, resumed: boolean, deviceId: string) => void;
 }
 
-function assetQuery(id?: string): asset.AssetMap {
+function assetQuery(id?: string, scopeKey: string = activeHostScopeKey): asset.AssetMap {
   const query: asset.AssetMap = new Map();
-  query.set(asset.Tag.DATA_LABEL_NORMAL_1, utf8Encode(HOST_ASSET_GROUP));
-  if (id !== undefined) query.set(asset.Tag.ALIAS, utf8Encode(`kettu.host.${id}`));
+  query.set(asset.Tag.DATA_LABEL_NORMAL_1, utf8Encode(hostAssetGroupForScope(scopeKey)));
+  if (id !== undefined) query.set(asset.Tag.ALIAS, utf8Encode(hostAssetAliasForScope(scopeKey, id)));
   return query;
 }
 
@@ -102,6 +130,21 @@ export class LiveHost {
       await asset.remove(assetQuery(id));
     } catch (error) {
       if ((error as BusinessError).code !== asset.ErrorCode.NOT_FOUND) throw error as Error;
+    }
+  }
+
+  /** Removes every paired host stored under a non-official company server scope. */
+  static async purgeScopeHosts(scopeKey: string): Promise<void> {
+    const normalized = normalizeHostScope(scopeKey);
+    if (normalized === 'official') {
+      return;
+    }
+    try {
+      await asset.remove(assetQuery(undefined, normalized));
+    } catch (error) {
+      if ((error as BusinessError).code !== asset.ErrorCode.NOT_FOUND) {
+        // Best-effort purge when removing a company server.
+      }
     }
   }
 

@@ -61,6 +61,7 @@ function devicePrimaryAbi(): string {
 
 export class AppUpdateStore {
   private readonly fetcher: UpdateHttpFetcher;
+  private allowUpdateCheck: () => boolean = (): boolean => true;
   private state: HarmonyUpdateSnapshot;
   private lastSuccessfulCheckMs: number = 0;
   private inFlight: Promise<HarmonyUpdateSnapshot> | null = null;
@@ -70,6 +71,27 @@ export class AppUpdateStore {
   constructor(fetcher: UpdateHttpFetcher = new HarmonyUpdateHttpFetcher()) {
     this.fetcher = fetcher;
     this.state = emptyHarmonyUpdateSnapshot(getAppVersionName());
+  }
+
+  /** Registers an instance-policy gate; when false, no public update manifest or GitHub request is sent. */
+  setUpdateCheckAllowed(predicate: () => boolean): void {
+    this.allowUpdateCheck = predicate;
+  }
+
+  /** Clears stale update banners when switching server instances. */
+  resetForInstanceSwitch(): void {
+    const version = getAppVersionName();
+    this.state = {
+      status: 'idle',
+      currentVersion: version,
+      manual: false,
+      checkedAtMs: this.allowUpdateCheck() ? this.lastSuccessfulCheckMs : 0,
+      release: null,
+      errorKind: 'none',
+      errorDetail: '',
+      rev: this.state.rev + 1,
+    };
+    this.publish();
   }
 
   initialize(): void {
@@ -100,6 +122,9 @@ export class AppUpdateStore {
    *   checks pass `surfaceError = false` so offline launches stay unobtrusive.
    */
   checkForUpdates(manual: boolean = false, surfaceError: boolean = manual): Promise<HarmonyUpdateSnapshot> {
+    if (!this.allowUpdateCheck()) {
+      return Promise.resolve(this.state);
+    }
     if (this.inFlight !== null) {
       if (manual) {
         this.pendingManual = true;

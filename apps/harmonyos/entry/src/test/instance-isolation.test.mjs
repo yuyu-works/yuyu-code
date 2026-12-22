@@ -1,0 +1,823 @@
+// End-to-end HarmonyOS multi-instance isolation & zero-official-egress verification tests:
+// 1) Per-instance SecureAccountVault isolation (distinct paths, AssetStore aliases, AES-GCM AAD, purge)
+// 2) AccountSession switching + C1 self-hosted OIDC contract (exact 6 params, no refresh token,
+//    15-min cap, /api/v1/me instanceId verification, 426 floor, cross-instance callback rejection)
+// 3) Per-instance DeviceCache & AccountAvatarCache isolation
+// 4) Zero outbound HTTP requests to official/public domains in AppUpdateStore, SiteIconStore,
+//    RelayRegionStore, and AccountState under private company instances
+// 5) YuyuInstanceText copy hygiene (zero @yuyu/kit imports, zero forbidden internal jargon)
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
+import * as fs from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { stripTypeScriptTypes } from 'node:module';
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { DeviceCache } from '../main/ets/state/DeviceCache.ts';
+import { AccountAvatarCache } from '../main/ets/state/AccountAvatarCache.ts';
+import { yuyuInstanceCopy } from '../main/ets/yuyu/YuyuInstanceText.ts';
+
+const COMPANY_A_ID = '550e8400-e29b-41d4-a716-446655440010';
+const COMPANY_B_ID = '550e8400-e29b-41d4-a716-446655440020';
+const COMPANY_A_ORIGIN = 'https://yuyu.shanque.example';
+const COMPANY_B_ORIGIN = 'https://yuyu.other.example';
+
+const cryptoHelper = {
+  randomToken: (bytes) => randomBytes(bytes).toString('base64url'),
+  challenge: async (verifier) => createHash('sha256').update(verifier).digest('base64url'),
+};
+
+const clientInfo = {
+  kind: 'harmonyos',
+  name: 'Harmony Mate',
+  os: 'HarmonyOS 6.1',
+  arch: 'arm64',
+  version: '0.1.21',
+};
+
+function createSecureVaultClass() {
+  const tags = { ALIAS: 1, SECRET: 2, RETURN_TYPE: 3, ACCESSIBILITY: 4, SYNC_TYPE: 5, WRAP_TYPE: 6 };
+  const keyMap = new Map();
+  const asset = {
+    Tag: tags,
+    ReturnType: { ALL: 0 },
+    Accessibility: { DEVICE_FIRST_UNLOCKED: 1 },
+    SyncType: { NEVER: 0 },
+    WrapType: { NEVER: 0 },
+    ErrorCode: { NOT_FOUND: 24000002 },
+    querySync(attrs) {
+      const alias = Buffer.from(attrs.get(tags.ALIAS)).toString('utf8');
+      if (!keyMap.has(alias)) {
+        throw Object.assign(new Error('not found'), { code: 24000002 });
+      }
+      return [new Map([[tags.SECRET, keyMap.get(alias)]])];
+    },
+    addSync(attrs) {
+      const alias = Buffer.from(attrs.get(tags.ALIAS)).toString('utf8');
+      keyMap.set(alias, attrs.get(tags.SECRET));
+    },
+    removeSync(attrs) {
+      const alias = Buffer.from(attrs.get(tags.ALIAS)).toString('utf8');
+      if (!keyMap.has(alias)) {
+        throw Object.assign(new Error('not found'), { code: 24000002 });
+      }
+      keyMap.delete(alias);
+    },
+  };
+  const cryptoFramework = {
+    CryptoMode: { ENCRYPT_MODE: 1, DECRYPT_MODE: 2 },
+    createRandom: () => ({ generateRandomSync: (length) => ({ data: randomBytes(length) }) }),
+    createSymKeyGenerator: () => ({ convertKeySync: ({ data }) => data }),
+    createCipher() {
+      let cipher;
+      let encrypt;
+      return {
+        initSync(mode, key, parameters) {
+          encrypt = mode === 1;
+          cipher = encrypt
+            ? createCipheriv('aes-256-gcm', key, parameters.iv.data)
+            : createDecipheriv('aes-256-gcm', key, parameters.iv.data);
+          cipher.setAAD(parameters.aad.data);
+          if (!encrypt) cipher.setAuthTag(parameters.authTag.data);
+        },
+        doFinalSync({ data }) {
+          const result = Buffer.concat([cipher.update(data), cipher.final()]);
+          return { data: encrypt ? Buffer.concat([result, cipher.getAuthTag()]) : result };
+        },
+      };
+    },
+  };
+  const fileIo = {
+    OpenMode: { CREATE: 1, TRUNC: 2, READ_WRITE: 4 },
+    accessSync: fs.existsSync,
+    statSync: fs.statSync,
+    readTextSync: (p) => fs.readFileSync(p, 'utf8'),
+    openSync: (p) => ({ fd: fs.openSync(p, 'w') }),
+    writeSync: (fd, text) => fs.writeSync(fd, text),
+    fsyncSync: (fd) => fs.fsyncSync(fd),
+    closeSync: (f) => fs.closeSync(f.fd),
+    renameSync: (from, to) => fs.renameSync(from, to),
+    mkdirSync: (p) => fs.mkdirSync(p),
+    unlinkSync: (p) => fs.unlinkSync(p),
+  };
+  const source = readFileSync(new URL('../main/ets/state/AccountVault.ets', import.meta.url), 'utf8')
+    .replace(/^import .*;\r?\n/gm, '')
+    .replace('export class SecureAccountVault', 'class SecureAccountVault');
+  const Factory = new Function(
+    'asset', 'cryptoFramework', 'fileIo', 'AccountError',
+    'utf8Encode', 'utf8Decode', 'encodeBase64Url', 'decodeBase64Url',
+    stripTypeScriptTypes(source) + '\nreturn SecureAccountVault;',
+  );
+  const VaultClass = Factory(
+    asset, cryptoFramework, fileIo, kit.AccountError,
+    (t) => Buffer.from(t), (b) => Buffer.from(b).toString('utf8'),
+    (b) => Buffer.from(b).toString('base64url'), (t) => Buffer.from(t, 'base64url'),
+  );
+  return { VaultClass, keyMap };
+}
+
+test('SecureAccountVault isolates files, AssetStore keys, and AES-GCM AAD per server instance and purges cleanly', (t) => {
+  const dir = fs.mkdtempSync(join(tmpdir(), 'yuyu-instance-vault-'));
+  t.after(() => {
+    assert.equal(dirname(dir), tmpdir());
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const { VaultClass, keyMap } = createSecureVaultClass();
+  const scopeA = kit.computeInstanceScopeKey(COMPANY_A_ORIGIN, COMPANY_A_ID);
+  const scopeB = kit.computeInstanceScopeKey(COMPANY_B_ORIGIN, COMPANY_B_ID);
+
+  const officialVault = new VaultClass();
+  officialVault.initialize(dir, 'official');
+  const vaultA = new VaultClass();
+  vaultA.initialize(dir, scopeA);
+  const vaultB = new VaultClass();
+  vaultB.initialize(dir, scopeB);
+
+  officialVault.write('{"refreshToken":"official-secret"}');
+  vaultA.write('{"accessToken":"company-a-secret"}');
+  vaultB.write('{"accessToken":"company-b-secret"}');
+
+  assert.equal(officialVault.read(), '{"refreshToken":"official-secret"}');
+  assert.equal(vaultA.read(), '{"accessToken":"company-a-secret"}');
+  assert.equal(vaultB.read(), '{"accessToken":"company-b-secret"}');
+
+  // Distinct AssetStore key aliases created for each instance
+  assert.equal(keyMap.has('kettu-account-key-v1'), true);
+  assert.equal(keyMap.has(`yuyu-inst-account-key-${scopeA}`), true);
+  assert.equal(keyMap.has(`yuyu-inst-account-key-${scopeB}`), true);
+
+  // Even if ciphertext from Company A is copied into Company B's path, decryption MUST fail (distinct key + AAD)
+  const pathA = join(dir, 'instances', scopeA, 'account-v1.sealed');
+  const pathB = join(dir, 'instances', scopeB, 'account-v1.sealed');
+  const origB = fs.readFileSync(pathB, 'utf8');
+  fs.writeFileSync(pathB, fs.readFileSync(pathA, 'utf8'));
+  assert.throws(() => vaultB.read(), (err) => err.code === 'storage');
+  fs.writeFileSync(pathB, origB);
+  assert.equal(vaultB.read(), '{"accessToken":"company-b-secret"}');
+
+  // Purging Company A deletes ONLY Company A's vault & AssetStore key
+  VaultClass.purgeScope(dir, scopeA);
+  assert.equal(fs.existsSync(pathA), false);
+  assert.equal(keyMap.has(`yuyu-inst-account-key-${scopeA}`), false);
+  assert.equal(officialVault.read(), '{"refreshToken":"official-secret"}');
+  assert.equal(vaultB.read(), '{"accessToken":"company-b-secret"}');
+});
+
+test('AccountSession switches cleanly between Official and self-hosted C1 instances without cross-reading', async () => {
+  let nowMs = 1_750_000_000_000;
+  const vaults = {
+    official: { value: null, read() { return this.value; }, write(v) { this.value = v; } },
+    companyA: { value: null, read() { return this.value; }, write(v) { this.value = v; } },
+    companyB: { value: null, read() { return this.value; }, write(v) { this.value = v; } },
+  };
+  const calls = [];
+  const makeTransport = (label, responder) => ({
+    async request(path, method, headers, body) {
+      const req = { label, path, method, headers, fields: Object.fromEntries(new URLSearchParams(body)) };
+      calls.push(req);
+      return responder(req);
+    },
+  });
+
+  const officialService = new kit.AccountService(
+    makeTransport('official', (req) => {
+      if (req.path === '/api/oauth/token') {
+        return { status: 200, body: JSON.stringify({ access_token: 'off-acc', refresh_token: 'off-ref', expires_in: 3600 }) };
+      }
+      if (req.path === '/api/v1/me') {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            account: { id: 'off-user-1', email: 'off@example.invalid', name: 'Official User' },
+            subscription: { status: 'active' },
+          }),
+        };
+      }
+      return { status: 200, body: '{}' };
+    }),
+    () => nowMs,
+  );
+
+  const companyAConfig = {
+    mode: 'self-hosted',
+    instanceId: COMPANY_A_ID,
+    origin: COMPANY_A_ORIGIN,
+    oidcStartPath: '/api/auth/oidc/start',
+    tokenPath: '/api/oauth/token',
+    revokePath: '/api/oauth/revoke',
+    mePath: '/api/v1/me',
+    minimumClientVersion: '0.1.20',
+  };
+  let companyAMeId = COMPANY_A_ID;
+  const companyAService = new kit.AccountService(
+    makeTransport('companyA', (req) => {
+      if (req.path === '/api/oauth/token') {
+        // C1 self-hosted returns access_token only (no refresh_token), test capping > 900s to 15 min
+        return { status: 200, body: JSON.stringify({ access_token: 'corp-a-token', expires_in: 3600 }) };
+      }
+      if (req.path === '/api/v1/me') {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            instanceId: companyAMeId,
+            account: { id: 'corp-user-42', instanceAdmin: true },
+          }),
+        };
+      }
+      return { status: 200, body: '{}' };
+    }),
+    () => nowMs,
+    companyAConfig,
+  );
+
+  const companyBConfig = {
+    ...companyAConfig,
+    instanceId: COMPANY_B_ID,
+    origin: COMPANY_B_ORIGIN,
+    minimumClientVersion: '9.9.9',
+  };
+  const companyBService = new kit.AccountService(
+    makeTransport('companyB', () => ({ status: 426, body: JSON.stringify({ error: 'client_upgrade_required' }) })),
+    () => nowMs,
+    companyBConfig,
+  );
+
+  const states = [];
+  const session = new kit.AccountSession(officialService, vaults.official, cryptoHelper, (s) => states.push(s), () => nowMs);
+
+  // 1. Sign into Official Hosted
+  let openedUrl = '';
+  await session.signIn(clientInfo, async (u) => { openedUrl = u; });
+  const offPending = JSON.parse(vaults.official.value).pending;
+  assert.equal(await session.completeSignIn(`${kit.ACCOUNT_REDIRECT_URI}?state=${offPending.state}&code=off-code`), true);
+  assert.equal(session.state.status, 'signedIn');
+  assert.equal(session.state.reading.account.id, 'off-user-1');
+
+  // 2. Switch to Company A -> clean signed-out state (zero cross-read from Official)
+  session.reconfigure(companyAService, vaults.companyA);
+  assert.equal(session.state.status, 'signedOut');
+  assert.equal(session.state.mode, 'self-hosted');
+  assert.equal(session.state.instanceId, COMPANY_A_ID);
+
+  // Self-hosted C1 OIDC start URL MUST emit exact 6 query parameters (no client_info, no lang)
+  await session.signIn(clientInfo, async (u) => { openedUrl = u; });
+  const startUrl = new URL(openedUrl);
+  assert.equal(startUrl.origin, COMPANY_A_ORIGIN);
+  assert.equal(startUrl.pathname, '/api/auth/oidc/start');
+  assert.deepEqual(
+    Array.from(startUrl.searchParams.keys()).sort(),
+    ['client_id', 'client_version', 'code_challenge', 'code_challenge_method', 'redirect_uri', 'state'],
+  );
+  assert.equal(startUrl.searchParams.get('client_id'), 'yuyu-harmonyos');
+  assert.equal(startUrl.searchParams.get('client_version'), '0.1.21');
+  assert.equal(startUrl.searchParams.get('redirect_uri'), kit.ACCOUNT_REDIRECT_URI);
+
+  // Complete Company A sign-in -> verifies 15-min cap, instanceAdmin, and no official calls made
+  const aPending = JSON.parse(vaults.companyA.value).pending;
+  assert.equal(await session.completeSignIn(`${kit.ACCOUNT_REDIRECT_URI}?state=${aPending.state}&code=corp-code`), true);
+  assert.equal(session.state.status, 'signedIn');
+  assert.equal(session.state.reading.account.id, 'corp-user-42');
+  assert.equal(session.state.reading.account.instanceAdmin, true);
+  assert.equal(session.state.accessExpiresAt, nowMs + 900 * 1000);
+  // Official-only methods blocked on self-hosted
+  assert.equal(await session.relayToken(), null);
+  assert.equal(await session.clients(), null);
+
+  // 3. Switch to Company B (minimumClientVersion 9.9.9) -> clean signedOut, signIn blocked locally with client_upgrade_required
+  session.reconfigure(companyBService, vaults.companyB);
+  assert.equal(session.state.status, 'signedOut');
+  assert.equal(session.state.reading, null);
+  await session.signIn(clientInfo, async () => { assert.fail('must not launch browser below minimumClientVersion'); });
+  assert.equal(session.state.error, 'client_upgrade_required');
+
+  // 4. Switch back to Company A -> restores Company A session cleanly, and expires after 15m without refresh
+  session.reconfigure(companyAService, vaults.companyA);
+  assert.equal(session.state.status, 'signedIn');
+  assert.equal(session.state.reading.account.id, 'corp-user-42');
+  nowMs += 901 * 1000;
+  await session.check();
+  assert.equal(session.state.status, 'signedOut');
+  assert.equal(session.state.error, 'expired');
+
+  // 5. Switch back to Official -> Official session still completely intact!
+  session.reconfigure(officialService, vaults.official);
+  assert.equal(session.state.status, 'signedIn');
+  assert.equal(session.state.reading.account.id, 'off-user-1');
+});
+
+test('DeviceCache and AccountAvatarCache isolate data per server instance', () => {
+  const files = new Map();
+  const memOps = {
+    read: (p) => files.get(p),
+    write: (p, text) => { files.set(p, text); },
+    remove: (p) => { files.delete(p); },
+    list: (dir) => Array.from(files.keys()).filter((k) => k.startsWith(dir + '/')),
+    size: (p) => (files.get(p) ?? '').length,
+  };
+
+  const scopeA = kit.computeInstanceScopeKey(COMPANY_A_ORIGIN, COMPANY_A_ID);
+  const scopeB = kit.computeInstanceScopeKey(COMPANY_B_ORIGIN, COMPANY_B_ID);
+  const cacheOfficial = new DeviceCache('/cache/host-cache', memOps);
+  const cacheA = new DeviceCache(`/cache/instances/${scopeA}/host-cache`, memOps);
+  const cacheB = new DeviceCache(`/cache/instances/${scopeB}/host-cache`, memOps);
+
+  cacheOfficial.saveLists('host-1', () => ({ savedAt: 1, sessions: [{ id: 's-off', hostId: 'host-1', title: 'Official' }] }));
+  cacheOfficial.flush();
+  cacheA.saveLists('host-1', () => ({ savedAt: 2, sessions: [{ id: 's-corp-a', hostId: 'host-1', title: 'Corp A' }] }));
+  cacheA.flush();
+
+  assert.equal(cacheOfficial.lists('host-1').sessions[0].id, 's-off');
+  assert.equal(cacheA.lists('host-1').sessions[0].id, 's-corp-a');
+  assert.equal(cacheB.lists('host-1'), undefined);
+
+  // AccountAvatarCache resetForInstanceSwitch drops RAM without asking to purge the new instance's disk cache
+  const released = [];
+  const avatarCache = new AccountAvatarCache(4, (img) => released.push(img));
+  avatarCache.syncAccount('off-user-1');
+  const gen = avatarCache.beginLoad('off-user-1', 'https://code.anzhiyu.com/a.png');
+  avatarCache.finishLoad('off-user-1', 'https://code.anzhiyu.com/a.png', gen, 'pm-official');
+  avatarCache.resetForInstanceSwitch();
+  assert.deepEqual(released, ['pm-official']);
+  assert.deepEqual(avatarCache.syncAccount('corp-user-42'), { changed: true, shouldPurgeDisk: false });
+});
+
+test('AppUpdateStore, SiteIconStore, RelayRegionStore, and AccountState emit ZERO official requests under private instance', async () => {
+  // 1. AppUpdateStore with private gate -> zero requests to harmonyos/latest.json or api.github.com
+  const updateCalls = [];
+  const updateSrc = readFileSync(new URL('../main/ets/state/AppUpdateStore.ets', import.meta.url), 'utf8')
+    .replace(/^import[\s\S]*?from '[^']+';\r?\n/gm, '')
+    .replace(/^export /gm, '');
+  const updateFactory = new Function(
+    'deviceInfo', 'http', 'hilog',
+    'checkHarmonyAppUpdate', 'DEFAULT_UPDATE_AUTO_CHECK_COOLDOWN_MS', 'emptyHarmonyUpdateSnapshot',
+    'resolveHarmonyUpdateSnapshot', 'shouldRunAutoUpdateCheck',
+    'APPEARANCE_KEY_UPDATE_LAST_CHECK_MS', 'loadStoredNumberPref', 'writeAppearancePref',
+    'getAppVersionName', 'AppStorage',
+    stripTypeScriptTypes(updateSrc) + '\nreturn { AppUpdateStore };',
+  );
+  const { AppUpdateStore } = updateFactory(
+    { abiList: 'arm64-v8a' },
+    { createHttp: () => { throw new Error('must not create http'); }, RequestMethod: { GET: 'GET' }, HttpDataType: { STRING: 'STRING' } },
+    { warn() {} },
+    kit.checkHarmonyAppUpdate,
+    kit.DEFAULT_UPDATE_AUTO_CHECK_COOLDOWN_MS,
+    kit.emptyHarmonyUpdateSnapshot,
+    kit.resolveHarmonyUpdateSnapshot,
+    kit.shouldRunAutoUpdateCheck,
+    'lastCheck', () => 0, () => {}, () => '0.1.21',
+    { setOrCreate() {} },
+  );
+  const updateStore = new AppUpdateStore({
+    async get(url) {
+      updateCalls.push(url);
+      return { status: 200, body: '{}' };
+    },
+  });
+  updateStore.setUpdateCheckAllowed(() => false);
+  await updateStore.checkForUpdates(false, false);
+  await updateStore.checkForUpdates(true, true);
+  assert.equal(updateCalls.length, 0, 'private instance must never query harmonyos/latest.json or GitHub');
+
+  // 2. SiteIconStore with private gate -> zero requests to www.google.com/s2/favicons
+  const iconCalls = [];
+  const siteIconSrc = readFileSync(new URL('../main/ets/state/SiteIconStore.ets', import.meta.url), 'utf8')
+    .replace(/^import[\s\S]*?from '[^']+';\r?\n/gm, '')
+    .replace(/^export /gm, '');
+  const siteIconFactory = new Function(
+    'http', 'fileIo', 'util',
+    'SITE_ICON_KEPT_MS', 'SITE_ICON_MAX_BYTES', 'SITE_ICON_MAX_MEMORY', 'SITE_ICON_MISSING_MS',
+    'siteIconCandidates', 'siteIconCandidatesForHost', 'siteIconRetryDelayMs', 'siteIconServiceUrlForSite',
+    'linkIconCacheRoot',
+    stripTypeScriptTypes(siteIconSrc) + '\nreturn { SiteIconStore };',
+  );
+  const { SiteIconStore } = siteIconFactory(
+    {
+      RequestMethod: { GET: 'GET' },
+      HttpDataType: { ARRAY_BUFFER: 'AB' },
+      createHttp: () => ({
+        request: async (url) => { iconCalls.push(url); return { responseCode: 200 }; },
+        destroy() {},
+      }),
+    },
+    { accessSync: () => false },
+    { Base64Helper: class { encodeToStringSync() { return ''; } } },
+    kit.SITE_ICON_KEPT_MS, kit.SITE_ICON_MAX_BYTES, kit.SITE_ICON_MAX_MEMORY, kit.SITE_ICON_MISSING_MS,
+    kit.siteIconCandidates, kit.siteIconCandidatesForHost, kit.siteIconRetryDelayMs, kit.siteIconServiceUrlForSite,
+    () => '',
+  );
+  const iconStore = new SiteIconStore();
+  iconStore.setExternalFetchAllowed(() => false);
+  assert.equal(await iconStore.iconForUrl('https://github.com/yuyu-works/yuyu-code'), null);
+  assert.equal(iconCalls.length, 0, 'private instance must never contact Google favicon service');
+
+  // 3. RelayRegionStore with private gate -> zero requests to yuyu-code-relay.anzhiyu.com & empty STUN/official endpoints
+  const relayCalls = [];
+  const relaySrc = readFileSync(new URL('../main/ets/state/RelayRegionStore.ets', import.meta.url), 'utf8')
+    .replace(/^import[\s\S]*?;\r?\n/gm, '')
+    .replace(/^export /gm, '');
+  const relayFactory = new Function(
+    ...Object.keys(kit),
+    'http', 'fileIo', 'preferences', 'accountSession', 'AppStorage', 'Date', 'setTimeout',
+    'pinnedPing', 'pinnedHttpGet', 'systemDateTime',
+    stripTypeScriptTypes(relaySrc) + '\nreturn { relayRegions };',
+  );
+  const { relayRegions } = relayFactory(
+    ...Object.values(kit),
+    {
+      RequestMethod: { GET: 'GET' },
+      HttpDataType: { STRING: 'STRING' },
+      createHttp: () => ({
+        request: async (url) => { relayCalls.push(url); return { responseCode: 200, result: '{}' }; },
+        destroy() {},
+      }),
+    },
+    { accessSync: () => false },
+    { getPreferencesSync: () => ({ getSync: (_k, d) => d, putSync() {}, flush: async () => {} }) },
+    { state: { status: 'signedIn', reading: { account: { id: 'u1' } } }, sessionGeneration: 1, hasRelayToken: false, relayToken: async () => null },
+    { setOrCreate() {} },
+    Date,
+    () => 1,
+    async (origin) => { relayCalls.push(origin); return 10; },
+    async (origin) => { relayCalls.push(origin); return null; },
+    { TimeType: { STARTUP: 0 }, getUptime: () => 1_000_000 },
+  );
+  relayRegions.setOfficialRelayAllowed(() => false);
+  relayRegions.initialize('/unused', {});
+  await relayRegions.tick();
+  await relayRegions.refreshList();
+  await relayRegions.measureAll();
+  assert.equal(relayCalls.length, 0, 'private instance must never ping or fetch official relays');
+  assert.deepEqual(relayRegions.stunServers(), []);
+  assert.deepEqual(
+    relayRegions.resolveEndpoints({ id: 'host1', urls: [kit.RELAY_URL] }),
+    [],
+    'official relay URL must be excluded from resolved endpoints under private policy',
+  );
+
+  // 4. AccountState with self-hosted binding -> zero requests to code.anzhiyu.com, blocks official web links
+  const officialHttpCalls = [];
+  const pinnedCalls = [];
+  const accountSrc = readFileSync(new URL('../main/ets/state/AccountState.ets', import.meta.url), 'utf8')
+    .replace(/^import[\s\S]*?from '[^']+';\r?\n/gm, '')
+    .replace(/^export /gm, '');
+  const acctBindings = {
+    AccountService: kit.AccountService,
+    AccountSession: kit.AccountSession,
+    AccountError: kit.AccountError,
+    ACCOUNT_ORIGIN: kit.ACCOUNT_ORIGIN,
+    yuyuSiteUrl: kit.yuyuSiteUrl,
+    yuyuShownName: kit.yuyuShownName,
+    YUYU_HOST: kit.YUYU_HOST,
+    YUYU_CONTACT_EMAIL: kit.YUYU_CONTACT_EMAIL,
+    SecureAccountVault: class {
+      initialize() {}
+      read() { return null; }
+      write() {}
+    },
+    DaemonRequests: class {},
+    DaemonRequestStore: class { initialize() {} },
+    getAppVersionName: () => '0.1.21',
+    deviceInfo: { marketName: 'Phone', osFullName: '6.1', abiList: 'arm64' },
+    i18n: { System: { getSystemLanguage: () => 'zh-Hans' } },
+    loadAppearancePrefs: () => ({ language: 'zh-CN' }),
+    AppStorage: { setOrCreate() {} },
+    currentCryptoPrimitives: () => ({ randomBytes, sha256: async (b) => createHash('sha256').update(b).digest() }),
+    encodeBase64Url: (b) => Buffer.from(b).toString('base64url'),
+    utf8Encode: (t) => Buffer.from(t),
+    hilog: { error() {} },
+    http: {
+      RequestMethod: { GET: 'GET', POST: 'POST', DELETE: 'DELETE' },
+      HttpDataType: { STRING: 'STRING' },
+      createHttp: () => ({
+        request: async (url) => { officialHttpCalls.push(url); return { responseCode: 200, result: '{}' }; },
+        destroy() {},
+      }),
+    },
+  };
+  const acctMod = new Function(
+    ...Object.keys(acctBindings),
+    stripTypeScriptTypes(accountSrc) +
+      '\nreturn { applyAccountInstanceBinding, accountTransport, openAccountDevices, openAccountManage, accountMessage };',
+  )(...Object.values(acctBindings));
+
+  acctMod.applyAccountInstanceBinding({
+    scopeKey: kit.computeInstanceScopeKey(COMPANY_A_ORIGIN, COMPANY_A_ID),
+    config: {
+      mode: 'self-hosted',
+      instanceId: COMPANY_A_ID,
+      origin: COMPANY_A_ORIGIN,
+      oidcStartPath: '/api/auth/oidc/start',
+      tokenPath: '/api/oauth/token',
+      revokePath: '/api/oauth/revoke',
+      mePath: '/api/v1/me',
+      minimumClientVersion: '0.1.20',
+    },
+    isOutboundAllowed: (url) => !url.includes('anzhiyu.com'),
+    pinnedRequest: async (path, method) => {
+      pinnedCalls.push({ path, method });
+      return { status: 200, body: '{}' };
+    },
+  });
+
+  await acctMod.accountTransport.request('/api/v1/me', 'GET', {}, '');
+  assert.equal(officialHttpCalls.length, 0);
+  assert.deepEqual(pinnedCalls, [{ path: '/api/v1/me', method: 'GET' }]);
+  await assert.rejects(acctMod.openAccountDevices({ openLink: async () => {} }, true), (e) => e.code === 'policy_blocked');
+  await assert.rejects(acctMod.openAccountManage({ openLink: async () => {} }, true), (e) => e.code === 'policy_blocked');
+  assert.equal(acctMod.accountMessage({ status: 'signedOut', busy: false, reading: null, error: 'account_disabled', reason: '', mode: 'self-hosted' }, true).includes('anzhiyu.com'), false);
+});
+
+test('YuyuInstanceText has zero @yuyu/kit imports and zero forbidden internal jargon', () => {
+  const source = readFileSync(new URL('../main/ets/yuyu/YuyuInstanceText.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /^\s*import[\s\S]*@yuyu\/kit/m);
+
+  const zhValues = Object.values(yuyuInstanceCopy('zh-CN')).join('\n');
+  const enValues = Object.values(yuyuInstanceCopy('en')).join('\n');
+  for (const forbidden of ['实例', '令牌', '回调', '策略版本', '出网', '受管', '个人区']) {
+    assert.equal(zhValues.includes(forbidden), false, `ZH UI copy must not contain internal jargon: ${forbidden}`);
+  }
+  for (const forbidden of ['OIDC', 'PKCE', 'SPKI', 'egress', 'DEK', 'epoch']) {
+    assert.equal(enValues.includes(forbidden), false, `EN UI copy must not contain internal jargon: ${forbidden}`);
+  }
+});
+
+function generateSelfSignedDer(dir, prefix, dnsName) {
+  const keyPath = join(dir, `${prefix}.key`);
+  const certPath = join(dir, `${prefix}.der`);
+  const cfgPath = join(dir, `${prefix}.cnf`);
+  fs.writeFileSync(
+    cfgPath,
+    [
+      '[req]',
+      'distinguished_name = dn',
+      'x509_extensions = v3_ext',
+      'prompt = no',
+      '[dn]',
+      `CN = ${dnsName}`,
+      `O = Fake Company ${prefix}`,
+      '[v3_ext]',
+      `subjectAltName = DNS:${dnsName}`,
+    ].join('\n'),
+  );
+  execFileSync(
+    'openssl',
+    [
+      'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+      '-keyout', keyPath, '-out', certPath, '-outform', 'DER',
+      '-days', '365', '-config', cfgPath,
+    ],
+    { stdio: 'ignore' },
+  );
+  return new Uint8Array(fs.readFileSync(certPath));
+}
+
+function buildRawHttpResponse(status, headers, body) {
+  const bodyBytes = new TextEncoder().encode(body);
+  const lines = [`HTTP/1.1 ${status} OK`, `Content-Length: ${bodyBytes.length}`, 'Connection: close'];
+  for (const [k, v] of Object.entries(headers)) {
+    lines.push(`${k}: ${v}`);
+  }
+  const head = new TextEncoder().encode(lines.join('\r\n') + '\r\n\r\n');
+  return kit.concatBytes([head, bodyBytes]);
+}
+
+function parseRawHttpRequest(bytes) {
+  const text = new TextDecoder().decode(bytes);
+  const split = text.indexOf('\r\n\r\n');
+  assert.ok(split > 0, 'valid HTTP/1.1 request head');
+  const headLines = text.slice(0, split).split('\r\n');
+  const [method, rawPath] = headLines[0].split(' ');
+  const headers = {};
+  for (let i = 1; i < headLines.length; i++) {
+    const colon = headLines[i].indexOf(':');
+    if (colon > 0) {
+      headers[headLines[i].slice(0, colon).trim().toLowerCase()] = headLines[i].slice(colon + 1).trim();
+    }
+  }
+  return { method, rawPath, headers, body: text.slice(split + 4) };
+}
+
+test('End-to-end in-memory fake C1 company server: real X.509 TLS verify, OIDC PKCE sign-in, /api/v1/me, revoke, and cert rotation block', async (t) => {
+  const dir = fs.mkdtempSync(join(tmpdir(), 'yuyu-fake-c1-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const origin = 'https://c1-fake.corp.example';
+  const host = 'c1-fake.corp.example';
+  const der1 = generateSelfSignedDer(dir, 'v1', host);
+  const der2 = generateSelfSignedDer(dir, 'v2', host);
+  let activeServerDer = der1;
+
+  const issuedCodes = new Map();
+  const activeTokens = new Set();
+  const revokedTokens = [];
+  let requestsAfterRotation = 0;
+  let rotated = false;
+
+  const dispatchServer = (rawReqBytes) => {
+    if (rotated) requestsAfterRotation++;
+    const req = parseRawHttpRequest(rawReqBytes);
+    const reqUrl = new URL(req.rawPath, origin);
+    if (req.method === 'GET' && reqUrl.pathname === '/api/v1/instance') {
+      return buildRawHttpResponse(200, { 'Content-Type': 'application/json' }, JSON.stringify({
+        schemaVersion: 1,
+        instanceId: COMPANY_A_ID,
+        mode: 'self-hosted',
+        name: 'Local Fake Corp',
+        identityProviders: [{ type: 'oidc', issuer: 'https://sso.corp.example', start: '/api/auth/oidc/start' }],
+        endpoints: {
+          account: origin,
+          token: '/api/oauth/token',
+          revoke: '/api/oauth/revoke',
+          me: '/api/v1/me',
+        },
+        minimumClientVersion: '0.1.20',
+        modules: ['account'],
+        egress: 'internal',
+        recovery: 'company-optional',
+      }));
+    }
+    if (req.method === 'GET' && reqUrl.pathname === '/api/auth/oidc/start') {
+      const params = reqUrl.searchParams;
+      assert.equal(params.get('client_id'), 'yuyu-harmonyos');
+      assert.equal(params.get('code_challenge_method'), 'S256');
+      assert.equal(params.get('redirect_uri'), kit.ACCOUNT_REDIRECT_URI);
+      const code = 'fake-oidc-code-123';
+      issuedCodes.set(code, {
+        challenge: params.get('code_challenge'),
+        redirectUri: params.get('redirect_uri'),
+      });
+      const cb = `${params.get('redirect_uri')}?code=${code}&state=${encodeURIComponent(params.get('state') ?? '')}`;
+      return buildRawHttpResponse(302, { Location: cb }, '');
+    }
+    if (req.method === 'POST' && reqUrl.pathname === '/api/oauth/token') {
+      const form = new URLSearchParams(req.body);
+      const entry = issuedCodes.get(form.get('code'));
+      assert.ok(entry, 'known auth code');
+      assert.equal(form.get('grant_type'), 'authorization_code');
+      assert.equal(form.get('client_id'), 'yuyu-harmonyos');
+      const computed = createHash('sha256').update(form.get('code_verifier') ?? '').digest('base64url');
+      assert.equal(computed, entry.challenge, 'PKCE S256 verifier must match');
+      issuedCodes.delete(form.get('code'));
+      const tok = 'c1-access-token-xyz';
+      activeTokens.add(tok);
+      return buildRawHttpResponse(
+        200,
+        { 'Content-Type': 'application/json' },
+        JSON.stringify({ access_token: tok, token_type: 'Bearer', expires_in: 900 }),
+      );
+    }
+    if (req.method === 'GET' && reqUrl.pathname === '/api/v1/me') {
+      const auth = req.headers.authorization ?? '';
+      const tok = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+      if (!activeTokens.has(tok)) {
+        return buildRawHttpResponse(401, { 'Content-Type': 'application/json' }, JSON.stringify({ error: 'invalid_token' }));
+      }
+      return buildRawHttpResponse(
+        200,
+        { 'Content-Type': 'application/json' },
+        JSON.stringify({ instanceId: COMPANY_A_ID, account: { id: 'emp-001', instanceAdmin: false } }),
+      );
+    }
+    if (req.method === 'POST' && reqUrl.pathname === '/api/oauth/revoke') {
+      const form = new URLSearchParams(req.body);
+      const tok = form.get('token') ?? '';
+      assert.equal(form.get('client_id'), 'yuyu-harmonyos');
+      activeTokens.delete(tok);
+      revokedTokens.push(tok);
+      return buildRawHttpResponse(204, {}, '');
+    }
+    return buildRawHttpResponse(404, {}, '');
+  };
+
+  const pinnedInMemoryCall = async (method, path, headers, body, verifyBeforeSend) => {
+    const target = kit.pinnedTarget(origin);
+    assert.ok(target, 'valid pinned target');
+    const reqBytes = kit.buildPinnedHttpRequest(
+      target,
+      method,
+      path,
+      headers,
+      body.length > 0 ? new TextEncoder().encode(body) : new Uint8Array(0),
+    );
+    // Verify TLS peer DER certificate BEFORE transmitting a single HTTP request byte.
+    await verifyBeforeSend(activeServerDer);
+    const rawResp = dispatchServer(reqBytes);
+    const head = kit.parsePinnedHttpResponseHead(rawResp);
+    assert.ok(head, 'valid HTTP response');
+    const bodyBytes = rawResp.subarray(head.bodyStart, head.bodyStart + (head.contentLength ?? 0));
+    return { status: head.status, headers: head.headers, body: new TextDecoder().decode(bodyBytes) };
+  };
+
+  // Step 1-2: Probe real OpenSSL X.509 DER + GET /api/v1/instance
+  let observedCert = null;
+  const discResp = await pinnedInMemoryCall('GET', '/api/v1/instance', { Accept: 'application/json' }, '', async (der) => {
+    observedCert = await kit.inspectCertificateDer(der);
+    assert.ok(observedCert, 'real OpenSSL leaf DER must parse');
+    assert.deepEqual(observedCert.sanDnsNames, [host]);
+  });
+  assert.equal(discResp.status, 200);
+  const disc = kit.parseInstanceDiscovery(discResp.body, origin);
+  assert.equal(disc.ok, true);
+
+  // Without IT fingerprint, self-signed cert cannot be confirmed
+  const evalEmpty = kit.evaluateCertificateTrust({
+    certificate: observedCert,
+    hostname: host,
+    nowMs: Date.now(),
+    trustedBySystem: false,
+    previous: null,
+    userEnteredFingerprint: '',
+  });
+  assert.equal(evalEmpty.canConfirmTrust, false);
+
+  // With matching IT fingerprint, user confirms trust and saves company instance
+  const evalMatched = kit.evaluateCertificateTrust({
+    certificate: observedCert,
+    hostname: host,
+    nowMs: Date.now(),
+    trustedBySystem: false,
+    previous: null,
+    userEnteredFingerprint: kit.formatFingerprintLines(observedCert.fingerprintSha256).join(' '),
+  });
+  assert.equal(evalMatched.canConfirmTrust, true);
+  const trustedCert = kit.buildTrustedCertificateRecord(observedCert, evalMatched.resultingTrustMode, true, Date.now());
+  const savedRecord = kit.buildCompanyInstanceRecord(disc.document, trustedCert, Date.now());
+  const registry = new kit.InstanceRegistry();
+  assert.equal(registry.upsertCompanyInstance(savedRecord).ok, true);
+  assert.equal(registry.select(savedRecord.id).ok, true);
+
+  // Step 3: Full OIDC PKCE browser sign-in over pinned wire protocol + scoped SecureAccountVault
+  const { VaultClass } = createSecureVaultClass();
+  const scopedVault = new VaultClass();
+  scopedVault.initialize(dir, kit.storageScopeKeyForInstance(savedRecord));
+
+  const pinnedTransport = {
+    async request(path, method, headers, body) {
+      const resp = await pinnedInMemoryCall(method, path, headers, body, async (der) => {
+        const peerCert = await kit.inspectCertificateDer(der);
+        assert.ok(peerCert);
+        const match = kit.verifyObservedCertificateAgainstTrust(peerCert, trustedCert, host, Date.now());
+        if (!match.ok) {
+          throw new kit.AccountError(match.reason);
+        }
+      });
+      return { status: resp.status, body: resp.body };
+    },
+  };
+
+  const service = new kit.AccountService(pinnedTransport, () => Date.now(), {
+    mode: 'self-hosted',
+    instanceId: savedRecord.instanceId,
+    origin: savedRecord.origin,
+    oidcStartPath: savedRecord.oidcStartPath,
+    tokenPath: savedRecord.tokenPath,
+    revokePath: savedRecord.revokePath,
+    mePath: savedRecord.mePath,
+    minimumClientVersion: savedRecord.minimumClientVersion,
+  });
+  const session = new kit.AccountSession(service, scopedVault, cryptoHelper, () => {}, () => Date.now());
+  session.initialize();
+
+  let browserCallback = '';
+  await session.signIn(clientInfo, async (startUrl) => {
+    const u = new URL(startUrl);
+    const startResp = await pinnedInMemoryCall('GET', u.pathname + u.search, {}, '', async (der) => {
+      const peerCert = await kit.inspectCertificateDer(der);
+      assert.equal(kit.verifyObservedCertificateAgainstTrust(peerCert, trustedCert, host, Date.now()).ok, true);
+    });
+    assert.equal(startResp.status, 302);
+    browserCallback = startResp.headers.location;
+  });
+  assert.equal(session.state.status, 'signingIn');
+  assert.equal(await session.completeSignIn(browserCallback), true);
+  assert.equal(session.state.status, 'signedIn');
+  assert.equal(session.state.reading.account.id, 'emp-001');
+  assert.equal(session.state.reading.instanceId, COMPANY_A_ID);
+
+  // Step 4: Rotate server certificate -> pinned client MUST refuse BEFORE sending Authorization header
+  activeServerDer = der2;
+  rotated = true;
+  await assert.rejects(
+    pinnedTransport.request('/api/v1/me', 'GET', { Authorization: 'Bearer c1-access-token-xyz' }, ''),
+    (e) => e.code === 'certificate_changed',
+  );
+  assert.equal(requestsAfterRotation, 0, 'ZERO HTTP bytes may reach the server after certificate change');
+
+  // Step 5: Restore cert1 and leave self-hosted instance -> revokes token, clears vault, transitions to expired (never fake signedIn)
+  activeServerDer = der1;
+  rotated = false;
+  await session.expireAndRevokeSelfHostedOnLeave();
+  assert.equal(session.state.status, 'signedOut');
+  assert.equal(session.state.error, 'expired');
+  assert.deepEqual(revokedTokens, ['c1-access-token-xyz']);
+
+  // Re-opening the same company vault after leaving MUST stay signedOut (never stale signedIn)
+  const reopened = new kit.AccountSession(service, scopedVault, cryptoHelper, () => {}, () => Date.now());
+  reopened.initialize();
+  assert.equal(reopened.state.status, 'signedOut');
+});

@@ -24,6 +24,8 @@ import {
 import type { HostSummary } from '@yuyu/kit';
 import { desktopStrings } from '../theme/RemoteDesktopStrings';
 import { ACCOUNT_STATE_KEY } from '../state/AccountState';
+import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from '../state/InstanceStore';
+import { formatInstanceTemplate, yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 import {
   emptyRelaySnapshot,
   RELAY_REGION_STATE_KEY,
@@ -44,6 +46,7 @@ import { TurnDots } from '../components/TurnDots';
 export struct ConnectionSettings {
   @StorageLink(ACCOUNT_STATE_KEY) account: AccountViewState = initialAccountState();
   @StorageLink(RELAY_REGION_STATE_KEY) regions: RelayRegionSnapshot = emptyRelaySnapshot();
+  @StorageLink(INSTANCE_STATE_KEY) instanceState: InstanceViewSnapshot = emptyInstanceSnapshot();
   @ObjectLink store: AppStore;
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
@@ -260,7 +263,38 @@ export struct ConnectionSettings {
 
   build() {
     Column({ space: 14 }) {
-      // Official Kettu relay switch + compact pure-official region selector row.
+      // Official Kettu relay switch + compact pure-official region selector row (disabled on private company servers).
+      if (!this.instanceState.policy.allowOfficialRelay) {
+        Row({ space: 12 }) {
+          Stack() {
+            YuyuIcon({ icon: 'shield', iconSize: 20, tint: this.palette.iconInk });
+          }
+          .width(24);
+          Column({ space: 3 }) {
+            Text(this.strings.connOfficialTitle)
+              .fontSize(scaledFont(16, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink);
+            Text(
+              formatInstanceTemplate(
+                yuyuInstanceCopy(this.strings.language).disabledRelayText,
+                'server',
+                this.instanceState.activeInstance.name,
+              ),
+            )
+              .fontSize(scaledFont(13, this.store.textSizeIndex))
+              .lineHeight(scaledFont(18.5, this.store.textSizeIndex))
+              .fontColor(this.palette.ink3);
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1);
+        }
+        .width('100%')
+        .padding(14)
+        .borderRadius(15)
+        .backgroundColor(this.palette.card)
+        .border({ width: 0.5, color: this.palette.line });
+      } else {
       Column({ space: 10 }) {
         Column() {
           Row({ space: 12 }) {
@@ -390,6 +424,7 @@ export struct ConnectionSettings {
         }
       }
       .width('100%');
+      }
 
       OwnRelayDiscoveryCard({
         store: this.store,

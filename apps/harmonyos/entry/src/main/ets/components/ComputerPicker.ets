@@ -12,6 +12,9 @@ import { ConnectionMark } from './ConnectionMark';
 import { HostIcon } from './HostIcon';
 import { YuyuIcon } from './YuyuIcon';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { OFFICIAL_INSTANCE_ID, TEAM_INSTANCES } from '@yuyu/kit';
+import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from '../state/InstanceStore';
+import { yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 
 export function hostNeedsKettuUpdate(host: HostSummary): boolean {
   return host.connectionReason === 'update_host';
@@ -218,6 +221,7 @@ export struct ComputerScopeCapsule {
 @Component
 export struct ComputerPickerSheet {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @StorageLink(INSTANCE_STATE_KEY) instanceState: InstanceViewSnapshot = emptyInstanceSnapshot();
   @ObjectLink store: AppStore;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
@@ -227,6 +231,7 @@ export struct ComputerPickerSheet {
   onOpenHost: (hostId: string) => void = () => {};
   onAddComputer: () => void = () => {};
   onManageComputers: () => void = () => {};
+  onOpenServerSwitcher: () => void = () => {};
 
   private onlineCount(): number {
     let n = 0;
@@ -394,6 +399,64 @@ export struct ComputerPickerSheet {
         .alignItems(VerticalAlign.Center);
 
         List({ space: 6 }) {
+          // Active server entry (hidden behind TEAM_INSTANCES default-off feature flag until team rollout)
+          if (TEAM_INSTANCES) {
+            ListItem() {
+            Row({ space: 12 }) {
+              Stack({ alignContent: Alignment.Center }) {
+                YuyuIcon({
+                  icon: this.instanceState.certAlert !== null
+                    ? 'alert'
+                    : (this.instanceState.activeId === OFFICIAL_INSTANCE_ID ? 'globe' : 'shield-check'),
+                  iconSize: 18,
+                  tint: this.instanceState.certAlert !== null ? this.palette.dangerStrong : this.palette.control,
+                });
+              }
+              .width(38)
+              .height(38)
+              .borderRadius(11)
+              .backgroundColor(this.instanceState.certAlert !== null ? this.palette.dangerTint : this.palette.controlTint);
+
+              Column({ space: 2 }) {
+                Text(
+                  this.instanceState.activeId === OFFICIAL_INSTANCE_ID
+                    ? yuyuInstanceCopy(this.lang).serverOfficialName
+                    : this.instanceState.activeInstance.name,
+                )
+                  .fontSize(scaledFont(15, this.textSizeIndex))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis });
+                Text(
+                  this.instanceState.certAlert !== null
+                    ? yuyuInstanceCopy(this.lang).serverStatusCertChanged
+                    : (this.instanceState.activeId === OFFICIAL_INSTANCE_ID
+                      ? yuyuInstanceCopy(this.lang).serverOfficialSubtitle
+                      : yuyuInstanceCopy(this.lang).serverStatusSignedOut),
+                )
+                  .fontSize(scaledFont(12.5, this.textSizeIndex))
+                  .fontColor(this.instanceState.certAlert !== null ? this.palette.dangerStrong : this.palette.ink3)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis });
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1);
+
+              YuyuIcon({ icon: 'chevron-right', iconSize: 15, tint: this.palette.faint });
+            }
+            .width('100%')
+            .padding({ left: 12, right: 14, top: 10, bottom: 10 })
+            .borderRadius(14)
+            .backgroundColor(this.palette.subtle)
+            .accessibilityGroup(true)
+            .onClick((): void => {
+              this.onDismiss();
+              this.onOpenServerSwitcher();
+            });
+            }
+          }
+
           // Fixed "All" row (never reordered)
           ListItem() {
             Row({ space: 12 }) {

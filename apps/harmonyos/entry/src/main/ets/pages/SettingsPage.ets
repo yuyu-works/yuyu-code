@@ -16,7 +16,10 @@ import {
   extractReleaseSummary,
   HARMONY_GITHUB_RELEASES_URL,
   KETTU_THEME_BUILTIN_ID,
+  OFFICIAL_INSTANCE_ID,
   parseMarkdown,
+  SavedInstanceRecord,
+  TEAM_INSTANCES,
   YUYU_HOST,
   YUYU_LICENSE_NOTICE_URL,
   YUYU_NAME,
@@ -71,7 +74,11 @@ import {
   themeStore,
 } from '../state/ThemeStore';
 import { ConnectionSettings } from './ConnectionSettings';
+import { InstanceServerPage } from './InstanceServerPage';
+import { InstanceCertVerifyPage } from './InstanceServerVerifyPage';
 import { SecuritySettings } from './SecuritySettings';
+import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, instanceStore, InstanceViewSnapshot } from '../state/InstanceStore';
+import { formatInstanceTemplate, yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 import { BOTTOM_INSET_KEY, SYSTEM_FONT_SCALE_KEY } from '../entryability/EntryAbility';
 import type { ThemePalette } from '../theme/Palette';
 import {
@@ -111,7 +118,7 @@ import { showAppToast } from '../components/ToastOverlay';
 import type { PlanLimitDisplayMode } from '../state/UsageLimitsModel';
 
 export type YouSubPage =
-  'none' | 'account' | 'appearance' | 'language' | 'about' | 'storage' | 'help' | 'connection' | 'security' | 'input' | 'whatsNew'
+  'none' | 'account' | 'server' | 'certVerify' | 'appearance' | 'language' | 'about' | 'storage' | 'help' | 'connection' | 'security' | 'input' | 'whatsNew'
   | 'notifications' | 'themeLibrary' | 'appIcon' | 'report';
 
 type AppIconGroup = 'classic' | 'origami';
@@ -388,6 +395,7 @@ const STORAGE_COLORS: StorageColors = {
 @Component
 export struct SettingsPage {
   @StorageLink(ACCOUNT_STATE_KEY) account: AccountViewState = initialAccountState();
+  @StorageLink(INSTANCE_STATE_KEY) instanceState: InstanceViewSnapshot = emptyInstanceSnapshot();
   @StorageLink(SYSTEM_FONT_SCALE_KEY) systemFontScale: number = 1;
   @StorageLink(RELAY_REGION_STATE_KEY) relaySnapshot: RelayRegionSnapshot = emptyRelaySnapshot();
   @StorageLink(SECURITY_LOCK_STATE_KEY) security: SecurityLockSnapshot = emptySecuritySnapshot();
@@ -431,6 +439,9 @@ export struct SettingsPage {
   @State expandedFaqId: string = 'offline';
   @State diagCopied: boolean = false;
   @State reinstallingBrokenTheme: boolean = false;
+  @State verifyOrigin: string = '';
+  @State verifyAutoProbe: boolean = false;
+  @State verifyIsReverify: boolean = false;
 
   aboutToAppear(): void {
     themeStore.initialize();
@@ -444,19 +455,20 @@ export struct SettingsPage {
     this.measureStorage();
     this.sliderPos = this.store.textSizeFollowsSystem ?
       systemScaleStepIndex(this.systemFontScale) : this.store.textSizeIndex;
-    if (this.effectiveSubPage() === 'about') {
+    if (this.effectiveSubPage() === 'about' && this.instanceState.policy.allowPublicUpdateCheck) {
       void appUpdateStore.checkForUpdates(false, true);
     }
   }
 
   onSubPageChanged(): void {
-    if (this.effectiveSubPage() === 'about') {
+    if (this.effectiveSubPage() === 'about' && this.instanceState.policy.allowPublicUpdateCheck) {
       void appUpdateStore.checkForUpdates(false, true);
     }
   }
 
   private isProtectedSubPage(): boolean {
-    return this.subPage === 'account' || this.subPage === 'security';
+    return this.subPage === 'account' || this.subPage === 'security' ||
+      this.subPage === 'server' || this.subPage === 'certVerify';
   }
 
   private surfacePalette(): ThemePalette {
@@ -507,6 +519,12 @@ export struct SettingsPage {
     const active = this.effectiveSubPage();
     if (active === 'account') {
       return this.strings.accountTitle;
+    }
+    if (active === 'server') {
+      return yuyuInstanceCopy(this.strings.language).serverSwitcherTitle;
+    }
+    if (active === 'certVerify') {
+      return yuyuInstanceCopy(this.strings.language).addServerPageTitle;
     }
     if (active === 'appearance') {
       return this.strings.settingsAppearance;
@@ -576,6 +594,9 @@ export struct SettingsPage {
   }
 
   private openExternal(url: string): void {
+    if (!instanceStore.isUrlAllowed(url, 'external_link')) {
+      return;
+    }
     const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
     void ctx.openLink(url).catch(() => {});
   }
@@ -712,6 +733,10 @@ export struct SettingsPage {
       this.subPage = 'appearance';
       return;
     }
+    if (this.subPage === 'certVerify') {
+      this.subPage = 'server';
+      return;
+    }
     if (this.splitRole === 'detail') {
       this.onBack();
       return;
@@ -731,7 +756,25 @@ export struct SettingsPage {
   }
 
   build() {
-    if (this.splitRole !== 'sidebar' && this.effectiveSubPage() === 'themeLibrary') {
+    if (TEAM_INSTANCES && this.splitRole !== 'sidebar' && this.effectiveSubPage() === 'certVerify') {
+      InstanceCertVerifyPage({
+        store: this.store,
+        isDark: this.isDark,
+        strings: this.strings,
+        initialOrigin: this.verifyOrigin,
+        autoProbe: this.verifyAutoProbe,
+        isReverify: this.verifyIsReverify,
+        onBack: (): void => {
+          this.subPage = 'server';
+        },
+        onTrusted: (_record: SavedInstanceRecord, shouldSignIn: boolean): void => {
+          this.subPage = 'none';
+          if (shouldSignIn) {
+            void signInAccount(this.getUIContext().getHostContext(), this.isZh() ? 'zh-CN' : 'en', this.store.chosenDeviceName);
+          }
+        },
+      });
+    } else if (this.splitRole !== 'sidebar' && this.effectiveSubPage() === 'themeLibrary') {
       ThemeLibraryPage({
         store: this.store,
         palette: this.livePalette(),
@@ -788,6 +831,27 @@ export struct SettingsPage {
               if (this.subPage === 'account') {
                 this.subPage = 'none';
               }
+            },
+          });
+        } else if (TEAM_INSTANCES && this.effectiveSubPage() === 'server') {
+          InstanceServerPage({
+            store: this.store,
+            isDark: this.isDark,
+            strings: this.strings,
+            onOpenAddServer: (): void => {
+              this.verifyOrigin = '';
+              this.verifyAutoProbe = false;
+              this.verifyIsReverify = false;
+              this.subPage = 'certVerify';
+            },
+            onOpenVerifyCert: (origin: string, isReverify: boolean): void => {
+              this.verifyOrigin = origin;
+              this.verifyAutoProbe = true;
+              this.verifyIsReverify = isReverify;
+              this.subPage = 'certVerify';
+            },
+            onSwitched: (): void => {
+              this.subPage = 'none';
             },
           });
         } else if (this.effectiveSubPage() === 'connection') {
@@ -870,11 +934,37 @@ export struct SettingsPage {
   private YouContent() {
     Column({ space: 12 }) {
       this.SignInCard();
-      if (!this.store.starDismissed && !this.store.isStarred()) {
+      if (!this.instanceState.policy.isPrivateInstance && !this.store.starDismissed && !this.store.isStarred()) {
         this.StarCard();
       }
     }
     .width('100%');
+
+    // Server switcher entry (behind TEAM_INSTANCES default-off feature flag until team rollout)
+    if (TEAM_INSTANCES) {
+      Column() {
+        Column() {
+          SettingsCardRow({
+            icon: this.instanceState.certAlert !== null
+              ? 'alert'
+              : (this.instanceState.activeId === OFFICIAL_INSTANCE_ID ? 'globe' : 'shield-check'),
+            title: yuyuInstanceCopy(this.strings.language).serverSectionTitle,
+            value: this.instanceState.certAlert !== null
+              ? yuyuInstanceCopy(this.strings.language).statusCertChanged
+              : (this.instanceState.activeId === OFFICIAL_INSTANCE_ID
+                ? yuyuInstanceCopy(this.strings.language).serverOfficialShort
+                : this.instanceState.activeInstance.name),
+            palette: this.livePalette(),
+            textSizeIndex: this.store.textSizeIndex,
+            onTap: (): void => {
+              this.subPage = 'server';
+            },
+          });
+        }
+        .groupCard();
+      }
+      .width('100%');
+    }
 
     // Computers
     Column() {
@@ -1590,55 +1680,71 @@ export struct SettingsPage {
     .width('100%')
     .padding({ top: 10, bottom: 10 });
 
-    // 1.5 Software update card: checks download.kettu.sh/harmonyos/latest.json with
-    // graceful fallback to GitHub Releases (KettuAI/harmonyos) and SemVer comparison.
+    // 1.5 Software update card: disabled under private company server policies (zero public traffic).
     Column() {
       this.GroupHeader(this.strings.aboutSoftwareUpdate);
       Column() {
-        this.SoftwareUpdateCard();
+        if (!this.instanceState.policy.allowPublicUpdateCheck) {
+          Row({ space: 12 }) {
+            Stack() {
+              YuyuIcon({ icon: 'shield', iconSize: 20, tint: this.livePalette().iconInk });
+            }
+            .width(24);
+            Text(yuyuInstanceCopy(this.strings.language).disabledUpdatesText)
+              .fontSize(scaledFont(15, this.store.textSizeIndex))
+              .fontColor(this.livePalette().ink2)
+              .layoutWeight(1);
+          }
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 13, bottom: 13 });
+        } else {
+          this.SoftwareUpdateCard();
+        }
       }
       .groupCard();
     }
     .width('100%');
 
-    // 2. Website, GitHub, privacy and open source licenses.
+    // 2. Website, GitHub, privacy and open source licenses (hide official web links on private company servers).
     Column() {
       Column() {
-        SettingsCardRow({
-          icon: 'globe',
-          title: this.strings.aboutWebsite,
-          subtitle: YUYU_HOST,
-          tail: 'external',
-          palette: this.livePalette(),
-          textSizeIndex: this.store.textSizeIndex,
-          onTap: (): void => {
-            this.openExternal(yuyuSiteUrl('/', this.isZh()));
-          },
-        });
-        this.RowDivider();
-        SettingsCardRow({
-          icon: 'github',
-          title: 'GitHub',
-          subtitle: YUYU_REPOSITORY,
-          tail: 'external',
-          palette: this.livePalette(),
-          textSizeIndex: this.store.textSizeIndex,
-          onTap: (): void => {
-            this.openExternal(YUYU_GITHUB_URL);
-          },
-        });
-        this.RowDivider();
-        SettingsCardRow({
-          icon: 'shield',
-          title: this.strings.aboutPrivacy,
-          tail: 'external',
-          palette: this.livePalette(),
-          textSizeIndex: this.store.textSizeIndex,
-          onTap: (): void => {
-            this.openExternal(yuyuSiteUrl('/privacy/', this.isZh()));
-          },
-        });
-        this.RowDivider();
+        if (this.instanceState.policy.allowOfficialWebsiteLinks) {
+          SettingsCardRow({
+            icon: 'globe',
+            title: this.strings.aboutWebsite,
+            subtitle: YUYU_HOST,
+            tail: 'external',
+            palette: this.livePalette(),
+            textSizeIndex: this.store.textSizeIndex,
+            onTap: (): void => {
+              this.openExternal(yuyuSiteUrl('/', this.isZh()));
+            },
+          });
+          this.RowDivider();
+          SettingsCardRow({
+            icon: 'github',
+            title: 'GitHub',
+            subtitle: YUYU_REPOSITORY,
+            tail: 'external',
+            palette: this.livePalette(),
+            textSizeIndex: this.store.textSizeIndex,
+            onTap: (): void => {
+              this.openExternal(YUYU_GITHUB_URL);
+            },
+          });
+          this.RowDivider();
+          SettingsCardRow({
+            icon: 'shield',
+            title: this.strings.aboutPrivacy,
+            tail: 'external',
+            palette: this.livePalette(),
+            textSizeIndex: this.store.textSizeIndex,
+            onTap: (): void => {
+              this.openExternal(yuyuSiteUrl('/privacy/', this.isZh()));
+            },
+          });
+          this.RowDivider();
+        }
         SettingsCardRow({
           icon: 'doc',
           title: this.strings.aboutLicenses,
@@ -2068,22 +2174,36 @@ export struct SettingsPage {
         Row({ space: 12 }) {
           AccountAvatar({
             accountId: this.account.reading.account.id,
-            name: accountDisplayName(this.account.reading.account),
-            url: this.account.reading.account.avatarUrl ?? '',
+            name: this.instanceState.policy.isPrivateInstance
+              ? ((this.account.reading.account.name ?? '').trim() || yuyuInstanceCopy(this.strings.language).accountCompanyFallbackName)
+              : accountDisplayName(this.account.reading.account),
+            url: this.instanceState.policy.isPrivateInstance ? '' : (this.account.reading.account.avatarUrl ?? ''),
             avatarSize: 56,
           });
           Column({ space: 2 }) {
             Row({ space: 8 }) {
-              Text(accountDisplayName(this.account.reading.account))
+              Text(
+                this.instanceState.policy.isPrivateInstance
+                  ? ((this.account.reading.account.name ?? '').trim() || yuyuInstanceCopy(this.strings.language).accountCompanyFallbackName)
+                  : accountDisplayName(this.account.reading.account),
+              )
                 .fontSize(scaledFont(18, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Bold)
                 .fontColor(this.palette.ink)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .constraintSize({ maxWidth: this.account.reading.plan ? '72%' : '100%' });
-              if (this.account.reading.plan !== null && this.account.reading.plan !== undefined) {
+              if (!this.instanceState.policy.isPrivateInstance &&
+                this.account.reading.plan !== null && this.account.reading.plan !== undefined) {
                 AccountPill({
                   label: this.account.reading.plan.name,
+                  palette: this.palette,
+                  textSizeIndex: this.store.textSizeIndex,
+                });
+              } else if (this.instanceState.policy.isPrivateInstance &&
+                this.account.reading.account.instanceAdmin === true) {
+                AccountPill({
+                  label: yuyuInstanceCopy(this.strings.language).accountCompanyAdminBadge,
                   palette: this.palette,
                   textSizeIndex: this.store.textSizeIndex,
                 });
@@ -2092,7 +2212,19 @@ export struct SettingsPage {
             .width('100%')
             .alignItems(VerticalAlign.Center);
 
-            if (accountHasDistinctName(this.account.reading.account)) {
+            if (this.instanceState.policy.isPrivateInstance) {
+              Text(
+                formatInstanceTemplate(
+                  yuyuInstanceCopy(this.strings.language).accountCompanyHeaderSubtitle,
+                  'server',
+                  this.instanceState.activeInstance.name,
+                ),
+              )
+                .fontSize(scaledFont(14, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis });
+            } else if (accountHasDistinctName(this.account.reading.account)) {
               Text(this.account.reading.account.email)
                 .fontSize(scaledFont(14, this.store.textSizeIndex))
                 .fontColor(this.palette.ink3)
@@ -2178,16 +2310,42 @@ export struct SettingsPage {
             .height(52)
             .borderRadius(13);
           Column({ space: 2 }) {
-            Text(this.strings.youSignInTitle)
+            Text(
+              this.instanceState.policy.isPrivateInstance
+                ? this.instanceState.activeInstance.name
+                : this.strings.youSignInTitle,
+            )
               .fontSize(scaledFont(18, this.store.textSizeIndex))
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette.ink)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis });
-            Text(this.strings.youSignInBody)
+            Text(
+              this.instanceState.policy.isPrivateInstance
+                ? (this.instanceState.certAlert !== null
+                  ? yuyuInstanceCopy(this.strings.language).serverStatusCertChanged
+                  : (this.instanceState.policy.clientUpgradeRequired
+                    ? yuyuInstanceCopy(this.strings.language).serverStatusUpgradeRequired
+                    : (this.instanceState.policy.policyBlocked
+                      ? yuyuInstanceCopy(this.strings.language).serverStatusSettingsPaused
+                      : (this.account.status === 'signingIn'
+                        ? yuyuInstanceCopy(this.strings.language).signInBrowserTitle
+                        : (this.account.error === 'account_disabled'
+                          ? formatInstanceTemplate(yuyuInstanceCopy(this.strings.language).accountCompanyDisabledTitle, 'server', this.instanceState.activeInstance.name)
+                          : (this.account.error === 'expired' || this.account.error === 'invalid_token'
+                            ? formatInstanceTemplate(yuyuInstanceCopy(this.strings.language).accountCompanyExpiredTitle, 'server', this.instanceState.activeInstance.name)
+                            : yuyuInstanceCopy(this.strings.language).accountCompanySignInPrompt))))))
+                : this.strings.youSignInBody,
+            )
               .fontSize(scaledFont(14, this.store.textSizeIndex))
               .lineHeight(scaledFont(19.5, this.store.textSizeIndex))
-              .fontColor(this.palette.ink3);
+              .fontColor(
+                this.instanceState.certAlert !== null || this.instanceState.policy.policyBlocked ||
+                  (this.instanceState.policy.isPrivateInstance &&
+                    (this.account.error === 'account_disabled' || this.account.error === 'expired' || this.account.error === 'invalid_token'))
+                  ? this.palette.dangerStrong
+                  : this.palette.ink3,
+              );
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start);
@@ -2219,7 +2377,8 @@ export struct SettingsPage {
             onTap: () => { void accountSession.signOut(); },
           });
         }
-        if (this.account.error === 'device_limit' || this.account.error === 'revocation') {
+        if (!this.instanceState.policy.isPrivateInstance &&
+          (this.account.error === 'device_limit' || this.account.error === 'revocation')) {
           YuyuButton({
             text: this.isZh() ? `在 ${YUYU_HOST} 管理设备` : `Manage devices on ${YUYU_HOST}`,
             buttonStyle: 'subtle', palette: this.palette, textSizeIndex: this.store.textSizeIndex,
@@ -2244,6 +2403,14 @@ export struct SettingsPage {
         },
       })
       .onClick(() => {
+        if (this.instanceState.policy.isPrivateInstance &&
+          (this.instanceState.certAlert !== null || this.instanceState.policy.policyBlocked)) {
+          this.verifyOrigin = this.instanceState.activeInstance.origin;
+          this.verifyAutoProbe = true;
+          this.verifyIsReverify = true;
+          this.subPage = 'certVerify';
+          return;
+        }
         if (this.account.status !== 'signingIn') {
           void signInAccount(this.getUIContext().getHostContext(), this.isZh() ? 'zh-CN' : 'en', this.store.chosenDeviceName);
         }

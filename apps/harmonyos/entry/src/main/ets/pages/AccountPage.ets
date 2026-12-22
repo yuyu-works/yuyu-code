@@ -6,24 +6,29 @@ import { common } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import {
   accountDisplayName, accountHasDistinctName, AccountLimitSummary, AccountProfile, AccountViewState,
-  computeAccountLimits, formatClientKettuLine, formatClientLastSeen, initialAccountState,
-  isComputerClient, isTabletClient, ListedClient,
+  computeAccountLimits, displayHostOfOrigin, formatCertificateDate, formatClientKettuLine, formatClientLastSeen,
+  initialAccountState, isComputerClient, isTabletClient, ListedClient,
 } from '@yuyu/kit';
 import { AccountAvatar, AccountLimitBar, AccountPill } from '../components/AccountParts';
 import { HostIcon } from '../components/HostIcon';
+import { YuyuButton } from '../components/YuyuControls';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { TurnDots } from '../components/TurnDots';
-import { ACCOUNT_STATE_KEY, accountSession, openAccountManage, refreshAccount, signInAccount } from '../state/AccountState';
+import { ACCOUNT_STATE_KEY, accountSession, confirmAccountSignOut, openAccountManage, refreshAccount, signInAccount } from '../state/AccountState';
+import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from '../state/InstanceStore';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import type { YuyuStrings } from '../theme/Strings';
-import { scaledFont } from '../theme/Typography';
+import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { formatInstanceTemplate, yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
+import type { YuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 
 @Component
 export struct AccountPage {
   @StorageLink(ACCOUNT_STATE_KEY) @Watch('onAccountChange') account: AccountViewState = initialAccountState();
+  @StorageLink(INSTANCE_STATE_KEY) instanceState: InstanceViewSnapshot = emptyInstanceSnapshot();
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
   @Prop palette: ThemePalette;
@@ -57,7 +62,49 @@ export struct AccountPage {
     }
   }
 
+  private isSelfHosted(): boolean {
+    return this.account.mode === 'self-hosted' || this.instanceState.policy.isPrivateInstance;
+  }
+
+  private instanceCopy(): YuyuInstanceCopy {
+    return yuyuInstanceCopy(this.strings.language);
+  }
+
+  private companyAccountDisplayName(): string {
+    const profile = this.profile();
+    const rawName = (profile?.name ?? '').trim();
+    if (rawName.length > 0) {
+      return rawName;
+    }
+    return this.instanceCopy().accountCompanyFallbackName;
+  }
+
+  private sessionExpiryNote(): string {
+    const exp = this.account.accessExpiresAt;
+    if (exp === undefined || exp <= 0) {
+      return '';
+    }
+    const remainMin = Math.ceil((exp - this.nowMs) / 60000);
+    if (remainMin <= 0) {
+      return formatInstanceTemplate(
+        this.instanceCopy().accountCompanyExpiredTitle,
+        'server',
+        this.instanceState.activeInstance.name,
+      );
+    }
+    return formatInstanceTemplate(
+      this.instanceCopy().accountCompanySessionMinutes,
+      'minutes',
+      String(remainMin),
+    );
+  }
+
   private async refreshAll(): Promise<void> {
+    if (this.isSelfHosted()) {
+      this.nowMs = Date.now();
+      await refreshAccount(this.isZh() ? 'zh-CN' : 'en');
+      return;
+    }
     await Promise.all([
       refreshAccount(this.isZh() ? 'zh-CN' : 'en'),
       this.loadClients(),
@@ -267,6 +314,131 @@ export struct AccountPage {
   }
 
   build() {
+    if (this.isSelfHosted()) {
+      Refresh({ refreshing: $$this.refreshing }) {
+        Scroll() {
+          Column({ space: 16 }) {
+            if (this.profile() !== null) {
+              Column({ space: 8 }) {
+                AccountAvatar({
+                  accountId: this.profile()?.id ?? '',
+                  name: this.companyAccountDisplayName(),
+                  url: '',
+                  avatarSize: 72,
+                });
+                Text(this.companyAccountDisplayName())
+                  .fontSize(scaledFont(20, this.store.textSizeIndex))
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.palette.ink)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis });
+                Row({ space: 6 }) {
+                  Text(
+                    formatInstanceTemplate(
+                      this.instanceCopy().accountCompanyHeaderSubtitle,
+                      'server',
+                      this.instanceState.activeInstance.name,
+                    ),
+                  )
+                    .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink3);
+                  if (this.profile()?.instanceAdmin === true) {
+                    Text(this.instanceCopy().accountCompanyAdminBadge)
+                      .fontSize(scaledFont(12, this.store.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.control)
+                      .padding({ left: 8, right: 8, top: 2.5, bottom: 2.5 })
+                      .borderRadius(999)
+                      .backgroundColor(this.palette.controlTint);
+                  }
+                }
+                if (this.sessionExpiryNote().length > 0) {
+                  Text(this.sessionExpiryNote())
+                    .fontSize(scaledFont(13, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink3);
+                }
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Center)
+              .padding({ top: 10, bottom: 4 });
+            }
+
+            Column({ space: 0 }) {
+              Row({ space: 10 }) {
+                Text(this.instanceCopy().addressFieldLabel)
+                  .fontSize(scaledFont(14, this.store.textSizeIndex))
+                  .fontColor(this.palette.ink3);
+                Blank();
+                Text(displayHostOfOrigin(this.instanceState.activeInstance.origin))
+                  .fontSize(scaledFont(14, this.store.textSizeIndex))
+                  .fontFamily(MONO_FONT_FAMILY)
+                  .fontColor(this.palette.ink);
+              }
+              .width('100%')
+              .padding({ left: 14, right: 14, top: 12, bottom: 12 });
+
+              if (this.instanceState.activeInstance.certificate !== null) {
+                Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
+                Row({ space: 10 }) {
+                  Text(
+                    formatInstanceTemplate(
+                      this.instanceCopy().serverCertCheckedPrefix,
+                      'date',
+                      formatCertificateDate(this.instanceState.activeInstance.certificate.trustedAtMs, this.isZh()),
+                    ),
+                  )
+                    .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink2);
+                }
+                .width('100%')
+                .padding({ left: 14, right: 14, top: 12, bottom: 12 });
+              }
+            }
+            .width('100%')
+            .borderRadius(15)
+            .backgroundColor(this.palette.card)
+            .border({ width: 0.5, color: this.palette.line });
+
+            YuyuButton({
+              text: this.instanceCopy().accountCompanySignInButton,
+              buttonStyle: 'subtle',
+              palette: this.palette,
+              textSizeIndex: this.store.textSizeIndex,
+              onTap: (): void => {
+                const ctx = this.getUIContext().getHostContext() as common.Context | undefined;
+                void accountSession.signOut().then((): Promise<void> => {
+                  return signInAccount(ctx, this.isZh() ? 'zh-CN' : 'en', this.store.chosenDeviceName);
+                });
+              },
+            });
+
+            YuyuButton({
+              text: this.instanceCopy().accountCompanySignOutAction,
+              buttonStyle: 'danger',
+              palette: this.palette,
+              textSizeIndex: this.store.textSizeIndex,
+              onTap: (): void => {
+                void confirmAccountSignOut(this.getUIContext(), this.isZh()).catch((): void => {});
+              },
+            });
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 6, bottom: 36 + this.bottomInset });
+        }
+        .width('100%')
+        .height('100%')
+        .align(Alignment.Top)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring);
+      }
+      .layoutWeight(1)
+      .width('100%')
+      .onRefreshing((): void => {
+        void this.refreshAll().finally((): void => {
+          this.refreshing = false;
+        });
+      });
+    } else {
     Refresh({ refreshing: $$this.refreshing }) {
       List() {
         // 1. Hero profile section (avatar, display name, email, Change on kettu.sh pill, footnote).
@@ -545,5 +717,6 @@ export struct AccountPage {
         this.refreshing = false;
       });
     });
+    }
   }
 }

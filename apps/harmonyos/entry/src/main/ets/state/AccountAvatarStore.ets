@@ -94,11 +94,23 @@ async function decodeResizedAsync(buf: ArrayBuffer, maxEdgePx: number): Promise<
 
 class AccountAvatarStore {
   private readonly cache: AccountAvatarCache<image.PixelMap>;
+  private urlAllowed: (url: string) => boolean = (): boolean => true;
   private diskQueue: Promise<void> = Promise.resolve();
   private tmpSeq: number = 0;
 
   constructor() {
     this.cache = new AccountAvatarCache<image.PixelMap>(ACCOUNT_AVATAR_MAX_MEMORY, deferReleasePixelMap);
+  }
+
+  /** Registers an instance-policy gate; blocks external/official avatar requests on private instances. */
+  setUrlAllowed(predicate: (url: string) => boolean): void {
+    this.urlAllowed = predicate;
+  }
+
+  /** Clears in-memory PixelMaps on instance switch without deleting the previous instance's disk cache. */
+  onInstanceSwitched(): void {
+    this.cache.resetForInstanceSwitch();
+    this.publishRevision();
   }
 
   ensureStorageInitialized(): void {
@@ -244,7 +256,7 @@ class AccountAvatarStore {
   private startLoad(accountId: string, url: string): void {
     const gen = this.cache.beginLoad(accountId, url);
     if (gen === null) return;
-    if (!isFetchableAccountAvatarUrl(url)) {
+    if (!isFetchableAccountAvatarUrl(url) || !this.urlAllowed(url)) {
       if (this.cache.failLoad(accountId, url, gen)) this.publishRevision();
       return;
     }
@@ -272,6 +284,11 @@ class AccountAvatarStore {
           try { await fileIo.unlink(badPath); } catch {}
         });
       }
+    }
+
+    if (!this.urlAllowed(url)) {
+      if (this.cache.failLoad(accountId, url, gen)) this.publishRevision();
+      return;
     }
 
     const req = http.createHttp();

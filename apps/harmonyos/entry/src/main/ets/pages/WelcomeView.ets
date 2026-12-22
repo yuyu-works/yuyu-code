@@ -12,6 +12,7 @@ import {
   AccountViewState,
   COMPACT_HEIGHT_MAX_VP,
   initialAccountState,
+  TEAM_INSTANCES,
   yuyuSiteUrl,
 } from '@yuyu/kit';
 import type { AppStore, LanguagePreference } from '../state/AppStore';
@@ -23,6 +24,8 @@ import {
   openAccountDevices,
   signInAccount,
 } from '../state/AccountState';
+import { instanceStore } from '../state/InstanceStore';
+import { yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 import {
   emptyNotificationSnapshot,
   NOTIFICATION_STATE_KEY,
@@ -83,6 +86,7 @@ export struct WelcomeView {
   @Prop topInset: number = 0;
   @Prop bottomInset: number = 0;
   @Prop @Watch('applyInitialStep') initialStep: string = '';
+  onOpenAddCompanyServer: () => void = () => {};
 
   @State stageWidth: number = 360;
   @State viewportHeight: number = 840;
@@ -299,13 +303,16 @@ export struct WelcomeView {
       accountSession.cancel();
       return;
     }
+    instanceStore.markServerChosen();
     void signInAccount(this.getUIContext().getHostContext(), this.isZh() ? 'zh-CN' : 'en', this.store.chosenDeviceName);
   }
 
   private handleChooseContinue(): void {
     if (this.chosenWay === 'account') {
+      instanceStore.markServerChosen();
       this.pushStep(this.account.status === 'signedIn' ? 'computers' : 'signIn');
     } else if (this.chosenWay === 'local') {
+      instanceStore.markServerChosen();
       if (this.account.status === 'signedIn') {
         void accountSession.signOut();
       }
@@ -834,6 +841,42 @@ export struct WelcomeView {
             ],
             false,
           );
+
+          // Company self-hosted server entry (behind TEAM_INSTANCES default-off feature flag)
+          if (TEAM_INSTANCES) {
+            Row({ space: 12 }) {
+              Stack({ alignContent: Alignment.Center }) {
+                YuyuIcon({ icon: 'shield-check', iconSize: 19, tint: this.palette.ink });
+              }
+              .width(38)
+              .height(38)
+              .borderRadius(11)
+              .backgroundColor(this.palette.subtle);
+
+              Column({ space: 2 }) {
+                Text(yuyuInstanceCopy(this.strings.language).welcomeCompanyServerTitle)
+                  .fontSize(this.ts(15.5))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette.ink);
+                Text(yuyuInstanceCopy(this.strings.language).welcomeCompanyServerSubtitle)
+                  .fontSize(this.ts(13))
+                  .fontColor(this.palette.ink3);
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1);
+
+              YuyuIcon({ icon: 'chevron-right', iconSize: 15, tint: this.palette.faint });
+            }
+            .width('100%')
+            .padding(14)
+            .backgroundColor(this.palette.card)
+            .borderRadius(16)
+            .border({ width: 0.5, color: this.palette.line })
+            .accessibilityGroup(true)
+            .onClick((): void => {
+              this.onOpenAddCompanyServer();
+            });
+          }
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start)

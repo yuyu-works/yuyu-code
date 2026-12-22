@@ -14,6 +14,7 @@ import {
   planExternalSession,
   resolveAdaptiveLayout,
   resolvedColorModeIsDark,
+  TEAM_INSTANCES,
   yuyuShownName,
 } from '@yuyu/kit';
 import type {
@@ -33,11 +34,14 @@ import type {
   RecordedSpan,
   Routine,
   RoutineExample,
+  SavedInstanceRecord,
   SessionSummary,
   SwarmPendingApproval,
   ThemeMode,
 } from '@yuyu/kit';
-import { ACCOUNT_STATE_KEY } from '../state/AccountState';
+import { ACCOUNT_STATE_KEY, signInAccount } from '../state/AccountState';
+import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, instanceStore, InstanceViewSnapshot } from '../state/InstanceStore';
+import { InstanceCertVerifyPage } from './InstanceServerVerifyPage';
 import {
   BOTTOM_INSET_KEY,
   DEMO_LAUNCH_KEY,
@@ -306,6 +310,7 @@ const TAB_TOP_BAR_HEIGHT: number = 54;
 @Component
 struct Index {
   @StorageLink(ACCOUNT_STATE_KEY) @Watch('syncHostAccount') account: AccountViewState = initialAccountState();
+  @StorageLink(INSTANCE_STATE_KEY) @Watch('onInstanceStateChanged') instanceState: InstanceViewSnapshot = emptyInstanceSnapshot();
   @StorageLink(SYSTEM_DARK_MODE_KEY) @Watch('syncStatusBar') systemDark: boolean = false;
   @StorageLink(SYSTEM_LANGUAGE_KEY) systemLanguage: string = 'zh-Hans';
   @StorageLink(THEME_REVISION_KEY) @Watch('syncStatusBar') themeRev: number = 0;
@@ -355,6 +360,10 @@ struct Index {
   private tabsController: HdsTabsController = new HdsTabsController();
   @State settingsSubPage: YouSubPage = 'none';
   @State hostsRemoteAccessHostId: string = '';
+  @State private certOverlayOpen: boolean = false;
+  @State private certOverlayOrigin: string = '';
+  @State private certOverlayAutoProbe: boolean = false;
+  @State private certOverlayReverify: boolean = false;
   // Folds to one glass circle while scrolling down; unfolds at the top or when tapped.
   @State dockExpanded: boolean = true;
   private routeSeq: number = 1;
@@ -1360,6 +1369,15 @@ struct Index {
       }, lang);
     };
     this.store.loadAppearance();
+    this.store.onServerChosen = (): void => {
+      instanceStore.markServerChosen();
+    };
+    this.store.isOfficialRelayAllowedByPolicy = (): boolean => {
+      return instanceStore.activePolicy().allowOfficialRelay;
+    };
+    instanceStore.onInstanceSwitched = (): void => {
+      this.store.handleInstanceSwitched(deviceCache() ?? null);
+    };
     this.syncStatusBar();
     this.store.setDesktopLocked(this.security.locked);
     this.syncHostForeground();
@@ -1372,7 +1390,8 @@ struct Index {
     this.consumeDeepLink();
     this.consumeNotificationAction();
     this.store.syncNotificationsNow();
-    if (this.demoLaunchJson.length === 0) {
+    if (this.demoLaunchJson.length === 0 &&
+      (!TEAM_INSTANCES || (!this.store.showsOnboarding && instanceStore.activePolicy().allowPublicUpdateCheck))) {
       void appUpdateStore.checkForUpdates(false, false);
     }
     setTimeout(() => {
@@ -1388,6 +1407,9 @@ struct Index {
     this.store.onHostConnected = null;
     this.store.onNotificationStateChanged = null;
     this.store.onTurnCompleted = null;
+    this.store.onServerChosen = null;
+    this.store.isOfficialRelayAllowedByPolicy = null;
+    instanceStore.onInstanceSwitched = null;
     this.store.closeConnections();
   }
 
@@ -1419,6 +1441,19 @@ struct Index {
   }
 
   private lastDemoSeq: number = 0;
+
+  onInstanceStateChanged(): void {
+    if (!TEAM_INSTANCES) {
+      return;
+    }
+    const alert = this.instanceState.certAlert;
+    if (alert !== null && !this.certOverlayOpen) {
+      this.certOverlayOrigin = alert.origin;
+      this.certOverlayAutoProbe = true;
+      this.certOverlayReverify = true;
+      this.certOverlayOpen = true;
+    }
+  }
 
   applyDemoLaunch(): void {
     if (this.demoLaunchJson.length === 0) return;
@@ -1937,6 +1972,7 @@ struct Index {
         },
         onOpenSignIn: (): void => this.openSettings('none'),
         onOpenHostMemory: (hId: string): void => this.openHostManage(hId, 'memory'),
+        onOpenServerSettings: (): void => this.openSettings('server'),
       });
     } else if (route.kind === 'marketplace_plugin') {
       MarketplacePluginPage({
@@ -2668,6 +2704,12 @@ struct Index {
             topInset: this.topInset,
             bottomInset: this.bottomInset,
             initialStep: this.demoOnboardingStep,
+            onOpenAddCompanyServer: (): void => {
+              this.certOverlayOrigin = '';
+              this.certOverlayAutoProbe = false;
+              this.certOverlayReverify = false;
+              this.certOverlayOpen = true;
+            },
           });
         } else if (!this.shellReady) {
           Column()
@@ -2795,6 +2837,7 @@ struct Index {
             onOpenHost: (hId: string): void => this.openHostView(hId),
             onAddComputer: (): void => this.store.openPairingSheet(),
             onManageComputers: (): void => this.openHosts(),
+            onOpenServerSwitcher: (): void => this.openSettings('server'),
           });
         }
 
@@ -2907,6 +2950,29 @@ struct Index {
         lang: this.strings().language,
         textSizeIndex: this.store.textSizeIndex,
       });
+
+      if (TEAM_INSTANCES && this.certOverlayOpen) {
+        InstanceCertVerifyPage({
+          store: this.store,
+          isDark: this.isDark(),
+          strings: this.strings(),
+          initialOrigin: this.certOverlayOrigin,
+          autoProbe: this.certOverlayAutoProbe,
+          isReverify: this.certOverlayReverify,
+          applyTopInset: true,
+          onBack: (): void => {
+            this.certOverlayOpen = false;
+          },
+          onTrusted: (_record: SavedInstanceRecord, shouldSignIn: boolean): void => {
+            this.certOverlayOpen = false;
+            this.store.finishOnboarding();
+            if (shouldSignIn) {
+              const lang = this.strings().language === 'zh-CN' ? 'zh-CN' : 'en';
+              void signInAccount(this.getUIContext().getHostContext(), lang, this.store.chosenDeviceName);
+            }
+          },
+        });
+      }
 
       if (this.security.locked) {
         AppLockOverlay({

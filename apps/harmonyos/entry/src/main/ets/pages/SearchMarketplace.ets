@@ -88,6 +88,9 @@ import { MarketplacePublisherPage } from './MarketplacePublisherPage';
 import { MarketplaceSkillPage } from './MarketplaceSkillPage';
 import { MarketplaceYouPage } from './MarketplaceYouPage';
 import { accountSession } from '../state/AccountState';
+import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from '../state/InstanceStore';
+import { yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
+import { YuyuButton } from '../components/YuyuControls';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import type { HostWireEvent } from '../state/LiveSessions';
 import { buildCommunityQueryParams } from '../state/MarketplaceProtocol';
@@ -144,6 +147,7 @@ function emptyInstalledSummary(): MarketplaceInstalledSummary {
 @Component
 export struct SearchMarketplace {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @StorageLink(INSTANCE_STATE_KEY) instanceState: InstanceViewSnapshot = emptyInstanceSnapshot();
   @StorageLink(THEME_REVISION_KEY) themeRev: number = 0;
   @StorageLink(THEME_SELECTED_ID_KEY) selectedThemeId: string = KETTU_THEME_BUILTIN_ID;
   @ObjectLink store: AppStore;
@@ -159,6 +163,7 @@ export struct SearchMarketplace {
   onStartNewSession: (hostId: string, prompt: string, projectPath?: string) => void = () => {};
   onOpenSignIn: () => void = () => {};
   onOpenHostMemory: (hostId: string) => void = () => {};
+  onOpenServerSettings: () => void = () => {};
 
   @State private activeHostId: string = '';
   @State private primarySpace: MarketplacePrimarySpace = 'discover';
@@ -585,6 +590,11 @@ export struct SearchMarketplace {
     cursor: string | null = null,
     expectedHostGen: number = this.hostGeneration,
   ): Promise<void> {
+    if (!this.instanceState.policy.allowPublicMarketplace) {
+      this.discoverLoading = false;
+      this.discoverLoadingMore = false;
+      return;
+    }
     const targetHostId = this.effectiveHostId();
     if (targetHostId.length === 0 || !this.isCurrentHostOnline()) {
       this.discoverLoading = false;
@@ -2944,7 +2954,38 @@ export struct SearchMarketplace {
         Column({ space: 0 }) {
           this.TopBar();
 
-          if (this.store.hosts.length === 0 && !(this.primarySpace === 'installed' && this.installedCategory === 'theme')) {
+          if (!this.instanceState.policy.allowPublicMarketplace && this.primarySpace === 'discover') {
+            Column({ space: 12 }) {
+              Stack({ alignContent: Alignment.Center }) {
+                YuyuIcon({ icon: 'shield', iconSize: 26, tint: this.palette.ink2 });
+              }
+              .width(52)
+              .height(52)
+              .borderRadius(26)
+              .backgroundColor(this.palette.subtle);
+              Text(yuyuInstanceCopy(this.strings.language).disabledMarketplaceText)
+                .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+                .lineHeight(scaledFont(21, this.store.textSizeIndex))
+                .fontColor(this.palette.ink2)
+                .textAlign(TextAlign.Center);
+              Row() {
+                YuyuButton({
+                  text: yuyuInstanceCopy(this.strings.language).serverSwitcherTitle,
+                  buttonStyle: 'subtle',
+                  compact: true,
+                  palette: this.palette,
+                  textSizeIndex: this.store.textSizeIndex,
+                  onTap: (): void => this.onOpenServerSettings(),
+                });
+              }
+              .width(160)
+              .margin({ top: 4 });
+            }
+            .width('100%')
+            .padding({ left: 28, right: 28, top: 72 })
+            .alignItems(HorizontalAlign.Center)
+            .layoutWeight(1);
+          } else if (this.store.hosts.length === 0 && !(this.primarySpace === 'installed' && this.installedCategory === 'theme')) {
             Column({ space: 12 }) {
               YuyuIcon({ icon: 'computer', iconSize: 32, tint: this.palette.faint });
               Text(this.ms().noHostPaired)

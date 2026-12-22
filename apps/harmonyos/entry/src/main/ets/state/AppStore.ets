@@ -1164,6 +1164,8 @@ export class AppStore {
   private daemonDecision: ((approved: boolean) => void) | null = null;
   // Disk copy of host lists and recent threads, as Kettu for iOS DeviceCache. Null in tests.
   deviceCache: DeviceCache | null = null;
+  onServerChosen: (() => void) | null = null;
+  isOfficialRelayAllowedByPolicy: (() => boolean) | null = null;
   // Decoded PixelMap + disk cache bridge for Bot photo avatars. Null in isolated unit tests.
   botAvatarImages: BotAvatarImageBridge | null = null;
 
@@ -1375,6 +1377,7 @@ export class AppStore {
 
   finishOnboarding(): void {
     this.onboardingFinished = true;
+    this.onServerChosen?.();
   }
 
   // Appearance preferences persisted in kettu-appearance (AppearancePrefs). Every setter writes
@@ -6855,6 +6858,66 @@ export class AppStore {
     this.hostStorageError = false;
   }
 
+  /**
+   * Resets all in-memory host, session, project, bot, artifact, and inbox state on server switch,
+   * swaps to the new instance's DeviceCache, and restores the new instance's isolated paired hosts.
+   */
+  handleInstanceSwitched(nextCache: DeviceCache | null): void {
+    this.closeConnections();
+    this.savedHosts.clear();
+    this.hosts = [];
+    this.sessions = [];
+    this.subSessions = [];
+    this.archivedSessions = [];
+    this.tasks = [];
+    this.taskSessions = [];
+    this.taskViews = {};
+    this.threads = {};
+    this.bots = [];
+    this.botRequests = [];
+    this.botChannels = [];
+    this.botSessions = [];
+    this.botTargetsByHost = {};
+    this.botMemoryProposalsByKey = {};
+    this.botAvatars = {};
+    this.botPendingAsks = {};
+    this.botWorkRestrictedSessions = {};
+    this.sshServersByHost = {};
+    this.sshLeasesByHost = {};
+    this.sshLeasesLoadedHosts.clear();
+    this.sshLeasesInFlight.clear();
+    this.agentOptionsByHost = {};
+    this.preparedConfigsByKey = {};
+    this.hostAgentsByHost = {};
+    this.allAgentsByHost = {};
+    this.hostProvidersByHost = {};
+    this.agentProvidersByHost = {};
+    this.hostProjectsByHost = {};
+    this.noProjectByHost = {};
+    this.projectsLoadedHosts = {};
+    this.hostOfflineSince = {};
+    this.routines = [];
+    this.routinesLoadedByHost = {};
+    this.routinesErrorByHost = {};
+    this.routineRunsByKey = {};
+    this.workflows = [];
+    this.workflowsLoadedByHost = {};
+    this.workflowsErrorByHost = {};
+    this.artifacts = [];
+    this.deletedArtifacts = [];
+    this.artifactsRevision++;
+    this.agentInboxState = createEmptyAgentInboxState();
+    this.agentInboxUnsupportedHosts.clear();
+    this.agentInboxRevision++;
+    this.selectedHostId = null;
+    this.signedInAccount = accountSession.state.status === 'signedIn'
+      ? accountSession.state.reading?.account.id
+      : undefined;
+    this.deviceCache = nextCache;
+    void this.restoreHosts();
+    void this.refreshDevices();
+  }
+
   // Only lists the host sent are saved, never restored copies with events on top. Copies are read
   // lazily when the debounced cache write runs, so a list or thread that keeps changing is not
   // serialized for every batch.
@@ -8803,7 +8866,9 @@ export class AppStore {
       getMainRelayToken: (refused?: string): Promise<string | null> =>
         relayRegions.mainCredential(refused ?? ''),
       getRelayPin: (origin: string): string | null => relayRegions.officialPinOf(origin),
-      isOfficialRelayAllowed: (): boolean => relayRegions.relayOn && accountSession.state.status === 'signedIn',
+      isOfficialRelayAllowed: (): boolean =>
+        relayRegions.relayOn && accountSession.state.status === 'signedIn' &&
+        (this.isOfficialRelayAllowedByPolicy === null || this.isOfficialRelayAllowedByPolicy()),
       prepareRelayToken: (refused?: string): Promise<string | null> =>
         relayRegions.token(refused ?? ''),
       resolveRelayTargets: (relay: HostRelay, opts: ResolveRelayOptions): RelayEndpoint[] =>
@@ -8816,7 +8881,9 @@ export class AppStore {
       getRelayPenalty: (origin: string): number => relayRegions.regionPenalty(origin),
       resolveRelayEndpoints: (relay) => {
         const own = ownRelayEndpoint(relay, RELAY_URL);
-        return accountSession.state.status === 'signedIn'
+        const officialOk = accountSession.state.status === 'signedIn' &&
+          (this.isOfficialRelayAllowedByPolicy === null || this.isOfficialRelayAllowedByPolicy());
+        return officialOk
           ? relayRegions.resolveEndpoints(relay) : own === null ? [] : [own.url];
       },
       onRelayDrain: (origin: string, official?: boolean): void => {
@@ -8989,6 +9056,9 @@ export class AppStore {
       const hosts = await LiveHost.loadPairedHosts();
       if (generation !== this.hostGeneration) { return; }
       this.hostStorageError = false;
+      if (hosts.length > 0) {
+        this.onServerChosen?.();
+      }
       for (const host of hosts) {
         if (this.connections.has(host.id)) { continue; }
         this.savedHosts.set(host.id, host);

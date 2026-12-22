@@ -196,6 +196,7 @@ class RelayRegionStore {
   private measuringOrigins: Set<string> = new Set();
   relayOn: boolean = true;
   officialOnly: boolean = false;
+  private officialRelayAllowed: (() => boolean) | null = null;
   private readonly rdListeners: Set<() => void> = new Set();
   private readonly rd: RdGrantStore = new RdGrantStore({
     account: (): string => this.rdAccount(),
@@ -849,7 +850,38 @@ class RelayRegionStore {
     return trustedRelay(origin, RELAY_URL) ? relayRegionLabel(origin, RELAY_URL) : null;
   }
 
+  /** Registers a policy gate; when false, all official relay endpoints, pings, region lists, and STUN are disabled. */
+  setOfficialRelayAllowed(predicate: () => boolean): void {
+    this.officialRelayAllowed = predicate;
+    this.rd.sync();
+    this.publish();
+  }
+
+  /** Resets per-host relay registrations and measurements when switching server instances. */
+  onInstanceSwitched(): void {
+    this.legsByHost.clear();
+    this.hostSerials.clear();
+    this.hostMessages.clear();
+    this.registeredRelays.clear();
+    this.hostRoutePreferences.clear();
+    this.hostRelayIds.clear();
+    this.ownRelays.clear();
+    this.hostOwn.clear();
+    this.hostOwns.clear();
+    this.hostGroups.clear();
+    this.hostPolicies.clear();
+    this.ownTimes.clear();
+    this.rd.sync();
+    this.publish();
+    if (this.officialActive() && this.foreground) {
+      void this.tick();
+    }
+  }
+
   private officialActive(): boolean {
+    if (this.officialRelayAllowed !== null && !this.officialRelayAllowed()) {
+      return false;
+    }
     return this.relayOn && accountSession.state.status === 'signedIn';
   }
 
@@ -1022,7 +1054,8 @@ class RelayRegionStore {
     const hostPolicy = relay.policy ?? this.hostPolicies.get(relay.id);
     const legs = this.hostLegs(relay.id);
     const ownOnly = isOwnRelay(relay, RELAY_URL) || (hostGroups !== undefined && hostGroups.length === 0);
-    const includeOfficial = (includeOfficialOverride ?? true) && this.relayOn && !ownOnly;
+    const officialPermitted = this.officialRelayAllowed === null || this.officialRelayAllowed();
+    const includeOfficial = (includeOfficialOverride ?? true) && this.relayOn && !ownOnly && officialPermitted;
     let lastRelayRegion: ListedRegion | null = null;
     let coldStartRegions: ListedRegion[] = [];
     if (legs === null) {

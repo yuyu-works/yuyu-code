@@ -24,6 +24,7 @@ import { initializeDeviceCache } from '../state/DeviceCacheStore';
 import { initializeDrafts } from '../state/DraftStore';
 import { initializeAppearancePrefs } from '../state/AppearancePrefs';
 import { appUpdateStore } from '../state/AppUpdateStore';
+import { initializeInstanceStore } from '../state/InstanceStore';
 import { inlineMathStore } from '../state/InlineMathStore';
 import { initializeOwnRelayDiscovery } from '../state/OwnRelayDiscoveryStore';
 import { NOTIFICATION_INLINE_REPLY_KEY, notificationController } from '../state/NotificationController';
@@ -91,17 +92,18 @@ export default class EntryAbility extends UIAbility {
       // Ignore on environments where ArkWeb whole-page drawing is already active or unsupported.
     }
     registerHarmonyCrypto();
+    initializeAppearancePrefs(this.context);
     initializeDeviceCache(this.context.cacheDir);
+    initializeOwnRelayDiscovery(this.context);
+    initializeInstanceStore(this.context, this.context.filesDir);
     accountAvatarStore.ensureStorageInitialized();
     botAvatarImageStore.ensureStorageInitialized();
     observeAccountState((state: AccountViewState): void => {
       accountAvatarStore.onAccountState(state);
     });
     initializeDrafts(this.context);
-    initializeAppearancePrefs(this.context);
     appUpdateStore.initialize();
     themeStore.initialize(this.context.filesDir);
-    initializeOwnRelayDiscovery(this.context);
     securityLock.initialize(this.context);
     notificationController.initialize(this.context);
     initializeAccount(this.context.filesDir);

@@ -11,6 +11,16 @@ import {
   YUYU_SITE,
   yuyuSitePrefix,
 } from '../yuyu/YuyuBrand';
+import {
+  DEFAULT_ME_PATH,
+  DEFAULT_OIDC_START_PATH,
+  DEFAULT_REVOKE_PATH,
+  DEFAULT_TOKEN_PATH,
+  isClientVersionBelowMinimum,
+  OFFICIAL_INSTANCE_ID,
+  parseStableVersionParts,
+} from '../yuyu/InstanceModels';
+import type { InstanceMode } from '../yuyu/InstanceModels';
 
 // This app's public OAuth client: PKCE S256 and a private-use redirect scheme (RFC 8252).
 export const ACCOUNT_ORIGIN: string = YUYU_SITE;
@@ -18,6 +28,31 @@ export const ACCOUNT_CLIENT_ID: string = YUYU_ACCOUNT_CLIENT_ID;
 export const ACCOUNT_DAEMON_CLIENT_ID: string = YUYU_DAEMON_CLIENT_ID;
 export const ACCOUNT_REDIRECT_URI: string = YUYU_REDIRECT_URI;
 export const RELAY_TOKEN_RENEW_MS = 10 * 60 * 1000;
+export const SELF_HOSTED_MAX_TOKEN_LIFETIME_S = 15 * 60;
+
+export interface AccountInstanceConfig {
+  instanceId: string;
+  origin: string;
+  mode: InstanceMode;
+  oidcStartPath: string;
+  tokenPath: string;
+  revokePath: string;
+  mePath: string;
+  minimumClientVersion: string;
+}
+
+export function defaultAccountInstanceConfig(): AccountInstanceConfig {
+  return {
+    instanceId: OFFICIAL_INSTANCE_ID,
+    origin: ACCOUNT_ORIGIN,
+    mode: 'hosted',
+    oidcStartPath: DEFAULT_OIDC_START_PATH,
+    tokenPath: DEFAULT_TOKEN_PATH,
+    revokePath: DEFAULT_REVOKE_PATH,
+    mePath: DEFAULT_ME_PATH,
+    minimumClientVersion: '0.0.0',
+  };
+}
 
 /** What the sign-in page learns of this app on this device: `client_info`. */
 export interface ClientInfo {
@@ -33,6 +68,7 @@ export interface AccountProfile {
   email: string;
   name?: string | null;
   avatarUrl?: string | null;
+  instanceAdmin?: boolean;
 }
 
 export interface DaemonClientInfo {
@@ -111,6 +147,18 @@ export interface AccountReading {
   usage?: AccountUsage | null;
   /** Relay pool groups granted to this account (`'official'`, `'community'`). */
   relayGroups?: RelayGroup[];
+  instanceId?: string;
+  mode?: InstanceMode;
+}
+
+interface SelfHostedMeAccount {
+  id?: string;
+  instanceAdmin?: boolean;
+}
+
+interface SelfHostedMeResponse {
+  instanceId?: string;
+  account?: SelfHostedMeAccount;
 }
 
 interface AccountMeResponse {
@@ -256,6 +304,14 @@ export function resolveAccountAvatarUrl(raw: string | null | undefined, origin: 
   return null;
 }
 
+export function validSelfHostedAccount(reading: AccountReading, expectedInstanceId: string): boolean {
+  return reading !== null && typeof reading === 'object' &&
+    reading.mode === 'self-hosted' &&
+    typeof reading.instanceId === 'string' && reading.instanceId === expectedInstanceId &&
+    reading.account !== null && typeof reading.account === 'object' &&
+    nonempty(reading.account.id) && typeof reading.account.instanceAdmin === 'boolean';
+}
+
 export function validAccount(reading: AccountReading): boolean {
   return reading !== null && typeof reading === 'object' &&
     reading.account !== null && typeof reading.account === 'object' &&
@@ -355,13 +411,40 @@ function daemonFailure(response: AccountResponse, preparing: boolean): AccountEr
 export class AccountService {
   private transport: AccountTransport;
   private now: () => number;
+  private instance: AccountInstanceConfig;
 
-  constructor(transport: AccountTransport, now: () => number = Date.now) {
+  constructor(
+    transport: AccountTransport,
+    now: () => number = Date.now,
+    instance?: AccountInstanceConfig,
+  ) {
     this.transport = transport;
     this.now = now;
+    this.instance = instance !== undefined ? instance : defaultAccountInstanceConfig();
+  }
+
+  instanceConfig(): AccountInstanceConfig {
+    return this.instance;
   }
 
   signInUrl(challenge: string, state: string, client: ClientInfo, language: string): string {
+    if (this.instance.mode === 'self-hosted') {
+      const parts = parseStableVersionParts(client.version);
+      const stableVersion = parts !== null ? `${parts[0]}.${parts[1]}.${parts[2]}` : '0.0.0';
+      if (isClientVersionBelowMinimum(stableVersion, this.instance.minimumClientVersion)) {
+        throw new AccountError('client_upgrade_required', '', 426);
+      }
+      // Exact 6 query parameters enforced by cloud C1 GET /api/auth/oidc/start.
+      const fields: Record<string, string> = {
+        client_id: ACCOUNT_CLIENT_ID,
+        client_version: stableVersion,
+        redirect_uri: ACCOUNT_REDIRECT_URI,
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        state: state,
+      };
+      return `${this.instance.origin}${this.instance.oidcStartPath}?${accountForm(fields)}`;
+    }
     const normalized: ClientInfo = {
       kind: 'harmonyos',
       name: client.name.trim().slice(0, 100) || 'unknown',
@@ -377,7 +460,7 @@ export class AccountService {
       state: state,
       client_info: JSON.stringify(normalized),
     };
-    return `${ACCOUNT_ORIGIN}${yuyuSitePrefix(language === 'zh-CN')}/signin/app/?${accountForm(fields)}`;
+    return `${this.instance.origin}${yuyuSitePrefix(language === 'zh-CN')}/signin/app/?${accountForm(fields)}`;
   }
 
   async exchange(code: string, verifier: string): Promise<AccountTokens> {
@@ -389,21 +472,34 @@ export class AccountService {
   }
 
   async refresh(refreshToken: string): Promise<AccountTokens> {
+    if (this.instance.mode === 'self-hosted') {
+      throw new AccountError('expired');
+    }
     const fields: Record<string, string> = {
       grant_type: 'refresh_token', client_id: ACCOUNT_CLIENT_ID, refresh_token: refreshToken,
     };
     return this.tokens(fields);
   }
 
-  async revoke(refreshToken: string): Promise<void> {
+  async revoke(token: string): Promise<void> {
+    if (this.instance.mode === 'self-hosted') {
+      const fields: Record<string, string> = {
+        token: token, client_id: ACCOUNT_CLIENT_ID,
+      };
+      await this.form(this.instance.revokePath, fields);
+      return;
+    }
     const fields: Record<string, string> = {
-      token: refreshToken, token_type_hint: 'refresh_token', client_id: ACCOUNT_CLIENT_ID,
+      token: token, token_type_hint: 'refresh_token', client_id: ACCOUNT_CLIENT_ID,
     };
-    await this.form('/api/oauth/revoke', fields);
+    await this.form(this.instance.revokePath, fields);
   }
 
   async prepareDaemon(accessToken: string, info: DaemonClientInfo, mode: DaemonDelegationMode,
     requestId: string): Promise<DaemonReservation> {
+    if (this.instance.mode === 'self-hosted') {
+      throw new AccountError('unsupported');
+    }
     if (typeof requestId !== 'string' || !/^d1_[A-Za-z0-9_-]{43}$/.test(requestId) ||
       (mode !== 'new' && mode !== 'existing')) {
       throw new AccountError('invalid_request');
@@ -437,6 +533,9 @@ export class AccountService {
   }
 
   async deliverDaemon(accessToken: string, reservation: DaemonReservation): Promise<DaemonDelivery> {
+    if (this.instance.mode === 'self-hosted') {
+      throw new AccountError('unsupported');
+    }
     const payload: DaemonHandoff = { familyId: reservation.familyId, ticket: reservation.ticket, action: 'deliver' };
     const body = await this.daemonPost(DAEMON_HANDOFF, accessToken, payload);
     if (Object.keys(body).length !== 1 || typeof body.refresh_token !== 'string' ||
@@ -448,6 +547,9 @@ export class AccountService {
 
   /** A 204 does not establish whether the ticket still existed. */
   async discardDaemon(accessToken: string, reservation: DaemonReservation): Promise<void> {
+    if (this.instance.mode === 'self-hosted') {
+      throw new AccountError('unsupported');
+    }
     const payload: DaemonHandoff = { familyId: reservation.familyId, ticket: reservation.ticket, action: 'discard' };
     await this.daemonPost(DAEMON_HANDOFF, accessToken, payload, 204);
   }
@@ -473,7 +575,35 @@ export class AccountService {
 
   async me(accessToken: string, language: string): Promise<AccountReading> {
     const headers: Record<string, string> = { Authorization: `Bearer ${accessToken}`, 'Accept-Language': language };
-    const rawReading = JSON.parse(await this.send('/api/v1/me', 'GET', headers, '')) as AccountMeResponse;
+    if (this.instance.mode === 'self-hosted') {
+      const rawSelf = JSON.parse(await this.send(this.instance.mePath, 'GET', headers, '')) as SelfHostedMeResponse;
+      if (rawSelf === null || typeof rawSelf !== 'object' || typeof rawSelf.instanceId !== 'string') {
+        throw new AccountError('service');
+      }
+      if (rawSelf.instanceId !== this.instance.instanceId) {
+        throw new AccountError('instance_mismatch');
+      }
+      const acct = rawSelf.account;
+      if (acct === undefined || acct === null || typeof acct !== 'object' ||
+        !nonempty(acct.id ?? '') || typeof acct.instanceAdmin !== 'boolean') {
+        throw new AccountError('service');
+      }
+      return {
+        instanceId: rawSelf.instanceId,
+        mode: 'self-hosted',
+        account: {
+          id: acct.id as string,
+          email: '',
+          name: null,
+          avatarUrl: null,
+          instanceAdmin: acct.instanceAdmin,
+        },
+        subscription: { status: 'self_hosted' },
+        plan: null,
+        usage: null,
+      };
+    }
+    const rawReading = JSON.parse(await this.send(this.instance.mePath, 'GET', headers, '')) as AccountMeResponse;
     const reading: AccountReading = rawReading as AccountReading;
     // Optional plan readings can be absent or malformed without ending a valid sign-in, as on iOS.
     if (reading !== null && typeof reading === 'object') {
@@ -491,7 +621,7 @@ export class AccountService {
         ? (reading.account.name.length > 0 ? reading.account.name : null)
         : reading.account.name;
     const profile: AccountProfile = { id: reading.account.id, email: reading.account.email, name: normalizedName };
-    const resolvedAvatar = resolveAccountAvatarUrl(reading.account.avatarUrl);
+    const resolvedAvatar = resolveAccountAvatarUrl(reading.account.avatarUrl, this.instance.origin);
     if (resolvedAvatar !== null) {
       profile.avatarUrl = resolvedAvatar;
     } else if (reading.account.avatarUrl === null) {
@@ -518,6 +648,9 @@ export class AccountService {
 
   // A dedicated exchange never populates the ordinary relay credential cache.
   async rdRelayToken(accessToken: string): Promise<RdCredentialSet> {
+    if (this.instance.mode === 'self-hosted') {
+      throw new AccountError('unsupported');
+    }
     const headers: Record<string, string> = { Authorization: `Bearer ${accessToken}` };
     const raw = JSON.parse(await this.send('/api/v1/relay/token?rd=1', 'POST', headers, '')) as RdTokenResponse;
     const now = this.now();
@@ -538,6 +671,9 @@ export class AccountService {
   }
 
   async relayToken(accessToken: string): Promise<AccountRelayToken> {
+    if (this.instance.mode === 'self-hosted') {
+      throw new AccountError('unsupported');
+    }
     const headers: Record<string, string> = { Authorization: `Bearer ${accessToken}` };
     const raw = JSON.parse(await this.send('/api/v1/relay/token', 'POST', headers, '')) as RelayTokenResponse;
     if (raw === null || !nonempty(raw.token) || raw.token.length > 4096 ||
@@ -556,18 +692,36 @@ export class AccountService {
 
   /** The account's signed-in clients, computers and phones alike. */
   async clients(accessToken: string): Promise<ListedClient[]> {
+    if (this.instance.mode === 'self-hosted') {
+      throw new AccountError('unsupported');
+    }
     const headers: Record<string, string> = { Authorization: `Bearer ${accessToken}` };
     return parseClientList(JSON.parse(await this.send('/api/v1/me/clients', 'GET', headers, '')));
   }
 
   /** Signs one of the account's clients out, as the account page's devices do. */
   async signOutClient(accessToken: string, id: string): Promise<void> {
+    if (this.instance.mode === 'self-hosted') {
+      throw new AccountError('unsupported');
+    }
     const headers: Record<string, string> = { Authorization: `Bearer ${accessToken}` };
     await this.send(`/api/v1/me/clients/${encodeURIComponent(id)}`, 'DELETE', headers, '');
   }
 
   private async tokens(fields: Record<string, string>): Promise<AccountTokens> {
-    const result = JSON.parse(await this.form('/api/oauth/token', fields)) as TokenResponse;
+    const result = JSON.parse(await this.form(this.instance.tokenPath, fields)) as TokenResponse;
+    if (this.instance.mode === 'self-hosted') {
+      if (result === null || !nonempty(result.access_token) ||
+        typeof result.expires_in !== 'number' || !Number.isFinite(result.expires_in) || result.expires_in <= 0) {
+        throw new AccountError('service');
+      }
+      const boundedSeconds = Math.min(result.expires_in, SELF_HOSTED_MAX_TOKEN_LIFETIME_S);
+      return {
+        accessToken: result.access_token,
+        refreshToken: '',
+        expiresAt: this.now() + boundedSeconds * 1000,
+      };
+    }
     if (result === null || !nonempty(result.access_token) || !nonempty(result.refresh_token) ||
       typeof result.expires_in !== 'number' || !Number.isFinite(result.expires_in) || result.expires_in < 0) {
       throw new AccountError('service');
@@ -589,7 +743,10 @@ export class AccountService {
     let response: AccountResponse;
     try {
       response = await this.transport.request(path, method, headers, body);
-    } catch {
+    } catch (error) {
+      if (error instanceof AccountError) {
+        throw error;
+      }
       throw new AccountError('network');
     }
     if (daemonStatus !== undefined && response.status !== daemonStatus) {
@@ -598,20 +755,25 @@ export class AccountService {
     if (response.status >= 200 && response.status < 300) {
       return response.body;
     }
+    if (response.status === 426) {
+      throw new AccountError('client_upgrade_required', '', 426);
+    }
     let failure: ServiceFailure;
     try {
       failure = JSON.parse(response.body) as ServiceFailure;
     } catch {
-      throw new AccountError('service');
+      throw new AccountError('service', '', response.status);
     }
-    const codes: string[] = ['invalid_grant', 'invalid_token', 'account_disabled', 'device_limit'];
+    const codes: string[] = [
+      'invalid_grant', 'invalid_token', 'account_disabled', 'device_limit', 'client_upgrade_required',
+    ];
     const code = failure !== null && typeof failure.error === 'string' && codes.includes(failure.error)
       ? failure.error : 'service';
     const reasons: string[] = ['signed_out_from_account_page', 'signed_out_by_admin', 'account_disabled',
       'refresh_token_reused', 'authorization_code_reused', 'expired'];
     const reason = failure !== null && typeof failure.reason === 'string' && reasons.includes(failure.reason)
       ? failure.reason : '';
-    throw new AccountError(code, reason);
+    throw new AccountError(code, reason, response.status);
   }
 }
 
@@ -629,12 +791,18 @@ interface PendingSignIn {
   verifier: string;
   state: string;
   expiresAt: number;
+  instanceId?: string;
+  origin?: string;
 }
 
 interface SavedAccount {
   refreshToken: string;
   reading: AccountReading | null;
   pending: PendingSignIn | null;
+  accessToken?: string;
+  accessExpiresAt?: number;
+  instanceId?: string;
+  origin?: string;
 }
 
 export interface AccountViewState {
@@ -645,6 +813,9 @@ export interface AccountViewState {
   reason?: string;
   /** Effective relay pool groups authorized for this account (`[]` when signed out). */
   relayGroups?: RelayGroup[];
+  instanceId?: string;
+  mode?: InstanceMode;
+  accessExpiresAt?: number;
 }
 
 export function initialAccountState(): AccountViewState {
@@ -710,25 +881,75 @@ export class AccountSession {
     this.now = now;
   }
 
+  /** Switches this session cleanly to a different instance's service and isolated vault. */
+  reconfigure(service: AccountService, vault: AccountVault): boolean {
+    this.advanceGeneration();
+    this.service = service;
+    this.vault = vault;
+    this.saved = emptyAccount();
+    this.access = null;
+    this.relay = null;
+    this.dirty = false;
+    this.initialized = false;
+    return this.initialize();
+  }
+
+  private isSelfHosted(): boolean {
+    return this.service.instanceConfig().mode === 'self-hosted';
+  }
+
   initialize(): boolean {
     if (this.initialized) {
       return true;
     }
     try {
+      const cfg = this.service.instanceConfig();
       const raw = this.vault.read();
       const saved = raw === null ? emptyAccount() : JSON.parse(raw) as SavedAccount;
-      if (saved === null || typeof saved.refreshToken !== 'string' ||
-        (saved.reading !== null && !validAccount(saved.reading)) ||
-        (saved.refreshToken.length > 0) !== (saved.reading !== null) ||
-        (saved.pending !== null && (typeof saved.pending !== 'object' ||
-          typeof saved.pending.verifier !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(saved.pending.verifier) ||
-          typeof saved.pending.state !== 'string' || !/^[A-Za-z0-9_-]{32}$/.test(saved.pending.state) ||
-          !Number.isSafeInteger(saved.pending.expiresAt)))) {
+      const validPending = saved !== null && (saved.pending === null || (typeof saved.pending === 'object' &&
+        typeof saved.pending.verifier === 'string' && /^[A-Za-z0-9_-]{43}$/.test(saved.pending.verifier) &&
+        typeof saved.pending.state === 'string' && /^[A-Za-z0-9_-]{32}$/.test(saved.pending.state) &&
+        Number.isSafeInteger(saved.pending.expiresAt)));
+      if (saved === null || typeof saved.refreshToken !== 'string' || !validPending) {
         throw new AccountError('storage');
       }
-      this.saved = saved;
-      if (saved.pending !== null && saved.pending.expiresAt <= this.now()) {
-        saved.pending = null;
+      if (cfg.mode === 'self-hosted') {
+        const hasSignedIn = saved.reading !== null;
+        const accessTok = typeof saved.accessToken === 'string' ? saved.accessToken : '';
+        const accessExp = typeof saved.accessExpiresAt === 'number' && Number.isSafeInteger(saved.accessExpiresAt)
+          ? saved.accessExpiresAt : 0;
+        if (hasSignedIn) {
+          if (saved.instanceId !== cfg.instanceId || saved.origin !== cfg.origin ||
+            accessTok.length === 0 || accessExp <= 0 ||
+            !validSelfHostedAccount(saved.reading as AccountReading, cfg.instanceId)) {
+            throw new AccountError('storage');
+          }
+        }
+        if (saved.pending !== null && saved.pending.instanceId !== undefined &&
+          (saved.pending.instanceId !== cfg.instanceId || saved.pending.origin !== cfg.origin)) {
+          throw new AccountError('storage');
+        }
+        this.saved = saved;
+        if (hasSignedIn && accessExp <= this.now()) {
+          this.saved = emptyAccount();
+          this.access = null;
+          this.persist();
+          this.initialized = true;
+          this.publish('expired');
+          return true;
+        }
+        if (hasSignedIn) {
+          this.access = { accessToken: accessTok, refreshToken: '', expiresAt: accessExp };
+        }
+      } else {
+        if ((saved.reading !== null && !validAccount(saved.reading)) ||
+          (saved.refreshToken.length > 0) !== (saved.reading !== null)) {
+          throw new AccountError('storage');
+        }
+        this.saved = saved;
+      }
+      if (this.saved.pending !== null && this.saved.pending.expiresAt <= this.now()) {
+        this.saved.pending = null;
         this.persist();
       }
       this.initialized = true;
@@ -757,12 +978,22 @@ export class AccountSession {
       if (generation !== this.generation) {
         return;
       }
-      this.saved.pending = { verifier: verifier, state: state, expiresAt: this.now() + 10 * 60 * 1000 };
+      const cfg = this.service.instanceConfig();
+      const signInTarget = this.service.signInUrl(challenge, state, client, this.language);
+      const pending: PendingSignIn = { verifier: verifier, state: state, expiresAt: this.now() + 10 * 60 * 1000 };
+      if (cfg.mode === 'self-hosted') {
+        pending.instanceId = cfg.instanceId;
+        pending.origin = cfg.origin;
+      }
+      this.saved.pending = pending;
       this.persist();
       this.publish();
       try {
-        await open(this.service.signInUrl(challenge, state, client, this.language));
-      } catch {
+        await open(signInTarget);
+      } catch (openError) {
+        if (openError instanceof AccountError && openError.code === 'policy_blocked') {
+          throw openError;
+        }
         throw new AccountError('browser');
       }
     } catch (error) {
@@ -800,7 +1031,12 @@ export class AccountSession {
       return false;
     }
     const pending = this.saved.pending;
+    const cfg = this.service.instanceConfig();
     if (pending === null || this.state.busy || callback['state'] !== pending.state) {
+      return false;
+    }
+    if (pending.instanceId !== undefined &&
+      (pending.instanceId !== cfg.instanceId || pending.origin !== cfg.origin)) {
       return false;
     }
     if (pending.expiresAt <= this.now()) {
@@ -825,7 +1061,8 @@ export class AccountSession {
       const error = callback['error'];
       if (error !== undefined) {
         throw new AccountError(error === 'access_denied' ? 'cancelled' :
-          error === 'device_limit' || error === 'account_disabled' ? error : 'service');
+          error === 'device_limit' || error === 'account_disabled' || error === 'client_upgrade_required'
+            ? error : 'service');
       }
       if (!callback['code']) {
         throw new AccountError('service');
@@ -838,7 +1075,17 @@ export class AccountSession {
       if (generation !== this.generation) {
         throw new AccountError('cancelled');
       }
-      const saved: SavedAccount = { refreshToken: tokens.refreshToken, reading: reading, pending: null };
+      const saved: SavedAccount = cfg.mode === 'self-hosted'
+        ? {
+            refreshToken: '',
+            accessToken: tokens.accessToken,
+            accessExpiresAt: tokens.expiresAt,
+            instanceId: cfg.instanceId,
+            origin: cfg.origin,
+            reading: reading,
+            pending: null,
+          }
+        : { refreshToken: tokens.refreshToken, reading: reading, pending: null };
       try {
         this.vault.write(JSON.stringify(saved));
       } catch {
@@ -853,10 +1100,48 @@ export class AccountSession {
         this.publish(this.errorCode(error as Error, true));
       }
       if (tokens !== null) {
-        await this.revokeUnused(tokens.refreshToken);
+        const revokeToken = cfg.mode === 'self-hosted' ? tokens.accessToken : tokens.refreshToken;
+        if (revokeToken.length > 0) {
+          await this.revokeUnused(revokeToken);
+        }
       }
     }
     return true;
+  }
+
+  /**
+   * Called when switching away from an active self-hosted company server: immediately clears the
+   * scoped company vault and transitions state to `'expired'` (preventing fake signed-in state on
+   * return), and best-effort revokes the short-lived bearer token on the server. Never touches
+   * official hosted accounts.
+   */
+  async expireAndRevokeSelfHostedOnLeave(): Promise<void> {
+    if (!this.isSelfHosted()) {
+      return;
+    }
+    const token = this.access?.accessToken ?? this.saved.accessToken ?? '';
+    const hadSession = this.saved.reading !== null || this.saved.pending !== null || token.length > 0;
+    const leavingService = this.service;
+    this.advanceGeneration();
+    this.saved = emptyAccount();
+    this.access = null;
+    this.relay = null;
+    this.dirty = false;
+    if (hadSession) {
+      try {
+        this.vault.write(JSON.stringify(emptyAccount()));
+      } catch {
+        // Best-effort clear of scoped company vault on leave.
+      }
+      this.publish(token.length > 0 ? 'expired' : '');
+    }
+    if (token.length > 0) {
+      try {
+        await leavingService.revoke(token);
+      } catch {
+        // Best-effort remote revocation; local session is already cleared and marked expired.
+      }
+    }
   }
 
   async signOut(): Promise<boolean> {
@@ -866,7 +1151,9 @@ export class AccountSession {
     if (this.state.status === 'signingIn') {
       return this.cancel();
     }
-    const token = this.saved.refreshToken;
+    const token = this.isSelfHosted()
+      ? (this.access?.accessToken ?? this.saved.accessToken ?? '')
+      : this.saved.refreshToken;
     try {
       this.vault.write(JSON.stringify(emptyAccount()));
     } catch {
@@ -905,6 +1192,20 @@ export class AccountSession {
 
   async check(): Promise<void> {
     if (!this.initialize() || this.saved.reading === null) {
+      return;
+    }
+    if (this.isSelfHosted() &&
+      (this.access === null || this.access.accessToken.length === 0 || this.access.expiresAt <= this.now())) {
+      this.advanceGeneration();
+      this.saved = emptyAccount();
+      this.access = null;
+      this.dirty = false;
+      try {
+        this.vault.write(JSON.stringify(emptyAccount()));
+      } catch {
+        // Best-effort clear of expired self-hosted session.
+      }
+      this.publish('expired');
       return;
     }
     if (this.checking !== null) {
@@ -1187,6 +1488,9 @@ export class AccountSession {
     if (this.access !== null && this.access.accessToken !== refused && this.access.expiresAt > this.now()) {
       return this.access.accessToken;
     }
+    if (this.isSelfHosted()) {
+      throw new AccountError('expired');
+    }
     if (this.refreshing !== null) {
       return this.refreshing;
     }
@@ -1230,7 +1534,7 @@ export class AccountSession {
       return;
     }
     if (error instanceof AccountError &&
-      ['invalid_grant', 'invalid_token', 'account_disabled'].includes(error.code)) {
+      ['invalid_grant', 'invalid_token', 'account_disabled', 'expired', 'instance_mismatch'].includes(error.code)) {
       this.advanceGeneration();
       this.saved = emptyAccount();
       this.access = null;
@@ -1278,6 +1582,7 @@ export class AccountSession {
   }
 
   private publish(error: string = '', busy: boolean = false, signingIn: boolean = false, reason: string = ''): void {
+    const cfg = this.service.instanceConfig();
     const status = this.saved.reading !== null ? 'signedIn' :
       signingIn || this.saved.pending !== null ? 'signingIn' : 'signedOut';
     const next: AccountViewState = {
@@ -1287,8 +1592,15 @@ export class AccountSession {
       error: error,
       reason: reason,
     };
+    if (cfg.mode === 'self-hosted') {
+      next.instanceId = cfg.instanceId;
+      next.mode = 'self-hosted';
+      if (status === 'signedIn' && this.access !== null) {
+        next.accessExpiresAt = this.access.expiresAt;
+      }
+    }
     if (status === 'signedIn') {
-      next.relayGroups = this.relayGroups;
+      next.relayGroups = cfg.mode === 'self-hosted' ? [] : this.relayGroups;
     }
     this.state = next;
     this.changed(this.state);

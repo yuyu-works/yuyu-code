@@ -20,6 +20,21 @@ let ownRefreshGeneration: number = 0;
 let publishedAccount: string | undefined;
 let publishedSession: number | undefined;
 let publishedOwnSignature: string = '';
+let officialDiscoveryAllowed: () => boolean = (): boolean => true;
+
+export function setOfficialDiscoveryAllowed(predicate: () => boolean): void {
+  officialDiscoveryAllowed = predicate;
+}
+
+export function resetAccountComputersForInstanceSwitch(): void {
+  refreshGeneration++;
+  ownRefreshGeneration++;
+  publishedAccount = undefined;
+  publishedSession = undefined;
+  publishedOwnSignature = '';
+  publish({ status: 'signedOut', computers: [] });
+  publishOwnRelay(emptyOwnRelayComputers());
+}
 
 export interface AccountComputersState {
   /** loading: never asked or asking now; ready: merged rows are current;
@@ -129,6 +144,12 @@ async function fetchHosts(
  * without a token is unavailable rather than signed out when the account is still signed in. */
 export async function refreshAccountComputers(known: KnownHostRef[]): Promise<AccountHost[] | null> {
   const generation = ++refreshGeneration;
+  if (!officialDiscoveryAllowed()) {
+    publishedAccount = undefined;
+    publishedSession = undefined;
+    publish({ status: 'signedOut', computers: [] });
+    return null;
+  }
   const session = accountSession.sessionGeneration;
   const account = accountSession.state.reading?.account.id;
   if (accountSession.state.status !== 'signedIn' || account === undefined) {

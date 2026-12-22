@@ -342,4 +342,12 @@ export class AccountAvatarCache<T> {
     this.releaseAllImages();
     this.revision++;
   }
+
+  /** Resets memory and active-account tracking on server switch without purging disk cache. */
+  resetForInstanceSwitch(): void {
+    this.generation++;
+    this.releaseAllImages();
+    this.activeAccountId = undefined;
+    this.revision++;
+  }
 }

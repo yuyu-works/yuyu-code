@@ -3,14 +3,18 @@
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { util } from '@kit.ArkTS';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
-import { connection, socket, webSocket } from '@kit.NetworkKit';
+import { connection, http, socket, webSocket } from '@kit.NetworkKit';
 import type { BusinessError } from '@kit.BasicServicesKit';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import { HostClosedError } from '../protocol/RelayDial';
 import type { RdGrant } from '../protocol/RdCatalog';
 import { sameRdRoute, validRdGrant } from '../protocol/RdCatalog';
 import { connectMessage, connectSocketPath, isRelayDrainMessage, isRelayHostId, MAX_RELAY_MESSAGE, parseRelayInfo, RELAY_URL, relayInfoPath, relayRefusal, relaySocketUrl, trustedRelay } from '../protocol/Relay';
-import { buildPinnedGetRequest, certificateMatchesPin, decodeChunkedBody, isValidPin, isWebSocketUpgrade, literalAddress, parsePinnedHttpHead, parsePinnedHttpResponseHead, pinnedTarget, PinnedTarget } from '../protocol/RelayPin';
+import { buildPinnedGetRequest, buildPinnedHttpRequest, certificateMatchesPin, decodeChunkedBody, isValidPin, isWebSocketUpgrade, literalAddress, parsePinnedHttpHead, parsePinnedHttpResponseHead, pinnedTarget, PinnedTarget } from '../protocol/RelayPin';
+import { certificateMatchesHostname, evaluateCertificateValidity, inspectCertificateDer, verifyObservedCertificateAgainstTrust } from '../yuyu/CertificateVerification';
+import type { CertificateRuntimeMatchFail, ParsedCertificate, TrustedCertificateRecord } from '../yuyu/CertificateVerification';
+import { INSTANCE_DISCOVERY_PATH, parseInstanceDiscovery } from '../yuyu/InstanceModels';
+import type { DiscoveryParseError, DiscoveryParseFail, DiscoveryParseOk, InstanceDiscoveryDocument } from '../yuyu/InstanceModels';
 import { concatBytes, utf8Decode, utf8Encode } from '../crypto/BaseEncoding';
 import { currentCryptoPrimitives } from '../crypto/Primitives';
 import type { CancelSignal, DirectDialOptions, FrameTransport, RdDialOptions, RdTransport, RelayDialOptions, TransportDialer } from './Transport';
@@ -174,6 +178,41 @@ class PinnedSocket {
     }
   }
 
+  /** Connects over TLS without sending HTTP payload and returns the peer leaf DER certificate. */
+  async connectForInspection(target: PinnedTarget, timeoutMs: number): Promise<Uint8Array> {
+    const tls = this.tls;
+    const address = await socketAddress(target.host, target.port);
+    if (this.closed) throw new Error('pinned TLS closed');
+    const ipv6 = address.family === 2;
+    await tls.bind({ address: ipv6 ? '::' : '0.0.0.0', family: ipv6 ? 2 : 1, port: 0 });
+    if (this.closed) throw new Error('pinned TLS closed');
+    this.listenersAttached = true;
+    tls.on('message', (info: socket.SocketMessageInfo): void => {
+      if (info?.message !== undefined) {
+        this.push(new Uint8Array(info.message));
+      }
+    });
+    tls.on('close', (): void => {
+      this.die(null);
+    });
+    tls.on('error', (err: BusinessError): void => {
+      hilog.warn(0x0000, 'YuyuCode', 'instance TLS error %{public}d %{public}s', err?.code ?? -1, err?.message ?? '');
+      this.die(new Error('instance TLS failed'));
+    });
+    const connectOptions: socket.TLSConnectOptions = {
+      address,
+      secureOptions: { protocols: [socket.Protocol.TLSv12, socket.Protocol.TLSv13] },
+      ALPNProtocols: ['http/1.1'],
+      skipRemoteValidation: true,
+      timeout: timeoutMs,
+    };
+    await tls.connect(connectOptions);
+    if (this.closed) throw new Error('pinned TLS closed');
+    const raw = await tls.getRemoteCertificate();
+    if (this.closed) throw new Error('pinned TLS closed');
+    return raw.data.slice();
+  }
+
   private push(chunk: Uint8Array): void {
     if (this.readers.length > 0) {
       const reader = this.readers.shift() as (chunk: Uint8Array) => void;
@@ -310,6 +349,258 @@ export interface PinnedHttpResponse {
   status: number;
   body: string;
   headers: Record<string, string>;
+}
+
+export type PinnedCertificateFailureReason =
+  | 'invalid_certificate'
+  | 'hostname_mismatch'
+  | 'expired'
+  | 'not_yet_valid'
+  | 'certificate_changed';
+
+export class PinnedCertificateError extends Error {
+  readonly reason: PinnedCertificateFailureReason;
+  readonly observed: ParsedCertificate | null;
+
+  constructor(reason: PinnedCertificateFailureReason, observed: ParsedCertificate | null) {
+    super('Pinned certificate verification failed');
+    this.reason = reason;
+    this.observed = observed;
+  }
+}
+
+export type InstanceProbeError =
+  | 'invalid_origin'
+  | 'network'
+  | 'invalid_certificate'
+  | 'hostname_mismatch'
+  | 'expired'
+  | 'not_yet_valid'
+  | 'redirect_refused'
+  | 'http_error'
+  | DiscoveryParseError;
+
+export interface InstanceProbeResult {
+  ok: boolean;
+  error: InstanceProbeError | '';
+  httpStatus: number;
+  certificate: ParsedCertificate | null;
+  trustedBySystem: boolean;
+  discovery: InstanceDiscoveryDocument | null;
+}
+
+async function readHttpResponseFromStream(stream: PinnedSocket): Promise<PinnedHttpResponse> {
+  let buffer = new Uint8Array(0);
+  for (;;) {
+    const head = parsePinnedHttpResponseHead(buffer);
+    if (head !== null) {
+      if (head.bodyStart > 16 * 1024) {
+        throw new Error('pinned relay header too large');
+      }
+      if (head.chunked) {
+        for (;;) {
+          const bodyBytes = decodeChunkedBody(buffer.subarray(head.bodyStart), 64 * 1024);
+          if (bodyBytes !== null) {
+            return { status: head.status, body: utf8Decode(bodyBytes), headers: head.headers };
+          }
+          if (buffer.length - head.bodyStart > 128 * 1024) {
+            throw new Error('pinned relay chunked body too large');
+          }
+          const more = await stream.read();
+          if (more.length === 0) {
+            throw new Error('pinned relay closed mid-chunked-response');
+          }
+          buffer = concatBytes([buffer, more]);
+        }
+      }
+      if (head.contentLength !== null) {
+        if (head.contentLength > 64 * 1024) {
+          throw new Error('pinned relay answer too large');
+        }
+        while (buffer.length < head.bodyStart + head.contentLength) {
+          const more = await stream.read();
+          if (more.length === 0) {
+            throw new Error('pinned relay closed mid-response');
+          }
+          buffer = concatBytes([buffer, more]);
+        }
+        const bodyBytes = buffer.subarray(head.bodyStart, head.bodyStart + head.contentLength);
+        return { status: head.status, body: utf8Decode(bodyBytes), headers: head.headers };
+      }
+      for (;;) {
+        if (buffer.length - head.bodyStart > 64 * 1024) {
+          throw new Error('pinned relay answer too large');
+        }
+        const more = await stream.read();
+        if (more.length === 0) {
+          return { status: head.status, body: utf8Decode(buffer.subarray(head.bodyStart)), headers: head.headers };
+        }
+        buffer = concatBytes([buffer, more]);
+      }
+    }
+    if (buffer.length > 16 * 1024) {
+      throw new Error('pinned relay answer unreadable');
+    }
+    const more = await stream.read();
+    if (more.length === 0) {
+      throw new Error('pinned relay closed before headers');
+    }
+    buffer = concatBytes([buffer, more]);
+  }
+}
+
+/**
+ * Unauthenticated company server probe:
+ * 1) Inspects leaf X.509 DER certificate over TLS before sending any HTTP bytes.
+ * 2) Hard-rejects invalid DER, hostname mismatch, expired, or not-yet-valid certificates without
+ *    sending any HTTP request.
+ * 3) Checks system CA trust via @kit.NetworkKit http (remoteValidation: 'system', maxRedirects: 0).
+ * 4) If self-signed / private CA, fetches GET /api/v1/instance over the same inspected TLS socket.
+ * 5) Strictly validates the same-origin discovery document; never sends credentials or follows redirects.
+ */
+export async function probeInstanceServer(
+  origin: string,
+  timeoutMs: number = 12000,
+): Promise<InstanceProbeResult> {
+  const target = pinnedTarget(origin);
+  if (target === null) {
+    return { ok: false, error: 'invalid_origin', httpStatus: 0, certificate: null, trustedBySystem: false, discovery: null };
+  }
+  const stream = new PinnedSocket();
+  let cert: ParsedCertificate | null = null;
+  try {
+    return await stream.withDeadline(timeoutMs, async (): Promise<InstanceProbeResult> => {
+      let der: Uint8Array;
+      try {
+        der = await stream.connectForInspection(target, timeoutMs);
+      } catch {
+        return { ok: false, error: 'network', httpStatus: 0, certificate: null, trustedBySystem: false, discovery: null };
+      }
+      cert = await inspectCertificateDer(der);
+      if (cert === null) {
+        return { ok: false, error: 'invalid_certificate', httpStatus: 0, certificate: null, trustedBySystem: false, discovery: null };
+      }
+      const nowMs = Date.now();
+      if (!certificateMatchesHostname(cert, target.host)) {
+        return { ok: false, error: 'hostname_mismatch', httpStatus: 0, certificate: cert, trustedBySystem: false, discovery: null };
+      }
+      const validity = evaluateCertificateValidity(cert, nowMs);
+      if (validity !== 'valid') {
+        return { ok: false, error: validity, httpStatus: 0, certificate: cert, trustedBySystem: false, discovery: null };
+      }
+
+      // Check whether the system/company CA store already validates this origin (no credentials, no redirects).
+      let trustedBySystem = false;
+      let status = 0;
+      let body = '';
+      const acceptHeaders: Record<string, string> = { 'Accept': 'application/json' };
+      const sysReq = http.createHttp();
+      try {
+        const sysOptions: http.HttpRequestOptions = {
+          method: http.RequestMethod.GET,
+          header: acceptHeaders,
+          expectDataType: http.HttpDataType.STRING,
+          usingCache: false,
+          maxRedirects: 0,
+          maxLimit: 64 * 1024,
+          connectTimeout: timeoutMs,
+          readTimeout: timeoutMs,
+          remoteValidation: 'system',
+          sniHostName: target.host,
+        };
+        const sysResp = await sysReq.request(origin + INSTANCE_DISCOVERY_PATH, sysOptions);
+        trustedBySystem = true;
+        status = sysResp.responseCode;
+        body = typeof sysResp.result === 'string' ? sysResp.result : '';
+      } catch {
+        trustedBySystem = false;
+      } finally {
+        sysReq.destroy();
+      }
+
+      if (!trustedBySystem) {
+        const reqBytes = buildPinnedHttpRequest(target, 'GET', INSTANCE_DISCOVERY_PATH, acceptHeaders);
+        await stream.write(reqBytes);
+        const resp = await readHttpResponseFromStream(stream);
+        status = resp.status;
+        body = resp.body;
+      }
+
+      if (status >= 300 && status < 400) {
+        return { ok: false, error: 'redirect_refused', httpStatus: status, certificate: cert, trustedBySystem, discovery: null };
+      }
+      if (status !== 200) {
+        return { ok: false, error: 'http_error', httpStatus: status, certificate: cert, trustedBySystem, discovery: null };
+      }
+      const parsed = parseInstanceDiscovery(body, origin);
+      if (parsed.ok === false) {
+        const fail = parsed as DiscoveryParseFail;
+        return { ok: false, error: fail.error, httpStatus: status, certificate: cert, trustedBySystem, discovery: null };
+      }
+      const okDoc = parsed as DiscoveryParseOk;
+      return {
+        ok: true,
+        error: '',
+        httpStatus: status,
+        certificate: cert,
+        trustedBySystem,
+        discovery: okDoc.document,
+      };
+    });
+  } catch {
+    return { ok: false, error: 'network', httpStatus: 0, certificate: cert, trustedBySystem: false, discovery: null };
+  } finally {
+    stream.close();
+  }
+}
+
+/**
+ * Executes an HTTPS request (GET/POST/DELETE) to a verified company server:
+ * verifies leaf SHA-256 fingerprint, SPKI pin, hostname, and validity on the TLS connection
+ * BEFORE writing a single byte of headers or credentials. Throws PinnedCertificateError on any
+ * certificate change, hostname mismatch, or expiry. Never follows redirects.
+ */
+export async function pinnedInstanceHttpRequest(
+  origin: string,
+  trusted: TrustedCertificateRecord,
+  method: string,
+  path: string,
+  headers: Record<string, string>,
+  body: string = '',
+  timeoutMs: number = 15000,
+  lockedCertificateSha256: string | null = null,
+): Promise<PinnedHttpResponse> {
+  const target = pinnedTarget(origin);
+  if (target === null) {
+    throw new Error('invalid pinned instance origin');
+  }
+  const bodyBytes = body.length > 0 ? utf8Encode(body) : new Uint8Array(0);
+  const requestBytes = buildPinnedHttpRequest(target, method, path, headers, bodyBytes);
+  const stream = new PinnedSocket();
+  try {
+    return await stream.withDeadline(timeoutMs, async (): Promise<PinnedHttpResponse> => {
+      const der = await stream.connectForInspection(target, timeoutMs);
+      const observed = await inspectCertificateDer(der);
+      if (observed === null) {
+        throw new PinnedCertificateError('invalid_certificate', null);
+      }
+      const check = verifyObservedCertificateAgainstTrust(
+        observed,
+        trusted,
+        target.host,
+        Date.now(),
+        lockedCertificateSha256,
+      );
+      if (check.ok === false) {
+        const fail = check as CertificateRuntimeMatchFail;
+        throw new PinnedCertificateError(fail.reason, observed);
+      }
+      await stream.write(requestBytes);
+      return await readHttpResponseFromStream(stream);
+    });
+  } finally {
+    stream.close();
+  }
 }
 
 /**
