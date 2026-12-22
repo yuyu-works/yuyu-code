@@ -42,7 +42,8 @@ import {
   buildAgentInboxLaterParams, buildAgentInboxListParams, buildAgentInboxMarkReadParams,
   botRoutineTitle, buildMoveQueuedParams,
   DEFAULT_WORKTREE_BRANCH_TEMPLATE, encodeProjectIcon, MOVE_QUEUED_METHOD, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
-  parseAgentInboxItemResult, parseAgentInboxListResult, parseExtensionChangeEntry, parseMoveQueuedResult, parsePermissionRisk, parseProjectIcon,
+  parseAgentInboxItemResult, parseAgentInboxListResult, parseExtensionChangeEntry, parseMoveQueuedResult, parseNoticeMessages, parsePermissionRisk,
+  parsePermissionRuleMeta, parseProjectIcon,
   parseSessionBrowserTabs, parseSessionComputerUseState, parseSshBuiltInTool, registerDecisionEntry, registerKettuEvent, registerSessionContinuesAt,
   registerSessionSwarm, registerStepCheckData, registerSwarmReceiptEntry, registerUnknownEntryKind,
   sanitizeOutlineEntries, sessionSwarmOf, stepCheckKindOfTitle, unknownEntryMarker,
@@ -407,6 +408,8 @@ export interface LiveSessionError {
   code: string;
   message: string;
   reason?: string;
+  /** What fills in the words that the reason names. */
+  params?: unknown;
   serverMessage?: string;
   requestId?: number;
   method?: string;
@@ -1938,6 +1941,7 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
               preferred: option.preferred === true ? true : undefined,
               tone: kind.startsWith('reject') ? 'danger' : kind === 'allow_once' || option.preferred === true ? 'primary' : 'secondary',
               takesNote: option.note === true,
+              ruleMeta: parsePermissionRuleMeta(option.ruleMeta),
             };
           }),
           resolvedOptionId,
@@ -2036,6 +2040,7 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
       text: [noticeTitle ?? '', noticeDescription ?? ''].filter(Boolean).join('\n'),
       noticeTitle,
       noticeDescription,
+      noticeMessages: parseNoticeMessages(raw),
       noticeCause,
       noticeAfter,
       severity: raw.severity === 'warning' || raw.severity === 'error' ? raw.severity : 'info',
@@ -4270,7 +4275,8 @@ export class LiveSessions {
           const error = object(raw.error);
           const data = error.data === undefined || error.data === null ? {} : object(error.data);
           return { error: { requestId: id, method: request.method, sessionId,
-            code: text(error.code) || 'internal', message: text(error.message) || 'Host request failed', reason: text(data.reason) || undefined } };
+            code: text(error.code) || 'internal', message: text(error.message) || 'Host request failed', reason: text(data.reason) || undefined,
+            params: data.params } };
         }
         if (pending.removed) return { ack: { requestId: id, method: request.method, sessionId } };
         if (request.method === 'sessions.open' || request.method === 'sessions.snapshot') resyncSessionId = sessionId;

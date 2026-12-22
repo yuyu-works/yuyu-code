@@ -3,6 +3,7 @@
 import type { SessionComputerUseState } from './ComputerUseState';
 import type { HostSignal } from '../protocol/HostLink';
 import type { HostRelayRoutePreference } from '../protocol/ProtocolTypes';
+import type { NoticeMessages, PermissionRuleMeta } from '../yuyu/HostMessage';
 import { YUYU_BRANCH_PREFIX } from '../yuyu/YuyuBrand';
 import type { ExtensionChangeEntry } from './ExtensionChangeModels';
 import type { BotChangeEntry, BotDispatchEntry, BotHandoffEntry, BotSessionRef } from './BotModels';
@@ -446,6 +447,8 @@ export interface PermissionOption {
   description?: string;
   preferred?: boolean;
   takesNote?: boolean;
+  /** What an option that is remembered covers; permissionRuleText words it. */
+  ruleMeta?: PermissionRuleMeta;
 }
 
 export type PermissionRisk = 'safe' | 'risky' | 'destructive';
@@ -729,6 +732,7 @@ export interface ThreadEntry {
   severity?: 'info' | 'warning' | 'error';
   noticeTitle?: string;
   noticeDescription?: string;
+  noticeMessages?: NoticeMessages;
   noticeCause?: string;
   noticeAfter?: string;
   dismissed?: boolean;
