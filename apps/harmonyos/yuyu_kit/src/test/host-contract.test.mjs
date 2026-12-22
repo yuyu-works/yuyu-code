@@ -55,17 +55,10 @@ const ALLOWED = new Map([
 
 // Known to fail, by the issue that tracks them. Remove a method here once its requests are right.
 const KNOWN_GAPS = new Map(Object.entries({
-  670: [
-    'settings.setAgentEnabled', 'settings.setAgentMode', 'settings.setAgentModel', 'settings.setAgentBinary',
-    'settings.addAgent', 'settings.removeAgent', 'agents.claudeSettings', 'agents.setClaudeSetting',
-    'agents.autoCompact', 'agents.setAutoCompact',
-  ],
   671: [
     'remote.renameHost', 'remote.checkOwnRelay', 'remote.useOwnRelay', 'remote.closePairing',
     'remote.answerPairing', 'remote.activity',
   ],
-  673: ['providers.applyModelSync', 'providers.import'],
-  675: ['computer.stop', 'computer.handBack'],
 }).flatMap(([issue, methods]) => methods.map((method) => [method, `#${issue}`])));
 
 // Requests the host does not take yet. The pages offer them only to a host that announces their feature.

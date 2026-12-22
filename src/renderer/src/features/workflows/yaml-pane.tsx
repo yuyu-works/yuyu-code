@@ -18,6 +18,7 @@ import { editorTheme } from '@renderer/features/files/code-theme'
 import { useCodeThemes } from '@renderer/features/session/markdown/code-themes'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useDark } from '@renderer/hooks/use-dark'
+import { problemText } from '@renderer/lib/host-words'
 
 const EXTERNAL_SYNC = Annotation.define<boolean>()
 
@@ -314,7 +315,7 @@ export function YamlPane({
                   className="flex w-full items-baseline gap-1.5 rounded px-1 py-0.5 text-left transition-colors hover:bg-[color-mix(in_srgb,var(--danger)_10%,transparent)]"
                 >
                   {issue.at && <code className="shrink-0 font-mono opacity-80">{issue.at}</code>}
-                  <span className="min-w-0 truncate">{issue.message}</span>
+                  <span className="min-w-0 truncate">{problemText(issue)}</span>
                 </button>
               </li>
             ))}

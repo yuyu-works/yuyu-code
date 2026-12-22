@@ -26,6 +26,7 @@ import kotlinx.serialization.json.put
 import com.anzhiyu.yuyucode.kit.core.jsonObjNullable
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.core.strVal
+import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 import java.util.Locale
 
 // ============================================================================
@@ -642,8 +643,12 @@ data class BotChannelTestResult(
     val ok: Boolean = false,
     val label: String? = null,
     val error: String? = null,
+    val errorCode: String? = null,
+    val errorParams: JsonObject? = null,
     val conflict: Boolean? = null,
-)
+) {
+    val shownError: String? get() = HostMessage.worded(error, errorCode, errorParams)
+}
 
 /** Partial update payload for `bots.channelConfigure`. */
 data class BotChannelConfigPatch(
@@ -1660,6 +1665,8 @@ data class BotRequest(
     val status: BotRequestStatus = BotRequestStatus.Queued,
     val summary: String? = null,
     val error: String? = null,
+    val errorCode: String? = null,
+    val errorParams: JsonObject? = null,
     val dedupKey: String? = null,
     val createdAt: Double = 0.0,
     val updatedAt: Double = 0.0,
@@ -1687,6 +1694,8 @@ data class BotRequest(
     val escalatedSessionId: String? = null,
     val delivery: BotDelivery? = null,
 ) {
+    val shownError: String? get() = HostMessage.worded(error, errorCode, errorParams)
+
     /** Queue ordering key (smaller appears earlier; `moveToFront` assigns a smaller `queueAt`). */
     val queueOrderKey: Double get() = queueAt ?: createdAt
 
