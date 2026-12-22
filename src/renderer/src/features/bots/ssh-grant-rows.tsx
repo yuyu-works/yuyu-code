@@ -4,7 +4,7 @@
 import { useEffect, useState } from 'react'
 import { Cancel01Icon, File02Icon, ServerStack01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { BotGrant } from '@shared/bots'
+import { BOT_SSH_GRANT_LEVELS, type BotGrant } from '@shared/bots'
 import type { ManagedSshServer } from '@shared/ssh-vault'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { SystemLogo } from '@renderer/components/system-logo'
@@ -19,16 +19,19 @@ import {
 } from '@renderer/features/settings/ssh-servers/ssh-format'
 import { StatusMark } from '@renderer/features/settings/ssh-servers/ssh-servers-workbench'
 import { LOCAL_SCOPE, hostScope } from '@renderer/stores/host-scope'
+import { useLevelWords } from './bot-page-model'
+import { LevelMenu } from './grant-rows'
 import '@renderer/features/settings/ssh-servers/ssh-servers.css'
 
 const NOT_CHECKING: ReadonlySet<string> = new Set()
 
-/** One server granted to the Bot: as Settings › SSH servers draws it, with remove at its end. */
+/** One server granted to the Bot: as Settings › SSH servers draws it, then its level and remove. */
 export function SshGrantRow({
   botName,
   grant,
   server,
   held,
+  onChange,
   onRemove,
 }: {
   botName: string
@@ -36,9 +39,11 @@ export function SshGrantRow({
   server: ManagedSshServer | undefined
   /** Waits for the user to confirm it, so the Bot cannot use it yet. */
   held: boolean
+  onChange: (grant: Extract<BotGrant, { kind: 'ssh' }>) => void
   onRemove: () => void
 }) {
   const { t } = useTranslation('bots')
+  const words = useLevelWords()
   // When the row opened, for how long ago a server was last checked.
   const [now] = useState(() => Date.now())
   const name = server?.alias ?? grant.name ?? grant.serverId
@@ -81,6 +86,13 @@ export function SshGrantRow({
               now={now}
             />
           )}
+          <LevelMenu
+            label={t('grants.levelLabel', { name })}
+            value={grant.level}
+            levels={BOT_SSH_GRANT_LEVELS}
+            words={words.ssh}
+            onChange={(level) => onChange({ ...grant, level })}
+          />
           <span className="ss-tools">
             <IconAction
               label={t('grants.sshRemove', { name, bot: botName })}

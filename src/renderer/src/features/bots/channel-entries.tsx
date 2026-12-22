@@ -18,7 +18,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import {
-  botAccessOfLevel,
+  BOT_GRANT_LEVELS,
   botChannelCeiling,
   botGrantHold,
   botChannelConnection,
@@ -30,6 +30,7 @@ import {
   type BotChannelConnectionView,
   type BotChat,
   type BotChannelView,
+  type BotGrantLevel,
   type BotPairingCode,
   type BotView,
 } from '@shared/bots'
@@ -111,6 +112,18 @@ type T = TFunction<'bots'>
 
 function warn(error: unknown): void {
   toast(errorMessage(error), undefined, { tone: 'warning' })
+}
+
+/** Sets how far a channel may go. A level the user picks here also settles one on hold. */
+async function setChannelLevel(
+  bot: BotView,
+  channelKey: string,
+  maxLevel: BotGrantLevel,
+): Promise<void> {
+  const { bindChannel, confirmGrant } = useBotsStore.getState()
+  const ref = { kind: 'channel', channelKey } as const
+  await bindChannel(bot.id, channelKey, { maxLevel })
+  if (maxLevel !== 'read' && botGrantHold(bot, ref)) await confirmGrant(bot.id, ref)
 }
 
 function openPluginPage(pluginId: string, hostId: string | null): void {
@@ -392,10 +405,21 @@ export function ChannelEntryRows({
               trouble(conn, t) ?? chatsLine(channel, t),
             ]
           : [formatChannelHowToAsk(channel.howToAsk, bot.handle), t('channel.perThing')]
-        const canChange = botAccessOfLevel(botChannelCeiling(bot, channel.channelKey)) === 'write'
+        const level = botChannelCeiling(bot, channel.channelKey)
         const controls = (
           <span className="kbm-pair">
-            <Fact>{canChange ? t('channel.canChangeShort') : t('channel.readOnlyShort')}</Fact>
+            <SettingSelect
+              label={t('manage.channelLevel', { name })}
+              value={level}
+              className="kbm-select"
+              options={BOT_GRANT_LEVELS.map((value) => ({
+                value,
+                label: t(`manage.channelMax.${value}`),
+              }))}
+              onChange={(next) =>
+                void setChannelLevel(bot, channel.channelKey, next).catch(warn)
+              }
+            />
             <SettingSwitch
               label={t('manage.channelEnabled', { name })}
               checked={binding?.enabled === true}
@@ -1265,7 +1289,6 @@ const REPLY_HINTS = {
 function ChannelChatSections({ bot, channel }: { bot: BotView; channel: BotChannelView }) {
   const { t, title } = useWords()
   const bindChannel = useBotsStore((s) => s.bindChannel)
-  const confirmGrant = useBotsStore((s) => s.confirmGrant)
   const home = useBotsStore((s) => s.homes[bot.id] ?? null)
   const binding = bot.channels?.[channel.channelKey]
   const name = title(channel)
@@ -1372,15 +1395,18 @@ function ChannelChatSections({ bot, channel }: { bot: BotView; channel: BotChann
                 }
               />
             </PlainRow>
-            <PlainRow name={t('channel.canChange')} line={t('channel.canChangeHint')}>
-              <SettingSwitch
-                label={t('channel.canChange')}
-                checked={botAccessOfLevel(botChannelCeiling(bot, channel.channelKey)) === 'write'}
-                onChange={(on) => {
-                  const ref = { kind: 'channel', channelKey: channel.channelKey } as const
-                  if (on && botGrantHold(bot, ref)) void confirmGrant(bot.id, ref).catch(warn)
-                  else bind({ maxLevel: on ? 'full' : 'read' })
-                }}
+            <PlainRow name={t('channel.ceiling')} line={t('channel.ceilingHint')}>
+              <SettingSelect
+                label={t('channel.ceiling')}
+                value={botChannelCeiling(bot, channel.channelKey)}
+                className="kbm-select"
+                options={BOT_GRANT_LEVELS.map((value) => ({
+                  value,
+                  label: t(`manage.channelMax.${value}`),
+                }))}
+                onChange={(next) =>
+                  void setChannelLevel(bot, channel.channelKey, next).catch(warn)
+                }
               />
             </PlainRow>
           </Section>

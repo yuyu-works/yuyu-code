@@ -306,7 +306,7 @@ export function BotAvatar({
   // An avatar that reacts to a click takes keyboard focus as well, with the ring on its corners.
   return (
     <span
-<<<<<<< HEAD
+      data-kettu-slot="avatar"
       ref={box}
       className={cn(
         'relative inline-flex shrink-0 select-none',
@@ -319,12 +319,6 @@ export function BotAvatar({
       data-no-swipe={touch ? '' : undefined}
       {...(pressable && { role: 'button', tabIndex: 0, 'aria-label': name })}
       {...touch}
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      className={cn('relative inline-flex shrink-0 select-none', className)}
-=======
-      data-kettu-slot="avatar"
-      className={cn('relative inline-flex shrink-0 select-none', className)}
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       style={
         {
           '--bot-avatar-base': `${size}px`,

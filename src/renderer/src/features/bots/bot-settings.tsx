@@ -48,6 +48,7 @@ import {
   UserIcon,
   UserLock01Icon,
   UserSquareIcon,
+  Wrench01Icon,
   ZapIcon,
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
@@ -59,9 +60,8 @@ import {
   type BotMutationErrorDescriptor,
 } from '@shared/bot-handle'
 import {
+  BOT_GRANT_LEVELS,
   BOT_NAME_CHARS,
-  botAccessOfLevel,
-  botLevelOfAccess,
   BOT_TERMINAL_STATUSES,
   DEFAULT_BOT_LIMITS,
   botChats,
@@ -71,11 +71,11 @@ import {
   isBotPlaceGrant,
   normalizeBotCollab,
   normalizeBotNotify,
-  type BotAccess,
   type BotAvatar as BotAvatarSpec,
   type BotChanges,
   type BotGrant,
   type BotGrantAsk,
+  type BotGrantLevel,
   type BotHandoffView,
   type BotHostTarget,
   type BotNotify,
@@ -165,12 +165,8 @@ import { isPrivateEntry, usesChannel } from './channel-view'
 import { DeleteBotDialog } from './delete-bot-dialog'
 import { AddGrantRow, GrantRow } from './grant-rows'
 import { RoleEditor } from './new-bot-page'
-<<<<<<< HEAD
 import { BotAutoRoutingSettingsBlock, PersonalAgentSettingsBlock } from './personal-settings-blocks'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
 import { SshAuditRow, SshGrantRow } from './ssh-grant-rows'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { BotRoutinePage, BotRoutineRows, NewBotRoutinePage } from './routine-entries'
 import {
   NewWebhookPage,
@@ -362,7 +358,9 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
 
   const name = bot.name
   const pageBody: Record<BotSettingsPageId, () => ReactNode> = {
-    role: () => <RoleSection bot={bot} homeName={homeName} homePlatform={homePlatform} />,
+    role: () => (
+      <RoleSection bot={bot} home={home} homeName={homeName} homePlatform={homePlatform} />
+    ),
     agent: () => <ModelSection bot={bot} home={home} />,
     projects: () => <ProjectsPage bot={bot} home={home} targets={targets} />,
     ssh: () => <SshPage bot={bot} home={home} targets={targets} />,
@@ -472,166 +470,6 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
               aria-labelledby={`bot-settings-heading-${activePage}`}
               className="kbs-sec"
             >
-<<<<<<< HEAD
-              <RoleSection bot={bot} home={home} homeName={homeName} homePlatform={homePlatform} />
-            </SettingsAnchorSection>
-
-            <SettingsAnchorSection
-              id="model"
-              sectionRef={setSectionRef('model')}
-              title={t('manage.sections.model')}
-              subtitle={t('manage.sectionSubs.model')}
-            >
-              <ModelSection bot={bot} home={home} />
-            </SettingsAnchorSection>
-
-            <SettingsAnchorSection
-              id="access"
-              sectionRef={setSectionRef('access')}
-              title={t('manage.sections.access')}
-              subtitle={t('manage.sectionSubs.access', { name: bot.name })}
-            >
-              <AccessSection bot={bot} home={home} targets={targets} />
-            </SettingsAnchorSection>
-
-            <SettingsAnchorSection
-              id="callers"
-              sectionRef={setSectionRef('callers')}
-              title={t('manage.sections.callers')}
-              subtitle={t('manage.sectionSubs.callers', { name: bot.name })}
-            >
-              <CallersSection
-                bot={bot}
-                homeName={homeName}
-                onOpenChannel={(key) => setEntryView({ kind: 'channel', key })}
-                onOpenHook={(id) => setEntryView({ kind: 'hook', id })}
-                onNewHook={() => setEntryView({ kind: 'new-hook' })}
-                onOpenRoutine={(id) => setEntryView({ kind: 'routine', id })}
-                onNewRoutine={() => setEntryView({ kind: 'new-routine' })}
-                onJumpToAccess={() => scrollToSection('access')}
-              />
-            </SettingsAnchorSection>
-
-            <SettingsAnchorSection
-              id="notifications"
-              sectionRef={setSectionRef('notifications')}
-              title={t('manage.sections.notifications')}
-              subtitle={t('manage.sectionSubs.notifications', { name: bot.name })}
-            >
-              <NotificationsSection bot={bot} />
-            </SettingsAnchorSection>
-
-            <SettingsAnchorSection
-              id="limits"
-              sectionRef={setSectionRef('limits')}
-              title={t('manage.sections.limits')}
-              subtitle={t('manage.sectionSubs.limits')}
-            >
-              <LimitsSection bot={bot} />
-            </SettingsAnchorSection>
-
-            <SettingsAnchorSection
-              id="computer"
-              sectionRef={setSectionRef('computer')}
-              title={t('manage.sections.computer')}
-              subtitle={t('manage.sectionSubs.computer', { name: bot.name })}
-            >
-              <ComputerSection
-                bot={bot}
-                home={home}
-                homeName={homeName}
-                homePlatform={homePlatform}
-              />
-            </SettingsAnchorSection>
-
-            <SettingsAnchorSection
-              id="lifecycle"
-              sectionRef={setSectionRef('lifecycle')}
-              title={t('manage.sections.lifecycle')}
-              subtitle={t('manage.sectionSubs.lifecycle', { name: bot.name })}
-            >
-              <LifecycleSection bot={bot} />
-            </SettingsAnchorSection>
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-              <RoleSection bot={bot} homeName={homeName} homePlatform={homePlatform} />
-            </SettingsAnchorSection>
-
-            <SettingsAnchorSection
-              id="model"
-              sectionRef={setSectionRef('model')}
-              title={t('manage.sections.model')}
-              subtitle={t('manage.sectionSubs.model')}
-            >
-              <ModelSection bot={bot} home={home} />
-            </SettingsAnchorSection>
-
-            <SettingsAnchorSection
-              id="access"
-              sectionRef={setSectionRef('access')}
-              title={t('manage.sections.access')}
-              subtitle={t('manage.sectionSubs.access', { name: bot.name })}
-            >
-              <AccessSection bot={bot} home={home} targets={targets} />
-            </SettingsAnchorSection>
-
-            <SettingsAnchorSection
-              id="callers"
-              sectionRef={setSectionRef('callers')}
-              title={t('manage.sections.callers')}
-              subtitle={t('manage.sectionSubs.callers', { name: bot.name })}
-            >
-              <CallersSection
-                bot={bot}
-                homeName={homeName}
-                onOpenChannel={(key) => setEntryView({ kind: 'channel', key })}
-                onOpenHook={(id) => setEntryView({ kind: 'hook', id })}
-                onNewHook={() => setEntryView({ kind: 'new-hook' })}
-                onOpenRoutine={(id) => setEntryView({ kind: 'routine', id })}
-                onNewRoutine={() => setEntryView({ kind: 'new-routine' })}
-              />
-            </SettingsAnchorSection>
-
-            <SettingsAnchorSection
-              id="notifications"
-              sectionRef={setSectionRef('notifications')}
-              title={t('manage.sections.notifications')}
-              subtitle={t('manage.sectionSubs.notifications', { name: bot.name })}
-            >
-              <NotificationsSection bot={bot} />
-            </SettingsAnchorSection>
-
-            <SettingsAnchorSection
-              id="limits"
-              sectionRef={setSectionRef('limits')}
-              title={t('manage.sections.limits')}
-              subtitle={t('manage.sectionSubs.limits')}
-            >
-              <LimitsSection bot={bot} />
-            </SettingsAnchorSection>
-
-            <SettingsAnchorSection
-              id="computer"
-              sectionRef={setSectionRef('computer')}
-              title={t('manage.sections.computer')}
-              subtitle={t('manage.sectionSubs.computer', { name: bot.name })}
-            >
-              <ComputerSection
-                bot={bot}
-                home={home}
-                homeName={homeName}
-                homePlatform={homePlatform}
-              />
-            </SettingsAnchorSection>
-
-            <SettingsAnchorSection
-              id="lifecycle"
-              sectionRef={setSectionRef('lifecycle')}
-              title={t('manage.sections.lifecycle')}
-              subtitle={t('manage.sectionSubs.lifecycle', { name: bot.name })}
-            >
-              <LifecycleSection bot={bot} />
-            </SettingsAnchorSection>
-=======
               <header className="k-page-head">
                 <h1 id={`bot-settings-heading-${activePage}`} className="ui-as-page-title">
                   {t(`manage.pages.${activePage}`)}
@@ -642,7 +480,6 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
               </header>
               <div className="k-groups">{pageBody[activePage]()}</div>
             </section>
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
           </div>
         </div>
       </div>
@@ -1189,8 +1026,11 @@ function RoleSection({
 // ---------- 2. Model (Default Agent/Model/Effort + Chat Permission Level) ----------
 
 const CHAT_LEVEL_FOLLOW_AGENT = 'follow_agent' as const
-type ChatLevelChoice = typeof CHAT_LEVEL_FOLLOW_AGENT | BotAccess
-const CHAT_LEVEL_CHOICES: readonly ChatLevelChoice[] = [CHAT_LEVEL_FOLLOW_AGENT, 'read', 'write']
+type ChatLevelChoice = typeof CHAT_LEVEL_FOLLOW_AGENT | BotGrantLevel
+const CHAT_LEVEL_CHOICES: readonly ChatLevelChoice[] = [
+  CHAT_LEVEL_FOLLOW_AGENT,
+  ...BOT_GRANT_LEVELS,
+]
 
 function ModelSection({ bot, home }: { bot: BotView; home: string | null }) {
   const { t } = useTranslation('bots')
@@ -1211,19 +1051,17 @@ function ModelSection({ bot, home }: { bot: BotView; home: string | null }) {
       <PlainRow name={t('manage.chatLevel')} line={t('manage.chatLevelHint')}>
         <SettingSelect<ChatLevelChoice>
           label={t('manage.chatLevel')}
-          value={bot.chatLevel ? botAccessOfLevel(bot.chatLevel) : CHAT_LEVEL_FOLLOW_AGENT}
+          value={bot.chatLevel ?? CHAT_LEVEL_FOLLOW_AGENT}
           className="kbm-select"
           options={CHAT_LEVEL_CHOICES.map((choice) => ({
             value: choice,
             label:
               choice === CHAT_LEVEL_FOLLOW_AGENT
                 ? t('manage.chatLevelFollowAgent')
-                : t(`grants.access.${choice}`),
+                : t(`grants.levels.${choice}`),
           }))}
           onChange={(choice) =>
-            void save({
-              chatLevel: choice === CHAT_LEVEL_FOLLOW_AGENT ? null : botLevelOfAccess(choice),
-            })
+            void save({ chatLevel: choice === CHAT_LEVEL_FOLLOW_AGENT ? null : choice })
           }
         />
       </PlainRow>
@@ -1276,7 +1114,7 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
         sessionId: ask.sessionId,
         entryId: ask.entryId,
         decision,
-        ...(decision === 'decline' ? {} : { level: 'exec' as const }),
+        ...(decision === 'decline' ? {} : { level: ask.ssh.level }),
       })
     } catch (error) {
       toast(errorMessage(error), undefined, { tone: 'warning' })
@@ -1326,7 +1164,7 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
         ? t('targetAccess.askRead')
         : t('targetAccess.askWrite')
   const title = ask.ssh
-    ? t('sshAccess.askRow', { name })
+    ? t(ask.ssh.level === 'exec' ? 'sshAccess.askRowExec' : 'sshAccess.askRowRead', { name })
     : ask.unregisterProjectOnly
       ? ask.projectName
         ? t('targetAccess.askRowUnregisterProject', { name })
@@ -1340,10 +1178,7 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
           : t('targetAccess.askRow', { what, name })
   const meta = [
     ...(isFolderMigration && ask.existingFolderGrantLevel
-      ? [
-          t('grants.folderKind'),
-          t(`grants.access.${botAccessOfLevel(ask.existingFolderGrantLevel)}`),
-        ]
+      ? [t('grants.folderKind'), t(`grants.levels.${ask.existingFolderGrantLevel}`)]
       : []),
     hostName,
     ...(minutesLeft > 0 ? [t('profile.expiresIn', { count: minutesLeft })] : []),
@@ -1447,7 +1282,7 @@ function PendingGrantAsks({ bot, page }: { bot: BotView; page: 'projects' | 'ssh
   )
 }
 
-/** Projects & computers: what waits for you first, then each place granted Read or Write. */
+/** Projects & computers: what waits for you first, then each place granted, at its level. */
 function ProjectsPage({
   bot,
   home,
@@ -1465,13 +1300,19 @@ function ProjectsPage({
   const places = grants
     .map((grant, index) => ({ grant, index }))
     .filter(({ grant }) => isBotPlaceGrant(grant))
+  // Tools the user always allows this Bot, which can be taken back here.
+  const mcpTools = grants
+    .map((grant, index) => ({ grant, index }))
+    .filter(
+      (item): item is { grant: Extract<BotGrant, { kind: 'mcp_tool' }>; index: number } =>
+        item.grant.kind === 'mcp_tool',
+    )
   return (
     <>
       <PendingGrantAsks bot={bot} page="projects" />
       <Section
         label={t('manage.granted')}
         count={places.length || undefined}
-        foot={t('manage.levelsNote')}
       >
         {places.length === 0 && (
           <div className="k-row">
@@ -1503,13 +1344,36 @@ function ProjectsPage({
           onAdd={(added) => setGrants(mergeGrants(grants, added, targets))}
         />
       </Section>
+      {mcpTools.length > 0 && (
+        <Section label={t('manage.mcpTools')} count={mcpTools.length}>
+          {mcpTools.map(({ grant, index }) => (
+            <PlainRow
+              key={`${grant.server}:${grant.tool}:${index}`}
+              lead={<Icon icon={Wrench01Icon} size={16} />}
+              name={
+                grant.server === KETTU_SERVER
+                  ? builtinToolTitle(grant.tool, currentLocale())
+                  : `${grant.server} · ${grant.tool}`
+              }
+              line={t('manage.mcpToolGrantedHint')}
+            >
+              <SetButton
+                variant="ghost"
+                onClick={() => setGrants(grants.filter((_, j) => j !== index))}
+              >
+                {t('manage.revokeMcpTool')}
+              </SetButton>
+            </PlainRow>
+          ))}
+        </Section>
+      )}
     </>
   )
 }
 
 /**
- * SSH servers: what waits for you first, then each one granted, which is full access, drawn as
- * Settings › SSH servers draws it.
+ * SSH servers: what waits for you first, then each one granted, drawn as Settings › SSH
+ * servers draws it, with its level.
  */
 function SshPage({
   bot,
@@ -1550,6 +1414,9 @@ function SshPage({
             botName={bot.name}
             grant={grant}
             server={servers.find((s) => s.id === grant.serverId)}
+            onChange={(next) =>
+              void save({ grants: grants.map((g, j) => (j === index ? next : g)) })
+            }
             held={Boolean(botGrantHold(bot, { kind: 'ssh', serverId: grant.serverId }))}
             onRemove={() => void save({ grants: grants.filter((_, j) => j !== index) })}
           />
@@ -1617,181 +1484,6 @@ function SpacePage({ bot, home }: { bot: BotView; home: string | null }) {
   }
 
   return (
-<<<<<<< HEAD
-    <>
-      {grantAsks.length > 0 && (
-        <Section label={t('manage.pendingGrants')} count={grantAsks.length}>
-          {grantAsks.map((ask) => (
-            <PendingGrantAskRow key={ask.entryId} bot={bot} ask={ask} />
-          ))}
-        </Section>
-      )}
-      <Section label={t('manage.projectsAndComputers')} count={places.length || undefined}>
-        <GrantsCard>
-          {places.length === 0 && (
-            <div className="k-row">
-              <EmptyRow
-                title={t('manage.noGrants')}
-                hint={t('manage.noGrantsHint', { name: bot.name })}
-              />
-            </div>
-          )}
-          {places.map(row)}
-          {add(['projects', 'ssh'], t('grants.addProjects'))}
-        </GrantsCard>
-      </Section>
-      <Section label={t('manage.projectSidebar')}>
-        <PlainRow
-          name={t('manage.showWorkInProjects')}
-          line={t('manage.showWorkInProjectsHint', { name: bot.name })}
-        >
-          <SettingSwitch
-            label={t('manage.showWorkInProjects')}
-            checked={botShowsWorkInProjects(bot)}
-            onChange={(on) => void save({ showWorkInProjects: on })}
-          />
-        </PlainRow>
-      </Section>
-      <Section label={t('manage.sshServers')} count={ssh.length || undefined}>
-        <GrantsCard>
-          {ssh.length === 0 && (
-            <div className="k-row">
-              <EmptyRow title={t('manage.noSshGrants')} />
-            </div>
-          )}
-          {ssh.map(row)}
-          {add(['ssh', 'projects'], t('grants.addSsh'))}
-        </GrantsCard>
-      </Section>
-      <Section label={t('manage.mcpTools')} count={mcpTools.length || undefined}>
-        <GrantsCard>
-          {mcpTools.length === 0 ? (
-            <div className="k-row">
-              <EmptyRow
-                title={t('manage.noMcpToolGrants')}
-                hint={t('manage.noMcpToolGrantsHint')}
-              />
-            </div>
-          ) : (
-            mcpTools.map(({ grant, index }) => (
-              <PlainRow
-                key={`${grant.server}:${grant.tool}:${index}`}
-                lead={<Icon icon={Wrench01Icon} size={16} />}
-                name={
-                  grant.server === KETTU_SERVER
-                    ? builtinToolTitle(grant.tool, currentLocale())
-                    : `${grant.server} · ${grant.tool}`
-                }
-                line={t('manage.mcpToolGrantedHint')}
-              >
-                <SetButton
-                  variant="ghost"
-                  onClick={() => setGrants(grants.filter((_, j) => j !== index))}
-                >
-                  {t('manage.revokeMcpTool')}
-                </SetButton>
-              </PlainRow>
-            ))
-          )}
-        </GrantsCard>
-      </Section>
-      <Section label={t('manage.space')}>
-        <PlainRow
-          lead={<Icon icon={FolderOpenIcon} size={16} />}
-          name={t('manage.spaceName', { name: bot.name })}
-          line={[t('manage.spaceHolds'), ...(bytes === null ? [] : [storageBytes(bytes)])].join(
-            ' · ',
-          )}
-        >
-          <div className="kbs-space-acts">
-            <SetButton onClick={() => openBotColumn(bot.id, 'space')}>
-              {t('manage.openSpaceInSide')}
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-    <>
-      {grantAsks.length > 0 && (
-        <Section label={t('manage.pendingGrants')} count={grantAsks.length}>
-          {grantAsks.map((ask) => (
-            <PendingGrantAskRow key={ask.entryId} bot={bot} ask={ask} />
-          ))}
-        </Section>
-      )}
-      <Section label={t('manage.projectsAndComputers')} count={places.length || undefined}>
-        <GrantsCard>
-          {places.length === 0 && (
-            <div className="k-row">
-              <EmptyRow
-                title={t('manage.noGrants')}
-                hint={t('manage.noGrantsHint', { name: bot.name })}
-              />
-            </div>
-          )}
-          {places.map(row)}
-          {add(['projects', 'ssh'], t('grants.addProjects'))}
-        </GrantsCard>
-      </Section>
-      <Section label={t('manage.projectSidebar')}>
-        <PlainRow
-          name={t('manage.showWorkInProjects')}
-          line={t('manage.showWorkInProjectsHint', { name: bot.name })}
-        >
-          <SettingSwitch
-            label={t('manage.showWorkInProjects')}
-            checked={botShowsWorkInProjects(bot)}
-            onChange={(on) => void save({ showWorkInProjects: on })}
-          />
-        </PlainRow>
-      </Section>
-      <Section label={t('manage.sshServers')} count={ssh.length || undefined}>
-        <GrantsCard>
-          {ssh.length === 0 && (
-            <div className="k-row">
-              <EmptyRow title={t('manage.noSshGrants')} />
-            </div>
-          )}
-          {ssh.map(row)}
-          {add(['ssh', 'projects'], t('grants.addSsh'))}
-        </GrantsCard>
-      </Section>
-      <Section label={t('manage.mcpTools')} count={mcpTools.length || undefined}>
-        <GrantsCard>
-          {mcpTools.length === 0 ? (
-            <div className="k-row">
-              <EmptyRow
-                title={t('manage.noMcpToolGrants')}
-                hint={t('manage.noMcpToolGrantsHint')}
-              />
-            </div>
-          ) : (
-            mcpTools.map(({ grant, index }) => (
-              <PlainRow
-                key={`${grant.server}:${grant.tool}:${index}`}
-                lead={<Icon icon={Wrench01Icon} size={16} />}
-                name={`${grant.server} · ${grant.tool}`}
-                line={t('manage.mcpToolGrantedHint')}
-              >
-                <SetButton
-                  variant="ghost"
-                  onClick={() => setGrants(grants.filter((_, j) => j !== index))}
-                >
-                  {t('manage.revokeMcpTool')}
-                </SetButton>
-              </PlainRow>
-            ))
-          )}
-        </GrantsCard>
-      </Section>
-      <Section label={t('manage.space')}>
-        <PlainRow
-          lead={<Icon icon={FolderOpenIcon} size={16} />}
-          name={t('manage.spaceName', { name: bot.name })}
-          line={[t('manage.spaceHolds'), ...(bytes === null ? [] : [storageBytes(bytes)])].join(
-            ' · ',
-          )}
-        >
-          <div className="kbs-space-acts">
-            <SetButton onClick={() => openBotColumn(bot.id, 'space')}>
-              {t('manage.openSpaceInSide')}
-=======
     <RowGroup>
       <PlainRow
         lead={<ProjectMark size={18} />}
@@ -1807,7 +1499,6 @@ function SpacePage({ bot, home }: { bot: BotView; home: string | null }) {
           {(home === null || wslDistro !== null) && !isWeb && (
             <SetButton variant="ghost" onClick={reveal}>
               {t('manage.showIn', { name: fileManagerName() })}
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
             </SetButton>
           )}
         </div>
@@ -1907,48 +1598,14 @@ function ChannelsPage({
 
 function WebhooksPage({
   bot,
-<<<<<<< HEAD
-  homeName,
-  onOpenChannel,
-  onOpenHook,
-  onNewHook,
-  onOpenRoutine,
-  onNewRoutine,
-  onJumpToAccess,
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  homeName,
-  onOpenChannel,
-  onOpenHook,
-  onNewHook,
-  onOpenRoutine,
-  onNewRoutine,
-=======
   home,
   onOpen,
   onNew,
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 }: {
   bot: BotView
-<<<<<<< HEAD
-  homeName: string
-  onOpenChannel: (key: string) => void
-  onOpenHook: (id: string) => void
-  onNewHook: () => void
-  onOpenRoutine: (id: string) => void
-  onNewRoutine: () => void
-  onJumpToAccess: () => void
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-  homeName: string
-  onOpenChannel: (key: string) => void
-  onOpenHook: (id: string) => void
-  onNewHook: () => void
-  onOpenRoutine: (id: string) => void
-  onNewRoutine: () => void
-=======
   home: string | null
   onOpen: (id: string) => void
   onNew: () => void
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 }) {
   const isPrivate = normalizeBotCollab(bot.collab).private
   return (
@@ -2095,148 +1752,13 @@ function OtherBotsPage({ bot }: { bot: BotView }) {
         )}
       </RowGroup>
 
-<<<<<<< HEAD
-      {/* 2b. Personal Agent auto-routing scope & specialty tags */}
       <BotAutoRoutingSettingsBlock
         bot={bot}
         home={home}
         onSave={save}
-        onJumpToAccess={onJumpToAccess}
+        onJumpToAccess={() => openBotManage(bot.id, 'projects')}
       />
 
-      {/* 3. Outside channels (dimmed when private) */}
-      <section
-        aria-label={t('manage.channels')}
-        className="k-group kbs-dimmable"
-        data-dimmed={isPrivate ? '' : undefined}
-      >
-        <GroupLabel
-          group={{
-            id: 'bot-channels',
-            label: t('manage.channels'),
-            count: outside > 0 ? outside : undefined,
-            badge: isPrivate ? <Pill>{t('manage.pausedByPrivate')}</Pill> : undefined,
-          }}
-        />
-        {channels.length === 0 ? (
-          <RowGroup>
-            <div className="k-row">
-              <EmptyRow
-                title={t('manage.noChannels')}
-                hint={t('manage.noChannelsHint', { name: bot.name })}
-                action={
-                  <SetButton
-                    onClick={() => {
-                      closeBotManage()
-                      openMarketplace({ tab: 'plugins', hostId: home })
-                    }}
-                  >
-                    {t('manage.browsePlugins')}
-                  </SetButton>
-                }
-              />
-            </div>
-          </RowGroup>
-        ) : (
-          <ChannelEntryRows bot={bot} homeName={homeName} part="external" onOpen={onOpenChannel} />
-        )}
-      </section>
-
-      {/* 4. Webhooks (dimmed when private) */}
-      <section
-        aria-label={t('manage.webhooks')}
-        className="k-group kbs-dimmable"
-        data-dimmed={isPrivate ? '' : undefined}
-      >
-        <GroupLabel
-          group={{
-            id: 'bot-webhooks',
-            label: t('manage.webhooks'),
-            count: hooks.length > 0 ? hooks.length : undefined,
-            badge: isPrivate ? <Pill>{t('manage.pausedByPrivate')}</Pill> : undefined,
-          }}
-        />
-        <WebhookRows bot={bot} home={home} onOpen={onOpenHook} onNew={onNewHook} />
-      </section>
-
-      {/* 5. Routines (closed-loop subpage management inside Bot settings) */}
-      <BotRoutineRows
-        bot={bot}
-        home={home}
-        routines={routines}
-        onOpen={onOpenRoutine}
-        onNew={onNewRoutine}
-      />
-
-      {/* 6. Recent handoffs (only shown when handoffs exist to avoid clutter) */}
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-      {/* 3. Outside channels (dimmed when private) */}
-      <section
-        aria-label={t('manage.channels')}
-        className="k-group kbs-dimmable"
-        data-dimmed={isPrivate ? '' : undefined}
-      >
-        <GroupLabel
-          group={{
-            id: 'bot-channels',
-            label: t('manage.channels'),
-            count: outside > 0 ? outside : undefined,
-            badge: isPrivate ? <Pill>{t('manage.pausedByPrivate')}</Pill> : undefined,
-          }}
-        />
-        {channels.length === 0 ? (
-          <RowGroup>
-            <div className="k-row">
-              <EmptyRow
-                title={t('manage.noChannels')}
-                hint={t('manage.noChannelsHint', { name: bot.name })}
-                action={
-                  <SetButton
-                    onClick={() => {
-                      closeBotManage()
-                      openMarketplace({ tab: 'plugins', hostId: home })
-                    }}
-                  >
-                    {t('manage.browsePlugins')}
-                  </SetButton>
-                }
-              />
-            </div>
-          </RowGroup>
-        ) : (
-          <ChannelEntryRows bot={bot} homeName={homeName} part="external" onOpen={onOpenChannel} />
-        )}
-      </section>
-
-      {/* 4. Webhooks (dimmed when private) */}
-      <section
-        aria-label={t('manage.webhooks')}
-        className="k-group kbs-dimmable"
-        data-dimmed={isPrivate ? '' : undefined}
-      >
-        <GroupLabel
-          group={{
-            id: 'bot-webhooks',
-            label: t('manage.webhooks'),
-            count: hooks.length > 0 ? hooks.length : undefined,
-            badge: isPrivate ? <Pill>{t('manage.pausedByPrivate')}</Pill> : undefined,
-          }}
-        />
-        <WebhookRows bot={bot} home={home} onOpen={onOpenHook} onNew={onNewHook} />
-      </section>
-
-      {/* 5. Routines (closed-loop subpage management inside Bot settings) */}
-      <BotRoutineRows
-        bot={bot}
-        home={home}
-        routines={routines}
-        onOpen={onOpenRoutine}
-        onNew={onNewRoutine}
-      />
-
-      {/* 6. Recent handoffs (only shown when handoffs exist to avoid clutter) */}
-=======
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
       {pairs.length > 0 && (
         <Section label={t('collab.recent')} count={pairs.length}>
           {pairs.map((pair) => {

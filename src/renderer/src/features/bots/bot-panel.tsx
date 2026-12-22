@@ -167,13 +167,9 @@ import {
   type BotDeliveryOutcome,
 } from './bot-tasks'
 import { CopyWorkSessionDialog } from './copy-work-session-dialog'
-<<<<<<< HEAD
+import { DeliveryMergeButton } from './delivery-merge-button'
 import { openBotChat } from './open-bot-chat'
 import { formatPersonalActionError, useIsPersonalBot } from './personal-agent'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-=======
-import { DeliveryMergeButton } from './delivery-merge-button'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import { revealBotRequest } from './reveal-request'
 import { useBotMemoryAccess } from './use-bot-memory-access'
 import { useBotRequestSource } from './use-bot-request-source'
@@ -751,15 +747,9 @@ export const BotProfileColumn = memo(function BotProfileColumn({
                   name={bot.name}
                   botId={bot.id}
                   size={64}
-<<<<<<< HEAD
-                  status={bot.paused ? 'paused' : offlineHost ? undefined : bot.status}
+                  status={avatarStatus}
                   interactive
                   scene={scene}
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-                  status={bot.paused ? 'paused' : undefined}
-=======
-                  status={avatarStatus}
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
                 />
                 <div className="kbp-id__name">{bot.name}</div>
                 <div className="kbp-id__st">

@@ -1,11 +1,5 @@
-<<<<<<< HEAD
-import { botChatOfSession, botChats, type BotView } from '@shared/bots'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { botChatOfSession, botChats } from '@shared/bots'
-=======
 import type { SessionSummary } from '@shared/agent-host'
-import { botChatOfSession, botChats } from '@shared/bots'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
+import { botChatOfSession, botChats, type BotView } from '@shared/bots'
 import { emitAppEvent } from '@renderer/app/events'
 import { backTo } from '@renderer/app/history'
 import { useBotsStore } from '@renderer/stores/bots'

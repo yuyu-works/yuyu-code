@@ -18,14 +18,15 @@ import {
   BOT_WEBHOOK_AUTH_MODES,
   BOT_WEBHOOK_DELIVERIES_KEPT,
   BOT_WEBHOOK_HTTP_STATUS,
+  BOT_GRANT_LEVELS,
   BOT_WEBHOOK_INSTRUCTION_CHARS,
   BOT_WEBHOOK_NAME_CHARS,
   BOT_WEBHOOK_URL_CHARS,
-  botAccessOfLevel,
   botGrantHold,
   botWebhookCeiling,
   isBotPrivate,
   type BotChannelProject,
+  type BotGrantLevel,
   type BotView,
   type BotWebhook,
   type BotWebhookAuthMode,
@@ -280,6 +281,31 @@ function ProjectSelect({
   )
 }
 
+function LevelSelect({
+  value,
+  fullWidth,
+  onChange,
+}: {
+  value: BotGrantLevel
+  fullWidth?: boolean
+  onChange: (level: BotGrantLevel) => void
+}) {
+  const { t } = useTranslation('bots')
+  return (
+    <SettingSelect
+      label={t('manage.webhookLevel')}
+      value={value}
+      fullWidth={fullWidth}
+      className={fullWidth ? undefined : 'kbm-select'}
+      options={BOT_GRANT_LEVELS.map((level) => ({
+        value: level,
+        label: t(`manage.channelMax.${level}`),
+      }))}
+      onChange={onChange}
+    />
+  )
+}
+
 function AuthModeSelect({
   value,
   fullWidth,
@@ -361,6 +387,13 @@ export function WebhookPage({
         return false
       },
     )
+  // A level picked here also settles one an update left on hold.
+  const setLevel = async (maxLevel: BotGrantLevel) => {
+    const ref = { kind: 'webhook', webhookId: hook.id } as const
+    if ((await save({ maxLevel })) && maxLevel !== 'read' && botGrantHold(bot, ref)) {
+      await confirmGrant(bot.id, ref).catch(warn)
+    }
+  }
   const saveName = () => {
     const next = name.trim()
     if (!next || next === hook.name) return setName(hook.name)
@@ -568,15 +601,10 @@ export function WebhookPage({
               onChange={(project) => void save({ project })}
             />
           </PlainRow>
-          <PlainRow name={t('manage.webhookCanChange')} line={t('manage.webhookCanChangeHint')}>
-            <SettingSwitch
-              label={t('manage.webhookCanChange')}
-              checked={botAccessOfLevel(botWebhookCeiling(bot, hook)) === 'write'}
-              onChange={(on) => {
-                const ref = { kind: 'webhook', webhookId: hook.id } as const
-                if (on && botGrantHold(bot, ref)) void confirmGrant(bot.id, ref).catch(warn)
-                else void save({ maxLevel: on ? 'full' : 'read' })
-              }}
+          <PlainRow name={t('manage.webhookLevel')} line={t('manage.webhookLevelHint')}>
+            <LevelSelect
+              value={botWebhookCeiling(bot, hook)}
+              onChange={(maxLevel) => void setLevel(maxLevel)}
             />
           </PlainRow>
           <PlainRow name={t('manage.webhookMerge')} line={t('manage.webhookMergeHint')}>
@@ -865,7 +893,7 @@ export function NewWebhookPage({
   const [name, setName] = useState('')
   const [instruction, setInstruction] = useState('')
   const [project, setProject] = useState<BotChannelProject | null>(null)
-  const [canChange, setCanChange] = useState(false)
+  const [level, setLevel] = useState<BotGrantLevel>('read')
   const [authMode, setAuthMode] = useState<BotWebhookAuthMode>('signature')
   const [authHeader, setAuthHeader] = useState('')
   const [callback, setCallback] = useState('')
@@ -882,7 +910,7 @@ export function NewWebhookPage({
       const res = await createWebhook(bot.id, {
         name: name.trim(),
         instruction: instruction.trim(),
-        maxLevel: canChange ? 'full' : 'read',
+        maxLevel: level,
         authMode,
         ...(customHeader ? { authHeader: customHeader } : {}),
         callbackUrl: callback.trim() || null,
@@ -948,13 +976,9 @@ export function NewWebhookPage({
                   </span>
                 </div>
                 <div className="kbh-field">
-                  <span className="kbh-field__label">{t('manage.webhookCanChange')}</span>
-                  <SettingSwitch
-                    label={t('manage.webhookCanChange')}
-                    checked={canChange}
-                    onChange={setCanChange}
-                  />
-                  <span className="kbh-field__hint">{t('manage.webhookCanChangeHint')}</span>
+                  <span className="kbh-field__label">{t('manage.webhookLevel')}</span>
+                  <LevelSelect value={level} fullWidth onChange={setLevel} />
+                  <span className="kbh-field__hint">{t('manage.webhookLevelHint')}</span>
                 </div>
                 <div className="kbh-field">
                   <span className="kbh-field__label">{t('manage.webhookAuthMode')}</span>

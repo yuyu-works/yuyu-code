@@ -668,15 +668,11 @@
 .kbg-pop__gap {
   flex: 1;
 }
-/* A grant row's end: Read | Write, then remove. */
+/* A grant row's end: its level, then remove. */
 .kbg-row__control {
   display: inline-flex;
   align-items: center;
   gap: calc(6px * var(--spacing-scale));
-}
-.kbg-access .ui-segc__opt {
-  min-width: 44px;
-  justify-content: center;
 }
 
 /* ---------- Settings, in the Bot page's place ---------- */

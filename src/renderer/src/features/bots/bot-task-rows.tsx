@@ -13,7 +13,6 @@ import {
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import {
-  botAccessOfLevel,
   botChats,
   type BotChat,
   type BotGrantAsk,
@@ -357,7 +356,7 @@ export function GrantAskRow({
         sessionId: ask.sessionId,
         entryId: ask.entryId,
         decision,
-        ...(decision === 'decline' ? {} : { level: 'exec' as const }),
+        ...(decision === 'decline' ? {} : { level: ask.ssh.level }),
       })
     } catch (error) {
       toast(errorMessage(error), undefined, { tone: 'warning' })
@@ -409,7 +408,7 @@ export function GrantAskRow({
   const title = request?.title
     ? request.title
     : ask.ssh
-      ? t('sshAccess.askRow', { name })
+      ? t(ask.ssh.level === 'exec' ? 'sshAccess.askRowExec' : 'sshAccess.askRowRead', { name })
       : ask.unregisterProjectOnly
         ? ask.projectName
           ? t('targetAccess.askRowUnregisterProject', { name })
@@ -422,7 +421,10 @@ export function GrantAskRow({
             ? t('targetAccess.askRowMigrateProject', { name })
             : t('targetAccess.askRow', { what, name })
   const desc = ask.ssh
-    ? t('profile.grantSsh', { name, bot: bot.name })
+    ? t(ask.ssh.level === 'exec' ? 'profile.grantSshExec' : 'profile.grantSshRead', {
+        name,
+        bot: bot.name,
+      })
     : ask.unregisterProjectOnly
       ? ask.projectName
         ? t('profile.grantUnregisterProject', { name, bot: bot.name })
@@ -436,7 +438,7 @@ export function GrantAskRow({
           ? t('profile.grantMigrateProject', {
               name,
               bot: bot.name,
-              level: t(`grants.access.${botAccessOfLevel(ask.existingFolderGrantLevel)}`),
+              level: t(`grants.levels.${ask.existingFolderGrantLevel}`),
             })
           : ask.projectName
             ? t(ask.level === 'read' ? 'profile.grantRead' : 'profile.grantWrite', {

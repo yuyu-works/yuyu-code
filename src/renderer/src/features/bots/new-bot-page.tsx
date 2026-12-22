@@ -1,14 +1,8 @@
 // New Bot: a page in the main area, as New session is. Identity, role and resources; entries
 // and webhooks are added in its settings once the Bot exists.
 
-<<<<<<< HEAD
 import { CLOUD_SYNC } from '@shared/yuyu/features'
-import { useId, useRef, useState, type ReactNode } from 'react'
-||||||| parent of c19b7b9b8 (chore(sync): map Kettu paths and symbols)
-import { useId, useRef, useState, type ReactNode } from 'react'
-=======
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
->>>>>>> c19b7b9b8 (chore(sync): map Kettu paths and symbols)
 import {
   ArrowDown01Icon,
   Edit02Icon,

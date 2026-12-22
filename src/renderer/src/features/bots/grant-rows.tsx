@@ -14,14 +14,14 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
-  botAccessOfLevel,
-  botLevelOfAccess,
+  BOT_GRANT_LEVELS,
+  BOT_SSH_GRANT_LEVELS,
   botProjectBasename,
   normalizeBotProjectPath,
-  type BotAccess,
   type BotGrant,
   type BotGrantLevel,
   type BotHostTarget,
+  type BotSshGrantLevel,
 } from '@shared/bots'
 import type { Platform } from '@shared/platform'
 import type { ManagedSshServer } from '@shared/ssh-vault'
@@ -40,7 +40,7 @@ import { SystemLogo } from '@renderer/components/system-logo'
 import { toast } from '@renderer/components/ui/toast'
 import { useHostInfo } from '@renderer/features/session/composer/host-info'
 import { HostFolderDialog } from '@renderer/features/session/new-session/host-folder-dialog'
-import { IconAction, Pill, Segmented, SetButton } from '@renderer/features/settings/controls'
+import { IconAction, Pill, SetButton } from '@renderer/features/settings/controls'
 import { RowGroup } from '@renderer/features/settings/rows'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
@@ -61,7 +61,7 @@ import {
 } from '@renderer/stores/hosts'
 import { isProjectRepository } from '@renderer/stores/project-repos'
 import { useProjectsStore } from '@renderer/stores/projects'
-import { platformName } from './bot-page-model'
+import { platformName, useLevelWords } from './bot-page-model'
 import '@renderer/features/settings/ssh-servers/ssh-servers.css'
 
 function hostOf(targets: readonly BotHostTarget[], hostId: string | null) {
@@ -127,38 +127,55 @@ export function PlaceMark({
   )
 }
 
-/** Read | Write for a project, folder or computer. */
-export function AccessSwitch({
+/** A quiet level picker, for what a grant allows. */
+export function LevelMenu<T extends string>({
   label,
   value,
+  levels,
+  words,
   onChange,
+  side = 'bottom',
 }: {
   label: string
-  value: BotGrantLevel
-  onChange: (level: BotGrantLevel) => void
+  value: T
+  levels: readonly T[]
+  words: (level: T) => string
+  onChange: (level: T) => void
+  side?: 'bottom' | 'top'
 }) {
-  const { t } = useTranslation('bots')
   return (
-    <Segmented<BotAccess>
-      label={label}
-      size="sm"
-      className="kbg-access"
-      value={botAccessOfLevel(value)}
-      options={[
-        { value: 'read', label: t('grants.access.read') },
-        { value: 'write', label: t('grants.access.write') },
-      ]}
-      onChange={(access) => {
-        if (access !== botAccessOfLevel(value)) onChange(botLevelOfAccess(access))
-      }}
+    <Dropdown
+      align="end"
+      side={side}
+      items={levels.map((level) => ({
+        label: words(level),
+        checked: level === value,
+        danger: level === 'full',
+        onSelect: () => {
+          if (level !== value) onChange(level)
+        },
+      }))}
+      trigger={({ open, toggle }) => (
+        <button
+          type="button"
+          className="kbg-level"
+          aria-label={label}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          data-danger={value === 'full' || undefined}
+          onClick={toggle}
+        >
+          {words(value)}
+          <Icon icon={ArrowDown01Icon} size={12} />
+        </button>
+      )}
     />
   )
 }
 
 /**
- * One grant: its mark, its name, a line of where it is, then Read | Write and remove. An SSH
- * server has no level, since a granted server is full access. `detail` shows paths, as Bot
- * settings does; New Bot shows the computer alone.
+ * One grant: its mark, its name, a line of where it is, then its level and remove. `detail`
+ * shows paths, as Bot settings does; New Bot shows the computer alone.
  */
 export function GrantRow({
   home = null,
@@ -178,6 +195,7 @@ export function GrantRow({
   onRemove: () => void
 }) {
   const { t } = useTranslation('bots')
+  const words = useLevelWords()
   const fallbackHost =
     grant.kind === 'ssh' || grant.kind === 'mcp_tool'
       ? ''
@@ -233,10 +251,20 @@ export function GrantRow({
           <small title={line}>{line}</small>
         </span>
         <span className="ui-sg-control kbg-row__control">
-          {grant.kind !== 'ssh' && (
-            <AccessSwitch
+          {grant.kind === 'ssh' ? (
+            <LevelMenu
               label={t('grants.levelLabel', { name })}
               value={grant.level}
+              levels={BOT_SSH_GRANT_LEVELS}
+              words={words.ssh}
+              onChange={(level) => onChange({ ...grant, level })}
+            />
+          ) : (
+            <LevelMenu
+              label={t('grants.levelLabel', { name })}
+              value={grant.level}
+              levels={BOT_GRANT_LEVELS}
+              words={words.level}
               onChange={(level) => onChange({ ...grant, level })}
             />
           )}
@@ -278,7 +306,7 @@ const NEW_SERVER_ITEM = '\0new-server'
  * The last row of a grants card. It opens the picker New session uses for projects: a search
  * field, each computer's projects under its name with the whole computer first, then a folder
  * that is no project; or, for `kind="ssh"`, the SSH servers Kettu keeps. Already granted ones
- * show as added. Its foot sets Read or Write for what is added.
+ * show as added. Its foot sets the level of what is added.
  */
 export function AddGrantRow({
   home,
@@ -286,7 +314,7 @@ export function AddGrantRow({
   targets,
   servers,
   kind = 'projects',
-  level = 'read',
+  level = 'commands',
   label,
   onAdd,
 }: {
@@ -300,15 +328,16 @@ export function AddGrantRow({
   onAdd: (grants: BotGrant[]) => void
 }) {
   const { t } = useTranslation('bots')
+  const words = useLevelWords()
   const checkFolder = useBotsStore((s) => s.checkFolder)
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [picked, setPicked] = useState<string[]>([])
-  const [access, setAccess] = useState<BotAccess>(() => botAccessOfLevel(level))
+  const [newLevel, setNewLevel] = useState<BotGrantLevel>(level)
+  const [sshLevel, setSshLevel] = useState<BotSshGrantLevel>('read')
   const [folderOpen, setFolderOpen] = useState(false)
   const [browseTarget, setBrowseTarget] = useState<RemoteFolderBrowseTarget | null>(null)
   const anchor = useRef<HTMLButtonElement>(null)
-  const newLevel = botLevelOfAccess(access)
 
   const resolveTargetName = useResolveHostLabel(home)
   const hosts = useMemo(
@@ -358,7 +387,7 @@ export function AddGrantRow({
       const p = picks.get(key)
       if (!p) return []
       if (p.kind === 'ssh')
-        return [{ kind: 'ssh', serverId: p.serverId, name: p.name, level: 'exec' }]
+        return [{ kind: 'ssh', serverId: p.serverId, name: p.name, level: sshLevel }]
       if (p.kind === 'computer') {
         return [{ kind: 'computer', hostId: p.hostId, hostName: p.hostName, level: newLevel }]
       }
@@ -601,19 +630,24 @@ export function AddGrantRow({
             )}
           </ComboboxList>
           <footer className="kbg-pop__foot">
-            <span className="kbg-pop__level">
-              {kind === 'ssh' ? t('grants.sshFull') : t('grants.newLevel')}
-            </span>
-            {kind !== 'ssh' && (
-              <Segmented<BotAccess>
+            <span className="kbg-pop__level">{t('grants.newLevel')}</span>
+            {kind === 'ssh' ? (
+              <LevelMenu
                 label={t('grants.newLevel')}
-                size="sm"
-                value={access}
-                options={[
-                  { value: 'read', label: t('grants.access.read') },
-                  { value: 'write', label: t('grants.access.write') },
-                ]}
-                onChange={setAccess}
+                value={sshLevel}
+                levels={BOT_SSH_GRANT_LEVELS}
+                words={words.ssh}
+                onChange={setSshLevel}
+                side="top"
+              />
+            ) : (
+              <LevelMenu
+                label={t('grants.newLevel')}
+                value={newLevel}
+                levels={BOT_GRANT_LEVELS}
+                words={words.level}
+                onChange={setNewLevel}
+                side="top"
               />
             )}
             <span className="kbg-pop__gap" />

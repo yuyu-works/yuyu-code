@@ -37,7 +37,6 @@ import { highestGrantLevel } from '@shared/bot-grants'
 import { resolveBotHomeHostId } from '@shared/bot-memory-access'
 import { shouldAnchorBotToastToChatColumn } from '@shared/bot-open-targets'
 import {
-  botAccessOfLevel,
   BOT_WORKING_STATUSES,
   botChatCeiling,
   botChatLevel,
@@ -2832,7 +2831,7 @@ export function BotEmptyComposer({
                     <Glyph icon={Shield01Icon} size={13} />
                     <span>
                       {t('workbench.maxGrantLevel', {
-                        level: t(`grants.access.${botAccessOfLevel(highestGrant)}`),
+                        level: t(`grants.levels.${highestGrant}`),
                       })}
                     </span>
                   </span>
