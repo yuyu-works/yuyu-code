@@ -122,6 +122,28 @@ import { isTraySwitch, isTraySwitchAction, isTrayTarget, isTrayWidgetList } from
 import { parseCleanableCategories } from '@shared/storage-cleanup'
 import type { Account } from './account'
 import type { InstanceManager } from './instances'
+import type { TeamManager } from './teams'
+import {
+  parseActivateProjectResourcesInput,
+  parseApproveDeviceInput,
+  parseCreateInviteInput,
+  parseCreateProjectInput,
+  parseCreateTeamInput,
+  parseExecuteOwnerTransferInput,
+  parseOptionalUuidField,
+  parsePrepareTransferAcceptInput,
+  parsePublishResourceInput,
+  parseRecoverEmptyProjectInput,
+  parseRecoverTeamInput,
+  parseRegisterRepoInput,
+  parseRemoveOrSuspendInput,
+  parseRotateProjectRecoveryInput,
+  parseRotateTeamRecoveryInput,
+  parseSetProjectMemberRoleInput,
+  parseUuidField,
+  parseWithdrawResourceInput,
+} from './teams/ipc-validate'
+import type { TeamActionResult } from '@shared/teams'
 import {
   beginDaemonPairing,
   maskedAccount,
@@ -248,6 +270,7 @@ export interface IpcDeps {
   settings: SettingsStore
   account: Account
   instances?: InstanceManager
+  teams?: TeamManager
   accountBase: string
   accountFetch: ShortPairingFetch
   agentFolders: AgentFolders
@@ -1020,6 +1043,7 @@ export function registerIpcHandlers({
   settings,
   account,
   instances,
+  teams,
   accountBase,
   accountFetch,
   agentFolders,
@@ -1737,6 +1761,205 @@ export function registerIpcHandlers({
   )
   handle('instances:invite-decline', 1, (_, rawLink) =>
     requireInstances().declineInvite(parseBoundedStringArg(rawLink, 'Invite link', 2048)),
+  )
+
+  const requireTeams = (): TeamManager => {
+    if (!TEAM_INSTANCES || !teams) {
+      throw new Error('Teams are disabled in this build')
+    }
+    return teams
+  }
+  const onTeam = <T>(
+    rawTeamId: unknown,
+    run: (teams: TeamManager, teamId: string) => Promise<TeamActionResult<T>>,
+  ): Promise<TeamActionResult<T>> => {
+    const manager = requireTeams()
+    const teamId = parseUuidField(rawTeamId, 'teamId')
+    return manager.act(teamId, () => run(manager, teamId))
+  }
+  const parseOptionalIdArg = (value: unknown, label: string): string | undefined => {
+    if (value === undefined || value === null) return undefined
+    return parseBoundedStringArg(value, label, 256)
+  }
+  handle('teams:snapshot', 0, () => requireTeams().snapshot())
+  handle('teams:sync-all', 0, () => requireTeams().syncAllTeams())
+  handle('teams:sync-team', 2, (_, rawInstanceId, rawTeamId) => {
+    const instanceId = parseInstanceIdArg(rawInstanceId)
+    return onTeam(rawTeamId, (teams, teamId) => teams.syncTeam(instanceId, teamId))
+  })
+  handle('teams:set-active', 1, (_, teamId) =>
+    requireTeams().setActiveTeam(teamId === null ? null : parseUuidField(teamId, 'teamId')),
+  )
+  handle('teams:prepare-recovery-code', 1, (_, kind) => {
+    if (kind !== 3 && kind !== 4) throw new TypeError('Recovery code kind must be 3 or 4')
+    return requireTeams().prepareRecoveryCode(kind)
+  })
+  handle('teams:cancel-recovery-draft', 1, (_, draftToken) =>
+    requireTeams().cancelRecoveryDraft(parseBoundedStringArg(draftToken, 'draftToken', 256)),
+  )
+  handle('teams:create', 1, (_, input) => requireTeams().createTeam(parseCreateTeamInput(input)))
+  handle('teams:invite-create', 1, (_, rawInput) => {
+    const input = parseCreateInviteInput(rawInput)
+    return onTeam(input.teamId, (teams) => teams.createInvite(input))
+  })
+  handle('teams:invite-revoke', 2, (_, rawTeamId, rawInviteId) => {
+    const inviteId = parseUuidField(rawInviteId, 'inviteId')
+    return onTeam(rawTeamId, (teams, teamId) => teams.revokeInvite(teamId, inviteId))
+  })
+  handle('teams:invite-preview-chain', 2, (_, rawInput, explicitInstanceId) =>
+    requireTeams().previewInviteWithChain(
+      parseBoundedStringArg(rawInput, 'Invite input', 4096),
+      parseOptionalIdArg(explicitInstanceId, 'explicitInstanceId'),
+    ),
+  )
+  handle('teams:invite-join-enroll', 2, (_, rawInput, explicitInstanceId) =>
+    requireTeams().joinAndEnrollFromInvite(
+      parseBoundedStringArg(rawInput, 'Invite input', 4096),
+      parseOptionalIdArg(explicitInstanceId, 'explicitInstanceId'),
+    ),
+  )
+  handle('teams:device-enroll-own', 2, (_, rawTeamId, rawInstanceId) => {
+    const instanceId = parseOptionalIdArg(rawInstanceId, 'explicitInstanceId')
+    return onTeam(rawTeamId, (teams, teamId) => teams.startOwnDeviceEnrollment(teamId, instanceId))
+  })
+  handle('teams:device-sas-challenge', 2, (_, rawTeamId, rawRequestId) => {
+    const requestId = parseUuidField(rawRequestId, 'requestId')
+    return onTeam(rawTeamId, (teams, teamId) => teams.startSasChallenge(teamId, requestId))
+  })
+  handle('teams:device-sas-reveal', 2, (_, rawTeamId, rawApproverDeviceId) => {
+    const approverDeviceId = parseUuidField(rawApproverDeviceId, 'approverDeviceId')
+    return onTeam(rawTeamId, (teams, teamId) => teams.lockAndRevealSas(teamId, approverDeviceId))
+  })
+  handle('teams:device-approve', 1, (_, rawParams) => {
+    const params = parseApproveDeviceInput(rawParams)
+    return onTeam(params.teamId, (teams) => teams.approveDeviceRequest(params))
+  })
+  handle('teams:confirm-method4', 2, (_, rawTeamId, accept) => {
+    if (typeof accept !== 'boolean') throw new TypeError('accept must be a boolean')
+    return onTeam(rawTeamId, (teams, teamId) => teams.confirmMethod4Join(teamId, accept))
+  })
+  handle('teams:member-role', 3, (_, rawTeamId, rawAccountId, newRole) => {
+    if (newRole !== 'admin' && newRole !== 'member') {
+      throw new TypeError('newRole must be admin or member')
+    }
+    const accountId = parseUuidField(rawAccountId, 'accountId')
+    return onTeam(rawTeamId, (teams, teamId) => teams.changeMemberRole(teamId, accountId, newRole))
+  })
+  handle('teams:member-remove-suspend', 1, (_, rawParams) => {
+    const params = parseRemoveOrSuspendInput(rawParams)
+    return onTeam(params.teamId, (teams) => teams.removeOrSuspendMember(params))
+  })
+  handle('teams:post-removal-toggle', 3, (_, rawTeamId, rawAccountId, rawItemId) => {
+    const accountId = parseUuidField(rawAccountId, 'memberAccountId')
+    const itemId = parseBoundedStringArg(rawItemId, 'itemId', 128)
+    return onTeam(rawTeamId, (teams, teamId) =>
+      teams.togglePostRemovalExternalItem(teamId, accountId, itemId),
+    )
+  })
+  handle('teams:device-revoke', 2, (_, rawTeamId, rawDeviceId) => {
+    const deviceId = parseUuidField(rawDeviceId, 'deviceId')
+    return onTeam(rawTeamId, (teams, teamId) => teams.revokeDevice(teamId, deviceId))
+  })
+  handle('teams:rotate-keys', 2, (_, rawTeamId, rawProjectId) => {
+    const projectId = parseOptionalUuidField(rawProjectId, 'projectId') ?? null
+    return onTeam(rawTeamId, (teams, teamId) => teams.rotateScopeKeys(teamId, projectId))
+  })
+  handle('teams:recover-team', 1, (_, rawParams) => {
+    const params = parseRecoverTeamInput(rawParams)
+    return onTeam(params.teamId, (teams) => teams.recoverTeamWithCode(params))
+  })
+  handle('teams:rotate-team-recovery', 1, (_, rawParams) => {
+    const params = parseRotateTeamRecoveryInput(rawParams)
+    return onTeam(params.teamId, (teams) => teams.rotateTeamRecoveryCode(params))
+  })
+  handle('teams:recover-project', 1, (_, rawParams) => {
+    const params = parseRecoverEmptyProjectInput(rawParams)
+    return onTeam(params.teamId, (teams) => teams.recoverEmptyProjectWithCode(params))
+  })
+  handle('teams:transfer-accept', 1, (_, rawParams) => {
+    const params = parsePrepareTransferAcceptInput(rawParams)
+    return onTeam(params.teamId, (teams) => teams.prepareTransferAccept(params))
+  })
+  handle('teams:transfer-accept-revoke', 1, (_, rawTeamId) =>
+    onTeam(rawTeamId, (teams, teamId) => teams.revokeTransferAccept(teamId)),
+  )
+  handle('teams:transfer-execute', 1, (_, rawParams) => {
+    const params = parseExecuteOwnerTransferInput(rawParams)
+    return onTeam(params.teamId, (teams) => teams.executeOwnerTransfer(params))
+  })
+  handle('teams:replay-restore', 2, (_, rawTeamId, rawProjectId) => {
+    const projectId = parseOptionalUuidField(rawProjectId, 'projectId') ?? null
+    return onTeam(rawTeamId, (teams, teamId) => teams.replayRestoreHistory(teamId, projectId))
+  })
+  handle('teams:project-create', 1, (_, rawInput) => {
+    const input = parseCreateProjectInput(rawInput)
+    return onTeam(input.teamId, (teams) => teams.createProject(input))
+  })
+  handle('teams:project-member-role', 1, (_, rawParams) => {
+    const params = parseSetProjectMemberRoleInput(rawParams)
+    return onTeam(params.teamId, (teams) => teams.setProjectMemberRole(params))
+  })
+  handle('teams:project-member-remove', 3, (_, rawTeamId, rawProjectId, rawAccountId) => {
+    const projectId = parseUuidField(rawProjectId, 'projectId')
+    const accountId = parseUuidField(rawAccountId, 'accountId')
+    return onTeam(rawTeamId, (teams, teamId) =>
+      teams.removeProjectMember(teamId, projectId, accountId),
+    )
+  })
+  handle('teams:project-recovery-rotate', 1, (_, rawParams) => {
+    const params = parseRotateProjectRecoveryInput(rawParams)
+    return onTeam(params.teamId, (teams) => teams.rotateProjectRecoveryCode(params))
+  })
+  handle('teams:repo-register', 1, (_, rawInput) => {
+    const input = parseRegisterRepoInput(rawInput)
+    return onTeam(input.teamId, (teams) => teams.registerProjectRepo(input))
+  })
+  handle('teams:repo-inspect', 3, (_, teamId, projectId, folderPath) =>
+    requireTeams().inspectLocalRepoFolder(
+      parseUuidField(teamId, 'teamId'),
+      parseUuidField(projectId, 'projectId'),
+      absolutePath(folderPath),
+    ),
+  )
+  handle('teams:repo-scan', 3, (_, teamId, projectId, searchRoots) => {
+    if (!Array.isArray(searchRoots) || searchRoots.length > 32) {
+      throw new TypeError('searchRoots must be an array of at most 32 paths')
+    }
+    return requireTeams().scanLocalRepoCandidates(
+      parseUuidField(teamId, 'teamId'),
+      parseUuidField(projectId, 'projectId'),
+      searchRoots.map((root) => absolutePath(root)),
+    )
+  })
+  handle('teams:repo-bind', 3, (_, rawTeamId, rawProjectId, rawFolderPath) => {
+    const projectId = parseUuidField(rawProjectId, 'projectId')
+    const folderPath = absolutePath(rawFolderPath)
+    return onTeam(rawTeamId, (teams, teamId) =>
+      teams.bindLocalRepoFolder(teamId, projectId, folderPath),
+    )
+  })
+  handle('teams:repo-unbind', 2, (_, rawTeamId, rawProjectId) => {
+    const projectId = parseUuidField(rawProjectId, 'projectId')
+    return onTeam(rawTeamId, (teams, teamId) => teams.unbindLocalRepoFolder(teamId, projectId))
+  })
+  handle('teams:resource-publish', 1, (_, rawInput) => {
+    const input = parsePublishResourceInput(rawInput)
+    return onTeam(input.teamId, (teams) => teams.publishResourceVersion(input))
+  })
+  handle('teams:resource-activate', 1, (_, rawParams) => {
+    const params = parseActivateProjectResourcesInput(rawParams)
+    return onTeam(params.teamId, (teams) => teams.activateProjectResources(params))
+  })
+  handle('teams:resource-withdraw', 1, (_, rawInput) => {
+    const input = parseWithdrawResourceInput(rawInput)
+    return onTeam(input.teamId, (teams) => teams.withdrawResourceVersion(input))
+  })
+  handle('teams:resync-scope', 2, (_, rawTeamId, rawProjectId) => {
+    const projectId = parseOptionalUuidField(rawProjectId, 'projectId') ?? null
+    return onTeam(rawTeamId, (teams, teamId) => teams.resyncScope(teamId, projectId))
+  })
+  handle('teams:dismiss-removed', 1, (_, rawTeamId) =>
+    onTeam(rawTeamId, (teams, teamId) => teams.dismissRemovedTeam(teamId)),
   )
 
   handle('sharing:status', 0, () => sharing.status())

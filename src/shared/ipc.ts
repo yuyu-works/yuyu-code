@@ -10,6 +10,7 @@ import type {
   TrustServerInput,
   TrustServerResult,
 } from './instances'
+import type { TeamsApi, TeamsSnapshot } from './teams'
 import type { AgentsApi, HostMethod } from './agent-host'
 import type { ProviderImportLink, ProviderImportLinkErrorReason } from './provider-links'
 import type {
@@ -735,6 +736,162 @@ export interface IpcInvokeContract {
   'instances:invite-preview': { args: [rawLink: string]; result: InvitePreviewResult }
   'instances:invite-claim': { args: [rawLink: string]; result: InviteClaimResult }
   'instances:invite-decline': { args: [rawLink: string]; result: InviteDeclineResult }
+  'teams:snapshot': { args: []; result: TeamsSnapshot }
+  'teams:sync-all': { args: []; result: TeamsSnapshot }
+  'teams:sync-team': {
+    args: [instanceId: string, teamId: string]
+    result: Awaited<ReturnType<TeamsApi['syncTeam']>>
+  }
+  'teams:set-active': { args: [teamId: string | null]; result: TeamsSnapshot }
+  'teams:prepare-recovery-code': {
+    args: [kind: 3 | 4]
+    result: Awaited<ReturnType<TeamsApi['prepareRecoveryCode']>>
+  }
+  'teams:cancel-recovery-draft': { args: [draftToken: string]; result: void }
+  'teams:create': {
+    args: [input: Parameters<TeamsApi['createTeam']>[0]]
+    result: Awaited<ReturnType<TeamsApi['createTeam']>>
+  }
+  'teams:invite-create': {
+    args: [input: Parameters<TeamsApi['createInvite']>[0]]
+    result: Awaited<ReturnType<TeamsApi['createInvite']>>
+  }
+  'teams:invite-revoke': {
+    args: [teamId: string, inviteId: string]
+    result: Awaited<ReturnType<TeamsApi['revokeInvite']>>
+  }
+  'teams:invite-preview-chain': {
+    args: [rawInput: string, explicitInstanceId?: string]
+    result: Awaited<ReturnType<TeamsApi['previewInviteWithChain']>>
+  }
+  'teams:invite-join-enroll': {
+    args: [rawInput: string, explicitInstanceId?: string]
+    result: Awaited<ReturnType<TeamsApi['joinAndEnrollFromInvite']>>
+  }
+  'teams:device-enroll-own': {
+    args: [teamId: string, explicitInstanceId?: string]
+    result: Awaited<ReturnType<TeamsApi['startOwnDeviceEnrollment']>>
+  }
+  'teams:device-sas-challenge': {
+    args: [teamId: string, requestId: string]
+    result: Awaited<ReturnType<TeamsApi['startSasChallenge']>>
+  }
+  'teams:device-sas-reveal': {
+    args: [teamId: string, approverDeviceId: string]
+    result: Awaited<ReturnType<TeamsApi['lockAndRevealSas']>>
+  }
+  'teams:device-approve': {
+    args: [params: Parameters<TeamsApi['approveDeviceRequest']>[0]]
+    result: Awaited<ReturnType<TeamsApi['approveDeviceRequest']>>
+  }
+  'teams:confirm-method4': {
+    args: [teamId: string, accept: boolean]
+    result: Awaited<ReturnType<TeamsApi['confirmMethod4Join']>>
+  }
+  'teams:member-role': {
+    args: [teamId: string, accountId: string, newRole: Parameters<TeamsApi['changeMemberRole']>[2]]
+    result: Awaited<ReturnType<TeamsApi['changeMemberRole']>>
+  }
+  'teams:member-remove-suspend': {
+    args: [params: Parameters<TeamsApi['removeOrSuspendMember']>[0]]
+    result: Awaited<ReturnType<TeamsApi['removeOrSuspendMember']>>
+  }
+  'teams:post-removal-toggle': {
+    args: [teamId: string, memberAccountId: string, itemId: string]
+    result: Awaited<ReturnType<TeamsApi['togglePostRemovalExternalItem']>>
+  }
+  'teams:device-revoke': {
+    args: [teamId: string, deviceId: string]
+    result: Awaited<ReturnType<TeamsApi['revokeDevice']>>
+  }
+  'teams:rotate-keys': {
+    args: [teamId: string, projectId?: string | null]
+    result: Awaited<ReturnType<TeamsApi['rotateScopeKeys']>>
+  }
+  'teams:recover-team': {
+    args: [params: Parameters<TeamsApi['recoverTeamWithCode']>[0]]
+    result: Awaited<ReturnType<TeamsApi['recoverTeamWithCode']>>
+  }
+  'teams:rotate-team-recovery': {
+    args: [params: Parameters<TeamsApi['rotateTeamRecoveryCode']>[0]]
+    result: Awaited<ReturnType<TeamsApi['rotateTeamRecoveryCode']>>
+  }
+  'teams:recover-project': {
+    args: [params: Parameters<TeamsApi['recoverEmptyProjectWithCode']>[0]]
+    result: Awaited<ReturnType<TeamsApi['recoverEmptyProjectWithCode']>>
+  }
+  'teams:transfer-accept': {
+    args: [params: Parameters<TeamsApi['prepareTransferAccept']>[0]]
+    result: Awaited<ReturnType<TeamsApi['prepareTransferAccept']>>
+  }
+  'teams:transfer-accept-revoke': {
+    args: [teamId: string]
+    result: Awaited<ReturnType<TeamsApi['revokeTransferAccept']>>
+  }
+  'teams:transfer-execute': {
+    args: [params: Parameters<TeamsApi['executeOwnerTransfer']>[0]]
+    result: Awaited<ReturnType<TeamsApi['executeOwnerTransfer']>>
+  }
+  'teams:replay-restore': {
+    args: [teamId: string, projectId?: string | null]
+    result: Awaited<ReturnType<TeamsApi['replayRestoreHistory']>>
+  }
+  'teams:project-create': {
+    args: [input: Parameters<TeamsApi['createProject']>[0]]
+    result: Awaited<ReturnType<TeamsApi['createProject']>>
+  }
+  'teams:project-member-role': {
+    args: [params: Parameters<TeamsApi['setProjectMemberRole']>[0]]
+    result: Awaited<ReturnType<TeamsApi['setProjectMemberRole']>>
+  }
+  'teams:project-member-remove': {
+    args: [teamId: string, projectId: string, accountId: string]
+    result: Awaited<ReturnType<TeamsApi['removeProjectMember']>>
+  }
+  'teams:project-recovery-rotate': {
+    args: [params: Parameters<TeamsApi['rotateProjectRecoveryCode']>[0]]
+    result: Awaited<ReturnType<TeamsApi['rotateProjectRecoveryCode']>>
+  }
+  'teams:repo-register': {
+    args: [input: Parameters<TeamsApi['registerProjectRepo']>[0]]
+    result: Awaited<ReturnType<TeamsApi['registerProjectRepo']>>
+  }
+  'teams:repo-inspect': {
+    args: [teamId: string, projectId: string, folderPath: string]
+    result: Awaited<ReturnType<TeamsApi['inspectLocalRepoFolder']>>
+  }
+  'teams:repo-scan': {
+    args: [teamId: string, projectId: string, searchRoots: readonly string[]]
+    result: Awaited<ReturnType<TeamsApi['scanLocalRepoCandidates']>>
+  }
+  'teams:repo-bind': {
+    args: [teamId: string, projectId: string, folderPath: string]
+    result: Awaited<ReturnType<TeamsApi['bindLocalRepoFolder']>>
+  }
+  'teams:repo-unbind': {
+    args: [teamId: string, projectId: string]
+    result: Awaited<ReturnType<TeamsApi['unbindLocalRepoFolder']>>
+  }
+  'teams:resource-publish': {
+    args: [input: Parameters<TeamsApi['publishResourceVersion']>[0]]
+    result: Awaited<ReturnType<TeamsApi['publishResourceVersion']>>
+  }
+  'teams:resource-activate': {
+    args: [params: Parameters<TeamsApi['activateProjectResources']>[0]]
+    result: Awaited<ReturnType<TeamsApi['activateProjectResources']>>
+  }
+  'teams:resource-withdraw': {
+    args: [input: Parameters<TeamsApi['withdrawResourceVersion']>[0]]
+    result: Awaited<ReturnType<TeamsApi['withdrawResourceVersion']>>
+  }
+  'teams:resync-scope': {
+    args: [teamId: string, projectId?: string | null]
+    result: Awaited<ReturnType<TeamsApi['resyncScope']>>
+  }
+  'teams:dismiss-removed': {
+    args: [teamId: string]
+    result: Awaited<ReturnType<TeamsApi['dismissRemovedTeam']>>
+  }
   'sharing:status': { args: []; result: SharingStatus }
   'sharing:refresh': { args: []; result: SharingStatus }
   // `accountId`: the account the user chose, or null to use the one the token reaches.
@@ -1313,6 +1470,8 @@ export interface IpcEventContract {
   'tray:host-agents-changed': TrayHostAgents[]
   /** Server instances, per-instance account sessions, or effective policy changed. */
   'instances:changed': InstancesSnapshot
+  /** Team workspaces, device approvals, projects, repo bindings, or resources changed. */
+  'teams:changed': TeamsSnapshot
 }
 
 export type IpcEventChannel = keyof IpcEventContract
@@ -2311,4 +2470,6 @@ export interface YuyuApi {
     declineInvite(rawLink: string): Promise<InviteDeclineResult>
     onChanged(listener: (snapshot: InstancesSnapshot) => void): () => void
   }
+  /** Team workspaces, device approvals, key handoff, recovery, repo binding, and plain-text resources. */
+  teams?: TeamsApi
 }
