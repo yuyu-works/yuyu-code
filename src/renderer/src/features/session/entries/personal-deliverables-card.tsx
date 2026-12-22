@@ -2,7 +2,7 @@
 // artifacts open in the right-side Artifact Viewer drawer, workspace files (including specialist
 // Bots' files) preview in-place in the right column, and code changes open their session/diff.
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   ArrowDown01Icon,
   Copy01Icon,
@@ -383,7 +383,7 @@ export function PersonalDeliverablesList({
   )
 }
 
-/** Action footer under a Personal Agent result card: "Send back" primary menu, ask for changes, retry/reassign on failure. */
+/** The foot of a result card of the Personal Agent: what to do with the result. */
 export function PersonalResultFooter({
   botId,
   ownerBotId = botId,
@@ -392,8 +392,7 @@ export function PersonalResultFooter({
   summary,
   deliverables,
   failed,
-  onRetry,
-  onReassign,
+  reassign,
 }: {
   botId: string
   ownerBotId?: string
@@ -402,8 +401,8 @@ export function PersonalResultFooter({
   summary: string | null
   deliverables: readonly BotDeliverable[]
   failed: boolean
-  onRetry?: () => void
-  onReassign?: () => void
+  /** The way to give a failed job to another Bot. */
+  reassign?: ReactNode
 }) {
   const { t } = useTranslation('yuyu')
   const [copiedAt, setCopiedAt] = useState<number | null>(null)
@@ -575,21 +574,7 @@ export function PersonalResultFooter({
           {t('personalAgent.deliverables.askChanges')}
         </Button>
       )}
-      {failed && onRetry && (
-        <Button type="button" variant="outline" size="dialog" onClick={onRetry}>
-          {t('personalAgent.ticket.retryJob')}
-        </Button>
-      )}
-      {failed && onReassign && (
-        <Button
-          type="button"
-          variant={onRetry ? 'ghost' : 'outline'}
-          size="dialog"
-          onClick={onReassign}
-        >
-          {t('personalAgent.ticket.giveToOther')}
-        </Button>
-      )}
+      {failed && reassign}
       <span className="kpa-back-foot__grow" />
       {!failed && copiedAt !== null && (
         <span className="kpa-back-foot__sent" role="status">

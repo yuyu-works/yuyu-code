@@ -6,14 +6,15 @@ import { resolveHandoffEffectiveState } from './personal-deliverables'
 /**
  * The jobs `bot` handed to other Bots, and the jobs those passed on: rows of its Tasks marked with
  * the Bot doing them, placed in their true live group (`you`, `running`, `queued`, `host`, or
- * `done`) based on linked specialist requests. Jobs handed to `bot` itself are its own work.
+ * `done`) based on linked specialist requests. Jobs handed to `bot` itself are its own work, and
+ * a job reassigned since is listed once, where it went.
  */
 export function handoffTaskRows(
   bot: BotView,
   requestsById: Readonly<Record<string, BotRequest>> = {},
 ): BotTaskExtra[] {
   return (bot.handoffs ?? [])
-    .filter((handoff) => handoff.toBotId !== bot.id)
+    .filter((handoff) => handoff.toBotId !== bot.id && !handoff.reassignedTo)
     .map((handoff) => {
       const effective = resolveHandoffEffectiveState({ handoff, requestsById })
       const isDone = effective.taskGroup === 'done'
