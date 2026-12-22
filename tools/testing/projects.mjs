@@ -133,6 +133,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/sharing/index.test.ts',
   'src/main/sync/multi-relay-sync.test.ts',
   'src/main/system-model.test.ts',
+  'src/main/teams/long-record.test.ts',
   'src/main/terminal-host.test.ts',
   'src/main/tray-panel.test.ts',
   'src/main/tray.test.ts',
