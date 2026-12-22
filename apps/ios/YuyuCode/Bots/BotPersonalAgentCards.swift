@@ -342,7 +342,13 @@ struct BotRoutingReceiptCard: View {
       return handoffId != nil || (requestId != nil && status != .cancelled)
     }
 
-    var stateWords: String? { jobStateWords(status, stopped: request?.startedAt != nil) }
+    /// The user or the wait ended it, not the Bot that had it.
+    var endedEarly: Bool { status == .cancelled || status == .expired }
+
+    /// Only the assistant's own work reads as stopped; a handed-off job is cancelled, begun or not.
+    var stateWords: String? {
+      jobStateWords(status, stopped: handoffId == nil && !handedOff && request?.startedAt != nil)
+    }
   }
 
   let entryId: String
@@ -1757,7 +1763,7 @@ struct BotDeliverableCard: View {
 
   /// What the Bot said and why it did not finish, each only once. A result without words of the
   /// Bot's own is a sentence the computer wrote about how the job ended, which the card says itself.
-  private static func words(_ result: String?, failure: String?) -> (summary: String?, failure: String?) {
+  static func words(_ result: String?, failure: String?) -> (summary: String?, failure: String?) {
     let result = result?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
     let own = result.flatMap { BotJobWords.failure($0) == $0 ? $0 : nil }
     return (own, failure == own ? nil : failure)
@@ -1900,7 +1906,7 @@ struct BotDeliverableCard: View {
             Text(verbatim: senderName)
               .font(Typography.scaled(13.5, .semibold, relativeTo: .footnote))
               .foregroundStyle(Palette.ink)
-            if let words = jobStateWords(data.status, stopped: data.job?.request?.startedAt != nil) {
+            if let words = jobStateWords(data.status) {
               Text(verbatim: words)
                 .font(Typography.scaled(13, .medium, relativeTo: .footnote))
                 .foregroundStyle(data.status == .failed ? Palette.dangerStrong : Palette.ink3)

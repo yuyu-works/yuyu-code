@@ -622,6 +622,8 @@ public enum BotJobEnding: Hashable, Sendable {
       } else {
         return nil
       }
+    } else if text == "Parent task was cancelled." {
+      self = .cancelled
     } else {
       return nil
     }

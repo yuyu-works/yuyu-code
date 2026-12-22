@@ -1256,6 +1256,7 @@ struct PersonalAgentTests {
     // Without its request, the sentence the host closes the job with says it.
     #expect(handoffState(.failed, summary: #"Task "Weekly report" expired."#).status == .expired)
     #expect(handoffState(.failed, summary: #"Task "Weekly report" was cancelled."#).status == .cancelled)
+    #expect(handoffState(.failed, summary: "Parent task was cancelled.").status == .cancelled)
     #expect(handoffState(.failed, summary: "The numbers do not add up.").status == .failed)
     #expect(handoffState(.failed).status == .failed)
   }
@@ -1265,10 +1266,12 @@ struct PersonalAgentTests {
     #expect(BotJobEnding(#"Task "Weekly report" failed."#) == .failed)
     #expect(BotJobEnding(#"Task "Weekly report" expired."#) == .expired)
     #expect(BotJobEnding(#"Task "Weekly report" was cancelled."#) == .cancelled)
+    #expect(BotJobEnding("Parent task was cancelled.") == .cancelled)
     // A Bot's own words stay what they are.
     #expect(BotJobEnding(#"Completed "Weekly report" and "Budget"."#) == nil)
     #expect(BotJobEnding("Completed the weekly report.") == nil)
     #expect(BotJobEnding("The task failed.") == nil)
+    #expect(BotJobEnding("The task was cancelled.") == nil)
     #expect(BotJobEnding(nil) == nil)
   }
 
