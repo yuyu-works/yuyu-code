@@ -6,6 +6,7 @@ import {
   botDeliveryAwaitsAction,
   botWorkRequestWaits,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
+  permissionReasons,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   BotChangeEntry,
@@ -80,6 +81,8 @@ export interface PendingBotAsk {
   fullSessionId: string;
   headline: string;
   headlineMessage?: HostMessage;
+  /** What approving it runs, to show whole. */
+  command?: string;
   requestId: string;
   approveOptionId?: string;
   approve?: PermissionOption;
@@ -101,6 +104,27 @@ function quickApproval(perm: PermissionRequest): PermissionOption | undefined {
     perm.options.find((o): boolean => o.tone !== 'danger');
 }
 
+interface AskWords {
+  headline: string;
+  headlineMessage?: HostMessage;
+  command?: string;
+}
+
+/** The title and what is said of it. A command has a place of its own, so a title that repeats it goes. */
+function askWords(perm: PermissionRequest, said: string): AskWords {
+  const command = perm.command?.trim() || undefined;
+  const title = perm.title.trim() === command ? '' : perm.title;
+  const detail = command !== undefined ? permissionReasons(perm, '')[0] ?? '' : said;
+  if (title.length === 0) return { headline: detail, command };
+  if (detail.length === 0 || detail === title) return { headline: title, headlineMessage: perm.titleMessage, command };
+  return {
+    headline: `${title}: ${detail}`,
+    headlineMessage: perm.titleMessage !== undefined
+      ? { key: 'joined.detail', params: { title: perm.titleMessage, detail } } : undefined,
+    command,
+  };
+}
+
 export function extractPendingAsk(
   hostId: string,
   sessionId: string,
@@ -115,17 +139,15 @@ export function extractPendingAsk(
       const approve = quickApproval(perm);
       const botMcp = perm.options.find((o): boolean => o.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID);
       const decline = perm.options.find((o): boolean => o.tone === 'danger');
-      const detail = perm.command ?? perm.filePath ?? perm.summary;
-      const headline = detail.length > 0 ? `${perm.title}: ${detail}` : perm.title;
-      const title = perm.titleMessage;
+      const words = askWords(perm, perm.filePath ?? perm.summary);
       return {
         kind: 'permission',
         hostId,
         sessionId,
         fullSessionId,
-        headline,
-        headlineMessage: title !== undefined && detail.length > 0
-          ? { key: 'joined.detail', params: { title, detail } } : title,
+        headline: words.headline,
+        headlineMessage: words.headlineMessage,
+        command: words.command,
         requestId: perm.requestId,
         approveOptionId: approve?.optionId,
         approve,
@@ -199,13 +221,15 @@ export function extractPendingAsk(
       const approve = quickApproval(perm);
       const botMcp = perm.options.find((o): boolean => o.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID);
       const decline = perm.options.find((o): boolean => o.tone === 'danger');
+      const words = askWords(perm, '');
       return {
         kind: 'bot_work_request',
         hostId,
         sessionId,
         fullSessionId,
-        headline: wr.toolTitle.length > 0 ? wr.toolTitle : wr.workSessionTitle,
-        headlineMessage: wr.toolTitleMessage,
+        headline: words.headline || (words.command !== undefined ? '' : wr.workSessionTitle),
+        headlineMessage: words.headlineMessage,
+        command: words.command,
         requestId: perm.requestId,
         approveOptionId: approve?.optionId,
         approve,

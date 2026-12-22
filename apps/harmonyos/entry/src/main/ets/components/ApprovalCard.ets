@@ -8,6 +8,7 @@ import {
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   parseMarkdown,
   permissionAllows,
+  permissionReasons,
   permissionRiskOf,
   permissionSubject,
   permissionTitle,
@@ -34,6 +35,7 @@ import {
   RequestAgentHeading,
   RequestDoneLine,
   RequestReasonBar,
+  RequestSubject,
   RequestWaitingFooter,
 } from './RequestCardParts';
 import type { DoneLineTone } from './RequestCardParts';
@@ -398,13 +400,12 @@ export struct ApprovalCard {
           } else {
             Row({ space: 8 }) {
               YuyuIcon({ icon: this.kindIcon(), iconSize: 15, tint: this.palette.ink3 });
-              Text(this.subjectText())
-                .fontSize(scaledFont(13.5, this.textSizeIndex))
-                .fontFamily(MONO_FONT_FAMILY)
-                .fontColor(this.palette.ink)
-                .maxLines(4)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .layoutWeight(1);
+              RequestSubject({
+                subject: this.subjectText(),
+                palette: this.palette,
+                shownHeight: 190,
+                textSizeIndex: this.textSizeIndex,
+              }).layoutWeight(1);
             }
             .width('100%')
             .alignItems(VerticalAlign.Top)
@@ -423,28 +424,9 @@ export struct ApprovalCard {
             });
           }
 
-          if (this.request.reason !== undefined && this.request.reason.length > 0 &&
-            this.request.reason !== this.subjectText()) {
-            RequestReasonBar({
-              reason: this.request.reason,
-              palette: this.palette,
-              textSizeIndex: this.textSizeIndex,
-            });
-          } else if (this.request.description !== undefined && this.request.description.length > 0 &&
-            this.request.description !== this.subjectText()) {
-            RequestReasonBar({
-              reason: this.request.description,
-              palette: this.palette,
-              textSizeIndex: this.textSizeIndex,
-            });
-          } else if (this.request.summary.length > 0 && this.request.summary !== this.subjectText() &&
-            this.request.summary !== this.request.description) {
-            RequestReasonBar({
-              reason: this.request.summary,
-              palette: this.palette,
-              textSizeIndex: this.textSizeIndex,
-            });
-          }
+          ForEach(permissionReasons(this.request, this.folder), (reason: string) => {
+            RequestReasonBar({ reason, palette: this.palette, textSizeIndex: this.textSizeIndex });
+          }, (reason: string): string => reason);
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start)

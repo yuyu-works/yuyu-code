@@ -2308,6 +2308,7 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
       toolKind,
       title: toolTitle,
       titleMessage: toolTitleMessage,
+      command: toolKind === 'execute' ? optStr(raw.rawInput) : undefined,
       filePath: locations.length > 0 ? locations[0].path : undefined,
       rawInput: optStr(raw.rawInput),
       summary: str(raw.reason) || toolTitle,

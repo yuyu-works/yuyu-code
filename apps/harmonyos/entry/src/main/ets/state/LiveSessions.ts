@@ -1852,9 +1852,8 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
     const output = contentText(raw.content);
     const locations = Array.isArray(raw.locations) ? raw.locations : [];
     const command = text(params?.command) || text(params?.cmd) || text(raw.command);
-    const sshBuiltIn = parseSshBuiltInTool(text(raw.title), input);
-    const target = (sshBuiltIn !== null && sshBuiltIn.summary.length > 0 ? sshBuiltIn.summary : '') ||
-      command || text(optionalObject(locations[0])?.path) || text(params?.file_path) ||
+    const sshSummary = parseSshBuiltInTool(text(raw.title), input)?.summary ?? '';
+    const target = sshSummary || command || text(optionalObject(locations[0])?.path) || text(params?.file_path) ||
       text(params?.path) || text(params?.query) || text(params?.pattern) || text(params?.url) || text(raw.description) ||
       (category === 'execute' && params === undefined ? input : '');
     const detail = diffs(raw.content);
@@ -1953,7 +1952,8 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
           risky: typeof permission?.risky === 'boolean' ? permission.risky : undefined,
           reason: text(permission?.reason) || undefined,
           texts: raw.permissionResult == null ? parseRequestTexts(raw.content) : undefined,
-          command: category === 'execute' ? target || undefined : undefined,
+          // Only what would run: the agent's description of it is no command to allow.
+          command: category === 'execute' ? sshSummary || command || input || undefined : undefined,
           filePath: text(optionalObject(locations[0])?.path) || undefined,
           rawInput: input || undefined,
           description: text(raw.description) || undefined,

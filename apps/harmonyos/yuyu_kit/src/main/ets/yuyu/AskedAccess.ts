@@ -63,11 +63,11 @@ function asksForAccessAlone(permission: PermissionRequest): boolean {
     option.optionId === 'allow_permissions_turn' || option.optionId === 'allow_permissions_session');
 }
 
-/** Whether a text only repeats the command, or is what it printed. */
+/** Whether a text only repeats the command or what is said of it, or is what it printed. */
 function repeatsCommand(raw: string, permission: PermissionRequest): boolean {
   const text = raw.trim();
-  return text.startsWith('`') || text.startsWith('$ ') ||
-    text === permission.command || text === permission.rawInput || text === permission.title;
+  return text.startsWith('`') || text.startsWith('$ ') || text === permission.command ||
+    text === permission.rawInput || text === permission.title || text === permission.description;
 }
 
 function linesOf(raw: string): string[] {

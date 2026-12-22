@@ -26,7 +26,9 @@ import {
   isSessionApproval,
   parseArtifactLink,
   parseMarkdown,
+  permissionReasons,
   permissionRiskOf,
+  permissionSubject,
   planBuildOptions,
   planFeedbackOption,
   preferredPlanOptionId,
@@ -75,6 +77,7 @@ import {
   buildUnifiedReviewItems,
   reviewItemArtifacts,
   reviewItemFullSessionId,
+  reviewItemIsMonoTitle,
   reviewItemProjectPath,
   reviewItemSubtitle,
   reviewItemTagLabel,
@@ -897,7 +900,10 @@ export struct OverviewDetailPage {
           .fontSize(scaledFont(19, this.textStep()))
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette.ink)
-          .lineHeight(scaledFont(25, this.textStep()));
+          .lineHeight(scaledFont(25, this.textStep()))
+          // A command is whole below, with its own line breaks.
+          .maxLines(reviewItemIsMonoTitle(item, this.lang) ? 3 : 500)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
       }
 
       if (reviewItemSubtitle(item, this.store.hosts.length > 1).length > 0) {
@@ -1168,20 +1174,28 @@ export struct OverviewDetailPage {
   private PermissionFacts(need: NeedItem, perm: PermissionRequest) {
     // Command / target facts
     Column({ space: 8 }) {
-      if (perm.command !== undefined && perm.command.trim().length > 0) {
-        this.FactRow(overviewStrings(this.lang).detailFactCommand, perm.command.trim(), true);
+      if (perm.toolKind === 'execute') {
+        Text(permissionSubject(perm, need.folder, this.lang))
+          .fontSize(scaledFont(12.5, this.textStep()))
+          .fontFamily(MONO_FONT_FAMILY)
+          .fontColor(this.palette.ink)
+          .width('100%')
+          .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+          .backgroundColor(this.palette.codeBlock)
+          .borderRadius(10)
+          .border({ width: 0.5, color: this.palette.lineSubtle });
       } else if (perm.filePath !== undefined && perm.filePath.length > 0) {
         this.FactRow(overviewStrings(this.lang).detailFactDirectory, perm.filePath, true);
       }
       if (need.folder.length > 0) {
         this.FactRow(overviewStrings(this.lang).detailFactDirectory, need.folder, true);
       }
-      if (perm.reason !== undefined && perm.reason.trim().length > 0) {
-        Text(perm.reason.trim())
+      ForEach(permissionReasons(perm, need.folder), (reason: string) => {
+        Text(reason.trim())
           .fontSize(scaledFont(13.5, this.textStep()))
           .lineHeight(scaledFont(19.5, this.textStep()))
           .fontColor(this.palette.ink2);
-      }
+      }, (reason: string): string => reason);
       if (showsAskedAccess(perm, this.lang)) {
         AskedAccessRows({
           permission: perm,
@@ -1222,7 +1236,7 @@ export struct OverviewDetailPage {
         .alignItems(VerticalAlign.Top);
       }
 
-      if (asksForAccess(perm)) {
+      if (asksForAccess(perm) || perm.toolKind === 'execute') {
         // The answers stay in view below, so what they would allow comes before a long message.
         this.PermissionFacts(need, perm);
         this.LastAgentMessage(item);
