@@ -155,6 +155,14 @@ test('words a refusal by its reason', async () => {
   assert.equal(rpcFailureWords(newer, ZH, '保存失败'), 'The session is melting');
   const older = await refusal('The session is running', { status: 'running' });
   assert.equal(older.message, 'The session is running');
+  // The Marketplace's name their text by the service's code, and an agent's have a number.
+  const withdrawn = await refusal('Its publisher withdrew this version', { code: 'withdrawn', problems: [] });
+  assert.equal(withdrawn.message, '这个版本已被撤回。');
+  assert.equal(withdrawn.reason, undefined);
+  const unclear = await refusal('The Marketplace answered 500', { code: 'failed' });
+  assert.equal(unclear.message, 'The Marketplace answered 500');
+  const agent = await refusal('Not signed in', { code: -32000 });
+  assert.equal(agent.message, 'Not signed in');
 });
 
 test('words the codes of work that failed', () => {

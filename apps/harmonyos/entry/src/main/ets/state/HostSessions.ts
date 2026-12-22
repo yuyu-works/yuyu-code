@@ -12,7 +12,7 @@ interface PendingCall {
   onSettled?: () => void;
 }
 
-/** A refused request, in the app's language where this version knows its reason. */
+/** A refused request, in the app's language where this version knows its reason or the Marketplace's code. */
 export class HostCallError extends Error {
   readonly code: string;
   readonly reason: string | undefined;
@@ -20,8 +20,9 @@ export class HostCallError extends Error {
   readonly hostText: string;
   private readonly words: HostMessage | undefined;
 
-  constructor(code: string, message: string, reason?: string, params?: unknown) {
-    const words = hostMessage(reason, params);
+  constructor(code: string, message: string, reason?: string, params?: unknown, marketCode?: string) {
+    const words = hostMessage(reason, params) ??
+      (marketCode === undefined ? undefined : hostMessage(`market.code.${marketCode}`));
     super(wordedText(words, message, shownLanguage()));
     this.code = code;
     this.reason = reason;
@@ -136,7 +137,7 @@ export class HostSessions {
           ));
         } else {
           const error = update.error;
-          call.reject(new HostCallError(error.code, error.message, error.reason, error.params));
+          call.reject(new HostCallError(error.code, error.message, error.reason, error.params, error.marketCode));
         }
       } else call.resolve(update);
       if (id === this.probeId) {

@@ -410,6 +410,8 @@ export interface LiveSessionError {
   reason?: string;
   /** What fills in the words that the reason names. */
   params?: unknown;
+  /** Why the Marketplace refused, where the host passes that on: its `data.code`. */
+  marketCode?: string;
   serverMessage?: string;
   requestId?: number;
   method?: string;
@@ -4280,7 +4282,7 @@ export class LiveSessions {
           const data = error.data === undefined || error.data === null ? {} : object(error.data);
           return { error: { requestId: id, method: request.method, sessionId,
             code: text(error.code) || 'internal', message: text(error.message) || 'Host request failed', reason: text(data.reason) || undefined,
-            params: data.params } };
+            params: data.params, marketCode: text(data.code) || undefined } };
         }
         if (pending.removed) return { ack: { requestId: id, method: request.method, sessionId } };
         if (request.method === 'sessions.open' || request.method === 'sessions.snapshot') resyncSessionId = sessionId;
