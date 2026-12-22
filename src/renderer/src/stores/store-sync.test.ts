@@ -8943,6 +8943,48 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(longEval.cellMap.get('1:2')?.display).toBe('1200')
     })
 
+    it('rounds tiny float remainders, compares/stringifies numbers at 15 sig digits, and fails closed on uncalculated IFERROR and date-text COUNTIF (Opus R3 #1)', async () => {
+      const sheetEval = await import('@renderer/features/artifacts/proxied-sheet-eval')
+      const book: import('@shared/artifact-sheet').Workbook = {
+        title: 'Reconciliation',
+        sheets: [
+          {
+            name: 'Check',
+            cells: {
+              B2: 19.9,
+              C2: 3,
+              D2: 59.7,
+              F3: { f: '=XIRR(B2:C2, D2:D2)' },
+              D5: 46350, // 2026-11-24
+              D6: 46360, // 2026-12-04
+              D7: 46378, // 2026-12-22
+              G1: { f: '=ROUND(B2*C2-D2,2)' },
+              G2: { f: '=IF(ROUND(B2*C2-D2,2)=0,"yes","no")' },
+              G3: { f: '=IF(B2*C2=D2,"yes","no")' },
+              G4: { f: '="Total "&B2*C2' },
+              G5: { f: '=IFERROR(F3,0)' },
+              G6: { f: '=COUNTIF(D5:D7,">=2026-12-01")' },
+              G7: { f: '=IFERROR(1/0,0)' },
+            },
+          },
+        ],
+      }
+
+      const evaluated = sheetEval.evaluateProxiedSheet(book, 0)
+      expect(evaluated.cellMap.get('1:6')?.display).toBe('0')
+      expect(evaluated.cellMap.get('2:6')?.display).toBe('yes')
+      expect(evaluated.cellMap.get('3:6')?.display).toBe('yes')
+      expect(evaluated.cellMap.get('4:6')?.display).toBe('Total 59.7')
+      // Uncalculated dependency inside IFERROR MUST stay uncalculated (not silently return 0)!
+      expect(evaluated.cellMap.get('5:6')?.uncalculated).toBe(true)
+      // Date-text comparison in COUNTIF MUST fail closed as uncalculated!
+      expect(evaluated.cellMap.get('6:6')?.uncalculated).toBe(true)
+      // Genuine Excel error inside IFERROR still catches and returns fallback!
+      expect(evaluated.cellMap.get('7:6')?.display).toBe('0')
+      expect(evaluated.cellMap.get('7:6')?.uncalculated).toBe(false)
+      expect(evaluated.hasUncalculatedFormulas).toBe(true)
+    })
+
     it('localizes host offline/retry errors and strips Markdown when copying replies (Opus R2 #2, #4)', async () => {
       const personalMod = await import('@renderer/features/bots/personal-agent')
       const delivMod = await import('@renderer/features/bots/personal-deliverables')

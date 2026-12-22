@@ -94,14 +94,24 @@ export function fillContrastColor(
   return luminance > 0.35 ? 'var(--bot-figure-ink)' : 'var(--hud-ink)'
 }
 
+function shiftDecimal(v: number, by: number): number {
+  const [m, e = '0'] = v.toExponential().split('e')
+  return Number(`${m}e${Number(e) + by}`)
+}
+
+function excelNumberSig(n: number): number {
+  if (!Number.isFinite(n) || n === 0) return 0
+  return Number(n.toPrecision(15))
+}
+
 function excelRound(n: number, digits: number, mode: 'nearest' | 'up' | 'down'): number {
   const d = Math.trunc(digits)
   if (!Number.isFinite(n) || n === 0) return 0
   const sign = n < 0 ? -1 : 1
-  // Normalize to Excel's 15 significant decimal digits before shifting so binary float artifacts
-  // such as `1.005 * 100 = 100.49999999999999` round half away from zero identically to Excel.
+  // Normalize to Excel's 15 significant decimal digits and shift via the exponent so both small
+  // scientific-notation remainders (e.g. `7.1e-15`) and `1.005` round identically to Excel.
   const sig = Number(Math.abs(n).toPrecision(15))
-  const shifted = Number(`${sig}e${d}`)
+  const shifted = shiftDecimal(sig, d)
   if (!Number.isFinite(shifted)) return n
   const rounded =
     mode === 'nearest'
@@ -109,7 +119,7 @@ function excelRound(n: number, digits: number, mode: 'nearest' | 'up' | 'down'):
       : mode === 'up'
         ? Math.ceil(shifted)
         : Math.floor(shifted)
-  const result = Number(`${rounded}e${-d}`)
+  const result = shiftDecimal(rounded, -d)
   return result === 0 ? 0 : sign * result
 }
 
@@ -211,6 +221,7 @@ function toNumber(value: CellValue): number | null {
 function toText(value: CellValue): string {
   if (value === null) return ''
   if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE'
+  if (typeof value === 'number') return String(excelNumberSig(value))
   return String(value)
 }
 
@@ -238,7 +249,7 @@ function excelTypeRank(v: Exclude<CellValue, null>): number {
 function compareValues(a: CellValue, b: CellValue): number {
   if (a === null && b === null) return 0
   if (a === null) {
-    if (typeof b === 'number') return 0 - b
+    if (typeof b === 'number') return 0 - excelNumberSig(b)
     if (typeof b === 'string') {
       const sb = b.toLowerCase()
       return '' < sb ? -1 : '' > sb ? 1 : 0
@@ -246,7 +257,9 @@ function compareValues(a: CellValue, b: CellValue): number {
     return b ? -1 : 0
   }
   if (b === null) return -compareValues(b, a)
-  if (typeof a === 'number' && typeof b === 'number') return a - b
+  if (typeof a === 'number' && typeof b === 'number') {
+    return excelNumberSig(a) - excelNumberSig(b)
+  }
   if (typeof a === 'string' && typeof b === 'string') {
     const sa = a.toLowerCase()
     const sb = b.toLowerCase()
@@ -655,7 +668,8 @@ function evalFormulaText(
     if (fn === 'IFERROR' || fn === 'IFNA') {
       if (args.length !== 2) return { ok: false }
       const primary = toScalar(args[0]!)
-      if (!primary.ok) return toScalar(args[1]!)
+      // Never swallow an unsupported/uncalculated formula as if it were an Excel error.
+      if (!primary.ok) return { ok: false }
       if (isErrorValue(primary.value)) {
         if (fn === 'IFERROR' || primary.value === '#N/A') return toScalar(args[1]!)
       }
@@ -786,6 +800,16 @@ function evalFormulaText(
       const critRes = toScalar(args[1]!)
       if (!rangeVals.ok || !critRes.ok) return { ok: false }
       if (isErrorValue(critRes.value)) return { ok: true, value: critRes.value }
+      // Fail closed on criteria comparing against dates written as text (Excel coerces those to
+      // locale-dependent date serials rather than comparing strings).
+      if (
+        typeof critRes.value === 'string' &&
+        /^(?:<=|>=|<>|!=|=|<|>)?\s*(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4})$/.test(
+          critRes.value.trim(),
+        )
+      ) {
+        return { ok: false }
+      }
       const sumVals =
         fn !== 'COUNTIF' && args[2] && isRef(args[2]) ? expandArgs([args[2]]) : rangeVals
       if (!sumVals.ok) return { ok: false }
