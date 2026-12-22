@@ -41,6 +41,9 @@ function iconPath(path) {
 }
 
 export function renamePath(path) {
+  // Our Chinese README is README.md, so a change to upstream's would conflict with a file we do
+  // not have. The sync still lists what changes in its English one.
+  if (path === 'README.zh-CN.md') return null
   // Nothing reads these two masks. Remove their generators and lint exceptions below too.
   if (/^src\/renderer\/src\/assets\/kettu-glyph-on-(dark|light)\.svg$/.test(path)) return null
   if (path.startsWith('resources/app-icons/') || path.startsWith('src/renderer/src/assets/')) {

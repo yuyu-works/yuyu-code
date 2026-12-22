@@ -4,7 +4,7 @@ Guidance for coding agents working in this repository. `CLAUDE.md` imports this 
 
 ## Project
 
-Yuyu Code for iOS & iPadOS is the native SwiftUI mobile companion for [Yuyu Code](../../README.md), targeting iOS 18+.
+Yuyu Code for iOS & iPadOS is the native SwiftUI mobile companion for [Yuyu Code](../../README.en.md), targeting iOS 18+.
 
 - **Structure**: `YuyuCode.xcodeproj` with the main `YuyuCode` app target, `YuyuWidgets`, `YuyuShare`, and `YuyuNotifications` extensions, plus the local Swift package `Packages/YuyuKit` (`YuyuKit`, `YuyuHighlight`, `YuyuP2P`, `YuyuTerminal`).
 - **Build & test**: See [docs/development.md](./docs/development.md) for Xcode setup, simulator pairing, asset generators, and TestFlight release steps, and [docs/performance.md](./docs/performance.md) for session benchmarks.

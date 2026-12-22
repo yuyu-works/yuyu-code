@@ -4,7 +4,7 @@ Guidance for coding agents working in this directory. `CLAUDE.md` imports this f
 
 ## Project
 
-Yuyu Code for HarmonyOS is the native ArkTS + ArkUI companion for [Yuyu Code](../../README.md), targeting HarmonyOS NEXT API 23 (HarmonyOS 6.1.0) and later.
+Yuyu Code for HarmonyOS is the native ArkTS + ArkUI companion for [Yuyu Code](../../README.en.md), targeting HarmonyOS NEXT API 23 (HarmonyOS 6.1.0) and later.
 
 - **Structure**: Two-module Hvigor project: `yuyu_kit` (`@yuyu/kit` HAR — pure ArkTS/TypeScript protocol, Noise_IK / IKpsk1 crypto, relay/direct transport, signed relay region list, and domain models with Node.js unit tests) and `entry` (ArkUI application module). Keep `com.anzhiyu.yuyucode.harmonyos` as `bundleName`, `@yuyu/kit` as the kit package name, and `compatibleSdkVersion = "6.1.0(23)"`.
 - **ArkTS strict rules**: Never use `any`, `unknown`, `obj[key]` dynamic indexing on plain objects, object spread `{ ...x }`, destructuring parameters, or untyped object literals. Always use explicit interfaces/classes and `Map<K, V>`.

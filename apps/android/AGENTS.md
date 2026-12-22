@@ -4,7 +4,7 @@ Guidance for coding agents working in this repository. `CLAUDE.md` imports this 
 
 ## Project
 
-Yuyu Code for Android is the native Kotlin + Jetpack Compose + Material 3 mobile companion for [Yuyu Code](../../README.md), targeting Android 8.0 (API 26) and later.
+Yuyu Code for Android is the native Kotlin + Jetpack Compose + Material 3 mobile companion for [Yuyu Code](../../README.en.md), targeting Android 8.0 (API 26) and later.
 
 - **Structure**: Multi-module Gradle project: `:yuyu-kit` (pure JVM protocol, Noise_IK / IKpsk1 crypto, relay/direct transport, and domain model with JUnit 5 tests against shared protocol vectors), `:app` (Jetpack Compose + Material 3 application, widgets, notifications, share target), and `:macrobenchmark` (startup/session benchmarks and Baseline Profile generator). Keep `com.anzhiyu.yuyucode.android` as `applicationId` and namespace, `com.anzhiyu.yuyucode.kit` as the kit package and `minSdk = 26`.
 - **Build & test**: See [docs/development.md](./docs/development.md) for setup, commands, offline demo mode, and release signing, and [docs/performance.md](./docs/performance.md) for macrobenchmarks and Baseline Profiles.
