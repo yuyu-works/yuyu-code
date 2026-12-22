@@ -1,12 +1,11 @@
-// Unit tests for Personal Agent domain logic (#408 PR 1E), System Share normalization &
-// offline queue transitions, completion notification specs, and artifact deep links.
+// Unit tests for Personal Agent domain logic (#408 PR 1E), System Share normalization,
+// completion notification specs, and artifact deep links.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
   BOT_MAX_DELIVERABLES,
-  OFFLINE_SHARE_QUEUE_MAX,
   PERSONAL_AGENT_V1_FEATURE,
   SHARED_ATTACHMENT_MAX_BYTES,
   SHARED_ATTACHMENT_MAX_COUNT,
@@ -23,7 +22,6 @@ import {
   deliverablesRenderKey,
   effectiveAcceptAutoRoute,
   eligibleReassignTargets,
-  enqueueOfflineShare,
   formatDeliverableSize,
   formatDurationShort,
   hostHasPersonalAgentFeature,
@@ -33,14 +31,11 @@ import {
   orderBotsWithPersonalFirst,
   orderShareCandidateBots,
   parseExternalDeepLink,
-  pendingOfflineSharesForHost,
   pickDefaultShareBot,
   planSaveSharedDraft,
   previewableDeliverables,
   primaryArtifactDeliverable,
   primaryFileDeliverable,
-  pruneExpiredOfflineShares,
-  removeOfflineShare,
   resolveArtifactDeepLinkTarget,
   resolveEffectiveDeliverables,
   resolveHandoffRowState,
@@ -48,7 +43,6 @@ import {
   shouldSetCreatedBotAsPersonal,
   shouldSuppressBotWorkCompletionNotification,
   shouldUseArtifactExportRpcForPdf,
-  updateOfflineShareStatus,
 } from '../main/ets/index.ts';
 
 function makeBot(id, overrides = {}) {
@@ -457,7 +451,7 @@ test('system share normalization classifies UTDs, rejects >20MB files, enforces 
   assert.equal(normalizeIncomingShareRecords('sh-3', 3000, []), null);
 });
 
-test('share target ordering and offline share queue transitions work cleanly', () => {
+test('share targets list the assistant first and leave out computers without the feature', () => {
   const bOnlineSpecialist = makeBot('bot-spec01', { hostId: 'h1', name: 'Ops' });
   const bOnlinePersonal = makeBot('bot-pa0001', { hostId: 'h1', name: 'My Assistant' });
   const bOfflinePersonal = makeBot('bot-pa0002', { hostId: 'h2', name: 'Office Assistant' });
@@ -482,45 +476,6 @@ test('share target ordering and offline share queue transitions work cleanly', (
     ['bot-pa0001', 'bot-pa0002', 'bot-spec01', 'bot-paus01'],
   );
   assert.equal(pickDefaultShareBot(ordered, personalMap, supported, online)?.id, 'bot-pa0001');
-
-  // Offline queue transitions
-  let queue = [];
-  for (let i = 0; i < OFFLINE_SHARE_QUEUE_MAX + 2; i++) {
-    queue = enqueueOfflineShare(
-      queue,
-      {
-        id: `q-${i}`,
-        hostId: i % 2 === 0 ? 'h1' : 'h2',
-        botId: 'bot-pa0001',
-        botName: 'My Assistant',
-        promptText: `msg ${i}`,
-        previewTitle: `item ${i}`,
-        fileUris: [`file:///cache/${i}.png`],
-        fileNames: [`${i}.png`],
-        fileKinds: ['image'],
-        createdAt: 1000 + i,
-        expiresAt: i === OFFLINE_SHARE_QUEUE_MAX ? 1500 : 10_000,
-        status: 'waiting_host',
-      },
-      1000,
-    );
-  }
-  assert.equal(queue.length, OFFLINE_SHARE_QUEUE_MAX);
-
-  const pruned = pruneExpiredOfflineShares(queue, 2000);
-  assert.equal(pruned.length, OFFLINE_SHARE_QUEUE_MAX - 1);
-
-  const forH1 = pendingOfflineSharesForHost(pruned, 'h1', 2000);
-  assert.ok(forH1.length > 0);
-  assert.ok(forH1.every((item) => item.hostId === 'h1'));
-
-  const updated = updateOfflineShareStatus(pruned, forH1[0].id, 'failed', 'timeout');
-  assert.equal(updated.find((item) => item.id === forH1[0].id)?.status, 'failed');
-  assert.equal(updated.find((item) => item.id === forH1[0].id)?.error, 'timeout');
-
-  const afterRemove = removeOfflineShare(updated, forH1[0].id);
-  assert.equal(afterRemove.length, updated.length - 1);
-  assert.equal(afterRemove.some((item) => item.id === forH1[0].id), false);
 });
 
 // MARK: - Review #621 Regression Tests (Items 3, 4, 5, 6, 7, 8)

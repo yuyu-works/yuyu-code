@@ -291,6 +291,21 @@ export function orderBotsWithPersonalFirst(
   return personal.concat(rest);
 }
 
+/** The check the host makes for another Bot's work: a private Bot names the ones it takes it from. */
+export function acceptsWorkFrom(bot: BotView, originBotId: string): boolean {
+  if (bot.collab?.isPrivate === true) {
+    return bot.collab.exceptions !== undefined && bot.collab.exceptions.includes(originBotId);
+  }
+  return bot.collab?.acceptHandoffs !== false;
+}
+
+/** Bots on the same computer that a Bot may hand work to without asking. */
+export function routableBots(bots: ReadonlyArray<BotView>, hostId: string, originBotId: string): BotView[] {
+  return bots.filter((bot: BotView): boolean =>
+    bot.hostId === hostId && bot.id !== originBotId && !bot.paused &&
+    acceptsWorkFrom(bot, originBotId) && effectiveAcceptAutoRoute(bot));
+}
+
 // MARK: - Reassignment Options
 
 export interface ReassignBotOption {

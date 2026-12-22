@@ -1,0 +1,367 @@
+// What was shared to a Bot (#408), from the moment the user hands it over until its computer has it.
+// Each share is on disk before anything is sent. A send has no identity the computer could know it
+// by, so one that may have arrived is sent again only when the user asks.
+
+import type { AccountViewState } from '../protocol/AccountClient';
+import type { SharedItemKind } from './SystemShareModels';
+
+export const BOT_SHARE_QUEUE_MAX: number = 20;
+
+export type QueuedBotShareStatus = 'waiting_host' | 'sending' | 'failed';
+
+/**
+ * Why a share stopped: `uncertain` was cut off after it may have arrived, `refused` was answered
+ * with an error, `file_missing` lost a file on this device, `not_saved` could not be written down.
+ */
+export type ShareFailureKind = 'uncertain' | 'refused' | 'file_missing' | 'not_saved';
+
+export interface ShareFailure {
+  kind: ShareFailureKind;
+  /** The computer's answer, when it gave one. */
+  code?: string;
+  reason?: string;
+  message?: string;
+}
+
+export interface QueuedBotShare {
+  id: string;
+  hostId: string;
+  botId: string;
+  botName: string;
+  promptText: string;
+  previewTitle: string;
+  fileUris: string[];
+  fileNames: string[];
+  fileKinds: SharedItemKind[];
+  createdAt: number;
+  status: QueuedBotShareStatus;
+  failure?: ShareFailure;
+  /** The account signed in when it was shared; undefined without one. */
+  accountId?: string;
+}
+
+/** What went wrong in an attempt; `code` only when the computer answered. */
+export interface ShareAttemptError {
+  code?: string;
+  reason?: string;
+  message?: string;
+  fileMissing?: boolean;
+}
+
+/** `known` is false while the sign-in is still being read, which is not the same as signed out. */
+export interface ShareAccount {
+  known: boolean;
+  id: string;
+}
+
+/** Reads the sign-in for the queue. A vault that could not be read says nothing about it. */
+export function shareAccountOf(state: AccountViewState): ShareAccount {
+  const id = state.status === 'signedIn' ? (state.reading?.account.id ?? '') : '';
+  const signedOut = state.status === 'signedOut' && state.error !== 'storage';
+  return { known: signedOut || id.length > 0, id };
+}
+
+export interface BotShareQueueIo {
+  /** Resolves once the list is on disk, and rejects when it is not. */
+  save: (items: ReadonlyArray<QueuedBotShare>) => Promise<void>;
+  changed: (items: QueuedBotShare[]) => void;
+  discardFiles: (uris: ReadonlyArray<string>) => void;
+  online: (hostId: string) => boolean;
+  account: () => ShareAccount;
+  /** True only when the computer's own list was read and has no such Bot. */
+  botGone: (hostId: string, botId: string) => boolean;
+  /** Uploads the files and sends the message, calling `onDispatch` right before the message. */
+  deliver: (item: QueuedBotShare, onDispatch: () => void) => Promise<void>;
+  describe: (error: Error) => ShareAttemptError;
+  delivered: (item: QueuedBotShare) => void;
+  /** The share stopped and waits for the user. */
+  stopped: (item: QueuedBotShare) => void;
+  /** Shares removed because their Bot is no longer there. */
+  dropped: (items: QueuedBotShare[]) => void;
+}
+
+/** Answers that mean the computer did not take the message. */
+const SEND_REFUSALS: Set<string> = new Set([
+  'invalid_params', 'unknown_method', 'method_not_found', 'unsupported', 'not_found', 'busy',
+  'restricted', 'forbidden', 'permission_denied', 'conflict', 'unavailable', 'host_offline',
+]);
+
+function withStatus(
+  item: QueuedBotShare,
+  status: QueuedBotShareStatus,
+  failure?: ShareFailure,
+): QueuedBotShare {
+  const next: QueuedBotShare = {
+    id: item.id,
+    hostId: item.hostId,
+    botId: item.botId,
+    botName: item.botName,
+    promptText: item.promptText,
+    previewTitle: item.previewTitle,
+    fileUris: item.fileUris,
+    fileNames: item.fileNames,
+    fileKinds: item.fileKinds,
+    createdAt: item.createdAt,
+    status,
+  };
+  if (failure !== undefined) next.failure = failure;
+  if (item.accountId !== undefined) next.accountId = item.accountId;
+  return next;
+}
+
+/** Where a failed attempt leaves a share: waiting again only when nothing can have been sent. */
+export function shareAfterFailure(
+  item: QueuedBotShare,
+  error: ShareAttemptError,
+  dispatched: boolean,
+): QueuedBotShare {
+  if (error.fileMissing === true) return withStatus(item, 'failed', { kind: 'file_missing' });
+  if (error.code !== undefined && (!dispatched || SEND_REFUSALS.has(error.code))) {
+    const refused: ShareFailure = { kind: 'refused', code: error.code };
+    if (error.reason !== undefined) refused.reason = error.reason;
+    if (error.message !== undefined) refused.message = error.message;
+    return withStatus(item, 'failed', refused);
+  }
+  return dispatched
+    ? withStatus(item, 'failed', { kind: 'uncertain' })
+    : withStatus(item, 'waiting_host');
+}
+
+export class BotShareQueue {
+  private items: QueuedBotShare[] = [];
+  private readonly io: BotShareQueueIo;
+  private readonly running: Set<string> = new Set();
+  private readonly again: Set<string> = new Set();
+
+  constructor(io: BotShareQueueIo) {
+    this.io = io;
+  }
+
+  /** Takes over what an earlier run left. One it was still sending may have arrived. */
+  load(saved: ReadonlyArray<QueuedBotShare>): void {
+    const interrupted = saved.some((item: QueuedBotShare): boolean => item.status === 'sending');
+    this.set(saved.map((item: QueuedBotShare): QueuedBotShare =>
+      item.status === 'sending' ? withStatus(item, 'failed', { kind: 'uncertain' }) : item));
+    if (interrupted) void this.trySave();
+  }
+
+  /** Stores a share for the next `flush`: false when the queue is full, rejects when not written. */
+  async add(item: QueuedBotShare): Promise<boolean> {
+    if (this.items.length >= BOT_SHARE_QUEUE_MAX) return false;
+    this.set(this.items.concat([item]));
+    try {
+      await this.io.save(this.items);
+    } catch (error) {
+      this.remove([item]);
+      throw error as Error;
+    }
+    return true;
+  }
+
+  /** Removes a share the user no longer wants; one being sent is out of reach. */
+  cancel(id: string): boolean {
+    const item = this.find(id);
+    if (item === undefined || item.status === 'sending') return false;
+    this.discard([item]);
+    return true;
+  }
+
+  /** Sends a stopped share again, because the user asked for it. */
+  async retry(id: string): Promise<void> {
+    const item = this.find(id);
+    if (item === undefined || item.status !== 'failed') return;
+    this.replace(withStatus(item, 'waiting_host'));
+    await this.trySave();
+    await this.flush(item.hostId);
+  }
+
+  /** Sends what waits for a computer, one share at a time. */
+  async flush(hostId: string): Promise<void> {
+    if (this.running.has(hostId)) {
+      this.again.add(hostId);
+      return;
+    }
+    this.running.add(hostId);
+    try {
+      do {
+        this.again.delete(hostId);
+        let next = this.nextFor(hostId);
+        while (next !== undefined && this.io.online(hostId) && await this.send(next)) {
+          next = this.nextFor(hostId);
+        }
+      } while (this.again.has(hostId));
+    } finally {
+      this.running.delete(hostId);
+    }
+  }
+
+  /** Drops what another account shared. Nothing is dropped while the sign-in is being read. */
+  accountChanged(): void {
+    const account = this.io.account();
+    if (!account.known) return;
+    this.discard(this.items.filter((item: QueuedBotShare): boolean =>
+      item.accountId !== undefined && item.accountId !== account.id));
+  }
+
+  removeHost(hostId: string): void {
+    this.discard(this.items.filter((item: QueuedBotShare): boolean => item.hostId === hostId));
+  }
+
+  removeBot(hostId: string, botId: string): void {
+    this.discard(this.items.filter((item: QueuedBotShare): boolean =>
+      item.hostId === hostId && item.botId === botId));
+  }
+
+  private nextFor(hostId: string): QueuedBotShare | undefined {
+    const account = this.io.account();
+    return this.items.find((item: QueuedBotShare): boolean =>
+      item.hostId === hostId && item.status === 'waiting_host' &&
+      (item.accountId === undefined || (account.known && item.accountId === account.id)));
+  }
+
+  /** True when the next share may follow, false when the computer is out of reach. */
+  private async send(item: QueuedBotShare): Promise<boolean> {
+    if (this.io.botGone(item.hostId, item.botId)) {
+      const orphans = this.items.filter((other: QueuedBotShare): boolean =>
+        other.hostId === item.hostId && other.botId === item.botId);
+      this.discard(orphans);
+      this.io.dropped(orphans);
+      return true;
+    }
+    this.replace(withStatus(item, 'sending'));
+    try {
+      await this.io.save(this.items);
+    } catch {
+      this.stop(withStatus(item, 'failed', { kind: 'not_saved' }));
+      return true;
+    }
+    let dispatched = false;
+    try {
+      await this.io.deliver(item, (): void => {
+        // Its account, computer or Bot can go while the files upload.
+        if (this.find(item.id) === undefined) throw new Error('This share was removed.');
+        dispatched = true;
+      });
+    } catch (error) {
+      if (this.find(item.id) === undefined) return true;
+      const next = shareAfterFailure(item, this.io.describe(error as Error), dispatched);
+      if (next.status === 'failed') this.stop(next);
+      else this.replace(next);
+      await this.trySave();
+      return next.status === 'failed';
+    }
+    this.remove([item]);
+    await this.trySave();
+    this.io.discardFiles(item.fileUris);
+    this.io.delivered(item);
+    return true;
+  }
+
+  private stop(item: QueuedBotShare): void {
+    this.replace(item);
+    this.io.stopped(item);
+  }
+
+  private find(id: string): QueuedBotShare | undefined {
+    return this.items.find((item: QueuedBotShare): boolean => item.id === id);
+  }
+
+  private replace(item: QueuedBotShare): void {
+    this.set(this.items.map((other: QueuedBotShare): QueuedBotShare => other.id === item.id ? item : other));
+  }
+
+  private remove(gone: ReadonlyArray<QueuedBotShare>): void {
+    const ids = new Set<string>(gone.map((item: QueuedBotShare): string => item.id));
+    this.set(this.items.filter((item: QueuedBotShare): boolean => !ids.has(item.id)));
+  }
+
+  private discard(gone: ReadonlyArray<QueuedBotShare>): void {
+    if (gone.length === 0) return;
+    this.remove(gone);
+    void this.trySave();
+    for (let i = 0; i < gone.length; i++) this.io.discardFiles(gone[i].fileUris);
+  }
+
+  private set(items: QueuedBotShare[]): void {
+    this.items = items;
+    this.io.changed(items);
+  }
+
+  /** A record that could not be updated still says `sending` or waiting, which `load` handles. */
+  private async trySave(): Promise<void> {
+    try {
+      await this.io.save(this.items);
+    } catch {
+      // The list in memory stays the truth for this run.
+    }
+  }
+}
+
+function strings(value: Object | undefined): string[] {
+  return Array.isArray(value)
+    ? (value as Object[]).filter((entry: Object): boolean => typeof entry === 'string') as string[]
+    : [];
+}
+
+function storedStatus(value: string | undefined): QueuedBotShareStatus {
+  return value === 'failed' || value === 'sending' ? value : 'waiting_host';
+}
+
+/** Reads the stored list; undefined when it is damaged, which is not the same as empty. */
+export function parseStoredBotShares(raw: string): QueuedBotShare[] | undefined {
+  if (raw.length === 0) return [];
+  let parsed: QueuedBotShare[];
+  try {
+    parsed = JSON.parse(raw) as QueuedBotShare[];
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(parsed)) return undefined;
+  const items: QueuedBotShare[] = [];
+  for (let i = 0; i < parsed.length; i++) {
+    const item = parsed[i];
+    if (item === null || typeof item !== 'object' || typeof item.id !== 'string' ||
+      typeof item.hostId !== 'string' || typeof item.botId !== 'string') {
+      return undefined;
+    }
+    const read: QueuedBotShare = {
+      id: item.id,
+      hostId: item.hostId,
+      botId: item.botId,
+      botName: typeof item.botName === 'string' ? item.botName : '',
+      promptText: typeof item.promptText === 'string' ? item.promptText : '',
+      previewTitle: typeof item.previewTitle === 'string' ? item.previewTitle : '',
+      fileUris: strings(item.fileUris),
+      fileNames: strings(item.fileNames),
+      fileKinds: strings(item.fileKinds) as SharedItemKind[],
+      createdAt: typeof item.createdAt === 'number' ? item.createdAt : 0,
+      status: storedStatus(item.status),
+    };
+    if (item.failure !== undefined && item.failure !== null) read.failure = item.failure;
+    if (typeof item.accountId === 'string') read.accountId = item.accountId;
+    items.push(read);
+  }
+  return items;
+}
+
+/** Staged files no stored share needs. A list that could not be read keeps them all. */
+export function orphanStagedShareFiles(
+  names: ReadonlyArray<string>,
+  stored: ReadonlyArray<QueuedBotShare> | undefined,
+): string[] {
+  if (stored === undefined) return [];
+  const needed = new Set<string>();
+  for (let i = 0; i < stored.length; i++) {
+    for (let j = 0; j < stored[i].fileUris.length; j++) {
+      const uri = stored[i].fileUris[j];
+      const name = uri.slice(uri.lastIndexOf('/') + 1);
+      needed.add(name);
+      try {
+        needed.add(decodeURIComponent(name));
+      } catch {
+        // Not an encoded name.
+      }
+    }
+  }
+  return names.filter((name: string): boolean => !needed.has(name));
+}

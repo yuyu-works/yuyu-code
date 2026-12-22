@@ -1,15 +1,14 @@
 // System share intake bottom sheet (#408 PR 1E), aligned with v2 phone share mockups:
 // - When hosts support `personal-agent-v1`, pre-selects the default Personal Agent Bot in a
 //   horizontal chip bar with specialist Bots beside it.
-// - Primary CTA: "Hand it over" / "交给它" (sends immediately, or queues locally when offline);
+// - Primary CTA: "Hand it over" / "交给它" (stored on this device, then sent by the store's queue);
 //   Secondary CTA: "Save to draft" / "放进草稿".
 // - Gracefully hides Personal Agent routing UI and falls back to session drafts on legacy hosts.
 // - Dynamically bounds scroll height via onAreaChange so header & CTA buttons never clip on short screens.
 
-import { util } from '@kit.ArkTS';
 import {
+  BOT_SHARE_QUEUE_MAX,
   composeSharedPrompt,
-  OFFLINE_SHARE_EXPIRY_MS,
   orderShareCandidateBots,
   pickDefaultShareBot,
 } from '@yuyu/kit';
@@ -17,7 +16,6 @@ import type {
   BotView,
   IncomingShareItem,
   IncomingSharePayload,
-  QueuedBotShare,
   SessionSummary,
   SharedItemKind,
 } from '@yuyu/kit';
@@ -38,7 +36,7 @@ export struct SystemShareSheet {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
   @Prop loading: boolean = false;
-  @Prop payload: IncomingSharePayload | null = null;
+  @Prop @Watch('onPayloadChanged') payload: IncomingSharePayload | null = null;
   @Prop loadError: string = '';
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
@@ -52,13 +50,27 @@ export struct SystemShareSheet {
   @State outerHeight: number = 0;
   @State chromeHeight: number = 0;
 
+  private shownPayloadId: string = '';
+
   onClose: () => void = () => {};
+  /** While true the files are in use: the sheet must stay, and a newer share has to wait. */
+  onBusyChange: (busy: boolean) => void = () => {};
   onPairComputer: () => void = () => {};
   onOpenBot: (hostId: string, botId: string) => void = () => {};
   onOpenSession: (fullSessionId: string) => void = () => {};
 
   aboutToAppear(): void {
+    this.shownPayloadId = this.payload?.id ?? '';
     this.selectDefaultTarget();
+  }
+
+  /** A newer share replaced the one shown; the note and the error were about the old one. */
+  onPayloadChanged(): void {
+    const id = this.payload?.id ?? '';
+    if (id === this.shownPayloadId) return;
+    this.shownPayloadId = id;
+    this.noteText = '';
+    this.submitError = '';
   }
 
   private copy(): YuyuPersonalAgentCopy {
@@ -212,91 +224,76 @@ export struct SystemShareSheet {
     this.onClose();
   }
 
+  private setSubmitting(busy: boolean): void {
+    this.submitting = busy;
+    this.onBusyChange(busy);
+  }
+
   private async submitHandToIt(): Promise<void> {
     const bot = this.selectedBot();
     const p = this.payload;
     if (bot === undefined || p === null || !this.canSubmitNow()) return;
     const c = this.copy();
-    const promptText = composeSharedPrompt(p, this.noteText);
-    const uris = this.fileUrisOf(p);
-    const names = this.fileNamesOf(p);
-    const kinds = this.fileKindsOf(p);
-
-    this.submitting = true;
+    this.setSubmitting(true);
     this.submitError = '';
     try {
-      if (!this.store.isHostConnected(bot.hostId)) {
-        const now = Date.now();
-        const queued: QueuedBotShare = {
-          id: util.generateRandomUUID(),
-          hostId: bot.hostId,
-          botId: bot.id,
-          botName: bot.name,
-          promptText,
-          previewTitle: p.items[0]?.title ?? bot.name,
-          fileUris: uris,
-          fileNames: names,
-          fileKinds: kinds,
-          createdAt: now,
-          expiresAt: now + OFFLINE_SHARE_EXPIRY_MS,
-          status: 'waiting_host',
-        };
-        this.store.enqueueOfflineBotShare(queued);
-        this.store.showToast(c.shareQueuedOfflineToast.replace('{name}', bot.name), '', undefined, 'clock');
-        this.onClose();
-        this.onOpenBot(bot.hostId, bot.id);
+      const accepted = await this.store.handOverToBot(
+        bot,
+        composeSharedPrompt(p, this.noteText),
+        p.items[0]?.title ?? bot.name,
+        this.fileUrisOf(p),
+        this.fileNamesOf(p),
+        this.fileKindsOf(p),
+      );
+      if (!accepted) {
+        this.submitError = c.shareQueueFull.replace('{n}', String(BOT_SHARE_QUEUE_MAX));
         return;
       }
-
-      await this.store.sendSharedToBot(bot.hostId, bot.id, promptText, uris, names, kinds);
-      cleanupStagedShareFiles(uris);
-      this.store.showToast(c.shareSentToast.replace('{name}', bot.name), '', undefined, 'check-circle');
+      if (!this.store.isHostConnected(bot.hostId)) {
+        this.store.showToast(c.shareQueuedOfflineToast
+          .replace('{host}', this.store.hostById(bot.hostId)?.name ?? '')
+          .replace('{name}', bot.name), '', undefined, 'clock');
+      }
       this.onClose();
       this.onOpenBot(bot.hostId, bot.id);
-    } catch (error) {
-      this.submitError = error instanceof Error && error.message.length > 0
-        ? error.message
-        : c.shareFailedToast;
+    } catch {
+      this.submitError = c.shareNotStored;
     } finally {
-      this.submitting = false;
+      this.setSubmitting(false);
     }
   }
 
   private async submitSaveDraft(): Promise<void> {
     const p = this.payload;
     if (p === null || !this.canSaveDraft()) return;
-    const c = this.copy();
+    const bot = this.hasPersonalAgentMode() ? this.selectedBot() : undefined;
+    const session = bot === undefined ? this.selectedSession() : undefined;
+    const targetName = bot?.name ?? session?.title ?? '';
+    const targetHostId = bot?.hostId ?? session?.hostId ?? '';
     const promptText = composeSharedPrompt(p, this.noteText);
     const uris = this.fileUrisOf(p);
     const names = this.fileNamesOf(p);
     const kinds = this.fileKindsOf(p);
 
-    this.submitting = true;
+    this.setSubmitting(true);
     this.submitError = '';
     try {
-      if (this.hasPersonalAgentMode()) {
-        const bot = this.selectedBot();
-        if (bot === undefined) return;
+      if (bot !== undefined) {
         await this.store.saveSharedToBotDraft(bot.hostId, bot.id, promptText, uris, names, kinds);
-        cleanupStagedShareFiles(uris);
-        this.store.showToast(c.shareSavedDraftToast.replace('{name}', bot.name));
-        this.onClose();
-        this.onOpenBot(bot.hostId, bot.id);
-      } else {
-        const session = this.selectedSession();
-        if (session === undefined) return;
+      } else if (session !== undefined) {
         await this.store.saveSharedToSessionDraft(session.id, promptText, uris, names, kinds);
-        cleanupStagedShareFiles(uris);
-        this.store.showToast(c.shareSavedDraftToast.replace('{name}', session.title));
-        this.onClose();
-        this.onOpenSession(session.id);
+      } else {
+        return;
       }
+      cleanupStagedShareFiles(uris);
+      this.store.showToast(this.copy().shareSavedDraftToast.replace('{name}', targetName));
+      this.onClose();
+      if (bot !== undefined) this.onOpenBot(bot.hostId, bot.id);
+      else if (session !== undefined) this.onOpenSession(session.id);
     } catch (error) {
-      this.submitError = error instanceof Error && error.message.length > 0
-        ? error.message
-        : c.shareFailedToast;
+      this.submitError = this.store.shareErrorText(error as Error, targetName, targetHostId);
     } finally {
-      this.submitting = false;
+      this.setSubmitting(false);
     }
   }
 

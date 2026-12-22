@@ -18,6 +18,7 @@ import {
   isBotChatOutsideGroup,
   isBotDefaultChat,
   isBotPermissionModeAllowed,
+  routableBots,
   utf8Encode,
 } from '@yuyu/kit';
 import type {
@@ -27,6 +28,7 @@ import type {
   BotRequest,
   BotView,
   ConfigChoice,
+  QueuedBotShare,
   SessionConfig,
   SessionSummary,
 } from '@yuyu/kit';
@@ -57,6 +59,7 @@ import { botStarterSuggestions } from '../components/BotBadges';
 import type { BotStarterSuggestion } from '../components/BotBadges';
 import { BotLiveWorkStrip, BotWorkApprovalDock } from '../components/BotApprovalViews';
 import { BotQuickDispatchSheet } from '../components/BotQuickDispatchSheet';
+import { BotShareQueueCard } from '../components/BotShareQueueCard';
 import { BotPausedCallsSheet } from '../components/BotV2Parts';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { isFullAccessMode, modeIconOf } from '../components/ModeMenuCard';
@@ -328,10 +331,7 @@ export struct BotChatPage {
       }
       if (this.draftQuote.length > 0 && this.appliedDraftQuote !== this.draftQuote) {
         this.appliedDraftQuote = this.draftQuote;
-        const current: string = this.store.activeSessionId === fullId ? this.store.activeDraft.text : '';
-        if (!current.includes(this.draftQuote)) {
-          this.store.setDraft(fullId, current.length > 0 ? `${current}\n${this.draftQuote}` : this.draftQuote);
-        }
+        this.store.addToDraft(fullId, this.draftQuote);
       }
       if (pendingSharedDraft !== null) {
         this.store.appendPendingBotDraftToSession(fullId, this.hostId, pendingSharedDraft);
@@ -339,14 +339,10 @@ export struct BotChatPage {
     } else {
       if (this.draftQuote.length > 0 && this.appliedDraftQuote !== this.draftQuote) {
         this.appliedDraftQuote = this.draftQuote;
-        this.firstDraft = this.firstDraft.length > 0 ? `${this.firstDraft}\n${this.draftQuote}` : this.draftQuote;
+        this.addToFirstDraft(this.draftQuote);
       }
       if (pendingSharedDraft !== null) {
-        if (pendingSharedDraft.text.length > 0 && !this.firstDraft.includes(pendingSharedDraft.text)) {
-          this.firstDraft = this.firstDraft.length > 0
-            ? `${this.firstDraft}\n${pendingSharedDraft.text}`
-            : pendingSharedDraft.text;
-        }
+        this.addToFirstDraft(pendingSharedDraft.text);
         if (pendingSharedDraft.attachments.length > 0) {
           if (this.firstBox === null) {
             this.resetFirstAttachmentBox();
@@ -365,8 +361,30 @@ export struct BotChatPage {
     }
   }
 
+  private addToFirstDraft(text: string): void {
+    if (text.length === 0 || this.firstDraft.includes(text)) return;
+    this.firstDraft = this.firstDraft.length > 0 ? `${this.firstDraft}\n${text}` : text;
+  }
+
+  private addRevisionToDraft(prompt: string): void {
+    const sid = this.resolvedFullSessionId();
+    if (sid.length === 0) {
+      this.addToFirstDraft(prompt);
+      return;
+    }
+    this.store.addToDraft(sid, prompt);
+    try {
+      this.getUIContext().getFocusController().requestFocus('session-reply');
+    } catch { /* ignore */ }
+  }
+
   private isPersonalAssistant(bot: BotView): boolean {
     return this.store.isPersonalBot(bot);
+  }
+
+  private queuedShares(): QueuedBotShare[] {
+    return this.store.offlineBotShares.filter((share: QueuedBotShare): boolean =>
+      share.hostId === this.hostId && share.botId === this.botId);
   }
 
   private personalCopy(): YuyuPersonalAgentCopy {
@@ -374,12 +392,7 @@ export struct BotChatPage {
   }
 
   private specialistPeers(bot: BotView): BotView[] {
-    return this.store.bots.filter((peer: BotView): boolean =>
-      peer.hostId === this.hostId &&
-      peer.id !== bot.id &&
-      !peer.paused &&
-      peer.collab?.isPrivate !== true &&
-      peer.collab?.acceptHandoffs !== false);
+    return routableBots(this.store.bots, this.hostId, bot.id);
   }
 
   private personalStarters(): BotStarterSuggestion[] {
@@ -1029,6 +1042,24 @@ export struct BotChatPage {
           reduceMotion: this.store.reduceMotion,
         });
       }
+
+      if (this.queuedShares().length > 0) {
+        Scroll() {
+          Column() {
+            BotShareQueueCard({
+              store: this.store,
+              shares: this.queuedShares(),
+              palette: this.palette,
+              lang: this.lang(),
+            });
+          }
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 8, bottom: 8 });
+        }
+        .width('100%')
+        .constraintSize({ maxHeight: 260 })
+        .scrollBar(BarState.Auto);
+      }
     }
     .width('100%');
   }
@@ -1164,7 +1195,7 @@ export struct BotChatPage {
                 .onClick((): void => {
                   if (this.isSendingFirst() || !this.hostConnected() || bot.paused) return;
                   if (this.isPersonalAssistant(bot) && idx < 2) {
-                    this.firstDraft = `${item.text}\n`;
+                    this.addToFirstDraft(`${item.text}\n`);
                   } else {
                     void this.sendFirstMessage(item.text, `starter:${item.text}`);
                   }
@@ -1595,23 +1626,10 @@ export struct BotChatPage {
                   onOpenBotChat: (hId: string, bId: string, cId: string, quote?: string): void =>
                     this.onOpenBotChat(hId, bId, cId, quote),
                   onOpenUsage: (hId: string): void => this.onOpenUsage(hId),
-                  onAskToRevise: (prompt: string): void => {
-                    const sid = this.resolvedFullSessionId();
-                    if (sid.length > 0) {
-                      this.store.setDraft(sid, prompt);
-                      try {
-                        this.getUIContext().getFocusController().requestFocus('session-reply');
-                      } catch { /* ignore */ }
-                    }
-                  },
+                  onAskToRevise: (prompt: string): void => this.addRevisionToDraft(prompt),
                   onAskAssistantToRevise: (hId: string, bId: string, prompt: string): void => {
                     if (hId === this.hostId && bId === this.botId) {
-                      const sid = this.resolvedFullSessionId();
-                      if (sid.length > 0) {
-                        this.store.setDraft(sid, prompt);
-                      } else {
-                        this.firstDraft = prompt;
-                      }
+                      this.addRevisionToDraft(prompt);
                     } else {
                       this.store.setPendingBotDraft(hId, bId, prompt);
                       this.onOpenBotChat(hId, bId, 'main', prompt);

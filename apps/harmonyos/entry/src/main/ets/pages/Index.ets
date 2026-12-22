@@ -376,6 +376,7 @@ struct Index {
   @State shareSheetLoading: boolean = false;
   @State shareSheetPayload: IncomingSharePayload | null = null;
   @State shareSheetError: string = '';
+  private shareSheetBusy: boolean = false;
   @State teamUnsupportedTarget: TeamUnsupportedTarget | null = null;
   private tabsController: HdsTabsController = new HdsTabsController();
   @State settingsSubPage: YouSubPage = 'none';
@@ -721,6 +722,7 @@ struct Index {
   onBackPress(): boolean {
     if (this.security.locked) return false;
     if (this.shareSheetOpen) {
+      if (this.shareSheetBusy) return true;
       if (this.shareSheetPayload !== null) {
         const uris: string[] = [];
         for (let i = 0; i < this.shareSheetPayload.fileItems.length; i++) {
@@ -1459,8 +1461,9 @@ struct Index {
     this.syncActiveMainTab();
     this.syncHostNetwork();
     this.syncHostAccount();
-    this.store.restoreHosts();
+    // Before the computers connect, or the first to come online would find nothing to send.
     this.store.loadOfflineBotShares();
+    this.store.restoreHosts();
     this.applyDemoLaunch();
     this.consumePairingLink();
     this.consumeDeepLink();
@@ -1732,7 +1735,7 @@ struct Index {
   }
 
   consumeSystemShare(): void {
-    if (this.security.locked || this.pendingSystemShare.length === 0) return;
+    if (this.security.locked || this.shareSheetBusy || this.pendingSystemShare.length === 0) return;
     const raw = this.pendingSystemShare;
     this.pendingSystemShare = '';
     let envelope: PendingSystemShareEnvelope | null = null;
@@ -3078,6 +3081,10 @@ struct Index {
               this.shareSheetLoading = false;
               this.shareSheetPayload = null;
               this.shareSheetError = '';
+            },
+            onBusyChange: (busy: boolean): void => {
+              this.shareSheetBusy = busy;
+              if (!busy) this.consumeSystemShare();
             },
             onPairComputer: (): void => {
               this.store.openPairingSheet();

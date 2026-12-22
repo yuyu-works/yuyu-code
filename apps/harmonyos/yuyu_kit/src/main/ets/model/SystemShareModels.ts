@@ -1,13 +1,11 @@
-// Pure ArkTS-strict models and helpers for incoming HarmonyOS system shares and
-// the local offline Bot share queue (#408 PR 1E).
+// Models and helpers for incoming HarmonyOS system shares (#408). What is handed to a Bot goes on
+// in BotShareQueue.
 // Pure ArkTS-strict TypeScript (no any/unknown, no object spread, no dynamic indexing).
 
 import type { BotView } from './BotModels';
 
 export const SHARED_ATTACHMENT_MAX_BYTES: number = 20 * 1024 * 1024;
 export const SHARED_ATTACHMENT_MAX_COUNT: number = 20;
-export const OFFLINE_SHARE_QUEUE_MAX: number = 20;
-export const OFFLINE_SHARE_EXPIRY_MS: number = 24 * 60 * 60 * 1000;
 
 export type SharedItemKind = 'text' | 'link' | 'image' | 'file';
 
@@ -44,26 +42,6 @@ export interface IncomingSharePayload {
   imageCount: number;
   fileCount: number;
   textCount: number;
-}
-
-export type ShareSubmitMode = 'send_now' | 'draft';
-
-export type QueuedBotShareStatus = 'waiting_host' | 'sending' | 'failed';
-
-export interface QueuedBotShare {
-  id: string;
-  hostId: string;
-  botId: string;
-  botName: string;
-  promptText: string;
-  previewTitle: string;
-  fileUris: string[];
-  fileNames: string[];
-  fileKinds: SharedItemKind[];
-  createdAt: number;
-  expiresAt: number;
-  status: QueuedBotShareStatus;
-  error?: string;
 }
 
 function fileNameFromUri(uri: string): string {
@@ -276,99 +254,6 @@ export function pickDefaultShareBot(
 ): BotView | null {
   const ordered = orderShareCandidateBots(bots, personalBotByHost, supportedHosts, onlineHosts);
   return ordered.length > 0 ? ordered[0] : null;
-}
-
-// MARK: - Offline Share Queue Pure Transitions
-
-export function pruneExpiredOfflineShares(
-  queue: ReadonlyArray<QueuedBotShare>,
-  now: number,
-): QueuedBotShare[] {
-  const out: QueuedBotShare[] = [];
-  for (let i = 0; i < queue.length; i++) {
-    const item = queue[i];
-    if (item.expiresAt > now) {
-      out.push(item);
-    }
-  }
-  return out;
-}
-
-export function enqueueOfflineShare(
-  queue: ReadonlyArray<QueuedBotShare>,
-  item: QueuedBotShare,
-  now: number,
-): QueuedBotShare[] {
-  const live = pruneExpiredOfflineShares(queue, now);
-  const filtered: QueuedBotShare[] = [];
-  for (let i = 0; i < live.length; i++) {
-    if (live[i].id !== item.id) {
-      filtered.push(live[i]);
-    }
-  }
-  filtered.push(item);
-  if (filtered.length > OFFLINE_SHARE_QUEUE_MAX) {
-    return filtered.slice(filtered.length - OFFLINE_SHARE_QUEUE_MAX);
-  }
-  return filtered;
-}
-
-export function removeOfflineShare(
-  queue: ReadonlyArray<QueuedBotShare>,
-  shareId: string,
-): QueuedBotShare[] {
-  const out: QueuedBotShare[] = [];
-  for (let i = 0; i < queue.length; i++) {
-    if (queue[i].id !== shareId) out.push(queue[i]);
-  }
-  return out;
-}
-
-export function updateOfflineShareStatus(
-  queue: ReadonlyArray<QueuedBotShare>,
-  shareId: string,
-  status: QueuedBotShareStatus,
-  error?: string,
-): QueuedBotShare[] {
-  const out: QueuedBotShare[] = [];
-  for (let i = 0; i < queue.length; i++) {
-    const cur = queue[i];
-    if (cur.id === shareId) {
-      out.push({
-        id: cur.id,
-        hostId: cur.hostId,
-        botId: cur.botId,
-        botName: cur.botName,
-        promptText: cur.promptText,
-        previewTitle: cur.previewTitle,
-        fileUris: cur.fileUris,
-        fileNames: cur.fileNames,
-        fileKinds: cur.fileKinds,
-        createdAt: cur.createdAt,
-        expiresAt: cur.expiresAt,
-        status,
-        error,
-      });
-    } else {
-      out.push(cur);
-    }
-  }
-  return out;
-}
-
-export function pendingOfflineSharesForHost(
-  queue: ReadonlyArray<QueuedBotShare>,
-  hostId: string,
-  now: number,
-): QueuedBotShare[] {
-  const live = pruneExpiredOfflineShares(queue, now);
-  const out: QueuedBotShare[] = [];
-  for (let i = 0; i < live.length; i++) {
-    if (live[i].hostId === hostId && live[i].status === 'waiting_host') {
-      out.push(live[i]);
-    }
-  }
-  return out;
 }
 
 export type SaveSharedDraftMode =

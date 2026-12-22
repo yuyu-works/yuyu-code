@@ -2,6 +2,9 @@
 // Kept under entry/src/main/ets/yuyu/ so upstream string table syncs never overwrite it.
 // Pure TypeScript with no .ets imports so Node.js unit tests can verify completeness directly.
 
+import type { QueuedBotShare } from '@yuyu/kit';
+import { botActionErrorText } from './YuyuBotRefusalText';
+
 export interface YuyuPersonalAgentCopy {
   assistantBadge: string;
   assistantDefaultName: string;
@@ -160,10 +163,25 @@ export interface YuyuPersonalAgentCopy {
   shareSavedDraftToast: string;
   shareFailedToast: string;
   shareSendingLabel: string;
-  shareOfflineQueueBannerOne: string;
-  shareOfflineQueueBannerMany: string;
-  shareOfflineQueueCancel: string;
-  shareOfflineQueueRetry: string;
+
+  // What was shared and has not reached its Bot yet
+  shareQueueWaitingOne: string;
+  shareQueueWaitingMany: string;
+  shareQueueSending: string;
+  shareQueueUncertain: string;
+  shareQueueUncertainHint: string;
+  shareQueueNotSent: string;
+  shareQueueCancel: string;
+  shareQueueRemove: string;
+  shareQueueRetry: string;
+  shareQueueSendNow: string;
+  shareQueueCopyText: string;
+  shareQueueCopiedToast: string;
+  shareQueueFull: string;
+  shareNotStored: string;
+  shareFileMissing: string;
+  shareUploadUnsupported: string;
+  shareBotGoneToast: string;
 
   // Notifications
   notifViewArtifactAction: string;
@@ -308,7 +326,7 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   shareNotePlaceholder: '补一句（可不填）：比如今天下班前要',
   sharePrimaryHandToIt: '交给它',
   shareSecondaryDraft: '放进草稿',
-  shareOfflineBanner: '电脑当前离线，上线后自动交出去',
+  shareOfflineBanner: '电脑当前离线，等它上线且鱼鱼 Code 打开时会自动交出去',
   sharePausedBanner: '这个 Bot 已暂停，请先选别的 Bot 或放进草稿',
   shareOversizedNotice: '{name} 超过 20 MB，已跳过',
   shareLimitDroppedNotice: '单次最多附带 20 个文件，已略去其余 {n} 个',
@@ -328,14 +346,28 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   shareTextLabel: '文字内容',
   shareLinkLabel: '链接',
   shareSentToast: '已交给 {name}',
-  shareQueuedOfflineToast: '已排队，电脑上线后自动交给 {name}',
+  shareQueuedOfflineToast: '{host} 当前离线，等它上线且鱼鱼 Code 打开时会自动交给 {name}',
   shareSavedDraftToast: '已放进 {name} 的草稿',
   shareFailedToast: '发送失败，请重试',
   shareSendingLabel: '正在交给它…',
-  shareOfflineQueueBannerOne: '有 1 条分享等待电脑上线后发送',
-  shareOfflineQueueBannerMany: '有 {n} 条分享等待电脑上线后发送',
-  shareOfflineQueueCancel: '取消',
-  shareOfflineQueueRetry: '重试',
+
+  shareQueueWaitingOne: '等 {host} 上线后交给 {name}',
+  shareQueueWaitingMany: '有 {n} 条分享等着交出去',
+  shareQueueSending: '正在交给 {name}…',
+  shareQueueUncertain: '可能已经交给 {name} 了',
+  shareQueueUncertainHint: '再发之前，先看看对话里有没有这条。',
+  shareQueueNotSent: '没交给 {name}',
+  shareQueueCancel: '取消',
+  shareQueueRemove: '移除',
+  shareQueueRetry: '再发一次',
+  shareQueueSendNow: '立即发出',
+  shareQueueCopyText: '复制文字',
+  shareQueueCopiedToast: '已复制文字',
+  shareQueueFull: '等着交出去的分享已经有 {n} 条了，先发出或移除几条再试。',
+  shareNotStored: '没能在这台设备上存下来，还没有交出去。请检查存储空间后再试。',
+  shareFileMissing: '这台设备上的文件读不出来了，请重新分享一次。',
+  shareUploadUnsupported: '这台电脑还不能接收文件，请先更新电脑上的鱼鱼 Code。',
+  shareBotGoneToast: '找不到「{name}」了，给它的分享没有交出去。',
 
   notifViewArtifactAction: '查看产物',
   notifOpenBotChatAction: '打开对话',
@@ -478,7 +510,7 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   shareNotePlaceholder: 'Add a note (optional): e.g. needed by 5 PM',
   sharePrimaryHandToIt: 'Hand it over',
   shareSecondaryDraft: 'Save to draft',
-  shareOfflineBanner: 'Computers are offline—will send automatically once online',
+  shareOfflineBanner: 'This computer is offline. It will be handed over once it’s online and Yuyu Code is open.',
   sharePausedBanner: 'This Bot is paused. Pick another Bot or save to draft.',
   shareOversizedNotice: '{name} exceeds 20 MB and was skipped',
   shareLimitDroppedNotice: 'Up to 20 files per share; skipped {n} more',
@@ -498,14 +530,28 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   shareTextLabel: 'Shared text',
   shareLinkLabel: 'Link',
   shareSentToast: 'Handed to {name}',
-  shareQueuedOfflineToast: 'Queued—will send to {name} when online',
+  shareQueuedOfflineToast: '{host} is offline. This will go to {name} once it’s online and Yuyu Code is open.',
   shareSavedDraftToast: 'Saved to {name}’s draft',
   shareFailedToast: 'Could not send. Please try again.',
   shareSendingLabel: 'Sending…',
-  shareOfflineQueueBannerOne: '1 shared item waiting for computer to come online',
-  shareOfflineQueueBannerMany: '{n} shared items waiting for computer to come online',
-  shareOfflineQueueCancel: 'Cancel',
-  shareOfflineQueueRetry: 'Retry',
+
+  shareQueueWaitingOne: 'Goes to {name} once {host} is online',
+  shareQueueWaitingMany: '{n} shared items waiting to be handed over',
+  shareQueueSending: 'Handing over to {name}…',
+  shareQueueUncertain: '{name} may already have this',
+  shareQueueUncertainHint: 'Check the conversation before you send it again.',
+  shareQueueNotSent: 'Couldn’t hand this to {name}',
+  shareQueueCancel: 'Cancel',
+  shareQueueRemove: 'Remove',
+  shareQueueRetry: 'Send again',
+  shareQueueSendNow: 'Send now',
+  shareQueueCopyText: 'Copy text',
+  shareQueueCopiedToast: 'Copied text',
+  shareQueueFull: '{n} shared items are waiting already. Send or remove some, then try again.',
+  shareNotStored: 'This couldn’t be saved on this device, so it was not handed over. Check its storage, then try again.',
+  shareFileMissing: 'A file can no longer be read on this device. Share it again.',
+  shareUploadUnsupported: 'This computer cannot take files yet. Update Yuyu Code there first.',
+  shareBotGoneToast: '“{name}” is no longer there, so what you shared with it was not handed over.',
 
   notifViewArtifactAction: 'View artifact',
   notifOpenBotChatAction: 'Open chat',
@@ -522,6 +568,29 @@ const EN_COPY: YuyuPersonalAgentCopy = {
 
 export function personalAgentCopy(language: string): YuyuPersonalAgentCopy {
   return language.toLowerCase().startsWith('zh') ? ZH_COPY : EN_COPY;
+}
+
+/** What the queue says about a share that stopped: what happened, then why or what to do. */
+export function shareFailureTitle(item: QueuedBotShare, botName: string, language: string): string {
+  const c = personalAgentCopy(language);
+  const title = item.failure?.kind === 'uncertain' ? c.shareQueueUncertain : c.shareQueueNotSent;
+  return title.replace('{name}', botName);
+}
+
+export function shareFailureReason(item: QueuedBotShare, botName: string, language: string): string {
+  const c = personalAgentCopy(language);
+  const failure = item.failure;
+  if (failure?.kind === 'uncertain') return c.shareQueueUncertainHint;
+  if (failure?.kind === 'file_missing') return c.shareFileMissing;
+  if (failure?.kind === 'not_saved') return c.shareNotStored;
+  if (failure?.code === 'unsupported' && item.fileUris.length > 0) return c.shareUploadUnsupported;
+  return botActionErrorText(
+    failure?.code ?? '', failure?.reason, failure?.message ?? '', botName, c.shareFailedToast, language);
+}
+
+export function shareFailureText(item: QueuedBotShare, botName: string, language: string): string {
+  const gap = language.toLowerCase().startsWith('zh') ? '：' : '. ';
+  return `${shareFailureTitle(item, botName, language)}${gap}${shareFailureReason(item, botName, language)}`;
 }
 
 export interface FormattedReassignError {

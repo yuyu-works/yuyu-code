@@ -90,6 +90,7 @@ import {
   BotScreens,
   BotSendMainResult,
   BotSessionRef,
+  BotShareQueue,
   BotShowTransport,
   BotSpaceList,
   BotSshAccessDecision,
@@ -107,7 +108,6 @@ import {
   deliverablesOfRequest,
   emptyBotSpaceList,
   emptySshVaultSnapshot,
-  enqueueOfflineShare,
   findBotWorkRequest,
   hostBotsShowOrigamiSupport,
   hostSupportsOrigamiBotAvatars,
@@ -126,16 +126,17 @@ import {
   MemoryProvidersConfig,
   MemoryScope,
   MEMORY_QUERY_DEFAULT_LIMIT,
-  pendingOfflineSharesForHost,
   PERSONAL_AGENT_V1_FEATURE,
   planSaveSharedDraft,
   primaryArtifactDeliverable,
   primaryFileDeliverable,
   PushPrimaryDeliverable,
   QueuedBotShare,
-  removeOfflineShare,
   resolveBotWorkApprovalRoute,
   selectTurnCompletionRequest,
+  ShareAccount,
+  shareAccountOf,
+  ShareAttemptError,
   SharedItemKind,
   shouldFallbackFromBotWorkDirectError,
   shouldSuppressBotWorkCompletionNotification,
@@ -147,7 +148,6 @@ import {
   SshVaultSnapshot,
   sshLeaseIsActive,
   threadHasGrantedSshLease,
-  updateOfflineShareStatus,
   wireBotAvatarForHost,
   withBotUnread,
   buildHarmonyHello,
@@ -481,7 +481,10 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
 import { AttachmentDraft, restoredTile } from './AttachmentDraft';
 import type { DraftTile, UploadData } from './AttachmentDraft';
-import { pickAttachments, prepareAttachment, attachmentName, isImageAttachment, releaseCameraCapture } from './AttachmentPicker';
+import {
+  pickAttachments, prepareAttachment, prepareSharedFile, attachmentName, isImageAttachment, releaseCameraCapture,
+  SharedFileError,
+} from './AttachmentPicker';
 import type { AttachmentSource } from './AttachmentPicker';
 import type {
   AgentStartOptions, ArtifactContent, ArtifactFile, PublishedArtifactMark, AttachmentRecord,
@@ -501,7 +504,9 @@ import {
   parseRawFileChunkReadResult,
 } from './DeliverableFileLoader';
 import type { RawFileChunkReadResult } from './DeliverableFileLoader';
-import { personalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
+import { personalAgentCopy, shareFailureText } from '../yuyu/YuyuPersonalAgentText';
+import type { YuyuPersonalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
+import { botActionErrorWords } from '../yuyu/YuyuBotRefusalText';
 import {
   buildFilesCopyParams,
   buildFilesCreateParams,
@@ -983,11 +988,14 @@ export class AppStore {
   personalRoutingModeByHost: Record<string, BotRoutingMode> = {};
   personalAgentSupportedByHost: Record<string, boolean> = {};
   personalAgentRevision: number = 0;
+  /** What was shared to Bots and has not reached them, as `botShares` last reported it. */
   offlineBotShares: QueuedBotShare[] = [];
+  private botShares: BotShareQueue | null = null;
+  /** Computers whose own Bot list was read, so that a Bot missing from it is really gone. */
+  private botListsRead: Set<string> = new Set();
   private pendingBotDraftByKey: Map<string, PendingBotDraft> = new Map();
   private notifiedBotRequestIds: Set<string> = new Set();
   private notifiedDeliverableRequestIds: Set<string> = new Set();
-  private flushingOfflineShareHosts: Set<string> = new Set();
   sshServersByHost: Record<string, ManagedSshServer[]> = {};
   sshLeasesByHost: Record<string, SshAccessLease[]> = {};
   private sshLeasesLoadedHosts: Set<string> = new Set();
@@ -4496,6 +4504,8 @@ export class AppStore {
       this.botAvatars = nextAvatars;
     }
     this.botAvatarImages?.evictBot(hostId, botId);
+    this.botShareQueue().removeBot(hostId, botId);
+    this.pendingBotDraftByKey.delete(avatarKey);
     this.saveListsToCache(hostId);
   }
 
@@ -4675,63 +4685,101 @@ export class AppStore {
     this.scheduleDraftWrite(fullId);
   }
 
-  loadOfflineBotShares(): void {
-    this.offlineBotShares = readOfflineShares();
-  }
-
-  enqueueOfflineBotShare(item: QueuedBotShare): void {
-    this.offlineBotShares = enqueueOfflineShare(this.offlineBotShares, item, Date.now());
-    void writeOfflineShares(this.offlineBotShares);
-  }
-
-  cancelOfflineBotShare(shareId: string): void {
-    const target = this.offlineBotShares.find((item: QueuedBotShare): boolean => item.id === shareId);
-    if (target !== undefined) {
-      cleanupStagedShareFiles(target.fileUris);
+  /** Built on first use from the observed store, so that what it reports reaches the screen. */
+  private botShareQueue(): BotShareQueue {
+    if (this.botShares === null) {
+      this.botShares = new BotShareQueue({
+        save: (items: ReadonlyArray<QueuedBotShare>): Promise<void> => writeOfflineShares(items),
+        changed: (items: QueuedBotShare[]): void => { this.offlineBotShares = items; },
+        discardFiles: (uris: ReadonlyArray<string>): void => cleanupStagedShareFiles(uris),
+        online: (hostId: string): boolean => this.hostOnline(hostId),
+        account: (): ShareAccount => shareAccountOf(accountSession.state),
+        botGone: (hostId: string, botId: string): boolean =>
+          this.botListsRead.has(hostId) && this.botById(hostId, botId) === undefined,
+        deliver: (item: QueuedBotShare, onDispatch: () => void): Promise<void> => this.deliverShare(item, onDispatch),
+        describe: (error: Error): ShareAttemptError => this.describeShareError(error),
+        delivered: (item: QueuedBotShare): void => this.showToast(
+          this.shareCopy().shareSentToast.replace('{name}', this.shareBotName(item)), '', undefined, 'check-circle'),
+        stopped: (item: QueuedBotShare): void => this.showToast(
+          shareFailureText(item, this.shareBotName(item), this.effectiveAppLanguage()),
+          '', undefined, 'alert'),
+        dropped: (items: QueuedBotShare[]): void => this.showToast(
+          this.shareCopy().shareBotGoneToast.replace('{name}', items[0].botName), '', undefined, 'alert'),
+      });
     }
-    this.offlineBotShares = removeOfflineShare(this.offlineBotShares, shareId);
-    void writeOfflineShares(this.offlineBotShares);
+    return this.botShares;
+  }
+
+  private shareCopy(): YuyuPersonalAgentCopy {
+    return personalAgentCopy(this.effectiveAppLanguage());
+  }
+
+  private shareBotName(item: QueuedBotShare): string {
+    return this.botById(item.hostId, item.botId)?.name ?? item.botName;
+  }
+
+  private describeShareError(error: Error): ShareAttemptError {
+    if (error instanceof SharedFileError) return { fileMissing: true };
+    if (error instanceof HostCallError) {
+      return { code: error.code, reason: error.reason, message: error.sentence };
+    }
+    return { message: error.message };
+  }
+
+  /** Why shared content could not be put where the user wanted it. */
+  shareErrorText(error: Error, target: string, hostId: string): string {
+    if (error instanceof SharedFileError) return this.shareCopy().shareFileMissing;
+    if (error instanceof HostCallError && error.code === 'unsupported') return this.shareCopy().shareUploadUnsupported;
+    return botActionErrorWords(
+      error, target, this.shareCopy().shareFailedToast, this.effectiveAppLanguage(), this.hostById(hostId)?.name);
+  }
+
+  loadOfflineBotShares(): void {
+    this.botShareQueue().load(readOfflineShares() ?? []);
+  }
+
+  /**
+   * Hands shared content to a Bot: false when too much waits already, rejects when it could not be
+   * stored. From then on the queue owns the staged files, and sends once the computer is online.
+   */
+  async handOverToBot(
+    bot: BotView,
+    promptText: string,
+    previewTitle: string,
+    fileUris: string[],
+    fileNames: string[],
+    fileKinds: SharedItemKind[],
+  ): Promise<boolean> {
+    const item: QueuedBotShare = {
+      id: util.generateRandomUUID(),
+      hostId: bot.hostId,
+      botId: bot.id,
+      botName: bot.name,
+      promptText,
+      previewTitle,
+      fileUris,
+      fileNames,
+      fileKinds,
+      createdAt: Date.now(),
+      status: 'waiting_host',
+    };
+    const account = shareAccountOf(accountSession.state);
+    if (account.id.length > 0) item.accountId = account.id;
+    if (!(await this.botShareQueue().add(item))) return false;
+    void this.flushOfflineBotShares(bot.hostId);
+    return true;
+  }
+
+  cancelOfflineBotShare(shareId: string): boolean {
+    return this.botShareQueue().cancel(shareId);
   }
 
   async retryOfflineBotShare(shareId: string): Promise<void> {
-    const target = this.offlineBotShares.find((item: QueuedBotShare): boolean => item.id === shareId);
-    if (target === undefined) return;
-    this.offlineBotShares = updateOfflineShareStatus(this.offlineBotShares, shareId, 'waiting_host', undefined);
-    void writeOfflineShares(this.offlineBotShares);
-    await this.flushOfflineBotShares(target.hostId);
+    await this.botShareQueue().retry(shareId);
   }
 
   async flushOfflineBotShares(hostId: string): Promise<void> {
-    if (!this.hostOnline(hostId) || this.flushingOfflineShareHosts.has(hostId)) return;
-    const due = pendingOfflineSharesForHost(this.offlineBotShares, hostId, Date.now());
-    if (due.length === 0) return;
-    this.flushingOfflineShareHosts.add(hostId);
-    try {
-      for (let i = 0; i < due.length; i++) {
-        const item = due[i];
-        if (!this.hostOnline(hostId)) break;
-        this.offlineBotShares = updateOfflineShareStatus(this.offlineBotShares, item.id, 'sending', undefined);
-        try {
-          await this.sendSharedToBot(
-            item.hostId,
-            item.botId,
-            item.promptText,
-            item.fileUris,
-            item.fileNames,
-            item.fileKinds,
-          );
-          cleanupStagedShareFiles(item.fileUris);
-          this.offlineBotShares = removeOfflineShare(this.offlineBotShares, item.id);
-          void writeOfflineShares(this.offlineBotShares);
-        } catch (error) {
-          const msg = error instanceof Error ? error.message : String(error);
-          this.offlineBotShares = updateOfflineShareStatus(this.offlineBotShares, item.id, 'failed', msg);
-          void writeOfflineShares(this.offlineBotShares);
-        }
-      }
-    } finally {
-      this.flushingOfflineShareHosts.delete(hostId);
-    }
+    await this.botShareQueue().flush(hostId);
   }
 
   async uploadSharedFiles(
@@ -4742,43 +4790,45 @@ export class AppStore {
   ): Promise<AttachmentRecord[]> {
     const records: AttachmentRecord[] = [];
     if (fileUris.length === 0) return records;
+    if (!this.hostOnline(hostId)) throw new Error('offline');
     if (!this.canUpload(hostId)) {
-      throw new Error('This computer does not support file uploads.');
+      throw new HostCallError('unsupported', 'This computer does not support file uploads.');
     }
     const client = this.clientFor(hostId);
-    for (let i = 0; i < fileUris.length; i++) {
-      const uri = fileUris[i];
-      if (uri.length === 0) continue;
-      const isImage = fileKinds[i] === 'image';
-      const prepared = await prepareAttachment(uri, isImage ? 'photos' : 'files');
-      const fallbackName = attachmentName(uri);
-      const name = (fileNames[i] !== undefined && fileNames[i].length > 0) ? fileNames[i] : fallbackName;
-      const uploaded = await client.call(
-        client.wire.addAttachment(name, prepared.mimeType, prepared.thumb),
-        prepared.bytes,
-      );
-      if (uploaded.attachment !== undefined) {
+    try {
+      for (let i = 0; i < fileUris.length; i++) {
+        const uri = fileUris[i];
+        const prepared = await prepareSharedFile(uri, fileKinds[i] === 'image' ? 'photos' : 'files');
+        const name = (fileNames[i] ?? '').length > 0 ? fileNames[i] : attachmentName(uri);
+        const uploaded = await client.call(
+          client.wire.addAttachment(name, prepared.mimeType, prepared.thumb),
+          prepared.bytes,
+        );
+        // Sending without it would lose the file and still say that everything was handed over.
+        if (uploaded.attachment === undefined) {
+          throw new HostCallError('invalid_message', 'The computer did not keep this file.');
+        }
         records.push(uploaded.attachment);
       }
+    } catch (error) {
+      for (let i = 0; i < records.length; i++) this.discardAttachment(hostId, records[i].id);
+      throw error as Error;
     }
     return records;
   }
 
-  async sendSharedToBot(
-    hostId: string,
-    botId: string,
-    promptText: string,
-    fileUris: ReadonlyArray<string>,
-    fileNames: ReadonlyArray<string>,
-    fileKinds: ReadonlyArray<SharedItemKind>,
-  ): Promise<BotSendMainResult> {
-    const bot = this.botById(hostId, botId);
-    const records = await this.uploadSharedFiles(hostId, fileUris, fileNames, fileKinds);
-    const defaultChat = bot !== undefined ? defaultBotChat(bot) : undefined;
-    if (bot !== undefined && bot.chats !== undefined && bot.chats.length > 0 && defaultChat !== undefined) {
-      return await this.sendBotChat(hostId, botId, defaultChat.id, promptText, records);
+  private async deliverShare(item: QueuedBotShare, onDispatch: () => void): Promise<void> {
+    const records = await this.uploadSharedFiles(item.hostId, item.fileUris, item.fileNames, item.fileKinds);
+    const bot = this.botById(item.hostId, item.botId);
+    const chat = bot !== undefined && (bot.chats ?? []).length > 0 ? defaultBotChat(bot) : undefined;
+    // Throws while nothing was sent yet when the computer went away during the uploads.
+    this.requireBotClient(item.hostId);
+    onDispatch();
+    if (chat !== undefined) {
+      await this.sendBotChat(item.hostId, item.botId, chat.id, item.promptText, records);
+    } else {
+      await this.sendBotMain(item.hostId, item.botId, item.promptText, records);
     }
-    return await this.sendBotMain(hostId, botId, promptText, records);
   }
 
   async saveSharedToBotDraft(
@@ -4929,6 +4979,7 @@ export class AppStore {
               }
             }
             this.botAvatarImages?.reconcileHost(id, liveImageBotIds);
+            this.botListsRead.add(id);
             for (let i = 0; i < normalizedBots.length; i++) {
               this.syncBotAvatarForBot(normalizedBots[i]);
             }
@@ -4947,6 +4998,8 @@ export class AppStore {
               console.warn('bots.list failed:', (error as Error).message);
             }
           }
+          // After the list, so that nothing is uploaded for a Bot that is gone.
+          void this.flushOfflineBotShares(id);
         })(),
         this.refreshBotTargets(id),
         this.refreshHostBotMeta(id),
@@ -7405,6 +7458,13 @@ export class AppStore {
     this.scheduleDraftWrite(id);
   }
 
+  /** Adds to what the user already wrote there instead of replacing it. */
+  addToDraft(id: string, text: string): void {
+    const current = this.loadDraft(id).text;
+    if (current.includes(text)) return;
+    this.setDraft(id, current.trim().length > 0 ? `${current}\n\n${text}` : text);
+  }
+
   private updateDraft(id: string, draft: SessionDraft): void {
     this.drafts.set(id, draft);
     if (id === this.activeSessionId) {
@@ -8060,6 +8120,8 @@ export class AppStore {
   }
 
   accountChanged(): void {
+    // Before the comparison below, which cannot tell a sign-in still being read from none.
+    this.botShareQueue().accountChanged();
     const account = accountSession.state.status === 'signedIn' ? accountSession.state.reading?.account.id : undefined;
     if (account === this.signedInAccount) return;
     this.signedInAccount = account;
@@ -10554,7 +10616,6 @@ export class AppStore {
     void this.refreshRoutines(host.id);
     void this.refreshWorkflows(host.id);
     void this.refreshBots(host.id);
-    void this.flushOfflineBotShares(host.id);
     void this.refreshSshServers(host.id);
     this.agentInboxUnsupportedHosts.delete(host.id);
     void this.refreshAgentInbox(host.id);
@@ -11021,14 +11082,8 @@ export class AppStore {
     this.personalBotIdByHost = recordDropKey(this.personalBotIdByHost, hostId);
     this.personalRoutingModeByHost = recordDropKey(this.personalRoutingModeByHost, hostId);
     this.personalAgentSupportedByHost = recordDropKey(this.personalAgentSupportedByHost, hostId);
-    const droppedShares = this.offlineBotShares.filter((s: QueuedBotShare): boolean => s.hostId === hostId);
-    for (let i = 0; i < droppedShares.length; i++) {
-      cleanupStagedShareFiles(droppedShares[i].fileUris);
-    }
-    if (droppedShares.length > 0) {
-      this.offlineBotShares = this.offlineBotShares.filter((s: QueuedBotShare): boolean => s.hostId !== hostId);
-      void writeOfflineShares(this.offlineBotShares);
-    }
+    this.botShareQueue().removeHost(hostId);
+    this.botListsRead.delete(hostId);
     this.sshServersByHost = recordDropKey(this.sshServersByHost, hostId);
     this.sshLeasesByHost = recordDropKey(this.sshLeasesByHost, hostId);
     this.sshLeasesLoadedHosts.delete(hostId);

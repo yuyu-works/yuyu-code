@@ -81,6 +81,8 @@ export * from './model/BotModels';
 export * from './model/BotModelsV2';
 export * from './model/PersonalAgentModels';
 export * from './model/SystemShareModels';
+export * from './model/BotShareQueue';
+export * from './model/PersonalAgentJobs';
 export * from './model/BotPrompt';
 export * from './model/BotScreens';
 export * from './model/BotTaskHelpers';

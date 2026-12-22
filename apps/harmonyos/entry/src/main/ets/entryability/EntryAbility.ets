@@ -30,7 +30,7 @@ import { accountSession, initializeAccount, observeAccountState, refreshAccount 
 import { botAvatarImageStore } from '../state/BotAvatarImageStore';
 import { initializeDeviceCache } from '../state/DeviceCacheStore';
 import { initializeDrafts } from '../state/DraftStore';
-import { initializeOfflineShares, stageSharedFileUri } from '../state/OfflineShareStore';
+import { cleanupStagedShareFiles, initializeOfflineShares, stageSharedFileUri } from '../state/OfflineShareStore';
 import { initializeAppearancePrefs, loadAppearancePrefs } from '../state/AppearancePrefs';
 import { effectiveAppLanguageTag, preferredSystemLanguageTag } from '../state/LanguagePreferenceSync';
 import { appUpdateStore } from '../state/AppUpdateStore';
@@ -558,6 +558,11 @@ export default class EntryAbility extends UIAbility {
       }
     }
 
+    if (this.shareSeq !== seq) {
+      // Another share came in meanwhile, so nobody will see this one.
+      cleanupStagedShareFiles(rawRecords.map((rec: RawIncomingShareRecord): string => rec.uri ?? ''));
+      return;
+    }
     const payload = normalizeIncomingShareRecords(`share-${seq}-${Date.now()}`, Date.now(), rawRecords);
     const doneEnvelope: PendingSystemShareEnvelope = {
       seq,
@@ -565,8 +570,6 @@ export default class EntryAbility extends UIAbility {
       payload,
       error: payload === null ? readError : undefined,
     };
-    if (this.shareSeq === seq) {
-      AppStorage.setOrCreate<string>(PENDING_SYSTEM_SHARE_KEY, JSON.stringify(doneEnvelope));
-    }
+    AppStorage.setOrCreate<string>(PENDING_SYSTEM_SHARE_KEY, JSON.stringify(doneEnvelope));
   }
 }

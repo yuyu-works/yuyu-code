@@ -1,13 +1,14 @@
-// Persisted offline share queue and local file staging for HarmonyOS system shares (#408 PR 1E).
-// Incoming file/image URIs from ShareKit carry temporary grants, so we copy each file into
-// `${cacheDir}/shared-intake/` while the Want grant is alive and clean up once sent or removed.
+// The share queue on disk and the files shared with it (#408). ShareKit's file URIs carry
+// temporary grants, so each file is copied while the Want is alive. The copies stay in the files
+// directory until they are sent or removed, as the system may empty the cache at any time.
 
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { util } from '@kit.ArkTS';
 import { fileIo, fileUri } from '@kit.CoreFileKit';
 import {
-  pruneExpiredOfflineShares,
+  orphanStagedShareFiles,
+  parseStoredBotShares,
   SHARED_ATTACHMENT_MAX_BYTES,
 } from '@yuyu/kit';
 import type { QueuedBotShare } from '@yuyu/kit';
@@ -27,12 +28,25 @@ export interface StagedShareFileResult {
 }
 
 export function initializeOfflineShares(context: common.Context): void {
-  stageDir = `${context.cacheDir}/${STAGE_SUBDIR}`;
+  stageDir = `${context.filesDir}/${STAGE_SUBDIR}`;
   ensureStageDir();
   try {
     sharePrefs = preferences.getPreferencesSync(context, { name: PREFS_NAME });
   } catch {
     sharePrefs = undefined;
+  }
+  sweepStagedFiles();
+}
+
+/** Removes copies left by a share that was never handed over. Runs before a new share is staged. */
+function sweepStagedFiles(): void {
+  try {
+    const orphans = orphanStagedShareFiles(fileIo.listFileSync(stageDir), readOfflineShares());
+    for (let i = 0; i < orphans.length; i++) {
+      fileIo.unlink(`${stageDir}/${orphans[i]}`).catch((): void => {});
+    }
+  } catch {
+    // The directory cannot be listed; the next start tries again.
   }
 }
 
@@ -57,7 +71,7 @@ function sanitizeFileName(raw: string): string {
 }
 
 /**
- * Copies a temporary system share URI into our sandbox cache while the Want read grant is held.
+ * Copies a temporary system share URI into the app's files while the Want read grant is held.
  * Returns `oversized: true` if the file exceeds 20 MB, or null if the URI cannot be opened.
  */
 export async function stageSharedFileUri(
@@ -138,64 +152,22 @@ export function cleanupStagedShareFiles(uris: ReadonlyArray<string>): void {
   }
 }
 
-export function readOfflineShares(): QueuedBotShare[] {
-  if (sharePrefs === undefined) return [];
+/** The stored queue; undefined when it could not be read, which is not the same as empty. */
+export function readOfflineShares(): QueuedBotShare[] | undefined {
+  if (sharePrefs === undefined) return undefined;
   try {
     const raw = sharePrefs.getSync(PREFS_KEY_QUEUE, '');
-    if (typeof raw !== 'string' || raw.length === 0) return [];
-    const parsed = JSON.parse(raw) as QueuedBotShare[];
-    if (!Array.isArray(parsed)) return [];
-    const now = Date.now();
-    const valid: QueuedBotShare[] = [];
-    const expiredUris: string[] = [];
-    for (let i = 0; i < parsed.length; i++) {
-      const item = parsed[i];
-      if (
-        item === null ||
-        typeof item !== 'object' ||
-        typeof item.id !== 'string' ||
-        typeof item.hostId !== 'string' ||
-        typeof item.botId !== 'string' ||
-        typeof item.expiresAt !== 'number'
-      ) {
-        continue;
-      }
-      if (item.expiresAt <= now) {
-        if (Array.isArray(item.fileUris)) {
-          for (let j = 0; j < item.fileUris.length; j++) expiredUris.push(item.fileUris[j]);
-        }
-        continue;
-      }
-      valid.push({
-        id: item.id,
-        hostId: item.hostId,
-        botId: item.botId,
-        botName: typeof item.botName === 'string' ? item.botName : '',
-        promptText: typeof item.promptText === 'string' ? item.promptText : '',
-        previewTitle: typeof item.previewTitle === 'string' ? item.previewTitle : '',
-        fileUris: Array.isArray(item.fileUris) ? item.fileUris : [],
-        fileNames: Array.isArray(item.fileNames) ? item.fileNames : [],
-        fileKinds: Array.isArray(item.fileKinds) ? item.fileKinds : [],
-        createdAt: typeof item.createdAt === 'number' ? item.createdAt : now,
-        expiresAt: item.expiresAt,
-        status: item.status === 'failed' ? 'failed' : 'waiting_host',
-        error: typeof item.error === 'string' ? item.error : undefined,
-      });
-    }
-    if (expiredUris.length > 0) {
-      cleanupStagedShareFiles(expiredUris);
-      void writeOfflineShares(valid);
-    }
-    return pruneExpiredOfflineShares(valid, now);
+    return typeof raw === 'string' ? parseStoredBotShares(raw) : undefined;
   } catch {
-    return [];
+    return undefined;
   }
 }
 
+/** Resolves once the queue is on disk; rejects when it could not be written. */
 export function writeOfflineShares(items: ReadonlyArray<QueuedBotShare>): Promise<void> {
   const encoded = JSON.stringify(items);
   const next = persistTail.then(async (): Promise<void> => {
-    if (sharePrefs === undefined) return;
+    if (sharePrefs === undefined) throw new Error('Share storage is unavailable.');
     if (items.length === 0) {
       sharePrefs.deleteSync(PREFS_KEY_QUEUE);
     } else {

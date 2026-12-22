@@ -14,11 +14,14 @@ interface PendingCall {
 export class HostCallError extends Error {
   readonly code: string;
   readonly reason: string | undefined;
+  /** What the computer wrote, also when it gave a `reason`: only its words name the Bot. */
+  readonly sentence: string;
 
   constructor(code: string, message: string, reason?: string) {
     super(reason ?? message);
     this.code = code;
     this.reason = reason;
+    this.sentence = message;
   }
 }
 
