@@ -37,6 +37,7 @@ export interface PluginManagerOptions {
 interface Entry {
   environment: PluginEnvironment | null
   loading: Promise<PluginEnvironment> | null
+  hostCalls: { count: number; chars: number }
   /** Bumped by whatever unloads the plugin, so a load that was under way is dropped. */
   generation: number
   crashes: number[]
@@ -65,9 +66,16 @@ export class PluginManager {
     if (entry.disabled) throw this.disabledError()
     if (entry.environment) return
     if (!entry.loading) {
-      const loading = this.load(plugin, entry).finally(() => {
-        if (entry.loading === loading) entry.loading = null
-      })
+      const generation = entry.generation
+      const loading = this.load(plugin, entry)
+        .catch((error: unknown) => {
+          // A resource limit may have reported the crash while the load was running.
+          if (entry.generation === generation) this.crashed(plugin.id, entry, 'load')
+          throw error
+        })
+        .finally(() => {
+          if (entry.loading === loading) entry.loading = null
+        })
       entry.loading = loading
     }
     await entry.loading
@@ -147,6 +155,7 @@ export class PluginManager {
       entry = {
         environment: null,
         loading: null,
+        hostCalls: { count: 0, chars: 0 },
         generation: 0,
         crashes: [],
         reason: null,
@@ -195,12 +204,15 @@ export class PluginManager {
       environment = await PluginEnvironment.create(
         {
           engine: this.options.engine,
+          hostCalls: entry.hostCalls,
           callHost: (name, args) =>
             Object.hasOwn(functions, name)
               ? functions[name]!({ pluginId: id, log }, args)
               : this.options.forward(id, name, args),
           log,
-          onCrash: (reason) => this.crashed(id, entry, reason),
+          onCrash: (reason) => {
+            if (entry.generation === generation) this.crashed(id, entry, reason)
+          },
           ...(this.options.limits ? { limits: this.options.limits } : {}),
         },
         source,
@@ -226,7 +238,12 @@ export class PluginManager {
     entry.reason = reason
     entry.crashes = entry.crashes.filter((at) => at > now - PLUGIN_CRASH_WINDOW_MS)
     entry.crashes.push(now)
-    const what = reason === 'deadline' ? 'ran past its time limit' : 'used too much memory'
+    const what = {
+      deadline: 'ran past its time limit',
+      memory: 'used too much memory',
+      calls: 'exceeded its host call limit',
+      load: 'failed to load',
+    }[reason]
     if (entry.crashes.length >= PLUGIN_CRASH_LIMIT) {
       entry.disabled = true
       this.options.log(

@@ -3,7 +3,7 @@
 // under Node.js.
 
 import { readFile } from 'node:fs/promises'
-import { writeLog } from '@shared/log/process-log'
+import { LOG_LIMITS, writeLog } from '@shared/log/process-log'
 import {
   isPluginId,
   isPluginScript,
@@ -145,6 +145,7 @@ function servePort(
 
 export interface PluginServiceOptions {
   engine: Engine
+  now?(): number
   readScript(scriptPath: string): Promise<string>
   log(pluginId: string, level: LogLevel, text: string): void
   limits?: Partial<EnvironmentLimits>
@@ -163,6 +164,8 @@ const unreachable = () => new PluginCallError('unavailable', 'The host function 
 export function createPluginService(options: PluginServiceOptions): PluginService {
   let port: PortChannel<PluginHostToAgent> | null = null
   const forwarded = new Map<number, Forwarded>()
+  const logRates = new Map<string, { start: number; count: number }>()
+  const now = options.now ?? Date.now
   let nextForward = 1
 
   function dropForwarded(): void {
@@ -180,12 +183,21 @@ export function createPluginService(options: PluginServiceOptions): PluginServic
     source?: PluginLogSource,
   ): void => {
     options.log(pluginId, level, text)
-    port?.send({
+    if (!port) return
+    const at = now()
+    let rate = logRates.get(pluginId)
+    if (!rate || at - rate.start >= 60_000) {
+      rate = { start: at, count: 0 }
+      logRates.set(pluginId, rate)
+    }
+    if (rate.count >= LOG_LIMITS.linesPerMinute) return
+    rate.count++
+    port.send({
       type: 'log',
       pluginId,
       level,
       text,
-      at: Date.now(),
+      at,
       ...(source ? { source } : {}),
     })
   }
@@ -220,12 +232,14 @@ export function createPluginService(options: PluginServiceOptions): PluginServic
       // A new port is a new agent host, which knows nothing of what the last one loaded.
       port?.close()
       manager.clear()
+      logRates.clear()
       dropForwarded()
       port = next
       next.onClose(() => {
         if (port !== next) return
         port = null
         manager.clear()
+        logRates.clear()
         dropForwarded()
       })
       servePort(next, manager, (callId, answer) => {
@@ -240,6 +254,7 @@ export function createPluginService(options: PluginServiceOptions): PluginServic
     },
     stop: () => {
       manager.clear()
+      logRates.clear()
       dropForwarded()
       port?.close()
       port = null

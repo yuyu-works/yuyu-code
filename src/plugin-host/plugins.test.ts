@@ -335,6 +335,57 @@ describe('zero-permission crypto and encoding primitives', () => {
 })
 
 describe('limits', () => {
+  it('stops only the plugin that exceeds the host function name limit', async () => {
+    const { manager, wake, forwarded } = setup()
+    await wake('other', HELPERS)
+    for (let crashes = 1; crashes <= 3; crashes++) {
+      await wake('names', "exports.run = () => kettu.call('a'.repeat(257)).catch(() => 1)")
+      expect(await code(manager.call('names', 'run', [], 'call'))).toBe('crashed')
+      expect(state(manager, 'names')).toMatchObject({ crashes, reason: 'calls' })
+    }
+    expect(forwarded).toHaveLength(0)
+    expect(state(manager, 'names')?.state).toBe('disabled')
+    expect(await manager.call('other', 'ping', [1], 'call')).toEqual({ pong: 1 })
+  })
+
+  it('charges unanswered arguments across reloads and releases them on either answer', async () => {
+    const held = Promise.withResolvers<number>()
+    const { manager, wake, forwarded } = setup({ hold: () => held.promise }, { pendingChars: 6 })
+    const source = `
+      exports.hold = () => { kettu.call('hold', 10); return true }
+      exports.run = () => kettu.call('agent.double', 100)
+      exports.fail = () => kettu.call('unknown', 100).catch(() => 'caught')
+    `
+    await wake('one', source)
+    await wake('two', source)
+    expect(await manager.call('one', 'hold', [], 'call')).toBe(true)
+    manager.deactivate('one')
+    await wake('one', source)
+    expect(await code(manager.call('one', 'run', [], 'call'))).toBe('crashed')
+    expect(state(manager, 'one')).toMatchObject({ crashes: 1, reason: 'calls' })
+    expect(forwarded).toHaveLength(0)
+    expect(await manager.call('two', 'run', [], 'call')).toBe(200)
+    held.resolve(1)
+    await wake('one', source)
+    for (const name of ['run', 'fail', 'run']) {
+      expect(await manager.call('one', name, [], 'call')).toBe(name === 'fail' ? 'caught' : 200)
+    }
+  })
+
+  it('releases the engine while a host answer is outstanding', async () => {
+    const held = Promise.withResolvers<number>()
+    const env = await PluginEnvironment.create(
+      { engine, callHost: () => held.promise, log: () => {}, onCrash: () => {} },
+      "kettu.call('hold')",
+    )
+    env.dispose()
+    env.dispose()
+    held.resolve(1)
+    for (const key of ['entry', 'vm', 'runtime'] as const) {
+      expect(env[key] === null, key).toBe(true)
+    }
+  })
+
   it('stops a busy loop at its deadline and counts a crash', async () => {
     const { manager, wake } = setup()
     await wake('busy', HELPERS)
@@ -595,20 +646,26 @@ describe('limits', () => {
     expect(runtimeDispose).toHaveBeenCalledTimes(1)
   })
 
-  it('runs normal bounded workloads and non-memory throws without crashing', async () => {
-    const { manager, wake, logs } = setup({}, { callMs: 5_000 })
+  it('counts failed loads once and disables only that plugin', async () => {
+    const { manager, wake } = setup()
     expect(await code(wake('bad-load-empty', `throw { toJSON() { return '' } }`))).toBe('failed')
     expect(state(manager, 'bad-load-empty')).toMatchObject({
       state: 'idle',
-      crashes: 0,
-      reason: null,
+      crashes: 1,
+      reason: 'load',
     })
-    expect(await code(wake('bad-load-null', `throw { toJSON() { return null } }`))).toBe('failed')
-    expect(state(manager, 'bad-load-null')).toMatchObject({
-      state: 'idle',
-      crashes: 0,
-      reason: null,
-    })
+    for (let crashes = 1; crashes <= 3; crashes++) {
+      expect(await code(wake('bad-load-null', `throw { toJSON() { return null } }`))).toBe('failed')
+      expect(state(manager, 'bad-load-null')).toMatchObject({ crashes, reason: 'load' })
+    }
+    expect(await code(wake('bad-load-null', HELPERS))).toBe('disabled')
+    manager.enable('bad-load-null')
+    await wake('bad-load-null', HELPERS)
+    expect(state(manager, 'bad-load-null')).toMatchObject({ state: 'active', crashes: 0 })
+  })
+
+  it('runs normal bounded workloads and non-memory throws without crashing', async () => {
+    const { manager, wake, logs } = setup({}, { callMs: 5_000 })
     await wake(
       'normal',
       `exports.churn = () => {

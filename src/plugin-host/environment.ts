@@ -37,6 +37,7 @@ export interface EnvironmentLimits {
   stackBytes: number
   messageChars: number
   pending: number
+  pendingChars: number
 }
 
 export const DEFAULT_LIMITS: EnvironmentLimits = {
@@ -48,10 +49,13 @@ export const DEFAULT_LIMITS: EnvironmentLimits = {
   stackBytes: PLUGIN_STACK_LIMIT_BYTES,
   messageChars: PLUGIN_MESSAGE_LIMIT_CHARS,
   pending: PLUGIN_PENDING_LIMIT,
+  pendingChars: 4 * PLUGIN_MESSAGE_LIMIT_CHARS,
 }
 
 export interface EnvironmentOptions {
   engine: Engine
+  /** Calls already sent may outlive a reload of the same plugin. */
+  hostCalls?: { count: number; chars: number }
   /** Answers a host function the script calls; a rejection reaches the script as an error. */
   callHost(name: string, args: unknown[]): unknown
   log(level: LogLevel, text: string, source?: PluginLogSource): void
@@ -63,6 +67,7 @@ export interface EnvironmentOptions {
 const OUT_OF_MEMORY = 'InternalError: out of memory'
 const LOG_LEVELS: readonly string[] = ['debug', 'info', 'warn', 'error']
 const MAX_TIMER_MS = 2 ** 31 - 1
+const HOST_FUNCTION_NAME_CHARS = 256
 // What a hook keeps of the listeners that threw: how many messages, and how long each.
 const HOOK_ERRORS_KEPT = 5
 const HOOK_ERROR_CHARS = 500
@@ -331,6 +336,7 @@ function resolveLimits(overrides?: Partial<EnvironmentLimits>): EnvironmentLimit
     if (overrides.stackBytes !== undefined) limits.stackBytes = overrides.stackBytes
     if (overrides.messageChars !== undefined) limits.messageChars = overrides.messageChars
     if (overrides.pending !== undefined) limits.pending = overrides.pending
+    if (overrides.pendingChars !== undefined) limits.pendingChars = overrides.pendingChars
   }
   if (
     !Number.isFinite(limits.memoryBytes) ||
@@ -349,7 +355,8 @@ export class PluginEnvironment {
   private readonly calls = new Map<number, PendingCall>()
   private readonly timers = new Map<number, NodeJS.Timeout>()
   private nextCall = 1
-  private hostCalls = 0
+  private readonly hostCalls: { count: number; chars: number }
+  private overCallLimit = false
   private deadline = Infinity
   private interrupted = false
   private outOfMemory = false
@@ -358,10 +365,12 @@ export class PluginEnvironment {
   private constructor(
     private readonly options: EnvironmentOptions,
     private readonly limits: EnvironmentLimits,
-    private readonly runtime: QuickJSRuntime,
-    private readonly vm: QuickJSContext,
-    private readonly entry: QuickJSHandle,
-  ) {}
+    private runtime: QuickJSRuntime | null,
+    private vm: QuickJSContext | null,
+    private entry: QuickJSHandle | null,
+  ) {
+    this.hostCalls = options.hostCalls ?? { count: 0, chars: 0 }
+  }
 
   /**
    * A new engine with `source` run in it. Rejects when the script throws as it loads; when it
@@ -507,9 +516,14 @@ export class PluginEnvironment {
     for (const id of [...this.calls.keys()]) {
       this.finish(id)?.reject(failure('crashed', 'The plugin has stopped'))
     }
-    for (const part of [this.entry, this.vm, this.runtime]) {
+    // An outstanding host answer may still hold this environment.
+    const parts = [this.entry, this.vm, this.runtime]
+    this.entry = null
+    this.vm = null
+    this.runtime = null
+    for (const part of parts) {
       try {
-        part.dispose()
+        part?.dispose()
       } catch (error) {
         // The engine's instance is dropped with it either way.
         this.options.log(
@@ -536,12 +550,14 @@ export class PluginEnvironment {
   }
 
   private dispatch(limitMs: number, args: (string | number)[]): string | null {
+    const { vm, entry } = this
+    if (!vm || !entry) return 'The plugin has stopped'
     return this.enter(limitMs, () => {
       const handles = args.map((arg) =>
-        typeof arg === 'string' ? this.vm.newString(arg) : this.vm.newNumber(arg),
+        typeof arg === 'string' ? vm.newString(arg) : vm.newNumber(arg),
       )
       try {
-        return this.vm.callFunction(this.entry, this.vm.undefined, ...handles)
+        return vm.callFunction(entry, vm.undefined, ...handles)
       } finally {
         for (const handle of handles) handle.dispose()
       }
@@ -556,17 +572,18 @@ export class PluginEnvironment {
     limitMs: number,
     run: () => ReturnType<QuickJSContext['callFunction']>,
   ): string | null {
-    if (this.disposed) return 'The plugin has stopped'
+    const { runtime, vm } = this
+    if (!runtime || !vm) return 'The plugin has stopped'
     let failed: string | null = null
     this.interrupted = false
     this.deadline = performance.now() + limitMs
     try {
       const result = run()
-      if (result.error) failed = this.thrown(result.error)
+      if (result.error) failed = this.thrown(vm, result.error)
       else result.value.dispose()
       if (failed === null) {
-        const jobs = this.runtime.executePendingJobs()
-        if (jobs.error) failed = this.thrown(jobs.error)
+        const jobs = runtime.executePendingJobs()
+        if (jobs.error) failed = this.thrown(vm, jobs.error)
       }
     } catch (error) {
       // The engine could not even take the arguments, which happens when its memory is full.
@@ -574,6 +591,10 @@ export class PluginEnvironment {
       failed = errorText(error)
     } finally {
       this.deadline = Infinity
+    }
+    if (this.overCallLimit) {
+      this.crash('calls')
+      return 'It exceeded the host call limit and was stopped'
     }
     if (this.interrupted) {
       this.crash('deadline')
@@ -586,14 +607,14 @@ export class PluginEnvironment {
     return failed
   }
 
-  private thrown(error: QuickJSHandle): string {
+  private thrown(vm: QuickJSContext, error: QuickJSHandle): string {
     let text = 'Error'
     let dumpFailed = false
     try {
-      if (this.vm.sameValue(error, this.vm.null)) {
+      if (vm.sameValue(error, vm.null)) {
         text = OUT_OF_MEMORY
       } else {
-        const dumped: unknown = this.vm.dump(error)
+        const dumped: unknown = vm.dump(error)
         if (dumped === null) {
           dumpFailed = true
           text = 'null'
@@ -601,23 +622,23 @@ export class PluginEnvironment {
           const { name, message } = dumped as { name?: unknown; message?: unknown }
           text = `${typeof name === 'string' ? name : 'Error'}: ${String(message ?? '')}`
         } else {
-          if (dumped === '' && this.vm.typeof(error) === 'object') dumpFailed = true
+          if (dumped === '' && vm.typeof(error) === 'object') dumpFailed = true
           text = String(dumped)
         }
       }
     } catch {
       dumpFailed = true
     } finally {
-      if (dumpFailed && this.memoryExhausted()) text = OUT_OF_MEMORY
+      if (dumpFailed && this.memoryExhausted(vm)) text = OUT_OF_MEMORY
       error.dispose()
     }
     if (text === OUT_OF_MEMORY) this.outOfMemory = true
     return text
   }
 
-  private memoryExhausted(): boolean {
+  private memoryExhausted(vm: QuickJSContext): boolean {
     try {
-      const probe = this.vm.evalCode('({ a: 1 })')
+      const probe = vm.evalCode('({ a: 1 })')
       if (probe.error) {
         probe.error.dispose()
         return true
@@ -648,25 +669,37 @@ export class PluginEnvironment {
 
   /** Starts a host function for the script; one that cannot start is refused at once. */
   private hostCall(id: number, name: string, json: string): string | void {
-    if (this.hostCalls >= this.limits.pending) {
+    if (this.overCallLimit || name.length > HOST_FUNCTION_NAME_CHARS) {
+      this.overCallLimit = true
+      return refusal(new PluginCallError('too_large', 'The host function name is too long'))
+    }
+    if (this.hostCalls.count >= this.limits.pending) {
       return refusal(new PluginCallError('busy', 'Too many calls wait for an answer'))
     }
     if (json.length > this.limits.messageChars) {
       return refusal(new PluginCallError('too_large', 'The arguments are too large'))
     }
+    const chars = json.length
+    if (this.hostCalls.chars + chars > this.limits.pendingChars) {
+      // Dispose only after QuickJS has returned from the native callback.
+      this.overCallLimit = true
+      return refusal(new PluginCallError('too_large', 'Too many arguments wait for an answer'))
+    }
     const args: unknown = JSON.parse(json)
     if (!Array.isArray(args)) {
       return refusal(new PluginCallError('invalid_params', 'The arguments must be a list'))
     }
-    this.hostCalls++
+    this.hostCalls.count++
+    this.hostCalls.chars += chars
     const answer = (ok: boolean, text: string): void => {
-      this.hostCalls--
+      this.hostCalls.count--
+      this.hostCalls.chars -= chars
       if (this.disposed) return
       const failed = this.dispatch(this.limits.callMs, ['result', id, ok ? 1 : 0, text])
       if (failed !== null) this.options.log('error', failed, 'host')
     }
     Promise.resolve()
-      .then(() => this.options.callHost(name, args))
+      .then(() => (this.disposed ? null : this.options.callHost(name, args)))
       .then((value) => this.encode(value ?? null))
       .then(
         (text) => answer(true, text),
@@ -677,7 +710,7 @@ export class PluginEnvironment {
   private settle(id: number, ok: boolean, text: string): void {
     if (!ok && text === OUT_OF_MEMORY) this.outOfMemory = true
     // A script past a limit still runs its rejection handlers; the crash answers its calls.
-    if (this.interrupted || this.outOfMemory) return
+    if (this.interrupted || this.outOfMemory || this.overCallLimit) return
     const call = this.finish(id)
     if (!call) return
     if (!ok) return call.reject(failure('failed', text.slice(0, PLUGIN_LOG_LINE_CHARS)))
