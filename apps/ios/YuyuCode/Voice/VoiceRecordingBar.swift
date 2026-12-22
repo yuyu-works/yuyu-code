@@ -477,7 +477,7 @@ struct RemoteDesktopVoicePanel: View {
           .fill(controller.phase == .finalizing ? Palette.switchOn : Palette.dangerStrong)
           .frame(width: 7, height: 7)
         backendTitle
-          .font(Typography.scaled(12, .medium, relativeTo: .caption))
+          .font(.desktop(12, .medium))
           .foregroundStyle(.white.opacity(0.75))
         Spacer(minLength: 0)
         Text(verbatim: formattedDuration)
@@ -495,19 +495,19 @@ struct RemoteDesktopVoicePanel: View {
             .foregroundStyle(.white)
         }
       }
-      .font(.system(size: 14.5))
+      .font(.desktop(15))
       .lineLimit(3)
       .frame(maxWidth: .infinity, alignment: .leading)
 
-      HStack(spacing: 10) {
+      HStack(spacing: 12) {
         Button(action: onCancel) {
           Image(icon: .close)
-            .font(Typography.icon(14, .semibold))
+            .font(Typography.icon(16, .semibold))
             .foregroundStyle(.white.opacity(0.88))
-            .frame(width: 32, height: 32)
+            .frame(width: RemoteDesktopLayout.touch, height: RemoteDesktopLayout.touch)
             .background(Color.white.opacity(0.14), in: Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RemoteDesktopPressStyle())
         .accessibilityLabel(Text("Cancel voice input", tableName: "Yuyu"))
 
         if controller.phase == .finalizing || controller.phase == .preparing {
@@ -517,24 +517,15 @@ struct RemoteDesktopVoicePanel: View {
           VoiceWaveformView(
             levels: controller.levels,
             tint: nearLimit ? Color(red: 1.0, green: 0.52, blue: 0.50) : Palette.switchOn,
-            maxHeight: 22
+            maxHeight: 26
           )
           .frame(maxWidth: .infinity)
         }
 
         Button(action: onStopToPreview) {
-          HStack(spacing: 4) {
-            Image(icon: .check)
-              .font(Typography.icon(13.5, .semibold))
-            Text("Done", tableName: "Yuyu")
-              .font(Typography.scaled(13, .semibold, relativeTo: .caption))
-          }
-          .foregroundStyle(.white)
-          .padding(.horizontal, 12)
-          .frame(height: 32)
-          .background(Palette.switchOn, in: Capsule())
+          pill(Text("Done", tableName: "Yuyu"), icon: .check, fill: Palette.switchOn)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RemoteDesktopPressStyle())
         .disabled(controller.phase == .finalizing || controller.phase == .preparing)
         .accessibilityLabel(Text("Stop and preview text", tableName: "Yuyu"))
       }
@@ -548,7 +539,7 @@ struct RemoteDesktopVoicePanel: View {
           .font(Typography.icon(13, .medium))
           .foregroundStyle(Palette.switchOn)
         Text("Preview before sending to computer", tableName: "Yuyu")
-          .font(Typography.scaled(12, .medium, relativeTo: .caption))
+          .font(.desktop(12, .medium))
           .foregroundStyle(.white.opacity(0.75))
         Spacer(minLength: 0)
       }
@@ -559,12 +550,13 @@ struct RemoteDesktopVoicePanel: View {
         prompt: Text("Recognized text will appear here…", tableName: "Yuyu").foregroundStyle(.white.opacity(0.45)),
         axis: .vertical
       )
-      .font(.system(size: 15))
+      .font(.desktop(15.5))
       .foregroundStyle(.white)
       .tint(Palette.switchOn)
       .lineLimit(1...4)
-      .padding(.horizontal, 10)
+      .padding(.horizontal, 12)
       .padding(.vertical, 8)
+      .frame(minHeight: RemoteDesktopLayout.touch)
       .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
       .overlay(
         RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -573,48 +565,25 @@ struct RemoteDesktopVoicePanel: View {
       .accessibilityLabel(Text("Recognized text preview", tableName: "Yuyu"))
 
       HStack(spacing: 8) {
-        Button(action: onCancel) {
-          Text("Cancel")
-            .font(Typography.scaled(13, .medium, relativeTo: .caption))
-            .foregroundStyle(.white.opacity(0.82))
-            .padding(.horizontal, 12)
-            .frame(height: 32)
-            .background(Color.white.opacity(0.12), in: Capsule())
-        }
-        .buttonStyle(.plain)
+        Button(action: onCancel) { pill(Text("Cancel")) }
+          .buttonStyle(RemoteDesktopPressStyle())
 
-        Button(action: onRetryRecord) {
-          HStack(spacing: 4) {
-            Image(icon: .mic)
-              .font(Typography.icon(13, .medium))
-            Text("Retry", tableName: "Yuyu")
-              .font(Typography.scaled(13, .medium, relativeTo: .caption))
-          }
-          .foregroundStyle(.white.opacity(0.92))
-          .padding(.horizontal, 11)
-          .frame(height: 32)
-          .background(Color.white.opacity(0.12), in: Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text("Record again", tableName: "Yuyu"))
-
-        Spacer(minLength: 0)
+        Button(action: onRetryRecord) { pill(Text("Retry", tableName: "Yuyu"), icon: .mic) }
+          .buttonStyle(RemoteDesktopPressStyle())
+          .accessibilityLabel(Text("Record again", tableName: "Yuyu"))
 
         let canSend = !previewText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let fill = canSend ? Palette.switchOn : .white.opacity(0.18)
         Button(action: onConfirmSend) {
-          HStack(spacing: 4) {
-            Image(icon: .send)
-              .font(Typography.icon(13, .semibold))
-            Text("Send to computer", tableName: "Yuyu")
-              .font(Typography.scaled(13, .semibold, relativeTo: .caption))
+          ViewThatFits(in: .horizontal) {
+            pill(Text("Send to computer", tableName: "Yuyu"), icon: .send, fill: fill)
+            pill(Text("Send"), icon: .send, fill: fill)
           }
-          .foregroundStyle(.white)
-          .padding(.horizontal, 13)
-          .frame(height: 32)
-          .background(canSend ? Palette.switchOn : Color.white.opacity(0.18), in: Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RemoteDesktopPressStyle())
         .disabled(!canSend)
+        .accessibilityLabel(Text("Send to computer", tableName: "Yuyu"))
+        .frame(maxWidth: .infinity, alignment: .trailing)
       }
     }
   }
@@ -625,31 +594,32 @@ struct RemoteDesktopVoicePanel: View {
         Image(icon: .alertCircle)
           .font(Typography.icon(15, .medium))
           .foregroundStyle(Color(red: 1.0, green: 0.62, blue: 0.60))
+          .padding(.top, 5)
         Text(verbatim: VoiceIssueText.message(for: issue))
-          .font(Typography.scaled(13, relativeTo: .footnote))
+          .font(.desktop(13.5))
           .foregroundStyle(.white.opacity(0.95))
-        Spacer(minLength: 4)
+          .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.top, 5)
         Button(action: onCancel) {
           Image(icon: .close)
-            .font(Typography.icon(13, .semibold))
-            .foregroundStyle(.white.opacity(0.75))
-            .frame(width: 26, height: 26)
+            .font(Typography.icon(14, .semibold))
+            .foregroundStyle(.white.opacity(0.8))
+            .frame(width: RemoteDesktopLayout.touch, height: RemoteDesktopLayout.touch)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RemoteDesktopPressStyle())
         .accessibilityLabel(Text("Dismiss", tableName: "Yuyu"))
+        .padding(.top, -6)
+        .padding(.trailing, -8)
       }
 
       HStack(spacing: 8) {
         if issue.canFallbackToSystem {
           Button(action: onFallbackToSystem) {
-            Text("Use system recognition", tableName: "Yuyu")
-              .font(Typography.scaled(12.5, .semibold, relativeTo: .caption))
-              .foregroundStyle(.white)
-              .padding(.horizontal, 11)
-              .frame(height: 30)
-              .background(Palette.switchOn, in: Capsule())
+            pill(Text("Use system recognition", tableName: "Yuyu"), fill: Palette.switchOn)
           }
-          .buttonStyle(.plain)
+          .buttonStyle(RemoteDesktopPressStyle())
         }
         if issue.opensSystemSettings {
           Button {
@@ -657,17 +627,31 @@ struct RemoteDesktopVoicePanel: View {
               UIApplication.shared.open(url)
             }
           } label: {
-            Text("Open Settings", tableName: "Yuyu")
-              .font(Typography.scaled(12.5, .semibold, relativeTo: .caption))
-              .foregroundStyle(.white)
-              .padding(.horizontal, 11)
-              .frame(height: 30)
-              .background(Color.white.opacity(0.16), in: Capsule())
+            pill(Text("Open Settings", tableName: "Yuyu"))
           }
-          .buttonStyle(.plain)
+          .buttonStyle(RemoteDesktopPressStyle())
         }
       }
     }
+  }
+
+  private func pill(_ name: Text, icon: ImageResource? = nil, fill: Color = .white.opacity(0.14)) -> some View {
+    HStack(spacing: 5) {
+      if let icon {
+        Image(icon: icon)
+          .font(Typography.icon(14, .semibold))
+      }
+      name
+        .font(.desktop(14, .semibold))
+        .lineLimit(1)
+        .minimumScaleFactor(0.75)
+    }
+    .foregroundStyle(.white)
+    .padding(.horizontal, 14)
+    .frame(minWidth: 64)
+    .frame(height: RemoteDesktopLayout.touch)
+    .background(fill, in: Capsule())
+    .contentShape(Capsule())
   }
 
   private var backendTitle: Text {
