@@ -2,13 +2,14 @@
 // - Host shell / Node / npm / git environment info + Reload shell PATH
 // - Per-harness CLI & package versions, Install / Reinstall / Update CLI / Update Package / Task Log
 
+import { LengthMetrics } from '@kit.ArkUI';
 import type { AgentInstallMethod, HostEnvironmentInfo, RichAgentStatus } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
-import { HarnessLogSheet } from '../components/AgentKeySheet';
+import { HarnessLogSheet, retryAgentTask } from '../components/AgentKeySheet';
 import { HostIcon } from '../components/HostIcon';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { showAppToast, toastFailure } from '../components/ToastOverlay';
@@ -28,6 +29,7 @@ export struct HostHarnessesPage {
 
   @State reloadingEnv: boolean = false;
   @State logAgentId: string = '';
+  @State showLogSheet: boolean = false;
 
   aboutToAppear(): void {
     void this.store.refreshHostEnvironment(this.hostId).catch((): void => {});
@@ -70,10 +72,11 @@ export struct HostHarnessesPage {
 
   @Builder
   private LogSheetModal() {
-    if (this.logAgent()?.task !== undefined) {
+    // A sheet whose content is gone before it closes stays open, and blank.
+    if (this.logAgent() !== undefined) {
       HarnessLogSheet({
         agentName: this.logAgent()!.name,
-        task: this.logAgent()!.task!,
+        task: this.logAgent()!.task,
         palette: this.palette,
         language: this.strings.language,
         textSizeIndex: this.store.textSizeIndex,
@@ -82,19 +85,16 @@ export struct HostHarnessesPage {
         },
         onRetry: async (): Promise<void> => {
           const ag = this.logAgent();
-          if (ag !== undefined) {
-            if (!ag.available) await this.store.installHostAgentMethod(this.hostId, ag.id);
-            else await this.store.updateHostAgent(this.hostId, ag.id);
-          }
+          if (ag !== undefined) await retryAgentTask(this.store, this.hostId, ag);
         },
-        onClose: (): void => { this.logAgentId = ''; },
+        onClose: (): void => { this.showLogSheet = false; },
       });
     }
   }
 
   @Builder
   private InstallMethods(agent: RichAgentStatus) {
-    if (!agent.available && agent.installMethods.length > 1) {
+    if (!agent.installed && agent.installMethods.length > 1) {
       Flex({ wrap: FlexWrap.Wrap }) {
         ForEach(agent.installMethods, (method: AgentInstallMethod) => {
           // The mark goes first because a long command is cut at its end, and in darker ink because the system
@@ -117,7 +117,16 @@ export struct HostHarnessesPage {
   /** A card is drawn again only when this changes. */
   private cardKey(agent: RichAgentStatus): string {
     const methods = agent.installMethods.map((m: AgentInstallMethod): string => `${m.id}=${m.available}`).join();
-    return `${agent.id}:${agent.available}:${agent.updateAvailable}:${agent.task?.status ?? ''}:${methods}`;
+    return `${agent.id}:${agent.installed}:${this.versions(agent)}:${agent.task?.status ?? ''}:${methods}`;
+  }
+
+  /** Each version that is there, and the one its update on offer brings. */
+  private versions(agent: RichAgentStatus): string {
+    const next = (version?: string): string => version !== undefined ? `→ ${version}` : '';
+    const cli = [agent.cli?.version ? `CLI ${agent.cli.version}` : '', next(agent.cli?.latest)];
+    const pkg = [agent.pkg?.version ? `Pkg ${agent.pkg.version}` : '', next(agent.latestVersion)];
+    return [cli, pkg].map((part: string[]): string => part.join(' ').trim())
+      .filter((part: string): boolean => part.length > 0).join(' · ');
   }
 
   build() {
@@ -183,12 +192,8 @@ export struct HostHarnessesPage {
               Row({ space: 8 }) {
                 Column({ space: 2 }) {
                   Text(agent.name).fontSize(scaledFont(15, this.store.textSizeIndex)).fontWeight(600).fontColor(this.palette.ink);
-                  Text([
-                    agent.cli?.version ? `CLI ${agent.cli.version}` : '',
-                    agent.pkg?.version ? `Pkg ${agent.pkg.version}` : '',
-                    agent.latestVersion ? `→ ${agent.latestVersion}` : '',
-                  ].filter((p: string): boolean => p.length > 0).join(' · ') ||
-                    (agent.available ? hostAdminStrings(this.strings.language).agentInstalledBadge : hostAdminStrings(this.strings.language).agentMissingBadge))
+                  Text(this.versions(agent) ||
+                    (agent.installed ? hostAdminStrings(this.strings.language).agentInstalledBadge : hostAdminStrings(this.strings.language).agentMissingBadge))
                     .fontSize(scaledFont(12, this.store.textSizeIndex)).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink3);
                 }.alignItems(HorizontalAlign.Start).layoutWeight(1);
 
@@ -199,8 +204,8 @@ export struct HostHarnessesPage {
 
               this.InstallMethods(agent);
 
-              Row({ space: 8 }) {
-                if (!agent.available) {
+              Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
+                if (!agent.installed) {
                   Button(hostAdminStrings(this.strings.language).agentInstallAction)
                     .height(32).padding({ left: 12, right: 12 }).borderRadius(12)
                     .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
@@ -216,7 +221,7 @@ export struct HostHarnessesPage {
                       .onClick((): void => toastFailure(
                         this.store.updateHostAgent(this.hostId, agent.id), this.strings.language));
                   }
-                  if (agent.cli?.found) {
+                  if (agent.cli?.latest !== undefined) {
                     Button(hostAdminStrings(this.strings.language).agentUpdateCliAction)
                       .height(32).padding({ left: 10, right: 10 }).borderRadius(12)
                       .fontSize(scaledFont(12, this.store.textSizeIndex))
@@ -236,7 +241,10 @@ export struct HostHarnessesPage {
                     .height(32).padding({ left: 10, right: 10 }).borderRadius(12)
                     .fontSize(scaledFont(12, this.store.textSizeIndex))
                     .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
-                    .onClick((): void => { this.logAgentId = agent.id; });
+                    .onClick((): void => {
+                      this.logAgentId = agent.id;
+                      this.showLogSheet = true;
+                    });
                 }
               }.width('100%');
             }
@@ -253,11 +261,10 @@ export struct HostHarnessesPage {
     .width('100%')
     .height('100%')
     .backgroundColor(this.palette.desk)
-    .bindSheet(this.logAgentId.length > 0 && this.logAgent()?.task !== undefined, this.LogSheetModal, {
+    .bindSheet($$this.showLogSheet, this.LogSheetModal, {
       height: SheetSize.LARGE,
       dragBar: true,
       backgroundColor: this.palette.desk,
-      onDisappear: (): void => { this.logAgentId = ''; },
     });
   }
 }

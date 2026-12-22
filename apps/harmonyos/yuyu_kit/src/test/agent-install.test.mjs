@@ -3,6 +3,8 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { sampleOf } from './host-contract.mjs';
 import { hostModule } from './host-source.mjs';
 import { controls, load, open, textOn } from './ets-page.mjs';
 import * as kit from '../main/ets/index.ts';
@@ -19,7 +21,6 @@ const { buildCatalog } = await hostModule('agent-host/catalog.ts');
 const { createValidators } = await hostModule('agent-host/validate.ts');
 
 const validators = createValidators('darwin');
-const wire = new LiveSessions();
 
 const told = [];
 // The task log and the agent menu, as a page last drew them.
@@ -27,20 +28,24 @@ let log;
 let menu;
 const parts = {
   ...kit, ...settingsModel, codexSignInText, rpcFailureWords, yuyuAgentText,
-  scaledFont: (size) => size, buildAgentDisplayRows: () => [], ATTACHMENT_COUNT: 0,
+  scaledFont: (size) => size, buildAgentDisplayRows: () => [], ATTACHMENT_COUNT: 0, LengthMetrics: { vp: (size) => size },
   AppStorage: { get() {}, setOrCreate: (_, toast) => told.push(toast.message) },
   setTimeout() {}, clearTimeout() {},
   NewSessionAgentSheet: (props) => { menu = props; },
 };
 for (const path of [
-  'theme/HomeNewSessionStrings.ets', 'theme/HostAdminStrings.ets', 'theme/ProvidersThemesStrings.ets',
-  'components/ToastOverlay.ets', 'components/AgentKeySheet.ets',
+  'theme/HomeNewSessionStrings.ets', 'theme/HostAdminStrings.ets', 'theme/OverviewStrings.ets',
+  'theme/ProvidersThemesStrings.ets', 'components/ToastOverlay.ets', 'components/AgentKeySheet.ets',
 ]) Object.assign(parts, load(path, parts));
 const { HarnessLogSheet } = parts;
-parts.HarnessLogSheet = (props) => { log = open(HarnessLogSheet, props); };
+parts.HarnessLogSheet = (props) => { log = Object.assign(log ?? open(HarnessLogSheet, props), props); };
+const { HostAgentsPage } = load('pages/HostAgentsPage.ets', parts);
 const { HostHarnessesPage } = load('pages/HostHarnessesPage.ets', parts);
 const { HostAgentDetailPage } = load('pages/HostAgentDetailPage.ets', parts);
 const { NewSessionPage } = load('pages/NewSessionPage.ets', parts);
+const { NewSessionAgentBlock, NewSessionAgentSheet, buildAgentDisplayRows } =
+  load('components/NewSessionBlocks.ets', { ...parts, agentMarkMedia: () => null });
+const { OverviewAlertStrip } = load('components/OverviewAlertStrip.ets', { ...parts, usageLimitsFullest: () => null });
 
 const CURL = ['/usr/bin/curl', '/bin/bash'];
 const BREW = '/opt/homebrew/bin/brew';
@@ -58,21 +63,38 @@ async function claudeCode(programs) {
   return { id, name: 'Claude Code', harnessId: id, isDefault: true, state: 'not-installed', installMethods, task: null };
 }
 
+const sharedFolder = new URL('../../../../../src/shared/', import.meta.url);
+const shared = readdirSync(sharedFolder).filter((file) => file.endsWith('.ts') && !file.endsWith('.test.ts'))
+  .map((file) => readFileSync(new URL(file, sharedFolder), 'utf8'));
+const sample = sampleOf('AgentStatus', shared);
+/** Claude Code installed, as the host's own type has it. Each text is the path of the field it is in. */
+const installed = { ...sample, state: 'ready', task: null, updateSkipped: false };
+
 /** The store of a phone paired with a Mac that has one agent. Given an error, every request ends in it. */
 function paired(agent, error) {
+  const wire = new LiveSessions();
   const asked = [];
   const ask = async ({ method, params }) => {
     asked.push([method, validators[method](params)]);
     if (error) throw error;
   };
   told.length = 0;
+  log = undefined;
   return {
     asked,
-    report(status) { this.hostRichAgentsByHost = { mac: [parseRichAgentStatus(status)] }; return this; },
+    report(status) {
+      this.hostRichAgentsByHost = { mac: [wire.receive({ type: 'agent.status', status }).richAgentChanged] };
+      return this;
+    },
+    list(status) {
+      const { id } = wire.listAgents();
+      this.hostRichAgentsByHost = { mac: wire.receive({ type: 'response', id, ok: true, result: [status] }).richAgents };
+    },
     installHostAgent: (_, id) => ask(wire.installAgent(id)),
     installHostAgentMethod: (_, id, method) => ask(wire.installAgentMethod(id, method)),
     updateHostAgent: (_, id) => ask(wire.updateAgent(id)),
     updateHostAgentCli: (_, id) => ask(wire.updateAgentCli(id)),
+    skipHostAgentUpdate: (_, id) => ask(wire.skipAgentUpdate(id)),
     reinstallHostAgent: (_, id) => ask(wire.reinstallAgent(id)),
     async refreshHostAgents() {}, async refreshHostEnvironment() {},
     async fetchHostClaudeSettings() {}, async fetchHostAutoCompact() {},
@@ -127,7 +149,6 @@ test('a computer that does not say which ways it has lets each be tried', async 
 
 test('an install, update or reinstall that is refused or fails says why', async () => {
   const missing = await claudeCode(CURL);
-  const installed = { ...missing, state: 'ready', cli: { command: 'claude', installed: '2.1.0' }, updateAvailable: true };
   for (const [page, agent, label, method] of [
     [HostHarnessesPage, missing, missing.installMethods[0].label, 'agents.install'],
     [HostHarnessesPage, missing, 'Install', 'agents.install'],
@@ -135,7 +156,8 @@ test('an install, update or reinstall that is refused or fails says why', async 
     [HostHarnessesPage, installed, 'Update CLI', 'agents.updateCli'],
     [HostHarnessesPage, installed, 'Reinstall', 'agents.reinstall'],
     [HostAgentDetailPage, missing, 'Install', 'agents.install'],
-    [HostAgentDetailPage, installed, 'Update package', 'agents.update'],
+    [HostAgentDetailPage, installed, 'Update package update.adapterVersion', 'agents.update'],
+    [HostAgentDetailPage, installed, 'Update CLI cli.update.version', 'agents.updateCli'],
   ]) {
     const store = paired(agent, refusal);
     await press(show(page, store), label);
@@ -152,15 +174,185 @@ test('an install, update or reinstall that is refused or fails says why', async 
   menu.onInstallAgent('claude-code');
   menu.onUpdateAgent('claude-code');
   await new Promise(setImmediate);
-  assert.deepEqual([store.asked.map(([method]) => method), told], [['agents.install', 'agents.update'], [REASON, REASON]]);
+  assert.deepEqual([store.asked.map(([method]) => method), told], [['agents.install', 'agents.updateCli'], [REASON, REASON]]);
+  page.onOpenManageAgents = (...opened) => told.push(opened);
+  menu.onOpenAgent('claude-code');
+  assert.deepEqual(told.at(-1), ['mac', 'claude-code']);
+});
+
+/** Its program is there and does not run, which leaves Kettu's own package without an update. */
+const stopped = (problem) => ({
+  ...installed, state: 'not-installed', update: null, package: { ...sample.package, installed: false, isSdk: true },
+  cli: { ...sample.cli, installed: { ...sample.cli.installed, problem } },
+});
+const tooOld = stopped({ kind: 'too-old', minimum: '2.1.0' });
+
+const failed = stopped({ kind: 'failed', reason: 'It broke.' });
+const notAdded = { ...installed, registered: false };
+
+test('what the computer has is updated, added as an agent or not, and only what it lacks is installed', () => {
+  const both = ['Update package', 'Update CLI'];
+  for (const [status, buttons] of [
+    [installed, both], [notAdded, both], [tooOld, ['Update CLI']],
+    [failed, ['Install']], [{ ...notAdded, uninstalled: true }, ['Install']],
+    // The user's program is there, and Kettu runs a package of its own, which is not.
+    [{ ...installed, state: 'available', update: null, package: { ...sample.package, installed: false } }, ['Install']],
+  ]) {
+    const store = paired(status);
+    const shown = (page) => controls(show(page, store)).map(({ label }) => /^(Install|Update \S+)/.exec(label)?.[0]).filter(Boolean);
+    assert.deepEqual([shown(HostHarnessesPage), shown(HostAgentDetailPage)], [buttons, buttons]);
+    // Until Kettu's own package is installed, its version is the one an install would bring.
+    assert.equal(textOn(show(HostHarnessesPage, store)).includes('Pkg'), status.package.installed);
+    const agents = textOn(show(HostAgentsPage, store));
+    assert.ok(agents.includes(buttons === both || status === tooOld ? 'name Update account.email' : 'name Not installed'), agents);
+  }
+});
+
+test('New session updates an agent that cannot start without it, and does not offer to start it', () => {
+  const statuses = { Ready: installed, 'Not added': notAdded, Old: tooOld, Broken: failed };
+  const agents = Object.entries(statuses).map(([name, status]) => parseRichAgentStatus({ ...status, id: name, name }));
+  const rows = buildAgentDisplayRows([], agents, [], '', 'en');
+  assert.deepEqual(rows.filter((row) => row.updateAvailable).map(({ id }) => id), ['Old']);
+  const asked = [];
+  const [tiles, sheet] = [NewSessionAgentBlock, NewSessionAgentSheet].map((part) => open(part, {
+    rows, palette: {}, lang: 'en', store: {},
+    onSelectAgent: (id) => asked.push(['select', id]), onOpenAgent: (id) => asked.push(['open', id]),
+    onUpdateAgent: (id) => asked.push(['update', id]), onInstallAgent: (id) => asked.push(['install', id]),
+  }));
+  assert.doesNotMatch(textOn(tiles), /Old|Broken/);
+  for (const { label, press } of controls(sheet)) if (/^(Ready|Old|Update|Install)/.test(label)) press();
+  assert.match(textOn(sheet), /Old Update to cli\.update\.version Update/);
+  assert.deepEqual(asked, [['select', 'Ready'], ['open', 'Old'], ['update', 'Old'], ['install', 'Broken']]);
+});
+
+test('an agent that has to sign in again says so in New session and over Overview', async () => {
+  const signedOut = { ...installed, signIn: 'required', account: null };
+  const parsed = (statuses) => Object.entries(statuses)
+    .map(([name, status]) => parseRichAgentStatus({ ...status, id: name, name }));
+  const agents = parsed({ Ready: installed, Out: signedOut, Old: { ...tooOld, signIn: 'required' } });
+  const asked = [];
+  const [tiles, sheet] = [NewSessionAgentBlock, NewSessionAgentSheet].map((part) => open(part, {
+    rows: buildAgentDisplayRows([], agents, [], '', 'en'), palette: {}, lang: 'en', store: {},
+    onSignInAgent: (id) => asked.push(id),
+  }));
+  assert.match(textOn(tiles), /Out Sign in required/);
+  await press(sheet, 'Sign in');
+  // One that is too old to start has to be updated first.
+  assert.match(textOn(sheet), /Old Update to cli\.update\.version Update/);
+
+  const quiet = { Off: { ...signedOut, disabled: true }, 'Not added': { ...signedOut, registered: false } };
+  const strip = open(OverviewAlertStrip, {
+    store: {
+      hosts: [{ id: 'mac' }], hostOnline: () => true, sessions: [], botSessions: [], tasks: [], routines: [],
+      usageLimits: { cards: [] }, hostUpdateTrackersByHost: {}, isOverviewAlertDismissed: () => false,
+      hostRichAgentsByHost: { mac: [...agents, ...parsed(quiet)] },
+    },
+    palette: {}, lang: 'en', onOpenHostAgents: (id) => asked.push(id),
+  });
+  assert.match(textOn(strip), /^(\S+ )?Out needs you to sign in again/);
+  await press(strip, 'Sign in');
+  assert.deepEqual(asked, ['Out', 'mac']);
+});
+
+test('the agent page shows the plan and which providers are signed in, and takes a key only where the host does', () => {
+  const provider = sampleOf('AgentProvider', shared);
+  const status = {
+    ...installed, account: { ...sample.account, tier: '20x' },
+    providers: [{ ...provider, id: 'a', name: 'One' }, { ...provider, id: 'b', name: 'Two', accounts: [] }],
+  };
+  const store = paired(status);
+  const page = show(HostAgentDetailPage, store);
+  for (const words of ['account.label 20x', 'One Connected Set API key Two Not set', 'API Key Configured Set API key']) {
+    assert.ok(textOn(page).includes(words), `${words} in ${textOn(page)}`);
+  }
+  store.report({ ...status, providers: [], apiKey: null });
+  assert.doesNotMatch(textOn(page), /API key/i);
+});
+
+// Where a log opens from.
+const LOGS = [[HostHarnessesPage, 'View install log'], [HostAgentDetailPage, 'View install log chevron-right']];
+
+test('an update on offer is shown with its version until there is none', async () => {
+  const store = paired(installed);
+  const [agents, list, detail] = [HostAgentsPage, HostHarnessesPage, HostAgentDetailPage].map((page) => show(page, store));
+  const updates = (page) => controls(page).map(({ label }) => label).filter((label) => /^(Update|Skip)/.test(label));
+  const marked = () => textOn(agents).includes('name Update account.email');
+  const versions = () => /CLI .* Pkg \S+(?: → \S+)?/.exec(textOn(list))?.[0];
+
+  assert.equal(versions(), 'CLI cli.installed.version → cli.update.version · Pkg package.version → update.adapterVersion');
+  assert.deepEqual(updates(list), ['Update package', 'Update CLI']);
+  assert.deepEqual(updates(detail),
+    ['Update package update.adapterVersion', 'Skip version', 'Update CLI cli.update.version']);
+  assert.ok(marked());
+  store.report({ ...installed, update: { ...installed.update, adapterVersion: 'newer' } });
+  assert.equal(versions(), 'CLI cli.installed.version → cli.update.version · Pkg package.version → newer');
+  assert.equal(updates(detail)[0], 'Update package newer');
+
+  await press(detail, 'Skip version');
+  assert.deepEqual(store.asked, [['agents.skipUpdate', { agentId: 'claude-code' }]]);
+  store.report({ ...installed, updateSkipped: true });
+  assert.deepEqual(updates(detail), ['Update package update.adapterVersion', 'Update CLI cli.update.version']);
+  assert.ok(!marked());
+
+  store.report({ ...installed, update: null, cli: { ...installed.cli, update: null } });
+  assert.equal(versions(), 'CLI cli.installed.version · Pkg package.version');
+  assert.deepEqual([updates(list), updates(detail), marked()], [[], [], false]);
+});
+
+test('the log keeps up with the computer, which sends its latest lines, and stays when the install ends', async () => {
+  for (const [page, button] of LOGS) {
+    const task = { ...sample.task, error: null, progress: ['one'] };
+    const store = paired({ ...installed, task });
+    const shown = show(page, store);
+    await press(shown, button);
+    const logged = (status) => {
+      store.report({ ...installed, ...status });
+      textOn(shown);
+      return /Close (.*)$/.exec(textOn(log))[1];
+    };
+    assert.equal(logged({ task }), 'one Copy log Cancel task');
+    assert.equal(logged({ task: { ...task, progress: ['one', 'two'] } }), 'one two Copy log Cancel task');
+    const progress = ['two', 'three', 'three', 'four', 'five'];
+    assert.equal(logged({ task: { ...task, progress } }), 'two three three four five Copy log Cancel task');
+    // Done or cancelled, the task is gone. What it printed can still be read.
+    assert.equal(logged({ task: null }), 'two three three four five Copy log');
+    assert.equal(logged({ task: { ...task, progress, state: 'failed', error: 'No network.' } }),
+      'No network. two three three four five Copy log Retry');
+    // Kettu installs its own package as the agent's state, without a task, and drops the lines when it ends.
+    const own = { state: 'installing', package: { ...sample.package, installed: false }, progress: ['fetching'] };
+    assert.equal(logged(own), 'fetching Copy log Cancel task');
+    const failure = { ...own, state: 'failed', detail: 'No network.', progress: [] };
+    assert.equal(logged(failure), 'No network. fetching Copy log Retry');
+    store.list({ ...installed, ...failure });
+    textOn(shown);
+    assert.equal(textOn(log).endsWith('No network. fetching Copy log Retry'), true);
+    assert.equal(logged({ ...own, progress: [] }), 'Cancel task');
+    assert.equal(logged(failure), 'No network. Retry');
+  }
+});
+
+test('a failed install or update is run again the way it ran', async () => {
+  const agentId = 'claude-code';
+  for (const [kind, method, request, status = installed] of [
+    ['install', 'brew', ['agents.install', { agentId, method: 'brew' }]],
+    ['update', 'brew', ['agents.updateCli', { agentId }]],
+    ['update', null, ['agents.update', { agentId }]],
+    ['update', 'npm', ['agents.updateCli', { agentId }], tooOld],
+  ]) {
+    for (const [page, button] of LOGS) {
+      const store = paired({ ...status, task: { ...sample.task, kind, method, state: 'failed' } });
+      const shown = show(page, store);
+      await press(shown, button);
+      textOn(shown);
+      await press(log, 'Retry');
+      assert.deepEqual(store.asked, [request]);
+    }
+  }
 });
 
 test('a refused retry says why on the log it was pressed on', async () => {
   const failed = { ...await claudeCode(CURL), task: { kind: 'install', state: 'failed', error: 'No network.' } };
-  for (const [page, button] of [
-    [HostHarnessesPage, 'View install log'],
-    [HostAgentDetailPage, 'View install log chevron-right'],
-  ]) {
+  for (const [page, button] of LOGS) {
     const store = paired(failed, refusal);
     const shown = show(page, store);
     await press(shown, button);

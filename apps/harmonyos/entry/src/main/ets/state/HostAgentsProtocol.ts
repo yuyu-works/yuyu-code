@@ -72,9 +72,8 @@ function parseAccount(v: unknown): AgentAccountInfo | undefined {
   return {
     signedIn: bool(o.signedIn, optStr(o.email) !== undefined || optStr(o.label) !== undefined),
     email: optStr(o.email),
-    plan: optStr(o.plan),
+    plan: optStr(o.tier),
     label: optStr(o.label) ?? optStr(o.name),
-    needsLogin: typeof o.needsLogin === 'boolean' ? o.needsLogin : undefined,
   };
 }
 
@@ -116,7 +115,7 @@ function parseProvider(v: unknown): AgentProviderInfo | undefined {
   return {
     id,
     name: str(o.name) || id,
-    connected: bool(o.connected, false),
+    connected: accounts.length > 0,
     enabled: bool(o.enabled, true),
     apiKey: parseApiKey(o.apiKey),
     account: parseAccount(o.account),
@@ -133,23 +132,23 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
   const id = optStr(o.id);
   if (id === undefined) return undefined;
   const cliObj = obj(o.cli);
+  const program = obj(cliObj?.installed);
+  const update = obj(o.update);
   const pkgObj = obj(o.package) ?? obj(o.pkg);
   const taskObj = obj(o.task);
   const stateStr = str(o.state);
 
   const cli: AgentCliInfo | undefined = cliObj !== undefined ? {
-    found: bool(cliObj.found, cliObj.installed !== undefined && cliObj.installed !== null),
-    path: optStr(cliObj.path),
-    version: optStr(cliObj.version) ?? (typeof cliObj.installed === 'string' ? cliObj.installed : undefined),
-    source: optStr(cliObj.source),
+    found: program !== undefined,
+    path: optStr(program?.path),
+    version: optStr(program?.version),
+    latest: optStr(obj(cliObj.update)?.version),
   } : undefined;
 
+  // Until a package is installed, the host sends the version it would install.
   const pkg: AgentPackageInfo | undefined = pkgObj !== undefined ? {
-    installed: bool(pkgObj.installed, false),
-    version: optStr(pkgObj.version),
-    latest: optStr(pkgObj.latest),
-    updateAvailable: typeof pkgObj.updateAvailable === 'boolean' ? pkgObj.updateAvailable : undefined,
-    skippedVersion: optStr(pkgObj.skippedVersion),
+    installed: pkgObj.installed === true,
+    version: pkgObj.installed === true ? optStr(pkgObj.version) : undefined,
   } : undefined;
 
   const installMethods: AgentInstallMethod[] = [];
@@ -210,20 +209,32 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
     status: str(taskObj.status) || str(taskObj.state) || 'running',
     message: optStr(taskObj.message) ?? optStr(taskObj.error),
     startedAt: optNum(taskObj.startedAt),
-    lines: strArray(taskObj.lines ?? taskObj.log),
+    method: optStr(taskObj.method),
+    lines: strArray(taskObj.progress),
+  } : stateStr === 'installing' || (stateStr === 'failed' && pkg?.installed === false) ? {
+    // The host installs its own package without a task and says so in the agent's state.
+    id,
+    kind: 'install',
+    status: stateStr === 'failed' ? 'failed' : 'running',
+    message: stateStr === 'failed' ? optStr(o.detail) : undefined,
+    lines: strArray(o.progress),
   } : undefined;
 
   const missing = stateStr === 'not-installed' || stateStr === 'node-missing' || stateStr === 'node-outdated';
+  // An SDK installs itself beside the user's own program on the first start.
+  const present = o.uninstalled !== true &&
+    (pkg === undefined || pkg.installed || (pkgObj?.isSdk === true && program !== undefined));
+  const outdated = present && stateStr === 'not-installed' && cli?.latest !== undefined &&
+    optStr(obj(program?.problem)?.kind) === 'too-old';
+  const installed = present && (!missing || outdated);
+  // The computer lists every harness it knows. Only those the user added are agents.
   const available = typeof o.available === 'boolean'
     ? o.available
-    : (!missing && o.registered !== false && (pkg?.installed !== false || cli?.found === true));
+    : (installed && !outdated && o.registered !== false);
 
   // The host adds agents beside a harness's default one, as `<harness>~<name>`.
   const custom = o.isDefault === false;
   const harnessId = optStr(o.harnessId) ?? id.split('~')[0];
-
-  const latestVersion = optStr(o.latestVersion) ?? pkg?.latest;
-  const updateAvailable = bool(o.updateAvailable, pkg?.updateAvailable === true);
 
   return {
     id,
@@ -232,6 +243,8 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
     harnessName: optStr(o.harnessName),
     kind: str(o.kind) || (custom ? 'custom' : 'builtin'),
     available,
+    installed,
+    outdated,
     enabled: o.disabled !== true && o.enabled !== false,
     custom,
     color: AGENT_DOT_COLORS.find((dot) => dot.id === o.color)?.hex,
@@ -248,11 +261,11 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
     providers,
     installMethods,
     task,
-    updateAvailable,
-    latestVersion,
-    skippedVersion: optStr(o.skippedVersion) ?? pkg?.skippedVersion,
+    updateAvailable: update !== undefined,
+    latestVersion: optStr(update?.adapterVersion),
+    updateSkipped: o.updateSkipped === true,
     supportsUninstall: bool(o.supportsUninstall, pkg?.installed === true),
-    supportsApiKey: bool(o.supportsApiKey, o.apiKey !== undefined),
+    supportsApiKey: obj(o.apiKey) !== undefined,
     supportsLogout: bool(o.supportsLogout, typeof o.canLogout === 'boolean' ? o.canLogout : o.account !== undefined),
     supportsClaudeSettings: harnessId === 'claude-code',
     error: optStr(o.error) ?? task?.message,

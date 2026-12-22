@@ -64,7 +64,7 @@ export struct OverviewAlertStrip {
       const agents: RichAgentStatus[] = this.store.hostRichAgentsByHost[h.id] ?? [];
       for (let j = 0; j < agents.length; j++) {
         const ag = agents[j];
-        if (!ag.enabled || ag.account?.needsLogin !== true) continue;
+        if (!ag.available || !ag.enabled || ag.signIn !== 'required') continue;
         const k = `${h.id}:${ag.id}`;
         if (seenSignIn.has(k)) continue;
         seenSignIn.add(k);

@@ -24,7 +24,7 @@ import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import type { YuyuStrings } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
-import { AgentKeySheet, HarnessLogSheet } from '../components/AgentKeySheet';
+import { AgentKeySheet, HarnessLogSheet, retryAgentTask } from '../components/AgentKeySheet';
 import { AgentCompactCard, AgentSwitch } from '../components/AgentSettingsControls';
 import { CodexDeviceSignInSheet } from '../components/CodexDeviceSignInSheet';
 import { YuyuIcon } from '../components/YuyuIcon';
@@ -159,8 +159,7 @@ export struct HostAgentDetailPage {
   }
 
   private isSignInExpired(agent: RichAgentStatus): boolean {
-    return agent.account?.needsLogin === true ||
-      agent.signIn === 'expired' ||
+    return agent.signIn === 'expired' ||
       agent.credentialExpired === true ||
       (agent.account !== undefined && agent.signIn === 'required');
   }
@@ -322,10 +321,10 @@ export struct HostAgentDetailPage {
 
   @Builder
   private LogSheetModal() {
-    if (this.agent()?.task !== undefined) {
+    if (this.agent() !== undefined) {
       HarnessLogSheet({
-        agentName: this.agent()?.name ?? this.agentId,
-        task: this.agent()!.task!,
+        agentName: this.agent()!.name,
+        task: this.agent()!.task,
         palette: this.palette,
         language: this.strings.language,
         textSizeIndex: this.store.textSizeIndex,
@@ -334,10 +333,7 @@ export struct HostAgentDetailPage {
         },
         onRetry: async (): Promise<void> => {
           const ag = this.agent();
-          if (ag !== undefined) {
-            if (!ag.available) await this.store.installHostAgentMethod(this.hostId, ag.id);
-            else await this.store.updateHostAgent(this.hostId, ag.id);
-          }
+          if (ag !== undefined) await retryAgentTask(this.store, this.hostId, ag);
         },
         onClose: (): void => { this.showLogSheet = false; },
       });
@@ -713,29 +709,39 @@ export struct HostAgentDetailPage {
                 .onClick((): void => { this.showLogSheet = true; });
               }
 
-              if (!this.agent()!.available && !this.agent()!.custom) {
+              if (!this.agent()!.installed && !this.agent()!.custom) {
                 Button(hostAdminStrings(this.strings.language).agentInstallAction)
                   .width('100%').height(42).borderRadius(12)
                   .fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontWeight(600)
                   .fontColor('#FFFFFF').backgroundColor(this.palette.control)
                   .onClick((): void => toastFailure(
                     this.store.installHostAgentMethod(this.hostId, this.agentId), this.strings.language));
-              } else if (this.agent()!.updateAvailable) {
-                Row({ space: 8 }) {
-                  Button(hostAdminStrings(this.strings.language).agentUpdateAction)
-                    .height(40).borderRadius(12).layoutWeight(1)
-                    .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(600)
-                    .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+              } else {
+                if (this.agent()!.updateAvailable) {
+                  Row({ space: 8 }) {
+                    Button(`${hostAdminStrings(this.strings.language).agentUpdateAction} ${this.agent()!.latestVersion ?? ''}`)
+                      .height(40).borderRadius(12).layoutWeight(1)
+                      .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(600)
+                      .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                      .onClick((): void => toastFailure(
+                        this.store.updateHostAgent(this.hostId, this.agentId), this.strings.language));
+                    if (!this.agent()!.updateSkipped) {
+                      Button(hostAdminStrings(this.strings.language).agentSkipUpdate)
+                        .height(40).padding({ left: 12, right: 12 }).borderRadius(12)
+                        .fontSize(scaledFont(13, this.store.textSizeIndex))
+                        .fontColor(this.palette.ink2).backgroundColor(this.palette.subtle)
+                        .onClick((): void => { void this.store.skipHostAgentUpdate(this.hostId, this.agentId); });
+                    }
+                  }.width('100%');
+                }
+                if (this.agent()!.cli?.latest !== undefined) {
+                  Button(`${hostAdminStrings(this.strings.language).agentUpdateCliAction} ${this.agent()!.cli!.latest!}`)
+                    .width('100%').height(40).borderRadius(12)
+                    .fontSize(scaledFont(14, this.store.textSizeIndex))
+                    .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
                     .onClick((): void => toastFailure(
-                      this.store.updateHostAgent(this.hostId, this.agentId), this.strings.language));
-                  if (this.agent()!.latestVersion !== undefined) {
-                    Button(hostAdminStrings(this.strings.language).agentSkipUpdate)
-                      .height(40).padding({ left: 12, right: 12 }).borderRadius(12)
-                      .fontSize(scaledFont(13, this.store.textSizeIndex))
-                      .fontColor(this.palette.ink2).backgroundColor(this.palette.subtle)
-                      .onClick((): void => { void this.store.skipHostAgentUpdate(this.hostId, this.agentId); });
-                  }
-                }.width('100%');
+                      this.store.updateHostAgentCli(this.hostId, this.agentId), this.strings.language));
+                }
               }
 
               if (this.agent()!.custom) {

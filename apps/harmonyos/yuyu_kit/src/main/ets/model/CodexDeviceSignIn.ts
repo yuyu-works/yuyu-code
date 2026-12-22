@@ -106,8 +106,7 @@ export function offersCodexDeviceSignIn(
   return (
     agent.signIn === 'required' ||
     agent.signIn === 'expired' ||
-    agent.credentialExpired === true ||
-    agent.account?.needsLogin === true
+    agent.credentialExpired === true
   );
 }
 
