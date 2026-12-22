@@ -2741,30 +2741,35 @@ class AppModel(val context: Context) {
         incomingLinkJob = scope.launch {
             val hosts = { hostModels.values.map(::HostModelLinkHandle) }
             var opening: YuyuToast? = null
-            try {
-                awaitLinkHosts(parsed, hosts, preferredHostId) {
-                    val toast = YuyuToast(
-                        message = YuyuStrings.t("Opening session…"),
-                        actionLabel = YuyuStrings.t("Cancel"),
-                        onAction = ::cancelIncomingLink,
-                        staysUp = true,
-                    )
-                    opening = toast
-                    _state.update { it.copy(toast = toast) }
-                }
+            val onWait = {
+                val toast = YuyuToast(
+                    message = when (parsed) {
+                        is YuyuLink.Artifact -> YuyuStrings.t("Opening artifact…")
+                        is YuyuLink.Session -> YuyuStrings.t("Opening session…")
+                        else -> YuyuStrings.t("Connecting…")
+                    },
+                    actionLabel = YuyuStrings.t("Cancel"),
+                    onAction = ::cancelIncomingLink,
+                    staysUp = true,
+                )
+                opening = toast
+                _state.update { it.copy(toast = toast) }
+            }
+            val resolution = try {
+                awaitLinkHosts(parsed, hosts, onWait)
+                resolveYuyuLink(
+                    rawUri = rawUri,
+                    hosts = hosts,
+                    preferredHostId = preferredHostId,
+                    hostFilter = _state.value.hostFilter,
+                    otherAccountHostCount = _state.value.otherAccountHostCount,
+                    onWait = onWait,
+                )
             } finally {
                 // Another notice may have taken its place.
                 if (opening != null && _state.value.toast == opening) dismissToast()
             }
-            when (
-                val resolution = resolveYuyuLink(
-                    rawUri = rawUri,
-                    hosts = hosts(),
-                    preferredHostId = preferredHostId,
-                    hostFilter = _state.value.hostFilter,
-                    otherAccountHostCount = _state.value.otherAccountHostCount,
-                )
-            ) {
+            when (resolution) {
                 is YuyuLinkResolution.OAuth -> completeOAuthCallbackUri(resolution.rawUri)
                 is YuyuLinkResolution.OpenRoute -> {
                     val notice = resolution.noticeKey?.let { key ->
@@ -2791,7 +2796,11 @@ class AppModel(val context: Context) {
                     val msg = resolution.arg?.let { YuyuStrings.tf(resolution.messageKey, it) }
                         ?: YuyuStrings.t(resolution.messageKey)
                     if (resolution.canRetry) {
-                        showToast(msg, YuyuStrings.t("Try again")) { handleYuyuDeepLink(rawUri, preferredHostId) }
+                        showToast(msg, YuyuStrings.t("Try again")) {
+                            // By itself the app waits longer each time before it dials a computer again.
+                            hostModels.values.filter { !it.isOnline && !it.isConnecting }.forEach { it.remote?.retry() }
+                            handleYuyuDeepLink(rawUri, preferredHostId)
+                        }
                     } else {
                         showToast(msg)
                     }
