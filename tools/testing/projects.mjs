@@ -76,6 +76,8 @@ export const ISOLATED_UNIT_TESTS = [
   'src/agent-host/inbox/auto-report.test.ts',
   'src/agent-host/mcp-router/router.test.ts',
   'src/agent-host/pi/extension.test.ts',
+  'src/agent-host/plugins/market-review.test.ts',
+  'src/agent-host/plugins/service.test.ts',
   'src/agent-host/process-tree.test.ts',
   'src/agent-host/routines/manager.test.ts',
   'src/agent-host/search/index-without-fts.test.ts',

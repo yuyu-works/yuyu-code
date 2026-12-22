@@ -1,11 +1,13 @@
 import { useSettingsStore } from '@renderer/stores/settings'
+import { useIsPrivateInstance } from '@renderer/stores/instances'
 import { isWeb } from './platform'
 
 /**
- * Whether Kettu's cloud services are off on this computer, the self-hosted mode. It is read from
- * the window's own settings, whatever host a section shows, since the switch belongs to this
- * computer. The web client never shows the switch, so it never counts as off there.
+ * Whether Kettu's official cloud services are off on this computer (either local self-hosted mode
+ * or an active private/internal company server instance).
  */
 export function useCloudOff(): boolean {
-  return useSettingsStore((s) => !isWeb && !s.settings.cloud.enabled)
+  const localOff = useSettingsStore((s) => !isWeb && !s.settings.cloud.enabled)
+  const privateInstance = useIsPrivateInstance()
+  return localOff || privateInstance
 }

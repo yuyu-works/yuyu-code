@@ -148,7 +148,9 @@ import { isRelayPin, ownRelayProblem } from '@shared/remote/own-relay'
 import {
   BOT_GLOBAL_CONCURRENT_MAX,
   BOT_GLOBAL_CONCURRENT_MIN,
+  BOT_ROUTING_MODES,
   DEFAULT_BOT_GLOBAL_SETTINGS,
+  isBotId,
 } from '@shared/bots'
 import { isOwnRelayId, isRelayRoutingMode, MAX_REGIONS, relayOrigin } from '@shared/remote/relay'
 import { isTrayWidgetList, readTrayWidgets } from '@shared/tray-widgets'
@@ -800,6 +802,9 @@ const SECTION_FIELDS = {
         ? null
         : `${path} must be null or an integer between ${BOT_GLOBAL_CONCURRENT_MIN} and ${BOT_GLOBAL_CONCURRENT_MAX}`,
     allowAgentHandoff: isBoolean,
+    personalBotId: (value: unknown, path: string): string | null =>
+      value === null || isBotId(value) ? null : `${path} must be null or a valid Bot ID`,
+    routingMode: oneOf(...BOT_ROUTING_MODES),
   },
   computerUse: {
     enabled: isBoolean,

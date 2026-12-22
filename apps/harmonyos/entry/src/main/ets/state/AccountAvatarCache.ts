@@ -61,10 +61,14 @@ export function fitAvatarDecodeSize(
 
 /**
  * Whether a HarmonyOS AbilityConstant.MemoryLevel warrants trimming decoded avatar PixelMaps.
- * Trims on MEMORY_LEVEL_LOW (1), MEMORY_LEVEL_CRITICAL (2), and deeper background/hidden levels (>= 3).
+ * Trims on MEMORY_LEVEL_CRITICAL (2) and hidden/background levels (>= 3) regardless of foreground
+ * state, and on MEMORY_LEVEL_LOW (1) only while in the background so visible foreground avatars
+ * never flash blank under mild pressure.
  */
-export function shouldTrimAvatarMemoryOnLevel(level: number): boolean {
-  return Number.isFinite(level) && level >= 1;
+export function shouldTrimAvatarMemoryOnLevel(level: number, inForeground: boolean = false): boolean {
+  if (!Number.isFinite(level) || level < 1) return false;
+  if (level >= 2) return true;
+  return !inForeground;
 }
 
 export function accountAvatarCacheKey(accountId: string, url: string): string {
@@ -73,6 +77,25 @@ export function accountAvatarCacheKey(accountId: string, url: string): string {
 
 export function accountAvatarDiskFileName(accountId: string, url: string): string {
   return `acct-${fnv1a64Hex(accountAvatarCacheKey(accountId, url))}.img`;
+}
+
+/**
+ * Picks stale account avatar files and stray temp files to unlink after writing `keepFileName`.
+ * Keeps only the current account's active avatar file on disk so URL rotations cannot accumulate.
+ */
+export function selectAccountAvatarDiskRemovals(
+  fileNames: ReadonlyArray<string>,
+  keepFileName: string,
+): string[] {
+  const removals: string[] = [];
+  for (let i = 0; i < fileNames.length; i++) {
+    const name = fileNames[i];
+    if (name === keepFileName) continue;
+    if (name.startsWith('acct-') || name.includes('.tmp.')) {
+      removals.push(name);
+    }
+  }
+  return removals;
 }
 
 export function isFetchableAccountAvatarUrl(rawUrl: string): boolean {

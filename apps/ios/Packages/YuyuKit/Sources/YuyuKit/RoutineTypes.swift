@@ -266,6 +266,7 @@ public struct Routine: Codable, Hashable, Sendable, Identifiable {
   public var projectPath: String?
   /// Optional Bot ID that owns scheduled runs of this routine.
   public var botId: String?
+  public var botFullAccess: Bool?
   public var options: [RoutineOption]
   public var trigger: RoutineTrigger
   public var scope: PermissionScope
@@ -335,6 +336,16 @@ public struct Routine: Codable, Hashable, Sendable, Identifiable {
   }
 
   public var schedule: Schedule { trigger.schedule }
+
+  public static let botFullAccessFeature = "bot-routine-full-access"
+
+  public var hasBotFullAccess: Bool {
+    botId?.isEmpty == false && scope.level == .commands && botFullAccess == true
+  }
+
+  public func supportsBotFullAccess(features: Set<String>) -> Bool {
+    botId?.isEmpty == false && features.contains(Self.botFullAccessFeature)
+  }
 
   /// What it is doing, by the priority its row and page show: its run first.
   public var activity: Activity {
@@ -512,7 +523,7 @@ public enum RoutineChange: Hashable, Sendable {
   case projectPath(String?)
   case options([RoutineOption])
   case schedule(Schedule)
-  case scope(PermissionScope)
+  case scope(PermissionScope, botFullAccess: Bool? = nil)
   case timeLimitMinutes(Int)
   case enabled(Bool)
 
@@ -525,7 +536,12 @@ public enum RoutineChange: Hashable, Sendable {
       case .projectPath(let path): ["projectPath": path.map(JSONValue.string) ?? .null]
       case .options(let options): ["options": try JSONValue(encoding: options)]
       case .schedule(let schedule): ["trigger": try JSONValue(encoding: RoutineTrigger(schedule: schedule))]
-      case .scope(let scope): ["scope": try JSONValue(encoding: scope)]
+      case .scope(let scope, let full):
+        if let full {
+          ["scope": try JSONValue(encoding: scope), "botFullAccess": .bool(full && scope.level == .commands)]
+        } else {
+          ["scope": try JSONValue(encoding: scope)]
+        }
       case .timeLimitMinutes(let minutes): ["timeLimitMinutes": .int(minutes)]
       case .enabled(let enabled): ["enabled": .bool(enabled)]
       }

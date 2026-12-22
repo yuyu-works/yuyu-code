@@ -578,7 +578,7 @@ private struct HostFolderPage: View {
             .lineLimit(1)
           Spacer(minLength: 6)
           if let mark = marks[item.path] {
-            Text(mark).font(.footnote).foregroundStyle(.tertiary).lineLimit(1)
+            Text(mark.shown).font(.footnote).foregroundStyle(.tertiary).lineLimit(1)
           } else if item.repo {
             Text("Git repository").font(.footnote).foregroundStyle(.tertiary).lineLimit(1)
           }
@@ -627,7 +627,7 @@ private struct HostFolderPage: View {
           .foregroundStyle(.secondary)
       } else {
         HStack(spacing: 8) {
-          Text(verb).font(.subheadline).foregroundStyle(.secondary)
+          Text(verb.shown).font(.subheadline).foregroundStyle(.secondary)
           targetChip
           Spacer(minLength: 0)
         }
@@ -637,7 +637,7 @@ private struct HostFolderPage: View {
       } label: {
         HStack(spacing: 8) {
           if opening { ProgressView().tint(Palette.primaryInk) }
-          Text(action)
+          Text(action.shown)
         }
       }
       .buttonStyle(.primary(.large, fill: true))

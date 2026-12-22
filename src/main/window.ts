@@ -940,7 +940,16 @@ export function reloadMainWindow(
   return true
 }
 
+let externalLinkGuard: (url: string) => boolean = () => true
+
+/** Installs a policy predicate restricting which http(s) URLs may open in the system browser. */
+export function setExternalLinkGuard(guard: (url: string) => boolean): void {
+  externalLinkGuard = guard
+}
+
 export function openIfExternal(url: string): void {
   const protocol = URL.parse(url)?.protocol
-  if (protocol === 'https:' || protocol === 'http:') void shell.openExternal(url)
+  if ((protocol === 'https:' || protocol === 'http:') && externalLinkGuard(url)) {
+    void shell.openExternal(url)
+  }
 }

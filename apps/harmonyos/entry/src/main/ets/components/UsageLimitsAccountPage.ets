@@ -2,6 +2,7 @@ import { formattedPlanPercent, shownPlanPercent, usageLimitsScope, usageLimitsSp
 import type { PlanLimitDisplayMode, UsageLimitsBalance, UsageLimitsCard, UsageLimitsCardWindow, UsageLimitsPlace } from '../state/UsageLimitsModel';
 import { usageLimitsBalanceTotals, usageLimitsDate, usageLimitsDuration, usageLimitsMoney,
   usageLimitsReadAt, usageLimitsResetError, usageLimitsText, usageLimitsWindowName } from '../state/UsageLimitsFormat';
+import { formatCountForLanguage } from '../state/LanguagePreferenceSync';
 import type { ThemePalette } from '../theme/Palette';
 import { scaledFont } from '../theme/Typography';
 import { PageTitleBar } from './PageTitleBar';
@@ -242,7 +243,11 @@ export struct UsageLimitsAccountPage {
                 Text(usageLimitsText(this.language, 'Usage on this account', '此账号的用量')).layoutWeight(1)
                   .fontSize(scaledFont(15.5, this.textSizeIndex)).fontColor(this.palette.ink);
                 if (this.today !== null) {
-                  Text(usageLimitsText(this.language, `${this.today.toLocaleString()} today`, `今日 ${this.today.toLocaleString()}`))
+                  Text(usageLimitsText(
+                    this.language,
+                    `${formatCountForLanguage(this.today, this.language)} today`,
+                    `今日 ${formatCountForLanguage(this.today, this.language)}`,
+                  ))
                     .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3);
                 }
                 Text('›').fontSize(22).fontColor(this.palette.faint);

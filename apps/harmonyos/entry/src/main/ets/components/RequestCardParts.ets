@@ -10,6 +10,7 @@ import { scaledFont } from '../theme/Typography';
 import { resolvePermissionOptionLabel, resolvePlanOptionLabel } from '../yuyu/YuyuServerCopy';
 import { agentMarkMedia } from './AgentMark';
 import { YuyuIcon } from './YuyuIcon';
+import { TurnDots } from './TurnDots';
 
 export function permissionOptionLabel(opt: PermissionOption, lang: AppLanguage): string {
   return resolvePermissionOptionLabel(opt.optionId, opt.kind, opt.label, lang);
@@ -191,6 +192,7 @@ export struct RequestDoneLine {
   @Prop trailingLabel: string = '';
   @Prop trailingDanger: boolean = false;
   @Prop trailingDisabled: boolean = false;
+  @Prop trailingBusy: boolean = false;
   @Prop expanded: boolean = false;
   @Prop expandable: boolean = false;
   @Prop palette: ThemePalette;
@@ -223,15 +225,25 @@ export struct RequestDoneLine {
       }
 
       if (this.trailingLabel.length > 0) {
-        Text(this.trailingLabel)
-          .fontSize(scaledFont(12.5, this.textSizeIndex))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.trailingDanger ? this.palette.danger : this.palette.control)
-          .opacity(this.trailingDisabled ? 0.45 : 1)
-          .padding({ left: 6, right: 2, top: 4, bottom: 4 })
-          .onClick((): void => {
-            if (!this.trailingDisabled) this.onTrailingClick();
-          });
+        Row({ space: 5 }) {
+          if (this.trailingBusy) {
+            TurnDots({
+              phase: 'chase',
+              color: this.trailingDanger ? this.palette.danger : this.palette.control,
+              dotGridSize: 12,
+            });
+          }
+          Text(this.trailingLabel)
+            .fontSize(scaledFont(12.5, this.textSizeIndex))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.trailingDanger ? this.palette.danger : this.palette.control);
+        }
+        .alignItems(VerticalAlign.Center)
+        .opacity(this.trailingDisabled && !this.trailingBusy ? 0.45 : 1)
+        .padding({ left: 6, right: 2, top: 4, bottom: 4 })
+        .onClick((): void => {
+          if (!this.trailingDisabled && !this.trailingBusy) this.onTrailingClick();
+        });
       }
 
       if (this.expandable) {

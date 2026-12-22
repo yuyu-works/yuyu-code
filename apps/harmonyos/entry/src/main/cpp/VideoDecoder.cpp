@@ -27,9 +27,10 @@ constexpr size_t kMaxPackets = 6;
 constexpr size_t kMaxBytes = 12 * 1024 * 1024;
 constexpr auto kOutputTimeout = 2s;
 
-// The window API is not thread-safe. A timed-out close still owns its
-// surface until the old codec and window have actually been released.
+// Only workers touch the window API. A closing codec keeps its surface
+// until the driver has released both the codec and the native window.
 std::mutex windowMutex;
+std::condition_variable windowReleased;
 std::unordered_set<uint64_t> activeSurfaces;
 
 int PictureSize(OH_AVFormat* format, const char* size, const char* start, const char* end, int fallback)
@@ -71,8 +72,11 @@ struct VideoDecoder::State {
 
     bool AcquireWindow()
     {
-        std::lock_guard lock(windowMutex);
-        if (stopping || activeSurfaces.count(surfaceId)) return false;
+        std::unique_lock lock(windowMutex);
+        // When reusing the same surface, wait here instead of blocking the UI in Close.
+        if (!windowReleased.wait_for(lock, 300ms, [&] {
+                return stopping || !activeSurfaces.count(surfaceId);
+            }) || stopping) return false;
         if (OH_NativeWindow_CreateNativeWindowFromSurfaceId(surfaceId, &window) != 0 || !window) return false;
         activeSurfaces.insert(surfaceId);
         return true;
@@ -274,12 +278,12 @@ struct VideoDecoder::State {
             std::lock_guard windowLock(windowMutex);
             OH_NativeWindow_DestroyNativeWindow(window);
             activeSurfaces.erase(surfaceId);
+            windowReleased.notify_all();
         }
         std::lock_guard lock(mutex);
         queue.clear();
         status.unavailable = !stopping;
         stopped = true;
-        wake.notify_all();
     }
 };
 
@@ -346,9 +350,9 @@ void VideoDecoder::Close()
 {
     auto& s = *state_;
     if (s.stopping.exchange(true)) return;
-    std::unique_lock lock(s.mutex);
+    std::lock_guard lock(s.mutex);
     s.wake.notify_one();
-    s.wake.wait_for(lock, 300ms, [&] { return s.stopped; });
+    windowReleased.notify_all();
 }
 
 } // namespace yuyu::rd

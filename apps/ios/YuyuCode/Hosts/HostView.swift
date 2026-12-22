@@ -234,7 +234,9 @@ private struct HostPageContent: View {
     for slot in slots {
       switch slot.kind {
       case .official:
-        options.append((.preferOfficial, String(localized: "Official Relay"), String(localized: "Pro"), .fox))
+        if YuyuBrand.PRO_RELAY {
+          options.append((.preferOfficial, String(localized: "Official Relay"), String(localized: "Pro"), .fox))
+        }
       case .community:
         options.append(
           (.preferCommunity, String(localized: "Community Sponsored Pool"), String(localized: "Free"), .ok))
@@ -452,7 +454,10 @@ private struct HostPageContent: View {
     switch info.kind {
     case .direct: return (String(localized: "Direct"), .ok)
     case .ownRelay: return (String(localized: "Self-hosted"), .blue)
-    case .officialRelay: return (String(localized: "Pro"), .fox)
+    case .officialRelay:
+      return YuyuBrand.PRO_RELAY
+        ? (String(localized: "Pro"), .fox)
+        : (String(localized: "Official Relay"), .ok)
     case .communityRelay(let origin, _, _) where app.account.regionStatus.isSponsor(origin):
       return (String(localized: "Sponsored", table: "Yuyu"), .neutral)
     case .communityRelay: return (String(localized: "Community pool"), .ok)

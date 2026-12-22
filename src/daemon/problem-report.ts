@@ -103,7 +103,7 @@ export async function submitBundle(
   const [bytes, system] = await Promise.all([readFile(file), nodeSystemNameForRun()])
   const result = await signIn.submitReport({
     bundle: new Uint8Array(bytes),
-    description,
+    description: redactLogText(description),
     version,
     platform: system,
   })

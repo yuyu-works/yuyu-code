@@ -162,7 +162,7 @@ struct ReportPage: View {
     Section {
       ForEach(report.files, id: \.path) { file in
         LabeledContent {
-          Text(verbatim: ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file))
+          Text(verbatim: Int64(file.size).formatted(.byteCount(style: .file)))
             .font(.footnote)
         } label: {
           Label {
@@ -177,7 +177,7 @@ struct ReportPage: View {
       Text("In the bundle")
     } footer: {
       FormFootnoteMark {
-        let size = ByteCountFormatter.string(fromByteCount: Int64(report.size), countStyle: .file)
+        let size = Int64(report.size).formatted(.byteCount(style: .file))
         if saveOnly {
           Text("\(size) in all. Kettu cloud is off, so the report is only saved or shared locally.")
         } else {
