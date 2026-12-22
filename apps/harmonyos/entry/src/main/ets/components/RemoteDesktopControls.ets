@@ -14,16 +14,15 @@ import { desktopControlsStrings } from '../yuyu/RemoteDesktopStrings';
 import type { DesktopControlsStrings } from '../yuyu/RemoteDesktopStrings';
 import { YuyuIcon } from './YuyuIcon';
 
-// Black lets the picture show through. On the black bars beside it, it could not be seen.
-const OVER_PICTURE: string = '#66000000';
-const OVER_BARS: string = '#24FFFFFF';
+// Black at 40% under white at 14%, which shows on a white window as well as on the black bars.
+const GROUND: string = '#7C4A4A4A';
 const PRESSED: string = '#8C5B9AFF';
 const EDGE: string = '#33FFFFFF';
 // Light with a dark outline, which shows on any picture.
 const MOUSE_FILL: string = '#F4F5F7';
 const MOUSE_INK: string = '#17191D';
 const MOUSE_MARK: string = resolveProtectedPalette(false).control;
-const MOUSE_SIZE: number = 30;
+const MOUSE_SIZE: number = 34;
 
 export function desktopHaptic(): void {
   try {
@@ -88,7 +87,7 @@ struct DesktopMouseKey {
   build() {
     Stack() {
       Column().width(DESKTOP_DISC).height(DESKTOP_DISC).borderRadius(DESKTOP_DISC / 2)
-        .backgroundColor(this.pressed ? PRESSED : this.floating ? OVER_PICTURE : OVER_BARS)
+        .backgroundColor(this.pressed ? PRESSED : GROUND)
         .border({ width: 0.75, color: EDGE });
       DesktopMouseGlyph({ button: this.button });
     }
@@ -154,7 +153,7 @@ struct DesktopWheelKey {
   build() {
     Stack() {
       Column().width(DESKTOP_WHEEL_WIDTH).height('100%').borderRadius(DESKTOP_WHEEL_WIDTH / 2)
-        .backgroundColor(this.held ? PRESSED : this.floating ? OVER_PICTURE : OVER_BARS)
+        .backgroundColor(this.held ? PRESSED : GROUND)
         .border({ width: 0.75, color: EDGE });
       Column() {
         YuyuIcon({ icon: 'chevron-up', iconSize: 15, tint: MOUSE_MARK });
@@ -194,7 +193,8 @@ struct DesktopBarCell {
     .width(this.spot.width).height(this.spot.height).position({ x: this.spot.x, y: this.spot.y })
     .padding({ left: 3, right: 3 }).justifyContent(FlexAlign.Center)
     .stateStyles({ normal: { .opacity(1) }, pressed: { .opacity(0.5) } })
-    .accessibilityGroup(true).accessibilityText(this.label).accessibilitySelected(this.active)
+    .accessibilityGroup(true).accessibilityText(this.label.replace(/\u2060/g, ''))
+    .accessibilitySelected(this.active)
     .onClick((): void => this.onTap());
   }
 }

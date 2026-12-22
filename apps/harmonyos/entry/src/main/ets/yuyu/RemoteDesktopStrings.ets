@@ -321,7 +321,8 @@ const EN_CONTROLS: DesktopControlsStrings = {
 };
 
 const ZH_CONTROLS: DesktopControlsStrings = {
-  windows: '展开所有窗口',
+  // The joiners keep each word on one line.
+  windows: '展\u2060开所\u2060有窗\u2060口',
   desktop: '显示桌面',
   keyboard: '键盘',
   controls: '操作',
