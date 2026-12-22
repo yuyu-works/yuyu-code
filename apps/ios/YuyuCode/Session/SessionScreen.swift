@@ -923,7 +923,7 @@ struct SessionScreen: View {
           SubagentBar(model: model, session: thread.session)
         } else if model.host.isArchived(model.id) {
           ArchivedBar(model: model) { deleting = true }
-        } else if let summary, summary.worktree?.state == "gone" {
+        } else if let summary, summary.goneWorktreeHidesComposer {
           WorktreeGoneBar(model: model, summary: summary)
         } else if thread.session.status == .authRequired {
           SignInNeededCard(model: model, agentId: thread.session.agentId)
@@ -1000,7 +1000,7 @@ struct SessionScreen: View {
   /// when an escalated approval is actively being answered directly in place.
   private func docks(_ session: SessionView) -> Bool {
     guard session.origin != .subagent, !model.host.isArchived(model.id),
-      summary?.worktree?.state != "gone", session.status != .authRequired
+      summary?.goneWorktreeHidesComposer != true, session.status != .authRequired
     else { return false }
     if session.origin == .botWork {
       guard botWorkDockRequest != nil else { return false }
