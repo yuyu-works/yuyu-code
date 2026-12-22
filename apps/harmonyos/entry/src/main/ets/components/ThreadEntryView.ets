@@ -1,7 +1,6 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
   canonicalMediaFileKey,
-  containsArtifactLink,
   decisionEntryOf,
   FILE_ACCESS_TOOL,
   isKettuDividerEvent,
@@ -9,7 +8,6 @@ import {
   isPlanApproval,
   kettuEventOf,
   mediaCarriedSourceKey,
-  parseMarkdown,
   stepCheckDataOf,
   stepTime,
   stripLegacyBotContext,
@@ -33,6 +31,7 @@ import type {
   MarketPublishVisibility,
   McpChangeDecision,
   MediaItem,
+  NoticeCardActions,
   ProblemReportOutcome,
   ProjectHooksChoice,
   ProjectMcpChoice,
@@ -79,9 +78,9 @@ import { DecisionThreadCard } from './DecisionCards';
 import { ElicitationCard } from './ElicitationCards';
 import { ExtensionChangeCard } from './ExtensionChangeCards';
 import { MarkdownText } from './MarkdownText';
+import { NoticeCard } from './NoticeCard';
 import { PlanApprovalCard } from './PlanApprovalCard';
 import { ProblemReportCard, PublishCard } from './PublishReportCards';
-import { formatNoticeEntryText } from '../yuyu/YuyuServerCopy';
 import { QuestionCard } from './QuestionCard';
 import { SshAccessCard, SshAlertCard, SshExecCard } from './SshSessionCards';
 import { ThreadSubagentCard } from './SubagentViews';
@@ -133,6 +132,10 @@ export struct ThreadEntryView {
   @Prop parentAgentName: string = '';
   @Prop blobUrls: Record<string, string> = {};
   @Prop blobsRevision: number = 0;
+  @Prop noticeActions: NoticeCardActions | undefined = undefined;
+  @Prop noticeActionBusy: boolean = false;
+  @Prop noticeCanSwitchAgent: boolean = false;
+  @Prop noticeBackupName: string = '';
   onEditFromHere: (entryId: string) => void = () => {};
   onForkFromEntry: (entryId: string) => void = () => {};
   onEnsureBlob: (hash: string) => void = () => {};
@@ -141,6 +144,11 @@ export struct ThreadEntryView {
   onOpenMedia?: (item: MediaItem) => void;
   onOpenSession?: (fullSessionId: string) => void;
   onOpenPullRequestUrl?: (url: string) => void;
+  onRetryNotice: () => void = () => {};
+  onResumeNotice: () => void = () => {};
+  onSwitchAgentNotice: () => void = () => {};
+  onRetryNoticeWithBackup: () => void = () => {};
+  onViewUsageNotice: () => void = () => {};
   @State expanded: boolean = false;
   @State canExpand: boolean = false;
 
@@ -181,18 +189,6 @@ export struct ThreadEntryView {
 
   revealSearchHit(): void {
     if (this.searchTarget) this.expanded = true;
-  }
-
-  private noticeEntryText(entry: ThreadEntry): string {
-    return formatNoticeEntryText(
-      entry.noticeTitle,
-      entry.noticeDescription,
-      entry.severity,
-      entry.noticeCause,
-      entry.noticeAfter,
-      entry.text,
-      this.strings.language,
-    );
   }
 
   private copyUserText(): void {
@@ -446,29 +442,25 @@ export struct ThreadEntryView {
               .fontColor(this.palette.threadMuted).fontSize(scaledFont(13, this.textSizeIndex));
           }.width('100%').alignItems(HorizontalAlign.Start).padding(10).borderRadius(10).backgroundColor(this.palette.subtle);
         }, (_result: QuestionResult, index: number): string => String(index));
-      } else if (this.row.entries[0].kind === 'notice') {
-        if (containsArtifactLink(this.noticeEntryText(this.row.entries[0]))) {
-          Column() {
-            MarkdownText({
-              blocks: parseMarkdown(this.noticeEntryText(this.row.entries[0])),
-              palette: this.palette,
-              language: this.strings.language,
-              textSizeIndex: this.textSizeIndex,
-              isDark: this.isDark,
-              onOpenLocalLink: this.onOpenLocalLink,
-              onOpenArtifactLink: this.onOpenArtifactLink,
-            });
-          }
-          .padding(10).width('100%').borderRadius(10).alignItems(HorizontalAlign.Start)
-          .backgroundColor(this.row.entries[0].severity === 'error' ? this.palette.dangerTint : this.palette.subtle);
-        } else {
-          Text(this.noticeEntryText(this.row.entries[0]))
-            .fontSize(scaledFont(13.5, this.textSizeIndex))
-            .fontColor(this.row.entries[0].severity === 'error' ? this.palette.danger :
-              this.row.entries[0].severity === 'warning' ? this.palette.warning : this.palette.ink2)
-            .padding(10).width('100%').borderRadius(10)
-            .backgroundColor(this.row.entries[0].severity === 'error' ? this.palette.dangerTint : this.palette.subtle);
-        }
+      } else if (this.row.entries[0].kind === 'notice' && this.row.entries[0].dismissed !== true) {
+        NoticeCard({
+          entry: this.row.entries[0],
+          actions: this.noticeActions,
+          actionBusy: this.noticeActionBusy,
+          canSwitchAgent: this.noticeCanSwitchAgent,
+          backupName: this.noticeBackupName,
+          palette: this.palette,
+          lang: this.strings.language,
+          textSizeIndex: this.textSizeIndex,
+          isDark: this.isDark,
+          onOpenLocalLink: this.onOpenLocalLink,
+          onOpenArtifactLink: this.onOpenArtifactLink,
+          onRetry: (): void => this.onRetryNotice(),
+          onResume: (): void => this.onResumeNotice(),
+          onSwitchAgent: (): void => this.onSwitchAgentNotice(),
+          onRetryWithBackup: (): void => this.onRetryNoticeWithBackup(),
+          onViewUsage: (): void => this.onViewUsageNotice(),
+        });
       } else if (this.row.entries[0].kind === 'unsupported' && swarmReceiptOf(this.row.entries[0]) === undefined) {
         UnknownEntryCard({
           hostName: this.hostName,

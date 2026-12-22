@@ -6,8 +6,16 @@ import { bytesEqual, utf8Decode, utf8Encode } from './BaseEncoding';
 export type TeamCryptoErrorCode =
   | 'invalid_format'
   | 'invalid_signature'
+  | 'invalid_commit'
+  | 'chain_conflict'
+  | 'sync_required'
+  | 'commit_forbidden'
+  | 'invalid_recipients'
+  | 'stale_epoch'
+  | 'invalid_object'
+  | 'invalid_receipt'
   | 'invalid_envelope'
-  | 'invalid_object';
+  | 'offline_only';
 
 export class TeamCryptoError extends Error {
   readonly code: TeamCryptoErrorCode;
