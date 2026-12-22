@@ -795,6 +795,28 @@ test('BotProtocol & LiveSessions support webhook auth modes, MCP tool grants, re
   assert.match(regAsk?.headline ?? '', /Register/i);
 });
 
+test('a message longer than the host takes as text goes whole as content', () => {
+  const host = readFileSync(new URL('../../../../../src/agent-host/validate.ts', import.meta.url), 'utf8');
+  const limit = Number(/const TEXT_CHARS = ([\d_]+)/.exec(host)[1].replaceAll('_', ''));
+  const wire = new LiveSessions();
+  const file = { id: 'att-1', name: 'quote.pdf', type: 'application/pdf' };
+  const sends = [
+    (text, files) => wire.sendBotMain('bot-dev', text, undefined, undefined, files).params,
+    (text, files) => wire.sendBotChat('bot-dev', 'main', text, files).params,
+  ];
+  for (const send of sends) {
+    const fits = send('a'.repeat(limit), []);
+    assert.equal(fits.text.length, limit);
+    assert.equal(fits.content, undefined);
+
+    // The cut falls inside the emoji, so all of it is left out of the shortened text.
+    const long = `${'a'.repeat(limit - 1)}\u{1F600} and the rest`;
+    assert.equal(send(long, []).text, 'a'.repeat(limit - 1));
+    assert.deepEqual(send(long, []).content, [{ type: 'text', text: long }]);
+    assert.deepEqual(send(long, [file]).content.map((part) => part.text ?? part.ref.attachment.id), [long, 'att-1']);
+  }
+});
+
 test('AppStore handles bot_work direct approval and transparent restricted fallback (#4795)', async () => {
   const source = stripTypeScriptTypes(readFileSync(new URL('../main/ets/state/AppStore.ets', import.meta.url), 'utf8')
     .replace(/^@Observed\r?\n/gm, ''))

@@ -5,7 +5,8 @@ import type {
   BotAvatarCrop, BotChangeDecision, BotChanges, BotChannelBindingPatch, BotChannelConfigPatch, BotChannelTestResult,
   BotChannelView, BotChatStart, BotCheckFolderResult, BotCopiedSessionResult, BotDeliveryAction, BotDispatchParams,
   BotDraft, BotExportResult, BotGrantLevel, BotHostProjectMode, BotHostTarget, BotList, BotMemoryProposal,
-  BotNewChatResult, BotPairingCode, BotRequest, BotRoutineSummary, BotSendMainResult, BotSpaceList,
+  BotNewChatResult, BotPairingCode, BotPersonalState, BotReassignParams, BotReassignResult, BotRequest,
+  BotRoutineSummary, BotRoutingMode, BotSendMainResult, BotSpaceList,
   BotSshAccessDecision, BotSshGrantLevel, BotTargetAccessDecision, BotView, BotWebhookInput, BotWebhookSecretResult,
   BotWorkBackup,
   BotWorkspaceEntry, BotWorkspaceFileContent, BotWorkspaceList, BranchList, BuiltReportResult, ClaudeSettings,
@@ -88,14 +89,16 @@ import {
 } from './RoutineProtocol';
 import {
   encodeBotAvatarCrop, encodeBotChanges, encodeBotChannelBindingPatch, encodeBotChannelConfigPatch,
-  encodeBotChatStart, encodeBotDispatchParams, encodeBotDraft, encodeBotWebhookInput, parseAgentStartOptions,
+  encodeBotChatStart, encodeBotDispatchParams, encodeBotDraft, encodeBotReassignParams, encodeBotSetPersonalParams,
+  encodeBotWebhookInput, parseAgentStartOptions,
   parseBotChangeEntry, parseBotChannelReplyEntry, parseBotChannelTestResult, parseBotChannelView,
   parseBotCheckFolderResult, parseBotDeliveryEntry, parseBotDispatchEntry, parseBotEventEntry, parseBotExportResult,
   parseBotHandoffEntry, parseBotHostTargets, parseBotList, parseBotMemoryProposals, parseBotNewChatResult,
-  parseBotNoticeEntry, parseBotPairingCode, parseBotReceiptEntry, parseBotRequest, parseBotRoutines,
+  parseBotNoticeEntry, parseBotPairingCode, parseBotPersonalState, parseBotReassignResult, parseBotReceiptEntry,
+  parseBotRequest, parseBotRoutines,
   parseBotSendMainResult, parseBotSessionRef, parseBotSpaceList, parseBotSshAccessEntry, parseBotTargetAccessEntry,
   parseBotView, parseBotWebhookSecretResult, parseBotWorkRequestEntry, parseBotWorkspaceEntry,
-  parseBotWorkspaceFileContent, parseBotWorkspaceList, parseSshVaultSnapshot,
+  parseBotWorkspaceFileContent, parseBotWorkspaceList, parseFromHandoff, parseSshVaultSnapshot,
 } from './BotProtocol';
 import type { AgentStartOptions } from './BotProtocol';
 import {
@@ -115,6 +118,11 @@ import {
   parseClaudeSettings, parseHostEnvironment,
   parseLightAgents, parseRichAgentList, parseRichAgentStatus,
 } from './HostAgentsProtocol';
+import {
+  buildArtifactFileParams,
+  buildArtifactReadParams,
+} from './ArtifactsProtocol';
+import type { ArtifactProxyScope } from './ArtifactsProtocol';
 import {
   buildMediaReadParams, parseArtifactThreadEntry, parseCarriedContentRefs, parseFromSessionEnded,
   parseGitThreadEntry, parseMediaFileMeta, parseMediaReadResult,
@@ -515,6 +523,8 @@ export interface LiveSessionUpdate {
   botList?: BotList;
   botChanged?: BotView;
   botRemovedId?: string;
+  botPersonalState?: BotPersonalState;
+  botReassignResult?: BotReassignResult;
   botRequest?: BotRequest;
   botRequests?: BotRequest[];
   botChannels?: BotChannelView[];
@@ -737,6 +747,15 @@ function identifier(value: unknown): string {
   const id = text(value);
   if (id.length === 0) throw new Error('Missing protocol identifier');
   return id;
+}
+
+/** The longest `text` the host takes in a message to a Bot. It sends `content` when there is one. */
+const BOT_TEXT_MAX = 4_096;
+
+function botText(value: string): string {
+  if (value.length <= BOT_TEXT_MAX) return value;
+  const last = value.charCodeAt(BOT_TEXT_MAX - 1);
+  return value.slice(0, last >= 0xd800 && last < 0xdc00 ? BOT_TEXT_MAX - 1 : BOT_TEXT_MAX);
 }
 
 function number(value: unknown, fallback: number = 0): number {
@@ -1799,6 +1818,7 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
       fromSessionReport,
       fromSessionEnded,
       fromBot,
+      fromHandoff: parseFromHandoff(fromObj?.handoff),
       singleTextPart,
       kettu: raw.kettu === true ? true : undefined,
       kettuEvent: kettuEv,
@@ -2636,8 +2656,8 @@ export class LiveSessions {
     start?: BotChatStart,
     refs: ContentRefItem[] = [],
   ): LiveSessionRequest {
-    const params: WireObject = { botId: identifier(botId), chatId: identifier(chatId), text: textValue };
-    if (attachments.length > 0 || refs.length > 0) {
+    const params: WireObject = { botId: identifier(botId), chatId: identifier(chatId), text: botText(textValue) };
+    if (textValue.length > BOT_TEXT_MAX || attachments.length > 0 || refs.length > 0) {
       params.content = messageContent(textValue, attachments, refs);
     }
     if (start !== undefined) params.start = encodeBotChatStart(start);
@@ -2723,8 +2743,8 @@ export class LiveSessions {
     refs: ContentRefItem[] = [],
     start?: BotChatStart,
   ): LiveSessionRequest {
-    const params: WireObject = { botId: identifier(botId), text: textValue };
-    if (attachments.length > 0 || refs.length > 0) {
+    const params: WireObject = { botId: identifier(botId), text: botText(textValue) };
+    if (textValue.length > BOT_TEXT_MAX || attachments.length > 0 || refs.length > 0) {
       params.content = messageContent(textValue, attachments, refs);
     }
     if (sourceSessionId !== undefined) params.sourceSessionId = sourceSessionId;
@@ -2734,6 +2754,13 @@ export class LiveSessions {
   }
   setBotPaused(botId: string, paused: boolean): LiveSessionRequest {
     return this.request('bots.setPaused', { botId: identifier(botId), paused });
+  }
+  setPersonalBot(botId: string | null, routingMode?: BotRoutingMode): LiveSessionRequest {
+    const cleanId = botId !== null ? identifier(botId) : null;
+    return this.request('bots.setPersonal', encodeBotSetPersonalParams(cleanId, routingMode));
+  }
+  reassignBot(params: BotReassignParams): LiveSessionRequest {
+    return this.request('bots.reassign', encodeBotReassignParams(params));
   }
   copyBotWorkAsMySession(sessionId: string): LiveSessionRequest {
     return this.request('bots.copyAsMySession', { sessionId: identifier(sessionId) });
@@ -3028,12 +3055,8 @@ export class LiveSessions {
     return this.request('artifacts.list', deleted ? { deleted: true } : {});
   }
 
-  readArtifact(id: string, version?: number): LiveSessionRequest {
-    const params: WireObject = { id };
-    if (version !== undefined && Number.isSafeInteger(version) && version >= 1) {
-      params.version = version;
-    }
-    return this.request('artifacts.read', params);
+  readArtifact(id: string, version?: number, proxy?: ArtifactProxyScope): LiveSessionRequest {
+    return this.request('artifacts.read', buildArtifactReadParams(id, version, proxy) as unknown as WireObject);
   }
 
   mediaRead(
@@ -3046,8 +3069,8 @@ export class LiveSessions {
     return this.request('media.read', buildMediaReadParams(projectPath, path, sessionId, offset, length) as unknown as WireObject);
   }
 
-  artifactFile(id: string, version: number, path: string): LiveSessionRequest {
-    return this.request('artifacts.file', { id, version, path });
+  artifactFile(id: string, version: number, path: string, proxy?: ArtifactProxyScope): LiveSessionRequest {
+    return this.request('artifacts.file', buildArtifactFileParams(id, version, path, proxy) as unknown as WireObject);
   }
 
   artifactComments(id: string): LiveSessionRequest {
@@ -4398,6 +4421,10 @@ export class LiveSessions {
         const botId = text(event.botId);
         return botId.length > 0 ? { botRemovedId: botId } : {};
       }
+      if (event.type === 'bot.personalChanged') {
+        const state = parseBotPersonalState(event);
+        return state !== undefined ? { botPersonalState: state } : {};
+      }
       if (event.type === 'bot.request') {
         const req = parseBotRequest(event.request, this.hostId);
         return req !== undefined ? { botRequest: req } : {};
@@ -4977,6 +5004,17 @@ export class LiveSessions {
     }
     if (request.method === 'bots.list') {
       return { botList: parseBotList(result, this.hostId) };
+    }
+    if (request.method === 'bots.setPersonal') {
+      const state = parseBotPersonalState(result);
+      return state !== undefined ? { botPersonalState: state } : {};
+    }
+    if (request.method === 'bots.reassign') {
+      const reassigned = parseBotReassignResult(result, this.hostId);
+      if (reassigned === undefined) return {};
+      const update: LiveSessionUpdate = { botReassignResult: reassigned };
+      if (reassigned.request !== undefined) update.botRequest = reassigned.request;
+      return update;
     }
     if (request.method === 'bots.get' || request.method === 'bots.create' || request.method === 'bots.update' ||
         request.method === 'bots.resetMain' || request.method === 'bots.setPaused' ||
