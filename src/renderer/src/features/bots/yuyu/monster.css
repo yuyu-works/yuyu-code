@@ -39,10 +39,11 @@
 .ym-white {
   background: var(--bot-figure-paper);
 }
+/* A pupil may rest to one side; it looks at things from the middle of its eye. */
 .ym-pupil {
   transform: translate(
-    calc(var(--gx, 0) * var(--pr, 0) * 1%),
-    calc(var(--gy, 0) * var(--pr, 0) * 1%)
+    calc((var(--look, 0) * var(--mx, 0) + var(--gx, 0) * var(--pr, 0)) * 1%),
+    calc((var(--look, 0) * var(--my, 0) + var(--gy, 0) * var(--pr, 0)) * 1%)
   );
   transition: transform calc(160ms * var(--motion-scale)) ease-out;
 }
@@ -211,6 +212,20 @@
     &[data-react='fling'] .ym-rx {
       animation: ym-fling calc(720ms * var(--dur) * var(--motion-scale)) var(--ease);
     }
+    &[data-react='nod'] .ym-rx {
+      animation: ym-nod calc(720ms * var(--dur) * var(--motion-scale)) var(--ease);
+    }
+    &[data-react='shake'] .ym-rx {
+      animation: ym-shake calc(520ms * var(--motion-scale)) linear;
+    }
+    /* It leans in to what it reads, and blinks more often. */
+    &[data-near] .ym-hv {
+      transform: translateY(2.5%) rotate(calc(var(--side) * 2deg)) scale(1.04);
+      transition-duration: calc(320ms * var(--motion-scale));
+    }
+    &[data-near][data-state='idle']:not([data-mood]) .ym-eye {
+      animation-duration: calc(2.6s * var(--motion-scale));
+    }
     .ym-hv {
       transition: transform calc(240ms * var(--motion-scale)) cubic-bezier(0.3, 0.7, 0.4, 1);
     }
@@ -240,6 +255,7 @@
 :root:is([data-page-hidden], [data-window-blurred]) :is(.ym-figure, .ym-zz) *,
 :is(.ym-figure, .ym-zz)[data-offscreen] * {
   animation-play-state: paused !important;
+  transition: none !important;
 }
 
 /* Two z's rise from one that has dozed off, past the tile's corner. */
@@ -496,6 +512,37 @@
   }
   100% {
     transform: translateY(0%) rotate(0deg) scale(1, 1);
+  }
+}
+@keyframes ym-nod {
+  0%,
+  45%,
+  100% {
+    transform: translateY(0%) scale(1, 1);
+  }
+  22% {
+    transform: translateY(4%) scale(calc(1 + 0.3 * var(--sq)), calc(1 - 0.5 * var(--sq)));
+  }
+  68% {
+    transform: translateY(3%) scale(calc(1 + 0.2 * var(--sq)), calc(1 - 0.3 * var(--sq)));
+  }
+}
+@keyframes ym-shake {
+  0%,
+  100% {
+    transform: translateX(0%);
+  }
+  20% {
+    transform: translateX(-4%);
+  }
+  40% {
+    transform: translateX(4%);
+  }
+  60% {
+    transform: translateX(-3%);
+  }
+  80% {
+    transform: translateX(2%);
   }
 }
 @keyframes ym-breathe {
