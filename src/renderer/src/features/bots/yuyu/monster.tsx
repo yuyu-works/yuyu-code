@@ -12,7 +12,7 @@ export type { FigureMood, FigureState } from './paint'
  * The state's mark in the tile's top-left corner, from 28 px. A geometric monster carries nothing
  * that says what it is doing, and a plush blob does only from 32 px.
  */
-function Mark({ state }: { state: FigureState }) {
+export function Mark({ state }: { state: FigureState }) {
   if (state === 'working') {
     return (
       <span className="kbf-mark kbf-mark--run">

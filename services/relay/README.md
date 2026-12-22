@@ -2,54 +2,42 @@
 
 <img src="../../src/renderer/src/assets/yuyu-icon.svg" alt="" width="96">
 
-<h1>Yuyu Code Relay</h1>
+<h1>鱼鱼 Code 自建中继</h1>
 
 <p>
-  Your own end-to-end encrypted relay for Yuyu Code: one Go program, or a Docker image, that joins
-  your phone, browser and computers from any network and passes only ciphertext it cannot read.
+  部署在你自己服务器上的端到端加密中继：一个 Go 程序（或 Docker 镜像），让手机、浏览器和电脑
+  在任何网络下互相连上，中继只转发它解不开的密文。
 </p>
 
 <p>
-  <a href="https://code.anzhiyu.com/en/docs/relay/">Setup guide</a> &nbsp;·&nbsp;
-  <a href="./docs/deploy.md">Deployment guide</a> &nbsp;·&nbsp;
-  <a href="./PROTOCOL.md">Protocol</a> &nbsp;·&nbsp;
-  <a href="https://code.anzhiyu.com/en/">Website</a> &nbsp;·&nbsp;
-  <a href="./README.zh-CN.md">简体中文</a>
+  <a href="https://code.anzhiyu.com/docs/relay/">上手指南</a> &nbsp;·&nbsp;
+  <a href="./docs/deploy.zh-CN.md">部署指南</a> &nbsp;·&nbsp;
+  <a href="./PROTOCOL.md">通信协议</a> &nbsp;·&nbsp;
+  <a href="https://code.anzhiyu.com/">官网</a> &nbsp;·&nbsp;
+  <a href="./README.en.md">English</a>
 </p>
 
 </div>
 
-## Based on Kettu's relay
+## 基于 Kettu 的中继
 
-`yuyu-relay` is a modified version of [Kettu's relay](https://github.com/KettuAI/relay) by Amigoer,
-kept in Yuyu Code's repository. Our changes are its name, and where it gets the web client and
-where its install script downloads from: Yuyu Code's releases. It speaks the same relay protocol,
-including the original message labels. It still reads `KETTU_RELAY_*` settings.
+`yuyu-relay` 改自 Amigoer 的 [Kettu 中继](https://github.com/KettuAI/relay)，放在鱼鱼 Code 的仓库里。我们改了它的名字，以及它获取网页版、安装脚本下载程序的地方：都换成鱼鱼 Code 的发布。它沿用原有的中继协议、消息标签和 `KETTU_RELAY_*` 设置。
 
-## What it does
+## 它做什么
 
-Computers running Yuyu Code sign in to the relay with its access key, and your phone, browser or
-other computers find and reach them through it from any network, with no Yuyu Code account and no
-limit on devices. It only passes Yuyu Code's end-to-end encrypted channel (Noise_IK / IKpsk1), so it
-never sees your sessions, code, files or keys. It also serves Yuyu Code's web client, lists your
-computers to those who have the access key (`GET /v1/hosts`), and can sign people in with an
-account service of your own instead of the access key (`KETTU_RELAY_TOKEN_KEYS`,
-`KETTU_RELAY_VERIFY_URL`; see [PROTOCOL.md](./PROTOCOL.md)).
+运行鱼鱼 Code 的电脑用访问密钥登录中继后，你的手机、浏览器或其他电脑就能在任何网络下经它找到并连上这些电脑，不需要鱼鱼 Code 账号，也不限设备数。它只转发鱼鱼 Code 端到端加密的通道（Noise_IK / IKpsk1），看不到你的会话、代码、文件和密钥。它还提供鱼鱼 Code 的网页版，向持有访问密钥的设备列出你的电脑（`GET /v1/hosts`），也可以改用你自己的账号服务代替访问密钥来登录（`KETTU_RELAY_TOKEN_KEYS`、`KETTU_RELAY_VERIFY_URL`，见 [PROTOCOL.md](./PROTOCOL.md)）。
 
-## Quick start
+## 快速开始
 
-On a Linux server with systemd, point a domain at it, open ports 80 and 443, and run:
+在有 systemd 的 Linux 服务器上，把域名解析过来，放开 80 和 443 端口，然后运行：
 
 ```sh
 curl -fsSL https://code.anzhiyu.com/relay/install | sudo sh -s -- --domain relay.example.com
 ```
 
-It downloads the latest release, checks it against `SHA256SUMS`, sets up the `yuyu-relay` service
-and prints the relay's link. Paste that link into Yuyu Code under **Settings › Remote access ›
-Relay › Use your own relay** on each computer, and into **Find on your own relay** on your phone. The
-[setup guide](https://code.anzhiyu.com/en/docs/relay/) on Yuyu Code's website walks through it.
+它会下载最新的发布、用 `SHA256SUMS` 校验、装好 `yuyu-relay` 服务，再打印中继的链接。把链接粘贴到每台电脑上鱼鱼 Code 的 **设置 › 远程访问 › 中继 › 使用自建中继**，以及手机上的 **通过自建中继发现**。鱼鱼 Code 官网的[上手指南](https://code.anzhiyu.com/docs/relay/)一步步讲了这些。
 
-With Docker, build the image in `services/relay` of a checkout of this repository and run it:
+用 Docker 的话，在本仓库检出的 `services/relay` 目录里构建镜像并运行：
 
 ```sh
 docker build -t yuyu-relay .
@@ -61,14 +49,12 @@ docker run -d --name yuyu-relay --restart unless-stopped \
 docker exec yuyu-relay yuyu-relay link
 ```
 
-The [deployment guide](./docs/deploy.md) covers the install script's options, building the program
-from source, running behind your own proxy or on an IP address alone, and every setting.
+安装脚本的选项、从源码构建程序、放在你自己的反向代理后面、只用 IP 地址部署和全部设置，见[部署指南](./docs/deploy.zh-CN.md)。
 
-## Security
+## 安全
 
-Report a vulnerability privately, as [SECURITY.md](./SECURITY.md) says.
+请按 [SECURITY.md](./SECURITY.md) 私下报告安全漏洞。
 
-## License
+## 许可证
 
-[AGPL-3.0](./LICENSE). The license covers the code. It grants no rights to the names Yuyu Code and
-Kettu, or to their logos.
+采用 [AGPL-3.0](./LICENSE) 许可。许可只管代码，不授予「鱼鱼 Code」「Kettu」这两个名字及其 logo 的任何权利。

@@ -25,7 +25,7 @@ foreground process with Ctrl+C.
 
 ### Optional local relay
 
-The [relay](../../services/relay/README.md) can pair clients with an access key. With the Go
+The [relay](../../services/relay/README.en.md) can pair clients with an access key. With the Go
 toolchain specified in [go.mod](../../services/relay/go.mod), run:
 
 ```sh
@@ -70,6 +70,15 @@ upstream string files a sync resets, and `--check` verifies them. The plush felt
 images per shape, which each app tints: `node tools/yuyu/bot-felt.mjs` paints them with the
 desktop's own painter in Chrome. Canvas drawing differs a little between machines, so run it by hand
 when the felt or a plush shape changes.
+
+## Host messages
+
+A host sends much of what it writes for the user twice: as text in its own language, and as a key
+and params that each app words in the language it shows. `node tools/yuyu/host-messages.mjs` writes
+the text of those keys for the phone apps, in English and Chinese, from the desktop's catalogs and
+the roots in [message-templates.ts](../../src/shared/message-templates.ts), into a file of its own
+in each app. Run it after that text changes, here or in a sync; `--check` verifies the results, and
+CI runs it.
 
 ## Syncing with Kettu
 
@@ -545,7 +554,7 @@ program, commands, service, user, settings file and Docker image. Build `cmd/yuy
 them. `brandCommand()` gives upstream's text that says `kettu-relay` ours, and so do
 `ios-strings.mjs` and `android-strings.mjs` for the phone apps.
 
-See the [relay guide](../../services/relay/README.md) for source builds and the
+See the [relay guide](../../services/relay/README.en.md) for source builds and the
 [protocol description](../../services/relay/PROTOCOL.md) for interoperability.
 
 ### The iOS app

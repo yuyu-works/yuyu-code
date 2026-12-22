@@ -1,6 +1,6 @@
 # Development
 
-How to build, test and ship the app: `YuyuCode.xcodeproj`, the app in `YuyuCode`, its extensions `YuyuWidgets`, `YuyuShare` and `YuyuNotifications`, and `Packages/YuyuKit`. What the app does is in the [README](../README.md). Run these commands from `apps/ios`.
+How to build, test and ship the app: `YuyuCode.xcodeproj`, the app in `YuyuCode`, its extensions `YuyuWidgets`, `YuyuShare` and `YuyuNotifications`, and `Packages/YuyuKit`. What the app does is in the [README](../README.en.md). Run these commands from `apps/ios`.
 
 ## Building
 
@@ -12,7 +12,7 @@ Xcode 26 or later, for iOS 18 or later (with native Liquid Glass on iOS 26+ and 
 - `swift format -i -r YuyuCode YuyuWidgets YuyuShare YuyuNotifications Packages/YuyuKit` formats the code; run it before a commit, since CI does not check formatting. Run core tests and a simulator build locally.
 - The app embeds three extensions: `YuyuWidgets`, the plan limit widgets for the Home Screen and the Lock Screen and the Live Activity of the requests that wait, `YuyuShare`, the share extension, and `YuyuNotifications`, the notification service extension that opens what hosts send. They share the App Group `group.com.anzhiyu.yuyucode.ios` with the app, and the widgets and the notification extension share its keychain group, `$(AppIdentifierPrefix)com.anzhiyu.yuyucode.ios`, where they read the device key the app made; the app has the Push Notifications capability too, and Associated Domains for `applinks:code.anzhiyu.com` (below). A signed build needs a team that can register all of these; automatic signing does, adding Associated Domains to the App ID the first time, with the team given on the command line (`DEVELOPMENT_TEAM=…`) or in Xcode, never committed. A few files in `YuyuCode/Theme` are members of the extensions too.
 
-The app is SwiftUI. `Packages/YuyuKit` holds what does not draw: the session model and its patches, the typed host client over the `HostChannel` interface, the owner's host-level calls among it (settings, remote access and devices, updates, problem reports), `RemoteChannel`, which pairs with a host from its code and reaches it over its direct addresses and through the Yuyu Code relay with the hosts' encrypted channel (`Remote/`), the Yuyu Code account, which signs in through the website, keeps its refresh token in the keychain and lists and signs out the account's clients (`Account/`), the notifications hosts seal to this device and the Live Activity's attributes (`Push/`), and what the app and its extensions pass through the App Group's container (`AppGroup/`): the widgets' snapshot of plan limits, the share extension's choices, the shares waiting for a draft, and the hosts' signing keys, which the extensions check notifications with. The app writes all but the shares as its hosts change, and the extensions never reach a host.
+The app is SwiftUI. `Packages/YuyuKit` holds what does not draw: the session model and its patches, the typed host client over the `HostChannel` interface, the owner's host-level calls among it (settings, remote access and devices, updates, problem reports), `RemoteChannel`, which pairs with a host from its code and reaches it over its direct addresses and through the Yuyu Code relay with the hosts' encrypted channel (`Remote/`), the Yuyu Code account, which signs in through the website, keeps its refresh token in the keychain and lists and signs out the account's clients (`Account/`), the notifications hosts seal to this device and the Live Activity's attributes (`Push/`), and what the app and its extensions pass through the App Group's container (`AppGroup/`): the widgets' snapshot of plan limits, the share extension's choices, the shares waiting for a draft or to be sent to a Bot, and the hosts' signing keys, which the extensions check notifications with. The app writes all but the shares as its hosts change, and the extensions never reach a host.
 
 ## Shared parts
 
@@ -57,6 +57,14 @@ node ../../tools/yuyu/bot-felt.mjs
 ```
 
 The first also writes the names of the sets, outfits and characters into `Resources/Yuyu.xcstrings`, and CI checks its output. The second paints the felt in Chrome, whose canvas drawing differs a little between machines, so it runs by hand when the felt or a plush shape changes.
+
+## Host messages
+
+A host sends most of the text it writes for the user, such as a failure's notice, a notification or what an always-allow remembers, with the key and params of that text beside it. `HostMessage` words it in the language the app shows, when it is shown, so it follows a switch of language; a key the app does not know, or one that lacks a param, leaves the host's own words. The text is in `Packages/YuyuKit/Sources/YuyuKit/Resources/HostMessages.json`, written from the desktop's catalogs. After that text changes, write it again from the Yuyu Code repository with desktop dependencies installed; CI checks it:
+
+```sh
+node ../../tools/yuyu/host-messages.mjs
+```
 
 ## Notifications
 

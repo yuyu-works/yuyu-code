@@ -1,7 +1,12 @@
 // Codex 账号与套餐限额到 Kettu 领域模型的映射，套餐显示名与官方 Codex CLI / ChatGPT 保持同步。
 
 import type { AgentAccount, PlanLimit, ProviderBalance } from '@shared/agent-host'
-import { isNonLimitTurnError, isTransientRateLimit, windowParts } from '@shared/plan-limits'
+import {
+  classifyTurnError,
+  isNonLimitTurnError,
+  isTransientRateLimit,
+  windowParts,
+} from '@shared/plan-limits'
 import { matchesQuotaOrRateLimitErrorData } from '../errors'
 import { t } from '../i18n'
 import { isObject } from '../settings-file'
@@ -449,9 +454,20 @@ export function isCodexLimitRejectionError(
   collectErrorMeta(error, meta)
   if (mapped) collectErrorMeta(mapped, meta)
 
-  if (meta.infos.some(isCodexLimitErrorInfo)) return true
-
   const combined = meta.texts.join('\n')
+  const classified = classifyTurnError({
+    message: combined,
+    code: mapped?.code ?? null,
+    data: mapped?.data ?? error,
+  })
+  if (
+    classified.kind === 'content_restricted' ||
+    classified.kind === 'concurrency_limit' ||
+    classified.kind === 'account_disabled_or_revoked'
+  ) {
+    return false
+  }
+  if (meta.infos.some(isCodexLimitErrorInfo)) return true
   if (combined && isNonLimitTurnError(combined)) return false
 
   if (meta.statuses.includes(402)) return true

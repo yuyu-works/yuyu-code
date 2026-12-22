@@ -9,6 +9,9 @@ struct HostBot: Identifiable, Equatable {
 
   var id: String { "\(host.id)/\(bot.id)" }
 
+  /// True when this Bot is designated as its host's Personal Agent and `personal-agent-v1` is supported.
+  @MainActor var isPersonal: Bool { host.isPersonalBot(bot.id) }
+
   static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.host === rhs.host && lhs.bot == rhs.bot
   }
@@ -30,24 +33,43 @@ struct HostBot: Identifiable, Equatable {
 enum HomeBotOrder {
   static let key = "homeBotOrder"
 
-  static func ordered(_ bots: [HostBot], saved: String) -> [HostBot] {
-    BotOrder.ordered(bots, id: \.id, createdAt: \.bot.createdAt, saved: saved)
+  @MainActor static func personalIds(in bots: [HostBot]) -> Set<String> {
+    Set(bots.filter(\.isPersonal).map(\.id))
+  }
+
+  @MainActor static func ordered(_ bots: [HostBot], saved: String) -> [HostBot] {
+    let base = BotOrder.ordered(bots, id: \.id, createdAt: \.bot.createdAt, saved: saved)
+    return PersonalAgentHelpers.orderedFirst(base, id: \.id, personalIds: personalIds(in: base))
   }
 
   /// What to save once `moving` takes `target`'s place among those `shown`: the Bots of other
-  /// computers, not shown while one is chosen, keep their places.
-  static func move(_ moving: String, to target: String, shown: [HostBot], saved: String) -> String? {
-    BotOrder.move(moving, to: target, shownIds: shown.map(\.id), saved: saved)
+  /// computers, not shown while one is chosen, keep their places, and Personal Agents stay first.
+  @MainActor static func move(_ moving: String, to target: String, shown: [HostBot], saved: String) -> String? {
+    let personal = personalIds(in: shown)
+    if personal.isEmpty {
+      return BotOrder.move(moving, to: target, shownIds: shown.map(\.id), saved: saved)
+    }
+    return PersonalAgentHelpers.moveKeepingPersonalFirst(
+      moving, to: target, shownIds: shown.map(\.id), personalIds: personal, saved: saved)
   }
 
   /// What to save once the Bot at `sourceIndex` moves to `destinationIndex` among those `shown`.
-  static func move(from sourceIndex: Int, to destinationIndex: Int, shown: [HostBot], saved: String) -> String? {
-    BotOrder.move(from: sourceIndex, to: destinationIndex, shownIds: shown.map(\.id), saved: saved)
+  @MainActor static func move(from sourceIndex: Int, to destinationIndex: Int, shown: [HostBot], saved: String) -> String? {
+    let personal = personalIds(in: shown)
+    if personal.isEmpty {
+      return BotOrder.move(from: sourceIndex, to: destinationIndex, shownIds: shown.map(\.id), saved: saved)
+    }
+    return PersonalAgentHelpers.moveKeepingPersonalFirst(
+      from: sourceIndex, to: destinationIndex, shownIds: shown.map(\.id), personalIds: personal, saved: saved)
   }
 
   /// What to save once `botId` shifts by `delta` (`-1` previous, `+1` next) among those `shown`.
-  static func shift(_ botId: String, by delta: Int, shown: [HostBot], saved: String) -> String? {
-    BotOrder.shift(botId, by: delta, shownIds: shown.map(\.id), saved: saved)
+  @MainActor static func shift(_ botId: String, by delta: Int, shown: [HostBot], saved: String) -> String? {
+    let shownIds = shown.map(\.id)
+    guard let from = shownIds.firstIndex(of: botId) else { return nil }
+    let to = from + delta
+    guard shownIds.indices.contains(to) else { return nil }
+    return move(from: from, to: to, shown: shown, saved: saved)
   }
 }
 
@@ -306,6 +328,23 @@ struct HomeBotsSection: View {
       }
     }
     Section {
+      if item.host.supportsPersonalAgent {
+        let isPersonal = item.isPersonal
+        Button {
+          togglePersonal(item)
+        } label: {
+          Label {
+            if isPersonal {
+              Text("Remove Personal Assistant role", tableName: "Yuyu")
+            } else {
+              Text("Set as Personal Assistant", tableName: "Yuyu")
+            }
+          } icon: {
+            Image(icon: isPersonal ? .star : .starFill)
+          }
+        }
+        .disabled(!live)
+      }
       Button {
         item.host.setBotPaused(item.bot.id, paused: !item.bot.paused)
       } label: {
@@ -336,6 +375,23 @@ struct HomeBotsSection: View {
         app.open(.botChat(BotChatRoute(hostId: item.host.id, botId: item.bot.id, chatId: result.chatId)))
       } else {
         app.open(BotRef(hostId: item.host.id, botId: item.bot.id))
+      }
+    }
+  }
+
+  private func togglePersonal(_ item: HostBot) {
+    let removing = item.isPersonal
+    Task {
+      do {
+        _ = try await item.host.setPersonalBot(removing ? nil : item.bot.id)
+        app.toast = Toast(
+          message: removing
+            ? String(localized: "Personal Assistant role removed", table: "Yuyu")
+            : String(localized: "\(item.bot.name) is now your Personal Assistant", table: "Yuyu"),
+          action: String(localized: "OK")
+        ) {}
+      } catch {
+        item.host.actionError = item.host.words(for: error)
       }
     }
   }
@@ -697,6 +753,10 @@ struct BotCompactRow: View {
               .foregroundStyle(Palette.ink)
               .lineLimit(1)
 
+            if host.isPersonalBot(bot.id) {
+              PersonalAgentBadgePill(compact: true)
+            }
+
             if isPinned {
               Image(icon: .pin)
                 .font(Typography.icon(11.5))
@@ -752,6 +812,35 @@ struct BotCompactRow: View {
     }
     .buttonStyle(RowPressStyle())
     .contextMenu {
+      if host.supportsPersonalAgent {
+        let isPersonal = host.isPersonalBot(bot.id)
+        Button {
+          Task {
+            do {
+              _ = try await host.setPersonalBot(isPersonal ? nil : bot.id)
+              app.toast = Toast(
+                message: isPersonal
+                  ? String(localized: "Personal Assistant role removed", table: "Yuyu")
+                  : String(localized: "\(bot.name) is now your Personal Assistant", table: "Yuyu"),
+                action: String(localized: "OK")
+              ) {}
+            } catch {
+              host.actionError = host.words(for: error)
+            }
+          }
+        } label: {
+          Label {
+            if isPersonal {
+              Text("Remove Personal Assistant role", tableName: "Yuyu")
+            } else {
+              Text("Set as Personal Assistant", tableName: "Yuyu")
+            }
+          } icon: {
+            Image(icon: isPersonal ? .star : .starFill)
+          }
+        }
+        .disabled(!host.state.isConnected)
+      }
       if let onTogglePin {
         Button(action: onTogglePin) {
           Label(isPinned ? "Unpin" : "Pin", image: isPinned ? .unpin : .pin)
