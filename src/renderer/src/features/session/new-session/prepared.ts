@@ -6,7 +6,7 @@ import type { SessionSummary } from '@shared/agent-host'
 import { CODEX_COLLABORATION_OPTION_ID } from '@shared/permission-modes'
 import { peerSpeedOptionIds } from '@shared/speed-option'
 import type { AgentId, ConfigOption } from '@shared/thread'
-import { errorMessage, host, hostAt } from '@renderer/lib/host'
+import { errorCode, errorMessage, host, hostAt } from '@renderer/lib/host'
 import {
   agentKey,
   clearModePick,
@@ -268,7 +268,7 @@ export function prepareFor(next: PrepareTarget | null): void {
 }
 
 /** Opens or reuses the prepared session; with `replace`, a new one in place of the one held. */
-export async function prepare(t: PrepareTarget, replace = false): Promise<void> {
+export async function prepare(t: PrepareTarget, replace = false, again = true): Promise<void> {
   const key = keyOf(t)
   const current = useAgentOptionsStore.getState().prepared
   if (!replace && current?.key === key && (current.opening || current.summary)) return
@@ -324,6 +324,9 @@ export async function prepare(t: PrepareTarget, replace = false): Promise<void> 
   } catch (error) {
     const now = useAgentOptionsStore.getState().prepared
     if (token !== prepareToken || now?.key !== key) return
+    // yuyu: the host dropped it before it had opened, as when credit to spend came. Another is
+    // opened, as `preparedRemoved` does, but only once: an agent may exit each time it starts.
+    if (again && errorCode(error) === 'not_found') return prepare(t, true, false)
     setPrepared({ ...now, opening: false, error: errorMessage(error) })
   }
 }

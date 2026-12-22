@@ -94,6 +94,10 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
     host = AgentHost.start({
       userDataPath: message.userDataPath,
       appVersion: message.appVersion,
+      // yuyu: a development run may treat a local YUYU.API as the real one.
+      ...(!message.isPackaged && process.env.YUYU_API_ADDRESS
+        ? { yuyuApiAddress: process.env.YUYU_API_ADDRESS }
+        : {}),
       platform: message.platform,
       nodeRuntime: message.nodeRuntime,
       fakeAgentPath: message.fakeAgentPath,

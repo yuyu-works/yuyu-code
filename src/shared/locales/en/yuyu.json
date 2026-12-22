@@ -1829,5 +1829,76 @@
       "unreadable": "That image is damaged or blank. Try another one. The icon has not changed.",
       "svg": "That SVG is too complex or has something that cannot be drawn here. Export it as a PNG and choose that. The icon has not changed."
     }
+  },
+  "letter": {
+    "yuan": "¥{{amount}}",
+    "days_one": "{{count}} day",
+    "days_other": "{{count}} days",
+    "hours_one": "{{count}} hour",
+    "hours_other": "{{count}} hours",
+    "lastHour": "under an hour",
+    "post": {
+      "label": "There is a letter for you",
+      "open": "Open",
+      "hide": "Don’t show again",
+      "hidden": "Letter put away",
+      "hiddenHint": "You can still open it from the pet’s menu.",
+      "again": "Read the letter"
+    },
+    "credit": {
+      "name": "Gift",
+      "left": ", {{time}} left",
+      "hint": "Good until {{time}}, only for requests from Yuyu Code"
+    },
+    "title": "A year-end letter from Yuyu Code",
+    "seal": "Break the seal",
+    "hint": "Click the seal to open it",
+    "to": "To you, and this year",
+    "heading": "Thank you for this year",
+    "thanks": "Thank you for handing Yuyu Code so much of your work, and for telling us when something went wrong.",
+    "gift": "Here is {{amount}} of credit, for the small thing you always meant to build and never got to.",
+    "soldOut": "The {{amount}} of credit has all been given away, but the letter still wanted to reach you.",
+    "ended": "The {{amount}} of credit can no longer be accepted, but the letter still wanted to reach you.",
+    "wish": "See you in the new year.",
+    "year": {
+      "sessions": "sessions",
+      "turns": "turns",
+      "latest": "latest night",
+      "note": "Your {{year}} on this computer, counted only here"
+    },
+    "ticket": {
+      "name": "Yuyu Code credit",
+      "offer": "Good for {{period}} once accepted, only for requests from Yuyu Code",
+      "until": "Good until {{time}}, only for requests from Yuyu Code",
+      "over": "Expired {{time}}",
+      "from": "From YUYU.API",
+      "taken": "Yours"
+    },
+    "take": "Accept",
+    "taking": "Accepting…",
+    "retry": "Try again",
+    "later": "Not now",
+    "connect": "Connect YUYU.API to accept",
+    "connectNote": "Opens your browser to sign in or sign up, about a minute",
+    "connecting": "Waiting for you in the browser…",
+    "enterKey": "I have a key",
+    "start": "Start using it",
+    "startNote": "In your YUYU.API account, beside your balance",
+    "startPick": "Used only when YUYU.API is selected",
+    "keep": "Keep the letter",
+    "notes": {
+      "offline": "YUYU.API could not be reached. Check your network and try again.",
+      "busy": "A lot of people are accepting right now. Try again in a minute.",
+      "limited": "It can’t be sent right now. Try again later or on another network.",
+      "signIn": "Your key no longer works. Connect again to accept.",
+      "unavailable": "This key can’t accept the credit. One from your personal account can."
+    },
+    "changeKey": "Use another key",
+    "said": {
+      "arrived": "The letter is here. Break the seal to open it.",
+      "opened": "Thank you for this year. There is {{amount}} of credit in the letter.",
+      "openedBare": "Thank you for this year.",
+      "taken": "Accepted {{amount}} of credit, good until {{time}}"
+    }
   }
 }
