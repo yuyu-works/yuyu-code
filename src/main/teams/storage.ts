@@ -234,6 +234,11 @@ export function teamDirPath(
   )
 }
 
+/** Where `../team-tasks/storage` keeps the team's tasks. */
+export function teamTasksPath(teamDir: string): string {
+  return join(teamDir, 'tasks')
+}
+
 /** Lists locally persisted team UUIDs for an (instance, account) so offline restarts restore cached teams. */
 export async function listLocalTeamIds(
   userDataPath: string,
@@ -312,7 +317,7 @@ async function ensureTeamDirHierarchy(
  * Reads a team file. One that is damaged is moved aside, so that a later write cannot destroy what
  * is left of it. One that the disk refuses throws: it says nothing about what it holds.
  */
-async function readTeamFile(
+export async function readTeamFile(
   file: string,
   valid: (value: Record<string, unknown>) => boolean,
 ): Promise<Record<string, unknown> | 'missing' | 'damaged'> {
@@ -442,7 +447,7 @@ export async function writeTeamRepoBindings(
 }
 
 /**
- * Deletes all device keys, unwrapped TK/PK keys, invite secrets, and decrypted caches for a
+ * Deletes all device keys, unwrapped TK/PK keys, invite secrets, tasks, and decrypted caches for a
  * single team, without touching any other team or instance. After a removal, `removedInfo` and the
  * team's name stay for the notice until the user dismisses the team from their list.
  */
@@ -459,6 +464,7 @@ export async function wipeTeamSecretsAndCache(
   for (const name of await readdir(dirname(file)).catch(() => [])) {
     if (name.startsWith('secrets.enc')) await rm(join(dirname(file), name), { force: true })
   }
+  await rm(teamTasksPath(dirname(file)), { recursive: true, force: true })
   const previous = await readTeamState(userDataPath, instanceStorageKey, accountId, teamId).catch(
     () => emptyTeamState(),
   )

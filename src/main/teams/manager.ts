@@ -4,6 +4,7 @@
 // empty-project recovery, atomic owner transfer, backup restore replay, local repository binding,
 // and plain-text resource publishing/activation/withdrawal.
 
+import { createHash } from 'node:crypto'
 import { equalBytes } from '@noble/ciphers/utils.js'
 import { bytesToHex, hexToBytes, randomBytes } from '@noble/hashes/utils.js'
 import {
@@ -148,6 +149,7 @@ import {
   type TeamScopeLockState,
   type TeamsSnapshot,
   type TeamSummary,
+  type TeamTaskAccess,
   type WithdrawalEntry,
   type WithdrawResourceInput,
 } from '@shared/teams'
@@ -179,6 +181,7 @@ import {
   readTeamRepoBindings,
   readTeamSecrets,
   readTeamState,
+  teamDirPath,
   wipeTeamSecretsAndCache,
   writeTeamRepoBindings,
   writeTeamSecrets,
@@ -229,6 +232,34 @@ export interface TeamTransportContext extends TeamAccountContext {
   instanceAdmin: boolean
   bearer: string
   fetcher: InstanceFetch
+}
+
+/** A project as its tasks need it: both chains as checked here, and what this computer can open. */
+export interface TeamProjectScope {
+  account: TeamAccount
+  /** Null while this computer may not ask the server. */
+  ctx: TeamTransportContext | null
+  /** Why the chains could not be read on when that was asked for. */
+  failed: TeamHttpError | null
+  access: Exclude<TeamTaskAccess, 'unsupported'>
+  /** The keyring would not open this computer's keys, so nothing can be read or signed. */
+  keysUnread: boolean
+  /** The states by sequence number. Null while they cannot be checked, or were never read. */
+  chains: {
+    team: ReadonlyMap<number, State>
+    project: ReadonlyMap<number, State>
+    newestTeam: State
+    newestProject: State
+  } | null
+  receiptKeys: Uint8Array[]
+  device: StoredTeamDeviceKey | null
+  /** The project's keys by epoch. */
+  keys: Readonly<Record<string, string>>
+  /** The members' names by account. */
+  names: ReadonlyMap<string, string>
+  /** The team as last read. */
+  detail: TeamDetailSnapshot | null
+  teamDir: string
 }
 
 export interface TeamManagerOptions {
@@ -694,6 +725,8 @@ export class TeamManager {
   private queues = new Map<string, Promise<unknown>>()
   private knownAccounts = ''
   private retry: ReturnType<typeof setTimeout> | null = null
+  /** The last chains checked for `openProject`, by team or project and named by all they hold. */
+  private checked = new Map<string, { source: string; replay: VerifiedReplay | ProjectReplay }>()
   private readonly now: () => number
   private readonly rekeyJitterMs: number
 
@@ -2093,7 +2126,7 @@ export class TeamManager {
    * refers to commits not read yet is only behind, and waits for them.
    */
   private async acceptProjectChain(
-    pass: SyncPass,
+    pass: Pick<SyncPass, 'ctx' | 'http' | 'teamId' | 'localState' | 'team' | 'behind'>,
     projectId: string,
     chain: StoredChainCommit[],
   ): Promise<ProjectReplay | null> {
@@ -6243,6 +6276,178 @@ export class TeamManager {
     return isLocked(after, projectId)
       ? { ok: false, code: 'scope_locked' }
       : { ok: true, data: undefined }
+  }
+
+  /**
+   * What tasks need of a project. With `pull` its chains are read on first, in the team's turn.
+   * Without it only files are read, so that a page does not wait for a sync or a slow server.
+   * Null for a team this computer does not know.
+   */
+  openProject(teamId: string, projectId: string, pull = false): Promise<TeamProjectScope | null> {
+    const run = () => this.readProjectScope(teamId, projectId, pull)
+    return pull ? this.exclusive(teamId, run) : run()
+  }
+
+  private async readProjectScope(
+    teamId: string,
+    projectId: string,
+    pull: boolean,
+  ): Promise<TeamProjectScope | null> {
+    const account = this.accountOf(teamId)
+    if (!account) return null
+    const { secrets, keysUnread, localState } = await this.readLocal(account, teamId)
+    const resolved = await this.resolveTeamContext(teamId)
+    const open = resolved?.ctx.accountId === account.accountId ? resolved : null
+    const device = secrets?.device ?? null
+    const detail = this.details.get(teamId) ?? null
+    const scope: TeamProjectScope = {
+      account,
+      ctx: open?.ctx ?? null,
+      failed: null,
+      access: 'ready',
+      keysUnread,
+      chains: null,
+      receiptKeys: open ? receiptKeysOf(open.ctx) : [],
+      device,
+      keys: secrets?.projectKeys[projectId] ?? {},
+      names: new Map(Object.entries(localState.cachedMemberNames ?? {})),
+      detail,
+      teamDir: teamDirPath(
+        this.options.userDataPath,
+        account.storageKey,
+        account.accountId,
+        teamId,
+      ),
+    }
+    if (localState.removedInfo) return { ...scope, access: 'no_access' }
+    if (isLocked(localState, projectId)) return { ...scope, access: 'locked' }
+    if (!device || localState.method4Confirmation) return { ...scope, access: 'waiting_key' }
+    if (!open || scope.receiptKeys.length === 0) return scope
+
+    const { ctx, http } = open
+    const read = pull
+      ? await this.pullProject(ctx, http, teamId, projectId, localState)
+      : await this.savedProject(ctx, teamId, projectId, localState)
+    if (isLocked(localState, projectId)) return { ...scope, access: 'locked' }
+    scope.failed = read.failed
+    if (read.failed && isServerRefusal(read.failed)) scope.access = 'no_access'
+    if (!read.team || !read.project) return scope
+    const { team, project } = read
+    scope.chains = {
+      team: team.statesBySeq,
+      project: project.statesBySeq,
+      newestTeam: team.state,
+      newestProject: project.state,
+    }
+    const own = team.state.devices.get(bytesToHex(uuidToBytes(device.deviceId)))
+    const me = bytesToHex(uuidToBytes(account.accountId))
+    if (!own || own.revoked || !active(project.state, team.state, me)) {
+      return { ...scope, access: 'no_access' }
+    }
+    const { epoch, recovering } = project.state
+    if (secrets && pull && !scope.keys[String(epoch)]) {
+      const keys = (secrets.projectKeys[projectId] ??= {})
+      const missing: TeamHttpError[] = []
+      await this.readKeys(device, project, keys, missing, (fromEpoch) =>
+        http.getProjectEnvelopes(teamId, projectId, device.deviceId, fromEpoch),
+      )
+      scope.keys = keys
+      if (keys[String(epoch)]) await this.saveSecrets(account, teamId, secrets)
+    }
+    const shown = detail?.projects.find((p) => p.projectId === projectId)
+    if (!scope.keys[String(epoch)]) scope.access = 'waiting_key'
+    else if (recovering || project.effective?.pauseWrites || detail?.summary.restoreReplayMode)
+      scope.access = 'writes_paused'
+    // Renewed keys come with a new epoch, so what was read of an older one says nothing.
+    else if (shown?.rekeyPending && shown.keyEpoch === epoch) scope.access = 'rekey_pending'
+    return scope
+  }
+
+  /** The chains as saved. One that no longer checks out is left to the next sync to report. */
+  private async savedProject(
+    ctx: TeamTransportContext,
+    teamId: string,
+    projectId: string,
+    localState: StoredTeamState,
+  ): Promise<{ failed: null; team?: VerifiedReplay; project?: ProjectReplay }> {
+    const { teamChain } = localState
+    const projectChain = localState.projectChains[projectId] ?? []
+    if (!teamChain.length || !projectChain.length) return { failed: null }
+    try {
+      const team = await this.checkedOnce(teamId, ctx, [teamChain], () =>
+        this.replayTeamChain(ctx, teamId, teamChain),
+      )
+      const project = await this.checkedOnce(projectId, ctx, [teamChain, projectChain], () =>
+        this.replayProjectChain(ctx, teamId, projectId, projectChain, team),
+      )
+      return { failed: null, team, project }
+    } catch {
+      return { failed: null }
+    }
+  }
+
+  private async pullProject(
+    ctx: TeamTransportContext,
+    http: TeamHttpClient,
+    teamId: string,
+    projectId: string,
+    localState: StoredTeamState,
+  ): Promise<{ failed: TeamHttpError | null; team?: VerifiedReplay; project?: ProjectReplay }> {
+    const had = [localState.teamChain.length, localState.projectChains[projectId]?.length ?? 0]
+    // A commit made between the two reads leaves the project referring to more than was read.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const teamRead = await this.pullChain(localState.teamChain, (seq) =>
+        http.getTeamChain(teamId, seq),
+      )
+      if (!teamRead.ok) return { failed: teamRead }
+      const projectRead = await this.pullChain(localState.projectChains[projectId] ?? [], (seq) =>
+        http.getProjectChain(teamId, projectId, seq),
+      )
+      const team = await this.checkedOnce(teamId, ctx, [teamRead.chain], () =>
+        this.acceptTeamChain(ctx, http, teamId, localState, teamRead.chain),
+      )
+      if (!team) return { failed: null }
+      localState.teamChain = teamRead.chain
+      if (!projectRead.ok) return { failed: projectRead }
+      const pass = { ctx, http, teamId, localState, team, behind: false }
+      const project = await this.checkedOnce(
+        projectId,
+        ctx,
+        [teamRead.chain, projectRead.chain],
+        () => this.acceptProjectChain(pass, projectId, projectRead.chain),
+      )
+      if (!project) {
+        if (pass.behind) continue
+        return { failed: null }
+      }
+      localState.projectChains[projectId] = projectRead.chain
+      if (had[0] !== teamRead.chain.length || had[1] !== projectRead.chain.length) {
+        await this.saveState(ctx, teamId, localState)
+      }
+      return { failed: null, team, project }
+    }
+    return { failed: null }
+  }
+
+  /** Checking a chain takes long, so one that holds exactly what the last one did is not again. */
+  private async checkedOnce<T extends VerifiedReplay | ProjectReplay | null>(
+    id: string,
+    ctx: TeamTransportContext,
+    chains: readonly StoredChainCommit[][],
+    check: () => T | Promise<T>,
+  ): Promise<T> {
+    const hash = createHash('sha256')
+    const { instanceUuid, mode, receiptPk = '', receiptVerifyKeys = [] } = ctx
+    hash.update([instanceUuid, mode, receiptPk, ...receiptVerifyKeys].join(' '))
+    for (const { seq, hashB64, bodyB64, signatureB64, receiptB64 } of chains.flat()) {
+      hash.update(`\n${seq} ${hashB64} ${bodyB64} ${signatureB64} ${receiptB64}`)
+    }
+    const source = hash.digest('hex')
+    const last = this.checked.get(id)
+    if (last?.source === source) return last.replay as T
+    const replay = await check()
+    if (replay) this.checked.set(id, { source, replay })
+    return replay
   }
 
   /** Removes a team the user was removed from out of the local switcher list (Frame B7). */

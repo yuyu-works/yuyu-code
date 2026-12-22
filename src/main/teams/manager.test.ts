@@ -3231,4 +3231,50 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     })
     expect(published.ok).toBe(true)
   })
+
+  it('opens a project for its tasks once both chains check out, and asks nothing when locked', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId, projectId } = await teamWithContent(owner)
+    const member = await addMember(owner, teamId, memberDir, memberId)
+    const role = { teamId, projectId, accountId: memberId, role: 'member' as const }
+    expect((await owner.setProjectMemberRole(role)).ok).toBe(true)
+    expect(await member.openProject(generateUuidV4(), projectId, true)).toBeNull()
+
+    // What was not read yet is not taken for a project without members or keys.
+    const unread = await member.openProject(teamId, projectId)
+    expect(unread).toMatchObject({ access: 'ready', chains: null, keys: {} })
+    const first = (await member.openProject(teamId, projectId, true))!
+    expect(first.access).toBe('ready')
+    expect(first.chains!.newestTeam.head![0]).toBe(server.teams.get(teamId)!.state.head![0])
+    const project = server.teams.get(teamId)!.projects.get(projectId)!
+    expect(first.chains!.newestProject.head![0]).toBe(project.state.head![0])
+    expect(Object.keys(first.keys)).toEqual([String(project.state.epoch)])
+
+    sent.length = 0
+    const again = (await member.openProject(teamId, projectId, true))!
+    expect(sent.map((request) => request.replace(/.*\/(chain|envelopes)\/.*/, '$1'))).toEqual([
+      'chain',
+      'chain',
+    ])
+    expect(again.chains!.newestProject).toBe(first.chains!.newestProject)
+    drop = { path: /.*/, how: 'network' }
+    const offline = (await member.openProject(teamId, projectId, true))!
+    expect(offline).toMatchObject({ access: 'ready', failed: { fromServer: false }, chains: null })
+    expect((await member.openProject(teamId, projectId))!.chains!.newestProject).toBe(
+      first.chains!.newestProject,
+    )
+    drop = null
+
+    expect((await owner.removeProjectMember(teamId, projectId, memberId)).ok).toBe(true)
+    expect((await member.openProject(teamId, projectId, true))!.access).toBe('no_access')
+    const last = project.commits.at(-1)!
+    project.commits.push({ ...last, seq: last.seq + 1 })
+    expect((await member.openProject(teamId, projectId, true))!.access).toBe('locked')
+    sent.length = 0
+    expect(await member.openProject(teamId, projectId, true)).toMatchObject({
+      access: 'locked',
+      chains: null,
+    })
+    expect(sent).toEqual([])
+  })
 })
