@@ -186,11 +186,18 @@ class HostMessageTest {
         )
         val newer = refusal("The session is melting", """{"reason": "session.melting"}""")
         val older = refusal("The session is running", """{"status": "running"}""")
+        // The Marketplace's name their text by the service's code, and an agent's have a number.
+        val withdrawn = refusal("Its publisher withdrew this version", """{"code": "withdrawn", "problems": []}""")
+        val unclear = refusal("The Marketplace answered 500", """{"code": "failed"}""")
+        val agent = refusal("Not signed in", """{"code": -32000}""")
         inChinese {
             assertEquals("会话当前状态：正在运行", busy.message)
             assertEquals("The session is running", busy.hostMessage)
             assertEquals("The session is melting", newer.message)
             assertEquals("The session is running", older.message)
+            assertEquals("这个版本已被撤回。", withdrawn.message)
+            assertEquals("The Marketplace answered 500", unclear.message)
+            assertEquals("Not signed in", agent.message)
         }
     }
 
