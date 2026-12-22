@@ -4725,7 +4725,7 @@ export class AppStore {
       const refusal = error instanceof HostCallError ? error : undefined;
       if (refusal === undefined) return;
       this.setBotOrderUnsent(hostId, false);
-      if (this.isMethodUnavailable(refusal)) {
+      if (this.isMethodUnavailable(error as Error)) {
         this.botOrderByHost = recordSet(this.botOrderByHost, hostId, null);
         return;
       }
