@@ -59,12 +59,6 @@ data class SharedFile(
     val mimeType: String? = null,
 )
 
-/** Shared draft text and files staged for a Bot conversation opened from Share. */
-data class StagedBotDraft(
-    val text: String = "",
-    val sharedFiles: List<SharedFile> = emptyList(),
-)
-
 /** 主机页内管理子页面枚举。 */
 enum class HostManagePage {
     Agents,

@@ -811,6 +811,12 @@ function brandTable(source) {
       '%@ characters too long. At most %@ can be handed over at once; save it to the draft and shorten it there.',
       '超出 %@ 字，一次最多交 %@ 字。先放进草稿，改短后再发。',
     ],
+    ['Goes into the draft once %@ is connected', '等 %@ 连上后放进草稿'],
+    ["Couldn't add this to the draft", '没能放进草稿'],
+    [
+      "Couldn't save this to the draft. Check the free space on this phone.",
+      '没能存进草稿，看看手机空间还够不够',
+    ],
   ]
   for (const [key, value] of overrides) {
     if (chinese.get(key) !== value) {

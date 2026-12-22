@@ -2933,10 +2933,10 @@ fun PersonalAgentHandoffResultCard(
 }
 
 // ============================================================================
-// 5. PendingBotSharesStrip (offline outbox status inside BotChatScreen)
+// 5. PendingBotSharesStrip (offline outbox and draft status inside BotChatScreen)
 // ============================================================================
 
-/** Strip displaying locally queued or failed shares targeting this Bot. */
+/** Strip displaying locally queued or failed shares targeting this Bot, and files that wait to join its draft. */
 @Composable
 fun PendingBotSharesStrip(
     items: List<PendingBotShare>,
@@ -2955,10 +2955,11 @@ fun PendingBotSharesStrip(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         items.forEach { item ->
-            val failed = item.state == PendingBotShareState.FAILED
+            val forDraft = item.state == PendingBotShareState.DRAFT
+            val failed = item.state == PendingBotShareState.FAILED || (forDraft && item.lastError != null)
             val sending = item.state == PendingBotShareState.SENDING
             val preview = item.text.trim().ifEmpty {
-                item.sharedFiles.firstOrNull()?.name ?: YuyuStrings.t("Queued locally")
+                item.sharedFiles.joinToString(", ") { it.name }.ifEmpty { YuyuStrings.t("Queued locally") }
             }
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -2991,8 +2992,13 @@ fun PendingBotSharesStrip(
                                 sending -> YuyuStrings.t("Sending… (assistant)")
                                 failed -> localizePersonalAgentError(
                                     item.lastError?.takeIf { it.isNotBlank() }?.let(::RuntimeException),
-                                    YuyuStrings.t("Failed to send message"),
+                                    if (forDraft) {
+                                        YuyuStrings.t("Couldn't add this to the draft")
+                                    } else {
+                                        YuyuStrings.t("Failed to send message")
+                                    },
                                 )
+                                forDraft -> YuyuStrings.tf("Goes into the draft once %@ is connected", item.hostName)
                                 else -> YuyuStrings.tf(
                                     "Waiting for %@ (sends next time you open Yuyu Code)",
                                     item.hostName,
@@ -3011,7 +3017,7 @@ fun PendingBotSharesStrip(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    if (!sending && (failed || isOnline)) {
+                    if (!sending && (failed || (isOnline && !forDraft))) {
                         Text(
                             text = if (failed) YuyuStrings.t("Try again") else YuyuStrings.t("Send now"),
                             style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),

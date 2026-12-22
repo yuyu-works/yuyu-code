@@ -368,8 +368,6 @@ class AppModel(val context: Context) {
         },
         uncertainDeliveryMessage = YuyuStrings.t("May have already been sent. Check the conversation before retrying."),
     )
-    private val stagedBotDraftLock = Any()
-    private val stagedBotDrafts = HashMap<String, StagedBotDraft>()
     val siteIcons: SiteIconStore = run {
         val validator: (ByteArray) -> Boolean = { bytes ->
             runCatching {
@@ -923,14 +921,12 @@ class AppModel(val context: Context) {
             clearLiveUpdateStateForHost(id)
             taskScreenState.clearInMemoryForHost(id)
             pendingBotShareDispatcher.removeHost(id)
-            clearStagedBotDraftsForHost(id)
             hostModels.remove(id)?.stop()
             BotAvatarRegistry.evictHost(id)
         }
         if (clearBotAvatars) {
             BotAvatarRegistry.clear()
             pendingBotShareDispatcher.pruneForAccountChange(currentAccountId)
-            clearAllStagedBotDrafts()
         }
 
         // Freshly paired channels are already installed by pairComputer.
@@ -1913,22 +1909,19 @@ class AppModel(val context: Context) {
         }
     }
 
-    /** Clears pending shares and staged drafts when a host forgets this device. */
+    /** Clears pending shares when a host forgets this device. */
     fun onHostForgotten(hostId: String) {
         pendingBotShareDispatcher.removeHost(hostId)
-        clearStagedBotDraftsForHost(hostId)
     }
 
-    /** Clears pending shares and staged drafts targeting a deleted or migrated Bot. */
+    /** Clears pending shares targeting a deleted or migrated Bot. */
     fun onHostBotRemoved(hostId: String, botId: String) {
         pendingBotShareDispatcher.removeBot(hostId, botId)
-        clearStagedBotDraftsForBot(hostId, botId)
     }
 
-    /** Prunes pending shares and staged drafts for Bots no longer present after a full Bot sync. */
+    /** Prunes pending shares for Bots no longer present after a full Bot sync. */
     fun onHostBotsSynced(hostId: String, validBotIds: Set<String>) {
         pendingBotShareDispatcher.pruneMissingBots(hostId, validBotIds)
-        clearStagedBotDraftsMissingBots(hostId, validBotIds)
     }
 
     /**
@@ -2001,70 +1994,43 @@ class AppModel(val context: Context) {
         pendingBotShareDispatcher.cancel(shareId)
     }
 
-    /** Stages shared text and files to prefill a Bot conversation's draft when opened. */
-    fun stageBotDraft(hostId: String, botId: String, text: String, sharedFiles: List<SharedFile>) {
+    /** Saves shared text and files for a Bot's draft. They wait on the device until its chat has taken them. */
+    fun saveBotDraft(hostId: String, botId: String, text: String, sharedFiles: List<SharedFile>) {
         if (text.isBlank() && sharedFiles.isEmpty()) return
-        val key = "$hostId/$botId"
-        synchronized(stagedBotDraftLock) {
-            val prev = stagedBotDrafts[key]
-            val mergedText = listOfNotNull(
-                prev?.text?.takeIf { it.isNotBlank() },
-                text.takeIf { it.isNotBlank() },
-            ).joinToString("\n")
-            stagedBotDrafts[key] = StagedBotDraft(
-                text = mergedText,
-                sharedFiles = prev?.sharedFiles.orEmpty() + sharedFiles,
-            )
-        }
-    }
-
-    /** Consumes and clears any staged share draft targeting `(hostId, botId)`. */
-    fun consumeStagedBotDraft(hostId: String, botId: String): StagedBotDraft? {
-        val key = "$hostId/$botId"
-        return synchronized(stagedBotDraftLock) { stagedBotDrafts.remove(key) }
-    }
-
-    private fun discardStagedDraftFiles(draftsToDiscard: List<StagedBotDraft>) {
-        val files = draftsToDiscard.flatMap { it.sharedFiles }
-        if (files.isEmpty()) return
-        scope.launch(Dispatchers.IO) {
-            files.forEach { it.discard(context) }
-        }
-    }
-
-    private fun clearStagedBotDraftsForHost(hostId: String) {
-        val prefix = "$hostId/"
-        val removed = synchronized(stagedBotDraftLock) {
-            val keys = stagedBotDrafts.keys.filter { it.startsWith(prefix) }
-            keys.mapNotNull { stagedBotDrafts.remove(it) }
-        }
-        discardStagedDraftFiles(removed)
-    }
-
-    private fun clearStagedBotDraftsForBot(hostId: String, botId: String) {
-        val removed = synchronized(stagedBotDraftLock) {
-            listOfNotNull(stagedBotDrafts.remove("$hostId/$botId"))
-        }
-        discardStagedDraftFiles(removed)
-    }
-
-    private fun clearStagedBotDraftsMissingBots(hostId: String, validBotIds: Set<String>) {
-        val prefix = "$hostId/"
-        val removed = synchronized(stagedBotDraftLock) {
-            val keys = stagedBotDrafts.keys.filter { key ->
-                key.startsWith(prefix) && key.removePrefix(prefix) !in validBotIds
+        val host = hostById(hostId)
+        launchPersistentAction {
+            try {
+                val kept = withContext(Dispatchers.IO) {
+                    sharedFiles.map { it.promoteToPersistentShareCopy(context) }
+                }
+                pendingBotShareDispatcher.saveForDraft(
+                    PendingBotShare(
+                        accountId = currentSignedInAccountId(),
+                        hostId = hostId,
+                        hostName = host?.state?.value?.name ?: hostId,
+                        botId = botId,
+                        botName = host?.state?.value?.bot(botId)?.name ?: YuyuStrings.t("Assistant"),
+                        text = text,
+                        sharedFiles = kept,
+                        createdAtMs = System.currentTimeMillis(),
+                    ),
+                )
+                withContext(Dispatchers.IO) { (sharedFiles - kept.toSet()).forEach { it.discard(context) } }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                showToast(YuyuStrings.t("Couldn't save this to the draft. Check the free space on this phone."))
             }
-            keys.mapNotNull { stagedBotDrafts.remove(it) }
         }
-        discardStagedDraftFiles(removed)
     }
 
-    private fun clearAllStagedBotDrafts() {
-        val removed = synchronized(stagedBotDraftLock) {
-            stagedBotDrafts.values.toList().also { stagedBotDrafts.clear() }
-        }
-        discardStagedDraftFiles(removed)
-    }
+    /** See [PendingBotShareDispatcher.moveDrafts]. */
+    internal suspend fun moveBotDrafts(
+        hostId: String,
+        botId: String,
+        addText: (String) -> Unit,
+        attach: suspend (SharedFile) -> String?,
+    ) = pendingBotShareDispatcher.moveDrafts(hostId, botId, addText, attach)
 
     private suspend fun deliverPendingBotShare(item: PendingBotShare): PendingBotShareDeliveryResult {
         val activeAccountId = currentSignedInAccountId()
@@ -2836,7 +2802,6 @@ class AppModel(val context: Context) {
         requests.removeHost(hostId)
         agentInbox.removeHost(hostId)
         pendingBotShareDispatcher.removeHost(hostId)
-        clearStagedBotDraftsForHost(hostId)
         clearLiveUpdateStateForHost(hostId)
         hostModels.remove(hostId)?.let {
             it.stopSavingDrafts()

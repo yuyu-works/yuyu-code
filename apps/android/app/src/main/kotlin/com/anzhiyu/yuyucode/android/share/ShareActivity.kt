@@ -1333,7 +1333,7 @@ private fun ShareSheetScreen(
                     enabled = canSubmit,
                     onClick = {
                         val target = selectedBot ?: return@YuyuButton
-                        app.stageBotDraft(
+                        app.saveBotDraft(
                             hostId = target.hostId,
                             botId = target.bot.id,
                             text = finalText,

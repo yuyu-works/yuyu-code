@@ -131,7 +131,7 @@ import com.anzhiyu.yuyucode.android.app.resolveBotComposerOptions
 import com.anzhiyu.yuyucode.android.app.resolveBotModeOption
 import com.anzhiyu.yuyucode.android.app.resolvePendingSwitchOptions
 import com.anzhiyu.yuyucode.android.app.waitingRequests
-import com.anzhiyu.yuyucode.android.share.discard
+import com.anzhiyu.yuyucode.android.share.PendingBotShareState
 import com.anzhiyu.yuyucode.android.share.readPrepared
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerActionControls
@@ -683,39 +683,26 @@ fun BotChatScreen(
         }
     }
 
-    // Consume any staged draft sent from ShareActivity ("Save to draft") into the active composer.
-    LaunchedEffect(host.id, bot.id, sessionModel != null) {
-        val staged = app.consumeStagedBotDraft(host.id, bot.id) ?: return@LaunchedEffect
-        val incomingText = staged.text.trim()
-        if (incomingText.isNotEmpty()) {
-            if (sessionModel != null) {
-                val cur = sessionModel.state.value.draft
-                val merged = if (cur.isBlank()) incomingText else "$cur\n\n$incomingText"
-                sessionModel.updateDraft(merged)
-            } else {
-                val cur = botComposer.state.value.draft
-                val merged = if (cur.isBlank()) incomingText else "$cur\n\n$incomingText"
-                botComposer.updateDraft(merged)
-            }
-        }
-        if (staged.sharedFiles.isNotEmpty()) {
-            val appContext = context.applicationContext
-            val loads = staged.sharedFiles.map { sf ->
-                suspend {
-                    withContext(Dispatchers.IO) {
-                        try {
-                            sf.readPrepared(appContext)
-                        } finally {
-                            sf.discard(appContext)
-                        }
-                    }
-                }
-            }
-            if (sessionModel != null) {
-                sessionModel.attachBatch(loads = loads, onAdded = { haptics.contextClick() })
-            } else {
-                botComposer.attachBatch(loads = loads, onAdded = { haptics.contextClick() })
-            }
+    // Takes what "Save to draft" kept for this Bot: the text now, each file once the computer has it.
+    LaunchedEffect(host.id, bot.id, sessionModel, botComposer, isDefaultChat, hostOnline) {
+        if (!isDefaultChat) return@LaunchedEffect
+        val appContext = context.applicationContext
+        app.pendingBotShares.items.collect {
+            app.moveBotDrafts(
+                hostId = host.id,
+                botId = bot.id,
+                addText = { text ->
+                    val unsent = sessionModel?.state?.value?.draft ?: botComposer.state.value.draft
+                    val merged = if (unsent.isBlank()) text else "$unsent\n\n$text"
+                    if (sessionModel != null) sessionModel.updateDraft(merged) else botComposer.updateDraft(merged)
+                },
+                attach = { file ->
+                    val load = suspend { withContext(Dispatchers.IO) { file.readPrepared(appContext) } }
+                    val error = if (sessionModel != null) sessionModel.attachNow(load) else botComposer.attachNow(load)
+                    if (error == null) haptics.contextClick()
+                    error
+                },
+            )
         }
     }
 
@@ -2608,9 +2595,12 @@ fun BotChatScreen(
                 }
 
                 // 3.5. Locally queued offline shares waiting for this computer to reconnect
-                if (botPendingShares.isNotEmpty()) {
+                val shownPendingShares = botPendingShares.filter {
+                    it.state != PendingBotShareState.DRAFT || (isDefaultChat && (!hostOnline || it.lastError != null))
+                }
+                if (shownPendingShares.isNotEmpty()) {
                     PendingBotSharesStrip(
-                        items = botPendingShares,
+                        items = shownPendingShares,
                         isOnline = host.isOnline,
                         onRetry = { shareId -> app.retryPendingBotShare(shareId) },
                         onCancel = { shareId -> app.cancelPendingBotShare(shareId) },

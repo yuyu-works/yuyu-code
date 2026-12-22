@@ -23,6 +23,9 @@ enum class PendingBotShareState {
     QUEUED,
     SENDING,
     FAILED,
+
+    /** Saved for the Bot's draft: its chat takes it over, and nothing sends it from here. */
+    DRAFT,
 }
 
 /** One shared payload queued locally on Android until its target computer reconnects. */
@@ -140,6 +143,22 @@ class PendingBotShareStore(
 
     fun markFailed(id: String, error: String): PendingBotShare? = updateItem(id) {
         it.copy(state = PendingBotShareState.FAILED, lastError = error)
+    }
+
+    /** Changes a [PendingBotShareState.DRAFT] item, dropping it once it holds nothing more to move. */
+    fun updateDraft(id: String, transform: (PendingBotShare) -> PendingBotShare) {
+        synchronized(lock) {
+            val next = _items.value.mapNotNull { item ->
+                if (item.id != id || item.state != PendingBotShareState.DRAFT) {
+                    item
+                } else {
+                    transform(item).takeUnless { it.text.isBlank() && it.sharedFiles.isEmpty() }
+                }
+            }
+            if (next == _items.value) return
+            storage.write(next)
+            _items.value = next
+        }
     }
 
     fun remove(id: String): PendingBotShare? {
@@ -291,6 +310,7 @@ class PendingBotShareDispatcher(
     private val uncertainDeliveryMessage: String = DEFAULT_UNCERTAIN_SHARE_ERROR,
 ) {
     private val hostMutexes = ConcurrentHashMap<String, Mutex>()
+    private val draftMutex = Mutex()
 
     private fun mutexFor(hostId: String): Mutex = hostMutexes.computeIfAbsent(hostId) { Mutex() }
 
@@ -334,6 +354,8 @@ class PendingBotShareDispatcher(
     /** Drains all [PendingBotShareState.QUEUED] items for [hostId] sequentially once it comes online. */
     suspend fun flushHost(hostId: String): Int {
         if (!isHostOnline(hostId)) return 0
+        // A draft's file that did not get through before, as when the connection broke off, gets another go.
+        store.snapshot().filter { it.hostId == hostId }.forEach { clearDraftError(it.id) }
         return mutexFor(hostId).withLock {
             var sentCount = 0
             while (isHostOnline(hostId)) {
@@ -357,6 +379,10 @@ class PendingBotShareDispatcher(
         return mutexFor(hostId).withLock {
             val current = store.snapshot().firstOrNull { it.id == id } ?: return@withLock null
             if (current.state == PendingBotShareState.SENDING) return@withLock null
+            if (current.state == PendingBotShareState.DRAFT) {
+                clearDraftError(id)
+                return@withLock null
+            }
             store.markQueued(id, error = null)
             if (!isHostOnline(hostId)) {
                 val queued = store.snapshot().firstOrNull { it.id == id } ?: current
@@ -367,6 +393,44 @@ class PendingBotShareDispatcher(
                 is SingleOutcome.Queued -> SubmitBotShareOutcome.QueuedOffline(res.item)
                 is SingleOutcome.Failed -> SubmitBotShareOutcome.Failed(res.item, res.reason)
                 SingleOutcome.Missing -> null
+            }
+        }
+    }
+
+    /** Keeps a share for a Bot's draft. It lasts as the outbox does: past a computer that is away and past a restart. */
+    fun saveForDraft(item: PendingBotShare) {
+        store.enqueue(item.copy(state = PendingBotShareState.DRAFT))
+    }
+
+    private fun clearDraftError(id: String) = store.updateDraft(id) { it.copy(lastError = null) }
+
+    /**
+     * Moves what was saved for a Bot's draft into its open chat: the text at once, each file when [attach]
+     * says the computer has it, by returning null. A file stays here until then, so a computer that is away
+     * or a chat closed halfway loses none.
+     */
+    suspend fun moveDrafts(
+        hostId: String,
+        botId: String,
+        addText: (String) -> Unit,
+        attach: suspend (SharedFile) -> String?,
+    ) = draftMutex.withLock {
+        val waiting = store.forBot(hostId, botId)
+            .filter { it.state == PendingBotShareState.DRAFT && it.lastError == null }
+        for (item in waiting) {
+            if (item.text.isNotBlank()) {
+                addText(item.text.trim())
+                store.updateDraft(item.id) { it.copy(text = "") }
+            }
+            for (file in item.sharedFiles) {
+                if (!isHostOnline(hostId)) break
+                val error = attach(file)
+                if (error != null) {
+                    if (isHostOnline(hostId)) store.updateDraft(item.id) { it.copy(lastError = error) }
+                    break
+                }
+                store.updateDraft(item.id) { it.copy(sharedFiles = it.sharedFiles - file) }
+                discardFiles(listOf(file))
             }
         }
     }

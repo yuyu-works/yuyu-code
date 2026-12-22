@@ -554,6 +554,24 @@ class BotComposerController(
         }
     }
 
+    /** Adds one file and waits for it: null once the computer has it, otherwise the reason. */
+    suspend fun attachNow(load: suspend () -> Triple<ByteArray, String, String>): String? {
+        val cur = _state.value
+        planAttachmentBatch(listOf(load), cur.attachments.size, cur.uploading).limitMessage?.let { return it }
+        synchronized(uploadHandoffLock) {
+            if (_state.value.uploading == 0) uploadHandoffSessionId = null
+            _state.update { it.copy(uploading = it.uploading + 1) }
+        }
+        try {
+            return uploadSingle(ComposerAttachmentUploadRequest(load = load))
+        } finally {
+            synchronized(uploadHandoffLock) {
+                val left = _state.updateAndGet { it.copy(uploading = (it.uploading - 1).coerceAtLeast(0)) }.uploading
+                if (left == 0) uploadHandoffSessionId = null
+            }
+        }
+    }
+
     private suspend fun uploadSingle(request: ComposerAttachmentUploadRequest): String? =
         try {
             val (bytes, mimeType, name) = request.load()
