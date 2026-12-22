@@ -1062,7 +1062,7 @@ exec "$SETPRIV" ${DIE_WITH_PARENT.join(' ')} --no-new-privs --inh-caps -all --am
     backend: 'none',
     reason: runningAsRoot
       ? 'Neither unshare+pivot_root+setpriv nor bwrap succeeded on this Linux host.'
-      : 'Unprivileged Linux namespaces are restricted (e.g. AppArmor) and bwrap is not installed.',
+      : `Unprivileged Linux namespaces are restricted (e.g. AppArmor) and bwrap is ${bwrapPath ? 'not allowed to use them either' : 'not installed'}.`,
     unsharePath,
     bwrapPath,
     setprivPath,
