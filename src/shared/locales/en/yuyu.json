@@ -747,6 +747,8 @@
       "openServer": "Open {{server}}",
       "errNotUrl": "That’s not an address. Start with https://, like https://yuyu.example.com",
       "errHttp": "Company server addresses start with https://.",
+      "errHasPath": "Enter only the server address without a path, like https://yuyu.example.com",
+      "errOfficialService": "That’s the official service address, so you don’t need to add it as a company server.",
       "errUnreachable": "Can’t reach {{host}}. Check that you’re on your company’s network or VPN, and that the address is right.",
       "errTimeout": "{{host}} didn’t answer. Check that you’re on your company’s network or VPN.",
       "errOffline": "This computer is offline. Connect, then try again.",
