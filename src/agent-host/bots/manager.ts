@@ -6820,6 +6820,17 @@ export class BotManager {
       }
     }
 
+    // A nested job answers the hand-off or the work that waits for it. Its replacement must do the
+    // same and stay under their level, or they would end without an answer.
+    const waitingHandoff = liveHandoff?.parentHandoffId
+      ? this.handoffs.get(liveHandoff.parentHandoffId)
+      : undefined
+    const parentWork = liveHandoff ? this.parentWorkRequestOfHandoff(liveHandoff) : undefined
+    const waitingWork =
+      parentWork && !BOT_TERMINAL_STATUSES.has(parentWork.status) && parentWork.archivedAt === null
+        ? parentWork
+        : undefined
+
     const now = this.now()
     const target = params.target
     const fromRef: BotReassignRef = {
@@ -6921,7 +6932,11 @@ export class BotManager {
       const originBot = fromBotId ? this.bots.get(fromBotId) : undefined
       const starterRank = originBot ? null : this.safeStarterRank(sourceSessionId)
       const callerLevel: BotGrantLevel = originBot
-        ? this.workspaceBaseLevel(originBot, sourceSessionId)
+        ? minGrantLevel(
+            this.workspaceBaseLevel(originBot, sourceSessionId),
+            waitingHandoff?.callerLevel,
+            waitingWork ? effectiveBotRequestLevel(waitingWork) : null,
+          )
         : starterRank !== null
           ? grantLevelOfModeRank(starterRank)
           : 'read'
@@ -6938,6 +6953,8 @@ export class BotManager {
           fromChat: Boolean(fromBotId && this.botIdOfChat(sourceSessionId) === fromBotId),
           chain,
           origin: 'owner',
+          sourceRequestId: waitingWork?.id,
+          parentHandoffId: waitingHandoff?.id,
           reassignedFrom: fromRef,
         },
       )
@@ -7039,6 +7056,8 @@ export class BotManager {
       if (!authorized.ok) throw new HostError('forbidden', authorized.reason)
     }
 
+    const parentSessionId =
+      waitingWork?.workspace && waitingWork.botId === selfBot.id ? waitingWork.sessionId : null
     const createdRequest = await this.dispatch({
       botId: selfBot.id,
       targetHostId,
@@ -7047,6 +7066,8 @@ export class BotManager {
       prompt,
       routingReason: reassignReason,
       ...(useWorkspace ? { workspace: true as const } : {}),
+      ...(waitingHandoff?.callerLevel ? { level: waitingHandoff.callerLevel } : {}),
+      ...(parentSessionId ? { parentSessionId } : {}),
       source: {
         kind: 'main',
         ...(sourceSessionId ? { sessionId: sourceSessionId } : {}),
@@ -7063,6 +7084,11 @@ export class BotManager {
     await this.persistRequests()
     this.syncMainDispatchCard(selfBot, createdRequest)
     this.emitRequest(createdRequest)
+    if (waitingHandoff && !waitingHandoff.requestIds.includes(createdRequest.id)) {
+      waitingHandoff.requestIds.push(createdRequest.id)
+      waitingHandoff.updatedAt = this.now()
+      await this.syncLinkedHandoff(waitingHandoff)
+    }
 
     const finalTargetRef: BotReassignRef = {
       kind: 'self',
@@ -7084,6 +7110,8 @@ export class BotManager {
       endedHandoff,
       reassignedTo: finalTargetRef,
     })
+    // Project work cannot take the replacement as its own, so it ends if only the old job held it.
+    if (waitingWork) await this.settleWorkAfterDroppedHandoff(waitingWork)
     const rememberedMemoryId = await this.maybeRememberReassignRule({
       rememberRule: params.rememberRule === true,
       ruleNote: params.ruleNote,
@@ -23730,11 +23758,20 @@ export class BotManager {
           try {
             await this.deps.sessions.addNotice?.(fallbackSessionId, {
               severity: 'info',
+              titleTemplate: template('notice.botReportsPaused.title'),
+              descriptionTemplate: template('notice.botReportsPaused.description', {
+                count: bot.limits.maxUnattendedRounds,
+              }),
               title: t('notice.botReportsPaused.title'),
               description: t('notice.botReportsPaused.description', {
                 count: bot.limits.maxUnattendedRounds,
               }),
               cause: 'reports_paused',
+              noticeCopy: {
+                kind: 'reports_paused',
+                scope: 'bot',
+                count: bot.limits.maxUnattendedRounds,
+              },
             })
           } catch (error: unknown) {
             this.deps.log(

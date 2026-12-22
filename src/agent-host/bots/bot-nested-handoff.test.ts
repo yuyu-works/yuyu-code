@@ -186,7 +186,7 @@ describe('Nested handoff_to_bot chain lifecycle (#7473)', () => {
   let fake: ReturnType<typeof createFakeBridge>
   const managers: BotManager[] = []
 
-  function makeManager(): BotManager {
+  function makeManager(overrides: Partial<BotManagerDeps> = {}): BotManager {
     const manager = new BotManager({
       userDataPath: tmpDir,
       hostName: () => 'Test Mac',
@@ -199,6 +199,7 @@ describe('Nested handoff_to_bot chain lifecycle (#7473)', () => {
       log: () => {},
       now: () => clock,
       reportDebounceMs: 10,
+      ...overrides,
     })
     managers.push(manager)
     return manager
@@ -1076,6 +1077,101 @@ describe('Nested handoff_to_bot chain lifecycle (#7473)', () => {
       botId: botA.id,
       status: 'completed',
       result: 'Bot B located the failure: NullPointerException in AuthFilter.java:88.',
+    })
+  })
+
+  it('keeps a main-chat handoff open under its caller ceiling when its nested job is reassigned', async () => {
+    const manager = makeManager({ personalAgentV1: true })
+    await manager.load()
+    const botA = await createBot(manager, 'Bot A', 'bot-a', 'full')
+    const botB = await createBot(manager, 'Bot B', 'bot-b', 'full')
+    const botC = await createBot(manager, 'Bot C', 'bot-c', 'full')
+
+    // A read-only user session asks @bot-a, whose full-access main chat hands the job to Bot B.
+    fake.starterRanks.set('user-readonly', 1)
+    const h1 = await manager.handoff({
+      byUser: true,
+      botId: botA.id,
+      sessionId: 'user-readonly',
+      text: 'Inspect production logs',
+      title: 'Inspect logs',
+    })
+    const mainA = h1.botSessionId
+    fake.starterRanks.set(mainA, 4)
+    const h2 = await manager.handoff({
+      botId: botB.id,
+      sessionId: mainA,
+      text: 'Read error trace from logs',
+      title: 'Read trace',
+    })
+    fake.repliesBySession.set(mainA, 'Handed the trace to Bot B.')
+    await manager.onLocalSessionUpdate({ sessionId: mainA, status: 'ready', permissionCount: 0 })
+
+    // The user moves the job to Bot C, then to Bot A itself. H1 waits on each replacement in turn.
+    const toBot = await manager.reassign({
+      requestId: h2.requestId!,
+      target: { kind: 'bot', botId: botC.id },
+    })
+    expect((await manager.workOf(botC.id)).map((r) => r.level)).toEqual(['read'])
+    expect(fake.handoffEntries.find((e) => e.entryId === h1.entryId)?.status).toBe('sent')
+
+    const toSelf = await manager.reassign({
+      handoffId: toBot.handoff!.id,
+      target: { kind: 'self' },
+    })
+    expect(toSelf.request?.level).toBe('read')
+    expect(fake.handoffEntries.find((e) => e.entryId === h1.entryId)?.status).toBe('sent')
+    expect(fake.reports).toEqual([])
+
+    // Its result wakes Bot A's main chat, whose summary is the answer the user's session gets.
+    await finishTurn(manager, toSelf.request!.sessionId!, 'Null pointer in AuthFilter.java:88.')
+    await expect
+      .poll(() => fake.sent.filter((m) => m.sessionId === mainA && m.kettu).length)
+      .toBe(1)
+    fake.repliesBySession.set(mainA, 'The logs show a null pointer in AuthFilter.java:88.')
+    await manager.onLocalSessionUpdate({ sessionId: mainA, status: 'ready', permissionCount: 0 })
+    expect(fake.handoffEntries.find((e) => e.entryId === h1.entryId)).toMatchObject({
+      status: 'completed',
+      summary: 'The logs show a null pointer in AuthFilter.java:88.',
+    })
+  })
+
+  it('returns a nested job the user reassigns to its own Bot to the work session waiting for it', async () => {
+    const manager = makeManager({ personalAgentV1: true })
+    await manager.load()
+    const botA = await createBot(manager, 'Bot A', 'bot-a')
+    const botB = await createBot(manager, 'Bot B', 'bot-b')
+    fake.starterRanks.set('user-readonly', 1)
+    const h1 = await manager.handoff({
+      botId: botA.id,
+      sessionId: 'user-readonly',
+      text: 'Investigate the checkout outage',
+      title: 'Checkout outage',
+    })
+    const wA = h1.botSessionId!
+    const h2 = await manager.handoff({
+      botId: botB.id,
+      sessionId: wA,
+      text: 'Inspect payment webhook logs',
+      title: 'Inspect payment logs',
+    })
+    await finishTurn(manager, wA, 'Handed off to Bot B.')
+
+    const { request } = await manager.reassign({
+      requestId: h2.requestId!,
+      target: { kind: 'self' },
+    })
+    expect(request).toMatchObject({ parentRequestId: h1.requestId, level: 'read' })
+    const waiting = (await manager.workOf(botA.id)).find((r) => r.id === h1.requestId)
+    expect(waiting?.status).toBe('running')
+
+    await finishTurn(manager, request!.sessionId!, 'Webhook signature mismatch.')
+    expect(fake.reports.map((r) => r.sessionId)).toEqual([wA])
+    await startTurn(manager, wA)
+    await finishTurn(manager, wA, 'Root cause: webhook signature mismatch.')
+    expect(fake.handoffEntries.find((e) => e.entryId === h1.entryId)).toMatchObject({
+      status: 'completed',
+      summary: 'Root cause: webhook signature mismatch.',
     })
   })
 
