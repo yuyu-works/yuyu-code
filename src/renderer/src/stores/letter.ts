@@ -13,12 +13,13 @@ import type {
   LetterState,
   LetterYear,
 } from '@shared/yuyu/letter'
+import { openProviderForm } from '@renderer/features/settings/providers/open-provider-form'
 import { focusedPane } from '@renderer/features/split/layout'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import { getHostProviderState } from './agent-providers'
-import { queuePendingProviderImport, useProvidersStore } from './providers'
+import { useProvidersStore } from './providers'
 import { useShownProviderStore } from './shown-provider'
-import { openProviderSettings, useViewStore } from './view'
+import { useViewStore } from './view'
 import { wantProvider } from './wanted-provider'
 
 /** YUYU.API's preset, whose key takes the letter. */
@@ -180,8 +181,7 @@ function agentToTurnOn(): AgentId | null {
 
 /** The form that takes a key for YUYU.API, for one copied by hand. */
 export function enterKey(): void {
-  queuePendingProviderImport({ presetId: PRESET })
-  openProviderSettings(null)
+  openProviderForm({ presetId: PRESET })
 }
 
 /** Opens the letter again, and takes it, once the key it waited for is there. */

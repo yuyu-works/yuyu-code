@@ -29,7 +29,8 @@ const answers: Record<string, (params: never) => unknown> = {
 const answer = (method: string, params: unknown) =>
   Promise.resolve(structuredClone(answers[method]?.(params as never)))
 
-vi.mock('@renderer/lib/host', () => ({
+vi.mock('@renderer/lib/host', async (original) => ({
+  ...(await original<object>()),
   host: (method: string, params: unknown) => answer(method, params),
   hostAt: (_hostId: string | null, method: string, params: unknown) => answer(method, params),
 }))
@@ -138,6 +139,22 @@ describe('a provider connected from the letter', () => {
   ])('fetches the converter for %s: %s', async (agentId, needed) => {
     expect((await connect({ agentId: agentId as AgentId })).ready).toHaveLength(1)
     expect(converterAsked).toBe(needed)
+  })
+
+  it('is asked for on this computer, where its form is, with the window on another', async () => {
+    vi.resetModules()
+    vi.stubGlobal('window', { kettu: { client: 'desktop' } })
+    const { useHostsStore } = await import('@renderer/stores/hosts')
+    const { useSettingsHostStore } = await import('@renderer/stores/host-scope')
+    const { useViewStore } = await import('@renderer/stores/view')
+    const { enterKey } = await import('@renderer/stores/letter')
+    await import('../host-sections')
+    const hosts = [{ id: 'other-computer', name: 'Other', connection: { state: 'online' } }]
+    useHostsStore.setState({ status: { hosts } as never })
+    useViewStore.setState({ hostFilter: 'other-computer' })
+    enterKey()
+    expect(useViewStore.getState().settings).toMatchObject({ open: true, section: 'providers' })
+    expect(useSettingsHostStore.getState().hostId).toBeNull()
   })
 
   it('is turned on beside one that is on', async () => {
