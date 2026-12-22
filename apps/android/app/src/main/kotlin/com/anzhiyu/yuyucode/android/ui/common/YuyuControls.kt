@@ -1453,6 +1453,8 @@ data class YuyuToast(
     val message: String,
     val actionLabel: String? = null,
     val onAction: (() -> Unit)? = null,
+    /** Says what is going on, so whoever shows it takes it away when that is over. */
+    val staysUp: Boolean = false,
 )
 
 @Composable
