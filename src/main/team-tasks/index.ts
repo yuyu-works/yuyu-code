@@ -66,6 +66,11 @@ export class TeamTaskDesk {
     void this.runner.left(teamId)
   }
 
+  /** The team manager has read a team again. */
+  teamsChanged(): void {
+    this.tasks.teamsChanged()
+  }
+
   /** The computer woke up, so a lease may have run out in the meantime. */
   resumed(): void {
     this.runner.resumed()

@@ -749,7 +749,7 @@ export interface AnswerTeamTaskConfirmationInput {
 // Between the window and the main process
 // ---------------------------------------------------------------------------------------------
 
-/** Read again what is on the page. */
+/** Read again what is on the page. Also sent when a project opens or closes to this computer. */
 export interface TeamTasksChange {
   teamId: string
   projectId: string

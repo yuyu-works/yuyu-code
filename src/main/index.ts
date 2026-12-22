@@ -619,7 +619,10 @@ async function start(): Promise<void> {
       cipher: desktopCipher(safeStorage),
       resolveTransport: (instanceId) => instances.resolveTeamTransport(instanceId),
       listAccounts: () => instances.teamAccounts(),
-      changed: (snapshot) => broadcast('teams:changed', snapshot),
+      changed: (snapshot) => {
+        broadcast('teams:changed', snapshot)
+        teamTasks?.teamsChanged()
+      },
       wiped: (teamId, teamDir) => teamTasks?.leftTeam(teamId, teamDir),
       log: createLogger('teams'),
     })

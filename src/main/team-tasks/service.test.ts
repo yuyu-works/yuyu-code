@@ -812,6 +812,20 @@ describe('lists', () => {
     }
   })
 
+  it('tells the windows once a project that they have shown opens to this computer', async () => {
+    const ann = computer('ann')
+    ann.state.changes = { access: 'waiting_key' }
+    expect(done(await ann.tasks.list(project())).access).toBe('waiting_key')
+    ann.tasks.teamsChanged()
+    await vi.waitFor(() => expect(ann.pulls).toHaveLength(3))
+    ann.state.changes = { access: 'ready' }
+    ann.tasks.teamsChanged()
+    await vi.waitFor(() => expect(ann.changes).toEqual([{ ...project(), taskIds: null }]))
+    ann.tasks.teamsChanged()
+    expect(ann.pulls).toHaveLength(4)
+    expect(done(await ann.tasks.list(project())).access).toBe('ready')
+  })
+
   it('waits longer each time a server does not answer a poll', async () => {
     const waits: number[] = []
     const waited: Array<() => void> = []

@@ -115,6 +115,8 @@ export interface TeamTasksOptions {
 /** A project as opened for one request. */
 export interface OpenProject {
   scope: TeamProjectScope
+  /** By what this computer knew before it asked the server. */
+  knownAccess: string | null
   connection: TeamConnection
   /** Null while the server cannot be asked. */
   http: TaskHttpClient | null
@@ -170,6 +172,8 @@ const refOf = ({ teamId, projectId, taskId }: TeamTaskRef): TeamTaskRef => ({
 })
 const isClosed = ({ status }: Pick<ServerRow, 'status'>) =>
   status === 'completed' || status === 'canceled'
+const accessOf = (scope: TeamProjectScope | null) =>
+  scope && `${scope.access}${scope.ctx ? '' : ', away'}`
 const breathe = () => new Promise<void>((resolve) => setImmediate(resolve))
 
 export class TeamTasks {
@@ -188,6 +192,8 @@ export class TeamTasks {
   /** Until then the server has had enough. */
   private loadsFrom = 0
   private readonly changes = new Map<string, TeamTasksChange>()
+  /** The projects that windows have asked for, with the access that was known then. */
+  private readonly shown = new Map<string, Pick<OpenProject, 'knownAccess'> & { teamId: string }>()
   /** By how long they wait. */
   private readonly changeTimers = new Map<number, ReturnType<typeof setTimeout>>()
   private readonly polls = new Map<string, AbortController>()
@@ -208,6 +214,22 @@ export class TeamTasks {
     for (const timer of this.changeTimers.values()) clearTimeout(timer)
   }
 
+  /** The teams were read again. A key may have come since, or a project closed. */
+  teamsChanged(): void {
+    const { teams, log } = this.options
+    for (const [projectId, { teamId, knownAccess }] of this.shown) {
+      teams
+        .openProject(teamId, projectId)
+        .then((scope) => {
+          if (accessOf(scope) === knownAccess) return
+          // A window that still shows it asks again.
+          this.shown.delete(projectId)
+          this.touch({ teamId, projectId, taskId: null })
+        })
+        .catch((error: unknown) => log.warn('A project could not be read again', error))
+    }
+  }
+
   // -------------------------------------------------------------------------------------------
   // Reading
   // -------------------------------------------------------------------------------------------
@@ -218,7 +240,8 @@ export class TeamTasks {
       const opening = await this.open(teamId, projectId)
       if (!opening.ok) return opening
       const opened = opening.data
-      const { scope, store, http } = opened
+      const { scope, store, http, knownAccess } = opened
+      this.shown.set(projectId, { teamId, knownAccess })
       this.watch(scope.account, teamId)
       const answer = (list: Partial<TeamTaskList>) =>
         ok<TeamTaskList>({
@@ -281,7 +304,8 @@ export class TeamTasks {
       const opening = await this.open(ref.teamId, ref.projectId)
       if (!opening.ok) return opening
       const opened = opening.data
-      const { scope } = opened
+      const { scope, knownAccess } = opened
+      this.shown.set(ref.projectId, { teamId: ref.teamId, knownAccess })
       if (['waiting_key', 'no_access', 'locked'].includes(scope.access)) {
         return fail(accessFailures[scope.access as keyof typeof accessFailures])
       }
@@ -916,6 +940,7 @@ export class TeamTasks {
   ): Promise<TeamTaskResult<OpenProject>> {
     const { teams } = this.options
     let scope = await teams.openProject(teamId, projectId, pull)
+    const knownAccess = accessOf(scope)
     // A key that has come since, or a project never read here, is only known after a sync.
     const unread = scope?.ctx && !scope.keysUnread && !pull
     if (unread && (!scope!.chains || scope!.access === 'waiting_key') && scope!.device) {
@@ -933,7 +958,7 @@ export class TeamTasks {
       this.options.left(teamId, projectId)
     }
     return ok({
-      ...{ scope, store },
+      ...{ scope, knownAccess, store },
       connection:
         ctx && !failed ? 'online' : account.access === 'signed-out' ? 'signed-out' : 'offline',
       http: ctx && clientOf(ctx),
