@@ -23,6 +23,7 @@ import com.anzhiyu.yuyucode.android.ui.composer.queueReorderActionLabel
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import com.anzhiyu.yuyucode.kit.model.QueueMoveOutcome
 import com.anzhiyu.yuyucode.kit.model.QueueReorderAction
 import com.anzhiyu.yuyucode.kit.model.QueuedPrompt
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
@@ -445,5 +446,529 @@ class SessionQueueReorderTest {
         assertEquals("Move down", queueReorderActionLabel(QueueReorderAction.MOVE_DOWN))
         assertEquals("Move to front", queueReorderActionLabel(QueueReorderAction.MOVE_TO_FRONT))
         assertEquals("Moved to position 2", formatQueueMovedAnnouncement(2))
+    }
+
+    @Test
+    fun `rapid move to front drops second move when head dispatches and first returns moved false`() = runBlocking {
+        val a = prompt("A", "First")
+        val b = prompt("B", "Second")
+        val c = prompt("C", "Third")
+        val d = prompt("D", "Fourth")
+        var hostQueue = listOf(a, b, c, d)
+        var nextSeq = 2
+        val moveCalls = mutableListOf<Pair<String, String?>>()
+        val firstGate = CompletableDeferred<JsonObject>()
+
+        val channel = FixtureChannel(features = setOf(QUEUE_REORDER_FEATURE))
+            .handle("sessions.watch") { JsonNull }
+            .handle("sessions.open") { snapshotJson("s-race", seq = 1, queue = hostQueue) }
+            .handle("sessions.context") { JsonNull }
+            .handle("workflows.suggestions") { buildJsonArray {} }
+            .handle("browser.tabs") { buildJsonArray {} }
+        channel.handle("sessions.moveQueued") { params ->
+            val itemId = (params["itemId"] as JsonPrimitive).content
+            val beforeElem = params["beforeItemId"]
+            val beforeItemId = if (beforeElem is JsonNull || beforeElem == null) null else (beforeElem as JsonPrimitive).content
+            moveCalls += itemId to beforeItemId
+            if (moveCalls.size == 1) {
+                firstGate.await()
+            } else {
+                // Simulate authoritative host executing a subsequent moveQueued RPC.
+                val item = hostQueue.firstOrNull { it.id == itemId }
+                val remaining = hostQueue.filterNot { it.id == itemId }
+                val insertAt = if (beforeItemId == null) remaining.size else remaining.indexOfFirst { it.id == beforeItemId }
+                if (item != null && insertAt >= 0) {
+                    hostQueue = remaining.toMutableList().apply { add(insertAt, item) }
+                    channel.emitEvent(
+                        "session.patches",
+                        sessionUpdatePatchEvent(
+                            sessionId = "s-race",
+                            seq = nextSeq++,
+                            changes = buildJsonObject {
+                                put("queue", YuyuJson.encodeToJsonElement(hostQueue))
+                            },
+                        ),
+                    )
+                    buildJsonObject { put("moved", true) }
+                } else {
+                    buildJsonObject { put("moved", false) }
+                }
+            }
+        }
+
+        val host = sampleHost(channel)
+        try {
+            val session = host.sessionModel("s-race")
+            session.open()
+            assertEquals(listOf("A", "B", "C", "D"), session.state.value.queuedPrompts.map { it.id })
+
+            // 1. User moves D to front (before A) -> UI optimistically shows [D, A, B, C].
+            val moveDToFront = planQueueAction(
+                prompts = session.state.value.queuedPrompts,
+                itemId = "D",
+                action = QueueReorderAction.MOVE_TO_FRONT,
+                supportsQueueReorder = true,
+            )!!
+            assertEquals("A", moveDToFront.beforeItemId)
+            session.moveQueuedPrompt(moveDToFront)
+            assertEquals(listOf("D", "A", "B", "C"), session.state.value.queuedPrompts.map { it.id })
+
+            // 2. Before RPC 1 settles, user moves B to front (before D) -> UI shows [B, D, A, C].
+            val moveBToFront = planQueueAction(
+                prompts = session.state.value.queuedPrompts,
+                itemId = "B",
+                action = QueueReorderAction.MOVE_TO_FRONT,
+                supportsQueueReorder = true,
+            )!!
+            assertEquals("D", moveBToFront.beforeItemId)
+            session.moveQueuedPrompt(moveBToFront)
+            assertEquals(listOf("B", "D", "A", "C"), session.state.value.queuedPrompts.map { it.id })
+            assertEquals(listOf("D" to "A"), moveCalls)
+
+            // 3. Current turn ends and host dispatches A -> host queue becomes [B, C, D],
+            //    and RPC 1 returns moved=false because A is gone. B is already first and must stay first.
+            hostQueue = listOf(b, c, d)
+            channel.emitEvent(
+                "session.patches",
+                sessionUpdatePatchEvent(
+                    sessionId = "s-race",
+                    seq = nextSeq++,
+                    changes = buildJsonObject {
+                        put("queue", YuyuJson.encodeToJsonElement(hostQueue))
+                    },
+                ),
+            )
+            firstGate.complete(buildJsonObject { put("moved", false) })
+
+            assertEquals(listOf("D" to "A"), moveCalls)
+            assertEquals(listOf("B", "C", "D"), session.state.value.queuedPrompts.map { it.id })
+            assertEquals(null, session.state.value.optimisticQueueOrder)
+            assertEquals(null, host.state.value.actionError)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `rapid chained moves abort follow-up on rejection or transport failure without announcing success`() = runBlocking {
+        val a = prompt("A", "First")
+        val b = prompt("B", "Second")
+        val c = prompt("C", "Third")
+        val d = prompt("D", "Fourth")
+        val moveCalls = mutableListOf<Pair<String, String?>>()
+        val gates = mutableListOf<CompletableDeferred<JsonObject>>()
+
+        val channel = FixtureChannel(features = setOf(QUEUE_REORDER_FEATURE))
+            .handle("sessions.watch") { JsonNull }
+            .handle("sessions.open") { snapshotJson("s-abort", seq = 1, queue = listOf(a, b, c, d)) }
+            .handle("sessions.context") { JsonNull }
+            .handle("workflows.suggestions") { buildJsonArray {} }
+            .handle("browser.tabs") { buildJsonArray {} }
+            .handle("sessions.moveQueued") { params ->
+                val itemId = (params["itemId"] as JsonPrimitive).content
+                val beforeElem = params["beforeItemId"]
+                val beforeItemId = if (beforeElem is JsonNull || beforeElem == null) null else (beforeElem as JsonPrimitive).content
+                moveCalls += itemId to beforeItemId
+                CompletableDeferred<JsonObject>().also { gates += it }.await()
+            }
+
+        val host = sampleHost(channel)
+        try {
+            val session = host.sessionModel("s-abort")
+            session.open()
+
+            // Case 1: Move 1 returns moved=false without emitting a patch (e.g. sendNext lock).
+            val settlements = mutableListOf<Pair<QueueMoveOutcome, Int?>>()
+            val plan1 = planQueueAction(session.state.value.queuedPrompts, "D", QueueReorderAction.MOVE_TO_FRONT, true)!!
+            session.moveQueuedPrompt(plan1) { outcome, pos -> settlements += outcome to pos }
+            val plan2 = planQueueAction(session.state.value.queuedPrompts, "B", QueueReorderAction.MOVE_TO_FRONT, true)!!
+            session.moveQueuedPrompt(plan2) { outcome, pos -> settlements += outcome to pos }
+            assertEquals(1, moveCalls.size)
+            assertTrue(settlements.isEmpty())
+
+            gates[0].complete(buildJsonObject { put("moved", false) })
+            assertEquals(1, moveCalls.size)
+            assertEquals(listOf("A", "B", "C", "D"), session.state.value.queuedPrompts.map { it.id })
+            assertEquals(null, session.state.value.optimisticQueueOrder)
+            assertEquals(null, host.state.value.actionError)
+            assertEquals(
+                listOf(QueueMoveOutcome.UNCHANGED to null, QueueMoveOutcome.UNCHANGED to null),
+                settlements,
+            )
+
+            // Case 2: Move 1 throws a transport error -> Move 2 never fires and neither announces success.
+            moveCalls.clear()
+            gates.clear()
+            settlements.clear()
+            val errPlan1 = planQueueAction(session.state.value.queuedPrompts, "D", QueueReorderAction.MOVE_TO_FRONT, true)!!
+            session.moveQueuedPrompt(errPlan1) { outcome, pos -> settlements += outcome to pos }
+            val errPlan2 = planQueueAction(session.state.value.queuedPrompts, "B", QueueReorderAction.MOVE_TO_FRONT, true)!!
+            session.moveQueuedPrompt(errPlan2) { outcome, pos -> settlements += outcome to pos }
+            assertEquals(1, moveCalls.size)
+
+            gates[0].completeExceptionally(HostRpcException("offline", "Computer is offline"))
+            assertEquals(1, moveCalls.size)
+            assertEquals(listOf("A", "B", "C", "D"), session.state.value.queuedPrompts.map { it.id })
+            assertEquals(null, session.state.value.optimisticQueueOrder)
+            assertEquals("Computer is offline", host.state.value.actionError)
+            assertEquals(
+                listOf(QueueMoveOutcome.FAILED to null, QueueMoveOutcome.UNCHANGED to null),
+                settlements,
+            )
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `back to back moves succeed sequentially without snap-back and announce only after host confirmation`() = runBlocking {
+        val a = prompt("A", "First")
+        val b = prompt("B", "Second")
+        val c = prompt("C", "Third")
+        val d = prompt("D", "Fourth")
+        val moveCalls = mutableListOf<Pair<String, String?>>()
+        val gates = mutableListOf<CompletableDeferred<JsonObject>>()
+
+        val channel = FixtureChannel(features = setOf(QUEUE_REORDER_FEATURE))
+            .handle("sessions.watch") { JsonNull }
+            .handle("sessions.open") { snapshotJson("s-serial-ok", seq = 1, queue = listOf(a, b, c, d), queuePaused = true) }
+            .handle("sessions.context") { JsonNull }
+            .handle("workflows.suggestions") { buildJsonArray {} }
+            .handle("browser.tabs") { buildJsonArray {} }
+            .handle("sessions.moveQueued") { params ->
+                val itemId = (params["itemId"] as JsonPrimitive).content
+                val beforeElem = params["beforeItemId"]
+                val beforeItemId = if (beforeElem is JsonNull || beforeElem == null) null else (beforeElem as JsonPrimitive).content
+                moveCalls += itemId to beforeItemId
+                CompletableDeferred<JsonObject>().also { gates += it }.await()
+            }
+
+        val host = sampleHost(channel)
+        try {
+            val session = host.sessionModel("s-serial-ok")
+            session.open()
+
+            val announced = mutableListOf<Pair<String, Pair<QueueMoveOutcome, Int?>>>()
+            val plan1 = planQueueAction(session.state.value.queuedPrompts, "D", QueueReorderAction.MOVE_TO_FRONT, true)!!
+            session.moveQueuedPrompt(plan1) { outcome, pos -> announced += "D" to (outcome to pos) }
+            val plan2 = planQueueAction(session.state.value.queuedPrompts, "B", QueueReorderAction.MOVE_TO_FRONT, true)!!
+            session.moveQueuedPrompt(plan2) { outcome, pos -> announced += "B" to (outcome to pos) }
+
+            assertEquals(listOf("D" to "A"), moveCalls)
+            assertEquals(listOf("B", "D", "A", "C"), session.state.value.queuedPrompts.map { it.id })
+            // Neither move announces before host confirmation.
+            assertTrue(announced.isEmpty())
+
+            // Move 1's host push [D, A, B, C] arrives while Move 2 is still queued -> zero snap-back.
+            channel.emitEvent(
+                "session.patches",
+                sessionUpdatePatchEvent(
+                    sessionId = "s-serial-ok",
+                    seq = 2,
+                    changes = buildJsonObject {
+                        put("queue", YuyuJson.encodeToJsonElement(listOf(d, a, b, c)))
+                    },
+                ),
+            )
+            assertEquals(listOf("B", "D", "A", "C"), session.state.value.queuedPrompts.map { it.id })
+            assertTrue(announced.isEmpty())
+
+            // Move 1 settles -> confirms position 1 and dispatches Move 2.
+            gates[0].complete(buildJsonObject { put("moved", true) })
+            assertEquals(listOf("D" to (QueueMoveOutcome.MOVED to 1)), announced)
+            assertEquals(listOf("D" to "A", "B" to "D"), moveCalls)
+            assertEquals(listOf("B", "D", "A", "C"), session.state.value.queuedPrompts.map { it.id })
+
+            // Move 2's host push [B, D, A, C] and confirmation arrive.
+            channel.emitEvent(
+                "session.patches",
+                sessionUpdatePatchEvent(
+                    sessionId = "s-serial-ok",
+                    seq = 3,
+                    changes = buildJsonObject {
+                        put("queue", YuyuJson.encodeToJsonElement(listOf(b, d, a, c)))
+                    },
+                ),
+            )
+            gates[1].complete(buildJsonObject { put("moved", true) })
+            assertEquals(
+                listOf(
+                    "D" to (QueueMoveOutcome.MOVED to 1),
+                    "B" to (QueueMoveOutcome.MOVED to 1),
+                ),
+                announced,
+            )
+            assertEquals(listOf("B", "D", "A", "C"), session.state.value.queuedPrompts.map { it.id })
+            assertEquals(null, session.state.value.optimisticQueueOrder)
+
+            // Returning to original order [A, B, C, D] later never resurrects stale optimistic state.
+            channel.emitEvent(
+                "session.patches",
+                sessionUpdatePatchEvent(
+                    sessionId = "s-serial-ok",
+                    seq = 4,
+                    changes = buildJsonObject {
+                        put("queue", YuyuJson.encodeToJsonElement(listOf(a, b, c, d)))
+                    },
+                ),
+            )
+            assertEquals(listOf("A", "B", "C", "D"), session.state.value.queuedPrompts.map { it.id })
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `host divergence feature revocation or sendNow aborts waiting chained move and newer epoch stays intact`() = runBlocking {
+        val a = prompt("A", "First")
+        val b = prompt("B", "Second")
+        val c = prompt("C", "Third")
+        val d = prompt("D", "Fourth")
+        val moveCalls = mutableListOf<Pair<String, String?>>()
+        val moveGates = mutableListOf<CompletableDeferred<JsonObject>>()
+        var sendNowGate = CompletableDeferred<JsonObject>()
+        var nextSeq = 2
+
+        val channel = FixtureChannel(features = setOf(QUEUE_REORDER_FEATURE))
+            .handle("sessions.watch") { JsonNull }
+            .handle("sessions.open") { snapshotJson("s-guards", seq = 1, queue = listOf(a, b, c, d)) }
+            .handle("sessions.context") { JsonNull }
+            .handle("workflows.suggestions") { buildJsonArray {} }
+            .handle("browser.tabs") { buildJsonArray {} }
+            .handle("sessions.sendNow") { sendNowGate.await() }
+            .handle("sessions.moveQueued") { params ->
+                val itemId = (params["itemId"] as JsonPrimitive).content
+                val beforeElem = params["beforeItemId"]
+                val beforeItemId = if (beforeElem is JsonNull || beforeElem == null) null else (beforeElem as JsonPrimitive).content
+                moveCalls += itemId to beforeItemId
+                CompletableDeferred<JsonObject>().also { moveGates += it }.await()
+            }
+
+        val host = sampleHost(channel)
+        try {
+            val session = host.sessionModel("s-guards")
+            session.open()
+
+            // 1. Host diverges externally ([D, B, C]) before Move 1 returns moved=true -> Move 2 aborts.
+            val outcomes = mutableListOf<Pair<QueueMoveOutcome, Int?>>()
+            val d1 = planQueueMoveById(session.state.value.queuedPrompts, "D", toIndex = 1, supportsQueueReorder = true)!!
+            session.moveQueuedPrompt(d1) { o, p -> outcomes += o to p }
+            val d2 = planQueueMoveById(session.state.value.queuedPrompts, "C", toIndex = 1, supportsQueueReorder = true)!!
+            session.moveQueuedPrompt(d2) { o, p -> outcomes += o to p }
+            assertEquals(1, moveCalls.size)
+
+            channel.emitEvent(
+                "session.patches",
+                sessionUpdatePatchEvent(
+                    sessionId = "s-guards",
+                    seq = nextSeq++,
+                    changes = buildJsonObject {
+                        put("queue", YuyuJson.encodeToJsonElement(listOf(d, b, c)))
+                    },
+                ),
+            )
+            moveGates[0].complete(buildJsonObject { put("moved", true) })
+            assertEquals(1, moveCalls.size)
+            assertEquals(listOf("D", "B", "C"), session.state.value.queuedPrompts.map { it.id })
+            assertEquals(
+                listOf(QueueMoveOutcome.MOVED to 1, QueueMoveOutcome.UNCHANGED to null),
+                outcomes,
+            )
+
+            // 2. Host revokes queue-reorder before Move 2 acquires lock -> Move 2 aborts.
+            moveCalls.clear()
+            moveGates.clear()
+            outcomes.clear()
+            channel.emitEvent(
+                "session.patches",
+                sessionUpdatePatchEvent(
+                    sessionId = "s-guards",
+                    seq = nextSeq++,
+                    changes = buildJsonObject {
+                        put("queue", YuyuJson.encodeToJsonElement(listOf(a, b, c, d)))
+                    },
+                ),
+            )
+            val f1 = planQueueAction(session.state.value.queuedPrompts, "D", QueueReorderAction.MOVE_TO_FRONT, true)!!
+            session.moveQueuedPrompt(f1) { o, p -> outcomes += o to p }
+            val f2 = planQueueAction(session.state.value.queuedPrompts, "B", QueueReorderAction.MOVE_TO_FRONT, true)!!
+            session.moveQueuedPrompt(f2) { o, p -> outcomes += o to p }
+            host.handleChannelMessage(ChannelMessage.Features(emptySet()))
+            channel.emitEvent(
+                "session.patches",
+                sessionUpdatePatchEvent(
+                    sessionId = "s-guards",
+                    seq = nextSeq++,
+                    changes = buildJsonObject {
+                        put("queue", YuyuJson.encodeToJsonElement(listOf(d, a, b, c)))
+                    },
+                ),
+            )
+            moveGates[0].complete(buildJsonObject { put("moved", true) })
+            assertEquals(1, moveCalls.size)
+            assertEquals(listOf("D", "A", "B", "C"), session.state.value.queuedPrompts.map { it.id })
+            assertEquals(
+                listOf(QueueMoveOutcome.MOVED to 1, QueueMoveOutcome.UNCHANGED to null),
+                outcomes,
+            )
+
+            // 3. Target item becomes sendingQueuedPromptId before Move 2 acquires lock -> Move 2 aborts.
+            host.handleChannelMessage(ChannelMessage.Features(setOf(QUEUE_REORDER_FEATURE)))
+            moveCalls.clear()
+            moveGates.clear()
+            outcomes.clear()
+            sendNowGate = CompletableDeferred()
+            channel.emitEvent(
+                "session.patches",
+                sessionUpdatePatchEvent(
+                    sessionId = "s-guards",
+                    seq = nextSeq++,
+                    changes = buildJsonObject {
+                        put("queue", YuyuJson.encodeToJsonElement(listOf(a, b, c, d)))
+                    },
+                ),
+            )
+            val s1 = planQueueAction(session.state.value.queuedPrompts, "D", QueueReorderAction.MOVE_TO_FRONT, true)!!
+            session.moveQueuedPrompt(s1) { o, p -> outcomes += o to p }
+            val s2 = planQueueAction(session.state.value.queuedPrompts, "B", QueueReorderAction.MOVE_TO_FRONT, true)!!
+            session.moveQueuedPrompt(s2) { o, p -> outcomes += o to p }
+            session.sendQueuedNow("B")
+            channel.emitEvent(
+                "session.patches",
+                sessionUpdatePatchEvent(
+                    sessionId = "s-guards",
+                    seq = nextSeq++,
+                    changes = buildJsonObject {
+                        put("queue", YuyuJson.encodeToJsonElement(listOf(d, a, b, c)))
+                    },
+                ),
+            )
+            moveGates[0].complete(buildJsonObject { put("moved", true) })
+            assertEquals(1, moveCalls.size)
+            assertEquals(listOf("D", "A", "B", "C"), session.state.value.queuedPrompts.map { it.id })
+            assertEquals(
+                listOf(QueueMoveOutcome.MOVED to 1, QueueMoveOutcome.UNCHANGED to null),
+                outcomes,
+            )
+            sendNowGate.complete(buildJsonObject {})
+
+            // 4. Fresh move started after host divergence (new epoch) is NOT cancelled when stale move returns moved=false.
+            moveCalls.clear()
+            moveGates.clear()
+            outcomes.clear()
+            channel.emitEvent(
+                "session.patches",
+                sessionUpdatePatchEvent(
+                    sessionId = "s-guards",
+                    seq = nextSeq++,
+                    changes = buildJsonObject {
+                        put("queue", YuyuJson.encodeToJsonElement(listOf(a, b, c, d)))
+                    },
+                ),
+            )
+            val stale1 = planQueueAction(session.state.value.queuedPrompts, "D", QueueReorderAction.MOVE_TO_FRONT, true)!!
+            session.moveQueuedPrompt(stale1) { o, p -> outcomes += o to p }
+            // Host pops A -> epoch advances and overlay clears while stale1 is still in flight.
+            channel.emitEvent(
+                "session.patches",
+                sessionUpdatePatchEvent(
+                    sessionId = "s-guards",
+                    seq = nextSeq++,
+                    changes = buildJsonObject {
+                        put("queue", YuyuJson.encodeToJsonElement(listOf(b, c, d)))
+                    },
+                ),
+            )
+            val freshMove = planQueueAction(session.state.value.queuedPrompts, "D", QueueReorderAction.MOVE_TO_FRONT, true)!!
+            assertEquals("B", freshMove.beforeItemId)
+            session.moveQueuedPrompt(freshMove) { o, p -> outcomes += o to p }
+            assertEquals(listOf("D", "B", "C"), session.state.value.queuedPrompts.map { it.id })
+
+            // Stale RPC 1 now finishes with moved=false -> freshMove still runs on [B, C, D] and succeeds!
+            moveGates[0].complete(buildJsonObject { put("moved", false) })
+            assertEquals(listOf("D" to "A", "D" to "B"), moveCalls)
+            channel.emitEvent(
+                "session.patches",
+                sessionUpdatePatchEvent(
+                    sessionId = "s-guards",
+                    seq = nextSeq++,
+                    changes = buildJsonObject {
+                        put("queue", YuyuJson.encodeToJsonElement(listOf(d, b, c)))
+                    },
+                ),
+            )
+            moveGates[1].complete(buildJsonObject { put("moved", true) })
+            assertEquals(listOf("D", "B", "C"), session.state.value.queuedPrompts.map { it.id })
+            assertEquals(
+                listOf(QueueMoveOutcome.UNCHANGED to null, QueueMoveOutcome.MOVED to 1),
+                outcomes,
+            )
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `confirmed announcement position handles delayed patches and already-dispatched items`() = runBlocking {
+        val a = prompt("A", "First")
+        val b = prompt("B", "Second")
+        val c = prompt("C", "Third")
+        val gates = mutableListOf<CompletableDeferred<JsonObject>>()
+        var nextSeq = 2
+
+        val channel = FixtureChannel(features = setOf(QUEUE_REORDER_FEATURE))
+            .handle("sessions.watch") { JsonNull }
+            .handle("sessions.open") { snapshotJson("s-a11y", seq = 1, queue = listOf(a, b, c)) }
+            .handle("sessions.context") { JsonNull }
+            .handle("workflows.suggestions") { buildJsonArray {} }
+            .handle("browser.tabs") { buildJsonArray {} }
+            .handle("sessions.moveQueued") {
+                CompletableDeferred<JsonObject>().also { gates += it }.await()
+            }
+
+        val host = sampleHost(channel)
+        try {
+            val session = host.sessionModel("s-a11y")
+            session.open()
+
+            // 1. RPC returns moved=true BEFORE patch arrives -> uses planned destination position (1), not pre-move index (3).
+            val settled = mutableListOf<Pair<QueueMoveOutcome, Int?>>()
+            val toFront = planQueueAction(session.state.value.queuedPrompts, "C", QueueReorderAction.MOVE_TO_FRONT, true)!!
+            session.moveQueuedPrompt(toFront) { o, p -> settled += o to p }
+            assertTrue(settled.isEmpty())
+            gates[0].complete(buildJsonObject { put("moved", true) })
+            assertEquals(listOf(QueueMoveOutcome.MOVED to 1), settled)
+
+            // Patch catches up to [C, A, B].
+            channel.emitEvent(
+                "session.patches",
+                sessionUpdatePatchEvent(
+                    sessionId = "s-a11y",
+                    seq = nextSeq++,
+                    changes = buildJsonObject {
+                        put("queue", YuyuJson.encodeToJsonElement(listOf(c, a, b)))
+                    },
+                ),
+            )
+
+            // 2. Moved item is already dispatched out of queue before RPC returns moved=true -> null position (no bogus announcement).
+            settled.clear()
+            val moveB = planQueueAction(session.state.value.queuedPrompts, "B", QueueReorderAction.MOVE_TO_FRONT, true)!!
+            session.moveQueuedPrompt(moveB) { o, p -> settled += o to p }
+            channel.emitEvent(
+                "session.patches",
+                sessionUpdatePatchEvent(
+                    sessionId = "s-a11y",
+                    seq = nextSeq++,
+                    changes = buildJsonObject {
+                        put("queue", YuyuJson.encodeToJsonElement(listOf(c, a)))
+                    },
+                ),
+            )
+            gates[1].complete(buildJsonObject { put("moved", true) })
+            assertEquals(listOf(QueueMoveOutcome.MOVED to null), settled)
+        } finally {
+            host.stop()
+        }
     }
 }

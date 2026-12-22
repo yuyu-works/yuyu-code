@@ -962,7 +962,7 @@ fun ComposerTray(
                 onSendNow = { sessionModel.sendQueuedNow(it) },
                 onEditPrompt = { sessionModel.editQueuedPrompt(it) },
                 onRemovePrompt = { sessionModel.removeQueuedPrompt(it) },
-                onReorderPrompt = { sessionModel.moveQueuedPrompt(it) },
+                onReorderPrompt = { plan, onSettled -> sessionModel.moveQueuedPrompt(plan, onSettled) },
             )
         }
 

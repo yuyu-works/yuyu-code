@@ -39,6 +39,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -87,6 +88,7 @@ import com.anzhiyu.yuyucode.android.ui.common.rememberAskingPress
 import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
 import com.anzhiyu.yuyucode.android.ui.common.yuyuShadow
 import com.anzhiyu.yuyucode.kit.model.QueueDragSession
+import com.anzhiyu.yuyucode.kit.model.QueueMoveOutcome
 import com.anzhiyu.yuyucode.kit.model.QueueMovePlan
 import com.anzhiyu.yuyucode.kit.model.QueueReorderAction
 import com.anzhiyu.yuyucode.kit.model.QueuedPrompt
@@ -210,7 +212,9 @@ internal fun QueuedPromptsStrip(
     onSendNow: (String) -> Unit,
     onEditPrompt: (QueuedPrompt) -> Unit,
     onRemovePrompt: (QueuedPrompt) -> Unit,
-    onReorderPrompt: (QueueMovePlan) -> Unit = {},
+    onReorderPrompt: (QueueMovePlan, (QueueMoveOutcome, Int?) -> Unit) -> Unit = { _, onSettled ->
+        onSettled(QueueMoveOutcome.UNCHANGED, null)
+    },
 ) {
     val summary = summarizeCollapsedQueue(prompts, paused) ?: return
     val colors = Palette.colors
@@ -362,7 +366,7 @@ private fun ExpandedQueuePanel(
     onSendNow: (String) -> Unit,
     onEditPrompt: (QueuedPrompt) -> Unit,
     onRemovePrompt: (QueuedPrompt) -> Unit,
-    onReorderPrompt: (QueueMovePlan) -> Unit,
+    onReorderPrompt: (QueueMovePlan, (QueueMoveOutcome, Int?) -> Unit) -> Unit,
 ) {
     val colors = Palette.colors
     val density = LocalDensity.current
@@ -388,8 +392,14 @@ private fun ExpandedQueuePanel(
     val minRowHeightPx = remember(density) { with(density) { 44.dp.roundToPx() } }
     val edgeThresholdPx = remember(density) { with(density) { 40.dp.toPx() } }
 
+    var panelActive by remember { mutableStateOf(true) }
+    DisposableEffect(Unit) {
+        onDispose { panelActive = false }
+    }
+
     val latestPrompts by rememberUpdatedState(prompts)
     val latestSupportsReorder by rememberUpdatedState(supportsQueueReorder)
+    val latestSendingPromptId by rememberUpdatedState(sendingPromptId)
     val latestOnReorderPrompt by rememberUpdatedState(onReorderPrompt)
 
     val displayedPrompts = dragSession?.workingPrompts ?: prompts
@@ -412,7 +422,7 @@ private fun ExpandedQueuePanel(
         }
     }
 
-    LaunchedEffect(prompts, supportsQueueReorder) {
+    LaunchedEffect(prompts, supportsQueueReorder, sendingPromptId) {
         if (!canReorder) {
             menuOpenForId = null
         } else if (menuOpenForId != null && prompts.none { it.id == menuOpenForId }) {
@@ -422,7 +432,11 @@ private fun ExpandedQueuePanel(
             highlightedPromptId = null
         }
         val active = dragSession ?: return@LaunchedEffect
-        val reconciled = active.reconcile(prompts, supportsQueueReorder)
+        val reconciled = active.reconcile(
+            latestPrompts = prompts,
+            supportsQueueReorder = supportsQueueReorder,
+            busyItemId = sendingPromptId,
+        )
         if (reconciled == null) {
             cancelActiveDrag(dropHaptic = false)
         } else if (reconciled != active) {
@@ -508,11 +522,20 @@ private fun ExpandedQueuePanel(
 
     fun commitReorderPlan(plan: QueueMovePlan?): Boolean {
         if (plan == null) return false
-        latestOnReorderPrompt(plan)
+        val highlightSeq = highlightNonce + 1
         highlightedPromptId = plan.itemId
-        highlightNonce += 1
+        highlightNonce = highlightSeq
         haptics.confirm()
-        announceMoved(plan.positionNumber)
+        latestOnReorderPrompt(plan) { outcome, confirmedPosition ->
+            if (!panelActive) return@latestOnReorderPrompt
+            if (outcome == QueueMoveOutcome.MOVED) {
+                if (confirmedPosition != null) {
+                    announceMoved(confirmedPosition)
+                }
+            } else if (highlightedPromptId == plan.itemId && highlightNonce == highlightSeq) {
+                highlightedPromptId = null
+            }
+        }
         return true
     }
 
@@ -522,6 +545,7 @@ private fun ExpandedQueuePanel(
             prompts = latestPrompts,
             itemId = promptId,
             supportsQueueReorder = latestSupportsReorder,
+            busyItemId = latestSendingPromptId,
         ) ?: return false
         menuOpenForId = null
         highlightedPromptId = null
@@ -538,6 +562,7 @@ private fun ExpandedQueuePanel(
             val plan = active.commit(
                 latestPrompts = latestPrompts,
                 supportsQueueReorder = latestSupportsReorder,
+                busyItemId = latestSendingPromptId,
             )
             if (!commitReorderPlan(plan)) {
                 // Distinct light drop tick even when returned to the starting slot.
@@ -552,6 +577,7 @@ private fun ExpandedQueuePanel(
             itemId = promptId,
             action = action,
             supportsQueueReorder = latestSupportsReorder,
+            busyItemId = latestSendingPromptId,
         )
         commitReorderPlan(plan)
     }
@@ -719,15 +745,22 @@ private fun ExpandedQueuePanel(
                 } else {
                     targetHighlightBorder
                 }
+                val isSendingThis = sendingPromptId == prompt.id
                 val a11yActions = remember(
                     canReorder,
                     supportsQueueReorder,
+                    sendingPromptId,
                     index,
                     displayedPrompts.size,
                     prompt.id,
                     langVersion,
                 ) {
-                    availableQueueReorderActions(displayedPrompts, index, supportsQueueReorder).map { action ->
+                    availableQueueReorderActions(
+                        prompts = displayedPrompts,
+                        index = index,
+                        supportsQueueReorder = supportsQueueReorder,
+                        busyItemId = sendingPromptId,
+                    ).map { action ->
                         CustomAccessibilityAction(queueReorderActionLabel(action)) {
                             triggerAction(prompt.id, action)
                             true
@@ -785,8 +818,9 @@ private fun ExpandedQueuePanel(
                             }
                         }
 
-                        val handleDragModifier = if (canReorder) {
-                            Modifier.pointerInput(prompt.id, canReorder) {
+                        val canDragThis = canReorder && !isSendingThis
+                        val handleDragModifier = if (canDragThis) {
+                            Modifier.pointerInput(prompt.id, canDragThis) {
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false)
                                     val dragSlop = viewConfiguration.touchSlop * 0.5f
@@ -844,8 +878,8 @@ private fun ExpandedQueuePanel(
                             Modifier
                         }
 
-                        val bodyLongPressDragModifier = if (canReorder) {
-                            Modifier.pointerInput(prompt.id, canReorder) {
+                        val bodyLongPressDragModifier = if (canDragThis) {
+                            Modifier.pointerInput(prompt.id, canDragThis) {
                                 detectDragGesturesAfterLongPress(
                                     onDragStart = {
                                         beginDragFor(prompt.id)
@@ -918,8 +952,8 @@ private fun ExpandedQueuePanel(
                                 canReorder = canReorder,
                                 isDragging = isDragging,
                                 isHighlighted = isHighlighted,
-                                canMoveUp = index > 0,
-                                canMoveDown = index < displayedPrompts.lastIndex,
+                                canMoveUp = index > 0 && !isSendingThis,
+                                canMoveDown = index < displayedPrompts.lastIndex && !isSendingThis,
                                 menuExpanded = canReorder && menuOpenForId == prompt.id,
                                 handleDragModifier = handleDragModifier,
                                 bodyLongPressDragModifier = bodyLongPressDragModifier,

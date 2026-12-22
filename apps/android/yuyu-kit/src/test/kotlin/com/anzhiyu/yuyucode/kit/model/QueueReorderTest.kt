@@ -316,4 +316,151 @@ class QueueReorderTest {
         val reconciledWithNew = draggingQ1.reconcile(withNewTail, supportsQueueReorder = true)!!
         assertEquals(listOf("q2", "q3", "q1", "q4", "q5"), reconciledWithNew.workingPrompts.map { it.id })
     }
+
+    @Test
+    fun `validateQueuedMoveTarget and busyItemId guard invalid and sending targets`() {
+        val ids = listOf("a", "b", "c", "d")
+
+        assertTrue(validateQueuedMoveTarget(ids, itemId = "d", beforeItemId = "a"))
+        assertTrue(validateQueuedMoveTarget(ids, itemId = "a", beforeItemId = null))
+        assertFalse(validateQueuedMoveTarget(ids, itemId = "d", beforeItemId = null)) // already last
+        assertFalse(validateQueuedMoveTarget(ids, itemId = "a", beforeItemId = "b")) // already before b
+        assertFalse(validateQueuedMoveTarget(ids, itemId = "b", beforeItemId = "b")) // self
+        assertFalse(validateQueuedMoveTarget(ids, itemId = "d", beforeItemId = "missing"))
+        assertFalse(validateQueuedMoveTarget(ids, itemId = "missing", beforeItemId = "a"))
+        assertFalse(validateQueuedMoveTarget(listOf("only"), itemId = "only", beforeItemId = null))
+        assertFalse(validateQueuedMoveTarget(ids, itemId = "b", beforeItemId = "a", busyItemId = "b"))
+        assertTrue(validateQueuedMoveTarget(ids, itemId = "d", beforeItemId = "a", busyItemId = "b"))
+
+        val queue = sampleQueue("a", "b", "c")
+        assertNull(planQueueAction(queue, "b", QueueReorderAction.MOVE_UP, supportsQueueReorder = true, busyItemId = "b"))
+        assertEquals(
+            emptyList<QueueReorderAction>(),
+            availableQueueReorderActions(queue, 1, supportsQueueReorder = true, busyItemId = "b"),
+        )
+        assertNull(QueueDragSession.start(queue, "b", supportsQueueReorder = true, busyItemId = "b"))
+        val dragB = QueueDragSession.start(queue, "b", supportsQueueReorder = true)!!.moveTo(0)
+        assertNull(dragB.reconcile(queue, supportsQueueReorder = true, busyItemId = "b"))
+        assertNull(dragB.commit(queue, supportsQueueReorder = true, busyItemId = "b"))
+    }
+
+    @Test
+    fun `chain reconcile and settle preserve intermediate progress and flag host divergence`() {
+        val initial = listOf("a", "b", "c", "d")
+        val afterFirst = listOf("d", "a", "b", "c")
+        val afterSecond = listOf("b", "d", "a", "c")
+
+        val opt1 = chainOptimisticQueueOrder(
+            existing = null,
+            sessionId = "s1",
+            requestSeq = 1L,
+            serverIds = initial,
+            orderedIds = afterFirst,
+        )
+        val opt2 = chainOptimisticQueueOrder(
+            existing = opt1,
+            sessionId = "s1",
+            requestSeq = 2L,
+            serverIds = initial,
+            orderedIds = afterSecond,
+        )
+        assertEquals(initial, opt2.baseHostIds)
+        assertEquals(afterSecond, opt2.orderedIds)
+        assertEquals(listOf(afterFirst), opt2.intermediateIds)
+        assertEquals(2L, opt2.requestSeq)
+
+        // Expected intermediate host push advances baseHostIds without diverging or snapping back.
+        val advanced = reconcileOptimisticQueueOrder(
+            state = opt2,
+            sessionId = "s1",
+            serverIds = afterFirst,
+            queueTouched = true,
+        )
+        assertFalse(advanced.diverged)
+        assertNotNull(advanced.next)
+        assertEquals(afterFirst, advanced.next!!.baseHostIds)
+        assertEquals(afterSecond, advanced.next!!.orderedIds)
+        assertTrue(advanced.next!!.intermediateIds.isEmpty())
+        assertEquals(
+            afterSecond,
+            resolveDisplayedQueue(sampleQueue("d", "a", "b", "c"), advanced.next).map { it.id },
+        )
+
+        // Move 1 settling with moved=true keeps Move 2's chained overlay intact.
+        val keptAfterStep1 = settleOptimisticQueueOrder(
+            state = advanced.next,
+            requestSeq = 1L,
+            moved = true,
+            currentServerIds = afterFirst,
+        )
+        assertEquals(advanced.next, keptAfterStep1)
+
+        // Host catching up to the final orderedIds clears the overlay cleanly without divergence.
+        val reachedTarget = reconcileOptimisticQueueOrder(
+            state = keptAfterStep1,
+            sessionId = "s1",
+            serverIds = afterSecond,
+            queueTouched = true,
+        )
+        assertFalse(reachedTarget.diverged)
+        assertNull(reachedTarget.next)
+
+        // Divergent host push (e.g. head a dispatched -> [b, c, d]) clears overlay and flags diverged=true.
+        val diverged = reconcileOptimisticQueueOrder(
+            state = opt2,
+            sessionId = "s1",
+            serverIds = listOf("b", "c", "d"),
+            queueTouched = true,
+        )
+        assertTrue(diverged.diverged)
+        assertNull(diverged.next)
+
+        // Coalesced queue patch returning to baseHostIds also clears and flags diverged=true.
+        val roundTripped = reconcileOptimisticQueueOrder(
+            state = opt2,
+            sessionId = "s1",
+            serverIds = initial,
+            queueTouched = true,
+        )
+        assertTrue(roundTripped.diverged)
+        assertNull(roundTripped.next)
+
+        // Session change clears overlay and flags diverged=true.
+        val otherSession = reconcileOptimisticQueueOrder(
+            state = opt2,
+            sessionId = "s2",
+            serverIds = initial,
+            queueTouched = false,
+        )
+        assertTrue(otherSession.diverged)
+        assertNull(otherSession.next)
+
+        // Rejection (moved=false) on step 1 clears the entire chained overlay (step 1 + step 2).
+        assertNull(
+            settleOptimisticQueueOrder(
+                state = opt2,
+                requestSeq = 1L,
+                moved = false,
+                currentServerIds = initial,
+            ),
+        )
+
+        // Final step settling ahead of host push marks overlay settled so the next queue update clears it.
+        val settledAhead = settleOptimisticQueueOrder(
+            state = opt1,
+            requestSeq = 1L,
+            moved = true,
+            currentServerIds = initial,
+        )
+        assertNotNull(settledAhead)
+        assertTrue(settledAhead!!.settled)
+        val clearedOnRefresh = reconcileOptimisticQueueOrder(
+            state = settledAhead,
+            sessionId = "s1",
+            serverIds = initial,
+            queueTouched = true,
+        )
+        assertFalse(clearedOnRefresh.diverged)
+        assertNull(clearedOnRefresh.next)
+    }
 }

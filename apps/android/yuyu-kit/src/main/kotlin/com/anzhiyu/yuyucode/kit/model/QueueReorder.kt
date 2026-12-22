@@ -7,6 +7,13 @@ enum class QueueReorderAction {
     MOVE_TO_FRONT,
 }
 
+/** Settlement result of a `sessions.moveQueued` request. */
+enum class QueueMoveOutcome {
+    MOVED,
+    UNCHANGED,
+    FAILED,
+}
+
 /**
  * Planned reorder operation for `sessions.moveQueued`, carrying the wire target [beforeItemId]
  * (null means move to the end) alongside the resulting optimistic queue order.
@@ -23,13 +30,27 @@ data class QueueMovePlan(
 }
 
 /**
- * Optimistic queue order held while a `sessions.moveQueued` RPC settles against [baseHostIds].
- * Any change to the host-pushed queue supersedes this override immediately.
+ * Optimistic queue order held while serialized `sessions.moveQueued` requests settle.
+ *
+ * Tracks [intermediateIds] from earlier chained moves so expected intermediate host pushes advance
+ * [baseHostIds] without snapping back, while any unexpected host divergence, rejection, session
+ * change, or post-settlement update clears the override immediately so a stale order can never
+ * resurrect if the queue later returns to a prior arrangement.
  */
 data class OptimisticQueueOrder(
+    val sessionId: String = "",
     val baseHostIds: List<String>,
     val orderedIds: List<String>,
     val requestSeq: Long,
+    val intermediateIds: List<List<String>> = emptyList(),
+    val settled: Boolean = false,
+)
+
+/** Result of reconciling [OptimisticQueueOrder] against an authoritative host queue update. */
+data class OptimisticQueueReconcileResult(
+    val next: OptimisticQueueOrder?,
+    /** True when the host queue diverged from every expected base/intermediate/target order. */
+    val diverged: Boolean,
 )
 
 /** Returns true only when the host advertises `queue-reorder` and at least two items are queued. */
@@ -39,22 +60,47 @@ fun canReorderQueue(
 ): Boolean = supportsQueueReorder && queueSize > 1
 
 /**
+ * Validates that moving [itemId] before [beforeItemId] (or to the end when null) is still valid
+ * against [currentIds] and would change the order, while respecting any [busyItemId] being sent.
+ */
+fun validateQueuedMoveTarget(
+    currentIds: List<String>,
+    itemId: String,
+    beforeItemId: String?,
+    busyItemId: String? = null,
+): Boolean {
+    if (currentIds.size <= 1) return false
+    if (busyItemId != null && busyItemId == itemId) return false
+    val fromIndex = currentIds.indexOf(itemId)
+    if (fromIndex < 0) return false
+    return if (beforeItemId == null) {
+        fromIndex != currentIds.lastIndex
+    } else {
+        if (beforeItemId == itemId) return false
+        val beforeIndex = currentIds.indexOf(beforeItemId)
+        beforeIndex >= 0 && beforeIndex != fromIndex && beforeIndex != fromIndex + 1
+    }
+}
+
+/**
  * Plans moving the queued prompt at [fromIndex] to [toIndex] in [prompts].
  *
  * Returns null when reordering is unsupported, there are fewer than two items, either index is
- * out of range, or the move would leave the order unchanged.
+ * out of range, the moved item is currently being sent, or the move would leave the order unchanged.
  */
 fun planQueueMoveByIndex(
     prompts: List<QueuedPrompt>,
     fromIndex: Int,
     toIndex: Int,
     supportsQueueReorder: Boolean = true,
+    busyItemId: String? = null,
 ): QueueMovePlan? {
     if (!canReorderQueue(prompts.size, supportsQueueReorder)) return null
     if (fromIndex !in prompts.indices || toIndex !in prompts.indices) return null
     if (fromIndex == toIndex) return null
 
     val moved = prompts[fromIndex]
+    if (busyItemId != null && moved.id == busyItemId) return null
     val remaining = ArrayList<QueuedPrompt>(prompts.size - 1)
     for (i in prompts.indices) {
         if (i != fromIndex) remaining.add(prompts[i])
@@ -81,6 +127,7 @@ fun planQueueMoveById(
     itemId: String,
     toIndex: Int,
     supportsQueueReorder: Boolean = true,
+    busyItemId: String? = null,
 ): QueueMovePlan? {
     val fromIndex = prompts.indexOfFirst { it.id == itemId }
     if (fromIndex < 0) return null
@@ -89,6 +136,7 @@ fun planQueueMoveById(
         fromIndex = fromIndex,
         toIndex = toIndex,
         supportsQueueReorder = supportsQueueReorder,
+        busyItemId = busyItemId,
     )
 }
 
@@ -98,6 +146,7 @@ fun planQueueAction(
     itemId: String,
     action: QueueReorderAction,
     supportsQueueReorder: Boolean = true,
+    busyItemId: String? = null,
 ): QueueMovePlan? {
     val fromIndex = prompts.indexOfFirst { it.id == itemId }
     if (fromIndex < 0) return null
@@ -111,6 +160,7 @@ fun planQueueAction(
         fromIndex = fromIndex,
         toIndex = toIndex,
         supportsQueueReorder = supportsQueueReorder,
+        busyItemId = busyItemId,
     )
 }
 
@@ -119,8 +169,12 @@ fun availableQueueReorderActions(
     prompts: List<QueuedPrompt>,
     index: Int,
     supportsQueueReorder: Boolean,
+    busyItemId: String? = null,
 ): List<QueueReorderAction> {
     if (!canReorderQueue(prompts.size, supportsQueueReorder) || index !in prompts.indices) {
+        return emptyList()
+    }
+    if (busyItemId != null && prompts[index].id == busyItemId) {
         return emptyList()
     }
     return buildList {
@@ -128,6 +182,117 @@ fun availableQueueReorderActions(
         if (index < prompts.lastIndex) add(QueueReorderAction.MOVE_DOWN)
         if (index > 0) add(QueueReorderAction.MOVE_TO_FRONT)
     }
+}
+
+/**
+ * Appends a serialized move onto an existing unsettled optimistic overlay for the same session so
+ * intermediate host pushes from earlier in-flight moves advance [OptimisticQueueOrder.baseHostIds]
+ * without snapping back.
+ */
+fun chainOptimisticQueueOrder(
+    existing: OptimisticQueueOrder?,
+    sessionId: String,
+    requestSeq: Long,
+    serverIds: List<String>,
+    orderedIds: List<String>,
+): OptimisticQueueOrder {
+    if (existing != null &&
+        !existing.settled &&
+        existing.sessionId == sessionId &&
+        existing.baseHostIds == serverIds
+    ) {
+        return OptimisticQueueOrder(
+            sessionId = sessionId,
+            baseHostIds = existing.baseHostIds,
+            orderedIds = orderedIds,
+            requestSeq = requestSeq,
+            intermediateIds = existing.intermediateIds + listOf(existing.orderedIds),
+            settled = false,
+        )
+    }
+    return OptimisticQueueOrder(
+        sessionId = sessionId,
+        baseHostIds = serverIds,
+        orderedIds = orderedIds,
+        requestSeq = requestSeq,
+        intermediateIds = emptyList(),
+        settled = false,
+    )
+}
+
+/**
+ * Reconciles pending optimistic queue order against an authoritative host queue update.
+ *
+ * Advances cleanly through expected intermediate orders from earlier serialized moves; clears
+ * immediately on session change, host divergence, settled-state refresh, or reaching the final
+ * expected order so a stale reorder never resurrects if the queue later returns to a prior order.
+ */
+fun reconcileOptimisticQueueOrder(
+    state: OptimisticQueueOrder?,
+    sessionId: String,
+    serverIds: List<String>,
+    queueTouched: Boolean,
+): OptimisticQueueReconcileResult {
+    if (state == null) return OptimisticQueueReconcileResult(next = null, diverged = false)
+    if (state.sessionId.isNotEmpty() && state.sessionId != sessionId) {
+        return OptimisticQueueReconcileResult(next = null, diverged = true)
+    }
+    if (state.settled) {
+        return if (!queueTouched && serverIds == state.baseHostIds) {
+            OptimisticQueueReconcileResult(next = state, diverged = false)
+        } else {
+            OptimisticQueueReconcileResult(next = null, diverged = false)
+        }
+    }
+    if (!queueTouched && serverIds == state.baseHostIds) {
+        return OptimisticQueueReconcileResult(next = state, diverged = false)
+    }
+    if (serverIds == state.orderedIds) {
+        // Host caught up to the final expected order: clear the optimistic overlay cleanly.
+        return OptimisticQueueReconcileResult(next = null, diverged = false)
+    }
+    val intermediateIdx = state.intermediateIds.indexOfFirst { it == serverIds }
+    if (intermediateIdx >= 0) {
+        val remaining = state.intermediateIds.drop(intermediateIdx + 1)
+        return OptimisticQueueReconcileResult(
+            next = state.copy(
+                baseHostIds = serverIds,
+                intermediateIds = remaining,
+            ),
+            diverged = false,
+        )
+    }
+    return OptimisticQueueReconcileResult(next = null, diverged = true)
+}
+
+/**
+ * Updates pending optimistic queue order when a `sessions.moveQueued` RPC settles.
+ *
+ * Clears immediately when [moved] is false (cancelling any chained optimistic state) or when the
+ * host already pushed a newer order; preserves pending chained overlays when an earlier step
+ * succeeds while newer moves remain queued; marks the final step as settled if its RPC returned
+ * ahead of the host push so the next queue update clears it cleanly.
+ */
+fun settleOptimisticQueueOrder(
+    state: OptimisticQueueOrder?,
+    requestSeq: Long,
+    moved: Boolean,
+    currentServerIds: List<String>,
+): OptimisticQueueOrder? {
+    if (state == null) return null
+    if (!moved) {
+        return if (requestSeq <= state.requestSeq) null else state
+    }
+    if (state.requestSeq != requestSeq) {
+        return state
+    }
+    if (currentServerIds != state.baseHostIds) {
+        return null
+    }
+    return state.copy(
+        intermediateIds = emptyList(),
+        settled = true,
+    )
 }
 
 /**
@@ -185,8 +350,10 @@ data class QueueDragSession(
     fun reconcile(
         latestPrompts: List<QueuedPrompt>,
         supportsQueueReorder: Boolean,
+        busyItemId: String? = null,
     ): QueueDragSession? {
         if (!canReorderQueue(latestPrompts.size, supportsQueueReorder)) return null
+        if (busyItemId != null && draggedId == busyItemId) return null
         val draggedItem = latestPrompts.firstOrNull { it.id == draggedId } ?: return null
 
         val survivingIds = latestPrompts.map { it.id }.toHashSet()
@@ -210,13 +377,15 @@ data class QueueDragSession(
     fun commit(
         latestPrompts: List<QueuedPrompt>,
         supportsQueueReorder: Boolean,
+        busyItemId: String? = null,
     ): QueueMovePlan? {
-        val reconciled = reconcile(latestPrompts, supportsQueueReorder) ?: return null
+        val reconciled = reconcile(latestPrompts, supportsQueueReorder, busyItemId = busyItemId) ?: return null
         return planQueueMoveById(
             prompts = latestPrompts,
             itemId = reconciled.draggedId,
             toIndex = reconciled.currentIndex,
             supportsQueueReorder = supportsQueueReorder,
+            busyItemId = busyItemId,
         )
     }
 
@@ -225,8 +394,10 @@ data class QueueDragSession(
             prompts: List<QueuedPrompt>,
             itemId: String,
             supportsQueueReorder: Boolean,
+            busyItemId: String? = null,
         ): QueueDragSession? {
             if (!canReorderQueue(prompts.size, supportsQueueReorder)) return null
+            if (busyItemId != null && itemId == busyItemId) return null
             val index = prompts.indexOfFirst { it.id == itemId }
             if (index < 0) return null
             return QueueDragSession(
