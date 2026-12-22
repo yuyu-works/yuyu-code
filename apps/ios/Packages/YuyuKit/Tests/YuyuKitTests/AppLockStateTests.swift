@@ -1,6 +1,6 @@
 import Foundation
-import YuyuKit
 import Testing
+import YuyuKit
 
 @Suite("AppLockState")
 struct AppLockStateTests {
@@ -240,5 +240,41 @@ struct AppLockStateTests {
     #expect(!AppLockState.shouldAnimateCoverChange(from: .clear, to: .blurred, allowAnimation: true))
     #expect(!AppLockState.shouldAnimateCoverChange(from: .clear, to: .locked, allowAnimation: true))
     #expect(!AppLockState.shouldAnimateCoverChange(from: .blurred, to: .locked, allowAnimation: true))
+  }
+
+  @Test func disablingProtectedFullAccessToggleRequiresAuthentication() async {
+    var authCalls = 0
+
+    // Turning on does not require authentication.
+    let turnedOn = await AppLockState.resolveProtectedToggleChange(current: false, requested: true) {
+      authCalls += 1
+      return false
+    }
+    #expect(turnedOn)
+    #expect(authCalls == 0)
+
+    // Turning off requires authentication; cancellation or failure keeps the setting enabled.
+    let cancelled = await AppLockState.resolveProtectedToggleChange(current: true, requested: false) {
+      authCalls += 1
+      return false
+    }
+    #expect(cancelled)
+    #expect(authCalls == 1)
+
+    // Turning off succeeds once authentication confirms.
+    let confirmed = await AppLockState.resolveProtectedToggleChange(current: true, requested: false) {
+      authCalls += 1
+      return true
+    }
+    #expect(!confirmed)
+    #expect(authCalls == 2)
+
+    // No-op transitions do not prompt.
+    let unchangedOn = await AppLockState.resolveProtectedToggleChange(current: true, requested: true) {
+      authCalls += 1
+      return false
+    }
+    #expect(unchangedOn)
+    #expect(authCalls == 2)
   }
 }

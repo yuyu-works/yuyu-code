@@ -4615,6 +4615,23 @@
           }
         }
       }
+    },
+    "Turn off Full access verification": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn off Full access verification"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭选择完全访问前验证"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
