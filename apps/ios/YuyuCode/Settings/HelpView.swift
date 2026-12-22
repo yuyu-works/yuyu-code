@@ -60,7 +60,7 @@ struct HelpView: View {
           } label: {
             VStack(alignment: .leading, spacing: 6) {
               HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(item.question)
+                Text(item.question.shown)
                   .font(Typography.scaled(15.5, .medium, relativeTo: .callout))
                   .foregroundStyle(Palette.ink)
                   .multilineTextAlignment(.leading)
@@ -70,7 +70,7 @@ struct HelpView: View {
                   .foregroundStyle(Palette.faint)
               }
               if isOpen {
-                Text(item.answer)
+                Text(item.answer.shown)
                   .font(Typography.scaled(14, relativeTo: .subheadline))
                   .foregroundStyle(Palette.ink2)
                   .lineSpacing(2)
@@ -166,7 +166,7 @@ struct WhatsNewView: View {
                 Circle().fill(Palette.faint).frame(width: 4, height: 4).alignmentGuide(.firstTextBaseline) {
                   $0.height + 3
                 }
-                Text(note).fixedSize(horizontal: false, vertical: true)
+                Text(note.shown).fixedSize(horizontal: false, vertical: true)
               }
             }
           }

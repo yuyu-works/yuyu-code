@@ -210,7 +210,7 @@ struct PhoneReportPage: View {
           LocalizedStringResource(
             "Report screenshots count",
             defaultValue: "\(screenshots.count) of \(Self.maxScreenshots)"
-          )
+          ).shown
         )
         .fontWeight(.regular)
         .monospacedDigit()

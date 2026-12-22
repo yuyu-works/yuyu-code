@@ -172,6 +172,11 @@ final class AccountModel {
     // The kept sign-in at once, so the hosts of another account are folded from the first frame.
     status = core.launchStatus
     signedInId = SignedInAccountId(core.launchStatus.account?.profile.id)
+    if !sample, resolvedPolicy.allowsOfficialDomains, let profile = core.launchStatus.account?.profile,
+      let url = profile.avatarURL, InstanceAvatarGate.shared.allows(url)
+    {
+      AvatarImageStore.shared.prefetch(accountId: profile.id, url: url)
+    }
     let initialPreference = RelayPreference(
       rawValue: UserDefaults.standard.string(forKey: AccountModel.preferredRelayKey))
     let useOfficialRegions = !sample && resolvedPolicy.allowsOfficialRelay
@@ -200,9 +205,13 @@ final class AccountModel {
         #if DEBUG
           if self?.gallery != nil { continue }
         #endif
-        self?.signedInId.set(status.account?.profile.id)
-        self?.accessExpiresAt = await core.accessExpiresAt
-        self?.status = status
+        guard let self else { return }
+        if self.policy.allowsOfficialDomains {
+          Self.syncAvatarCache(from: self.status, to: status, sample: sample)
+        }
+        self.signedInId.set(status.account?.profile.id)
+        self.accessExpiresAt = await core.accessExpiresAt
+        self.status = status
       }
     }
   }
@@ -280,10 +289,32 @@ final class AccountModel {
 
     func showGallery(_ account: SignedInAccount?, clients: [AccountClient]) {
       gallery = clients
+      let next: AccountStatus = account.map { .signedIn($0) } ?? .signedOut(reason: nil, failure: nil)
+      Self.syncAvatarCache(from: status, to: next, sample: false)
       signedInId.set(account?.profile.id)
-      status = account.map { .signedIn($0) } ?? .signedOut(reason: nil, failure: nil)
+      status = next
     }
   #endif
+
+  /// Drops the outgoing account's cached avatars on sign-out or switch, removes a replaced avatar
+  /// URL for the same account, and prefetches the signed-in account's picture.
+  private static func syncAvatarCache(from previous: AccountStatus, to next: AccountStatus, sample: Bool) {
+    guard !sample else { return }
+    let previousProfile = previous.account?.profile
+    let nextProfile = next.account?.profile
+    if let previousId = previousProfile?.id, next != .signingIn, nextProfile?.id != previousId {
+      AvatarImageStore.shared.forgetAccount(previousId)
+    } else if let previousProfile, let nextProfile,
+      previousProfile.id == nextProfile.id,
+      let oldURL = previousProfile.avatarURL,
+      oldURL != nextProfile.avatarURL
+    {
+      AvatarImageStore.shared.forget(.account(id: previousProfile.id, url: oldURL))
+    }
+    if let profile = nextProfile, let url = profile.avatarURL {
+      AvatarImageStore.shared.prefetch(accountId: profile.id, url: url)
+    }
+  }
 
   /// Signs one of the account's clients out; a computer keeps its pairings and its own network.
   func signOutClient(_ id: String) async throws {

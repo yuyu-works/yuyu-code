@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 // The kit's controls (`.btn`, `.gbtn`, `.send`, `.cbtn`, `.avatar`): buttons, the bars' glass
 // buttons, the composer's send and + buttons and the account's picture. A computer's connection
@@ -221,27 +221,44 @@ final class InstanceAvatarGate {
   }
 }
 
-/// The account's round picture: its own, else its initial on the kit's slate gradient, or a
-/// person while no one is signed in.
+/// The account's round picture: its own (cached in memory and on disk), a neutral placeholder
+/// during a first load, else its initial on the kit's slate gradient or a person while signed out.
 struct AccountAvatar: View {
   var name: String?
   var url: URL?
   var size: CGFloat = 36
+  /// Explicit account id for cache partitioning; inferred automatically from the signed-in
+  /// account when `remote` is false and the URL matches.
+  var accountId: String? = nil
+  /// Set for public non-account avatars (such as GitHub pull request authors).
+  var remote = false
+  /// True while an upstream lookup (such as `git.avatarUrl`) is resolving before `url` arrives.
+  var pending = false
+
+  @Environment(AppModel.self) private var app: AppModel?
+  @Environment(\.displayScale) private var displayScale
+
+  private var cacheKey: AvatarKey? {
+    let allowedURL = url.flatMap { InstanceAvatarGate.shared.allows($0) ? $0 : nil }
+    let profile = app?.account.account?.profile
+    return AvatarKey.resolve(
+      url: allowedURL,
+      accountId: accountId,
+      signedInAccountId: profile?.id,
+      signedInAvatarURL: profile?.avatarURL,
+      remote: remote)
+  }
+
+  private var maxPixelSize: Int {
+    AvatarImageDecoder.targetPixelSize(displayPoints: size, displayScale: displayScale)
+  }
 
   var body: some View {
-    initial
-      .overlay {
-        if let url, InstanceAvatarGate.shared.allows(url) {
-          AsyncImage(url: url) { image in
-            image.resizable().scaledToFill()
-          } placeholder: {
-            Color.clear
-          }
-          .clipShape(Circle())
-        }
-      }
-      .frame(width: size, height: size)
-      .accessibilityHidden(true)
+    AvatarPicture(key: cacheKey, pending: pending, maxPixelSize: maxPixelSize, shape: Circle()) {
+      initial
+    }
+    .frame(width: size, height: size)
+    .accessibilityHidden(true)
   }
 
   private var initial: some View {

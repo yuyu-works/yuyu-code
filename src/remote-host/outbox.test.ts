@@ -236,6 +236,168 @@ describe('Outbox 按字节流控与高优插队调度', () => {
     }
   }
 
+  it('keeps a busy host from queuing RPC answers behind hidden sessions', async () => {
+    async function measure(reportVisibility: boolean) {
+      const conn = fakeConnection()
+      const written: OutboxWriteTiming[] = []
+      let clock = 0
+      const outbox = new Outbox({
+        acks: true,
+        now: () => clock,
+        dropped: () => {},
+        overflowed: () => {},
+        onWritten: (timing) => written.push(timing),
+      })
+      outbox.attach(conn.connection)
+      if (reportVisibility) outbox.showSessions(new Set(['front']))
+      for (let i = 0; i < 32; i++) {
+        const id = `session-${i}`
+        await outbox.push(patch(id, 128 * 1024))
+        await outbox.push({
+          kind: 'json',
+          value: { type: 'event', event: { type: 'session.summary', summary: { id } } },
+        })
+      }
+      // A normal-sized reply, outside the small-answer reserve. Drain at 1 KiB/ms,
+      // acknowledging each message after its last byte, with no wall-clock sleeps.
+      await outbox.push(
+        { kind: 'json', value: { type: 'response', id: 1, result: 'r'.repeat(24 * 1024) } },
+        { kind: 'answer', method: 'sessions.list', startedAt: clock },
+      )
+      for (const [index, item] of conn.sent.entries()) {
+        if (item.message.kind !== 'json') throw new Error('Expected JSON')
+        clock += Buffer.byteLength(JSON.stringify(item.message.value)) / 1024
+        item.resolve()
+        await Promise.resolve()
+        outbox.ack(index + 1)
+      }
+      expect(written).toHaveLength(1)
+      const { enqueuedAt, sendStartedAt, writtenAt, queuedBytes } = written[0]!
+      return {
+        queuedBytes,
+        queueMs: Math.round(sendStartedAt - enqueuedAt),
+        writeMs: Math.round(writtenAt - sendStartedAt),
+      }
+    }
+    const before = await measure(false)
+    const after = await measure(true)
+    console.info('RPC behind 32 session updates at 1 KiB/ms', { before, after })
+    expect(before.writeMs).toBeGreaterThan(350)
+    expect(before.queuedBytes).toBeGreaterThan(4 * 1024 * 1024)
+    expect(before.queueMs).toBeGreaterThan(3500)
+    expect(after.queueMs).toBe(0)
+    expect(after.queuedBytes).toBeLessThan(4096)
+    expect(after.writeMs).toBeLessThan(30)
+  })
+
+  it('replaces even one oversized visible patch with a resync barrier', async () => {
+    const conn = fakeConnection()
+    const outbox = new Outbox({ acks: true, dropped: () => {}, overflowed: () => {} })
+    outbox.attach(conn.connection)
+    outbox.showSessions(new Set(['front']))
+    const huge = patch('front', 0)
+    huge.value.event.batch.patches[0]!.text = '\u20ac'.repeat(90 * 1024)
+    await outbox.push(huge)
+    expect(conn.sent[0]?.message).toEqual({
+      kind: 'json',
+      value: { type: 'resync', sessionId: 'front', seq: 1 },
+    })
+    const next = patch('front', 42)
+    next.value.event.batch.seq = 2
+    await outbox.push(next)
+    expect(conn.sent[1]?.message).toEqual(next)
+  })
+
+  it('coalesces queued resyncs by session without losing a higher sequence', async () => {
+    const conn = fakeConnection()
+    const outbox = new Outbox({ acks: true, dropped: () => {}, overflowed: () => {} })
+    outbox.showSessions(new Set(['a', 'b']))
+    for (const [id, seq] of [
+      ['a', 1],
+      ['b', 1],
+      ['a', 3],
+      ['a', 2],
+    ] as const) {
+      const next = patch(id, 300 * 1024)
+      next.value.event.batch.seq = seq
+      await outbox.push(next)
+    }
+    outbox.attach(conn.connection)
+    expect(conn.sent.map((item) => item.message)).toEqual([
+      { kind: 'json', value: { type: 'resync', sessionId: 'a', seq: 3 } },
+      { kind: 'json', value: { type: 'resync', sessionId: 'b', seq: 1 } },
+    ])
+  })
+
+  it('keeps patches intact without visibility reports or resync support', async () => {
+    for (const acks of [false, true]) {
+      const conn = fakeConnection()
+      const outbox = new Outbox({ acks, dropped: () => {}, overflowed: () => {} })
+      outbox.attach(conn.connection)
+      if (!acks) outbox.showSessions(new Set())
+      const large = patch('old', 300 * 1024)
+      const sent = outbox.push(large)
+      expect(conn.sent[0]?.message).toEqual(large)
+      conn.sent[0]!.resolve()
+      await sent
+    }
+  })
+
+  it('removes queued large patches on leaving a session but preserves replay', async () => {
+    const conn = fakeConnection()
+    const outbox = new Outbox({
+      acks: true,
+      limits: { inFlight: 1 },
+      dropped: () => {},
+      overflowed: () => {},
+    })
+    outbox.attach(conn.connection)
+    outbox.showSessions(new Set(['a']))
+    const first = patch('a', 96 * 1024)
+    await outbox.push(first)
+    const second = patch('a', 96 * 1024)
+    second.value.event.batch.seq = 2
+    await outbox.push(second)
+    outbox.showSessions(new Set())
+    outbox.detach()
+    const resumed = fakeConnection()
+    outbox.attach(resumed.connection)
+    expect(resumed.sent[0]?.message).toEqual(first)
+    outbox.ack(1)
+    expect(resumed.sent).toHaveLength(1)
+    outbox.showSessions(new Set(['a']))
+    expect(resumed.sent[1]?.message).toEqual({
+      kind: 'json',
+      value: { type: 'resync', sessionId: 'a', seq: 2 },
+    })
+  })
+
+  it('keeps small hidden deltas in order without merging them into a bulk message', async () => {
+    const conn = fakeConnection()
+    const outbox = new Outbox({ acks: true, dropped: () => {}, overflowed: () => {} })
+    outbox.showSessions(new Set())
+    const first = patch('a', 40 * 1024)
+    const second = patch('a', 40 * 1024)
+    second.value.event.batch.seq = 2
+    await outbox.push(first)
+    await outbox.push(second)
+    const merged = patch('b', 80 * 1024)
+    await outbox.push({
+      kind: 'json',
+      value: {
+        type: 'event',
+        event: { type: 'session.patches', batch: { ...merged.value.event.batch, from: 1, seq: 2 } },
+      },
+    })
+    outbox.attach(conn.connection)
+    expect(conn.sent.map((item) => item.message)).toEqual([first, second])
+    outbox.showSessions(new Set(['b']))
+    expect(conn.sent[2]?.message).toEqual({
+      kind: 'json',
+      value: { type: 'resync', sessionId: 'b', seq: 2 },
+    })
+  })
+
   it('sends desktop signals immediately with both byte windows full', async () => {
     const conn = fakeConnection()
     const small = patch('small', 1)

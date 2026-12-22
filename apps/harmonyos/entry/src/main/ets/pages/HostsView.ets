@@ -41,7 +41,7 @@ import {
 import type { ThemePalette } from '../theme/Palette';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
 import { relayComboStrings } from '../theme/RelayComboStrings';
-import { desktopStrings } from '../theme/RemoteDesktopStrings';
+import { desktopStrings } from '../yuyu/RemoteDesktopStrings';
 import type { YuyuStrings } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { YuyuType, MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';

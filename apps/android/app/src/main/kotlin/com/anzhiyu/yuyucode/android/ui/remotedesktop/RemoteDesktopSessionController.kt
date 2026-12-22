@@ -1607,6 +1607,11 @@ internal class RemoteDesktopSessionController(
          */
         internal fun isRetryableTransientError(error: HostRpcException): Boolean {
             if (error.isOfficialRelayRestricted) {
+                if (error.dataLaneAttempts?.relay == DataLaneAttempts.Relay.APPROVAL_TIMEOUT ||
+                    error.dataLaneAttempts?.relay == DataLaneAttempts.Relay.DECLINED
+                ) {
+                    return false
+                }
                 return when (error.p2pReason) {
                     P2pFailureReason.ICE_FAILED,
                     P2pFailureReason.TIMEOUT,

@@ -273,9 +273,15 @@ struct DeviceSetupChecklist: View {
             HStack(spacing: 12) {
               Image(icon: .laptop).font(Typography.icon(20)).foregroundStyle(Palette.iconInk)
               VStack(alignment: .leading, spacing: 2) {
-                Text(device.platform == .ios ? "This Mac" : host.displayName)
-                  .font(Typography.body.weight(.medium))
-                  .foregroundStyle(Palette.ink)
+                Group {
+                  if device.platform == .ios {
+                    Text("This Mac", tableName: "Yuyu")
+                  } else {
+                    Text(verbatim: host.displayName)
+                  }
+                }
+                .font(Typography.body.weight(.medium))
+                .foregroundStyle(Palette.ink)
                 Text(
                   hostReady
                     ? (device.platform == .ios ? "Xcode is installed." : "Android SDK is installed.")

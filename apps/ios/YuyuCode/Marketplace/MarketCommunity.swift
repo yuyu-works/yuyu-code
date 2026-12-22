@@ -783,7 +783,7 @@ struct CommunityItemPage: View {
   private func bundleDetail(_ bundle: BundleRef) -> Text {
     switch bundle {
     case .upload(let size):
-      Text("Package size \(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))")
+      Text("Package size \(Int64(size).formatted(.byteCount(style: .file)))")
     case .url(let url):
       Text("Downloaded from \(URL(string: url)?.host() ?? url)")
     }
@@ -1036,7 +1036,7 @@ struct CommunityItemPage: View {
     if let bundle {
       let package: Text =
         switch bundle {
-        case .upload(let size): Text(verbatim: ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
+        case .upload(let size): Text(verbatim: Int64(size).formatted(.byteCount(style: .file)))
         case .url(let url): Text("from \(URL(string: url)?.host() ?? url)")
         }
       facts.append(fact(Text("Package"), package))

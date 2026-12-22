@@ -208,6 +208,19 @@ function brandTable(source) {
       'Relay skipped. You chose not to use a sponsored node.',
       '跳过中继。你选择了暂不使用赞助节点。',
     ],
+    ['Relay node approval timed out', '节点审批超时'],
+    [
+      'Relay node approval timed out (not approved within 2 minutes).',
+      '节点审批超时（2 分钟内未批准）。',
+    ],
+    [
+      'Tap Retry to reconnect. If a relay node is needed, you’ll be asked again.',
+      '点按「重试」重新连接。如果需要经节点转发画面，会再次询问你。',
+    ],
+    [
+      'Relay node approval timed out (not approved within 2 minutes). Tap Retry to reconnect; if a relay node is needed, you’ll be asked again.',
+      '节点审批超时（2 分钟内未批准）。点按「重试」重新连接；如果需要经节点转发画面，会再次询问你。',
+    ],
     ['Tried to relay video via %@.', '已尝试通过 %@ 转发画面。'],
     [
       'Relay skipped. Sign in to the same Yuyu Code account on the computer. Free accounts are supported.',

@@ -1,9 +1,10 @@
 import type { DiscoveryAnswerResult, DiscoveryRequestEvent } from '../../../../../yuyu_kit/src/main/ets/index';
-import { LiveSessions } from './LiveSessions';
+import { LiveSessions, ReportNotSubmittedError } from './LiveSessions';
 import type { LiveSessionRequest, LiveSessionUpdate } from './LiveSessions';
 
 interface PendingCall {
   method: string;
+  timer?: ReturnType<typeof setTimeout>;
   resolve(update: LiveSessionUpdate): void;
   reject(error: Error): void;
 }
@@ -27,17 +28,26 @@ export class HostSessions {
 
   private readonly send: (message: string, upload?: Uint8Array) => Promise<void>;
   private readonly publish: (update: LiveSessionUpdate) => void;
+  private readonly cancel?: (id: number) => void;
 
   constructor(hostId: string, hostName: string, send: (message: string, upload?: Uint8Array) => Promise<void>,
-    publish: (update: LiveSessionUpdate) => void) {
+    publish: (update: LiveSessionUpdate) => void, cancel?: (id: number) => void) {
     this.send = send;
     this.publish = publish;
+    this.cancel = cancel;
     this.wire = new LiveSessions(hostId, hostName);
   }
 
   call(request: LiveSessionRequest, upload?: Uint8Array): Promise<LiveSessionUpdate> {
     return new Promise((resolve, reject) => {
-      this.calls.set(request.id, { method: request.method, resolve, reject });
+      const call: PendingCall = { method: request.method, resolve, reject };
+      // Opening may wake the agent. The other reads need only the host and the return trip.
+      if (request.method === 'sessions.open' || request.method === 'sessions.watch' ||
+          request.method === 'sessions.snapshot' || request.method === 'sessions.show') {
+        call.timer = setTimeout((): void => this.cancelRequest(request.id, 'Request timed out'),
+          request.method === 'sessions.open' ? 120000 : 60000);
+      }
+      this.calls.set(request.id, call);
       void this.send(JSON.stringify(request), upload).catch((error: Error) => this.fail(request.id, error));
     });
   }
@@ -59,9 +69,19 @@ export class HostSessions {
     if (id !== undefined) {
       const call = this.calls.get(id);
       if (!call) return;
+      clearTimeout(call.timer);
       this.calls.delete(id);
-      if (update.error) call.reject(new HostCallError(update.error.code, update.error.message, update.error.reason));
-      else call.resolve(update);
+      if (update.error) {
+        if (update.error.code === 'report_not_submitted') {
+          call.reject(new ReportNotSubmittedError(
+            update.error.reason ?? 'failed',
+            update.error.serverMessage,
+            update.error.message,
+          ));
+        } else {
+          call.reject(new HostCallError(update.error.code, update.error.message, update.error.reason));
+        }
+      } else call.resolve(update);
     }
     if (update.thread !== undefined && update.ack === undefined && update.error === undefined) {
       const id = update.thread.sessionId;
@@ -80,6 +100,7 @@ export class HostSessions {
       update.diagnosticsStatus !== undefined || update.updateStatus !== undefined ||
       update.hostLoad !== undefined || update.pluginsChanged === true ||
       update.installedPlugins !== undefined || update.richAgentChanged !== undefined ||
+      update.agentSignInLink !== undefined ||
       update.hostEnvironment !== undefined || update.memoryChanged === true ||
       update.pairingEvent !== undefined || update.sharingStatus !== undefined ||
       update.agentInboxEvent !== undefined || update.hostEvent !== undefined) {
@@ -101,9 +122,16 @@ export class HostSessions {
   private fail(id: number, error: Error): void {
     const call = this.calls.get(id);
     if (!call) return;
+    clearTimeout(call.timer);
     this.wire.failRequest(id, error.message);
     this.calls.delete(id);
     call.reject(error);
+  }
+
+  cancelRequest(id: number, reason: string = 'Request cancelled'): void {
+    if (!this.calls.has(id)) return;
+    this.fail(id, new Error(reason));
+    this.cancel?.(id);
   }
 
   close(): void {

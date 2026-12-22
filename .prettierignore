@@ -3,6 +3,7 @@ dist
 pnpm-lock.yaml
 .worktrees
 src/renderer/src/lib/cn-tables.ts
+src/agent-host/plugins/fixtures/plugin-review-v1.json
 native/ios-device/target
 native/mcp-bridge/target
 src/renderer/src/components/affect
