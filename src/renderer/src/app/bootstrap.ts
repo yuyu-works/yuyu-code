@@ -112,6 +112,7 @@ import {
 import { marketPublishedChanged } from '@renderer/stores/market-published'
 import { loadYuyuCommands } from '@renderer/stores/yuyu-commands'
 import { loadPluginSurfaces, pluginSurfacesChanged } from '@renderer/stores/plugin-surfaces'
+import { pluginPageInvalidated } from '@renderer/features/plugin-pages/page-events'
 import { receivePluginPermission, usePluginPermissions } from '@renderer/stores/plugin-permissions'
 import {
   clearHostPluginProjectAdds,
@@ -391,6 +392,14 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'bot.removed':
       useBotsStore.getState().receiveRemoved(event.botId, hostId)
       return
+    case 'bot.personalChanged':
+      useBotsStore
+        .getState()
+        .receivePersonalChanged(
+          { personalBotId: event.personalBotId, routingMode: event.routingMode },
+          hostId,
+        )
+      return
     case 'bot.request':
       useBotsStore.getState().receiveRequest(event.request, hostId)
       return
@@ -451,6 +460,10 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
   if (event.type === 'artifacts.changed') artifactsChanged(hostId)
   if (event.type === 'artifacts.syncStopped') saveBackSyncStopped(event.path)
   if (event.type === 'memory.changed') memoryChanged(hostId)
+  if (event.type === 'plugins.pageInvalidated') {
+    pluginPageInvalidated(hostId, event.pluginId, event.page)
+    return
+  }
   if (event.type === 'plugins.changed') {
     refreshHostPlugins(hostId)
     memoryChanged(hostId)

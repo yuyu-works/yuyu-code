@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ARTIFACT_ENTRY, isHtmlPath } from '@shared/artifact-files'
 import { versionUrlPath } from '@shared/artifact-page'
+import type { ArtifactTypeName } from '@shared/artifact-types'
 import type { SessionViewer } from '@shared/agent-host'
 import {
   CONTENT_MISSING,
@@ -20,14 +21,25 @@ import { openReport } from '@renderer/stores/report'
 import { useArtifactHostConnected } from './artifact-host'
 import { CANVAS_FILE, parseCanvasDoc, type CanvasDoc } from '@shared/canvas-doc'
 import { layoutCanvas, parseCanvas, type CanvasLayout } from './canvas'
+import {
+  artifactProxyCacheKey,
+  callArtifactFile,
+  callArtifactRead,
+  type ArtifactReadProxy,
+} from './proxy'
 
 /** Why an artifact cannot show; `missing`: the host has its record but not its version's files. */
-export type ViewerError = 'notFound' | 'unavailable' | 'failed' | 'previewOnly' | 'missing'
+export type ViewerError =
+  'notFound' | 'unavailable' | 'hostOffline' | 'failed' | 'previewOnly' | 'missing'
 
 /** The version on screen, its pages found as the format reads them. */
 export interface ShownVersion {
   version: number
   title: string
+  /** Entry HTML returned by `artifacts.read` (used for proxied cross-host page previews). */
+  html?: string
+  /** Typed artifact kind reported by `artifacts.read`, or null for HTML/canvas artifacts. */
+  type?: ArtifactTypeName | null
   /** How many files it has. */
   files: number
   /** Laid out when the version marks two or more pages; null for a single page. */
@@ -119,7 +131,7 @@ const OPEN_ERRORS = {
   preview_only: 'previewOnly',
 } as const satisfies Record<string, ViewerError>
 
-export function useArtifact(id: string, version: number | null) {
+export function useArtifact(id: string, version: number | null, proxy?: ArtifactReadProxy | null) {
   const [attempt, setAttempt] = useState(0)
   const [url, setUrl] = useState<string | null>(null)
   const [openError, setOpenError] = useState<ViewerError | null>(null)
@@ -131,18 +143,21 @@ export function useArtifact(id: string, version: number | null) {
   const [announced, setAnnounced] = useState(0)
   const lastRead = useRef<{ ref: string; version: number } | null>(null)
   const lastShown = useRef<{ ref: string; shown: ShownVersion } | null>(null)
-  const ref = artifactRefOf(id)
-  const connected = useArtifactHostConnected(id)
-  const summary = useSummary(id)
+  const proxyKey = artifactProxyCacheKey(proxy)
+  const ref = proxy ? `${proxyKey}${id}` : artifactRefOf(id)
+  const connected = useArtifactHostConnected(id, proxy)
+  const summary = useSummary(proxy ? null : id)
 
   useEffect(() => {
+    if (proxy) return
     artifactListShown(true)
     return () => artifactListShown(false)
-  }, [])
+  }, [proxy])
 
   // The window may frame the artifact's origin only between open and close, so close waits for
   // the frame to be gone, which it is by the time React runs this cleanup.
   useEffect(() => {
+    if (proxy) return
     let live = true
     let opened: string | null = null
     window.kettu.artifacts.open(ref).then(
@@ -173,12 +188,15 @@ export function useArtifact(id: string, version: number | null) {
       live = false
       if (opened) void window.kettu.artifacts.close(opened).catch(() => {})
     }
-  }, [id, ref, attempt])
+  }, [id, ref, attempt, proxy])
 
   // The latest version follows the agent's changes, announced before the lists are read again; an
   // earlier one stays as it is.
   const head = Math.max(summary?.version ?? 0, announced) || null
   const wanted = version ?? head
+  const proxyViaHostId = proxy?.viaHostId ?? null
+  const proxyTargetHostId = proxy?.hostId ?? null
+  const proxySessionId = proxy?.sessionId ?? null
   useEffect(() => {
     if (!connected) return
     // The lists naming the version just read as the latest is no new version.
@@ -191,18 +209,22 @@ export function useArtifact(id: string, version: number | null) {
       return
     }
     let live = true
-    host('artifacts.read', wanted === null ? { id } : { id, version: wanted })
+    const activeProxy: ArtifactReadProxy | null =
+      proxyTargetHostId !== null
+        ? {
+            viaHostId: proxyViaHostId,
+            hostId: proxyTargetHostId,
+            ...(proxySessionId ? { sessionId: proxySessionId } : {}),
+          }
+        : null
+    callArtifactRead(id, wanted, activeProxy)
       .then(async (read) => {
         if (!live) return
         const paths = new Set(read.files.map((f) => f.path))
         // A canvas document is the entry when there is one.
         let doc: CanvasDoc | null = null
         if (paths.has(CANVAS_FILE)) {
-          const { bytes } = await host('artifacts.file', {
-            id,
-            version: read.version,
-            path: CANVAS_FILE,
-          })
+          const { bytes } = await callArtifactFile(id, read.version, CANVAS_FILE, activeProxy)
           try {
             doc = parseCanvasDoc(new TextDecoder().decode(bytes))
           } catch (error) {
@@ -217,6 +239,8 @@ export function useArtifact(id: string, version: number | null) {
         const next: ShownVersion = {
           version: read.version,
           title: read.title,
+          html: read.html,
+          type: read.type?.name ?? null,
           files: read.files.length,
           canvas: doc || layout.pages.length >= 2 ? layout : null,
           doc,
@@ -229,16 +253,26 @@ export function useArtifact(id: string, version: number | null) {
       })
       // A canvas document that cannot be read fails the version as its list would.
       .catch((reason: unknown) => {
-        if (live) setReadError(readFailure(reason))
+        if (live) setReadError(readArtifactFailure(reason))
       })
     return () => {
       live = false
     }
-  }, [id, ref, version, wanted, connected, attempt])
+  }, [
+    id,
+    ref,
+    version,
+    wanted,
+    connected,
+    attempt,
+    proxyViaHostId,
+    proxyTargetHostId,
+    proxySessionId,
+  ])
 
   // Watched again after the host restarts, which forgets every watch.
   useEffect(() => {
-    if (!connected) return
+    if (!connected || proxy) return
     void host('artifacts.watch', { id }).catch(() => {})
     const off = onArtifactEvent((event, hostId) => {
       if (hostId !== artifactHost(id)) return
@@ -256,7 +290,7 @@ export function useArtifact(id: string, version: number | null) {
       setPresence(null)
       void host('artifacts.unwatch', { id }).catch(() => {})
     }
-  }, [id, ref, connected, attempt])
+  }, [id, ref, connected, attempt, proxy])
 
   // The latest version on screen is seen, on the host, for every device of the owner's, once the
   // window is visible too, so a version that arrives in a hidden window still counts as new; a host
@@ -265,22 +299,25 @@ export function useArtifact(id: string, version: number | null) {
   const seenBefore = summary?.seen
   const visible = useWindowVisible()
   useEffect(() => {
-    if (!visible || shownVersion === null || seenBefore === undefined) return
+    if (proxy || !visible || shownVersion === null || seenBefore === undefined) return
     if (summary?.version !== shownVersion || (seenBefore ?? 0) >= shownVersion) return
     void host('artifacts.seen', { id, version: shownVersion }).catch(() => {})
-  }, [id, visible, shownVersion, seenBefore, summary?.version])
+  }, [id, visible, shownVersion, seenBefore, summary?.version, proxy])
+
+  const effectiveUrl = proxy ? null : url
+  const effectiveOpenError = proxy ? null : openError
 
   useEffect(() => {
-    if (!url) return
-    const origin = url.slice(0, -1)
+    if (!effectiveUrl) return
+    const origin = effectiveUrl.slice(0, -1)
     return window.kettu.artifacts.onStopped((event) => {
       if (event.origin === origin) setStopped(true)
     })
-  }, [url])
+  }, [effectiveUrl])
 
   return {
-    url,
-    error: openError ?? readError,
+    url: effectiveUrl,
+    error: effectiveOpenError ?? readError,
     summary,
     shown,
     presence:
@@ -314,18 +351,20 @@ export function useArtifact(id: string, version: number | null) {
 }
 
 /** The artifact's record from the lists, or null until they are read, and after it is erased. */
-function useSummary(id: string): ArtifactSummary | null {
+function useSummary(id: string | null): ArtifactSummary | null {
   const list = useArtifactsStore((s) => s.list)
   const deleted = useArtifactsStore((s) => s.deleted)
   return useMemo(
-    () => list?.find((a) => a.id === id) ?? deleted?.find((a) => a.id === id) ?? null,
+    () =>
+      id ? (list?.find((a) => a.id === id) ?? deleted?.find((a) => a.id === id) ?? null) : null,
     [list, deleted, id],
   )
 }
 
 /** Whether both lists of the artifact's host are in, so an artifact in neither is gone. */
-export function useListsRead(id: string): boolean {
+export function useListsRead(id: string, proxied = false): boolean {
   return useArtifactsStore((s) => {
+    if (proxied) return false
     const hostId = artifactHost(id)
     if (hostId !== null && !s.hostsRead.includes(hostId)) return false
     return s.list !== null && s.deleted !== null
@@ -346,13 +385,15 @@ export function pageUrl(
   return page ? `${entry}?page=${page.group}.${page.index}` : entry
 }
 
-function readFailure(reason: unknown): ViewerError {
+/** Maps an `artifacts.read` / `artifacts.file` rejection to a `ViewerError`, preserving `hostOffline`. */
+export function readArtifactFailure(reason: unknown): ViewerError {
   const code = errorCode(reason)
   if (code === 'not_found') return 'notFound'
   if ((reason as { data?: { reason?: unknown } } | null)?.data?.reason === CONTENT_MISSING) {
     return 'missing'
   }
-  if (code === 'host_restarted' || code === 'host_offline') return 'unavailable'
+  if (code === 'host_offline') return 'hostOffline'
+  if (code === 'host_restarted') return 'unavailable'
   console.error('Could not read the artifact', reason)
   return 'failed'
 }

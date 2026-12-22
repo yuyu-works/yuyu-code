@@ -855,7 +855,7 @@ describe('updating a plugin', () => {
     h.market.attack = 'unsigned'
     next(h, '2.0.0', packageFiles(main, { ...script, api: 99 }))
     expect((await h.plugins.inspect(fromMarket, true)).contents.version).toBe('1.0.0')
-    next(h, '2.1.0', platformPackage({ requires: ['yuyu.pages@1'] }))
+    next(h, '2.1.0', platformPackage({ requires: ['yuyu.future@1'] }))
     await expect(h.plugins.inspect(fromMarket, true)).rejects.toThrow(/marketplace/i)
   })
 
@@ -892,7 +892,7 @@ describe('updating a plugin', () => {
 
   it('requires a separate review for every compatibility candidate', async () => {
     const h = await host(undefined, { published: { '1.0.0': platformPackage() } })
-    next(h, '2.0.0', platformPackage({ requires: ['yuyu.pages@1'] }))
+    next(h, '2.0.0', platformPackage({ requires: ['yuyu.future@1'] }))
     h.market.attack = 'unsigned fallback'
     await expect(h.plugins.inspect(fromMarket, true)).rejects.toThrow(/marketplace/i)
   })
@@ -1057,15 +1057,15 @@ describe('updating a plugin', () => {
 
   it('chooses a compatible published package for a fresh install but never rolls back on update', async () => {
     const h = await host(undefined, { published: { '1.0.0': platformPackage() } })
-    next(h, '2.0.0', platformPackage({ requires: ['yuyu.pages@1'] }))
+    next(h, '2.0.0', platformPackage({ requires: ['yuyu.future@1'] }))
     const plan = await h.plugins.inspect(fromMarket, true)
     expect(plan.blocked).toBeNull()
     expect(plan.contents.version).toBe('1.0.0')
     const { id } = await h.plugins.install(plan.token)
     const [after] = await h.plugins.checkUpdates(id)
     expect(after).toMatchObject({ revision: '1.0.0', previous: null, held: null })
-    expect(after?.updateError).toContain('yuyu.pages@1')
-    expect((await h.plugins.inspect(fromMarket, true)).blocked).toContain('yuyu.pages@1')
+    expect(after?.updateError).toContain('yuyu.future@1')
+    expect((await h.plugins.inspect(fromMarket, true)).blocked).toContain('yuyu.future@1')
   })
 
   it('looks past a published version this host cannot run to an older one that fits', async () => {
@@ -1076,7 +1076,7 @@ describe('updating a plugin', () => {
         '2.0.0': packageFiles(main, { script: './sh.kettu/main.js', api: 99 }),
       },
     })
-    next(h, '3.0.0', platformPackage({ requires: ['yuyu.pages@1'] }))
+    next(h, '3.0.0', platformPackage({ requires: ['yuyu.future@1'] }))
     const plan = await h.plugins.inspect(fromMarket, true)
     expect(plan.blocked).toBeNull()
     expect(plan.contents.version).toBe('1.0.0')
@@ -1117,7 +1117,7 @@ describe('updating a plugin', () => {
     const h = await host(undefined, {
       published: { '1.0.0': platformPackage(), '2.0.0': broken },
     })
-    next(h, '3.0.0', platformPackage({ requires: ['yuyu.pages@1'] }))
+    next(h, '3.0.0', platformPackage({ requires: ['yuyu.future@1'] }))
     await expect(h.plugins.inspect(fromMarket, true)).rejects.toMatchObject({
       data: { refused: 'invalid_manifest' },
     })

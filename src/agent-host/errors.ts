@@ -1,6 +1,7 @@
 // Errors that cross the port with a code the renderer can act on.
 
 import type { PortError, PortErrorCode } from '@shared/port-rpc'
+import { PERSONAL_AGENT_V1_DISABLED_MESSAGE } from '@shared/remote/protocol'
 
 export class HostError extends Error {
   constructor(
@@ -25,6 +26,11 @@ export function invalidParams(message: string, data?: unknown): HostError {
 
 export function notFound(message: string): HostError {
   return new HostError('not_found', message)
+}
+
+/** Minimal uniform refusal returned whenever a disabled host receives a `personal-agent-v1` call. */
+export function personalAgentV1DisabledError(): HostError {
+  return new HostError('unsupported', PERSONAL_AGENT_V1_DISABLED_MESSAGE)
 }
 
 export function isHostError(error: unknown): error is HostError {

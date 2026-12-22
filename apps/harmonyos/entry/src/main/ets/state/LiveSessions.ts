@@ -685,6 +685,7 @@ interface PendingRequest {
   request: LiveSessionRequest;
   listEvents: WireObject[];
   removed: boolean;
+  listSyncEpoch: number;
 }
 
 interface WireThread {
@@ -2335,6 +2336,8 @@ export class LiveSessions {
   private agentNames: Map<string, string> = new Map();
   private latestListId: number = 0;
   private sessionListRev: number | undefined;
+  private sessionsNeedsBaselineSync: boolean = true;
+  private sessionsSyncEpoch: number = 0;
   private deviceId: string = '';
   private optimistic: Map<string, OptimisticSend> = new Map();
   private mapped: WeakMap<WireObject, ThreadEntry | null> = new WeakMap();
@@ -2348,6 +2351,23 @@ export class LiveSessions {
     return this.sessionListRev;
   }
 
+  get needsSessionsSync(): boolean {
+    return this.sessionsNeedsBaselineSync;
+  }
+
+  markSessionsNeedSync(resetRevision: boolean = false): void {
+    this.sessionsSyncEpoch++;
+    this.sessionsNeedsBaselineSync = true;
+    if (resetRevision) this.sessionListRev = undefined;
+  }
+
+  private advanceSessionListRev(evRev: number | undefined): void {
+    if (this.sessionsNeedsBaselineSync || evRev === undefined || !Number.isSafeInteger(evRev) || evRev < 0) return;
+    if (this.sessionListRev === undefined || evRev > this.sessionListRev) {
+      this.sessionListRev = evRev;
+    }
+  }
+
   request(method: string, params: Object | null = {}): LiveSessionRequest {
     const request: LiveSessionRequest = {
       type: 'request',
@@ -2355,7 +2375,7 @@ export class LiveSessions {
       method,
       params: params === null ? null : params as WireObject,
     };
-    this.pending.set(request.id, { request, listEvents: [], removed: false });
+    this.pending.set(request.id, { request, listEvents: [], removed: false, listSyncEpoch: this.sessionsSyncEpoch });
     return request;
   }
 
@@ -3403,7 +3423,10 @@ export class LiveSessions {
   identify(hostName: string, deviceId: string, resumed: boolean): void {
     this.hostName = hostName;
     this.deviceId = deviceId;
-    if (!resumed) this.threads.clear();
+    if (!resumed) {
+      this.threads.clear();
+      this.markSessionsNeedSync(false);
+    }
   }
 
   resync(): string[] { return Array.from(this.threads.keys()); }
@@ -4265,6 +4288,8 @@ export class LiveSessions {
     this.agentNames.clear();
     this.optimistic.clear();
     this.sessionListRev = undefined;
+    this.sessionsNeedsBaselineSync = true;
+    this.sessionsSyncEpoch++;
   }
 
   failRequest(requestId: number, message: string): LiveSessionUpdate | null {
@@ -4518,11 +4543,7 @@ export class LiveSessions {
       }
       if (event.type === 'session.summary' || event.type === 'session.removed') {
         const evRev = optionalNumber(event.rev);
-        if (evRev !== undefined && Number.isSafeInteger(evRev) && evRev >= 0) {
-          if (this.sessionListRev === undefined || evRev > this.sessionListRev) {
-            this.sessionListRev = evRev;
-          }
-        }
+        this.advanceSessionListRev(evRev);
         this.applyListEvent(this.summaries, event);
         for (const pending of this.pending.values()) {
           if (pending.request.method === 'sessions.list') pending.listEvents.push(event);
@@ -5325,8 +5346,10 @@ export class LiveSessions {
     if (request.method === 'attachments.held') return { heldAttachments: array(result).map(identifier) };
     if (request.method === 'sessions.list') {
       if (request.id < this.latestListId) return {};
+      const syncEpochUnchanged = pending.listSyncEpoch === this.sessionsSyncEpoch;
       let summaries: Map<string, WireObject>;
       let changed: unknown[];
+      let deltaRev: number | undefined;
       if (Array.isArray(result)) {
         summaries = new Map();
         // Preserve loaded step sessions (origin === 'task') across full reloads, matching iOS HostCache.
@@ -5334,11 +5357,21 @@ export class LiveSessions {
           if (existing.origin === 'task') summaries.set(existingId, existing);
         }
         changed = result;
+        if (syncEpochUnchanged) {
+          this.sessionListRev = undefined;
+          this.sessionsNeedsBaselineSync = false;
+        }
       } else {
         const delta = object(result);
         if (typeof delta.full !== 'boolean') throw new Error('Invalid session list result');
         const rev = sequence(delta.revision);
-        this.sessionListRev = rev;
+        deltaRev = rev;
+        if (delta.full || this.sessionListRev === undefined || rev > this.sessionListRev) {
+          this.sessionListRev = rev;
+        }
+        if (syncEpochUnchanged) {
+          this.sessionsNeedsBaselineSync = false;
+        }
         summaries = delta.full ? new Map() : new Map(this.summaries);
         if (delta.full) {
           for (const [existingId, existing] of this.summaries.entries()) {
@@ -5353,7 +5386,12 @@ export class LiveSessions {
         this.mapSummary(summary);
         summaries.set(identifier(summary.id), summary);
       }
-      for (const event of pending.listEvents) this.applyListEvent(summaries, event);
+      for (const event of pending.listEvents) {
+        const evRev = optionalNumber(event.rev);
+        if (deltaRev !== undefined && evRev !== undefined && evRev <= deltaRev) continue;
+        this.applyListEvent(summaries, event);
+        if (syncEpochUnchanged) this.advanceSessionListRev(evRev);
+      }
       this.summaries = summaries;
       this.latestListId = request.id;
       const lists = this.partitionedLists();

@@ -990,7 +990,7 @@
   color: var(--text-tertiary);
 }
 .kbw-ident__handle {
-  flex: 0 2 auto;
+  flex: 0 999 auto;
   min-width: 0;
   overflow: hidden;
   font-family: var(--font-mono);
@@ -1036,13 +1036,13 @@
 .kbw-bar-sep:last-child {
   display: none;
 }
-@container top-bar (max-width: 520px) {
+@container top-bar (max-width: 640px) {
   .kbw-bar-btn {
     width: var(--control-height);
     padding: 0;
   }
 }
-@container top-bar (max-width: 420px) {
+@container top-bar (max-width: 480px) {
   .kbw-ident__handle {
     display: none;
   }
