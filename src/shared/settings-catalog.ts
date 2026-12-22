@@ -8,6 +8,7 @@ import {
   CLOUD_SYNC,
   PRO_RELAY,
   SPONSOR_NODES,
+  WORKBENCH_MIGRATION,
 } from '@shared/yuyu/features'
 import { isFullAccessMode, isUnrestrictedSandboxMode, takesOptionalPermissionModes } from './agents'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from './autofix'
@@ -24,7 +25,6 @@ import {
 import type { Platform } from './platform'
 import { PLUGIN_SETTING_CHARS } from './plugins'
 import {
-  APP_ICONS,
   AUTO_EXPAND_DEPTHS,
   AUTO_EXPAND_TOOLS,
   checkCustomProxyUrl,
@@ -135,7 +135,7 @@ const PART_PAGES: ReadonlySet<SettingsPart> = new Set(['sync', 'archived'])
 const PART_DEFAULT_ROWS: Partial<Record<SettingsPart, string>> = {
   bots: 'bots-manage',
   usage: 'from-computer',
-  migration: 'migration-orca',
+  migration: WORKBENCH_MIGRATION ? 'migration-orca' : 'migration-offline',
 }
 
 /** The default row to scroll to and flash when opening a folded section alias directly. */
@@ -1113,39 +1113,6 @@ const ENTRIES = {
       (file) => file.appearance.theme,
       choices(['system', 'light', 'dark'], (mode) => `appearance.colorMode.${mode}`),
     ),
-  },
-  'appearance.app-icon': {
-    section: 'appearance',
-    row: 'app-icon',
-    group: 'appearance.groups.appIcon',
-    name: 'appearance.appIcon.name',
-    description: {
-      mac: 'appearance.appIcon.description',
-      windows: 'appearance.appIcon.descriptionWindows',
-      linux: 'appearance.appIcon.descriptionLinux',
-      other: 'appearance.appIcon.descriptionWindows',
-    },
-    keywords: 'appearance.appIcon.keywords',
-    part: 'desktop',
-    access: 'change',
-    ...pick(
-      'appearance',
-      'appIcon',
-      (file) => file.appearance.appIcon,
-      choices(APP_ICONS, (icon) => `appearance.appIcon.options.${icon}`),
-    ),
-  },
-  'appearance.mac-sync-app-bundle-icon': {
-    section: 'appearance',
-    row: 'app-icon',
-    group: 'appearance.groups.appIcon',
-    name: 'appearance.appIcon.syncBundleTitle',
-    description: 'appearance.appIcon.syncBundleDescription',
-    keywords: 'appearance.appIcon.syncBundleKeywords',
-    part: 'desktop',
-    access: 'change',
-    on: (ctx) => ctx.desktop && ctx.platform === 'darwin',
-    ...flag('appearance', 'macSyncAppBundleIcon', (file) => file.appearance.macSyncAppBundleIcon),
   },
   'appearance.tray-icon-style': {
     section: 'appearance',
@@ -3334,6 +3301,7 @@ const ENTRIES = {
     keywords: 'migration.keywords',
     part: 'host',
     kind: 'action',
+    on: () => WORKBENCH_MIGRATION,
   },
   'migration.t3': {
     section: 'storage',
@@ -3344,6 +3312,7 @@ const ENTRIES = {
     keywords: 'migration.keywords',
     part: 'host',
     kind: 'action',
+    on: () => WORKBENCH_MIGRATION,
   },
   'migration.paseo': {
     section: 'storage',
@@ -3354,6 +3323,7 @@ const ENTRIES = {
     keywords: 'migration.keywords',
     part: 'host',
     kind: 'action',
+    on: () => WORKBENCH_MIGRATION,
   },
   'migration.offline': {
     section: 'storage',
@@ -3394,6 +3364,7 @@ const ENTRIES = {
     keywords: 'migration.keywords',
     part: 'host',
     kind: 'action',
+    on: () => WORKBENCH_MIGRATION,
   },
 
   // ---- Artifacts
@@ -4079,16 +4050,6 @@ const ENTRIES = {
     keywords: 'about.email.keywords',
     part: 'host',
     kind: 'info',
-  },
-  'about.x': {
-    section: 'about',
-    row: 'x',
-    group: 'about.groups.contact',
-    name: 'about.x.name',
-    description: 'about.x.description',
-    keywords: 'about.x.keywords',
-    part: 'host',
-    kind: 'action',
   },
   'about.wechat': {
     section: 'about',

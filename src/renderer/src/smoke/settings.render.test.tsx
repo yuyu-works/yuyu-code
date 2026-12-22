@@ -57,14 +57,12 @@ describe.each(['en', 'zh-CN'] as const)('Settings mounts every section (%s)', (l
       for (const [alias, expectedSection, expectedRow] of [
         ['bots', 'workflows', 'bots-manage'],
         ['usage', 'storage', 'from-computer'],
-        // The alias's row shows only while other workbenches can be imported.
-        ['migration', 'storage', WORKBENCH_MIGRATION ? 'migration-orca' : null],
+        ['migration', 'storage', WORKBENCH_MIGRATION ? 'migration-orca' : 'migration-offline'],
       ] as const) {
         act(() => openSettings(alias))
         await settle()
         guard.expectNoCrash(`Settings alias › ${alias}`)
         expect(useViewStore.getState().settings.section).toBe(expectedSection)
-        if (expectedRow === null) continue
         expect(document.querySelector(`[data-setting-row="${expectedRow}"]`)).not.toBeNull()
       }
       act(() => openSettingsRow('workflows', null, 'workflow-auto'))
@@ -209,16 +207,6 @@ const CONDITIONAL_ROWS: ReadonlySet<SettingId> = new Set<SettingId>([
   'providers.discovered',
 ])
 
-/** Rows of the catalog this build leaves out of Settings. */
-const LEFT_OUT_ROWS = new Set<SettingId>([
-  'appearance.app-icon',
-  'appearance.mac-sync-app-bundle-icon',
-  'about.x',
-  ...(WORKBENCH_MIGRATION
-    ? []
-    : (['migration.orca', 'migration.t3', 'migration.paseo', 'migration.cache'] as const)),
-])
-
 /** Sync and remote access list most of their rows only once they are on. */
 const isConditional = (id: SettingId): boolean =>
   CONDITIONAL_ROWS.has(id) || id.startsWith('sync.') || id.startsWith('remote.')
@@ -256,7 +244,7 @@ describe('Settings links', () => {
       plugins: [],
     }
     const lost = presentRows(ctx)
-      .filter(({ id }) => !isConditional(id) && !LEFT_OUT_ROWS.has(id))
+      .filter(({ id }) => !isConditional(id))
       .filter(({ id }) => !rows.has(at(CATALOG[id].section, CATALOG[id].row)))
       .map(({ id }) => id)
     expect(lost).toEqual([])

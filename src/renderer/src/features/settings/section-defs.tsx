@@ -789,12 +789,6 @@ export function useAppearanceSection(): SectionDef {
       },
       // Yuyu Code ships one icon, the fish, so there is no picker (AppIconTiles).
       {
-        id: 'mac-sync-app-bundle-icon',
-        setting: 'appearance.mac-sync-app-bundle-icon',
-        searchOnly: true,
-        render: () => null,
-      },
-      {
         id: 'tray-icon-style',
         setting: 'appearance.tray-icon-style',
         group: group('tray-icon', trayIconGroupLabel, {

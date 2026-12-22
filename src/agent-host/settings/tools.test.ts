@@ -356,7 +356,7 @@ describe('24-entry Settings nav regrouping, aliases, and zh-CN Model providers r
     expect(settingsPlace('usage', null)).toEqual({ section: 'storage', item: null })
     expect(defaultRowOfPart('usage')).toBe('from-computer')
     expect(settingsPlace('migration', null)).toEqual({ section: 'storage', item: null })
-    expect(defaultRowOfPart('migration')).toBe('migration-orca')
+    expect(defaultRowOfPart('migration')).toBe('migration-offline')
     expect(settingsPlace('archived', null)).toEqual({ section: 'storage', item: 'archived' })
     expect(settingsPlace('sync', null)).toEqual({ section: 'account', item: 'sync' })
     expect(settingsPlace('sharing', null)).toEqual({ section: 'artifacts', item: null })
