@@ -192,8 +192,6 @@ export interface TeamEnrollmentRequestView {
   projectId: string | null
   isAllDevicesLostReset: boolean
   revealed: boolean
-  /** Computed 3-group 5-digit safety code once commitment-reveal completes on this device. */
-  safetyCode: string | null
   approverChallengeSent: boolean
   /** The 10 minutes of the check this device started are over; only a new request can be checked. */
   checkTimedOut: boolean

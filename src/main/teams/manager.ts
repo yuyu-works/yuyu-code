@@ -666,7 +666,6 @@ function withoutCodes(detail: TeamDetailSnapshot): TeamDetailSnapshot {
       nativeLink: null,
       fourPartCode: null,
     })),
-    enrollmentRequests: detail.enrollmentRequests.map((r) => ({ ...r, safetyCode: null })),
     myPendingEnrollment: null,
   }
 }
@@ -2349,7 +2348,7 @@ export class TeamManager {
           linkMacVerified = false
         }
       }
-      const check = await this.readOwnCheck(pass, secrets, row, request)
+      const check = await this.readOwnCheck(pass, secrets, row)
       const account = bytesToHex(request.account)
       const theirs = teamDevices.filter((d) => d.kind <= 2 && d.account === account)
       views.push({
@@ -2378,12 +2377,8 @@ export class TeamManager {
     pass: SyncPass,
     secrets: StoredTeamSecrets | null,
     row: WireDeviceRequest,
-    request: ReturnType<typeof readEnrollment>,
   ): Promise<
-    Pick<
-      TeamEnrollmentRequestView,
-      'approverChallengeSent' | 'checkTimedOut' | 'revealed' | 'safetyCode'
-    >
+    Pick<TeamEnrollmentRequestView, 'approverChallengeSent' | 'checkTimedOut' | 'revealed'>
   > {
     const { ctx, http, teamId, localState } = pass
     const own = secrets?.device
@@ -2392,7 +2387,6 @@ export class TeamManager {
       approverChallengeSent: false,
       checkTimedOut: false,
       revealed: Boolean(row.revealedNonce),
-      safetyCode: null,
     }
     if (!own || !check) return none
     const res = await http.getDeviceRequest(teamId, row.requestId)
@@ -2403,23 +2397,16 @@ export class TeamManager {
         ...none,
         approverChallengeSent: true,
         checkTimedOut: before?.checkTimedOut ?? false,
-        safetyCode: before?.safetyCode ?? null,
       }
     }
     const mine = res.data.challenges.find((c) => c.approverDeviceId === own.deviceId)
     const checkTimedOut = mine ? !this.isLive(mine) : this.now() - check.createdAt > CHECK_MS
     const { revealedNonce } = res.data
-    let code: string | null = null
     if (revealedNonce) {
       try {
         const nonce = fromBase64(revealedNonce)
         if (!equalBytes(nonceCommit(nonce), fromBase64(check.nonceCommitB64))) {
           throw new ProtocolError('invalid_signature')
-        }
-        if (mine && !checkTimedOut) {
-          const keys = { sign: fromBase64(own.signB64), kem: fromBase64(own.kemB64) }
-          const sent = fromBase64(check.approverNonceB64)
-          code = safetyCode(request, nonce, keys, sent, fromBase64(mine.nonce))
         }
       } catch {
         await this.raiseScopeAlarm(
@@ -2436,7 +2423,6 @@ export class TeamManager {
       approverChallengeSent: Boolean(mine) || checkTimedOut,
       checkTimedOut,
       revealed: Boolean(revealedNonce),
-      safetyCode: code,
     }
   }
 

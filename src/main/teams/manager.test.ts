@@ -3004,10 +3004,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     })
     expect(result).toEqual({ ok: false, code: 'sas_expired' })
     await owner.syncTeam(server.instanceId, teamId)
-    expect(owner.snapshot().byTeamId[teamId]!.enrollmentRequests[0]).toMatchObject({
-      checkTimedOut: true,
-      safetyCode: null,
-    })
+    expect(owner.snapshot().byTeamId[teamId]!.enrollmentRequests[0]?.checkTimedOut).toBe(true)
     // The server takes one check of a request from each computer, so it cannot start over.
     expect(await owner.startSasChallenge(teamId, requestId)).toEqual(result)
 
