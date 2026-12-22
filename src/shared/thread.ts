@@ -2542,6 +2542,8 @@ export interface BotWorkRequestEntry {
   toolKind: ToolKind
   locations: { path: string; line?: number }[]
   rawInput?: string
+  /** The lists of the access it asks for; absent when it asks for none, or on an older host. */
+  content?: ToolContent[]
   permission: PendingPermission | null
   permissionResult: ToolEntry['permissionResult']
   reason?: string
@@ -3049,6 +3051,14 @@ export type ToolContent =
 
 /** `ToolContent` 中 `type: 'diff'` 分支的类型别名，便于全栈复用。 */
 export type DiffContent = Extract<ToolContent, { type: 'diff' }>
+
+/**
+ * The lists of the access a call asks for. What answers a request without showing them must not
+ * allow it.
+ */
+export function askedAccessOf(content: readonly ToolContent[] | undefined): ToolContent[] {
+  return content?.filter((item) => item.type === 'markdown' && item.permissionLines) ?? []
+}
 
 export interface PendingPermission {
   requestId: string
@@ -4724,6 +4734,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         typeof value.toolTitle === 'string' &&
         typeof value.toolKind === 'string' &&
         isListOf(value.locations, isRecord) &&
+        (value.content === undefined || isListOf(value.content, isToolContent)) &&
         (value.permission == null ||
           (isRecord(value.permission) &&
             isListOf(value.permission.options, isRecord) &&

@@ -428,7 +428,7 @@ extension SessionsSnapshot.Row {
           // Never expose inline Allow on widgets for destructive or file-delete requests.
           if !requireFaceIDToAllow, let perm = tool.permission,
             tool.effectivePermissionRisk != .destructive, tool.toolKind != .delete,
-            Self.fitsInlineApproval(tool)
+            tool.fitsInlineApproval
           {
             if let allow = perm.options.first(where: { $0.kind == .allowOnce })
               ?? perm.options.first(where: { $0.kind.allows })
@@ -467,19 +467,6 @@ extension SessionsSnapshot.Row {
       self.init(
         hostId: item.host.id, itemId: need.sessionId, title: item.title, waits: true, since: item.askedAt,
         hostName: hostName, platform: platform)
-    }
-  }
-
-  /// 判断权限请求是否适合在桌面小组件里直接展示「允许一次」：单行短命令或文件编辑/删除/移动。
-  private static func fitsInlineApproval(_ tool: ToolEntry) -> Bool {
-    switch tool.toolKind {
-    case .execute:
-      let raw = (tool.rawInput ?? tool.title).trimmingCharacters(in: .whitespacesAndNewlines)
-      return !raw.isEmpty && !raw.contains("\n") && raw.count <= 100
-    case .edit, .delete, .move:
-      return true
-    default:
-      return false
     }
   }
 

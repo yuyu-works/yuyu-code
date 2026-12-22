@@ -18,6 +18,7 @@ import { mediaBytesToDataUrl } from '../../../entry/src/main/ets/state/MediaProt
 import * as liveRequests from '../../../entry/src/main/ets/state/MobileDeviceProtocol.ts';
 import * as syncRequests from '../../../entry/src/main/ets/state/RemoteFilesSyncProtocol.ts';
 import * as syncText from '../../../entry/src/main/ets/yuyu/YuyuCloudSyncText.ts';
+import { yuyuInstanceCopy } from '../../../entry/src/main/ets/yuyu/YuyuInstanceText.ts';
 import { yuyuUiCopy } from '../../../entry/src/main/ets/yuyu/YuyuUiCopy.ts';
 import { controls, load, open, textOn } from './ets-page.mjs';
 import { choicesOf, mismatch, readClientRequests, readHostContract, sampleOf } from './host-contract.mjs';
@@ -106,6 +107,7 @@ test('the host announces a feature once it takes all of its requests', () => {
 const parts = {
   ...kit, ...liveRequests, ...syncRequests, ...syncText, HostCallError, mediaBytesToDataUrl, yuyuUiCopy,
   ...load('theme/ProvidersThemesStrings.ets'), ...load('theme/TerminalDevicesStrings.ets'),
+  yuyuInstanceCopy, emptyInstanceSnapshot: () => ({ policy: { allowCloudSync: true } }),
   pasteboard: { createData() {}, getSystemPasteboard: () => ({ setData: async () => {} }) },
   askLinkConfirmation() {}, scaledFont: (size) => size,
 };

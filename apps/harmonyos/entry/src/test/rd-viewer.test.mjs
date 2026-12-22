@@ -284,7 +284,10 @@ async function binary(t) {
     return {
       async openStream(target, config) {
         const channel = target.channel;
-        if (channel === 'rd/control') f.id = config.meta.viewerId;
+        if (channel === 'rd/control') {
+          f.meta = config.meta;
+          f.id = config.meta.viewerId;
+        }
         assert.equal(config.meta.viewerId, f.id);
         return {
           onData(callback) { streams.set(channel, callback); },
@@ -312,6 +315,14 @@ async function binary(t) {
   f.ready = () => f.control('session.ready', { mode: 'control', activeDisplayIndex: 0, displays });
   return f;
 }
+
+test('the host sends the keys the phone shows, without swapping Ctrl and Command', async t => {
+  const legacy = fixture(t);
+  await legacy.start();
+  assert.equal(legacy.sent('open')[0].mapPrimaryModifier, false);
+  const lane = await binary(t);
+  assert.equal(lane.meta.mapPrimaryModifier, false);
+});
 
 test('a stalled binary viewer resumes video once without extending the first picture deadline', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });

@@ -1,6 +1,7 @@
 import { TrackpadViewport } from '@yuyu/kit';
 import type { RemoteDesktopInputEvent, RemoteDesktopMouseButton, TrackpadPoint } from '@yuyu/kit';
 import { RemoteDesktopGestures, showsDesktopPointer } from '../state/RemoteDesktopGestures';
+import { desktopHaptic } from './RemoteDesktopControls';
 import { RemoteDesktopVideoController, RemoteDesktopVideoSurface } from './RemoteDesktopVideoSurface';
 
 function modifier(event: KeyEvent, name: string): boolean {
@@ -19,6 +20,12 @@ export struct RemoteDesktopCanvas {
   @Prop @Watch('syncMode') trackpad: boolean = true;
   @Prop @Watch('syncMode') canControl: boolean = false;
   @Prop @Watch('syncMode') imeOpen: boolean = false;
+  @Prop @Watch('syncMode') buttons: boolean = false;
+  @Prop @Watch('syncMode') mac: boolean = false;
+  // The picture keeps its size under the system keyboard, which leaves less of it visible.
+  @Prop fullHeight: number = 0;
+  @Prop @Watch('syncKeyboard') visibleHeight: number = 0;
+  @Prop motion: number = 0;
   @Prop @Watch('syncCursor') cursorX: number = -1;
   @Prop @Watch('syncCursor') cursorY: number = -1;
   // canControl also drops while the app is inactive, which must not flash the pointer.
@@ -30,27 +37,34 @@ export struct RemoteDesktopCanvas {
   onRelease: () => void = (): void => {};
   onToggleChrome: () => void = (): void => {};
   onZoom: (scale: number) => void = (): void => {};
+  // The on-screen mouse buttons go through the same gestures.
+  onGestures: (gestures: RemoteDesktopGestures) => void = (): void => {};
 
   @State private viewport: TrackpadViewport = new TrackpadViewport();
   @State private pointerX: number = 0;
   @State private pointerY: number = 0;
   @State private inView: boolean = false;
+  @State private lift: number = 0;
   private areaWidth: number = 0;
   private areaHeight: number = 0;
   private wheelScale: number = 1;
   private canvasReady: boolean = false;
   private dragging: boolean = false;
+  private fingers: Set<number> = new Set<number>();
   private context2d: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
   private gestures: RemoteDesktopGestures = new RemoteDesktopGestures({
     input: (event: RemoteDesktopInputEvent): void => { if (this.canControl) this.onInput(event); },
     release: (): void => this.onRelease(),
     toggleChrome: (): void => this.onToggleChrome(),
     changed: (): void => this.project(),
+    held: (): void => desktopHaptic(),
   });
 
   aboutToAppear(): void {
-    this.syncMode();
+    this.gestures.mac = this.mac;
+    this.gestures.mode(this.trackpad, this.canControl, this.imeOpen, this.buttons);
     this.syncCursor();
+    this.onGestures(this.gestures);
   }
 
   aboutToDisappear(): void {
@@ -62,8 +76,20 @@ export struct RemoteDesktopCanvas {
     this.gestures.layout(this.areaWidth, this.areaHeight, this.videoWidth, this.videoHeight);
   }
 
+  // Glides when the keyboard comes and goes. Afterwards the picture follows the pointer at once.
+  private glide(change: () => void): void {
+    this.getUIContext().animateTo({ duration: this.motion, curve: Curve.EaseOut }, change);
+  }
+
   private syncMode(): void {
-    this.gestures.mode(this.trackpad, this.canControl, this.imeOpen);
+    this.gestures.mac = this.mac;
+    this.glide((): void => {
+      this.gestures.mode(this.trackpad, this.canControl, this.imeOpen, this.buttons);
+    });
+  }
+
+  private syncKeyboard(): void {
+    this.glide((): void => this.project());
   }
 
   private syncCursor(): void {
@@ -83,6 +109,9 @@ export struct RemoteDesktopCanvas {
       this.viewport = next;
       if (zoomChanged) this.onZoom(next.zoom);
     }
+    if (this.imeOpen) this.gestures.raise(this.visibleHeight);
+    else this.gestures.lift = 0;
+    this.lift = this.gestures.lift;
     const point = this.gestures.cursor();
     this.inView = point !== null && this.areaWidth > 0 && this.areaHeight > 0;
     if (point) {
@@ -129,16 +158,19 @@ export struct RemoteDesktopCanvas {
   private touch(event: TouchEvent): void {
     if (event.source === SourceType.Mouse) return;
     if (event.type === TouchType.Cancel) {
+      this.fingers.clear();
       this.gestures.cancel();
       return;
     }
     if (event.type !== TouchType.Down && event.type !== TouchType.Move && event.type !== TouchType.Up) return;
+    // The event lists every finger on the screen, also one that holds an on-screen mouse button.
+    for (const touch of event.changedTouches) {
+      if (event.type === TouchType.Down) this.fingers.add(touch.id);
+      else if (event.type === TouchType.Up) this.fingers.delete(touch.id);
+    }
     const active: TrackpadPoint[] = [];
     for (const touch of event.touches) {
-      if (event.type === TouchType.Up && event.changedTouches.some((up: TouchObject): boolean => up.id === touch.id)) {
-        continue;
-      }
-      active.push({ x: touch.x, y: touch.y });
+      if (this.fingers.has(touch.id)) active.push({ x: touch.x, y: touch.y });
     }
     const up = event.changedTouches[0];
     let lifted: TrackpadPoint | undefined = undefined;
@@ -193,20 +225,22 @@ export struct RemoteDesktopCanvas {
 
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
-      RemoteDesktopVideoSurface({ controller: this.controller, viewport: this.viewport })
-      Canvas(this.context2d)
-        .width(44).height(44)
-        .position({ x: this.pointerX - 15, y: this.pointerY - 15 })
-        .visibility(this.inView && this.cursorVisible &&
-          showsDesktopPointer(this.trackpad, this.controlling, this.cursorIncluded)
-          ? Visibility.Visible : Visibility.Hidden)
-        .hitTestBehavior(HitTestMode.None)
-        .onReady((): void => {
-          this.canvasReady = true;
-          this.paintPointer();
-        })
+      Stack({ alignContent: Alignment.TopStart }) {
+        RemoteDesktopVideoSurface({ controller: this.controller, viewport: this.viewport })
+        Canvas(this.context2d)
+          .width(44).height(44)
+          .position({ x: this.pointerX - 15, y: this.pointerY - 15 })
+          .visibility(this.inView && this.cursorVisible &&
+            showsDesktopPointer(this.trackpad, this.controlling, this.cursorIncluded, this.buttons)
+            ? Visibility.Visible : Visibility.Hidden)
+          .hitTestBehavior(HitTestMode.None)
+          .onReady((): void => {
+            this.canvasReady = true;
+            this.paintPointer();
+          })
+      }.width('100%').height('100%').translate({ y: -this.lift })
     }
-    .width('100%').height('100%').clip(true)
+    .width('100%').height(this.fullHeight > 0 ? this.fullHeight : '100%').clip(true)
     .hitTestBehavior(HitTestMode.Block)
     .focusable(true).defaultFocus(true).focusOnTouch(!this.imeOpen)
     .onAreaChange((_old: Area, next: Area): void => {

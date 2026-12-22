@@ -37,7 +37,11 @@ import com.anzhiyu.yuyucode.kit.model.BotList
 import com.anzhiyu.yuyucode.kit.model.BotMemoryProposal
 import com.anzhiyu.yuyucode.kit.model.BotNewChatResult
 import com.anzhiyu.yuyucode.kit.model.BotPairingCode
+import com.anzhiyu.yuyucode.kit.model.BotPersonalState
+import com.anzhiyu.yuyucode.kit.model.BotReassignParams
+import com.anzhiyu.yuyucode.kit.model.BotReassignResult
 import com.anzhiyu.yuyucode.kit.model.BotRequest
+import com.anzhiyu.yuyucode.kit.model.BotRoutingMode
 import com.anzhiyu.yuyucode.kit.model.BotSendMainResult
 import com.anzhiyu.yuyucode.kit.model.BotSpaceList
 import com.anzhiyu.yuyucode.kit.model.BotView
@@ -169,6 +173,24 @@ suspend fun HostClient.setBotPaused(botId: String, paused: Boolean): BotView = c
         put("botId", botId)
         put("paused", paused)
     },
+)
+
+/** Sets or clears the default Personal Agent Bot and optional routing mode (`bots.setPersonal`). */
+suspend fun HostClient.setPersonalBot(
+    botId: String?,
+    routingMode: BotRoutingMode? = null,
+): BotPersonalState = call(
+    "bots.setPersonal",
+    buildJsonObject {
+        if (botId == null) put("botId", JsonNull) else put("botId", botId)
+        if (routingMode != null) put("routingMode", routingMode.rawValue)
+    },
+)
+
+/** Reassigns a Bot work request or handoff to another Bot or to self work (`bots.reassign`). */
+suspend fun HostClient.reassignBotWork(params: BotReassignParams): BotReassignResult = call(
+    "bots.reassign",
+    params.toJsonObject(),
 )
 
 /** Resets a Bot's main conversation thread to a fresh context (`bots.resetMain`). */

@@ -22,6 +22,7 @@ import {
   syncPendingAttentionCount,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from '../state/InstanceStore';
 import {
   answerCloudSyncKeyHandoff,
   fetchCloudSyncStatus,
@@ -53,6 +54,7 @@ import {
   syncUnknownText,
   syncWaitingText,
 } from '../yuyu/YuyuCloudSyncText';
+import { yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 
 @Component
@@ -60,6 +62,7 @@ export struct CloudSyncPage {
   @StorageProp(TOP_INSET_KEY) topInset: number = 0;
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
 
+  @StorageLink(INSTANCE_STATE_KEY) instanceState: InstanceViewSnapshot = emptyInstanceSnapshot();
   @ObjectLink store: AppStore;
   @Prop hostId: string;
   @Prop palette: ThemePalette;
@@ -576,8 +579,12 @@ export struct CloudSyncPage {
 
       Scroll() {
         Column({ space: 14 }) {
-          if (!this.isOnline()) {
-            Text(providersThemesStrings(this.lang).offlineHint)
+          if (!this.instanceState.policy.allowCloudSync || !this.isOnline()) {
+            Text(
+              this.instanceState.policy.allowCloudSync
+                ? providersThemesStrings(this.lang).offlineHint
+                : yuyuInstanceCopy(this.lang).managedCloudSyncOff,
+            )
               .fontSize(scaledFont(14, this.textScaleIndex))
               .fontColor(this.palette.ink2)
               .width('100%')

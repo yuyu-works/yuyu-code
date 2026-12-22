@@ -1,0 +1,95 @@
+#if DEBUG
+  import UIKit
+  import YuyuKit
+
+  /// Remote Desktop on a painted computer screen, for its controls without a paired computer. A
+  /// Debug build launched with `-KettuGallery remote-desktop` opens it as a tap on the entry does;
+  /// `-KettuRemoteCursor` names the pointer's shape, or `hidden` for a computer that reports none, and
+  /// `-KettuRemoteState` lists what else is different: `displays` for a second one, `controlled` for
+  /// another device in control, `windows` for a computer that is no Mac. What is typed or clicked goes
+  /// nowhere. None is in a Release build.
+  enum RemoteDesktopGallery {
+    static var isOn: Bool { UserDefaults.standard.string(forKey: "KettuGallery") == "remote-desktop" }
+
+    static func has(_ state: String) -> Bool {
+      UserDefaults.standard.string(forKey: "KettuRemoteState")?.split(separator: ",").contains(Substring(state)) == true
+    }
+
+    static let size = CGSize(width: 1512, height: 982)
+
+    static var cursor: RemoteDesktopCursorState {
+      let name = UserDefaults.standard.string(forKey: "KettuRemoteCursor") ?? "arrow"
+      return RemoteDesktopCursorState(
+        x: 0.46, y: 0.42, visible: name != "hidden",
+        shape: RemoteDesktopCursorState.Shape(rawValue: name) ?? .arrow)
+    }
+
+    /// A desktop with a window of notes, a menu bar and a dock, all made up.
+    static func picture() -> UIImage {
+      UIGraphicsImageRenderer(size: size).image { context in
+        let sky = CGGradient(
+          colorsSpace: CGColorSpaceCreateDeviceRGB(),
+          colors: [
+            UIColor(red: 0.16, green: 0.28, blue: 0.47, alpha: 1).cgColor,
+            UIColor(red: 0.55, green: 0.66, blue: 0.72, alpha: 1).cgColor,
+          ] as CFArray, locations: nil)
+        if let sky {
+          context.cgContext.drawLinearGradient(
+            sky, start: .zero, end: CGPoint(x: 0, y: size.height), options: [])
+        }
+        fill(CGRect(x: 0, y: 0, width: size.width, height: 30), UIColor(white: 0.97, alpha: 0.85))
+        write("Notes    File    Edit    Format    View    Window    Help", at: CGPoint(x: 26, y: 6), 15, .black)
+        write("Tue 09:41", at: CGPoint(x: size.width - 100, y: 6), 15, .black)
+
+        let window = CGRect(x: 230, y: 90, width: 1050, height: 720)
+        fill(window, UIColor(white: 0.99, alpha: 1), radius: 14)
+        fill(CGRect(x: 230, y: 90, width: 280, height: 720), UIColor(white: 0.94, alpha: 1), radius: 14)
+        for (index, color) in [UIColor.systemRed, .systemYellow, .systemGreen].enumerated() {
+          fill(CGRect(x: 250 + index * 22, y: 110, width: 13, height: 13), color, radius: 6.5)
+        }
+        for (index, title) in ["Packing list", "Reading notes", "Garden plan", "Recipes"].enumerated() {
+          let row = CGRect(x: 242, y: 148 + index * 62, width: 256, height: 54)
+          if index == 1 { fill(row, UIColor.systemYellow.withAlphaComponent(0.55), radius: 9) }
+          write(title, at: CGPoint(x: row.minX + 14, y: row.minY + 16), 17, .black, bold: index == 1)
+        }
+        write("Reading notes", at: CGPoint(x: 552, y: 130), 32, .black, bold: true)
+        let lines = [
+          "The harbour was quiet before sunrise, and the boats kept their lamps lit.",
+          "Three gulls followed the ferry until the second bridge.",
+          "Chapter four returns to the lighthouse and the letters found there.",
+          "Ask the library whether the second volume came back.",
+        ]
+        for (index, line) in lines.enumerated() {
+          write(line, at: CGPoint(x: 552, y: 200 + CGFloat(index) * 42), 19, UIColor(white: 0.2, alpha: 1))
+        }
+
+        let dock = CGRect(x: 466, y: 886, width: 580, height: 78)
+        fill(dock, UIColor(white: 1, alpha: 0.42), radius: 20)
+        let icons: [UIColor] = [
+          .systemBlue, .systemTeal, .systemOrange, .systemPink, .systemGreen, .systemIndigo, .systemBrown,
+          .systemGray,
+        ]
+        for (index, color) in icons.enumerated() {
+          fill(
+            CGRect(x: dock.minX + 14 + CGFloat(index) * 70, y: dock.minY + 10, width: 58, height: 58), color, radius: 13
+          )
+        }
+      }
+    }
+
+    private static func fill(_ rect: CGRect, _ color: UIColor, radius: CGFloat = 0) {
+      color.setFill()
+      UIBezierPath(roundedRect: rect, cornerRadius: radius).fill()
+    }
+
+    private static func write(
+      _ text: String, at point: CGPoint, _ size: CGFloat, _ color: UIColor, bold: Bool = false
+    ) {
+      (text as NSString).draw(
+        at: point,
+        withAttributes: [
+          .font: UIFont.systemFont(ofSize: size, weight: bold ? .bold : .regular), .foregroundColor: color,
+        ])
+    }
+  }
+#endif

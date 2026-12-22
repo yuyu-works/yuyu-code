@@ -5,9 +5,11 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.kit.model.AgentEntry
+import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.GitEntry
 import com.anzhiyu.yuyucode.kit.model.LastTurn
 import com.anzhiyu.yuyucode.kit.model.NoticeEntry
+import com.anzhiyu.yuyucode.kit.model.PlanLimit
 import com.anzhiyu.yuyucode.android.ui.composer.resolveComposerTightestLimitWindow
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
@@ -83,6 +85,43 @@ class NoticeCardLogicTest {
     }
 
     @Test
+    fun `a session whose worktree is gone says what can still run in it (#418)`() {
+        val gone = SessionWorktree(
+            path = "/tmp/wt/s", branch = "yuyu/s", base = "main", baseOid = "", state = "gone",
+        )
+        val unreadable = gone.copy(path = "", branch = "")
+        val retry = NoticeCardActions(primaryAction = NoticePrimaryAction.RETRY)
+        fun next(
+            origin: SessionOrigin,
+            worktree: SessionWorktree,
+            onNotice: NoticeCardActions? = null,
+            archived: Boolean = false,
+        ) = worktreeGoneNext(
+            SessionSummary(
+                id = "s", agentId = "codex", projectPath = "/p", status = SessionStatus.CLOSED,
+                origin = origin, worktree = worktree,
+            ),
+            isArchived = archived,
+            noticeActionsById = onNotice?.let { mapOf("n" to it) }.orEmpty(),
+        )
+        // The next message makes a new worktree, so the composer stays.
+        assertEquals(WorktreeGoneNext.MESSAGE, next(SessionOrigin.USER, gone))
+        assertEquals(WorktreeGoneNext.MESSAGE, next(SessionOrigin.USER, gone, retry))
+        assertEquals(WorktreeGoneNext.NOTHING, next(SessionOrigin.USER, unreadable))
+        // Bot work has no composer, so only its failed turn can go on.
+        assertEquals(WorktreeGoneNext.RETRY, next(SessionOrigin.BOT_WORK, gone, retry))
+        assertEquals(
+            WorktreeGoneNext.RETRY, next(SessionOrigin.BOT_WORK, gone, NoticeCardActions(allowAgentSwitch = true)),
+        )
+        assertEquals(null, next(SessionOrigin.BOT_WORK, gone))
+        assertEquals(WorktreeGoneNext.NOTHING, next(SessionOrigin.BOT_WORK, unreadable))
+        assertEquals(null, next(SessionOrigin.USER, gone, archived = true))
+        assertEquals(null, next(SessionOrigin.USER, unreadable, archived = true))
+        assertEquals(null, next(SessionOrigin.SUBAGENT, gone))
+        assertEquals(null, next(SessionOrigin.USER, gone.copy(state = "missing")))
+    }
+
+    @Test
     fun `only the current marked account or model failure offers an inline switch`() {
         val turn = LastTurn(LastTurn.Reason.FAILED, 1.0, switchAgentNoticeId = "n")
         fun actions(last: LastTurn?, cause: String = NoticeCauses.TURN_FAILED) = resolveNoticeCardActionsMap(
@@ -108,6 +147,42 @@ class NoticeCardLogicTest {
         assertFalse(reached(turn, "codex"))
         assertFalse(reached(turn.copy(reason = LastTurn.Reason.FAILED)))
         assertFalse(reached(turn.copy(limit = limit.copy(resetsAt = 2.0))))
+    }
+
+    @Test
+    fun `a used up window stops the session with no reset known, but not over extra usage (#399)`() {
+        val weekly = PlanLimit("seven_day", "Weekly", 100.0, 20.0, PlanLimit.State.REACHED, observedAt = 1.0)
+        val stopped = LastTurn(
+            LastTurn.Reason.LIMIT, 5.0, limit = LastTurn.Limit("seven_day", "Weekly", "Claude", 20.0),
+        )
+        fun reached(limit: PlanLimit, last: LastTurn? = null) = resolveComposerTightestLimitWindow(
+            "claude-code", null,
+            listOf(AgentStatus(id = "claude-code", name = "Claude", state = "ready", limits = listOf(limit))),
+            null, "opus", emptyList(), 10.0, lastTurn = last,
+        )?.reached == true
+        assertTrue(reached(weekly))
+        assertTrue(reached(weekly.copy(resetsAt = null)))
+        assertFalse(reached(weekly.copy(resetsAt = 9.0)))
+        assertFalse(reached(weekly.copy(extraUsage = true)))
+        // The turn that ran into the window outlasts an older reading, unless extra usage takes over.
+        val before = weekly.copy(usedPercent = 90.0, state = PlanLimit.State.OK)
+        assertFalse(reached(before))
+        assertTrue(reached(before, stopped))
+        assertFalse(reached(before.copy(extraUsage = true), stopped))
+    }
+
+    @Test
+    fun `of several used up windows the card names the last to reset (#399)`() {
+        val session = PlanLimit("five_hour", "5-hour", 100.0, 20.0, PlanLimit.State.REACHED, observedAt = 1.0)
+        val weekly = PlanLimit("seven_day", "Weekly", null, 90.0, PlanLimit.State.REACHED, observedAt = 1.0)
+        fun shown(vararg limits: PlanLimit) = resolveComposerTightestLimitWindow(
+            "claude-code", null,
+            listOf(AgentStatus(id = "claude-code", name = "Claude", state = "ready", limits = limits.toList())),
+            null, "opus", emptyList(), 10.0,
+        )?.takeIf { it.reached }?.limit
+        assertEquals(weekly, shown(session, weekly))
+        assertEquals(weekly.copy(resetsAt = null), shown(session, weekly.copy(resetsAt = null)))
+        assertEquals(session, shown(session, weekly.copy(extraUsage = true)))
     }
 
     @Test
